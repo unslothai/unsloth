@@ -408,7 +408,7 @@ export function NewTabPage({ tabId, web = false }: { tabId: string; web?: boolea
       </section>
     ) : null;
   const visited = recentsSection !== null;
-  // The floating window has no toolbar, so there the page keeps its own address box.
+  // The floating window has no toolbar.
   const underAddressBar = useBrowserStore((state) => web && !state.floating);
 
   return (

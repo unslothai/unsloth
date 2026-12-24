@@ -232,7 +232,6 @@ def test_customization_sidebar_nav_keeps_hidden_rows():
         )
     )
     hidden = {i.id for i in p.appearance.customization.sidebarNav if i.hidden}
-    # Monitor was sent as shown, so only the row the client left out takes its hidden default.
     assert hidden == {"video", "assistants"}
 
 

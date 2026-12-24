@@ -118,13 +118,12 @@ export const SIDEBAR_NAV_AUTO_ITEM_IDS = ["projects", "recipes"] as const satisf
   readonly SidebarNavItemId[];
 
 export type SidebarNavContext = {
-  /** "away": the section is on, but this page shows its own list in its place. */
+  /** "away": the section is on, but this page replaces it. */
   projectsSection: "shown" | "away" | "off";
   trainAvailable: boolean;
 };
 
-/** Where a row goes. Projects and Recipes follow a rule until a choice in Customize sidebar drops
- * them from `auto`: Projects gives way to its section, Recipes to its link on the Train page. */
+/** Rows in `auto` follow a rule until a choice in Customize sidebar drops them. */
 export function sidebarNavRowPlace(
   item: SidebarNavItemPref,
   auto: readonly SidebarNavItemId[],
@@ -175,7 +174,6 @@ export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   assistants: false,
 };
 
-/** Monitor opens from the side panel and Settings, Assistants is a tab of Characters. */
 const SIDEBAR_NAV_DEFAULT_HIDDEN: ReadonlySet<SidebarNavItemId> = new Set([
   "monitor",
   "assistants",
@@ -286,7 +284,6 @@ export type AppearanceCustomization = {
   codeLigatures: boolean;
   sidebarMenu: SidebarMenuItemPref[];
   sidebarNav: SidebarNavItemPref[];
-  /** See `sidebarNavRowPlace`. */
   sidebarNavAuto: SidebarNavItemId[];
 };
 
@@ -538,7 +535,7 @@ export function sanitizeCustomization(value: unknown): AppearanceCustomization {
 function isUntouchedSidebarNav(nav: SidebarNavItemPref[]): boolean {
   const order = (items: SidebarNavItemPref[]) =>
     JSON.stringify(items.map(({ id, pinned }) => [id, pinned]));
-  // Rows hidden by default also reach layouts that predate hiding, so they are no sign of a choice.
+  // Older layouts gain the rows hidden by default, so those are no sign of a choice.
   if (nav.some((item) => item.hidden && !SIDEBAR_NAV_DEFAULT_HIDDEN.has(item.id))) return false;
   const stored = order(nav);
   if (stored === order(DEFAULT_CUSTOMIZATION.sidebarNav)) return true;
@@ -559,7 +556,6 @@ export function migrateShippedSidebarNavDefault(
     ? {
         ...customization,
         sidebarNav: [...DEFAULT_CUSTOMIZATION.sidebarNav],
-        // The Recipes rule is new to this layout; a choice made for Projects stands.
         sidebarNavAuto: SIDEBAR_NAV_AUTO_ITEM_IDS.filter(
           (id) => id === "recipes" || customization.sidebarNavAuto.includes(id),
         ),

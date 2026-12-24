@@ -45,7 +45,6 @@ function openNewTab(layout: Layout) {
 
 const docked = (state: { open: boolean; floating: boolean }) => state.open && !state.floating;
 
-/** One button for the panel shut and open: chat-page keeps it mounted in one place, so it never moves. */
 export function BrowserToggleButton({
   active = true,
   besideChat = false,
@@ -53,7 +52,6 @@ export function BrowserToggleButton({
 }: {
   active?: boolean;
   besideChat?: boolean;
-  /** The panel covers the chat and has its own close button. */
   overlaid?: boolean;
 }) {
   const t = useT();

@@ -375,7 +375,6 @@ export function SurfaceContextItem({ id }: { id: SurfaceId }) {
   return view ? <SurfaceContextRow view={view} /> : null;
 }
 
-// Research has no tile, so the menu is its way back in once a chat has a run.
 const MENU_ORDER: readonly SurfaceId[] = [...SURFACE_ORDER, "research"];
 
 export function SurfaceMenuItems() {

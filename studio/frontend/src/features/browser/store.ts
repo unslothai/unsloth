@@ -19,7 +19,7 @@ import { maxZoomFor } from "./media-kind";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
 
 export type BrowserEntry =
-  /** `web`: the browser's own start page, under the address bar instead of the panel's tiles. */
+  /** `web`: the browser's start page, without the panel's tiles. */
   | { kind: "newtab"; web?: true }
   | { kind: "internal"; page: InternalPage }
   | {
@@ -405,7 +405,6 @@ type BrowserState = {
   closePanel: () => void;
   togglePanel: () => void;
   newTab: () => void;
-  /** The last web page or browser start page here, else a new start page. */
   openBrowser: () => void;
   newTabAfter: (tabId: string) => void;
   /** copies the tab and its history immediately after it. */

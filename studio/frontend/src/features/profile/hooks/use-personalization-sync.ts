@@ -57,7 +57,6 @@ const PUSH_DEBOUNCE_MS = 800;
 // serialized the resolved locale, so its "en" is usually the old default rather than an explicit
 // pick. Version 3 migrates untouched sidebar layouts to keep Video under More. Version 4 pins Video
 // Version 6 shows Appearance in the account menu once.
-// Version 7 moves Recipes, Monitor and Assistants out of More for untouched layouts.
 const PERSONALIZATION_VERSION = 7;
 
 type ProfileSnapshot = GreetingSettings & {

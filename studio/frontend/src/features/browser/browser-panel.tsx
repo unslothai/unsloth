@@ -707,7 +707,6 @@ function TabStrip({
   const renamingTabId = useBrowserStore((state) => state.renamingTabId);
   const chatOnRight = useBrowserPrefsStore((state) => state.chatSide === "right");
   const settingsOpen = useChatRuntimeStore((state) => state.settingsPanelOpen);
-  // Beside a chat, BrowserToggleButton stays in the window's top right corner; leave it room when that is here.
   const toggleOverStrip = fullView ? !settingsOpen : !chatOnRight;
   const { activateTab, closeTab, newTab, closePanel, setFullView } =
     useBrowserStore.getState();
@@ -732,8 +731,7 @@ function TabStrip({
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeTabId, tabs.length]);
   return (
-    // Above the desktop titlebar's drag strip (z-40), which would swallow tab clicks. The min width and
-    // self-end spill a panel still sliding open to the left, so its buttons start where they end up.
+    // Above the desktop titlebar's drag strip (z-40), which would swallow tab clicks.
     <div
       data-tauri-drag-region={true}
       className="browser-chrome relative z-40 flex h-[calc(var(--studio-chat-header-height,48px)+1px)] w-full min-w-[calc(132px*var(--ui-space-scale,1))] shrink-0 items-center self-end gap-1 border-b border-border/70 pl-1.5 pr-[calc(var(--studio-top-bar-end)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"

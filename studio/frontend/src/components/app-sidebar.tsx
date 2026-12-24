@@ -3557,7 +3557,6 @@ export function AppSidebar() {
       projectsSection,
       trainAvailable: !trainBlocked,
     });
-  // A page without its own row lights up the one it is reached from.
   const navRowHidden = (id: SidebarNavItemId) =>
     sidebarNav.some((item) => item.id === id && navRowPlace(item) === "hidden");
 

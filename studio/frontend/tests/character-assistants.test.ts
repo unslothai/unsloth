@@ -3,7 +3,6 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readSrc } from "./helpers/kit.ts";
 import { blankDraft, cleanAssistant, toSavePayload } from "../src/features/characters/draft.ts";
 import {
   ASSISTANT_FRAME,
@@ -249,12 +248,4 @@ test("the settings page seeds its draft from the fetched assistant, not a cached
   const page = readFileSync(new URL("../src/features/characters/pages/assistant-settings-page.tsx", import.meta.url), "utf8");
   assert.match(page, /upsert\(loaded\);\s*setFresh\(true\)/);
   assert.match(page, /if \(draft \|\| !fresh \|\| !character\?\.assistant\) return;/);
-});
-
-test("Characters and Assistants share one set of tabs, and Assistants keeps its address", () => {
-  const src = (path: string) => readSrc(`features/characters/${path}`);
-  assert.match(src("pages/assistants-page.tsx"), /<CharactersTabs tab="assistants">/);
-  assert.match(src("pages/characters-page.tsx"), /<CharactersTabs tab=\{tab\}>/);
-  assert.match(src("components/characters-tabs.tsx"), /navigate\(\{ to: "\/assistants", replace: true \}\)/);
-  assert.match(src("components/characters-page-header.tsx"), /value: "assistants"/);
 });

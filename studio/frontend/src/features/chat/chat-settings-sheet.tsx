@@ -467,7 +467,6 @@ function CollapsibleSection({
 interface ChatSettingsPanelProps {
   open: boolean;
   onOpenChange?: (open: boolean) => void;
-  /** The chat header's buttons on either side of its Run settings one, while this panel covers its end. */
   actionsBefore?: ReactNode;
   actionsAfter?: ReactNode;
   modelConfig?: ReactNode;

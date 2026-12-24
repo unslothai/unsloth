@@ -1182,7 +1182,7 @@ const SingleContent = memo(function SingleContent({
               browserDocked && "border-border/70",
               browserFloating && "chat-browser-floating",
             )}
-            // The docked bar only fades in: easing off the closed state's scale would bounce its buttons.
+            // Easing off the closed state's scale would bounce the docked bar's buttons.
             style={showBrowserPanel ? { transform: "none", transitionProperty: browserDocked ? "opacity" : undefined } : undefined}
           >
             {showBrowserPanel ? (
@@ -5695,7 +5695,6 @@ export function ChatPage({
     (view.mode === "single" ||
       (view.mode === "project" && activeThreadId != null)) &&
     Boolean(contextUsage || contextWindowKnown);
-  // Docked Run settings take the header's right end, so its buttons move into their header and stay put.
   const actionsInSettings = runSettingsOpen && !isCompactLayout && !settingsDockTaken;
   const panelOnRight = useBrowserPrefsStore((state) => state.chatSide !== "right");
   const panelDocked = useBrowserStore((state) => state.open && !state.floating);
@@ -5963,7 +5962,6 @@ export function ChatPage({
             )}
             {actionsInSettings ? null : researchToggle}
             {panelToggle && !actionsInSettings ? (
-              // Room for the toggle, given up as a panel on the right slides under it.
               <span
                 aria-hidden={true}
                 className="-ms-1 w-[max(0px,calc(34px*var(--ui-space-scale,1)-var(--studio-side-panel-width,0px)))]"

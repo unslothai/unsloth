@@ -84,8 +84,5 @@ test("a hidden row is in neither place, and does not keep a lone row in More", (
   const placed = placeNavRows(rows, null);
   assert.ok(!placed.inline.includes("audio"));
   assert.deepEqual(placed.overflow, []);
-  assert.ok(
-    placeNavRows(rows, "audio").inline.includes("audio"),
-    "its own page still shows its list",
-  );
+  assert.ok(placeNavRows(rows, "audio").inline.includes("audio"));
 });
