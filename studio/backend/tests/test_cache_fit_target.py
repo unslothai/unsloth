@@ -148,11 +148,10 @@ def test_qwen4_on_24gb_raises_the_target_once(free):
         (_card24(spec = MTP), "qwen4exp", (24163,)),
         (_card24(cache = ()), "qwen4exp", (24163,)),
         (_card24(fit = "off"), "qwen4exp", (24163,)),
-        # Prompts up to 64K leave enough with the planned value.
         (_card24(ctx = "32768"), "qwen4exp", (24163,)),
-        # A smaller micro-batch takes less for a long prompt; the other quants were not measured.
         (_card24("1152", ubatch = "1536"), "qwen4exp", (23576,)),
         (_card24(model = Q4_24.replace("Q4_K_XL", "Q4_K_M")), "qwen4exp", (23800,)),
+        (_card24(model = Q4_24.replace("35B-A3B", "235B-A22B")), "qwen4exp", (24163,)),
     ],
 )
 def test_other_24gb_launches_stay(cmd, arch, free):

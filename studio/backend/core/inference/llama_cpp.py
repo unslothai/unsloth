@@ -15531,12 +15531,9 @@ def _cache_fit_target_argv(
     return out
 
 
-# 24 GB CUDA cards: reading a prompt that fills the context takes up to 900 MiB after the load, which fit does not count.
-# Qwen4-35B-A3B UD-Q4_K_XL with its DFlash draft at 153K on an RTX 3090: 1024 left 123 MiB free at the
-# lowest, 1280 left 241, 1344 left 303. Only that launch was measured, so only it changes. A 64K
-# prompt still left 283 at 1024.
+# Reading a prompt that fills the context takes up to 900 MiB that fit does not count. RTX 3090 at 153K, lowest free:
+# 1024 left 123 MiB, 1280 left 241, 1344 left 303. Only that launch was measured, so only it changes.
 _CARD24_DFLASH_FIT_TARGET_MIB = 1344
-_CARD24_DFLASH_QUANT = "ud-q4_k_xl"
 _CARD24_DFLASH_UBATCH = "2048"
 _CARD24_DFLASH_MIN_CTX = 65536
 
@@ -15557,7 +15554,7 @@ def _card24_fit_target_argv(
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if (
         arch not in _QWEN4_ARCHS
-        or _CARD24_DFLASH_QUANT not in model
+        or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
         or not 0 < have < _CARD24_DFLASH_FIT_TARGET_MIB
         or ctx <= _CARD24_DFLASH_MIN_CTX
         or free_mib is None
@@ -72096,7 +72093,7 @@ class LlamaCppBackend:
             template_messages = date_as_own_turns(template_messages, template)
             # Memo skipped with prefer_native or on_prompt; a hit has no text for on_prompt.
             memo_key = (
-                None
+                _card24_fit_target_argv(cmd, env, arch, free_mib)
                 if prefer_native or on_prompt is not None
                 else _count_memo_key(
                     self,
