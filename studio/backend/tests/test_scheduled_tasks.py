@@ -1196,7 +1196,7 @@ def generate(
 
 
 def limit_the_answer(monkeypatch, seconds):
-    """The run gets this short limit once the model is asked: on a busy host the reads before that can use it up."""
+    """Set the short run limit only when the model is asked, so earlier reads can't use it up."""
     guard = scheduler_module._computer_guard
 
     def asked(since):
