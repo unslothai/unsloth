@@ -38,7 +38,7 @@ test("a side chat knows attached files and tool results, and which folders tools
   const ran = "(Used terminal: pytest\nOutput: KeyError)";
   assert.deepEqual(sideChatHistory(messages).map(({ content }) => content), ["(Attached file plan.md:\nFriday)\n\nCheck", `${ran}\n\n${ran}`]);
   assert.deepEqual(sideChatFileSessions({ messages: messages.map((message) => ({ message })) }), ["s1"]);
-  assert.match(readSrc("features/chat/components/chat-files-menu.tsx"), /\[sessionKey, running, uploads, sideSessions\]/);
+  assert.match(readSrc("features/chat/components/chat-files-menu.tsx"), /\[sessionKey, leftKey, running, uploads, sideSessions\]/);
 });
 
 test("a side chat still answering saves its question, and on leaving the answer so far", () => {
