@@ -285,16 +285,9 @@ export function useComposerReasoning(
 
   // Not while loading: the store still holds the previous model's reasoning until the new one lands.
   const modelLoaded = pane ? known : runtimeModelLoaded;
+  // Effort levels only: plain on/off Thinking stays in the panel, not beside the model name.
   const chipLabel =
-    supports && modelLoaded
-      ? isEffort
-        ? value === OFF_LEVEL
-          ? null
-          : effortText(value)
-        : enabled
-          ? t("composerModelPicker.chip.thinking")
-          : null
-      : null;
+    isEffort && modelLoaded && value !== OFF_LEVEL ? effortText(value) : null;
 
   return {
     disabled: !modelLoaded,
