@@ -389,6 +389,13 @@ PROFILES = {
         "nemochonk_rollback_lib": True,
         "env": {"UNSLOTH_SPILL_MTP_CACHE_ALL": "0"},
     },
+    "nemo_shared": {
+        "prebuilt": True,
+        "release_tag": "b13171-mix-036ab38",
+        "nemochonk_rollback_lib": True,
+        "hip_auto_lib": True,
+        "pin_oi_lib": True,
+    },
     # UNSLOTH_MMPROJ_DRAFTER_FLOOR: the projector priced at the Auto drafter's context floor (Muse Glimmer
     # default: the Q8_0 projector on the GPU); "0" is the stock plan, no Q8_0 file or a user --mmproj too.
     "mmfloor": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "1"}},
@@ -790,6 +797,8 @@ def cells(full = None):
     add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_nomark", "pin_oi_lib_off"):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
+    for group, ram in (("cuda-win", 64), ("cuda-win", 128), ("cuda-linux", 64)):
+        add(group, "nemochonk_95b_a7b_q4kxl", 32, 4, ram, "nemo_shared")
     for profile in ("pin_oi_lib_nomark", "pin_oi_lib_no_keep"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
@@ -2203,7 +2212,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("ink_banded_lib"):
         _ink_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: (
-            name == "LLAMA_INKLING_BANDED_CAUSAL" or _ink_reads(d, g, name, *a, **k)
+            name in ("LLAMA_INKLING_BANDED_CAUSAL", "LLAMA_INKLING_ROCM_DENSE_NMIN")
+            or _ink_reads(d, g, name, *a, **k)
         )
         for _probe in (
             "_gpu_lib_has_banded_quant_kv",
