@@ -17518,11 +17518,13 @@ def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | 
     if not found:
         return ""
     passages = found["messages"][1]["content"]
-    return "\n\n".join(
-        chunk
-        for chunk in re.split(r'\n\n(?=<chunk id=")', document)
-        if chunk.partition(">\n")[2].removesuffix("\n</chunk>") in passages
-    )
+    # By text, so a repeated page is kept once.
+    kept: dict[str, str] = {}
+    for chunk in re.split(r'\n\n(?=<chunk id=")', document):
+        body = chunk.partition(">\n")[2].removesuffix("\n</chunk>")
+        if body in passages:
+            kept.setdefault(body, chunk)
+    return "\n\n".join(kept.values())
 
 
 def _last_searchable_text(messages):
