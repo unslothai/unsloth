@@ -550,7 +550,7 @@ def _pending_messages(
     reseated = []
     for message in pending:
         parent = _reseat_parent(message.get("parentId"), present, by_id)
-        if parent is None and message.get("parentId"):
+        if parent is None and message.get("parentId") and message["id"] not in present:
             parent = last
         reseated.append({**message, "parentId": parent})
         present.add(message["id"])
