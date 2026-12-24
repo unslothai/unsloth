@@ -56,7 +56,7 @@ test("Settings has a Characters page wired to the character preferences", () => 
   for (const key of ["loreScanDepth", "loreBudget"]) assert.match(tab, new RegExp(`number\\("${key}"`), key);
   assert.match(read("features/characters/chat-runtime.ts"), /const options = characterPromptOptions\(\);[\s\S]*const cleanup = cleanupFor\(built\.assistant, options\);\s*return shapeReplayMessage\(.*recorded, cleanup\)/);
   assert.match(read("features/characters/chat/write-my-reply.ts"), /options: characterPromptOptions\(\)/);
-  assert.match(read("features/characters/components/character-card.tsx"), /square \? "aspect-square" : "aspect-\[2\/3\]"/);
+  assert.match(read("features/characters/components/character-card.tsx"), /square \? "aspect-square[^"]*" : "aspect-\[2\/3\]"/);
   assert.match(read("features/characters/chat/message-parts.tsx"), /\{portraits \? portrait : null\}/);
 });
 
