@@ -137,6 +137,7 @@ def test_generic_save_casts_through_the_helper():
         "_model_parallel_refuses_save",
         "_normalize_tied_weights_keys_for_save",
         "inference_mode",
+        "_adapter_returns_if_no_weights_were_saved",
     ]
 
 
