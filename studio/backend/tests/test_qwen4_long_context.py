@@ -196,7 +196,40 @@ Q4 = "/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 FIXED = b"LLAMA_KV_LEND\0%s: KV lend: a MoE cache of %.2f MiB leaves only\0"
 
 
+def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path):
+    def keep(
+        ctx = 131072,
+        spec = MTP,
+        quant = "UD-IQ3_XXS",
+        env = {},
+        body = b"MoE cache kept (LLAMA_KV_LEND_KEEP)\0LLAMA_KV_LEND_DRAFT",
+        more = ("--ubatch-size", "1536"),
+    ):
+        _clear()
+        (tmp_path / "libllama.so.1.2.0").write_bytes(b"\x7fELF\0" + body)
+        cmd = _cmd(ctx, *spec, *more, "-m", f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf")
+        return lc._qwen4_keep_env(cmd, env, tmp_path)
+
+    assert keep() == {
+        "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
+        "LLAMA_KV_LEND_KEEP": "2",
+        "LLAMA_KV_LEND_SHRINK": "1",
+        "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+        "LLAMA_KV_LEND_STEP": "8192",
+    }
+    # Older builds die at the first growth after a reply with temperature above 0 (RTX 3060, 2 of 2 starts).
+    assert not keep(body = b"MoE cache kept (LLAMA_KV_LEND_KEEP)")
+    # Only the measured launch, on a build that has it.
+    assert not keep(quant = "UD-Q4_K_XL") and not keep(ctx = 98304) and not keep(body = b"")
+    assert not keep(spec = ("--spec-type", "none")) and not keep(more = ("--ubatch-size", "1024"))
+    assert not keep(more = ("--ubatch-size", "1536", "--cache-type-k", "q8_0"))
+    # A user's own value wins.
+    assert not keep(env = {"LLAMA_KV_LEND_KEEP": "0"})
+    assert not keep(env = {"LLAMA_KV_LEND_STEP": "4096"})
+
+
 def test_only_builds_with_the_growth_fix_lend(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     for name, body, want in (
         ("fixed", FIXED, True),
         ("old", b"LLAMA_KV_LEND\0", False),
