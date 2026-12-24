@@ -13053,6 +13053,17 @@ def _vulkan_qsa_view_off(
         return False
 
 
+# With cooperative matrix 2, NVIDIA's Vulkan driver takes more memory after a few prompts and keeps it; no llama.cpp buffer
+# shows it. RTX 5090: Qwen4 up to 3867 MiB, Inkling 2 4741, Gemma 4 1709, Muse 1201. A full card then moved 3 GB to system
+# RAM and hung. The spare part is what the price leaves out: the drafter's cache and the driver's usual 0.3 to 1.3 GB.
+_VULKAN_NVIDIA_DRIVER_MIB = 3872
+_VULKAN_NVIDIA_DRIVER_INKLING2_MIB = 4864
+_VULKAN_NVIDIA_SPARE_MIB = 1024
+_VULKAN_DISABLE_COOPMAT2_ENV = "GGML_VK_DISABLE_COOPMAT2"
+_VULKAN_COOPMAT2_SWITCH_ENV = "UNSLOTH_VULKAN_COOPMAT2"
+_NVIDIA_GPU_NAME_RE = re.compile(r"\b(?:nvidia|geforce|quadro|tesla)\b", re.IGNORECASE)
+
+
 # A lookup table that stays on disk: read the rows of a prompt ahead of it, and the whole table once while the
 # model is idle. The server skips the second part unless the table + 4 GiB of RAM are available after the load.
 _LAZY_LOOKAHEAD_ENV = "LLAMA_LAZY_LOOKAHEAD"
@@ -30404,6 +30415,43 @@ class LlamaCppBackend:
         except Exception as e:  # noqa: BLE001
             logger.debug("Windows launch commit pricing skipped: %s", e)
             return None
+
+    def _vulkan_nvidia_card_is_full(
+        self,
+        cmd: Sequence[str],
+        env: Mapping[str, str],
+        gpus: Iterable[Sequence[int]],
+        devices: Iterable[Mapping[str, object]],
+    ) -> bool:
+        """Whether this Vulkan launch leaves its NVIDIA cards too little for the driver's cooperative matrix 2 memory."""
+        if _VULKAN_DISABLE_COOPMAT2_ENV in env or _moe_switch(_VULKAN_COOPMAT2_SWITCH_ENV) == "on":
+            return False
+        names = {d.get("index"): str(d.get("name") or "") for d in devices if not d.get("is_igpu")}
+        cards = [g for g in gpus if _NVIDIA_GPU_NAME_RE.search(names.get(g[0], ""))]
+        if not cards:
+            return False
+        argv = [str(a) for a in cmd]
+        # Priced with room to spare, so that nothing is counted as spilled to the CPU.
+        priced = self._windows_launch_commit_bytes(
+            argv, [(g[0], 1 << 30) for g in cards], env, price_gpu = True
+        )
+        if not priced:
+            return True  # an unread price: slower prompts, never a hang
+        need = priced[1]
+        model = _extra_args_device(argv, self._ARGV_MODEL)
+        if model:
+            need -= _host_pinned_input_bytes(self._gguf_tensor_scan(model), argv, env)
+        draft = _extra_args_mtp_draft_path(argv, env = env)
+        for path in (draft, _last_flag_value(argv, frozenset({"--mmproj", "-mm"}))):
+            if path and not (path != draft and "--no-mmproj-offload" in argv):
+                need += self._gguf_read_bytes(path, lenient = True) or 0
+        left = sum(g[1] for g in cards) - need // (1024 * 1024)
+        driver = (
+            _VULKAN_NVIDIA_DRIVER_INKLING2_MIB
+            if getattr(self, "_architecture", None) in _INKLING2_ARCHS
+            else _VULKAN_NVIDIA_DRIVER_MIB
+        )
+        return left < (driver + _VULKAN_NVIDIA_SPARE_MIB) * len(cards)
 
     def _windows_host_commit_refusal(
         self,
@@ -58299,6 +58347,22 @@ class LlamaCppBackend:
                         "Qwen4 on Vulkan with a quantized KV cache: launching with %s=0, this "
                         "llama.cpp build would score it on the CPU.",
                         _QSA_VIEW_ENV,
+                    )
+
+                if is_vulkan_backend and self._vulkan_nvidia_card_is_full(
+                    # The probe answers from this load's memo.
+                    cmd,
+                    env,
+                    _reachable_gpus,
+                    self._run_vulkan_probe(binary),
+                ):
+                    env[_VULKAN_DISABLE_COOPMAT2_ENV] = "1"
+                    logger.info(
+                        "Vulkan on a nearly full NVIDIA card: launching with %s=1, because the driver "
+                        "takes 1 to 5 GB more with cooperative matrix 2. Prompts are read slower; %s=1 "
+                        "keeps it on, a smaller context leaves room for it.",
+                        _VULKAN_DISABLE_COOPMAT2_ENV,
+                        _VULKAN_COOPMAT2_SWITCH_ENV,
                     )
 
                 # Windows GPU commit the refusal above misses: warn before the spawn, never block.

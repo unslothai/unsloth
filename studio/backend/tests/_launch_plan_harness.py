@@ -587,6 +587,14 @@ PROFILES["r9700_hip_torch_igpu"] = _TORCH_IGPU
 PROFILES["pin_oi_lib_torch_igpu"] = {**PROFILES["pin_oi_lib"], **_TORCH_IGPU}
 # The same desktops on a Vulkan build: the CPU graphics is listed before the card or after it (measured rows of an
 # R9700 and an RX 9060 XT host).
+# An NVIDIA card run through Vulkan (measured rows of an RTX 5090 PC on Windows).
+PROFILES["vk_nvidia"] = {"card": "NVIDIA GeForce RTX 5090", "free_mib": 31419, "total_mib": 32187}
+PROFILES["vk_nvidia_64k"] = {
+    **PROFILES["vk_nvidia"],
+    "ctx": 65536,
+    "n_parallel": 1,
+    "disable_vision": True,
+}
 PROFILES["vk_igpu_first"] = {"vk_igpu": (0, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 15824)}
 PROFILES["vk_igpu_last"] = {"vk_igpu": (1, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 21205)}
 PROFILES["r9700_hip_mask"] = {"hc_lib": True, "env": {"HIP_VISIBLE_DEVICES": "0"}}
@@ -1014,6 +1022,10 @@ def cells(full = None):
     for group in ("cuda-linux", "cuda-win"):
         for profile in ("c32k_txt", "c32k_txt_off", "c32k_txt_c2", "c32k_txt_off_c2"):
             add(group, "qwen4_35b_a3b_q4kxl", 24, 4, 32, profile)
+    # NVIDIA over Vulkan: the driver takes about 3 GB more after a few prompts, so a full card runs without coopmat2.
+    for model in ("qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl", "inkling2_mini_q4kxl"):
+        add("vulkan-win", model, 32, 4, 64, "vk_nvidia")
+    add("vulkan-win", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "vk_nvidia_64k")
     # Qwen4-35B-A3B on that Strix Halo (#24261 kept it in system RAM): the whole model stays on the GPU.
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
     # That RTX Spark (Studio's Auto NemoChonk plan, r14.2, was refused at load for a 61602 MiB margin).
