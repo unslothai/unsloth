@@ -318,6 +318,7 @@ async def test_a_message_waits_once_for_a_model_then_says_so(claw, monkeypatch):
     seq = len(fake.sent)
     fake.inject_text("hello")
     await _settled("failed")
+    await _until(lambda: "Could not answer" in "".join(_texts(_messages(fake, seq))))
     await _outbox_empty()
     told = [text for text in _texts(_messages(fake, seq)) if "Could not answer" in text]
     assert len(told) == 1 and "No model became available" in told[0] and script.calls == []
