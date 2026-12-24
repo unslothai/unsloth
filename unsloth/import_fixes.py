@@ -10547,6 +10547,8 @@ def patch_openspiel_env_async():
 
 def patch_torchcodec_audio_decoder():
     """Call unsloth_zoo's AudioDecoder patch."""
+    if _torchcodec_would_only_be_refused():
+        return
     try:
         from unsloth_zoo.dataset_utils import patch_torchcodec_audio_decoder as _patch
         _patch()
@@ -10805,12 +10807,31 @@ def _torchcodec_load_failure(exc):
         traceback.format_exception(type(exc), exc, exc.__traceback__)
     ):
         return "broken"
-    return "native" if _ffmpeg_on_loader_path() else "ffmpeg"
+    if not _ffmpeg_on_loader_path():
+        return "ffmpeg"
+    return "refused" if "WinError 4551" in str(exc) else "native"
+
+
+def _torchcodec_would_only_be_refused():
+    """Smart App Control on and no FFmpeg: torchcodec cannot load, and each library it tries can show the user a
+    Windows notification. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
+    if sys.platform != "win32" or "torchcodec" in sys.modules:
+        return False
+    try:
+        import winreg
+        key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
+            if winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] != 1:
+                return False
+    except OSError:
+        return False
+    return not _ffmpeg_on_loader_path()
 
 
 _TORCHCODEC_FALLBACK_NOTES = {
     "ffmpeg": "cannot load its FFmpeg libraries; install an FFmpeg full-shared build only if you need torchcodec itself",
     "native": "cannot load its native libraries although FFmpeg is on the loader path; likely an FFmpeg major it does not support (it takes 4 to 8), a missing CUDA NPP runtime (nvidia-npp), or a build that does not match this torch",
+    "refused": "was refused by Windows (Smart App Control or another Application Control policy)",
     "broken": "fails to import for a reason other than its FFmpeg libraries; reinstall torchcodec against this torch build",
 }
 
@@ -10837,12 +10858,21 @@ def disable_torchcodec_if_broken():
 
     try:
         import importlib.util
+
         if importlib.util.find_spec("torchcodec") is None:
             _warn_mismatch()
+            patch_datasets_audio_decoding_without_torchcodec()
             return  # absent or already disabled
+
+        if _torchcodec_would_only_be_refused():
+            raise RuntimeError("libtorchcodec needs the FFmpeg libraries")
 
         # A broken wheel can raise anything; the package is present, so every shape is broken.
         from torchcodec.decoders import AudioDecoder
+
+        # 0.16 and later import without FFmpeg and raise only on the first decode.
+        core = sys.modules.get("torchcodec._internally_replaced_utils")
+        getattr(core, "load_core_libraries", lambda: None)()
     except Exception as load_error:
         remedy_hint = mismatch_hint
         if remedy_hint is None:

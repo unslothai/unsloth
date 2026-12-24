@@ -67,6 +67,13 @@ from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 fix_transformers_tokenizer_config_vocab_file_override()
 del fix_transformers_tokenizer_config_vocab_file_override
 
+# As on the GPU route: a torchcodec without FFmpeg would fail every datasets Audio column.
+from .import_fixes import disable_torchcodec_if_broken, patch_torchcodec_audio_decoder
+
+patch_torchcodec_audio_decoder()
+disable_torchcodec_if_broken()
+del disable_torchcodec_if_broken, patch_torchcodec_audio_decoder
+
 # vLLM >= 0.12 renamed GuidedDecodingParams -> StructuredOutputsParams, and TRL's availability checks are
 # always-truthy tuples on transformers >= 5.3; both must run before install_cpu_training_defaults() imports TRL.
 from .import_fixes import (
