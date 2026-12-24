@@ -157,16 +157,22 @@ def _pin_video_fetch_to_the_named_repo(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
 
 
-@pytest.fixture(autouse = True)
-def _roomy_host_ram(monkeypatch):
+def roomy_host_ram(monkeypatch):
     """Native H3 loads fit against the host's available RAM, which a CI runner may not have (macos-15: about 3 GiB).
     Tests that need a tight host stub usable_host_ram_mib themselves, after this. CPU-only loads (no GPU here) are
-    also sized against host RAM before downloading (video_cpu_host), so a 16 GB runner refused cosmos3-nano / Wan."""
-    from core.inference import diffusion_small_host
+    also sized against host RAM before downloading (video_cpu_host), so a 16 GB runner refused cosmos3-nano / Wan.
+    A Mac sizes the whole load against that RAM too (diffusion_memory)."""
+    from core.inference import diffusion_memory, diffusion_small_host
     from utils import host_memory
 
     monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda *a, **k: 1 << 30)
     monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (1 << 30, 1 << 30))
+    monkeypatch.setattr(diffusion_memory, "_system_memory_mib", lambda: (1 << 30, 1 << 30))
+
+
+@pytest.fixture(autouse = True)
+def _roomy_host_ram(monkeypatch):
+    roomy_host_ram(monkeypatch)
 
 
 @pytest.fixture(autouse = True)
@@ -6130,6 +6136,13 @@ def _bin_404_only() -> BaseException:
     return error
 
 
+@pytest.fixture
+def _processor_classes():
+    """Transformers imports these on first use, which fails once the fake torch is in."""
+    transformers = pytest.importorskip("transformers")
+    return transformers.PreTrainedTokenizerBase, transformers.ProcessorMixin
+
+
 @pytest.mark.parametrize(
     "error, kind, text",
     [
@@ -6139,7 +6152,7 @@ def _bin_404_only() -> BaseException:
     ],
 )
 def test_h3_modular_load_fails_when_the_vae_cannot_be_fetched(
-    fake_runtime, monkeypatch, error, kind, text
+    _processor_classes, fake_runtime, monkeypatch, error, kind, text
 ):
     from core.inference.diffusion_component_fetch import ComponentFetchError
 
@@ -9343,7 +9356,14 @@ def _resolved_picture_references():
     return MiniMaxH3References(images = (object(),))
 
 
-def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch):
+@pytest.fixture
+def _no_keep_awake(monkeypatch):
+    """On Windows generate() also starts the keep-awake thread, which must not be a test's fake Thread."""
+    from utils import keep_awake
+    monkeypatch.setattr(keep_awake, "_kernel32", lambda: None)
+
+
+def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch, _no_keep_awake):
     import core.inference.video as video_mod
 
     backend = _h3_ref_backend(monkeypatch, [])
@@ -9391,7 +9411,7 @@ def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch):
     assert len(resolve_calls) == 2
 
 
-def test_a_v1_videos_job_id_stays_out_of_the_replayable_worker_kwargs(monkeypatch):
+def test_a_v1_videos_job_id_stays_out_of_the_replayable_worker_kwargs(monkeypatch, _no_keep_awake):
     """Keep the /v1/videos job id out of worker kwargs, or replays into generate() raise TypeError."""
     import core.inference.video as video_mod
 
