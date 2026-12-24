@@ -7491,7 +7491,7 @@ export function AppSidebar() {
                   className={cn(
                     "sidebar-nav-btn app-user-trigger !h-[calc(44px*var(--ui-space-scale,1))] -my-[calc(3px*var(--ui-space-scale,1))] gap-[calc(9px*var(--ui-space-scale,1))] pl-2 py-[calc(3px*var(--ui-space-scale,1))] rounded-[14px] group-data-[collapsible=icon]:!size-[calc(34px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:!rounded-full group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:justify-center",
                     updateButton
-                      ? "pr-[calc(79px*var(--ui-space-scale,1))]"
+                      ? "pr-[calc(85px*var(--ui-space-scale,1))]"
                       : "pr-[calc(45px*var(--ui-space-scale,1))]",
                   )}
                 >
@@ -7656,7 +7656,7 @@ export function AppSidebar() {
             {updateButton && (
               <SidebarUpdateButton
                 {...updateButton}
-                className="absolute right-[calc(8px+36px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden"
+                className="absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden"
               />
             )}
             {/* settings cog; sibling of the trigger (buttons cannot nest),

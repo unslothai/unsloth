@@ -115,7 +115,6 @@ const { UpdatePopup } = loadWithStubs<typeof Popup>(
     "@/components/tauri/diagnostics-copy-actions": {
       DiagnosticsCopyActions: pass,
     },
-    "@/components/tauri/log-details": { LogDetails: () => "LOG" },
     "@/components/ui/alert-dialog": {
       AlertDialog: pass,
       AlertDialogContent: pass,
@@ -128,11 +127,14 @@ const { UpdatePopup } = loadWithStubs<typeof Popup>(
     },
     "@/i18n": { useT: () => (key: string) => `${key} ` },
     "@/lib/desktop-update-progress": progress,
+    "@/lib/utils": { cn: () => "" },
+    "@/lib/chevron-icons": {},
+    "@hugeicons/react": { HugeiconsIcon: () => null },
   },
 );
 
 function render(over: Partial<React.ComponentProps<typeof UpdatePopup>>) {
-  return renderToStaticMarkup(
+  const html = renderToStaticMarkup(
     React.createElement(UpdatePopup, {
       status: "downloading",
       logs: REAL_UPDATE,
@@ -148,6 +150,7 @@ function render(over: Partial<React.ComponentProps<typeof UpdatePopup>>) {
       ...over,
     }),
   );
+  return html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
 }
 
 test("while updating: a title, what happens next, one bar with its number, and no log", () => {
@@ -160,19 +163,30 @@ test("while updating: a title, what happens next, one bar with its number, and n
     const percent = desktopUpdatePercent(status, REAL_UPDATE, 40);
     assert.match(
       html,
-      /desktopUpdate\.installing desktopUpdate\.restartWhenDone/,
+      new RegExp(
+        `desktopUpdate\\.installing ${percent}% desktopUpdate\\.restartWhenDone BAR=${percent};`,
+      ),
     );
-    assert.match(html, new RegExp(`BAR=${percent};`));
-    assert.match(html, new RegExp(`>${percent}%<`));
-    assert.doesNotMatch(html, /LOG|desktopStartup\.retry/);
+    assert.doesNotMatch(html, /showUpdate|desktopStartup\.retry/);
   }
 });
 
 test("a failure says why and offers a way out instead of the bar", () => {
   const html = render({ status: "error", error: "disk full" });
   assert.match(html, /desktopUpdate\.failed disk full/);
-  assert.match(html, /desktopUpdate\.skipRestart desktopStartup\.retry LOG/);
+  assert.match(
+    html,
+    /details\.showUpdate desktopUpdate\.skipRestart desktopStartup\.retry/,
+  );
   assert.doesNotMatch(html, /BAR=/);
+});
+
+test("the log and Copy Diagnostics open together, even with nothing logged", () => {
+  const popup = readSrc("components/tauri/update-popup.tsx");
+  assert.match(
+    popup,
+    /\{detailsOpen && \([\s\S]*\{logs\.length > 0 && \([\s\S]*<\/pre>\s*\)\}\s*<DiagnosticsCopyActions/,
+  );
 });
 
 test("the popup cannot be dismissed, and keeps keys from the app behind it", () => {

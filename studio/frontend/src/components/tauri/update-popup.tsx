@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { DiagnosticsCopyActions } from "@/components/tauri/diagnostics-copy-actions";
-import { LogDetails } from "@/components/tauri/log-details";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -15,8 +14,11 @@ import type { UpdateStatus } from "@/hooks/use-tauri-update";
 import { useT } from "@/i18n";
 import { desktopUpdatePercent } from "@/lib/desktop-update-progress";
 import type { CopySupportDiagnosticsResult } from "@/lib/tauri-diagnostics";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { cn } from "@/lib/utils";
+import { HugeiconsIcon } from "@hugeicons/react";
 
-import { useEffect, useRef } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 
 interface UpdatePopupProps {
   status: UpdateStatus;
@@ -57,6 +59,7 @@ export function UpdatePopup({
     return () => window.removeEventListener("keydown", keepKeys, true);
   }, []);
   const failed = status === "error";
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const percent = desktopUpdatePercent(status, logs, progress);
 
   return (
@@ -66,7 +69,7 @@ export function UpdatePopup({
         data-testid="tauri-update-popup"
         // Above a window the update started over, which stays open with its text.
         overlayClassName="z-60"
-        className="z-60 gap-0 rounded-[20px] p-5 shadow-[0_8px_28px_-6px_rgba(0,0,0,0.24)] dark:bg-card dark:shadow-[0_12px_36px_-8px_rgba(0,0,0,0.7)] sm:max-w-[calc(420px*var(--ui-space-scale,1))]!"
+        className="z-60 gap-0 rounded-[28px] p-6 sm:p-9 shadow-[0_24px_64px_-16px_rgba(0,0,0,0.32)] dark:bg-card dark:shadow-[0_24px_64px_-12px_rgba(0,0,0,0.8)] sm:max-w-[calc(460px*var(--ui-space-scale,1))]!"
         onEscapeKeyDown={(event) => event.preventDefault()}
         onKeyDown={(event) => {
           if (event.key !== "F11") event.stopPropagation();
@@ -82,52 +85,92 @@ export function UpdatePopup({
           interrupted.current?.focus();
         }}
       >
-        <AlertDialogTitle className="font-heading font-semibold leading-tight">
-          {failed
-            ? t("desktopUpdate.failed")
-            : withEngines
-              ? t("desktopUpdate.updatingUnslothAndBackend")
-              : t("desktopUpdate.installing")}
-        </AlertDialogTitle>
-        <AlertDialogDescription className="mt-1 break-words text-ui-13">
+        <div className="flex items-baseline justify-between gap-4">
+          <AlertDialogTitle className="min-w-0 font-heading font-semibold leading-tight">
+            {failed
+              ? t("desktopUpdate.failed")
+              : withEngines
+                ? t("desktopUpdate.updatingUnslothAndBackend")
+                : t("desktopUpdate.installing")}
+          </AlertDialogTitle>
+          {!failed && (
+            <span
+              aria-hidden="true"
+              className="shrink-0 font-heading text-ui-13 font-semibold tabular-nums text-muted-foreground"
+            >
+              {percent}%
+            </span>
+          )}
+        </div>
+        <AlertDialogDescription className="mt-1.5 break-words text-ui-13">
           {failed
             ? (error ?? t("desktopUpdate.failedDetail"))
             : t("desktopUpdate.restartWhenDone")}
         </AlertDialogDescription>
-        {failed ? (
+        {!failed && (
+          <Progress
+            value={percent}
+            aria-label={t("desktopUpdate.installing")}
+            style={{ "--filled": `${percent}%` } as CSSProperties}
+            className="mt-6 h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(12%*var(--contrast-wash-gain,1)),transparent)]"
+            // Sized, not slid into view as the shared bar is, so the whole gradient shows at any percent.
+            indicatorClassName="w-(--filled)! flex-none transform-none! rounded-full bg-primary supports-[color:oklch(from_white_l_c_h)]:bg-[linear-gradient(90deg_in_oklch,oklch(from_var(--primary)_calc(l-0.04)_c_h),oklch(from_var(--primary)_calc(l+0.11)_calc(c*1.1)_calc(h-12)))] transition-[width] duration-500 ease-out motion-reduce:transition-none"
+          />
+        )}
+        {failed && (
           <>
-            <DiagnosticsCopyActions
-              compact={true}
-              onCopyDiagnostics={onCopyDiagnostics}
-            >
-              <Button variant="muted" size="sm" onClick={onSkipRestart}>
-                {t("desktopUpdate.skipRestart")}
+            {detailsOpen && (
+              <div
+                id="update-failure-details"
+                className="log-details mt-4 rounded-2xl bg-muted/50 pt-3 dark:bg-background/50"
+              >
+                {logs.length > 0 && (
+                  <pre
+                    // The reason is at the end.
+                    ref={(log) => log?.scrollTo(0, log.scrollHeight)}
+                    className="log-details-log max-h-40 overflow-auto whitespace-pre-wrap break-words px-4 font-mono text-ui-10 leading-relaxed text-muted-foreground"
+                  >
+                    {logs.join("\n")}
+                  </pre>
+                )}
+                <DiagnosticsCopyActions
+                  compact={true}
+                  onCopyDiagnostics={onCopyDiagnostics}
+                />
+              </div>
+            )}
+            <div className="mt-6 flex flex-wrap items-center justify-end gap-1">
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-expanded={detailsOpen}
+                aria-controls="update-failure-details"
+                onClick={() => setDetailsOpen((open) => !open)}
+                className="-ml-3 mr-auto gap-0.5 text-xs font-normal text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
+              >
+                {detailsOpen
+                  ? t("desktopStartup.details.hideUpdate")
+                  : t("desktopStartup.details.showUpdate")}
+                <HugeiconsIcon
+                  icon={ChevronRightStandardIcon}
+                  aria-hidden="true"
+                  strokeWidth={1.5}
+                  className={cn(
+                    "size-3.5 transition-transform duration-200 motion-reduce:transition-none",
+                    detailsOpen && "rotate-90",
+                  )}
+                />
               </Button>
-              <Button variant="primary" size="sm" onClick={onRetry}>
-                {t("desktopStartup.retry")}
-              </Button>
-            </DiagnosticsCopyActions>
-            <LogDetails
-              showLabel={t("desktopStartup.details.showUpdate")}
-              hideLabel={t("desktopStartup.details.hideUpdate")}
-              lines={logs}
-            />
+              <div className="flex flex-wrap items-center justify-end gap-1">
+                <Button variant="ghost" size="sm" onClick={onSkipRestart}>
+                  {t("desktopUpdate.skipRestart")}
+                </Button>
+                <Button variant="primary" size="sm" onClick={onRetry}>
+                  {t("desktopStartup.retry")}
+                </Button>
+              </div>
+            </div>
           </>
-        ) : (
-          <div className="mt-3.5 flex items-center gap-4">
-            <Progress
-              value={percent}
-              aria-label={t("desktopUpdate.installing")}
-              className="h-2 min-w-0 flex-1 bg-[color-mix(in_oklab,var(--foreground)_calc(12%*var(--contrast-wash-gain,1)),transparent)]"
-              indicatorClassName="rounded-full bg-primary duration-500 ease-out motion-reduce:transition-none"
-            />
-            <span
-              aria-hidden="true"
-              className="min-w-[4ch] text-right text-ui-13 font-medium tabular-nums text-muted-foreground"
-            >
-              {percent}%
-            </span>
-          </div>
         )}
       </AlertDialogContent>
     </AlertDialog>

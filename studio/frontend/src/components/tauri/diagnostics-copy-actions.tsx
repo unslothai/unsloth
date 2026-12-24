@@ -15,9 +15,9 @@ export function DiagnosticsCopyActions({
   children,
 }: {
   onCopyDiagnostics: () => Promise<CopySupportDiagnosticsResult>;
-  /** For a popup: small buttons in a row at its end, not a screen's centered ones. */
+  /** Under a log in a popup: one quiet button at its start. */
   compact?: boolean;
-  children: React.ReactNode;
+  children?: React.ReactNode;
 }) {
   const t = useT();
   const [copying, setCopying] = useState(false);
@@ -44,16 +44,19 @@ export function DiagnosticsCopyActions({
   }
 
   return (
-    <div className="mt-4 flex w-full flex-col items-center gap-3">
+    <div
+      className={cn(
+        "flex w-full flex-col",
+        compact ? "items-start gap-2 p-1" : "mt-4 items-center gap-3",
+      )}
+    >
       <div
-        className={cn(
-          "flex flex-wrap items-center",
-          compact ? "w-full justify-end gap-2" : "justify-center gap-3",
-        )}
+        className="flex flex-wrap items-center justify-center gap-3"
       >
         <Button
-          variant="muted"
+          variant={compact ? "ghost" : "muted"}
           size={compact ? "sm" : "hero"}
+          className={compact ? "text-xs" : undefined}
           onClick={() => void handleCopyDiagnostics()}
         >
           {copying ? t("desktopStartup.diagnostics.copying") : t("desktopStartup.diagnostics.copy")}

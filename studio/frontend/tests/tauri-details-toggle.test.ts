@@ -36,14 +36,12 @@ test("the shared detail toggle puts a custom right chevron after its label, turn
   assert.match(summary, /group-open:rotate-90/);
 });
 
-test("every Tauri screen names its logs through the shared toggle", async () => {
+test("the startup screen names its logs through the shared toggle", async () => {
   const startup = await source("startup-screen.tsx");
-  const update = await source("update-popup.tsx");
 
   for (const [sourceText, kind] of [
     [startup, "Install"],
     [startup, "Setup"],
-    [update, "Update"],
   ] as const) {
     assert.match(
       sourceText,
@@ -54,7 +52,5 @@ test("every Tauri screen names its logs through the shared toggle", async () => 
     );
   }
 
-  for (const sourceText of [startup, update]) {
-    assert.doesNotMatch(sourceText, /<details/);
-  }
+  assert.doesNotMatch(startup, /<details/);
 });
