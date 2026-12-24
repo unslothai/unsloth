@@ -547,14 +547,18 @@ def _windows_present_pci_ids() -> Optional[list[str]]:
     return None
 
 
+# NVIDIA's vendor id, and the Hyper-V GPU partition adapter a guest sees in place of the host's card.
+_PCI_IDS_THAT_MAY_BE_NVIDIA = ("VEN_10DE", "VEN_1414&DEV_008E")
+
+
 def _windows_has_no_nvidia_pci_device() -> bool:
-    """True only when Windows listed its PCI devices and none is NVIDIA's (VEN_10DE). Covers TCC and driverless cards that are not display adapters; any doubt answers False so nvidia-smi still runs."""
+    """True only when Windows listed its PCI devices and none can be an NVIDIA GPU. Covers TCC and driverless cards that are not display adapters; any doubt answers False so nvidia-smi still runs."""
     if platform.system() != "Windows":
         return False
     ids = _windows_present_pci_ids()
     if not ids:
         return False
-    return not any("VEN_10DE" in i.upper() for i in ids)
+    return not any(known in i.upper() for i in ids for known in _PCI_IDS_THAT_MAY_BE_NVIDIA)
 
 
 def _query_gpu_inventory(caller: str) -> Any:

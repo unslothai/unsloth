@@ -17,6 +17,7 @@ AMD_ONLY = [
     r"PCI\VEN_8086&DEV_7A84&SUBSYS_7D251462&REV_11\3&11583659&0&F8",
 ]
 NVIDIA_4090 = r"PCI\VEN_10DE&DEV_2684&SUBSYS_16F310DE&REV_A1\4&2B3C1D5E&0&0008"
+HYPER_V_GPU_PARTITION = r"PCI\VEN_1414&DEV_008E&SUBSYS_00000000&REV_00\5&1A2B3C4D&0&0"
 
 
 class _Smi:
@@ -68,6 +69,15 @@ def test_lowercase_vendor_id_still_counts_as_nvidia(monkeypatch):
     smi = _host(monkeypatch, AMD_ONLY + [NVIDIA_4090.lower()], _answer("0, NVIDIA A100, 81920\n"))
     assert nvidia._query_gpu_inventory("test") != nvidia.NVIDIA_SMI_ABSENT
     assert smi.calls == 1
+
+
+def test_hyper_v_guest_with_a_partitioned_nvidia_gpu_still_runs_nvidia_smi(monkeypatch):
+    smi = _host(
+        monkeypatch, [HYPER_V_GPU_PARTITION], _answer("0, NVIDIA GeForce RTX 3060, 12288\n")
+    )
+    rows = nvidia._query_gpu_inventory("test")
+    assert smi.calls == 1
+    assert rows == [{"index": 0, "name": "NVIDIA GeForce RTX 3060", "memory_total_gb": 12.0}]
 
 
 @pytest.mark.parametrize("pci_ids", [None, []], ids = ["listing failed", "listing empty"])
