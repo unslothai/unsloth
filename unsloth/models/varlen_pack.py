@@ -223,9 +223,7 @@ def rows_alone_wanted(
     )
     if not alone and trainer is not None:
         held[TOGETHER] = (tokens, grads)
-    elif (
-        alone and ALONE_FROM not in held and _SAID not in held
-    ):  # after a failure the retry has said it
+    elif alone and _SAID not in held:  # the retry after a failure says it too
         held[_SAID] = True
         print(
             f"Unsloth: A batch of {tokens} tokens may not fit into the free GPU memory in one forward. Running such "

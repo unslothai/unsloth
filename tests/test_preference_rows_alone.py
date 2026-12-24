@@ -4,12 +4,15 @@
 """Preference trainers run each row of a batch alone and unpadded: same hidden states and gradients as the padded
 batch, one row's activations at a time. Llama packs its rows without this; Qwen3.5 stayed padded."""
 
+import sys
 import types
+from pathlib import Path
 
 import pytest
 import torch
 
-import test_varlen_pack as packed
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_varlen_pack as packed  # noqa: E402
 
 vp, dps = packed.vp, packed.dps
 LENGTHS, WIDTH = [11, 5, 9, 14], 14
@@ -134,8 +137,6 @@ def test_auto_keeps_a_batch_that_fits_together(monkeypatch):
 def test_a_step_that_runs_out_of_memory_is_run_again_one_row_at_a_time(
     monkeypatch, capsys, micro_batches
 ):
-    import sys
-
     import test_gc_skip_auto as skip
 
     ns, _ = skip._load()
