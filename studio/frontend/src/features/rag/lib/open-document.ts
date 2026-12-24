@@ -8,9 +8,8 @@ import { toast } from "@/lib/toast";
 import { getDocumentFileUrl } from "../api/rag-api";
 
 /**
- * Opens an indexed document's file outside Studio: the OS opener on Desktop (its webview has no
- * window.open), else a new tab opened inside the click, since popup blockers refuse one opened
- * after the URL request.
+ * Opens an indexed document outside Studio: the OS opener on Desktop (no window.open there), else a
+ * new tab opened inside the click, since popup blockers refuse one opened after the URL request.
  */
 export function openRagDocumentExternally(
   documentId: string,
@@ -29,7 +28,7 @@ export function openRagDocumentExternally(
   const tab = window.open("about:blank", "_blank");
   if (!tab) {
     toast.error(`Your browser blocked the new tab for ${filename}`, {
-      description: "Allow popups for Studio and try again.",
+      description: "Allow popups for Unsloth and try again.",
     });
     return;
   }
@@ -47,7 +46,7 @@ export function offerRagDocumentOutside(
   documentId: string,
   filename: string,
 ): void {
-  toast.message(`${filename} is too large to preview in Studio`, {
+  toast.message(`${filename} is too large to preview in Unsloth`, {
     action: {
       label: "Open",
       onClick: () => openRagDocumentExternally(documentId, filename),

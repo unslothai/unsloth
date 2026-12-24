@@ -18,8 +18,10 @@ from .llama import (
     _gqa_decode_values,
     _LazyDeviceScratch,
 )
+from .._gc_passes import collect_garbage
+from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
-from ._utils import move_to_device, per_layer_device, DEVICE_TYPE
+from ._utils import move_to_device, per_layer_device, refresh_moved_layer_devices, DEVICE_TYPE
 from unsloth_zoo.utils import _get_dtype, Version
 from unsloth_zoo.hf_utils import dtype_from_config
 from ..utils.packing import get_packed_info_from_kwargs
@@ -30,6 +32,7 @@ from ..utils.attention_dispatch import (
     run_attention,
     select_attention_backend,
     resolve_prefix_seg_info,
+    applies_prefix_seg_info,
     SDPA,
 )
 from .gemma import (
@@ -107,6 +110,8 @@ def _gemma2_flash_decode(Q, K_cache, V_cache, kv_seq_len, leftpad, scale, softca
 def _flash_decode_usable(config, hidden_states, attention_mask):
     if not _FLASH_DECODE or hidden_states.dtype not in (torch.float16, torch.bfloat16):
         return False
+    if hidden_states.is_cpu:
+        return False
     if attention_mask is not None and attention_mask.dim() != 2:
         return False
     head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
@@ -133,6 +138,7 @@ def _flash_decode_usable(config, hidden_states, attention_mask):
 
 
 # Logit softcapping.
+@applies_prefix_seg_info
 def Gemma2Attention_fast_forward(
     self,
     hidden_states: torch.Tensor,
@@ -157,9 +163,9 @@ def Gemma2Attention_fast_forward(
 
     bsz, q_len, _ = hidden_states.size()
 
-    n_heads = self.config.num_attention_heads
+    n_heads = self.__dict__.get("_unsloth_tp_heads", self.config.num_attention_heads)
     n_groups = self.num_key_value_groups
-    n_kv_heads = self.config.num_key_value_heads
+    n_kv_heads = self.__dict__.get("_unsloth_tp_kv_heads", self.config.num_key_value_heads)
     head_dim = self.head_dim
     assert n_kv_heads * n_groups == n_heads
 
@@ -200,7 +206,7 @@ def Gemma2Attention_fast_forward(
         else isinstance(causal_mask, bool) and causal_mask is True
     )
 
-    use_flash = HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None
+    use_flash = HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None and not Q.is_cpu
 
     if use_flash:
         window = (-1, -1)
@@ -233,8 +239,7 @@ def Gemma2Attention_fast_forward(
             },
         )
 
-        # PrefixGrouper seg table rides in **kwargs from the GRPO logprob forward; misuse (KV cache /
-        # padding mask) raises. None means the byte-identical default.
+        # PrefixGrouper seg table rides in kwargs; None is the default path, and KV cache or padding mask misuse raises
         _pg_seg = resolve_prefix_seg_info(kwargs, past_key_value, attention_mask)
         context = AttentionContext(
             bsz = bsz,
@@ -244,6 +249,7 @@ def Gemma2Attention_fast_forward(
             head_dim = head_dim,
             requires_grad = hidden_states.requires_grad,
             seq_info = seq_info,
+            training = self.training,
             attention_mask = attention_mask,
             causal_mask = causal_mask,
             sliding_window = sliding_window,
@@ -281,7 +287,7 @@ def Gemma2DecoderLayer_fast_forward(
         out_weight = torch.empty(
             self.input_layernorm.weight.shape,
             dtype = torch.float32,
-            device = f"{DEVICE_TYPE_TORCH}:0",
+            device = hidden_states.device,
         )
 
         residual = hidden_states
@@ -406,10 +412,8 @@ def Gemma2Attention_fast_forward_inference(
             device = device,
         )
 
-        # Gemma 9b should use 256, not hidden_size // num_attention_heads (224); 27b uses the derived value,
-        # so default to the config. See google/gemma_pytorch commit 03e6575.
+        # Gemma 9b uses query_pre_attn_scalar 256, not hidden_size // heads (224).
         self.scalar = 1.0 / math_sqrt(self.config.query_pre_attn_scalar)
-        # self.scalar = 1.0 / math_sqrt(self.config.hidden_size // self.config.num_attention_heads)
         self.half_head_dim = head_dim // 2
         self.t = self.config.attn_logit_softcapping
         self.reciprocal_t = 1.0 / self.config.attn_logit_softcapping
@@ -493,15 +497,13 @@ def Gemma2Attention_fast_forward_inference(
 
     _, _, cached_len, _ = Knn.shape
 
-    # Gemma2 uses manual matmul for all batch sizes since SDPA lacks softcapping (tanh logit scaling);
-    # if PyTorch adds a softcap param, consider SDPA for bsz > 1 to match llama/qwen3.
+    # Manual matmul: SDPA has no softcapping.
     Qn *= self.scalar
     # (Q * scalar) @ K beats (Q @ K) * scalar for stopping overflows; see ggerganov/llama.cpp#7805 (comment 2153349963).
     # Grouped query attention: the KV heads are read in place, not repeated per query head.
     A = _gqa_decode_scores(Qn, Knn, self.attention[:, :, :, :cached_len])
 
-    # Softcapping must happen BEFORE the mask is applied; see google-deepmind/gemma _modules.py and
-    # transformers gemma2 eager_attention_forward.
+    # Softcapping must happen BEFORE the mask is applied.
     A *= self.reciprocal_t
     A.tanh_()
     A *= self.t
@@ -532,7 +534,9 @@ def Gemma2Model_fast_forward_inference(
     norm_weight = self.model.layers[0].input_layernorm.weight
     out_weights = _LazyDeviceScratch(
         DEVICE_COUNT,
-        lambda device: torch.empty_like(norm_weight, dtype = torch.float32, device = device),
+        # Shape only: under FSDP2 block streaming this is still a DTensor; empty_like would copy that.
+        lambda device: torch.empty(norm_weight.shape, dtype = torch.float32, device = device),
+        self.model.layers,
     )
     input_ids = input_ids[:, : self.max_seq_length]
     hidden_states = self.model.embed_tokens(input_ids)
@@ -583,9 +587,11 @@ def Gemma2Model_fast_forward_inference(
     )
     next_decoder_cache = []
     block_swap = getattr(self.model.layers, "_unsloth_block_swap", None)
+    refresh_moved_layer_devices(self.model.layers, block_swap)
     for idx, decoder_layer in enumerate(self.model.layers):
         if block_swap is not None:
             block_swap.enter(idx)
+        onloaded = onload_offloaded(decoder_layer)
         # For pipeline parallelism every tensor must be on the same device; this movement happens once per GPU in PP.
         layer_device, device_index = per_layer_device(decoder_layer)
         hidden_states, position_ids = move_to_device(layer_device, hidden_states, position_ids)
@@ -635,6 +641,7 @@ def Gemma2Model_fast_forward_inference(
         )
         hidden_states += residual
 
+        release_offloaded(onloaded)
         if block_swap is not None:
             block_swap.leave(idx)
         next_decoder_cache.append(present_key_value)
@@ -671,8 +678,7 @@ class FastGemma2Model(FastLlamaModel):
         PeftModelForCausalLM.forward = PeftModel_fast_forward
         fix_prepare_inputs_for_generation(Gemma2ForCausalLM)
 
-        # Static KV Cache landed in 4.38.0 and made training much slower (#168,
-        # huggingface/transformers#27931), so the old rotary embeddings are retained.
+        # Static KV cache (4.38.0) made training slower, so the old rotary embeddings are kept.
         import transformers.models.gemma2.modeling_gemma2
 
         transformers.models.gemma2.modeling_gemma2.Gemma2RotaryEmbedding = GemmaFixedRotaryEmbedding
@@ -685,7 +691,9 @@ class FastGemma2Model(FastLlamaModel):
         correct_dtype = None,
     ):
         # Gemma does not downcast RoPE.
-        model, tokenizer = patch_model_and_tokenizer(
+        from .fsdp2_load import patch_loaded_model
+
+        model, tokenizer = patch_loaded_model(
             model, tokenizer, downcast_rope = False, correct_dtype = correct_dtype
         )
 
@@ -701,14 +709,9 @@ class FastGemma2Model(FastLlamaModel):
 
         for name, module in model.named_modules():
             if isinstance(module, Gemma2RMSNorm):
-                # Must be in float32 (keras-nlp gemma/rms_normalization.py#L36); the +1 is left to the Triton kernel
-                # itself.
+                # Must be float32; the Triton kernel applies the +1 itself.
                 if not hasattr(module, "variance_epsilon"):
                     module.variance_epsilon = module.eps  # Gemma doesn't use variance_epsilon
 
-        import gc
-
-        for _ in range(3):
-            gc.collect()
-            clean_gpu_cache()
+        collect_garbage(after = clean_gpu_cache)
         return model, tokenizer

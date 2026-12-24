@@ -8,7 +8,6 @@ import types
 
 import pytest
 
-# Keep this test runnable where optional logging deps are not installed.
 if "structlog" not in sys.modules:
 
     class _DummyLogger:
@@ -24,15 +23,28 @@ import routes.models as models_route
 import utils.models.model_config as model_config_module
 
 
-def test_get_model_config_resolves_cached_case_before_model_checks(monkeypatch):
+@pytest.mark.parametrize(
+    "quantization,expected_4bit",
+    [({}, False), ({"quant_method": "bitsandbytes", "load_in_4bit": True}, True)],
+)
+def test_get_model_config_resolves_cached_case_before_model_checks(
+    quantization, expected_4bit, monkeypatch
+):
+    import utils.transformers_version as transformers_version
+
     calls: dict[str, str] = {}
+    defaults_lookups: list[str] = []
+
+    def _record_config_json(model_name, hf_token = None):
+        calls["config_json"] = model_name
+        return {"quantization_config": quantization}
 
     class _DummyModelConfig:
         is_lora = False
         base_model = None
 
     def _record_load(model_name):
-        calls["load_model_defaults"] = model_name
+        defaults_lookups.append(model_name)
         return {}
 
     def _record_vision(
@@ -80,6 +92,7 @@ def test_get_model_config_resolves_cached_case_before_model_checks(monkeypatch):
     )
     monkeypatch.setattr(models_route, "_get_max_position_embeddings", lambda _: 4096)
     monkeypatch.setattr(models_route, "_get_model_size_bytes", _record_remote_size)
+    monkeypatch.setattr(transformers_version, "_load_config_json", _record_config_json)
 
     result = asyncio.run(
         models_route.get_model_config(
@@ -90,28 +103,40 @@ def test_get_model_config_resolves_cached_case_before_model_checks(monkeypatch):
     )
 
     assert result.model_name == "Org/Model"
-    assert calls["load_model_defaults"] == "Org/Model"
+    # The route also reads the "default" recipe to tell a fallback apart.
+    assert defaults_lookups[0] == "Org/Model"
+    assert set(defaults_lookups) <= {"Org/Model", "default"}
     assert calls["is_vision_model"] == "Org/Model"
     assert calls["is_embedding_model"] == "Org/Model"
     assert calls["detect_audio_type"] == "Org/Model"
     assert calls["from_identifier"] == "Org/Model"
     assert calls["model_size"] == "Org/Model"
+    assert calls["config_json"] == "Org/Model"
     assert result.model_size_bytes == 123
+    assert result.bnb_4bit is expected_4bit
 
 
 @pytest.mark.parametrize(
-    "tokenizer_relative_path",
-    ["tokenizer_config.json", "LLM/tokenizer_config.json"],
+    "tokenizer_relative_path,quantization,expected_4bit",
+    [
+        ("tokenizer_config.json", {}, False),
+        ("LLM/tokenizer_config.json", {"quant_method": "bitsandbytes", "load_in_4bit": True}, True),
+        ("tokenizer_config.json", {"quant_method": "bitsandbytes", "_load_in_8bit": True}, False),
+        ("tokenizer_config.json", {"quant_method": "gptq", "bits": 4}, False),
+    ],
 )
 def test_get_model_config_inspects_selected_cache_snapshot(
-    tokenizer_relative_path, tmp_path, monkeypatch
+    tokenizer_relative_path, quantization, expected_4bit, tmp_path, monkeypatch
 ):
     calls: dict[str, object] = {}
+    defaults_lookups: list[str] = []
     cache_root = tmp_path / "hub"
     repo_root = cache_root / "models--org--model"
     snapshot_path = repo_root / "snapshots" / "selected"
     snapshot_path.mkdir(parents = True)
-    (snapshot_path / "config.json").write_text("{}", encoding = "utf-8")
+    (snapshot_path / "config.json").write_text(
+        json.dumps({"quantization_config": quantization}), encoding = "utf-8"
+    )
     tokenizer_path = snapshot_path / tokenizer_relative_path
     tokenizer_path.parent.mkdir(parents = True, exist_ok = True)
     tokenizer_path.write_text(
@@ -166,7 +191,7 @@ def test_get_model_config_inspects_selected_cache_snapshot(
         )
 
     def _record_load(model_name):
-        calls["load_model_defaults"] = model_name
+        defaults_lookups.append(model_name)
         return {}
 
     def _record_vision(
@@ -230,7 +255,8 @@ def test_get_model_config_inspects_selected_cache_snapshot(
     )
 
     assert result.model_name == "org/model"
-    assert calls["load_model_defaults"] == "org/model"
+    assert defaults_lookups[0] == "org/model"
+    assert set(defaults_lookups) <= {"org/model", "default"}
     assert calls["snapshot"] == (
         str(repo_root),
         "model",
@@ -243,6 +269,7 @@ def test_get_model_config_inspects_selected_cache_snapshot(
     assert result.is_audio is True
     assert result.audio_type == "bicodec"
     assert result.model_size_bytes == expected_model_size
+    assert result.bnb_4bit is expected_4bit
 
 
 @pytest.mark.parametrize("path_kind", ["missing", "mismatched"])
@@ -281,8 +308,7 @@ def test_get_model_config_rejects_invalid_selected_cache_path(path_kind, tmp_pat
 
 
 def test_repo_in_any_hf_cache_matches_case_variant_in_legacy_cache(tmp_path, monkeypatch):
-    # A case-variant in a legacy/default cache must read as present: case resolution only covers the
-    # active cache, but discard deletes case-insensitively, so detection must too.
+    # Discard deletes case-insensitively across caches, so detection must too.
     import utils.paths as paths_pkg
     import hub.utils.paths as hub_paths
 
@@ -291,10 +317,8 @@ def test_repo_in_any_hf_cache_matches_case_variant_in_legacy_cache(tmp_path, mon
     default = tmp_path / "default"
     for d in (active, legacy, default):
         d.mkdir()
-    # Differently-cased entry in the legacy cache only.
     (legacy / "models--Unsloth--Foo").mkdir()
 
-    # No active-cache variant; case resolution is a no-op here.
     monkeypatch.setattr(paths_pkg, "resolve_cached_repo_id_case", lambda name: name)
     monkeypatch.setattr(hub_paths, "legacy_hf_cache_dir", lambda: legacy)
     monkeypatch.setattr(hub_paths, "hf_default_cache_dir", lambda: default)
@@ -304,5 +328,4 @@ def test_repo_in_any_hf_cache_matches_case_variant_in_legacy_cache(tmp_path, mon
     )
 
     assert models_route._repo_in_any_hf_cache("unsloth/foo") is True
-    # Absent from every cache -> reported absent.
     assert models_route._repo_in_any_hf_cache("unsloth/not-cached") is False

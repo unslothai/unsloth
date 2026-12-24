@@ -12,6 +12,8 @@ import type {
 } from "../src/features/rag/types/rag.ts";
 import type { RagDocumentScope } from "../src/features/rag/components/use-rag-documents.ts";
 
+globalThis.window ??= new EventTarget() as unknown as Window & typeof globalThis;
+
 type ScopeOverride =
   | RagDocumentScope
   | Promise<RagDocumentScope | null>
@@ -35,7 +37,6 @@ function deferred<T>() {
 }
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** Drive renders of the shipped hook with controlled network responses. */
 function harness(
   options: {
     filename?: string;
@@ -45,6 +46,8 @@ function harness(
     /** This many uploads are refused before one goes through. */
     failUploads?: number;
     failDeletes?: boolean;
+    scope?: RagDocumentScope;
+    api?: Record<string, unknown>;
   } = {},
 ) {
   let refusals = options.failUploads ?? 0;
@@ -60,7 +63,10 @@ function harness(
     filename: options.filename ?? "report.pdf",
   };
   const lister = options.list ?? (async () => []);
-  let scope: RagDocumentScope | null = { type: "thread", threadId: "thread" };
+  let scope: RagDocumentScope | null = options.scope ?? {
+    type: "thread",
+    threadId: "thread",
+  };
   const react = {
     useRef(value: unknown) {
       const index = cursor++;
@@ -144,6 +150,7 @@ function harness(
         getJob:
           options.getJob ??
           (async () => ({ status: "completed", numChunks: 10 })),
+        ...options.api,
       },
     },
   );
@@ -407,7 +414,6 @@ test("an upload begun without a scope stops at the chat the user left", async ()
     const materialized = deferred<RagDocumentScope>();
     const pending = hook.upload([report()], async () => materialized.promise);
     await flush();
-    // The user picks an existing chat while the new one is still materializing.
     app.setScope({ type: "thread", threadId: "other" });
     hook = app.render();
     await flush();
@@ -453,8 +459,7 @@ test("a new chat's id committed after its upload finished keeps tracking the job
     app.setScope(null);
     let hook = app.render();
     await flush();
-    // The chat materializes, and React is late to commit its id: the POST has
-    // returned and tracking started before the scope change reaches the hook.
+    // React commits the id late: the POST has returned before the scope change reaches the hook.
     await hook.upload([report()], async () => ({
       type: "thread",
       threadId: "thread",
@@ -505,7 +510,6 @@ test("leaving a new chat for another one after its upload finished drops the job
     }));
     await flush();
     assert.equal(signal?.aborted, false, "the job was never tracked");
-    // Before the new chat's id commits, the user opens a different chat.
     app.setScope({ type: "thread", threadId: "other" });
     hook = app.render();
     await flush();
@@ -544,8 +548,7 @@ test("a scope passed to an unscoped hook keeps its job when that scope commits l
     app.setScope(null);
     let hook = app.render();
     await flush();
-    // The composer hands its scope over directly, since the hook's own is still null on the
-    // render that starts the upload.
+    // The hook's own scope is still null on the render that starts the upload.
     await hook.upload([report()], { type: "thread", threadId: "thread" });
     await flush();
     assert.equal(signal?.aborted, false, "the job was never tracked");
@@ -563,5 +566,94 @@ test("a scope passed to an unscoped hook keeps its job when that scope commits l
     assert.deepEqual(app.errors, []);
   } finally {
     app.dispose();
+  }
+});
+
+function knowledgeBase(list: () => Promise<RagDocument[]>) {
+  const counts = new Map<string, number>();
+  const upload = deferred<{ documentId: string; jobId: string; filename: string }>();
+  const api = {
+    KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT: "kb-uploads",
+    knowledgeBaseUploadCount: (kbId: string) => counts.get(kbId) ?? 0,
+    noteKnowledgeBaseUpload(kbId: string, delta: number) {
+      counts.set(kbId, (counts.get(kbId) ?? 0) + delta);
+      window.dispatchEvent(new CustomEvent("kb-uploads", { detail: { kbId } }));
+    },
+    uploadKnowledgeBaseDocument: () => upload.promise,
+  };
+  const watch = (kbId: string) =>
+    harness({ scope: { type: "kb", kbId }, list, api });
+  return {
+    watch,
+    finishUpload: () =>
+      upload.resolve({ documentId: "doc", jobId: "job", filename: "report.pdf" }),
+  };
+}
+
+const kbRow = (status: RagDocument["status"]) =>
+  [{ id: "doc", filename: "report.pdf", status }] as RagDocument[];
+
+test("a knowledge base upload holds every composer on that KB until its row is listed", async () => {
+  let list = deferred<RagDocument[]>();
+  const kb = knowledgeBase(() => list.promise);
+  const manager = kb.watch("kb-x");
+  const chat = kb.watch("kb-x");
+  const other = kb.watch("kb-y");
+  try {
+    for (const app of [manager, chat, other]) app.render();
+    list.resolve([]);
+    await flush();
+    assert.equal(chat.render().hasIndexing, false);
+
+    list = deferred();
+    const upload = manager.render().upload([report()]);
+    await flush();
+    assert.equal(chat.render().hasIndexing, true, "no row yet");
+    kb.finishUpload();
+    await upload;
+    await flush();
+    assert.equal(chat.render().hasIndexing, true, "the list has not caught up");
+    assert.equal(other.render().hasIndexing, false);
+
+    list.resolve(kbRow("running"));
+    await flush();
+    assert.equal(chat.render().hasIndexing, true, "still indexing");
+    list = deferred();
+    list.resolve(kbRow("completed"));
+    await chat.render().refresh({ quiet: true });
+    assert.equal(chat.render().hasIndexing, false);
+  } finally {
+    for (const app of [manager, chat, other]) app.dispose();
+  }
+});
+
+test("a knowledge base list that keeps failing after an upload stops holding the send", async (t) => {
+  let fail = false;
+  const kb = knowledgeBase(async () => {
+    if (fail) throw new Error("backend unreachable");
+    return [];
+  });
+  const manager = kb.watch("kb-x");
+  const chat = kb.watch("kb-x");
+  try {
+    manager.render();
+    chat.render();
+    await flush();
+    const upload = manager.render().upload([report()]);
+    await flush();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    fail = true;
+    kb.finishUpload();
+    await upload;
+    await flush();
+    assert.equal(chat.render().hasIndexing, true);
+    for (let round = 0; round < 10; round += 1) {
+      for (let i = 0; i < 5; i += 1) await flush();
+      t.mock.timers.runAll();
+    }
+    assert.equal(chat.render().hasIndexing, false);
+  } finally {
+    manager.dispose();
+    chat.dispose();
   }
 });

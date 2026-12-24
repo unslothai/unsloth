@@ -13,6 +13,7 @@ import {
   isRewindCommand,
   rewindPickerEntries,
   userMessageIdRequestField,
+  userPromptPreview,
 } from "../src/features/chat/utils/rewind.ts";
 
 test("only the bare /rewind command matches", () => {
@@ -70,6 +71,17 @@ test("the picker lists prompts newest first on one line", () => {
   assert.equal(long[0].text, "x".repeat(200));
 });
 
+test("a cut preview never ends in half an emoji", () => {
+  assert.equal(
+    userPromptPreview(`${"x".repeat(78)}😀 tail`),
+    `${"x".repeat(78)}…`,
+  );
+  assert.equal(
+    userPromptPreview(`${"x".repeat(77)}😀 tail`),
+    `${"x".repeat(77)}😀…`,
+  );
+});
+
 test("files are offered by default only when the turns changed files", () => {
   assert.equal(defaultRewindMode(true), "both");
   assert.equal(defaultRewindMode(false), "conversation");
@@ -115,7 +127,7 @@ test("the composer opens the rewind picker instead of sending /rewind", () => {
   assert.ok(intercept < submit.indexOf("interceptSend(event)"));
   assert.match(
     thread,
-    /<RewindMessageButton \/>\s*<ForkCountBadge \/>\s*<ForkMessageButton \/>/,
+    /<RewindMessageButton \/>\s*<ForkCountBadge \/>/,
   );
 });
 

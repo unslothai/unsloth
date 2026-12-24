@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import errno
 import fnmatch
 import glob
 import os
@@ -22,7 +23,7 @@ from functools import lru_cache
 
 from loggers import get_logger
 
-from . import sandbox_landlock, sandbox_seccomp
+from . import sandbox_egress, sandbox_landlock, sandbox_seccomp
 from .os_sandbox import (
     CACHE_SCAN_SECONDS,
     PROFILE_VERSION,
@@ -36,6 +37,8 @@ from .os_sandbox import (
     editable_source_roots,
     scan_workdir_for_host_channels,
     model_library_roots,
+    session_package_paths,
+    session_script_dirs,
     studio_state_roots,
 )
 
@@ -134,18 +137,39 @@ def _executable_refusal(resolved: str, owners: tuple[int, ...]) -> str | None:
     return None
 
 
+def _has_access_acl(path: str) -> bool:
+    """With an access ACL the group mode bits are its mask, so a named user may be the writer."""
+    try:
+        return "system.posix_acl_access" in os.listxattr(path, follow_symlinks = False)
+    except OSError as exc:
+        if exc.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
+            return False
+        raise
+
+
 def _ancestor_refusal(resolved: str) -> str | None:
     """Why a directory above `resolved` would let a non-root user replace it, or None."""
     parent = os.path.dirname(resolved)
+    in_root_group = 0 in os.getresgid() or 0 in os.getgroups()
     try:
         while True:
             directory = os.stat(parent, follow_symlinks = False)
+            mode = directory.st_mode
             # Sticky (/nix/store is root:nixbld 1775): other writers cannot rename or delete root's entries.
-            shared = directory.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            # Group root write alone (/usr 0775 root:root) is safe while Studio is outside group root.
             if (
-                not stat.S_ISDIR(directory.st_mode)
+                not stat.S_ISDIR(mode)
                 or directory.st_uid != 0
-                or (shared and not directory.st_mode & stat.S_ISVTX)
+                or (
+                    mode & (stat.S_IWGRP | stat.S_IWOTH)
+                    and not mode & stat.S_ISVTX
+                    and (
+                        mode & stat.S_IWOTH
+                        or directory.st_gid != 0
+                        or in_root_group
+                        or _has_access_acl(parent)
+                    )
+                )
             ):
                 return f"its directory is replaceable: {parent}"
             ancestor = os.path.dirname(parent)
@@ -183,7 +207,7 @@ def _trusted_bwrap_path() -> str:
         return resolved
     if overflow is not None and _executable_refusal(resolved, vouched) is None:
         raise BwrapUntrustedError(
-            "Studio runs in a user namespace (an AppImage or nixpkgs FHS wrapper, Flatpak or a "
+            "Unsloth runs in a user namespace (an AppImage or nixpkgs FHS wrapper, Flatpak or a "
             f"rootless container) where Unsloth cannot confirm that {resolved} is system-owned "
             f"({detail}). If it is the system bubblewrap, set {BWRAP_PATH_ENV}={candidate}",
             hidden_root = True,
@@ -244,8 +268,9 @@ _NETWORK_FILES = (
 )
 # Bound at the jail's own HOME with HF_HOME pinned to match.
 _MODEL_CACHE_RELPATH = os.path.join(".cache", "huggingface")
-# Excludes $HF_HOME/token and executable modules; the writable hub is a deliberate tradeoff (#5603).
-_MODEL_CACHE_SUBDIRS = ("hub", "datasets", "xet", "assets")
+# Excludes $HF_HOME/token and executable modules; the writable hub is a tradeoff (#5603); datasets/
+# is out since Studio mmaps Arrow files and tool-rewritten offsets would be read past them.
+_MODEL_CACHE_SUBDIRS = ("hub", "xet", "assets")
 # NixOS keeps glibc here, so a store interpreter cannot link without it.
 _NIX_STORE = "/nix/store"
 # The NixOS system PATH (and nix-ld's loader) resolve through this link into the store.
@@ -363,7 +388,7 @@ def _without_studio_state(roots: tuple[str, ...], depth: int = 4) -> tuple[str, 
         if depth <= 0:
             # Fails CLOSED: restoring an ancestor of the state directory would hand over auth/auth.db.
             logger.warning(
-                "Not binding %s read-only: Studio's own state is nested too "
+                "Not binding %s read-only: Unsloth's own state is nested too "
                 "deeply inside it to exclude",
                 root,
             )
@@ -538,6 +563,41 @@ def empty_proc_layout(bwrap: str | None = None) -> bool:
 def forget_proc_layout() -> None:
     _fresh_proc_answer.cache_clear()
     _inconclusive_until.clear()
+    _private_network_answers.clear()
+
+
+_EGRESS_INNER = "/run/unsloth-egress"
+_EGRESS_PORT = 3128
+_private_network_answers: "dict[tuple, bool]" = {}
+
+
+def _private_network_works(bwrap: str, empty_proc: bool) -> bool:
+    key = (_bwrap_file_identity(bwrap), empty_proc)
+    if key not in _private_network_answers:
+        if not _bwrap_supports(bwrap, "--unshare-net"):
+            return False
+        proc = ("--tmpfs", "/proc") if empty_proc else ("--proc", "/proc")
+        done = _preflight(bwrap, ("--unshare-net", *proc))
+        if done is None:
+            return False
+        _private_network_answers[key] = done.returncode == 0
+    return _private_network_answers[key]
+
+
+def _start_egress(bwrap: str, empty_proc: bool) -> "tuple[str, sandbox_egress.EgressProxy] | None":
+    """None leaves the launch unproxied, which tools.py refuses for the calls that asked."""
+    if not _private_network_works(bwrap, empty_proc):
+        return None
+    # /tmp keeps the socket path under the AF_UNIX length limit.
+    directory = tempfile.mkdtemp(prefix = "us-egress-", dir = "/tmp" if os.path.isdir("/tmp") else None)
+    try:
+        shutil.copyfile(sandbox_egress.RELAY_SCRIPT, os.path.join(directory, "relay.py"))
+        sandbox_egress.write_empty_rc_files(directory)
+        return directory, sandbox_egress.EgressProxy(os.path.join(directory, "proxy.sock"))
+    except Exception:
+        logger.warning("Could not start the sandbox egress proxy", exc_info = True)
+        shutil.rmtree(directory, ignore_errors = True)
+        return None
 
 
 def profile_id() -> str:
@@ -593,7 +653,7 @@ def _runtime_paths_under(workdir: str) -> tuple[str, ...]:
             if candidate is sys.executable:
                 # Refuse: protecting this alias would expose its external target.
                 raise WorkdirUnsafeError(
-                    f"the session workdir holds a link to the Python that runs Studio: {written}"
+                    f"the session workdir holds a link to the Python that runs Unsloth: {written}"
                 )
             continue
         for path in (written, resolved):
@@ -652,7 +712,8 @@ def _runtime_read_paths(
         candidates.extend(os.path.join(prefix, "lib", multiarch) for prefix in prefixes)
 
     selected: list[str] = []
-    for candidate in candidates:
+    # sys.prefix == sys.exec_prefix in most venvs.
+    for candidate in dict.fromkeys(candidates):
         if not candidate or not os.path.isabs(candidate):
             continue
         # Check the candidate as WRITTEN, against both workdir spellings, or a symlinked venv/lib exposes its target.
@@ -707,13 +768,13 @@ def _tmpdir(plan: ToolLaunchPlan, workdir: str) -> str:
 def _pythonpath(plan: ToolLaunchPlan, packages: str) -> str:
     """Appended, never prepended: a package must not shadow tools.py's sandbox_site shim."""
     inherited = plan.env.get("PYTHONPATH") or ""
-    return os.pathsep.join(part for part in (inherited, packages) if part)
+    return os.pathsep.join(part for part in (inherited, *session_package_paths(packages)) if part)
 
 
 def _path(plan: ToolLaunchPlan, packages: str) -> str:
     """Caller's PATH plus the writable package ``bin`` LAST, so a planted binary cannot shadow a safe command."""
     inherited = plan.env.get("PATH") or ""
-    return os.pathsep.join(part for part in (inherited, os.path.join(packages, "bin")) if part)
+    return os.pathsep.join(part for part in (inherited, *session_script_dirs(packages)) if part)
 
 
 # Bounded wait on a thread: NFS/FUSE can block isdir/scandir; an uninspected cache is not shared.
@@ -737,9 +798,7 @@ def _inspect_cache_component(
 CACHE_MISSING = "does not exist"
 CACHE_STILL_CHECKING = "is still being checked; it will be shared once the check finishes"
 
-# Retain timed-out workers until they finish, preventing a thread leak on a wedged path.
-# path -> (worker, its answer list, give-up time): a later launch joins the same check instead of giving up,
-# but only until the give-up time, so a wedged mount costs two waits in total, not one per launch.
+# Kept until finished to avoid thread leaks; later launches join one only until give-up.
 _cache_scan_pending: "dict[str, tuple[threading.Thread, list, float]]" = {}
 # Request threads must reserve and remove workers atomically.
 _cache_scan_lock = threading.Lock()
@@ -798,7 +857,7 @@ def _cache_hazard_within_deadline(name: str, path: str) -> "str | None":
 
 def _cache_hazard_memoized(name: str, path: str) -> "str | None":
     if not os.path.lexists(path):
-        # A fresh HF home has no datasets/ or assets/ yet; create it so the sandbox shares it too.
+        # A fresh HF home has no assets/ yet; create it so the sandbox shares it too.
         try:
             os.makedirs(path, exist_ok = True)
         except OSError as exc:
@@ -843,11 +902,17 @@ def _model_cache_binds(workdir: str) -> dict[str, str]:
     """Inner cache subdirectory -> host directory, per component (HF_HUB_CACHE=/mnt/models is NOT /mnt/models/hub)."""
     binds: dict[str, str] = {}
     try:
-        from utils.hf_cache_settings import get_hf_cache_paths
+        from utils.hf_cache_settings import effective_cache_home, get_hf_cache_paths
 
         paths = get_hf_cache_paths()
-        home = os.path.abspath(str(paths.cache_home))
-        resolved = {"hub": str(paths.hub_cache), "xet": str(paths.xet_cache)}
+        # assets lives under the real HF home, not the display home (which can be the hub itself).
+        home = os.path.abspath(str(effective_cache_home()))
+        resolved = {
+            "hub": str(paths.hub_cache),
+            "xet": str(paths.xet_cache),
+            # Portable installs point this at their own root while HF_HOME stays the default.
+            "assets": os.path.expanduser(os.environ.get("HF_ASSETS_CACHE", "").strip()),
+        }
     except Exception:  # noqa: BLE001 - a launch never fails over a cache lookup
         logger.debug("could not resolve the configured Hugging Face cache", exc_info = True)
         user_home = os.path.expanduser("~")
@@ -872,7 +937,7 @@ def _model_cache_binds(workdir: str) -> dict[str, str]:
         if _holds_studio_state(path):
             logger.warning(
                 "Not sharing the %s cache into the sandbox: it is at or above "
-                "Studio's own state directory",
+                "Unsloth's own state directory",
                 name,
             )
             continue
@@ -920,6 +985,28 @@ def _make_cache_mountpoints(workdir: str, names: tuple[str, ...]) -> None:
                 pass
 
 
+def _approved_grants(plan: ToolLaunchPlan, workdir: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Host paths the user approved for this launch, rechecked now: a path that moved or vanished is dropped."""
+    reads: list[str] = []
+    writes: list[str] = []
+    for paths, out in ((plan.approved_write_paths, writes), (plan.approved_read_paths, reads)):
+        for path in paths:
+            if (
+                not isinstance(path, str)
+                or not os.path.isabs(path)
+                or os.path.realpath(path) != path
+                or not os.path.exists(path)
+                or path == "/"
+            ):
+                logger.debug("approved path dropped at launch: %r", path)
+                continue
+            if _within(path, workdir):
+                continue
+            if path not in writes and path not in out:
+                out.append(path)
+    return tuple(reads), tuple(writes)
+
+
 def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     bwrap = _trusted_bwrap_path()
     if not plan.argv:
@@ -951,6 +1038,12 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     # A runtime under /tmp has to be restored after the tmpfs replaces it.
     tmp_runtime_paths = tuple(path for path in runtime_paths if _within(path, "/tmp"))
     workdir_runtime_paths = _runtime_paths_under(workdir)
+    approved_reads, approved_writes = _approved_grants(plan, workdir)
+    tmp_approved = tuple(
+        path
+        for path in (*approved_reads, *approved_writes)
+        if _within(path, "/tmp") or _within(path, "/dev/shm")
+    )
 
     # --disable-userns writes /proc/sys/user/max_user_namespaces inside, which an empty /proc lacks:
     # there the seccomp filter refuses nested user namespaces instead, as on bwrap 0.6.1.
@@ -966,7 +1059,9 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     except Exception:
         seccomp.close()
         raise
+    egress = None
     try:
+        egress = _start_egress(bwrap, empty_proc) if plan.egress_proxy else None
         argv: list[str] = [
             bwrap,
             "--die-with-parent",
@@ -977,13 +1072,20 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             "--unshare-ipc",
             "--unshare-uts",
             "--unshare-cgroup",
+            # Proxied calls get loopback only: the relay below is their one way out.
+            *(("--unshare-net",) if egress else ()),
             # bwrap 0.6.1 lacks this; the seccomp filter refuses nested user namespaces there.
             *(("--disable-userns",) if disable_userns else ()),
             "--cap-drop",
             "ALL",
             "--seccomp",
             str(seccomp.fileno()),
-            *(("--tmpfs", "/proc") if empty_proc else ("--proc", "/proc")),
+            # A root-run Studio leaves the tool at uid 0: host sysctls stay read-only. The empty layout keeps /proc empty.
+            *(
+                ("--tmpfs", "/proc")
+                if empty_proc
+                else ("--proc", "/proc", "--ro-bind-try", "/proc/sys", "/proc/sys")
+            ),
             "--dev",
             "/dev",
             "--dir",
@@ -996,8 +1098,13 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         for root in system_roots:
             argv += ["--ro-bind-try", root, root]
         # -try: a missing model folder must not fail the launch.
+        # A root under /tmp or /dev/shm is bound after their tmpfs, which would otherwise hide it.
+        tmp_silent_roots = tuple(
+            root for root in silent_roots if _within(root, "/tmp") or _within(root, "/dev/shm")
+        )
         for root in silent_roots:
-            argv += ["--ro-bind-try", root, root]
+            if root not in tmp_silent_roots:
+                argv += ["--ro-bind-try", root, root]
         trusted = tuple(p for p in _ETC_FILES_IF_TRUSTED if _trusted_system_file(p))
         for path in (*_ETC_FILES, *_etc_java_binds(), *trusted, *_NETWORK_FILES):
             argv += ["--ro-bind-try", path, path]
@@ -1011,10 +1118,24 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         argv += ["--dir", workdir]
         if inner != workdir:
             argv += ["--dir", inner]
+        if egress:
+            argv += ["--ro-bind", egress[0], _EGRESS_INNER]
+        # Approved host paths: read-only binds also make the mount points while / is still writable.
+        for path in (*approved_reads, *approved_writes):
+            if path not in tmp_approved:
+                argv += ["--ro-bind-try", path, path]
         argv += ["--remount-ro", "/"]
         argv += ["--tmpfs", "/dev/shm", "--tmpfs", "/tmp"]
         for path in tmp_runtime_paths:
             argv += ["--ro-bind", path, path]
+        for root in tmp_silent_roots:
+            argv += ["--ro-bind-try", root, root]
+        # Before the workdir binds, so the runtime protections below still win.
+        for path in approved_reads:
+            if path in tmp_approved:
+                argv += ["--ro-bind-try", path, path]
+        for path in approved_writes:
+            argv += ["--bind-try", path, path]
         argv += ["--bind", workdir, inner]
         if inner != workdir:
             argv += ["--bind", workdir, workdir]
@@ -1032,24 +1153,43 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
                 argv += ["--bind-try", host_path, os.path.join(inner_cache, name)]
             argv += ["--setenv", "HF_HOME", inner_cache]
         packages = os.path.join(inner, SESSION_PACKAGES_RELPATH)
+        temp_dir = _tmpdir(plan, workdir)
+        if plan.private_temp_dir is not None:
+            argv += ["--setenv", "TEMP", temp_dir, "--setenv", "TMP", temp_dir]
         argv += [
             "--setenv",
             "HOME",
             inner,
             "--setenv",
             "TMPDIR",
-            _tmpdir(plan, workdir),
+            temp_dir,
             "--setenv",
-            "PIP_TARGET",
+            "PIP_PREFIX",
             packages,
+            "--setenv",
+            "PIP_IGNORE_INSTALLED",
+            "1",
             "--setenv",
             "PYTHONPATH",
             _pythonpath(plan, packages),
             "--setenv",
             "PATH",
             _path(plan, packages),
-            "--",
         ]
+        egress_url = f"http://127.0.0.1:{_EGRESS_PORT}" if egress else None
+        if egress_url:
+            for name, value in sandbox_egress.proxy_environment(egress_url, _EGRESS_INNER).items():
+                argv += ["--setenv", name, value]
+        argv += ["--"]
+        if egress:
+            argv += [
+                sys.executable,
+                "-I",
+                "-S",
+                f"{_EGRESS_INNER}/relay.py",
+                f"{_EGRESS_INNER}/proxy.sock",
+                str(_EGRESS_PORT),
+            ]
         argv += list(plan.argv)
 
         return PreparedSandboxLaunch(
@@ -1057,19 +1197,24 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             workdir = workdir,
             env = dict(plan.env),
             # --new-session covers the inner side only; tools.py's killpg still needs the outer setsid.
-            preexec_fn = sandbox_landlock.with_abstract_scope(plan.preexec_fn),
+            preexec_fn = sandbox_landlock.scoped_preexec(plan.preexec_fn),
             backend = BACKEND_NAME,
             pass_fds = (seccomp.fileno(),),
             owned_files = [seccomp],
-            cleanup_paths = [identity_dir],
+            cleanup_paths = [identity_dir, *((egress[0],) if egress else ())],
             timeout_seconds = plan.timeout_seconds,
             close_fds = plan.close_fds,
             terminate_descendants = plan.terminate_descendants,
+            cleanup_callbacks = [egress[1].close] if egress else [],
             launch_limitations = workdir_limitations,
+            egress_proxy = egress_url,
         )
     except Exception:
         seccomp.close()
         shutil.rmtree(identity_dir, ignore_errors = True)
+        if egress:
+            egress[1].close()
+            shutil.rmtree(egress[0], ignore_errors = True)
         raise
 
 

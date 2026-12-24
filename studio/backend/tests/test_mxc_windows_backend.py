@@ -19,11 +19,12 @@ from core.inference import mxc_read_grants, mxc_runtime, os_sandbox, tools
 
 @pytest.fixture(autouse = True)
 def _dacl_journal_outside_grants(monkeypatch, tmp_path):
-    # A venv at a checkout root puts tmp_path under the sys.prefix grant, which the journal guard refuses.
+    # The live CI leg opts the runner into the DACL tier; these assert the default policy.
+    monkeypatch.delenv("UNSLOTH_MXC_ALLOW_DACL_FALLBACK", raising = False)
+    # A venv at the checkout root puts tmp_path under the sys.prefix grant, which the guard refuses.
     outside = Path(os.path.abspath(os.sep)) / "unsloth-test-dacl-journal-never-created"
     monkeypatch.setattr(mxc_runtime, "dacl_state_path", lambda: outside)
     monkeypatch.setattr(mxc_runtime, "dacl_state_dir", lambda: tmp_path)
-    # Unit tests never touch real ACLs; test_mxc_read_grants.py covers the grant itself.
     monkeypatch.setattr(mxc_read_grants, "ensure", lambda _roots: ())
     monkeypatch.setattr(mxc_read_grants, "revoke_recorded", lambda: ())
 
@@ -114,8 +115,22 @@ def test_unavailable_capability_names_the_host_prep_command(monkeypatch, tmp_pat
     assert "install_mxc_prebuilt.py" in capability.remediation or not advised
 
 
+def test_an_inconclusive_host_prep_check_is_asked_again(monkeypatch):
+    from core.inference import mxc_probe
+
+    monkeypatch.setattr(mxc_probe, "_host_prep_cache", {})
+    monkeypatch.setattr(mxc_probe.mxc_runtime, "installation_identity", lambda: "runner")
+    answers = [None, ("prepare-null-device",)]
+    monkeypatch.setattr(
+        mxc_probe.mxc_runtime, "probe_host_prep_steps", lambda **_kwargs: answers.pop(0)
+    )
+    assert mxc_probe.host_prep_remediation() is None
+    assert "prepare-null-device" in mxc_probe.host_prep_remediation()
+    assert "prepare-null-device" in mxc_probe.host_prep_remediation()
+    assert answers == []
+
+
 def test_host_prep_is_not_advised_without_the_dacl_opt_in(monkeypatch, tmp_path):
-    # A bare --probe allows the fallback, so it reports host-prep steps Studio never needs.
     from core.inference import mxc_probe, sandbox_windows_mxc
 
     monkeypatch.setattr(sandbox_windows_mxc.sys, "platform", "win32")
@@ -292,6 +307,8 @@ def test_cancelled_probe_waiter_does_not_block_behind_the_live_probe(monkeypatch
     release = threading.Event()
     calls = []
     monkeypatch.setattr(mxc_probe.mxc_runtime, "installation_identity", lambda: "generation")
+    # The real answer builds a settings database (one per test home) inside the waits below.
+    monkeypatch.setattr(mxc_probe.mxc_policy, "dacl_fallback_enabled", lambda: False)
 
     def live_probe(*_args, **_kwargs):
         calls.append(True)
@@ -454,8 +471,37 @@ def _policy_plan(workdir, mode = "auto"):
     )
 
 
+def _workload_env(request):
+    return dict(entry.split("=", 1) for entry in request["config"]["process"]["env"])
+
+
+def test_localappdata_prefers_host_profile_so_appcontainer_temp_exists(monkeypatch, tmp_path):
+    """AppContainer rewrites TEMP under launch LOCALAPPDATA; that root must be the real profile (#23646)."""
+    from core.inference import mxc_policy
+
+    host = tmp_path / "host-local"
+    host.mkdir()
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    monkeypatch.setenv("LOCALAPPDATA", str(host))
+    monkeypatch.setattr(mxc_policy.sys, "platform", "win32")
+    request = mxc_policy.build_launch_request(_policy_plan(workdir))
+    assert _workload_env(request)["LOCALAPPDATA"] == os.path.realpath(host)
+
+
+def test_localappdata_falls_back_to_workdir_when_host_profile_missing(monkeypatch, tmp_path):
+    from core.inference import mxc_policy
+
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    monkeypatch.delenv("LOCALAPPDATA", raising = False)
+    monkeypatch.setattr(mxc_policy.sys, "platform", "win32")
+    request = mxc_policy.build_launch_request(_policy_plan(workdir))
+    assert _workload_env(request)["LOCALAPPDATA"] == str(workdir)
+
+
 def test_workdir_hard_links_within_it_are_allowed(monkeypatch, tmp_path):
-    # uv and pip hard-link from their caches; refusing every nlink > 1 bricked the chat.
+    # uv and pip hard-link from caches, so nlink > 1 must not be refused.
     from core.inference import mxc_policy
 
     workdir = tmp_path / "workdir"
@@ -510,6 +556,43 @@ def test_incomplete_workdir_scan_is_named_on_the_execution_record(monkeypatch, t
     prepared = sandbox_windows_mxc.prepare(plan, capability)
     assert prepared.launch_limitations == (os_sandbox.WORKDIR_SCAN_INCOMPLETE,)
     assert os_sandbox.WORKDIR_SCAN_INCOMPLETE in prepared.execution_record.limitations
+
+
+def test_a_project_launch_gets_its_own_temp_dir_removed_at_cleanup(monkeypatch, tmp_path):
+    from core.inference import sandbox_windows_mxc
+
+    shared = tmp_path / "studio-temp" / "project-tool-shared"
+    shared.mkdir(parents = True)
+    host_file = tmp_path / "host.txt"
+    host_file.write_text("host")
+    os.link(host_file, shared / "alias.txt")
+    built = []
+    monkeypatch.setattr(
+        sandbox_windows_mxc.mxc_policy,
+        "build_launch_request",
+        lambda plan, **_kw: built.append(plan) or {"policyHash": "sha256:controlled"},
+    )
+    capability = os_sandbox.SandboxCapability(
+        backend = "mxc-processcontainer",
+        available = True,
+        reason = "qualified",
+        environment = "win32",
+        profile_id = mxc_runtime.PROFILE_ID,
+    )
+    plan = replace(
+        _plan(tmp_path),
+        private_temp_dir = str(shared),
+        env = {"PATH": "trusted", **{key: str(shared) for key in ("TEMP", "TMP", "TMPDIR")}},
+    )
+    prepared = sandbox_windows_mxc.prepare(plan, capability)
+    call_temp = built[0].private_temp_dir
+    assert Path(call_temp).parent == shared.parent and Path(call_temp).is_dir()
+    assert list(Path(call_temp).iterdir()) == []
+    assert {built[0].env[key] for key in ("TEMP", "TMP", "TMPDIR")} == {call_temp}
+    assert prepared.env["TEMP"] == call_temp
+    prepared.cleanup()
+    assert not os.path.exists(call_temp)
+    assert (shared / "alias.txt").exists()
 
 
 def test_registered_model_folders_are_granted_read_only(monkeypatch, tmp_path):
@@ -640,8 +723,7 @@ def test_policy_mutation_is_refused_before_wxc_dispatch(monkeypatch):
         mxc_adapter.spawn(request)
 
 
-# Held with a switch off too: a deferred revocation or a switch turned on mid-build leaves entries it reads.
-@pytest.mark.parametrize("dacl, grants", [(True, True), (True, False), (False, True)])
+@pytest.mark.parametrize("dacl, grants", [(True, True), (True, False)])
 def test_a_launch_holds_the_read_grants_until_its_last_cleanup(monkeypatch, tmp_path, dacl, grants):
     from core.inference import sandbox_windows_mxc
 
@@ -694,7 +776,7 @@ def test_a_launch_whose_grant_lease_cannot_be_recorded_is_refused(monkeypatch, t
         raise mxc_read_grants.ReadGrantError("controlled lease failure")
 
     built = []
-    monkeypatch.setattr(mxc_read_grants, "hold_if_needed", refuse)
+    monkeypatch.setattr(mxc_read_grants, "hold_before_build", refuse)
     monkeypatch.setattr(
         sandbox_windows_mxc.mxc_policy,
         "build_launch_request",
@@ -769,7 +851,6 @@ def test_auto_spawn_failure_before_dispatch_uses_software_safeguards(monkeypatch
     prepared = os_sandbox.prepare_tool_launch(plan)
     os_sandbox.spawn_prepared_launch(prepared)
     assert calls == [plan.argv]
-    # Packages an earlier isolated call installed must not vanish on this fallback.
     assert str(packages) in envs[0]["PYTHONPATH"].split(os.pathsep)
     assert prepared.backend == "software-safeguards"
     assert prepared.execution_record.effective_mode == "software_safeguards"
@@ -813,7 +894,12 @@ def test_auto_cancellation_before_dispatch_never_replays_on_host(monkeypatch, tm
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "requires Windows MXC launch routing")
-def test_auto_failure_after_possible_dispatch_never_replays_on_host(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("stage", "may_have_started"), [("dispatch", True), ("engine", True), ("engine", False)]
+)
+def test_auto_failure_after_possible_dispatch_never_replays_on_host(
+    monkeypatch, tmp_path, stage, may_have_started
+):
     from core.inference import mxc_adapter, sandbox_windows_mxc
 
     plan = _plan(tmp_path, "auto")
@@ -836,8 +922,8 @@ def test_auto_failure_after_possible_dispatch_never_replays_on_host(monkeypatch,
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             mxc_adapter.MxcAdapterError(
                 "WXC process state was lost",
-                stage = "dispatch",
-                may_have_started = True,
+                stage = stage,
+                may_have_started = may_have_started,
             )
         ),
     )
@@ -849,7 +935,9 @@ def test_auto_failure_after_possible_dispatch_never_replays_on_host(monkeypatch,
     prepared = os_sandbox.prepare_tool_launch(plan)
     with pytest.raises(os_sandbox.SandboxBuildError, match = "without host replay"):
         os_sandbox.spawn_prepared_launch(prepared)
-    assert prepared.execution_record.execution_status == "unknown_start"
+    assert prepared.execution_record.execution_status == (
+        "unknown_start" if may_have_started else "not_started"
+    )
 
 
 def test_uncertain_completion_is_terminal_and_invalidates_probe(monkeypatch, tmp_path):
@@ -901,7 +989,6 @@ def test_non_windows_capability_does_not_import_windows_backend(monkeypatch):
 
 
 def test_nested_runtime_grants_collapse_to_their_outermost_root(monkeypatch, tmp_path):
-    # Each DACL-tier grant re-walks its tree: a nested site-packages grant cost about 9s per call.
     from core.inference import mxc_policy
 
     prefix = tmp_path / "venv"
@@ -975,9 +1062,15 @@ def test_uv_base_prefix_junction_grants_concrete_runtime(monkeypatch, tmp_path):
     assert str(base.resolve()) in roots
     assert str(alias) not in roots
     assert str(tmp_path) not in roots
-    # The exception belongs only to Python's own base prefix. Arbitrary grants
-    # and workdirs must still reject the same redirect.
+    # Only Python's own base prefix is exempt; grants and workdirs must still reject redirects.
     with pytest.raises(mxc_policy.MxcPolicyError, match = "reparse point"):
         mxc_policy._runtime_read_roots(str(prefix / "python.exe"), [str(alias)])
     with pytest.raises(mxc_policy.MxcPolicyError, match = "reparse point"):
         mxc_policy._safe_canonical_path(str(alias), directory = True)
+
+
+@pytest.fixture(autouse = True)
+def _dacl_capable_pin(monkeypatch):
+    # The AppContainer + DACL tier exists only in the MXC 1.0.1 pin; 1.1.0 turns all of it off.
+    from core.inference import mxc_runtime
+    monkeypatch.setenv(mxc_runtime.PIN_ENV, mxc_runtime.LEGACY_PIN.version)

@@ -1,18 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One ``audiocpp_server`` child process serving one audio.cpp model.
-
-Shared by the dictation sidecar (speech to text) and the audio worker (speech and
-music), which each own an instance. The server is bound to 127.0.0.1 on an
-ephemeral port and configured with exactly one model under a per-launch random id,
-so the readiness probe can tell our child from any other process that won the bind
-race: it must answer ``/health`` and list that id in ``/v1/models``.
-
-Binary discovery mirrors whisper.cpp's: ``AUDIOCPP_SERVER_PATH`` (the binary),
-``UNSLOTH_AUDIO_CPP_PATH`` (an install dir), the managed ``<UNSLOTH_HOME>/audio.cpp``
-tree ``install_audio_cpp_prebuilt.py`` writes, then PATH.
-"""
+"""One audiocpp_server child per model on 127.0.0.1 with a random per-launch id; ready only if
+/health answers and /v1/models lists that id (so a bind-race rival fails). Binary:
+AUDIOCPP_SERVER_PATH, UNSLOTH_AUDIO_CPP_PATH, <UNSLOTH_HOME>/audio.cpp (from
+install_audio_cpp_prebuilt.py), then PATH."""
 
 from __future__ import annotations
 
@@ -35,6 +27,7 @@ from core.inference.audio_cpp_models import AudioCppModel
 from core.inference.audio_cpp_failures import classify_audio_cpp_failure
 from core.inference.audio_errors import sanitize_runtime_tail
 from loggers import get_logger
+from utils import binary_scan
 from utils.prebuilt.child_env import isolate_home, scrub_env
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs
 from utils.process_lifetime import (
@@ -58,6 +51,8 @@ _ERROR_BODY_BYTES = 64 * 1024
 # CUDA graph replay wedges these transducers mid-request (server spins, never answers); graphs off fixes it.
 _NO_CUDA_GRAPH_FAMILIES = frozenset({"nemotron_asr", "parakeet_tdt"})
 _GPU_HOST_THREADS = 8
+# audiocpp_server defaults to 1 compute thread (#21973); past ~16 ggml's barriers cost more than they add.
+_CPU_MAX_THREADS = 16
 
 
 class AudioCppUnavailableError(RuntimeError):
@@ -210,14 +205,10 @@ _ESPEAK_DATA_NAMES = ("espeak-ng-data.bin", "espeak-ng-data.gguf", "espeak-ng-da
 
 
 def binary_has_espeak(binary: Optional[str]) -> bool:
-    """Whether this build can phonemize with eSpeak-ng: a static build ships its data beside the server.
-
-    Upstream bundles are built without it, so Kokoro, Piper, KittenTTS and Inflect cannot run on them.
-    """
+    """True when the build ships eSpeak-ng data beside the server; upstream bundles lack it, so Kokoro, Piper, KittenTTS and Inflect cannot run"""
     if not binary:
         return False
-    # The data itself, not the install record: an install whose data was removed or quarantined
-    # would pass preflight and fail only at launch.
+    # Check espeak data files, not the install record: removed data would pass preflight, fail at launch
     bin_dir = Path(binary).parent
     return any((bin_dir / name).exists() for name in _ESPEAK_DATA_NAMES)
 
@@ -333,20 +324,20 @@ def select_backend(binary: str, force_cpu: bool) -> str:
     return "cpu"
 
 
-_compiled_cache: dict[tuple[str, float], Optional[frozenset[str]]] = {}
+# Keyed on binary_scan.file_identity (realpath, device, inode, size, mtime_ns, ctime_ns): an update re-probes.
+_compiled_cache: dict[tuple, Optional[frozenset[str]]] = {}
 
 
 def compiled_backends(binary: str) -> Optional[frozenset[str]]:
     """Backends the binary reports in ``--version`` (``backends: cpu,cuda``), or None when it cannot say."""
-    try:
-        key = (str(Path(binary).resolve()), os.path.getmtime(binary))
-    except OSError:
+    key = binary_scan.file_identity(binary)
+    if key is None:
         return None
     if key in _compiled_cache:
         return _compiled_cache[key]
     found: Optional[frozenset[str]] = None
     try:
-        out = subprocess.run(
+        proc = subprocess.run(
             [binary, "--version"],
             capture_output = True,
             text = True,
@@ -355,16 +346,88 @@ def compiled_backends(binary: str) -> Optional[frozenset[str]]:
             timeout = 15,
             env = child_env(binary),
             check = False,
-        ).stdout
+        )
+        out = proc.stdout or ""
         for line in out.splitlines():
             name, _, value = line.partition(":")
             if name.strip().lower() == "backends":
                 found = frozenset(b.strip().lower() for b in value.split(",") if b.strip()) or None
                 break
     except (OSError, subprocess.SubprocessError):
-        found = None
+        return None  # a failed probe is retried, never kept
+    if proc.returncode != 0 and found is None:
+        return None
     _compiled_cache[key] = found
     return found
+
+
+# `--list-devices` rows; the index is what the server config's "device" selects (default 0).
+_VULKAN_DEVICE_ROW = re.compile(r'^Vulkan:(\d+)\s+"([^"]*)"\s+\[(\w+)\]', re.MULTILINE)
+_AMD_DEVICE_NAME = re.compile(r"\b(?:amd|radeon)\b", re.IGNORECASE)
+# Datacenter and older driver names drop the vendor ("Tesla T4", "Quadro RTX 8000").
+_NVIDIA_DEVICE_NAME = re.compile(r"\b(?:nvidia|geforce|quadro|tesla|titan|rtx)\b", re.IGNORECASE)
+
+
+_vulkan_rows_cache: dict[tuple, list[tuple[int, str, str]]] = {}
+
+
+def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
+    """(index, name, type) per Vulkan device the binary sees; empty when it cannot say. Read once per
+    binary version; a failed listing is not kept, so the next launch asks again."""
+    key = binary_scan.file_identity(binary)
+    if key is None:
+        return []
+    if key in _vulkan_rows_cache:
+        return _vulkan_rows_cache[key]
+    try:
+        proc = subprocess.run(
+            [binary, "--list-devices"],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 30,
+            env = child_env(binary),
+            check = False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = [
+        (int(i), name, kind.upper())
+        for i, name, kind in _VULKAN_DEVICE_ROW.findall(proc.stdout or "")
+    ]
+    if proc.returncode == 0:
+        _vulkan_rows_cache[key] = rows
+    return rows
+
+
+def vulkan_amd_device(binary: str) -> Optional[int]:
+    """On a host with NVIDIA and AMD cards, the Vulkan index of the AMD card, so a Vulkan build
+    never lands on the NVIDIA one; None (device 0, as before) anywhere else."""
+    if (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+        return None
+    try:
+        from utils.llama_cpp_path_settings import host_gpu_vendors
+
+        # Masks hide a card from CUDA or HIP, not from Vulkan; Windows only answers reachable.
+        vendors = host_gpu_vendors(reachable = False)
+        if vendors is None:
+            vendors = host_gpu_vendors()
+    except Exception:  # noqa: BLE001 - unknown host: the device list decides
+        vendors = None
+    if vendors is not None and not {"nvidia", "amd"} <= vendors:
+        return None
+    rows = _vulkan_device_rows(binary)
+    # Discrete only: a Ryzen iGPU makes a Ryzen + NVIDIA box read as mixed, and must not take voice.
+    amd = [i for i, name, kind in rows if kind == "GPU" and _AMD_DEVICE_NAME.search(name)]
+    nvidia = [i for i, name, kind in rows if _NVIDIA_DEVICE_NAME.search(name)]
+    if not amd or not nvidia:
+        if vendors is not None and nvidia:
+            logger.warning(
+                "audio.cpp Vulkan lists no discrete AMD GPU on this NVIDIA + AMD host; using device 0"
+            )
+        return None
+    return amd[0]
 
 
 def runtime_runs_on_cpu() -> bool:
@@ -382,8 +445,7 @@ def child_env(binary: str) -> dict[str, str]:
     bin_dir = str(Path(binary).parent)
     runtime_dirs: list[str] = []
     if read_install_record(binary).get("backend") == "cuda" or not read_install_record(binary):
-        # A CUDA bundle installed without its cudart archive relies on the CUDA runtime torch ships,
-        # after the bundle's own directory so co-located DLLs still win.
+        # No-cudart CUDA bundles use torch's CUDA runtime dirs, after the bundle dir so co-located DLLs win
         try:
             from utils.prebuilt.runtime_libs import python_runtime_dirs
             runtime_dirs = python_runtime_dirs()
@@ -400,8 +462,7 @@ def child_env(binary: str) -> dict[str, str]:
     return env
 
 
-# eSpeak-ng keeps its data dir in a fixed buffer (N_PATH_HOME: 160 bytes on POSIX, 230 on Windows), and
-# audio.cpp extracts it ~65 bytes below the child home (.cache/audio.cpp/espeak-data/<id>/espeak-ng-data).
+# eSpeak-ng's data dir buffer is 160 bytes on POSIX, 230 on Windows; audio.cpp adds ~65.
 _MAX_CHILD_HOME_LEN = 150 if sys.platform == "win32" else 85
 
 
@@ -435,6 +496,16 @@ def _cpu_threads() -> Optional[int]:
     except ValueError:
         return None
     return value if value > 0 else None
+
+
+def _cpu_backend_threads() -> int:
+    """sd.cpp's CPU count (physical or macOS performance cores, within affinity and cgroup quota), capped."""
+    try:
+        from core.inference.sd_cpp_backend import _default_threads
+        threads = _default_threads()
+    except Exception:  # noqa: BLE001 - topology unreadable: half the logical CPUs
+        threads = (os.cpu_count() or 2) // 2
+    return max(1, min(threads, _CPU_MAX_THREADS))
 
 
 # The port is reserved, released, then bound by the server; another process can bind it in between.
@@ -504,16 +575,13 @@ class AudioCppServer:
         cancel_event: Optional[threading.Event] = None,
         on_process: Optional[Any] = None,
     ) -> "AudioCppServer":
-        """Launch the server for ``model`` loaded from ``model_path`` and wait until it serves.
-
-        ``on_process`` is called with the Popen as soon as it exists, so an owner can
-        terminate a start that training pre-empts.
-        """
+        """on_process gets the Popen once created: training can preempt and terminate a start."""
         binary = ensure_binary()
         problem = model_runtime_problem(model, binary)
         if problem:
             raise AudioCppUnavailableError(problem)
-        backend = select_backend(binary, force_cpu)
+        # A CPU-only package aborts the server on a GPU backend, whoever starts it.
+        backend = select_backend(binary, force_cpu or getattr(model, "cpu_only", False))
         model_id = f"studio-{uuid.uuid4().hex[:12]}"
         entry: dict[str, Any] = {
             "id": model_id,
@@ -523,10 +591,11 @@ class AudioCppServer:
             "mode": "offline",
         }
         entry.update(model.model_options)
+        device = vulkan_amd_device(binary) if backend == "vulkan" else None
         for attempt in range(1, _START_ATTEMPTS + 1):
             try:
                 return cls._start_once(
-                    model, model_id, backend, binary, entry, cancel_event, on_process
+                    model, model_id, backend, binary, entry, cancel_event, on_process, device
                 )
             except _LostPortError as lost:
                 if (
@@ -551,6 +620,7 @@ class AudioCppServer:
         entry: dict[str, Any],
         cancel_event: Optional[threading.Event],
         on_process: Optional[Any],
+        device: Optional[int] = None,
     ) -> "AudioCppServer":
         """One launch on a fresh port and config dir; ``_LostPortError`` if another process took the port."""
         config_dir = Path(tempfile.mkdtemp(prefix = "unsloth-audiocpp-"))
@@ -565,21 +635,23 @@ class AudioCppServer:
             "busy_timeout_ms": 0,
             "models": [entry],
         }
+        if device is not None:
+            config["device"] = device
         config_path = config_dir / "server.json"
         config_path.write_text(json.dumps(config), encoding = "utf-8")
         log_path = config_dir / "server.log"
         command = [binary, "--config", str(config_path), "--no-ui"]
         threads = _cpu_threads()
-        if threads is None and backend != "cpu":
-            # The runtime's default is every core; on a many-core host its host-side work thrashes
-            # (Piper 0.44 s -> 0.18 s, Moonshine tiny 0.085 s -> 0.035 s per request at 8 on a B200).
+        if threads is None and backend == "cpu":
+            threads = _cpu_backend_threads()
+        elif threads is None:
             threads = min(os.cpu_count() or 1, _GPU_HOST_THREADS)
         if threads:
             command += ["--threads", str(threads)]
         logger.info(
             "Starting audiocpp_server (%s, %s) for %s on 127.0.0.1:%s",
             model.family,
-            backend,
+            backend if device is None else f"{backend}{device}",
             model.id,
             port,
         )
@@ -712,10 +784,7 @@ class AudioCppServer:
         cancel_event: Optional[threading.Event] = None,
         sink: Optional[BinaryIO] = None,
     ) -> tuple[int, str, bytes]:
-        """One HTTP round trip; a set ``cancel_event`` closes the socket and raises.
-
-        With a ``sink`` a 2xx body is streamed into it and ``b""`` returned (separation answers are
-        hundreds of MB)."""
+        """A sink takes 2xx bodies (returned as b''); separation answers run to hundreds of MB."""
         if cancel_event is not None and cancel_event.is_set():
             raise AudioCppRequestCancelledError("Request cancelled.")
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout = timeout)
@@ -753,8 +822,7 @@ class AudioCppServer:
             if cancel_event is None:
                 round_trip()
             else:
-                # Windows does not wake a blocked recv when another thread shuts the socket down, so
-                # the round trip runs on its own thread and a cancel returns without waiting for it.
+                # Windows does not wake a blocked recv on shutdown from another thread.
                 threading.Thread(target = round_trip, daemon = True).start()
                 while not done.wait(0.1):
                     if cancel_event.is_set():
@@ -841,8 +909,7 @@ class AudioCppServer:
                 process.wait(timeout = 10)
             except subprocess.TimeoutExpired:
                 process.kill()
-                # A killed server can sit in GPU context teardown well past 10 s on a busy card (Seed-VC
-                # took ~54 s); the music reload restarts it mid-session and must not fail on that.
+                # A killed server can sit in GPU teardown well past 10 s (Seed-VC took about 54 s); the music reload restarts it mid-session and must not fail on that
                 try:
                     process.wait(timeout = 120)
                 except subprocess.TimeoutExpired:

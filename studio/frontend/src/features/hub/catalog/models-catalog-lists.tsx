@@ -2,21 +2,27 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
 import {
-  makePinRank,
+  makeRepoPinRank,
+  pinCoversId,
+  pinDropAnchor,
   pinKey,
   usePinnedModelsStore,
+  usePinnedRowDrag,
 } from "@/features/model-picker";
+import { DROP_CUE_CLASS } from "@/features/chat";
 import {
   CubeIcon,
   Download01Icon,
   PinIcon,
   Search01Icon,
+  StarIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { Ref } from "react";
 import type { HubFailure } from "@/features/hub/lib/network";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import {
   inventoryRowMatches,
   scoreInventoryRow,
@@ -33,6 +39,7 @@ import {
   inventoryItemSize,
   inventoryItemTitle,
 } from "./inventory-sort";
+import { inventoryPinId } from "./inventory-pin";
 import {
   DiscoverFetchMoreFooter,
   DiscoverFetchMoreState,
@@ -63,6 +70,13 @@ import {
   ResultSplitRow,
 } from "./models-table";
 
+const PINNED_DROP_CUE_BASE =
+  "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0 before:border-t-[1.5px] before:border-primary before:content-['']";
+const PINNED_DROP_CUE = {
+  top: `${PINNED_DROP_CUE_BASE} before:top-0`,
+  bottom: `${PINNED_DROP_CUE_BASE} before:bottom-0`,
+} as const;
+
 export function InventoryWarningRow({
   isDataset,
   onRetry,
@@ -71,7 +85,7 @@ export function InventoryWarningRow({
   onRetry: () => void;
 }) {
   return (
-    <div className="mx-5 mt-2 rounded-[8px] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-ui-12p5 text-muted-foreground">
+    <div className="mx-5 mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-ui-12p5 text-muted-foreground">
       <div className="flex items-center justify-between gap-3">
         <span>
           Some on-device sources couldn't be scanned. Showing available{" "}
@@ -157,7 +171,6 @@ export function DiscoverList({
 
   return (
     <>
-      {/* Keep fetched results on screen when the Hub becomes unreachable. */}
       {online || discoverRows.length > 0 ? (
         discoverRows.length > 0 ? (
           <>
@@ -200,9 +213,7 @@ export function DiscoverList({
                 hasActiveFilters={hasActiveFilters}
                 isLoadingMore={isLoadingMore}
                 onFetchMore={onFetchMore}
-                // searchFailure too: the footer is retained over an outage the
-                // listing never saw, and useHubInfiniteScroll is gated on
-                // reachability, so the button was visible and inert meanwhile.
+                // searchFailure too: infinite scroll is gated on reachability, so the button would be inert.
                 failed={Boolean(searchError || searchFailure)}
                 failureText={searchFailure?.message ?? searchError ?? ""}
                 onRetry={onRetry}
@@ -211,7 +222,6 @@ export function DiscoverList({
           </>
         ) : suppressEmptyState ? null : searchError ? (
           <NetworkErrorState
-            online={online}
             message={searchError}
             failure={searchFailure}
             onRetry={onRetry}
@@ -244,9 +254,7 @@ export function DiscoverList({
         )
       ) : suppressEmptyState ? null : (
         <NetworkErrorState
-          online={online}
-          // The classified failure supplies the wording; the raw SDK error
-          // appends the request URL, which carries the query.
+          // The raw SDK error includes the request URL (with the query), so prefer the classified one.
           message={searchFailure ? "" : (searchError ?? "")}
           failure={searchFailure}
           onRetry={onRetry}
@@ -278,6 +286,7 @@ export function DownloadedList({
   compact = false,
   sort,
   onInventoryChange,
+  onConfigure,
   showFormatDots = true,
 }: {
   cachedRows: CachedInventoryRow[];
@@ -294,33 +303,25 @@ export function DownloadedList({
   isDataset: boolean;
   inventoryTokens: readonly string[];
   deviceType: string | null;
-  /** Narrow split master pane: render compact inventory rows. */
   compact?: boolean;
   sort: InventorySort;
   onInventoryChange?: () => void;
+  onConfigure?: (id: string) => void;
   showFormatDots?: boolean;
 }) {
-  // Pinned repos surface first regardless of the active sort, which still orders within groups.
   const pinnedIds = usePinnedModelsStore((s) => s.pinned);
-  const movePinned = usePinnedModelsStore((s) => s.movePinned);
-  const beginPinnedDrag = usePinnedModelsStore((s) => s.beginPinnedDrag);
-  const endPinnedDrag = usePinnedModelsStore((s) => s.endPinnedDrag);
-  // Ref, not state: dragenter can fire before a dragstart re-render commits.
-  const dragPinKeyRef = useRef<string | null>(null);
-  // Dimming keys off the dragged CELL, not off its pin key: one repo cached in
-  // two formats yields two rows sharing a single pin key, and dimming both
-  // would report the untouched twin as the thing being dragged.
-  const [dragRowKey, setDragRowKey] = useState<string | null>(null);
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const inventoryItems = useMemo<InventoryItem[]>(() => {
     const merged: InventoryItem[] = [
       ...cachedRows.map((row) => ({ variant: "cached" as const, row })),
       ...localRows.map((row) => ({ variant: "local" as const, row })),
     ];
-    // Pinned rows order by pin recency, not the active sort, so a new pin lands on top.
-    const rank = makePinRank(pinnedIds);
-    const pinRank = (item: InventoryItem) =>
-      item.row.repoId ? rank(pinKey(item.row.repoId)) : Number.MAX_SAFE_INTEGER;
+    // Pinned rows order by pin recency, not the active sort.
+    const rank = makeRepoPinRank(isDataset ? [] : pinnedIds);
+    const pinRank = (item: InventoryItem) => {
+      const pinId = inventoryPinId(item.row);
+      return pinId ? rank(pinId) : Number.MAX_SAFE_INTEGER;
+    };
     if (inventoryTokens.length > 0) {
       return merged
         .map((item, index) => ({
@@ -364,17 +365,41 @@ export function DownloadedList({
           a.index - b.index,
       )
       .map((entry) => entry.item);
-  }, [cachedRows, localRows, inventoryTokens, sort, pinnedIds]);
+  }, [cachedRows, localRows, inventoryTokens, sort, pinnedIds, isDataset]);
   const hasInventoryRows = cachedRows.length > 0 || localRows.length > 0;
-  // Pinned repos get their own labelled section; inventoryItems already sorts them first.
   const pinnedCount = useMemo(
     () =>
-      inventoryItems.filter(
-        (item) => item.row.repoId && pinnedSet.has(pinKey(item.row.repoId)),
-      ).length,
-    [inventoryItems, pinnedSet],
+      inventoryItems.filter((item) => {
+        const pinId = isDataset ? null : inventoryPinId(item.row);
+        return pinId != null && pinCoversId(pinnedIds, pinId);
+      }).length,
+    [inventoryItems, pinnedIds, isDataset],
   );
   const pinnedItems = inventoryItems.slice(0, pinnedCount);
+  // By cell: two formats of one repo share a pin key. No datasets: pin keys carry no repo type.
+  const pinKeyByRow = new Map<string, string>();
+  for (const item of pinnedItems) {
+    const id = isDataset ? null : inventoryPinId(item.row);
+    if (id && pinnedSet.has(pinKey(id))) {
+      pinKeyByRow.set(`${item.variant}-${item.row.id}`, pinKey(id));
+    }
+  }
+  // Pointer events: the desktop webview never forwards HTML5 drag events.
+  const pinnedDrag = usePinnedRowDrag({
+    scope: isDataset ? "hub-datasets" : "hub-models",
+    order: () => [...pinKeyByRow.keys()],
+    onDrop: (fromRow, drop) => {
+      const from = pinKeyByRow.get(fromRow);
+      const target = pinKeyByRow.get(drop.key);
+      if (!from || !target) return;
+      const store = usePinnedModelsStore.getState();
+      const anchor = pinDropAnchor(store.pinned, from, target, drop.edge);
+      if (!anchor) return;
+      store.beginPinnedDrag();
+      store.movePinned(from, anchor);
+      store.endPinnedDrag(true);
+    },
+  });
   const unpinnedItems = inventoryItems.slice(pinnedCount);
   const [virtualRowsWrapper, setVirtualRowsWrapper] =
     useState<HTMLDivElement | null>(null);
@@ -401,8 +426,7 @@ export function DownloadedList({
     ? RESULT_SPLIT_ROW_HEIGHT_PX
     : RESULT_GRID_ROW_HEIGHT_PX;
   const cellHeightPx = compact ? RESULT_SPLIT_HEIGHT_PX : RESULT_GRID_HEIGHT_PX;
-  // VirtualRows scales its own slots with the UI font size. The pinned grid
-  // below lays the same rows out by hand, so it scales here to match.
+  // The pinned grid is laid out by hand, so scale it to match VirtualRows.
   const pinnedScale = useUiSpaceScale();
   const pinnedRowHeightPx = Math.round(rowHeightPx * pinnedScale);
   const pinnedCellHeightPx = Math.round(cellHeightPx * pinnedScale);
@@ -418,6 +442,7 @@ export function DownloadedList({
       showFormatDot={showFormatDots}
       onSelect={onSelect}
       onChange={onInventoryChange}
+      onConfigure={onConfigure}
     />
   );
 
@@ -480,12 +505,8 @@ export function DownloadedList({
       {pinnedItems.length > 0 && (
         <>
           <div className="flex items-center gap-1.5 px-1 pb-2 pt-3 text-ui-11 font-semibold uppercase tracking-wider text-muted-foreground">
-            <HugeiconsIcon
-              icon={PinIcon}
-              strokeWidth={1.75}
-              className="size-3.5"
-            />
-            Pinned
+            <HugeiconsIcon icon={StarIcon} className="size-3.5" />
+            Favorites
           </div>
           {/* Pinned rows are few, so render them as a plain grid matching the
               virtualized list's lane count and row spacing. */}
@@ -500,62 +521,20 @@ export function DownloadedList({
           >
             {pinnedItems.map((item) => {
               const rowKey = `${item.variant}-${item.row.id}`;
-              // movePinned can only move a key that is in the pinned list, and pins also exist as
-              // `repoId::quant` (written by the GGUF quant menus). Deriving the key without
-              // checking membership would let a row advertise a drag that every movePinned call
-              // silently found nothing to do. pinnedCount selects this slice on the same predicate
-              // today, so the check holds the two in lockstep rather than trusting them to stay
-              // identical. Datasets are excluded outright: pin keys carry no repo type, so a
-              // dataset whose repoId also names a pinned model reaches this grid, and the row menu
-              // offers datasets no pin action, so a drag here must not reorder the user's model
-              // pins from the dataset list.
-              const itemPinKey =
-                !isDataset &&
-                item.row.repoId &&
-                pinnedSet.has(pinKey(item.row.repoId))
-                  ? pinKey(item.row.repoId)
-                  : null;
+              const edge = pinKeyByRow.has(rowKey)
+                ? pinnedDrag.lineEdge(rowKey)
+                : undefined;
               return (
                 <div
                   key={rowKey}
-                  className="min-w-0"
+                  {...(pinKeyByRow.has(rowKey) ? pinnedDrag.rowProps(rowKey) : {})}
+                  className={cn(
+                    "relative min-w-0",
+                    edge && [DROP_CUE_CLASS, PINNED_DROP_CUE[edge]],
+                  )}
                   style={{
                     height: pinnedCellHeightPx,
-                    opacity: dragRowKey === rowKey ? 0.4 : undefined,
-                  }}
-                  draggable={itemPinKey != null}
-                  onDragStart={(event) => {
-                    if (!itemPinKey) return;
-                    event.dataTransfer.effectAllowed = "move";
-                    // Firefox will not start a drag without data.
-                    event.dataTransfer.setData("text/plain", itemPinKey);
-                    dragPinKeyRef.current = itemPinKey;
-                    setDragRowKey(rowKey);
-                    // Reordering happens live on dragenter; this snapshot is
-                    // what a cancelled drag rolls back to.
-                    beginPinnedDrag();
-                  }}
-                  onDragEnd={() => {
-                    dragPinKeyRef.current = null;
-                    setDragRowKey(null);
-                    // Escape, or a release outside any cell, reaches dragend without a drop. A drop
-                    // already committed and cleared the session, so this call is then a no-op.
-                    endPinnedDrag(false);
-                  }}
-                  onDragOver={(event) => {
-                    if (dragPinKeyRef.current) event.preventDefault();
-                  }}
-                  onDragEnter={() => {
-                    const dragKey = dragPinKeyRef.current;
-                    if (dragKey && itemPinKey && dragKey !== itemPinKey) {
-                      movePinned(dragKey, itemPinKey);
-                    }
-                  }}
-                  onDrop={(event) => {
-                    event.preventDefault();
-                    dragPinKeyRef.current = null;
-                    setDragRowKey(null);
-                    endPinnedDrag(true);
+                    opacity: pinnedDrag.draggingKey === rowKey ? 0.4 : undefined,
                   }}
                 >
                   {renderInventoryRow(item)}

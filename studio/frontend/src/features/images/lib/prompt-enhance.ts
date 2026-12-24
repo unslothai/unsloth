@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// "Enhance prompt": the FLUX.3 prompt upsampler rewrites a short request into the detailed caption the model was
-// trained on. Pure logic only (no "@/" imports) so node:test can load it directly.
+// Enhance prompt: FLUX.3 upsampler; pure logic, no @/ imports, so node:test can load it.
 
 /** Every upsampler route, in one place. */
 export const PROMPT_UPSAMPLER_ROUTES = {
@@ -17,6 +16,21 @@ export const PROMPT_UPSAMPLER_ROUTES = {
 export const ENHANCE_PROMPT_LABEL = "Enhance prompt";
 export const ENHANCE_PROMPT_HINT =
   "Rewrites your prompt into a detailed caption with FLUX.3's prompt upsampler before generating. Fixes most broken poses and hands. Turn off to use your prompt exactly as typed.";
+
+/** MiniMax-H3-Image runs its reference workflow's own enhancer (Qwen3.5-9B), not FLUX.3's upsampler. */
+export const H3_IMAGE_FAMILY = "minimax-h3-image";
+export const H3_IMAGE_ENHANCE_PROMPT_HINT =
+  "Rewrites your prompt into a detailed caption with Qwen3.5-9B before generating, as MiniMax-H3-Image's reference workflow does (on by default there). Edits show it the reference pictures. Turn off to use your prompt exactly as typed.";
+
+/** The hint for the loaded family's enhancer. */
+export function enhancePromptHint(family: string | null | undefined): string {
+  return family === H3_IMAGE_FAMILY ? H3_IMAGE_ENHANCE_PROMPT_HINT : ENHANCE_PROMPT_HINT;
+}
+
+/** A route for one family's enhancer. With no family the backend reads the loaded one. */
+export function upsamplerRouteFor(route: string, family: string | null | undefined): string {
+  return family ? `${route}?family=${encodeURIComponent(family)}` : route;
+}
 
 export type PromptEnhancement = "applied" | "off" | "unavailable" | "failed";
 
@@ -43,6 +57,11 @@ export interface PromptUpsamplerStatus {
   size_bytes: number;
   mmproj_size_bytes: number;
   mmproj_downloaded: boolean;
+  // False while an earlier quant serves (downloaded above); an older backend without it reads downloaded && mmproj.
+  current_downloaded: boolean;
+  current_missing_bytes: number;
+  // "" from an older backend.
+  current_filename: string;
   // Local files from the env overrides: no repo download is offered beside them.
   override: boolean;
   download: PromptUpsamplerDownload;
@@ -52,6 +71,7 @@ export interface PromptUpsamplerPreviewRequest {
   prompt: string;
   reference_images?: string[];
   variant?: "distilled" | "base";
+  family?: string;
 }
 
 const IDLE_DOWNLOAD: PromptUpsamplerDownload = {
@@ -92,18 +112,38 @@ export function parsePromptUpsamplerStatus(raw: unknown): PromptUpsamplerStatus 
     size_bytes: num(body.size_bytes) ?? 0,
     mmproj_size_bytes: num(body.mmproj_size_bytes) ?? 0,
     mmproj_downloaded: body.mmproj_downloaded === true,
+    current_downloaded:
+      typeof body.current_downloaded === "boolean"
+        ? body.current_downloaded
+        : body.downloaded === true && body.mmproj_downloaded === true,
+    current_missing_bytes: num(body.current_missing_bytes) ?? 0,
+    current_filename: str(body.current_filename) ?? "",
     override: body.override === true,
     download,
   };
 }
 
-/** The model or its vision projector (edits) is missing, so the Download control stays offered. */
+/** The model, its vision projector (edits) or the current default quant is missing. */
 export function upsamplerNeedsDownload(status: PromptUpsamplerStatus): boolean {
-  return status.supported && !status.override && (!status.downloaded || !status.mmproj_downloaded);
+  return (
+    status.supported &&
+    !status.override &&
+    (!status.downloaded || !status.mmproj_downloaded || !status.current_downloaded)
+  );
+}
+
+/** An earlier quant serves; projector-less non-default models count; Download fetches both. */
+export function upsamplerServesEarlierQuant(status: PromptUpsamplerStatus): boolean {
+  if (!status.downloaded || status.current_downloaded) return false;
+  return (
+    status.mmproj_downloaded ||
+    (status.current_filename !== "" && status.filename !== "" && status.filename !== status.current_filename)
+  );
 }
 
 /** Bytes the Download button fetches: whichever of the model and the vision projector is still missing. */
 export function upsamplerDownloadBytes(status: PromptUpsamplerStatus): number {
+  if (upsamplerServesEarlierQuant(status)) return status.current_missing_bytes;
   return (
     (status.downloaded ? 0 : status.size_bytes) +
     (status.mmproj_downloaded ? 0 : status.mmproj_size_bytes)
@@ -147,8 +187,7 @@ export function shouldWarmUpsampler(
   return enabled && status !== null && status.supported && status.downloaded && !status.download.downloading;
 }
 
-/** Warm outcomes that clear on their own (a render, a load, training or a GPU handover in progress, a request
- *  holding the server): the panel asks again a little later. Memory, placement and setup outcomes do not. */
+/** Transient warm outcomes (render, load, GPU handover) retry; memory or setup ones do not. */
 export const WARM_RETRY_OUTCOMES: ReadonlySet<string> = new Set([
   "generating",
   "loading",
@@ -199,8 +238,7 @@ export function readEnhanceChoices(): Record<string, boolean> {
   }
 }
 
-/** Store the choice for one family. A choice equal to the family default is dropped, so a changed default reaches
- *  users who never touched the toggle. */
+/** Choice equal to the family default is dropped, so changed defaults reach untouched users. */
 export function withEnhanceChoice(
   choices: Record<string, boolean>,
   familyKey: string,
@@ -247,8 +285,7 @@ export function hasEnhancedPrompt(image: {
   return Boolean(caption) && caption !== image.prompt.trim();
 }
 
-/** Two 32-bit hashes (FNV-1a, djb2) over the whole data URL: the same-format headers and trailers of two different
- *  images often match, so the ends alone do not tell them apart. */
+/** Two 32-bit hashes (FNV-1a, djb2) over the whole data URL, since the ends often match. */
 export function referenceDigest(src: string): string {
   let fnv = 0x811c9dc5;
   let djb = 5381;
@@ -260,8 +297,7 @@ export function referenceDigest(src: string): string {
   return `${src.length}:${(fnv >>> 0).toString(16)}:${(djb >>> 0).toString(16)}`;
 }
 
-// The stale check runs on every render: digests of the images the last call named, and only those, so a removed
-// image is not kept alive by the cache.
+// Digests only for images the last call named, so removed images are not kept alive.
 let referenceDigests = new Map<string, string>();
 
 /** Drop the cached digests (and with them the uploads they are keyed on) once no preview is shown. */
@@ -281,17 +317,10 @@ export function previewSignature(body: PromptUpsamplerPreviewRequest): string {
   return JSON.stringify([body.prompt.trim(), body.variant ?? null, refs]);
 }
 
-/** Non-blocking notice after a run that asked for enhancement and did not get it, else null. */
+/** Notice when the upsampler failed, else null; "unavailable" stays silent. */
 export function enhancementNotice(
   outcome: string | null | undefined,
 ): { title: string; description: string } | null {
-  if (outcome === "unavailable") {
-    return {
-      title: "Prompt used as typed",
-      description:
-        "The prompt upsampler could not run (not downloaded yet, or llama.cpp is unavailable), so the prompt ran unchanged.",
-    };
-  }
   if (outcome === "failed") {
     return {
       title: "Prompt used as typed",

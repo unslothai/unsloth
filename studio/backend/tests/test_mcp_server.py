@@ -2,10 +2,16 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import json
 
 import pytest
 
-from mcp_server import INSTRUCTIONS, create_studio_mcp
+from fastmcp.exceptions import ToolError
+
+import storage.studio_db as studio_db
+from mcp_server import INSTRUCTIONS, TOOL_MODULES, create_studio_mcp, tool_catalog, tool_names
+from utils import mcp_access
+from utils.mcp_access import MCP_DISABLED_TOOLS_SETTING_KEY, set_mcp_settings
 
 READ_ONLY = {
     "embed",
@@ -49,7 +55,7 @@ def test_studio_mcp_registers_control_plane_tools():
     for name, tool in tools.items():
         hints = tool.annotations
         assert hints is not None, name
-        assert hints.openWorldHint is False, name
+        assert hints.openWorldHint is (name == "export_model"), name
         assert hints.readOnlyHint is (name in READ_ONLY), name
         # MCP reads an unset hint as destructive, so tools that only add work say so.
         if name not in READ_ONLY:
@@ -63,7 +69,7 @@ SCHEMA_FACTS = [
     ("embed", "parameters/properties/texts/minItems", 1),
     ("embed", "parameters/properties/texts/maxItems", 2048),
     ("system_one", "parameters/properties/model/default", "default"),
-    ("system_one", "parameters/properties/images/anyOf/0/maxItems", 4),
+    ("system_one", "parameters/properties/images/maxItems", 4),
     ("generate_image", "output_schema/properties/images/type", "array"),
     ("generate_image", "output_schema/additionalProperties", False),
     ("generate_audio", "output_schema/additionalProperties", False),
@@ -81,7 +87,11 @@ SCHEMA_FACTS = [
         lambda props: {"model", "kind", "variant", "max_seq_length", "load_in_4bit", "hf_token"}
         <= set(props),
     ),
-    ("load_model", "parameters/properties/kind/default", "llm"),
+    (
+        "load_model",
+        "parameters/properties/kind",
+        lambda kind: kind["type"] == "string" and "default" not in kind,
+    ),
     (
         "cancel",
         "parameters/properties/kind/enum",
@@ -142,3 +152,69 @@ def test_instructions_point_agents_at_the_workflow():
     assert len(INSTRUCTIONS) <= 1900
     for absent in ("wait_s", "alongside", "signed"):
         assert absent not in INSTRUCTIONS, absent
+
+
+@pytest.fixture
+def fresh_access():
+    mcp_access._reset_cache()
+    yield
+    mcp_access._reset_cache()
+
+
+def test_the_catalog_is_the_registered_tools_in_order(fresh_access):
+    registered = [
+        tool.name for tool in asyncio.run(create_studio_mcp().list_tools(run_middleware = False))
+    ]
+    assert [entry["name"] for entry in tool_catalog()] == registered
+    assert list(tool_names()) == registered
+    assert len(registered) == 23
+    areas = {module.__name__.rsplit(".", 1)[-1] for module in TOOL_MODULES}
+    assert {entry["area"] for entry in tool_catalog()} == areas
+    assert tool_catalog()[0] == {"name": "studio_status", "area": "status"}
+    assert tool_catalog()[-1] == {"name": "cancel", "area": "cancel"}
+
+
+def test_by_default_the_middleware_lists_every_tool(fresh_access):
+    mcp = create_studio_mcp()
+    wrapped = asyncio.run(mcp.list_tools())
+    bare = asyncio.run(mcp.list_tools(run_middleware = False))
+    assert [tool.name for tool in wrapped] == [tool.name for tool in bare]
+
+
+def test_a_turned_off_tool_is_hidden_and_refused_in_process(fresh_access):
+    set_mcp_settings(disabled_tools = ["cancel", "chat"])
+    mcp = create_studio_mcp()
+    listed = [tool.name for tool in asyncio.run(mcp.list_tools())]
+    assert listed == [name for name in tool_names() if name not in {"cancel", "chat"}]
+    with pytest.raises(
+        ToolError, match = r"^\[tool_disabled\] chat is turned off in Unsloth Studio\."
+    ):
+        asyncio.run(mcp.call_tool("chat", {"prompt": "hi"}))
+
+
+@pytest.mark.parametrize("stored", ["x", {}, None, 3])
+def test_an_unreadable_tool_list_turns_every_tool_off(fresh_access, stored):
+    studio_db.upsert_app_settings({MCP_DISABLED_TOOLS_SETTING_KEY: stored})
+    mcp_access._reset_cache()
+    mcp = create_studio_mcp()
+    assert asyncio.run(mcp.list_tools()) == []
+    with pytest.raises(ToolError, match = r"^\[tool_disabled\] studio_status "):
+        asyncio.run(mcp.call_tool("studio_status", {}))
+
+
+def test_schemas_repeat_nothing_and_text_carries_no_nulls():
+    from fastmcp.tools.base import ToolResult
+
+    from studio_mcp.surface import compact_schema, text_without_nulls
+
+    text = "Exactly one of path or id. " * 5
+    source = {"type": "object", "description": text, "properties": {"a": {"title": "A"}}}
+    optional = {"anyOf": [source, {"type": "null"}], "default": None}
+    compact = compact_schema({"properties": {"init": optional, "mask": optional}})["properties"]
+    assert compact["init"]["description"] == text and compact["init"]["properties"] == {"a": {}}
+    assert compact["mask"]["description"] == "Same fields as ``init``."
+    assert compact_schema(optional, output = True)["type"] == ["object", "null"]
+    answer = {"a": None, "rows": [None, {"b": None, "c": 0}]}
+    result = text_without_nulls(ToolResult(structured_content = answer))
+    assert json.loads(result.content[0].text) == {"rows": [None, {"c": 0}]}
+    assert result.structured_content == answer

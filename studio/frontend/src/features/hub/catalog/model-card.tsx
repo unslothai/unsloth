@@ -262,7 +262,9 @@ export const ModelCard = memo(function ModelCard({
   const partial = row.isAvailableOnDevice && row.isPartialOnDevice;
   const downloading = partial && row.isDownloadingOnDevice === true;
   const onDevice = row.isAvailableOnDevice && !row.isPartialOnDevice;
-  const topCapability = row.capabilities[0] ?? null;
+  const topCapability =
+    row.capabilities.find((capability) => capability.key !== "conversational") ??
+    null;
   const sizeLabel = formatModelParamLabel(row.repo, row.result.totalParams);
   const hasSize = sizeLabel !== "N/A";
   const tip = buildRowStatusTooltip({
@@ -294,7 +296,7 @@ export const ModelCard = memo(function ModelCard({
         <OwnerAvatar
           owner={row.owner}
           repoName={row.repo}
-          className="size-11 shrink-0 rounded-[14px] text-ui-17 ring-1 ring-[rgb(255_255_255_/_calc(0.1*var(--contrast-edge-gain,1)))]"
+          className="size-11 shrink-0 rounded-md text-ui-17 ring-1 ring-[rgb(255_255_255_/_calc(0.1*var(--contrast-edge-gain,1)))]"
           remote={false}
         />
         <div className="min-w-0 flex-1 space-y-0.5">

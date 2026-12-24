@@ -240,11 +240,7 @@ def test_ambiguous_same_token_media_builds_are_not_both_loaded(monkeypatch):
 
 
 def test_a_standalone_gguf_resident_is_matched_by_its_load_directory(monkeypatch):
-    """A standalone GGUF loads with its PARENT directory as the model path.
-
-    Comparing the public id or the catalog's own file path reports the resident model as
-    unloaded and then adds a second entry named after the directory.
-    """
+    """A standalone GGUF is resident under its parent directory, so match by load path or it shows twice."""
     pick = MediaModelPick("z-image", "/srv/models", "z-image-Q4_K_M.gguf", "gguf")
     resident = {
         "text-to-image": {
@@ -383,9 +379,8 @@ def test_quant_directory_siblings_share_the_media_default_scope(tmp_path, monkey
 
 
 def test_edit_only_checkpoints_are_not_offered_for_text_to_image(monkeypatch):
-    """The catalog tags an instruction-editing checkpoint text-to-image, but it ships no
-    txt2img workflow: the switch refuses it with a 400 and a resident one is refused by
-    /v1/images/generations too."""
+    """Edit-only checkpoints are tagged text-to-image but have no txt2img workflow, so the switch
+    and /v1/images/generations refuse them."""
     edit = MediaModelPick("org/qwen-image-edit", "/hf/edit")
     plain = MediaModelPick("org/plain-image", "/hf/plain")
     monkeypatch.setattr(
@@ -423,7 +418,6 @@ def test_the_media_scan_is_reused_across_requests_in_one_catalog_window(monkeypa
         asyncio.run(inf._openai_catalog_objects())
     assert calls == list(inf._MEDIA_MODEL_TASKS), calls
 
-    # A replaced catalog scan rebuilds it.
     inf._CATALOG_CACHE["at"] = 5678.0
     asyncio.run(inf._openai_catalog_objects())
     assert calls == list(inf._MEDIA_MODEL_TASKS) * 2, calls
@@ -454,12 +448,7 @@ def test_concurrent_media_requests_share_one_catalog_rebuild(monkeypatch):
 
 
 def test_only_ids_the_media_resolver_accepts_are_listed(monkeypatch):
-    """The index already drops partial pulls, unopenable paths and ambiguous builds.
-
-    Listing anything it rejects advertises an id the generation route answers with
-    model_not_found, so an empty index must advertise nothing -- even while a model the
-    index does not know is resident.
-    """
+    """Only ids the media resolver accepts may be listed, or the route answers model_not_found."""
     resident = {
         "text-to-image": {
             "loaded": True,
@@ -530,7 +519,7 @@ def _stt(
 ):
     from core.inference import stt_mtmd_sidecar, stt_sidecar
 
-    monkeypatch.setattr(stt_sidecar, "is_available", lambda: whisper)
+    monkeypatch.setattr(stt_sidecar, "is_available", lambda model = None: whisper)
     monkeypatch.setattr(stt_mtmd_sidecar, "is_available", lambda: mtmd)
     monkeypatch.setattr(stt_sidecar, "is_model_downloaded", lambda m: m in downloaded)
     monkeypatch.setattr(stt_mtmd_sidecar, "is_model_downloaded", lambda m: m in mtmd_downloaded)
@@ -654,16 +643,10 @@ def test_concurrent_custom_stt_requests_share_one_inventory_scan(monkeypatch):
 
 
 def test_a_whisper_id_cached_only_for_whisper_cpp_is_not_advertised(monkeypatch):
-    """/v1/audio/transcriptions never selects the GGML engine on its own.
-
-    _stt_engine_for_model forces only the mtmd ids, so a curated Whisper id resolves to
-    Transformers; advertising one that exists only in the whisper.cpp cache sends the
-    caller at an absent Transformers snapshot, which answers 409.
-    """
+    """/v1/audio/transcriptions never picks the GGML engine itself; a whisper.cpp-only id would 409 here."""
     from core.inference import stt_ggml_sidecar
 
     _stt(monkeypatch, downloaded = ())
-    # Resident on the GGML sidecar, and cached there, yet still not OpenAI-servable.
     monkeypatch.setattr(
         stt_ggml_sidecar, "_cached_model_path", lambda m: "/x" if m == "large-v3-turbo" else None
     )
@@ -686,9 +669,24 @@ def test_whisper_rows_need_the_transformers_runtime(monkeypatch):
     ]
 
 
+def test_mlx_stt_rows_are_listed_without_the_whisper_runtime(monkeypatch):
+    from core.inference import stt_mlx, stt_sidecar
+
+    mlx_repo = "org/qwen-asr"
+    _stt(monkeypatch, whisper = False, downloaded = ("small",), whisper_loaded = mlx_repo)
+    monkeypatch.setattr(stt_mlx, "mlx_stt_available", lambda: True)
+    monkeypatch.setattr(stt_sidecar, "is_available", lambda model = None: model == mlx_repo)
+    monkeypatch.setattr(
+        inf, "_downloaded_custom_stt_ids", lambda at: (mlx_repo, "org/whisper-custom")
+    )
+    rows = inf._stt_model_objects(1)
+    assert [(row["id"], row["loaded"], row["audio_workflows"]) for row in rows] == [
+        (mlx_repo, True, ["transcribe"])
+    ]
+
+
 def test_mtmd_models_are_hidden_when_their_runtime_is_missing(monkeypatch):
-    """Qwen3-ASR runs on no other engine, so without llama-server every
-    /v1/audio/transcriptions call for one returns 501."""
+    """Qwen3-ASR runs only on llama-server; without it, /v1/audio/transcriptions returns 501."""
     _stt(
         monkeypatch,
         mtmd = False,
@@ -831,10 +829,7 @@ def test_resident_audio_models_carry_task_and_workflows(monkeypatch, info, task,
 
 
 def test_audio_input_models_are_not_tagged_text_to_speech(monkeypatch):
-    """Only what /v1/audio/speech can actually serve is tagged text-to-speech.
-
-    whisper (ASR) and audio_vlm (Gemma 3n chat) carry an _audio_type but that route
-    400s on both, and csm is transformers-only, so none may advertise the task."""
+    """Only what /v1/audio/speech can serve gets the text-to-speech tag; whisper and csm must not."""
     monkeypatch.setattr(inf, "get_inference_backend", lambda: _FakeUnsloth())
     for audio_type in ("whisper", "audio_vlm", "csm"):
         gguf = type(
@@ -867,7 +862,6 @@ def test_audio_input_models_are_not_tagged_text_to_speech(monkeypatch):
         (entry,) = inf._openai_model_objects()
         assert "task" not in entry, f"{audio_type} advertised as {entry.get('task')}"
 
-    # A transformers TTS codec still is tagged.
     unsloth = type(
         "_Tts",
         (_FakeUnsloth,),
@@ -880,7 +874,6 @@ def test_audio_input_models_are_not_tagged_text_to_speech(monkeypatch):
     (entry,) = inf._openai_model_objects()
     assert entry["task"] == "text-to-speech"
 
-    # the mlx worker rejects audio generation even when its model metadata is tts.
     unsloth.models["unsloth/csm-1b"]["is_mlx"] = True
     (entry,) = inf._openai_model_objects()
     assert "task" not in entry

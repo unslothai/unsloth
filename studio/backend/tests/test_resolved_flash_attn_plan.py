@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The estimate and the launch price the same flash-attention state.
-
-``load_model`` used to pin ``planned_flash_attn = False`` while emitting ``--flash-attn on``,
-so every placement figure described a load that was not going to happen (#9697, #10489). The
-cushion that pin gave is not lost: tensor mode cannot take the FA-off recovery at all, and
-elsewhere the respawn re-enters ``_spawn_and_wait``, which re-places it with ``--fit on``.
-"""
+"""The placement estimate must price the flash-attn state the launch emits, not a pinned False."""
 
 from __future__ import annotations
 
@@ -140,7 +134,11 @@ def _flash_attn_in(cmd) -> bool:
 
 
 class TestTheTensorPlanPricesTheLaunch:
-    """A pool too small at f16-priced V and large enough once V is priced as launched."""
+    """The tensor plan only sizes the launch when it caps the context rather than keeping an explicit one."""
+
+    @pytest.fixture(autouse = True)
+    def _tensor_plan_caps_the_context(self, monkeypatch):
+        monkeypatch.setenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", "0")
 
     def test_the_planned_context_matches_the_emitted_flash_attention(self, tmp_path):
         backend, gguf = _tensor_backend(tmp_path, free_mib = 12000)
@@ -148,10 +146,10 @@ class TestTheTensorPlanPricesTheLaunch:
             backend, gguf, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
         )
         cmd = captured["cmd"]
+        assert "tensor" in cmd, "the load left tensor parallelism"
         assert _flash_attn_in(cmd), "the launch emits flash attention"
         planned = _ctx_of(cmd)
 
-        # The gap is the defect, so assert the side of it rather than a magic number.
         pessimistic = backend._plan_tensor_parallel(
             [(0, 12000), (1, 12000)],
             4 * GB,
@@ -181,6 +179,7 @@ class TestTheTensorPlanPricesTheLaunch:
         captured = _placement._launch(
             backend, gguf, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
         )
+        assert "tensor" in captured["cmd"], "the load left tensor parallelism"
         assert backend.max_context_length == _ctx_of(captured["cmd"])
 
     def test_an_unquantized_cache_is_unaffected(self, tmp_path):
@@ -189,10 +188,23 @@ class TestTheTensorPlanPricesTheLaunch:
         captured = _placement._launch(
             backend, gguf, n_ctx = NATIVE, cache_type_kv = "f16", tensor_parallel = True
         )
+        assert "tensor" in captured["cmd"], "the load left tensor parallelism"
         planned = _ctx_of(captured["cmd"])
         assert backend._estimate_kv_cache_bytes(
             planned, "f16", flash_attn = True
         ) == backend._estimate_kv_cache_bytes(planned, "f16", flash_attn = False)
+
+
+def test_a_kept_explicit_context_publishes_the_fit_as_its_warning_threshold(tmp_path, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", raising = False)
+    backend, gguf = _tensor_backend(tmp_path, free_mib = 12000)
+    captured = _placement._launch(
+        backend, gguf, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
+    )
+    cmd = captured["cmd"]
+    assert "tensor" not in cmd
+    assert _ctx_of(cmd) == NATIVE
+    assert 0 < backend.max_context_length < NATIVE
 
 
 class TestTheSizingCallsSeeTheResolvedState:
@@ -214,7 +226,11 @@ class TestTheSizingCallsSeeTheResolvedState:
         assert seen, "no KV estimate was taken during the load"
         return seen
 
-    def test_a_quantized_cache_is_priced_with_flash_attention_on(self, tmp_path):
+    @pytest.mark.parametrize("keep_explicit_ctx", ["0", "1"])
+    def test_a_quantized_cache_is_priced_with_flash_attention_on(
+        self, tmp_path, monkeypatch, keep_explicit_ctx
+    ):
+        monkeypatch.setenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", keep_explicit_ctx)
         seen = self._seen_flash_attn(
             tmp_path, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
         )
@@ -238,7 +254,6 @@ def test_the_state_is_still_named_planned_flash_attn():
     import inspect
 
     source = inspect.getsource(inspect.unwrap(LlamaCppBackend.load_model))
-    # Through the reserve wrapper now, which only holds a reading DOWN.
     assert "planned_flash_attn = _reserved_flash_attn_state(" in source
     assert "_planned_flash_attn_state(" in source
     assert "planned_flash_attn = False" not in source
@@ -252,7 +267,6 @@ class TestAutoIsNotAnAnswer:
         assert _planned_flash_attn_state(["--flash-attn", "auto"]) is False
         assert _planned_flash_attn_state(["-fa", "auto"]) is False
         assert _planned_flash_attn_state(["-fa=auto"]) is False
-        # llama.cpp's numeric spelling of the same value.
         assert _planned_flash_attn_state(["-fa", "-1"]) is False
 
     def test_an_inherited_auto_is_overridden_by_the_managed_flag(self):
@@ -278,9 +292,7 @@ class TestAutoIsNotAnAnswer:
         )
 
     def test_tensor_split_decides_auto_rather_than_leaving_it_open(self):
-        """llama.cpp upgrades AUTO to ENABLED under SPLIT_MODE_TENSOR, so pricing the
-        padded V there charges a cache the child never allocates."""
-        # The three ways the launch decides the mode: toggle, extras, inherited env.
+        """Tensor split turns AUTO into ENABLED, so pricing the padded V there overcharges."""
         assert _planned_flash_attn_state(["-fa", "auto"], tensor_parallel = True) is True
         assert _planned_flash_attn_state(["-fa", "auto", "--split-mode", "tensor"], env = {}) is True
         assert (
@@ -295,7 +307,6 @@ class TestAutoIsNotAnAnswer:
             is False
         )
         assert _planned_flash_attn_state(["-fa", "auto"], env = {}) is False
-        # A user OFF is not silently flipped on: refusing the pair is the launch's job.
         assert _planned_flash_attn_state(["-fa", "off"], tensor_parallel = True) is False
 
     def test_the_managed_launch_is_unaffected(self):
@@ -345,12 +356,29 @@ class TestTheDowngradesRePlanTheAttention:
                     ):
                         continue
                     checked += 1
-                    following = [
-                        getattr(getattr(later, "targets", [None])[0], "id", None)
-                        for later in block[index + 1 : index + 4]
-                        if isinstance(later, ast.Assign)
-                    ]
-                    assert "planned_flash_attn" in following, (
+                    # Same block, any later statement: bookkeeping such as the
+                    # drop reason or the extras strip may sit between the two,
+                    # but nothing in between may read the stale plan.
+                    replanned = False
+                    for later in block[index + 1 :]:
+                        if (
+                            isinstance(later, ast.Assign)
+                            and getattr(later.targets[0], "id", None) == "planned_flash_attn"
+                            and isinstance(later.value, ast.Call)
+                            and getattr(later.value.func, "id", None) == "_replanned_flash_attn"
+                        ):
+                            replanned = True
+                            break
+                        assert not any(
+                            isinstance(name, ast.Name)
+                            and name.id == "planned_flash_attn"
+                            and isinstance(name.ctx, ast.Load)
+                            for name in ast.walk(later)
+                        ), (
+                            f"line {later.lineno} reads the stale plan after the "
+                            f"tensor downgrade at line {statement.lineno}"
+                        )
+                    assert replanned, (
                         "a tensor downgrade at line "
                         f"{statement.lineno} does not re-plan the attention"
                     )
@@ -360,6 +388,27 @@ class TestTheDowngradesRePlanTheAttention:
         import ast
 
         func = self._load_model_body()
+        parents = {}
+        for node in ast.walk(func):
+            for attr in ("body", "orelse", "finalbody"):
+                block = getattr(node, attr, None)
+                if not isinstance(block, list):
+                    continue
+                for child in block:
+                    for child_attr in ("body", "orelse"):
+                        inner = getattr(child, child_attr, None)
+                        if isinstance(child, ast.If) and isinstance(inner, list):
+                            parents[id(inner)] = (child, block)
+
+        def next_executed(block, index):
+            # Only leave an `if` body: a loop body's last statement is followed by the next iteration.
+            while index + 1 >= len(block):
+                if id(block) not in parents:
+                    return None
+                owner, block = parents[id(block)]
+                index = block.index(owner)
+            return block[index + 1]
+
         strips = 0
         for node in ast.walk(func):
             for attr in ("body", "orelse", "finalbody"):
@@ -376,7 +425,7 @@ class TestTheDowngradesRePlanTheAttention:
                     ):
                         continue
                     strips += 1
-                    following = block[index + 1] if index + 1 < len(block) else None
+                    following = next_executed(block, index)
                     assert isinstance(following, ast.Assign), ast.dump(statement)
                     assert (
                         getattr(following.targets[0], "id", None) == "planned_flash_attn"
@@ -403,12 +452,7 @@ class TestTheDowngradesRePlanTheAttention:
         assert getattr(call.args[0], "id", None) == "extra_args"
 
     def test_no_sizing_closure_freezes_the_plan_in_a_default_argument(self):
-        """A default argument is evaluated where the closure is written, so it holds
-        whatever the plan said there, and the downgrades below re-plan it. The MTP draft
-        reserve did that: a hybrid SWA draft head prices 4.5x larger with flash attention
-        off (262,144 tokens, 3.5 GB on a 4-layer shape), so a frozen tensor-mode True left
-        the reserve short of what the layer split it downgraded to actually allocates,
-        beside a KV cache that had already re-read the plan."""
+        """A default argument freezes the plan, so the MTP draft reserve misses later downgrades."""
         import ast
 
         func = self._load_model_body()
@@ -420,7 +464,6 @@ class TestTheDowngradesRePlanTheAttention:
             if isinstance(default, ast.Name) and default.id == "planned_flash_attn"
         ]
         assert frozen == [], frozen
-        # And the term is still priced, rather than dropped to silence the pin.
         mtp = next(
             node
             for node in ast.walk(func)
@@ -437,28 +480,23 @@ class TestTheDowngradesRePlanTheAttention:
 
 
 class TestTheReserveWhenTheFitterIsOff:
-    """The reserve has to survive the respawn too, and a user's own `--fit off` is what
-    takes the re-placement away."""
+    """The reserve must survive the respawn; a user's `--fit off` skips the re-placement."""
 
     def test_a_user_fit_off_keeps_the_conservative_reserve(self):
         from core.inference.llama_cpp import _reserved_flash_attn_state
 
-        # The ordinary managed launch is unchanged: fitting is on, so the respawn re-places.
         assert _reserved_flash_attn_state(True, None, env = {}) is True
         assert _reserved_flash_attn_state(True, ["--ctx-size", "4096"], env = {}) is True
-        # With the fitter off, the respawn lands on the placement this reserve chose.
         assert _reserved_flash_attn_state(True, ["--fit", "off"], env = {}) is False
         assert _reserved_flash_attn_state(True, ["--fit=off"], env = {}) is False
         assert _reserved_flash_attn_state(True, None, env = {"LLAMA_ARG_FIT": "off"}) is False
-        # Last-wins, like every other flag: a later --fit on is the state that runs.
         assert _reserved_flash_attn_state(True, ["--fit", "off", "--fit", "on"], env = {}) is True
         assert (
             _reserved_flash_attn_state(True, ["--fit", "on"], env = {"LLAMA_ARG_FIT": "off"}) is True
         )
 
     def test_tensor_mode_keeps_its_answer(self):
-        """No no-flash respawn to reserve for under SPLIT_MODE_TENSOR, and pricing the
-        padded layout would refuse loads that fit."""
+        """SPLIT_MODE_TENSOR needs no reserve, and padded pricing would refuse loads that fit."""
         from core.inference.llama_cpp import _reserved_flash_attn_state
 
         assert (
@@ -483,7 +521,6 @@ class TestTheReserveWhenTheFitterIsOff:
 
         body = inspect.getsource(module.LlamaCppBackend.load_model)
         assert "_reserved_flash_attn_state(" in body
-        # Both the first plan and every re-plan, or a downgrade would put the raw reading back.
         assert body.count("_reserved_flash_attn_state(") == 2, body.count(
             "_reserved_flash_attn_state("
         )
@@ -537,7 +574,6 @@ class TestTheReplanIsAuthoritative:
         from core.inference.llama_cpp import _planned_flash_attn_state
 
         inherited = {"LLAMA_ARG_SPLIT_MODE": "tensor"}
-        # The state the re-plan used to resolve: a downgraded toggle, a tensor environment.
         assert (
             _planned_flash_attn_state(["-fa", "auto"], tensor_parallel = False, env = inherited) is True
         )

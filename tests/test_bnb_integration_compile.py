@@ -125,6 +125,19 @@ def _dynamo_traces_params4bit():
     return _TRACES_PARAMS4BIT[0]
 
 
+def _eager_rows_on_bnb(bsz):
+    """Eager rows that may run bitsandbytes' fused matmul while compiled code dequantizes, so the two agree to
+    rounding only: each arch rule's rows (gfx1151 2-512)."""
+    device = torch.device(DEVICE)
+    if not (
+        2 <= bsz <= U._BNB_GEMM_4BIT_MAX_ROWS
+        and bool(U._BNB_GEMM_4BIT)
+        and U._bnb_gemm_4bit_device_ok(device)
+    ):
+        return False
+    return bsz <= U._bnb_gemm_4bit_device_rule(device)[0]
+
+
 def _assert_compiled_matches(
     compiled,
     eager,
@@ -203,9 +216,8 @@ def test_float_packed_storage(path, storage):
 
 
 def test_side_streams_never_share_the_scratch(path):
-    """Two streams dequantizing different weights with use_global_buffer at the same time: each
-    must read its own weight back. Only the default stream owns a scratch, so a program making a
-    new stream per step cannot pin a weight-sized buffer per stream."""
+    """Two streams dequantizing with use_global_buffer must each read back their own weight; only
+    the default stream owns a scratch, so a stream per step cannot pin a weight-sized buffer."""
     (q1, s1), (q2, s2) = (
         _quantize((4096, 4096), torch.bfloat16, seed = 1),
         _quantize((4096, 4096), torch.bfloat16, seed = 2),
@@ -474,12 +486,120 @@ def test_fast_linear_forward_compiles_fullgraph(nf4_kernels, bsz):
         torch._dynamo.reset()
         compiled = torch.compile(fn, fullgraph = fullgraph, backend = "aot_eager")(X)
     # aot_eager: inductor may lower the bsz=1 LoRA addmv one bf16 ulp differently.
-    _assert_compiled_matches(compiled, eager, backend = "aot_eager")
+    _assert_compiled_matches(
+        compiled, eager, backend = "aot_eager", exact = False if _eager_rows_on_bnb(bsz) else None
+    )
+
+
+# No eager warmup: the GEMM gate's first call must not run its lazy setup while tracing.
+@pytest.mark.parametrize("bsz", [8, 16])
+def test_fast_linear_forward_cold_compile_fullgraph(nf4_kernels, monkeypatch, bsz):
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", None)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_ARCHS", {torch.cuda.get_device_capability()})
+    _, block = _lora_block(dtype = torch.float16)
+    fn = lambda x: U.fast_linear_forward(block.o_proj, x)
+    X = torch.randn(bsz, 1, 256, dtype = torch.float16, device = DEVICE)
+    torch._dynamo.reset()
+    with torch.no_grad():
+        compiled = torch.compile(fn, fullgraph = _dynamo_traces_params4bit(), backend = "aot_eager")(X)
+        eager = fn(X)
+    torch._dynamo.reset()
+    _assert_compiled_matches(
+        compiled, eager, backend = "aot_eager", exact = False if _eager_rows_on_bnb(bsz) else None
+    )
+
+
+def test_fast_linear_forward_eager_setup_does_not_recompile(nf4_kernels, monkeypatch):
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", None)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
+    _, block = _lora_block(dtype = torch.float16)
+    fn = lambda x: U.fast_linear_forward(block.o_proj, x)
+    X = torch.randn(8, 1, 256, dtype = torch.float16, device = DEVICE)
+    torch._dynamo.reset()
+    from torch._dynamo.testing import CompileCounter
+
+    counter = CompileCounter()
+    compiled = torch.compile(fn, backend = counter)
+    with torch.no_grad():
+        first = compiled(X)
+        fn(X)
+        again = compiled(X)
+    torch._dynamo.reset()
+    assert U._BNB_GEMM_4BIT is not None
+    assert counter.frame_count == 1, counter.frame_count
+    torch.testing.assert_close(first, again, rtol = 0, atol = 0)
+
+
+def test_fast_linear_forward_sees_lora_updates(nf4_kernels):
+    _, block = _lora_block(dtype = torch.float16)
+    proj = block.o_proj
+    X = torch.randn(8, 1, 256, dtype = torch.float16, device = DEVICE)
+    lora_B = proj.lora_B["default"].weight
+    assert lora_B.dtype == torch.float32
+    with torch.no_grad():
+        U.fast_linear_forward(proj, X)
+        lora_B.add_(0.5)
+        after = U.fast_linear_forward(proj, X)
+        for name in ("lora_A", "lora_B"):
+            getattr(proj, name)["default"].weight.__dict__.pop("_fast_lora", None)
+        fresh = U.fast_linear_forward(proj, X)
+    torch.testing.assert_close(after, fresh, rtol = 0, atol = 0)
+
+
+@pytest.mark.parametrize("bnb_gemm", [True, False])
+def test_fast_linear_forward_lora_under_a_different_autocast_dtype(
+    nf4_kernels, monkeypatch, bnb_gemm
+):
+    # fp16 activations under bf16 autocast: every base path must hand the LoRA update X.dtype.
+    if not torch.cuda.is_bf16_supported():
+        pytest.skip("needs bf16")
+    monkeypatch.setattr(U, "_TRITON_GEMV_EAGER", False)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", bnb_gemm)
+    calls = []
+    if bnb_gemm:
+        monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", (torch.float16, torch.bfloat16))
+        monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
+        monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+        monkeypatch.setattr(U, "_BNB_GEMM_4BIT_ARCHS", {torch.cuda.get_device_capability()})
+        monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+        monkeypatch.setattr(
+            U, "_bnb_gemm_4bit_device_rule", lambda device: U._BNB_GEMM_4BIT_OTHER_RULE
+        )
+        matmul_4bit = U.bnb.matmul_4bit
+        monkeypatch.setattr(
+            U.bnb, "matmul_4bit", lambda *a, **k: calls.append(1) or matmul_4bit(*a, **k)
+        )
+    _, block = _lora_block(dtype = torch.float16)
+    proj = block.o_proj
+    X = torch.randn(4, 1, 256, dtype = torch.float16, device = DEVICE)
+    with torch.no_grad():
+        expected = U.fast_linear_forward(proj, X)
+        with torch.autocast("cuda", dtype = torch.bfloat16):
+            got = U.fast_linear_forward(proj, X)
+    assert len(calls) == (2 if bnb_gemm else 0)
+    assert got.dtype == torch.float16
+    torch.testing.assert_close(got, expected, rtol = 2e-2, atol = 2e-2)
+
+
+def test_fast_linear_forward_lora_cast_with_inference_tensors(nf4_kernels):
+    # Inference tensors have no version counter; the cast cache must not read one.
+    with torch.inference_mode():
+        _, block = _lora_block(dtype = torch.float16)
+    proj = block.o_proj
+    assert proj.lora_A["default"].weight.is_inference()
+    X = torch.randn(4, 1, 256, dtype = torch.float16, device = DEVICE)
+    with torch.no_grad():
+        first = U.fast_linear_forward(proj, X)
+        again = U.fast_linear_forward(proj, X)
+    torch.testing.assert_close(first, again, rtol = 0, atol = 0)
 
 
 def test_eager_gemv_gate_off_takes_bitsandbytes(monkeypatch):
-    """Where the Triton GEMV is not the eager choice (HIP before Triton 3.7), eager decode takes
-    bitsandbytes' GEMV, on the live stream. On CUDA the Triton GEMV is the eager choice."""
+    """Where the Triton GEMV is not the eager choice (HIP before Triton 3.6, or
+    UNSLOTH_TRITON_GEMV_EAGER=0), eager decode takes bitsandbytes' GEMV, on the live stream.
+    On CUDA the Triton GEMV is the eager choice."""
     from unsloth.kernels import nf4_gemv
 
     if torch.version.hip is None and _NF4_KERNELS_AVAILABLE:
@@ -556,3 +676,54 @@ def test_compiled_lora_mlp_backward_never_reads_stale_memory(mlp):
         timeout = 600,
     )
     assert "NONFINITE 0" in run.stdout, run.stdout[-2000:] + run.stderr[-3000:]
+
+
+@pytest.mark.parametrize("rows", [1, 2, 8])
+@pytest.mark.parametrize("supplied", [False, True])
+def test_decode_forward_ad_keeps_the_tangent(nf4_kernels, monkeypatch, rows, supplied):
+    # Raw-pointer decode kernels drop tangents; an out= matmul rejects a dual.
+    import torch.autograd.forward_ad as fwAD
+
+    _, block = _lora_block(dtype = torch.float16)
+    proj = block.o_proj
+    monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", "1")
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", None)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", U._BNB_GEMM_4BIT_DTYPES)
+    monkeypatch.setitem(U._GEMV_ROWS_CAP, torch.cuda.current_device(), 4)
+    monkeypatch.setattr(U, "_TRITON_GEMV_EAGER", True)
+    x = torch.randn(rows, 1, 256, dtype = torch.float16, device = DEVICE)
+    tangent = torch.randn_like(x)
+    out = torch.empty_like(x) if supplied else None
+    with torch.no_grad():
+        expected = proj(tangent).float()  # bias-free: the JVP is the layer applied to the direction
+        with fwAD.dual_level():
+            y = U.fast_linear_forward(proj, fwAD.make_dual(x, tangent), out = out)
+            dy = fwAD.unpack_dual(y).tangent
+            assert dy is not None
+            rel = ((dy.float() - expected).norm() / expected.norm()).item()
+    assert rel < 1e-2, rel
+
+
+def test_compiled_nf4_prefill_forward_ad_keeps_the_base_tangent(nf4_kernels):
+    # The opaque NF4 matmul has no forward-mode rule: under forward AD the compiled prefill keeps the base tangent.
+    import torch.autograd.forward_ad as fwAD
+
+    _, block = _lora_block(dtype = CDTYPE)
+    proj = block.o_proj
+    x = torch.randn(2, 3, 256, dtype = CDTYPE, device = DEVICE)
+    dx = torch.randn_like(x)
+
+    def tangent_of(primal, direction):
+        y = U.fast_linear_forward(proj, fwAD.make_dual(primal, direction))
+        return fwAD.unpack_dual(y).tangent
+
+    with torch.no_grad():
+        expected = proj(dx).float()  # bias-free: the JVP is the layer applied to the direction
+        torch._dynamo.reset()
+        compiled = torch.compile(tangent_of, fullgraph = True, backend = "aot_eager")
+        with fwAD.dual_level():
+            tangent = compiled(x, dx)
+    rel = ((tangent.float() - expected).norm() / expected.norm()).item()
+    assert rel < 2e-2, rel

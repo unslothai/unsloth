@@ -150,14 +150,25 @@ def _build_text_format_validation_function(format_kind: str):
         if row_count == 0:
             return pd.DataFrame({"is_valid": []})
 
-        value_column = str(df.columns[0]) if len(df.columns) > 0 else ""
-        values = (
-            ["" for _ in range(row_count)]
-            if not value_column
-            else [_coerce_validation_value(value) for value in df[value_column].tolist()]
-        )
+        if len(df.columns) == 0:
+            return pd.DataFrame(
+                [_validate_text_format(value = "", format_kind = format_kind) for _ in range(row_count)]
+            )
 
-        results = [_validate_text_format(value = value, format_kind = format_kind) for value in values]
+        # data_designer passes every target column in one frame; the first failure per row wins.
+        multi = len(df.columns) > 1
+        results = [_valid_result() for _ in range(row_count)]
+        for col in df.columns:
+            for i, value in enumerate(df[col].tolist()):
+                if not results[i]["is_valid"]:
+                    continue
+                res = _validate_text_format(
+                    value = _coerce_validation_value(value), format_kind = format_kind
+                )
+                if not res["is_valid"]:
+                    if multi:
+                        res["error_message"] = f"{col}: {res['error_message']}"
+                    results[i] = res
         return pd.DataFrame(results)
 
     _validator.__name__ = f"{format_kind}_format_validator"
@@ -169,7 +180,16 @@ def _coerce_validation_value(value: Any) -> Any:
 
     if isinstance(value, (dict, list)):
         return value
-    if value is None or pd.isna(value):
+    if isinstance(value, tuple):
+        return list(value)
+    if hasattr(value, "tolist") and not isinstance(value, (str, bytes, bytearray)):
+        converted = value.tolist()
+        if isinstance(converted, list):
+            return converted
+        value = converted
+    if value is None:
+        return ""
+    if pd.api.types.is_scalar(value) and pd.isna(value):
         return ""
     if isinstance(value, (bool, int, float)):
         return value
@@ -204,8 +224,7 @@ def _validate_json_text(value: Any) -> dict[str, Any]:
     return _valid_result()
 
 
-# Markdown accepts unmatched brackets and parentheses as text ("1) item", "Status (draft"),
-# so an unclosed code fence is the only structural break worth rejecting.
+# Markdown accepts unmatched brackets as text; only an unclosed fence is structural.
 def _has_unclosed_markdown_fence(text: str) -> bool:
     fence = ""
     for line in text.splitlines():

@@ -12,6 +12,8 @@ import threading
 import time
 from typing import Any, Mapping, Optional
 
+from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
+from core.inference.engine_specs import is_managed_engine
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.account_context import OWNER, AccountContext, current_account, is_owner_context, run_as
 
@@ -187,7 +189,7 @@ def _residency_vetoes_unload() -> bool:
 
 def get_auto_unload_idle_seconds() -> int:
     """Effective idle TTL the idle loop runs on (0 = never unload)."""
-    # Model Memory residency vetoes the TTL. Effective reader only, so the stored reader keeps the number the user typed and it returns when they turn it off.
+    # Model Memory residency vetoes the TTL; effective reader only, stored value is kept.
     if _residency_vetoes_unload():
         return 0
     stored = _stored_idle_seconds()
@@ -372,6 +374,7 @@ DRAFTER_MODEL_SPEC_TYPES = DRAFT_N_MAX_SPEC_TYPES | {"auto", "default"}
 SEPARATE_DRAFT_MODEL_SPEC_TYPES = frozenset({"dspark", "draft-dspark", "dflash", "draft-dflash"})
 # Mirrors _LOAD_MODE_VALUES in llama_server_args.py. "auto" is the llama.cpp default and is not stored: an entry holding it would pin what a build may redefine.
 VALID_LOAD_MODES = frozenset({"none", "mmap", "mlock", "mmap+mlock", "dio"})
+_ENGRAM_PRECISION_RE = re.compile(r"[A-Za-z0-9_]{1,32}")
 # Mirrors CTX_CHECKPOINTS_MAX / CACHE_RAM_MAX_MIB in llama_server_args.py.
 CTX_CHECKPOINTS_MAX = 256
 CACHE_RAM_MIN_MIB = -1
@@ -389,18 +392,18 @@ BATCH_SIZE_MIN = 1
 BATCH_SIZE_MAX = 65536
 
 MAX_SEQ_LENGTH_CEILING = 1048576
-MAX_CHAT_TEMPLATE_OVERRIDE_BYTES = 65_536
+MAX_CHAT_TEMPLATE_OVERRIDE_BYTES = MAX_CHAT_TEMPLATE_BYTES
 # Highest device index a gpu_ids entry may name; also bounds how many ids one entry holds.
 MAX_GPU_ID = 1024
 
 # Which index space a stored gpu_ids belongs to: the same integers are ggml Vulkan ordinals under a Vulkan build and physical device ids elsewhere, so the namespace travels with the ids or a pin addresses another card. Mirrors GpuIndexKind in hooks/gpu-selection.ts, legacy rule included: an absent kind is "physical".
-VALID_GPU_INDEX_KINDS = frozenset({"physical", "vulkan"})
+# cuda_device: R570+ MIG, one CUDA device per GPU instance.
+VALID_GPU_INDEX_KINDS = frozenset({"physical", "vulkan", "cuda_device"})
 LEGACY_GPU_INDEX_KIND = "physical"
 
 
 def _mlx_kv_quant_of(entry: dict[str, Any]) -> Optional[str]:
-    """This entry's cache quantization, reading the width it superseded when that is all it
-    holds. Only an entry omitting the field predates the setting."""
+    """Cache quantization for the entry, read from the old bit width when that is all it has."""
     if "mlx_kv_quant" in entry:
         return _clean_str(entry["mlx_kv_quant"], VALID_MLX_KV_QUANT)
     bits = entry.get("mlx_kv_bits")
@@ -441,13 +444,12 @@ def normalize_model_override(
 ) -> dict[str, Any]:
     """Validate one per-model launch config, dropping anything unusable. Silently drops rather than raising: an override is a convenience mirror of the UI's config, so one stale field (a KV dtype this llama.cpp build lost, a GPU id from another host) must not block persisting the rest or fail the API load that reads it. ``validate_extra_args`` is the caller's job, since it lives in the llama_server_args allow-list module this one must not import. ``keep_empty_extra_args`` keeps an explicit empty list, the difference between "this model has no launch flags" and "nothing is stored for this model": the same thing everywhere except under a fallback, where a quant whose row is gone reads the bare repository row instead and a cleared box would come back holding whatever that legacy row carries."""
     entry: dict[str, Any] = {}
-    # The defaults ("tensor", "auto") are not stored: a default-only row would count as an
-    # override, shadow a repository row in auto-switch, and re-tick Remember.
+    # Defaults are not stored: a default-only row would shadow a repo row and re-tick Remember.
     if payload.get("engine_parallelism") in ("pipeline", "data"):
         entry["engine_parallelism"] = payload["engine_parallelism"]
     if payload.get("engine_precision") in ("bf16", "fp16", "int4", "int8", "fp8"):
         entry["engine_precision"] = payload["engine_precision"]
-    if payload.get("engine") in ("vllm", "sglang"):
+    if is_managed_engine(payload.get("engine")):
         entry["engine"] = payload["engine"]
     if payload.get("engine_kv_cache_dtype") == "fp8":
         entry["engine_kv_cache_dtype"] = "fp8"
@@ -461,6 +463,11 @@ def normalize_model_override(
         and 0.05 <= utilization <= 0.99
     ):
         entry["engine_gpu_memory_utilization"] = round(float(utilization), 3)
+    if payload.get("engine_mtp") in ("on", "off"):
+        entry["engine_mtp"] = payload["engine_mtp"]
+    parallel = _bounded_int(payload.get("engine_parallel_requests"), minimum = 1, maximum = 64)
+    if parallel is not None:
+        entry["engine_parallel_requests"] = parallel
 
     extra_args = payload.get("llama_extra_args")
     if isinstance(extra_args, (list, tuple)) and extra_args:
@@ -510,8 +517,7 @@ def normalize_model_override(
     reasoning_budget = _bounded_int(
         payload.get("reasoning_budget"), minimum = -1, maximum = 2_147_483_647
     )
-    # Keep defaults as tombstones: a qualified override must remain present after resetting a legacy
-    # passthrough flag, or a bare/legacy fallback can revive it.
+    # Keep defaults as tombstones, or a bare/legacy fallback can revive a reset flag.
     if reasoning_budget is not None:
         entry["reasoning_budget"] = reasoning_budget
     reasoning_budget_message = payload.get("reasoning_budget_message")
@@ -531,6 +537,13 @@ def normalize_model_override(
     if load_mode:
         entry["load_mode"] = load_mode
 
+    # A repo's standalone Engram table by precision; absent loads the quant's own table.
+    engram_precision = payload.get("engram_precision")
+    if isinstance(engram_precision, str) and _ENGRAM_PRECISION_RE.fullmatch(
+        engram_precision.strip()
+    ):
+        entry["engram_precision"] = engram_precision.strip()
+
     # 0 and -1 are meaningful (no checkpoints; no cache limit), so these store on "is not None" rather than on truth, unlike the batch sizes above.
     ctx_checkpoints = _bounded_int(
         payload.get("ctx_checkpoints"), minimum = 0, maximum = CTX_CHECKPOINTS_MAX
@@ -549,6 +562,35 @@ def normalize_model_override(
 
     if _coerce_bool(payload.get("mlx_int8_prefill")):
         entry["mlx_int8_prefill"] = True
+
+    if _coerce_bool(payload.get("mlx_ane_prefill")):
+        entry["mlx_ane_prefill"] = True
+
+    if _coerce_bool(payload.get("mlx_fast_verify")):
+        entry["mlx_fast_verify"] = True
+
+    if _coerce_bool(payload.get("mlx_preserve_dtype")):
+        entry["mlx_preserve_dtype"] = True
+
+    from core.inference.npu_flm_args import NPU_IMG_PRE_RESIZE_MAX, NPU_POWER_MODES
+
+    if payload.get("npu_power_mode") in NPU_POWER_MODES:
+        entry["npu_power_mode"] = payload["npu_power_mode"]
+    chunk = _bounded_int(payload.get("npu_prefill_chunk_len"), minimum = 1, maximum = 1048576)
+    if chunk is not None:
+        entry["npu_prefill_chunk_len"] = chunk
+    resize = _bounded_int(
+        payload.get("npu_img_pre_resize"), minimum = 0, maximum = NPU_IMG_PRE_RESIZE_MAX
+    )
+    if resize is not None:
+        entry["npu_img_pre_resize"] = resize
+
+    for key in ("mlx_ple_offload", "mlx_expert_offload"):
+        value = payload.get(key)
+        if value == "off" or (
+            isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 1
+        ):
+            entry[key] = value if value == "off" else float(value)
 
     # Stored only when off: absent is the 4-bit default, so an untouched model follows it.
     if payload.get("load_in_4bit") is False:
@@ -570,7 +612,7 @@ def normalize_model_override(
     if _clean_str(payload.get("gpu_memory_mode"), VALID_GPU_MEMORY_MODES) == "manual":
         entry["gpu_memory_mode"] = "manual"
 
-    gpu_layers = _bounded_int(payload.get("gpu_layers"), minimum = 0, maximum = 1024)
+    gpu_layers = _bounded_int(payload.get("gpu_layers"), minimum = 0, maximum = 2**31 - 1)
     if gpu_layers is not None:
         entry["gpu_layers"] = gpu_layers
 
@@ -643,20 +685,30 @@ def resolve_fit_max_seq_length(override: dict[str, Any], *, is_gguf: bool) -> Op
     return override.get("max_seq_length") or override.get("custom_context_length")
 
 
-def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> dict[str, Any]:
-    """Map remembered settings onto the same load options used by the picker.
+def _engine_loads_gguf(engine: Any) -> bool:
+    from core.inference.engine_specs import server_engine
+    server = server_engine(engine)
+    return server is not None and "gguf" in server.formats
 
-    GGUF and optional engines accept explicit GPU selection. The default
-    safetensors backend uses automatic placement and must not inherit that pin.
-    """
+
+def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> dict[str, Any]:
+    """Default safetensors loads use automatic placement and must not inherit a remembered GPU pin."""
     if not override:
         return {}
     kwargs: dict[str, Any] = {}
-    if not is_gguf and override.get("engine") in ("vllm", "sglang"):
+    if is_managed_engine(override.get("engine")) and (
+        not is_gguf or _engine_loads_gguf(override["engine"])
+    ):
         kwargs["engine"] = override["engine"]
         kwargs["engine_parallelism"] = override.get("engine_parallelism", "tensor")
         kwargs["engine_precision"] = override.get("engine_precision", "auto")
-        for key in ("engine_kv_cache_dtype", "engine_seed", "engine_gpu_memory_utilization"):
+        for key in (
+            "engine_kv_cache_dtype",
+            "engine_seed",
+            "engine_gpu_memory_utilization",
+            "engine_mtp",
+            "engine_parallel_requests",
+        ):
             if key in override:
                 kwargs[key] = override[key]
         kwargs["load_in_4bit"] = False
@@ -664,6 +716,9 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
             kwargs["gpu_ids"] = override["gpu_ids"]
     elif not is_gguf and override.get("load_in_4bit") is False:
         kwargs["load_in_4bit"] = False
+
+    if not is_gguf and override.get("mlx_preserve_dtype"):
+        kwargs["mlx_preserve_dtype"] = True
 
     max_seq_length = resolve_fit_max_seq_length(override, is_gguf = is_gguf)
     if max_seq_length is not None:
@@ -699,20 +754,32 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
         ("disable_vision", "disable_vision"),
         ("chat_template_override", "chat_template_override"),
         ("mlx_int8_prefill", "mlx_int8_prefill"),
+        ("mlx_ane_prefill", "mlx_ane_prefill"),
+        ("mlx_fast_verify", "mlx_fast_verify"),
+        ("mlx_ple_offload", "mlx_ple_offload"),
+        ("mlx_expert_offload", "mlx_expert_offload"),
     ):
         if override.get(source) is not None and source not in gguf_drops:
             kwargs[target] = override[source]
+    if "engine" in kwargs:
+        kwargs.pop("chat_template_override", None)
 
     mlx_kv_quant = _mlx_kv_quant_of(override)
     if mlx_kv_quant:
         kwargs["mlx_kv_quant"] = mlx_kv_quant
 
+    # MLX reads the micro-batch as its prefill step, the batch as its cap on a batched prefill and
+    # cache_ram as its prompt cache size.
+    for key in ("n_batch", "n_ubatch", "cache_ram"):
+        if override.get(key) is not None:
+            kwargs[key] = override[key]
     if is_gguf:
-        if override.get("n_batch") is not None:
-            kwargs["n_batch"] = override["n_batch"]
-        if override.get("n_ubatch") is not None:
-            kwargs["n_ubatch"] = override["n_ubatch"]
-        for key in ("load_mode", "spec_draft_cache_type", "ctx_checkpoints", "cache_ram"):
+        for key in (
+            "load_mode",
+            "spec_draft_cache_type",
+            "ctx_checkpoints",
+            "engram_precision",
+        ):
             if override.get(key) is not None:
                 kwargs[key] = override[key]
         if override.get("gpu_memory_mode") is not None:
@@ -729,34 +796,36 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
 
     if kwargs.get("llama_extra_args"):
         # One entry can hold a pass-through flag AND the field it shadows, and llama.cpp's last-wins parse would hand the load the stale flag, so the /load stripper (_resolve_inherited_extra_args) is imported, not mirrored. The settings page has no control for flags, so a save carries the stored ones over (routes/settings.py); the allow-list this module stays out of is validate_extra_args.
-        from core.inference.llama_server_args import (
-            matches_explicit_ctx_override,
-            strip_shadowing_flags,
-        )
-
-        # Context's load-time value is a VRAM-fit target. A MATCHING -c/--ctx-size is the user's opt-in to exceed the safe threshold and survives, while stale and malformed flags are still stripped; /props then publishes what was really allocated.
-        matching_explicit_ctx = matches_explicit_ctx_override(
-            kwargs["llama_extra_args"], kwargs.get("max_seq_length")
-        )
-
-        kwargs["llama_extra_args"] = strip_shadowing_flags(
-            kwargs["llama_extra_args"],
-            # Only the groups this override actually supplies, as the route gates on its request's set fields: a flag with no first-class field behind it is the user's only way to set that knob and still passes through.
-            strip_context = "max_seq_length" in kwargs and not matching_explicit_ctx,
-            strip_cache = "cache_type_kv" in kwargs,
-            strip_spec = "speculative_type" in kwargs or "spec_draft_n_max" in kwargs,
-            strip_template = "chat_template_override" in kwargs,
-            strip_reasoning_budget = "reasoning_budget" in kwargs,
-            strip_reasoning_budget_message = "reasoning_budget_message" in kwargs,
-            # Sent only when on, so it is always the Tensor Parallelism toggle overriding the flag; an override that leaves the toggle off keeps a row/none/layer split mode.
-            strip_split_mode = bool(kwargs.get("tensor_parallel")),
-            strip_batch = "n_batch" in kwargs,
-            strip_ubatch = "n_ubatch" in kwargs,
-            strip_ctx_checkpoints = "ctx_checkpoints" in kwargs,
-            strip_cache_ram = "cache_ram" in kwargs,
-            strip_spec_draft_cache = "spec_draft_cache_type" in kwargs,
-        )
+        kwargs["llama_extra_args"] = strip_args_shadowed_by(kwargs["llama_extra_args"], kwargs)
     return kwargs
+
+
+def strip_args_shadowed_by(args, fields: dict[str, Any], **extra_strips) -> list[str]:
+    from core.inference.llama_server_args import (
+        matches_explicit_ctx_override,
+        strip_shadowing_flags,
+    )
+
+    # Context's load-time value is a VRAM-fit target. A MATCHING -c/--ctx-size is the user's opt-in to exceed the safe threshold and survives, while stale and malformed flags are still stripped; /props then publishes what was really allocated.
+    matching_explicit_ctx = matches_explicit_ctx_override(args, fields.get("max_seq_length"))
+    return strip_shadowing_flags(
+        args,
+        # Only the groups these fields actually supply, as the route gates on its request's set fields: a flag with no first-class field behind it is the user's only way to set that knob and still passes through.
+        strip_context = "max_seq_length" in fields and not matching_explicit_ctx,
+        strip_cache = "cache_type_kv" in fields,
+        strip_spec = "speculative_type" in fields or "spec_draft_n_max" in fields,
+        strip_template = "chat_template_override" in fields,
+        strip_reasoning_budget = "reasoning_budget" in fields,
+        strip_reasoning_budget_message = "reasoning_budget_message" in fields,
+        # Sent only when on, so it is always the Tensor Parallelism toggle overriding the flag; an override that leaves the toggle off keeps a row/none/layer split mode.
+        strip_split_mode = bool(fields.get("tensor_parallel")),
+        strip_batch = "n_batch" in fields,
+        strip_ubatch = "n_ubatch" in fields,
+        strip_ctx_checkpoints = "ctx_checkpoints" in fields,
+        strip_cache_ram = "cache_ram" in fields,
+        strip_spec_draft_cache = "spec_draft_cache_type" in fields,
+        **extra_strips,
+    )
 
 
 def _looks_like_filesystem_path(model_id: str) -> bool:
@@ -828,8 +897,7 @@ def get_model_overrides() -> dict[str, dict]:
     raw = _cached_setting(MODEL_OVERRIDES_SETTING_KEY, None, current_account())
     if not isinstance(raw, dict):
         return {}
-    # Rows saved before engine defaults were dropped (see normalize_model_override) read as
-    # what they mean: those fields unset, and a row holding nothing else absent.
+    # Rows saved before engine defaults were dropped read as those fields unset; a row holding nothing else counts as absent.
     cleaned = {}
     for key, entry in raw.items():
         if isinstance(entry, dict):
@@ -909,15 +977,68 @@ def resolve_override_for_load(
     load_id: str,
     alias_id: Optional[str] = None,
     variant: Optional[str] = None,
+    *,
+    folder_fallback: bool = True,
 ) -> tuple[Optional[str], dict]:
     """``(key, override)`` the load would apply, or ``(None, {})``. Resolution belongs here rather than in a client: the folding rules are Python's (casefold is not toLowerCase), and an ambiguous fold deliberately matches nothing. A managed account without its own row falls back to the owner's (same machine)."""
-    for key in override_lookup_candidates(load_id, alias_id, variant):
+    candidates = override_lookup_candidates(load_id, alias_id, variant)
+    for key in candidates:
         override = get_model_override(key)
         if override:
             return resolve_model_override_key(key) or key, override
+    # Last, on a miss only (it reads the folder); owner-only, so managed accounts never read owner file rows.
+    weights = folder_quant_fallback_key(load_id, variant) if folder_fallback else None
+    if weights and weights not in candidates:
+        override = get_model_override(weights)
+        if override:
+            return resolve_model_override_key(weights) or weights, override
+    stale = other_revision_override_key(load_id, variant)
+    if stale:
+        return stale, get_model_overrides()[stale]
     if not is_owner_context():
-        return run_as(OWNER, resolve_override_for_load, load_id, alias_id, variant)
+        return run_as(
+            OWNER, resolve_override_for_load, load_id, alias_id, variant, folder_fallback = False
+        )
     return None, {}
+
+
+def other_revision_override_key(load_id: str, variant: Optional[str]) -> Optional[str]:
+    """The one stored row naming this cached quant under another spelling, such as an older snapshot path: a new revision must not drop the saved context and load at the native window."""
+    if not variant:
+        return None
+    identity = _cached_repo_override_identity(f"{load_id}:{variant}")
+    if identity is None:
+        return None
+    matches = [
+        key
+        for key, value in get_model_overrides().items()
+        if isinstance(key, str)
+        and isinstance(value, dict)
+        and _cached_repo_override_identity(key) == identity
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def folder_quant_fallback_key(load_id: str, variant: Optional[str]) -> Optional[str]:
+    """The picked .gguf whose saved row a load of this folder's quant falls back to, for the owner."""
+    if (
+        not variant
+        or not is_owner_context()
+        or not _looks_like_filesystem_path(load_id)
+        or not os.path.isdir(load_id)
+    ):
+        return None
+    from utils.models.gguf_lora import resolve_gguf_lora
+    from utils.models.model_config import _find_local_gguf_by_variant
+
+    try:
+        weights = _find_local_gguf_by_variant(load_id, variant)
+        # A GGUF LoRA folder (manifest or an adapter stamped for this file) loads the adapter.
+        if weights and resolve_gguf_lora(load_id, weights) is None:
+            return weights
+    except Exception:
+        pass
+    return None
 
 
 def resolve_model_override_key(model_id: str) -> Optional[str]:

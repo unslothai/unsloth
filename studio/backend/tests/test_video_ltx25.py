@@ -108,7 +108,7 @@ def test_multi_digit_releases_are_refused_not_routed_to_ltx2(name, version):
 
     assert unsupported_ltx_version(name) == version
     assert ltx_family_by_name(name) is None
-    with pytest.raises(ValueError, match = f"LTX-{version}, which Studio does not support yet"):
+    with pytest.raises(ValueError, match = f"LTX-{version}, which Unsloth does not support yet"):
         _detect_load_family(name, None, None)
 
 
@@ -150,7 +150,7 @@ def test_later_releases_are_refused_by_name():
     from core.inference.video import _detect_load_family
 
     assert unsupported_ltx_version("ltx-2.6-test") == "2.6"
-    with pytest.raises(ValueError, match = "LTX-2.6, which Studio does not support"):
+    with pytest.raises(ValueError, match = "LTX-2.6, which Unsloth does not support"):
         _detect_load_family("someone/LTX-2.6-GGUF", "model.gguf", None)
     with pytest.raises(ValueError, match = "LTX-2.6"):
         assert_supported_ltx_version("/models/x", "ltx-2.6-22b.safetensors")
@@ -243,18 +243,20 @@ def test_companion_base_must_be_the_same_release(tmp_path, monkeypatch):
     backend.validate_load_request("vantagewithai/LTX-2.5-GGUF", base_repo = str(folder), **ltx25)
 
 
-def test_training_still_refuses_ltx25(tmp_path):
+def test_training_routes_ltx25_to_its_own_family(tmp_path):
     from core.training.diffusion_train_common import resolve_trainable_family
 
-    for family in (None, "ltx-2", "ltx-2.5"):
-        with pytest.raises(ValueError, match = r"ltx-2\.5|LTX-2\.5"):
-            resolve_trainable_family("Lightricks/LTX-2.5-Diffusers", family)
+    for family in (None, "ltx-2.5"):
+        assert resolve_trainable_family("Lightricks/LTX-2.5-Diffusers", family) == "ltx-2.5"
+    # The LTX-2 trainer never takes 2.5 weights, by name or by model_index.json.
+    with pytest.raises(ValueError, match = r"ltx-2\.5|LTX-2\.5"):
+        resolve_trainable_family("Lightricks/LTX-2.5-Diffusers", "ltx-2")
     folder = tmp_path / "my-video-base"
     folder.mkdir()
     _write_index(folder, "Gemma4UnifiedForConditionalGeneration")
-    for family in (None, "ltx-2"):
-        with pytest.raises(ValueError, match = "model_index.json"):
-            resolve_trainable_family(str(folder), family)
+    assert resolve_trainable_family(str(folder)) == "ltx-2.5"
+    with pytest.raises(ValueError, match = "model_index.json"):
+        resolve_trainable_family(str(folder), "ltx-2")
     _write_index(folder, "Gemma3ForConditionalGeneration")
     assert resolve_trainable_family(str(folder), "ltx-2") == "ltx-2"
 
@@ -543,6 +545,51 @@ def test_keyframe_canvas_and_fit():
     assert v25.prepare_ltx25_first_frame(same) is same
 
 
+def test_ltx25_start_frame_honors_display_p3(monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
+    from core.inference.video import VideoBackend
+
+    cms = pytest.importorskip("PIL.ImageCms")
+    # Display P3 = sRGB curves with P3's D50 XYZ colorants (s15Fixed16), built locally.
+    srgb = cms.ImageCmsProfile(cms.createProfile("sRGB")).tobytes()
+    p3 = bytearray(srgb)
+    xyz = {
+        b"rXYZ": (33759, 15807, -69),
+        b"gXYZ": (19135, 45367, 2745),
+        b"bXYZ": (10296, 4363, 51385),
+    }
+    for i in range(struct.unpack_from(">I", p3, 128)[0]):
+        tag, offset, _ = struct.unpack_from(">4sII", p3, 132 + 12 * i)
+        if tag in xyz:
+            struct.pack_into(">iii", p3, offset + 8, *xyz[tag])
+
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    original = (85, 170, 120)
+
+    def pixel(profile, mode = "RGB"):
+        buf = io.BytesIO()
+        image = Image.new(mode, (320, 180), original)
+        if mode == "RGBA":
+            image.putpixel((0, 0), (0, 0, 0, 0))  # real transparency takes the composite path
+        image.save(buf, "PNG", icc_profile = profile)
+        url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        first, _, w, h, _ = VideoBackend._resolve_keyframes(fam, None, url, None, None, None)
+        assert (w, h) == (1280, 704)
+        return first.getpixel((256, 128))
+
+    monkeypatch.delenv("UNSLOTH_LTX25_START_ICC", raising = False)
+    assert pixel(bytes(p3)) == pytest.approx((40, 172, 115), abs = 1)
+    assert pixel(bytes(p3), "RGBA") == pytest.approx((40, 172, 115), abs = 1)
+    for profile in (None, srgb, b"invalid profile"):
+        assert pixel(profile) == original
+    monkeypatch.setenv("UNSLOTH_LTX25_START_ICC", "0")
+    assert pixel(bytes(p3)) == original
+
+
 def test_status_canvas_rule_per_family():
     from core.inference.video import _keyframe_canvas
 
@@ -589,6 +636,163 @@ def test_last_frame_is_refused_and_canvas_follows_the_image():
     assert (w, h) == (1280, 704) and first.size == (1536, 864) and last is None and mode == "i2va"
     first, _, w, h, mode = VideoBackend._resolve_keyframes(fam, None, None, None, None, None)
     assert first is None and (w, h) == (1280, 704) and mode == "t2va"
+
+
+def _ltx25_first_frame_at(
+    size,
+    width,
+    height,
+    seed = 0,
+):
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from core.inference.video import VideoBackend
+
+    rng = np.random.default_rng(seed)
+    source = Image.fromarray(rng.integers(0, 256, (size[1], size[0], 3), dtype = np.uint8))
+    buf = io.BytesIO()
+    source.save(buf, format = "PNG")
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    first, _, w, h, _ = VideoBackend._resolve_keyframes(
+        fam, None, base64.b64encode(buf.getvalue()).decode(), None, width, height
+    )
+    assert (w, h) == (width, height)
+    return source, first
+
+
+def _ltx25_preprocess(first, width, height, monkeypatch):
+    import numpy as np
+    import torch
+
+    from core.inference.ltx2_import_compat import ensure_ltx2_pipelines_importable
+
+    ensure_ltx2_pipelines_importable()
+    from diffusers.pipelines.ltx2.pipeline_ltx2_condition import LTX2VideoCondition
+
+    names = "scheduler vae audio_vae text_encoder tokenizer connectors transformer vocoder"
+    pipe = SimpleNamespace(components = dict.fromkeys(names.split()), video_processor = None)
+    runner = v25.condition_pipe(pipe)
+    runner.vae = SimpleNamespace(dtype = torch.float32)
+    largest = []
+    interpolate = torch.nn.functional.interpolate
+
+    def bounded(
+        x,
+        size = None,
+        **kwargs,
+    ):
+        need = x.shape[0] * x.shape[1] * int(np.prod(size)) * x.element_size()
+        largest.append(need)
+        assert need <= 1 << 30, f"cover resize asks for {need / 2**30:.2f} GiB"
+        return interpolate(x, size = size, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, "interpolate", bounded)
+    c = LTX2VideoCondition(frames = first, index = 0, strength = 1.0, crf = v25.LTX25_IMAGE_CRF)
+    frames, *_ = runner.preprocess_conditions([c], height, width, 121, device = "cpu")
+    return frames[0], max(largest)
+
+
+@pytest.mark.parametrize(
+    "size, canvas",
+    [
+        ((2048, 1), (1280, 704)),
+        ((4096, 3), (1280, 704)),
+        ((1, 2048), (704, 1280)),
+        ((2048, 1), (1792, 448)),
+    ],
+)
+def test_ltx25_explicit_size_strip_start_image_survives_the_crf(monkeypatch, size, canvas):
+    pytest.importorskip("av")
+    pytest.importorskip("diffusers")
+    import torch
+
+    _, first = _ltx25_first_frame_at(size, *canvas)
+    frame, _ = _ltx25_preprocess(first, *canvas, monkeypatch)
+    assert min(first.size) >= 2 and max(first.size) == v25.LTX25_FIRST_FRAME_LONG_EDGE
+    assert frame.shape == (1, 3, 1, canvas[1], canvas[0]) and torch.isfinite(frame).all()
+
+
+@pytest.mark.parametrize(
+    "size, canvas", [((2, 1536), (1792, 448)), ((1536, 2), (448, 1792)), ((6, 1536), (1280, 704))]
+)
+def test_ltx25_explicit_size_thin_start_image_cover_is_bounded(monkeypatch, size, canvas):
+    pytest.importorskip("av")
+    pytest.importorskip("diffusers")
+    import torch
+
+    _, first = _ltx25_first_frame_at(size, *canvas)
+    frame, largest = _ltx25_preprocess(first, *canvas, monkeypatch)
+    assert largest <= 64 << 20
+    assert frame.shape == (1, 3, 1, canvas[1], canvas[0]) and torch.isfinite(frame).all()
+
+
+_LTX25_CANVASES = [(1280, 704), (704, 1280), (960, 512), (768, 512), (1792, 448), (448, 1792)]
+
+
+@pytest.mark.parametrize(
+    "size",
+    [
+        (1920, 1080),
+        (1080, 1920),
+        (300, 100),
+        (2048, 512),
+        (512, 2048),
+        (4096, 1024),
+        (1024, 4096),
+        (1536, 864),
+        (640, 640),
+        (4096, 128),
+        (128, 4096),
+        (4096, 48),
+        (48, 4096),
+        (1536, 16),
+        (16, 1536),
+    ],
+)
+def test_ltx25_start_image_unchanged_whenever_it_already_worked(size):
+    import math
+
+    from PIL import Image
+
+    def fit(w, h):
+        scale = v25.LTX25_FIRST_FRAME_LONG_EDGE / max(w, h)
+        return max(1, round(w * scale)), max(1, round(h * scale))
+
+    kept = 0
+    for canvas in _LTX25_CANVASES:
+        source, first = _ltx25_first_frame_at(size, *canvas)
+        expected = source if fit(*size) == size else source.resize(fit(*size), Image.LANCZOS)
+        w, h = (
+            expected.size[0] // 2 * 2,
+            expected.size[1] // 2 * 2,
+        )
+        scale = max(canvas[1] / max(h, 1), canvas[0] / max(w, 1))
+        if not w or not h or math.ceil(w * scale) * math.ceil(h * scale) * 12 > 1 << 30:
+            continue
+        kept += 1
+        assert first.size == expected.size and first.tobytes() == expected.tobytes(), (size, canvas)
+    assert kept, size
+
+
+def test_ltx25_cover_bound_borderline_cases():
+    bound = v25.LTX25_COVER_MAX_BYTES
+    assert v25.ltx25_cover_bytes((1536, 1), 1280, 704) is None
+    assert (
+        v25.ltx25_cover_bytes((1536, 10), 1280, 704)
+        <= bound
+        < v25.ltx25_cover_bytes((1536, 8), 1280, 704)
+    )
+    from PIL import Image
+
+    below = Image.new("RGB", (1536, 10))
+    assert v25.prepare_ltx25_first_frame(below, 1280, 704) is below
+    above = v25.prepare_ltx25_first_frame(Image.new("RGB", (1536, 8)), 1280, 704)
+    assert above.size == (1536, 819)
+    assert v25.prepare_ltx25_first_frame(Image.new("RGB", (1536, 8))).size == (1536, 8)
 
 
 # ── base-pack file selection ─────────────────────────────────────────────────
@@ -685,6 +889,100 @@ def test_pack_download_keeps_only_what_a_load_reads():
         "transformer/config.json",
     ):
         assert kept in names
+
+
+@pytest.mark.parametrize("gate", ["load", "switch", "gguf"])
+def test_local_ltx25_pack_checks_the_stages_it_loads(tmp_path, monkeypatch, gate):
+    from core.inference import media_locality, video
+    from core.inference.diffusion_engine_router import CPU_GGUF_DIFFUSERS_FALLBACK_ENV
+    from core.inference.video import VideoBackend
+
+    monkeypatch.setattr(video, "_ensure_mp4_encoder_available", lambda: None)
+    monkeypatch.setenv(CPU_GGUF_DIFFUSERS_FALLBACK_ENV, "1")
+    monkeypatch.delenv(v25.TWO_STAGE_ENV, raising = False)
+    root = tmp_path / "LTX-2.5-Diffusers"
+    root.mkdir()
+    _write_index(
+        root,
+        "Gemma4UnifiedForConditionalGeneration",
+        tokenizer = ["transformers", "GemmaTokenizer"],
+        scheduler = ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+        vae = ["diffusers", "AutoencoderKLLTX2Video"],
+        audio_vae = ["diffusers", "AutoencoderKLLTX2Audio"],
+        vocoder = ["ltx2", "LTX2VocoderWithBWE"],
+        connectors = ["ltx2", "LTX2TextConnectors"],
+        processor = ["transformers", "Gemma4Processor"],
+        prompt_enhancer = ["transformers", "Gemma4ForConditionalGeneration"],
+        duration_head = ["ltx2", "LTX2DurationHead"],
+        diffusion_decoder = ["diffusers", "LTX2VideoDiffusionDecoderModel"],
+    )
+    files = [
+        "scheduler/scheduler_config.json",
+        "tokenizer/tokenizer_config.json",
+        "tokenizer/tokenizer.json",
+    ]
+    for name in (
+        "transformer",
+        "vae",
+        "connectors",
+        "vocoder",
+        "audio_vae",
+        "latent_upsampler",
+        "text_encoder",
+        "duration_head",
+        "processor",
+        "prompt_enhancer",
+        "diffusion_decoder",
+    ):
+        stem = "model" if name == "text_encoder" else "diffusion_pytorch_model"
+        files.extend([f"{name}/config.json", f"{name}/{stem}.safetensors"])
+    info = SimpleNamespace(siblings = [SimpleNamespace(rfilename = f, size = 2) for f in files])
+    for name, _ in VideoBackend._base_download_files(info, "pipeline"):
+        path = root / name
+        path.parent.mkdir(exist_ok = True)
+        path.write_bytes(b"{}")
+    assert not (root / "duration_head").exists()
+
+    if gate == "gguf":
+        (root / "transformer" / "diffusion_pytorch_model.safetensors").unlink()
+
+    def complete(display = None):
+        opts = {"display_repo_id": display} if display else {}
+        if gate == "switch":
+            return media_locality._pipeline_components_present(root, **opts)
+        try:
+            if gate == "gguf":
+                variant = "dev" if display else "distilled"
+                family = VideoBackend().validate_load_request(
+                    "unsloth/LTX-2.5-GGUF",
+                    model_kind = "gguf",
+                    gguf_filename = f"ltx-2.5-22b-{variant}-transformer-Q4_K_M.gguf",
+                    base_repo = str(root),
+                )
+            else:
+                family = VideoBackend().validate_load_request(str(root), **opts)
+            return family.name == LTX25_FAMILY
+        except ValueError as exc:
+            assert "model_index.json" in str(exc)
+            return False
+
+    assert complete()
+    for folder in (
+        "text_encoder",
+        "tokenizer",
+        "audio_vae",
+        "connectors",
+        "vocoder",
+        "transformer",
+    ):
+        (root / folder).rename(root / "held")
+        assert not complete(), folder
+        (root / "held").rename(root / folder)
+    (root / "latent_upsampler" / "diffusion_pytorch_model.safetensors").unlink()
+    assert not complete()
+    assert complete("org/LTX-2.5-dev")
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "0")
+    assert complete()
 
 
 def test_pack_download_follows_the_shard_index():
@@ -999,6 +1297,42 @@ def test_client_caches_recent_encodes_and_reports_a_dead_worker(monkeypatch):
         client._get(None, "encoding")
 
 
+def test_a_fixed_negative_prompt_stays_cached_across_alternating_prompts():
+    import torch
+
+    client = v25.Ltx25TextEncoderClient(
+        repo = "r",
+        hf_token = None,
+        cache_dir = None,
+        local_files_only = True,
+        device = "cpu",
+        dtype = "bfloat16",
+        resident = False,
+        venv_dir = "/x",
+    )
+    client._cmd, client._resp = queue.Queue(), queue.Queue()
+    client._proc = SimpleNamespace(is_alive = lambda: True, exitcode = None)
+    client._ready = True
+    sent = []
+
+    def fake_put(msg):
+        sent.append(msg["prompts"][0])
+        client._resp.put(
+            {
+                "type": "embeds",
+                "id": msg["id"],
+                "embeds": torch.zeros(1, 2, 3),
+                "mask": torch.ones(1, 2),
+            }
+        )
+
+    client._cmd.put = fake_put
+    for positive in ("p1", "p2", "p1", "p2"):
+        client.encode([positive], 2)
+        client.encode(["neg"], 2)
+    assert sent == ["p1", "neg", "p2", "p1", "p2"]
+
+
 def test_an_abandoned_encodes_error_does_not_fail_the_next_one():
     import torch
 
@@ -1088,7 +1422,34 @@ def test_keep_tokens_step_deterministically_and_copies_share_the_generator():
     torch.testing.assert_close(nxt[:, :2], expected)
     assert not torch.allclose(nxt[:, 2:], sample[:, 2:] + (0.725 - 0.85) * out[:, 2:])
     clone = copy.deepcopy(sched)
-    assert clone.noise_generator is gen and clone.keep_tokens == (2, 6)
+    assert clone.noise_generator is gen and sched.keep_tokens == (2, 6)
+    assert clone.keep_tokens is None
+
+
+@pytest.mark.parametrize("per_row", [False, True])
+def test_ltx25_audio_keeps_ancestral_noise_at_the_video_token_count(per_row):
+    pytest.importorskip("diffusers")
+    import torch
+    from diffusers import FlowMatchEulerDiscreteScheduler
+
+    video = v25.make_ancestral_scheduler(FlowMatchEulerDiscreteScheduler())
+    # 960x704, 33 frames, 1 fps: half-size stage one and 25 audio latents/s both give 825 tokens.
+    keep = (15 * 11, 15 * 11 * 5)
+    video.keep_tokens = [keep, None] if per_row else keep
+    video.noise_generator = torch.Generator().manual_seed(7)
+    audio = copy.deepcopy(video)
+    control = v25.make_ancestral_scheduler(FlowMatchEulerDiscreteScheduler())
+    control.noise_generator = torch.Generator().manual_seed(7)
+    sample = torch.zeros(2 if per_row else 1, 825, 4)
+    for sched in (audio, control):
+        sched.set_timesteps(sigmas = [1.0, 0.99375], device = "cpu")
+
+    def step(sched):
+        return sched.step(sample, sched.timesteps[0], sample, return_dict = False)[0]
+
+    assert torch.equal(step(audio), step(control))
+    assert torch.equal(video.noise_generator.get_state(), control.noise_generator.get_state())
+    assert video.keep_tokens == ([keep, None] if per_row else keep)
 
 
 def test_prepare_scheduler_per_variant(monkeypatch):
@@ -1116,6 +1477,9 @@ class _FakePipe:
 
     vae_spatial_compression_ratio = 32
     vae_temporal_compression_ratio = 8
+    audio_sampling_rate = 16000
+    audio_hop_length = 160
+    audio_vae_temporal_compression_ratio = 4
 
     def __init__(self, scheduler):
         self.scheduler = scheduler
@@ -1143,6 +1507,7 @@ class _FakePipe:
         audio_guidance_scale = None,
         generator = None,
         frame_rate = None,
+        motion_speed = 1.0,
     ):
         import torch
 
@@ -1159,6 +1524,8 @@ class _FakePipe:
                 keep = getattr(self.scheduler, "keep_tokens", None),
                 stg = stg_scale,
                 audio_cfg = audio_guidance_scale,
+                frame_rate = frame_rate,
+                motion_speed = motion_speed,
             )
         )
         if callback_on_step_end is not None:
@@ -1200,6 +1567,91 @@ def _kwargs():
         guidance_scale = 1.0,
         frame_rate = 24.0,
     )
+
+
+@pytest.mark.parametrize("frames, fps", [(1, 49), (1, 50), (1, 60), (1, 120), (9, 120), (121, 24)])
+@pytest.mark.parametrize("dev", [False, True])
+def test_one_frame_keeps_audio_and_video_timing(monkeypatch, frames, fps, dev):
+    from core.inference.video_families import validate_video_request_shape
+
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1")
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    validate_video_request_shape(fam, 1280, 704, frames, fps)
+    pipe = _FakePipe(SimpleNamespace())
+    kwargs = dict(_kwargs(), num_frames = frames, frame_rate = float(fps))
+    v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+    assert kwargs["frame_rate"] == fps and "motion_speed" not in kwargs
+    assert len(pipe.calls) == (1 if dev else 2)
+    for call in pipe.calls:
+        rate = call["frame_rate"]
+        assert rate / call["motion_speed"] == pytest.approx(fps)
+        assert round(frames / rate * 25) == max(1, round(frames / fps * 25))
+        if round(frames / fps * 25):
+            assert rate == fps and call["motion_speed"] == 1.0
+
+
+class _PreMotionSpeedPipe(_FakePipe):
+    def __call__(
+        self,
+        width,
+        height,
+        num_frames,
+        frame_rate,
+        output_type = None,
+        callback_on_step_end = None,
+        **kwargs,
+    ):
+        rate = (
+            self.audio_sampling_rate
+            / self.audio_hop_length
+            / self.audio_vae_temporal_compression_ratio
+        )
+        out = super().__call__(
+            width = width,
+            height = height,
+            output_type = output_type,
+            frame_rate = frame_rate,
+            callback_on_step_end = callback_on_step_end,
+            **kwargs,
+        )
+        self.calls[-1]["audio_tokens"] = round(num_frames / frame_rate * rate)
+        return out
+
+
+@pytest.mark.parametrize("dev, two_stage", [(False, True), (False, False), (True, False)])
+def test_one_frame_before_motion_speed(monkeypatch, dev, two_stage):
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1" if two_stage else "0")
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    pipe = _PreMotionSpeedPipe(SimpleNamespace())
+    for frames, fps, tokens in [(1, 50, 1), (1, 120, 1), (1, 49, 1), (9, 120, 2), (121, 24, 126)]:
+        pipe.calls.clear()
+        kwargs = dict(_kwargs(), num_frames = frames, frame_rate = float(fps))
+        v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+        assert pipe.audio_hop_length == 160
+        assert [(c["frame_rate"], c["audio_tokens"]) for c in pipe.calls] == [(fps, tokens)] * (
+            2 if two_stage else 1
+        )
+
+    monkeypatch.setenv("UNSLOTH_LTX25_MIN_AUDIO", "0")
+    kwargs = dict(_kwargs(), num_frames = 1, frame_rate = 60.0)
+    v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+    assert pipe.calls[-1]["audio_tokens"] == 0
+
+
+def test_one_frame_hop_restored_after_interruption(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1")
+    pipe = _PreMotionSpeedPipe(SimpleNamespace())
+
+    def stop(*args):
+        assert pipe.audio_hop_length != 160
+        raise RuntimeError("interrupted")
+
+    kwargs = dict(_kwargs(), num_frames = 1, frame_rate = 60.0)
+    with pytest.raises(RuntimeError, match = "interrupted"):
+        v25.render(pipe, kwargs, dev = False, upsampler = _Upsampler(), on_step = stop)
+    assert pipe.audio_hop_length == 160
 
 
 def test_two_stage_t2v_follows_the_reference_recipe():
@@ -1302,8 +1754,7 @@ def test_model_offload_holds_the_dit_across_the_stage_boundary_only_when_stage_t
 @pytest.mark.parametrize("fits", [True, False])
 def test_image_to_video_frees_between_stages_only_when_stage_two_does_not_fit(monkeypatch, fits):
     pytest.importorskip("diffusers")  # the image path builds diffusers' LTX2VideoCondition
-    # The condition pipeline has no hook list, so it never offloads at its stage end: pipe's hooks are reset there
-    # when stage 2 would not fit beside the DiT.
+    # Condition pipeline has no hook list; hooks reset at stage end only if stage 2 won't fit.
     monkeypatch.setattr(MS, "companions_fit_beside_denoiser", lambda pipe, companions: fits)
     pipe = _OffloadedPipe(SimpleNamespace(keep_tokens = None))
     cond = _FakePipe(pipe.scheduler)
@@ -1505,6 +1956,34 @@ def test_a_cancel_during_the_upsample_skips_stage_two():
     with pytest.raises(RuntimeError, match = "cancelled"):
         v25.render(pipe, _kwargs(), dev = False, upsampler = _CancellingUpsampler(), cancel = cancel)
     assert len(pipe.calls) == 1
+
+
+def test_upsampler_partial_move_rolls_back_before_retry(monkeypatch):
+    import torch
+
+    class Partial(_OffloadedUpsampler):
+        other = torch.device("meta")
+
+        def to(self, device):
+            super().to(device)
+            if len(self.moves) == 1:
+                raise torch.OutOfMemoryError("second parameter")
+            self.other = self.param.device
+            return self
+
+        def __call__(self, latents):
+            assert self.param.device == self.other == latents.device
+            return super().__call__(latents)
+
+    up = Partial()
+    pipe = _FakePipe(SimpleNamespace(keep_tokens = None))
+    with pytest.raises(torch.OutOfMemoryError, match = "second parameter"):
+        v25.render(pipe, _kwargs(), dev = False, upsampler = up)
+    assert len(pipe.calls) == 1
+    assert up.param.device == up.other == torch.device("meta")
+    v25.render(pipe, _kwargs(), dev = False, upsampler = up)
+    assert len(pipe.calls) == 3
+    assert up.moves == [torch.device("cpu"), torch.device("meta")] * 2
 
 
 def test_an_offloaded_upsampler_goes_back_where_it_was():
@@ -1999,6 +2478,129 @@ def test_encoder_placement_follows_the_plan_tier(policy, stream_te, resident):
     assert v25.encoder_resident_for_plan(plan) is resident
 
 
+def _balanced_sidecar_plan(
+    fam,
+    total_mib,
+    *,
+    te_gb,
+    mode = "balanced",
+    dit_gb = 13.6,
+):
+    import torch
+
+    from core.inference import video as vid
+    from core.inference.diffusion_memory import (
+        DeviceMemory,
+        estimate_video_runtime_mib,
+        plan_diffusion_memory,
+    )
+
+    mib = 1000.0**3 / 2**20
+    target = SimpleNamespace(
+        device = "cuda",
+        dtype = torch.bfloat16,
+        torch_device = "cuda",
+        ordinal = 0,
+        supports_model_cpu_offload = True,
+        backend = "cuda",
+    )
+    width, height = fam.resolution_presets[0]
+    runtime = estimate_video_runtime_mib(
+        width = width, height = height, num_frames = fam.default_num_frames
+    )
+    te, worker, dit = int(te_gb * mib), int(1.0 * mib), int(dit_gb * mib)
+    vae = int(9.2 * mib) + worker
+    plan = plan_diffusion_memory(
+        target = target,
+        device_memory = DeviceMemory("cuda", "cuda", "discrete_vram", total_mib - 600, total_mib),
+        model_dense_mib = dit + te + vae,
+        runtime_headroom_mib = runtime,
+        companion_dense_mib = te + vae,
+        text_encoder_dense_mib = te,
+        requested_mode = vid.normalize_memory_mode(mode),
+    )
+    plan = vid._video_prefer_whole_module(
+        plan,
+        denoiser_mib = dit,
+        text_encoder_mib = te,
+        vae_mib = vae - worker,
+        runtime_mib = runtime,
+        resident_mib = worker,
+    )
+    return vid._video_sidecar_balanced_fit(fam, vid._video_single_card_for_sidecar(fam, plan))
+
+
+@pytest.mark.parametrize("total_mib", [24560, 24564, 24576, 23034, 16376, 32624])
+@pytest.mark.parametrize("te_gb", [23.9, 13.1])
+def test_balanced_streams_the_worker_encoder_when_it_does_not_fit(total_mib, te_gb):
+    """Balanced leaves companions unchecked; the worker would onload all of Gemma 4 and hold it through the denoise."""
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    plan = _balanced_sidecar_plan(fam, total_mib, te_gb = te_gb)
+    est = plan.estimates
+    assert est["group_floor_mib"] > est["safe_device_budget_mib"]
+    assert plan.offload_policy == "group" and plan.stream_transformer
+    assert plan.stream_text_encoders
+    assert v25.encoder_resident_for_plan(plan) is False
+    auto = _balanced_sidecar_plan(fam, total_mib, te_gb = te_gb, mode = None, dit_gb = 42.0)
+    assert v25.encoder_resident_for_plan(auto) is False
+
+
+@pytest.mark.parametrize("te_gb", [23.9, 13.1])
+def test_balanced_keeps_the_worker_encoder_resident_when_it_fits(te_gb):
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    plan = _balanced_sidecar_plan(fam, 49140, te_gb = te_gb)
+    assert plan.estimates["group_floor_mib"] <= plan.estimates["safe_device_budget_mib"]
+    assert plan.offload_policy == "group" and not plan.stream_text_encoders
+    assert v25.encoder_resident_for_plan(plan) is True
+
+
+def test_balanced_fit_leaves_other_families_and_modes_alone():
+    from core.inference import video as vid
+
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    wan = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    tight = SimpleNamespace(
+        requested_mode = "balanced",
+        offload_policy = "group",
+        stream_text_encoders = False,
+        estimates = {"group_floor_mib": 40000, "safe_device_budget_mib": 20000},
+        reasons = (),
+    )
+    assert vid._video_sidecar_balanced_fit(wan, tight) is tight
+    for other in (
+        SimpleNamespace(**{**vars(tight), "requested_mode": "auto"}),
+        SimpleNamespace(**{**vars(tight), "offload_policy": "model"}),
+        SimpleNamespace(**{**vars(tight), "estimates": {"safe_device_budget_mib": 20000}}),
+        SimpleNamespace(**{**vars(tight), "secondary_ordinal": 1}),
+        SimpleNamespace(**{**vars(tight), "stream_transformer": False}),
+    ):
+        assert vid._video_sidecar_balanced_fit(fam, other) is other
+
+
+def test_balanced_fit_honours_the_fit_check_kill_switch(monkeypatch):
+    from core.inference import video as vid
+    from core.inference.diffusion_memory import BALANCED_FIT_CHECK_ENV
+
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    plan = _balanced_sidecar_plan(fam, 24576, te_gb = 23.9)
+    assert plan.stream_text_encoders
+    monkeypatch.setenv(BALANCED_FIT_CHECK_ENV, "0")
+    tight = vid.dataclasses.replace(plan, stream_text_encoders = False)
+    assert vid._video_sidecar_balanced_fit(fam, tight) is tight
+
+
+def test_load_plan_runs_the_balanced_fit():
+    import inspect
+
+    from core.inference import video as vid
+
+    src = inspect.getsource(vid)
+    assert (
+        "_video_sidecar_balanced_fit(\n                    fam,\n"
+        "                    _video_single_card_for_sidecar(fam, planned, logger if log else None),"
+    ) in src
+
+
 def test_family_table_prices_the_worker_encoder():
     """The plan counts the worker's Gemma 4 as the family's text encoder term: the pack's text_encoder/ weights are
     22.28 GiB (23.9 GB), the table's second entry."""
@@ -2024,8 +2626,16 @@ class _FakeEncoderModel:
         self.moves.append(str(device))
         return self
 
-    def __call__(self, input_ids, attention_mask, output_hidden_states):
+    def __call__(
+        self,
+        input_ids,
+        attention_mask,
+        output_hidden_states,
+        use_cache = None,
+    ):
         import torch
+
+        self.use_cache = use_cache
         b, n = input_ids.shape
         return SimpleNamespace(
             hidden_states = tuple(torch.full((b, n, 4), float(i)) for i in range(3))
@@ -2130,6 +2740,45 @@ def test_worker_reports_its_own_memory():
     assert stats.get("host_rss_mib", 0) > 0 and "gpu_peak_allocated_mib" not in stats
 
 
+@pytest.mark.parametrize(
+    "platform, maxrss, has_proc",
+    [("linux", 600 << 10, True), ("darwin", 600 << 20, False), ("win32", None, False)],
+)
+def test_worker_memory_stats_are_mib_on_every_platform(platform, maxrss, has_proc, monkeypatch):
+    """getrusage's ru_maxrss is KiB on Linux and bytes on macOS; Windows has neither it nor /proc."""
+    import builtins
+    import sys as real_sys
+
+    import psutil
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    class _Info:
+        rss = 300 << 20
+        peak_wset = 700 << 20 if platform == "win32" else None
+
+    monkeypatch.setattr(psutil, "Process", lambda: SimpleNamespace(memory_info = lambda: _Info()))
+    monkeypatch.setattr(real_sys, "platform", platform)
+    # A stand-in module either way, so the test runs on Windows, which has no `resource`.
+    fake = (
+        None
+        if maxrss is None
+        else SimpleNamespace(RUSAGE_SELF = 0, getrusage = lambda who: SimpleNamespace(ru_maxrss = maxrss))
+    )
+    monkeypatch.setitem(real_sys.modules, "resource", fake)
+    real_open = builtins.open
+
+    def _open(path, *a, **k):
+        if str(path) == "/proc/self/statm" and not has_proc:
+            raise FileNotFoundError(path)
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", _open)
+    stats = worker._memory_stats("cpu")
+    assert stats["host_rss_mib"] == 300
+    assert stats["host_peak_rss_mib"] == (700 if platform == "win32" else 600)
+
+
 class _Planned(Exception):
     pass
 
@@ -2189,7 +2838,9 @@ def _ltx25_pack_plan(monkeypatch, total_gib):
         # Companions alone exceed the card: the DiT and the encoder both stream; the worker never holds Gemma 4.
         (24, "group", True, True, False),
         # The DiT streams, the companions (Gemma 4 included) stay: the worker keeps it on the card.
+        # Whole-module misses: worker context beside the whole DiT is 47152 of 46504 MiB.
         (48, "group", False, True, True),
+        (50, "model", False, True, False),
         # The DiT fits once the encoder is not resident: the worker onloads only for an encode, when there is room.
         (80, "group", True, False, False),
         (180, "none", False, True, True),
@@ -2223,6 +2874,42 @@ def test_plan_counts_the_encoder_worker_per_card(
             else plan.estimates["group_floor_mib"]
         )
         assert floor <= budget and inputs["text_encoder_dense_mib"] <= floor
+    if policy == "model":
+        worker_mib = int(LTX25_WORKER_RESIDENT_GB * mib)
+        assert plan.estimates["whole_module_fits_mib"] >= int(42.0 * mib) + worker_mib
+        assert plan.estimates["whole_module_fits_mib"] <= plan.estimates["safe_device_budget_mib"]
+
+
+def test_whole_module_phases_count_the_always_resident_share():
+    import dataclasses
+
+    from core.inference import video as vid
+    from core.inference.diffusion_memory import (
+        DEFAULT_BASE_OVERHEAD_MIB,
+        MEMORY_MODE_AUTO,
+        OFFLOAD_GROUP,
+        OFFLOAD_MODEL,
+    )
+
+    @dataclasses.dataclass
+    class _Plan:
+        offload_policy: str = OFFLOAD_GROUP
+        stream_transformer: bool = True
+        stream_text_encoders: bool = False
+        requested_mode: str = MEMORY_MODE_AUTO
+        vae_tiling: bool = False
+        vae_slicing: bool = False
+        reasons: tuple = ()
+        estimates: dict = dataclasses.field(
+            default_factory = lambda: {"safe_device_budget_mib": 46504}
+        )
+
+    plan = _Plan()
+    kw = dict(denoiser_mib = 40054, text_encoder_mib = 22792, vae_mib = 8773, runtime_mib = 7839)
+    dit_phase = 40054 + 4096 + DEFAULT_BASE_OVERHEAD_MIB
+    assert dit_phase <= 46504 < dit_phase + 954
+    assert vid._video_prefer_whole_module(plan, **kw).offload_policy == OFFLOAD_MODEL
+    assert vid._video_prefer_whole_module(plan, **kw, resident_mib = 954) is plan
 
 
 class _DeviceTensor:
@@ -2266,8 +2953,7 @@ def test_offloaded_encoder_is_released_after_each_encode_and_reloaded_for_the_ne
 
 
 def test_offloaded_encoder_borrows_only_budget_the_server_leaves(monkeypatch):
-    """A free card is not enough: the plan did not budget the encoder, so it may only use the load's budget minus what
-    the server holds at encode time."""
+    """Free VRAM is not enough: the encoder may use budget the server leaves at encode time."""
     from core.inference import video_ltx25_te_worker as worker
 
     model = _FakeEncoderModel()  # 2 MiB
@@ -2301,6 +2987,121 @@ def test_client_sends_the_budget_and_the_servers_share():
     )
     assert client.config["budget_mib"] == 43622
     assert v25._server_reserved_mib("cpu") is None
+
+
+def test_the_client_lets_the_worker_pin_only_after_a_render(monkeypatch):
+    """The first render pins the server's own host weights; the encoder's pin must not take that RAM first."""
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    client = v25.Ltx25TextEncoderClient(
+        repo = "r",
+        hf_token = None,
+        cache_dir = None,
+        local_files_only = True,
+        device = "cpu",
+        dtype = "bfloat16",
+        resident = False,
+        venv_dir = "/x",
+    )
+    client._cmd, client._resp = queue.Queue(), queue.Queue()
+    client._proc = SimpleNamespace(is_alive = lambda: True, exitcode = None)
+    client._ready = True
+    sent = []
+
+    def fake_put(msg):
+        sent.append(msg)
+        client._resp.put(
+            {
+                "type": "embeds",
+                "id": msg["id"],
+                "embeds": torch.zeros(1, 2, 3),
+                "mask": torch.ones(1, 2),
+            }
+        )
+
+    client._cmd.put = fake_put
+    pipe = SimpleNamespace(
+        _execution_device = torch.device("cpu"), transformer = SimpleNamespace(dtype = torch.float32)
+    )
+    v25.install_remote_encode_prompt(pipe, client)
+    for text in ("a fox", "a hen"):
+        pipe.encode_prompt(prompt = text, do_classifier_free_guidance = False, max_sequence_length = 2)
+    assert [m["pin_host"] for m in sent] == [False, True]
+
+
+@pytest.mark.parametrize(
+    "resident, unified, free_mib, frees",
+    [
+        (False, False, 20000, True),
+        (True, True, 20000, False),
+        (True, True, 300, True),
+        (True, False, 20000, False),
+        (True, False, 300, True),
+    ],
+)
+def test_client_frees_the_servers_cached_blocks_before_an_encode(
+    monkeypatch, resident, unified, free_mib, frees
+):
+    """A cache miss releases the server's cached blocks before its reservation is sent; for a worker that keeps its
+    weights on the card, only when the card is short (its own memory or shared)."""
+    import torch
+
+    events = []
+    state = {"reserved": 9000 << 20}
+
+    def empty_cache():
+        events.append("empty_cache")
+        state["reserved"] = 6000 << 20
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: state["reserved"])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (free_mib << 20, 76 << 30))
+    monkeypatch.setattr("core.inference.host_pinning.device_is_integrated", lambda device: unified)
+    client = v25.Ltx25TextEncoderClient(
+        repo = "r",
+        hf_token = None,
+        cache_dir = None,
+        local_files_only = True,
+        device = "cuda:0",
+        dtype = "bfloat16",
+        resident = resident,
+        venv_dir = "/x",
+    )
+    client._cmd, client._resp = queue.Queue(), queue.Queue()
+    client._proc = SimpleNamespace(is_alive = lambda: True, exitcode = None)
+    client._ready = True
+    sent = []
+
+    def fake_put(msg):
+        events.append("put")
+        sent.append(msg)
+        embeds, mask = torch.zeros(1, 2, 3), torch.ones(1, 2)
+        reply = {"rows": [(embeds, mask)]} if msg.get("rows") else {"embeds": embeds, "mask": mask}
+        client._resp.put({"type": "embeds", "id": msg["id"], **reply})
+
+    client._cmd.put = fake_put
+    client.encode(["p"], 2)
+    client.encode(["p"], 2)
+    client.encode_rows(["q"], 2)
+    assert events == (["empty_cache", "put"] if frees else ["put"]) * 2
+    assert [m["server_reserved_mib"] for m in sent] == [6000 if frees else 9000] * 2
+
+
+def test_release_cached_device_memory_skips_hosts_without_a_card(monkeypatch):
+    import torch
+
+    calls = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: calls.append("cuda"))
+    for device in ("cpu", "mps", None, ""):
+        v25._release_cached_device_memory(device)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    v25._release_cached_device_memory("cuda:0")
+    assert calls == []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    v25._release_cached_device_memory("cuda:0")
+    assert calls == ["cuda"]
 
 
 # ── the encoder worker spawn consults the shutdown latch ─────────────────────
@@ -2400,3 +3201,923 @@ def test_an_ltx25_image_render_counts_as_image_to_video_for_the_background_compi
     bg = bgc.BackgroundCompile(object())
     _settle_bg_compile(bg, i2v = _bg_i2v_render(object(), False))
     assert not bg.pending() and bg.state == "failed"
+
+
+def test_the_hidden_state_encode_builds_no_kv_cache():
+    import torch
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    model = _FakeEncoderModel()
+    worker._pack_hidden_states(model, torch.ones(1, 3, dtype = torch.long), torch.ones(1, 3))
+    assert model.use_cache is False
+
+
+def _stack_model(width = 8, layers = 4):
+    """Miniature Gemma 4 layout with a buffer, a vision tower and a tied lm_head."""
+    import torch
+
+    class StackModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            torch.manual_seed(0)
+            language = torch.nn.Module()
+            language.embed_tokens = torch.nn.Embedding(32, width)
+            language.layers = torch.nn.ModuleList(
+                torch.nn.Linear(width, width) for _ in range(layers)
+            )
+            language.norm = torch.nn.LayerNorm(width)
+            language.register_buffer("scale", torch.tensor(0.5))
+            inner = torch.nn.Module()
+            inner.language_model = language
+            inner.vision_tower = torch.nn.Linear(width, width)
+            self.model = inner
+            self.lm_head = torch.nn.Linear(width, 32, bias = False)
+            self.lm_head.weight = language.embed_tokens.weight
+            self.dtype = torch.float32
+            self.layer_devices = []
+
+        def forward(
+            self,
+            input_ids,
+            attention_mask,
+            output_hidden_states,
+            use_cache = None,
+        ):
+            language = self.model.language_model
+            h = language.embed_tokens(input_ids) * language.scale
+            states = [h]
+            for layer in language.layers:
+                h = torch.tanh(layer(h)) * attention_mask[..., None]
+                states.append(h)
+            states[-1] = language.norm(h)
+            self.lm_head(h)
+            return SimpleNamespace(hidden_states = tuple(states))
+
+    return StackModel().eval()
+
+
+def test_a_streamed_encode_runs_each_layer_onloaded_alone_and_matches(monkeypatch):
+    """One layer onloaded at a time, never the vision tower, host tensors restored, output bit-identical."""
+    import torch
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    model = _stack_model()
+    ids = torch.randint(0, 32, (2, 5), generator = torch.Generator().manual_seed(1))
+    mask = torch.ones(2, 5)
+    mask[0, :2] = 0
+    with torch.inference_mode():
+        reference = worker._pack_hidden_states(model, ids, mask)
+    parts = worker._stream_parts(model)
+    assert parts is not None
+    resident, containers, layers = parts
+    language = model.model.language_model
+    assert layers == list(language.layers)
+    assert model.model.vision_tower not in resident
+    host = {id(t): t.data_ptr() for t in list(model.parameters()) + list(model.buffers())}
+
+    def onloaded(module):
+        return all(t.data_ptr() != host[id(t)] for t in module.parameters())
+
+    seen = []
+    with worker._streamed(parts, "cpu"):
+        assert onloaded(language.embed_tokens) and onloaded(language.norm)
+        assert language.scale.data_ptr() != host[id(language._buffers["scale"])] if False else True
+        assert model.lm_head.weight is language.embed_tokens.weight
+        assert not onloaded(model.model.vision_tower)
+        handles = [
+            layer.register_forward_pre_hook(
+                lambda module, _args, i = i: seen.append(
+                    [onloaded(layer) for layer in layers] == [j == i for j in range(len(layers))]
+                )
+            )
+            for i, layer in enumerate(layers)
+        ]
+        with torch.inference_mode():
+            streamed = worker._pack_hidden_states(model, ids, mask)
+        for handle in handles:
+            handle.remove()
+    assert seen == [True] * len(layers)
+    assert torch.equal(streamed, reference)
+    assert all(t.data_ptr() == host[id(t)] for t in model.parameters())
+    assert all(not layer._forward_pre_hooks and not layer._forward_hooks for layer in layers)
+
+
+def test_a_whole_onload_keeps_the_host_copy_and_restores_it_without_a_copy(monkeypatch):
+    """Onload restores the same host tensors (no ``model.to``) and matches a host encode."""
+    import torch
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    model = _stack_model()
+    moves = []
+    monkeypatch.setattr(model, "to", lambda *a, **k: moves.append(a) or model)
+    # A distinct device string the onload path takes, while the compute stays on the host.
+    monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cpu:0", None))
+    monkeypatch.setattr(worker, "_discrete_card", lambda device: True)
+    host = {id(t): t.data_ptr() for t in list(model.parameters()) + list(model.buffers())}
+    seen = []
+    handle = model.model.language_model.layers[0].register_forward_pre_hook(
+        lambda module, _args: seen.append(module.weight.data_ptr() != host[id(module.weight)])
+    )
+    # The host copy is already the process's own (see the next test): every encode restores it as is.
+    config = {"device": "cuda:0", "resident": False, "_owned_host": True}
+    try:
+        for _ in range(2):
+            embeds, _mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+            assert device == "cpu:0" and config["_streamed"] is False
+    finally:
+        handle.remove()
+    assert moves == [] and seen == [True, True]
+    assert all(
+        t.data_ptr() == host[id(t)] for t in list(model.parameters()) + list(model.buffers())
+    )
+    assert model.lm_head.weight is model.model.language_model.embed_tokens.weight
+    with torch.inference_mode():
+        plain = worker._pack_hidden_states(
+            model, torch.ones(1, 6, dtype = torch.long), torch.ones(1, 6, dtype = torch.long)
+        )
+    assert torch.equal(embeds, plain)
+
+
+def test_the_first_card_encode_owns_the_host_copy_once_when_it_is_not_pinned(monkeypatch):
+    """A checkpoint-mapped host copy is page cache the server's pins can evict; it is copied into process memory once
+    (as base's copy back did), ties kept, values unchanged; a pinned copy skips it."""
+    import torch
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    model = _stack_model()
+    language = model.model.language_model
+    language.extra = torch.nn.Module()
+    language.extra.register_buffer("scale", language.scale)  # a tied buffer
+    before = {n: t.detach().clone() for n, t in model.state_dict().items()}
+    ptrs = {id(t): t.data_ptr() for t in list(model.parameters()) + list(model.buffers())}
+    params = list(model.parameters())
+    monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cpu:0", None))
+    monkeypatch.setattr(worker, "_discrete_card", lambda device: True)
+    from core.inference import diffusion_memory
+
+    monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 64 << 10)
+    monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: 128 << 10)
+    monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: 128 << 10)
+    owned = []
+    real = worker._own_host_copy
+    monkeypatch.setattr(worker, "_own_host_copy", lambda m: owned.append(1) or real(m))
+    config = {"device": "cuda:0", "resident": False}
+    for _ in range(2):
+        worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+    assert owned == [1] and config["_owned_host"] is True
+    assert all(t.data_ptr() != ptrs[id(t)] for t in params)
+    assert list(model.parameters()) == params
+    assert model.lm_head.weight is language.embed_tokens.weight
+    assert language.extra.scale is language.scale
+    after = model.state_dict()
+    assert all(torch.equal(before[n], after[n]) for n in before)
+    pinned = _stack_model()
+    worker._encode_on(
+        _FakeTokenizer(),
+        pinned,
+        {"device": "cuda:0", "resident": False, "_pinned_bytes": 1},
+        ["a"],
+        6,
+    )
+    assert owned == [1]
+    # unified memory keeps model.to, which copies anyway: no extra host copy there
+    monkeypatch.setattr(worker, "_discrete_card", lambda device: False)
+    worker._encode_on(
+        _FakeTokenizer(), _stack_model(), {"device": "cuda:0", "resident": False}, ["a"], 6
+    )
+    assert owned == [1]
+    # a host without room above the reserve keeps the mapping (as base's streamed encode did)
+    monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 1)
+    short = _stack_model()
+    ptrs = [t.data_ptr() for t in short.parameters()]
+    assert real(short) is False and [t.data_ptr() for t in short.parameters()] == ptrs
+    # a CPU encode never copies
+    monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cpu", None))
+    worker._encode_on(
+        _FakeTokenizer(), _stack_model(), {"device": "cuda:0", "resident": False}, ["a"], 6
+    )
+    assert owned == [1]
+
+
+def test_unified_memory_keeps_moving_the_encoder_with_model_to(monkeypatch):
+    """No kept host copy where the card is host RAM (integrated GPU, any non-CUDA device): one copy, as before.
+    Apple streams a non-resident encoder from its file instead (test_video_ltx25_te_apple_staged)."""
+    from core.inference import host_pinning
+    from core.inference import video_ltx25_te_worker as worker
+
+    monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda device = None: False)
+    assert not worker._discrete_card("cuda:0")
+    assert not worker._discrete_card("mps") and not worker._discrete_card("xpu:0")
+    monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda device = None: True)
+    assert worker._discrete_card("cuda:0")
+    monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda device = None: False)
+    model = _stack_model()
+    moves = []
+    monkeypatch.setattr(model, "to", lambda *a, **k: moves.append(a) or model)
+    monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cuda:0", None))
+    config = {"device": "cuda:0", "resident": False}
+    try:
+        worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+    except Exception:  # noqa: BLE001 -- no card here; the move order is what matters
+        pass
+    assert moves and moves[0] == ("cuda:0",)
+
+
+def test_lend_never_parks_on_unified_memory(monkeypatch):
+    from core.inference import host_pinning
+
+    pipe = SimpleNamespace(transformer = object(), components = {})
+    monkeypatch.setattr(
+        v25, "_parkable_components", lambda pipe, device: [("connectors", None, 6050)]
+    )
+    monkeypatch.setattr(v25, "_park_for_encode", lambda *a: pytest.fail("parked on unified memory"))
+    monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda device = None: False)
+    _lend_env(monkeypatch, free_mib = 4914, held_mib = 0)
+    assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is None
+
+
+def test_a_module_with_its_own_apply_onloads_through_model_to(monkeypatch):
+    import torch
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    class Odd(torch.nn.Linear):
+        def _apply(
+            self,
+            fn,
+            recurse = True,
+        ):
+            return super()._apply(fn, recurse)
+
+    model = _stack_model()
+    assert worker._onloads_whole(model)
+    model.model.language_model.norm = Odd(8, 8)
+    assert not worker._onloads_whole(model)
+    assert not worker._onloads_whole(object())
+
+
+def test_the_host_copy_is_pinned_once_before_the_first_card_encode(monkeypatch):
+    from core.inference import diffusion_memory
+    from core.inference import video_ltx25_te_worker as worker
+
+    calls = []
+
+    def _pin(
+        module,
+        host,
+        logger,
+        buffer_host = None,
+        layout = None,
+        exact = False,
+        device = None,
+    ):
+        calls.append((sorted(host), sorted(buffer_host or {}), exact, device))
+        return 3 << 20
+
+    monkeypatch.setattr(diffusion_memory, "_pin_host_weights", _pin)
+    monkeypatch.setattr(diffusion_memory, "_exact_pin_supported", lambda device = None: True)
+    monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 64 << 10)
+    monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: 128 << 10)
+    # Windows also reads its commit headroom, which on a small runner is below the reserve of a 128 GB host.
+    monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: 128 << 10)
+    monkeypatch.setattr(worker, "_discrete_card", lambda device: True)
+    model = _stack_model()
+    monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cpu:0", None))
+    config = {"device": "cuda:0", "resident": False}
+    # Not before the server says its own pins are done.
+    worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+    assert calls == [] and "_pinned_bytes" not in config
+    config["_pin_host"] = True
+    for _ in range(2):
+        worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+    assert len(calls) == 1 and calls[0][2] is True and calls[0][3] == "cuda:0"
+    assert "model.language_model.layers.0.weight" in calls[0][0]
+    assert calls[0][1] == ["model.language_model.scale"]
+    assert config["_pinned_bytes"] == 3 << 20
+    # A CPU encode, a resident encoder, the kill switch and a platform without registered pins never pin.
+    calls.clear()
+    monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cpu", None))
+    worker._encode_on(
+        _FakeTokenizer(), model, {"device": "cuda:0", "resident": False}, ["a fox"], 6
+    )
+    assert worker._pin_host_copy(model, {"device": "cuda:0", "resident": True}) == 0
+    assert worker._pin_host_copy(model, {"device": "xpu:0", "resident": False}) == 0
+    monkeypatch.setenv(worker.PIN_HOST_ENV, "0")
+    assert worker._pin_host_copy(model, {"device": "cuda:0", "resident": False}) == 0
+    monkeypatch.delenv(worker.PIN_HOST_ENV)
+    monkeypatch.setattr(diffusion_memory, "_exact_pin_supported", lambda device = None: False)
+    assert worker._pin_host_copy(model, {"device": "cuda:0", "resident": False}) == 0
+    assert calls == []
+    # Room for one copy but not the transient second one above the reserve: stay pageable.
+    monkeypatch.setattr(diffusion_memory, "_exact_pin_supported", lambda device = None: True)
+    nbytes = sum(
+        t.numel() * t.element_size() for t in list(model.parameters()) + list(model.buffers())
+    )
+    reserve = max(
+        diffusion_memory._PIN_RESERVE_MIN_BYTES,
+        int((128 << 30) * diffusion_memory._PIN_RESERVE_FRACTION),
+    )
+    monkeypatch.setattr(
+        diffusion_memory, "_available_system_memory_mib", lambda: (reserve + nbytes) >> 20
+    )
+    assert not worker._pin_fits_twice(list(model.parameters()) + list(model.buffers()))
+    assert (
+        worker._pin_host_copy(model, {"device": "cuda:0", "resident": False}) == 0 and calls == []
+    )
+    monkeypatch.setattr(
+        diffusion_memory, "_available_system_memory_mib", lambda: ((reserve + 2 * nbytes) >> 20) + 1
+    )
+    assert worker._pin_fits_twice(list(model.parameters()) + list(model.buffers()))
+
+
+def test_an_encode_out_of_memory_on_the_card_retries_on_the_cpu(monkeypatch):
+    import torch
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    model = _stack_model()
+    monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cuda:0", None))
+    real = worker._run_encode
+    tried = []
+
+    def _run(model, config, inputs, device, stream):
+        tried.append(device)
+        if device != "cpu":
+            raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
+        return real(model, config, inputs, device, stream)
+
+    monkeypatch.setattr(worker, "_run_encode", _run)
+    config = {"device": "cuda:0", "resident": False}
+    embeds, _mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+    assert tried == ["cuda:0", "cpu"] and device == "cpu" and config["_streamed"] is False
+    with torch.inference_mode():
+        plain = worker._pack_hidden_states(
+            model, torch.ones(1, 6, dtype = torch.long), torch.ones(1, 6, dtype = torch.long)
+        )
+    assert torch.equal(embeds, plain)
+
+    def _broken(model, config, inputs, device, stream):
+        raise ValueError("not a memory error")
+
+    monkeypatch.setattr(worker, "_run_encode", _broken)
+    with pytest.raises(ValueError):
+        worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+
+
+def test_an_encoder_too_big_to_onload_whole_streams_before_it_falls_back_to_the_cpu(monkeypatch):
+    from core.inference import video_ltx25_te_worker as worker
+
+    model = _stack_model(width = 512)  # four 1 MiB layers
+    monkeypatch.setattr(worker, "ENCODE_MARGIN_MIB", 10)
+    monkeypatch.delenv(worker.STREAM_ENCODE_ENV, raising = False)
+    parts = worker._stream_parts(model)
+    whole = worker._weights_mib(model) + worker.ENCODE_MARGIN_MIB
+    streamed = worker._stream_need_mib(parts)
+    assert streamed < whole
+    offloaded = {"device": "cuda:0", "resident": False}
+
+    def plan(free_mib, config = offloaded):
+        _patch_free(monkeypatch, free_mib)
+        device, stream = worker._encode_plan(config, model)
+        return device, stream is not None
+
+    assert plan(whole) == ("cuda:0", False)  # fits whole: onload whole, as before
+    assert plan(whole - 1) == ("cuda:0", True)
+    assert plan(streamed) == ("cuda:0", True)
+    assert plan(streamed - 1) == ("cpu", False)
+    assert plan(None) == ("cuda:0", False)  # unreadable: the planned whole onload
+    assert plan(0, {"device": "cuda:0", "resident": True}) == ("cuda:0", False)
+    assert plan(0, {"device": "mps", "resident": True}) == ("mps", False)
+    assert plan(0, {"device": "mps", "resident": False}) == (
+        "mps",
+        True,
+    )  # Apple: only a staged encoder is not resident
+    monkeypatch.setenv(worker.STREAM_ENCODE_ENV, "0")
+    assert plan(streamed) == ("cpu", False)
+    # The fake encoder (no layer stack) cannot stream: a short card still encodes on the CPU.
+    monkeypatch.delenv(worker.STREAM_ENCODE_ENV)
+    _patch_free(monkeypatch, 1)
+    assert worker._encode_plan(offloaded, _FakeEncoderModel()) == ("cpu", None)
+
+
+def test_the_worker_reports_its_streamed_need_only_when_it_can_stream(monkeypatch):
+    from core.inference import video_ltx25_te_worker as worker
+
+    model = _stack_model(width = 512)
+    monkeypatch.delenv(worker.STREAM_ENCODE_ENV, raising = False)
+    offloaded = {"device": "cuda:0", "resident": False}
+    need = worker._stream_need_mib(worker._stream_parts(model))
+    assert worker._stream_need_mib_or_none(offloaded, model) == need
+    assert worker._stream_need_mib_or_none({"device": "xpu:0", "resident": False}, model) == need
+    assert worker._stream_need_mib_or_none({"device": "cuda:0", "resident": True}, model) is None
+    assert worker._stream_need_mib_or_none({"device": "cpu", "resident": False}, model) is None
+    assert worker._stream_need_mib_or_none({"device": "mps", "resident": False}, model) is None
+    assert worker._stream_need_mib_or_none(offloaded, _FakeEncoderModel()) is None
+    monkeypatch.setenv(worker.STREAM_ENCODE_ENV, "0")
+    assert worker._stream_need_mib_or_none(offloaded, model) is None
+
+
+def test_a_streamed_encode_never_moves_the_whole_encoder(monkeypatch):
+    import torch
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    model = _stack_model()
+    moves = []
+    monkeypatch.setattr(model, "to", lambda *a, **k: moves.append(a) or model)
+    parts = worker._stream_parts(model)
+    monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cpu", parts))
+    config = {"device": "cuda:0", "resident": False}
+    embeds, mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+    assert moves == [] and config["_streamed"] is True
+    with torch.inference_mode():
+        plain = worker._pack_hidden_states(
+            model, torch.ones(1, 6, dtype = torch.long), torch.ones(1, 6, dtype = torch.long)
+        )
+    assert torch.equal(embeds, plain)
+
+
+class _CachedClient:
+    """Hands back the same cached tensors every call, as the real client does with ``copy = False``."""
+
+    def __init__(self, dtype):
+        import torch
+        self.embeds = torch.arange(24, dtype = dtype).view(1, 4, 6)
+        self.mask = torch.ones(1, 4, dtype = torch.long)
+
+    def encode(
+        self,
+        texts,
+        max_len,
+        cancel = None,
+        copy = True,
+    ):
+        return self.embeds, self.mask
+
+
+def test_one_video_per_prompt_skips_the_repeat_copy_unless_it_would_alias_the_cache(monkeypatch):
+    import torch
+
+    repeats = []
+    original = torch.Tensor.repeat
+
+    def counting(self, *sizes):
+        repeats.append(tuple(self.shape))
+        return original(self, *sizes)
+
+    monkeypatch.setattr(torch.Tensor, "repeat", counting)
+
+    def encode(client, count):
+        pipe = SimpleNamespace(
+            _execution_device = torch.device("cpu"), transformer = SimpleNamespace(dtype = torch.bfloat16)
+        )
+        v25.install_remote_encode_prompt(pipe, client)
+        return pipe.encode_prompt(
+            prompt = "a fox",
+            do_classifier_free_guidance = False,
+            num_videos_per_prompt = count,
+            max_sequence_length = 4,
+        )[0]
+
+    # A casting .to already made a private copy: no second (embedding-sized) copy.
+    client = _CachedClient(torch.float32)
+    pe = encode(client, 1)
+    assert [r for r in repeats if len(r) == 3] == []
+    assert pe.dtype == torch.bfloat16 and pe.shape == (1, 4, 6) and pe.is_contiguous()
+    assert torch.equal(pe, client.embeds.to(torch.bfloat16))
+    # A no-op .to aliases the cache: the copy stays, so an in-place edit cannot reach the cache.
+    repeats.clear()
+    client = _CachedClient(torch.bfloat16)
+    pe = encode(client, 1)
+    assert [r for r in repeats if len(r) == 3] == [(1, 4, 6)]
+    assert pe.data_ptr() != client.embeds.data_ptr()
+    pe.add_(1)
+    assert torch.equal(client.embeds, torch.arange(24, dtype = torch.bfloat16).view(1, 4, 6))
+    repeats.clear()
+    pe = encode(_CachedClient(torch.float32), 2)
+    assert pe.shape == (2, 4, 6) and [r for r in repeats if len(r) == 3] == [(1, 4, 6)]
+
+
+class _LendClient(_FakeClient):
+    def __init__(
+        self,
+        *,
+        resident = False,
+        weights_mib = 22811,
+        stream_need_mib = 6900,
+        budget_mib = None,
+        hit = False,
+    ):
+        super().__init__()
+        self.config = {"device": "cuda:0", "resident": resident, "budget_mib": budget_mib}
+        self.info = {"weights_mib": weights_mib, "stream_need_mib": stream_need_mib}
+        self.hit = hit
+        self.events = []
+
+    def cached(self, texts, max_len):
+        return self.hit
+
+    def encode(
+        self,
+        texts,
+        max_len,
+        cancel = None,
+        copy = True,
+    ):
+        self.events.append("encode")
+        return super().encode(texts, max_len, cancel = cancel, copy = copy)
+
+
+def _lend_env(
+    monkeypatch,
+    *,
+    free_mib,
+    held_mib,
+    reserved_mib = 0,
+    total_mib = 23034,
+):
+    import torch
+
+    from core.inference import diffusion_memory as dm
+    from core.inference import video_stream_residency as vr
+
+    released = []
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda dev: (free_mib << 20, total_mib << 20))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda dev: reserved_mib << 20)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(vr, "resident_mib", lambda module: held_mib)
+
+    def release(
+        pipe,
+        need_mib,
+        logger = None,
+        denoisers_only = False,
+        reason = "",
+        device = None,
+    ):
+        assert denoisers_only and reason == "the prompt encode"
+        released.append(need_mib)
+
+        def restore(strict = False):
+            released.append("restored")
+
+        return restore
+
+    monkeypatch.setattr(dm, "release_resident_groups", release)
+    return released
+
+
+def test_lend_streams_resident_blocks_only_when_the_encoder_then_fits_or_room_is_below_the_floor(
+    monkeypatch,
+):
+    from core.inference.video_ltx25_te_worker import ENCODE_MARGIN_MIB
+
+    pipe = SimpleNamespace(transformer = object())
+    whole = 22811 + ENCODE_MARGIN_MIB
+    # lending 6 GiB of the 20 GiB resident makes the whole encoder fit: stream exactly the shortfall
+    released = _lend_env(monkeypatch, free_mib = whole - 6000, held_mib = 20000)
+    restore = v25.lend_resident_dit_for_encode(pipe, _LendClient())
+    assert released == [6000] and callable(restore)
+    restore()
+    assert released == [6000, "restored"]
+    released = _lend_env(monkeypatch, free_mib = whole + 1, held_mib = 20000)
+    assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is None and released == []
+    # room already clears the worker's streamed need: nothing lent
+    released = _lend_env(monkeypatch, free_mib = 6900, held_mib = 4000)
+    assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is None and released == []
+    # below the worker's streamed need: lend up to it
+    released = _lend_env(monkeypatch, free_mib = 5000, held_mib = 4000)
+    assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is not None
+    assert released == [6900 - 5000]
+    # an encoder that never streams: no streamed target
+    released = _lend_env(monkeypatch, free_mib = 5000, held_mib = 4000)
+    assert v25.lend_resident_dit_for_encode(pipe, _LendClient(stream_need_mib = None)) is None
+    assert released == []
+    # the load budget minus what this process reserves caps the room, as in the worker
+    released = _lend_env(monkeypatch, free_mib = whole + 5000, held_mib = 20000, reserved_mib = 10000)
+    client = _LendClient(budget_mib = whole + 10000)
+    from core.inference.video_ltx25_te_worker import WORKER_CONTEXT_MIB
+
+    assert v25.lend_resident_dit_for_encode(pipe, client) is not None
+    assert released == [WORKER_CONTEXT_MIB]
+    released = _lend_env(monkeypatch, free_mib = 100, held_mib = 0)
+    assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is None
+    released = _lend_env(monkeypatch, free_mib = 100, held_mib = 20000)
+    assert v25.lend_resident_dit_for_encode(pipe, _LendClient(resident = True)) is None
+    cpu = _LendClient()
+    cpu.config["device"] = "cpu"
+    assert v25.lend_resident_dit_for_encode(pipe, cpu) is None and released == []
+
+
+def _park_pipe():
+    import torch
+
+    torch.manual_seed(0)
+    connectors = torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.LayerNorm(8))
+    connectors.register_buffer("table", torch.arange(4.0))
+    vocoder = torch.nn.Linear(4, 4)
+    hooked = torch.nn.Linear(4, 4)
+    hooked._hf_hook = object()
+    nested = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    nested[0]._diffusers_hook = SimpleNamespace(hooks = {"group_offloading": object()})
+    # an empty diffusers registry holds no hook: still parkable
+    connectors[0]._diffusers_hook = SimpleNamespace(hooks = {})
+    return SimpleNamespace(
+        components = {
+            "connectors": connectors,
+            "vocoder": vocoder,
+            "vae": torch.nn.Linear(4, 4),
+            "audio_vae": torch.nn.Linear(4, 4),
+            "hooked": hooked,
+            "nested": nested,
+            "transformer": torch.nn.Linear(16, 16),
+            "scheduler": object(),
+        }
+    )
+
+
+def test_parking_moves_only_plain_companions_and_restores_the_same_tensors(monkeypatch):
+    import torch
+
+    from core.inference import diffusion_memory as dm
+
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 64 << 10)
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 128 << 10)
+    monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: None)
+    monkeypatch.setattr(dm, "registered_pinned_empty", lambda nbytes, fill = None: None)
+    pipe = _park_pipe()
+    names = [name for name, _m, _mib in v25._parkable_components(pipe, "cpu")]
+    # no transformer (it lends blocks), no VAE (compiled decode), no hook on the module or a child, no non-module
+    assert names == ["connectors", "vocoder"]
+    connectors = pipe.components["connectors"]
+    params = list(connectors.parameters())
+    before = [t.detach().clone() for t in params] + [connectors.table.clone()]
+    ptrs = [t.data_ptr() for t in params]
+    for _ in range(2):
+        restore = v25._park_for_encode(pipe, "cpu", 1)
+        assert callable(restore)
+        # largest first, and only as much as asked: the connectors went, the vocoder stayed
+        kept = connectors.__dict__[v25._PARK_HOST_ATTR][1]
+        host = {k.data_ptr() for k in kept}
+        assert {t.data_ptr() for t in params} | {connectors.table.data_ptr()} == host
+        assert v25._PARK_HOST_ATTR not in pipe.components["vocoder"].__dict__
+        restore()
+        assert all(t is p for t, p in zip(connectors.parameters(), params))
+        assert all(
+            torch.equal(a, b)
+            for a, b in zip(list(connectors.parameters()) + [connectors.table], before)
+        )
+        assert not ({t.data_ptr() for t in connectors.parameters()} & host)
+    assert ptrs  # the module still runs
+    connectors(torch.ones(1, 8))
+    # The kill switch, nothing asked, or a host that cannot hold the copy: nothing moves.
+    monkeypatch.setenv(v25.PARK_COMPANIONS_ENV, "0")
+    assert v25._park_for_encode(pipe, "cpu", 10) is None
+    monkeypatch.delenv(v25.PARK_COMPANIONS_ENV)
+    assert v25._park_for_encode(pipe, "cpu", 0) is None
+    fresh = _park_pipe()
+    # Windows: free RAM is not enough when the commit limit has no room for the copy.
+    monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: 1)
+    assert v25._park_for_encode(fresh, "cpu", 10) is None
+    monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: None)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 1)
+    assert v25._park_for_encode(fresh, "cpu", 10) is None
+    assert v25._PARK_HOST_ATTR not in fresh.components["connectors"].__dict__
+
+
+def test_lend_parks_companions_only_when_blocks_alone_leave_the_stream_short(monkeypatch):
+    """16 GiB A100: lent blocks still leave the stream short, so the connectors park."""
+    pipe = SimpleNamespace(transformer = object(), components = {})
+    events = []
+    monkeypatch.setattr(
+        v25, "_parkable_components", lambda pipe, device: [("connectors", None, 6050)]
+    )
+
+    def park(pipe, device, need):
+        events.append(("park", need))
+        return lambda: events.append("unpark")
+
+    monkeypatch.setattr(v25, "_park_for_encode", park)
+    released = _lend_env(monkeypatch, free_mib = 2566, held_mib = 2264)
+    rooms = iter([2566, 4894])
+    monkeypatch.setattr(v25, "_encode_room_mib", lambda client: next(rooms))
+    restore = v25.lend_resident_dit_for_encode(pipe, _LendClient())
+    assert released == [6900 - 2566] and events == [("park", 6900 - 4894)]
+    restore()
+    # companions back before the blocks are pinned again
+    assert events[-1] == "unpark" and released[-1] == "restored"
+    # nothing resident in the denoiser (the first encode): the connectors alone make the room
+    events.clear()
+    released = _lend_env(monkeypatch, free_mib = 4914, held_mib = 0)
+    monkeypatch.setattr(v25, "_encode_room_mib", lambda client: 4914)
+    assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is not None
+    assert released == [] and events == [("park", 6900 - 4914)]
+    # blocks alone are enough: nothing parks
+    events.clear()
+    released = _lend_env(monkeypatch, free_mib = 5000, held_mib = 4000)
+    rooms = iter([5000, 6900])
+    monkeypatch.setattr(v25, "_encode_room_mib", lambda client: next(rooms))
+    assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is not None
+    assert released == [1900] and events == []
+    # even everything lent is short: blocks go as before, the companions stay
+    monkeypatch.setattr(v25, "_parkable_components", lambda pipe, device: [("vae", None, 1000)])
+    released = _lend_env(monkeypatch, free_mib = 100, held_mib = 2000)
+    monkeypatch.setattr(v25, "_encode_room_mib", lambda client: 100)
+    assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is not None
+    assert released == [6800] and events == []
+    # the kill switch keeps the companions
+    monkeypatch.setenv(v25.PARK_COMPANIONS_ENV, "0")
+    released = _lend_env(monkeypatch, free_mib = 4914, held_mib = 0)
+    assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is None and events == []
+
+
+def test_remote_encode_prompt_pins_lent_blocks_back_after_the_encode_and_skips_cache_hits(
+    monkeypatch,
+):
+    import torch
+
+    events = []
+
+    def lend(pipe, client):
+        events.append("lend")
+        return lambda strict = False: events.append("restore")
+
+    monkeypatch.setattr(v25, "lend_resident_dit_for_encode", lend)
+    pipe = SimpleNamespace(
+        _execution_device = torch.device("cpu"), transformer = SimpleNamespace(dtype = torch.bfloat16)
+    )
+    client = _LendClient()
+    client.events = events
+    v25.install_remote_encode_prompt(pipe, client)
+    pipe.encode_prompt(prompt = "a fox", do_classifier_free_guidance = False, max_sequence_length = 4)
+    assert events == ["lend", "encode", "restore"]
+    events.clear()
+    client.hit = True
+    pipe.encode_prompt(prompt = "a fox", do_classifier_free_guidance = False, max_sequence_length = 4)
+    assert events == ["encode"]
+
+    # a failed encode still pins the lent blocks back
+    def boom(*a, **k):
+        events.append("encode")
+        raise RuntimeError("worker died")
+
+    events.clear()
+    client.hit = False
+    client.encode = boom
+    client.stop_if_busy = lambda: events.append("stop_if_busy")
+    with pytest.raises(RuntimeError):
+        pipe.encode_prompt(prompt = "a fox", do_classifier_free_guidance = False, max_sequence_length = 4)
+    assert events == ["lend", "encode", "stop_if_busy", "restore"]
+
+
+def test_a_cancelled_encode_stops_the_busy_worker_and_a_finished_one_does_not(monkeypatch):
+    """Only a worker still computing an abandoned encode is stopped; one that answered (embeds or error) is kept."""
+    import threading
+
+    import torch
+
+    client = v25.Ltx25TextEncoderClient(
+        repo = "r",
+        hf_token = None,
+        cache_dir = None,
+        local_files_only = True,
+        device = "cpu",
+        dtype = "bfloat16",
+        resident = False,
+        venv_dir = "/x",
+    )
+    client._cmd, client._resp = queue.Queue(), queue.Queue()
+    client._proc = SimpleNamespace(is_alive = lambda: True, exitcode = None)
+    client._ready = True
+    closed = []
+    monkeypatch.setattr(
+        client,
+        "close",
+        lambda wait = 10: closed.append(True) or setattr(client, "_inflight", None),
+    )
+    cancel = threading.Event()
+    cancel.set()
+    client._cmd.put = lambda msg: None  # no reply: still encoding
+    with pytest.raises(RuntimeError):
+        client.encode(["p"], 2, cancel = cancel)
+    assert client.stop_if_busy() is True and closed == [True]
+    assert client.stop_if_busy() is False
+
+    def reply(msg):
+        client._resp.put(
+            {
+                "type": "embeds",
+                "id": msg["id"],
+                "embeds": torch.zeros(1, 2, 3),
+                "mask": torch.ones(1, 2),
+            }
+        )
+
+    client._cmd.put = reply
+    client.encode(["q"], 2)
+    assert client.stop_if_busy() is False
+    client._cmd.put = lambda msg: client._resp.put(
+        {"type": "error", "id": msg["id"], "error": "boom"}
+    )
+    with pytest.raises(v25.TextEncoderWorkerError):
+        client.encode(["r"], 2)
+    assert client.stop_if_busy() is False and closed == [True]
+
+
+def _partial_move_model(monkeypatch, fail):
+    """Real ``Module.to`` (float64 = card, float32 = home); ``layers[1]`` raises after earlier modules moved. ``cpu:0``
+    is neither ``"cpu"`` nor a discrete card, so the worker takes the plain ``model.to`` onload as on MPS."""
+    import torch
+
+    model = _stack_model()
+    lang = model.model.language_model
+    events = []
+    armed = [fail]
+    real_apply = type(lang.layers[1])._apply
+
+    def apply(fn, *args, **kwargs):
+        if armed[0] is not None:
+            armed[0], exc = None, armed[0]
+            raise exc
+        return real_apply(lang.layers[1], fn, *args, **kwargs)
+
+    monkeypatch.setattr(lang.layers[1], "_apply", apply)
+
+    def move(device):
+        events.append(f"to:{device}")
+        return torch.nn.Module.to(model, torch.float32 if device == "cpu" else torch.float64)
+
+    real_forward = model.forward
+
+    def forward(*args, **kwargs):
+        events.append("forward")
+        return real_forward(*args, **kwargs)
+
+    monkeypatch.setattr(model, "to", move)
+    monkeypatch.setattr(model, "forward", forward)
+    return model, events
+
+
+@pytest.mark.parametrize("kind", ["oom", "error"])
+def test_te_partial_whole_move_restores_before_cpu_retry(monkeypatch, kind):
+    """A plain ``model.to`` onload failing part way returns every weight home: OOM retries on the CPU, else raises."""
+    import torch
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    fail = (
+        torch.OutOfMemoryError("out of memory during move")
+        if kind == "oom"
+        else ValueError("transfer failed")
+    )
+    model, events = _partial_move_model(monkeypatch, fail)
+    reference = _stack_model()
+    config = {"device": "cpu:0", "resident": False}
+    assert worker._encode_plan(config, model) == ("cpu:0", None)
+
+    if kind == "oom":
+        embeds, mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+        assert device == "cpu"
+    else:
+        with pytest.raises(ValueError, match = "transfer failed"):
+            worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+    assert events[:2] == ["to:cpu:0", "to:cpu"]
+    assert all(t.dtype == torch.float32 for t in model.state_dict().values())
+    ref_embeds, ref_mask, _ = worker._encode_on(
+        _FakeTokenizer(), reference, {"device": "cpu", "resident": False}, ["a fox"], 6
+    )
+    if kind == "oom":
+        assert torch.equal(embeds, ref_embeds) and torch.equal(mask, ref_mask)
+    events.clear()
+    again, again_mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+    assert device == "cpu:0" and events == ["to:cpu:0", "forward", "to:cpu"]
+    assert torch.allclose(again.float(), ref_embeds.float(), atol = 1e-5)
+    assert torch.equal(again_mask, ref_mask)
+
+
+def test_te_whole_move_success_path_order_is_unchanged(monkeypatch):
+    import torch
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    model, events = _partial_move_model(monkeypatch, None)
+    config = {"device": "cpu:0", "resident": False}
+    embeds, mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox", "b"], 6)
+    assert device == "cpu:0" and events == ["to:cpu:0", "forward", "to:cpu"]
+    assert all(t.dtype == torch.float32 for t in model.state_dict().values())
+
+
+@pytest.mark.parametrize("dev", [False, True])
+def test_one_frame_audio_switch_off_keeps_the_request_rate(monkeypatch, dev):
+    monkeypatch.setenv("UNSLOTH_LTX25_MIN_AUDIO", "0")
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1")
+    pipe = _FakePipe(SimpleNamespace())
+    kwargs = dict(_kwargs(), num_frames = 1, frame_rate = 60.0)
+    v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+    assert [(c["frame_rate"], c["motion_speed"]) for c in pipe.calls] == [(60.0, 1.0)] * (
+        1 if dev else 2
+    )

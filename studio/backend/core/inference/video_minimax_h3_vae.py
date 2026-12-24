@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Faster MiniMax-H3 video VAE encode and decode: Triton-fused GroupNorm/SiLU/pad, RMSNorm/rope/SwiGLU and
-tile batching around Diffusers' own matmuls and convolutions.
-
-Levers: fused_encoder, fp16_encoder, fused_decoder, tile_batch, fp16_accum, int8_decoder (opt-in,
-``UNSLOTH_H3_VAE_INT8=1``). ``UNSLOTH_H3_VAE_FAST=0`` disables all. NVIDIA CUDA with Triton only; else stock.
-"""
+"""Faster MiniMax-H3 video VAE encode/decode: Triton GroupNorm/SiLU/pad, RMSNorm/rope/SwiGLU fusions
+and tile batching around Diffusers' own matmuls/convs; UNSLOTH_H3_VAE_FAST=0 disables all;
+int8_decoder runs on the default / max tiers (UNSLOTH_H3_VAE_INT8=0 keeps it float, =1 adds it to eager);
+CUDA or ROCm + Triton; ROCm and MPS also take the exact single-frame encoder lowering, else stock. HIP has no
+round-to-nearest multiply / add intrinsics, so there the two rounding kernels use plain multiply / add launched with
+enable_fp_fusion=False (no fma contraction: the same rounding), and the INT8 decoder stays off (no libdevice.rint)."""
 
 from __future__ import annotations
 
@@ -16,18 +16,47 @@ import types
 from contextlib import nullcontext
 from functools import lru_cache
 from typing import Any, Optional
+from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 H3_VAE_FAST_ENV = "UNSLOTH_H3_VAE_FAST"
+H3_IMAGE_VAE_FUSED_ENV = "UNSLOTH_H3_IMAGE_VAE_FUSED"
 H3_VAE_INT8_ENV = "UNSLOTH_H3_VAE_INT8"
 H3_VAE_TILE_BATCH_ENV = "UNSLOTH_H3_VAE_TILE_BATCH"
+H3_VAE_INT8_FUSED_ENV = "UNSLOTH_H3_VAE_INT8_FUSED"
+H3_VAE_INT8_SWIGLU_ENV = "UNSLOTH_H3_VAE_INT8_SWIGLU"
+# "0": a host-resident (offloaded / streamed) decoder is quantized on the host at load, not on the CUDA card.
+H3_VAE_INT8_QUANT_CARD_ENV = "UNSLOTH_H3_VAE_INT8_QUANT_ON_CARD"
+_QUANT_CARD_SLACK_BYTES = 1 << 30
+# "0": batched tile decode keeps every tile for diffusers' _stitch_tiles (only with the canvas off: by default the
+# tiles are composited into one canvas, diffusion_vae_canvas).
+H3_VAE_STREAM_STITCH_ENV = "UNSLOTH_H3_VAE_STREAM_STITCH"
+# sha256[:16] of the mirrored AutoencoderKLMiniMaxH3._stitch_tiles source (0.42.1).
+_STITCH_TILES_SHA = frozenset({"ae481626afa30528"})
 FP16_ACCUM_DISABLE_ENV = "UNSLOTH_DISABLE_FP16_ACCUM"
 
 LEVER_FUSED_ENCODER = "fused_encoder"
 LEVER_FP16_ENCODER = "fp16_encoder"
 LEVER_FUSED_DECODER = "fused_decoder"
 LEVER_TILE_BATCH = "tile_batch"
+# composited-canvas stitch inside the batched tile loop (diffusion_vae_canvas)
+LEVER_CANVAS = "canvas"
 LEVER_INT8_DECODER = "int8_decoder"
 LEVER_FP16_ACCUM = "fp16_accum"
+# skipped on ROCm: no libdevice.rint; single-frame encoder instead; fp16 accum unmeasured on hipBLAS(Lt)
+_HIP_SKIPPED_LEVERS = frozenset(
+    {LEVER_INT8_DECODER, LEVER_FUSED_ENCODER, LEVER_FP16_ENCODER, LEVER_FP16_ACCUM}
+)
+# ROCm: T = 1 causal Conv3d runs as Conv2d of its last tap (other taps see only zero pad; exact, not bitwise).
+LEVER_ROCM_SINGLE_FRAME_ENCODER = "rocm_single_frame_encoder"
+H3_ROCM_SINGLE_FRAME_ENV = "UNSLOTH_H3_ROCM_SINGLE_FRAME_ENCODER"
+# Apple Silicon: the same lowering on MPS, where a T = 1 Conv3d pays for its two zero-pad taps.
+LEVER_MPS_SINGLE_FRAME_ENCODER = "mps_single_frame_encoder"
+H3_MPS_SINGLE_FRAME_ENV = "UNSLOTH_H3_MPS_SINGLE_FRAME_ENCODER"
+H3_VAE_LEVER_CALLS_ATTR = "_unsloth_h3_vae_lever_calls"
+LEVER_ROCM_WEIGHT_PITCH = "rocm_weight_pitch"
+H3_VAE_ROCM_PITCH_ENV = "UNSLOTH_H3_VAE_ROCM_PITCH"
+
 
 _TILE_BATCH_MAX = 4
 _TILE_BATCH_BYTES_PER_TILE = 256 * 2**20
@@ -52,6 +81,10 @@ def h3_vae_fast_disabled() -> bool:
     return _env(H3_VAE_FAST_ENV) in _FALSE
 
 
+def h3_image_vae_fused_disabled() -> bool:
+    return h3_vae_fast_disabled() or _env(H3_IMAGE_VAE_FUSED_ENV) in _FALSE
+
+
 def plan_h3_vae_levers(
     speed_mode: Optional[str],
     *,
@@ -68,7 +101,8 @@ def plan_h3_vae_levers(
         if mode != _SPEED_EAGER:
             levers.append(LEVER_FP16_ENCODER)
     levers += [LEVER_FUSED_DECODER, LEVER_TILE_BATCH]
-    if _env(H3_VAE_INT8_ENV) in _TRUE:
+    int8 = _env(H3_VAE_INT8_ENV)
+    if int8 in _TRUE or (int8 not in _FALSE and mode != _SPEED_EAGER):
         levers.append(LEVER_INT8_DECODER)
     if mode == _SPEED_MAX and consumer_gpu and _env(FP16_ACCUM_DISABLE_ENV) not in _TRUE:
         levers.append(LEVER_FP16_ACCUM)
@@ -86,8 +120,29 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         return None
     # Triton <= 3.2 resolves string annotations against module globals, not this function's locals
     globals().update(triton = triton, tl = tl, libdevice = libdevice)
+    if _hip():
+        # the launches pass enable_fp_fusion=False, so a plain multiply / add rounds like eager
 
-    @triton.jit
+        @triton.jit
+        def _mul_rn(a, b):
+            return a * b
+
+        @triton.jit
+        def _add_rn(a, b):
+            return a + b
+    else:
+
+        @triton.jit
+        def _mul_rn(a, b):
+            return libdevice.mul_rn(a, b)
+
+        @triton.jit
+        def _add_rn(a, b):
+            return libdevice.add_rn(a, b)
+
+    globals().update(_mul_rn = _mul_rn, _add_rn = _add_rn)
+
+    @triton.jit(do_not_specialize = ["T", "HW", "W", "n_chunks"])
     def _gn_partials(
         x_ptr,
         bias_ptr,
@@ -103,11 +158,11 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         st,
         sh,
         sw,
-        C: tl.constexpr,
-        G: tl.constexpr,
-        CPG: tl.constexpr,
-        BLOCK_P: tl.constexpr,
-        HAS_BIAS: tl.constexpr,
+        C: tl.constexpr,  # channels
+        G: tl.constexpr,  # groupnorm groups
+        CPG: tl.constexpr,  # channels per group
+        BLOCK_P: tl.constexpr,  # pixels per program
+        HAS_BIAS: tl.constexpr,  # bias present
     ):
         chunk = tl.program_id(0)
         bt = tl.program_id(1)
@@ -140,9 +195,17 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         tl.store(pm2_ptr + slot * G + g, m2)
         tl.store(pn_ptr + slot, n_pix * CPG)
 
-    @triton.jit
+    @triton.jit(do_not_specialize = ["n_chunks"])
     def _gn_combine(
-        pn_ptr, pmean_ptr, pm2_ptr, mean_ptr, rstd_ptr, n_chunks, G, eps, BLOCK: tl.constexpr
+        pn_ptr,
+        pmean_ptr,
+        pm2_ptr,
+        mean_ptr,
+        rstd_ptr,
+        n_chunks,
+        G,
+        eps,
+        BLOCK: tl.constexpr,  # block size
     ):
         row = tl.program_id(0)
         g = row % G
@@ -170,7 +233,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         tl.store(mean_ptr + row, mean)
         tl.store(rstd_ptr + row, 1.0 / tl.sqrt(acc_m2 / acc_n + eps))
 
-    @triton.jit
+    @triton.jit(do_not_specialize = ["T", "H", "W", "To", "Ho", "Wo"])
     def _gn_silu_pad(
         x_ptr,
         out_ptr,
@@ -195,11 +258,11 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         st,
         sh,
         sw,
-        CPG: tl.constexpr,
-        HAS_NORM: tl.constexpr,
-        HAS_IN_BIAS: tl.constexpr,
-        BLOCK_W: tl.constexpr,
-        BLOCK_C: tl.constexpr,
+        CPG: tl.constexpr,  # channels per group
+        HAS_NORM: tl.constexpr,  # apply groupnorm
+        HAS_IN_BIAS: tl.constexpr,  # input bias present
+        BLOCK_W: tl.constexpr,  # width pixels per program
+        BLOCK_C: tl.constexpr,  # channels per program
     ):
         pid_row = tl.program_id(0)
         pid_w = tl.program_id(1)
@@ -241,7 +304,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         v = tl.where(t_ok, v, 0.0)
         tl.store(out_base + (wo[:, None] * C + c[None, :]), v.to(out_ptr.dtype.element_ty), mask = m)
 
-    @triton.jit
+    @triton.jit(do_not_specialize = ["P", "T", "H", "W"])
     def _add_residual(
         o_ptr,
         ob_ptr,
@@ -256,11 +319,11 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         st,
         sh,
         sw,
-        C: tl.constexpr,
-        HAS_OB: tl.constexpr,
-        HAS_RB: tl.constexpr,
-        R_SAME: tl.constexpr,
-        BLOCK_P: tl.constexpr,
+        C: tl.constexpr,  # channels
+        HAS_OB: tl.constexpr,  # output bias present
+        HAS_RB: tl.constexpr,  # residual bias present
+        R_SAME: tl.constexpr,  # residual same layout (channels_last)
+        BLOCK_P: tl.constexpr,  # pixels per program
     ):
         p = tl.program_id(0) * BLOCK_P + tl.arange(0, BLOCK_P)
         pmask = p < P
@@ -295,7 +358,15 @@ def _kernels() -> Optional[types.SimpleNamespace]:
 
     @triton.jit
     def _add_rmsnorm(
-        h_ptr, o_ptr, s_ptr, w_ptr, n_ptr, N, eps, HAS_RES: tl.constexpr, BLOCK_N: tl.constexpr
+        h_ptr,
+        o_ptr,
+        s_ptr,
+        w_ptr,
+        n_ptr,
+        N,
+        eps,
+        HAS_RES: tl.constexpr,
+        BLOCK_N: tl.constexpr,  # HAS_RES residual add present, BLOCK_N block size along the row
     ):
         row = tl.program_id(0).to(tl.int64)
         cols = tl.arange(0, BLOCK_N)
@@ -305,14 +376,14 @@ def _kernels() -> Optional[types.SimpleNamespace]:
             o = tl.load(o_ptr + row * N + cols, mask = mask, other = 0.0).to(tl.float32)
             s = tl.load(s_ptr + cols, mask = mask, other = 0.0).to(tl.float32)
             # the reference's separate multiply and add, each rounded (no fma contraction)
-            h = libdevice.add_rn(h, libdevice.mul_rn(o, s))
+            h = _add_rn(h, _mul_rn(o, s))
             tl.store(h_ptr + row * N + cols, h.to(h_ptr.dtype.element_ty), mask = mask)
         ms = tl.sum(h * h, axis = 0) / N
         w = tl.load(w_ptr + cols, mask = mask, other = 0.0).to(tl.float32)
         y = h * (1.0 / tl.sqrt(ms + eps)) * w
         tl.store(n_ptr + row * N + cols, y.to(n_ptr.dtype.element_ty), mask = mask)
 
-    @triton.jit
+    @triton.jit(do_not_specialize = ["n_head_rows"])
     def _qk_norm_rope(
         x_ptr,
         cos_ptr,
@@ -321,9 +392,9 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         heads,
         cs_stride,
         eps,
-        HEAD_D: tl.constexpr,
-        ROT: tl.constexpr,
-        BLOCK: tl.constexpr,
+        HEAD_D: tl.constexpr,  # hd
+        ROT: tl.constexpr,  # rotary dim
+        BLOCK: tl.constexpr,  # block size
     ):
         hr = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         rmask = hr < n_head_rows
@@ -345,13 +416,13 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         sin = tl.load(sin_ptr + cs_off, mask = cs_m, other = 0.0).to(tl.float32)
         # mul_rn / add_rn: without them the compiler contracts into one fma and skips eager's rounding.
         xps = tl.where((d < half)[None, :], -xpn, xpn)
-        a = libdevice.mul_rn(xn, cos).to(dt).to(tl.float32)
-        bb = libdevice.mul_rn(xps, sin).to(dt).to(tl.float32)
-        y = tl.where(rot[None, :], libdevice.add_rn(a, bb), xn)
+        a = _mul_rn(xn, cos).to(dt).to(tl.float32)
+        bb = _mul_rn(xps, sin).to(dt).to(tl.float32)
+        y = tl.where(rot[None, :], _add_rn(a, bb), xn)
         tl.store(x_ptr + base + d[None, :], y.to(dt), mask = rmask[:, None])
 
     @triton.jit
-    def _swiglu(x_ptr, out_ptr, N, BLOCK_N: tl.constexpr):
+    def _swiglu(x_ptr, out_ptr, N, BLOCK_N: tl.constexpr):  # block size along the row
         row = tl.program_id(0).to(tl.int64)
         pid_n = tl.program_id(1)
         cols = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
@@ -363,7 +434,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         tl.store(out_ptr + row * N + cols, (hid * act).to(dt), mask = mask)
 
     @triton.jit
-    def _quant_rows(x_ptr, q_ptr, s_ptr, N, BLOCK_N: tl.constexpr):
+    def _quant_rows(x_ptr, q_ptr, s_ptr, N, BLOCK_N: tl.constexpr):  # block size along the row
         # IEEE division + half-to-even rounding: the same codes as the torch path.
         row = tl.program_id(0).to(tl.int64)
         cols = tl.arange(0, BLOCK_N)
@@ -378,7 +449,14 @@ def _kernels() -> Optional[types.SimpleNamespace]:
 
     @triton.jit
     def _dequant_epilogue(
-        acc_ptr, xs_ptr, ws_ptr, bias_ptr, out_ptr, N, HAS_BIAS: tl.constexpr, BLOCK_N: tl.constexpr
+        acc_ptr,
+        xs_ptr,
+        ws_ptr,
+        bias_ptr,
+        out_ptr,
+        N,
+        HAS_BIAS: tl.constexpr,
+        BLOCK_N: tl.constexpr,  # HAS_BIAS bias present, BLOCK_N block size along the row
     ):
         row = tl.program_id(0).to(tl.int64)
         pid_n = tl.program_id(1)
@@ -405,6 +483,29 @@ def _kernels() -> Optional[types.SimpleNamespace]:
     )
 
 
+@lru_cache(maxsize = 1)
+def _hip() -> bool:
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return False
+    return is_rocm_torch(torch)
+
+
+def _on_rocm() -> bool:
+    """Uncached ROCm check for the lever plan (``_hip`` is cached for the kernels)."""
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(is_rocm_torch(torch))
+
+
+def _no_fp_fusion() -> dict:
+    """Launch options for kernels whose rounding must match eager: HIP relies on the compiler not contracting."""
+    return {"enable_fp_fusion": False} if _hip() else {}
+
+
 def _next_pow2(n: int) -> int:
     return 1 << max(0, int(n) - 1).bit_length()
 
@@ -416,7 +517,25 @@ def _is_oom(exc: BaseException) -> bool:
             return True
     except Exception:  # noqa: BLE001
         pass
-    return "out of memory" in str(exc).lower()
+    from .diffusion_rocm_triton_conv3d import _hip_oom
+
+    # Triton's HIP launcher raises a plain RuntimeError, sometimes only "hipErrorOutOfMemory"
+    return _hip_oom(exc) or "out of memory" in str(exc).lower()
+
+
+def _consume_launch_error() -> None:
+    from .host_pinning import consume_cuda_error
+    consume_cuda_error()
+
+
+def _reset_unloaded_kernels() -> None:
+    try:
+        from .diffusion_rocm_triton_conv3d import reset_unloaded_kernels
+        k = _kernels()
+        if k is not None:
+            reset_unloaded_kernels(vars(k).values())
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _guarded(fast: Any, stock: Any, label: str) -> Any:
@@ -428,7 +547,10 @@ def _guarded(fast: Any, stock: Any, label: str) -> Any:
         try:
             return fast(self, *args, **kwargs)
         except Exception as exc:  # noqa: BLE001
+            # a failed HIP launch leaves its error pending: the caller's retry or the stock launch would raise it
+            _consume_launch_error()
             if _is_oom(exc):
+                _reset_unloaded_kernels()
                 raise
             # the stock path rejects this input too: caller's error, keep the fast path
             out = stock(self, *args, **kwargs)
@@ -443,8 +565,7 @@ def _guarded(fast: Any, stock: Any, label: str) -> Any:
     return forward
 
 
-# Activations travel as (tensor, pending_bias): the next fused pass adds the conv bias, avoiding PyTorch's
-# separate strided bias pass. A 1x1 conv folds its input's pending bias through its weight exactly.
+# Activations travel as (tensor, pending_bias): the next fused pass adds the conv bias.
 
 
 def _bias_view(bias: Any) -> Any:
@@ -699,6 +820,7 @@ def _fast_encoder_body(self: Any, hidden_states: Any) -> Any:
             else:
                 r, rb = _causal_conv(resnet.conv_shortcut, x, xb)
             h, hb = add_residual(h, hb, r, rb), None
+            del x, r
         if down_block.downsamplers is not None:
             for ds in down_block.downsamplers:
                 pad = (0, 1, 0, 1) if ds.spatial_stride == 2 else None
@@ -785,6 +907,7 @@ def _add_rmsnorm(h: Any, o: Any, scale: Any, norm: Any, out_dtype: Any) -> Any:
         HAS_RES = o is not None,
         BLOCK_N = _next_pow2(n_cols),
         num_warps = 8,
+        **_no_fp_fusion(),
     )
     return normed.view(*h.shape[:-1], n_cols)
 
@@ -825,6 +948,7 @@ def _qk_norm_rope_(x: Any, cos: Any, sin: Any, heads: int, eps: float) -> None:
         ROT = cos.shape[-1],
         BLOCK = block,
         num_warps = 4,
+        **_no_fp_fusion(),
     )
 
 
@@ -843,13 +967,25 @@ def _swiglu(x: Any) -> Any:
     return out
 
 
+def _residual_dtype(hidden_states: Any, blocks: Any) -> Any:
+    """Stock ``h + out * scale`` promotes to float32 ``scale1`` / ``scale2`` under diffusers' mixed load."""
+    import torch
+
+    dtype = hidden_states.dtype
+    for name in ("scale1", "scale2"):
+        scale = getattr(blocks[0], name, None)
+        if isinstance(scale, torch.Tensor):
+            dtype = torch.promote_types(dtype, scale.dtype)
+    return dtype
+
+
 def _fast_block_stack(decoder: Any, hidden_states: Any, cos: Any, sin: Any, gemm_dtype: Any) -> Any:
     """The transformer blocks; the kernels store normed activations in ``gemm_dtype``."""
     import torch.nn.functional as F
 
     blocks = decoder.transformer_blocks
     batch, seq, dim = hidden_states.shape
-    h = hidden_states.contiguous()
+    h = hidden_states.to(_residual_dtype(hidden_states, blocks)).contiguous()
     normed = _add_rmsnorm(h, None, None, blocks[0].norm1, gemm_dtype)
     cos2 = cos.reshape(-1, cos.shape[-1])
     sin2 = sin.reshape(-1, sin.shape[-1])
@@ -858,23 +994,47 @@ def _fast_block_stack(decoder: Any, hidden_states: Any, cos: Any, sin: Any, gemm
         query = attn.to_q(normed)
         key = attn.to_k(normed)
         value = attn.to_v(normed)
+        del normed
         _qk_norm_rope_(query, cos2, sin2, attn.heads, attn.norm_q.eps)
         _qk_norm_rope_(key, cos2, sin2, attn.heads, attn.norm_k.eps)
         query, key, value = (
             t.view(batch, seq, attn.heads, -1).permute(0, 2, 1, 3) for t in (query, key, value)
         )
         out = F.scaled_dot_product_attention(query, key, value)
+        del query, key, value
         out = out.permute(0, 2, 1, 3).flatten(2, 3)
         out = attn.to_out[0](out)
         normed = _add_rmsnorm(h, out, block.scale1, block.norm2, gemm_dtype)
+        del out
         ff = block.ff.net
         proj = ff[0].proj(normed)
-        out = ff[2](_swiglu(proj))
+        del normed
+        out = (
+            _fused_swiglu_int8_linear(ff[2], proj, gemm_dtype)
+            if _fused_swiglu_device_ok(proj)
+            else None
+        )
+        if out is None:
+            activated = _swiglu(proj)
+            del proj
+            out = ff[2](activated)
+            del activated
+        else:
+            del proj
         if i + 1 < len(blocks):
             normed = _add_rmsnorm(h, out, block.scale2, blocks[i + 1].norm1, gemm_dtype)
         else:
-            h.addcmul_(out, block.scale2)
+            # not addcmul: stock rounds the product separately
+            h.add_(out * block.scale2)
+        del out
     return h
+
+
+def _weight_dtype(module: Any, default: Any) -> Any:
+    """``default`` for an int8 Linear (weight dropped) or a missing weight."""
+    weight = getattr(module, "weight", None)
+    dtype = getattr(weight, "dtype", None)
+    return dtype if dtype is not None and dtype.is_floating_point else default
 
 
 def _fast_decoder_forward(self: Any, hidden_states: Any) -> Any:
@@ -893,7 +1053,7 @@ def _fast_decoder_body(self: Any, hidden_states: Any) -> Any:
     )
     hidden_states = self.proj_in(hidden_states)
     num_patches = hidden_states.shape[1]
-    register_tokens = self.register_tokens.expand(batch_size, -1, -1)
+    register_tokens = self.register_tokens.expand(batch_size, -1, -1).to(hidden_states.dtype)
     cls_token = torch.zeros_like(hidden_states[:, :1, :])
     hidden_states = torch.cat([hidden_states, register_tokens, cls_token], dim = 1)
     grids = [
@@ -910,12 +1070,15 @@ def _fast_decoder_body(self: Any, hidden_states: Any) -> Any:
     q_dtype = (
         torch.get_autocast_dtype("cuda")
         if torch.is_autocast_enabled("cuda")
-        else hidden_states.dtype
+        else _weight_dtype(self.transformer_blocks[0].attn.to_q, hidden_states.dtype)
     )
     cos = cos.to(q_dtype).contiguous()
     sin = sin.to(q_dtype).contiguous()
     hidden_states = _fast_block_stack(self, hidden_states, cos, sin, q_dtype)
-    hidden_states = self.norm_out(hidden_states)
+    # stock casts float32-pinned norm_out to proj_out's dtype
+    hidden_states = self.norm_out(hidden_states).to(
+        _weight_dtype(self.proj_out, hidden_states.dtype)
+    )
     hidden_states = self.proj_out(hidden_states)
     hidden_states = hidden_states[:, :num_patches, :]
     p, pt = self.patch_size, self.patch_size_t
@@ -958,6 +1121,116 @@ def _install_decoder(vae: Any) -> bool:
     return True
 
 
+def _fast_decoder_2d_forward(self: Any, hidden_states: Any) -> Any:
+    """``MiniMaxH3ImageViTDecoder2d.forward`` with the block stack over the fused kernels."""
+    import torch
+
+    if torch.is_grad_enabled() or not hidden_states.is_cuda or hidden_states.dim() != 4:
+        return self._unsloth_stock_forward(hidden_states)
+    with torch.cuda.device(hidden_states.device):
+        return _fast_decoder_2d_body(self, hidden_states)
+
+
+def _fast_decoder_2d_body(self: Any, hidden_states: Any) -> Any:
+    import torch
+
+    batch_size, num_channels, height, width = hidden_states.shape
+    hidden_states = hidden_states.permute(0, 2, 3, 1).reshape(
+        batch_size, height * width, num_channels
+    )
+    hidden_states = self.proj_in(hidden_states)
+    num_patches = hidden_states.shape[1]
+    register_tokens = self.register_tokens.expand(batch_size, -1, -1).to(hidden_states.dtype)
+    cls_token = torch.zeros_like(hidden_states[:, :1, :])
+    hidden_states = torch.cat([hidden_states, register_tokens, cls_token], dim = 1)
+    grids = [
+        2.0 * (torch.arange(0.5, size, dtype = torch.float32, device = hidden_states.device) / size)
+        - 1.0
+        for size in (height, width)
+    ]
+    position_ids = torch.stack(torch.meshgrid(*grids, indexing = "ij"), dim = -1).flatten(0, 1)
+    position_ids = position_ids.unsqueeze(0).expand(batch_size, -1, -1)
+    suffix_ids = position_ids.new_zeros((batch_size, self.num_register_tokens + 1, 2))
+    position_ids = torch.cat([position_ids, suffix_ids], dim = 1)
+    cos, sin = self.rope(position_ids)
+    q_dtype = (
+        torch.get_autocast_dtype("cuda")
+        if torch.is_autocast_enabled("cuda")
+        else _weight_dtype(self.transformer_blocks[0].attn.to_q, hidden_states.dtype)
+    )
+    cos = cos.to(q_dtype).contiguous()
+    sin = sin.to(q_dtype).contiguous()
+    hidden_states = _fast_block_stack(self, hidden_states, cos, sin, q_dtype)
+    hidden_states = self.norm_out(hidden_states).to(
+        _weight_dtype(self.proj_out, hidden_states.dtype)
+    )
+    hidden_states = self.proj_out(hidden_states)
+    hidden_states = hidden_states[:, :num_patches, :]
+    p = self.patch_size
+    hidden_states = hidden_states.view(batch_size, height, width, self.out_channels, p, p)
+    hidden_states = hidden_states.permute(0, 3, 1, 4, 2, 5).contiguous()
+    return hidden_states.reshape(batch_size, self.out_channels, height * p, width * p)
+
+
+def _install_decoder_2d(vae: Any) -> bool:
+    decoder = getattr(vae, "decoder", None)
+    if (
+        decoder is None
+        or hasattr(decoder, "patch_size_t")
+        or not hasattr(decoder, "patch_size")
+        or not _decoder_fusable(decoder)
+    ):
+        return False
+    if "_unsloth_stock_forward" in decoder.__dict__:
+        return True
+    decoder._unsloth_stock_forward = decoder.forward
+    decoder.forward = types.MethodType(
+        _guarded(
+            _fast_decoder_2d_forward, lambda self, x: self._unsloth_stock_forward(x), "decoder"
+        ),
+        decoder,
+    )
+    return True
+
+
+def install_h3_image_fast_decoder(
+    vae: Any,
+    device: Any = None,
+    *,
+    speed: bool = True,
+    logger: Any = None,
+) -> tuple[str, ...]:
+    """Reuse the fused ViT decoder block stack (add+RMSNorm, QK-norm+RoPE, SwiGLU) on ``AutoencoderKLMiniMaxH3Image``."""
+    if (
+        vae is None
+        or not speed
+        or h3_image_vae_fused_disabled()
+        or type(vae).__name__ != "AutoencoderKLMiniMaxH3Image"
+    ):
+        return ()
+    if device is not None:
+        try:
+            import torch
+            if torch.device(device).type != "cuda":
+                return ()
+        except Exception:  # noqa: BLE001
+            return ()
+    if not cuda_fast_path_available():
+        return ()
+    decoder = getattr(vae, "decoder", None)
+    if decoder is not None:
+        try:
+            decoder._unsloth_logger = logger
+        except Exception:  # noqa: BLE001
+            pass
+    if not _install_decoder_2d(vae):
+        return ()
+    lever = f"h3_vae_{LEVER_FUSED_DECODER}"
+    if logger is not None:
+        logger.info("video.h3_vae_fast: engaged %s on %s", LEVER_FUSED_DECODER, type(vae).__name__)
+    return (lever,)
+
+
 def _tile_batch_size(z: Any) -> int:
     import torch
 
@@ -965,7 +1238,9 @@ def _tile_batch_size(z: Any) -> int:
     if env.isdigit() and int(env) > 0:
         return int(env)
     try:
-        free, _ = torch.cuda.mem_get_info(z.device)
+        from .diffusion_memory import user_budget_reserve_bytes
+        free, total = torch.cuda.mem_get_info(z.device)
+        free = max(0, int(free) - user_budget_reserve_bytes(z.device, total))
     except Exception:  # noqa: BLE001
         return 1
     return int(
@@ -998,7 +1273,13 @@ def _batched_decode_clip(self: Any, z: Any) -> Any:
         for j_pos, j_len in zip(x_indices, x_lengths)
     ]
     per = z.shape[0]
-    batch = _tile_batch_size(z)
+    batch = 1 if self.__dict__.get("_unsloth_one_tile") else _tile_batch_size(z)
+    cols = len(x_indices)
+    stitch = None
+    canvas = None
+    plan = _canvas_plan(self, z)
+    if plan is None and _stream_stitch(self) and all(o > 0 for o in (*y_overlaps, *x_overlaps)):
+        stitch = _TileStitcher(self, len(y_indices), cols, y_overlaps, x_overlaps)
     decoded: list = []
     start = 0
     while start < len(tiles):
@@ -1014,11 +1295,141 @@ def _batched_decode_clip(self: Any, z: Any) -> Any:
             torch.cuda.empty_cache()
             batch = 1
             continue
-        decoded.extend(out.split(per) if len(group) > 1 else [out])
+        parts = out.split(per) if len(group) > 1 else [out]
+        del out
+        if plan is not None:
+            from .diffusion_vae_canvas import Canvas
+            if canvas is None:
+                (ys, yl, _), (xs, xl, _), _ = plan
+                canvas = Canvas(parts[0], ys[-1] + yl[-1], xs[-1] + xl[-1], plan[0], plan[1])
+            for k in range(len(parts)):
+                i, j = divmod(start + k, cols)
+                canvas.add(i, j, parts[k])
+        elif stitch is None:
+            decoded.extend(parts)
+        else:
+            for k in range(len(parts)):
+                stitch.add(start + k, parts[k])
+        del parts  # a live view pins its whole decoder batch
         start += len(group)
-    cols = len(x_indices)
+    if canvas is not None:
+        return canvas.out
+    if stitch is not None:
+        return stitch.result()
     rows = [decoded[r * cols : (r + 1) * cols] for r in range(len(y_indices))]
     return self._stitch_tiles(rows, y_overlaps, x_overlaps)
+
+
+def _canvas_plan(vae: Any, z: Any) -> Optional[tuple]:
+    """The composited-canvas layout (``diffusion_vae_canvas``) for this clip, or None to keep the stock stitch."""
+
+    from .diffusion_vae_canvas import canvas_enabled, layout, stock_tiling
+
+    if not canvas_enabled():
+        return None
+    known = _CANVAS_KNOWN.get(type(vae))
+    if known is None:
+        # inspect.getsource is untraceable; _install_tile_batch fills the verdict eagerly, so this is a fallback.
+        if _thread_compiling():
+            return None
+        known = _CANVAS_KNOWN[type(vae)] = stock_tiling(vae)
+    if not known or any(
+        n in getattr(vae, "__dict__", {}) for n in ("_blend", "_stitch_tiles", "_split_tiles")
+    ):
+        return None
+    return layout(vae, z)
+
+
+_CANVAS_KNOWN: dict = {}
+
+
+def _stream_stitch(vae: Any) -> bool:
+    if _env(H3_VAE_STREAM_STITCH_ENV) in _FALSE:
+        return False
+    cls = type(vae)
+    known = _STITCH_KNOWN.get(cls)
+    if known is None:
+        # inspect.getsource is untraceable; _install_tile_batch fills the verdict eagerly, so this is a fallback.
+        if _thread_compiling():
+            return False
+        import hashlib
+        import inspect
+
+        try:
+            sha = hashlib.sha256(inspect.getsource(cls._stitch_tiles).encode()).hexdigest()[:16]
+        except Exception:  # noqa: BLE001
+            sha = None
+        known = _STITCH_KNOWN[cls] = sha in _STITCH_TILES_SHA
+    return known and "_stitch_tiles" not in getattr(vae, "__dict__", {})
+
+
+_STITCH_KNOWN: dict = {}
+
+
+class _TileStitcher:
+    """With the canvas off (``UNSLOTH_DIFFUSION_VAE_CANVAS=0``), ``_stitch_tiles`` one tile at a time: keeps only the ORIGINAL neighbour strips the stock blend reads (copies,
+    so each decoder batch is freed), fills one row buffer at a time and joins the rows at the end; bit-identical."""
+
+    __slots__ = (
+        "vae",
+        "rows",
+        "cols",
+        "y_overlaps",
+        "x_overlaps",
+        "below",
+        "left",
+        "done",
+        "row",
+        "x0",
+    )
+
+    def __init__(self, vae: Any, rows: int, cols: int, y_overlaps: list, x_overlaps: list) -> None:
+        self.vae, self.rows, self.cols = vae, rows, cols
+        self.y_overlaps, self.x_overlaps = y_overlaps, x_overlaps
+        self.below: list = [None] * cols
+        self.left = None
+        self.done: list = []
+        self.row = None
+        self.x0 = 0
+
+    def add(self, index: int, tile: Any) -> None:
+        import torch
+
+        i, j = divmod(index, self.cols)
+        out = tile
+        if i > 0:
+            out = self.vae._blend(self.below[j], out, self.y_overlaps[i - 1], dim = -2)
+        if j > 0:
+            out = self.vae._blend(self.left, out, self.x_overlaps[j - 1], dim = -1)
+        if i < self.rows - 1:
+            ov = self.y_overlaps[i]
+            self.below[j] = tile[..., -min(tile.shape[-2], ov) :, :].clone()
+            out = out[..., :-ov, :]
+        else:
+            self.below[j] = None
+        if j < self.cols - 1:
+            ov = self.x_overlaps[j]
+            self.left = tile[..., :, -min(tile.shape[-1], ov) :].clone()
+            out = out[..., :, :-ov]
+        else:
+            self.left = None
+        if j == 0:
+            width = sum(
+                tile.shape[-1] - self.x_overlaps[c] if c < self.cols - 1 else tile.shape[-1]
+                for c in range(self.cols)
+            )
+            self.row = torch.empty((*out.shape[:-1], width), dtype = out.dtype, device = out.device)
+            self.x0 = 0
+        self.row[..., self.x0 : self.x0 + out.shape[-1]].copy_(out)
+        self.x0 += out.shape[-1]
+        if j == self.cols - 1:
+            self.done.append(self.row)
+            self.row = None
+
+    def result(self) -> Any:
+        import torch
+        rows, self.done = self.done, []
+        return rows[0] if len(rows) == 1 else torch.cat(rows, dim = -2)
 
 
 def _install_tile_batch(vae: Any) -> bool:
@@ -1028,7 +1439,137 @@ def _install_tile_batch(vae: Any) -> bool:
     ):
         return False
     vae._decode_clip = types.MethodType(_batched_decode_clip, vae)
+    _stream_stitch(vae)
+    from .diffusion_vae_canvas import stock_tiling
+
+    _CANVAS_KNOWN.setdefault(type(vae), stock_tiling(vae))
     return True
+
+
+def _install_canvas(vae: Any) -> bool:
+    """The canvas alone (Mac, CPU, no Triton): one tile per decoder call."""
+    from .diffusion_vae_canvas import canvas_enabled, stock_tiling
+
+    if not (canvas_enabled() and stock_tiling(vae) and _install_tile_batch(vae)):
+        return False
+    vae._unsloth_one_tile = True
+    return True
+
+
+_FUSED_DEVICES: dict = {}
+
+
+def _fused_int8_ready(index: Optional[int]) -> bool:
+    """Probe once per card, never inside a forward."""
+    if index is None or _env(H3_VAE_INT8_FUSED_ENV) in _FALSE:
+        return False
+    if index not in _FUSED_DEVICES:
+        ok = False
+        try:
+            from . import diffusion_int8_gemm as gemm
+            from .diffusion_convrot_quant import rotquant_device_config
+            ok = (
+                gemm.int8_gemm_mode() != "off"
+                and gemm._op() is not None
+                and gemm.device_config(index) is not None
+                and rotquant_device_config(index) is not None
+            )
+        except Exception:  # noqa: BLE001 - the unfused path stays
+            ok = False
+        _FUSED_DEVICES[index] = ok
+    ready = bool(_FUSED_DEVICES[index])
+    if ready and _env(H3_VAE_INT8_SWIGLU_ENV) not in _FALSE:
+        try:
+            from .diffusion_convrot_quant import _arm_producer
+            _arm_producer(index)
+        except Exception:  # noqa: BLE001 - the separate _swiglu + int8 path stays
+            pass
+    return ready
+
+
+def _fused_int8_linear(
+    linear: Any, x2: Any, wq: Any, ws: Any, out_dtype: Any, group: int
+) -> Optional[Any]:
+    """ConvRot rotation + int8 act quant, then int8 GEMM with fused dequant. None when unsupported."""
+    import torch
+
+    bias = linear.bias
+    if (
+        _env(H3_VAE_INT8_FUSED_ENV) in _FALSE
+        or out_dtype != torch.bfloat16
+        or x2.dtype != torch.bfloat16
+        or not _FUSED_DEVICES.get(x2.device.index)
+        or (bias is not None and bias.dtype != torch.bfloat16)
+        or x2.shape[1] % 64
+        or wq.shape[0] % 16
+    ):
+        return None
+    from . import diffusion_int8_gemm as gemm
+    from .diffusion_convrot_quant import convrot_act_quant
+
+    q = convrot_act_quant(x2, group, True)
+    op = gemm._op()
+    if q is None or op is None:
+        return None
+    xq, xs = q
+    return op(xq, wq, xs.reshape(-1), ws, bias)
+
+
+def _fused_swiglu_device_ok(proj: Any) -> bool:
+    return bool(proj.is_cuda)
+
+
+def _fused_swiglu_int8_linear(linear: Any, proj: Any, out_dtype: Any) -> Optional[Any]:
+    """Fused ``ff[2](_swiglu(proj))`` on the int8 path; returns None when ineligible."""
+    import torch
+
+    if (
+        _env(H3_VAE_INT8_FUSED_ENV) in _FALSE
+        or _env(H3_VAE_INT8_SWIGLU_ENV) in _FALSE
+        or out_dtype != torch.bfloat16
+        or proj.dtype != torch.bfloat16
+        or not _FUSED_DEVICES.get(proj.device.index)
+    ):
+        return None
+    pair = getattr(linear, "_unsloth_int8", None)
+    rot = getattr(linear, "_unsloth_rot", None)
+    if pair is None or rot is None or rot.shape[0] != 256:
+        return None
+    wq, ws = pair
+    bias = linear.bias
+    width = proj.shape[-1]
+    half = width // 2
+    if (
+        width != 2 * half
+        or half != getattr(linear, "in_features", half)
+        or half < 256
+        or half % 256
+        or wq.shape[0] % 16
+        or wq.device != proj.device
+        or ws.device != proj.device
+        or (bias is not None and (bias.dtype != torch.bfloat16 or bias.device != proj.device))
+    ):
+        return None
+    rows = proj.numel() // width
+    if rows < 17:
+        return None
+    p2 = proj.reshape(rows, width)
+    if p2.stride(-1) != 1:
+        p2 = p2.contiguous()
+    # Same split as _swiglu: first half is value, second half is gate.
+    value = p2[:, :half]
+    gate = p2[:, half:]
+    from . import diffusion_int8_gemm as gemm
+    from .diffusion_convrot_quant import convrot_producer_act_quant
+
+    op = gemm._op()
+    if op is None:
+        return None
+    q = convrot_producer_act_quant(None, gate, value, 256, True)
+    if q is None:
+        return None
+    xq, xs = q
+    return op(xq, wq, xs.reshape(-1), ws, bias).view(*proj.shape[:-1], -1)
 
 
 def _int8_linear(linear: Any, x: Any) -> Any:
@@ -1042,6 +1583,18 @@ def _int8_linear(linear: Any, x: Any) -> Any:
     wq, ws = linear._unsloth_int8
     out_dtype = torch.get_autocast_dtype("cuda") if torch.is_autocast_enabled("cuda") else x.dtype
     rot = getattr(linear, "_unsloth_rot", None)
+    if (
+        rot is not None
+        and x.is_cuda
+        and x.shape[-1] >= rot.shape[0]
+        and x.numel() >= 17 * x.shape[-1]
+    ):
+        x2 = x.reshape(-1, x.shape[-1])
+        out = _fused_int8_linear(
+            linear, x2 if x2.is_contiguous() else x2.contiguous(), wq, ws, out_dtype, rot.shape[0]
+        )
+        if out is not None:
+            return out.view(*x.shape[:-1], out.shape[-1])
     if rot is not None:
         # ConvRot: weight stored as W @ H.T, so x @ H keeps the product while spreading outlier channels
         g = rot.shape[0]
@@ -1095,6 +1648,75 @@ def _quantize_int8_weight(w: Any, hadamard: Any) -> tuple:
     return wq, scale.to(torch.float32).view(torch.int32)
 
 
+def _host_quant_card(weights: list) -> Optional[Any]:
+    """The CUDA card that quantizes a decoder kept in system RAM (an offloaded or streamed load), or None for the CPU:
+    about 0.5 GB of card memory for a few seconds. Never raises."""
+    try:
+        if _env(H3_VAE_INT8_QUANT_CARD_ENV) in _FALSE or not weights:
+            return None
+        import torch
+
+        # fp16 / bf16 times the +-2^-k Hadamard stays exact under TF32 (process-wide, another load may set it); fp32
+        # weights would not
+        if any(
+            w.device.type != "cpu" or w.dtype not in (torch.float16, torch.bfloat16)
+            for w in weights
+        ):
+            return None
+
+        if not torch.cuda.is_available() or _on_rocm():
+            return None
+        index = torch.cuda.current_device()
+        free, total = torch.cuda.mem_get_info(index)
+        try:
+            from .diffusion_memory import user_budget_reserve_bytes
+            free -= int(user_budget_reserve_bytes(index, total) or 0)
+        except Exception:  # noqa: BLE001 - no user cap readable: the slack below still applies
+            pass
+        need = max(int(w.numel()) for w in weights) * 16 + _QUANT_CARD_SLACK_BYTES
+        return torch.device("cuda", index) if free >= need else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _release_card_scratch() -> None:
+    """Return the cached blocks, so later free-memory reads see them."""
+    try:
+        import torch
+        torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _stage_int8(linears: list, group: int, card: Any) -> list:
+    """``(linear, codes, scales, rotated)`` per Linear, on the weight's own device; ``card`` only computes, one weight
+    at a time."""
+    import torch
+
+    from .diffusion_convrot import build_convrot_hadamard
+
+    staged = []
+    # build_convrot_hadamard caches per device for the process: a copy leaves nothing on the card
+    on_card = (
+        None
+        if card is None
+        else build_convrot_hadamard(group, device = "cpu", dtype = torch.float32).to(card)
+    )
+    for linear in linears:
+        src = linear.weight.data
+        w = (src if card is None else src.to(card)).float()
+        rotate = linear.in_features % group == 0
+        hadamard = on_card if rotate else None
+        if rotate and card is None:
+            hadamard = build_convrot_hadamard(group, device = w.device, dtype = torch.float32)
+        wq, ws = _quantize_int8_weight(w, hadamard)
+        del w
+        if card is not None:
+            wq, ws = wq.to(src.device), ws.to(src.device)
+        staged.append((linear, wq, ws, rotate))
+    return staged
+
+
 def _install_int8_decoder(vae: Any, *, keep_blocks: Optional[tuple] = None) -> int:
     """Quantize decoder block Linears to ConvRot W8A8, leaving ``keep_blocks`` float. Every weight is quantized
     before any module is touched, so a failure leaves the decoder fully float. Returns the bytes freed."""
@@ -1107,30 +1729,47 @@ def _install_int8_decoder(vae: Any, *, keep_blocks: Optional[tuple] = None) -> i
 
     group = H3_VAE_INT8_ROT_GROUP
     hadamard = rot16 = None
-    staged = []
     with torch.no_grad():
         if keep_blocks is None:
             keep_blocks = tuple(range(H3_VAE_INT8_FLOAT_BLOCKS))
-        for index, block in enumerate(decoder.transformer_blocks):
-            if index in keep_blocks:
-                continue
-            for linear in block.modules():
-                if (
-                    not isinstance(linear, torch.nn.Linear)
-                    or getattr(linear, "_unsloth_int8", None) is not None
-                ):
-                    continue
-                if linear.in_features % 8 or linear.out_features % 8:
-                    continue
-                w = linear.weight.data.float()
-                rotate = linear.in_features % group == 0
-                if rotate and hadamard is None:
-                    hadamard = build_convrot_hadamard(group, device = w.device, dtype = torch.float32)
-                    # exact in float16: the entries are +-2^-k
-                    rot16 = hadamard.to(torch.float16)
-                wq, ws = _quantize_int8_weight(w, hadamard if rotate else None)
-                staged.append((linear, wq, ws, rotate))
+        linears = [
+            linear
+            for index, block in enumerate(decoder.transformer_blocks)
+            if index not in keep_blocks
+            for linear in block.modules()
+            if isinstance(linear, torch.nn.Linear)
+            and getattr(linear, "_unsloth_int8", None) is None
+            and not (linear.in_features % 8 or linear.out_features % 8)
+        ]
+        rotating = next((l for l in linears if l.in_features % group == 0), None)
+        if rotating is not None:
+            # on the weights' device, which the offload hooks move with the codes
+            hadamard = build_convrot_hadamard(
+                group, device = rotating.weight.device, dtype = torch.float32
+            )
+            # exact in float16: the entries are +-2^-k
+            rot16 = hadamard.to(torch.float16)
+        staged = None
+        card = _host_quant_card([l.weight for l in linears])
+        if card is not None:
+            try:
+                staged = _stage_int8(linears, group, card)
+            except Exception:  # noqa: BLE001 - e.g. out of memory on the card
+                staged = None
+            finally:
+                _release_card_scratch()
+        if staged is None:
+            staged = _stage_int8(linears, group, None)
         cls = _int8_linear_class()
+    if hadamard is not None:
+        try:
+            if torch.cuda.is_available():
+                # weights' card, plus the current one for host-offloaded weights
+                if hadamard.is_cuda:
+                    _fused_int8_ready(hadamard.device.index)
+                _fused_int8_ready(torch.cuda.current_device())
+        except Exception:  # noqa: BLE001 - the unfused path stays
+            pass
     freed = 0
     for linear, wq, ws, rotate in staged:
         if rotate:
@@ -1243,12 +1882,170 @@ def _triton_jit_toolchain_ok() -> bool:
         return True
 
 
+def h3_vae_lever_calls(vae: Any) -> dict[str, int]:
+    return dict(getattr(vae, H3_VAE_LEVER_CALLS_ATTR, None) or {})
+
+
+# Install checks only the host: a CPU operand on an MPS host must stay stock.
+_SINGLE_FRAME_DEVICE_TYPES = {LEVER_MPS_SINGLE_FRAME_ENCODER: "mps"}
+
+
+def _single_frame_conv_forward(
+    conv: Any,
+    calls: Optional[dict] = None,
+    lever: str = LEVER_ROCM_SINGLE_FRAME_ENCODER,
+) -> Any:
+    """``conv.forward`` with T = 1 calls lowered to a Conv2d over the last temporal tap."""
+    import torch.nn.functional as F
+
+    stock = conv.forward
+    conv._unsloth_rocm_single_frame_calls = 0
+
+    def forward(hidden_states: Any) -> Any:
+        kt = conv.kernel_size[0]
+        if (
+            hidden_states.dim() == 5
+            and hidden_states.shape[2] == 1
+            and kt > 1
+            and int(getattr(conv, "temporal_padding", 0) or 0) == kt - 1
+            and tuple(conv.padding) == (0, 0, 0)
+            and conv.dilation[0] == 1
+            and hidden_states.device.type
+            == _SINGLE_FRAME_DEVICE_TYPES.get(lever, hidden_states.device.type)
+        ):
+            x = hidden_states[:, :, 0]
+            pad = int(getattr(conv, "spatial_padding", 0) or 0)
+            if pad > 0:
+                x = F.pad(x, (pad, pad, pad, pad), mode = conv.spatial_padding_mode)
+            out = F.conv2d(
+                x,
+                conv.weight[:, :, -1],
+                conv.bias,
+                stride = tuple(conv.stride[1:]),
+                padding = 0,
+                dilation = tuple(conv.dilation[1:]),
+                groups = conv.groups,
+            )
+            # eager only: a counter bump under compile would recompile every call.
+            if not _thread_compiling():
+                conv._unsloth_rocm_single_frame_calls += 1
+                if calls is not None:
+                    calls[lever] = calls.get(lever, 0) + 1
+            return out.unsqueeze(2)
+        return stock(hidden_states)
+
+    return forward
+
+
+def _single_frame_lever() -> Optional[str]:
+    """The single-frame lever this host takes (ROCm or MPS), None elsewhere or when its kill switch is set."""
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return None
+    if torch.cuda.is_available():
+        if is_rocm_torch(torch) and _env(H3_ROCM_SINGLE_FRAME_ENV) not in _FALSE:
+            return LEVER_ROCM_SINGLE_FRAME_ENCODER
+        return None
+    mps = getattr(torch.backends, "mps", None)
+    if mps is not None and mps.is_available() and _env(H3_MPS_SINGLE_FRAME_ENV) not in _FALSE:
+        return LEVER_MPS_SINGLE_FRAME_ENCODER
+    return None
+
+
+def _install_rocm_single_frame_encoder(vae: Any) -> int:
+    return _install_single_frame_encoder(vae)[1]
+
+
+def _rocm_pitch_decoder(vae: Any) -> Any:
+    """ViT decoder only: the Image VAE's ROCm tile graphs could capture contiguous weights.
+    Windows is opt-in: HIP stages ~4 GiB of host pages."""
+    pitch_env = _env(H3_VAE_ROCM_PITCH_ENV)
+    if pitch_env in _FALSE or not _on_rocm():
+        return None
+    if sys.platform == "win32" and pitch_env not in _TRUE:
+        return None
+    if type(vae).__name__ != "AutoencoderKLMiniMaxH3":
+        return None
+    decoder = getattr(vae, "decoder", None)
+    if decoder is None or not hasattr(decoder, "transformer_blocks"):
+        return None
+    return decoder
+
+
+def place_rocm_decoder_pitch(
+    vae: Any,
+    device: Any,
+    *,
+    speed_mode: Optional[str],
+    workflow: Optional[str] = None,
+    logger: Any = None,
+) -> int:
+    """Call before ``.to(device)``, which keeps them; re-storing on the card left old blocks reserved on gfx1151."""
+    try:
+        decoder = _rocm_pitch_decoder(vae)
+        if decoder is None or not plan_h3_vae_levers(speed_mode, workflow = workflow):
+            return 0
+        from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
+
+        if rocm_weight_pitch._env() in _FALSE:
+            return 0
+        return rocm_weight_pitch.pad_weights(
+            decoder, logger, family = "minimax-h3 vae", device = device
+        )
+    except Exception as exc:  # noqa: BLE001 - optimisation only
+        if logger is not None:
+            logger.warning("video.h3_vae_fast: decoder weight pitch not placed: %s", exc)
+        return 0
+
+
+def _install_rocm_decoder_pitch(vae: Any, logger: Any = None) -> bool:
+    """Reports whether ``place_rocm_decoder_pitch`` left padded decoder Linears; re-stores nothing."""
+    decoder = _rocm_pitch_decoder(vae)
+    if decoder is None:
+        return False
+    import torch
+
+    return any(
+        type(m) is torch.nn.Linear
+        and m.weight is not None
+        and m.weight.dim() == 2
+        and m.weight.stride(0) > m.weight.shape[1]
+        for m in decoder.modules()
+    )
+
+
+def _install_single_frame_encoder(vae: Any) -> tuple:
+    """``(lever, wrapped conv count)``; ``(None, 0)`` when no single-frame lever applies."""
+    lever = _single_frame_lever()
+    if lever is None:
+        return None, 0
+    if type(vae).__name__ != "AutoencoderKLMiniMaxH3":
+        return None, 0
+    encoder = getattr(vae, "encoder", None)
+    if encoder is None:
+        return None, 0
+    calls = getattr(vae, H3_VAE_LEVER_CALLS_ATTR, None)
+    if not isinstance(calls, dict):
+        calls = {}
+    n = 0
+    for module in encoder.modules():
+        if type(module).__name__ != "MiniMaxH3VideoCausalConv3d" or "forward" in module.__dict__:
+            continue
+        module.forward = _single_frame_conv_forward(module, calls, lever)
+        n += 1
+    if n > 0:
+        calls.setdefault(lever, 0)
+        setattr(vae, H3_VAE_LEVER_CALLS_ATTR, calls)
+    return lever, n
+
+
 def cuda_fast_path_available(vae: Any = None) -> bool:
     try:
         import torch
     except Exception:  # noqa: BLE001
         return False
-    if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+    if not torch.cuda.is_available():
         return False
     if vae is not None:
         try:
@@ -1302,12 +2099,53 @@ def apply_h3_vae_speedups(
             consumer_gpu = False
     planned = plan_h3_vae_levers(speed_mode, workflow = workflow, consumer_gpu = consumer_gpu)
     engaged: list[str] = []
-    if not planned or not cuda_fast_path_available(vae):
+    on_rocm = _on_rocm()
+    if planned and on_rocm:
+        planned = tuple(l for l in planned if l not in _HIP_SKIPPED_LEVERS)
         try:
-            vae._unsloth_h3_vae_levers = ()
+            lever, wrapped = _install_single_frame_encoder(vae)
+            if wrapped > 0:
+                engaged.append(lever)
+        except Exception as exc:  # noqa: BLE001 - optimisation only
+            if logger is not None:
+                logger.warning(
+                    "video.h3_vae_fast: single_frame_encoder failed, keeping the stock path: %s",
+                    exc,
+                )
+        try:
+            if _install_rocm_decoder_pitch(vae, logger):
+                engaged.append(LEVER_ROCM_WEIGHT_PITCH)
+        except Exception as exc:  # noqa: BLE001 - optimisation only
+            if logger is not None:
+                logger.warning("video.h3_vae_fast: decoder weight pitch not reported: %s", exc)
+    if not planned or not cuda_fast_path_available(vae):
+        # not bitwise, so off when the plan is empty (speed_mode="off")
+        try:
+            if planned and not on_rocm:
+                lever, wrapped = _install_single_frame_encoder(vae)
+                if wrapped > 0:
+                    engaged.append(lever)
+        except Exception as exc:  # noqa: BLE001 - optimisation only
+            if logger is not None:
+                logger.warning(
+                    "video.h3_vae_fast: single_frame_encoder failed, keeping the stock path: %s",
+                    exc,
+                )
+        try:
+            if planned and _install_canvas(vae):
+                engaged.append(LEVER_CANVAS)
+        except Exception as exc:  # noqa: BLE001
+            if logger is not None:
+                logger.warning(
+                    "video.h3_vae_fast: canvas failed, keeping the stock stitch: %s", exc
+                )
+        try:
+            vae._unsloth_h3_vae_levers = tuple(engaged)
         except Exception:  # noqa: BLE001
             pass
-        return ()
+        if engaged and logger is not None:
+            logger.info("video.h3_vae_fast: engaged %s", ", ".join(engaged))
+        return tuple(engaged)
 
     def _try(name: str, fn) -> None:
         try:
@@ -1335,6 +2173,9 @@ def apply_h3_vae_speedups(
         _try(LEVER_FUSED_DECODER, lambda: _install_decoder(vae))
     if LEVER_TILE_BATCH in planned:
         _try(LEVER_TILE_BATCH, lambda: _install_tile_batch(vae))
+        from .diffusion_vae_canvas import canvas_enabled
+        if LEVER_TILE_BATCH in engaged and canvas_enabled() and _CANVAS_KNOWN.get(type(vae)):
+            engaged.append(LEVER_CANVAS)
     fp16_accum = LEVER_FP16_ACCUM in planned
     # always installed: also holds the flag OFF when float16 accumulation is not planned
     try:
@@ -1360,6 +2201,8 @@ def settle_h3_vae_fallback(state: Any, pipe: Any) -> None:
             for lever, part in ((LEVER_FUSED_ENCODER, "encoder"), (LEVER_FUSED_DECODER, "decoder"))
             if getattr(getattr(vae, part, None), "_unsloth_fast_failed", False)
         ]
+        if getattr(vae, "__dict__", {}).get("_unsloth_h3_sol_vae_failed"):
+            failed.append("h3_sol_vae")
         optims = tuple(getattr(state, "speed_optims", None) or ())
         updated = tuple(o for o in optims if o not in failed)
         if updated != optims:
@@ -1367,3 +2210,154 @@ def settle_h3_vae_fallback(state: Any, pipe: Any) -> None:
             object.__setattr__(state, "speed_optims", updated)
     except Exception:  # noqa: BLE001 - a status fix-up must never fail a render
         pass
+
+
+# ── uint8 sink decode ──
+
+# "0" keeps the full-clip decode: the clip is concatenated, denormalised and turned into uint8 after the decode.
+H3_VAE_U8_SINK_ENV = "UNSLOTH_H3_VAE_U8_SINK"
+# sha256[:16] of AutoencoderKLMiniMaxH3._decode (diffusers 0.42.1), the chunk / overlap loop h3_sink_decode copies.
+_DECODE_LOOP_SHA = frozenset({"5998c354e65ab25d"})
+_DECODE_LOOP_KNOWN: dict = {}
+
+
+def h3_vae_u8_sink_enabled() -> bool:
+    return _env(H3_VAE_U8_SINK_ENV) not in _FALSE
+
+
+def h3_sink_decode_ok(vae: Any) -> bool:
+    """True when ``vae._decode`` is the stock 0.42.1 loop with nothing layered over it on the instance (a Sol decoder,
+    an OOM ladder or a test double keeps the full-clip decode)."""
+    if vae is None or "_decode" in getattr(vae, "__dict__", {}):
+        return False
+    cls = type(vae)
+    known = _DECODE_LOOP_KNOWN.get(cls)
+    if known is None:
+        import hashlib
+        import inspect
+
+        try:
+            sha = hashlib.sha256(inspect.getsource(cls._decode).encode()).hexdigest()[:16]
+        except Exception:  # noqa: BLE001
+            sha = None
+        known = _DECODE_LOOP_KNOWN[cls] = sha in _DECODE_LOOP_SHA
+    return known and not getattr(vae, "use_slicing", False)
+
+
+def _sink_layout(vae: Any, latent_frames: int) -> tuple:
+    """(pad_tokens, num_chunks, frames): the 0.42.1 loop's padding and chunk count, and the frame count it returns
+    when every clip of ``n`` latent frames decodes to ``n * temporal_compression_ratio`` frames."""
+    tcs = int(vae.tokens_chunk_size)
+    drop = int(vae.config.token_drop)
+    ratio = int(vae.temporal_compression_ratio)
+    chunk_frames = tcs * ratio
+    pre = int(vae.frame_pre_padding)
+    num_tokens = latent_frames + drop
+    pad_tokens = (-num_tokens) % tcs
+    num_chunks = (num_tokens + pad_tokens) // tcs - int(drop > 0)
+    padded = latent_frames + pad_tokens
+    frames, overlap = 0, None
+    for i in range(num_chunks):
+        start = i * tcs
+        clip = max(0, min(padded, start + tcs + int(vae.token_overlap)) - start) * ratio
+        for j in range(int(drop > 0) + 1):
+            length = max(0, max(0, min(clip, (j + 1) * chunk_frames) - j * chunk_frames) - pre)
+            if j == 0:
+                # _blend returns as many frames as its second argument
+                frames += length
+            else:
+                overlap = length
+    if overlap is not None:
+        frames += overlap
+    return pad_tokens, num_chunks, frames - _pad_frames(vae, latent_frames, pad_tokens)
+
+
+def _pad_frames(vae: Any, latent_frames: int, pad_tokens: int) -> int:
+    if pad_tokens <= 0:
+        return 0
+    tcs = int(vae.tokens_chunk_size)
+    ratio = int(vae.temporal_compression_ratio)
+    intra_tail = int(vae.config.clip_length) % ratio
+    return sum(
+        intra_tail if intra_tail and (latent_frames + k) % tcs == 0 else ratio
+        for k in range(pad_tokens)
+    )
+
+
+def h3_sink_frames(vae: Any, latent_frames: int) -> int:
+    """Frames ``AutoencoderKLMiniMaxH3._decode`` returns for ``latent_frames`` latent frames."""
+    return _sink_layout(vae, int(latent_frames))[2]
+
+
+def h3_sink_decode(vae: Any, z: Any, sink: Any) -> Any:
+    """``AutoencoderKLMiniMaxH3._decode`` (diffusers 0.42.1) that hands each finished chunk to ``sink.put(chunk,
+    offset)`` instead of keeping it: only the cross-fade overlap (a copy, so its clip is freed) stays on the device.
+    ``sink.begin(frames, clip)`` sees the first clip; it returns False to decline, and then this is the stock loop.
+    Returns a (1, C, frames, H, 0) placeholder once ``sink.finish()`` ran, else the full clip."""
+    import torch
+
+    tokens_chunk_size = vae.tokens_chunk_size
+    token_drop = vae.config.token_drop
+    temporal_ratio = vae.temporal_compression_ratio
+    chunk_num_frames = tokens_chunk_size * temporal_ratio
+    latent_frames = int(z.shape[2])
+    pad_tokens, num_chunks, total = _sink_layout(vae, latent_frames)
+    if pad_tokens > 0:
+        z = torch.cat([z, z[:, :, -1:].repeat(1, 1, pad_tokens, 1, 1)], dim = 2)
+
+    collected: Optional[list] = None
+    written = 0
+    placeholder = None
+
+    def put(chunk: Any) -> None:
+        nonlocal written
+        if collected is not None:
+            collected.append(chunk)
+            return
+        # the frames past ``total`` are the ones the stock loop cuts off at the end
+        keep = min(int(chunk.shape[2]), total - written)
+        if keep > 0:
+            sink.put(chunk[:, :, :keep], written)
+            written += keep
+
+    overlap = None
+    for i in range(num_chunks):
+        start = i * tokens_chunk_size
+        latents = z[:, :, start : start + tokens_chunk_size + vae.token_overlap]
+        clip = vae._decode_clip(latents)
+        if i == 0:
+            # the frame count above assumes every latent frame decodes to temporal_ratio frames
+            exact = int(clip.shape[2]) == int(latents.shape[2]) * temporal_ratio
+            if exact and sink.begin(total, clip):
+                placeholder = clip.new_empty(
+                    (clip.shape[0], clip.shape[1], total, clip.shape[3], 0)
+                )
+            else:
+                collected = []
+        elif collected is None and int(clip.shape[2]) != int(latents.shape[2]) * temporal_ratio:
+            raise RuntimeError("MiniMax-H3 uint8 sink: a clip decoded to an unexpected frame count")
+        for j in range(int(token_drop > 0) + 1):
+            frame_start = j * chunk_num_frames
+            chunk = clip[:, :, frame_start : frame_start + chunk_num_frames]
+            chunk = chunk[:, :, vae.frame_pre_padding :]
+            if j == 0:
+                if overlap is not None:
+                    chunk = vae._blend(overlap, chunk, vae.frame_overlap, dim = -3)
+                    overlap = None
+                put(chunk)
+            else:
+                # a copy, so the clip it slices is freed before the next clip decodes
+                overlap = chunk if collected is not None else chunk.clone()
+        del clip, chunk
+    if overlap is not None:
+        put(overlap)
+        overlap = None
+    if collected is not None:
+        dec = torch.cat(collected, dim = 2)
+        if pad_tokens > 0:
+            dec = dec[:, :, : -_pad_frames(vae, latent_frames, pad_tokens)]
+        return dec
+    if written != total:
+        raise RuntimeError(f"MiniMax-H3 uint8 sink: {written} frames decoded, {total} expected")
+    sink.finish()
+    return placeholder

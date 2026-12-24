@@ -1,31 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** assistant-ui exposes no public `deleteMessage` in our version, but `MessageRepository` already
- *  does branch-safe deletion. Imported from `@assistant-ui/core/internal`, the exported internal
- *  surface; avoid the deeper `runtime/utils/message-repository` path, which newer releases no
- *  longer export. Keep this file the only importer, and re-run chat delete plus reload smoke
- *  tests when bumping `@assistant-ui/react`: the API may change without a semver signal. */
+/** Internal assistant-ui import, like lib/assistant-ui-message-wake.ts; re-test delete on upgrades. */
 import { MessageRepository } from "@assistant-ui/core/internal";
 import type {
   CompleteAttachment,
   ExportedMessageRepository,
   ThreadMessage,
 } from "@assistant-ui/react";
-import { listChatMessages } from "../api/chat-api";
+import { ChatMessagesMissingError, getChatMessage, listChatMessages } from "../api/chat-api";
 import type { MessageRecord } from "../types";
 import {
   ensureStoredChatThread,
+  isThreadIncognito,
+  saveStoredChatMessage,
   syncStoredChatMessages,
 } from "./chat-history-storage";
 import {
   hasResearchMetadata,
   reconcileServerManagedMessages,
 } from "./research-message-sync";
+import { withMessageRevision } from "./saved-context-usage";
 
-// A copy of the list, not of what is in it. assistant-ui replaces parts and attachments rather
-// than mutating them, and the records built from these are serialized straight into the PUT
-// body, so a deep clone of the whole thread bought nothing.
 function snapshotContent(
   content: ThreadMessage["content"],
 ): ThreadMessage["content"] {
@@ -37,7 +33,7 @@ function snapshotContent(
     : [];
 }
 
-// Epoch millis pass through; `getTime?.()` alone re-dated them to now and reordered the thread.
+// Epoch millis pass through; `getTime?.()` alone re-dated them to now.
 function toEpochMillis(value: unknown): number {
   if (value instanceof Date) return value.getTime();
   return typeof value === "number" && Number.isFinite(value) ? value : Date.now();
@@ -69,6 +65,21 @@ export function exportedItemToRecord(
       createdAt: toEpochMillis(message.createdAt),
     };
   }
+  if (message.role === "system") {
+    const custom = message.metadata?.custom;
+    return {
+      id: message.id,
+      threadId,
+      parentId: parentId ?? null,
+      role: "system",
+      content: content as Extract<
+        ThreadMessage,
+        { role: "system" }
+      >["content"],
+      ...(custom && Object.keys(custom).length > 0 && { metadata: custom }),
+      createdAt: toEpochMillis(message.createdAt),
+    };
+  }
   const custom = (message.metadata?.custom ?? {}) as Record<string, unknown>;
   return {
     id: message.id,
@@ -84,19 +95,30 @@ export function exportedItemToRecord(
   };
 }
 
+const SINGLE_READS = 8;
+
 async function withStoredResearchMessages(
   remoteId: string,
   records: MessageRecord[],
+  all: ExportedMessageRepository["messages"],
 ): Promise<MessageRecord[]> {
-  if (!records.some((record) => hasResearchMetadata(record.metadata))) {
-    return records;
+  const sent = new Set(records.map(({ id }) => id));
+  const managed = new Set<string>();
+  for (const { message, parentId } of all) {
+    if (!hasResearchMetadata(message.metadata?.custom)) continue;
+    if (!sent.has(message.id) && !(parentId && sent.has(parentId))) continue;
+    managed.add(message.id);
+    if (parentId) managed.add(parentId);
   }
-  // The read below wants the row in place, which is the only reason this path ensures it.
+  if (managed.size === 0) return records;
   await ensureStoredChatThread(remoteId);
-  // The backend copy, not the legacy-merged one: only what it stored can be echoed back to it.
-  // Swallowing a failure here would send the unreconciled payload, which the server rejects
-  // wholesale, so the read failure has to surface as itself rather than as a later 409.
-  const stored = await listChatMessages(remoteId).catch((error: unknown) => {
+  const read = async (): Promise<MessageRecord[]> => {
+    if (records.length === all.length || managed.size > SINGLE_READS) return listChatMessages(remoteId);
+    const rows = await Promise.all([...managed].map((id) => getChatMessage(remoteId, id)));
+    return rows.filter((row) => row !== null);
+  };
+  // Use the backend copy and surface read failures; an unreconciled payload is rejected wholesale.
+  const stored = await read().catch((error: unknown) => {
     throw new Error(
       `Could not read the stored research messages for thread ${remoteId} before syncing`,
       { cause: error },
@@ -105,25 +127,74 @@ async function withStoredResearchMessages(
   return reconcileServerManagedMessages(records, stored);
 }
 
-/** Persist exported messages, pruning only for explicit delete flows. */
+/** Chat and parent each message was last saved under. Messages are replaced, never mutated, so a hit needs no upload. */
+const savedUnder = new WeakMap<ThreadMessage, string>();
+const saveWhole = new Set<string>();
+
+const place = (remoteId: string, parentId: string | null) => JSON.stringify([remoteId, parentId]);
+
+export function noteMessagesStored(
+  remoteId: string,
+  items: ExportedMessageRepository["messages"],
+): void {
+  for (const { message, parentId } of items) savedUnder.set(message, place(remoteId, parentId));
+}
+
 export async function syncExportedRepositoryToBackend(
   remoteId: string,
   exp: ExportedMessageRepository,
-  options: { pruneMissing?: boolean; deletedMessageIds?: string[] } = {},
+  options: {
+    pruneMissing?: boolean;
+    deletedMessageIds?: string[];
+    replyOnly?: boolean;
+  } = {},
 ): Promise<void> {
-  // No ensureStoredChatThread here: syncStoredChatMessages ensures the row itself, and this used
-  // to make every save pay for the same GET /threads/{id} twice.
-  const records = exp.messages.map(({ message, parentId }) =>
-    exportedItemToRecord(remoteId, parentId, message),
-  );
-  await syncStoredChatMessages(
-    remoteId,
-    await withStoredResearchMessages(remoteId, records),
-    {
-      pruneMissing: options.pruneMissing,
-      deletedMessageIds: options.deletedMessageIds,
-    },
-  );
+  const reply = options.replyOnly
+    ? exp.messages.find(
+        ({ message }) => message.id === exp.headId && message.role === "assistant",
+      )
+    : undefined;
+  if (reply) {
+    await saveStoredChatMessage(
+      exportedItemToRecord(remoteId, reply.parentId, reply.message),
+    );
+    return;
+  }
+  const deletes =
+    options.pruneMissing === true || (options.deletedMessageIds?.length ?? 0) > 0;
+  const save = async (items: ExportedMessageRepository["messages"]): Promise<void> => {
+    const records = items.map(({ message, parentId }) =>
+      exportedItemToRecord(remoteId, parentId, message),
+    );
+    const sent = new Set(items);
+    const reconciled = await withStoredResearchMessages(remoteId, records, exp.messages);
+    const written = !isThreadIncognito(remoteId);
+    await syncStoredChatMessages(
+      remoteId,
+      reconciled,
+      {
+        pruneMissing: options.pruneMissing,
+        deletedMessageIds: options.deletedMessageIds,
+        echo: deletes,
+        storedMessageIds: exp.messages
+          .filter((item) => !sent.has(item))
+          .map(({ message }) => message.id),
+      },
+    );
+    if (written) noteMessagesStored(remoteId, items);
+  };
+  if (deletes || saveWhole.has(remoteId)) return save(exp.messages);
+  try {
+    await save(
+      exp.messages.filter(
+        ({ message, parentId }) => savedUnder.get(message) !== place(remoteId, parentId),
+      ),
+    );
+  } catch (error) {
+    if (!(error instanceof ChatMessagesMissingError)) throw error;
+    saveWhole.add(remoteId);
+    await save(exp.messages);
+  }
 }
 
 type ThreadImportExport = {
@@ -131,7 +202,6 @@ type ThreadImportExport = {
   import: (data: ExportedMessageRepository) => void;
 };
 
-/** Remove a message from the thread and mirror the result to backend storage. */
 export async function deleteThreadMessage(args: {
   thread: ThreadImportExport;
   messageId: string;
@@ -155,13 +225,25 @@ export async function deleteThreadMessage(args: {
           .map(({ message }) => message.id)
       : [];
 
-  // Delete the prompt first; that relinks its replies up to the prompt's parent
   repo.deleteMessage(messageId);
   for (const replyId of assistantReplyIds) {
     repo.deleteMessage(replyId);
   }
 
   const next = repo.export();
+  const previousParents = new Map(
+    exported.messages.map(({ message, parentId }) => [message.id, parentId]),
+  );
+  next.messages = next.messages.map((item) => {
+    if (previousParents.get(item.message.id) === item.parentId) return item;
+    return {
+      ...item,
+      message: {
+        ...item.message,
+        metadata: withMessageRevision(item.message.metadata),
+      } as ThreadMessage,
+    };
+  });
   if (remoteId) {
     await syncExportedRepositoryToBackend(remoteId, next, {
       pruneMissing: true,

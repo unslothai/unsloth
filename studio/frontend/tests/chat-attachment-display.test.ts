@@ -180,7 +180,6 @@ test("the sent attachments options read as Standard and Compact", () => {
 });
 
 test("the composer always shows attachments as cards", () => {
-  // A record saved while compact tiles were an option is dropped on load.
   const saved = sanitizeCustomization({ composerAttachments: "compact" });
   assert.equal("composerAttachments" in saved, false);
   assert.match(
@@ -212,6 +211,31 @@ test("composer attachment cards are keyed and scoped by attachment id", async ()
   );
   assert.match(scopes, /query: \{ type: "id", id \}/);
   assert.match(scopes, /aui\.composer\(\)\.attachment\(\{ id \}\)/);
+});
+
+test("a custom OpenAI-compatible connection is sent video like an image", async () => {
+  const base = {
+    checkpoint: "external::conn::vision-model",
+    modelLabel: "vision-model",
+    activeModel: undefined,
+    audio: false,
+    video: true,
+  };
+  assert.equal(
+    attachedMediaUnavailableReason({ ...base, externalTakesVideo: true }),
+    null,
+  );
+  assert.match(
+    attachedMediaUnavailableReason(base) ?? "",
+    /^vision-model cannot accept video\./,
+  );
+  const adapter = await readSrcAsync("features/chat/api/chat-adapter.ts");
+  const start = adapter.indexOf("model: externalSelection.modelId,");
+  const external = adapter.slice(
+    start,
+    adapter.indexOf("...externalReasoningFields,", start),
+  );
+  assert.match(external, /video_base64: findLatestUserVideoBase64\(currentTurnMessages\)/);
 });
 
 test("audio or video attached before a model loaded is checked when sent", () => {
@@ -262,6 +286,11 @@ test("audio or video attached before a model loaded is checked when sent", () =>
     }),
     null,
   );
+  const two = { ...base, audio: true, audioCount: 2, video: false };
+  const omni = { activeModel: { hasAudioInput: true, isMlx: true, chatAudio: true } };
+  assert.equal(attachedMediaUnavailableReason({ ...two, ...omni }), null);
+  const mono = { activeModel: { ...omni.activeModel, chatAudio: false } };
+  assert.match(attachedMediaUnavailableReason({ ...two, ...mono }) ?? "", /takes one audio/);
   assert.equal(
     attachedMediaUnavailableReason({
       ...base,
@@ -323,6 +352,8 @@ test("audio caps cover a message's clips together", () => {
     new RegExp(`Up to ${MAX_AUDIO_FILES} audio files`),
   );
   assert.equal(maxAudioFilesFor({ isMlx: true }), 1);
+  assert.equal(maxAudioFilesFor({ isMlx: true, chatAudio: true }), MAX_AUDIO_FILES);
+  assert.equal(maxAudioFilesFor({ isMlx: true, chatAudio: true, speaks: true }), 1);
   assert.equal(maxAudioFilesFor(undefined), MAX_AUDIO_FILES);
   assert.match(
     getAudioAddError(1, 0, 1, maxAudioFilesFor({ isMlx: true })) ?? "",
@@ -388,7 +419,7 @@ test("an image card in the composer shares the file card border but has no fill"
   );
   assert.match(
     card,
-    /<CardImageOrBody name=\{name\} kind=\{kind\} src=\{src\} onRatio=\{setRatio\} \/>/,
+    /<CardImageOrBody name=\{name\} kind=\{kind\} src=\{src\} onRatio=\{setRatio\} busy=\{reading\} failed=\{failed\} \/>/,
   );
 });
 

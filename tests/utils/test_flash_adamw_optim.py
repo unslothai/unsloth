@@ -7,10 +7,18 @@ import types
 
 import pytest
 
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 import unsloth  # noqa: F401  (must precede transformers/trl)
 import torch
 
 OUT = os.path.join(os.environ.get("TMPDIR", "."), "unsloth-flash-adamw-test")
+
+
+def _cuda_is_available(monkeypatch):
+    """TrainingArguments then also selects the card, which a CPU build of torch has no call for."""
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    if not has_real_cuda():
+        monkeypatch.setattr(torch.cuda, "set_device", lambda device: None)
 
 
 @pytest.fixture
@@ -92,7 +100,7 @@ def test_adamw_flash_selects_flashoptim(stub_flashoptim, make_args, monkeypatch)
         adam_beta2 = 0.95,
         optim_args = "master_weight_bits=24, quantize=True",
     )
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     optimizer_cls, optimizer_kwargs = Trainer.get_optimizer_cls_and_kwargs(args)
     assert issubclass(optimizer_cls, FlashAdamW)
     assert optimizer_kwargs["lr"] == 3e-4
@@ -115,7 +123,7 @@ def test_adamw_flash_missing_dependency(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "flashoptim", None)
     monkeypatch.setattr(flash_adamw, "_FLASH_ADAMW_CLASS", None)
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     args = _sft_config(optim = "adamw_flash")
     with pytest.raises(ImportError, match = "pip install 'flashoptim"):
         Trainer.get_optimizer_cls_and_kwargs(args)
@@ -138,7 +146,7 @@ def test_adamw_flash_survives_dataclasses_replace(stub_flashoptim, make_args, mo
     FlashAdamW, _ = stub_flashoptim
     args = make_args(optim = "adamw_flash")
     copied = dataclasses.replace(args, learning_rate = 1e-5)
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     optimizer_cls, optimizer_kwargs = Trainer.get_optimizer_cls_and_kwargs(copied)
     assert issubclass(optimizer_cls, FlashAdamW)
     assert optimizer_kwargs["lr"] == 1e-5
@@ -190,7 +198,7 @@ def test_adamw_flash_restored_from_to_dict(stub_flashoptim, make_args, monkeypat
     rebuilt = cls(
         **{k: v for k, v in saved.items() if k in init_fields and not k.endswith("_token")}
     )
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     optimizer_cls, _ = Trainer.get_optimizer_cls_and_kwargs(rebuilt)
     assert issubclass(optimizer_cls, FlashAdamW)
 
@@ -198,7 +206,7 @@ def test_adamw_flash_restored_from_to_dict(stub_flashoptim, make_args, monkeypat
 def test_adamw_flash_keeps_per_group_initial_lr(stub_flashoptim, monkeypatch):
     import unsloth.optimizers.flash_adamw as flash_adamw
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     optimizer_cls, optimizer_kwargs = flash_adamw.get_flash_adamw_cls_and_kwargs(
         _flash_kwargs_args(optim_args = "decouple_lr=True")
     )
@@ -216,7 +224,7 @@ def test_adamw_flash_keeps_per_group_initial_lr(stub_flashoptim, monkeypatch):
 def test_adamw_flash_rejects_mixed_dtype_uncompressed_quantized(stub_flashoptim, monkeypatch):
     import unsloth.optimizers.flash_adamw as flash_adamw
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     params = [
         torch.nn.Parameter(torch.zeros(4, dtype = torch.bfloat16)),
         torch.nn.Parameter(torch.zeros(4)),
@@ -246,7 +254,7 @@ def test_adamw_flash_rejects_mixed_dtype_uncompressed_quantized(stub_flashoptim,
 def test_adamw_flash_rejects_fsdp1(stub_flashoptim, monkeypatch, fsdp_config, env, rejected):
     import unsloth.optimizers.flash_adamw as flash_adamw
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     for key in ("ACCELERATE_USE_FSDP", "FSDP_VERSION", "FSDP_OFFLOAD_PARAMS"):
         monkeypatch.delenv(key, raising = False)
     for key, value in env.items():
@@ -265,7 +273,7 @@ def test_adamw_flash_rejects_fsdp1(stub_flashoptim, monkeypatch, fsdp_config, en
 def test_adamw_flash_rejects_unsupported_platform(stub_flashoptim, monkeypatch, hip, platform):
     import unsloth.optimizers.flash_adamw as flash_adamw
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)
     monkeypatch.setattr(sys, "platform", platform)
     with pytest.raises(NotImplementedError, match = "NVIDIA CUDA"):
@@ -277,7 +285,7 @@ def test_adamw_flash_later_optim_change_wins(stub_flashoptim, make_args, monkeyp
     import dataclasses
     from transformers import Trainer
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     args = make_args(optim = "adamw_flash", optim_args = "quantize=True")
     replaced = dataclasses.replace(args, optim = "rmsprop")
     assert "unsloth_adamw_flash" not in str(replaced.optim_args)
@@ -292,7 +300,7 @@ def test_adamw_flash_later_optim_change_wins(stub_flashoptim, make_args, monkeyp
 def test_adamw_flash_keeps_one_shot_param_iterables(stub_flashoptim, monkeypatch):
     import unsloth.optimizers.flash_adamw as flash_adamw
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     model = torch.nn.Linear(4, 4)
     optimizer_cls, optimizer_kwargs = flash_adamw.get_flash_adamw_cls_and_kwargs(
         _flash_kwargs_args()
@@ -320,7 +328,7 @@ def test_adamw_flash_rejects_fsdp2_cpu_offload(
 ):
     import unsloth.optimizers.flash_adamw as flash_adamw
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     for key in ("ACCELERATE_USE_FSDP", "FSDP_VERSION", "FSDP_OFFLOAD_PARAMS"):
         monkeypatch.delenv(key, raising = False)
     for key, value in env.items():
@@ -335,14 +343,12 @@ def test_adamw_flash_accepted_by_hf_argument_parser(make_args):
     from transformers import HfArgumentParser
 
     cls = type(make_args(optim = "adamw_torch"))
-    (args,) = HfArgumentParser(cls).parse_args_into_dataclasses(
-        ["--output_dir", OUT, "--report_to", "none", "--optim", "adamw_flash"]
-    )
+    # SFTConfig turns bf16 on by default, which it refuses without a GPU.
+    common = ["--output_dir", OUT, "--report_to", "none", "--bf16", "False"]
+    (args,) = HfArgumentParser(cls).parse_args_into_dataclasses([*common, "--optim", "adamw_flash"])
     assert getattr(args, "_unsloth_flash_adamw", False)
     with pytest.raises(SystemExit):
-        HfArgumentParser(cls).parse_args_into_dataclasses(
-            ["--output_dir", OUT, "--report_to", "none", "--optim", "not_an_optim"]
-        )
+        HfArgumentParser(cls).parse_args_into_dataclasses([*common, "--optim", "not_an_optim"])
 
 
 @pytest.mark.parametrize("make_args", [_sft_config, _unsloth_args])
@@ -350,7 +356,7 @@ def test_adamw_flash_switch_back_to_adamw(stub_flashoptim, make_args, monkeypatc
     import dataclasses
     from transformers import Trainer
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     args = make_args(optim = "adamw_flash")
     replaced = dataclasses.replace(args, optim = "adamw_torch", optim_args = None)
     optimizer_cls, _ = Trainer.get_optimizer_cls_and_kwargs(replaced)
@@ -361,7 +367,7 @@ def test_adamw_flash_switch_back_to_adamw(stub_flashoptim, make_args, monkeypatc
 def test_adamw_flash_switch_back_in_place(stub_flashoptim, make_args, monkeypatch):
     from transformers import Trainer
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     args = make_args(optim = "adamw_flash")
     args.optim = "adamw_torch"
     args.optim_args = None
@@ -398,7 +404,7 @@ def test_adamw_flash_rejects_deepspeed_optimizer_offload(
 ):
     import unsloth.optimizers.flash_adamw as flash_adamw
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     for key in ("ACCELERATE_USE_DEEPSPEED", "ACCELERATE_DEEPSPEED_OFFLOAD_OPTIMIZER_DEVICE"):
         monkeypatch.delenv(key, raising = False)
     for key, value in env.items():
@@ -426,7 +432,7 @@ def test_adamw_flash_rejects_invalid_booleans(optim_args):
 def test_adamw_flash_requires_compatible_flashoptim(stub_flashoptim, monkeypatch):
     import unsloth.optimizers.flash_adamw as flash_adamw
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     monkeypatch.setattr(sys.modules["flashoptim"], "__version__", "0.1.1")
     with pytest.raises(ImportError, match = "flashoptim>=0.1.4, found 0.1.1"):
         flash_adamw.get_flash_adamw_cls_and_kwargs(_flash_kwargs_args())
@@ -437,7 +443,7 @@ def test_adamw_flash_rejects_fp16_params_with_unquantized_moments(stub_flashopti
     # for |grad| < ~2e-4, and the next step divides the momentum by eps alone.
     import unsloth.optimizers.flash_adamw as flash_adamw
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     fp16 = torch.nn.Parameter(torch.zeros(4, dtype = torch.float16))
     fp32 = torch.nn.Parameter(torch.zeros(4))
     bf16 = torch.nn.Parameter(torch.zeros(4, dtype = torch.bfloat16))
@@ -445,7 +451,8 @@ def test_adamw_flash_rejects_fp16_params_with_unquantized_moments(stub_flashopti
         optimizer_cls, optimizer_kwargs = flash_adamw.get_flash_adamw_cls_and_kwargs(
             _flash_kwargs_args(optim_args = optim_args)
         )
-        with pytest.raises(ValueError, match = "float16"):
+        # bf16 is the suggested dtype because its variance is widened to fp32.
+        with pytest.raises(ValueError, match = r"bfloat16 \(its variance is kept in float32\)"):
             optimizer_cls([{"params": [fp32, fp16]}], **optimizer_kwargs)
         # bf16 / fp32 keep working with unquantized moments.
         optimizer_cls([{"params": [fp32, bf16]}], **optimizer_kwargs)
@@ -461,7 +468,7 @@ def test_adamw_flash_fp16_check_covers_positional_late_and_unfrozen_groups(
 ):
     import unsloth.optimizers.flash_adamw as flash_adamw
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cuda_is_available(monkeypatch)
     optimizer_cls, _ = flash_adamw.get_flash_adamw_cls_and_kwargs(_flash_kwargs_args())
     fp32 = torch.nn.Parameter(torch.zeros(4))
     fp16 = torch.nn.Parameter(torch.zeros(4, dtype = torch.float16))
@@ -517,3 +524,131 @@ def test_adamw_flash_fp16_check_covers_positional_late_and_unfrozen_groups(
     assert len(optimizer.param_groups) == 2
     fp16.grad = torch.ones(4, dtype = torch.float16)
     optimizer.step()
+
+
+def _real_flash_adamw(monkeypatch):
+    pytest.importorskip("flashoptim")
+    import unsloth.optimizers.flash_adamw as flash_adamw
+
+    monkeypatch.setattr(flash_adamw, "_FLASH_ADAMW_CLASS", None)
+    return flash_adamw._get_flash_adamw_class()
+
+
+def _scaled_noise(step, drop_at):
+    # The gradient scale falls 10x at drop_at, as when a finetune moves past its early large
+    # gradients. An fp32 EMA follows it down; a variance that cannot decay stays at its peak.
+    return torch.randn(1024) * (1.0 if step < drop_at else 0.1)
+
+
+def _steady(step, drop_at):
+    # A steady gradient: the fp32 EMA rises to grad**2, a bf16 one stalls near a third of it.
+    return torch.full((1024,), 0.01)
+
+
+def _train(
+    cls,
+    device,
+    gradient = _scaled_noise,
+    steps = 2000,
+    drop_at = 500,
+    **kwargs,
+):
+    torch.manual_seed(0)
+    p = torch.nn.Parameter(torch.zeros(1024, dtype = torch.bfloat16, device = device))
+    opt = cls([p], lr = 1e-4, weight_decay = 0.0, quantize = False, **kwargs)
+    ema = torch.zeros(1024, device = device)
+    for step in range(steps):
+        grad = gradient(step, drop_at).to(device = device, dtype = torch.bfloat16)
+        ema.mul_(0.999).addcmul_(grad.float(), grad.float(), value = 0.001)
+        p.grad = grad
+        opt.step()
+    return opt, p, ema
+
+
+@pytest.mark.parametrize("gradient", [_scaled_noise, _steady])
+def test_adamw_flash_bf16_variance_follows_fp32(monkeypatch, gradient):
+    # With bf16 storage and round-to-nearest the variance froze near 0.39 after the drop
+    # (fp32: 0.096) and stalled at 0.31x of grad**2 under the steady gradient: at beta2 =
+    # 0.999 a step moves it by at most 0.1% of the gap, under half a bf16 ulp.
+    cls = _real_flash_adamw(monkeypatch)
+    opt, p, ema = _train(cls, "cpu", gradient, master_weight_bits = None, fused = False)
+    var = opt.state[p]["exp_avg_sq"].materialize()
+    assert var.dtype == torch.float32
+    torch.testing.assert_close(var, ema, rtol = 1e-5, atol = 1e-12)
+
+
+def test_adamw_flash_bf16_variance_survives_a_state_dict_round_trip(monkeypatch):
+    cls = _real_flash_adamw(monkeypatch)
+    opt, p, _ = _train(cls, "cpu", steps = 50, drop_at = 25, master_weight_bits = None, fused = False)
+    saved = opt.state[p]["exp_avg_sq"].materialize().clone()
+    fresh = cls(
+        [p], lr = 1e-4, weight_decay = 0.0, quantize = False, master_weight_bits = None, fused = False
+    )
+    fresh.load_state_dict(opt.state_dict())
+    loaded = fresh.state[p]["exp_avg_sq"].materialize()
+    assert loaded.dtype == torch.float32
+    torch.testing.assert_close(loaded, saved, rtol = 0, atol = 0)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not has_real_cuda(), reason = "flashoptim's fused Triton step needs CUDA")
+@pytest.mark.parametrize("gradient", [_scaled_noise, _steady])
+def test_adamw_flash_fused_bf16_variance_follows_fp32(monkeypatch, gradient):
+    # The fused kernel stores its variance update rounded to the param dtype; the fp32 copy
+    # computed beside it is what is kept.
+    cls = _real_flash_adamw(monkeypatch)
+    opt, p, ema = _train(cls, "cuda", gradient, master_weight_bits = 32)
+    var = opt.state[p]["exp_avg_sq"].materialize()
+    assert var.dtype == torch.float32
+    # fp32 rounding differs between the kernel and the torch EMA (about 2e-5 after 2000 steps).
+    torch.testing.assert_close(var, ema, rtol = 1e-4, atol = 1e-12)
+
+
+def test_adamw_flash_updates_each_param_on_its_own_device(stub_flashoptim, monkeypatch):
+    """A device_map split model: each CUDA update must run with its parameter's device current."""
+    import contextlib
+    import unsloth.optimizers.flash_adamw as flash_adamw
+
+    FlashAdamW, _ = stub_flashoptim
+    current = ["cuda:0"]
+    entered = []
+    updated = []
+
+    @contextlib.contextmanager
+    def fake_device(device):
+        entered.append(str(device))
+        previous, current[0] = current[0], str(device)
+        try:
+            yield
+        finally:
+            current[0] = previous
+
+    def record_step_param(
+        self,
+        p,
+        group = None,
+    ):
+        updated.append((labels[id(p)], current[0]))
+
+    monkeypatch.setattr(torch.cuda, "device", fake_device)
+    monkeypatch.setattr(FlashAdamW, "step_param", record_step_param)
+    optimizer_cls = flash_adamw._get_flash_adamw_class()
+    cpu_param = torch.nn.Parameter(torch.zeros(4))
+    optimizer = optimizer_cls([cpu_param])
+    labels = {id(cpu_param): "cpu"}
+
+    # Stand-ins for parameters placed on two GPUs: only device, dtype and is_cuda are read.
+    on_gpu0 = types.SimpleNamespace(
+        device = torch.device("cuda", 0), is_cuda = True, dtype = torch.float32
+    )
+    on_gpu1 = types.SimpleNamespace(
+        device = torch.device("cuda", 1), is_cuda = True, dtype = torch.float32
+    )
+    labels.update({id(on_gpu0): "p0", id(on_gpu1): "p1"})
+    for p in (on_gpu1, on_gpu0, on_gpu1):
+        optimizer.step_param(p, optimizer.param_groups[0])
+    optimizer.step_param(cpu_param, optimizer.param_groups[0])
+
+    assert entered == ["cuda:1", "cuda:0", "cuda:1"]
+    assert updated == [("p1", "cuda:1"), ("p0", "cuda:0"), ("p1", "cuda:1"), ("cpu", "cuda:0")]
+    assert current == ["cuda:0"]

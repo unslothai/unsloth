@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// With a repo default the picker recommends that default (UD-Q4_K_XL, else Q4_K_M, else Q4_K_S)
-// wherever it loads, and steps down only when it cannot. Ranking by "largest that fits" starred
-// the 13.25 GiB F16 of Qwen-Image-2.1-GGUF on any large card. Without a default it still ranks by
-// the largest quant the device holds with room to spare.
+// Recommend the repo default where it loads; "largest that fits" starred a 13 GiB F16.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -18,7 +15,6 @@ import {
 const GB = 1024 ** 3;
 const variant = (quant: string, gb: number) => ({ quant, size_bytes: gb * GB });
 
-/** The quants on the Qwen3.8-27B listing, in the order the picker holds them. */
 const QUANTS = [
   variant("UD-Q2_K_XL", 9.8),
   variant("UD-IQ1_S", 6.2),
@@ -34,14 +30,13 @@ const fitOn = (gpuGb: number, systemRamGb: number) => (sizeBytes: number) =>
 test("a comfortable verdict is one that keeps its reserve", () => {
   assert.ok(ggufFitIsComfortable("fits"));
   assert.ok(ggufFitIsComfortable("ram"));
-  // These load, but at the edge, so they are not what to suggest.
   assert.ok(!ggufFitIsComfortable("marginal"));
   assert.ok(!ggufFitIsComfortable("partial"));
   assert.ok(!ggufFitIsComfortable("oom"));
 });
 
 test("with no repo default, a roomy machine gets the largest comfortable quant", () => {
-  const pick = recommendedQuantForDevice(QUANTS, fitOn(0, 64));
+  const pick = recommendedQuantForDevice(QUANTS, fitOn(0, 32));
   assert.equal(pick?.quant, "UD-Q6_K_XL");
 });
 
@@ -74,32 +69,27 @@ test("more memory never recommends a smaller quant", () => {
   }
 });
 
-// A vision repo fetches an mmproj beside the weights, so download_size_bytes runs ahead of
-// size_bytes. Scoring the checkpoint alone recommended a quant that OOMs once the projector lands.
+// A vision repo fetches an mmproj too, so download_size_bytes is what must fit.
 test("companion weights count against the budget", () => {
   const vision = [
     { quant: "UD-Q4_K_XL", size_bytes: 18 * GB, download_size_bytes: 22 * GB },
     { quant: "UD-Q6_K_XL", size_bytes: 25 * GB, download_size_bytes: 29 * GB },
   ];
-  const fit = fitOn(0, 64);
-  // 64 GiB of RAM offloads 32 GiB. The larger quant needs 29.75 GiB on its weights but 34.35 GiB
-  // with the projector, so only the smaller one actually loads.
+  const fit = fitOn(0, 32);
+  // The larger quant needs 34.35 GiB of the 32 GiB free with its projector.
   assert.equal(fit(25 * GB), "ram");
   assert.equal(fit(29 * GB), "oom");
   assert.equal(recommendedQuantForDevice(vision, fit)?.quant, "UD-Q4_K_XL");
 });
 
-// A listing with no size metadata reports zero, which prices as the bare context allowance and so
-// reads comfortable on any device. Ranked by weights it sorts last, but the comfortable pass would
-// still reach it once every real quant was only marginal or partial.
+// Unknown size reports zero and prices as comfortable, so it must not outrank real quants.
 test("a variant of unknown size does not outrank one that runs", () => {
   const listing = [
     { quant: "UD-Q8_K_XL", size_bytes: 22 * GB },
     { quant: "UD-Q6_K_XL", size_bytes: 20.5 * GB },
     { quant: "UD-IQ2_XXS", size_bytes: 0 },
   ];
-  // A 24 GiB card with 16 GiB of RAM offloads both of these, neither with room to spare: the
-  // comfortable ceiling here is 19.4 GiB. An unpriced zero clears it, so it used to win.
+  // Comfortable ceiling here is 19.4 GiB, which an unpriced zero clears.
   const fit = fitOn(24, 16);
   assert.equal(fit(0), "fits");
   for (const size of [22, 20.5]) {
@@ -132,14 +122,10 @@ test("nothing to choose from is not a choice", () => {
   );
 });
 
-// Companions are picked per checkpoint, so download size does not have to rise
-// with weights. When nothing runs, ranking the fallback by weights can hand
-// back the variant furthest from fitting.
+// Download size need not rise with weights, so the fallback ranks by footprint.
 test("when nothing runs, the fallback is the smallest footprint", () => {
   const perVariantCompanions = [
-    // Heavier weights, light dependency.
     { quant: "UD-Q6_K_XL", size_bytes: 12 * GB, download_size_bytes: 14 * GB },
-    // Lighter weights, but it drags a much larger text encoder along.
     { quant: "UD-Q4_K_XL", size_bytes: 10 * GB, download_size_bytes: 40 * GB },
   ];
   const pick = recommendedQuantForDevice(perVariantCompanions, () => "oom");
@@ -197,7 +183,6 @@ test("a large card is recommended the repo default, not F16", () => {
 
 test("the default stays recommended while it loads at all", () => {
   const preferred = byQuant(QWEN_IMAGE_21, "Q4_K_M");
-  // Only runs by spilling to RAM, but it runs.
   const fit = (size: number) => (size <= 3.91 * GB ? "partial" : "oom");
   assert.equal(
     recommendedQuantForDevice(QWEN_IMAGE_21, fit, preferred)?.quant,
@@ -207,13 +192,11 @@ test("the default stays recommended while it loads at all", () => {
 
 test("a default the device cannot load steps down, never up", () => {
   const preferred = byQuant(QWEN_IMAGE_21, "Q4_K_M");
-  // Q4_K_S and smaller fit; the default and everything above it do not.
   const fit = (size: number) => (size <= 3.7 * GB ? "fits" : "oom");
   assert.equal(
     recommendedQuantForDevice(QWEN_IMAGE_21, fit, preferred)?.quant,
     "Q4_K_S",
   );
-  // Only a spill fits below the default: the largest of those, not a larger quant that is OOM.
   const tight = (size: number) => (size <= 3.0 * GB ? "partial" : "oom");
   assert.equal(
     recommendedQuantForDevice(QWEN_IMAGE_21, tight, preferred)?.quant,
@@ -240,7 +223,52 @@ test("nothing loads with a default either: the smallest footprint", () => {
 test("a default that is not in this group is ignored", () => {
   const stranger = variant("Q4_K_M", 3.91);
   assert.equal(
-    recommendedQuantForDevice(QUANTS, fitOn(0, 64), stranger)?.quant,
+    recommendedQuantForDevice(QUANTS, fitOn(0, 32), stranger)?.quant,
     "UD-Q6_K_XL",
   );
+});
+
+const QWEN38_27B = (
+  [
+    ["UD-Q6_K_XL", 23.56, 24.43],
+    ["UD-Q5_K_XL", 19.54, 20.4],
+    ["UD-Q4_K_XL", 16.45, 17.31],
+    ["UD-Q4_K_M", 15.43, 16.29],
+    ["UD-Q4_K_S", 14.3, 15.17],
+    ["UD-IQ4_XS", 13.37, 14.23],
+    ["UD-Q3_K_XL", 12.24, 13.11],
+    ["UD-IQ3_S", 11.21, 12.08],
+    ["UD-IQ3_XXS", 10.18, 11.05],
+    ["UD-Q2_K_XL", 9.27, 10.13],
+    ["UD-IQ2_S", 7.84, 8.71],
+    ["UD-IQ2_XS", 7.1, 7.97],
+    ["UD-IQ2_XXS", 6.71, 7.58],
+    ["UD-IQ1_M", 6.27, 7.13],
+    ["UD-IQ1_S", 5.77, 6.63],
+  ] as const
+).map(([quant, gb, downloadGb]) => ({
+  quant,
+  size_bytes: gb * GB,
+  download_size_bytes: downloadGb * GB,
+}));
+
+test("a bigger card never gets a smaller quant when the default does not load", () => {
+  const preferred = QWEN38_27B.find((q) => q.quant === "UD-Q4_K_XL") ?? null;
+  let previous = 0;
+  for (const gpuGb of [4, 6, 8, 10, 12, 14, 16]) {
+    const fit = fitOn(gpuGb, 12);
+    const pick = recommendedQuantForDevice(QWEN38_27B, fit, preferred, gpuGb);
+    assert.ok(pick);
+    const largestRunning = QWEN38_27B.find(
+      (q) =>
+        q.size_bytes <= (preferred?.size_bytes ?? 0) &&
+        fit(q.download_size_bytes) !== "oom",
+    );
+    assert.equal(pick.quant, largestRunning?.quant, `${gpuGb} GiB card`);
+    assert.ok(
+      pick.size_bytes >= previous,
+      `${gpuGb} GiB went backwards to ${pick.quant}`,
+    );
+    previous = pick.size_bytes;
+  }
 });

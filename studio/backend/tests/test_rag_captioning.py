@@ -5,8 +5,14 @@
 
 from __future__ import annotations
 
+import logging
+
+import pytest
+
 from core.rag import captioner
 from core.rag.parsers import Page, ParsedImage
+
+from .test_reasoning_effort_allowlist import MUSE_GLIMMER_TEMPLATE, _gguf_backend
 
 
 def _img(page):
@@ -14,7 +20,6 @@ def _img(page):
 
 
 def test_caption_images_runs_when_images_present(monkeypatch):
-    # Policy lives in ingestion (_run); caption_images captions given images + endpoint.
     monkeypatch.setattr(captioner.config, "CAPTION_IMAGES", False)
     monkeypatch.setattr(captioner, "_caption_one", lambda *a: "a chart")
     out = captioner.caption_images([_img(1)], endpoint = ("http://x", "local"))
@@ -45,11 +50,10 @@ def test_caption_runaway_guard_applied(monkeypatch):
     # A looping vision model must not flood the index; captions pass _collapse_runaway.
     monkeypatch.setattr(captioner, "_caption_one", lambda *a: "\n".join(["LOOP"] * 40))
     out = captioner.caption_images([_img(1)], endpoint = ("http://x", "local"))
-    assert out[1][0].splitlines().count("LOOP") == 3  # 40 -> 3
+    assert out[1][0].splitlines().count("LOOP") == 3
 
 
 def test_caption_prompt_and_token_budget(monkeypatch):
-    # Caption and OCR keep separate prompts + token caps over the shared _vision_complete.
     captured: dict = {}
 
     def fake_vision_complete(base_url, model, image_bytes, *, prompt, timeout, max_tokens):
@@ -61,7 +65,6 @@ def test_caption_prompt_and_token_budget(monkeypatch):
 
     captioner._caption_one("http://x", "local", b"img", 12.0)
     prompt = captured["prompt"].lower()
-    # Unified prompt: transcribe every label (recall) + axis/legend coverage + describe.
     assert "transcribe" in prompt
     assert ("axis" in prompt or "axes" in prompt) and "legend" in prompt
     assert "do not invent" in prompt
@@ -88,7 +91,7 @@ def test_pages_with_figures_and_tiles(tmp_path):
     capped = parsers.render_pdf_figure_tiles(
         str(pdf), pgs, rows = 2, cols = 2, fullpage = True, max_tiles = 3
     )
-    assert len(capped) == 3  # max_tiles budget honored
+    assert len(capped) == 3
 
 
 def test_render_pdf_figure_tiles_zero_grid_no_crash(tmp_path):
@@ -104,12 +107,10 @@ def test_render_pdf_figure_tiles_zero_grid_no_crash(tmp_path):
     doc.close()
 
     out = parsers.render_pdf_figure_tiles(str(pdf), [1], rows = 0, cols = 0, fullpage = True)
-    assert len(out) == 2  # full page + a single 1x1 tile, no crash
+    assert len(out) == 2  # full page + a single 1x1 tile
 
 
 def test_pages_with_figures_excludes_given_pages(tmp_path):
-    # Pages OCR already transcribed (passed as exclude_pages) are skipped; every other
-    # figure page is still returned for tiling.
     import pymupdf
 
     from core.rag import parsers
@@ -137,7 +138,6 @@ def test_pages_with_figures_excludes_given_pages(tmp_path):
 def test_run_skips_figure_work_without_vision_model(
     rag_conn, stub_embeddings, monkeypatch, tmp_path
 ):
-    # No vision model -> the whole figure pass (detection + rasterization) is skipped.
     from core.rag import parsers
 
     monkeypatch.setattr(captioner.config, "CAPTION_IMAGES", True)
@@ -152,8 +152,8 @@ def test_run_skips_figure_work_without_vision_model(
 
     pdf = tmp_path / "fig.pdf"
     _figure_pdf(pdf)
-    _ingest_with_caption(rag_conn, "t1", pdf, None)  # follow config (ON), but no model
-    assert touched == []  # neither figure detection nor tiling ran
+    _ingest_with_caption(rag_conn, "t1", pdf, None)
+    assert touched == []
 
 
 def test_vision_complete_sends_auth_header(monkeypatch):
@@ -186,7 +186,6 @@ def test_vision_complete_sends_auth_header(monkeypatch):
 
 
 def test_vision_complete_omits_header_when_unauthenticated(monkeypatch):
-    # No api-key configured -> no spurious Authorization header on plain llama-server.
     import httpx
 
     monkeypatch.setattr(captioner, "_vision_auth_headers", lambda: None)
@@ -210,10 +209,42 @@ def test_vision_complete_omits_header_when_unauthenticated(monkeypatch):
     assert captured["trust_env"] is False
 
 
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        (MUSE_GLIMMER_TEMPLATE, {"enable_thinking": False, "reasoning_effort": "low"}),
+        ("{%- if enable_thinking %}<think>{%- endif %}", {"enable_thinking": False}),
+        ("{{ messages }}", {"enable_thinking": False}),
+    ],
+)
+def test_image_description_leaves_room_for_a_model_that_always_reasons(
+    monkeypatch, template, expected
+):
+    import httpx
+
+    import routes.inference as inference_route
+
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: _gguf_backend(template))
+    sent: dict = {}
+
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [{"message": {"content": "A red sign."}}]}
+
+    monkeypatch.setattr(httpx, "post", lambda url, *, json, **_kw: sent.update(json) or _Resp())
+
+    assert captioner.describe_image(b"img", ("http://x", "local")) == "A red sign."
+    assert sent["chat_template_kwargs"] == expected
+    assert sent["max_tokens"] == captioner.config.CAPTION_MAX_TOKENS
+
+
 def test_merge_page_captions_dedups():
     out = captioner.merge_page_captions({1: ["MatMul\nScale", "Scale\nSoftMax"]})
     text = out[1][0]
-    assert text.lower().count("scale") == 1  # repeated label from overlapping tiles dropped
+    assert text.lower().count("scale") == 1
     assert "MatMul" in text and "SoftMax" in text
 
 
@@ -258,12 +289,8 @@ def test_captioned_text_is_searchable(rag_home, stub_embeddings, monkeypatch):
     assert hits, "spliced caption text should be retrievable via lexical search"
 
 
-# ── per-upload caption override (parallels test_rag_ocr_fallback.py) ──
-
-
 def _figure_pdf(path):
-    """A born-digital PDF: a page with real text (so it is not treated as scanned)
-    plus a vector drawing region that figure detection picks up as a figure."""
+    """A born-digital PDF: real text (not scanned) plus a vector drawing detected as a figure."""
     import pymupdf
 
     doc = pymupdf.open()
@@ -305,7 +332,6 @@ def _ingest_with_caption(rag_conn, thread_id, path, caption):
 def test_caption_override_true_runs_when_config_off(
     rag_conn, stub_embeddings, monkeypatch, tmp_path
 ):
-    # Config default OFF, but the per-upload toggle (caption=True) forces captioning.
     from core.rag import tool
 
     monkeypatch.setattr(captioner.config, "CAPTION_IMAGES", False)
@@ -317,13 +343,12 @@ def test_caption_override_true_runs_when_config_off(
     _ingest_with_caption(rag_conn, "t1", pdf, True)
 
     text, _ = tool.whole_document_context(scope_thread_id = "t1", max_tokens = 6000)
-    assert "wombat-7" in text  # the spliced figure caption reached the index
+    assert "wombat-7" in text
 
 
 def test_caption_override_false_skips_when_config_on(
     rag_conn, stub_embeddings, monkeypatch, tmp_path
 ):
-    # Config default ON, but the per-upload toggle (caption=False) skips captioning.
     monkeypatch.setattr(captioner.config, "CAPTION_IMAGES", True)
     monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://x", "local"))
     called = []
@@ -333,11 +358,10 @@ def test_caption_override_false_skips_when_config_on(
     _figure_pdf(pdf)
     _ingest_with_caption(rag_conn, "t1", pdf, False)
 
-    assert called == []  # no vision caption calls despite config ON
+    assert called == []
 
 
 def test_caption_none_follows_config(rag_conn, stub_embeddings, monkeypatch, tmp_path):
-    # Omitted override (None) falls back to config.CAPTION_IMAGES.
     monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://x", "local"))
     seen = []
     monkeypatch.setattr(captioner, "_caption_one", lambda *a: seen.append(1) or "chart caption")
@@ -346,10 +370,91 @@ def test_caption_none_follows_config(rag_conn, stub_embeddings, monkeypatch, tmp
     pdf_off = tmp_path / "off.pdf"
     _figure_pdf(pdf_off)
     _ingest_with_caption(rag_conn, "t1", pdf_off, None)
-    assert seen == []  # config OFF + no override -> no captioning
+    assert seen == []
 
     monkeypatch.setattr(captioner.config, "CAPTION_IMAGES", True)
     pdf_on = tmp_path / "on.pdf"
     _figure_pdf(pdf_on)
     _ingest_with_caption(rag_conn, "t2", pdf_on, None)
-    assert seen  # config ON + no override -> captioning runs
+    assert seen
+
+
+def _describe(caplog, png, endpoint):
+    """describe_image, failing with the error it logs: a caption that raised reads as None to ingestion."""
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger = captioner.logger.name):
+        text = captioner.describe_image(png, endpoint)
+    raised = [
+        repr(r.exc_info[1])
+        for r in caplog.records
+        if r.name == captioner.logger.name and r.exc_info
+    ]
+    assert not raised, raised
+    return text
+
+
+def test_a_loaded_mlx_vision_model_captions_in_process(monkeypatch, caplog):
+    import contextvars
+    import io
+    from types import SimpleNamespace
+    from PIL import Image
+    from routes import inference
+
+    calls, caller = [], contextvars.ContextVar("caller", default = None)
+
+    def generate(**kwargs):
+        calls.append({**kwargs, "caller": caller.get()})
+        yield from ("TEXT:", "TEXT: Revenue  ")
+
+    backend = SimpleNamespace(active_model_name = "mlx-vlm", models = {"mlx-vlm": {"is_vision": True}})
+    backend._serves_mlx, backend.generate_chat_response = lambda: True, generate
+    idle = SimpleNamespace(is_loaded = False)
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference, "_peek_inference_backend", lambda: backend)
+    Image.new("RGB", (4, 4)).save(png := io.BytesIO(), format = "PNG")
+
+    endpoint, _ = captioner.vision_endpoint(), caller.set("account")
+    assert _describe(caplog, png.getvalue(), endpoint) == "TEXT: Revenue"
+    [call] = calls
+    assert call["messages"] == [{"role": "user", "content": captioner._DESCRIBE_PROMPT}]
+    assert (call["image"].size, call["temperature"], call["caller"]) == ((4, 4), 0.0, "account")
+    assert call.get("enable_thinking") is None and endpoint == (captioner._IN_PROCESS, "mlx-vlm")
+    inkling = "<|content_thinking|><|end_message|>{{ reasoning_effort }}"
+    for template, effort in (
+        ("{{ enable_thinking }}", None),
+        ("{{ reasoning_effort }}", "low"),
+        (MUSE_GLIMMER_TEMPLATE, "low"),
+        ({"default": MUSE_GLIMMER_TEMPLATE}, "low"),
+        ("{%- if reasoning_effort not in ['none', 'high'] %}{{ raise_exception('x') }}", "none"),
+        (inkling, None),
+    ):
+        backend.models["mlx-vlm"]["chat_template_info"] = {"template": template}
+        assert _describe(caplog, png.getvalue(), endpoint) == "TEXT: Revenue"
+        assert calls[-1]["enable_thinking"] is False
+        assert calls[-1]["reasoning_effort"] == effort
+    backend.models["mlx-vlm"]["is_vision"] = False
+    assert captioner.vision_endpoint() is None
+    switch = lambda **_kw: iter([setattr(backend, "active_model_name", "b") or "TEXT: b"])  # noqa: E731
+    backend.generate_chat_response = switch
+    assert _describe(caplog, png.getvalue(), endpoint) is None
+
+
+def test_mlx_ocr_indexes_only_the_answer(monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from PIL import Image
+    from routes import inference
+
+    flags = {"supports_reasoning": True, "reasoning_always_on": True}
+    info = {"is_vision": True, "chat_template_info": {"renderer_reasoning": flags}}
+    replies = iter(["<think>reading</think> Total", "<think>unfinished"])
+    backend = SimpleNamespace(
+        active_model_name = "vlm",
+        models = {"vlm": info},
+        _serves_mlx = lambda: True,
+        generate_chat_response = lambda **kwargs: iter([next(replies)]),
+    )
+    monkeypatch.setattr(inference, "_peek_inference_backend", lambda: backend)
+    Image.new("RGB", (4, 4)).save(png := io.BytesIO(), format = "PNG")
+    pages = {1: png.getvalue(), 2: png.getvalue()}
+    assert captioner.ocr_pages(pages, endpoint = (captioner._IN_PROCESS, "vlm")) == {1: "Total"}

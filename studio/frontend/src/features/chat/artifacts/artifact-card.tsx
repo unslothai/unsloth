@@ -17,25 +17,37 @@ import {
   useBrowserStore,
   useShownHtmlView,
 } from "@/features/browser";
-import { authFetch } from "@/features/auth";
-import { apiUrl, isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
-import { openExternalLink } from "@/lib/open-link";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import {
-  Copy01Icon,
+  CodeXmlIcon,
   Download01Icon,
   InternetIcon,
   LinkSquare02Icon,
-  SourceCodeIcon,
 } from "@hugeicons/core-free-icons";
+import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useMemo, useRef } from "react";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import {
+  ARTIFACT_CARD_HOVER_CLASS,
+  ARTIFACT_CARD_ICON_DISC_CLASS,
+  ARTIFACT_CARD_MENU_CLASS,
+  ARTIFACT_CARD_OVERLAY_CLASS,
+  ARTIFACT_CARD_SPLIT_CLASS,
+  ARTIFACT_CARD_SPLIT_PRIMARY_CLASS,
+  ARTIFACT_CARD_SPLIT_TRIGGER_CLASS,
+  ARTIFACT_CARD_SUBTITLE_CLASS,
+  ARTIFACT_CARD_SURFACE_CLASS,
+  ARTIFACT_CARD_TEXT_CLASS,
+  ARTIFACT_CARD_TITLE_CLASS,
+  MenuGlyph,
+} from "./artifact-card-chrome";
+import { PageOpenError, openInDefaultBrowser } from "./default-browser-page";
 import { type ReactFenceLang, reactComponentName } from "./html-fences";
 import { needsNode, noteNodeAvailability, prepareReactPreview } from "./react-preview/react-preview";
 import {
@@ -59,44 +71,6 @@ function openArtifactInBrowser(artifact: ChatArtifact, view: FileViewMode): void
     code: artifact.code,
     view,
   });
-}
-
-// Same slot for every glyph so labels line up.
-function MenuGlyph({ icon, className }: { icon: typeof InternetIcon; className?: string }) {
-  return (
-    <span aria-hidden={true} className="flex size-4.5 shrink-0 items-center justify-center">
-      <HugeiconsIcon icon={icon} strokeWidth={1.75} className={cn("size-4", className)} />
-    </span>
-  );
-}
-
-// Its message is shown as is, in place of the generic one.
-class PageOpenError extends Error {}
-
-/** Open in the user's default browser, served sandboxed by the backend. The web tab opens first
- *  so the popup blocker allows it. */
-async function openInDefaultBrowser(page: string | (() => Promise<string>)): Promise<void> {
-  const tab = isTauri ? null : window.open("", "_blank");
-  if (tab) tab.opener = null;
-  try {
-    const html = typeof page === "string" ? page : await page();
-    const response = await authFetch(apiUrl("/api/inference/artifact-preview-page"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        html,
-        allow_network: useChatRuntimeStore.getState().allowArtifactNetworkAccess,
-      }),
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const { path } = (await response.json()) as { path: string };
-    const url = new URL(apiUrl(path), window.location.href).href;
-    if (tab) tab.location.href = url;
-    else openExternalLink(url);
-  } catch (error) {
-    tab?.close();
-    toast.error(error instanceof PageOpenError ? error.message : "Couldn't open the page in your browser.");
-  }
 }
 
 /** The compiled page for a React component; the same page the Unsloth Browser runs. */
@@ -244,12 +218,15 @@ export function ArtifactCard({
     void openInDefaultBrowser(isReact ? reactPage(artifact.code, lang, pageTitle) : artifact.code);
 
   return (
-    <div className={cn("my-2 w-full max-w-xl", className)}>
+    <div
+      data-chat-tool-call={sourceToolCallId ?? undefined}
+      data-chat-snippet={source === "fence" ? "" : undefined}
+      className={cn("my-2 w-full max-w-xl", className)}
+    >
       <div
         className={cn(
-          "group/artifact-card relative flex min-h-[calc(72px*var(--ui-space-scale,1))] items-center gap-3.5 overflow-hidden rounded-2xl border border-border/70 bg-muted/15 py-3 pl-3 pr-3.5 transition-colors dark:border-transparent dark:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]",
-          !isStreaming &&
-            "hover:bg-muted/25 dark:hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)]",
+          ARTIFACT_CARD_SURFACE_CLASS,
+          !isStreaming && ARTIFACT_CARD_HOVER_CLASS,
         )}
       >
         {isStreaming ? (
@@ -265,23 +242,23 @@ export function ArtifactCard({
           // State rides on aria-expanded, not the name: the startup-bundle harness counts cards by name.
           aria-expanded={shownView === "preview"}
           aria-label={`Open ${artifact.title} preview`}
-          className="absolute inset-0 z-0 cursor-pointer rounded-2xl focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default"
+          className={ARTIFACT_CARD_OVERLAY_CLASS}
         />
         <span
           aria-hidden={true}
-          className="pointer-events-none relative flex size-[calc(48px*var(--ui-space-scale,1))] shrink-0 items-center justify-center rounded-full bg-[color-mix(in_oklab,var(--foreground)_calc(7%*var(--contrast-wash-gain,1)),transparent)] dark:bg-[color-mix(in_oklab,var(--foreground)_calc(11%*var(--contrast-wash-gain,1)),transparent)]"
+          className={ARTIFACT_CARD_ICON_DISC_CLASS}
         >
           <HugeiconsIcon
-            icon={isReact ? SourceCodeIcon : InternetIcon}
+            icon={isReact ? CodeXmlIcon : InternetIcon}
             strokeWidth={1.75}
             className="size-6 text-control-accent"
           />
         </span>
-        <span className="pointer-events-none relative grid min-w-0 flex-1 gap-1">
-          <span className="truncate text-ui-15 font-medium leading-tight text-foreground">
+        <span className={ARTIFACT_CARD_TEXT_CLASS}>
+          <span className={ARTIFACT_CARD_TITLE_CLASS}>
             {pageTitle}
           </span>
-          <span className="truncate text-sm leading-tight text-muted-foreground">
+          <span className={ARTIFACT_CARD_SUBTITLE_CLASS}>
             {isStreaming ? (
               <span className="shimmer motion-reduce:animate-none">Generating…</span>
             ) : isReact ? (
@@ -293,7 +270,7 @@ export function ArtifactCard({
         </span>
         <div
           className={cn(
-            "relative z-10 flex h-9 shrink-0 items-stretch gap-px overflow-hidden rounded-full border border-border/80 bg-background/60 text-sm text-foreground dark:border-transparent dark:bg-transparent",
+            ARTIFACT_CARD_SPLIT_CLASS,
             isStreaming && "opacity-50",
           )}
         >
@@ -302,7 +279,7 @@ export function ArtifactCard({
             disabled={isStreaming}
             onClick={() => open("preview")}
             aria-pressed={showing}
-            className="cursor-pointer pl-3.5 pr-2.5 transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none disabled:cursor-default disabled:hover:bg-transparent dark:bg-[color-mix(in_oklab,var(--foreground)_calc(12%*var(--contrast-wash-gain,1)),transparent)] dark:hover:bg-[color-mix(in_oklab,var(--foreground)_calc(17%*var(--contrast-wash-gain,1)),transparent)] dark:focus-visible:bg-[color-mix(in_oklab,var(--foreground)_calc(17%*var(--contrast-wash-gain,1)),transparent)]"
+            className={ARTIFACT_CARD_SPLIT_PRIMARY_CLASS}
           >
             Open in
           </button>
@@ -312,7 +289,7 @@ export function ArtifactCard({
                 type="button"
                 disabled={isStreaming}
                 aria-label="More ways to open"
-                className="flex cursor-pointer items-center border-l border-border/80 pl-1.5 pr-2.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:bg-muted/60 focus-visible:outline-none aria-expanded:bg-muted/60 disabled:cursor-default dark:border-l-0 dark:bg-[color-mix(in_oklab,var(--foreground)_calc(12%*var(--contrast-wash-gain,1)),transparent)] dark:hover:bg-[color-mix(in_oklab,var(--foreground)_calc(17%*var(--contrast-wash-gain,1)),transparent)] dark:focus-visible:bg-[color-mix(in_oklab,var(--foreground)_calc(17%*var(--contrast-wash-gain,1)),transparent)] dark:aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_calc(17%*var(--contrast-wash-gain,1)),transparent)]"
+                className={ARTIFACT_CARD_SPLIT_TRIGGER_CLASS}
               >
                 <HugeiconsIcon
                   icon={ChevronDownStandardIcon}
@@ -324,7 +301,7 @@ export function ArtifactCard({
             <DropdownMenuContent
               align="end"
               sideOffset={8}
-              className="min-w-56 rounded-[20px] p-1.5 [&_[data-slot=dropdown-menu-separator]]:mx-3 [&_[data-slot=dropdown-menu-separator]]:my-1.5"
+              className={ARTIFACT_CARD_MENU_CLASS}
             >
               <DropdownMenuItem onSelect={() => open("preview")}>
                 <MenuGlyph icon={InternetIcon} />
@@ -336,7 +313,7 @@ export function ArtifactCard({
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => open("source")}>
                 {/* </> draws small, so one size up. */}
-                <MenuGlyph icon={SourceCodeIcon} className="size-4.5" />
+                <MenuGlyph icon={CodeXmlIcon} className="size-4.5" />
                 Code view
               </DropdownMenuItem>
               <DropdownMenuSeparator />

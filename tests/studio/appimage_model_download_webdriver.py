@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -148,6 +150,30 @@ def _wait_for_quantization(
     )
 
 
+def backend_list_routes() -> list[str]:
+    """GET routes of the real backend that answer a list; the app crashes on ``{}`` there."""
+    backend = REPO_ROOT / "studio" / "backend"
+    main = (backend / "main.py").read_text(encoding = "utf-8")
+    # These two answer a list but declare no response_model.
+    routes = {"/api/engines", "/api/mcp/servers/research-tools"}
+    for name, prefix in re.findall(r'include_router\((\w+)_router, prefix = "([^"]+)"', main):
+        source = backend / "routes" / f"{name}.py"
+        if not source.is_file():
+            continue
+        for node in ast.walk(ast.parse(source.read_text(encoding = "utf-8"))):
+            if not (
+                isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "get" and node.args
+            ):
+                continue
+            model = next((k.value for k in node.keywords if k.arg == "response_model"), None)
+            path = getattr(node.args[0], "value", None)
+            if model is None or not isinstance(path, str) or "{" in path:
+                continue
+            if ast.unparse(model).lower().startswith("list["):
+                routes.add(prefix + path)
+    return sorted(routes)
+
+
 def _write_backend_fixture(home: Path, request_log: Path) -> None:
     fixture_dir = ART_DIR / "fixture"
     fixture_dir.mkdir(parents = True, exist_ok = True)
@@ -172,6 +198,7 @@ def _write_backend_fixture(home: Path, request_log: Path) -> None:
             REPO_ID = {REPO_ID!r}
             FILENAME = {FILENAME!r}
             MODEL_BYTES = {MODEL_BYTES}
+            LIST_ROUTES = {backend_list_routes()!r}
             REQUEST_LOG = {str(request_log.resolve())!r}
             token = os.environ.get("UNSLOTH_STUDIO_DESKTOP_OWNER_TOKEN", "")
             root_path = os.path.expanduser("~/.unsloth/studio/share/studio_install_id")
@@ -343,7 +370,15 @@ def _write_backend_fixture(home: Path, request_log: Path) -> None:
                         return self.send_json({{"current_checkpoint": None, "is_vision": False, "is_peft": False, "is_export_active": False}})
                     if path in ("/api/chat/threads", "/api/chat/projects"):
                         return self.send_json({{"threads": []}} if path.endswith("threads") else {{"projects": []}})
-                    return self.send_json({{}})
+                    # As the real routes answer an account with no character chats: `{{}}` reads as a broken index and scene.
+                    if path == "/api/characters/chat-index":
+                        return self.send_json({{"chats": {{}}}})
+                    if path.startswith("/api/characters/chats/"):
+                        self.send_response(204)
+                        self.send_header("Access-Control-Allow-Origin", "tauri://localhost")
+                        self.end_headers()
+                        return
+                    return self.send_json([] if path in LIST_ROUTES else {{}})
 
                 def do_POST(self):
                     path = urlparse(self.path).path
@@ -598,10 +633,13 @@ def main() -> None:
         created = _request(base, "POST", "/session", capabilities, timeout = 60)
         session_id = str(created["value"]["sessionId"])
 
+        # The splash can finish before the session attaches, so the app shell counts as rendered too;
+        # the handoff wait below still has to see the splash gone.
         _wait_for(
             base,
             session_id,
-            "return document.body && document.body.innerText.includes('Starting Unsloth')",
+            "return !!document.body && (document.body.innerText.includes('Starting Unsloth')"
+            " || !!document.querySelector('[data-testid^=\"nav-row-\"]'))",
             "the packaged frontend to render",
         )
         _wait_for(

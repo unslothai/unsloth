@@ -16,18 +16,36 @@ export type ChatView =
     }
   | { mode: "compare"; pairId: string; projectId?: string | null };
 
+export type ProjectMemoryMode = "default" | "project_only" | "off";
+
 export interface ProjectRecord {
   id: string;
   name: string;
   instructions?: string;
+  mcpServerIds?: string[] | null;
+  /** name -> on. A skill that is not listed follows its global switch. */
+  skillChoices?: Record<string, boolean>;
+  folderSkills?: boolean;
   rootPath?: string | null;
   sandboxPath?: string | null;
   workingFolder?: string | null;
+  workingFolderStatus?: "ok" | "missing" | "replaced" | null;
+  workingFolderDisplay?: string | null;
+  workingFolderBranch?: string | null;
+  sandboxWorkingFolder?: boolean;
+  memoryMode?: ProjectMemoryMode;
   archived: boolean;
   createdAt: number;
   updatedAt: number;
   lastActivityAt?: number | null;
 }
+
+/** A skill's null puts it back to its switch in Settings; the names left out stay as they are. */
+export type ProjectPatch = Omit<Partial<ProjectRecord>, "skillChoices"> & {
+  skillChoices?: Record<string, boolean | null>;
+  /** The folder a `folderSkills` yes was given for. */
+  folderSkillsFor?: string | null;
+};
 
 export interface ThreadRecord {
   id: string;
@@ -40,29 +58,20 @@ export interface ThreadRecord {
   archived: boolean;
   createdAt: number;
   updatedAt?: number;
-  /** OpenAI shell tool container id from a prior response. When set, the next turn reuses it via
-   *  `environment.type="container_reference"` so the model can read files it wrote earlier; else
-   *  auto-creates one. Containers expire after ~20 min idle; on a stale id the backend emits
-   *  `container_invalidated` and the chat-adapter clears this field. */
+  /** OpenAI shell container from a prior response; cleared on `container_invalidated`. */
   openaiCodeExecContainerId?: string | null;
-  /** Anthropic code_execution container id from a prior response. When set, the next turn sends a
-   *  top-level `container` on /v1/messages so filesystem state persists; else auto-creates one.
-   *  Containers expire after ~1 hour; on a stale id the backend emits `container_invalidated` and
-   *  the chat-adapter clears this field. */
+  /** Anthropic code_execution container from a prior response; cleared on `container_invalidated`. */
   anthropicCodeExecContainerId?: string | null;
-  /** If this thread was created via fork-from-message, points back at the source thread and
-   *  branch-point message. Null or undefined for non-fork threads. Used by the sidebar "fork" badge
-   *  and the parent thread's "N forks" indicator. */
   forkedFromThreadId?: string | null;
   forkedFromMessageId?: string | null;
-  /** This thread's own copy of the last inherited message. The "Continued from chat" divider
-   *  sits after it. Null on forks taken before the column existed, which show no divider. */
+  /** Null on forks made before the column existed, which show no divider. */
   forkBoundaryMessageId?: string | null;
-  /** The name this thread's generated title numbers from, so the next fork of it is the next
-   *  number. Cleared on rename, and null on anything the user named. */
   forkTitleBase?: string | null;
-  /** Last rename, move or (un)archive (server-set). */
   modifiedAt?: number | null;
+  /** The scheduled task whose run made this chat (server-set). */
+  scheduledTaskId?: string | null;
+  sleepUntil?: number | null;
+  sleepEvent?: "run" | null;
   /** this chat's own settings, applied when it is opened; absent means the global ones. */
   settings?:
     | import("./utils/thread-scoped-settings").ThreadScopedSettings
@@ -80,12 +89,11 @@ export interface MessageRecord {
   createdAt: number;
 }
 
-/** One conversation parsed out of an import file, before it is written to storage. */
 export interface ParsedConversation {
   title: string;
   threadId: string;
   messages: MessageRecord[];
-  /** Open WebUI exports carry the flag; other formats leave it unset. */
+  branchHeadId?: string;
   archived?: boolean;
   createdAt?: number;
   thread?: Partial<Omit<ThreadRecord, "id" | "title" | "archived">>;

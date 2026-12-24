@@ -111,13 +111,12 @@ async def test_durable_producer_preserves_monitor_origin(monkeypatch, scope, cal
             "type": "http",
             "method": "POST",
             "path": "/api/inference/chat-runs",
-            "headers": headers,
+            "headers": [*headers, (b"x-unsloth-chat-model", b"1")],
             "app": app,
             "client": ("127.0.0.1", 5000),
             "server": ("127.0.0.1", 8000),
         }
     )
-    # Origin is fixed at run creation; the settings change below must not alter it.
     keyless.mark_keyless_admission(request, caller == "keyless")
     monkeypatch.setattr(policy, "installation_has_managed_accounts", lambda: False)
     monkeypatch.setattr(storage, "is_internal_api_key", lambda _token: caller == "workflow")
@@ -139,32 +138,36 @@ async def test_durable_producer_preserves_monitor_origin(monkeypatch, scope, cal
                 inference._request_used_api_key(background),
                 runs_db.API_MONITOR_ORIGIN_FIELD in payload.model_extra,
                 "authorization" in background.headers,
+                inference._uses_chat_model(background, payload.cancel_id),
+                runs_db.CHAT_MODEL_FIELD in payload.model_extra,
             )
         )
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
     await ChatGenerationSupervisor(app)._produce("run-1")
-    assert observed == [(expected, False, False)]
+    assert observed == [(expected, False, False, caller == "session", False)]
 
 
-def test_monitor_origin_is_not_part_of_retry_identity():
+@pytest.mark.parametrize("field", [runs_db.API_MONITOR_ORIGIN_FIELD, runs_db.CHAT_MODEL_FIELD])
+def test_server_routing_fields_are_not_part_of_retry_identity(field):
     args = dict(thread_id = "t", user_message_id = "u", assistant_message_id = "a")
     payload = {"model": "local"}
     _, original = runs_db.canonical_request(**args, request_payload = payload)
-    for origin in (False, True):
+    for value in (False, True):
         encoded, identity = runs_db.canonical_request(
-            **args, request_payload = {**payload, runs_db.API_MONITOR_ORIGIN_FIELD: origin}
+            **args, request_payload = {**payload, field: value}
         )
         assert identity == original
-        assert json.loads(encoded)[runs_db.API_MONITOR_ORIGIN_FIELD] is origin
+        assert json.loads(encoded)[field] is value
 
 
-def test_client_cannot_supply_monitor_origin():
+@pytest.mark.parametrize("field", [runs_db.API_MONITOR_ORIGIN_FIELD, runs_db.CHAT_MODEL_FIELD])
+def test_client_cannot_supply_server_routing_fields(field):
     from fastapi import HTTPException
 
     payload = _create_payload()
-    payload.requestPayload[runs_db.API_MONITOR_ORIGIN_FIELD] = False
+    payload.requestPayload[field] = True
     with pytest.raises(HTTPException) as exc:
         run_routes._sanitize_request(payload)
     assert exc.value.status_code == 400
@@ -174,7 +177,7 @@ def test_client_cannot_supply_monitor_origin():
 async def test_public_chat_wrapper_keeps_cancel_on_disconnect(monkeypatch):
     observed = []
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
         observed.append(cancel_on_disconnect)
         return "response"
 
@@ -185,6 +188,44 @@ async def test_public_chat_wrapper_keeps_cancel_on_disconnect(monkeypatch):
     )
     assert await inference.openai_chat_completions(payload, object(), "alice") == "response"
     assert observed == [True]
+
+
+_STREAM_ID = "a" * 32
+_RESUMABLE = {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": _STREAM_ID}
+_PREVIEW = "/p/some-checkpoint/v1/chat/completions"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "headers,path,expected",
+    [
+        (_RESUMABLE, "/v1/chat/completions", False),
+        ({"X-Unsloth-Events": "1"}, "/v1/chat/completions", True),
+        ({"X-Unsloth-Resumable-Stream": _STREAM_ID}, "/v1/chat/completions", True),
+        (
+            {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": "short"},
+            "/v1/chat/completions",
+            True,
+        ),
+        (_RESUMABLE, _PREVIEW, True),
+    ],
+)
+async def test_only_resumable_studio_streams_survive_disconnect(
+    monkeypatch, headers, path, expected
+):
+    observed = []
+
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
+        observed.append(cancel_on_disconnect)
+        return "response"
+
+    monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
+    payload = ChatCompletionRequest(model = "local", messages = [{"role": "user", "content": "Hi"}])
+    request = SimpleNamespace(headers = headers, scope = {"path": path})
+    assert await inference.openai_chat_completions(payload, request, "alice") == "response"
+    assert observed == [expected]
+    leftover = inference.resumable_streams._STREAMS.pop(_STREAM_ID, None)
+    assert leftover is None or leftover.done
 
 
 @pytest.mark.parametrize(
@@ -234,7 +275,9 @@ async def test_create_route_schedules_producer_on_request_loop(monkeypatch):
     monkeypatch.setattr(run_routes.db, "create_run", create_run)
     response = await run_routes.create_chat_generation_run(_create_payload(), request, "alice")
     assert response["created"] is True
-    assert started == [("run-1", {"thread_id": "thread-1", "model": "local"})]
+    assert started == [
+        ("run-1", {"thread_id": "thread-1", "model": "local", "media": {}, "external": False})
+    ]
 
 
 @pytest.mark.asyncio
@@ -297,7 +340,6 @@ async def test_background_producer_persists_chunks_and_completes(durable_run, mo
     [
         ("stop", True, {"reason": "quote_cut"}),
         ("stop", False, None),
-        # Length takes precedence over the heuristic.
         ("length", True, {"reason": "length"}),
     ],
     ids = ["cut", "clean-stop", "length-wins"],
@@ -369,6 +411,43 @@ async def test_producer_dates_the_prompt_in_the_browser_timezone(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_follow_up_reaches_the_model_with_an_image_the_run_never_stored(monkeypatch):
+    studio_db.upsert_chat_thread(
+        {"id": "thread-1", "title": "Chat", "modelType": "base", "modelId": "local", "createdAt": 1}
+    )
+    studio_db.upsert_chat_message(
+        {"id": "user-1", "threadId": "thread-1", "role": "user", "content": [], "createdAt": 2}
+    )
+    url = "data:image/png;base64,iVBORw0KGgo="
+    image_turn = [
+        {"type": "text", "text": "what?"},
+        {"type": "image_url", "image_url": {"url": url}},
+    ]
+    payload = _create_payload("and the colour?")
+    payload.requestPayload["messages"] = [
+        {"role": "user", "content": image_turn},
+        {"role": "assistant", "content": "A square."},
+        *payload.requestPayload["messages"],
+    ]
+    observed = []
+
+    async def body():
+        yield "data: [DONE]\n\n"
+
+    async def fake(payload, _request, _subject, *, cancel_on_disconnect):
+        observed.append(payload.messages[0].content[1].image_url.url)
+        return SimpleNamespace(status_code = 200, body_iterator = body())
+
+    monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
+    supervisor = ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
+    await run_routes.create_chat_generation_run(payload, _route_request(supervisor), "alice")
+    await supervisor._tasks["run-1"]
+    assert observed == [url]
+    assert url not in json.dumps(runs_db.get_run("run-1")["requestPayload"])
+    assert supervisor._detached_media == {}
+
+
+@pytest.mark.asyncio
 async def test_a_create_retried_across_a_dst_change_returns_the_committed_run():
     studio_db.upsert_chat_thread(
         {"id": "thread-1", "title": "Chat", "modelType": "base", "modelId": "local", "createdAt": 1}
@@ -393,14 +472,12 @@ async def test_a_create_retried_across_a_dst_change_returns_the_committed_run():
 
 @pytest.mark.asyncio
 async def test_a_prefill_reporting_only_progress_renews_the_lease(durable_run, monkeypatch):
-    """A 250K prefill outruns the 1200s lease before its first token, and the
-    write is what renews it, so dropping content-less progress chunks would reap a
-    healthy prefill. Sampled mid-run: afterwards every chunk has landed."""
+    """A 250K prefill outruns the 1200s lease before its first token and only progress writes renew
+    it, so dropping content-less chunks would reap a healthy prefill."""
     released = asyncio.Event()
     sampled: dict = {}
 
     def _progress(processed):
-        # What llama-server sends under return_progress: a content-less delta.
         return {
             "choices": [{"delta": {"role": "assistant", "content": None}, "finish_reason": None}],
             "prompt_progress": {
@@ -437,7 +514,6 @@ async def test_a_prefill_reporting_only_progress_renews_the_lease(durable_run, m
     assert released.is_set()
     assert len(sampled["events"]) == 3, sampled["events"]
     assert all("prompt_progress" in e for e in sampled["events"])
-    # The lease counts writes, so it renewed three times before the first token.
     assert sampled["progress"][1] == 3, sampled["progress"]
     assert runs_db.get_run("run-1", "alice")["status"] == "completed"
 
@@ -462,13 +538,11 @@ async def test_progress_comments_hold_the_lease_but_a_stalled_stream_does_not(
     async def body():
         now["ms"] += 21 * 60_000
         yield comment
-        # Asked for only once the producer has handled the comment before it.
         yield comment
         sampled["reaped"] = runs_db.reconcile_runs(stale_after_ms = 1_200_000)
         yield "data: [DONE]\n\n"
 
     async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
-        # Preparation has already read its own interval; only the stream's rate limit is lifted.
         monkeypatch.setattr(chat_generation_runs, "_renew_interval_seconds", lambda: 0.0)
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
@@ -543,14 +617,12 @@ async def test_native_gguf_prefill_progress_holds_the_lease(
 
     async def wrapped(payload, request, subject, *, cancel_on_disconnect):
         if tools:
-            # What the UI sends with the web-search pill lit: server-side tools, no client tools.
             payload.enable_tools = True
             payload.enabled_tools = ["web_search"]
         response = await real_produce(
             payload, request, subject, cancel_on_disconnect = cancel_on_disconnect
         )
         inner = response.body_iterator
-        # Preparation has already read its own interval; only the stream's rate limit is lifted.
         monkeypatch.setattr(chat_generation_runs, "_renew_interval_seconds", lambda: 0.0)
 
         async def body():
@@ -704,11 +776,7 @@ async def test_subscribers_detach_then_replay_the_same_engine_run(durable_run, m
 
 
 async def _await_chunk_payloads(run_id: str, count: int, deadline_s: float) -> list:
-    """Chunk payloads once `count` of them are durable, or whatever arrived by the deadline.
-
-    Returned rather than asserted so the caller owns the comparison and pytest still
-    shows the payload diff on failure.
-    """
+    """Returns chunk payloads once count are durable or the deadline passes; the caller asserts."""
     started = time.monotonic()
     while True:
         stored = [e["payload"] for e in runs_db.list_events(run_id) if e["type"] == "chunk"]
@@ -737,21 +805,42 @@ async def test_event_batch_flushes_while_upstream_is_idle(durable_run, monkeypat
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
     supervisor = ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
     task = asyncio.create_task(supervisor._produce("run-1"))
-    # Polled, not slept: a fixed sleep races the flush on a loaded runner.
     stored = await _await_chunk_payloads("run-1", len(chunks), 0.5)
     assert stored == chunks
     release.set()
     await task
 
 
+@pytest.mark.asyncio
+async def test_multibyte_text_split_across_stream_pieces_stays_intact(durable_run, monkeypatch):
+    chunk = {"choices": [{"delta": {"content": "h\u00e9llo \u4e16\u754c"}}]}
+    line = f"data: {json.dumps(chunk, ensure_ascii = False)}\n\n".encode("utf-8")
+    cut_a = line.index("é".encode()) + 1  # inside the two-byte é
+    cut_b = line.index("\u4e16".encode()) + 1  # inside the three-byte char
+
+    async def body():
+        yield line[:cut_a]
+        yield line[cut_a:cut_b]
+        yield line[cut_b:]
+        yield b"data: [DONE]\n\n"
+
+    async def fake(*_args, **_kwargs):
+        return SimpleNamespace(status_code = 200, body_iterator = body())
+
+    monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
+    supervisor = ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
+    await supervisor._produce("run-1")
+    stored = [e["payload"] for e in runs_db.list_events("run-1") if e["type"] == "chunk"]
+    assert stored == [chunk]
+    assert runs_db.get_run("run-1", "alice")["status"] == "completed"
+
+
 def test_event_flush_interval_is_one_display_frame():
-    # This interval is the chat's text frame rate; 0.1s made streaming stutter (#11778).
     assert _EVENT_FLUSH_SECONDS <= 1 / 60
 
 
 @pytest.mark.asyncio
 async def test_a_lone_chunk_is_appended_without_waiting_for_another(durable_run, monkeypatch):
-    # A lone chunk used to wait up to 1s for a second one before it was appended.
     release = asyncio.Event()
     chunk = {"choices": [{"delta": {"content": "Hello"}}]}
 
@@ -1047,11 +1136,8 @@ async def test_uncancelled_partial_eof_is_interrupted(durable_run, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_caught_up_reconnect_to_a_settled_run_does_not_block(durable_run, monkeypatch):
-    """Nothing left to replay must return at once, not after the 15s event wait.
-
-    Otherwise a finished answer reads as still generating for the whole timeout and one of
-    the event-wait workers is held for it.
-    """
+    """Nothing left to replay must return at once, not after the 15s event wait; otherwise a
+    finished answer reads as still generating and holds an event-wait worker for the timeout."""
 
     async def body():
         yield 'data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\n'
@@ -1070,7 +1156,6 @@ async def test_a_caught_up_reconnect_to_a_settled_run_does_not_block(durable_run
         timeout = 5,
     )
     assert caught_up == []
-    # A client that is behind still gets the whole ledger.
     assert await _subscriber_sequences() == list(range(1, int(settled["lastEventSeq"]) + 1))
 
 
@@ -1165,12 +1250,9 @@ def test_startup_reconcile_marks_stored_assistant_interrupted(durable_run):
 
 @pytest.mark.asyncio
 async def test_shutdown_returns_even_when_a_producer_will_not_unwind(durable_run, monkeypatch):
-    """A generator whose teardown blocks must not take uvicorn's shutdown with it.
-
-    The grace period is bounded, but the gather after task.cancel() has to be too:
-    an engine draining a subprocess inside aclose never completes its cancellation,
-    and stop() would then wait on it forever.
-    """
+    """A generator whose teardown blocks must not block uvicorn's shutdown; the gather after
+    task.cancel() must be bounded too, since an engine draining a subprocess in aclose never
+    finishes cancelling and stop() would wait forever."""
     import core.inference.chat_generation_runs as chat_generation_runs
 
     monkeypatch.setattr(chat_generation_runs, "_SHUTDOWN_GRACE_SECONDS", 0.2)
@@ -1204,11 +1286,7 @@ async def test_shutdown_returns_even_when_a_producer_will_not_unwind(durable_run
         await asyncio.sleep(0)
 
 
-# ── The durable marker is production state, so a test must read it off the producer ──
-# Every approval test constructs `cancel.durable = True` by hand, which means the line in
-# _ensure_reservation that actually sets it was pinned by nothing: deleting it left the whole
-# backend suite green while silently returning every parked approval to the 3600s auto-deny.
-# Same for durable_run_id, which is how the gate asks whether anyone is still watching.
+# Pins the line in _ensure_reservation that sets cancel.durable; other tests set it by hand.
 
 
 def test_the_producers_cancel_event_carries_the_durable_marker_and_its_run_id():
@@ -1246,8 +1324,7 @@ async def test_permitted_prefill_renews_lease_but_decode_silence_does_not(durabl
     observations = []
 
     async def body():
-        # The sync GGUF reader runs in a copied thread context, while the supervisor
-        # polls the shared wait object from the producer's original context.
+        # Sync reader runs in a copied context; the supervisor polls the shared wait object.
         await asyncio.to_thread(start_first_token_wait, float("inf"))
         before = touch.await_count
         await asyncio.sleep(0.08)

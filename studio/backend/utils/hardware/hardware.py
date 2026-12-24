@@ -5,6 +5,7 @@
 
 import ast
 import copy
+import functools
 import gc
 import glob
 import importlib.util
@@ -22,14 +23,14 @@ from importlib.metadata import PackageNotFoundError, version as pkg_version
 import structlog
 from loggers import get_logger
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Optional, Dict, Any
 
 logger = get_logger(__name__)
 
 
 # ── GPU index ordering ──────────────────────────────────────────────────────
-# CUDA numbers GPUs by FASTEST_FIRST while nvidia-smi (and every free-VRAM probe here) numbers by PCI bus id, so on a mixed-GPU host an index picked from nvidia-smi lands the model on a different physical card. Pinning PCI_BUS_ID gives torch, nvidia-smi and CUDA_VISIBLE_DEVICES one index space; set at import, before any torch.cuda call latches the order, and setdefault so a user override wins.
+# CUDA orders FASTEST_FIRST but nvidia-smi by PCI bus id; pin one index space before torch.
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
 # Unsloth workers can import MLX without importing unsloth first, so mirror the package bootstrap here. An explicit user value stays authoritative.
@@ -48,12 +49,14 @@ class DeviceType(str, Enum):
 
 DEVICE: Optional[DeviceType] = None
 CHAT_ONLY: bool = True  # No CUDA GPU -> GGUF chat only (Mac, CPU-only, etc.)
-# Why CHAT_ONLY is True; None when training is enabled. "mlx_unavailable": Apple Silicon with a missing, too old or broken MLX stack, published at once when no mlx is on disk while a present but unusable one waits for the post-warm probe, so a stack that only lost the warm's import race is still overturned; "no_torch": Apple Silicon installed --no-torch, GGUF-only by request, which `unsloth studio update` cannot change; "intel_mac"; "no_gpu": CPU-only non-Mac; "torch_cpu_build" / "torch_cuda_unavailable" (see classify_torch_build()): the host HAS GPUs this PyTorch cannot use, which must not read as "no_gpu", since the fix is repairing the install, not buying a GPU.
+# Why CHAT_ONLY is True; None when training is enabled (on "no_gpu", trains_on_cpu() says whether Train runs on the CPU backend instead). "mlx_unavailable": Apple Silicon with a missing, too old or broken MLX stack, published at once when no mlx is on disk while a present but unusable one waits for the post-warm probe, so a stack that only lost the warm's import race is still overturned; "no_torch": installed --no-torch, GGUF-only by request, which `unsloth studio update` cannot change (off Mac the full install trains on the GPU, or on the CPU backend when there is none); "rosetta": an x86_64 Python on Apple Silicon; "intel_mac"; "no_gpu": CPU-only non-Mac, where Train runs on the CPU backend when PyTorch is installed; "torch_cpu_build" / "torch_cuda_unavailable" (see classify_torch_build()): the host HAS GPUs this PyTorch cannot use, which must not read as "no_gpu", since the fix is repairing the install, not buying a GPU.
 CHAT_ONLY_REASON: Optional[str] = None
 # What blocked the reason above, when there is something specific to say. Only "mlx_unavailable" sets it: the gate is all-or-nothing across mlx, mlx-lm and mlx-vlm, so naming the offending package is the difference between a dead end and a fix. Never shown on its own.
 CHAT_ONLY_DETAIL: Optional[str] = None
 # (reason, hint) from the last detection pass that found a torch mismatch.
 _CHAT_ONLY_HINT: Optional[tuple[Optional[str], Optional[str]]] = None
+# Verdict under which training runs on the CPU backend (unsloth/_cpu_init.py): "no_gpu" with PyTorch, "no_torch" with no card a GPU build could use, else None. Read via trains_on_cpu().
+_CPU_TRAINING_REASON: Optional[str] = None
 # The vendors whose cards established the two mismatch reasons, empty otherwise: current_chat_only_verdict() freezes a mismatch while the inventory cannot answer, and without this a detached AMD eGPU stays "unusable" for as long as nvidia-smi is broken on a host that never had an NVIDIA card.
 CHAT_ONLY_MISMATCH_VENDORS: frozenset = frozenset()
 IS_ROCM: bool = False  # True when running on AMD ROCm (HIP) -- routes GPU monitoring to amd.py
@@ -100,12 +103,13 @@ def owning_detection_epoch(epoch: Optional[int]):
 def _discard_detection_locked() -> None:
     """Drop a verdict produced for an epoch that has been retired."""
     global DEVICE, CHAT_ONLY, CHAT_ONLY_REASON, CHAT_ONLY_DETAIL, IS_ROCM
-    global CHAT_ONLY_MISMATCH_VENDORS
+    global CHAT_ONLY_MISMATCH_VENDORS, _CPU_TRAINING_REASON
     DEVICE = None
     CHAT_ONLY = True
     CHAT_ONLY_REASON = None
     CHAT_ONLY_DETAIL = None
     CHAT_ONLY_MISMATCH_VENDORS = frozenset()
+    _CPU_TRAINING_REASON = None
     IS_ROCM = False
     DETECTION_COMPLETE.clear()
 
@@ -152,21 +156,96 @@ def is_apple_silicon() -> bool:
     return platform.system() == "Darwin" and platform.machine() == "arm64"
 
 
+_ROSETTA: Optional[bool] = None
+
+
+def _running_under_rosetta() -> bool:
+    """True for an x86_64 Python on an Apple Silicon Mac (``hw.optional.arm64``, as install.sh). Cached; never raises."""
+    global _ROSETTA
+    if _ROSETTA is None:
+        answer = False
+        if platform.system() == "Darwin" and platform.machine() == "x86_64":
+            try:
+                out = subprocess.run(
+                    ["sysctl", "-n", "hw.optional.arm64"],
+                    capture_output = True,
+                    text = True,
+                    encoding = "utf-8",
+                    errors = "replace",
+                    timeout = 2,
+                )
+                answer = out.returncode == 0 and out.stdout.strip() == "1"
+            except Exception:
+                answer = False
+        _ROSETTA = answer
+    return _ROSETTA
+
+
 # Set by _has_torch() when torch is installed but its import blew up (unresolved CUDA libs); the CPU fallback reports that as a detection failure, not as "no GPU".
 TORCH_IMPORT_ERROR: Optional[str] = None
+# Detection epoch of the last broken import: retried (and logged) once per epoch, not on every poll.
+_TORCH_IMPORT_FAILED_EPOCH: Optional[int] = None
+_TORCH_IMPORT_BLOCK_HINT: Optional[str] = None
+
+
+def _windows_torch_import_hint(exc: BaseException) -> Optional[str]:
+    if platform.system() != "Windows":
+        return None
+    try:
+        from utils.code_integrity import code_integrity_block_reason
+    except ImportError:
+        return None
+
+    seen: set[int] = set()
+    error: Optional[BaseException] = exc
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        reason = code_integrity_block_reason(error)
+        if reason is not None:
+            # path is the requested extension; the blocked file may be a dependency.
+            path = error.path if isinstance(error, ImportError) else None
+            extension = PureWindowsPath(path).name if isinstance(path, str) and path else ""
+            location = f" while loading {extension}" if extension else ""
+            return (
+                f"PyTorch could not start. Windows reported a code integrity error{location} ({reason}). "
+                "Check the Code Integrity log in Windows Event Viewer for the affected file."
+            )
+        error = error.__cause__ or error.__context__
+    return None
+
+
+def _settle_mkl_vector_math(torch: Any) -> None:
+    """One element, so one thread, makes oneMKL's first vector math call: made from several, it can run a low accuracy kernel (pytorch/pytorch#188792, fixed in torch 2.16). The server does not import unsloth, hence this copy of unsloth.import_fixes."""
+    try:
+        if torch.backends.mkl.is_available():
+            torch.sqrt(torch.ones(1, dtype = torch.float32, device = "cpu"))
+    except Exception:
+        pass
 
 
 def _has_torch() -> bool:
     """True if PyTorch is importable. Any failure counts as "no torch": ensure_hardware_detected() re-runs while DEVICE is None, so an escaping OSError would make every request retry the import. The error is recorded, or the host is told to install the torch it already has."""
-    global TORCH_IMPORT_ERROR
+    global TORCH_IMPORT_ERROR, _TORCH_IMPORT_FAILED_EPOCH, _TORCH_IMPORT_BLOCK_HINT
+    if (
+        TORCH_IMPORT_ERROR is not None
+        and _TORCH_IMPORT_FAILED_EPOCH == DETECTION_EPOCH
+        and "torch" not in sys.modules
+    ):
+        return False
     try:
         import torch
+
+        _settle_mkl_vector_math(torch)
         TORCH_IMPORT_ERROR = None
+        _TORCH_IMPORT_FAILED_EPOCH = None
+        _TORCH_IMPORT_BLOCK_HINT = None
         return True
     except Exception as exc:
         # ImportError does NOT mean "not installed": a wheel with unresolved native libs raises it from torch's own __init__. Only ModuleNotFoundError naming torch itself is absent; a failed submodule is a broken install.
         absent = isinstance(exc, ModuleNotFoundError) and exc.name == "torch"
         TORCH_IMPORT_ERROR = None if absent else repr(exc)
+        _TORCH_IMPORT_BLOCK_HINT = None if absent else _windows_torch_import_hint(exc)
+        _TORCH_IMPORT_FAILED_EPOCH = None if absent else DETECTION_EPOCH
         if TORCH_IMPORT_ERROR is not None:
             logger.error("torch is installed but failed to import: %r", exc)
         # A part-way failure leaves submodules cached under an evicted parent, so the next importer gets a torch missing pieces; purge_partial_import() clears that.
@@ -203,10 +282,7 @@ def _has_mlx() -> bool:
 
 # What the last gate call measured, so the CPU fallback can name a blocker without re-running the mlx imports: on a broken stack those can park indefinitely, which is exactly the host that needs the detail. Written and consumed inside one locked detection pass.
 _MLX_BLOCKERS_MEASURED: Optional[list[str]] = None
-# The lifespan whose post-warm probe measured a --no-torch host's stack unusable: a later
-# detection pass in that lifespan publishes no_torch directly rather than re-arming the
-# sidebar's poll. Keyed by epoch so the next lifespan runs its own probe, and so a worker
-# retired by a shutdown mid-probe cannot settle the lifespan that replaced it.
+# Epoch whose post-warm probe found the --no-torch MLX stack unusable.
 _NO_TORCH_SETTLED_EPOCH: Optional[int] = None
 
 
@@ -252,6 +328,8 @@ _physical_gpu_inventory_refreshing = False
 # One re-detection request per recovery, or a poll every few seconds starves detection.
 _REDETECTION_REQUESTED = False
 _physical_gpu_inventory_cache: Optional[tuple[float, Dict[str, Any]]] = None
+# Bumped when a refresh finds a different device set, so device-listing caches can tell a stale answer apart.
+_physical_gpu_inventory_generation = 0
 # Same treatment for the torch side: classify_torch_build() calls availability probes that block on a wedged driver, and /api/health and /api/liveness reach it through the verdict.
 _TORCH_BUILD_SNAPSHOT_TTL_SECONDS = 60.0
 _torch_build_snapshot_lock = threading.Lock()
@@ -291,7 +369,9 @@ def _probe_physical_gpu_inventory() -> Dict[str, Any]:
     # Windows AMD: amd-smi is opt-in, but the DirectX registry records every adapter's dedicated memory.
     if platform.system() == "Windows":
         # The registry outlives the hardware, so a record only RE-LABELS an adapter the live WMI scan also returned, never adds one (setup.ps1 has the same rule).
-        _live = _windows_live_adapter_names()
+        # The PowerShell WMI scan costs ~1 s, so run it once, and only when a vendor has records.
+        _live_unset = object()
+        _live = _live_unset
         for _vendor, _vendor_id in (
             ("amd", _AMD_PCI_VENDOR_ID),
             # Same registry, one more vendor id: an Arc host whose XPU wheel became a CPU one.
@@ -308,6 +388,8 @@ def _probe_physical_gpu_inventory() -> Dict[str, Any]:
                 continue
             if not records:
                 continue
+            if _live is _live_unset:
+                _live = _windows_live_adapter_names()
             if _live is None:
                 # The live scan could not answer, so contribute nothing and say so.
                 unanswered.add(_vendor)
@@ -404,8 +486,106 @@ def _linux_kfd_gfx1153_candidates() -> list[str]:
     return found
 
 
+# Cached until re-detection, not re-run rocminfo (starts HSA); keyed on binaries and masks.
+_GFX_CANDIDATE_ENV = (
+    "ROCR_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "CUDA_VISIBLE_DEVICES",
+    "GPU_DEVICE_ORDINAL",
+    "HSA_OVERRIDE_GFX_VERSION",
+)
+_gfx_candidates_cache: Optional[tuple[tuple, list[str], float]] = None
+# An empty answer (GPU runtime still coming up) is asked again after this long.
+_GFX_EMPTY_TTL_S = 300.0
+# In the key: a probe started before a forced detection publishes under a key no later read matches.
+_gfx_detect_epoch = 0
+
+
+def _gfx_candidates_key() -> Optional[tuple]:
+    """None when caching is off or gpu_query is unavailable (the no-torch sandbox stub tree)."""
+    try:
+        import shutil
+
+        from . import gpu_query
+
+        if not gpu_query.enabled():
+            return None
+        static_gen = gpu_query._static_gen
+        binaries = (shutil.which("rocminfo"), shutil.which("amd-smi"))
+    except Exception:
+        return None
+    topology = _linux_amd_pci_topology()
+    if topology is None:
+        # An unreadable walk cannot see a swapped card: probe every pass, as before.
+        return None
+    # The runner object, as gpu_query keys it, so a swapped fake never shares an answer.
+    return (
+        subprocess.run,
+        static_gen,
+        binaries,
+        tuple(os.environ.get(name) for name in _GFX_CANDIDATE_ENV),
+        # Per-device overrides (HSA_OVERRIDE_GFX_VERSION_<n>) change what rocminfo reports too.
+        tuple(
+            sorted(
+                (k, v) for k, v in os.environ.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION_")
+            )
+        ),
+        topology,
+        _gfx_detect_epoch,
+    )
+
+
+def _linux_amd_pci_topology(root: str = "/sys/class/drm") -> "tuple | None":
+    """Sorted (PCI address, device id) of every bound AMD card: sees a card swapped beside one that stays,
+    which re-detection misses. () with no DRM class (not Linux), None when the walk is unreadable."""
+    try:
+        entries = os.listdir(root)
+    except FileNotFoundError:
+        return ()
+    except OSError:
+        return None
+    found = []
+    for entry in entries:
+        if not re.fullmatch(r"card\d+", entry):
+            continue
+        device = os.path.join(root, entry, "device")
+        try:
+            with open(os.path.join(device, "vendor"), encoding = "utf-8") as fh:
+                if fh.read().strip().lower() != "0x1002":
+                    continue
+            with open(os.path.join(device, "device"), encoding = "utf-8") as fh:
+                device_id = fh.read().strip().lower()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        found.append((os.path.basename(os.path.realpath(device)), device_id))
+    return tuple(sorted(found))
+
+
 def _linux_amd_gfx_candidates() -> list[str]:
     """gfx targets the ROCm userspace reports for this host, sorted, or []. rocminfo is what studio/setup.sh reads to pick an arch, with amd-smi as its fallback; neither is required to exist, and a host with no ROCm userspace reports nothing, so the caller keeps the card rather than guessing an arch. Bounded and never raises."""
+    global _gfx_candidates_cache
+    key = _gfx_candidates_key()
+    cached = _gfx_candidates_cache
+    if (
+        key is not None
+        and cached is not None
+        and cached[0] == key
+        and (cached[1] or time.monotonic() - cached[2] < _GFX_EMPTY_TTL_S)
+    ):
+        return list(cached[1])
+    found, settled = _probe_linux_amd_gfx_candidates()
+    if key is not None and settled:
+        _gfx_candidates_cache = (key, list(found), time.monotonic())
+    return found
+
+
+def _probe_linux_amd_gfx_candidates() -> tuple[list[str], bool]:
+    """(targets, settled); not settled when an existing CLI timed out, could not start or failed."""
+    import shutil
+
+    settled = True
     for command, pattern in (
         (["rocminfo"], r"\bgfx[0-9a-f]+\b"),
         (["amd-smi", "static", "--asic"], r"\bgfx[0-9a-f]+\b"),
@@ -421,14 +601,22 @@ def _linux_amd_gfx_candidates() -> list[str]:
                 check = False,
             )
         except FileNotFoundError:
+            # ENOENT also comes from an executable that exists but cannot start (a missing interpreter).
+            if shutil.which(command[0]) is not None:
+                settled = False
             continue
         except (OSError, subprocess.TimeoutExpired) as e:
             logger.debug("%s could not report a gfx target: %s", command[0], e)
+            settled = False
             continue
         found = {match.group(0).lower() for match in re.finditer(pattern, result.stdout or "")}
         if found:
-            return sorted(found)
-    return []
+            # Used, not kept, after a non-zero exit (maybe partial output) or a failed rocminfo.
+            return sorted(found), settled and result.returncode == 0
+        # Ran and failed (no /dev/kfd access yet, driver loading): not an answer.
+        if result.returncode != 0:
+            settled = False
+    return [], settled
 
 
 def _hidden_console_kwargs() -> Dict[str, Any]:
@@ -504,6 +692,8 @@ _INTEL_XPU_PCI_IDS = frozenset((
     0xB084, 0xB085, 0xB086, 0xB087,  # PTL Arc Pro (Mesa iris_pci_ids.h)
     0x0BD0, 0x0BD4, 0x0BD5, 0x0BD6, 0x0BD7, 0x0BD8, 0x0BD9, 0x0BDA, 0x0BDB, 0x0B69, 0x0B6E,  # PVC
 ))  # fmt: skip
+# The iGPUs above: their device memory is host RAM. Kept literal, installer tests parse _INTEL_XPU_PCI_IDS.
+_INTEL_XPU_IGPU_PCI_IDS = frozenset((0x7D55, 0x7D51, 0x64A0, *range(0xB080, 0xB088)))
 
 
 def _is_intel_xpu_pci_id(device_id: int) -> bool:
@@ -610,7 +800,7 @@ def _carry_unanswered_vendors_forward(
 
 def _run_physical_gpu_inventory_probe() -> Dict[str, Any]:
     """One probe pass, stored in the cache. Never raises."""
-    global _physical_gpu_inventory_cache
+    global _physical_gpu_inventory_cache, _physical_gpu_inventory_generation
     previous = _physical_gpu_inventory_cache
     try:
         inventory = _probe_physical_gpu_inventory()
@@ -622,8 +812,17 @@ def _run_physical_gpu_inventory_probe() -> Dict[str, Any]:
     inventory = _carry_unanswered_vendors_forward(
         inventory, previous[1] if previous is not None else None
     )
+    if previous is not None and previous[1].get("devices") != inventory.get("devices"):
+        _physical_gpu_inventory_generation += 1
     _physical_gpu_inventory_cache = (time.monotonic(), inventory)
     return inventory
+
+
+def physical_gpu_inventory_generation() -> int:
+    """Changes whenever the GPUs this host has may have changed: a refresh that found a different device set, or an
+    explicit re-detection (``gpu_query.invalidate_static``). Never probes."""
+    from . import gpu_query
+    return _physical_gpu_inventory_generation + gpu_query.static_generation()
 
 
 def get_physical_gpu_inventory(*, block: bool = True) -> Dict[str, Any]:
@@ -702,7 +901,6 @@ def _torch_version_label() -> Optional[str]:
         return None
 
 
-# A mask hides that vendor's devices and nothing else.
 _VISIBILITY_MASK_VENDORS: Dict[str, frozenset] = {
     # HIP honours CUDA_VISIBLE_DEVICES too, so an AMD-only box launched with it emptied is a deliberately masked host, not a broken one.
     "CUDA_VISIBLE_DEVICES": frozenset({"nvidia", "amd"}),
@@ -822,6 +1020,18 @@ def _installed_without_torch() -> bool:
         return False
 
 
+def _a_gpu_build_would_train_here() -> bool:
+    """Whether the PyTorch-free inventory shows a card the mismatch verdicts count. Blocking, so detection only. An inventory that cannot answer counts: no_gpu on a GPU host is the bug no_torch replaced."""
+    try:
+        inventory = get_physical_gpu_inventory()
+        if _devices_that_can_establish_a_mismatch(inventory.get("devices") or []):
+            return True
+        return bool(inventory.get("unknown"))
+    except Exception as e:
+        logger.debug("GPU inventory for the no_torch verdict failed: %s", e)
+        return True
+
+
 def _mlx_distribution_installed() -> bool:
     try:
         pkg_version("mlx")
@@ -854,12 +1064,19 @@ def _expected_cpu_flavor_was_chosen() -> bool:
         return True
     # A recorded cpu is not by itself a choice: setup.ps1 selects /cpu automatically on a GPU-less host and records it exactly as it records a pinned one.
     recorded, pinned = _recorded_install_flavor()
+    if recorded == "cpu" and not pinned:
+        # A pre-CUDA-13 Jetson always resolves to cpu (the generic aarch64 CUDA wheels see no GPU there), so a
+        # repair would land on cpu again. Thor (CUDA 13) installs cu130 and keeps the repair. A stated GPU index wins.
+        if _stated_torch_index_source():
+            return False
+        from utils.tegra import tegra_before_cuda13
+        return tegra_before_cuda13()
     return recorded == "cpu" and pinned
 
 
 def classify_torch_build(*, block_inventory: bool = False) -> Optional[str]:
     """Why this PyTorch exposes no accelerator, when the build is the reason. "torch_cpu_build": a CPU-only wheel, or an untagged build with neither torch.version.cuda nor .hip -- only reinstalling from the right index fixes it. "torch_cuda_unavailable": an accelerator wheel whose runtime refuses to initialise (old driver, no permission on the device nodes, a cudart that will not load) -- the wheel is right, the environment is not. None: torch is missing, unimportable, or healthy. Two reasons rather than one flag, because telling someone with a healthy cu124 wheel to reinstall torch sends them the wrong way."""
-    # An emptied visibility mask has the exact shape of a broken install without anything being broken. A mask NAMING devices is not this.
+    # An emptied visibility mask looks like a broken install without being one.
     if _masks_hide_every_accelerator(block_inventory = block_inventory):
         return None
     if _expected_cpu_flavor_was_chosen():
@@ -1026,19 +1243,7 @@ def _torch_reports_a_hip_runtime() -> bool:
 
 
 def _torch_reports_another_vendors_runtime() -> bool:
-    """Whether the installed torch is a CUDA or XPU build, whatever its label says.
-
-    The mirror of _torch_reports_a_hip_runtime, and needed for the same reason in reverse.
-    A conda or locally built CUDA wheel carries no +cu tag, so the label names no vendor,
-    and the intent fallback then reads a stale recorded ROCm flavor as "this wheel targets
-    AMD" -- on a host whose real repair is reinstalling ROCm torch. torch.version.cuda is
-    written by the build itself and settles it.
-
-    An import failure is answered from disk, as _torch_reports_a_hip_runtime and
-    _torch_reports_an_xpu_runtime already answer it: torch/version.py records the runtime
-    whether or not the package imports. Returning False there made the clearing above inert
-    on the path it exists for, letting a stale ROCm flavor speak for a CUDA or XPU wheel.
-    """
+    """Reads torch.version.cuda/xpu, not the label; a stale ROCm flavor cannot speak for that wheel."""
     if TORCH_IMPORT_ERROR is not None:
         # A ROCm build records hip and may record cuda besides.
         if _torch_reports_a_hip_runtime():
@@ -1059,18 +1264,23 @@ def _torch_reports_another_vendors_runtime() -> bool:
 
 # Marketing name -> gfx, mirroring setup.ps1's $nameArchTable and install_python_stack._WIN_GPU_NAME_ARCH_TABLE. Only names those two route to a wheel family, since this decides whether a repair could change anything. Most specific first.
 _GPU_NAME_GFX_TABLE: "list[tuple[str, str]]" = [
-    (r"9070|9080|R9700", "gfx1201"),
-    (r"9060", "gfx1200"),
+    (r"9070|9080|R9700|R9600D", "gfx1201"),
+    (r"9060|RX 9050", "gfx1200"),
     (r"8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|AI Max", "gfx1151"),
-    (r"890M|880M|Strix Point|HX 37[05]|AI 9 HX|AI 9 36[05]", "gfx1150"),
-    (r"860M|840M|Krackan|AI 7 35[05]|AI 5 34[05]|AI 7 PRO 35|AI 5 33", "gfx1152"),
+    (r"890M|880M|Strix Point|HX 37[05]|AI 9 HX|AI 9 36[05]|Z2 Extreme", "gfx1150"),
+    (r"820M|Krackan ?(?:Point ?)?2|AI 5 (?:PRO )?330", "gfx1153"),
+    (r"860M|840M|Krackan|AI 7 35[05]|AI 5 34[05]|AI 7 PRO 35", "gfx1152"),
     (r"RX 7900|PRO W7900|PRO W7800", "gfx1100"),
     (r"RX 7800|RX 7700(?!S)|PRO W7700|PRO V710", "gfx1101"),
-    (r"RX 7600|RX 7700S|RX 7650|PRO W7600|PRO W7500", "gfx1102"),
-    (r"780M|760M|740M|Phoenix|Hawk Point|Z1 Extreme|Z2 Extreme", "gfx1103"),
-    (r"RX 6950|RX 6900|RX 6850|RX 6800|RX 6750|RX 6700|PRO W6800|PRO W6900", "gfx1030"),
-    (r"RX 6650|RX 6600|PRO W6600|PRO W6650", "gfx1032"),
-    (r"RX 6550|RX 6500|RX 6450|RX 6400|RX 6300|PRO W6400|PRO W6500|PRO W6300", "gfx1034"),
+    (
+        r"RX 7600|RX 7700S|RX 7650|PRO W7600|PRO W7500|RX 7400|RX 7300|PRO W7400|Steam Machine",
+        "gfx1102",
+    ),
+    (r"780M|760M|740M|Phoenix|Hawk Point|Z1 Extreme", "gfx1103"),
+    (r"RX 6750 GRE 10|RX 6800S|RX 6700S|RX 6650|RX 6600|PRO W6600|PRO W6650", "gfx1032"),
+    (r"RX 6850|RX 6800M|RX 6750|RX 6700", "gfx1031"),
+    (r"RX 6950|RX 6900|RX 6800|PRO W6800|PRO W6900|PRO V620", "gfx1030"),
+    (r"6550S|RX 6550|RX 6500|RX 6450|RX 6400|RX 6300|PRO W6400|PRO W6500|PRO W6300", "gfx1034"),
     (r"Radeon Pro V520|Radeon Pro 5600M", "gfx1011"),
     (r"RX 5700|RX 5600|Radeon Pro 5600 XT|Radeon Pro 5700|Radeon Pro W5700", "gfx1010"),
     (r"RX 5500|RX 5300|Radeon Pro W5500|Radeon Pro W5300", "gfx1012"),
@@ -1081,7 +1291,7 @@ _GPU_NAME_GFX_TABLE: "list[tuple[str, str]]" = [
 _ROCM_SUPPORTED_GFX_WINDOWS_ONLY = frozenset({"gfx1010", "gfx1011", "gfx1012", "gfx1153"})
 
 # install_python_stack._LINUX_UNCOVERED_AMD_GFX: the arches the Linux installers leave on CPU torch.
-_LINUX_UNCOVERED_AMD_GFX = _ROCM_SUPPORTED_GFX_WINDOWS_ONLY | {"gfx803"}
+_LINUX_UNCOVERED_AMD_GFX = _ROCM_SUPPORTED_GFX_WINDOWS_ONLY | {"gfx803", "gfx90c"}
 
 # Krackan Point 2 (gfx1153) names overlap the table's gfx1152 row; the Linux installers read them
 # first and leave CPU torch on purpose (install_python_stack._LINUX_KRACKAN2_NAME_RE).
@@ -1278,19 +1488,20 @@ def _mismatch_verdict_for_this_host(
     _remember_the_vendors_behind_the_mismatch(establishing)
     detail = _reported_torch_label()
     _record_chat_only_hint(reason, detail)
+    remedy = _TORCH_IMPORT_BLOCK_HINT or "Repair the installation to restore GPU support."
     logger.warning(
         "GPUs are present on this host but PyTorch cannot use them (%s%s); "
-        "Train/Export disabled (chat-only). Repair the installation to restore GPU "
-        "support.",
+        "Train/Export disabled (chat-only). %s",
         reason,
         f", installed {detail}" if detail else "",
+        remedy,
     )
     return reason, detail
 
 
 def _torch_gpu_mismatch_report() -> Dict[str, Any]:
     """``physical_devices`` + ``mismatch`` for a host whose GPUs PyTorch cannot use; ``{}`` when there is nothing to report. Both keys sit BESIDE ``devices`` in the visibility payload and never inside it: ``devices`` is the runtime-usable list that model fit budgets against and the training device picker pins from."""
-    # block=False: request path, and the torch probes hold as long as a wedged driver.
+    # block=False: request path, and torch probes can hang on a wedged driver.
     reason = torch_build_snapshot(block = False)["reason"]
     if reason is None:
         return {}
@@ -1308,6 +1519,7 @@ def _torch_gpu_mismatch_report() -> Dict[str, Any]:
     except Exception as exc:
         logger.debug("AMD device node hint failed: %s", exc)
         node_hint, wheel_targets_amd = None, False
+    blocked_hint = _TORCH_IMPORT_BLOCK_HINT
     return {
         "physical_devices": physical,
         "mismatch": {
@@ -1315,11 +1527,9 @@ def _torch_gpu_mismatch_report() -> Dict[str, Any]:
             "torch_version": torch_version,
             "physical_count": len(physical),
             "sources": inventory.get("sources") or [],
-            "permission_hint": node_hint,
-            # Only a ROCm wheel is fully explained by the closed node.
-            "permission_hint_only": bool(
-                node_hint and reason == "torch_cuda_unavailable" and wheel_targets_amd
-            ),
+            "permission_hint": blocked_hint or node_hint,
+            "permission_hint_only": bool(blocked_hint)
+            or bool(node_hint and reason == "torch_cuda_unavailable" and wheel_targets_amd),
         },
     }
 
@@ -1339,6 +1549,16 @@ def verdict_pending_mlx_repair(chat_only: bool, reason: Optional[str]) -> bool:
         return False
 
 
+def mlx_serves_chat_only() -> bool:
+    """A Chat only (--no-torch) Mac: MLX serves chat, but unsloth_zoo's MLX trainer and export import torch."""
+    return DEVICE == DeviceType.MLX and bool(CHAT_ONLY) and CHAT_ONLY_REASON == "no_torch"
+
+
+def chat_only_mac_install() -> bool:
+    """Apple Silicon --no-torch (Chat only) install: never trains, whatever its MLX state."""
+    return is_apple_silicon() and _installed_without_torch()
+
+
 def verdict_blames_the_mlx_stack() -> bool:
     """Unlocked deliberately: _DETECT_LOCK spans a whole detection pass, imports included, so taking it would park the post-warm worker behind an early request's first import. The overturn re-reads under the lock, so a straddling read costs one needless measurement."""
     return bool(CHAT_ONLY) and CHAT_ONLY_REASON == "mlx_unavailable"
@@ -1352,11 +1572,6 @@ def settle_the_no_torch_verdict(epoch: int) -> bool:
             return False
         if not CHAT_ONLY or CHAT_ONLY_REASON != "mlx_unavailable":
             return False
-        # Recorded only once the verdict this probe measured is still the live one. Set
-        # before the check, a settle that arrives after another pass has enabled training
-        # still marks the epoch, and the next transient MLX failure in that lifespan
-        # publishes no_torch straight away, which reads as settled and skips the post-warm
-        # probe that would have restored Train.
         _NO_TORCH_SETTLED_EPOCH = epoch
         CHAT_ONLY_REASON, CHAT_ONLY_DETAIL = "no_torch", None
         return True
@@ -1370,6 +1585,22 @@ def overturn_the_mlx_verdict(epoch: Optional[int] = None) -> bool:
         with owning_detection_epoch(epoch):
             detect_hardware()
         return DEVICE is not None and DETECTION_COMPLETE.is_set() and not CHAT_ONLY
+
+
+def _cuda_device_names() -> list:
+    from utils.hardware import nvidia
+
+    info = nvidia.cuda_device_info_or_torch()
+    if not info:
+        raise RuntimeError("the CUDA driver did not list the devices")
+    return [device[3] if device is not None else None for device in info]
+
+
+def _cuda_device0_name() -> str:
+    name = _cuda_device_names()[0]
+    if name is None:
+        raise RuntimeError("CUDA device 0 did not answer the driver query")
+    return name
 
 
 def _print_cuda_device_list(is_rocm: bool) -> None:
@@ -1386,9 +1617,19 @@ def _print_cuda_device_list(is_rocm: bool) -> None:
             order = os.environ.get("CUDA_DEVICE_ORDER", "default")
             header = f"CUDA devices ({count}, CUDA_DEVICE_ORDER={order}):"
         lines = [header]
+        names = None
+        if not is_rocm:
+            try:
+                names = _cuda_device_names()
+            except Exception as e:
+                logger.debug("CUDA device name probe failed: %s", e)
+                names = []
         for i in range(count):
             try:
-                name = torch.cuda.get_device_properties(i).name
+                if names is not None:
+                    name = names[i] if i < len(names) and names[i] is not None else "<unavailable>"
+                else:
+                    name = torch.cuda.get_device_properties(i).name
             except Exception as e:
                 logger.debug("CUDA device %d property probe failed: %s", i, e)
                 name = "<unavailable>"
@@ -1401,11 +1642,19 @@ def _print_cuda_device_list(is_rocm: bool) -> None:
 def detect_hardware() -> DeviceType:
     """Detect the best compute device and set the module-level DEVICE global; call once at FastAPI lifespan startup, idempotent. Order: XPU only on an unambiguous "prefer XPU" signal (CUDA hidden or unavailable, or UNSLOTH_FORCE_XPU=1) AND a non-empty ZE_AFFINITY_MASK AND torch.xpu reporting a device, since a stray inherited mask must not beat CUDA on hybrid hosts; then CUDA, XPU, MLX, CPU."""
     global DEVICE, CHAT_ONLY, CHAT_ONLY_REASON, CHAT_ONLY_DETAIL, IS_ROCM, DETECTION_GENERATION
+    global _CPU_TRAINING_REASON
     with _DETECT_LOCK:
         # A forced pass mutates the globals partway through; leaving the event set lets /api/health serve that as settled, so the sidebar MLX poll caches reason=None, stops, and leaves Train hidden on a repaired host.
         was_complete = DETECTION_COMPLETE.is_set()
         # Snapshot the whole verdict, not just the event: a raise mid-pass leaves a half-written answer the autorepair path swallows, and losing "mlx_unavailable" stops the sidebar poll for good.
-        published = (DEVICE, CHAT_ONLY, CHAT_ONLY_REASON, CHAT_ONLY_DETAIL, IS_ROCM)
+        published = (
+            DEVICE,
+            CHAT_ONLY,
+            CHAT_ONLY_REASON,
+            CHAT_ONLY_DETAIL,
+            IS_ROCM,
+            _CPU_TRAINING_REASON,
+        )
         # Owning epoch first, current only as a fallback: the MLX self-heal calls this after a pip install that can outlast the lifespan, and reading current would adopt the epoch shutdown moved to, so the next lifespan finds DEVICE set and skips its own detection.
         epoch = getattr(_OWNING_EPOCH, "value", None)
         if epoch is None:
@@ -1421,7 +1670,9 @@ def detect_hardware() -> DeviceType:
                 # Shutdown ran mid-pass. Restoring would put back the verdict it just cleared, and the next lifespan would treat that as measured.
                 _discard_detection_locked()
                 raise
-            DEVICE, CHAT_ONLY, CHAT_ONLY_REASON, CHAT_ONLY_DETAIL, IS_ROCM = published
+            DEVICE, CHAT_ONLY, CHAT_ONLY_REASON, CHAT_ONLY_DETAIL, IS_ROCM, _CPU_TRAINING_REASON = (
+                published
+            )
             # Restore rather than leave it clear: start_background_detection() declines once DEVICE is set, so an unset event keeps health provisional forever.
             if was_complete:
                 DETECTION_COMPLETE.set()
@@ -1514,11 +1765,21 @@ def _configure_rocm_miopen(torch) -> None:
 def _detect_hardware_locked() -> DeviceType:
     """detect_hardware() body. Call only with _DETECT_LOCK held."""
     global DEVICE, CHAT_ONLY, CHAT_ONLY_REASON, CHAT_ONLY_DETAIL, IS_ROCM
-    global _MLX_BLOCKERS_MEASURED, CHAT_ONLY_MISMATCH_VENDORS
+    global _MLX_BLOCKERS_MEASURED, CHAT_ONLY_MISMATCH_VENDORS, _CPU_TRAINING_REASON
+    global _gfx_candidates_cache, _gfx_detect_epoch
     CHAT_ONLY = True  # reset -- only CUDA/ROCm/XPU/MLX sets it to False
+    # A forced detection asks the ROCm CLIs again, and an older probe cannot publish.
+    _gfx_detect_epoch += 1
+    _gfx_candidates_cache = None
+    try:
+        from . import amd as _amd
+        _amd.invalidate_hip_id_map()
+    except Exception:
+        pass
     CHAT_ONLY_REASON = None
     CHAT_ONLY_DETAIL = None
     CHAT_ONLY_MISMATCH_VENDORS = frozenset()
+    _CPU_TRAINING_REASON = None
     _MLX_BLOCKERS_MEASURED = None
     IS_ROCM = False
 
@@ -1533,6 +1794,12 @@ def _detect_hardware_locked() -> DeviceType:
         cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
         cuda_hidden = cvd is not None and cvd.strip() in ("", "-1")
         force_xpu = os.environ.get("UNSLOTH_FORCE_XPU") == "1"
+        # cuInit off the GIL first: torch's probe below holds it for the whole driver init.
+        try:
+            from utils.cuda_driver_prime import prime_cuda_driver
+            prime_cuda_driver(torch)
+        except Exception:  # noqa: BLE001 - never fatal (also loaded standalone, without the package)
+            pass
         try:
             cuda_unavailable = not torch.cuda.is_available()
         except Exception:
@@ -1565,8 +1832,14 @@ def _detect_hardware_locked() -> DeviceType:
         if not cuda_unavailable:
             DEVICE = DeviceType.CUDA
             CHAT_ONLY = False
+            # AMD SDK wheels omit torch.version.hip; ROCm label uses __version__; DEVICE stays CUDA
+            _hip_ver = getattr(torch.version, "hip", None)
+            _is_rocm = _hip_ver is not None or "rocm" in torch.__version__.lower()
             try:
-                device_name = torch.cuda.get_device_properties(0).name
+                # Not get_device_properties for NVIDIA: it initialises CUDA in the server.
+                device_name = (
+                    torch.cuda.get_device_properties(0).name if _is_rocm else _cuda_device0_name()
+                )
             except Exception as e:
                 # failed CUDA init can make later PyTorch calls segfault, so log the cause
                 from utils.allocator_conf import ALLOCATOR_CONF_ENV_VARS
@@ -1581,9 +1854,7 @@ def _detect_hardware_locked() -> DeviceType:
                 )
                 device_name = "<unavailable>"
 
-            # AMD SDK wheels omit torch.version.hip; ROCm label uses __version__; DEVICE stays CUDA
-            _hip_ver = getattr(torch.version, "hip", None)
-            if _hip_ver is not None or "rocm" in torch.__version__.lower():
+            if _is_rocm:
                 IS_ROCM = True
                 _configure_rocm_miopen(torch)
                 _hip_label = _hip_ver or torch.__version__
@@ -1610,10 +1881,17 @@ def _detect_hardware_locked() -> DeviceType:
     # Require the full mlx/mlx-lm/mlx-vlm stack so the gate matches utils.mlx_repair: a partial stack stays chat-only ("mlx_unavailable") and the background self-heal repairs it.
     if is_apple_silicon() and _has_usable_mlx_stack():
         DEVICE = DeviceType.MLX
-        CHAT_ONLY = False
         # platform.machine() ("arm64"), not platform.processor(), which returns "i386" on universal2 / Rosetta builds even on native arm64.
         chip = platform.machine() or "arm64"
         print(f"Hardware detected: MLX — Apple Silicon ({chip})")
+        if _installed_without_torch():
+            CHAT_ONLY_REASON = "no_torch"
+            logger.info(
+                "Apple Silicon installed --no-torch (Chat only); MLX serves chat, Train/Export "
+                "are off by request. Reinstall without --no-torch to enable them."
+            )
+            return DEVICE
+        CHAT_ONLY = False
         return DEVICE
 
     DEVICE = DeviceType.CPU
@@ -1623,10 +1901,10 @@ def _detect_hardware_locked() -> DeviceType:
         and _installed_without_torch()
         and (
             _NO_TORCH_SETTLED_EPOCH == current_detection_epoch()
-            or not _mlx_distribution_installed()
+            or (not _mlx_distribution_installed() and _no_torch_mac_without_mlx_wheels())
         )
     ):
-        # GGUF-only by request, not a broken stack, and `unsloth studio update` cannot change it. With mlx on disk the verdict stays mlx_unavailable until the post-warm probe measures it, so a stack that only lost the import race is still overturned and the sidebar keeps polling until settle_the_no_torch_verdict() lands.
+        # A Mac that can install MLX stays mlx_unavailable until the self-heal ran.
         CHAT_ONLY_REASON = "no_torch"
         _MLX_BLOCKERS_MEASURED = None
         logger.info(
@@ -1656,12 +1934,17 @@ def _detect_hardware_locked() -> DeviceType:
         _build_reason, _build_detail = _mismatch_verdict_for_this_host(_disk_reason)
         if _build_reason is not None:
             CHAT_ONLY_REASON, CHAT_ONLY_DETAIL = _build_reason, _build_detail
+    elif platform.system() == "Darwin" and _running_under_rosetta():
+        # MLX needs a native arm64 Python; "Intel Mac" would be wrong.
+        CHAT_ONLY_REASON = "rosetta"
     elif platform.system() == "Darwin":
         CHAT_ONLY_REASON = "intel_mac"  # Intel Mac: no PyTorch/MLX -> GGUF-only by design.
     else:
         # torch imported cleanly and reported no accelerator, which is NOT "this host has no GPU": a Windows update installs PyPI's 2.11.0+cpu over cu124 while nvidia-smi lists every card (#8473). Ask the OS before blaming hardware.
         CHAT_ONLY_REASON = "no_gpu"
         if torch_ok:
+            # Only "no_gpu" trains here (trains_on_cpu()): a GPU this PyTorch cannot use still gets its repair message.
+            _CPU_TRAINING_REASON = "no_gpu"
             _build_reason, _build_detail = _mismatch_verdict_for_this_host()
             if _build_reason is not None:
                 CHAT_ONLY_REASON, CHAT_ONLY_DETAIL = _build_reason, _build_detail
@@ -1674,6 +1957,11 @@ def _detect_hardware_locked() -> DeviceType:
                     "with UNSLOTH_FORCE_ROCM_TORCH=1.",
                     os.environ.get("CUDA_VISIBLE_DEVICES"),
                 )
+        elif _installed_without_torch():
+            # GGUF-only by request; the full install trains on the GPU, or on the CPU backend without one.
+            CHAT_ONLY_REASON = "no_torch"
+            _CPU_TRAINING_REASON = None if _a_gpu_build_would_train_here() else "no_torch"
+            _record_chat_only_hint("no_torch", None)
     print("Hardware detected: CPU training backend (no PyTorch/MLX GPU backend available)")
     return DEVICE
 
@@ -1741,15 +2029,13 @@ def _uncertainty_could_hide_the_frozen_mismatch(inventory: Dict[str, Any]) -> bo
     return bool(unanswered & CHAT_ONLY_MISMATCH_VENDORS)
 
 
+def trains_on_cpu(reason: Optional[str]) -> bool:
+    """Whether ``reason`` (from current_chat_only_verdict()) trains on the CPU backend; CHAT_ONLY stays True either way."""
+    return reason is not None and reason == _CPU_TRAINING_REASON
+
+
 def current_chat_only_verdict() -> tuple[Optional[str], Optional[str]]:
-    """``(reason, detail)``, re-derived when the physical inventory can still change it.
-
-    detect_hardware() runs once at startup, but the inventory it consulted refreshes on a 60 second TTL. An eGPU attached after launch, or a driver that finished restarting after the first probe, flips the answer while the frozen verdict keeps saying ``no_gpu``: /api/system would list the card and publish a mismatch while the sidebar and the Export and Video pages went on insisting no accelerator exists. The reverse is the same bug, a card that goes away leaving a mismatch nobody can act on.
-
-    Only the three inventory-sensitive verdicts are re-derived, plus the one detection_failed that is not really unmeasured: a torch that will not import was classified from its wheel on disk at startup, so the inventory is the only thing still missing. mlx_unavailable, intel_mac and a detection_failed with no importable torch and no readable wheel describe things a 60 second probe cannot change, and re-deriving those would fight detect_hardware() rather than follow it.
-
-    Never raises: a probe that cannot answer keeps the frozen verdict, as does an inventory whose uncertainty is about the vendor the frozen mismatch came from.
-    """
+    """Re-derives the inventory-sensitive verdicts, so a late eGPU or driver is seen; never raises."""
     reason, detail = CHAT_ONLY_REASON, CHAT_ONLY_DETAIL
     frozen_but_measurable = reason == "detection_failed" and TORCH_IMPORT_ERROR is not None
     if reason not in ("no_gpu", "torch_cpu_build", "torch_cuda_unavailable"):
@@ -1785,8 +2071,7 @@ def current_chat_only_verdict() -> tuple[Optional[str], Optional[str]]:
     return (reason, detail) if frozen_but_measurable else ("no_gpu", None)
 
 
-# A wheel label naming another vendor's accelerator: +cu128, +xpu. Matched on the local
-# part so a version like 2.9.0 can never look like one.
+# Matched on the local part so a plain version can never look like a label.
 _WHEEL_LABEL_OTHER_VENDOR_RE = re.compile(r"\+[a-z]*(?:cu\d|xpu)")
 
 
@@ -1804,25 +2089,20 @@ def _amd_permission_hint_for_mismatch(
     detail: Optional[str], vendors: "Optional[set[str]]" = None
 ) -> tuple[Optional[str], bool]:
     """``(node_hint, wheel_targets_amd)`` for a torch mismatch: the closed AMD device node sentence when it applies, and whether the wheel is a ROCm one it fully explains."""
-    # No reinstall changes group membership (#10466), so a closed node is not a mismatch.
-    # Recording AMD is necessary but not sufficient: a hybrid host on CUDA torch records
-    # both vendors, and there the verdict is about the NVIDIA card.
+    # No reinstall changes group membership (issue 10466), so a closed node is not a mismatch;
+    # recording AMD is necessary, not sufficient, as a hybrid CUDA host records both vendors.
     if vendors is None:
         vendors = {str(vendor).lower() for vendor in CHAT_ONLY_MISMATCH_VENDORS}
-    # Worth MENTIONING is about the hardware; REPLACES the reinstall advice is about the
-    # wheel, and only a ROCm one is repaired by opening a node. Conflating them was the bug.
+    # Hardware note, not reinstall advice: only a ROCm wheel is repaired by opening a node.
     _label = (detail or "").lower()
-    # Intent is the LAST resort: it outlives the wheel, so a venv that recorded ROCm and
-    # then had CUDA installed over it still answers yes. Label and live runtime describe
-    # what is installed NOW; a bare +cpu names no vendor, so intent still gets its say.
+    # Intent is the last resort: it outlives the wheel installed over it.
     wheel_targets_amd = (
         "rocm" in _label
         or "hip" in _label
         or _torch_reports_a_hip_runtime()
         or (
             not _WHEEL_LABEL_OTHER_VENDOR_RE.search(_label)
-            # An untagged CUDA build (conda, or local) names no vendor, so the regex
-            # clears it and stale intent would speak for a wheel that is not AMD's.
+            # An untagged CUDA build names no vendor, so stale intent must not speak for it.
             and not _torch_reports_another_vendors_runtime()
             and _expected_rocm_flavor_was_chosen()
         )
@@ -1836,8 +2116,7 @@ def _amd_permission_hint_for_mismatch(
                 amd_node_permission_hint,
             )
 
-            # Only when the closed set leaves the runtime no way in: an open sibling
-            # render node means ROCm had a complete path and failed anyway.
+            # An open sibling render node means ROCm had a path and failed anyway.
             if amd_closed_nodes_block_the_runtime():
                 node_hint = amd_node_permission_hint()
         except Exception:
@@ -1845,8 +2124,48 @@ def _amd_permission_hint_for_mismatch(
     return node_hint, wheel_targets_amd
 
 
+# install_python_stack.py's _MLX_MIN_PYTHON / _MLX_MIN_MACOS_MAJOR: the pinned MLX wheels need both.
+_MLX_MIN_PYTHON = (3, 10)
+_MLX_MIN_MACOS_MAJOR = 14
+
+
+def _mlx_wheel_blocker() -> Optional[str]:
+    """Mirrors install_python_stack._mlx_pins_are_installable, which skips MLX; an unreadable macOS reads as too old."""
+    try:
+        major = int(platform.mac_ver()[0].split(".", 1)[0])
+    except (ValueError, IndexError):
+        major = 0
+    if major < _MLX_MIN_MACOS_MAJOR:
+        return f"macOS {_MLX_MIN_MACOS_MAJOR} or later"
+    if sys.version_info < _MLX_MIN_PYTHON:
+        return f"Python {_MLX_MIN_PYTHON[0]}.{_MLX_MIN_PYTHON[1]} or later"
+    return None
+
+
+def _no_torch_mac_without_mlx_wheels() -> Optional[str]:
+    return _mlx_wheel_blocker() if is_apple_silicon() else None
+
+
+def _no_torch_amd_node_hint() -> Optional[str]:
+    """A --no-torch host whose trainable AMD cards sit behind closed or missing nodes, with no NVIDIA card to train instead: the full install would restart into torch_cuda_unavailable (#14067)."""
+    devices = _devices_that_can_establish_a_mismatch(
+        get_physical_gpu_inventory().get("devices") or []
+    )
+    vendors = {str(device.get("vendor")).lower() for device in devices}
+    # Only NVIDIA routes the installer elsewhere: install.sh's _intel_xpu_auto_gpu_id skips XPU when AMD is present.
+    if "amd" not in vendors or "nvidia" in vendors:
+        return None
+    from utils.hardware.amd import amd_closed_nodes_block_the_runtime, amd_node_permission_hint
+
+    return amd_node_permission_hint() if amd_closed_nodes_block_the_runtime() else None
+
+
 def chat_only_permission_hint(reason: Optional[str], detail: Optional[str]) -> Optional[str]:
-    """The closed-node sentence for /api/health, read from the last detection pass that recorded this verdict."""
+    """Why the fix this verdict points at cannot enable Train: a closed AMD node from the last detection pass, or a --no-torch Mac the MLX wheels skip. The Desktop offers the full install only when this is None."""
+    if reason == "no_torch":
+        blocker = _no_torch_mac_without_mlx_wheels()
+        if blocker:
+            return f"Training on this Mac needs MLX, which requires {blocker}."
     # Keyed on the reason only: the refreshed verdict can relabel the same wheel.
     stored = _CHAT_ONLY_HINT
     return stored[1] if stored is not None and stored[0] == reason else None
@@ -1856,12 +2175,19 @@ def _record_chat_only_hint(reason: Optional[str], detail: Optional[str]) -> None
     """Detection-time only: the probe stats nodes and resolves group names, which /api/health (async) must not."""
     global _CHAT_ONLY_HINT
     hint = None
-    if reason == "torch_cuda_unavailable":
+    if reason == "no_torch":
+        try:
+            hint = _no_torch_amd_node_hint()
+        except Exception as exc:
+            logger.debug("AMD device node hint for no_torch failed: %s", exc)
+    elif reason == "torch_cuda_unavailable":
         try:
             node_hint, wheel_targets_amd = _amd_permission_hint_for_mismatch(detail)
             hint = node_hint if wheel_targets_amd else None
         except Exception as exc:
             logger.debug("AMD device node hint failed: %s", exc)
+    if reason in ("torch_cpu_build", "torch_cuda_unavailable"):
+        hint = _TORCH_IMPORT_BLOCK_HINT or hint
     _CHAT_ONLY_HINT = (reason, hint)
 
 
@@ -1873,10 +2199,12 @@ def _gpu_present_but_unusable_message(
     reason, detail = verdict if verdict is not None else current_chat_only_verdict()
     if reason not in ("torch_cpu_build", "torch_cuda_unavailable"):
         return None
+    blocked_hint = _TORCH_IMPORT_BLOCK_HINT
+    if blocked_hint:
+        return f"This host has a GPU, but {feature} cannot use it. {blocked_hint}"
     installed = f" (installed {detail})" if detail else ""
     node_hint, wheel_targets_amd = _amd_permission_hint_for_mismatch(detail)
-    # Replaces the reinstall advice only for a ROCm wheel, which the closed node fully
-    # explains. A CPU-only or other-vendor wheel needs BOTH repairs and is given both.
+    # ROCm wheels get the node hint alone; CPU-only or other-vendor wheels get both repairs.
     if node_hint and reason == "torch_cuda_unavailable" and wheel_targets_amd:
         return f"This host has a GPU, but {feature} cannot use it. {node_hint}"
     # Both routes, always. The repair row exists only in the desktop app and only for a backend it manages, so a browser-hosted Studio, or a desktop attached to a server someone started from a terminal, was being sent to a control that is not on the page.
@@ -1895,31 +2223,31 @@ def _gpu_present_but_unusable_message(
         f"{feature} cannot use it. This is usually a driver or runtime mismatch; reinstalling "
         f"a matching PyTorch build fixes it. Use Repair installation in Settings in the "
         f"desktop app, or re-run the Unsloth installer." + (f" {node_hint}" if node_hint else "")
-        # Appended, not substituted: the wheel is still the repair, but the node is
-        # still closed and the matching ROCm build will need it.
+        # Appended, not substituted: the wheel is still the repair; the node stays closed and ROCm needs it.
     )
 
 
 def export_capability() -> dict:
-    """Whether model export can run here, with a torch-aware reason when it cannot. Export runs through Unsloth, which hard-requires an accelerator (it calls ``torch.cuda`` at import and has no CPU path), so it is supported iff ``get_device() in {CUDA, XPU, MLX}``. The reason distinguishes a --no-torch install from a bare-CPU host. Safe to call without torch. Returns {export_supported, export_unsupported_reason, export_unsupported_message, torchao_export_supported}; the last is False where the installed torchao is below 0.15 (transformers refuses it) or, on Windows ROCm, not loadable; the portable FP8/INT8 formats are then hidden."""
+    """Whether model export can run here, with a torch-aware reason when it cannot. Export runs through Unsloth, which hard-requires an accelerator (it calls ``torch.cuda`` at import and has no CPU path), so it is supported iff ``get_device() in {CUDA, XPU, MLX}``. The reason distinguishes a --no-torch install from a bare-CPU host. Safe to call without torch. Returns {export_supported, export_unsupported_reason, export_unsupported_message, torchao_export_supported, adapter_export_supported}; adapter_export_supported is also True where training runs on the CPU backend; torchao_export_supported is False where the installed torchao is below 0.15 (transformers refuses it) or, on Windows ROCm, not loadable; the portable FP8/INT8 formats are then hidden."""
     device = get_device()
     # get_device() ran detect_hardware(), so IS_ROCM (hip field OR "rocm" tag) is settled.
     _windows_rocm = sys.platform == "win32" and IS_ROCM
     try:
-        # Metadata only: a torchao below 0.15 (older torch <= 2.8 installs) hides the formats
-        # everywhere, since transformers' TorchAoConfig refuses it.
+        # Metadata only: torchao < 0.15 hides the formats everywhere; TorchAoConfig refuses it.
         from core._torchao_stub import torchao_export_loadable
         torchao_export_supported = torchao_export_loadable()
     except Exception:
         torchao_export_supported = not _windows_rocm
-    if device in (DeviceType.CUDA, DeviceType.XPU, DeviceType.MLX):
+    if device in (DeviceType.CUDA, DeviceType.XPU, DeviceType.MLX) and not mlx_serves_chat_only():
         return {
             "export_supported": True,
             "export_unsupported_reason": None,
             "export_unsupported_message": None,
             "torchao_export_supported": torchao_export_supported,
+            "adapter_export_supported": True,
         }
     verdict = current_chat_only_verdict()
+    adapter_export_supported = False
     # No accelerator: name the blocker. Detection failure first, since the branches below all describe a measured host, so a broken probe would tell a GPU box to install PyTorch.
     if verdict[0] == "detection_failed":
         reason = "detection_failed"
@@ -1927,10 +2255,20 @@ def export_capability() -> dict:
             "Hardware detection failed on this host, so export is disabled. The server log records "
             "the underlying error; restart Unsloth Studio to retry detection."
         )
+    elif verdict[0] == "no_torch" and trains_on_cpu("no_torch"):
+        # The full install would train here on CPU only, so it does not bring export either.
+        reason = "no_accelerator"
+        message = (
+            "Export requires an NVIDIA, AMD, or Intel GPU, or Apple Silicon (MLX). No supported "
+            "accelerator was found on this host."
+        )
     elif verdict[0] == "no_torch":
         reason = "no_torch"
+        blocker = _no_torch_mac_without_mlx_wheels()
         message = (
-            "This install was set up without the training stack (--no-torch), so export is "
+            f"Export on this Mac needs MLX, which requires {blocker}."
+            if blocker
+            else "This install was set up without the training stack (--no-torch), so export is "
             "disabled. Reinstall Unsloth Studio without --no-torch to enable export."
         )
     elif is_apple_silicon():
@@ -1938,6 +2276,12 @@ def export_capability() -> dict:
         message = (
             "Export on Apple Silicon requires the MLX stack, which is unavailable or too old. Run "
             "`unsloth studio update` to restore MLX and enable export."
+        )
+    elif platform.system() == "Darwin" and _running_under_rosetta():
+        reason = "rosetta"
+        message = (
+            "Unsloth is running under Rosetta (x86_64 Python), so export is disabled. Re-run the installer from a "
+            "native arm64 terminal to enable export."
         )
     elif _gpu_present_but_unusable_message("export", verdict) is not None:
         # BEFORE _has_torch(), which reports an unimportable wheel as absent while re-running the seconds-long import that already failed.
@@ -1948,6 +2292,15 @@ def export_capability() -> dict:
         message = (
             "PyTorch is not installed. Model export requires PyTorch with a supported accelerator "
             "(NVIDIA, AMD, or Intel GPU) or Apple Silicon (MLX). Install PyTorch to enable export."
+        )
+    elif trains_on_cpu(verdict[0]):
+        # The CPU backend writes LoRA adapters (safetensors, GGUF LoRA); merging and quantizing need an accelerator.
+        reason = "no_accelerator"
+        adapter_export_supported = True
+        message = (
+            "No GPU was found, so only LoRA adapters export on this host: LoRA Only, or GGUF with the LoRA "
+            "adapter target for llama.cpp. Merged and full-model GGUF exports need an NVIDIA, AMD, or Intel GPU, "
+            "or Apple Silicon (MLX)."
         )
     else:
         reason = "no_accelerator"
@@ -1961,6 +2314,7 @@ def export_capability() -> dict:
         "export_unsupported_reason": reason,
         "export_unsupported_message": message,
         "torchao_export_supported": torchao_export_supported,
+        "adapter_export_supported": adapter_export_supported,
     }
 
 
@@ -1972,6 +2326,12 @@ def _video_cpu_opt_in() -> bool:
     except Exception as exc:  # noqa: BLE001 -- the gate must answer even when the settings store cannot
         logger.debug("video_capability: CPU opt-in unreadable (%s); treating it as off", exc)
         return False
+
+
+_VIDEO_NO_TORCH_INSTALL_MESSAGE = (
+    "This install was set up without PyTorch (--no-torch), so video generation is disabled. "
+    "Reinstall Unsloth Studio without --no-torch to enable it."
+)
 
 
 def video_capability() -> dict:
@@ -2025,7 +2385,9 @@ def _video_capability_verdict() -> dict:
         elif not _has_torch():
             reason = "pytorch_not_installed"
             message = (
-                "PyTorch is not installed. Video generation on Apple Silicon requires PyTorch "
+                _VIDEO_NO_TORCH_INSTALL_MESSAGE
+                if _installed_without_torch()
+                else "PyTorch is not installed. Video generation on Apple Silicon requires PyTorch "
                 "with Metal (MPS) support. Install PyTorch to enable video generation."
             )
         else:
@@ -2034,6 +2396,12 @@ def _video_capability_verdict() -> dict:
                 "This PyTorch build exposes no Metal (MPS) device, so the video pipelines have "
                 "nowhere to run. Reinstall PyTorch with MPS support to enable video generation."
             )
+    elif platform.system() == "Darwin" and _running_under_rosetta():
+        reason = "rosetta"
+        message = (
+            "Unsloth is running under Rosetta (x86_64 Python), which has no Metal (MPS) device for the "
+            "video pipelines. Re-run the installer from a native arm64 terminal to enable video generation."
+        )
     elif platform.system() == "Darwin":
         # Ahead of the torch/GPU branches below: neither installing torch nor adding a GPU enables video on an Intel Mac, so it must not be told to try either.
         reason = "macos_unsupported"
@@ -2045,11 +2413,20 @@ def _video_capability_verdict() -> dict:
         reason = verdict[0]
         message = _gpu_present_but_unusable_message("video generation", verdict)
     elif not _has_torch():
+        # Reason kept for every no-torch host: "no_accelerator" would let the CPU opt-in admit a host without torch.
         reason = "pytorch_not_installed"
-        message = (
-            "PyTorch is not installed. Video generation requires PyTorch with an NVIDIA, AMD or "
-            "Intel GPU. Install PyTorch to enable video generation."
-        )
+        if verdict[0] == "no_torch" and trains_on_cpu("no_torch"):
+            message = (
+                "Video generation requires an NVIDIA, AMD or Intel GPU. No supported accelerator "
+                "was found on this host."
+            )
+        elif _installed_without_torch():
+            message = _VIDEO_NO_TORCH_INSTALL_MESSAGE
+        else:
+            message = (
+                "PyTorch is not installed. Video generation requires PyTorch with an NVIDIA, AMD or "
+                "Intel GPU. Install PyTorch to enable video generation."
+            )
     else:
         reason = "no_accelerator"
         message = (
@@ -2065,9 +2442,30 @@ def _video_capability_verdict() -> dict:
     }
 
 
+_COLLECT_LOCK = threading.RLock()
+_COLLECT_WAIT_S = 5.0
+
+
+def _collect_garbage() -> None:
+    """One full collection. CPython skips the call while another thread collects, and what this thread just let go of
+    then stayed: such a call waits and runs its own. Bounded, as that collection may run finalizers that need a lock
+    this thread holds."""
+    locked = _COLLECT_LOCK.acquire(timeout = _COLLECT_WAIT_S)
+    try:
+        for _ in range(400):
+            before = gc.get_stats()[2]["collections"]
+            gc.collect()
+            if gc.get_stats()[2]["collections"] != before:
+                return
+            time.sleep(0.005)
+    finally:
+        if locked:
+            _COLLECT_LOCK.release()
+
+
 def clear_gpu_cache():
     """Clear GPU memory cache for the current device. Safe on any platform: no-ops gracefully."""
-    gc.collect()
+    _collect_garbage()
 
     device = get_device()
 
@@ -2078,7 +2476,13 @@ def clear_gpu_cache():
         if torch.cuda.is_available() and any(
             torch.cuda.memory_reserved(i) for i in range(torch.cuda.device_count())
         ):
-            torch.cuda.synchronize()
+            # An unload beside another backend's render: a device sync must not land inside its graph recording.
+            sync = torch.cuda.synchronize
+            try:
+                from core.inference.diffusion_cuda_graph import synchronize_outside_capture as sync
+            except Exception:  # noqa: BLE001 - no Studio diffusion backend here: a plain sync
+                pass
+            sync()
         # Both are no-ops without an allocator and neither creates a context.
         torch.cuda.empty_cache()
         torch.cuda.ipc_collect()
@@ -2104,8 +2508,11 @@ def _clear_mps_cache() -> None:
     """Return torch's MPS reservations to the shared pool: Apple Silicon also runs torch MPS, whose caching allocator keeps freed buffers reserved, and those bytes read as used system memory, so the next load budgets against a pool that looks smaller than it is."""
     try:
         import torch
+
         empty_cache = getattr(getattr(torch, "mps", None), "empty_cache", None)
-        if callable(empty_cache):
+        mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
+        # Without a usable Metal device (a macOS VM's paravirtual GPU) empty_cache segfaults rather than raising.
+        if callable(empty_cache) and mps_backend is not None and mps_backend.is_available():
             empty_cache()
     except Exception as e:
         logger.debug("Failed to clear MPS cache: %s", e)
@@ -2161,6 +2568,8 @@ def _cuda_cards_identical(gpu_ids: Optional[list[int]] = None) -> Optional[bool]
         return None
     from . import gpu_query
 
+    if gpu_ids is not None and _cuda_instance_ids_active():
+        return None
     count = get_physical_gpu_count()
     wanted = list(range(count)) if gpu_ids is None else list(gpu_ids)
     # Hardware re-detection (a swapped card) bumps the static generation.
@@ -2194,10 +2603,7 @@ def _cuda_cards_identical(gpu_ids: Optional[list[int]] = None) -> Optional[bool]
 
 
 def _nvidia_mig_gpu_indices_or_none() -> Optional[set[int]]:
-    """Physical indices of NVIDIA cards with MIG instances or MIG mode on (an instance-less one has no
-    CUDA device, so its row is no ordinal either), or None when discovery is unknown (a listing failed or
-    came back empty, unlike a confirmed set with no MIG card). Shares nvidia's caches, so a failed
-    listing backs off instead of re-running nvidia-smi per call."""
+    """MIG-on NVIDIA indices, or None if unknown. Shares nvidia's caches so failures back off."""
     try:
         from . import nvidia
 
@@ -2208,6 +2614,33 @@ def _nvidia_mig_gpu_indices_or_none() -> Optional[set[int]]:
         return None if mode is None else instances | mode
     except Exception:
         return None
+
+
+def _cuda_instance_ids_active() -> bool:
+    """Whether GPU ids are R570+ MIG CUDA instance ordinals, which nvidia-smi rows (physical cards) never key."""
+    try:
+        return _get_parent_visible_gpu_spec().get("index_kind") == "cuda_device"
+    except Exception:
+        return False
+
+
+def _cuda_instance_free_total_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
+    """(free, total) MiB from the ordinal's own MIG slice, else (None, None); never raises."""
+    try:
+        from . import mig
+
+        rows = mig.visible_devices(fresh = True)
+        if rows is None or not 0 <= int(ordinal) < len(rows):
+            return None, None
+        row = rows[int(ordinal)]
+        total = int(row.get("memory_total_mib") or 0)
+        free = int(row.get("memory_free_mib") or 0)
+        # A failed refresh keeps identities with zero memory: unknown, not a full card.
+        if total <= 0:
+            return None, None
+        return min(max(free, 0), total), total
+    except Exception:
+        return None, None
 
 
 _cuda_ordinal_rows_cache: Dict[tuple, tuple[Optional[list[int]], float]] = {}
@@ -2250,8 +2683,7 @@ def _smi_rows_for_cuda_ordinals(parent_ids: list[int]) -> Optional[Dict[str, Any
     result = _smi_query(
         "get_visible_gpu_utilization", sorted(rows), parent_cuda_visible_devices = None
     )
-    # nvidia-smi rows show a MIG card's whole memory, not its slice: with a MIG card among the rows,
-    # or MIG discovery failing, keep the slice-aware torch telemetry instead.
+    # MIG card in rows or failed MIG discovery: nvidia-smi memory is whole-card, so use torch.
     mig = _nvidia_mig_gpu_indices_or_none()
     if mig is None or mig & set(rows):
         return None
@@ -2311,10 +2743,61 @@ def _amd_smi_ids_for_hip_ids(hip_ids: Optional[list[int]]) -> Optional[list[int]
     return [hip_to_smi[hip_id] for hip_id in hip_ids]
 
 
+_rocm_amd_smi_count_lock = threading.Lock()
+_rocm_amd_smi_count_cache: Optional[tuple[float, Optional[int], Optional[int], Optional[tuple]]] = (
+    None
+)
+
+
+def _rocm_amd_smi_physical_count() -> Optional[int]:
+    """Share the count across polls and retry failures on the HIP ID map's TTL."""
+    global _rocm_amd_smi_count_cache
+    from . import amd
+
+    static_gen = amd._static_generation()
+    topology = _linux_amd_pci_topology()
+    with _rocm_amd_smi_count_lock:
+        cached = _rocm_amd_smi_count_cache
+        if (
+            cached is None
+            or cached[2] != static_gen
+            or (topology is not None and cached[3] != topology)
+            or (cached[1] is None and time.monotonic() - cached[0] >= amd._HIP_ID_MAP_NONE_TTL_S)
+        ):
+            cached = _rocm_amd_smi_count_cache = (
+                time.monotonic(),
+                amd.get_physical_gpu_count(),
+                static_gen,
+                topology,
+            )
+    return cached[1]
+
+
+def _rocm_unmasked_inventory_mismatch(*, check_sysfs: bool = False) -> bool:
+    if not IS_ROCM or _rocm_visibility_mask_active():
+        return False
+    runtime_count = _torch_get_physical_gpu_count()
+    if runtime_count is None:
+        return False
+    if check_sysfs:
+        # DRM sysfs can still include cards filtered out of both HIP and amd-smi.
+        topology = _linux_amd_pci_topology()
+        if topology is not None and len(topology) > runtime_count:
+            return True
+    physical_count = _rocm_amd_smi_physical_count()
+    if physical_count is None and platform.system() == "Linux":
+        pci_ids = _rocm_kfd_gpu_pci_ids()
+        if pci_ids:
+            physical_count = len(pci_ids)
+    return physical_count is not None and runtime_count != physical_count
+
+
 def _smi_visible_utilization(parent_visible_spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """SMI visible-GPU utilization keyed by the parent's ids. amd-smi filters by its own gpu ids, not HIP's, so translate when the mapping is readable."""
     ids = parent_visible_spec["numeric_ids"]
     smi_ids = _amd_smi_ids_for_hip_ids(ids) if IS_ROCM and ids else None
+    if IS_ROCM and ids and smi_ids is None and _rocm_unmasked_inventory_mismatch():
+        return None
     result = _smi_query(
         "get_visible_gpu_utilization",
         ids if smi_ids is None else smi_ids,
@@ -2334,7 +2817,7 @@ def _free_in_torch_scope(total_bytes: int, used_gb: float) -> int:
 
 
 def _mlx_device_info(mx: Any) -> Dict[str, Any]:
-    """Metal device properties across the MLX rename: mx.device_info() is current, mlx below 0.30 has only mx.metal.device_info(), and the stack gate accepts mlx >= 0.22.0, so reading just the new name leaves the working set cap silently unapplied."""
+    """mlx below 0.30.4 has only mx.metal.device_info(), and the gate accepts mlx >= 0.22.0."""
     for probe in (
         getattr(mx, "device_info", None),
         getattr(getattr(mx, "metal", None), "device_info", None),
@@ -2347,23 +2830,54 @@ def _mlx_device_info(mx: Any) -> Dict[str, Any]:
     return {}
 
 
-def _metal_recommended_working_set_bytes() -> int:
-    """Metal's recommendedMaxWorkingSetSize, or 0. MLX first; torch.mps (2.5+) covers macOS 13, which has no MLX wheel."""
+def _metal_recommended_working_set_bytes(*, allow_import: bool = True) -> int:
+    """Metal's recommendedMaxWorkingSetSize, or 0: MLX, then torch.mps (2.5+, macOS 13 has no MLX wheel), then Metal.framework.
+    ``allow_import=False`` (polled paths) skips importing MLX or torch, since a broken MLX import can park."""
     try:
-        import mlx.core as mx
-        if mx.metal.is_available():
+        if allow_import:
+            import mlx.core as mx
+        else:
+            mx = sys.modules.get("mlx.core")
+        if mx is not None and mx.metal.is_available():
             rec = int(_mlx_device_info(mx).get("max_recommended_working_set_size") or 0)
             if rec > 0:
                 return rec
     except Exception:
         pass
     try:
-        import torch
-        if torch.backends.mps.is_available():
+        if allow_import:
+            import torch
+        else:
+            torch = sys.modules.get("torch")
+        if torch is not None and torch.backends.mps.is_available():
             return max(0, int(torch.mps.recommended_max_memory()))
     except Exception:
         pass
-    return 0
+    return _metal_framework_working_set_bytes()
+
+
+@functools.lru_cache(maxsize = 1)
+def _metal_framework_working_set_bytes() -> int:
+    """The same reading from Metal.framework, for a GGUF-only install with neither MLX nor torch."""
+    rec = 0
+    if sys.platform == "darwin":
+        try:
+            import ctypes
+
+            metal = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal")
+            objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+            metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
+            objc.sel_registerName.restype = ctypes.c_void_p
+            objc.sel_registerName.argtypes = [ctypes.c_char_p]
+            send = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p, ctypes.c_void_p)(
+                ("objc_msgSend", objc)
+            )
+            device = metal.MTLCreateSystemDefaultDevice()
+            if device:
+                rec = int(send(device, objc.sel_registerName(b"recommendedMaxWorkingSetSize")))
+        except Exception as e:
+            logger.debug("Metal.framework working set read failed: %s", e)
+    return rec
 
 
 def _apple_unified_free_bytes(available_bytes: int, device_info: Any) -> int:
@@ -2393,6 +2907,15 @@ def _context_free_cuda_memory_info(
             return None
         return _free_in_torch_scope(total_bytes, used_bytes / (1024**3))
 
+    if not IS_ROCM and parent_visible_spec.get("index_kind") == "cuda_device":
+        free_mib, total_mib = _cuda_instance_free_total_mib(idx)
+        if free_mib is None or total_mib is None:
+            return None
+        # 10%: nvidia-smi totals include the driver-reserved framebuffer torch excludes (#18732).
+        if abs(total_mib * 1024**2 - total_bytes) > max(total_bytes // 10, 1024 * 1024**2):
+            return None
+        return _free_in_torch_scope(total_bytes, (total_mib - free_mib) / 1024)
+
     # Prefer the vendor CLI: both nvidia-smi and amd-smi run out of process, so querying an idle backend leaves no context resident here.
     visible_ids = parent_visible_spec["numeric_ids"]
     if IS_ROCM:
@@ -2415,7 +2938,8 @@ def _context_free_cuda_memory_info(
             if used_gb is None or driver_total_gb is None:
                 break
             driver_total_bytes = round(driver_total_gb * (1024**3))
-            total_tolerance = max(total_bytes // 100, 16 * 1024**2)
+            # 10%: nvidia-smi totals include the driver-reserved framebuffer torch excludes (#18732); partitions differ by GiBs.
+            total_tolerance = max(total_bytes // 10, 1024 * 1024**2)
             if abs(driver_total_bytes - total_bytes) > total_tolerance:
                 logger.debug("Skipping whole-GPU VRAM telemetry for a partitioned GPU device")
                 break
@@ -2644,8 +3168,8 @@ def get_gpu_summary() -> Dict[str, Any]:
 
 
 def get_package_versions() -> Dict[str, Optional[str]]:
-    """Installed versions of unsloth / torch / transformers / cuda via importlib.metadata, no subprocess; missing packages yield None."""
-    packages = ("unsloth", "torch", "transformers")
+    """Installed versions of unsloth / torch / transformers / mlx and torch's GPU runtimes, no subprocess; missing packages yield None."""
+    packages = ("unsloth", "torch", "transformers", "mlx")
     versions: Dict[str, Optional[str]] = {}
 
     for name in packages:
@@ -2654,7 +3178,6 @@ def get_package_versions() -> Dict[str, Optional[str]]:
         except PackageNotFoundError:
             versions[name] = None
 
-    # GPU runtime versions bundled with torch (CUDA, ROCm/HIP, Intel XPU).
     try:
         import torch
 
@@ -2677,11 +3200,7 @@ def get_package_versions() -> Dict[str, Optional[str]]:
 
 
 def _torch_get_device_module():
-    """Return the appropriate torch device module (cuda or xpu) and its name.
-
-    No torch at all answers ``(None, None)`` like an unsupported device: raising took the
-    exception out through /api/system on a host whose vendor CLI HAD found GPUs.
-    """
+    """No torch returns (None, None) rather than raising, which would take /api/system down with it."""
     device = get_device()
     try:
         import torch
@@ -2708,16 +3227,31 @@ def _torch_get_physical_gpu_count() -> Optional[int]:
 
 def rocm_windows_free_is_untrusted() -> bool:
     """Whether ``mem_get_info``'s FREE half must be treated as an over-report. AMD documents it: on Windows the free memory only accounts for this process's allocations, because WDDM virtualises video memory, so a fresh process sees free at or near total whatever else is resident (ROCm/librocdxg#57 measured 24410 of 24560 MiB free on a filled card; ROCm/TheRock#3724 is the same symptom). Near ``total``, not equal, so callers cap rather than test a sentinel. The TOTAL half is fine, and WSL is deliberately left alone: sys.platform is "linux" there and free tracks physical residency."""
-    return sys.platform == "win32" and IS_ROCM
+    if sys.platform != "win32":
+        return False
+    if IS_ROCM:
+        return True
+    # A spawned child that never ran detect_hardware() (the diffusion trainer) keeps IS_ROCM False: until detection
+    # has answered, the torch build already imported here decides. Never imports torch.
+    if DEVICE is not None:
+        return False
+    mod = sys.modules.get("torch")
+    return mod is not None and bool(
+        getattr(getattr(mod, "version", None), "hip", None)
+        or "rocm" in str(getattr(mod, "__version__", "")).lower()
+    )
 
 
 def trusted_mem_get_info(device: Any = None, *, module: Any = None) -> tuple[int, int]:
-    """``mem_get_info`` with the Windows ROCm free over-report capped (#8403). Guards that budget against free VRAM cannot be handed a figure saying the whole card is free while a model is resident: on WDDM the overflow does not raise, the driver satisfies it from host RAM, and the process grows past the card. Free is capped at what this process's torch allocator has NOT reserved, a true upper bound but still blind to other processes, so a ceiling rather than a measurement. Off Windows ROCm the driver's own numbers pass through untouched. ``module`` defaults to torch.cuda; exceptions propagate."""
+    """``mem_get_info`` with ROCm's free over-report capped. Linux: at the kernel DRM figure, which also counts Vulkan users and the desktop that hipMemGetInfo misses. Windows (#8403): WDDM overflows into host RAM instead of raising, so free is capped at what torch has not reserved, an upper bound blind to other processes. ``module`` defaults to torch.cuda; exceptions propagate."""
     import torch
 
     mod = module if module is not None else torch.cuda
     free_bytes, total_bytes = mod.mem_get_info() if device is None else mod.mem_get_info(device)
     free_bytes, total_bytes = int(free_bytes), int(total_bytes)
+    kernel_free_mib = rocm_linux_kernel_free_mib(device, module = mod, total_bytes = total_bytes)
+    if kernel_free_mib is not None:
+        free_bytes = min(free_bytes, kernel_free_mib * 1024 * 1024)
     if not rocm_windows_free_is_untrusted():
         return free_bytes, total_bytes
     try:
@@ -2751,7 +3285,24 @@ def _hip_runtime_version() -> Optional[tuple[int, int]]:
 
 
 # APU architectures that are unified memory but sit outside the shared classifier's positive set, which names anything else from hipDeviceProp_t::integrated. clr never assigned deviceProps.integrated before rocm-6.2.0 and the legacy R0000 property ABI still does not, while paldevice.cpp inflates globalMemSize_ off settings().apuSystem_ in both cases -- harmless for the cap and the total, wrong for a NUMERATOR. gfx1103 Phoenix / Hawk Point never shipped as a discrete board, so naming it here can only upgrade a part whose props.total_memory really does span host memory.
-_ROCM_UNNAMED_APU_ARCHES = frozenset({"gfx1103"})
+# The rest of LLVM's AMDGPUUsage processor table rows typed APU are named here on the same footing (none ever shipped as a
+# discrete board): gfx1153 Krackan Point 2 (Windows-supported), gfx1033 Van Gogh, gfx1035 Rembrandt, gfx1036 Raphael /
+# Granite Ridge iGPU, gfx1013 Cyan Skillfish, gfx90c / gfx902 / gfx909 Renoir / Raven, gfx801 / gfx810 Carrizo / Stoney.
+_ROCM_UNNAMED_APU_ARCHES = frozenset(
+    {
+        "gfx801",
+        "gfx810",
+        "gfx902",
+        "gfx909",
+        "gfx90c",
+        "gfx1013",
+        "gfx1033",
+        "gfx1035",
+        "gfx1036",
+        "gfx1103",
+        "gfx1153",
+    }
+)
 
 
 def _rocm_props_unified_status(props: Any) -> Optional[bool]:
@@ -2790,19 +3341,7 @@ def _rocm_props_total_is_carve_out(props: Any) -> bool:
 
 
 def _cuda_props_are_integrated(props: Any, backend: Optional[str] = "cuda") -> bool:
-    """Whether ``props`` describes an integrated CUDA part whose VRAM is system RAM.
-
-    Jetson and DGX Spark class parts set ``cudaDeviceProp::integrated`` (torch's
-    ``is_integrated``, ``integrated`` on older wheels).
-
-    ROCm and XPU are excluded BY NAME, not by trusting the field to be absent: HIP reuses
-    this namespace and left that field unassigned before 6.2, so reading it would call a
-    discrete card integrated on exactly the runtimes ``_HIP_INTEGRATED_FLAG_MIN``
-    distrusts (``_rocm_props_unified_status`` is the classifier for that hardware), and a
-    same-named field on a future Intel wheel must not start rewriting an iGPU's capacity.
-    ``torch.version.hip`` as well as ``IS_ROCM`` because that global is published by
-    detection, and this inventory is reachable from inside detection.
-    """
+    """ROCm and XPU are excluded by name: HIP left the integrated field unassigned before 6.2."""
     if IS_ROCM or backend != "cuda":
         return False
     try:
@@ -2815,10 +3354,42 @@ def _cuda_props_are_integrated(props: Any, backend: Optional[str] = "cuda") -> b
 
 
 def _torch_get_device_inventory(device_indices: list[int]) -> list[Dict[str, Any]]:
-    """Per-GPU name and total VRAM only, without creating a driver context: get_device_properties is answered from the driver's device list, while mem_get_info attaches a primary context worth ~612 MiB the process never gives back, and a telemetry poll must not be what pins that, so callers wanting live occupancy go to _torch_get_per_device_info instead. props.total_memory equals mem_get_info's total everywhere except a ROCm APU (see _rocm_props_total_is_carve_out), and used_gb is always None ("telemetry unavailable")."""
+    """Per-GPU name and total VRAM only, without creating a driver context: NVIDIA from the driver API (nvidia.cuda_device_info_or_torch), ROCm / XPU from get_device_properties, while mem_get_info attaches a primary context worth ~612 MiB the process never gives back, and a telemetry poll must not be what pins that, so callers wanting live occupancy go to _torch_get_per_device_info instead. props.total_memory equals mem_get_info's total everywhere except a ROCm APU (see _rocm_props_total_is_carve_out), and used_gb is always None ("telemetry unavailable")."""
     mod, backend = _torch_get_device_module()
     if mod is None:
         return []
+
+    torch_mod = sys.modules.get("torch")
+    if (
+        backend == "cuda"
+        and mod is getattr(torch_mod, "cuda", None)
+        and not IS_ROCM
+        and not getattr(getattr(torch_mod, "version", None), "hip", None)
+    ):
+        from utils.hardware import nvidia
+
+        info = nvidia.cuda_device_info_or_torch(torch_mod)
+        nvidia_devices = []
+        for ordinal, phys_idx in enumerate(device_indices):
+            device = info[ordinal] if info is not None and ordinal < len(info) else None
+            if device is None:
+                logger.debug("driver inventory probe got no answer for ordinal %d", ordinal)
+                continue
+            nvidia_devices.append(
+                {
+                    "index": phys_idx,
+                    "visible_ordinal": ordinal,
+                    "name": device[3],
+                    "total_gb": round(device[2] / (1024**3), 2),
+                    "used_gb": None,
+                    "shared_memory": False,
+                    "shared_memory_host_backed_gb": None,
+                    "_rocm_known_unified": False,
+                    "_rocm_gfx": "",
+                    "_cuda_integrated": bool(device[1]),
+                }
+            )
+        return nvidia_devices
 
     devices = []
     for ordinal, phys_idx in enumerate(device_indices):
@@ -2875,7 +3446,7 @@ def _torch_get_device_inventory(device_indices: list[int]) -> list[Dict[str, Any
 
 
 def _torch_get_per_device_info(device_indices: list[int]) -> list[Dict[str, Any]]:
-    """Per-GPU name, total VRAM and used VRAM from torch. Creates a driver context on CUDA/HIP, so call it only when live occupancy is consumed. ``used_gb`` is None on Windows ROCm when the driver reports free == total: that 0 means unknown, not empty, and this is the DISPLAY path, where unknown is right and a pessimistic ceiling is not."""
+    """Per-GPU name, total VRAM and used VRAM from torch. Creates a driver context on HIP, so call it only when occupancy is used. ``used_gb`` is None on Windows ROCm when free == total: that 0 is unknown, not idle."""
     mod, _ = _torch_get_device_module()
     if mod is None:
         return []
@@ -2883,6 +3454,13 @@ def _torch_get_per_device_info(device_indices: list[int]) -> list[Dict[str, Any]
     device = get_device()
     # free==total is a Windows-ROCm-only quirk.
     _win_rocm = rocm_windows_free_is_untrusted()
+    cuda_memory: dict[int, tuple[int, int]] = {}
+    if device == DeviceType.CUDA and not IS_ROCM and hasattr(mod, "mem_get_info"):
+        try:
+            from . import nvidia
+            cuda_memory = nvidia.cuda_memory_by_ordinal(int(mod.device_count()))
+        except Exception as e:
+            logger.debug("CUDA memory child failed: %s", e)
     devices = []
     for ordinal, phys_idx in enumerate(device_indices):
         try:
@@ -2893,7 +3471,7 @@ def _torch_get_per_device_info(device_indices: list[int]) -> list[Dict[str, Any]
             # Prefer mem_get_info (system-wide) so auto-select sees other consumers.
             if hasattr(mod, "mem_get_info"):
                 try:
-                    free_bytes, total_bytes = mod.mem_get_info(ordinal)
+                    free_bytes, total_bytes = cuda_memory.get(ordinal) or mod.mem_get_info(ordinal)
                     used_bytes = total_bytes - free_bytes
                 except Exception as e:
                     if device != DeviceType.XPU:
@@ -2982,8 +3560,7 @@ def _xpu_hierarchy_is_composite() -> bool:
     return hierarchy == "" and _intel_xpu_single_tile_host()
 
 
-# The prefix C stoul(entry, nullptr, 0) consumes: sign, then hex, binary (C23 strtoul, which current
-# compute-runtime builds link), octal or decimal ("08" -> 0, "+1abc" -> 1, "0b10" -> 2).
+# Mirrors C stoul base 0: sign, then hex, binary (C23), octal or decimal; "08" reads as 0.
 _ZE_MASK_ROOT_RE = re.compile(
     r"([+-]?)(?:0[xX]([0-9a-fA-F]+)|0[bB]([01]+)|(0[0-7]*)|([1-9][0-9]*))"
 )
@@ -3051,8 +3628,33 @@ def _smi_query(func_name: str, *args, **kwargs) -> Optional[Dict[str, Any]]:
     return None
 
 
+_APPLE_GPU_STATS_TTL_S = 1.5
+_apple_gpu_stats_lock = threading.Lock()
+_apple_gpu_stats_cache: Optional[tuple[float, Dict[str, Any]]] = None
+
+
 def _read_apple_gpu_stats() -> Dict[str, Any]:
-    """macOS IORegistry AGX live stats (utilization_pct, and vram_used_bytes when reported; system-wide), or {} on failure. No sudo needed."""
+    """macOS IORegistry AGX live stats (utilization_pct, and vram_used_bytes when reported; system-wide), or {} on failure. No sudo needed. Display reads reuse one up to 1.5 s old (a refresh asks twice); fit and placement read fresh."""
+    global _apple_gpu_stats_cache
+    try:
+        from utils.hardware import gpu_query
+        serve_cached = gpu_query.display_cache_allowed()
+    except Exception:
+        serve_cached = False
+    with _apple_gpu_stats_lock:
+        cached = _apple_gpu_stats_cache
+        if (
+            serve_cached
+            and cached is not None
+            and time.monotonic() - cached[0] < _APPLE_GPU_STATS_TTL_S
+        ):
+            return dict(cached[1])
+        stats = _read_apple_gpu_stats_uncached()
+        _apple_gpu_stats_cache = (time.monotonic(), dict(stats)) if stats else None
+        return stats
+
+
+def _read_apple_gpu_stats_uncached() -> Dict[str, Any]:
     try:
         result = subprocess.run(
             ["ioreg", "-r", "-c", "AGXAccelerator"],
@@ -3078,7 +3680,7 @@ def _read_apple_gpu_stats() -> Dict[str, Any]:
 
 
 # ── CPU frequency on Apple Silicon ──────────────────────────────────────────
-# psutil divides the pmgr "voltage-statesN-sram" tables by 1e6 to reach MHz, but Apple switched them from Hz to kHz on M4, so psutil <= 7.2.2 shows a 4.5 GHz M4 Pro as "4 MHz" (#8519). Until giampaolo/psutil#2824 ships we read the tables through ioreg with that PR's heuristics, else rescale psutil's value.
+# psutil <= 7.2.2 misreads M4+ kHz tables as Hz; read via ioreg until psutil#2824 ships.
 
 # Apple clocks are 0.6-4.6 GHz, so a raw Hz entry sits above 1e8 and kHz below.
 _CPU_FREQ_UNIT_THRESHOLD = 100_000_000
@@ -3237,52 +3839,525 @@ def _engine_instance_luid(instance_name: str) -> Optional[int]:
     return _parse_adapter_luid(instance_name[head:])
 
 
+_rocm_win_counter_lock = threading.Lock()
+# (completed_at, gpu_memory_events generation, spawn seconds, {key: stdout})
+_rocm_win_counter_cache: dict[str, tuple[float, int, float, dict[tuple[str, str], str]]] = {}
+_ROCM_WIN_COUNTER_SPACING = 4.0
+_ROCM_WIN_COUNTER_MAX_AGE_S = 10.0
+# Empty combined reading (localized names, hung PowerShell): each counter runs its own call until this retry.
+_ROCM_WIN_COUNTER_EMPTY_RETRY_S = 60.0
+# -f formats with the host culture: de-DE prints 12,5, which float() rejects.
+_ROCM_WIN_INVARIANT_COOKED = "$_.CookedValue.ToString([cultureinfo]::InvariantCulture)"
+_ROCM_WIN_DISPLAY_COUNTERS: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("vram", "Dedicated Usage"): (
+        "D",
+        "\\GPU Adapter Memory(*)\\Dedicated Usage",
+        "[int64]$_.CookedValue",
+    ),
+    ("vram", "Shared Usage"): (
+        "S",
+        "\\GPU Adapter Memory(*)\\Shared Usage",
+        "[int64]$_.CookedValue",
+    ),
+    ("util", "3D"): (
+        "U",
+        "\\GPU Engine(*engtype_3D*)\\Utilization Percentage",
+        _ROCM_WIN_INVARIANT_COOKED,
+    ),
+}
+
+
+def _rocm_windows_combined_counter_ps() -> str:
+    paths = ",".join(f"'{path}'" for _, path, _ in _ROCM_WIN_DISPLAY_COUNTERS.values())
+    branches = "else".join(
+        f"if($p.EndsWith('{path[path.rindex(chr(92)):].lower()}'))"
+        f"{{'{tag}|{{0}}|{{1}}' -f $_.InstanceName,{value}}}"
+        for tag, path, value in _ROCM_WIN_DISPLAY_COUNTERS.values()
+    )
+    return (
+        f"$s=(Get-Counter -Counter {paths} -ErrorAction SilentlyContinue).CounterSamples;"
+        f"if($s){{$s|ForEach-Object{{$p=$_.Path.ToLower();{branches}}}}}"
+        "else{'__NONE__'}"
+    )
+
+
+def _rocm_windows_split_combined(stdout: str) -> dict[tuple[str, str], str]:
+    by_tag: dict[str, list[str]] = {}
+    for line in stdout.splitlines():
+        tag, sep, rest = line.strip().partition("|")
+        if sep:
+            by_tag.setdefault(tag, []).append(rest)
+    return {
+        key: "\n".join(by_tag[tag]) + "\n"
+        for key, (tag, _, _) in _ROCM_WIN_DISPLAY_COUNTERS.items()
+        if by_tag.get(tag)
+    }
+
+
+def _rocm_windows_counter_stdout(key: tuple[str, str], ps: str) -> Optional[str]:
+    """stdout of ``ps`` or None. Display reads share one combined Get-Counter, kept max(TTL, 4x spawn time) until a GPU memory event; misses fall back to ``ps``, failures are never served."""
+    try:
+        from utils import gpu_memory_events
+        from utils.hardware import gpu_query
+
+        use_cache = gpu_query.display_cache_allowed() and key in _ROCM_WIN_DISPLAY_COUNTERS
+        ttl = gpu_query.ttl_for(gpu_query.DISPLAY)
+    except Exception:
+        use_cache = False
+    if use_cache and ttl > 0:
+        stdout = None
+        try:
+            with _rocm_win_counter_lock:
+                cached = _rocm_win_counter_cache.get("display")
+                generation = gpu_memory_events.generation()
+                if (
+                    cached is None
+                    or cached[1] != generation
+                    or (
+                        time.monotonic() - cached[0]
+                        >= (
+                            min(
+                                _ROCM_WIN_COUNTER_MAX_AGE_S,
+                                max(ttl, _ROCM_WIN_COUNTER_SPACING * cached[2]),
+                            )
+                            if cached[3]
+                            else _ROCM_WIN_COUNTER_EMPTY_RETRY_S
+                        )
+                    )
+                ):
+                    _rocm_win_counter_cache.pop("display", None)
+                    started = time.monotonic()
+                    try:
+                        combined = _rocm_windows_counter_stdout_uncached(
+                            _rocm_windows_combined_counter_ps()
+                        )
+                    except Exception:
+                        combined = None
+                    done = time.monotonic()
+                    readings = _rocm_windows_split_combined(combined) if combined else {}
+                    cached = (done, generation, done - started, readings)
+                    _rocm_win_counter_cache["display"] = cached
+                if cached is not None:
+                    stdout = cached[3].get(key)
+        except Exception:
+            stdout = None
+        if stdout is not None:
+            return stdout
+    return _rocm_windows_counter_stdout_uncached(ps)
+
+
+def _rocm_windows_counter_stdout_uncached(ps: str) -> Optional[str]:
+    r = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+        capture_output = True,
+        text = True,
+        encoding = "utf-8",
+        errors = "replace",
+        timeout = 5,
+    )
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    return r.stdout
+
+
+def _rocm_windows_engine_counter_ps(instances: str) -> str:
+    return (
+        f"$s=(Get-Counter '\\GPU Engine({instances})\\Utilization Percentage'"
+        " -ErrorAction SilentlyContinue).CounterSamples;"
+        "if($s){$s|ForEach-Object{'{0}|{1}' -f $_.InstanceName,"
+        f"{_ROCM_WIN_INVARIANT_COOKED}}}}}else{{'__NONE__'}}"
+    )
+
+
+_PDH_FMT_DOUBLE_NOCAP100 = 0x00000200 | 0x00008000
+_PDH_MORE_DATA = 0x800007D2
+_PDH_NO_DATA = 0x800007D5
+# A rate over a few milliseconds is noise; inside this the last collect answers.
+_ROCM_WIN_PDH_MIN_INTERVAL_S = 1.0
+_rocm_win_pdh_lock = threading.Lock()
+# luid -> [query, counter, collected_at, samples]
+_rocm_win_pdh_queries: dict[int, list] = {}
+
+
+@functools.lru_cache(maxsize = 1)
+def _rocm_windows_pdh():
+    import ctypes
+    from ctypes import wintypes
+
+    pdh = ctypes.WinDLL("pdh")
+    handle_out = ctypes.POINTER(wintypes.HANDLE)
+    pdh.PdhOpenQueryW.argtypes = [wintypes.LPCWSTR, ctypes.c_size_t, handle_out]
+    pdh.PdhAddEnglishCounterW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPCWSTR,
+        ctypes.c_size_t,
+        handle_out,
+    ]
+    pdh.PdhCollectQueryData.argtypes = [wintypes.HANDLE]
+    pdh.PdhCloseQuery.argtypes = [wintypes.HANDLE]
+    pdh.PdhGetFormattedCounterArrayW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    for name in (
+        "PdhOpenQueryW",
+        "PdhAddEnglishCounterW",
+        "PdhCollectQueryData",
+        "PdhCloseQuery",
+        "PdhGetFormattedCounterArrayW",
+    ):
+        getattr(pdh, name).restype = wintypes.DWORD
+    return pdh
+
+
+def _rocm_windows_pdh_samples(pdh, counter) -> list[tuple[str, float]]:
+    import ctypes
+    from ctypes import wintypes
+
+    class _Value(ctypes.Structure):
+        _fields_ = [("CStatus", wintypes.DWORD), ("doubleValue", ctypes.c_double)]
+
+    class _Item(ctypes.Structure):
+        _fields_ = [("szName", wintypes.LPWSTR), ("FmtValue", _Value)]
+
+    size, count = wintypes.DWORD(0), wintypes.DWORD(0)
+    status = pdh.PdhGetFormattedCounterArrayW(
+        counter, _PDH_FMT_DOUBLE_NOCAP100, ctypes.byref(size), ctypes.byref(count), None
+    )
+    # An empty sample keeps the query live. Formatting errors must reach the
+    # adapter's cleanup path so the NPU can fall back to Get-Counter.
+    if status == _PDH_NO_DATA or (status == 0 and count.value == 0):
+        return []
+    if status != _PDH_MORE_DATA:
+        raise OSError("PdhGetFormattedCounterArrayW sizing failed")
+    buf = ctypes.create_string_buffer(size.value)
+    status = pdh.PdhGetFormattedCounterArrayW(
+        counter, _PDH_FMT_DOUBLE_NOCAP100, ctypes.byref(size), ctypes.byref(count), buf
+    )
+    if status == _PDH_NO_DATA:
+        return []
+    if status:
+        raise OSError("PdhGetFormattedCounterArrayW failed")
+    items = ctypes.cast(buf, ctypes.POINTER(_Item))
+    # CStatus 0 / 1: valid / new data; anything else is no reading for that instance.
+    return [
+        (items[i].szName, items[i].FmtValue.doubleValue)
+        for i in range(count.value)
+        if items[i].FmtValue.CStatus in (0, 1) and items[i].szName
+    ]
+
+
+def _rocm_windows_adapter_engine_samples(luid: int) -> Optional[list[tuple[str, float]]]:
+    """This adapter's GPU Engine utilization from an in-process PDH query (#18005): a standard user's Get-Counter overran the 5 s timeout (5.5 s measured), and nothing is spawned, so nothing can elevate. One query per LUID; each collect is the average since the previous one."""
+    from ctypes import byref, wintypes
+    with _rocm_win_pdh_lock:
+        entry = _rocm_win_pdh_queries.get(luid)
+        try:
+            pdh = _rocm_windows_pdh()
+            if entry is None:
+                query, counter = wintypes.HANDLE(), wintypes.HANDLE()
+                if pdh.PdhOpenQueryW(None, 0, byref(query)):
+                    return None
+                path = f"\\GPU Engine(*luid_0x{luid >> 32:08x}_0x{luid & 0xFFFFFFFF:08x}*)\\Utilization Percentage"
+                if pdh.PdhAddEnglishCounterW(
+                    query, path, 0, byref(counter)
+                ) or pdh.PdhCollectQueryData(query):
+                    pdh.PdhCloseQuery(query)
+                    return None
+                # A rate needs two collects: the first poll pays this once.
+                time.sleep(0.25)
+                entry = [query, counter, 0.0, None]
+                _rocm_win_pdh_queries[luid] = entry
+            now = time.monotonic()
+            if entry[3] is not None and now - entry[2] < _ROCM_WIN_PDH_MIN_INTERVAL_S:
+                return entry[3]
+            if pdh.PdhCollectQueryData(entry[0]):
+                raise OSError("PdhCollectQueryData failed")
+            entry[2], entry[3] = now, _rocm_windows_pdh_samples(pdh, entry[1])
+            return entry[3]
+        except Exception:
+            # Windows reassigns LUIDs on a driver restart: the next poll opens a fresh query.
+            if entry is not None:
+                _rocm_win_pdh_queries.pop(luid, None)
+                try:
+                    _rocm_windows_pdh().PdhCloseQuery(entry[0])
+                except Exception:
+                    pass
+            return None
+
+
+def _rocm_windows_adapter_memory_bytes(luid: int) -> Optional[int]:
+    """Dedicated + Shared bytes in use on this adapter by every process, from one in-process PDH read (both are gauges: one collect answers). None unless both counters answer: past the carve-out the usage sits in Shared alone."""
+    from ctypes import byref, wintypes
+
+    query = None
+    pdh = None
+    try:
+        pdh = _rocm_windows_pdh()
+        handle = wintypes.HANDLE()
+        if pdh.PdhOpenQueryW(None, 0, byref(handle)):
+            return None
+        query = handle
+        instance = f"*luid_0x{luid >> 32:08x}_0x{luid & 0xFFFFFFFF:08x}*"
+        counters = []
+        for name in ("Dedicated Usage", "Shared Usage"):
+            counter = wintypes.HANDLE()
+            path = f"\\GPU Adapter Memory({instance})\\{name}"
+            if pdh.PdhAddEnglishCounterW(query, path, 0, byref(counter)):
+                return None
+            counters.append(counter)
+        if pdh.PdhCollectQueryData(query):
+            return None
+        used = 0.0
+        for counter in counters:
+            samples = _rocm_windows_pdh_samples(pdh, counter)
+            if not samples or any(value < 0.0 for _name, value in samples):
+                return None
+            used += sum(value for _name, value in samples)
+        return int(used)
+    except Exception as e:  # noqa: BLE001 - no counter, no reading
+        logger.debug("GPU Adapter Memory counters unreadable: %s", e)
+        return None
+    finally:
+        if query is not None:
+            try:
+                pdh.PdhCloseQuery(query)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+# HIP before rocm-systems dc313808fe57 (#13193; Studio's Windows wheels are 7.14) charges what a shared-memory GPU
+# holds past its carve-out twice, so mem_get_info reads 0 with tens of GB left.
+# Held back from the counters' room: LTX-2.5's encoder process died allocating with 14 of 78.6 GB left by them (gfx1151).
+_ROCM_WIN_APU_GUARD_DIVISOR = 5
+# Shared GPU memory is system RAM (and commit): what the decode must leave to Windows.
+_ROCM_WIN_APU_RAM_FLOOR_BYTES = 8 * 1024**3
+
+
+def rocm_windows_apu_free_bytes(device: Any = None) -> Optional[int]:
+    """Room on a shared-memory AMD GPU under Windows by the OS counters, which see every process and count each byte once; less a guard, and never more than RAM and commit allow. None on every other machine and when a reading fails. Callers may only RAISE the driver's figure with it."""
+    if platform.system() != "Windows" or not IS_ROCM:
+        return None
+    try:
+        import torch
+        from utils import host_memory
+
+        ordinal = None if device is None else torch.device(device).index
+        if ordinal is None:
+            ordinal = torch.cuda.current_device()
+        props = torch.cuda.get_device_properties(ordinal)
+        if not _rocm_props_are_positively_unified(props):
+            return None
+        identities = _rocm_windows_hip_adapter_ids([ordinal], [str(props.name)])
+        used = _rocm_windows_adapter_memory_bytes(identities[0][0]) if identities else None
+        if used is None:
+            return None
+        total = int(torch.cuda.mem_get_info(ordinal)[1])
+        room = total - used - total // _ROCM_WIN_APU_GUARD_DIVISOR
+        commit = host_memory.windows_commit_mib()
+        for mib in (host_memory.system_available_mib(), commit[0] if commit else None):
+            if mib is None:
+                return None
+            room = min(room, int(mib) * 1024**2 - _ROCM_WIN_APU_RAM_FLOOR_BYTES)
+        return max(0, room)
+    except Exception as e:  # noqa: BLE001 - the driver's figure stands
+        logger.debug("Windows shared-memory GPU room unreadable: %s", e)
+        return None
+
+
+def _rocm_windows_pdh_prune(live: set[int]) -> None:
+    # A driver restart moves every LUID.
+    with _rocm_win_pdh_lock:
+        # The GPU inventory does not include a separately monitored NPU.
+        for luid in [
+            luid for luid in _rocm_win_pdh_queries if luid not in live and luid != _npu_luid
+        ]:
+            entry = _rocm_win_pdh_queries.pop(luid)
+            try:
+                _rocm_windows_pdh().PdhCloseQuery(entry[0])
+            except Exception:
+                pass
+
+
 def _rocm_windows_perf_counter_gpu_util_pct(luid: Optional[int] = None) -> Optional[float]:
-    """AMD GPU compute utilization via Windows Performance Counters (3D engine nodes). ``luid`` narrows the sum to one adapter's engines, matched here rather than in the counter path so tests can reach it."""
+    """AMD GPU utilization via Windows Performance Counters. With ``luid``: that adapter's busiest engine of any type, since HIP runs on Compute while 3D idles (#18005); PDH narrows the query, the LUID match here decides. Without: the host's 3D engines."""
     if platform.system() != "Windows":
         return None
     try:
-        ps = (
-            "$s=(Get-Counter '\\GPU Engine(*engtype_3D*)\\Utilization Percentage'"
-            " -ErrorAction SilentlyContinue).CounterSamples;"
-            "if($s){$s|ForEach-Object{'{0}|{1}' -f $_.InstanceName,$_.CookedValue}}"
-            "else{'__NONE__'}"
-        )
-        r = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-        )
-        if r.returncode != 0 or not r.stdout.strip():
-            return None
-        total = 0.0
-        matched = False
-        for line in r.stdout.splitlines():
-            line = line.strip()
-            if not line or line == "__NONE__" or "|" not in line:
-                continue
-            instance, _, raw = line.rpartition("|")
-            instance = instance.strip()
+        if luid is None:
+            stdout = _rocm_windows_counter_stdout(
+                ("util", "3D"), _rocm_windows_engine_counter_ps("*engtype_3D*")
+            )
+            if stdout is None:
+                return None
+            samples = [
+                line.strip().rpartition("|")[::2]
+                for line in stdout.splitlines()
+                if "|" in line and line.strip() != "__NONE__"
+            ]
+        else:
+            samples = _rocm_windows_adapter_engine_samples(luid)
+            if samples is None:
+                return None
+        by_engine: dict[str, float] = {}
+        for instance, raw in samples:
             # Hosts spell it engtype_3D and engtype_3d both.
-            if "engtype_3d" not in instance.lower():
+            name = instance.strip().lower()
+            _, sep, engine_type = name.rpartition("engtype_")
+            if not sep or (luid is None and engine_type != "3d"):
                 continue
-            if luid is not None and _engine_instance_luid(instance) != luid:
+            if luid is not None and _engine_instance_luid(instance.strip()) != luid:
                 continue
             try:
-                value = float(raw.strip())
+                value = float(raw.strip() if isinstance(raw, str) else raw)
             except (ValueError, TypeError):
                 continue
             # 0.0 is an idle engine, so a reading; NaN / inf / negative is not.
             if value != value or value in (float("inf"), float("-inf")) or value < 0:
                 continue
-            total += value
-            matched = True
-        if not matched:
+            # Processes on one engine add up; the adapter is as busy as its busiest engine (Task Manager).
+            engine = re.search(r"_phys_\d+_eng_\d+_", name) if luid is not None else None
+            key = engine.group(0) if engine else engine_type
+            by_engine[key] = by_engine.get(key, 0.0) + value
+        if not by_engine:
             return None
-        return round(min(total, 100.0), 1)
+        return round(min(max(by_engine.values()), 100.0), 1)
+    except Exception:
+        return None
+
+
+def _rocm_windows_d3dkmt_temperature_c(luid: Optional[int]) -> Optional[float]:
+    """Adapter temperature via D3DKMTQueryAdapterInfo(KMTQAITYPE_ADAPTERPERFDATA = 62): D3DKMT_ADAPTER_PERFDATA.Temperature, ULONG deci-Celsius at offset 56 of 64. No vendor library, no admin. Its Power is a percentage (AMD reports 0), so watts stay unknown."""
+    if platform.system() != "Windows" or luid is None:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Luid(ctypes.Structure):
+            _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+        class _OpenAdapterFromLuid(ctypes.Structure):
+            _fields_ = [("AdapterLuid", _Luid), ("hAdapter", wintypes.UINT)]
+
+        class _QueryAdapterInfo(ctypes.Structure):
+            _fields_ = [
+                ("hAdapter", wintypes.UINT),
+                ("Type", ctypes.c_int),
+                ("pPrivateDriverData", ctypes.c_void_p),
+                ("PrivateDriverDataSize", wintypes.UINT),
+            ]
+
+        gdi = ctypes.WinDLL("gdi32")
+        opened = _OpenAdapterFromLuid()
+        opened.AdapterLuid.LowPart = luid & 0xFFFFFFFF
+        opened.AdapterLuid.HighPart = ctypes.c_int32(luid >> 32).value
+        if gdi.D3DKMTOpenAdapterFromLuid(ctypes.byref(opened)) != 0:
+            return None
+        perf = ctypes.create_string_buffer(64)
+        try:
+            query = _QueryAdapterInfo(opened.hAdapter, 62, ctypes.cast(perf, ctypes.c_void_p), 64)
+            if gdi.D3DKMTQueryAdapterInfo(ctypes.byref(query)) != 0:
+                return None
+        finally:
+            gdi.D3DKMTCloseAdapter(ctypes.byref(wintypes.UINT(opened.hAdapter)))
+        raw = int.from_bytes(perf.raw[56:60], "little")
+        # 0 = the driver has no sensor; above 150 C is not a reading.
+        return round(raw / 10.0, 1) if 0 < raw <= 1500 else None
+    except Exception:
+        return None
+
+
+# Task Manager's NPU graph source: GPU Engine counters for the LUID in DEVPKEY_GPU_LUID. amdxdna has none.
+_NPU_LUID_PS = (
+    "$d=Get-PnpDevice -InstanceId 'PCI\\VEN_1022&DEV_17F0*' -PresentOnly"
+    " -ErrorAction SilentlyContinue|Select-Object -First 1;"
+    "if($d){(Get-PnpDeviceProperty -InstanceId $d.InstanceId"
+    " -KeyName '{60b193cb-5276-4d0f-96fc-f173abad3ec6} 2' -ErrorAction SilentlyContinue).Data}"
+)
+_NPU_LOAD_TTL_S = 3.0
+_NPU_LUID_TTL_S = 60.0
+_npu_load_lock = threading.Lock()
+_npu_hardware: Optional[Dict[str, Any]] = None
+_npu_luid: Optional[int] = None
+_npu_luid_at = 0.0
+# (completed_at, spawn seconds, load)
+_npu_load_cache: Optional[tuple[float, float, Optional[float]]] = None
+
+
+def _npu_powershell_samples(luid: int) -> list[tuple[str, float]]:
+    ps = (
+        f"$s=(Get-Counter '\\GPU Engine(*luid_0x{luid >> 32:08x}_0x{luid & 0xFFFFFFFF:08x}*)"
+        "\\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples;"
+        "if($s){$s|ForEach-Object{'{0}|{1}' -f $_.InstanceName,$_.CookedValue.ToString([cultureinfo]::InvariantCulture)}}else{'__NONE__'}"
+    )
+    stdout = _rocm_windows_counter_stdout_uncached(ps)
+    if stdout is None:
+        raise RuntimeError("GPU Engine counters unreadable")
+    samples = []
+    for line in stdout.splitlines():
+        instance, sep, raw = line.strip().rpartition("|")
+        if sep:
+            try:
+                samples.append((instance, float(raw)))
+            except ValueError:
+                continue
+    return samples
+
+
+def _npu_engine_load(luid: int) -> Optional[float]:
+    # None indicates a query failure. An empty successful sample needs no second probe.
+    samples = _rocm_windows_adapter_engine_samples(luid)
+    if samples is None:
+        samples = _npu_powershell_samples(luid)
+    by_engine: dict[str, float] = {}
+    for instance, value in samples:
+        if _engine_instance_luid(instance) != luid:
+            continue
+        engine = re.search(r"_phys_\d+_eng_\d+_", instance)
+        if engine is None or value != value or value == float("inf") or value < 0:
+            continue
+        by_engine[engine.group(0)] = by_engine.get(engine.group(0), 0.0) + value
+    # Per engine, processes add up; the adapter is as busy as its busiest engine, as in Task Manager.
+    return round(min(max(by_engine.values()), 100.0), 1) if by_engine else None
+
+
+def npu_load_percent() -> Optional[float]:
+    """The supported NPU's utilization, or None where no counter reports it (Linux, no NPU, no LUID)."""
+    global _npu_hardware, _npu_luid, _npu_luid_at, _npu_load_cache
+    if platform.system() != "Windows":
+        return None
+    try:
+        with _npu_load_lock:
+            if _npu_hardware is None:
+                from utils.hardware.npu import detect_amd_npu
+                _npu_hardware = detect_amd_npu()
+            if not _npu_hardware.get("supported"):
+                return None
+            now = time.monotonic()
+            cached = _npu_load_cache
+            if cached is not None and now - cached[0] < max(_NPU_LOAD_TTL_S, 4 * cached[1]):
+                return cached[2]
+            try:
+                # Once a minute, not per sample, when the NPU reports no LUID.
+                if _npu_luid is None and now - _npu_luid_at >= _NPU_LUID_TTL_S:
+                    raw = (_rocm_windows_counter_stdout_uncached(_NPU_LUID_PS) or "").strip()
+                    _npu_luid = int(raw) if raw.isdigit() and int(raw) else None
+                    _npu_luid_at = now
+                load = _npu_engine_load(_npu_luid) if _npu_luid is not None else None
+            except Exception:  # a hung PowerShell is cached as unknown, not retried every poll
+                # Windows reassigns LUIDs on a driver restart: look it up again next time.
+                load = _npu_luid = None
+                _npu_luid_at = 0.0
+            # An idle NPU lists no counters either, so a stale LUID is only rechecked now and then.
+            if load is None and now - _npu_luid_at >= _NPU_LUID_TTL_S:
+                _npu_luid = None
+            done = time.monotonic()
+            _npu_load_cache = (done, done - now, load)
+            return load
     except Exception:
         return None
 
@@ -3406,8 +4481,49 @@ def _rocm_linux_sysfs_vram_by_pci_gb() -> dict[str, tuple[float, float]]:
         return {}
 
 
+def rocm_linux_kernel_free_mib(
+    device: Any = None,
+    *,
+    module: Any = None,
+    total_bytes: Optional[int] = None,
+) -> Optional[int]:
+    """Free MiB of a ROCm device per DRM sysfs (counts Vulkan users and the desktop), or None. Matched by PCI address; reads the pool whose total is closest to hipMemGetInfo's (``total_bytes`` if the caller has it), within 10%: VRAM, or on a known APU the GTT pool, shared by every amdgpu device (``amdgpu_gtt_reading``). Neither (partitioned card) is another scope. Never raises."""
+    if platform.system() != "Linux":
+        return None
+    try:
+        import torch
+
+        # AMD SDK / Radeon wheels leave version.hip unset; the tag is in __version__.
+        if not (getattr(torch.version, "hip", None) or "rocm" in str(torch.__version__).lower()):
+            return None
+        mod = module if module is not None else torch.cuda
+        index = mod.current_device() if device is None else device
+        props = mod.get_device_properties(index)
+        prefix = f"{int(props.pci_domain_id):04x}:{int(props.pci_bus_id):02x}:{int(props.pci_device_id):02x}."
+        torch_total = int(total_bytes or mod.mem_get_info(index)[1])
+        for bdf, _card_no, dev_dir in _rocm_linux_amdgpu_cards():
+            if not bdf.lower().startswith(prefix):
+                continue
+            from core.inference.video_minimax_h3 import _sysfs_int, amdgpu_gtt_reading
+
+            pools = ["vram"] + (["gtt"] if _rocm_props_unified_status(props) is True else [])
+            totals = {p: _sysfs_int(Path(dev_dir, f"mem_info_{p}_total")) or 0 for p in pools}
+            # min keeps the first of equal gaps: VRAM wins a size tie, as in the driver.
+            pool = min(pools, key = lambda p: abs(totals[p] - torch_total))
+            if not totals[pool] or abs(totals[pool] - torch_total) > 0.1 * torch_total:
+                return None
+            if pool == "vram":
+                used = _sysfs_int(Path(dev_dir, "mem_info_vram_used"))
+                return max(0, totals["vram"] - used) // (1024 * 1024)
+            gtt_free, gtt_known = amdgpu_gtt_reading(bdf)
+            return gtt_free // (1024 * 1024) if gtt_known and gtt_free is not None else None
+        return None
+    except Exception:
+        return None
+
+
 # ── Windows AMD/ROCm per-adapter VRAM (issue #7072) ──────────────────────────
-# amd-smi is disabled and hipMemGetInfo reports free==total, so read used from the per-LUID "GPU Adapter Memory" counters and take each total from torch, or one fake device shows GPU 0's total. Placeholder adapters (Basic Render Driver, idle iGPU) drop only when they would outnumber the real torch devices.
+# Windows ROCm: hipMemGetInfo reports free==total, so read used from per-LUID counters.
 _ROCM_WIN_ADAPTER_MIN_BYTES = 64 * 1024 * 1024  # 64 MiB
 
 
@@ -3425,18 +4541,11 @@ def _rocm_windows_perf_counter_vram_by_adapter(
             "if($s){$s|ForEach-Object{'{0}|{1}' -f $_.InstanceName,[int64]$_.CookedValue}}"
             "else{'__NONE__'}"
         )
-        r = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-        )
-        if r.returncode != 0 or not r.stdout.strip():
+        stdout = _rocm_windows_counter_stdout(("vram", counter), ps)
+        if stdout is None:
             return None
         adapters: list[tuple[str, float]] = []
-        for line in r.stdout.splitlines():
+        for line in stdout.splitlines():
             line = line.strip()
             if not line or line == "__NONE__" or "|" not in line:
                 continue
@@ -3479,7 +4588,7 @@ _HIP_PROPS_BUFFER_BYTES = 64 * 1024
 def _rocm_windows_hip_adapter_ids(
     ordinals: list[int], names: list[str]
 ) -> Optional[list[tuple[int, int]]]:
-    """The (luid, node_mask) HIP itself reports for each visible ordinal, so the counters and torch join on the adapter itself. Windows reassigns LUIDs across a reboot or driver restart and all three sources move together, so the value is only ever compared within one poll. node_mask is luidDeviceNodeMask: which nodes of a linked adapter this ordinal owns, 0 on an ordinary adapter. None when the runtime cannot be asked at all, so the caller falls back to the DirectX join -- all or nothing, since a partially resolved set would let one card's counter answer for another. Route from @pablo86gr in #8793."""
+    """The (luid, node_mask) HIP itself reports for each visible ordinal, so the counters and torch join on the adapter itself. Windows reassigns LUIDs across a reboot or driver restart and all three sources move together, so the value is only ever compared within one poll. node_mask is luidDeviceNodeMask: which nodes of a linked adapter this ordinal owns, 0 or a single bit on an ordinary adapter (ROCm 7.14 on Windows sets 1 << physical index). None when the runtime cannot be asked at all, so the caller falls back to the DirectX join -- all or nothing, since a partially resolved set would let one card's counter answer for another. Route from @pablo86gr in #8793."""
     if platform.system() != "Windows" or not ordinals:
         return None
     try:
@@ -3578,7 +4687,9 @@ def _match_adapter_used_by_hip_luid(
             assigned[positions[0]] = used
             # Counts say how many nodes an ordinal owns, never which. The mask names them (bit i is node i), so the observed phys_N set has to BE those or the LUID covers a node this device does not own; a zero mask names nothing and leaves the count check alone.
             named = {i for i in range(32) if identities[positions[0]][1] >> i & 1}
-            if not named or named == physes_by_luid.get(luid, set()):
+            # ROCm 7.14 on Windows sets 1 << physical index, so a single-node adapter is whole whichever bit it carries.
+            physes = physes_by_luid.get(luid, set())
+            if not named or named == physes or (nodes_by_luid[luid] == 1 and physes == {0}):
                 whole_adapter[positions[0]] = luid
     return assigned, total_used, whole_adapter
 
@@ -3654,6 +4765,11 @@ def _windows_amd_adapter_records_or_none(
                             has_dedicated_memory = True
                         except (OSError, TypeError, ValueError):
                             pass
+                    try:
+                        shared_memory, _ = winreg.QueryValueEx(adapter_key, "SharedSystemMemory")
+                        shared_memory = int(shared_memory)
+                    except (OSError, TypeError, ValueError):
+                        shared_memory = None
                 name = str(description).strip()
                 if not name:
                     return None
@@ -3663,6 +4779,8 @@ def _windows_amd_adapter_records_or_none(
                     record["gfx"] = gfx
                 if has_dedicated_memory:
                     record["dedicated_memory_bytes"] = dedicated_memory_bytes
+                if shared_memory is not None and shared_memory > 0:
+                    record["shared_memory_bytes"] = shared_memory
                 driver = _parse_windows_driver_version(driver_version)
                 if driver is not None:
                     record["driver_version"] = _format_driver_version(driver)
@@ -4170,6 +5288,7 @@ def _rocm_windows_per_device_vram(
         adapters = _rocm_windows_perf_counter_vram_by_adapter()
     aggregate_gb: Optional[float] = None
     whole_adapter: list[Optional[int]] = [None] * len(dev_meta)
+    by_hip = None
     if adapters:
         # Identity first, in the order the keys are exact: HIP's own LUID, then the DirectX record reached by name or arch. Either answers where capacity ranking declines unless the sizes force a pairing, which one visible GPU never does.
         by_hip = _match_adapter_used_by_hip_luid(adapters, dev_meta)
@@ -4192,6 +5311,26 @@ def _rocm_windows_per_device_vram(
     else:
         # Counter unavailable: show every GPU with a correct total, used unknown.
         assigned = [None] * len(dev_meta)
+
+    # Engine and temperature reads need only the LUID: HIP still names each plain adapter when the counters failed or did not join (#18005).
+    engine_luid = whole_adapter
+    if by_hip is None:
+        identities = _rocm_windows_hip_adapter_ids(
+            [int(meta["visible_ordinal"]) for meta in dev_meta],
+            [str(meta["name"]) for meta in dev_meta],
+        )
+        # Rows that name a second node on the LUID mean a linked adapter HIP shows only part of.
+        linked = {
+            luid
+            for instance, _ in adapters or []
+            if (luid := _parse_adapter_luid(instance)) is not None
+            and re.search(r"_phys_(?!0(?!\d))\d+", instance, re.IGNORECASE)
+        }
+        if identities is not None and len({luid for luid, _ in identities}) == len(identities):
+            engine_luid = [
+                None if node_mask & (node_mask - 1) or luid in linked else luid
+                for luid, node_mask in identities
+            ]
 
     # A pool-scoped total needs a numerator spanning the same ground, and Dedicated Usage saturates at the carve-out, so pairing them reports a loaded card as mostly free (#9362 measured the plateau at ~30.5 GiB on a gfx1151). _rocm_windows_unified_used_bytes sums Dedicated and Shared for exactly this, and a decline must null the reading rather than leave the carve-out figure under a pool-sized total. Pool-scoped covers both routes -- a total this call widened, and a confirmed APU whose props.total_memory already spanned the pool -- while being a UMA part is not enough by itself, since an APU whose driver probe failed still carries a carve-out-sized total Dedicated Usage is right for.
     pool_scoped = [
@@ -4232,7 +5371,7 @@ def _rocm_windows_per_device_vram(
             )
 
     devices: list[Dict[str, Any]] = []
-    for meta, used_bytes, luid in zip(dev_meta, assigned, whole_adapter):
+    for meta, used_bytes, luid in zip(dev_meta, assigned, engine_luid):
         total_gb = round(meta["total_bytes"] / (1024**3), 2)
         used_gb = round(used_bytes / (1024**3), 2) if used_bytes is not None else None
         devices.append(
@@ -4262,7 +5401,7 @@ def _rocm_windows_device_payload_entry(
         "visible_ordinal": dev["visible_ordinal"],
         "name": dev.get("name", "Unknown"),
         "gpu_utilization_pct": gpu_util_pct,
-        "temperature_c": None,
+        "temperature_c": _rocm_windows_d3dkmt_temperature_c(dev.get("luid")),
         "vram_used_gb": used_gb,
         "vram_total_gb": total_gb,
         "vram_utilization_pct": round((used_gb / total_gb) * 100, 1)
@@ -4318,6 +5457,15 @@ def get_gpu_utilization() -> Dict[str, Any]:
 
     if device == DeviceType.CUDA:
         parent_visible_spec = _get_parent_visible_gpu_spec()
+        if not IS_ROCM and parent_visible_spec.get("index_kind") == "cuda_device":
+            result = get_visible_gpu_utilization()
+            if result.get("index_kind") == "cuda_device":
+                return _gpu_utilization_payload(
+                    device,
+                    result.get("devices", []),
+                    parent_visible_gpu_ids = result.get("parent_visible_gpu_ids", []),
+                    index_kind = "cuda_device",
+                )
         result = _smi_visible_utilization(parent_visible_spec)
         if result is not None and "devices" in result:
             devices = result["devices"]
@@ -4325,8 +5473,7 @@ def get_gpu_utilization() -> Dict[str, Any]:
             if IS_ROCM and numeric_ids is not None:
                 _reconcile_rocm_unified_memory(result, numeric_ids)
             elif not IS_ROCM:
-                # numeric_ids is None under a UUID/MIG mask, which nvidia.py resolves
-                # itself and answers with relative-indexed rows: still repairable.
+                # numeric_ids is None under a UUID/MIG mask, which nvidia.py resolves itself.
                 _reconcile_cuda_integrated_memory(result, numeric_ids)
 
             return _gpu_utilization_payload(
@@ -4344,22 +5491,30 @@ def get_gpu_utilization() -> Dict[str, Any]:
                 _win_ids = list(range(_torch_get_physical_gpu_count() or 0))
             _win_devices, _win_aggregate = _rocm_windows_per_device_vram(_win_ids)
             if _win_devices:
-                # Across several GPUs the engine sum is not per-device, so leave it unset.
-                _win_util = (
-                    _rocm_windows_perf_counter_gpu_util_pct(_win_devices[0].get("luid"))
-                    if len(_win_devices) == 1
-                    else None
+                _rocm_windows_pdh_prune(
+                    {_wd["luid"] for _wd in _win_devices if _wd.get("luid") is not None}
                 )
+                # Each adapter reads its own engines; without a LUID only a lone GPU may take the host-wide 3D sum.
                 return _gpu_utilization_payload(
                     device,
                     [
-                        _rocm_windows_device_payload_entry(device, _wd, _win_util)
+                        _rocm_windows_device_payload_entry(
+                            device,
+                            _wd,
+                            _rocm_windows_perf_counter_gpu_util_pct(_wd.get("luid"))
+                            if _wd.get("luid") is not None or len(_win_devices) == 1
+                            else None,
+                        )
                         for _wd in _win_devices
                     ],
                     vram_used_gb_aggregate = _win_aggregate,
                 )
 
-        if IS_ROCM and platform.system() == "Linux":
+        if (
+            IS_ROCM
+            and platform.system() == "Linux"
+            and not _rocm_unmasked_inventory_mismatch(check_sysfs = True)
+        ):
             _linux_used, _linux_total = _rocm_linux_sysfs_vram_gb()
             if _linux_used is not None and _linux_total is not None:
                 _linux_util = _rocm_linux_sysfs_gpu_busy_pct()
@@ -4535,14 +5690,7 @@ def _reconcile_rocm_unified_memory(utilization: Dict[str, Any], device_indices: 
 
 
 def _cuda_join_is_unsafe(device_indices: Optional[list[int]]) -> bool:
-    """Whether a torch row cannot be attached to an nvidia-smi row on this host.
-
-    CUDA enumerates FASTEST_FIRST by default while nvidia-smi reports PCI order, and
-    equal-sized cards defeat every other check, so with a NUMERIC mask the join is only
-    safe behind ``_cuda_order_matches_smi``. A UUID or MIG mask has no physical ids to
-    disagree about: nvidia.py resolves the mask itself and torch enumerates that same
-    mask in the same order, so ``visible_ordinal`` joins them whatever the order says.
-    """
+    """Numeric masks need _cuda_order_matches_smi, since FASTEST_FIRST order can differ from PCI order."""
     if not device_indices:
         return False
     return not _cuda_order_matches_smi()
@@ -4551,19 +5699,7 @@ def _cuda_join_is_unsafe(device_indices: Optional[list[int]]) -> bool:
 def _integrated_cuda_inventory(
     device_indices: Optional[list[int]],
 ) -> tuple[Dict[Any, Dict[str, Any]], str]:
-    """torch's context-free inventory, keyed the way the SMI rows are indexed.
-
-    Returns ``({key: row}, key_field)``, empty when the two sources cannot be joined.
-
-    Two index spaces, and picking the wrong one attaches another card's capacity to a
-    row. With a NUMERIC mask the SMI rows carry physical ids, so the join is on
-    ``index`` -- but only behind ``_cuda_order_matches_smi``, because CUDA enumerates
-    FASTEST_FIRST by default while nvidia-smi reports PCI order, and equal-sized cards
-    defeat every other check. Same gate the SMI VRAM query already applies. With a UUID
-    or MIG mask there are no physical ids: nvidia.py resolves the mask itself and
-    returns rows ordered by it, and torch enumerates that same mask in that same order,
-    so ``visible_ordinal`` joins them whatever CUDA_DEVICE_ORDER says.
-    """
+    """Joins on index only behind _cuda_order_matches_smi; UUID or MIG masks join on visible_ordinal."""
     if device_indices is None:
         ordinals = list(range(_torch_get_physical_gpu_count() or 0))
         if not ordinals:
@@ -4580,9 +5716,7 @@ def _integrated_cuda_inventory(
     return {td["index"]: td for td in inventory}, "index"
 
 
-# props.total_memory is exact bytes, nvidia-smi rounds to whole MiB, so agreeing
-# sources still differ by a hair. 1% floored at 64 MiB separates that from a carve-out,
-# which is small by a multiple (8128 against 46477 MiB, measured).
+# Exact bytes vs MiB rounding; 1% (min 64 MiB) separates that from a real carve-out.
 _INTEGRATED_TOTAL_ADOPT_FRACTION = 0.01
 _INTEGRATED_TOTAL_ADOPT_FLOOR_GB = 0.0625
 
@@ -4590,16 +5724,7 @@ _INTEGRATED_TOTAL_ADOPT_FLOOR_GB = 0.0625
 def _integrated_total_is_understated(
     cli_total_gb: Optional[float], torch_total_gb: Optional[float]
 ) -> bool:
-    """Whether an integrated part's CLI total is smaller than the pool torch can reach.
-
-    ``None`` from the CLI is the DGX Spark shape: nvidia-smi answers ``[N/A]`` for
-    memory.total, which NVIDIA documents, and anything is wider than nothing. A NUMBER
-    from the CLI is the Windows RTX Spark N1X shape, where the figure is real, readable
-    and scoped to the dedicated carve-out rather than to the CUDA budget.
-
-    Only ever True for a LARGER torch total, which is what makes every caller below a
-    widening and never a shrink.
-    """
+    """True only for a larger torch total, so every caller widens and never shrinks a CLI figure."""
     if torch_total_gb is None or torch_total_gb <= 0:
         return False
     if cli_total_gb is None:
@@ -4612,32 +5737,13 @@ def _integrated_total_is_understated(
 def _integrated_cuda_rows(
     device_indices: Optional[list[int]],
 ) -> tuple[Dict[Any, Dict[str, Any]], str]:
-    """``_integrated_cuda_inventory`` reduced to the rows torch calls integrated.
-
-    Deliberately NOT cached. The old check was "is a total missing", which a discrete
-    host answers no to without touching torch; widening a total nvidia-smi DID answer
-    cannot be decided without asking torch, and this runs on the 3-5 s /api/system poll,
-    so the cost was measured rather than assumed: 7 microseconds, because
-    get_device_properties is answered from the driver's device list and creates no
-    primary context (0 MiB on an RTX Spark N1X, against 116 MiB for mem_get_info). A
-    memo would buy nothing at that price and would have to be invalidated correctly.
-
-    Empty on a discrete host, and on any host the two sources cannot be joined, so every
-    caller keeps whatever the CLI reported.
-    """
+    """Not cached on purpose: get_device_properties costs microseconds and creates no primary context."""
     inventory, key_field = _integrated_cuda_inventory(device_indices)
     return {k: td for k, td in inventory.items() if td.get("_cuda_integrated")}, key_field
 
 
 def _cgroup_available_memory_gb() -> Optional[float]:
-    """What this process can still charge to an enforcing cgroup, or None.
-
-    Reuses the llama.cpp reader rather than a second copy: it walks the process's
-    cgroup AND its ancestors, since an ancestor slice can be the binding limit and
-    carries sibling usage a leaf never sees, and it handles v2 and legacy v1.
-    Imported lazily and only from the widening branch, so a discrete host, which
-    returns before ever reaching here, pays nothing for it.
-    """
+    """Reuses the llama.cpp cgroup reader; ancestor slices can be the binding limit, so they are walked."""
     try:
         from core.inference.llama_cpp import LlamaCppBackend
         mib = LlamaCppBackend._cgroup_available_memory_mib()
@@ -4648,8 +5754,7 @@ def _cgroup_available_memory_gb() -> Optional[float]:
 
 
 def _host_memory_used_gb() -> Optional[float]:
-    """Host memory in use, or None. On one shared pool this is not an approximation of
-    the GPU's used half, it is the same measurement."""
+    """Host memory in use, or None; on a shared pool it is the GPU's used figure exactly."""
     try:
         import psutil
         vm = psutil.virtual_memory()
@@ -4662,26 +5767,7 @@ def _host_memory_used_gb() -> Optional[float]:
 def _reconcile_cuda_integrated_memory(
     utilization: Dict[str, Any], device_indices: Optional[list[int]]
 ) -> None:
-    """Publish the pool an integrated CUDA SoC can reach, not its dedicated carve-out.
-
-    Two shapes of one fault. On a DGX Spark nvidia-smi answers ``[N/A]`` for
-    memory.total and the monitor printed "Unknown / 0.00 GiB" beside a 121 GiB part
-    (#10691). On a Windows RTX Spark N1X it answers a number, 8128 MiB, which is the
-    carve-out and not the 46477 MiB budget the same device reports through
-    ``props.total_memory``: an under-report of about 5.7x, which judged a 270M model
-    not to fit. Filling only the blanks repaired the first and left the second standing,
-    because a wrong number is not a missing one.
-
-    NOT _torch_get_per_device_info, which the ROCm twin above can afford and this
-    cannot: this is the /api/system poll, and mem_get_info pins a primary context for
-    the life of the process (test_system_poll_no_cuda_context.py). Both figures here
-    are context-free.
-
-    Widens only, in both directions it could be read: a total the CLI reported LARGER
-    than torch's is left alone, and the free bytes published here are floored at the
-    free bytes the row already promised, so no device loses capacity it was trusted
-    with before this ran.
-    """
+    """Widens an integrated SoC to its reachable pool only; a CLI total already larger is left alone."""
     devices = utilization.get("devices", [])
     if not devices:
         return
@@ -4699,11 +5785,11 @@ def _reconcile_cuda_integrated_memory(
     for dev in devices:
         td = integrated.get(dev.get(key_field))
         if td is None:
-            # A row torch does not enumerate. An NVIDIA NPU is one: it runs under MCDM
-            # rather than WDDM and the driver publishes no memory telemetry for it at
-            # all, so "unknown" is the only honest answer and nothing here invents one.
+            # A row torch does not enumerate, e.g. an NVIDIA NPU with no memory telemetry.
             continue
         total_gb = td["total_gb"]
+        # The framebuffer free counter covers only part of a unified pool.
+        dev.pop("vram_free_bytes", None)
         cli_total_gb = dev.get("vram_total_gb")
         cli_used_gb = dev.get("vram_used_gb")
         if not _integrated_total_is_understated(cli_total_gb, total_gb):
@@ -4716,24 +5802,18 @@ def _reconcile_cuda_integrated_memory(
         )
         dev["vram_total_gb"] = total_gb
 
-        # A pool total needs a pool-scoped numerator (_rocm_windows_unified_used_bytes
-        # states the same rule). memory.used is carve-out scoped, so it is a lower bound
-        # like the host counter is: take the larger, neither dominates.
+        # Both numerators are lower bounds for a pool total, so take the larger.
         numerators = [n for n in (host_used_gb, cli_used_gb) if n is not None]
         if not numerators:
             continue
         pool_used_gb = min(max(numerators), total_gb)
         if host_used_gb is None and cli_free_gb is not None:
-            # No pool-scoped occupancy left, so pairing the carve-out's used with the
-            # pool total would invent free bytes (45.39/5.73 reads as 39.66 free where
-            # the CLI vouched for 2.21). Widen the total, keep the budget.
+            # Without pool-scoped usage, keep the CLI's free budget while widening the total.
             pool_used_gb = max(pool_used_gb, total_gb - cli_free_gb)
         if cli_free_gb is not None:
-            # The floor. A host whose RAM is nearly full would otherwise publish a pool
-            # emptier of free bytes than the carve-out reading it replaced.
+            # Floor: a nearly full host would otherwise publish a pool emptier than the carve-out it replaced.
             pool_used_gb = min(pool_used_gb, max(total_gb - cli_free_gb, 0.0))
-        # Last, so it beats the floor: psutil reads host-wide counters in most
-        # containers while the allocations are charged to memory.max.
+        # Last, so it beats the floor: containers charge allocations to memory.max.
         cgroup_free_gb = _cgroup_available_memory_gb()
         if cgroup_free_gb is not None:
             pool_used_gb = min(max(pool_used_gb, total_gb - cgroup_free_gb), total_gb)
@@ -4741,25 +5821,6 @@ def _reconcile_cuda_integrated_memory(
         dev["vram_utilization_pct"] = (
             round((pool_used_gb / total_gb) * 100, 1) if total_gb > 0 else None
         )
-
-
-def _reconcile_primary_rocm_unified_memory(
-    utilization: Dict[str, Any], parent_visible_spec: Dict[str, Any]
-) -> None:
-    """Same fix as _reconcile_rocm_unified_memory for the flat primary-GPU dict."""
-    numeric_ids = parent_visible_spec.get("numeric_ids")
-    if numeric_ids is None:
-        # No visibility env var set: torch ordinal 0 is the primary device.
-        primary_idx = [0]
-    elif len(numeric_ids) == 0:
-        # Empty mask: no GPU visible. Querying torch device 0 would raise or return stale data, so bail rather than write bad values.
-        return
-    else:
-        primary_idx = [int(numeric_ids[0])]
-    torch_devices = _torch_get_per_device_info(primary_idx)
-    if not torch_devices:
-        return
-    _apply_unified_memory_correction(utilization, torch_devices[0])
 
 
 def _rocm_visibility_mask_active() -> bool:
@@ -4867,40 +5928,10 @@ def _rocm_linux_shared_pool_host_gb_by_index(devices: list[Dict[str, Any]]) -> D
         _used, sysfs_total = entry
         torch_total = dev.get("total_gb") or 0.0
         if sysfs_total <= 0:
-            # sysfs could not be read for this card, so the split is genuinely
-            # UNKNOWN and the index stays absent. WSL reaches here.
+            # sysfs unreadable (e.g. WSL): the split is unknown.
             continue
         excess = torch_total - sysfs_total
-        # A readable sysfs total that torch does not exceed means the whole torch
-        # budget IS the driver's dedicated heap, i.e. the host-backed part is a
-        # measured ZERO. Omitting the index said "unknown" instead, and the tile
-        # renders unknown as "all of it is host memory": on a gfx1151 whose
-        # mem_info_vram_total is the full 64 GiB carve-out, Settings > System read
-        # `0.00 GiB VRAM + 64.00 GiB shared`. Measured on the AMD CI Strix Halo
-        # against main; unsloth#7449 defect 1.
-        #
-        # The 0.1 band is the threshold for BELIEVING an excess, not for publishing a
-        # figure at all. It is NOT a rounding allowance: both totals carry 0.01 GiB, so
-        # rounding cannot reach a whole GiB, and a 4 GiB gap on a 64 GiB part is a real
-        # disagreement between two sources that count different things.
-        #
-        # Inside the band the split is genuinely undecided, and all three answers are
-        # imperfect. Publishing the excess would call the budget shared (see the caller:
-        # host_gb > 0 sets shared_memory, which collapses several rows into one pool) on
-        # a difference we do not trust. Omitting the index renders as "all of it is host
-        # memory", which IS unsloth#7449 defect 1 and the thing this function exists to
-        # stop. Zero attributes the disagreement to the dedicated heap, which is the
-        # smallest error of the three: at 64 vs 60 GiB it overstates dedicated memory by
-        # 4 GiB, where omitting understates it by all 64.
-        #
-        # Not settled on hardware: neither AMD CI runner has a small BIOS carve-out, so
-        # the in-band case was never measured, only reasoned about.
-        # sysfs far ABOVE torch is not a small disagreement, it is a different scope:
-        # a partitioned device where sysfs reports the whole card and torch reports one
-        # partition. `_rocm_system_wide_vram_by_index` treats a mismatch over the same
-        # 10% as a scope change in EITHER direction, and publishing 0.0 here would call
-        # the whole partition dedicated, overstating independent capacity in the
-        # direction that admits a load. Leave the index absent, which means unknown.
+        # Torch not exceeding sysfs is a measured zero; sysfs above torch by over 10 percent is a partition scope change, left unknown. The band is not rounding.
         if -excess > 0.1 * torch_total:
             continue
         shared[index] = round(excess, 2) if excess > 0.1 * torch_total else 0.0
@@ -4926,8 +5957,164 @@ def _overlay_system_wide_vram(devices: list[Dict[str, Any]]) -> None:
     _apply_system_wide_vram(devices, _rocm_system_wide_vram_by_index(devices))
 
 
-def get_visible_gpu_utilization() -> Dict[str, Any]:
+# Discrete-only gfx targets: an APU's sysfs total is the BIOS carve-out, so unlisted targets read unknown. gfx942 is
+# excluded because MI300A (an APU) shares it with MI300X.
+_ROCM_DISCRETE_ONLY_ARCHES = frozenset(
+    {
+        "gfx803",
+        "gfx900",
+        "gfx906",
+        "gfx908",
+        "gfx90a",
+        "gfx950",
+        "gfx1010",
+        "gfx1011",
+        "gfx1012",
+        "gfx1030",
+        "gfx1031",
+        "gfx1032",
+        "gfx1034",
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1200",
+        "gfx1201",
+    }
+)
+
+
+_KFD_TOPOLOGY_NODES = "/sys/class/kfd/kfd/topology/nodes"
+_DRI_DIR = "/dev/dri"
+
+
+def _rocm_kfd_render_nodes_openable() -> bool:
+    """KFD order matches HIP only when every AMD render node opens."""
+    try:
+        entries = sorted((int(e), e) for e in os.listdir(_KFD_TOPOLOGY_NODES) if e.isdigit())
+    except OSError:
+        return False
+    for _node, entry in entries:
+        try:
+            with open(
+                os.path.join(_KFD_TOPOLOGY_NODES, entry, "properties"), encoding = "utf-8"
+            ) as fh:
+                props = fh.read()
+        except (OSError, UnicodeDecodeError):
+            return False
+        simd = re.search(r"\bsimd_count\s+(\d+)\b", props)
+        if simd is None or int(simd.group(1)) <= 0:
+            continue
+        if not re.search(r"\bvendor_id\s+%d\b" % _AMD_PCI_VENDOR_ID, props):
+            continue
+        minor = re.search(r"\bdrm_render_minor\s+(\d+)\b", props)
+        if minor is None or int(minor.group(1)) <= 0:
+            return False
+        try:
+            fd = os.open(
+                os.path.join(_DRI_DIR, f"renderD{int(minor.group(1))}"),
+                os.O_RDWR | getattr(os, "O_CLOEXEC", 0),
+            )
+        except OSError:
+            return False
+        os.close(fd)
+    return True
+
+
+def _rocm_context_free_visible_devices() -> list[Dict[str, Any]]:
+    """Linux ROCm per-device VRAM from KFD topology + DRM sysfs, joined by PCI address, with no torch call. Empty under
+    any visibility mask, a KFD reader disagreement, a shared PCI address or a KFD address with no amdgpu device (a
+    partitioned card); non-discrete targets keep their row with used / total None."""
+    if platform.system() != "Linux" or _rocm_visibility_mask_active():
+        return []
+    pci_ids = _rocm_kfd_gpu_pci_ids()
+    if not pci_ids or len(set(p.lower() for p in pci_ids)) != len(pci_ids):
+        return []
+    # A partitioned card ORs each partition's node id into its KFD location_id (kfd_topology_add_device), so partitions
+    # decode to PCI functions with no amdgpu device of their own while partition 0 matches the whole-board sysfs total.
+    if not {p.lower() for p in pci_ids} <= {c[0].lower() for c in _rocm_linux_amdgpu_cards()}:
+        return []
+    try:
+        from . import amd
+        targets = amd.amd_kfd_gpu_gfx_targets()
+    except Exception as e:
+        logger.debug("KFD gfx target read failed: %s", e)
+        return []
+    if targets is None or len(targets) != len(pci_ids):
+        return []
+    if not _rocm_kfd_render_nodes_openable():
+        return []
+    vram_by_pci = _rocm_linux_sysfs_vram_by_pci_gb()
+    devices = []
+    for ordinal, (bdf, target) in enumerate(zip(pci_ids, targets)):
+        entry = vram_by_pci.get(bdf.lower()) if target in _ROCM_DISCRETE_ONLY_ARCHES else None
+        used, total = entry if entry is not None else (None, None)
+        devices.append(
+            {
+                "index": ordinal,
+                "index_kind": "physical",
+                "visible_ordinal": ordinal,
+                "gpu_utilization_pct": None,
+                "temperature_c": None,
+                "vram_used_gb": used,
+                "vram_total_gb": total,
+                "vram_utilization_pct": round((used / total) * 100, 1)
+                if used is not None and total
+                else None,
+                "power_draw_w": None,
+                "power_limit_w": None,
+                "power_utilization_pct": None,
+            }
+        )
+    return devices
+
+
+def get_visible_gpu_utilization(*, no_context: bool = False) -> Dict[str, Any]:
+    """``no_context``: never ask torch (it leaves a resident driver context): CUDA devices are empty without nvidia-smi,
+    ROCm ones come from _rocm_context_free_visible_devices."""
     device = get_device()
+    if device == DeviceType.CUDA and not IS_ROCM:
+        from . import mig
+        rows = mig.visible_devices(fresh = True)
+        if rows is not None:
+            devices = []
+            for ordinal, row in enumerate(rows):
+                free = int(row.get("memory_free_mib") or 0)
+                total = int(row.get("memory_total_mib") or 0)
+                used = max(0, total - free) if total else None
+                devices.append(
+                    {
+                        "index": int(row["index"]),
+                        "index_kind": "cuda_device",
+                        "visible_ordinal": ordinal,
+                        "name": row.get("name"),
+                        "uuid": row["uuid"],
+                        "gpu_utilization_pct": None,
+                        "temperature_c": None,
+                        "vram_used_gb": round(used / 1024, 2) if used is not None else None,
+                        "vram_total_gb": round(total / 1024, 2) if total else None,
+                        "vram_utilization_pct": round(used / total * 100, 1) if total else None,
+                        "power_draw_w": None,
+                        "power_limit_w": None,
+                        "power_utilization_pct": None,
+                    }
+                )
+            return {
+                "available": bool(rows),
+                "backend": _backend_label(device),
+                "parent_visible_gpu_ids": [d["index"] for d in devices],
+                "devices": devices,
+                "index_kind": "cuda_device",
+                "mig_corrected": True,
+            }
+    if no_context and IS_ROCM and device == DeviceType.CUDA:
+        devices = _rocm_context_free_visible_devices()
+        return {
+            "available": bool(devices),
+            "backend": _backend_label(device),
+            "parent_visible_gpu_ids": [d["index"] for d in devices],
+            "devices": devices,
+            "index_kind": "physical" if devices else "relative",
+        }
 
     if device == DeviceType.CUDA:
         parent_visible_spec = _get_parent_visible_gpu_spec()
@@ -4939,9 +6126,7 @@ def get_visible_gpu_utilization() -> Dict[str, Any]:
                 # Fix unified-memory VRAM on AMD iGPUs (Strix Halo etc.).
                 _reconcile_rocm_unified_memory(result, numeric_ids)
             elif not IS_ROCM:
-                # THIS is what /api/system reads (main.py::_get_cached_system_gpu_info),
-                # so the floating monitor's Unknown / 0.00 GiB is repaired here; the twin
-                # in get_gpu_utilization serves the training-side callers.
+                # /api/system reads this path (main.py::_get_cached_system_gpu_info), so monitor figures are repaired here; get_gpu_utilization is the training twin.
                 _reconcile_cuda_integrated_memory(result, numeric_ids)
             return result
 
@@ -5031,7 +6216,7 @@ def get_visible_gpu_utilization() -> Dict[str, Any]:
                     "index_kind": index_kind,
                 }
 
-        torch_devices = _torch_get_per_device_info(torch_indices)
+        torch_devices = [] if no_context else _torch_get_per_device_info(torch_indices)
         if torch_devices:
             devices = []
             for td in torch_devices:
@@ -5077,6 +6262,15 @@ def get_visible_gpu_utilization() -> Dict[str, Any]:
                 "devices": [],
                 "index_kind": "relative",
             }
+        gpu_utilization_pct = temperature_c = power_draw_w = None
+        try:
+            from . import apple
+
+            gpu_utilization_pct = _read_apple_gpu_stats().get("utilization_pct")
+            temperature_c = apple.read_gpu_temperature_c()
+            power_draw_w = apple.read_gpu_power_w()
+        except Exception as e:
+            logger.debug("Apple GPU telemetry unavailable: %s", e)
         return {
             "available": True,
             "backend": _backend_label(device),
@@ -5086,14 +6280,14 @@ def get_visible_gpu_utilization() -> Dict[str, Any]:
                     "index": 0,
                     "index_kind": "relative",
                     "visible_ordinal": 0,
-                    "gpu_utilization_pct": None,
-                    "temperature_c": None,
+                    "gpu_utilization_pct": gpu_utilization_pct,
+                    "temperature_c": temperature_c,
                     "vram_used_gb": round(mem.get("allocated_gb", 0), 2),
                     "vram_total_gb": round(mem.get("total_gb", 0), 2),
                     # Unified memory: free is not total - used, so publish it rather than let the caller subtract.
                     "vram_free_gb": round(mem.get("free_gb", 0), 2),
                     "vram_utilization_pct": round(mem.get("utilization_pct", 0), 1),
-                    "power_draw_w": None,
+                    "power_draw_w": power_draw_w,
                     "power_limit_w": None,
                     "power_utilization_pct": None,
                 }
@@ -5123,6 +6317,16 @@ _visible_gpu_count: Optional[int] = None
 
 
 def _get_parent_visible_gpu_spec() -> Dict[str, Any]:
+    if get_device() == DeviceType.CUDA and not IS_ROCM:
+        from . import mig
+        rows = mig.visible_devices()
+        if rows is not None:
+            return {
+                "raw": os.environ.get("CUDA_VISIBLE_DEVICES"),
+                "numeric_ids": [int(r["index"]) for r in rows],
+                "supports_explicit_gpu_ids": True,
+                "index_kind": "cuda_device",
+            }
     # On Intel XPU, visibility is controlled by ZE_AFFINITY_MASK (Level Zero), not CUDA_VISIBLE_DEVICES.
     if get_device() == DeviceType.XPU:
         xpu_mask_raw = _ze_affinity_mask()
@@ -5319,7 +6523,6 @@ def resolve_requested_gpu_ids(
             f"Parent-visible GPUs: {parent_visible_ids}"
         )
 
-    # Reject negative IDs.
     negative_ids = [gpu_id for gpu_id in requested_ids if gpu_id < 0]
     if negative_ids:
         raise ValueError(
@@ -5372,8 +6575,7 @@ _TRAINER_BOOKKEEPING = re.compile(
     r"^(?:optimizer|scheduler|scaler|rng_state|training_args|trainer_state)"
     r"(?:[-_]\d+(?:-of-\d+)?)?$"
 )
-# A variant (model.fp16.safetensors, model-00001-of-00002.fp8.safetensors) is these weights
-# again and a load passing no variant never opens it; a numeric tail is a shard counter.
+# A variant (model.fp16.safetensors) is these weights again, never opened by a no-variant load; a numeric tail like model-00001-of-00002 is a shard counter.
 _WEIGHT_VARIANT = re.compile(r"\.([A-Za-z][\w-]*)$")
 # The order from_pretrained tries, the direct file ahead of the index within each spelling.
 _TRANSFORMERS_ARCHIVES = (
@@ -5382,8 +6584,7 @@ _TRANSFORMERS_ARCHIVES = (
     ("consolidated", ".safetensors"),
     ("consolidated", ".pth"),
 )
-# diffusers resolves one name per component, its index or the direct file, safetensors first.
-# Which table a folder loads by is its declared class, not a fixed order.
+# The folder's declared class decides which table it loads by.
 _DIFFUSERS_ARCHIVES = (
     ("diffusion_pytorch_model", ".safetensors"),
     ("diffusion_pytorch_model", ".bin"),
@@ -5466,8 +6667,7 @@ def _archive_candidates(directories: list, pool: dict, tree: dict, table: tuple)
         direct = {path: size for path, size in pool.items() if path.name == f"{base}{ext}"}
         indexed, all_indexed = _indexed_archive(directories, base, ext, tree)
         if base == "diffusion_pytorch_model" and ext == ".bin":
-            # A default diffusers load resolves the safetensors index only; its pickle fallback
-            # asks for the unsharded .bin, so the default path never reaches a .bin.index.json.
+            # A default diffusers load resolves the safetensors index only; its pickle fallback asks for the unsharded .bin, so it never reaches a .bin.index.json.
             indexed = {}
         # No index names these, but a pruned or unwritten index is still that model.
         counted: dict = {}
@@ -5478,9 +6678,7 @@ def _archive_candidates(directories: list, pool: dict, tree: dict, table: tuple)
             stem, variant = _archive_stem(path.stem)
             if stem == base:
                 (variants if variant else counted)[path] = size
-        # A stale index names other files, so the direct one is opened instead. An index naming
-        # the direct file is not stale: it says that file is one part of the archive, so it
-        # decides, and Qwen's NVFP4 MTP head beside model.safetensors is charged with it.
+        # A stale index is bypassed; one naming the direct file decides, so the Qwen NVFP4 MTP head beside model.safetensors is charged with it.
         names_the_direct_file = bool(direct) and set(direct) <= set(indexed)
         # diffusers is the other way round: its index settles a component whenever one exists.
         index_first = names_the_direct_file or (base, ext) == (
@@ -5499,8 +6697,7 @@ def _selected_archive(homes: list, sizes: dict, tree: dict, vendor: set, table: 
     """The one archive from ``table`` these folders open, and every spelling of it."""
     directories = [folder for folder, _ in homes]
     candidates, held = _archive_candidates(directories, sizes, tree, table)
-    # A vendor copy never outranks weights a directory has of its own, and its folder drops out
-    # whole: an index is one archive, so half of one must not outrank a complete candidate.
+    # A vendor copy never outranks native weights, and drops out as a whole archive.
     native_pool = {path: size for path, size in sizes.items() if path not in vendor}
     native, _ = _archive_candidates(
         [f for f, is_vendor in homes if not is_vendor], native_pool, tree, table
@@ -5518,15 +6715,7 @@ def _selected_archive(homes: list, sizes: dict, tree: dict, vendor: set, table: 
 
 
 def _directory_weight_bytes(homes: list, sizes: dict, tree: dict, vendor: set) -> tuple:
-    """What one directory costs, and every file its spellings account for.
-
-    ``homes`` are the ``(folder, is_vendor)`` pairs answering to it, decided together because
-    splitting them lets a single archive lose in halves. ``tree`` carries every file, since an
-    index may name a shard below itself; the second return is what it accounted for.
-    """
-    # Tables resolved apart: an 80 MB adapter must never stand in for the 8 GB model it adapts.
-    # The transformers and diffusers spellings are two payloads too, unless the folder declares
-    # which class loads it: the other spelling is then one this load never opens, held not charged.
+    """What one directory costs and which files it accounts for; homes decided together (splitting lets one archive lose in halves); adapters resolved apart."""
     transformers_model, transformers_held = _selected_archive(
         homes, sizes, tree, vendor, _TRANSFORMERS_ARCHIVES
     )
@@ -5562,8 +6751,7 @@ def _directory_weight_bytes(homes: list, sizes: dict, tree: dict, vendor: set) -
     for path, size in ordered:
         components.setdefault(path.stem, size)
     accounted = {path for path in alternatives if path.parent in here} | set(archive)
-    # An index reaching into a subfolder claims that shard family whole: a sibling it no longer
-    # names (model-00003-of-00002) is an obsolete shard, not a component.
+    # Shards an index no longer names are obsolete, not components.
     for shard in [path for path in archive if path.parent not in here]:
         base, _ = _archive_stem(shard.stem)
         accounted |= {
@@ -5590,8 +6778,7 @@ def _get_local_weight_size_bytes(model_name: str) -> Optional[int]:
     weight_sizes: dict = {}
     homes_by_directory: dict = {}
     vendor: set = set()
-    # Where a folder sits is settled once per folder rather than once per file: a model
-    # directory holds a handful of folders and, beside datasets or logs, a great many files.
+    # Folder placement is settled once per folder, not per file: model dirs hold few folders, many files.
     placed: dict = {}
     for file in model_path.rglob("*"):
         if not file.is_file():
@@ -5599,8 +6786,7 @@ def _get_local_weight_size_bytes(model_name: str) -> Optional[int]:
         parent = file.parent
         if parent not in placed:
             rel_parent = parent.relative_to(model_path)
-            # A top-level original/ answers to the directory above it, files and index alike; its
-            # real location is kept too, since a nested component's vendor copy keeps its shape.
+            # A top-level original/ answers to the directory above it, files and index alike; its real location is kept too, since nested vendor copies keep their shape.
             is_vendor = rel_parent.parts[:1] == ("original",)
             placed[parent] = (
                 any(part.startswith(skip_prefixes) for part in rel_parent.parts),
@@ -5641,10 +6827,7 @@ def _get_local_weight_size_bytes(model_name: str) -> Optional[int]:
     for directory in indexed_dirs:
         sizes_by_directory.setdefault(directory, {})
 
-    # A shallower index can name a shard inside a deeper folder, so it decides first, and by
-    # stem: the twin of a claimed shard is that weight saved twice, not a second component.
-    # Only the weights and index-named paths are stat()ed, so a model kept beside a dataset
-    # costs one stat per weight. The indexes are read once here and handed on.
+    # A shallower index can name deeper shards, so it decides first, by stem.
     files = dict(weight_sizes)
     read: dict = {}
     for index in index_files:
@@ -5665,8 +6848,7 @@ def _get_local_weight_size_bytes(model_name: str) -> Optional[int]:
                 vendor.add(target)
 
     settled: set = set()
-    # The folders holding a loadable archive: trainer state saved above them, at the root of a
-    # pipeline whose weights live in component folders, is bookkeeping all the same.
+    # Trainer state above archive folders is bookkeeping, not weights.
     archive_bases = {base for base, _ in _WEIGHT_ARCHIVES}
     archive_dirs = {index.parent for index in index_files} | {
         path.parent for path in weight_sizes if _archive_stem(path.stem)[0] in archive_bases
@@ -5714,6 +6896,353 @@ def _get_hf_safetensors_total_params(
     return None
 
 
+# Mirrors Core's load routing for LoRA: transformers' fp8 stays fp8 on sm_89+ (block fp8 converts to NF4 under
+# 4-bit unless turned off or its experts are already packed), a ModelOpt FP8 build loads as per-tensor fp8, a
+# ModelOpt NVFP4 build stays packed on any card. Core cannot keep a MIXED_PRECISION build packed, and Inkling 2
+# drops its ModelOpt config and dequantizes.
+_MODELOPT_FP8_ALGOS = ("FP8", "FP8_PER_TENSOR")
+_INKLING2_MODEL_TYPES = ("inkling2", "inkling2_text", "inkling2_loop", "inkling2_loop_text")
+_PACKED_EXPERT_DTYPES = ("fp4", "mxfp4", "nvfp4", "int4")
+_OFF = ("0", "false", "off", "no")
+
+
+def _namespace_to_plain(value):
+    if isinstance(value, types.SimpleNamespace):
+        return {k: _namespace_to_plain(v) for k, v in vars(value).items()}
+    if isinstance(value, dict):
+        return {k: _namespace_to_plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_namespace_to_plain(v) for v in value]
+    return value
+
+
+def _quant_dict(config) -> Optional[dict]:
+    for holder in (config, getattr(config, "text_config", None)):
+        quant = _namespace_to_plain(getattr(holder, "quantization_config", None))
+        if isinstance(quant, dict):
+            return quant
+    return None
+
+
+def _stored_weight_quant_method(config) -> Optional[str]:
+    """``fp8_block`` (4-bit converts it to NF4), ``fp8`` / ``nvfp4`` (kept as stored, 4-bit dropped) or ``dense``
+    (4-bit dropped, decompressed to 16 bit); None leaves the usual sizing."""
+    quant = _quant_dict(config)
+    if quant is None:
+        return None
+    method = str(quant.get("quant_method") or "").lower()
+    if method == "fp8":
+        nf4_off = os.environ.get("UNSLOTH_FP8_TO_NF4", "").strip().lower() in _OFF
+        # DeepSeek-V4's config.json names expert_dtype next to quantization_config, not inside it.
+        experts = (
+            quant.get("expert_dtype")
+            or getattr(config, "expert_dtype", None)
+            or getattr(getattr(config, "text_config", None), "expert_dtype", None)
+        )
+        packed = str(experts or "").lower() in _PACKED_EXPERT_DTYPES
+        if quant.get("weight_block_size") and not (nf4_off or packed):
+            return None if quant.get("dequantize") else "fp8_block"
+        # dequantize: transformers expands it to 16 bit, and 4-bit is dropped.
+        return "dense" if quant.get("dequantize") else "fp8"
+    if quant.get("dequantize"):
+        return None
+    if method != "modelopt":
+        return None
+    model_types = {
+        str(getattr(c, "model_type", "") or "").lower()
+        for c in (config, getattr(config, "text_config", None))
+        if c is not None
+    }
+    if model_types & set(_INKLING2_MODEL_TYPES):
+        return None
+    inner = quant.get("quantization")
+    algo = quant.get("quant_algo") or (inner.get("quant_algo") if isinstance(inner, dict) else None)
+    algo = str(algo or "").upper()
+    if algo == "NVFP4":
+        if (
+            os.environ.get("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "1") == "0"
+            or os.environ.get("UNSLOTH_PACKED_EXPERTS", "1").strip().lower() in _OFF
+        ):
+            return "dense"
+        return "nvfp4"
+    return "fp8" if algo in _MODELOPT_FP8_ALGOS else None
+
+
+def _frozen_table_stored_bytes_per_param(config) -> int:
+    """2 when the quant config leaves the n-gram / engram table unquantized, else 1: an fp8 table can be missing
+    from ``modules_to_convert`` (Core recovers it from the checkpoint), and subtracting too little stays safe."""
+    quant = _quant_dict(config)
+    if quant is None:
+        return 2
+    inner = quant.get("quantization") if isinstance(quant.get("quantization"), dict) else {}
+    names = []
+    for holder, key in [
+        (quant, k)
+        for k in ("modules_to_not_convert", "ignore", "exclude_modules", "ignored_layers")
+    ] + [(inner, "exclude_modules")]:
+        value = holder.get(key) or []
+        names += (
+            [value]
+            if isinstance(value, str)
+            else list(value)
+            if isinstance(value, (list, tuple))
+            else []
+        )
+    # The table itself, not a projection inside the engram block (engram.wkv).
+    table = ("ngram_embedding", "engram_table", "engram.embed")
+    return (
+        2
+        if any(
+            any(t in str(n) for t in table) or str(n).rstrip("*").rstrip(".").endswith("engram")
+            for n in names
+        )
+        else 1
+    )
+
+
+def _get_hf_safetensors_file_bytes(
+    model_name: str, hf_token: Optional[str] = None
+) -> Optional[int]:
+    """Bytes of the repo's safetensors files (the stored, possibly packed, weights); None offline or unknown."""
+    try:
+        from utils.utils import hf_env_offline
+
+        if hf_env_offline():
+            return None
+        from utils.models.model_config import _hub_model_info
+
+        # Bounded, anonymous retry, and shared with the caller's scope when one is open.
+        info = _hub_model_info(model_name, hf_token, files_metadata = True)
+        # Top-level transformers shards only: drafts in subfolders and Mistral's consolidated copy are never loaded.
+        shards = [
+            s
+            for s in (getattr(info, "siblings", None) or [])
+            if str(s.rfilename).endswith(".safetensors")
+            and "/" not in str(s.rfilename)
+            and not str(s.rfilename).startswith("consolidated")
+        ]
+        if not shards or any(not getattr(s, "size", None) for s in shards):
+            return None
+        return int(sum(s.size for s in shards))
+    except Exception as e:
+        logger.debug("Could not get safetensors file sizes for '%s': %s", model_name, e)
+        return None
+
+
+def _fp8_weights_stay_fp8() -> bool:
+    """Below sm_89 Core dequantizes an fp8 checkpoint's weights to 16 bit on load, so only fp8 cards keep them."""
+    try:
+        from utils.hardware.nvidia import get_checkpoint_quant_formats
+        return "fp8" in get_checkpoint_quant_formats()
+    except Exception:
+        return False
+
+
+def _fp8_weight_map_for_estimate(model_name: str, hf_token: Optional[str] = None) -> Optional[dict]:
+    """Tensor names of the checkpoint Core reads for its sm80 keep check: the sharded index, else (local only)
+    the single ``model.safetensors`` header. None when unreadable."""
+    try:
+        directory = Path(model_name)
+        if directory.is_dir():
+            index = directory / "model.safetensors.index.json"
+            if index.is_file():
+                return json.loads(index.read_text(encoding = "utf-8")).get("weight_map")
+            single = directory / "model.safetensors"
+            if not single.is_file():
+                return None
+            with open(single, "rb") as f:
+                size = int.from_bytes(f.read(8), "little")
+                if not 0 < size < (100 << 20):
+                    return None
+                header = json.loads(f.read(size))
+            return {k: "model.safetensors" for k in header if k != "__metadata__"}
+        from utils.utils import hf_env_offline
+
+        if "/" not in model_name or hf_env_offline():
+            return None
+        from huggingface_hub import hf_hub_download
+
+        index_path = hf_hub_download(model_name, "model.safetensors.index.json", token = hf_token)
+        return json.loads(Path(index_path).read_text(encoding = "utf-8")).get("weight_map")
+    except Exception as e:
+        logger.debug("Could not read the safetensors index of '%s': %s", model_name, e)
+        return None
+
+
+def _fp8_experts_kept_below_sm89(
+    model_name: str,
+    config,
+    *,
+    opt_in: bool = False,
+    load_in_4bit: bool = False,
+    hf_token: Optional[str] = None,
+) -> bool:
+    """Mirror of Core's fp8_experts_stay_fp8_below_sm89 (unsloth/models/_fp8_experts_sm80.py) for a LoRA load:
+    with the sm80 keep opt-in (the per-run request field or UNSLOTH_FP8_EXPERTS_KEEP_SM80) an sm80 / sm86 card
+    keeps a block-FP8 checkpoint FP8 when every FP8 weight is a routed expert (or a modules_to_convert
+    embedding), so the weights cost their stored bytes. Anything unsure reads as no (16-bit sizing)."""
+    env = os.environ.get("UNSLOTH_FP8_EXPERTS_KEEP_SM80", "0").strip().lower()
+    if not (opt_in or env in ("1", "true", "on", "yes")):
+        return False
+    try:
+        if load_in_4bit or IS_ROCM or get_device() != DeviceType.CUDA:
+            return False
+        for name, default in (
+            ("UNSLOTH_MOE_FP8_FUSED", "auto"),
+            ("UNSLOTH_MOE_FP8_FUSED_SM80", "1"),
+        ):
+            if os.environ.get(name, default).strip().lower() in _OFF + ("dequant",):
+                return False
+        quant = _quant_dict(config)
+        if quant is None or str(quant.get("quant_method") or "").lower() != "fp8":
+            return False
+        block = quant.get("weight_block_size")
+        if quant.get("dequantize") or not (isinstance(block, (list, tuple)) and len(block) == 2):
+            return False
+        from utils.hardware.nvidia import _min_compute_capability
+
+        floor = _min_compute_capability()
+        if floor is None or not ((8, 0) <= tuple(floor) < (8, 9)):
+            return False
+        # Core needs unsloth_zoo's fused W8A16 grouped GEMM; find it without importing torch.
+        spec = importlib.util.find_spec("unsloth_zoo")
+        origin = getattr(spec, "origin", None) if spec is not None else None
+        if (
+            not origin
+            or not (Path(origin).parent / "temporary_patches" / "moe_fp8_grouped.py").is_file()
+        ):
+            return False
+        weight_map = _fp8_weight_map_for_estimate(model_name, hf_token = hf_token)
+        if not isinstance(weight_map, dict):
+            return False
+        convert = tuple(
+            c for c in (quant.get("modules_to_convert") or ()) if isinstance(c, str) and c
+        )
+        experts = 0
+        for key in weight_map:
+            suffix = next((s for s in (".weight_scale_inv", "_scale_inv") if key.endswith(s)), None)
+            if suffix is None:
+                continue
+            weight = key[: -len(suffix)]
+            if ".experts." in weight or weight.endswith(".experts"):
+                experts += 1
+            elif not any(c in weight for c in convert):
+                return False
+        return experts > 0
+    except Exception as e:
+        logger.debug("Could not check the sm80 FP8 expert keep for '%s': %s", model_name, e)
+        return False
+
+
+def _core_loads_other_repo(model_name: str, load_in_4bit: bool) -> bool:
+    """Core's mapper swaps some fp8 repos for a 16-bit (4-bit off) or bitsandbytes (4-bit on) one; a target that is
+    itself fp8 (upstream name -> Unsloth fp8 mirror) keeps the fp8 load."""
+    try:
+        from utils.models.unsloth_mirror import _mapper_tables
+        tables = _mapper_tables()
+    except Exception:
+        tables = None
+    if not tables:
+        return False
+    target = tables[1 if load_in_4bit else 2].get(str(model_name).strip().lower())
+    return bool(target) and "fp8" not in str(target).lower()
+
+
+def _core_runs_prequantized_bnb() -> bool:
+    """Whether Core can load pre-quantized bitsandbytes weights here; unsure reads as no (16-bit sizing).
+    Core runs in a spawned worker, so its ALLOW_PREQUANTIZED_MODELS is visible only if this process imported it;
+    otherwise mirror its checks without importing torch or bitsandbytes."""
+    device_type = sys.modules.get("unsloth.device_type")
+    if device_type is not None and hasattr(device_type, "ALLOW_PREQUANTIZED_MODELS"):
+        return device_type.ALLOW_PREQUANTIZED_MODELS is True
+    try:
+        if importlib.util.find_spec("bitsandbytes") is None:
+            return False
+        if IS_ROCM:
+            # Below 0.49.2, AMD Instinct cannot run the blocksize 64 the pre-quantized uploads use.
+            from packaging.version import Version
+            return Version(pkg_version("bitsandbytes")) >= Version("0.49.2")
+    except Exception:
+        return False
+    return True
+
+
+def _prequantized_bnb_4bit(model_name: str, config, load_in_4bit: bool) -> bool:
+    """A bitsandbytes 4-bit checkpoint Core loads as named stays 4-bit whatever load_in_4bit says: transformers
+    applies its stored quantization_config. With 4-bit off, Core's mapper swaps a listed Unsloth -bnb-4bit repo for
+    its 16-bit original, and where Core cannot run pre-quantized weights it loads the 16-bit base instead."""
+    quant = _quant_dict(config)
+    if quant is None or str(quant.get("quant_method") or "").lower() != "bitsandbytes":
+        return False
+    if quant.get("load_in_4bit", quant.get("_load_in_4bit")) is not True:
+        return False
+    if not _core_runs_prequantized_bnb():
+        return False
+    if load_in_4bit:
+        return True
+    try:
+        from utils.models.unsloth_mirror import _mapper_tables
+        tables = _mapper_tables()
+    except Exception:
+        tables = None
+    if not tables:
+        return False  # cannot tell whether Core remaps it: keep the 16-bit sizing
+    lower = str(model_name).strip().lower()
+    return lower not in tables[0] and lower not in tables[2]
+
+
+def _stored_weight_bytes_for_load(
+    model_name: str,
+    config,
+    load_in_4bit: bool,
+    hf_token: Optional[str] = None,
+) -> Optional[int]:
+    """Stored bytes of an fp8 / ModelOpt checkpoint whose weights the load keeps as stored, else None."""
+    if config is None or _core_loads_other_repo(model_name, load_in_4bit):
+        return None
+    method = _stored_weight_quant_method(config)
+    if method is None or (method == "fp8_block" and load_in_4bit):
+        return None
+    return _prequantized_weight_bytes(model_name, config, hf_token = hf_token)
+
+
+def _prequantized_weight_bytes(
+    model_name: str,
+    config,
+    hf_token: Optional[str] = None,
+    keep_fp8_experts: bool = False,
+) -> Optional[int]:
+    """GPU bytes of a pre-quantized checkpoint's weights: the stored safetensors bytes. ``keep_fp8_experts``:
+    Core keeps this FP8 checkpoint FP8 below sm89 (see _fp8_experts_kept_below_sm89)."""
+    method = _stored_weight_quant_method(config)
+    if method in (None, "dense") or (
+        method.startswith("fp8") and not (keep_fp8_experts or _fp8_weights_stay_fp8())
+    ):
+        return None
+    return _stored_checkpoint_bytes(model_name, hf_token = hf_token)
+
+
+def _stored_checkpoint_bytes(model_name: str, hf_token: Optional[str] = None) -> Optional[int]:
+    """Safetensors bytes of a complete local or Hub checkpoint, else None."""
+    if Path(model_name).is_dir():
+        # A partial download would read as a small checkpoint: every shard its index names must be on disk.
+        for index in Path(model_name).glob("*.safetensors.index.json"):
+            try:
+                shards = set(
+                    json.loads(index.read_text(encoding = "utf-8")).get("weight_map", {}).values()
+                )
+            except Exception:
+                return None
+            if any(not (index.parent / shard).is_file() for shard in shards):
+                return None
+    local = _get_local_weight_size_bytes(model_name)
+    if local:
+        return local
+    if "/" in model_name and not Path(model_name).exists():
+        return _get_hf_safetensors_file_bytes(model_name, hf_token = hf_token)
+    return None
+
+
 def _load_config_for_gpu_estimate(model_name: str, hf_token: Optional[str] = None):
     # Estimation needs only declarative config.json fields and this probe runs on model selection, so read raw config.json (never run auto_map Python) and expose it as an attribute namespace.
     try:
@@ -5732,20 +7261,19 @@ def _load_config_for_gpu_estimate(model_name: str, hf_token: Optional[str] = Non
     except Exception as e:
         # A 5.x-only config cannot be parsed by the default transformers; that is expected (the worker reloads under the sidecar), so only warn for the default tier.
         tier = "default"
+        needed = None
         try:
-            from utils.transformers_version import get_transformers_tier
+            from utils.transformers_version import _tier_version, get_transformers_tier
             tier = get_transformers_tier(model_name)
+            needed = _tier_version(tier)
         except Exception:
             pass
         if tier != "default":
-            _tier_version = {"457": "4.57.6", "510": "5.10.x", "530": "5.3.0", "550": "5.5.0"}.get(
-                tier, "5.x"
-            )
             logger.info(
                 "Config for '%s' not parseable by the default transformers; "
                 "needs transformers %s and will be loaded with that sidecar in the worker",
                 model_name,
-                _tier_version,
+                needed or "5.x",
             )
         else:
             logger.warning("Could not load config for '%s': %s", model_name, e)
@@ -5822,12 +7350,15 @@ def _determine_attention_impl_for_gpu_estimate(config) -> str:
             continue
 
     impl = resolve_attention_implementation(model_class, config_copy)
-    # A per-sub-config mapping collapses to the decoder's name for the frozenset lookup. Inlined
-    # because callers stub the unsloth import.
+    # Inlined because callers stub the unsloth import.
     if isinstance(impl, dict):
         named = [value for key, value in impl.items() if key != "" and value is not None]
         impl = named[0] if named else impl.get("", "eager")
-    return impl
+    # gpt-oss resolves to "eager" but trains with FlexAttention; charging S x S scores would overstate it.
+    in_training = getattr(
+        sys.modules["unsloth.models._utils"], "attention_used_in_training", lambda _, name: name
+    )
+    return in_training(model_type, impl)
 
 
 def _estimate_fp16_model_size_bytes_from_config(config) -> Optional[int]:
@@ -5929,11 +7460,13 @@ def estimate_required_model_memory_gb(
     target_modules: Optional[list] = None,
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
+    fp8_experts_keep_sm80: bool = False,
 ) -> tuple[Optional[float], Dict[str, Any]]:
     from .vram_estimation import (
         TrainingVramConfig,
         extract_arch_config,
         estimate_training_vram,
+        frozen_table_params,
         compute_total_params,
         compute_optimizer_bytes,
         compute_gradient_bytes,
@@ -5956,8 +7489,34 @@ def estimate_required_model_memory_gb(
     min_buffer_gb = 2.0
 
     if training_type is None:
-        if load_in_4bit:
+        stored_bytes = bnb_bytes = None
+        try:
+            estimate_model = _resolve_model_identifier_for_gpu_estimate(
+                model_name, hf_token = hf_token
+            )
+            config = _load_config_for_gpu_estimate(estimate_model, hf_token = hf_token)
+            if _prequantized_bnb_4bit(estimate_model, config, load_in_4bit):
+                load_in_4bit = True
+                metadata["prequantized_bnb_4bit"] = True
+                # Modules in llm_int8_skip_modules stay 16-bit, which the 4-bit factor below would discount.
+                bnb_bytes = _stored_checkpoint_bytes(estimate_model, hf_token = hf_token)
+            else:
+                stored_bytes = _stored_weight_bytes_for_load(
+                    estimate_model, config, load_in_4bit, hf_token = hf_token
+                )
+        except Exception as e:
+            logger.debug("Could not read the stored quantization of '%s': %s", model_name, e)
+        if stored_bytes:
+            stored_gb = int(stored_bytes) / (1024**3)
+            metadata["prequantized_weight_gb"] = round(stored_gb, 3)
+            required_gb = stored_gb + max(stored_gb * 0.3, min_buffer_gb)
+        elif load_in_4bit:
             base_4bit_gb = model_size_gb / QUANT_4BIT_FACTOR
+            if bnb_bytes:
+                # The frozen n-gram / engram tables stay off the GPU; bitsandbytes stores them 16-bit.
+                table = frozen_table_params(config) * 2
+                gpu_bytes = int(bnb_bytes) - table if int(bnb_bytes) > table else int(bnb_bytes)
+                base_4bit_gb = max(base_4bit_gb, gpu_bytes / (1024**3))
             required_gb = base_4bit_gb + max(base_4bit_gb * 0.3, min_buffer_gb)
         else:
             required_gb = model_size_gb * 1.3
@@ -5997,10 +7556,58 @@ def estimate_required_model_memory_gb(
     arch = extract_arch_config(config) if config is not None else None
 
     if arch is not None:
+        # LoRA on an fp8 / ModelOpt checkpoint keeps its weights as stored, and Core drops 4-bit for all but block
+        # fp8 (converted to NF4, which the qlora sizing models); when they dequantize, they load as 16 bit.
+        method = None
+        if training_method == "lora" and _prequantized_bnb_4bit(
+            estimate_model, config, load_in_4bit
+        ):
+            # LoRA "16-bit" on a bitsandbytes checkpoint still trains on its 4-bit weights.
+            vram_config.training_method = "qlora"
+            vram_config.load_in_4bit = True
+            metadata["prequantized_bnb_4bit"] = True
+        elif training_method != "full" and not _core_loads_other_repo(estimate_model, load_in_4bit):
+            method = _stored_weight_quant_method(config)
+        stored_bytes = None
+        if method is not None and not (method == "fp8_block" and load_in_4bit):
+            if load_in_4bit:
+                vram_config.training_method = "lora"
+                vram_config.load_in_4bit = False
+            keep_fp8_experts = (
+                method.startswith("fp8")
+                and not load_in_4bit
+                and _fp8_experts_kept_below_sm89(
+                    estimate_model,
+                    config,
+                    opt_in = fp8_experts_keep_sm80,
+                    hf_token = hf_token,
+                )
+            )
+            stored_bytes = _prequantized_weight_bytes(
+                estimate_model, config, hf_token = hf_token, keep_fp8_experts = keep_fp8_experts
+            )
+            if keep_fp8_experts and stored_bytes:
+                metadata["fp8_experts_kept_sm80"] = True
+        stored_table = 0
+        if stored_bytes:
+            stored_table = frozen_table_params(config) * _frozen_table_stored_bytes_per_param(
+                config
+            )
+            if int(stored_bytes) > stored_table:
+                vram_config.model_weights_override = int(stored_bytes) - stored_table
+            else:  # a partial download: keep the computed size
+                stored_bytes, stored_table = None, 0
         breakdown = estimate_training_vram(arch, vram_config)
         # extract_arch_config only sees text_config; add the vision/audio tower bytes the text-arch fp16 total misses.
         arch_fp16_bytes = compute_total_params(arch) * 2
-        extra_bytes = max(0, int(model_size_bytes) - arch_fp16_bytes)
+        # Host/disk-resident, not GPU weights.
+        table_bytes = frozen_table_params(config, full_finetuning = training_method == "full") * 2
+        if table_bytes:
+            metadata["frozen_table_gb"] = round((stored_table or table_bytes) / (1024**3), 2)
+        extra_bytes = max(0, int(model_size_bytes) - arch_fp16_bytes - table_bytes)
+        if stored_bytes:
+            metadata["prequantized_weight_gb"] = round(breakdown.model_weights / (1024**3), 3)
+            extra_bytes = 0
         if extra_bytes > 0:
             breakdown.model_weights += extra_bytes
             if training_method == "full":
@@ -6011,8 +7618,7 @@ def estimate_required_model_memory_gb(
                     vram_config.optimizer,
                 )
                 breakdown.gradients += compute_gradient_bytes(extra_params)
-        # Text-diffusion objectives that run [noisy ; clean] or a second self-conditioning pass hold
-        # about twice an autoregressive model's activations.
+        # Text diffusion on [noisy ; clean] or self-conditioning holds about 2x AR activations.
         from utils.models.diffusion_lm import ACTIVATION_FACTOR, diffusion_lm_profile
 
         diffusion_profile = diffusion_lm_profile(
@@ -6279,7 +7885,11 @@ def auto_select_gpu_ids(
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
     required_override_gb: Optional[float] = None,
+    required_override_source: str = "override",
+    max_gpus: Optional[int] = None,
+    fp8_experts_keep_sm80: bool = False,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
+    """``max_gpus`` caps how many cards may be pooled; past it the result is ``fallback_all``."""
     metadata: Dict[str, Any] = {"selection_mode": "auto"}
 
     # Auto-selection needs per-device free-VRAM telemetry, available on CUDA (nvidia-smi) and XPU (torch.xpu) but not MLX/CPU, which inherit parent visibility.
@@ -6299,12 +7909,13 @@ def auto_select_gpu_ids(
             target_modules = target_modules,
             gradient_checkpointing = gradient_checkpointing,
             optimizer = optimizer,
+            fp8_experts_keep_sm80 = fp8_experts_keep_sm80,
         )
     else:
         required_gb = float(required_override_gb)
         estimate_metadata = {
             "mode": "inference" if training_type is None else "training",
-            "model_size_source": "override",
+            "model_size_source": required_override_source,
             "required_gb": round(required_gb, 3),
         }
     metadata.update(estimate_metadata)
@@ -6337,16 +7948,18 @@ def auto_select_gpu_ids(
 
     smi_by_ordinal = (
         _smi_rows_for_cuda_ordinals(get_parent_visible_gpu_ids())
-        if _mask_names_cuda_ordinals(parent_visible_spec)
+        if parent_visible_spec.get("index_kind") != "cuda_device"
+        and _mask_names_cuda_ordinals(parent_visible_spec)
         else None
     )
     if smi_by_ordinal is not None:
         # nvidia-smi telemetry for the cards the ids select, joined by PCI bus id out of process.
         utilization = smi_by_ordinal
-    elif _mask_names_cuda_ordinals(parent_visible_spec):
-        # The display keeps the CLI rows; ranking needs the cards the worker will get. Torch already
-        # reports a MIG slice's own memory, and these rows carry mask ids, not the physical rows the
-        # MIG correction keys on, so it must not run on them.
+    elif parent_visible_spec.get("index_kind") != "cuda_device" and _mask_names_cuda_ordinals(
+        parent_visible_spec
+    ):
+        # Display keeps CLI rows; ranking needs the worker's cards. These rows carry mask ids, not
+        # the physical rows the MIG correction keys on, so it must not run on them.
         utilization = {
             "mig_corrected": True,
             "devices": [
@@ -6361,7 +7974,8 @@ def auto_select_gpu_ids(
     else:
         utilization = get_visible_gpu_utilization()
     devices = [d for d in utilization.get("devices", []) if d.get("index") not in _uncovered]
-    if not utilization.get("mig_corrected"):
+    # Instance rows carry slice memory; the physical-card correction would overwrite it.
+    if not utilization.get("mig_corrected") and utilization.get("index_kind") != "cuda_device":
         devices = _with_mig_instance_memory(devices)
     parent_ids = _covered(get_parent_visible_gpu_ids())
 
@@ -6414,7 +8028,7 @@ def auto_select_gpu_ids(
             if discrete is not None:
                 ranked = [discrete] + [c for c in ranked if c is not discrete]
 
-    for candidate in ranked:
+    for candidate in ranked[:max_gpus]:
         selected.append(candidate["index"])
         if len(selected) == 1:
             usable_gb = candidate["free_gb"]
@@ -6454,13 +8068,14 @@ def auto_select_gpu_ids(
     metadata["selection_mode"] = "fallback_all"
     if ranked:
         fallback_usable = ranked[0]["free_gb"] + sum(
-            c["free_gb"] * multi_gpu_overhead for c in ranked[1:]
+            c["free_gb"] * multi_gpu_overhead for c in ranked[1:max_gpus]
         )
     else:
         fallback_usable = 0.0
     metadata["usable_gb"] = round(fallback_usable, 3)
     metadata["selected_gpu_ids"] = fallback_all
-    logger.warning(
+    # A capped caller weighs these cards itself.
+    (logger.warning if max_gpus is None else logger.debug)(
         "Falling back to all visible GPUs; model may not fit: model=%s "
         "selected=%s usable_gb=%s required_gb=%s multi_gpu_overhead=%s",
         model_name,
@@ -6486,6 +8101,9 @@ def prepare_gpu_selection(
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
     required_override_gb: Optional[float] = None,
+    required_override_source: str = "override",
+    max_gpus: Optional[int] = None,
+    fp8_experts_keep_sm80: bool = False,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """Resolve which physical GPUs to use for a model load. Explicit (gpu_ids=[5, 6, 7]) uses exactly those, sharded via device_map="balanced" even if fewer would do, validated against the parent-visible set; auto (None or []) lets auto_select_gpu_ids estimate VRAM and pick the minimum, preferring the most free memory. The result is passed to get_device_map() and to apply_gpu_ids() in the worker, which narrows CUDA_VISIBLE_DEVICES before torch init."""
     if gpu_ids and get_device() not in (DeviceType.CUDA, DeviceType.XPU):
@@ -6515,14 +8133,15 @@ def prepare_gpu_selection(
         gradient_checkpointing = gradient_checkpointing,
         optimizer = optimizer,
         required_override_gb = required_override_gb,
+        required_override_source = required_override_source,
+        max_gpus = max_gpus,
+        fp8_experts_keep_sm80 = fp8_experts_keep_sm80,
     )
     return selected_gpu_ids, metadata
 
 
 def _with_mig_instance_memory(devices: list[Dict[str, Any]]) -> list[Dict[str, Any]]:
-    """Replace a MIG card's whole-card nvidia-smi memory with the slice CUDA exposes
-    for it (NVML), or drop the reading when no slice reading exists so the ranking
-    skips it. Devices on cards without MIG instances are returned unchanged."""
+    """Swaps MIG cards' nvidia-smi memory for NVML slices; drops it if none; others unchanged."""
     if IS_ROCM or not devices or get_device() != DeviceType.CUDA:
         return devices
     try:
@@ -6541,8 +8160,7 @@ def _with_mig_instance_memory(devices: list[Dict[str, Any]]) -> list[Dict[str, A
     except Exception as e:
         logger.debug("NVML MIG slice probe failed: %s", e)
     if mig is None:
-        # MIG discovery failed: NVML reads slices and whole cards alike, so its readings
-        # replace the CLI's; without any the devices stand as before MIG support.
+        # NVML slice and card readings replace the CLI's; no slices leaves devices unchanged.
         if not slices:
             return devices
         mig = set(slices) & indices
@@ -6627,7 +8245,6 @@ def get_physical_gpu_count() -> int:
             _physical_gpu_count = count
             _physical_gpu_count_from_smi = True
             return _physical_gpu_count
-        # SMI unavailable: fall back to torch.
         count = _torch_get_physical_gpu_count()
         _physical_gpu_count = count if count is not None else 1
         return _physical_gpu_count
@@ -6657,7 +8274,6 @@ def _backend_visible_devices_env() -> Optional[str]:
 
 def get_vulkan_inference_gpu_info() -> Optional[Dict[str, Any]]:
     """llama.cpp Vulkan devices, or None when Vulkan is not installed."""
-    # Vulkan is a llama.cpp inference backend, not a PyTorch training device, so keep it out of the PyTorch/MLX training-device report.
     try:
         from core.inference.llama_cpp import (
             LlamaCppBackend,
@@ -6684,28 +8300,7 @@ def get_vulkan_inference_gpu_info() -> Optional[Dict[str, Any]]:
     }
     try:
         for row in LlamaCppBackend.vulkan_device_inventory():
-            ordinal = row["index"]
-            shared_memory = bool(row["is_igpu"])
-            free_mib = _apply_igpu_host_reserve_mib(row["free_mib"], shared_memory)
-            total_mib = 0 if shared_memory else row["total_mib"]
-            budget_mib = total_mib or free_mib
-            used_mib = max(0, total_mib - free_mib) if total_mib else None
-            result["devices"].append(
-                {
-                    "index": ordinal,
-                    # ggml Vulkan ordinals are the space `--device Vulkan<i>` pins, so unlike a torch-xpu relative ordinal these are selectable.
-                    "index_kind": "vulkan",
-                    "visible_ordinal": ordinal,
-                    "name": row["name"],
-                    "memory_total_gb": round(budget_mib / 1024, 2),
-                    "vram_used_gb": round(used_mib / 1024, 2) if used_mib is not None else None,
-                    "vram_free_gb": round(free_mib / 1024, 2),
-                    "vram_utilization_pct": round((used_mib / total_mib) * 100, 1)
-                    if used_mib is not None and total_mib > 0
-                    else None,
-                    "shared_memory": shared_memory,
-                }
-            )
+            result["devices"].append(_vulkan_inference_device(row, _apply_igpu_host_reserve_mib))
     except Exception as e:
         logger.debug("Vulkan GPU visibility query failed: %s", e)
         return result
@@ -6714,17 +8309,213 @@ def get_vulkan_inference_gpu_info() -> Optional[Dict[str, Any]]:
     return result
 
 
+def _vulkan_inference_device(row: Dict[str, Any], apply_igpu_host_reserve_mib) -> Dict[str, Any]:
+    ordinal = row["index"]
+    shared_memory = bool(row["is_igpu"])
+    free_mib = apply_igpu_host_reserve_mib(row["free_mib"], shared_memory)
+    total_mib = 0 if shared_memory else row["total_mib"]
+    budget_mib = total_mib or free_mib
+    used_mib = max(0, total_mib - free_mib) if total_mib else None
+    return {
+        "index": ordinal,
+        # ggml Vulkan ordinals are the space `--device Vulkan<i>` pins, so unlike a torch-xpu relative ordinal these are selectable.
+        "index_kind": "vulkan",
+        "visible_ordinal": ordinal,
+        "name": row["name"],
+        "memory_total_gb": round(budget_mib / 1024, 2),
+        "vram_used_gb": round(used_mib / 1024, 2) if used_mib is not None else None,
+        "vram_free_gb": round(free_mib / 1024, 2),
+        **({"vram_free_bytes": row["free_mib"] * 1024**2} if not shared_memory else {}),
+        "vram_utilization_pct": round((used_mib / total_mib) * 100, 1)
+        if used_mib is not None and total_mib > 0
+        else None,
+        "shared_memory": shared_memory,
+        # Read by mark_displayed_vulkan_devices; absent from an older probe.
+        **({"pci_id": row["pci_id"]} if row.get("pci_id") else {}),
+        **({} if row.get("type_known", True) else {"type_known": False}),
+    }
+
+
+def mark_displayed_vulkan_devices(gpu_info: Dict[str, Any], inference_info: Dict[str, Any]) -> None:
+    """Sets ``is_displayed_gpu`` on each device of llama.cpp's Vulkan inventory: True when it is
+    proven to be a card the Live monitor's VRAM bar shows, False when proven not to be, None
+    otherwise. Without a torch GPU the bar shows this inventory itself, so each discrete card is
+    its own. Beside CUDA torch, a device's PCI bus id decides it when every displayed card has
+    one. Else a card name (driver tag dropped) proves a match when every card on both sides is
+    named, it names no more Vulkan cards than displayed ones, and nothing filters the Vulkan list
+    (_vulkan_list_filtered); a mismatch proves nothing, as two APIs may name one card differently.
+    An iGPU is never a displayed card; a device of unread type is never proven one by name, but
+    still counts as a possible match for the others."""
+    devices = inference_info.get("devices") or []
+    for dev in devices:
+        dev["is_displayed_gpu"] = False if dev.get("shared_memory") else None
+    candidates = [dev for dev in devices if not dev.get("shared_memory")]
+    if not gpu_info.get("available"):
+        for dev in candidates:
+            if dev.get("type_known") is not False:
+                dev["is_displayed_gpu"] = True
+        return
+    displayed = [
+        d
+        for d in gpu_info.get("devices") or []
+        if not d.get("shared_memory") and not d.get("unified_memory")
+    ]
+    if not displayed or not candidates:
+        return
+
+    from . import nvidia
+
+    if gpu_info.get("backend") == "cuda" and any(dev.get("pci_id") for dev in candidates):
+        # Bus ids are keyed by nvidia-smi row, which only a physical index names.
+        bus_ids = nvidia.get_pci_bus_ids()
+        displayed_bus = {
+            bus_ids.get(d.get("index")) if d.get("index_kind", "physical") == "physical" else None
+            for d in displayed
+        }
+        if None not in displayed_bus:
+            for dev in candidates:
+                if dev.get("pci_id"):
+                    dev["is_displayed_gpu"] = (
+                        nvidia._normalize_bus_id(dev["pci_id"]) in displayed_bus
+                    )
+            return
+    names = [_real_card_name(d) for d in displayed]
+    vulkan_names = [_real_card_name(dev) for dev in candidates]
+    if not all(names) or not all(vulkan_names):
+        return
+    if _vulkan_list_filtered():
+        return
+    for dev, name in zip(candidates, vulkan_names):
+        if dev.get("type_known") is not False and vulkan_names.count(name) <= names.count(name):
+            dev["is_displayed_gpu"] = True
+
+
+def _vulkan_list_filtered() -> bool:
+    """Whether the Vulkan list may leave out cards, so a filtered list can hold another physical card
+    of a displayed card's model: GGML_VK_VISIBLE_DEVICES, MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE,
+    or a Mesa selector ending in "!" (DRI_PRIME, MESA_VK_DEVICE_SELECT), which keeps only the device
+    it names. Without "!" Mesa only reorders."""
+    if str(os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+        return True
+    # A Mesa boolean: "0", "n", "no", "f" and "false" leave every device exposed.
+    force = str(os.environ.get("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE") or "").strip().lower()
+    if force not in ("", "0", "n", "no", "f", "false"):
+        return True
+    return any(
+        "!" in str(os.environ.get(name) or "") for name in ("DRI_PRIME", "MESA_VK_DEVICE_SELECT")
+    )
+
+
+def _real_card_name(device: Dict[str, Any]) -> str:
+    """The card-name key, empty when there is no real name: the Vulkan probe labels an unnamed
+    device ``Vulkan<i>`` (vulkan_device_inventory), which identifies nothing."""
+    from utils.card_names import card_name_key
+
+    name = str(device.get("name") or "")
+    if re.fullmatch(r"\s*Vulkan\d+\s*", name, re.IGNORECASE):
+        return ""
+    return card_name_key(name)
+
+
+def get_mixed_vulkan_inference_gpu_info(
+    cuda_info: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Returns cuda_info plus Vulkan devices llama.cpp runs on, or None. llama.cpp skips devices
+    whose PCI id a CUDA device holds (by name if no ids); nvidia-smi stands in without torch."""
+    try:
+        from core.inference.llama_cpp import (
+            LlamaCppBackend,
+            _apply_igpu_host_reserve_mib,
+        )
+
+        if not {"cuda", "vulkan"} <= LlamaCppBackend._installed_ggml_backends():
+            return None
+        if not cuda_info or cuda_info.get("backend") != "cuda":
+            if _backend_label(get_device()) == "cuda":
+                return None
+            devices = _nvidia_inference_devices()
+            # Capacity-less procfs rows read as 0 GB, as in get_cross_vendor_inference_gpu_info.
+            if not devices or not all((d["memory_total_gb"] or 0) > 0 for d in devices):
+                return None
+            # SMI row numbers, not the ordinals a pin is applied in.
+            cuda_info = {
+                "available": True,
+                "backend": "cuda",
+                "backend_cuda_visible_devices": None,
+                "parent_visible_gpu_ids": [],
+                "devices": devices,
+                "gguf_gpu_ids_supported": False,
+            }
+        if not cuda_info.get("devices"):
+            return None
+        rows = LlamaCppBackend.vulkan_device_inventory()
+    except Exception as e:
+        logger.debug("Could not inspect the llama.cpp Vulkan devices beside CUDA: %s", e)
+        return None
+    if not rows:
+        return None
+
+    from . import nvidia
+
+    cuda_devices = cuda_info["devices"]
+    bus_ids = nvidia.get_pci_bus_ids() if any(row.get("pci_id") for row in rows) else {}
+    cuda_bus_ids = {
+        bus_ids[d["index"]]
+        for d in cuda_devices
+        if d.get("index_kind") == "physical" and d.get("index") in bus_ids
+    }
+    # By id only when every CUDA row has one, else a card nvidia-smi missed would count twice.
+    by_id = bool(cuda_bus_ids) and len(cuda_bus_ids) == len(cuda_devices)
+    cuda_names = [d.get("name") for d in cuda_devices]
+    extra = []
+    for row in rows:
+        # llama.cpp adds an integrated GPU only when no discrete one was found, and CUDA's are.
+        if row["is_igpu"]:
+            continue
+        key = nvidia._normalize_bus_id(row.get("pci_id") or "")
+        if by_id and key is not None:
+            covered = key in cuda_bus_ids
+        else:
+            covered = row["name"] in cuda_names
+            if covered:
+                cuda_names.remove(row["name"])
+        if not covered:
+            extra.append(_vulkan_inference_device(row, _apply_igpu_host_reserve_mib))
+    if not extra:
+        return None
+    return {
+        **cuda_info,
+        "backend": "cuda+vulkan",
+        "devices": [*cuda_devices, *extra],
+        "index_kind": "mixed",
+        # A host aggregate counted on the CUDA cards does not describe the Vulkan ones.
+        "vram_used_gb_aggregate": None,
+    }
+
+
 def _installed_llama_backend() -> Optional[str]:
     """The backend the installed llama.cpp prebuilt records, as Settings shows it."""
     from core.inference.llama_cpp import LlamaCppBackend
     from utils.llama_cpp_freshness import read_install_marker
     from utils.prebuilt.llama_backend import marker_backend
 
-    return marker_backend(read_install_marker(LlamaCppBackend._find_llama_server_binary()))
+    binary = LlamaCppBackend._find_llama_server_binary()
+    backend = marker_backend(read_install_marker(binary))
+    if backend or not binary or get_device() != DeviceType.CPU:
+        return backend
+    return "cuda" if "cuda" in LlamaCppBackend._installed_ggml_backends(binary) else None
 
 
 # Readings the utilization probes already return, passed through for the Live monitor's detailed view.
-LIVE_GPU_TELEMETRY_KEYS = ("gpu_utilization_pct", "temperature_c", "power_draw_w", "power_limit_w")
+LIVE_GPU_TELEMETRY_KEYS = (
+    "gpu_utilization_pct",
+    "temperature_c",
+    "power_draw_w",
+    "power_limit_w",
+    "vram_free_bytes",
+    "pcie_link_width",
+    "pcie_link_gen",
+)
 
 
 def _smi_inference_device(
@@ -6750,13 +8541,19 @@ def _smi_inference_device(
     }
 
 
-def _nvidia_inference_devices() -> list[Dict[str, Any]]:
+def _nvidia_inference_devices(*, launcher_orders_pci: bool = False) -> list[Dict[str, Any]]:
+    """``launcher_orders_pci``: the launcher sets PCI_BUS_ID on the child, so the parent need not."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     from . import nvidia
 
     # The mask llama.cpp's own nvidia-smi probe applies: hidden cards are not llama-server's.
     allowed = LlamaCppBackend._visible_devices_mask("CUDA_VISIBLE_DEVICES")
+    mask_order: Optional[list[int]] = None
+    if launcher_orders_pci and os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
+        # CUDA's mask rules: a -1 ends it, a repeat empties it.
+        mask_order = _get_parent_visible_gpu_spec().get("numeric_ids")
+        allowed = set(mask_order) if mask_order is not None else None
     if allowed is None and os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
         return []  # a UUID / MIG mask names cards nvidia-smi rows cannot be matched to
     physical = [
@@ -6766,16 +8563,28 @@ def _nvidia_inference_devices() -> list[Dict[str, Any]]:
     ]
     # nvidia-smi rows are PCI order; CUDA ordinals (and numeric masks) only match them under PCI_BUS_ID.
     if os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID" and (
-        allowed is not None or len(physical) > 1
+        allowed is not None or (len(physical) > 1 and not launcher_orders_pci)
     ):
         return []
+    if mask_order is not None:
+        # CUDA stops at the first ordinal with no card: 0,9,1 exposes only GPU 0.
+        physical_ids = {row["index"] for row in physical}
+        allowed = set()
+        for index in mask_order:
+            if index not in physical_ids:
+                break
+            allowed.add(index)
     rows = [row for row in physical if allowed is None or row["index"] in allowed]
     if not rows:
         return []
     if allowed is not None:
         # visible_ordinal is the child's numbering, which follows the mask's order.
         try:
-            order = [int(x) for x in os.environ["CUDA_VISIBLE_DEVICES"].split(",") if x.strip()]
+            order = (
+                list(mask_order)
+                if mask_order is not None
+                else [int(x) for x in os.environ["CUDA_VISIBLE_DEVICES"].split(",") if x.strip()]
+            )
         except ValueError:
             order = nvidia.resolve_uuid_mask(os.environ["CUDA_VISIBLE_DEVICES"].strip()) or []
         rows.sort(
@@ -6798,21 +8607,85 @@ def _nvidia_inference_devices() -> list[Dict[str, Any]]:
     return devices
 
 
-def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
-    """The NVIDIA cards a CUDA llama.cpp runs on when torch is another backend, else None.
+def torchless_cuda_llama_host(llama_backend: Optional[str] = None) -> bool:
+    """A CUDA llama.cpp on a host whose torch sees no GPU (--no-torch, or a CPU build)."""
+    if IS_ROCM or get_device() != DeviceType.CPU:
+        return False
+    if llama_backend is None:
+        try:
+            llama_backend = _installed_llama_backend()
+        except Exception as e:
+            logger.debug("Could not read the installed llama.cpp backend: %s", e)
+            return False
+    return llama_backend == "cuda"
 
-    nvidia-smi only: a CUDA context here would pin VRAM. No ROCm counterpart: amd-smi cannot
-    prove the memory scope HIP sees (an APU reports only its carve-out).
-    """
+
+def _torchless_cuda_ids_are_physical() -> bool:
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        from . import mig
+
+        # An unusable ROCm torch still makes the launcher renumber the pin from 0.
+        return not LlamaCppBackend._host_torch_is_rocm() and mig.smi_ids_name_cuda_cards()
+    except Exception as e:
+        logger.debug("MIG probe failed; not offering torchless GPU picks: %s", e)
+        return False
+
+
+def _torchless_cuda_can_pin() -> bool:
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    # llama.cpp reopens cards hidden by CUDA_VISIBLE_DEVICES through Vulkan.
+    return "vulkan" not in LlamaCppBackend._installed_ggml_backends()
+
+
+def torchless_cuda_gpu_ids() -> Optional[list[int]]:
+    """None delegates to torch. An empty list rejects all explicit picks."""
+    if not torchless_cuda_llama_host():
+        return None
+    # Falling back to torch here would accept an inherited numeric mask as proof of a valid pin.
+    if not _torchless_cuda_ids_are_physical() or not _torchless_cuda_can_pin():
+        return []
+    try:
+        devices = _nvidia_inference_devices(launcher_orders_pci = True)
+    except Exception as e:
+        logger.debug("CUDA inference GPU query failed: %s", e)
+        return []
+    return [d["index"] for d in devices]
+
+
+def resolve_torchless_cuda_gpu_ids(gpu_ids: list[int], available: list[int]) -> list[int]:
+    requested = list(gpu_ids)
+    if len(set(requested)) != len(requested):
+        raise ValueError(
+            f"Invalid gpu_ids {requested}: duplicate GPU IDs are not allowed. "
+            f"Available GPUs: {available}"
+        )
+    unknown = [gpu_id for gpu_id in requested if gpu_id not in available]
+    if unknown:
+        raise ValueError(
+            f"Invalid gpu_ids {requested}: requested GPUs {unknown} are not among the "
+            f"GPUs llama.cpp can use here: {available}"
+        )
+    return requested
+
+
+def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
+    """nvidia-smi only: a CUDA context would pin VRAM; amd-smi cannot prove HIP memory scope. A ROCm
+    llama.cpp without ROCm torch asks llama-server itself (#22093)."""
     try:
         llama_backend = _installed_llama_backend()
     except Exception as e:
         logger.debug("Could not read the installed llama.cpp backend: %s", e)
         return None
+    if llama_backend == "rocm" and _backend_label(get_device()) != "rocm":
+        return _hip_llama_inference_gpu_info()
     if llama_backend != "cuda" or _backend_label(get_device()) == "cuda":
         return None
+    torchless = torchless_cuda_llama_host(llama_backend) and _torchless_cuda_ids_are_physical()
     try:
-        devices = _nvidia_inference_devices()
+        devices = _nvidia_inference_devices(launcher_orders_pci = torchless)
     except Exception as e:
         logger.debug("CUDA inference GPU query failed: %s", e)
         return None
@@ -6826,33 +8699,107 @@ def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
         "parent_visible_gpu_ids": [],
         "devices": devices,
         "index_kind": "physical",
+        # Beside a ROCm / XPU torch these ids would clash with torch's numbering.
+        "gguf_gpu_ids_supported": torchless and _torchless_cuda_can_pin(),
+    }
+
+
+def _hip_llama_inference_gpu_info() -> Optional[Dict[str, Any]]:
+    """The cards a ROCm llama-server runs on when no ROCm torch can list them (chat-only install),
+    from its own --list-devices; None when that inventory does not apply."""
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+        rows = LlamaCppBackend.hip_device_inventory(display = True)
+    except Exception as e:
+        logger.debug("ROCm llama.cpp device query failed: %s", e)
+        return None
+    if not rows:
+        return None
+    # Windows HIP reports free near total whatever else is resident, so usage stays unknown there.
+    usage_known = sys.platform != "win32"
+    devices = [
+        _smi_inference_device(
+            row["index"],
+            row["index"],
+            row["name"],
+            round(row["total_mib"] / 1024, 2),
+            round((row["total_mib"] - row["free_mib"]) / 1024, 2) if usage_known else None,
+        )
+        for row in rows
+    ]
+    return {
+        "available": True,
+        "backend": "rocm",
+        "backend_cuda_visible_devices": None,
+        "parent_visible_gpu_ids": [],
+        "devices": devices,
+        "index_kind": "physical",
+    }
+
+
+def _llama_cpp_offloads_to_metal() -> bool:
+    """Whether llama-server would place GGUF layers on Metal; cheap enough for the polled /api/system."""
+    try:
+        from core.inference.llama_cpp import (
+            LlamaCppBackend,
+            _metal_devices_env_hides_all,
+            _metal_offload_forced_off_for_polling,
+        )
+        return (
+            not _metal_devices_env_hides_all()
+            and LlamaCppBackend._build_has_metal()
+            and not _metal_offload_forced_off_for_polling()
+        )
+    except Exception as e:
+        logger.debug("Could not tell whether llama.cpp offloads to Metal: %s", e)
+        return False
+
+
+def get_apple_metal_inference_gpu_info() -> Optional[Dict[str, Any]]:
+    """llama.cpp's Metal device on Apple Silicon detected as CPU (GGUF-only install, MLX missing), else None.
+    The loader offloads to Metal there regardless, so the GGUF fit must see the unified pool."""
+    if not is_apple_silicon() or get_device() == DeviceType.MLX:
+        return None
+    if not _llama_cpp_offloads_to_metal():
+        return None
+    try:
+        import psutil
+        total_bytes = int(psutil.virtual_memory().total)
+    except Exception as e:
+        logger.debug("Apple Metal inventory could not read total memory: %s", e)
+        return None
+    if total_bytes <= 0:
+        return None
+    # Same fallback as the loader.
+    working_set_bytes = _metal_recommended_working_set_bytes(allow_import = False) or total_bytes
+    total_gb = round(total_bytes / (1024**3), 2)
+    device: Dict[str, Any] = {
+        "index": 0,
+        "index_kind": "relative",
+        "visible_ordinal": 0,
+        "name": "Apple Silicon (Metal)",
+        "memory_total_gb": total_gb,
+        "shared_memory": True,
+        "shared_memory_host_backed_gb": total_gb,
+        "metal_working_set_gb": round(working_set_bytes / (1024**3), 2),
+        # No vram_used_gb: AGX in-use is system-wide; the switch budget would credit it all as freed.
+    }
+    return {
+        "available": True,
+        "backend": "metal",
+        "backend_cuda_visible_devices": None,
+        "parent_visible_gpu_ids": [],
+        "devices": [device],
+        "index_kind": "relative",
+        # llama-server takes no device ids on Metal.
+        "gguf_gpu_ids_supported": False,
     }
 
 
 def _repair_smi_visible_devices(
     devices: list[Dict[str, Any]], parent_visible_ids: Optional[list[int]]
 ) -> bool:
-    """Fill in what nvidia-smi could not answer for, from torch's context-free inventory.
-
-    Returns whether every device now carries a capacity.
-
-    nvidia-smi answers ``[N/A]`` for memory.total on a DGX Spark, which NVIDIA documents.
-    Keeping that row is right, but a missing total is indistinguishable from no GPU
-    downstream: the frontend maps it to zero, the fit classifier returns ``ram``, and the
-    picker warns "No GPU detected" on a 121 GiB Blackwell (#10691). ``props.total_memory``
-    answers on the same host for no driver context.
-
-    The integrated flag rides along because the reason the capacity is unreadable is that
-    this part has no memory of its own, and a total published without it is counted twice.
-
-    A readable total is not a right one. nvidia-smi answers 8128 MiB on a Windows RTX
-    Spark N1X, the dedicated carve-out of a part whose CUDA budget is 46477 MiB, so the
-    old shortcut here -- return early whenever every row carried a number -- published a
-    45 GiB device as a 7.94 GiB one on the System tab while the About tab, which reads
-    torch, showed 45.39 GiB for the same machine. So a BLANK total is still filled on any
-    part, as it always was, and a READABLE one is additionally widened on a confirmed
-    integrated part, and on nothing else.
-    """
+    """Fills blank totals from torch; a readable total is widened only on a confirmed integrated part (nvidia-smi can report a carve-out far below the CUDA budget)."""
     if not devices:
         return False
     try:
@@ -6864,20 +8811,15 @@ def _repair_smi_visible_devices(
         td = inventory.get(dev.get(key_field))
         if td is None:
             continue
-        # A BLANK total is filled whatever the part is, as this function always did:
-        # dropping that sent MIG and vGPU rows down the torch fallback instead.
+        # A blank total is always filled, or MIG and vGPU rows hit the torch fallback.
         if dev.get("memory_total_gb") is None:
             dev["memory_total_gb"] = td["total_gb"]
         if not td.get("_cuda_integrated"):
             continue
-        # A READABLE total is only widened on a confirmed integrated part.
         if _integrated_total_is_understated(dev.get("memory_total_gb"), td["total_gb"]):
             dev["memory_total_gb"] = td["total_gb"]
         dev["unified_memory"] = True
-        # `shared_memory` as well, not just the host-backed figure: gpu-vram.ts splits
-        # the pools on THAT flag alone and only then reads the figure, so a row carrying
-        # one without the other is added to the dedicated total and counted a second
-        # time beside the same system RAM.
+        # Set shared_memory with the host-backed figure: gpu-vram.ts splits pools on that flag alone; without it the row is added to dedicated and counted twice.
         dev["shared_memory"] = True
         dev["shared_memory_host_backed_gb"] = dev["memory_total_gb"]
     return all(dev.get("memory_total_gb") is not None for dev in devices)
@@ -6931,20 +8873,64 @@ def get_backend_visible_gpu_info() -> Dict[str, Any]:
     return stale
 
 
+def current_gpu_index_kind(is_vulkan: bool = False) -> str:
+    """GPU id namespace on this host now: ``vulkan``, ``cuda_device`` (R570+ MIG) or ``physical``."""
+    if is_vulkan:
+        return "vulkan"
+    try:
+        if _get_parent_visible_gpu_spec().get("index_kind") == "cuda_device":
+            return "cuda_device"
+    except Exception:
+        pass
+    return "physical"
+
+
+def _mig_backend_visible_gpu_info(raw_mask) -> Optional[Dict[str, Any]]:
+    """Backend-visible inventory on an R570+ MIG host, one row per CUDA device, else None."""
+    from . import mig
+
+    rows = mig.visible_devices()
+    if rows is None:
+        return None
+    devices = []
+    for ordinal, row in enumerate(rows):
+        total_mib = int(row.get("memory_total_mib") or 0)
+        devices.append(
+            {
+                "index": int(row["index"]),
+                "index_kind": "cuda_device",
+                "visible_ordinal": ordinal,
+                "name": row.get("name"),
+                "uuid": row["uuid"],
+                "memory_total_gb": round(total_mib / 1024, 2) if total_mib else None,
+            }
+        )
+    return {
+        "available": bool(devices),
+        "backend_cuda_visible_devices": raw_mask,
+        "parent_visible_gpu_ids": [d["index"] for d in devices],
+        "devices": devices,
+        "index_kind": "cuda_device",
+    }
+
+
 def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
     if device in (DeviceType.CUDA, DeviceType.XPU):
         parent_visible_ids = get_parent_visible_gpu_ids()
-        # Held back in case torch cannot size them either: an unknown total is a poor
-        # answer, but losing the card outright is worse than the pre-repair behaviour.
+        # Kept in case torch cannot size them either: losing the card is worse.
         unrepaired_smi_result: Optional[Dict[str, Any]] = None
         # nvidia-smi answered and listed no card under this mask: the one proof of "no GPU".
         smi_answered_empty = False
-        # Try native SMI first (nvidia-smi; skipped for ROCm).
         if device == DeviceType.CUDA and not IS_ROCM:
             try:
                 from . import nvidia
 
                 parent_visible_spec = _get_parent_visible_gpu_spec()
+                if parent_visible_spec.get("index_kind") == "cuda_device":
+                    mig_result = _mig_backend_visible_gpu_info(parent_visible_spec["raw"])
+                    if mig_result is not None:
+                        mig_result["backend"] = _backend_label(device)
+                        return mig_result
                 result = nvidia.get_backend_visible_gpu_info(
                     parent_visible_spec["numeric_ids"],
                     parent_visible_spec["raw"],
@@ -6961,15 +8947,7 @@ def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
                     ):
                         result["backend"] = _backend_label(device)
                         return result
-                    # Falls through to the torch inventory rather than publishing an
-                    # unknown the frontend reads as zero -- unless the reason the repair
-                    # failed is that the two sources cannot be joined at all. The torch
-                    # fallback labels its rows with physical ids taken from the mask, so
-                    # under FASTEST_FIRST it would publish one card's name and capacity
-                    # under another card's index and send GPU selection at the wrong
-                    # hardware. The SMI rows are coherent; one of them is missing a
-                    # total, which is the lesser answer and the one this host had before
-                    # the repair existed.
+                    # Fall to torch unless the join is unsafe (FASTEST_FIRST mislabels cards).
                     if _cuda_join_is_unsafe(parent_visible_spec["numeric_ids"]):
                         logger.debug(
                             "Keeping the nvidia-smi rows: CUDA_DEVICE_ORDER does not "
@@ -6997,16 +8975,9 @@ def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
                 for td in torch_devices:
                     if td["index"] in shared_host_gb:
                         host_gb = shared_host_gb[td["index"]]
-                        # A measured ZERO is an answer, not a miss: it says the whole
-                        # budget is the driver's dedicated heap. Publish it either way,
-                        # because the consumer renders an ABSENT figure as "all of it is
-                        # host memory" and that is how a 64 GiB carve-out came out as
-                        # `0.00 GiB VRAM + 64.00 GiB shared` (unsloth#7449 defect 1).
+                        # A measured zero is published: an absent figure renders as all host memory.
                         td["shared_memory_host_backed_gb"] = host_gb
-                        # But only call the budget shared when some of it really is.
-                        # `shared_memory` additionally means "several rows are views of
-                        # ONE pool", which collapses them; a two-socket MI300A with no
-                        # host-backed part must stay additive.
+                        # shared_memory also collapses rows into one pool; set it only when host_gb > 0.
                         if host_gb > 0:
                             td["shared_memory"] = True
             elif IS_ROCM and platform.system() == "Windows":
@@ -7035,9 +9006,12 @@ def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
                 }
                 for td in torch_devices
             ]
-            # A per-device probe failure leaves this list SHORT rather than empty, and
-            # a shorter list drops cards nvidia-smi could see. The repair's guarantee is
-            # that it never reports fewer devices than before it existed.
+            if IS_ROCM:
+                # For the UI: training already skips these GPUs (#8792).
+                uncovered = rocm_gpu_ids_without_torch_kernels()
+                for dev in devices:
+                    if dev["index"] in uncovered:
+                        dev["no_torch_kernels"] = True
             if unrepaired_smi_result is not None and len(devices) < len(
                 unrepaired_smi_result.get("devices") or []
             ):
@@ -7054,8 +9028,7 @@ def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
             }
 
         if unrepaired_smi_result is not None:
-            # Neither source could size them, but nvidia-smi found them: reporting no GPU
-            # for a host that has one is worse than an unknown capacity.
+            # Unknown capacity beats reporting no GPU.
             unrepaired_smi_result["backend"] = _backend_label(device)
             return unrepaired_smi_result
 
@@ -7081,6 +9054,14 @@ def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
                 "index_kind": "relative",
             }
         memory_total_gb = round(mem.get("total_gb", 0), 2)
+        # The loader budgets min(this, available) * 0.85, not total RAM; the picker flags tight GGUFs with it.
+        try:
+            working_set_bytes = int(_metal_recommended_working_set_bytes() or 0)
+        except Exception:
+            working_set_bytes = 0
+        metal_working_set_gb = (
+            round(working_set_bytes / (1024**3), 2) if working_set_bytes > 0 else None
+        )
         return {
             "available": True,
             "backend": _backend_label(device),
@@ -7095,6 +9076,7 @@ def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
                     "memory_total_gb": memory_total_gb,
                     "shared_memory": True,
                     "shared_memory_host_backed_gb": memory_total_gb,
+                    "metal_working_set_gb": metal_working_set_gb,
                 }
             ],
             "index_kind": "relative",
@@ -7138,7 +9120,6 @@ def get_visible_gpu_count() -> int:
             if xpu_visible:
                 # Fallback: count unique root device IDs from the mask, where "0.0,0.1" is 1 root, not 2. Without torch the hierarchy mode is unknown, so root-device counting is the conservative choice.
                 if xpu_visible == "*":
-                    # Documented wildcard: all physical XPUs visible.
                     _visible_gpu_count = get_physical_gpu_count()
                 else:
                     # FLAT entries are tile handles (one PVC card exposes two), so only COMPOSITE ids are bounded by cards.
@@ -7201,7 +9182,12 @@ def _unmasked_ids_are_smi_rows() -> bool:
         return False
 
 
-def apply_gpu_ids(gpu_ids, backend: Optional[str] = None) -> None:
+def apply_gpu_ids(
+    gpu_ids,
+    backend: Optional[str] = None,
+    rocm_build: Optional[bool] = None,
+) -> None:
+    """rocm_build: the spawning parent's ROCm verdict, so a worker that never imports torch skips the probe."""
     if gpu_ids is None:
         return
 
@@ -7210,6 +9196,18 @@ def apply_gpu_ids(gpu_ids, backend: Optional[str] = None) -> None:
         return
 
     global _visible_gpu_count
+
+    if (
+        backend == DeviceType.CUDA.value or (backend is None and DEVICE == DeviceType.CUDA)
+    ) and not IS_ROCM:
+        from . import mig
+
+        ids = gpu_ids if isinstance(gpu_ids, (list, tuple)) else str(gpu_ids).split(",")
+        mask = mig.mask_for(ids)
+        if mask is not None:
+            os.environ["CUDA_VISIBLE_DEVICES"] = mask
+            _visible_gpu_count = None
+            return
 
     if isinstance(gpu_ids, (list, tuple)):
         value = ",".join(str(g) for g in gpu_ids)
@@ -7255,8 +9253,8 @@ def apply_gpu_ids(gpu_ids, backend: Optional[str] = None) -> None:
         return
 
     # From the BUILD: a stale ROCR var on an NVIDIA node would move a CUDA pin elsewhere.
-    _rocm_build = IS_ROCM
-    if not _rocm_build:
+    _rocm_build = IS_ROCM or bool(rocm_build)
+    if not _rocm_build and rocm_build is None:
         try:
             import torch as _torch
             _rocm_build = (
@@ -7303,10 +9301,7 @@ def apply_gpu_ids(gpu_ids, backend: Optional[str] = None) -> None:
 
 
 def get_device_map(gpu_ids: Optional[list[int]] = None) -> str:
-    """The Hugging Face ``device_map`` string for model loading: "unsloth_balanced" on CUDA or "balanced" on XPU when gpu_ids lists >1 GPU, or when the visibility mask uses UUID/MIG/wildcard identifiers and >1 GPU is visible; "sequential" otherwise, including CPU/MLX.
-
-    CUDA asks for unsloth's head-aware planner rather than accelerate's "balanced", which caps every device but the last at about model_size / n_devices: the unquantized lm_head then does not fit on cuda:0, every module lands on the last card, and prepare_model refuses a 4bit model wholly on a non-zero card. "unsloth_balanced" rather than "unsloth" because the planner declines several shapes and the plain name falls back to "sequential", which fills cuda:0 to its whole free budget. XPU keeps plain "balanced": the planner has no non-CUDA memory budgets. Use prepare_gpu_selection() upstream to determine gpu_ids.
-    """
+    """unsloth_balanced on CUDA with several GPUs, or with UUID/MIG masks (accelerate balanced starves cuda:0 of lm_head); balanced on XPU; else sequential."""
     device = get_device()
     if device in (DeviceType.CUDA, DeviceType.XPU):
         multi_gpu = gpu_ids is not None and len(gpu_ids) > 1
@@ -7379,7 +9374,6 @@ _STUDIO_NUM_PROC_CAP = 8
 
 def safe_num_proc(desired: Optional[int] = None) -> int:
     """A safe ``num_proc`` for ``dataset.map()``, auto-computed from os.cpu_count() when ``desired`` is None, always >= 1. Always 1 on Windows, which spawns rather than forks, so re-importing torch/transformers/unsloth per worker beats single-process only for huge datasets. Capped to 4 when several GPUs are VISIBLE to this process, since the NVIDIA driver's background threads make os.fork() deadlock-prone; the cap does not apply when CUDA_VISIBLE_DEVICES restricts to one GPU."""
-    # Windows/macOS use 'spawn'; re-importing torch/transformers/unsloth per worker is typically slower than single-process.
     if sys.platform in ("win32", "darwin"):
         return 1
 
@@ -7415,19 +9409,29 @@ def safe_thread_num_proc(desired: Optional[int] = None) -> int:
     return max(1, desired)
 
 
+def _in_multi_gpu_rank() -> bool:
+    """This process is a rank of a Studio multi-GPU run (core.training.parallel_launch sets the world size)."""
+    try:
+        return int(os.environ.get("UNSLOTH_STUDIO_PARALLEL_WORLD", "1") or 1) > 1
+    except ValueError:
+        return False
+
+
 def dataset_map_num_proc(
     desired: Optional[int] = None, *, serial_as_none: bool = True
 ) -> Optional[int]:
-    """A safe ``num_proc`` for Dataset.map()/filter(). None on spawn platforms (Windows, macOS) -- None, not 1, is the disable sentinel, since datasets >= 4.1 takes the pool branch for any num_proc >= 1. Also None on XPU once its runtime is initialized here, because os.fork() corrupts the Level-Zero context; pre-init XPU hosts can still parallelize CPU-side preprocessing. There is deliberately no CUDA equivalent: the child only runs the tokenizer, 300 forced-fork map() runs on an initialized CUDA context produced no failures, and detect_hardware() always initializes CUDA, so such a guard would serialize every CUDA run for nothing.
-
-    ``serial_as_none`` says how to spell "run in-process" for the layer reading the value back. Leave it True at a map() call site, where None is the only value that builds no pool. Pass False when the result is written into a config (SFTConfig.dataset_num_proc): a config None means "auto-size me" to every downstream reader, so only 1 survives that round trip.
-    """
+    """None, not 1, means no pool (spawn platforms, initialized XPU); pass serial_as_none=False for config values, since a config None means auto-size."""
     if sys.platform in ("win32", "darwin"):
         # UNSLOTH_DATASET_NUM_PROC is an unvetoed escape hatch in the shared policy, so a user who has read the dead-worker message and accepted spawn workers must not be overruled here. Only the hatch can produce a count on this platform.
         if _num_proc_override_is_set():
             return _bounded_by_the_shared_policy(desired, serial_as_none)
         # None is safe at either layer here: workers are unusable on a spawn platform, so every auto-sizer that reads a config None vetoes too. A 1 would be worse -- only the SFT map site is rewritten, so DPO/KTO/CPO/ORPO/Reward/PRM would hand it to Dataset.map and get a Pool(1) whose child re-imports the user's __main__ (#3211 / #3397).
         return None
+
+    if _in_multi_gpu_rank() and not _num_proc_override_is_set():
+        # A rank of a Studio multi-GPU run already holds CUDA and NCCL threads; a worker forked from it can deadlock
+        # on a lock one of those threads held, and the other ranks then wait at the next collective until it times out.
+        return None if serial_as_none else 1
 
     if get_device() == DeviceType.XPU:
         try:
@@ -7451,6 +9455,14 @@ def dataset_map_num_proc(
                 logger.debug("torch.xpu.is_initialized() probe failed: %s", e)
 
     return _bounded_by_the_shared_policy(desired, serial_as_none)
+
+
+def light_map_num_proc(dataset, desired: Optional[int] = None) -> Optional[int]:
+    """num_proc for a cheap row map: in process for an in-memory Dataset, since a pool pickles every shard both ways (20k Alpaca rows: 0.13 s here vs 1.3 s over 8 workers). An explicit count, the env hatch or cache files keep the pool."""
+    asked = type(desired) is int
+    if not asked and not getattr(dataset, "cache_files", None) and not _num_proc_override_is_set():
+        return None
+    return dataset_map_num_proc(desired if asked else None)
 
 
 # sys.modules key for the copy loaded off disk below. Not "unsloth.dataset_num_proc": that name belongs to the package, and claiming it would make a later real import of unsloth return this module instead.

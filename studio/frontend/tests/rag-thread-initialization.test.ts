@@ -3,6 +3,8 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
+import * as sourceDropPolicy from "../src/features/rag/components/source-drop-policy.ts";
 import {
   loadWithStubs,
   stubJsxRuntime,
@@ -44,6 +46,7 @@ function harness(
   const effects: Array<() => void> = [];
   const cleanups: Array<() => void> = [];
   const uploads: Scope[] = [];
+  const uploadedNames: string[] = [];
   const errors: string[] = [];
   const toasts: Array<{
     title: string;
@@ -106,6 +109,7 @@ function harness(
     },
   };
   let pickedFiles: ((files: File[]) => void) | null = null;
+  let pickerAccept = "";
   const nativeStore = Object.assign(() => nativePending, {
     getState: () => nativeState,
   });
@@ -152,10 +156,13 @@ function harness(
       "react/jsx-runtime": stubJsxRuntime(),
       "@hugeicons/react": {},
       "@hugeicons/core-free-icons": {},
+      "@/lib/folder-icons": {},
+      "@/lib/hugeicons-derived": {},
       "lucide-react": {},
       "@/lib/tick-icon": {},
       "@/lib/open-file-picker": {
-        openFilePicker: (_accept: string, onFiles: (files: File[]) => void) => {
+        openFilePicker: (accept: string, onFiles: (files: File[]) => void) => {
+          pickerAccept = accept;
           pickedFiles = onFiles;
         },
       },
@@ -234,11 +241,7 @@ function harness(
         ) => select({ isUnavailable: () => false }),
       },
       "../types/rag": {},
-      "./source-drop-policy": {
-        RAG_SOURCE_UPLOAD_ACCEPT: ".docx",
-        SUPPORTED_SOURCES_HINT: "",
-        isSupportedSourceName: (name: string) => name.endsWith(".docx"),
-      },
+      "./source-drop-policy": sourceDropPolicy,
       "./use-source-drop": {},
       "./use-upload-queue": {
         useUploadQueue: (run: (items: unknown[]) => void) => ({
@@ -250,6 +253,7 @@ function harness(
         groupByLinkedFolder: (docs: unknown[]) => ({ loose: docs, folders: [] }),
         useLinkedFolderNames: () => new Map(),
       },
+      "./source-folder-copy": sourceFolderCopy,
       "./document-status-chip": {},
       "./knowledge-base-dialog": { KnowledgeBaseDialog: "KnowledgeBaseDialog" },
       "./source-file": {
@@ -273,9 +277,15 @@ function harness(
           uploading: false,
           hasIndexing: false,
           loading: false,
-          upload: async (_files: unknown, resolve: () => Promise<Scope>) => {
+          upload: async (
+            items: Array<{ kind: "file"; file: File } | { kind: "native"; name: string }>,
+            resolve: () => Promise<Scope>,
+          ) => {
             try {
               uploads.push(await resolve());
+              uploadedNames.push(...items.map((item) =>
+                item.kind === "file" ? item.file.name : item.name,
+              ));
             } catch (error) {
               errors.push((error as Error).message);
             }
@@ -295,15 +305,19 @@ function harness(
       if (typeof cleanup === "function") cleanups.push(cleanup as () => void);
     });
   }
-  function pick() {
+  function pick(files = [new File(["document"], "report.docx")]) {
     const addCard = findComponent(tree, "AddFilesCard")!;
     (addCard.props.onClick as () => void)();
-    pickedFiles!([new File(["document"], "report.docx")]);
+    pickedFiles!(files);
   }
   return {
     render,
     pick,
     uploads,
+    uploadedNames,
+    get pickerAccept() {
+      return pickerAccept;
+    },
     errors,
     toasts,
     dismissed,
@@ -365,6 +379,24 @@ test("attachments still initialize a chat before its ID reaches the bar", async 
   assert.deepEqual(app.errors, []);
   assert.equal(app.initializeCalls, 1);
   assert.equal(app.uploads[0]?.threadId, ID);
+});
+
+test("the chat RAG picker queues images and videos alongside documents", async () => {
+  const app = harness({ propId: null });
+  app.render();
+  app.pick([
+    new File(["image"], "PHOTO.PNG"),
+    new File(["video"], "clip.mp4"),
+    new File(["document"], "report.docx"),
+    new File(["archive"], "archive.zip"),
+  ]);
+  await flush();
+  assert.deepEqual(app.uploadedNames, ["PHOTO.PNG", "clip.mp4", "report.docx"]);
+  assert.deepEqual(app.uploads, [{ type: "thread", threadId: ID }]);
+  assert.deepEqual(app.errors, [`"archive.zip" can't be searched`]);
+  for (const ext of sourceDropPolicy.RAG_MEDIA_SOURCE_EXTENSIONS) {
+    assert.ok(app.pickerAccept.split(",").includes(ext), ext);
+  }
 });
 
 test("a saved chat with a local ID is reused without initialization", async () => {
@@ -524,7 +556,6 @@ test("a native drop into a knowledge base chat offers to add the files to that k
   assert.deepEqual(app.errors, []);
   assert.equal(kbDialog(app.tree)!.props.open, false);
 
-  // Names the file and the knowledge base, and stays while the dropped paths are readable.
   assert.equal(app.toasts.length, 1);
   const [{ title, data }] = app.toasts;
   assert.equal(title, 'Add "report.docx" to "Product docs"?');
@@ -575,9 +606,7 @@ test("the knowledge base panel opens that knowledge base without uploading anyth
 });
 
 test("an open dialog keeps its place when deleting the active knowledge base moves the source", () => {
-  // React keeps an instance only at the same type and position. Deleting the active KB
-  // inside the dialog switches the chat to its own files, and a dialog that moved in the
-  // tree would remount, replaying its animation and dropping its state.
+  // React keeps an instance only at the same type and position; moving the dialog would remount it.
   const app = harness({ ragSource: { type: "kb", kbId: "kb-1" } });
   app.render();
   (manageFiles(app.tree).props.onClick as () => void)();

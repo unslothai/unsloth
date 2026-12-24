@@ -24,6 +24,8 @@ const originals = loadWithStubs<typeof import("../src/features/chat/attachment-o
         return { sha256: SHA, sizeBytes: 3 };
       },
     },
+    "@/lib/audio-utils": {},
+    "@/lib/base64-bytes": {},
   },
 );
 const { persistAttachmentOriginals, reuseStagedUpload, withAttachmentOriginal } = originals;
@@ -118,7 +120,7 @@ test("an .epub's note follows its content: inlined text, or an older tool-only p
 test("a thread past the request's limit carries its most recent files, not none", () => {
   const one = (i: number) => kept(`f${i}.parquet`, i.toString(16).padStart(64, "0"));
   const all = Array.from({ length: 70 }, (_, i) => ({ attachments: [one(i)] }));
-  all.push({ attachments: [one(0)] }); // Attached again late, so it counts as recent.
+  all.push({ attachments: [one(0)] });
   const { messages, sandboxAttachments } = withSandboxAttachmentPaths(all);
   assert.equal(sandboxAttachments.length, 64);
   assert.deepEqual(
@@ -142,7 +144,8 @@ test("a document outside the kept types is uploaded only for the python tool", a
   assert.ok("file" in (await send("a.pdf", false, true)));
   assert.ok("file" in (await send("a.pdf", true, true)));
   await send("t.parquet", true, false, { original });
-  assert.deepEqual(uploads, ["data.csv"]);
+  assert.deepEqual((await send("train.ipynb", false) as { original?: unknown }).original, original);
+  assert.deepEqual(uploads, ["data.csv", "train.ipynb"]);
 });
 
 test("a queued text file is uploaded before the python sandbox request", async () => {
@@ -180,7 +183,7 @@ test("only a python turn asks for copies, and every tool-only file has a reader"
   const adapter = read("api/chat-adapter.ts");
   assert.match(
     adapter,
-    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(survivingMessages\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = renderedMessages/,
+    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(survivingMessages\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = (?:characterOutbound\(characterRun, )?renderedMessages/,
   );
   assert.equal(adapter.split("{ sandbox_attachments: sandboxAttachments }").length, 3);
   for (const extension of TOOL_ONLY_ATTACHMENT_EXTENSIONS.split(",")) {

@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// "Save to project sources" on a reply used to upload into useProjectStore's
-// activeProjectId. That id is the project the *sidebar* is showing, and it lags
-// a thread switch: opening a chat with no project query parameter leaves the
-// previous project selected, so the item stayed enabled and the reply went into
-// a project the chat has nothing to do with. One user's project then holds
-// another's content. The destination has to come from the thread being read.
-//
-// thread.tsx is 6k lines of TSX that node cannot load, so this reads the source,
-// the way rag-availability-marker.test.ts does for the same file.
+// The sidebar's activeProjectId lags thread switches; the destination must come from the thread.
+// thread.tsx cannot be loaded by node, so read the source.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -18,9 +11,8 @@ import { readSrcAsync } from "./helpers/kit.ts";
 
 const src = await readSrcAsync("components/assistant-ui/thread.tsx");
 
-/** The onSelect body of the "Save to project sources" action bar item. */
 function saveHandler(): string {
-  const marker = src.indexOf("Save to project sources");
+  const marker = src.indexOf('{t("messageActions.saveToProjectSources")}');
   assert.ok(marker > 0, "the reply action is gone or was renamed");
   const start = src.lastIndexOf("<ActionBarMorePrimitive.Item", marker);
   assert.ok(start > 0 && start < marker, "could not find the item's opening tag");
@@ -48,7 +40,7 @@ test("the reply is saved to its own thread's project, not the selected one", () 
 test("a thread with no project is refused rather than sent somewhere", () => {
   assert.match(
     saveHandler(),
-    /if \(!thread\?\.projectId\) \{\n\s*toast\.info\("This chat isn't in a project\."\);\n\s*return;\n\s*\}/,
+    /if \(!thread\?\.projectId\) \{\n\s*toast\.info\(translate\("messageActions\.toast\.notInProject"\)\);\n\s*return;\n\s*\}/,
     "a chat that is not in a project falls through to a save with no destination",
   );
 });
@@ -70,12 +62,8 @@ test("the thread id is resolved before the menu can close", () => {
   );
 });
 
-// The action is still hidden outside a project, so the reply menu does not grow
-// an item that can only refuse itself.
 test("the item is only rendered while a project is selected", () => {
-  const marker = src.indexOf("Save to project sources");
-  // From the item's own opening tag, so the window cannot miss the guard by
-  // being outgrown by the handler.
+  const marker = src.indexOf('{t("messageActions.saveToProjectSources")}');
   const open = src.lastIndexOf("<ActionBarMorePrimitive.Item", marker);
   const before = src.slice(Math.max(0, open - 200), open);
   assert.match(

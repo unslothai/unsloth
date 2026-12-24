@@ -29,7 +29,11 @@ def seed(
     locale = "en",
     shortcut = "enter",
 ):
+    # The list is a lazy chunk, so a row means that every module has loaded.
+    ready = page.locator("[data-queue-item-id]").first
     page.goto(base + PAGE, wait_until = "domcontentloaded", timeout = NAV_TIMEOUT_MS)
+    # Reloading while the modules still load aborts them, which Firefox reports as a page error.
+    ready.wait_for(state = "visible", timeout = 60_000)
     page.evaluate(
         """([locale, shortcut]) => {
             localStorage.setItem("unsloth_locale", locale);
@@ -41,9 +45,7 @@ def seed(
         [locale, shortcut],
     )
     page.reload(wait_until = "domcontentloaded", timeout = NAV_TIMEOUT_MS)
-    page.get_by_role("button", name = "Reset fixture", exact = True).wait_for(
-        state = "visible", timeout = 60_000
-    )
+    ready.wait_for(state = "visible", timeout = 60_000)
 
 
 def open_editor(page, more_name, edit_name):
@@ -194,7 +196,7 @@ def check_stuck_composition_recovers(page, base):
 # off in both axes, a different amount on each attempt, while the same build
 # measures centred locally and on every other engine.
 GLYPH_GEOMETRY = """() => {
-    const item = [...document.querySelectorAll('[role="menuitem"]')]
+    const item = [...document.querySelectorAll('[data-queue-header] button')]
         .find((element) => element.textContent.trim() === 'Resume queue');
     const svg = item.querySelector('svg'), path = svg.querySelector('path');
     const view = svg.viewBox.baseVal, bbox = path.getBBox();
@@ -204,21 +206,20 @@ GLYPH_GEOMETRY = """() => {
     return {
         dx: centre.x - (view.x + view.width / 2),
         dy: centre.y - (view.y + view.height / 2),
+        width: bbox.width,
     };
 }"""
 
 
 def check_resume_icon_centred(page, base):
-    # The play glyph is off-centre in its own viewBox; the icon shifts it back.
+    # Optically centred: 1/12 of the glyph's width right of centre (queue-resume-icon.tsx).
     seed(page, base)
     page.get_by_role("button", name = "Simulate paused queue", exact = True).click()
-    page.get_by_role("button", name = "More options for queued prompt 1", exact = True).click()
-    page.get_by_role("menuitem", name = "Resume queue", exact = True).wait_for()
+    page.get_by_role("button", name = "Resume queue", exact = True).wait_for()
     offset = page.evaluate(GLYPH_GEOMETRY)
-    # The raw glyph is 0.15 units off centre.
-    assert abs(offset["dx"]) < 0.05, offset
+    assert abs(offset["dx"] - offset["width"] / 12) < 0.1, offset
     assert abs(offset["dy"]) < 0.05, offset
-    print("PASS: the resume glyph is centred in its icon box", flush = True)
+    print("PASS: the resume glyph is optically centred in its icon box", flush = True)
 
 
 def check_queue_frame_clips_scrollbar(page, base):

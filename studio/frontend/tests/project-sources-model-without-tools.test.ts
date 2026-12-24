@@ -8,6 +8,8 @@ import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type * as BarModule from "../src/features/rag/components/thread-documents-bar.tsx";
+import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
+import * as sourceDropPolicy from "../src/features/rag/components/source-drop-policy.ts";
 import type * as FolderGroupsModule from "../src/features/rag/components/linked-folder-groups.ts";
 import type * as GateModule from "../src/features/chat/hooks/use-rag-tool-disabled.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -67,6 +69,8 @@ const { ThreadDocumentsBar } = loadWithStubs<typeof BarModule>(
     "react/jsx-runtime": jsxRuntime,
     "@hugeicons/react": { HugeiconsIcon: Nothing },
     "@hugeicons/core-free-icons": {},
+    "@/lib/folder-icons": {},
+    "@/lib/hugeicons-derived": {},
     "lucide-react": new Proxy({}, { get: () => Nothing }),
     "@/lib/tick-icon": {},
     "@/lib/open-file-picker": { openFilePicker: () => undefined },
@@ -127,11 +131,7 @@ const { ThreadDocumentsBar } = loadWithStubs<typeof BarModule>(
       useRagAvailabilityStore: selectorStore({ isUnavailable: () => false }),
     },
     "../types/rag": { isLinkedFolderManaged: () => false },
-    "./source-drop-policy": {
-      RAG_SOURCE_UPLOAD_ACCEPT: "",
-      SUPPORTED_SOURCES_HINT: "",
-      isSupportedSourceName: () => true,
-    },
+    "./source-drop-policy": sourceDropPolicy,
     "./use-source-drop": {
       useSourceDrop: () => ({
         dragging: false,
@@ -146,6 +146,7 @@ const { ThreadDocumentsBar } = loadWithStubs<typeof BarModule>(
       }),
     },
     "./linked-folder-groups": folderGroups,
+    "./source-folder-copy": sourceFolderCopy,
     "@/components/ui/alert-dialog": new Proxy({}, { get: () => Passthrough }),
     "./document-status-chip": { STAGE_LABELS: {} },
     "./knowledge-base-dialog": { KnowledgeBaseDialog: Nothing },

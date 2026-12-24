@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Update Unsloth Studio in place, inside a running container, without pulling a
-# new image. Updates ONLY the Studio Python packages (the backend code and the
+# new image. Updates the Studio Python packages (the backend code and the
 # pre-built frontend, which ships inside the unsloth wheel) and restarts the
 # Studio service. The torch/CUDA stack is left untouched.
+#
+# llama.cpp goes to the newest release first (unsloth-llama-update --if-newer); if that
+# fails the previous build stays and the Studio update goes on.
 #
 #   docker exec <container> unsloth-studio-update              # latest PyPI release
 #   docker exec <container> unsloth-studio-update --ref main   # latest git main (builds its frontend)
 #   docker exec <container> unsloth-studio-update --with-deps  # also update deps (torch/CUDA stay pinned)
 #   docker exec <container> unsloth-studio-update --no-restart # update, restart later
+#   docker exec <container> unsloth-studio-update --no-llama   # leave llama.cpp as it is
 #   --zoo-ref <ref>      unsloth-zoo ref to pair with --ref (default: the same ref, else main)
 #   --packages "<specs>" what a release update installs (default: unsloth unsloth_zoo)
 #   --recover            only finish the restore a killed update left (the container
@@ -37,6 +41,8 @@ ZOO_REF=""
 NO_DEPS="--no-deps"
 RESTART=1
 RECOVER_ONLY=0
+UPDATE_LLAMA=1
+LLAMA_FAILED=0
 PACKAGES="unsloth unsloth_zoo"
 
 # the header comment, up to the first line that is not one
@@ -49,6 +55,7 @@ while [ $# -gt 0 ]; do
         --with-deps)   NO_DEPS=""; shift;;
         --no-restart)  RESTART=0; shift;;
         --recover)     RECOVER_ONLY=1; shift;;
+        --no-llama)    UPDATE_LLAMA=0; shift;;
         --packages)    PACKAGES="$2"; shift 2;;
         -h|--help)     usage; exit 0;;
         *) echo "unsloth-studio-update: unknown argument: $1" >&2; usage; exit 2;;
@@ -148,11 +155,8 @@ if ! flock -n 9; then
     exit 1
 fi
 
-# Leftovers of a run killed outright (no trap ran): .src-prev.* and .src-update.* beside
-# src. The kept package record is the one marker of an uncommitted update: with it, a
-# previous tree goes back over the unverified one and the packages are reinstalled;
-# without it a previous tree is scratch. No src at all means the kill landed between
-# the two moves, and the lone previous tree goes back either way.
+# Leftovers of a killed run: with the kept record, restore the previous tree and
+# packages; without it, previous trees are scratch. No src means restore either way.
 shopt -s nullglob
 _prev=("$SRC_DIR"/.src-prev.*)
 if [ "${#_prev[@]}" = "1" ] && [ -d "${_prev[0]}" ]; then
@@ -212,6 +216,19 @@ if [ "$RECOVER_ONLY" = "1" ]; then
     if [ "${_recovered:-0}" = "1" ]; then log "recovery done"; else log "nothing to recover"; fi
     exit 0
 fi
+
+# Called after every "nothing was changed" exit and before Studio's files move.
+update_llama_cpp() {
+    [ "$UPDATE_LLAMA" = "1" ] || return 0
+    local updater
+    updater="$(command -v unsloth-llama-update || true)"
+    if [ -z "$updater" ]; then
+        log "no unsloth-llama-update here; llama.cpp was left as it is"
+    elif ! "$updater" --if-newer; then
+        LLAMA_FAILED=1
+        log "WARNING: llama.cpp was not updated (see above); the previous build stays"
+    fi
+}
 
 # The tree must import AND have studio/frontend/dist: without it `unsloth studio` exits
 # and supervisord parks it FATAL. From /, so a `studio` dir in the cwd cannot answer.
@@ -446,6 +463,7 @@ if [ -n "$REF" ]; then
         echo "unsloth-studio-update: the frontend for '${REF}' did not build; nothing was changed." >&2
         exit 1
     fi
+    update_llama_cpp
     # a fresh name (mktemp) and -T: an existing directory of the same name would make mv
     # nest the tree inside it, and restore would then move that wrapper over src
     PREV_SRC="$(mktemp -d "$SRC_DIR/.src-prev.XXXXXX")" && rmdir "$PREV_SRC"
@@ -455,7 +473,7 @@ if [ -n "$REF" ]; then
     mv -T "$SRC" "$PREV_SRC"
     if ! mv -T "$STAGE" "$SRC"; then
         mv -T "$PREV_SRC" "$SRC" && SWAPPED=0
-        echo "unsloth-studio-update: could not move the new source tree into place; nothing was changed." >&2
+        echo "unsloth-studio-update: could not move the new source tree into place; Unsloth Studio was not changed." >&2
         exit 1
     fi
     STAGE=""
@@ -477,6 +495,7 @@ else
             | sed -E 's/^unsloth\[([^]]*)\]/unsloth[studio,\1]/; t; s/^unsloth([=<>!~;@ ]|$)/unsloth[studio]\1/' \
             | tr '\n' ' ')"
     fi
+    update_llama_cpp
     log "installing latest release of: $_pkgs"
     keep_record
     INSTALLING=1
@@ -499,6 +518,22 @@ if ! studio_tree_ok; then
     log "If a new dependency is missing, re-run with --with-deps."
     exit 1
 fi
+# Move the image's managed Node (never a user's) to the new pin; failure keeps the old Node.
+refresh_managed_node() {
+    local node_dir="$STUDIO_HOME/node" installer out
+    [ "${UNSLOTH_SKIP_NODE_INSTALL:-0}" = "1" ] && return 0
+    [ -f "$node_dir/UNSLOTH_NODE_PREBUILT_INFO.json" ] || return 0
+    installer="$( (cd / && "$PY" -c 'import os, studio; print(os.path.join(os.path.dirname(studio.__file__), "install_node_prebuilt.py"))') 2>/dev/null)" || return 0
+    [ -f "$installer" ] || return 0
+    # The installer exits 0 when it keeps a usable old Node after a failed download (as setup.sh reads it).
+    if out="$( (cd / && "$PY" "$installer" --install-dir "$node_dir") 2>&1)" \
+        && ! printf '%s\n' "$out" | grep -Fq "keeping existing isolated Node"; then
+        log "managed Node matches the new pin"
+    else
+        log "WARNING: could not move the managed Node to the new pin; keeping the current one"
+    fi
+}
+refresh_managed_node
 # The previous tree stays until the restarted service proves it can serve. The record
 # is unlinked first: a kill before that leaves a full recovery for the next run, after
 # it only scratch. Signals held off, so the exit trap cannot restore over the commit.
@@ -558,13 +593,16 @@ if [ "$RESTART" = "1" ]; then
         else
             _deadline=$(( $(date +%s) + _wait ))
             _port="${UNSLOTH_STUDIO_PORT:-8000}"
+            # Both TLS variables set: Studio serves HTTPS on the port (-k: the cert names the host, not 127.0.0.1).
+            _scheme=http
+            [ -n "${UNSLOTH_STUDIO_SSL_CERTFILE:-}" ] && [ -n "${UNSLOTH_STUDIO_SSL_KEYFILE:-}" ] && _scheme=https
             _up=0
             # probe before reading the clock: date +%s has whole-second steps, so a
             # short wait could expire before the first check and roll back a Studio
             # that was never asked
             while :; do
                 # --noproxy: a container-wide HTTP_PROXY must not answer for the loopback
-                curl -sf -o /dev/null --max-time 3 --noproxy '*' "http://127.0.0.1:${_port}/api/health" && { _up=1; break; }
+                curl -skf -o /dev/null --max-time 3 --noproxy '*' "${_scheme}://127.0.0.1:${_port}/api/health" && { _up=1; break; }
                 [ "$(date +%s)" -lt "$_deadline" ] || break
                 sleep 2
             done
@@ -588,4 +626,7 @@ else
     log "  docker exec <container> supervisorctl restart studio"
 fi
 
+if [ "$LLAMA_FAILED" = "1" ]; then
+    log "WARNING: llama.cpp was not updated; retry with: docker exec <container> unsloth-llama-update"
+fi
 log "done"

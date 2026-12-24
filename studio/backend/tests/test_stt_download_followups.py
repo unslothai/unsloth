@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Follow-ups to the STT HTTP download work.
-
-Pinning downloads to a commit stopped huggingface_hub writing refs/main, and
-reserving the repository made a cancelled or wedged run everyone else's problem.
-These cover what that changed.
-"""
+"""Pinned STT downloads write no refs/main, and a cancelled run must not hold the shared repository."""
 
 import subprocess
 import sys
@@ -38,6 +33,37 @@ class _FakeInfo:
     sha = "a" * 40
 
 
+_TRACKERS = [
+    (snapshot_mod, snapshot_mod._SnapshotDownloadState, "unsloth/whisper-tiny"),
+    (ggml_mod, ggml_mod._GgmlDownloadState, "tiny"),
+    (mtmd_mod, mtmd_mod._MtmdDownloadState, "qwen3-asr-0.6b"),
+    (audiocpp_mod, audiocpp_mod._AudioCppDownloadState, "homebrew/repo:Q4_K_M"),
+]
+
+
+@pytest.fixture
+def hub_metadata(monkeypatch):
+    """Answer every metadata lookup: offline, _run fails before the code under test."""
+    import huggingface_hub
+
+    monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", lambda *a, **k: _FakeMeta())
+    monkeypatch.setattr(
+        huggingface_hub,
+        "HfApi",
+        lambda *a, **k: SimpleNamespace(model_info = lambda *a, **k: _FakeInfo()),
+    )
+    model = SimpleNamespace(
+        id = "homebrew/repo",
+        repo_id = "homebrew/repo",
+        gguf_file = "model.gguf",
+        files = ("model.gguf", "mmproj.gguf"),
+    )
+    monkeypatch.setattr(audiocpp_mod, "resolve_audio_cpp_stt_model", lambda *a, **k: model)
+    monkeypatch.setattr(
+        audiocpp_mod.audio_cpp_server, "stale_runtime_download_problem", lambda *a, **k: None
+    )
+
+
 def _write_snapshot(hub_cache: Path, repo: str, revision: str, filename: str) -> Path:
     """Lay out one finished pinned download: a blob plus its snapshot entry."""
     repo_cache = hub_cache / f"models--{repo.replace('/', '--')}"
@@ -51,11 +77,7 @@ def _write_snapshot(hub_cache: Path, repo: str, revision: str, filename: str) ->
 
 
 def test_a_lost_revision_record_still_finds_the_downloaded_model(tmp_path, monkeypatch):
-    """A pinned download writes no refs/main, so the record is the only pointer.
-
-    Its write swallows OSError, so without a snapshot fallback an unwritable
-    profile would re-download the model on every launch.
-    """
+    """Pinned downloads skip refs/main and can lose the record; the snapshot is the fallback."""
     revision = "a" * 40
     repo = ggml_mod.GGML_STT_REPOS["tiny"]
     _write_snapshot(tmp_path, repo, revision, ggml_mod.GGML_STT_MODELS["tiny"])
@@ -82,34 +104,12 @@ def test_fallback_revisions_prefers_refs_main_and_skips_junk(tmp_path):
     assert snapshot_mod._fallback_revisions(repo, hub_cache = tmp_path) == ["c" * 40, "b" * 40]
 
 
-@pytest.mark.parametrize(
-    "module, state_factory, model_id",
-    [
-        (snapshot_mod, snapshot_mod._SnapshotDownloadState, "unsloth/whisper-tiny"),
-        (ggml_mod, ggml_mod._GgmlDownloadState, "tiny"),
-        (mtmd_mod, mtmd_mod._MtmdDownloadState, "qwen3-asr-0.6b"),
-    ],
-)
+@pytest.mark.parametrize("module, state_factory, model_id", _TRACKERS)
 def test_a_cancel_during_metadata_leaves_the_shared_cache_alone(
-    module, state_factory, model_id, monkeypatch, tmp_path
+    module, state_factory, model_id, monkeypatch, tmp_path, hub_metadata
 ):
-    """cancel() has no child to stop while metadata resolves.
-
-    Claiming the repository would lock out the Model Hub, and preparing the
-    cache would purge partials, both after the user was told it stopped.
-    """
+    """A cancel during metadata resolution must not claim the repository or purge the cache."""
     claims, prepares, spawns = [], [], []
-    # Stub the Hub metadata call. Unstubbed it reaches huggingface.co, and when that
-    # fails (offline CI) the exception lands in _run's handler before the guard under
-    # test, so every assertion below passes without the guard existing at all.
-    import huggingface_hub
-
-    monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", lambda *a, **k: _FakeMeta())
-    monkeypatch.setattr(
-        huggingface_hub,
-        "HfApi",
-        lambda *a, **k: SimpleNamespace(model_info = lambda *a, **k: _FakeInfo()),
-    )
     monkeypatch.setattr(
         module, "_claim_stt_repository", lambda repo: claims.append(repo) or (None, None)
     )
@@ -121,7 +121,7 @@ def test_a_cancel_during_metadata_leaves_the_shared_cache_alone(
     )
 
     state = state_factory()
-    state._cancelled = True  # as cancel() leaves it during metadata
+    state._cancelled = True
     state._run(model_id, None, hub_cache = tmp_path)
 
     assert claims == [], "a cancelled run still reserved the repository"
@@ -129,15 +129,8 @@ def test_a_cancel_during_metadata_leaves_the_shared_cache_alone(
     assert spawns == []
 
 
-@pytest.mark.parametrize(
-    "state_factory, model_id",
-    [
-        (snapshot_mod._SnapshotDownloadState, "unsloth/whisper-tiny"),
-        (ggml_mod._GgmlDownloadState, "tiny"),
-        (mtmd_mod._MtmdDownloadState, "qwen3-asr-0.6b"),
-    ],
-)
-def test_restarting_a_cancelling_download_is_not_a_silent_no_op(state_factory, model_id):
+@pytest.mark.parametrize("module, state_factory, model_id", _TRACKERS)
+def test_restarting_a_cancelling_download_is_not_a_silent_no_op(module, state_factory, model_id):
     """The same-model early return would join a run that will download nothing."""
     state = state_factory()
     release = threading.Event()
@@ -198,17 +191,9 @@ def test_a_stale_cancel_cannot_stop_a_newer_download(
         state._thread.join(timeout = 5)
 
 
-@pytest.mark.parametrize(
-    "state_factory, model_id",
-    [
-        (snapshot_mod._SnapshotDownloadState, "unsloth/whisper-tiny"),
-        (ggml_mod._GgmlDownloadState, "tiny"),
-        (mtmd_mod._MtmdDownloadState, "qwen3-asr-0.6b"),
-        (audiocpp_mod._AudioCppDownloadState, "homebrew/repo:Q4_K_M"),
-    ],
-)
+@pytest.mark.parametrize("module, state_factory, model_id", _TRACKERS)
 def test_a_completed_attempt_cannot_be_cancelled_during_thread_teardown(
-    state_factory, model_id, monkeypatch
+    module, state_factory, model_id, monkeypatch
 ):
     state = state_factory()
     release = threading.Event()
@@ -260,16 +245,8 @@ def test_completed_download_history_is_bounded_and_ignores_missing_identity():
     assert history == [f"attempt-{index}" for index in range(1, 9)]
 
 
-@pytest.mark.parametrize(
-    "state_factory",
-    [
-        snapshot_mod._SnapshotDownloadState,
-        ggml_mod._GgmlDownloadState,
-        mtmd_mod._MtmdDownloadState,
-        audiocpp_mod._AudioCppDownloadState,
-    ],
-)
-def test_download_status_copies_completed_attempt_history(state_factory):
+@pytest.mark.parametrize("module, state_factory, model_id", _TRACKERS)
+def test_download_status_copies_completed_attempt_history(module, state_factory, model_id):
     state = state_factory()
     state._completed_download_ids.append("attempt-a")
 
@@ -347,15 +324,8 @@ def test_a_worker_that_ignores_sigterm_is_killed():
             process.wait(timeout = 10)
 
 
-@pytest.mark.parametrize(
-    "state_factory, model_id",
-    [
-        (snapshot_mod._SnapshotDownloadState, "unsloth/whisper-tiny"),
-        (ggml_mod._GgmlDownloadState, "tiny"),
-        (mtmd_mod._MtmdDownloadState, "qwen3-asr-0.6b"),
-    ],
-)
-def test_status_never_stats_the_cache_under_the_download_lock(state_factory, model_id):
+@pytest.mark.parametrize("module, state_factory, model_id", _TRACKERS)
+def test_status_never_stats_the_cache_under_the_download_lock(module, state_factory, model_id):
     """Progress is now three stats per selected file; a cancel must not queue."""
     state = state_factory()
     observed = []
@@ -377,36 +347,16 @@ def test_status_never_stats_the_cache_under_the_download_lock(state_factory, mod
     assert observed == [True], "progress was computed while holding the download lock"
 
 
-@pytest.mark.parametrize(
-    "state_factory, model_id, restart",
-    [
-        (
-            snapshot_mod._SnapshotDownloadState,
-            "unsloth/whisper-tiny",
-            lambda s: setattr(s, "_repo", "org/next") or setattr(s, "_selected_files", ()),
-        ),
-        (ggml_mod._GgmlDownloadState, "tiny", lambda s: setattr(s, "_etag", None)),
-        (
-            mtmd_mod._MtmdDownloadState,
-            "qwen3-asr-0.6b",
-            lambda s: setattr(s, "_selected_files", ()),
-        ),
-    ],
-)
+@pytest.mark.parametrize("module, state_factory, model_id", _TRACKERS)
 def test_progress_cannot_mix_a_new_runs_bytes_with_the_old_runs_total(
-    state_factory, model_id, restart, tmp_path
+    module, state_factory, model_id, tmp_path
 ):
-    """status() reports bytes_total from under the lock and probes the cache after.
-
-    A run that starts in that gap replaces the fields the probe reads, so reading
-    them there paired one run's total with another's bytes, or blanked it.
-    """
+    """status() reads bytes_total under the lock: a run starting before the cache probe would mix totals."""
     state = state_factory()
     state._model_id = model_id
     state._repo = "org/repo"
     state._hub_cache = tmp_path
     state._total_bytes = 1000
-    state._etag = "etag"
     state._selected_files = (snapshot_mod._SelectedHubFile(path = "f", size = 1000, blob_key = None),)
     release = threading.Event()
     state._thread = threading.Thread(target = release.wait, daemon = True)
@@ -415,7 +365,7 @@ def test_progress_cannot_mix_a_new_runs_bytes_with_the_old_runs_total(
     real = state._downloaded_bytes
 
     def probe_after_a_restart(*args, **kwargs):
-        restart(state)  # the next run lands between the lock release and the probe
+        state._repo, state._selected_files = "org/next", ()
         return real(*args, **kwargs)
 
     state._downloaded_bytes = probe_after_a_restart
@@ -430,8 +380,7 @@ def test_progress_cannot_mix_a_new_runs_bytes_with_the_old_runs_total(
 
 
 def test_mtmd_rejects_a_revision_that_is_not_an_immutable_commit(monkeypatch, tmp_path):
-    """The other two backends validate the SHA; a bad one here would be pinned
-    into --revision and then silently dropped by the revision record."""
+    """Other backends check the SHA; a bad one pinned into --revision is silently dropped."""
 
     class _Meta:
         commit_hash = "main"
@@ -446,3 +395,104 @@ def test_mtmd_rejects_a_revision_that_is_not_an_immutable_commit(monkeypatch, tm
     state._run("qwen3-asr-0.6b", None, hub_cache = tmp_path)
 
     assert state.status()["error"] is not None
+
+
+@pytest.mark.parametrize("module, state_factory, model_id", _TRACKERS)
+@pytest.mark.parametrize(
+    "error, shown",
+    [
+        (snapshot_mod.SttDownloadCacheError("'org/repo' is already active"), True),
+        (snapshot_mod.SttModelIdError("needs a newer audio runtime"), True),
+        (snapshot_mod.SttModelCompatibilityError("has no safetensors model weights"), True),
+        (RuntimeError("/home/someone/.cache is locked"), False),
+    ],
+)
+def test_only_errors_written_for_the_user_reach_the_status(
+    module, state_factory, model_id, error, shown, monkeypatch, tmp_path, hub_metadata
+):
+    def refuse(repo):
+        raise error
+
+    monkeypatch.setattr(module, "_claim_stt_repository", refuse)
+    state = state_factory()
+    state._run(model_id, None, hub_cache = tmp_path)
+
+    expected = str(error) if shown else f"Download failed for '{model_id}'."
+    assert state.status()["error"] == expected
+
+
+@pytest.mark.parametrize("module, state_factory, model_id", _TRACKERS[1:])
+def test_an_unknown_file_size_never_reads_as_a_smaller_total(
+    module, state_factory, model_id, monkeypatch, tmp_path, hub_metadata
+):
+    """GGML and audio.cpp refuse before touching the cache; mtmd downloads without a total."""
+    import huggingface_hub
+
+    sizes = iter([80, None] if module is not ggml_mod else [None])
+    monkeypatch.setattr(
+        huggingface_hub,
+        "get_hf_file_metadata",
+        lambda *a, **k: SimpleNamespace(size = next(sizes), etag = "e", commit_hash = "a" * 40),
+    )
+    prepared, totals = [], []
+    monkeypatch.setattr(module, "_claim_stt_repository", lambda repo: (None, None))
+    monkeypatch.setattr(module, "_prepare_stt_cache_for_http", lambda *a: prepared.append(a))
+    state = state_factory()
+    if module is mtmd_mod:
+        state._spec = lambda _id: SimpleNamespace(repo = "org/repo", files = ("a", "b"))
+    state._run_worker = lambda *a: totals.append(state._total_bytes)
+    state._run(model_id, None, hub_cache = tmp_path)
+
+    assert (len(prepared), totals) == ((1, [None]) if module is mtmd_mod else (0, []))
+
+
+@pytest.mark.parametrize("module, state_factory, model_id", _TRACKERS[2:])
+def test_a_cancel_stops_the_remaining_metadata_lookups(
+    module, state_factory, model_id, monkeypatch, tmp_path, hub_metadata
+):
+    import huggingface_hub
+
+    state, lookups = state_factory(), []
+
+    def lookup(*args, **kwargs):
+        lookups.append(args)
+        state._cancelled = True
+        return _FakeMeta()
+
+    monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", lookup)
+    state._run(model_id, None, hub_cache = tmp_path)
+
+    assert (len(lookups), state.status()["error"]) == (1, None)
+
+
+def test_audio_progress_counts_every_file_of_the_model(monkeypatch, tmp_path, hub_metadata):
+    """A model can ship its encoder as a second GGUF; the total must cover both files."""
+    import huggingface_hub
+
+    sizes = {"model.gguf": 80, "mmproj.gguf": 20}
+    monkeypatch.setattr(huggingface_hub, "hf_hub_url", lambda repo, filename, **k: filename)
+    monkeypatch.setattr(
+        huggingface_hub,
+        "get_hf_file_metadata",
+        lambda url, **k: SimpleNamespace(size = sizes[url], etag = url, commit_hash = "a" * 40),
+    )
+    monkeypatch.setattr(audiocpp_mod, "_claim_stt_repository", lambda repo: (None, None))
+    monkeypatch.setattr(audiocpp_mod, "_prepare_stt_cache_for_http", lambda repo, cache: None)
+    blobs = tmp_path / "models--homebrew--repo" / "blobs"
+    blobs.mkdir(parents = True)
+    (blobs / "model.gguf").write_bytes(b"x" * 80)
+    (blobs / "mmproj.gguf.incomplete").write_bytes(b"x" * 5)
+    state = audiocpp_mod._AudioCppDownloadState()
+    state._thread = threading.current_thread()
+    state._hub_cache = tmp_path
+    seen = []
+
+    def spawn(args, **kwargs):
+        seen.append(state.status())
+        return SimpleNamespace(returncode = 1)
+
+    monkeypatch.setattr(worker_mod, "spawn_download", spawn)
+    monkeypatch.setattr(worker_mod, "reap_download", lambda process: b"")
+    state._run("homebrew/repo:Q4_K_M", None, tmp_path)
+
+    assert [(status["bytes_done"], status["bytes_total"]) for status in seen] == [(85, 100)]

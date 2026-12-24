@@ -4,14 +4,21 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
+import { openImageViewer } from "@/components/image-viewer";
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
-import { Download01Icon } from "@hugeicons/core-free-icons";
+import {
+  Download01Icon,
+  Edit03Icon,
+  FlimSlateIcon,
+  ImageIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { downloadUrl, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
-import { ImageIcon, PencilIcon, VideoIcon } from "lucide-react";
+import { videoMimeForName } from "@/lib/video-utils";
 import type { CSSProperties, MouseEvent } from "react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useGeneratedImageOverlay } from "./generated-image-overlay-context";
@@ -28,6 +35,14 @@ import {
   ToolFallbackTrigger,
 } from "./tool-fallback";
 import { useSandboxImage } from "./use-sandbox-image";
+
+function ImageGlyph(props: { className?: string }) {
+  return <HugeiconsIcon icon={ImageIcon} {...props} />;
+}
+
+function VideoGlyph(props: { className?: string }) {
+  return <HugeiconsIcon icon={FlimSlateIcon} {...props} />;
+}
 
 /**
  * Renders the synthetic `_toolEvent` chunks emitted by
@@ -53,12 +68,7 @@ interface ImageGenerationArgs {
   openai_reasoning_item?: unknown;
 }
 
-/**
- * Straight off the wire, like the args above. Only `image_b64` is type-guarded
- * before use; `size`, `quality` and `background` are copied verbatim from the
- * provider (external_provider.py:5883) and on the Gemini path so is `image_mime`
- * (:4481). Unsloth takes a user-set `base_url`, so none of them is ours.
- */
+/** Off the wire from a user-set `base_url`: only `image_b64` is type-guarded. */
 interface ImageGenerationResult {
   image_b64?: string;
   image_mime?: unknown;
@@ -195,8 +205,15 @@ function SandboxMediaFigure({
   title: string;
   caption: string;
 }) {
-  const { ref, state } = useSandboxImage<HTMLDivElement>(url);
+  const { ref, state } = useSandboxImage<HTMLDivElement>(url, kind === "video" ? videoMimeForName(filename) : undefined);
+  const t = useT();
   const loaded = state.status === "loaded" ? state.url : null;
+  const handleOpen = () => {
+    if (state.status !== "loaded") return;
+    // The blob, not its URL: that is revoked when this card unmounts.
+    const { blob } = state;
+    openImageViewer([{ key: url, title, fileName: filename, load: () => Promise.resolve(blob) }]);
+  };
   const handleDownload = () => {
     if (!loaded) return;
     if (kind === "image") {
@@ -209,6 +226,7 @@ function SandboxMediaFigure({
   };
   return (
     <figure
+      data-chat-sandbox-path={url}
       className="m-0 flex max-w-full flex-col items-start gap-2 align-top"
       style={{ width: INLINE_IMAGE_MAX_WIDTH, maxWidth: "100%" }}
     >
@@ -228,11 +246,19 @@ function SandboxMediaFigure({
             className="aspect-square w-full rounded-2xl bg-muted/20"
           />
         ) : kind === "image" ? (
-          <img
-            src={loaded}
-            alt={title}
-            className="block h-auto max-h-[min(70dvh,620px)] max-w-full rounded-2xl object-contain"
-          />
+          <button
+            type="button"
+            // On an overlay: the frame clips an outer ring, and the image covers an inset one.
+            className="relative block max-w-full cursor-zoom-in rounded-2xl after:pointer-events-none after:absolute after:inset-0 after:rounded-2xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+            onClick={handleOpen}
+            aria-label={t("library.viewer.openImageNamed", { prompt: title })}
+          >
+            <img
+              src={loaded}
+              alt={title}
+              className="block h-auto max-h-[min(70dvh,620px)] max-w-full rounded-2xl object-contain"
+            />
+          </button>
         ) : (
           <video
             src={loaded}
@@ -289,6 +315,7 @@ function GeneratedImagePlaceholder({ label }: { label: string }) {
 }
 
 const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
+  toolCallId,
   args,
   result,
   status,
@@ -308,8 +335,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     (name): name is string => typeof name === "string" && name.length > 0,
   );
   const errorText = toolErrorText(result);
-  // Coerced for the same reason `prompt` is: these reach `.match`,
-  // `.toLowerCase` and `Array.join`, all of which throw on a non-string.
+  // Coerced like `prompt`: .match, .toLowerCase and Array.join throw on a non-string.
   const size = toolArgText(imageResult?.size);
   const quality = toolArgText(imageResult?.quality);
   const imageDimensions = parseImageSize(size);
@@ -452,11 +478,16 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
   }
 
   return (
-    <ToolFallbackRoot open={open} onOpenChange={setOpen}>
+    <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
+      open={open}
+      onOpenChange={setOpen}
+    >
       <ToolFallbackTrigger
         toolName={isRunning ? runningLabel : completedLabel}
+        unapprovedName="Image generation"
         status={status}
-        icon={ImageIcon}
+        icon={ImageGlyph}
       />
       <ToolFallbackContent>
         {errorText ? (
@@ -473,6 +504,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
         ) : null}
         {imagePart ? (
           <figure
+            data-chat-tool-image=""
             className="m-0 flex max-w-full flex-col items-start gap-2 align-top"
             style={imageFrameStyle}
           >
@@ -503,11 +535,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
                 />
               </button>
               <div
-                // Out of find-in-page's reach, like the response model badge: from `sm` up these
-                // actions are transparent until the card is hovered, so "Edit" would be counted and
-                // walked to under a highlight nobody can see. The index leaves opacity alone, since
-                // every user message fades in and reading it would drop one mid-fade. Marked whole
-                // rather than per breakpoint, which costs finding a button label on a phone.
+                // Out of find-in-page's reach: these actions are invisible until hover from `sm` up.
                 {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
                 className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-between gap-2 bg-gradient-to-t from-black/55 via-black/20 to-transparent p-3 opacity-100 transition-opacity sm:opacity-0 sm:group-hover/generated-image:opacity-100 sm:group-focus-within/generated-image:opacity-100"
               >
@@ -515,10 +543,10 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
                   type="button"
                   variant="dark"
                   size="sm"
-                  className="pointer-events-auto h-8 rounded-full bg-black/70 text-white hover:bg-black/85"
+                  className="pointer-events-auto rounded-full bg-black/70 text-white hover:bg-black/85"
                   onClick={handleEditClick}
                 >
-                  <PencilIcon className="size-3.5" />
+                  <HugeiconsIcon icon={Edit03Icon} className="size-3.5" />
                   Edit
                 </Button>
                 <Button
@@ -576,6 +604,7 @@ const VIDEO_FILE = /\.(mp4|webm|mov)$/i;
 
 /** `generate_video`: the .mp4 the video model loaded in Unsloth wrote into the chat's sandbox. */
 const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
+  toolCallId,
   args,
   result,
   status,
@@ -604,11 +633,16 @@ const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
       : "Generated video";
 
   return (
-    <ToolFallbackRoot open={open} onOpenChange={setOpen}>
+    <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
+      open={open}
+      onOpenChange={setOpen}
+    >
       <ToolFallbackTrigger
         toolName={isRunning ? runningLabel : completedLabel}
+        unapprovedName="Video generation"
         status={status}
-        icon={VideoIcon}
+        icon={VideoGlyph}
       />
       <ToolFallbackContent>
         {errorText ? (

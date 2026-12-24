@@ -1,21 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""/api/train/start must run backend.start_training off the event loop.
-
-start_training() runs the _free_vram_for_training before_spawn hook inline, and that
-hook's diffusion/video unload() blocks on the engines' generation locks until an
-in-flight denoise step reaches its cancel callback (seconds to tens of seconds for
-video). Executed inline in the async route it would freeze every concurrent
-status/cancel/UI request -- the same reason start_diffusion_training offloads
-_free_gpu_for_diffusion_training via asyncio.to_thread. The backend guards the
-overlapping-starts window this offload opens with a compare-and-set reservation.
-"""
+"""start_training runs off the event loop, since its before_spawn unload can block for seconds."""
 
 import asyncio
 import contextlib
 import threading
-from types import SimpleNamespace
+
+import pytest
 
 import routes.training as tr
 from models import TrainingStartRequest
@@ -38,7 +30,7 @@ class _FakeBackend:
         before_spawn = None,
         **kwargs,
     ):
-        # The real backend runs before_spawn synchronously inside this call, so this thread is the one the blocking VRAM hook runs on.
+        # before_spawn runs synchronously here, so this is the hook's thread.
         self.start_thread = threading.current_thread()
         self.hook = before_spawn
         self.current_job_id = job_id
@@ -65,10 +57,10 @@ def test_start_route_offloads_blocking_start(monkeypatch):
     monkeypatch.setattr(
         tr,
         "_reject_untrainable_model_request",
-        lambda request, *_args: SimpleNamespace(
+        lambda request, *_args: tr._ModelPreflightResult(
             model_name = request.model_name,
-            cached_model_pin = None,
             model_local_path = None,
+            cached_model_pin = None,
         ),
     )
     monkeypatch.setattr(tr, "_preflight_hf_dataset_request", lambda *_args: None)
@@ -82,15 +74,13 @@ def test_start_route_offloads_blocking_start(monkeypatch):
     loop_thread, resp = asyncio.run(_run())
 
     assert resp.status == "queued", resp
-    # The VRAM-freeing hook was wired in and the blocking call left the loop thread.
     assert fake.hook is not None
     assert fake.start_thread is not None
     assert fake.start_thread is not loop_thread
 
 
 def test_backend_start_guard_blocks_overlapping_starts():
-    # With the route offloaded to worker threads, two overlapping /train/start requests can reach
-    # start_training concurrently, so the compare-and-set reservation must let exactly one proceed.
+    # Offloaded routes can overlap start_training; the reservation lets exactly one proceed.
     from core.training.training import TrainingBackend
 
     backend = TrainingBackend()
@@ -116,24 +106,21 @@ def test_backend_start_guard_blocks_overlapping_starts():
     t = threading.Thread(target = _first, daemon = True)
     t.start()
     assert first_entered.wait(timeout = 5.0)
-    # A second start while the first is still inside the impl: refused by the guard, without ever entering the impl.
     results["second"] = backend.start_training("job-b")
     release_first.set()
     t.join(timeout = 5.0)
 
     assert results["first"] is True
     assert results["second"] is False
-    # The reservation is cleared once the winning start returns, so a later start may proceed.
     assert backend._spawn_in_progress is False
     assert backend._new_job_spawn_id is None
 
 
 def test_is_training_active_true_during_start_reservation():
-    # A run reserved in start_training but not yet spawned must already read as active, else the load/start guards let another pipeline race it for the freed VRAM.
+    # Reserved-but-not-spawned must read active, or other pipelines race for freed VRAM.
     from core.training.training import TrainingBackend
 
     backend = TrainingBackend()
-    # Not reserved yet: idle.
     assert backend.is_training_active() is False
 
     entered = threading.Event()
@@ -155,11 +142,179 @@ def test_is_training_active_true_during_start_reservation():
     t = threading.Thread(target = lambda: backend.start_training("job-a"), daemon = True)
     t.start()
     assert entered.wait(timeout = 5.0)
-    # Inside the pre-spawn window: reserved, so active even though no proc/progress is set.
     captured["in_window"] = backend.is_training_active()
     release.set()
     t.join(timeout = 5.0)
 
     assert captured["in_window"] is True
-    # Reservation cleared once the start returns; with no live proc it reads idle again.
     assert backend.is_training_active() is False
+
+
+def test_diffusion_admission_rejection_is_logged_once_even_after_disconnect(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from core.training.training import TrainingBackend
+
+    async def run(detach):
+        backend = TrainingBackend()
+        request = _request()
+        request.start_request_id = "admission-race"
+        monkeypatch.setattr(tr, "get_training_backend", lambda: backend)
+        monkeypatch.setattr(tr, "_diffusion_training_active", lambda: False)
+        monkeypatch.setattr(tr, "_prepare_training_request", AsyncMock())
+        monkeypatch.setattr(
+            tr,
+            "_admit_training_request",
+            AsyncMock(
+                return_value = SimpleNamespace(training_kwargs = {}, hf_token = None, resume_run = None)
+            ),
+        )
+        entering = asyncio.Event()
+        rejected = asyncio.Event()
+        unblock = threading.Event()
+        loop = asyncio.get_running_loop()
+        logs = []
+        reason = "Diffusion acquired the GPU during admission"
+
+        def admission():
+            loop.call_soon_threadsafe(entering.set)
+            assert unblock.wait(5)
+            raise tr._DiffusionStartInFlight(reason)
+
+        real_resolve = backend.resolve_start_request
+
+        def resolve(*args, **kwargs):
+            try:
+                return real_resolve(*args, **kwargs)
+            finally:
+                loop.call_soon_threadsafe(rejected.set)
+
+        monkeypatch.setattr(backend, "resolve_start_request", resolve)
+        monkeypatch.setattr(tr, "_diffusion_gpu_admission", admission)
+        monkeypatch.setattr(tr, "log_job_error", lambda *fields: logs.append(fields))
+
+        def start():
+            return tr.start_training(request, current_subject = "test", via_api_key = False)
+
+        task = asyncio.create_task(start())
+        try:
+            await asyncio.wait_for(entering.wait(), 5)
+            if detach:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+        finally:
+            unblock.set()
+        if not detach:
+            response = await task
+            assert (response.status, response.message, response.error) == (
+                "error",
+                reason,
+                "Diffusion training already active",
+            )
+        await asyncio.wait_for(rejected.wait(), 5)
+        replay = await start()
+        assert replay.status == "error" and replay.message == reason
+        assert logs == [("training start", reason, replay.job_id)]
+
+    asyncio.run(run(detach = False))
+    asyncio.run(run(detach = True))
+
+
+def test_new_pending_start_conflict_is_logged_but_replay_is_quiet(monkeypatch):
+    from unittest.mock import AsyncMock
+    from core.training.training import TrainingBackend
+
+    backend = TrainingBackend()
+    backend.reserve_start_request("first-request", "first-job")
+    request = _request()
+    request.start_request_id = "competing-request"
+    monkeypatch.setattr(tr, "get_training_backend", lambda: backend)
+    monkeypatch.setattr(tr, "_prepare_training_request", AsyncMock())
+    logs = []
+    monkeypatch.setattr(tr, "log_job_error", lambda *fields: logs.append(fields))
+    responses = [asyncio.run(tr.start_training(request, "test", False)) for _ in range(2)]
+    first, replay = responses
+    assert replay == first and first.status == "error"
+    assert logs == [("training start", first.message, first.job_id)]
+
+
+def test_gpu_selection_rejection_is_logged_once_for_direct_callers(monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from core.training.training import TrainingBackend
+
+    reason = "Invalid gpu_ids [0, 0]: duplicate GPU IDs are not allowed."
+    monkeypatch.setattr(tr, "get_training_backend", lambda: TrainingBackend())
+    monkeypatch.setattr(tr, "_prepare_training_request", AsyncMock())
+    monkeypatch.setattr(tr, "_admit_training_request", AsyncMock(side_effect = ValueError(reason)))
+    logs = []
+    monkeypatch.setattr(tr, "log_job_error", lambda *fields: logs.append(fields))
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(tr.start_training(_request(), "test", False))
+    assert (caught.value.status_code, caught.value.detail) == (400, reason)
+    assert logs == [("training start", reason)]
+    assert caught.value._unsloth_error_logged is True
+
+
+def test_failed_start_is_logged_once_with_its_own_job_id_even_after_disconnect(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from core.training.training import TrainingBackend
+
+    async def run(detach):
+        backend = TrainingBackend()
+        backend.current_job_id = "previous-job"
+        monkeypatch.setattr(tr, "get_training_backend", lambda: backend)
+        monkeypatch.setattr(tr, "_diffusion_training_active", lambda: False)
+        monkeypatch.setattr(tr, "_diffusion_gpu_admission", contextlib.nullcontext)
+        monkeypatch.setattr(tr, "_prepare_training_request", AsyncMock())
+        monkeypatch.setattr(
+            tr,
+            "_admit_training_request",
+            AsyncMock(
+                return_value = SimpleNamespace(training_kwargs = {}, hf_token = None, resume_run = None)
+            ),
+        )
+        entering = asyncio.Event()
+        logged = asyncio.Event()
+        unblock = threading.Event()
+        loop = asyncio.get_running_loop()
+        logs = []
+        attempted = []
+        reason = "Checkpoint disappeared during startup"
+
+        def failing_start(job_id, **kwargs):
+            attempted.append(job_id)
+            loop.call_soon_threadsafe(entering.set)
+            assert unblock.wait(5)
+            backend.trainer.training_progress.error = reason
+            return False
+
+        def log(*fields):
+            logs.append(fields)
+            loop.call_soon_threadsafe(logged.set)
+
+        monkeypatch.setattr(backend, "start_training", failing_start)
+        monkeypatch.setattr(tr, "log_job_error", log)
+
+        task = asyncio.create_task(
+            tr.start_training(_request(), current_subject = "test", via_api_key = False)
+        )
+        try:
+            await asyncio.wait_for(entering.wait(), 5)
+            if detach:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+        finally:
+            unblock.set()
+        if not detach:
+            response = await task
+            assert (response.status, response.message) == ("error", reason)
+        await asyncio.wait_for(logged.wait(), 5)
+        assert logs == [("training start", reason, attempted[0])]
+
+    asyncio.run(run(False))
+    asyncio.run(run(True))

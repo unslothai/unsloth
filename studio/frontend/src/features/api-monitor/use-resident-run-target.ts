@@ -29,11 +29,57 @@ export function monitorSelection(activeModel: string | null | undefined): {
     : { id: activeModel, ggufVariant: null };
 }
 
+/** The resident's file-picker grant, expired or not, while it is the model the monitor reports. */
+export function useResidentFileGrant(
+  activeModel: string | null | undefined,
+): ResidentRunTarget | null {
+  const { checkpoint, isGguf, isGgufModel } = useActiveModelConfig();
+  const ggufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
+  const isDiffusion = useChatRuntimeStore((s) => s.loadedIsDiffusion);
+  const loadId = useChatRuntimeStore((s) => s.activeLoadId);
+  const nativePathToken = useChatRuntimeStore((s) => s.activeNativePathToken);
+  const nativePathExpiresAtMs = useChatRuntimeStore(
+    (s) => s.activeNativePathExpiresAtMs,
+  );
+  return useMemo(() => {
+    const { id } = monitorSelection(activeModel);
+    if (
+      !nativePathToken ||
+      !id ||
+      checkpoint == null ||
+      publicModelId(checkpoint) !== id
+    ) {
+      return null;
+    }
+    return {
+      checkpoint,
+      ggufVariant,
+      isGguf: isGgufModel,
+      onLlamaCpp: isGguf,
+      isLora: false,
+      isDiffusion,
+      loadId,
+      nativePathToken,
+      nativePathExpiresAtMs,
+    };
+  }, [
+    activeModel,
+    checkpoint,
+    isGguf,
+    isGgufModel,
+    ggufVariant,
+    isDiffusion,
+    loadId,
+    nativePathToken,
+    nativePathExpiresAtMs,
+  ]);
+}
+
 /** The resident as Chat's runtime holds it, or null when that is not the model the monitor reports. */
 export function useResidentRunTarget(
   activeModel: string | null | undefined,
 ): ResidentRunTarget | null {
-  const { checkpoint, isGguf } = useActiveModelConfig();
+  const { checkpoint, isGguf, isGgufModel } = useActiveModelConfig();
   const ggufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const isDiffusion = useChatRuntimeStore((s) => s.loadedIsDiffusion);
   const loadId = useChatRuntimeStore((s) => s.activeLoadId);
@@ -43,10 +89,11 @@ export function useResidentRunTarget(
   );
   const models = useChatRuntimeStore((s) => s.models);
   const loras = useChatRuntimeStore((s) => s.loras);
+  const residentCheckpoint = useChatRuntimeStore((s) => s.residentCheckpoint);
+  const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
   return useMemo(() => {
     const { id, ggufVariant: monitorVariant } = monitorSelection(activeModel);
-    // The picker's own test for handing Run settings the live config (runtimeIsResident).
-    if (!id || checkpoint == null || publicModelId(checkpoint) !== id) {
+    if (!id || checkpoint == null) {
       return null;
     }
     const model = models.find((entry) => entry.id === checkpoint);
@@ -56,20 +103,27 @@ export function useResidentRunTarget(
     const resident = {
       checkpoint,
       ggufVariant,
-      isGguf,
+      isGguf: isGgufModel,
+      onLlamaCpp: isGguf,
       isLora,
       isDiffusion,
       loadId,
       nativePathToken,
       nativePathExpiresAtMs,
     };
-    return residentMatchesMonitor(resident, { id, ggufVariant: monitorVariant })
+    return residentMatchesMonitor(resident, {
+      id,
+      ggufVariant: monitorVariant,
+      checkpoint: residentCheckpoint,
+      served: loadedModels,
+    })
       ? resident
       : null;
   }, [
     activeModel,
     checkpoint,
     isGguf,
+    isGgufModel,
     ggufVariant,
     isDiffusion,
     loadId,
@@ -77,5 +131,7 @@ export function useResidentRunTarget(
     nativePathExpiresAtMs,
     models,
     loras,
+    residentCheckpoint,
+    loadedModels,
   ]);
 }

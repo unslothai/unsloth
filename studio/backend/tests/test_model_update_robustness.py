@@ -1,20 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Tests for model-update detection and the GGUF force-download helper.
-
-Covers:
-  * GGUF variant listing computes update_available from the already-fetched
-    sibling metadata instead of a second Hub call.
-  * hf_hub_download_with_xet_fallback forwards force_download through the shim to the
-    shared unsloth_zoo helper (which owns the cache-first early-return and its bypass).
-
-The cache "Update" action now runs through the download manager as a normal
-managed download (so it shows in the Downloads panel with progress + cancel),
-so the old POST /api/models/update endpoint and its tests are gone. Update
-*detection* — the "Update available" cue — is still exercised here.
-"""
+"""Update-available cue reads already-fetched sibling metadata, with no second Hub call."""
 
 import asyncio
+import hashlib
+import os
 import sys
 import types
 from types import SimpleNamespace
@@ -152,9 +142,6 @@ def _call(coro):
         return loop.run_until_complete(coro)
     finally:
         loop.close()
-
-
-# ── GGUF variant update detection ───────────────────────────────
 
 
 def test_variant_update_check_missing_remote_blob_id_is_not_phantom_update(
@@ -452,9 +439,6 @@ def test_cached_model_scan_surfaces_custom_whisper_repo_as_asr(monkeypatch, tmp_
     assert rows[0]["capabilities"]["can_chat"] is False
 
 
-# ── hf_hub_download_with_xet_fallback force_download bypass (X2/F2) ───
-
-
 def test_force_download_is_forwarded_through_the_shim(monkeypatch):
     """The shim's contract is to forward force_download unchanged to the shared helper (which owns the
     cache-first early-return and bypass). Verify both False and True reach it (X2/F2)."""
@@ -474,16 +458,10 @@ def test_force_download_is_forwarded_through_the_shim(monkeypatch):
     X.hf_hub_download_with_xet_fallback(
         "unsloth/repo", "model.gguf", token = None, force_download = True
     )
-    assert seen == [False, True]  # the shim forwards force_download to the shared helper unchanged
+    assert seen == [False, True]
 
 
-# ── multi-revision GGUF blob comparison and update reclaim ──
-#
-# Regression for the phantom "Update available" cue that lingered AFTER a model
-# was already updated. A re-download leaves BOTH the old and new revision
-# snapshots in the HF cache, so the same gguf file resolves to several blobs.
-# The local collection must keep ALL of them (a set per file), and stale hashes
-# must be pruned only after the replacement revision verifies.
+# A re-download leaves old and new snapshots, so one gguf resolves to several blobs.
 
 
 def _rev(*files):
@@ -493,10 +471,9 @@ def _rev(*files):
 
 
 def test_repo_gguf_blob_map_collects_all_revision_blobs():
-    """Every cached revision's blob for a gguf file is kept as a set, not
-    collapsed to one arbitrary blob."""
+    """Every cached revision's blob for a GGUF is kept, not collapsed to one arbitrary blob."""
     repo_info = SimpleNamespace(
-        repo_path = "/",  # real blobs live at <repo_path>/blobs/<etag>
+        repo_path = "/",
         revisions = [
             _rev(("lfm2-350m-q4_k_m.gguf", "OLDsha")),
             _rev(("lfm2-350m-q4_k_m.gguf", "NEWsha")),
@@ -505,14 +482,7 @@ def test_repo_gguf_blob_map_collects_all_revision_blobs():
     assert CI._repo_gguf_blob_map(repo_info) == {"lfm2-350m-q4_k_m.gguf": {"OLDsha", "NEWsha"}}
 
 
-# ── no-symlink (Windows without Developer Mode) GGUF update detection ──
-#
-# Regression for the phantom "Update available" that NEVER clears (#7060). Without
-# the symlink privilege, hf_hub_download MOVES the blob into snapshots/ instead of
-# symlinking it, so blobs/ is empty and scan_cache_dir reports blob_path = the
-# snapshot file. Its name is the FILENAME, not an etag, so a remote-vs-local sha256
-# comparison can never match and every cached GGUF reports an update forever --
-# which re-downloading cannot fix, since the same file is rewritten with no blob.
+# No symlink privilege (Windows): blob is moved into snapshots/, so blob_path is the snapshot file.
 
 
 def _rev_no_symlink(*files):
@@ -551,8 +521,7 @@ def _requirement(*expected):
 
 
 def test_repo_gguf_blob_map_uses_size_identity_when_cache_has_no_blob():
-    """A snapshot-resident GGUF (no blobs/ entry) must NOT be recorded under its
-    filename as if that were a hash -- it gets a size identity instead."""
+    """A snapshot-resident GGUF gets a size identity, never its filename recorded as a hash."""
     repo_info = SimpleNamespace(
         repo_path = "/hf/models--org--repo",
         revisions = [_rev_no_symlink(("model-Q4_K_M.gguf", 4096))],
@@ -564,8 +533,7 @@ def test_repo_gguf_blob_map_uses_size_identity_when_cache_has_no_blob():
 
 
 def test_repo_gguf_blob_map_skips_snapshot_file_with_unknown_size():
-    """No blob and no readable size means no identity at all, rather than a
-    filename masquerading as a hash."""
+    """No blob and no readable size means no identity, not a filename masquerading as a hash."""
     repo_info = SimpleNamespace(
         repo_path = "/hf/models--org--repo",
         revisions = [_rev_no_symlink(("model-Q4_K_M.gguf", 0))],
@@ -575,10 +543,7 @@ def test_repo_gguf_blob_map_skips_snapshot_file_with_unknown_size():
 
 
 def test_repo_gguf_blob_map_ignores_repo_blobs_subdir_on_no_symlink():
-    """A repo that ships a GGUF under its own blobs/ subdir lands at
-    snapshots/<rev>/blobs/model.gguf on a no-symlink cache. Its parent is named
-    'blobs' but it is NOT the cache blob store, so it gets a size identity rather
-    than having its filename recorded as a hash (which would show a phantom update)."""
+    """A repo's own blobs/ folder is not the cache blob store, so its GGUF gets a size identity."""
     repo_path = "/hf/models--org--repo"
     repo_info = SimpleNamespace(
         repo_path = repo_path,
@@ -620,8 +585,7 @@ def test_no_symlink_cache_with_different_remote_size_still_reports_update():
 
 
 def test_symlinked_cache_with_stale_blob_still_reports_update():
-    """The blob-hash path is untouched: a real blob that does not match the remote
-    sha256 is still stale, and a size-identity fallback must not rescue it."""
+    """A blob that mismatches the remote sha256 is stale; size identity must not rescue it."""
     local_blobs = {"model-Q4_K_M.gguf": {"OLDsha"}}
     requirement = _requirement(("model-Q4_K_M.gguf", 4096, "NEWsha"))
 
@@ -638,9 +602,94 @@ def test_symlinked_cache_with_current_blob_reports_no_update():
     )
 
 
+@pytest.mark.parametrize(
+    ("layout", "local_sha", "remote_size", "update_available"),
+    [
+        ("snapshot-file", "OLDsha", 1000, True),
+        ("snapshot-file", "NEWsha", 1000, False),
+        ("blob", "OLDsha", 1000, True),
+        ("blob", "NEWsha", 1000, False),
+        ("snapshot-file", "OLDsha", 2000, False),
+    ],
+)
+def test_no_symlink_cache_offers_same_size_update(
+    monkeypatch, tmp_path, layout, local_sha, remote_size, update_available
+):
+    repo_id = "unsloth/repo-GGUF"
+    name = "model-Q4_K_M.gguf"
+    commit = hashlib.sha1(str(tmp_path).encode()).hexdigest()
+    repo_path = tmp_path / "models--unsloth--repo-GGUF"
+    snap = repo_path / "snapshots" / commit
+    snap.mkdir(parents = True)
+    (repo_path / "blobs").mkdir()
+    payload = b"GGUF" + b"\0" * 996
+    if layout == "blob":
+        blob_path = repo_path / "blobs" / local_sha
+        blob_path.write_bytes(payload)
+        (snap / name).symlink_to(blob_path)
+    else:
+        blob_path = snap / name
+        blob_path.write_bytes(payload)
+    with GV._VARIANT_HASH_LOCK:
+        GV._VARIANT_HASH_CACHE.clear()
+        GV._VARIANT_REQUIREMENT_CACHE.clear()
+        GV._VARIANT_REQUIREMENT_NEG_CACHE.clear()
+    repo_info = SimpleNamespace(
+        repo_id = repo_id,
+        repo_type = "model",
+        repo_path = repo_path,
+        revisions = [
+            SimpleNamespace(
+                commit_hash = commit,
+                files = [
+                    SimpleNamespace(
+                        file_name = name,
+                        file_path = str(snap / name),
+                        blob_path = str(blob_path),
+                        size_on_disk = len(payload),
+                    )
+                ],
+            )
+        ],
+    )
+    variant = SimpleNamespace(
+        filename = name, quant = "Q4_K_M", display_label = None, size_bytes = remote_size
+    )
+    remote = SimpleNamespace(rfilename = name, size = remote_size, lfs = {"sha256": "NEWsha"})
+    monkeypatch.setattr(
+        "utils.hf_cache_settings.get_hf_cache_paths",
+        lambda: SimpleNamespace(hub_cache = tmp_path),
+    )
+    monkeypatch.setattr(
+        GV, "list_gguf_variants", lambda r, hf_token = None: ([variant], False, [remote])
+    )
+    monkeypatch.setattr(GV, "iter_hf_cache_snapshots", lambda _repo_id, root = None: [snap])
+    monkeypatch.setattr(CI, "all_hf_cache_scans", lambda: [SimpleNamespace(repos = [repo_info])])
+    revisions = []
+
+    def model_info(
+        _self,
+        repo,
+        revision = None,
+        **_kwargs,
+    ):
+        revisions.append(revision)
+        sibling = SimpleNamespace(rfilename = name, size = len(payload), lfs = {"sha256": local_sha})
+        return SimpleNamespace(sha = revision, siblings = [sibling])
+
+    monkeypatch.setattr("huggingface_hub.HfApi.model_info", model_info)
+
+    _call(GV.get_gguf_variants_response(repo_id, offline = True))
+    _call(GV.get_gguf_variants_response(repo_id, prefer_local_cache = True))
+    assert revisions == []
+    for _ in range(2):
+        q4 = _call(GV.get_gguf_variants_response(repo_id)).variants[0]
+        assert q4.update_available is update_available
+    assert len(revisions) == (0 if layout == "blob" else 1)
+
+
 def test_reclaim_replaced_gguf_variant_prunes_old_revision_only(monkeypatch, tmp_path):
-    """After a verified update, stale same-variant files/blobs are removed while
-    the freshly downloaded hash and sibling variants remain cached."""
+    """A verified update prunes old same-variant files; new hash and siblings stay cached."""
     repo_id = "org/repo-GGUF"
     repo_path = tmp_path / "models--org--repo-GGUF"
     old_snap = repo_path / "snapshots" / ("a" * 40) / "model-Q4_K_M.gguf"
@@ -719,17 +768,13 @@ def test_reclaim_replaced_gguf_variant_prunes_old_revision_only(monkeypatch, tmp
 
 
 def test_reclaim_replaced_gguf_variant_keeps_no_symlink_current_file(monkeypatch, tmp_path):
-    """No-symlink cache (Windows without Developer Mode): the moved GGUF lives
-    directly in snapshots/ and blobs/ is empty, so scan_cache_dir reports
-    blob_path == the snapshot file and its name is the FILENAME, not an etag.
-    Reclaim must NOT mistake that filename for a stale hash and delete the
-    freshly-downloaded current file."""
+    """On a no-symlink cache the blob path is the snapshot file itself, so its name is not a stale hash."""
     repo_id = "org/repo-GGUF"
     repo_path = tmp_path / "models--org--repo-GGUF"
     snap = repo_path / "snapshots" / ("a" * 40) / "model-Q4_K_M.gguf"
     snap.parent.mkdir(parents = True, exist_ok = True)
     snap.write_bytes(b"current-download")
-    (repo_path / "blobs").mkdir(parents = True, exist_ok = True)  # empty: moved, not linked
+    (repo_path / "blobs").mkdir(parents = True, exist_ok = True)
 
     repo_info = SimpleNamespace(
         repo_id = repo_id,
@@ -741,7 +786,7 @@ def test_reclaim_replaced_gguf_variant_keeps_no_symlink_current_file(monkeypatch
                     SimpleNamespace(
                         file_name = "model-Q4_K_M.gguf",
                         file_path = str(snap),
-                        blob_path = str(snap),  # no-symlink: blob_path == the snapshot file
+                        blob_path = str(snap),
                     )
                 ]
             )
@@ -757,9 +802,118 @@ def test_reclaim_replaced_gguf_variant_keeps_no_symlink_current_file(monkeypatch
         hub_cache = tmp_path,
     )
 
-    assert snap.exists() is True  # the current file must survive
+    assert snap.exists() is True
     assert result["removed_snapshots"] == 0
     assert result["deleted_blobs"] == 0
+
+
+def test_reclaim_replaced_gguf_variant_prunes_superseded_no_symlink_file(monkeypatch, tmp_path):
+    repo_id = "org/repo-GGUF"
+    repo_path = tmp_path / "models--org--repo-GGUF"
+    old, same_size, in_flight, new = ("a" * 40, "c" * 40, "d" * 40, "b" * 40)
+    payloads = {
+        (old, "model-Q4_K_M.gguf"): b"old-q4",
+        (old, "model-Q8_0.gguf"): b"q8",
+        (old, "mmproj-F16.gguf"): b"projector",
+        (same_size, "model-Q4_K_M.gguf"): b"other-q4-conte",
+        (in_flight, "model-Q4_K_M.gguf"): b"partial",
+        (new, "model-Q4_K_M.gguf"): b"new-q4-content",
+    }
+    paths = {}
+    for (rev, name), payload in payloads.items():
+        path = repo_path / "snapshots" / rev / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(payload)
+        paths[rev, name] = path
+    paths[new, "mmproj-F16.gguf"] = repo_path / "snapshots" / new / "mmproj-F16.gguf"
+    os.link(paths[old, "mmproj-F16.gguf"], paths[new, "mmproj-F16.gguf"])
+    (repo_path / "blobs").mkdir()
+
+    revisions = {}
+    for (rev, name), path in paths.items():
+        revisions.setdefault(rev, []).append(
+            SimpleNamespace(file_name = name, file_path = str(path), blob_path = str(path))
+        )
+    repo_info = SimpleNamespace(
+        repo_id = repo_id,
+        repo_type = "model",
+        repo_path = repo_path,
+        revisions = [SimpleNamespace(files = files) for files in revisions.values()],
+    )
+    monkeypatch.setattr(CI, "all_hf_cache_scans", lambda: [SimpleNamespace(repos = [repo_info])])
+    monkeypatch.setattr(CI, "invalidate_hf_cache_scans", lambda: None)
+    monkeypatch.setattr("hub.utils.snapshot_reuse._digest_cache_path", lambda: None)
+
+    result = D.reclaim_replaced_gguf_variant(
+        repo_id,
+        "Q4_K_M",
+        frozenset({hashlib.sha256(b"new-q4-content").hexdigest()}),
+        hub_cache = tmp_path,
+        protected_revisions = frozenset({new, in_flight}),
+        published_revision = new,
+    )
+
+    assert result["removed_snapshots"] == 2
+    assert not paths[old, "model-Q4_K_M.gguf"].exists()
+    assert not paths[same_size, "model-Q4_K_M.gguf"].exists()
+    for kept in (
+        (old, "model-Q8_0.gguf"),
+        (old, "mmproj-F16.gguf"),
+        (in_flight, "model-Q4_K_M.gguf"),
+        (new, "model-Q4_K_M.gguf"),
+        (new, "mmproj-F16.gguf"),
+    ):
+        assert paths[kept].read_bytes() == payloads.get(kept, b"projector"), kept
+
+
+@pytest.mark.parametrize(
+    "digest",
+    (
+        hashlib.sha256(b"current").hexdigest(),
+        hashlib.sha1(b"blob 7\0current").hexdigest(),
+    ),
+    ids = ("lfs", "git"),
+)
+def test_reclaim_replaced_gguf_variant_keeps_no_symlink_copy_of_current_build(
+    monkeypatch, tmp_path, digest
+):
+    repo_id = "org/repo-GGUF"
+    repo_path = tmp_path / "models--org--repo-GGUF"
+    old, new = "a" * 40, "b" * 40
+    files = []
+    for rev in (old, new):
+        snap = repo_path / "snapshots" / rev / "model-Q4_K_M.gguf"
+        snap.parent.mkdir(parents = True, exist_ok = True)
+        snap.write_bytes(b"current")
+        files.append(snap)
+    repo_info = SimpleNamespace(
+        repo_id = repo_id,
+        repo_type = "model",
+        repo_path = repo_path,
+        revisions = [
+            SimpleNamespace(
+                files = [
+                    SimpleNamespace(file_name = snap.name, file_path = str(snap), blob_path = str(snap))
+                ]
+            )
+            for snap in files
+        ],
+    )
+    monkeypatch.setattr(CI, "all_hf_cache_scans", lambda: [SimpleNamespace(repos = [repo_info])])
+    monkeypatch.setattr(CI, "invalidate_hf_cache_scans", lambda: None)
+    monkeypatch.setattr("hub.utils.snapshot_reuse._digest_cache_path", lambda: None)
+
+    for published in (None, new):
+        D.reclaim_replaced_gguf_variant(
+            repo_id,
+            "Q4_K_M",
+            frozenset({digest}),
+            hub_cache = tmp_path,
+            protected_revisions = frozenset({new}),
+            published_revision = published,
+        )
+
+    assert all(snap.read_bytes() == b"current" for snap in files)
 
 
 def test_reclaim_replaced_gguf_variant_only_mutates_worker_cache(monkeypatch, tmp_path):
@@ -826,9 +980,7 @@ def _mmproj_repo(*file_names: str):
 
 
 def test_repo_has_mmproj_requires_gguf_projector():
-    # A non-GGUF sidecar whose name merely contains "mmproj" must NOT mark the
-    # repo vision-capable; the runtime's projector detection is GGUF-only.
+    # A non-GGUF sidecar named mmproj must not mark the repo vision-capable.
     assert CI._repo_has_mmproj(_mmproj_repo("model-Q4_K_M.gguf", "mmproj_config.json")) is False
     assert CI._repo_has_mmproj(_mmproj_repo("model-Q4_K_M.gguf", "README-mmproj.md")) is False
-    # A real GGUF projector still marks the repo vision-capable.
     assert CI._repo_has_mmproj(_mmproj_repo("model-Q4_K_M.gguf", "mmproj-F16.gguf")) is True

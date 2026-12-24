@@ -207,6 +207,153 @@ def test_moe_experts_scaled_by_routed_share():
     assert parts["forward"] == 2 * gate
 
 
+class _Router(torch.nn.Module):
+    """A router that keeps a raw weight and calls F.linear on it (Qwen3-MoE, gpt-oss, DeepSeek)."""
+
+    def __init__(
+        self,
+        experts = 4,
+        hidden = 8,
+        top_k = 2,
+    ):
+        super().__init__()
+        self.top_k = top_k
+        self.weight = torch.nn.Parameter(torch.zeros(experts, hidden))
+
+
+class _FusedExperts(torch.nn.Module):
+    def __init__(
+        self,
+        experts = 4,
+        hidden = 8,
+        intermediate = 16,
+        dtype = torch.float32,
+    ):
+        super().__init__()
+        self.num_experts = experts
+        self.gate_up_proj = torch.nn.Parameter(
+            torch.zeros(experts, 2 * intermediate, hidden, dtype = dtype),
+            requires_grad = dtype.is_floating_point,
+        )
+        self.down_proj = torch.nn.Parameter(
+            torch.zeros(experts, hidden, intermediate, dtype = dtype),
+            requires_grad = dtype.is_floating_point,
+        )
+
+
+class _SharedStack(torch.nn.Module):
+    """Shared experts as one 3-D stack each token runs whole (Inkling)."""
+
+    def __init__(
+        self,
+        shared = 1,
+        hidden = 8,
+        intermediate = 16,
+    ):
+        super().__init__()
+        self.n_shared_experts = shared
+        self.gate_proj = torch.nn.Parameter(torch.zeros(shared, intermediate, hidden))
+        self.down_proj = torch.nn.Parameter(torch.zeros(shared, hidden, intermediate))
+
+
+class _FusedMoE(torch.nn.Module):
+    def __init__(self, **kwargs):
+        super().__init__()
+        self.gate = _Router()
+        self.experts = _FusedExperts(**kwargs)
+
+
+# Per token: router 8 -> 4, then top_k = 2 experts of gate_up 8 -> 32 and down 16 -> 8.
+ROUTER = 4 * 8
+ROUTED = 2 * (32 * 8 + 8 * 16)
+
+
+def test_fused_experts_and_router_are_counted_per_routed_expert():
+    total, parts = mfu.count_linear_flops_per_token(_FusedMoE())
+    n = ROUTER + ROUTED
+    assert parts == {"forward": 2 * n, "input_grad": 2 * n, "weight_grad": 2 * n, "recompute": 0}
+    total, parts = mfu.count_linear_flops_per_token(_FusedMoE(), gradient_checkpointing = True)
+    assert parts["recompute"] == 2 * n
+
+
+def test_frozen_fused_experts_skip_their_weight_grads():
+    model = _FusedMoE()
+    model.experts.requires_grad_(False)
+    total, parts = mfu.count_linear_flops_per_token(model)
+    assert parts["forward"] == parts["input_grad"] == 2 * (ROUTER + ROUTED)
+    assert parts["weight_grad"] == 2 * ROUTER
+
+
+def test_routed_top_k_falls_back_to_the_config():
+    model = _FusedMoE()
+    del model.gate.top_k
+    model.config = type("Config", (), {"num_experts_per_tok": 1})()
+    total, parts = mfu.count_linear_flops_per_token(model)
+    assert parts["forward"] == 2 * (ROUTED // 2)
+    # Gemma 4 spells the routed count top_k_experts.
+    model.config = type("Config", (), {"top_k_experts": 2})()
+    total, parts = mfu.count_linear_flops_per_token(model)
+    assert parts["forward"] == 2 * ROUTED
+
+
+def test_shared_stack_runs_whole_and_packed_stack_is_skipped():
+    total, parts = mfu.count_linear_flops_per_token(_SharedStack())
+    assert parts["forward"] == 2 * (16 * 8 + 8 * 16)
+    model = _FusedMoE(dtype = torch.uint8)
+    total, parts = mfu.count_linear_flops_per_token(model)
+    assert parts["forward"] == 2 * ROUTER
+
+
+@pytest.mark.parametrize("family", ["qwen3_moe", "olmoe", "mixtral", "qwen4_exp_text"])
+def test_fused_moe_block_matches_measured_matmul_flops(family):
+    """The forward count of a real transformers MoE block equals the matmul FLOPs it runs."""
+    from torch.utils.flop_counter import FlopCounterMode
+    import transformers
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    try:
+        config = AutoConfig.for_model(family)
+    except (KeyError, ValueError):
+        pytest.skip(reason = f"transformers {transformers.__version__} has no {family} config")
+    tiny = dict(
+        hidden_size = 32,
+        num_hidden_layers = 1,
+        vocab_size = 64,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 16,
+        intermediate_size = 64,
+        moe_intermediate_size = 16,
+        shared_expert_intermediate_size = 16,
+        num_experts = 8,
+        num_local_experts = 8,
+        num_experts_per_tok = 2,
+        decoder_sparse_step = 1,
+        mlp_only_layers = [],
+        linear_num_value_heads = 2,
+        linear_num_key_heads = 1,
+        linear_key_head_dim = 16,
+        linear_value_head_dim = 16,
+    )
+    fields = config.to_dict()
+    for key, value in tiny.items():
+        if key in fields:
+            setattr(config, key, value)
+    if getattr(config, "layer_types", None):
+        config.layer_types = list(config.layer_types[:1])
+    config._experts_implementation = "eager"
+    torch.manual_seed(0)
+    model = AutoModelForCausalLM.from_config(config).float().train()
+    block = next(
+        m for m in model.modules() if isinstance(getattr(m, "experts", None), torch.nn.Module)
+    )
+    tokens = 64
+    with FlopCounterMode(display = False) as counter:
+        block(torch.randn(1, tokens, 32))
+    total, parts = mfu.count_linear_flops_per_token(block)
+    assert parts["forward"] * tokens == counter.get_total_flops()
+
+
 class _State:
     def __init__(self):
         self.log_history = []
@@ -455,6 +602,24 @@ def test_runs_unsloth_head_window_reads_the_base_model_forward():
     assert mfu._runs_unsloth_head_window(model)
 
 
+def test_runs_unsloth_head_window_follows_the_pre_patch_gate():
+    from unsloth.models.llama import _gated_method
+
+    model = _model()
+    cls = type(model)
+
+    def fast(self, *args, **kwargs):
+        pass
+
+    fast.__module__ = "unsloth.models.llama"
+    gated = type("Gated", (cls,), {})
+    gated.forward = _gated_method(gated, "forward", fast, cls.forward)
+    model.__class__ = gated
+    assert not mfu._runs_unsloth_head_window(model)
+    model._unsloth_fast_path = True
+    assert mfu._runs_unsloth_head_window(model)
+
+
 def test_pause_after_a_step_excludes_only_time_after_the_gpu_finished(monkeypatch):
     # Step ends at CPU t=1 with 3 s of kernels still queued; eval until t=11.
     clock = iter([0.0, 1.0, 11.0, 12.0, 12.0])
@@ -619,3 +784,187 @@ def test_h200_nvl_uses_its_own_dense_peak(monkeypatch):
     for name, peak in (("NVIDIA H200 NVL", 835.5), ("NVIDIA H200", 989.0)):
         monkeypatch.setattr(torch.cuda, "get_device_name", lambda device = None, n = name: n)
         assert mfu.get_peak_tflops(dtype = torch.bfloat16) == peak, name
+
+
+def test_checkpointing_splits_mfu_from_hfu(tmp_path, monkeypatch):
+    """train_mfu leaves out the forward that checkpointing recomputes; train_hfu charges it."""
+    from transformers import Trainer, TrainingArguments
+
+    monkeypatch.setenv("UNSLOTH_PEAK_TFLOPS", "1")
+    rows = [
+        {"input_ids": [1, 2, 3, 4], "attention_mask": [1, 1, 1, 0], "labels": [1, 2, 3, -100]},
+        {"input_ids": [5, 6, 7, 8], "attention_mask": [1, 1, 0, 0], "labels": [5, 6, -100, -100]},
+    ]
+    dataset = [{k: torch.tensor(v) for k, v in row.items()} for row in rows]
+
+    def run(checkpointing):
+        trainer = Trainer(
+            model = _model(),
+            args = TrainingArguments(
+                output_dir = str(tmp_path),
+                per_device_train_batch_size = 2,
+                max_steps = 1,
+                logging_steps = 1,
+                report_to = [],
+                use_cpu = True,
+                save_strategy = "no",
+                gradient_checkpointing = checkpointing,
+            ),
+            train_dataset = dataset,
+        )
+        mfu.add_mfu_callback(trainer)
+        trainer.train()
+        return [entry for entry in trainer.state.log_history if "loss" in entry][0]
+
+    entry = run(True)
+    # Per step: 5 tokens (lengths 3 and 2), 9 causal pairs, full head on every token.
+    pair = 2 * 2 * 4 * (4 + 4)
+    model_flops = 5 * 6 * LAYERS + 5 * 6 * HEAD + 9 * 3 * pair
+    hw_flops = 5 * 8 * LAYERS + 5 * 6 * HEAD + 9 * 4 * pair
+    assert entry["train_hfu"] / entry["train_mfu"] == pytest.approx(hw_flops / model_flops)
+    assert entry["train_mfu"] == pytest.approx(entry["train_tflops_per_gpu"])
+    assert entry["train_hfu"] == pytest.approx(entry["train_hw_tflops_per_gpu"])
+    plain = run(False)
+    assert plain["train_hfu"] == pytest.approx(plain["train_mfu"])
+
+
+def test_blackwell_dense_peaks(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_PEAK_TFLOPS", raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    for name, peak in (
+        ("NVIDIA B200", 2250.0),
+        ("NVIDIA B300 SXM6 AC", 2250.0),
+        ("NVIDIA GB200", 2500.0),
+        ("NVIDIA GB300", 2500.0),
+    ):
+        monkeypatch.setattr(torch.cuda, "get_device_name", lambda device = None, n = name: n)
+        assert mfu.get_peak_tflops(dtype = torch.bfloat16) == peak, name
+
+
+def test_sm120_entries_and_name_order(monkeypatch):
+    # NVIDIA RTX PRO Blackwell whitepaper v1.1 Table 4, RTX PRO 6000 Blackwell Server Edition page,
+    # RTX Blackwell (GeForce) whitepaper v1.1 Table 3; dense 16 bit with FP32 accumulate.
+    monkeypatch.delenv("UNSLOTH_PEAK_TFLOPS", raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    cases = (
+        ("NVIDIA RTX PRO 6000 Blackwell Server Edition", 500.0),  # Colab G4 reports this name
+        ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", 503.8),
+        ("NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition", 438.9),
+        ("NVIDIA GeForce RTX 5090", 209.5),
+        ("NVIDIA GeForce RTX 5090 D", None),
+        ("NVIDIA GeForce RTX 5090 Laptop GPU", None),
+        # Neighbours that must not pick up an sm120 entry.
+        ("NVIDIA RTX 6000 Ada Generation", None),
+        ("Quadro RTX 6000", None),
+        ("NVIDIA RTX PRO 5000 Blackwell", None),
+        ("NVIDIA GeForce RTX 5080", None),
+    )
+    for name, peak in cases:
+        monkeypatch.setattr(torch.cuda, "get_device_name", lambda device = None, n = name: n)
+        for dtype in (torch.float16, torch.bfloat16):
+            assert mfu.get_peak_tflops(dtype = dtype) == peak, name
+
+
+def test_every_table_name_resolves_to_its_own_entry(monkeypatch):
+    # Substring order: a key listed later must never be shadowed by an earlier key that
+    # matches inside it (B200 inside GB200, H100 inside H100 NVL, L4 inside L40S ...).
+    monkeypatch.delenv("UNSLOTH_PEAK_TFLOPS", raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    for key, value in mfu._PEAK_TFLOPS_16BIT:
+        monkeypatch.setattr(torch.cuda, "get_device_name", lambda device = None, n = key: "NVIDIA " + n)
+        assert mfu.get_peak_tflops(dtype = torch.float16) == value, key
+
+
+def test_collective_device_on_torch_26_accelerator_spelling(monkeypatch):
+    import types
+
+    import torch.distributed as dist
+
+    fake = types.SimpleNamespace(
+        is_available = lambda: True,
+        current_accelerator = lambda: torch.device("xpu"),
+        current_device_idx = lambda: 3,
+    )
+    monkeypatch.setattr(dist, "get_backend", lambda *a, **k: "xccl")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch, "accelerator", fake, raising = False)
+    assert mfu._collective_device() == torch.device("xpu", 3)
+
+
+def _windowed(kind):
+    from transformers import (
+        LlamaConfig,
+        LlamaForCausalLM,
+        MistralConfig,
+        MistralForCausalLM,
+        Qwen3Config,
+        Qwen3ForCausalLM,
+    )
+
+    common = dict(
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        vocab_size = 64,
+        tie_word_embeddings = False,
+        max_position_embeddings = 64,
+    )
+    torch.manual_seed(0)
+    if kind == "mistral":
+        return MistralForCausalLM(MistralConfig(sliding_window = 4, head_dim = 4, **common))
+    if kind == "qwen3":
+        return Qwen3ForCausalLM(
+            Qwen3Config(
+                use_sliding_window = True,
+                sliding_window = 4,
+                head_dim = 4,
+                layer_types = ["full_attention", "sliding_attention"],
+                **common,
+            )
+        )
+    return LlamaForCausalLM(LlamaConfig(**common))
+
+
+@pytest.mark.parametrize(
+    "kind,pairs_per_layer",
+    [
+        # 10 tokens: a causal layer has 10 * 11 / 2 = 55 query-key pairs; a 4-token window drops the
+        # triangle of side 10 - 4 = 6 (21 pairs), leaving 34.
+        ("llama", [55, 55]),
+        ("mistral", [34, 34]),
+        ("qwen3", [55, 34]),
+    ],
+)
+def test_sliding_window_attention_counts_only_pairs_in_the_window(
+    monkeypatch, kind, pairs_per_layer
+):
+    monkeypatch.setenv("UNSLOTH_PEAK_TFLOPS", "1")
+    model = _windowed(kind)
+    callback = mfu.UnslothMFUCallback()
+    callback.on_train_begin(None, _State(), None, model = model)
+    model.train()
+    ids = torch.arange(1, 11).unsqueeze(0)
+    model(input_ids = ids, attention_mask = torch.ones_like(ids))
+    # QK^T and AV, 2 FLOPs per multiply add, head_dim 4, 4 heads; forward + backward = 3x.
+    per_layer_pair = 3 * 2 * 2 * 4 * 4
+    assert (
+        int(callback._pairs) * callback._attention_per_pair == sum(pairs_per_layer) * per_layer_pair
+    )
+    callback.on_train_end(None, None, None)
+
+
+def test_unsloth_qwen_forward_counts_the_full_causal_triangle(monkeypatch):
+    # The fast forward drops the 2D mask on unpadded batches, so every layer attends causally.
+    monkeypatch.setenv("UNSLOTH_PEAK_TFLOPS", "1")
+    monkeypatch.setattr(mfu, "_runs_unsloth_head_window", lambda m: True)
+    model = _windowed("qwen3")
+    callback = mfu.UnslothMFUCallback()
+    callback.on_train_begin(None, _State(), None, model = model)
+    assert callback._causal_window is None
+    model.train()
+    ids = torch.arange(1, 11).unsqueeze(0)
+    model(input_ids = ids, attention_mask = torch.ones_like(ids))
+    assert int(callback._pairs) * callback._attention_per_pair == 2 * 55 * 3 * 2 * 2 * 4 * 4
+    callback.on_train_end(None, None, None)

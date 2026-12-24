@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Containers the backend can reach wav/mp3 from: wav and mp3 pass through, the
-// rest decode via libsndfile, PyAV's bundled FFmpeg, or finally librosa.
+// wav and mp3 pass through; the rest decode via libsndfile, PyAV's FFmpeg, or librosa.
 export const AUDIO_ACCEPT =
   "audio/wav,audio/mpeg,audio/webm,audio/ogg,audio/opus,audio/flac,audio/mp4,audio/aac,audio/aiff,audio/x-aiff,audio/x-caf,audio/x-ms-wma,audio/amr,audio/3gpp,audio/x-matroska";
 // Browsers report an empty or wrong type for several of these containers, so
@@ -14,17 +13,10 @@ export const AUDIO_ACCEPT_EXTENSIONS =
  *  audio adapter is matched before its video one, so claiming the name here
  *  would take every 3GP video as audio. */
 export const AUDIO_ATTACHMENT_ACCEPT = `${AUDIO_ACCEPT},audio/x-m4a,${AUDIO_ACCEPT_EXTENSIONS}`;
-/**
- * What a file dialog should offer.
- *
- * Wider than the accept above, because a dialog only decides what is selectable
- * and a platform that maps .3gp to video/3gpp, or to nothing, greys out a voice
- * recording the surface would otherwise take. The tracks are read once the file
- * is in hand, and a real clip is refused then.
- */
+/** Wider than the accept, since platforms map .3gp to video or nothing; clips are refused once
+ * the tracks are read. */
 export const AUDIO_PICKER_ACCEPT = `${AUDIO_ATTACHMENT_ACCEPT},.3gp`;
 
-/** Whether a dropped or pasted file is audio, by MIME or, failing that, name. */
 export function isAudioAttachmentFile(file: {
   name: string;
   type: string;
@@ -47,12 +39,43 @@ export function getAudioSizeError(size: number): string | null {
     : null;
 }
 
+// Keep in sync with _MAX_AUDIO_SECONDS in studio/backend/routes/inference.py.
+const MAX_AUDIO_MINUTES = 30;
+// Speech codecs need about 600 bytes/s, so a smaller file cannot be too long.
+const MIN_LONG_AUDIO_BYTES = MAX_AUDIO_MINUTES * 60 * 512;
+const AUDIO_PROBE_TIMEOUT_MS = 2000;
+
+export async function getAudioLengthError(file: File): Promise<string | null> {
+  if (file.size < MIN_LONG_AUDIO_BYTES || typeof Audio === "undefined") {
+    return null;
+  }
+  const url = URL.createObjectURL(file);
+  const audio = new Audio();
+  try {
+    const seconds = await new Promise<number>((resolve) => {
+      setTimeout(() => resolve(0), AUDIO_PROBE_TIMEOUT_MS);
+      audio.onloadedmetadata = () => resolve(audio.duration);
+      audio.onerror = () => resolve(0);
+      audio.preload = "metadata";
+      audio.src = url;
+    });
+    return Number.isFinite(seconds) && seconds > MAX_AUDIO_MINUTES * 60
+      ? `Audio is longer than ${MAX_AUDIO_MINUTES} minutes`
+      : null;
+  } finally {
+    audio.removeAttribute("src");
+    URL.revokeObjectURL(url);
+  }
+}
+
 // Keep in sync with _MAX_AUDIO_CLIPS_PER_REQUEST. MAX_AUDIO_SIZE covers all clips together.
 export const MAX_AUDIO_FILES = 8;
 
-/** Max clips per message for a model. MLX takes one. */
-export function maxAudioFilesFor(model: { isMlx?: boolean } | undefined): number {
-  return model?.isMlx ? 1 : MAX_AUDIO_FILES;
+/** MLX's audio-input path takes one, as does a spoken reply; a chat that hears clips takes several. */
+export function maxAudioFilesFor(
+  model: { isMlx?: boolean; chatAudio?: boolean; speaks?: boolean } | undefined,
+): number {
+  return model?.isMlx && (!model.chatAudio || model.speaks) ? 1 : MAX_AUDIO_FILES;
 }
 
 export function getAudioAddError(

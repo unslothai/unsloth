@@ -19,8 +19,7 @@ import yaml
 _REPO = Path(__file__).resolve().parents[2]
 _ACTION = _REPO / ".github" / "actions" / "core-cpu-setup" / "action.yml"
 
-# Executed, not read: needs bash and GNU timeout, which stock macOS lacks. The action
-# only runs on ubuntu-24.04, so skipping loses no coverage.
+# Needs bash and GNU timeout (missing on stock macOS); the action runs only on ubuntu-24.04.
 _MISSING = [tool for tool in ("bash", "timeout") if shutil.which(tool) is None]
 
 pytestmark = pytest.mark.skipif(
@@ -191,9 +190,8 @@ def test_a_hanging_remote_lookup_does_not_hold_the_step(tmp_path):
 
 
 def test_the_warning_does_not_prescribe_a_remedy_that_cannot_work(tmp_path):
-    """A pinned dispatch, a moving main and a stale re-run are indistinguishable by the
-    time the action sees a sha, and re-running is the remedy for only the last. So the
-    message has to hold for all three rather than assert one."""
+    """A pinned dispatch, a moving main and a stale re-run look identical by the time the action
+    sees a sha, and re-running only remedies the last, so the warning must hold for all three."""
     proc = _run_notice(
         tmp_path,
         git_exit = 0,
@@ -217,22 +215,11 @@ def test_the_warning_does_not_prescribe_a_remedy_that_cannot_work(tmp_path):
 
 
 def test_the_suite_that_runs_this_guard_triggers_on_the_action_it_guards():
-    """Backend CI's path filter must list .github/actions, or an action-only PR skips this suite."""
-    workflow = yaml.safe_load(
-        (_REPO / ".github" / "workflows" / "studio-backend-ci.yml").read_text(encoding = "utf-8")
+    """workflow-trigger-lint.yml runs it and has no path filter, so an action-only PR runs it too."""
+    text = (_REPO / ".github" / "workflows" / "workflow-trigger-lint.yml").read_text(
+        encoding = "utf-8"
     )
-    triggers = workflow.get(True) or workflow.get("on") or {}
-    paths = (triggers.get("pull_request") or {}).get("paths") or []
-    assert paths, "Backend CI lost its paths filter; this guard no longer applies"
-
-    action = _ACTION.relative_to(_REPO).parent.as_posix()
-    covered = [
-        p
-        for p in paths
-        if action.startswith(p.rstrip("*").rstrip("/")) and p.rstrip().endswith("**")
-    ]
-    assert covered, (
-        f"Backend CI runs this test but does not trigger on {action}, so a PR that "
-        "changes only the action will not run the guard that covers it. Add "
-        f"'.github/actions/**' to its paths:\n  " + "\n  ".join(paths)
-    )
+    assert Path(__file__).name in text, "the unfiltered workflow no longer runs this file"
+    workflow = yaml.safe_load(text)
+    triggers = workflow.get(True) or workflow.get("on")
+    assert not (triggers["pull_request"] or {}).get("paths"), triggers["pull_request"]

@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MCP tools reach Unsloth Studio through its own HTTP routes, in-process, as the API-key caller. Calling the route functions directly would skip the auth dependency, so the call would run as the owner and see host paths; going through the app means each call is authenticated, account-scoped and redacted exactly as the same request from the agent would be.
-
-The in-process client is deliberately remote: a TEST-NET peer and an ``.invalid`` Host fail every loopback, LAN and keyless check, so a forwarded call can never use keyless access, whatever Unsloth Studio's keyless scope. Only the caller's key and, where a route reads it, the Hub token header are sent; nothing from the inbound request is copied."""
+"""In-process as the API-key caller so auth and redaction apply; TEST-NET peer and .invalid Host
+make keyless access impossible; only the key and Hub token header are sent"""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from typing import Any, Optional
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -37,10 +37,15 @@ ALLOWED_PREFIXES = (
 )
 
 
-def checked_path(url: httpx.URL) -> str:
+def _has_dot_segment(path: str) -> bool:
+    return any(s in (".", "..") for s in path.replace("\\", "/").split("/"))
+
+
+def checked_path(url: httpx.URL, raw_path: Optional[str] = None) -> str:
+    if raw_path is not None and _has_dot_segment(unquote(urlsplit(raw_path).path)):
+        raise RuntimeError(f"Unsloth Studio MCP does not forward to {raw_path!r}")
     path = url.path
-    segments = path.split("/")
-    if not path.startswith(ALLOWED_PREFIXES) or any(s in (".", "..") for s in segments):
+    if not path.startswith(ALLOWED_PREFIXES) or _has_dot_segment(path):
         raise RuntimeError(f"Unsloth Studio MCP does not forward to {path!r}")
     return path
 
@@ -90,7 +95,7 @@ async def _send(
         transport = transport, base_url = FORWARD_BASE_URL, timeout = None
     ) as client:
         request = client.build_request(method, path, headers = headers, **body)
-        checked_path(request.url)
+        checked_path(request.url, path)
         return await client.send(request)
 
 

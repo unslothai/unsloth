@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama.cpp converter sources (convert_lora_to_gguf.py, gguf-py) from the Unsloth fork's releases.
-
-Each unslothai/llama.cpp release carries ``llama.cpp-source-<tag>.tar.gz`` and the
-``llama-prebuilt-sha256.json`` that pins its digest, so no git and no ggml-org download is
-needed. The backend cannot import the studio/ installer scripts (see
-utils/prebuilt/runtime_libs.py), hence this small standalone copy.
-"""
+"""Fetches llama.cpp converter sources from unslothai release tarballs, verified by sha256 manifest."""
 
 from __future__ import annotations
 
@@ -60,30 +54,40 @@ def _fetch_json(url: str):
 def _matching_fork_tag(upstream_tag: str) -> Optional[str]:
     """Newest non-draft fork release built on ``upstream_tag`` (tags are ``<upstream>-mix-<sha>``)."""
     prefix = f"{upstream_tag}-mix-"
+    newest: Optional[dict] = None
     for page in range(1, 21):
-        releases = _fetch_json(
-            f"https://api.github.com/repos/{FORK_REPO}/releases?per_page=100&page={page}"
-        )
+        try:
+            releases = _fetch_json(
+                f"https://api.github.com/repos/{FORK_REPO}/releases?per_page=100&page={page}"
+            )
+        except Exception:
+            if newest is None:
+                raise
+            break
         if not isinstance(releases, list) or not releases:
-            return None
+            break
+        # By date: GitHub does not list one base build's releases in publish order.
         for release in releases:
-            tag = release.get("tag_name") or ""
             if (
                 not release.get("draft")
                 and not release.get("prerelease")
-                and tag.startswith(prefix)
+                and (release.get("tag_name") or "").startswith(prefix)
+                and (
+                    newest is None
+                    or (release.get("published_at") or "") > (newest.get("published_at") or "")
+                )
             ):
-                return tag
-    return None
+                newest = release
+        # Once found, a build's releases sit together: stop unless a full page ends inside them.
+        if newest and (
+            len(releases) < 100 or not (releases[-1].get("tag_name") or "").startswith(prefix)
+        ):
+            break
+    return newest["tag_name"] if newest else None
 
 
 def resolve_fork_release(repo: Optional[str], tag: Optional[str]) -> tuple[str, dict]:
-    """(fork release tag, its llama-prebuilt-sha256.json) for a converter revision.
-
-    A fork tag is used as is; a bare tag the fork reports is tried as a release first. Anything
-    else (an old ggml-org marker, nothing) maps to the fork release built on that upstream tag,
-    else the latest.
-    """
+    """A fork tag is used as is; else the fork release built on that upstream tag, else the latest."""
     fork_tag: Optional[str] = None
     checksums = None
     if tag and ("-mix-" in tag or repo == FORK_REPO):

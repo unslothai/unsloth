@@ -1,41 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Batched multi-image planning for the local diffusion backend.
-
-One generation call can produce N images three ways: a prompt LIST (one image per
-prompt), one prompt x a seed LIST, or the legacy single prompt + ``batch_size``
-(whose per-image seeds derive as base..base+batch_size-1, matching the native
-sd.cpp engine and the gallery recipe replay). These helpers turn the request into
-an explicit per-image ``(prompt, seed)`` job list, chunk it into per-forward
-batches, and support OOM backoff by splitting a failed chunk in half.
-
-Measured on the 32-image eval suites (diffusers 0.39 / torch 2.10): one batched
-forward with per-image ``torch.Generator``s is numerics-safe (LPIPS deltas within
-0.002 of serial) and 10-22x faster end-to-end than serial per-image engines --
-batch 32 fits 4-step 12B-class models on one GPU, batch 8 fits a 20B model at
-1024px with CFG batching. Per-image generators keep every image individually
-reproducible: same-seed images within the same batch shape are bit-identical
-once the compiled graph is settled (the very first generation during an
-in-flight deferred compile can deviate transiently by a few ulps);
-regenerating an image alone with its recorded seed reproduces it up to
-batch-size-dependent kernel numerics (measured mean abs pixel delta ~2.5/255,
-LPIPS delta under 0.002), not bit-exactly.
-
-Pure and torch-free so the CPU unit tests stay light; the engine owns the
-torch.Generator construction and the actual pipeline calls.
-"""
+"""Explicit per-image (prompt, seed) jobs for batched generation; OOM backoff splits a chunk in half."""
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional
+import contextvars
+import errno
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, Optional
 
-# Upper bound on images per generation call (mirrors the route's cap): a longer prompt/seed list is a client error,
-# not an OOM to back off from.
+# Upper bound per call, mirroring the route cap; longer lists are a client error, not an OOM.
 MAX_BATCH_IMAGES = 32
 
-# Seeds stay in JS's safe-integer range so they round-trip through the JSON gallery recipes (a raw 64-bit seed loses
-# precision).
+# JS safe-integer range so seeds round-trip through JSON recipes.
 SEED_MASK = (1 << 53) - 1
 
 
@@ -48,17 +26,7 @@ def resolve_batch_jobs(
     batch_size: int,
     draw_seed: Callable[[], int],
 ) -> tuple[list[tuple[str, int]], int]:
-    """The per-image ``(prompt, seed)`` jobs plus the base seed for this call.
-
-    - ``prompts`` (list): one image per prompt. With ``seeds`` too, lengths must
-      match (seed i drives prompt i); without, seeds derive from the base.
-    - ``seeds`` (list) alone: one image per seed, all with ``prompt``.
-    - neither: ``batch_size`` images of ``prompt`` with derived seeds
-      base..base+batch_size-1 (each masked JSON-safe).
-
-    ``draw_seed`` supplies a fresh random base when the caller sent none (the
-    engine passes a ``torch.Generator`` draw). Raises ``ValueError`` on empty /
-    oversized lists, a length mismatch, or an out-of-range seed."""
+    """Builds (prompt, seed) jobs; seeds derive from the base unless given; bad input raises ValueError."""
     if prompts is not None:
         if not prompts or not all(isinstance(p, str) and p.strip() for p in prompts):
             raise ValueError("prompts must be a non-empty list of non-empty strings")
@@ -97,24 +65,36 @@ def resolve_batch_jobs(
 
 
 def chunk_jobs(jobs: list[tuple[str, int]], batch_size: int) -> list[list[tuple[str, int]]]:
-    """Split the jobs into per-forward chunks.
-
-    ``batch_size`` doubles as the per-forward cap when a prompt/seed list drives
-    the image count: an explicit ``batch_size > 1`` bounds each forward, while
-    the untouched default (1) lets the whole list run as ONE forward -- the
-    measured sweet spot (batch 32 on 4-step models) -- with OOM backoff as the
-    safety net rather than a serial default."""
     if not jobs:
         return []
     per_forward = len(jobs) if batch_size <= 1 else min(int(batch_size), len(jobs))
     return [jobs[i : i + per_forward] for i in range(0, len(jobs), per_forward)]
 
 
+# Set where a batch is valid only at its admitted size: an OOM raises instead of halving inside generate().
+_OOM_SPLIT_BLOCKED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "unsloth_diffusion_oom_split_blocked", default = False
+)
+
+
+@contextmanager
+def no_oom_split() -> Iterator[None]:
+    """Within this scope generate() raises a batch's OOM rather than retrying it as smaller chunks."""
+    token = _OOM_SPLIT_BLOCKED.set(True)
+    try:
+        yield
+    finally:
+        _OOM_SPLIT_BLOCKED.reset(token)
+
+
+def oom_split_blocked() -> bool:
+    return _OOM_SPLIT_BLOCKED.get()
+
+
 def split_chunk(
     chunk: list[tuple[str, int]],
 ) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
-    """Halve a chunk for OOM backoff (first half never smaller than the second,
-    so repeated splits terminate at singletons). Raises on an unsplittable chunk."""
+    """Halve a chunk for OOM backoff (first half never smaller, down to singletons); raises under 2 jobs"""
     if len(chunk) < 2:
         raise ValueError("cannot split a chunk of fewer than 2 jobs")
     mid = (len(chunk) + 1) // 2
@@ -122,21 +102,13 @@ def split_chunk(
 
 
 def uniform_prompt(chunk: list[tuple[str, int]]) -> Optional[str]:
-    """The chunk's single shared prompt, or None when prompts differ.
-
-    A uniform chunk encodes its prompt ONCE (``num_images_per_prompt`` fans it
-    out); a mixed chunk passes the prompt list with one image per prompt."""
+    """Returns the shared prompt when every job in the chunk uses it, so it encodes once; else None."""
     first = chunk[0][0]
     return first if all(p == first for p, _ in chunk) else None
 
 
 def is_oom_error(exc: BaseException) -> bool:
-    """Whether an exception is a CUDA/accelerator out-of-memory, worth a smaller
-    retry. Matched structurally (class name across torch versions / devices, and
-    backend subclasses such as ``OutOfMemoryError_``) and by message, so the caller
-    needn't import torch to classify. Walks ``__cause__`` / ``__context__``: torch.compile
-    wraps an OOM hit while autotuning in a compiler error whose own message is generic,
-    and that allocation failure still deserves the smaller retry."""
+    """Matches OOM by class name and message, walking the cause chain, since torch.compile wraps OOMs."""
     seen = set()
     cur: Optional[BaseException] = exc
     while cur is not None and id(cur) not in seen:
@@ -147,3 +119,70 @@ def is_oom_error(exc: BaseException) -> bool:
             return True
         cur = cur.__cause__ or cur.__context__
     return False
+
+
+def is_host_memory_error(exc: BaseException) -> bool:
+    """System RAM or the Windows page file ran out, never a GPU OOM. Match 1455 by number; Windows translates the text."""
+    seen = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, MemoryError) or getattr(cur, "winerror", None) == 1455:
+            return True
+        if isinstance(cur, OSError) and cur.errno == errno.ENOMEM:
+            return True
+        text = str(cur).lower()
+        # An ImportError "cannot allocate memory in static TLS block" is the loader, not RAM.
+        if not isinstance(cur, ImportError) and any(
+            mark in text
+            for mark in (
+                "os error 1455",
+                "error code: <1455>",
+                "paging file is too small",
+                "defaultcpuallocator",
+                "cannot allocate memory",
+            )
+        ):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+class HostMemoryLoadError(RuntimeError):
+    """A quantised part ran out of system memory: raised instead of a miss, since the full-size fallback needs more."""
+
+
+def host_memory_load_error(
+    model: Any,
+    part: str,
+    exc: BaseException,
+    dense_gb: Optional[float] = None,
+) -> HostMemoryLoadError:
+    """``model``: a name or a family."""
+    from utils.native_path_leases import redact_native_paths
+
+    name = getattr(model, "label", None) or getattr(model, "name", None) or model
+    size = f" ({dense_gb:.0f} GB)" if dense_gb else ""
+    return HostMemoryLoadError(
+        f"{name} was not loaded because system memory (RAM plus page file) ran out while reading the quantized {part} "
+        f"({redact_native_paths(str(exc)) or type(exc).__name__}): close other programs, enlarge the page file on "
+        f"Windows, or pick a smaller model, then load it again. The full-size {part}{size} needs even more memory, so it "
+        "was not downloaded or loaded instead."
+    )
+
+
+def card_memory_load_error(model: Any, part: str) -> RuntimeError:
+    """For a user who chose Fast (no offloading): neither offloaded nor swapped for the full-size download."""
+    name = getattr(model, "label", None) or getattr(model, "name", None) or model
+    return RuntimeError(
+        f"{name} was not loaded because the graphics card ran out of memory while reading the quantized {part}, and "
+        "Memory is set to Fast, which keeps the whole model on the card: close other programs that use the card, or set "
+        f"Memory to Auto, then load it again. The full-size {part} is even larger, so it was not downloaded."
+    )
+
+
+def raise_if_host_memory_error(exc: BaseException, model: Any, part: str) -> None:
+    if isinstance(exc, HostMemoryLoadError):
+        raise exc
+    if is_host_memory_error(exc):
+        raise host_memory_load_error(model, part, exc) from exc

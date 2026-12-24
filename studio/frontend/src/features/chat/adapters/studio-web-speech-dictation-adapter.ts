@@ -8,6 +8,7 @@ import {
   resolveDictationLanguage,
   useVoiceSettingsStore,
 } from "@/features/settings/stores/voice-settings-store";
+import { translate } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import type { DictationAdapter } from "@assistant-ui/react";
 import { toast } from "sonner";
@@ -15,17 +16,19 @@ import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { startDictationLevelMeter } from "./dictation-level";
 import {
   beginDictationSession,
-  markDictationFailed,
-  markDictationTranscript,
+  focusDictationOutcome,
 } from "./dictation-outcome";
+import {
+  type DictationProgress,
+  createDictationEvents,
+  createDictationProgress,
+} from "./dictation-progress";
 
-/** Chat open while dictating, so the saved dictation can link back to it. */
 export function activeDictationChatId(): string | undefined {
   return useChatRuntimeStore.getState().activeThreadId ?? undefined;
 }
 
-/** Resolve the chat a saved dictation links to. undefined falls back to the active single chat;
- *  null (composers without one, e.g. Compare) means none. */
+/** undefined falls back to the active chat; null (e.g. Compare) means none. */
 export function resolveDictationChatId(
   chatId: string | null | undefined,
 ): string | undefined {
@@ -36,15 +39,48 @@ export function resolveDictationChatId(
 // Reused id so repeated network failures replace, not stack, the same toast.
 const NETWORK_TOAST_ID = "dictation-network-offline";
 
-// Short grace for the browser to finalize its latest interim hypothesis. If it does not,
-// promote that text instead of stalling on a finalization spinner.
+// If the browser does not finalize in time, promote the interim text instead of stalling.
 const STOP_FINALIZATION_GRACE_MS = 350;
 
-/** A dictation session with an extra onEnd hook (not part of the assistant-ui interface) so
- *  non-runtime callers can reset when the session ends by itself. */
+/** onEnd lets non-runtime callers reset when the session ends by itself. */
 export type StudioDictationSession = DictationAdapter.Session & {
   onEnd?: (callback: () => void) => () => void;
+  progress?: DictationProgress;
+  retry?: () => void;
+  pause?: () => void;
+  resume?: () => void;
 };
+
+/** Null when the microphone was granted after it stopped being wanted. */
+export async function openDictationMicrophone(
+  wanted: () => boolean,
+): Promise<MediaStream | null> {
+  const { micDeviceId } = useVoiceSettingsStore.getState();
+  const audio: MediaTrackConstraints = {
+    echoCancellation: true,
+    noiseSuppression: true,
+  };
+  const saved =
+    micDeviceId && micDeviceId !== "default"
+      ? { ...audio, deviceId: { exact: micDeviceId } }
+      : null;
+  const stream = await navigator.mediaDevices
+    .getUserMedia({ audio: saved ?? audio })
+    .catch((error: unknown) => {
+      // Saved mic may be gone; Firefox/WebKit OverconstrainedError is not a DOMException, so match name.
+      if (!saved || !isMissingDeviceError(error) || !wanted()) throw error;
+      return navigator.mediaDevices.getUserMedia({ audio });
+    });
+  if (wanted()) return stream;
+  stopStream(stream);
+  return null;
+}
+
+export function onMicrophoneLost(stream: MediaStream, lost: () => void): void {
+  for (const track of stream.getTracks()) {
+    track.addEventListener?.("ended", lost, { once: true });
+  }
+}
 
 const getSpeechRecognitionAPI = ():
   | SpeechRecognitionConstructor
@@ -53,7 +89,7 @@ const getSpeechRecognitionAPI = ():
   return window.SpeechRecognition ?? window.webkitSpeechRecognition;
 };
 
-const stopStream = (stream: MediaStream | null) => {
+export const stopStream = (stream: MediaStream | null) => {
   for (const track of stream?.getTracks() ?? []) {
     track.stop();
   }
@@ -64,7 +100,6 @@ const mediaErrorName = (error: unknown): unknown =>
     ? (error as { name?: unknown }).name
     : undefined;
 
-/** True for getUserMedia errors meaning the requested device is gone. */
 export const isMissingDeviceError = (error: unknown): boolean => {
   const name = mediaErrorName(error);
   return name === "OverconstrainedError" || name === "NotFoundError";
@@ -122,7 +157,6 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
       chatId?: string | null;
     } = {},
   ) {
-    // Resolved from Voice settings at listen() time unless overridden.
     this.language = options.language;
     this.continuous = options.continuous ?? true;
     this.interimResults = options.interimResults ?? true;
@@ -132,8 +166,7 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
   static isSupported(): boolean {
     return (
       typeof window !== "undefined" &&
-      // WKWebView exposes the API but Apple's service refuses it (service-not-allowed); WebView2 and
-      // webkit2gtk have no engine at all.
+      // WKWebView exposes the API but Apple refuses it; WebView2 and webkit2gtk have no engine.
       !isTauri &&
       window.isSecureContext &&
       getSpeechRecognitionAPI() !== undefined &&
@@ -141,56 +174,49 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
     );
   }
 
-  listen(): DictationAdapter.Session {
+  listen(): StudioDictationSession {
     const SpeechRecognitionAPI = getSpeechRecognitionAPI();
     if (!SpeechRecognitionAPI || !navigator.mediaDevices?.getUserMedia) {
       throw new Error("Speech recognition is not supported in this browser.");
     }
 
-    beginDictationSession();
+    const outcome = beginDictationSession();
+    const progress = createDictationProgress();
     const recognition = new SpeechRecognitionAPI();
     recognition.lang = this.language ?? resolveDictationLanguage();
     recognition.continuous = this.continuous;
     recognition.interimResults = this.interimResults;
-    // Pin the linked chat now so a thread switch during finalization cannot relink the transcript
-    // to the newly opened chat.
+    // Pin now so a thread switch during finalization cannot relink the transcript.
     const sessionChatId = resolveDictationChatId(this.chatId);
-
-    const speechStartCallbacks = new Set<() => void>();
-    const speechEndCallbacks = new Set<
-      (result: DictationAdapter.Result) => void
-    >();
-    const speechCallbacks = new Set<
-      (result: DictationAdapter.Result) => void
-    >();
-    const endCallbacks = new Set<() => void>();
+    const events = createDictationEvents();
 
     let stream: MediaStream | null = null;
     let finalTranscript = "";
     let ended = false;
     let started = false;
     let stopping = false;
+    let paused = false;
+    // The recognizer can only start again after its "end" event.
+    let listening = false;
+    let restarting = false;
+    let opening = 0;
     let stopRequestedAt = 0;
     let stopFallbackTimer = 0;
-    let stopLevelMeter = () => {
-      // Replaced after microphone access succeeds.
-    };
+    let stopLevelMeter = () => {};
     const interimParts = new Map<number, string>();
-    let resolveEnded: (() => void) | null = null;
-    const endedPromise = new Promise<void>((resolve) => {
-      resolveEnded = resolve;
-    });
 
     const session: StudioDictationSession = {
       status: { type: "starting" },
+      progress,
+      ...events.subscriptions,
 
       stop: async () => {
         if (!ended && started) {
           stopping = true;
+          opening += 1;
+          progress.setPhase("transcribing");
           stopRequestedAt = performance.now();
           recognition.stop();
-          // Ending the track now gives the browser an audio endpoint to finalize and releases the mic
-          // without waiting on its remote speech service.
           stopLevelMeter();
           stopStream(stream);
           stream = null;
@@ -198,43 +224,34 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
         } else if (!ended) {
           finish("stopped");
         }
-        await endedPromise;
+        await events.ended;
+      },
+
+      pause: () => {
+        if (ended || stopping || paused) return;
+        paused = true;
+        restarting = false;
+        opening += 1;
+        progress.setPhase("paused");
+        stopLevelMeter();
+        if (listening) recognition.stop();
+        stopStream(stream);
+        stream = null;
+      },
+
+      resume: () => {
+        if (ended || !paused) return;
+        paused = false;
+        focusDictationOutcome(outcome);
+        progress.resume();
+        if (listening) restarting = true;
+        else void begin();
       },
 
       cancel: () => {
         if (ended) return;
         if (started) recognition.abort();
         finish("cancelled");
-      },
-
-      onSpeechStart: (callback) => {
-        speechStartCallbacks.add(callback);
-        return () => {
-          speechStartCallbacks.delete(callback);
-        };
-      },
-
-      onSpeechEnd: (callback) => {
-        speechEndCallbacks.add(callback);
-        return () => {
-          speechEndCallbacks.delete(callback);
-        };
-      },
-
-      onSpeech: (callback) => {
-        speechCallbacks.add(callback);
-        return () => {
-          speechCallbacks.delete(callback);
-        };
-      },
-
-      // Beyond DictationAdapter: lets callers reset UI when the session ends on its own (silence,
-      // error), not just via stop().
-      onEnd: (callback: () => void) => {
-        endCallbacks.add(callback);
-        return () => {
-          endCallbacks.delete(callback);
-        };
       },
     };
 
@@ -278,38 +295,38 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
       if (stopFallbackTimer) window.clearTimeout(stopFallbackTimer);
       stopFallbackTimer = 0;
       session.status = { type: "ended", reason };
+      progress.setPhase("ended");
       stopLevelMeter();
       stopStream(stream);
       stream = null;
       const transcript = reason === "cancelled" ? "" : finalTranscript;
-      if (transcript) {
-        markDictationTranscript();
-        for (const callback of speechCallbacks) {
-          callback({ transcript, isFinal: true });
-        }
-        recordRecentDictation(transcript, sessionChatId);
+      if (!transcript && reason === "stopped" && started) {
+        toast.info(translate("settings.voice.dictation.noSpeech"));
       }
-      // assistant-ui uses this callback to leave dictation mode; required even for silence and cancelled recordings.
-      for (const callback of speechEndCallbacks) {
-        callback({ transcript });
+      if (transcript) {
+        outcome.transcript = true;
+        events.spoke(transcript);
+        recordRecentDictation(transcript, sessionChatId);
       }
       finalTranscript = "";
       interimParts.clear();
-      for (const callback of endCallbacks) callback();
-      resolveEnded?.();
+      // Even for silence: assistant-ui leaves dictation mode on it.
+      events.finish(transcript);
     };
 
     recognition.addEventListener("start", () => {
       session.status = { type: "running" };
     });
 
-    recognition.addEventListener("speechstart", () => {
-      for (const callback of speechStartCallbacks) callback();
-    });
+    recognition.addEventListener("speechstart", events.speechStarted);
 
     recognition.addEventListener("result", (event) => {
       if (ended) return;
       const speechEvent = event as SpeechRecognitionEvent;
+      // Chrome can merge split interim results into one, shrinking the list.
+      for (const index of interimParts.keys()) {
+        if (index >= speechEvent.results.length) interimParts.delete(index);
+      }
       for (
         let i = speechEvent.resultIndex;
         i < speechEvent.results.length;
@@ -321,8 +338,7 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
         if (result.isFinal) {
           interimParts.delete(i);
           const corrected = applyDictationDictionary(transcript);
-          // Join final chunks with a single space so recorded transcripts do not merge words when a
-          // browser omits leading whitespace.
+          // Join with a space since some browsers omit leading whitespace.
           const trimmed = corrected.trim();
           if (trimmed) {
             finalTranscript = finalTranscript
@@ -340,7 +356,14 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
     });
 
     recognition.addEventListener("end", () => {
+      listening = false;
       if (ended) {
+        return;
+      }
+      if ((paused || restarting) && !stopping) {
+        promoteInterim();
+        if (restarting) void begin();
+        restarting = false;
         return;
       }
       promoteInterim();
@@ -350,6 +373,13 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
     recognition.addEventListener("error", (event) => {
       if (ended) return;
       const errorEvent = event as SpeechRecognitionErrorEvent;
+      if (
+        (paused || restarting) &&
+        !stopping &&
+        (errorEvent.error === "aborted" || errorEvent.error === "no-speech")
+      ) {
+        return;
+      }
       if (errorEvent.error === "aborted") {
         if (stopping) {
           promoteInterim();
@@ -359,14 +389,17 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
         }
         return;
       }
+      if (errorEvent.error === "no-speech") {
+        promoteInterim();
+        finish("stopped");
+        return;
+      }
       const description = describeSpeechError(
         errorEvent.error,
         errorEvent.message,
       );
       console.error("Dictation error:", errorEvent.error, errorEvent.message);
       if (errorEvent.error === "network") {
-        // Online speech service unreachable; point the user to the offline local engine (the toast
-        // opens Voice settings).
         toast.error("No internet connection", {
           id: NETWORK_TOAST_ID,
           description:
@@ -381,40 +414,18 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
         toast.error(description);
       }
       // Any finalized chunks stay in the composer, but must not send alone.
-      markDictationFailed();
+      outcome.failed = true;
       finish("error");
     });
 
-    void (async () => {
+    const begin = async () => {
+      opening += 1;
+      const attempt = opening;
+      const wanted = () => !ended && attempt === opening;
       try {
-        const { micDeviceId } = useVoiceSettingsStore.getState();
-        const baseAudio: MediaTrackConstraints = {
-          echoCancellation: true,
-          noiseSuppression: true,
-        };
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio:
-              micDeviceId && micDeviceId !== "default"
-                ? { ...baseAudio, deviceId: { exact: micDeviceId } }
-                : baseAudio,
-          });
-        } catch (error) {
-          // Saved mic may be unplugged; fall back to the default device. Firefox and WebKit throw
-          // OverconstrainedError objects that are not DOMException instances, so match on the name.
-          if (micDeviceId !== "default" && isMissingDeviceError(error)) {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: baseAudio,
-            });
-          } else {
-            throw error;
-          }
-        }
-        if (ended) {
-          stopStream(stream);
-          stream = null;
-          return;
-        }
+        const opened = await openDictationMicrophone(wanted);
+        if (!opened) return;
+        stream = opened;
         const audioTrack = stream.getAudioTracks()[0];
         if (!audioTrack || audioTrack.readyState !== "live") {
           throw new DOMException(
@@ -422,12 +433,16 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
             "NotFoundError",
           );
         }
+        onMicrophoneLost(stream, () => {
+          if (ended || stopping) return;
+          toast.warning(translate("settings.voice.dictation.micDisconnected"));
+          void session.stop();
+        });
         stopLevelMeter = startDictationLevelMeter(stream);
         try {
           recognition.start(audioTrack);
         } catch (error) {
-          // Older engines expose only start(); retry without the experimental track overload. Recognition
-          // then captures from the default device, so release the selected-device stream.
+          // Older engines lack the track overload and use the default device, so release our stream.
           console.debug(
             "Dictation start(audioTrack) failed; retrying start().",
             error,
@@ -438,13 +453,17 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
           recognition.start();
         }
         started = true;
+        listening = true;
+        progress.start();
       } catch (error) {
+        if (!wanted()) return;
         const description = describeMediaError(error);
         console.error("Dictation microphone error:", error);
         toast.error(description);
-        finish("error");
+        finish(finalTranscript ? "stopped" : "error");
       }
-    })();
+    };
+    void begin();
 
     return session;
   }

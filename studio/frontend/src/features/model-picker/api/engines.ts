@@ -3,10 +3,19 @@
 
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import {
+  type InferenceEngineId,
+  type ManagedEngineId,
+  engineLoadsModel,
+  isStackEngine,
+  rememberEngineNames,
+} from "../../../lib/managed-engine.ts";
 
-export type InferenceEngine = "auto" | "vllm" | "sglang";
+export type InferenceEngine = InferenceEngineId;
 export interface EngineStatus {
-  engine: Exclude<InferenceEngine, "auto">;
+  engine: ManagedEngineId;
+  name?: string;
+  formats?: string[];
   version: string;
   installed_version: string | null;
   installed: boolean;
@@ -15,15 +24,14 @@ export interface EngineStatus {
   restored?: boolean;
   can_rollback: boolean;
   unsupported_reason: string | null;
+  requires_full_install?: boolean;
   /** Load precisions this host's build of the engine supports; absent from older backends. */
   precisions?: string[];
   /** "rocm": the engine runs on an AMD GPU. */
   platform?: "cuda" | "rocm";
   /** "wsl": on Windows the engine runs inside Studio's own WSL2 distro. */
   host?: "local" | "wsl";
-  /** WSL2 state from Studio's own record; distro is set once its Ubuntu has been imported. */
   wsl?: { state: string | null; distro: string | null };
-  // Wheel bytes the offered install or update downloads; null when unknown or nothing is on offer.
   download_bytes?: number | null;
   job: {
     state: string;
@@ -31,6 +39,8 @@ export interface EngineStatus {
     message: string;
     activity?: string;
     log?: string[];
+    /** Epoch seconds the last attempt ended; null while one runs, absent from older backends. */
+    finished_at?: number | null;
   };
 }
 
@@ -41,6 +51,13 @@ export function isEngineReady(engine: EngineStatus | undefined): boolean {
     !engine.unsupported_reason &&
     engine.job.state !== "running"
   );
+}
+
+export function enginesForModel(
+  engines: readonly EngineStatus[],
+  model: { isGguf: boolean },
+): EngineStatus[] {
+  return engines.filter((engine) => engineLoadsModel(engine, model));
 }
 
 /** The backend says this host can run vLLM, installed or not. */
@@ -57,6 +74,11 @@ export function precisionAfterEngineSwitch<P extends string>(
   return supportsPrecision(engine, precision) ? precision : "auto";
 }
 
+export function hasPrecisionChoice(engine: EngineStatus | undefined): boolean {
+  if (!engine) return false;
+  return isStackEngine(engine.engine) || (engine.precisions?.length ?? 0) > 1;
+}
+
 export function supportsPrecision(
   engine: EngineStatus | undefined,
   precision: string,
@@ -70,7 +92,6 @@ export function supportsPrecision(
   return !engine?.precisions || engine.precisions.includes(precision);
 }
 
-/** What the install prompt tells a Windows user about WSL2, or null when the engine runs locally. */
 export function wslNoticeKey(
   engine: EngineStatus,
 ): "managedEngines.wslSetup" | "managedEngines.wslReady" | "managedEngines.wslRestart" | null {
@@ -97,15 +118,19 @@ export async function listEngines(): Promise<EngineStatus[]> {
       await readFastApiError(response, "Could not read inference engines"),
     );
   }
-  return response.json();
+  const engines: EngineStatus[] = await response.json();
+  rememberEngineNames(engines);
+  return engines;
 }
 
 export async function changeEngine(
   engine: string,
   operation: "install" | "cancel" | "remove" | "rollback",
+  repair = false,
 ): Promise<void> {
+  const path = operation === "remove" ? "" : `/${operation}`;
   const response = await authFetch(
-    `/api/engines/${engine}${operation === "remove" ? "" : `/${operation}`}`,
+    `/api/engines/${engine}${path}${operation === "install" ? `?repair=${repair}` : ""}`,
     {
       method: operation === "remove" ? "DELETE" : "POST",
     },

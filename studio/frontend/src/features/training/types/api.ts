@@ -1,8 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { ParallelModeChoice } from "./parallel";
 import type { ModelInventoryFormat } from "@/features/hub";
-import type { S3Config } from "@/types/training";
+import type {
+  GrpoRewardOptions,
+  PreferenceLossType,
+} from "@/config/training";
+import type {
+  FullFinetuningPrecision,
+  GgufInt8Base,
+  LoraBasePrecision,
+  QatScheme,
+  S3Config,
+} from "@/types/training";
 
 export interface TrainingStartRequest {
   model_name: string;
@@ -17,7 +28,7 @@ export interface TrainingStartRequest {
   load_in_4bit: boolean;
   max_seq_length: number;
   vision_image_size?: number | null;
-  /** Allow loading models with custom code. Only enable for repos you trust. */
+  /** Only enable for repos you trust. */
   trust_remote_code?: boolean;
   /** sha256 fingerprint pinning user approval of this exact custom-code version. */
   approved_remote_code_fingerprint?: string | null;
@@ -33,13 +44,12 @@ export interface TrainingStartRequest {
   dataset_slice_end: number | null;
   local_datasets: string[];
   local_eval_datasets: string[];
-  /** S3 bucket configuration; only sent when the dataset source is "s3". */
   s3_config?: S3Config | null;
   format_type: string;
   custom_format_mapping?: Record<string, unknown> | null;
   num_epochs: number;
   learning_rate: string;
-  /** Optional CPT embedding LR. If omitted, backend uses lr/10; typical range is 2x-10x smaller than main LR. */
+  /** If omitted, the backend uses lr/10. */
   embedding_learning_rate?: number | null;
   batch_size: number;
   gradient_accumulation_steps: number;
@@ -47,6 +57,7 @@ export interface TrainingStartRequest {
   warmup_ratio: number | null;
   max_steps: number | null;
   save_steps: number;
+  save_total_limit?: number;
   eval_steps: number;
   early_stopping_patience?: number;
   weight_decay: number;
@@ -65,10 +76,25 @@ export interface TrainingStartRequest {
   offload_layers: number | "auto";
   offload_vram_gb: number | null;
   offload_vram_gb_per_device: (number | null)[] | null;
+  /** Multi-GPU hosts only; absent = the backend's legacy single / layer-split choice. */
+  parallel_mode?: ParallelModeChoice;
+  parallel_spec?: string;
+  gpu_ids?: number[];
+  fsdp2_row_sharded_embedding?: boolean;
+  offload_expert_lora_lower_rank?: boolean;
   prefetch_depth: number | "auto";
+  gguf_int8_base: GgufInt8Base;
+  lora_base_precision: LoraBasePrecision;
+  qat_scheme: Exclude<QatScheme, "none"> | null;
+  qat_distill: number | null;
+  full_finetuning_precision: FullFinetuningPrecision;
+  offload_optimizer_state: boolean;
+  async_checkpoint: boolean;
   use_rslora: boolean;
   use_loftq: boolean;
   use_dora: boolean;
+  use_pissa: boolean;
+  loraplus_lr_ratio: number | null;
   train_on_completions: boolean;
   finetune_vision_layers: boolean;
   finetune_language_layers: boolean;
@@ -87,11 +113,54 @@ export interface TrainingStartRequest {
   resume_from_checkpoint?: string | null;
   /** Omitted unless the user turned drafter training on (requests stay byte-identical otherwise). */
   drafter?: DrafterTrainingRequest;
+  grpo?: GrpoTrainingRequest;
+  /** DPO / ORPO / KTO runs only (training_type names the method). */
+  preference?: PreferenceTrainingRequest;
+}
+
+/** Unset (null) columns auto-detect; unset numbers keep TRL's defaults. */
+export interface PreferenceTrainingRequest {
+  prompt_column: string | null;
+  chosen_column: string | null;
+  rejected_column: string | null;
+  completion_column?: string | null;
+  label_column?: string | null;
+  system_prompt: string | null;
+  beta: number | null;
+  loss_type: PreferenceLossType | null;
+  desirable_weight?: number | null;
+  undesirable_weight?: number | null;
+  max_prompt_length?: number;
+}
+
+export interface GrpoRewardRequest extends GrpoRewardOptions {
+  type: "exact_match" | "numeric_match" | "regex_match" | "length_penalty" | "xml_format";
+  weight: number;
+  pattern?: string;
+  tolerance?: number;
+  target_chars?: number;
+}
+
+/** Unset (null) optional fields keep Unsloth's GRPO defaults. */
+export interface GrpoTrainingRequest {
+  prompt_column: string | null;
+  answer_column: string | null;
+  system_prompt: string | null;
+  num_generations: number;
+  max_completion_length: number;
+  max_prompt_length?: number | null;
+  temperature: number;
+  beta: number | null;
+  loss_type: "grpo" | "bnpo" | "dr_grpo" | "dapo" | null;
+  use_vllm: boolean;
+  vllm_gpu_memory_utilization: number | null;
+  importance_sampling_correction: boolean | null;
+  rewards: GrpoRewardRequest[];
 }
 
 export interface DrafterTrainingRequest {
   enabled: boolean;
-  strategy: "auto" | "mtp" | "eagle3";
+  strategy: "auto" | "mtp" | "eagle3" | "dspark";
   data_source: "dataset" | "regenerate";
   max_examples: number;
   epochs: number;
@@ -108,6 +177,8 @@ export interface DrafterCapability {
   reason: string | null;
   vllm: boolean;
   llama_cpp: boolean;
+  dspark?: boolean;
+  dspark_reason?: string | null;
   /** The probe could not run (timeout, crash): retried, never a refusal. */
   inconclusive?: boolean;
 }

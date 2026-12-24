@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -47,7 +47,11 @@ test("llama.cpp and vLLM send the selected value and replay reasoning only when 
     }
   }
   assert.match(source, /pruneOutboundHistory\(messages, replayReasoning\)/);
-  assert.match(source, /toOpenAIMessages\(\s*message,\s*replayReasoning,/);
+  // A character chat's messages are shaped first; reasoning replay is the same argument either way.
+  assert.match(
+    source,
+    /characterOutbound\(characterRun, renderedMessages\)\s*\.flatMap\(\(message\) => \{\s*const serialized = toOpenAIMessages\(\s*message,\s*replayReasoning,/,
+  );
 });
 
 test("switching providers never leaks a retained enabled preference", () => {
@@ -67,6 +71,24 @@ test("kimi-k3 replays reasoning whatever the preserve toggle says; k2.6 does not
     assert.equal(
       evaluate(providerSupportsPreserveThinking, {providerType: "kimi"}, {preserveThinking: enabled}, true, "kimi-k2.6").replay,
       false,
+    );
+  }
+});
+
+test("minimax replays reasoning whatever the preserve toggle says", () => {
+  for (const enabled of [true, false]) {
+    assert.deepEqual(
+      evaluate(providerSupportsPreserveThinking, {providerType: "minimax"}, {preserveThinking: enabled}, true, "MiniMax-M3.1-Flash"),
+      {replay: true, fields: {}},
+    );
+  }
+});
+
+test("deepseek replays reasoning whatever the preserve toggle says", () => {
+  for (const enabled of [true, false]) {
+    assert.deepEqual(
+      evaluate(providerSupportsPreserveThinking, {providerType: "deepseek"}, {preserveThinking: enabled}, true, "deepseek-flash"),
+      {replay: true, fields: {}},
     );
   }
 });

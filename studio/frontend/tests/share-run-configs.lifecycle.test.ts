@@ -2,8 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
-import type { ChatSearch } from "../src/features/chat/chat-page.tsx";
+import type { ChatSearch } from "../src/features/chat/chat-search.ts";
 import type * as ImportConfig from "../src/features/model-picker/sharing/import-config.ts";
 import type * as Lifecycle from "../src/features/model-picker/sharing/link-lifecycle.ts";
 import {
@@ -19,13 +20,15 @@ const drafts = await import(
 );
 const { modelConfigDraftKey } = drafts;
 const fields = await import("../src/features/model-picker/sharing/fields.ts");
-const { DEFAULT_PER_MODEL_CONFIG } = await import(
+const perModelConfig = await import(
   "../src/features/model-picker/model-config/per-model-config.ts"
 );
+const { DEFAULT_PER_MODEL_CONFIG } = perModelConfig;
 const { modelConfigHandoffForDestination } = await import(
   "../src/features/model-picker/model-config/model-config-handoff.ts"
 );
-const { resolveRunConfigTarget } = await import("./helpers/sharing-target.ts");
+const sharingTarget = await import("./helpers/sharing-target.ts");
+const { resolveRunConfigTarget } = sharingTarget;
 const links = await import("./helpers/sharing-links.ts");
 const { receiverHarness, settle } = await import(
   "./helpers/sharing-receiver.ts"
@@ -82,6 +85,7 @@ function harness(loadParser?: () => typeof links | Promise<typeof links>) {
   const { inbox, receiver } = session.loadDocument();
   const { errors, notices, cleared } = session;
   const loading = new Map<number, string>();
+  const platform = { deviceType: "linux", mlxInference: true, fetched: true, verdictStale: false, detectionDeferred: false };
   let toastId = 0;
   const lookups: {
     target: Target;
@@ -121,6 +125,7 @@ function harness(loadParser?: () => typeof links | Promise<typeof links>) {
     sharing("link-lifecycle.ts"),
     {
       "@/features/chat": {
+        newChatsStartTemporary: () => false,
         useChatRuntimeStore: { getState: () => runtime },
       },
       "@/lib/toast": {
@@ -154,8 +159,10 @@ function harness(loadParser?: () => typeof links | Promise<typeof links>) {
         },
       },
       "./inbox": { runConfigInbox: inbox },
-      "./target": { resolveRunConfigTarget },
+      "./target": sharingTarget,
       "./receive-link": receiver,
+      "@/config/env": { usePlatformStore: { getState: () => platform } },
+      "../model-config/per-model-config": perModelConfig,
     },
   );
   const context = {
@@ -188,7 +195,7 @@ function harness(loadParser?: () => typeof links | Promise<typeof links>) {
     lifecycle.openRunConfigTarget({ ...open, ...context, ...extra });
   return {
     ...lifecycle,
-    ...{ runtime, notices, cleared, receiver, inbox, calls, errors },
+    ...{ runtime, notices, cleared, receiver, inbox, calls, errors, platform },
     ...{ loading, lookups, navigationResult, nav, open, resolve },
     lookupFromHub,
     openCurrent: (extra = {}) =>
@@ -307,7 +314,6 @@ for (const chatSearch of [
       handoff(),
     ]);
     assert.equal(app.inbox.getSnapshot()?.draftKey, key);
-    // A failed navigation clears only its own import.
     const superseded = chatSearch !== null;
     if (superseded) app.inbox.submit({ id: "second", value: { config: {} } });
     app.navigationResult.reject(new Error("navigation failed"));
@@ -369,7 +375,7 @@ test("failed lookups cancel the import with safe feedback", async () => {
   }
 });
 
-test("a chosen model known to be safetensors is refused before any lookup", () => {
+test("a known safetensors model is refused for GGUF links and needs an MLX machine for MLX links", () => {
   const app = harness();
   app.runtime.models = [{ id: "owner/native", isGguf: false, isLora: false }];
   app.inbox.submit({
@@ -385,6 +391,51 @@ test("a chosen model known to be safetensors is refused before any lookup", () =
   assert.deepEqual(app.errors, [
     "Shared run settings apply only to GGUF models. Reopen the link and choose a GGUF model.",
   ]);
+  for (const deviceType of ["linux", "mac"]) {
+    app.platform.deviceType = deviceType;
+    const value = { format: "mlx" as const, config: { nParallel: 3 } };
+    app.inbox.submit({ id: deviceType, value, selectedModel: "owner/native" });
+    app.lookupFromHub({ pending: app.inbox.getSnapshot() });
+  }
+  assert.match(app.errors[1], /needs a Mac that runs MLX/);
+  assert.equal(app.lookups.length, 1);
+  for (const unsettled of [{ fetched: false }, { verdictStale: true }, { detectionDeferred: true }]) {
+    Object.assign(app.platform, { deviceType: "linux", fetched: true, verdictStale: false, detectionDeferred: false }, unsettled);
+    const id = `unsettled-${Object.keys(unsettled)[0]}`;
+    app.inbox.submit({ id, value: { format: "mlx", config: { nParallel: 3 } }, selectedModel: "owner/native" });
+    app.lookupFromHub({ pending: app.inbox.getSnapshot() });
+    assert.equal(app.inbox.getSnapshot()?.id, id);
+    assert.equal(app.errors.length, 2);
+  }
+  for (const [deviceType, refused] of [["linux", true], ["mac", false]] as const) {
+    Object.assign(app.platform, { deviceType, fetched: false, verdictStale: false, detectionDeferred: true, deviceTypeReported: true });
+    const stale = app.inbox.getSnapshot();
+    if (stale) app.inbox.clear(stale.id);
+    const seen: number = app.lookups.length;
+    app.inbox.submit({ id: `deferred-${deviceType}`, value: { format: "mlx", config: { nParallel: 3 } }, selectedModel: "owner/native" });
+    app.lookupFromHub({ pending: app.inbox.getSnapshot() });
+    assert.equal(app.inbox.getSnapshot() === null, refused);
+    assert.equal(app.lookups.length, seen + (refused ? 0 : 1));
+  }
+  assert.equal(app.errors.length, 3);
+  assert.equal(app.errors[2], app.errors[1]);
+  app.errors.pop();
+  Object.assign(app.platform, { fetched: true, verdictStale: false, detectionDeferred: false, deviceTypeReported: false });
+  app.inbox.clear(app.inbox.getSnapshot()!.id);
+  for (const mlxRefused of [false, true]) {
+    app.inbox.submit({ id: `bare-${mlxRefused}`, value: { format: "mlx", config: { nParallel: 3 } } });
+    app.lookupFromHub({ pending: app.inbox.getSnapshot(), mlxRefused });
+    assert.equal(app.inbox.getSnapshot() === null, mlxRefused);
+  }
+  assert.deepEqual([app.errors.length, app.errors[2]], [3, app.errors[1]]);
+  for (const settled of [{ target: { id: "owner/native", meta: {} } }, { draftKey: "bound" }]) {
+    const id = `settled-${Object.keys(settled)[0]}`;
+    app.inbox.submit({ id, value: { format: "mlx", config: { nParallel: 3 } }, selectedModel: "owner/native", ...settled } as never);
+    app.lookupFromHub({ pending: app.inbox.getSnapshot(), mlxRefused: true });
+    assert.equal(app.inbox.getSnapshot(), null);
+    assert.equal(app.errors.at(-1), app.errors[1]);
+  }
+  assert.match(readFileSync(new URL("../src/features/model-picker/sharing/link-editor.tsx", import.meta.url), "utf8"), /mlx && platformServesMlx\(s\) === false,[\s\S]*!currentModel &&\s*!mlxRefused;/);
 });
 
 for (const failure of [false, true]) {
@@ -414,7 +465,6 @@ for (const failure of [false, true]) {
   }
 }
 
-// An edit to the resolved draft cancels the import in every phase; edits to another quant do not.
 for (const phase of [
   "parsing",
   "resolving",
@@ -524,8 +574,6 @@ function sessionHarness({
   };
 }
 
-// A pre-login link waits in memory through sign-in; a live session's import
-// ends with one notice. Neither replays after a reload or account purge.
 for (const [desktop, before, after] of [
   [true, false, false],
   [false, false, false],
@@ -584,8 +632,6 @@ for (const [desktop, before, after] of [
 }
 
 const argsQuery = "llamaExtraArgs=%5B%22--threads%22%2C%224%22%5D";
-// Valid and invalid startup fragments are consumed so dismissal, reload or
-// router re-decoding cannot replay them.
 for (const [url, cleaned, valid, decode] of [
   ["?run=1&keep=value#run?v=1&nParallel=3", "?keep=value", true, false],
   ["?keep=value#run?v=1&unknown=true", "?keep=value", false, false],
@@ -637,8 +683,6 @@ test("desktop startup ignores web fragments and still accepts native links", asy
   );
 });
 
-// A parser still loading when the session or a newer link moves on must not
-// restore its link; edits made while it loads carry into model resolution.
 const newerRun = "unsloth://run?v=1&model=owner/newer&nParallel=4";
 const newerHub = "unsloth://open_from_hf?model=owner/newer";
 for (const [name, native, signIn, during, model] of [

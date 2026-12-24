@@ -44,9 +44,13 @@ from .export import (
     ConvertQ4NXRequest,
     ExportDiffusionLoRARequest,
     ExportLoRAAdapterRequest,
+    ExportRunRequest,
+    ExportRunStatus,
     LlmCompressorExportProbeResponse,
     DecisionExportInfo,
     ExportDecisionInfoResponse,
+    MoeInfoResponse,
+    ReapOptions,
 )
 from .users import Token
 from .inference import (
@@ -107,9 +111,13 @@ __all__ = [
     "ConvertQ4NXRequest",
     "ExportDiffusionLoRARequest",
     "ExportLoRAAdapterRequest",
+    "ExportRunRequest",
+    "ExportRunStatus",
     "LlmCompressorExportProbeResponse",
     "DecisionExportInfo",
     "ExportDecisionInfoResponse",
+    "MoeInfoResponse",
+    "ReapOptions",
     "Token",
     "LoadRequest",
     "UnloadRequest",

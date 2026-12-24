@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``general.*`` reader for GGUF headers, used by ``detect_mmproj_file`` to
-pair weights and projectors via ``general.base_model.0.repo_url``."""
+"""GGUF general.* reader; detect_mmproj_file pairs projectors via general.base_model.0.repo_url."""
 
 from __future__ import annotations
 
+import io
 import os
 import re
+import stat
 import struct
 import threading
+import time
+from collections import OrderedDict
 from pathlib import Path
-from typing import BinaryIO, Dict, Optional, Tuple
+from typing import Any, BinaryIO, Dict, Optional, Tuple
 
 from loggers import get_logger
 
@@ -69,6 +72,8 @@ _N_EMBD_CACHE: Dict[_CacheKey, Optional[int]] = {}
 _NEXTN_CACHE: Dict[_CacheKey, Optional[int]] = {}
 
 _MROPE_SECTIONS_CACHE: Dict[_CacheKey, Optional[bool]] = {}
+
+_SPLIT_COUNT_CACHE: Dict[_CacheKey, Optional[int]] = {}
 
 
 def _cache_key(path: str) -> Optional[_CacheKey]:
@@ -313,6 +318,19 @@ def read_gguf_nextn_predict_layers(path: str) -> Optional[int]:
     return result
 
 
+# Visit-indexed looped Inkling 2: block_count counts visits; the physical-layer layout already stores physical layers.
+_LOOP_VISIT_KEYS = ("loop.core_start", "loop.core_end", "num_loops")
+
+
+def _loop_weight_layers(block: Optional[int], vals: Dict[str, int]) -> Optional[int]:
+    """llama.cpp counts -ngl in physical layers, so drop the repeat passes over a visit-indexed loop core."""
+    start, end, count = (vals.get(k) for k in _LOOP_VISIT_KEYS)
+    if not block or not count or count <= 1 or start is None or not end or not 0 <= start < end:
+        return block
+    n_phys = block - (count - 1) * (end - start)
+    return n_phys if end <= n_phys else block
+
+
 def _parse_gguf_staged_dims(path: str) -> Optional[Dict[str, Optional[int]]]:
     vals = _parse_gguf_arch_uints(
         path,
@@ -322,13 +340,14 @@ def _parse_gguf_staged_dims(path: str) -> Optional[Dict[str, Optional[int]]]:
                 "block_count",
                 "expert_count",
                 "leading_dense_block_count",
+                *_LOOP_VISIT_KEYS,
             }
         ),
     )
     if vals is None:
         return None
     ctx = vals.get("context_length")
-    block = vals.get("block_count")
+    block = _loop_weight_layers(vals.get("block_count"), vals)
     # A real context/layer count is positive; treat 0/garbage as absent so the UI never builds a slider with max < min.
     context_length = ctx if ctx and ctx > 0 else None
     layer_count = block if block and block > 0 else None
@@ -359,6 +378,190 @@ _FIXED_VTYPE_SIZES: Dict[int, int] = {
     12: 8,
 }
 
+_U64_AT = struct.Struct("<Q").unpack_from
+_STRING_SCAN_CHUNK = 1 << 18
+# Longer entries are left to the caller's own per-entry loop, which owns the length checks.
+_STRING_SCAN_MAX = 1 << 20
+
+
+def _can_rewind(f) -> bool:
+    """False for forward-only streams and ``mmap`` before 3.13: the walks seek back after reading ahead."""
+    seekable = getattr(f, "seekable", None)
+    try:
+        return bool(seekable()) if callable(seekable) else False
+    except Exception:  # noqa: BLE001 -- unknown wrapper: take the per-entry path
+        return False
+
+
+# Per-process memo of finished string-array walks, keyed on (dev, ino, size, mtime_ns, ctime_ns),
+# offset, count. Remembered only if unchanged across the walk and settled for _WALK_MEMO_SETTLE_NS,
+# so a same-size rewrite within one timestamp tick (FAT 2 s, HFS+ 1 s) still moves a timestamp.
+_WALK_MEMO: "OrderedDict[tuple, tuple]" = OrderedDict()
+_WALK_MEMO_LOCK = threading.Lock()
+_WALK_MEMO_MAX_ENTRIES = 256
+_WALK_MEMO_MAX_KEPT_BYTES = 1 << 20
+_WALK_MEMO_SETTLE_NS = 3_000_000_000
+
+
+def _walk_file_state(f) -> Optional[tuple]:
+    if type(f) is not io.BufferedReader and type(f) is not io.FileIO:
+        return None
+    try:
+        st = os.fstat(f.fileno())
+    except (OSError, ValueError):
+        return None
+    ino = getattr(st, "st_ino", 0)
+    if not ino or not stat.S_ISREG(st.st_mode):
+        return None
+    return (st.st_dev, ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _walk_memo_lookup(f, count: int, tag) -> Tuple[Optional[tuple], Optional[tuple], int]:
+    """Return ``(memo key or None, remembered result or None, walk start time ns)``."""
+    started = time.time_ns()
+    state = _walk_file_state(f)
+    if state is None:
+        return None, None, started
+    try:
+        key = state + (f.tell(), count, tag)
+    except (OSError, ValueError):
+        return None, None, started
+    with _WALK_MEMO_LOCK:
+        hit = _WALK_MEMO.get(key)
+        if hit is not None:
+            _WALK_MEMO.move_to_end(key)
+    return key, hit, started
+
+
+def _walk_memo_store(f, key: tuple, started: int, *items: Tuple[tuple, tuple]) -> None:
+    state = key[:5]
+    if max(state[3], state[4]) > started - _WALK_MEMO_SETTLE_NS:
+        return
+    if _walk_file_state(f) != state:
+        return
+    with _WALK_MEMO_LOCK:
+        for item_key, value in items:
+            _WALK_MEMO[item_key] = value
+            _WALK_MEMO.move_to_end(item_key)
+        while len(_WALK_MEMO) > _WALK_MEMO_MAX_ENTRIES:
+            _WALK_MEMO.popitem(last = False)
+
+
+def skip_gguf_strings(f, count: int) -> int:
+    """Skips up to count GGUF strings (u64 length plus bytes) through one buffer and returns how
+    many, leaving f at the next; stops at an entry over 1 MiB, EOF or an unrewindable stream; an
+    unchanged file's walk replays as one seek."""
+    if not _can_rewind(f):
+        return 0
+    key, hit, started = _walk_memo_lookup(f, count, None)
+    if hit is not None:
+        f.seek(hit[1])
+        return hit[0]
+    done = _skip_gguf_strings_walk(f, count)
+    if key is not None:
+        _walk_memo_store(f, key, started, (key, (done, f.tell())))
+    return done
+
+
+def _skip_gguf_strings_walk(f, count: int) -> int:
+    unpack = _U64_AT
+    buf = b""
+    size = pos = done = 0
+    while True:
+        i = done
+        try:
+            for i in range(done, count):
+                n = unpack(buf, pos)[0]
+                if n > _STRING_SCAN_MAX:
+                    break
+                pos += 8 + n
+            else:
+                i = count
+        except struct.error:  # length field not in the buffer
+            pass
+        done = i
+        if done == count or pos + 8 <= size:
+            break
+        # The buffer ends at the file position; refill from buf[pos].
+        if pos >= size:
+            if pos > size:
+                f.seek(pos - size, 1)
+            buf = f.read(_STRING_SCAN_CHUNK)
+        else:
+            buf = buf[pos:] + f.read(_STRING_SCAN_CHUNK)
+        pos = 0
+        size = len(buf)
+        if size < 8:
+            break
+    f.seek(pos - size, 1)
+    return done
+
+
+def take_gguf_strings_by_first_byte(
+    f, count: int, first_bytes: frozenset[int]
+) -> Tuple[int, list[bytes]]:
+    """``skip_gguf_strings`` that returns ``(entries read, raw entries whose first byte is in
+    first_bytes)``; also stops at an entry cut short by EOF, leaving ``f`` at it."""
+    if not _can_rewind(f):
+        return 0, []
+    tag = ("take", first_bytes)
+    key, hit, started = _walk_memo_lookup(f, count, tag)
+    if hit is not None:
+        f.seek(hit[1])
+        return hit[0], list(hit[2])
+    done, kept = _take_gguf_strings_walk(f, count, first_bytes)
+    if key is not None and sum(map(len, kept)) <= _WALK_MEMO_MAX_KEPT_BYTES:
+        end = f.tell()
+        items = [(key, (done, end, tuple(kept)))]
+        if done == count:
+            # Every entry was whole and at most 1 MiB, so a skip of the same array ends here too.
+            items.append((key[:-1] + (None,), (done, end)))
+        _walk_memo_store(f, key, started, *items)
+    return done, kept
+
+
+def _take_gguf_strings_walk(f, count: int, first_bytes: frozenset[int]) -> Tuple[int, list[bytes]]:
+    kept: list[bytes] = []
+    unpack = _U64_AT
+    keep = kept.append
+    buf = b""
+    size = pos = done = 0
+    eof = False
+    while True:
+        i = done
+        try:
+            for i in range(done, count):
+                n = unpack(buf, pos)[0]
+                end = pos + 8 + n
+                if end > size or n > _STRING_SCAN_MAX:
+                    break
+                if n and buf[pos + 8] in first_bytes:
+                    keep(buf[pos + 8 : end])
+                pos = end
+            else:
+                i = count
+        except struct.error:  # length field not in the buffer
+            pass
+        progressed = i > done
+        done = i
+        if done == count:
+            break
+        if pos + 8 <= size and unpack(buf, pos)[0] > _STRING_SCAN_MAX:
+            break
+        if eof and not progressed:
+            break
+        # pos never passes size here; refill with at least the whole next entry.
+        want = _STRING_SCAN_CHUNK
+        if pos + 8 <= size:
+            want = max(want, 8 + unpack(buf, pos)[0])
+        more = f.read(want)
+        eof = len(more) < want
+        buf = buf[pos:] + more
+        pos = 0
+        size = len(buf)
+    f.seek(pos - size, 1)
+    return done, kept
+
 
 def _skip_gguf_value(f, vtype: int) -> bool:
     """Advance past one GGUF value. ``f.seek(.., 1)`` past EOF is legal on a regular file, so truncation is caught on the next read; return False only for unknown types or sanity-bound overflow."""
@@ -379,7 +582,7 @@ def _skip_gguf_value(f, vtype: int) -> bool:
         if alen > 1 << 30:
             return False
         if atype == 8:
-            for _ in range(alen):
+            for _ in range(alen - skip_gguf_strings(f, alen)):
                 slen_bytes = f.read(8)
                 if len(slen_bytes) < 8:
                     return False
@@ -486,11 +689,7 @@ def _gguf_has_classifier_head(path: str) -> Optional[bool]:
 
 
 def _parse_gguf_has_named_tensor(path: str, wanted_name: str) -> Optional[bool]:
-    """Whether the GGUF tensor table lists exactly ``wanted_name``.
-
-    Same stream and bounds as ``_parse_gguf_has_classifier_head``, which matches a
-    prefix; this matches a full name, without mapping the tensor data in.
-    """
+    """Exact full-name match against the GGUF tensor table, without mapping the tensor data in."""
     try:
         with open(path, "rb") as f:
             head = f.read(24)
@@ -564,21 +763,7 @@ def _gguf_shard_has_named_tensor(path: str, wanted_name: str) -> Optional[bool]:
 
 
 def mtp_drafter_loads_standalone(path: str) -> bool:
-    """Can llama-server open *path* as a ``--model-draft``?
-
-    A draft head is opened as a complete model unless it can borrow the target's
-    embeddings, so one carrying neither its own ``token_embd.weight`` nor
-    ``<arch>.nextn_shared_target_tensors`` ends the launch with
-    ``check_tensor_dims: tensor 'token_embd.weight' not found``. Measured against the
-    shipped llama.cpp: the metadata flag is what admits a head into
-    ``borrow_shared_tensor``. Only that one tensor decides, since the rest of the
-    borrowable set is per-architecture (``qwen4exp`` creates no ``output_norm``), so a
-    stricter refusal would reject heads that work.
-
-    Split-aware like ``_gguf_has_classifier_head``: llama-server opens sibling shards
-    implicitly, so a tensor absent from shard 1 may live in shard 2. Fails open on
-    anything it cannot see, leaving the verdict to llama-server.
-    """
+    """False for a head lacking both token_embd.weight and nextn_shared_target_tensors, checked across shards; it would fail at launch; fails open if unseen."""
     from utils.models.model_config import colocated_split_shards
 
     try:
@@ -824,6 +1009,55 @@ def _read_gguf_string(path: str, wanted_key: str) -> Optional[str]:
     return result
 
 
+# GGUF scalar type id -> struct code; GGUF is little-endian, so every read prefixes "<".
+_INT_FORMATS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 10: "Q", 11: "q"}
+
+
+def _parse_gguf_split_count(path: str) -> Optional[int]:
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+            if len(head) < 24:
+                return None
+            magic, _version, _tcount, kv_count = struct.unpack("<IIQQ", head)
+            if magic != _GGUF_MAGIC:
+                return None
+            for _ in range(kv_count):
+                (klen,) = struct.unpack("<Q", f.read(8))
+                if klen > 1 << 20:
+                    return None
+                key = f.read(klen)
+                (vtype,) = struct.unpack("<I", f.read(4))
+                if key == b"split.count" and vtype in _INT_FORMATS:
+                    fmt = "<" + _INT_FORMATS[vtype]
+                    return struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
+                if not _skip_gguf_value(f, vtype):
+                    return None
+    except (OSError, struct.error) as e:
+        logger.debug(f"_parse_gguf_split_count: cannot read {path}: {e}")
+        return None
+    return 0
+
+
+def read_gguf_split_count(path: str) -> Optional[int]:
+    """``split.count``, ``0`` when absent (as llama.cpp reads it), or ``None`` when the file is not a readable GGUF."""
+    fkey = _cache_key(path)
+    if fkey is None:
+        return None
+    with _CACHE_LOCK:
+        if fkey in _SPLIT_COUNT_CACHE:
+            return _SPLIT_COUNT_CACHE[fkey]
+    result = _parse_gguf_split_count(path)
+    with _CACHE_LOCK:
+        while len(_SPLIT_COUNT_CACHE) >= _CACHE_MAX_ENTRIES:
+            try:
+                _SPLIT_COUNT_CACHE.pop(next(iter(_SPLIT_COUNT_CACHE)))
+            except StopIteration:
+                break
+        _SPLIT_COUNT_CACHE[fkey] = result
+    return result
+
+
 _MAX_GGUF_VOCAB_ENTRIES = 2_000_000
 
 
@@ -960,6 +1194,43 @@ def read_gguf_chat_template(path: str) -> Optional[str]:
     return None
 
 
+def read_gguf_ints(path: str, wanted_keys) -> Dict[str, Any]:
+    """{key: int or list of ints} for the wanted integer / integer-array keys present in the header; {} if unreadable."""
+    wanted = set(wanted_keys)
+    found: Dict[str, Any] = {}
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+            if len(head) < 24:
+                return {}
+            magic, _version, _tcount, kv_count = struct.unpack("<IIQQ", head)
+            if magic != _GGUF_MAGIC:
+                return {}
+            for _ in range(kv_count):
+                if len(found) == len(wanted):
+                    break
+                klen = struct.unpack("<Q", f.read(8))[0]
+                if klen > 1 << 20:
+                    return {}
+                key = f.read(klen).decode("utf-8", "replace")
+                vtype = struct.unpack("<I", f.read(4))[0]
+                if key in wanted and vtype in _INT_FORMATS:
+                    fmt = "<" + _INT_FORMATS[vtype]
+                    found[key] = struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
+                elif key in wanted and vtype == 9:
+                    atype, alen = struct.unpack("<IQ", f.read(12))
+                    if atype not in _INT_FORMATS or alen > 1 << 24:
+                        return {}
+                    fmt = f"<{alen}{_INT_FORMATS[atype]}"
+                    found[key] = list(struct.unpack(fmt, f.read(struct.calcsize(fmt))))
+                elif not _skip_gguf_value(f, vtype):
+                    return {}
+    except (OSError, struct.error, UnicodeDecodeError) as e:
+        logger.debug(f"read_gguf_ints: cannot read {path}: {e}")
+        return {}
+    return found
+
+
 def read_gguf_architecture(path: str) -> Optional[str]:
     """``general.architecture``, or ``None`` when absent / unreadable / not a GGUF. Reads only the requested key instead of walking the rest of the header."""
     architecture = _read_gguf_string(path, "general.architecture")
@@ -973,13 +1244,8 @@ def read_mmproj_audio_capability(path: str) -> Optional[bool]:
     return _read_gguf_bool(path, "clip.has_audio_encoder")
 
 
-def read_mmproj_projector_type(path: str) -> Optional[str]:
-    """``clip.projector_type`` from an mmproj GGUF, or None if absent or unreadable. The family name llama.cpp keys its per-projector image-token limits on (``qwen3vl_merger``, ``gemma3``, ``pixtral``, ...), so a caller sizing the KV an image will occupy can look the ceiling up instead of assuming one."""
-    return _read_gguf_string(path, "clip.projector_type")
-
-
 def read_mmproj_vision_projector_type(path: str) -> Optional[str]:
-    """Return the image tower family, falling back to the single-tower key."""
+    """The image tower's family (``qwen3vl_merger``, ``gemma4v``, ``pixtral``, ...), which llama.cpp keys its image-token limits on. Mixed-modality projectors (Gemma 4, LFM3) carry it only under ``clip.vision.projector_type``; single-tower ones under ``clip.projector_type``. None if absent or unreadable."""
     return _read_gguf_string(path, "clip.vision.projector_type") or _read_gguf_string(
         path, "clip.projector_type"
     )
@@ -1004,11 +1270,7 @@ def mmproj_accepts_image(path: str) -> bool:
 
 
 def is_mmproj_by_metadata(meta: Optional[Dict[str, str]]) -> Optional[bool]:
-    """True/False from ``general.type``; None means fall back to filename.
-
-    ``general.architecture == "clip"`` is llama.cpp's projector arch and wins: older
-    converters wrote ``general.type`` values like ``clip-vision`` (#9286).
-    """
+    """True/False from general.type, None to fall back to filename; architecture clip wins, as older converters wrote general.type as clip-vision."""
     if not meta:
         return None
     if (meta.get("general.architecture") or "").lower() == "clip":

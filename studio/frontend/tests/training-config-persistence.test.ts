@@ -68,7 +68,7 @@ test("migration preserves tuned values while protecting them from model defaults
     16,
   );
 
-  assert.equal(TRAINING_CONFIG_PERSISTENCE_VERSION, 23);
+  assert.equal(TRAINING_CONFIG_PERSISTENCE_VERSION, 25);
   assert.equal(migrated.learningRate, 0.000031);
   assert.equal(migrated.loraRank, 48);
   assert.equal(migrated.modelDefaultsAppliedFor, "org/model");
@@ -416,4 +416,61 @@ test("a baseline left over from another model is not used as pre-CPT params", ()
   );
 
   assert.equal(migrated.trainingMethodProvenance.loraRankBeforeCpt, undefined);
+});
+
+
+test("explicit false training toggle choices survive persistence and hydration", () => {
+  const stored = {
+    packing: false, trainOnCompletions: false,
+    trainingToggleChoices: { packing: false, trainOnCompletions: false },
+  };
+  const merged = mergeTrainingConfig(stored, {
+    trainingMethod: "qlora", packing: true, trainOnCompletions: true,
+  } as never);
+  assert.deepEqual(merged.trainingToggleChoices, stored.trainingToggleChoices);
+  assert.equal(merged.packing, false);
+  assert.equal(merged.trainOnCompletions, false);
+  const again = partializeTrainingConfig(merged);
+  assert.deepEqual(again.trainingToggleChoices, stored.trainingToggleChoices);
+});
+
+test("legacy saved false values remain opt-outs when their provenance is unknown", () => {
+  const merged = mergeTrainingConfig({ packing: false, trainOnCompletions: false }, {
+    trainingMethod: "qlora", packing: true, trainOnCompletions: true,
+  } as never);
+  assert.deepEqual(merged.trainingToggleChoices, { packing: false, trainOnCompletions: false });
+});
+
+test("automatic disabled values are not promoted into explicit choices", () => {
+  const merged = mergeTrainingConfig({
+    packing: false, trainOnCompletions: false, trainingToggleChoices: {},
+  }, { trainingMethod: "qlora", packing: true, trainOnCompletions: true } as never);
+  assert.deepEqual(merged.trainingToggleChoices, {});
+});
+
+test("a saved offload of 0 from before 25 was the old default and moves to Auto", () => {
+  const migrated = migrateTrainingConfig({ offloadLayers: 0 }, 24);
+  assert.equal(migrated.offloadLayers, "auto");
+  const merged = mergeTrainingConfig(migrated, initialTrainingConfigState as never);
+  assert.equal(merged.offloadLayers, "auto");
+});
+
+test("a saved layer count or Auto from before 25 is kept", () => {
+  assert.equal(migrateTrainingConfig({ offloadLayers: 8 }, 24).offloadLayers, 8);
+  assert.equal(migrateTrainingConfig({ offloadLayers: "auto" }, 24).offloadLayers, "auto");
+});
+
+test("Off saved at 25 or later is an explicit choice and survives hydration", () => {
+  const migrated = migrateTrainingConfig({ offloadLayers: 0 }, TRAINING_CONFIG_PERSISTENCE_VERSION);
+  assert.equal(migrated.offloadLayers, 0);
+  const merged = mergeTrainingConfig(migrated, initialTrainingConfigState as never);
+  assert.equal(merged.offloadLayers, 0);
+});
+
+test("a config saved before offload existed takes the Auto default", () => {
+  const merged = mergeTrainingConfig(
+    migrateTrainingConfig({ loraRank: 16 }, 11),
+    initialTrainingConfigState as never,
+  );
+  assert.equal(merged.offloadLayers, "auto");
 });

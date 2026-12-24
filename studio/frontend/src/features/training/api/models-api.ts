@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
-import { hubTokenHeader } from "@/features/hub";
+import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
 
 interface VisionCheckResponse {
   model_name: string;
@@ -27,16 +27,31 @@ interface BackendTrainingDefaults {
   warmup_ratio?: number;
   max_steps?: number;
   save_steps?: number;
+  save_total_limit?: number;
   eval_steps?: number;
   early_stopping_patience?: number;
   /** Drafter training block (same shape as the start request's `drafter`). */
   drafter?: unknown;
+  /** GRPO settings (same shape as the start request's `grpo`). */
+  grpo?: unknown;
+  /** DPO / ORPO / KTO settings (same shape as the start request's `preference`). */
+  preference?: unknown;
+  /** YAML only: which preference objective the preference block is for. */
+  preference_method?: unknown;
   weight_decay?: number;
   random_seed?: number;
   offload_layers?: number | "auto";
   offload_vram_gb?: number | null;
   offload_vram_gb_per_device?: Record<string, number | null> | (number | null)[] | null;
   prefetch_depth?: number | "auto";
+  gguf_int8_base?: string;
+  lora_base_precision?: string;
+  full_finetuning_precision?: string;
+  qat_scheme?: string | null;
+  qat_distill?: number | null;
+  offload_expert_lora_lower_rank?: boolean;
+  offload_optimizer_state?: boolean;
+  async_checkpoint?: boolean;
   vision_image_size?: number | string | null;
   packing?: boolean;
   train_on_completions?: boolean;
@@ -53,6 +68,8 @@ interface BackendLoraDefaults {
   use_rslora?: boolean;
   use_loftq?: boolean;
   use_dora?: boolean;
+  use_pissa?: boolean;
+  loraplus_lr_ratio?: number | null;
   finetune_vision_layers?: boolean;
   finetune_language_layers?: boolean;
   finetune_attention_modules?: boolean;
@@ -90,20 +107,23 @@ export interface ModelConfigResponse {
   decision_checkpoints?: DecisionCheckpoint[] | null;
   decision_layout?: DecisionLayout | null;
   is_audio: boolean;
-  // False when the repo's tokenizer_config.json was unreadable (gated, offline,
-  // upstream error), so is_audio false means unknown rather than "not audio".
+  // False when tokenizer_config.json was unreadable, so is_audio false means unknown.
   audio_type_known?: boolean;
   is_lora: boolean;
   base_model?: string | null;
   model_type?: "text" | "vision" | "audio" | "embeddings" | "decision" | null;
   max_position_embeddings?: number | null;
   model_size_bytes?: number | null;
+  bnb_4bit?: boolean;
+  load_repo_4bit?: string | null;
+  load_repo_16bit?: string | null;
+  training_gguf_file?: string | null;
+  training_gguf_quant?: string | null;
 }
 
 // laya: a Laya checkpoint. clef: Cloudflare Clef. llm: a text or vision LLM trained with a Clef decision head.
 export type DecisionLayout = "laya" | "clef" | "llm";
 
-/** Clef and LLM decision runs have an LLM backbone, so they take QLoRA and the recipe's context; Laya is 16-bit at 1024 tokens. */
 export function decisionLayoutHasLlmBackbone(
   layout: DecisionLayout | null | undefined,
 ): boolean {
@@ -133,7 +153,7 @@ interface LocalModelListResponse {
   models: LocalModelInfo[];
 }
 
-/** GET /api/models/check-vision; pass the token so a gated/private VLM is not misread as non-vision. */
+/** Pass the token so a gated/private VLM is not misread as non-vision. */
 export async function checkVisionModel(
   modelName: string,
   hfToken?: string | null,
@@ -151,7 +171,6 @@ export async function checkVisionModel(
   return data.is_vision;
 }
 
-/** GET /api/models/check-embedding; pass the token for gated/private repos. */
 export async function checkEmbeddingModel(
   modelName: string,
   hfToken?: string | null,
@@ -161,7 +180,6 @@ export async function checkEmbeddingModel(
     headers: hubTokenHeader(hfToken?.trim() || null),
   });
   if (!response.ok) {
-    // Check failure (e.g. network error): default to non-embedding.
     return false;
   }
   const data = (await response.json()) as EmbeddingCheckResponse;

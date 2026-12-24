@@ -432,6 +432,48 @@ class TestBuildShRocm:
         assert "needs.prepare.outputs.stable == 'true'" in body
         assert "org.opencontainers.image.licenses=Apache-2.0 AND AGPL-3.0-only" in body
 
+    @pytest.mark.parametrize(
+        "ref, stable, newest, expected",
+        [
+            ("refs/heads/main", "true", "false", {"nightly", "nightly-studio"}),
+            ("refs/tags/v0.1.916-beta", "true", "true", {"latest", "studio"}),
+            ("refs/tags/v0.1.900-beta", "true", "false", set()),
+            ("refs/heads/main", "false", "false", set()),
+            ("refs/tags/v0.1.916-beta", "false", "true", set()),
+            ("refs/heads/other", "true", "false", set()),
+        ],
+    )
+    def test_release_and_nightly_aliases_move_on_their_own_events(
+        self, ref, stable, newest, expected
+    ):
+        # unslothai/unsloth#17470: the weekly main build moved :latest and :studio too.
+        import yaml
+
+        jobs = yaml.safe_load(open(_WORKFLOW, encoding = "utf-8"))["jobs"]
+        context = {
+            "github.event.repository.default_branch": "'main'",
+            "github.ref": repr(ref),
+            "needs.prepare.outputs.stable": repr(stable),
+            "steps.newest_release.outputs.newest": repr(newest),
+        }
+        moved = set()
+        for job in ("tag", "tag-studio"):
+            meta = next(s for s in jobs[job]["steps"] if s.get("id") == "meta")
+            assert meta["with"].get("flavor") == "latest=false", job
+            for line in meta["with"]["tags"].splitlines():
+                m = re.fullmatch(r"\s*type=raw,value=([\w-]+),enable=\$\{\{(.*)\}\}\s*", line)
+                if not m or m.group(1) not in {"latest", "studio", "nightly", "nightly-studio"}:
+                    continue
+                expr = re.sub(
+                    r"format\('refs/heads/\{0\}', ([\w.]+)\)", r"'refs/heads/' + \1", m.group(2)
+                )
+                expr = re.sub(r"startsWith\(([\w.]+), ('[^']*')\)", r"\1.startswith(\2)", expr)
+                for name, value in context.items():
+                    expr = expr.replace(name, value)
+                if eval(expr.replace("&&", " and ").replace("||", " or ")):
+                    moved.add(m.group(1))
+        assert moved == expected
+
 
 class TestTheUserFacingDocsCoverWsl:
     """docker/DOCKERHUB-ROCM.md is synced to the Docker Hub page and README.md is the
@@ -637,9 +679,8 @@ class TestRocmEntrypoint:
         )
 
     def test_dxg_torch_failure_gives_bridge_advice_not_amdgpu_advice(self, tmp_path):
-        """WSL has no host amdgpu stack, so the rocm-smi / dkms / rebuild-against-the-host
-        advice is wrong there; the bridge has its own two causes (measured: the libdxcore
-        mount, and the Windows driver)."""
+        """WSL has no host amdgpu stack, so rocm-smi, dkms and rebuild advice is wrong there; the
+        librocdxg bridge has its own two causes: the libdxcore mount and the Windows driver."""
         rc, ran, err = self._dxg_with_torch(
             tmp_path,
             ["librocprofiler-register.so"],
@@ -766,6 +807,107 @@ class TestRocmEntrypoint:
         assert rc == 0 and ran, err
         assert "KFD reports: gfx1030" in err, err
 
+    @staticmethod
+    def _gfx103x_host(
+        tmp_path,
+        *gtvs,
+        archs = "gfx1030 gfx1100",
+    ):
+        """A KFD topology holding `gtvs` (plus the CPU node), and a torch whose wheels carry
+        `archs` and that, like ROCr, reports gfx1030 for a gfx103X card under the override."""
+        for i, gtv in enumerate(("0",) + gtvs):
+            node = tmp_path / "topo" / str(i)
+            node.mkdir(parents = True)
+            vendor = "0" if gtv == "0" else "4098"
+            (node / "properties").write_text(f"vendor_id {vendor}\ngfx_target_version {gtv}\n")
+        fake = tmp_path / "fake"
+        (fake / "torch" / "cuda").mkdir(parents = True)
+        (fake / "torch" / "__init__.py").write_text(
+            "__version__ = '2.11.0+rocm7.2'\nclass version:\n    hip = '7.2.26015'\nfrom . import cuda\n"
+        )
+        g = int(gtvs[0])
+        physical = "gfx%d%d%x" % (g // 10000, g // 100 % 100, g % 100)
+        (fake / "torch" / "cuda" / "__init__.py").write_text(
+            "import os\n"
+            "class _P:\n"
+            "    gcnArchName = ('gfx1030' if os.environ.get('HSA_OVERRIDE_GFX_VERSION') == '10.3.0'"
+            f" else '{physical}')\n"
+            "def is_available(): return True\ndef device_count(): return 1\n"
+            "def get_device_name(i): return 'AMD GPU'\ndef get_device_properties(i): return _P()\n"
+            "def is_bf16_supported(): return True\n"
+            f"def get_arch_list(): return {archs.split()!r}\n"
+        )
+        return {
+            "python_body": f'PYTHONPATH="{fake}" exec python3 "$@"\n',
+            "command": "echo ${HSA_OVERRIDE_GFX_VERSION:-unset}",
+        }
+
+    def test_a_gfx1031_runs_as_gfx1030_when_the_wheels_lack_it(self, tmp_path):
+        """The generic wheels carry gfx1030 but not gfx1031, whose first kernel launch
+        segfaults; ROCm runs the card as gfx1030, so the entrypoint exports that."""
+        kw = self._gfx103x_host(tmp_path, "100301")
+        rc, ran, err = _entrypoint(
+            tmp_path, env_extra = {"UNSLOTH_KFD_TOPOLOGY": str(tmp_path / "topo")}, **kw
+        )
+        assert rc == 0 and ran, err
+        assert (tmp_path / "ran").read_text().strip() == "10.3.0"
+        assert "running it as" in err and "HSA_OVERRIDE_GFX_VERSION=10.3.0" in err, err
+        assert "KFD reports: gfx1031" in err and "arch=gfx1030" in err, err
+
+    def test_the_gfx103x_override_leaves_every_other_host_alone(self, tmp_path):
+        """No override when the user set one, when torch carries the card or lacks
+        gfx1030, on a gfx1030, on a per-arch image, or for a gfx1033 (check 4 refuses it)."""
+        cases = [
+            ("user-set", "100301", {"HSA_OVERRIDE_GFX_VERSION": "10.3.1"}, {}, "10.3.1"),
+            ("native", "100301", {}, {"archs": "gfx1030 gfx1031"}, "unset"),
+            ("no-gfx1030", "100301", {}, {"archs": "gfx1100"}, "unset"),
+            ("gfx1030", "100300", {}, {}, "unset"),
+            ("per-arch", "100301", {}, {"build_info_gfx": "gfx1151"}, "unset"),
+        ]
+        for name, gtv, env, opts, want in cases:
+            d = tmp_path / name
+            d.mkdir()
+            kw = self._gfx103x_host(d, gtv, archs = opts.pop("archs", "gfx1030 gfx1100"))
+            env = {"UNSLOTH_KFD_TOPOLOGY": str(d / "topo"), **env}
+            rc, ran, err = _entrypoint(d, env_extra = env, **kw, **opts)
+            assert rc == 0 and ran, (name, err)
+            assert (d / "ran").read_text().strip() == want, (name, err)
+            assert "running it as" not in err, (name, err)
+        d = tmp_path / "steamdeck"
+        d.mkdir()
+        kw = self._gfx103x_host(d, "100303")
+        rc, ran, err = _entrypoint(d, env_extra = {"UNSLOTH_KFD_TOPOLOGY": str(d / "topo")}, **kw)
+        assert rc == 1 and not ran and "refuses" in err and "running it as" not in err, err
+
+    def test_a_mixed_host_is_warned_not_spoofed(self, tmp_path):
+        """A global override would also present the gfx1100 as gfx1030."""
+        kw = self._gfx103x_host(tmp_path, "100301", "110000")
+        rc, ran, err = _entrypoint(
+            tmp_path, env_extra = {"UNSLOTH_KFD_TOPOLOGY": str(tmp_path / "topo")}, **kw
+        )
+        assert rc == 0 and ran, err
+        assert (tmp_path / "ran").read_text().strip() == "unset"
+        assert "gfx1031 has no kernels" in err and "also apply to gfx1100" in err, err
+        assert "-> RDNA 2" not in err and "than gfx1030: 10.3.0" in err, err
+
+    def test_an_igpu_spoofs_only_on_an_apu_only_host(self, tmp_path):
+        """A spoofed gfx1036 iGPU reads as covered and Studio could then select it over the
+        card, so beside any card it is left alone (a gfx1031 is warned); alone, it is run as gfx1030."""
+        for name, gtvs, want, warned in [
+            ("beside-gfx1100", ("100306", "110000"), "unset", False),
+            ("beside-gfx1030", ("100306", "100300"), "unset", False),
+            ("beside-gfx1031", ("100301", "100306"), "unset", True),
+            ("alone", ("100306",), "10.3.0", False),
+        ]:
+            d = tmp_path / name
+            d.mkdir()
+            kw = self._gfx103x_host(d, *gtvs)
+            rc, ran, err = _entrypoint(d, env_extra = {"UNSLOTH_KFD_TOPOLOGY": str(d / "topo")}, **kw)
+            assert rc == 0 and ran, (name, err)
+            assert (d / "ran").read_text().strip() == want, (name, err)
+            assert ("running it as" in err) == (want == "10.3.0"), (name, err)
+            assert ("also apply to gfx1036" in err) == warned, (name, err)
+
     def test_a_per_arch_image_on_a_generic_card_points_at_the_generic_image(self, tmp_path):
         """Dockerfile.rocm refuses ROCM_GFX outside the per-arch families, so the advice
         must not be a rebuild command that fails on the spot."""
@@ -865,6 +1007,60 @@ class TestRocmEntrypoint:
         rc, got, log = self._build_args(tmp_path)
         assert rc == 0 and got["stable"] == "true" and got["gfx_tag"] == "false", got
 
+    def test_only_the_newest_release_tag_moves_latest(self, tmp_path):
+        """Re-running an older release must not roll :latest/:studio back to it."""
+        import yaml
+
+        wf = yaml.safe_load(open(_WORKFLOW, encoding = "utf-8"))
+        # Checked in each publishing job, right before its tags resolve.
+        steps = {}
+        for job in ("tag", "tag-studio"):
+            ids = [s.get("id") for s in wf["jobs"][job]["steps"]]
+            assert ids.index("newest_release") == ids.index("meta") - 1, (job, ids)
+            steps[job] = wf["jobs"][job]["steps"][ids.index("newest_release")]
+        assert steps["tag"] == steps["tag-studio"]
+        assert all(s.get("id") != "newest_release" for s in wf["jobs"]["prepare"]["steps"])
+        step = steps["tag"]
+        fake = tmp_path / "bin"
+        fake.mkdir()
+        (fake / "git").write_text(
+            '#!/bin/sh\n[ -n "$GIT_FAIL" ] && exit 128\n'
+            "printf 'a\\trefs/tags/v0.1.99-beta\\nb\\trefs/tags/v0.1.930-beta\\n"
+            "c\\trefs/tags/v0.1.916-beta\\n'\n"
+        )
+        (fake / "git").chmod(0o755)
+
+        def newest(tag, **extra):
+            out = tmp_path / f"out{len(os.listdir(tmp_path))}"
+            out.write_text("")
+            env = {
+                "PATH": f"{fake}:{os.environ['PATH']}",
+                "GITHUB_OUTPUT": str(out),
+                "TAG_NAME": tag,
+            }
+            env.update(extra)
+            proc = subprocess.run(
+                ["bash", "-e", "-c", step["run"]], env = env, capture_output = True, text = True
+            )
+            return proc.returncode, out.read_text().strip()
+
+        assert newest("v0.1.930-beta") == (0, "newest=true")
+        assert newest("v0.1.916-beta") == (0, "newest=false")
+        assert newest("v0.1.99-beta") == (0, "newest=false")
+        assert newest("") == (0, "newest=false")
+        assert newest("v0.1.930-beta", GIT_FAIL = "1")[0] != 0
+        (fake / "git").write_text(
+            "#!/bin/sh\nprintf 'a\\trefs/tags/v0.1.930\\nb\\trefs/tags/v0.1.930-beta\\n'\n"
+        )
+        assert newest("v0.1.930") == (0, "newest=true")
+        assert newest("v0.1.930-beta") == (0, "newest=false")
+        (fake / "git").write_text(
+            "#!/bin/sh\nprintf 'a\\trefs/tags/v0.1.930-beta10\\nb\\trefs/tags/v0.1.930-beta2\\n"
+            "c\\trefs/tags/v0.1.929\\nd\\trefs/tags/vnext\\n'\n"
+        )
+        assert newest("v0.1.930-beta2") == (0, "newest=true")
+        assert newest("v0.1.930-beta10") == (0, "newest=false")
+
     def test_the_workflow_accepts_a_gfx906_dispatch(self):
         """Dockerfile.rocm relies on ROCM_GFX=gfx906 to leave out bitsandbytes, so the
         dispatch validation must let it through (with a 6.3 base)."""
@@ -928,6 +1124,16 @@ class TestRocmEntrypoint:
             assert "studio" in s_ln, s_ln
             assert s_ln.split(",enable=", 1)[1:] == b_ln.split(",enable=", 1)[1:], (s_ln, b_ln)
         assert "tag-studio" in wf["jobs"]["hub-readme"]["needs"]
+
+    def test_each_tag_job_has_one_release_alias(self):
+        import yaml
+        wf = yaml.safe_load(open(_WORKFLOW, encoding = "utf-8"))
+        for job in ("tag", "tag-studio"):
+            meta = next(s for s in wf["jobs"][job]["steps"] if s.get("id") == "meta")
+            lines = meta["with"]["tags"].splitlines()
+            alias = [ln for ln in lines if re.search(r"value=(latest|studio),", ln)]
+            assert len(alias) == 1, (job, alias)
+            assert "steps.newest_release.outputs.newest == 'true'" in alias[0], alias[0]
 
     def test_a_notebooks_override_gets_sha_tags_only(self, tmp_path):
         """A dispatch that bakes another notebooks ref is an experiment like any

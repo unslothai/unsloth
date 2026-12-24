@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Extra edge-case coverage for the bootstrap-pw cross-origin gate.
-Companion to ``test_index_bootstrap_origin.py``: IPv6 netlocs, opaque origins
-(``data:``, ``blob:``), comma-joined multi-Origin headers, and the
-``localhost`` vs ``127.0.0.1`` distinct-origin rule.
-"""
+"""Bootstrap origin gate edge cases: IPv6 netlocs, opaque origins; localhost and 127.0.0.1 differ."""
 
 from unittest.mock import MagicMock
 
@@ -101,7 +97,7 @@ def _build_request(
             False,
             id = "127_vs_localhost_is_cross_origin",
         ),
-        # ``urlparse`` raises ValueError on these (CVE-2024-11168 hardening); the gate must
+        # ``urlparse`` raises ValueError on bracketed hosts; the gate must
         # swallow it and refuse rather than 500 the SPA handler.
         pytest.param(
             "127.0.0.1:8902",

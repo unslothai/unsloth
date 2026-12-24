@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The provider-agnostic Unsloth tool loop.
-
-The transport is faked so these exercise the loop itself: turn cycling, the
-budget, approvals, and the text-form healing that self-hosted models need. The
-scripted streams are shaped like what llama.cpp, vLLM and Ollama actually emit,
-including the malformed cases that motivated the healing path.
-"""
+"""The tool loop over a faked transport, with scripted llama.cpp, vLLM and Ollama streams."""
 
 from __future__ import annotations
 
@@ -15,9 +9,13 @@ import asyncio
 import json
 import threading
 
+import httpx
 import pytest
 
-from core.inference import passthrough_healing
+from core.inference import external_provider as ep_mod
+from core.inference import passthrough_healing, task_list
+from core.inference.external_provider import ExternalProviderClient
+from core.inference.external_tool_transport import OAICompatTransport
 from core.inference import studio_tool_loop as loop_mod
 from core.inference.studio_tool_loop import (
     ToolLoopPolicy,
@@ -140,6 +138,7 @@ def _run(
     supports_vision = False,
     mcp_image = None,
     continue_final_message = False,
+    mcp_match_exchange = None,
     **policy_kwargs,
 ):
     policy_fields = {
@@ -165,6 +164,8 @@ def _run(
                 tool_choice = tool_choice,
                 supports_vision = supports_vision,
                 continue_final_message = continue_final_message,
+                mcp_match_exchange = mcp_match_exchange,
+                loaded_mcp_tools = tuple((mcp_match_exchange or {}).get("names", ())),
             ),
             policy = ToolLoopPolicy(**policy_fields),
             cancel_event = cancel_event,
@@ -209,9 +210,6 @@ def _visible_text(lines) -> str:
     return "".join(text)
 
 
-# ── Structured tool calls (a well-behaved provider) ───────────────
-
-
 def test_structured_call_executes_and_continues(executed):
     transport = FakeTransport(
         [
@@ -244,7 +242,6 @@ def test_structured_call_executes_and_continues(executed):
     assert _events(lines, "tool_end")[0]["result"] == "RESULT<web_search>"
     assert "Here is what I found." in _visible_text(lines)
 
-    # The follow-up turn replays assistant tool_calls then the tool result.
     follow_up = transport.requests[1]["messages"]
     assert [message["role"] for message in follow_up[-2:]] == ["assistant", "tool"]
     assert follow_up[-1]["content"] == "RESULT<web_search>"
@@ -407,11 +404,7 @@ def test_the_searched_branch_carries_replayed_results_as_the_model_saw_them(exec
 
 
 def test_a_conversation_search_here_gets_the_active_branch(executed):
-    """The provider loops share the local paths' tool catalogue.
-
-    So search_conversation is advertised here once a thread has an archive, and needs the
-    branch for the same reason: the stored rows are the whole DAG, Retry included.
-    """
+    """search_conversation needs the active branch, since stored rows are the whole DAG, Retry included."""
     branch = [
         {"role": "user", "content": "what was the code"},
         {"role": "assistant", "content": "let me look"},
@@ -445,9 +438,7 @@ def test_a_conversation_search_here_gets_the_active_branch(executed):
 
     assert [call["name"] for call in executed] == ["search_conversation"]
     assert executed[0]["conversation_branch"] == branch
-    # And a budget, or the tool's clamp is skipped and a model-chosen top_k of 8 appends
-    # roughly 4K tokens to a prompt this loop replays. Unsloth cannot measure an external
-    # model's window, so the cap is one ordinary recall's worth.
+    # Pass a budget, or a model-chosen top_k skips the tool's clamp and bloats the replayed prompt.
     from core.rag import config as rag_config
 
     assert (
@@ -477,9 +468,6 @@ def test_streamed_tool_name_fragments_are_not_concatenated(executed):
     assert executed[0]["arguments"] == {"query": "x"}
 
 
-# ── Text-form calls (what small self-hosted models actually emit) ──
-
-
 def test_text_form_tool_call_is_healed_and_executed(executed):
     transport = FakeTransport(
         [
@@ -500,7 +488,6 @@ def test_text_form_tool_call_is_healed_and_executed(executed):
 
     assert [call["name"] for call in executed] == ["web_search"]
     assert executed[0]["arguments"] == {"query": "unsloth"}
-    # The markup is consumed, the prose around it survives.
     visible = _visible_text(lines)
     assert "Let me look." in visible
     assert "<tool_call>" not in visible
@@ -528,11 +515,7 @@ def test_partial_marker_split_across_deltas_is_not_broken(executed):
 
 
 def test_unterminated_envelope_is_released_as_prose_and_terminates(executed):
-    """The vLLM hang: an envelope the model opens and never closes.
-
-    Nothing may be swallowed. The turn must end with the held text visible
-    rather than rendering an empty answer, and no call may be invented.
-    """
+    """An unclosed tool envelope must surface as prose, never be swallowed or run as a call."""
     transport = FakeTransport(
         [
             [
@@ -548,7 +531,6 @@ def test_unterminated_envelope_is_released_as_prose_and_terminates(executed):
     assert executed == []
     visible = _visible_text(lines)
     assert "thinking..." in visible
-    # The unparseable residue is flushed verbatim, not held forever.
     assert "web_sea" in visible
 
 
@@ -638,11 +620,7 @@ def test_structured_call_makes_the_healer_dormant(executed):
     lines = _run(transport)
 
     assert [call["name"] for call in executed] == ["web_search"]
-    # Held text is flushed when the healer goes dormant, never dropped.
     assert "prefix <tool_c" in _visible_text(lines)
-
-
-# ── Budget ────────────────────────────────────────────────────────
 
 
 def test_zero_budget_withdraws_the_catalog(executed):
@@ -708,12 +686,54 @@ def test_denied_call_does_not_spend_an_iteration(executed, monkeypatch):
         confirm_calls = True,
     )
 
-    # The denial consumed no budget, so the second call still had one left.
     assert [call["name"] for call in executed] == ["python"]
     assert executed[0]["arguments"] == {"query": "2"}
 
 
-# ── Permissions ───────────────────────────────────────────────────
+@pytest.mark.parametrize("verdict", ["allow", "deny"])
+def test_an_allowed_call_tells_every_follower_before_tool_end(executed, monkeypatch, verdict):
+    """Only the client that answered clears its own prompt; other tabs learn it from tool_approved."""
+    monkeypatch.setattr(loop_mod, "begin_tool_decision", lambda session, approval: object())
+    monkeypatch.setattr(
+        loop_mod, "wait_tool_decision", lambda slot, approval, cancel_event = None: verdict
+    )
+    monkeypatch.setattr(loop_mod, "abort_tool_decision", lambda slot, approval: None)
+    monkeypatch.setattr(loop_mod, "new_approval_id", lambda: "ap1")
+    call = {"index": 0, "id": "c1", "function": {"name": "python", "arguments": "{}"}}
+    transport = FakeTransport(
+        [
+            [_sse({"tool_calls": [call]}), _sse(finish = "tool_calls"), _DONE],
+            [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport, tools = [PY], permission_mode = "ask", confirm_calls = True)
+
+    gated = [e for e in _events(lines, "tool_start") if e.get("awaiting_confirmation")]
+    approved = _events(lines, "tool_approved")
+    assert len(gated) == 1 and len(_events(lines, "tool_end")) == 1, lines
+    end = _events(lines, "tool_end")[0]
+    assert "approval_outcome" not in gated[0]["provenance"]
+    if verdict == "deny":
+        assert approved == []
+        assert end["provenance"]["approval_outcome"] == "denied"
+        return
+    assert "approval_outcome" not in end["provenance"]
+    assert approved == [
+        {
+            "type": "tool_approved",
+            "tool_name": "python",
+            "tool_call_id": gated[0]["tool_call_id"],
+            "approval_id": "ap1",
+        }
+    ]
+    kinds = [
+        json.loads(line[6:]).get("type")
+        for line in lines
+        if line.startswith("data: ") and line[6:] != "[DONE]"
+    ]
+    assert kinds.index("tool_start") < kinds.index("tool_approved") < kinds.index("tool_end")
+    # Same order as the GGUF loop: the approval before the running status.
+    assert "tool_status" not in kinds[kinds.index("tool_start") + 1 : kinds.index("tool_approved")]
 
 
 def test_auto_mode_prompts_only_for_high_risk_calls(executed, monkeypatch):
@@ -756,7 +776,6 @@ def test_auto_mode_prompts_only_for_high_risk_calls(executed, monkeypatch):
         confirm_calls = True,
     )
 
-    # web_search is not high-risk, so it runs without an approval card.
     assert slots == []
     assert _events(lines, "tool_start")[0]["awaiting_confirmation"] is False
     assert [call["name"] for call in executed] == ["web_search"]
@@ -926,9 +945,6 @@ def test_only_an_approved_call_is_marked_approved(executed, monkeypatch, verdict
         assert executed == []
 
 
-# ── Forced tool choice ────────────────────────────────────────────
-
-
 def test_forced_choice_is_cleared_after_the_first_execution(executed):
     transport = FakeTransport(
         [
@@ -953,11 +969,7 @@ def test_forced_choice_is_cleared_after_the_first_execution(executed):
     _run(transport, tool_choice = "required")
 
     assert transport.requests[0]["tool_choice"] == "required"
-    # The result follow-up must be free to answer in prose.
     assert transport.requests[1]["tool_choice"] == "auto"
-
-
-# ── Behaviours carried over from the local loops (PR #8630) ───────
 
 
 def test_usage_is_summed_into_one_chunk(executed):
@@ -1021,12 +1033,393 @@ def test_usage_is_summed_into_one_chunk(executed):
         if "usage" in payload:
             usages.append(payload["usage"])
 
-    # One chunk, carrying the sum, including the detail slices pricing reads.
     assert len(usages) == 1
     assert usages[0]["prompt_tokens"] == 30
     assert usages[0]["completion_tokens"] == 12
     assert usages[0]["total_tokens"] == 42
     assert usages[0]["prompt_tokens_details"]["cached_tokens"] == 10
+    assert usages[0]["context_tokens"] == 27
+
+
+def test_timings_on_the_finish_chunk_reach_the_usage_summary(executed):
+    """Strata sends llama.cpp's timings on the finish chunk and usage on its own chunk after it."""
+    timings = {"predicted_n": 7, "predicted_ms": 70.0, "predicted_per_second": 100.0}
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": "done"}),
+                _sse(finish = "stop", timings = timings),
+                _usage_line(20, 7),
+                _DONE,
+            ]
+        ]
+    )
+    summary = [
+        json.loads(line[6:])
+        for line in _run(transport)
+        if line.startswith("data: {") and '"usage"' in line
+    ]
+    assert len(summary) == 1
+    assert summary[0]["timings"] == timings
+
+
+def _usage_line(prompt, completion, **extra):
+    usage = {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt + completion,
+    }
+    usage.update(extra)
+    return "data: " + json.dumps({"choices": [], "usage": usage})
+
+
+def _usage_payloads(lines):
+    found = []
+    for line in lines:
+        raw = line[6:] if line.startswith("data: ") else ""
+        if not raw or raw == "[DONE]":
+            continue
+        payload = json.loads(raw)
+        if "usage" in payload:
+            found.append(payload["usage"])
+    return found
+
+
+_WEB_SEARCH_CALL = _sse(
+    {
+        "tool_calls": [
+            {"index": 0, "id": "c1", "function": {"name": "web_search", "arguments": "{}"}}
+        ]
+    }
+)
+
+
+def test_usage_snapshots_sum_once_per_turn_while_context_uses_the_last_turn(executed):
+    transport = FakeTransport(
+        [
+            [
+                _WEB_SEARCH_CALL,
+                _usage_line(
+                    10,
+                    2,
+                    prompt_tokens_details = {"cached_tokens": 4},
+                    completion_tokens_details = {"reasoning_tokens": 1},
+                    cache_creation_input_tokens = 3,
+                    cache_read_input_tokens = 4,
+                ),
+                _sse(finish = "tool_calls"),
+                _usage_line(
+                    10,
+                    5,
+                    prompt_tokens_details = {"cached_tokens": 6},
+                    completion_tokens_details = {"reasoning_tokens": 2},
+                    cache_creation_input_tokens = 5,
+                    cache_read_input_tokens = 6,
+                ),
+                _DONE,
+            ],
+            [
+                _sse({"content": "done"}),
+                _sse(finish = "stop"),
+                _usage_line(
+                    20,
+                    7,
+                    prompt_tokens_details = {"cached_tokens": 8},
+                    completion_tokens_details = {"reasoning_tokens": 3},
+                    cache_creation_input_tokens = 7,
+                    cache_read_input_tokens = 8,
+                ),
+                _DONE,
+            ],
+        ]
+    )
+    usages = _usage_payloads(_run(transport))
+
+    assert len(usages) == 1
+    assert usages[0]["prompt_tokens"] == 30
+    assert usages[0]["completion_tokens"] == 12
+    assert usages[0]["total_tokens"] == 42
+    assert usages[0]["prompt_tokens_details"] == {"cached_tokens": 14}
+    assert usages[0]["completion_tokens_details"] == {"reasoning_tokens": 5}
+    assert usages[0]["cache_creation_input_tokens"] == 12
+    assert usages[0]["cache_read_input_tokens"] == 14
+    assert usages[0]["context_tokens"] == 27
+
+
+def test_a_turn_reporting_its_own_context_keeps_it_while_billing_sums(executed):
+    transport = FakeTransport(
+        [
+            [_WEB_SEARCH_CALL, _sse(finish = "tool_calls"), _usage_line(50, 3), _DONE],
+            [
+                _sse({"content": "done"}),
+                _sse(finish = "stop"),
+                _usage_line(203_000, 4_500, context_tokens = 24_000),
+                _DONE,
+            ],
+        ]
+    )
+    usages = _usage_payloads(_run(transport))
+
+    assert len(usages) == 1
+    assert usages[0]["prompt_tokens"] == 203_050
+    assert usages[0]["completion_tokens"] == 4_503
+    assert usages[0]["total_tokens"] == 207_553
+    assert usages[0]["context_tokens"] == 24_000
+
+
+@pytest.mark.parametrize("last_usage", [None, {}, {"total_tokens": 0}])
+def test_a_final_turn_without_context_usage_keeps_the_latest_reported_context(executed, last_usage):
+    final_turn = [_sse({"content": "done"}), _sse(finish = "stop")]
+    if last_usage is not None:
+        final_turn.append("data: " + json.dumps({"choices": [], "usage": last_usage}))
+    final_turn.append(_DONE)
+    transport = FakeTransport(
+        [
+            [_WEB_SEARCH_CALL, _sse(finish = "tool_calls"), _usage_line(100, 5), _DONE],
+            [
+                _sse(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "c2",
+                                "function": {
+                                    "name": "web_search",
+                                    "arguments": '{"query":"follow-up"}',
+                                },
+                            }
+                        ]
+                    }
+                ),
+                _sse(finish = "tool_calls"),
+                _usage_line(200, 10),
+                _DONE,
+            ],
+            final_turn,
+        ]
+    )
+
+    usages = _usage_payloads(_run(transport))
+
+    assert len(transport.requests) == 3
+    assert len(usages) == 1
+    assert usages[0]["prompt_tokens"] == 300
+    assert usages[0]["completion_tokens"] == 15
+    assert usages[0]["total_tokens"] == 315
+    assert usages[0]["context_tokens"] == 210
+
+
+def test_a_partial_report_after_a_full_one_keeps_the_fields_it_omits(executed):
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": "done"}),
+                "data: "
+                + json.dumps(
+                    {
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                        "usage": {
+                            "prompt_tokens": 100,
+                            "completion_tokens": 20,
+                            "total_tokens": 120,
+                        },
+                    }
+                ),
+                "data: "
+                + json.dumps(
+                    {"choices": [], "usage": {"completion_tokens": 20, "total_tokens": None}}
+                ),
+                _DONE,
+            ],
+        ]
+    )
+    usages = _usage_payloads(_run(transport))
+
+    assert len(usages) == 1
+    assert usages[0]["prompt_tokens"] == 100
+    assert usages[0]["completion_tokens"] == 20
+    assert usages[0]["total_tokens"] == 120
+    assert usages[0]["context_tokens"] == 120
+
+
+@pytest.mark.parametrize("finish", ["stop", "length"])
+def test_one_response_cumulative_usage_is_not_billed_per_chunk(executed, finish):
+    chunks = [
+        _sse(
+            {"content": "answer "},
+            usage = {
+                "prompt_tokens": 2_000,
+                "completion_tokens": output,
+                "total_tokens": 2_000 + output,
+                "completion_tokens_details": {"reasoning_tokens": min(output, 12_000)},
+            },
+        )
+        for output in range(1_000, 20_001, 1_000)
+    ]
+    chunks.extend(
+        [
+            _sse(finish = finish),
+            _usage_line(2_000, 20_000, completion_tokens_details = {"reasoning_tokens": 12_000}),
+            _DONE,
+        ]
+    )
+    transport = FakeTransport([chunks])
+
+    lines = _run(transport)
+
+    assert len(transport.requests) == 1
+    assert executed == []
+    assert _visible_text(lines) == "answer " * 20
+    assert _usage_payloads(lines) == [
+        {
+            "prompt_tokens": 2_000,
+            "completion_tokens": 20_000,
+            "total_tokens": 22_000,
+            "completion_tokens_details": {"reasoning_tokens": 12_000},
+            "context_tokens": 22_000,
+        }
+    ]
+
+
+def test_partial_usage_preserves_nested_counts_and_reconciles_the_total(executed):
+    reports = [
+        {
+            "prompt_tokens": 100,
+            "completion_tokens": 20,
+            "total_tokens": 120,
+            "prompt_tokens_details": {"cached_tokens": 60, "audio_tokens": 10},
+            "completion_tokens_details": {"reasoning_tokens": 12, "audio_tokens": 3},
+            "cache_creation": {"ephemeral_5m_input_tokens": 50, "ephemeral_1h_input_tokens": 20},
+        },
+        {
+            "prompt_tokens": None,
+            "completion_tokens": 25,
+            "total_tokens": None,
+            "prompt_tokens_details": {"cached_tokens": 70, "audio_tokens": None},
+            "completion_tokens_details": {"reasoning_tokens": None, "audio_tokens": 4},
+            "cache_creation": {"ephemeral_5m_input_tokens": None, "ephemeral_1h_input_tokens": 30},
+        },
+        None,
+        {},
+        {"prompt_tokens": None, "completion_tokens_details": None, "cache_creation": {}},
+    ]
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": "done"}),
+                *("data: " + json.dumps({"choices": [], "usage": report}) for report in reports),
+                _sse(finish = "stop"),
+                _DONE,
+            ]
+        ]
+    )
+
+    assert _usage_payloads(_run(transport)) == [
+        {
+            "prompt_tokens": 100,
+            "completion_tokens": 25,
+            "total_tokens": 125,
+            "prompt_tokens_details": {"cached_tokens": 70, "audio_tokens": 10},
+            "completion_tokens_details": {"reasoning_tokens": 12, "audio_tokens": 4},
+            "cache_creation": {"ephemeral_5m_input_tokens": 50, "ephemeral_1h_input_tokens": 30},
+            "context_tokens": 125,
+        }
+    ]
+
+
+def test_final_usage_corrections_can_lower_or_zero_counts(executed):
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": "done"}),
+                _usage_line(
+                    100,
+                    20,
+                    prompt_tokens_details = {"cached_tokens": 60},
+                    completion_tokens_details = {"reasoning_tokens": 12},
+                ),
+                _usage_line(
+                    80,
+                    0,
+                    prompt_tokens_details = {"cached_tokens": 0},
+                    completion_tokens_details = {"reasoning_tokens": 0},
+                ),
+                _sse(finish = "stop"),
+                _DONE,
+            ]
+        ]
+    )
+
+    assert _usage_payloads(_run(transport)) == [
+        {
+            "prompt_tokens": 80,
+            "completion_tokens": 0,
+            "total_tokens": 80,
+            "prompt_tokens_details": {"cached_tokens": 0},
+            "completion_tokens_details": {"reasoning_tokens": 0},
+            "context_tokens": 80,
+        }
+    ]
+
+
+@pytest.mark.parametrize("ending", ["cancel", "error_event", "exception"])
+def test_interrupted_usage_is_not_counted_repeatedly(executed, ending):
+    class InterruptedTransport(FakeTransport):
+        def stream(self, *, cancel_event, **kwargs):
+            async def generate():
+                yield _sse({"content": "partial"})
+                yield _usage_line(100, 2)
+                yield _usage_line(100, 5)
+                if ending == "cancel":
+                    cancel_event.set()
+                elif ending == "error_event":
+                    yield 'data: {"error":{"message":"provider stopped"}}'
+                else:
+                    raise RuntimeError("provider stopped")
+
+            return generate()
+
+    transport = InterruptedTransport([])
+    if ending == "exception":
+        with pytest.raises(RuntimeError, match = "provider stopped"):
+            _run(transport)
+    else:
+        lines = _run(transport)
+        assert _usage_payloads(lines) == [
+            {
+                "prompt_tokens": 100,
+                "completion_tokens": 5,
+                "total_tokens": 105,
+                "context_tokens": 105,
+            }
+        ]
+        if ending == "error_event":
+            assert any('"error"' in line for line in lines)
+    assert executed == []
+
+
+@pytest.mark.parametrize(
+    "last_usage",
+    [{"total_tokens": 300}, {"completion_tokens": 50, "total_tokens": 300}],
+    ids = ["total_only", "total_above_its_parts"],
+)
+def test_a_turn_whose_total_exceeds_its_parts_prices_the_context_from_it(executed, last_usage):
+    transport = FakeTransport(
+        [
+            [_WEB_SEARCH_CALL, _sse(finish = "tool_calls"), _usage_line(100, 5), _DONE],
+            [
+                _sse({"content": "done"}),
+                _sse(finish = "stop"),
+                "data: " + json.dumps({"choices": [], "usage": last_usage}),
+                _DONE,
+            ],
+        ]
+    )
+    usages = _usage_payloads(_run(transport))
+
+    assert len(usages) == 1
+    assert usages[0]["total_tokens"] == 405
+    assert usages[0]["context_tokens"] == 300
 
 
 def test_a_repeated_identical_call_does_not_re_execute(executed):
@@ -1046,6 +1439,145 @@ def test_a_repeated_identical_call_does_not_re_execute(executed):
     _run(transport)
 
     assert [c["name"] for c in executed] == ["web_search"]
+
+
+def _self_hosted_transport(
+    monkeypatch,
+    message_fitter = None,
+    *,
+    replies = None,
+    **kwargs,
+):
+    def turn(call_id):
+        call = {
+            "index": 0,
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "web_search", "arguments": '{"query":"x"}'},
+        }
+        return [{"delta": {"tool_calls": [call]}}, {"delta": {}, "finish_reason": "tool_calls"}]
+
+    if replies is None:
+        replies = [
+            turn("c1"),
+            turn("c2"),
+            [{"delta": {"content": "answer"}, "finish_reason": "stop"}],
+        ]
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content.decode("utf-8")))
+        chunks = replies.pop(0) if replies else [{"delta": {}, "finish_reason": "stop"}]
+        sse = "".join(f"data: {json.dumps({'choices': [{'index': 0, **c}]})}\n\n" for c in chunks)
+        return httpx.Response(
+            200,
+            content = (sse + "data: [DONE]\n\n").encode(),
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    monkeypatch.setattr(
+        ep_mod, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    )
+    client = ExternalProviderClient(
+        provider_type = "llama_cpp", base_url = "http://self-hosted.example/v1", api_key = ""
+    )
+    transport = OAICompatTransport(
+        client, model = "local-model", max_tokens = 64, message_fitter = message_fitter, **kwargs
+    )
+    return transport, bodies
+
+
+@pytest.mark.parametrize("reasoning_field", [None, "reasoning_content", "reasoning"])
+def test_resumed_answer_heals_calls_and_the_followup_still_skips_thoughts(
+    executed, monkeypatch, reasoning_field
+):
+    execute = loop_mod.execute_tool
+    monkeypatch.setattr(loop_mod, "execute_tool", lambda *a, **kw: "<think> " + execute(*a, **kw))
+    probed = []
+
+    def call(query):
+        body = {"name": "web_search", "arguments": {"query": query}}
+        return f"<tool_call>\n{json.dumps(body)}\n</tool_call>"
+
+    def thought_closers_for(body):
+        messages = body["messages"]
+        probed.append(messages)
+        return ("</think>",) if messages[-1]["role"] == "tool" else ()
+
+    if reasoning_field is None:
+        second = [
+            {
+                "delta": {"content": call("draft") + "</think>" + call("second")},
+                "finish_reason": "stop",
+            }
+        ]
+    else:
+        second = [
+            {"delta": {reasoning_field: ""}},
+            {"delta": {"content": call("second")}, "finish_reason": "stop"},
+        ]
+    replies = [
+        [{"delta": {"content": call("first")}, "finish_reason": "stop"}],
+        second,
+        [{"delta": {"content": "</think>Done."}, "finish_reason": "stop"}],
+    ]
+    transport, bodies = _self_hosted_transport(
+        monkeypatch,
+        replies = replies,
+        continue_final_message = True,
+        thought_closers_for = thought_closers_for,
+    )
+    _run(
+        transport,
+        messages = [
+            {"role": "user", "content": "Find both."},
+            {"role": "assistant", "content": "I will search."},
+        ],
+        continue_final_message = True,
+    )
+
+    assert bodies[0]["continue_final_message"] is True
+    assert bodies[0]["add_generation_prompt"] is False
+    assert [c["arguments"]["query"] for c in executed] == ["first", "second"]
+    assert len(bodies) == 3 and all("add_generation_prompt" not in body for body in bodies[1:])
+    assert probed == [body["messages"] for body in bodies[1:]]
+    assert all("< think>" in messages[-1]["content"] for messages in probed)
+
+
+def _duplicate_note(body) -> str:
+    return "\n".join(
+        str(m["content"]) for m in body["messages"] if "was not executed" in str(m["content"])
+    )
+
+
+def test_a_duplicate_note_does_not_point_above_once_the_fit_drops_that_result(
+    executed, monkeypatch
+):
+    async def fitter(messages, tools = None):
+        if not any("was not executed" in str(m.get("content")) for m in messages):
+            return messages, 64, None
+        first = next(i for i, m in enumerate(messages) if m.get("tool_calls"))
+        return messages[:first] + messages[first + 2 :], 64, None
+
+    transport, bodies = _self_hosted_transport(monkeypatch, fitter)
+    _run(transport)
+
+    assert [c["arguments"]["query"] for c in executed] == ["x"]
+    note = _duplicate_note(bodies[-1])
+    assert "already completed successfully" in note
+    assert "result above" not in note
+    assert "dropped to save space" in note
+
+
+def test_a_duplicate_note_is_unchanged_while_its_result_is_still_sent(executed, monkeypatch):
+    transport, bodies = _self_hosted_transport(monkeypatch)
+    _run(transport)
+
+    assert [c["arguments"]["query"] for c in executed] == ["x"]
+    assert any(
+        m["role"] == "tool" and m["content"] == "RESULT<web_search>" for m in bodies[-1]["messages"]
+    )
+    assert "so its result above still holds. Do not repeat" in _duplicate_note(bodies[-1])
 
 
 def test_a_stalled_model_is_nudged_to_act(executed):
@@ -1074,9 +1606,97 @@ def test_a_stalled_model_is_nudged_to_act(executed):
     _run(transport, nudge_tool_calls = True)
 
     assert [c["name"] for c in executed] == ["web_search"]
-    # The nudge is a user turn appended after the stall.
     second = transport.requests[1]["messages"]
-    assert second[-1]["role"] == "user"
+    assert [message["role"] for message in second] == ["user", "assistant", "user"]
+    assert second[0]["content"] == "hi"
+    assert second[1]["content"] == "I'll search for that now."
+
+
+def test_a_stall_after_a_tool_is_replayed_too(executed):
+    stall = "Let me check the second page."
+    transport = FakeTransport(
+        [
+            _shared_setup_1().turns[0],
+            [_sse({"content": stall}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "answer"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, tools = [PY], nudge_tool_calls = True)
+
+    last = transport.requests[-1]["messages"]
+    assert [message["role"] for message in last] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+    ]
+    assert last[3]["content"] == stall
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Got it. I'll remember that from now on.",
+        "Done. I'll keep that in mind for the next session.",
+        "The file is saved. Next time I'll run the tools first.",
+        "Fixed. Now I have both files in sync.",
+    ],
+)
+def test_a_finished_reply_with_a_promise_is_not_answered_again(executed, reply):
+    transport = FakeTransport(
+        [
+            [_sse({"content": reply}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "SECOND ANSWER"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport, nudge_tool_calls = True)
+
+    assert _visible_text(lines) == reply
+    assert len(transport.requests) == 1
+
+
+def _todos(*statuses):
+    return {"todos": [{"step": "fix", "status": status} for status in statuses]}
+
+
+@pytest.mark.parametrize(
+    "reply, tool, result, requests",
+    [
+        ("Fixed the loop in app.py, all tests pass.", "edit_file", "Edited notes.md", 2),
+        ("The job is done.", "update_todos", task_list.execute(_todos("completed")), 2),
+        # Still unfinished, so the thought-only turn is asked for its answer.
+        ("a.py is fixed.", "update_todos", task_list.execute(_todos("completed", "pending")), 3),
+        ("", "edit_file", "Edited notes.md", 3),
+        ("I'll fix the loop now.", "edit_file", "Edited app.py", 3),
+        ("Fixing the loop in app.py now.", "edit_file", "Edited app.py", 3),
+        ("Two changes are needed:", "edit_file", "Edited app.py", 3),
+        ("Fixed the loop in app.py.", "edit_file", "Error: no match", 3),
+        ("The page lists three results.", "browser_click", "Clicked", 3),
+        ("The parser fails on empty input.", "web_search", "Results", 3),
+    ],
+)
+def test_a_thought_after_reply_and_record_is_not_nudged(
+    executed, monkeypatch, reply, tool, result, requests
+):
+    monkeypatch.setattr(loop_mod, "execute_tool", lambda *a, **k: result)
+    call = {"index": 0, "id": "c1", "function": {"name": tool, "arguments": "{}"}}
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": reply}),
+                _sse({"tool_calls": [call]}),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            [_sse({"reasoning_content": "Nothing to add."}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "ANSWER"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport, tools = [_tool(tool)], nudge_tool_calls = True)
+
+    assert len(transport.requests) == requests
+    assert ("ANSWER" in _visible_text(lines)) is (requests == 3)
 
 
 def test_a_stalled_model_is_not_nudged_by_default(executed, monkeypatch):
@@ -1114,8 +1734,7 @@ def test_an_explicit_false_beats_a_process_default_of_on(executed, monkeypatch):
 
 
 def test_an_omitted_flag_still_follows_a_process_default_of_on(executed, monkeypatch):
-    """The contract the explicit false works around: if omission ever stops
-    following the process default, this fails and the false can be reconsidered."""
+    """Omission still follows the process default; if not, reconsider the explicit false."""
     monkeypatch.setattr(passthrough_healing, "_NUDGE_DEFAULT", True)
     transport = FakeTransport(
         [
@@ -1193,7 +1812,6 @@ def test_the_loop_terminates_against_an_endlessly_calling_model(executed):
     transport = Endless()
     _run(transport, max_calls = 3)
 
-    # Budget spent, catalog withdrawn, then one final no-tools pass.
     assert len(executed) == 3
     assert transport.turns <= 5
 
@@ -1273,12 +1891,7 @@ def test_conversation_roles_stay_alternating_for_a_strict_server(executed):
 
 
 def test_gemini_thought_signature_is_replayed_on_the_assistant_turn(executed):
-    """Gemini 3 rejects a replayed functionCall without its thoughtSignature.
-
-    The native translator stows the part-level signature on the tool_call delta
-    as extra_content.google.thought_signature, so the accumulator has to carry
-    it onto the assistant message or the first post-tool turn is refused.
-    """
+    """Gemini 3 rejects a replayed functionCall lacking its thoughtSignature; keep it in the accumulator."""
     transport = FakeTransport(
         [
             [
@@ -1396,9 +2009,7 @@ def _call_delta(index, call_id, name, arguments):
 
 
 def test_a_decoded_object_arguments_delta_reaches_the_tool(executed):
-    """A string-only accumulator ran the tool with ``{}``, and the backend's authoritative
-    tool_start then overwrote the payload the frontend had recovered, so both ends are pinned.
-    """
+    """Object-valued argument deltas must reach the tool; a string-only accumulator ran it with {}."""
     transport = FakeTransport(
         [
             [
@@ -1419,11 +2030,7 @@ def test_a_decoded_object_arguments_delta_reaches_the_tool(executed):
 
 
 def test_a_decoded_object_lands_where_its_string_spelling_would():
-    """Serializing puts the object on the path the accumulator already has for text, so the
-    object-boundary fork and the id that holds a snapshot to its own call read it the same
-    either way. Pinned as a pair: the one way this helper can mislead is by giving the two
-    dialects different answers.
-    """
+    """A decoded object must land where its string spelling would, or the dialects disagree."""
     streams = [
         (
             "one payload",
@@ -1467,13 +2074,7 @@ def test_a_decoded_object_lands_where_its_string_spelling_would():
 
 
 def test_budget_exhausted_parallel_call_is_replayed_with_its_call(executed):
-    """A tool result is only legal next to the call it answers.
-
-    With one slot left and two parallel calls the second is refused, but its
-    role="tool" note still goes back to the provider. Without the matching entry
-    in the assistant message that note is an orphan, and OpenAI, Anthropic and
-    Gemini all reject the follow-up rather than answering.
-    """
+    """A refused parallel call's role=tool result needs its tool_calls entry, or providers reject it."""
     transport = FakeTransport(
         [
             [
@@ -1505,8 +2106,7 @@ def test_budget_exhausted_parallel_call_is_replayed_with_its_call(executed):
     result_ids = {message["tool_call_id"] for message in replayed if message.get("role") == "tool"}
     assert result_ids == {"call_a", "call_b"}
     assert not result_ids - called_ids
-    # The refused call is replayed in OpenAI shape only: the parsed arguments
-    # dict the loop keeps for itself must not reach the provider.
+    # Refused calls replay in OpenAI shape only; the parsed arguments dict stays in the loop.
     exhausted = [
         call
         for message in replayed
@@ -1566,12 +2166,7 @@ def test_budget_exhausted_call_replays_arguments_a_provider_will_parse(executed,
 
 
 def test_unlimited_budget_runs_past_the_old_fixed_turn_cap(executed):
-    """ "Max" means max: the sentinel used to fall back to 25 provider turns.
-
-    Both local loops run an unlimited request for as many turns as the model
-    asks for, and the fruitless-turn guard already ends a run that executes
-    nothing, so a productive run must not stop short of its own answer.
-    """
+    """Unlimited means unlimited: the fruitless-turn guard already ends runs that execute nothing."""
     turns = [
         [
             _sse(
@@ -1591,13 +2186,7 @@ def test_unlimited_budget_runs_past_the_old_fixed_turn_cap(executed):
 
 
 def test_a_skipped_duplicate_closes_the_card_the_provider_already_painted(executed):
-    """The loop relays the provider's tool_calls delta, so the client paints a
-    card for every call. A repeat is answered with a nudge and never executed,
-    which used to leave that card running for the rest of the answer.
-
-    The event has to carry the id the provider streamed: a repeated call is
-    exactly the one the loop renames to keep the replayed history unambiguous.
-    """
+    """A skipped duplicate must still emit its provider id, so the client can close its card."""
     repeat = [
         _sse({"tool_calls": [_call_delta(0, "call_a", "web_search", '{"query":"a"}')]}),
         _sse(finish = "tool_calls"),
@@ -1618,24 +2207,13 @@ def test_a_skipped_duplicate_closes_the_card_the_provider_already_painted(execut
     assert len(ends) == 2
     assert [end["tool_call_id"] for end in ends] == ["call_a", "call_a"]
     assert ends[1]["result"].startswith("Unsloth did not run this call")
-    # Opened as well as closed. The client retires a card id when it closes it,
-    # so a second tool_end on the same id resolves to no card and the adapter
-    # drops it -- the skip would be invisible again. Announcing it first draws
-    # the card the second event closes, and keeps the loop's invariant that
-    # every tool_end has a matching tool_start.
+    # Announce the card first: a second tool_end on a retired id is dropped by the client.
     starts = _events(lines, "tool_start")
     assert [start["tool_call_id"] for start in starts] == ["call_a", "call_a"]
 
 
 def test_a_second_call_at_one_index_keeps_its_own_argument_fragments(executed):
-    """Two tool rounds in one response, both streamed at index 0.
-
-    Providers restart ``delta.tool_calls[].index`` at 0 for every round while
-    giving each call its own id, and the continuation fragments carrying the
-    rest of the arguments are sent bare. Routing those by index alone appended
-    round two's tail to round one, producing an unparseable blob and running
-    both tools on the wrong arguments.
-    """
+    """Providers restart tool_calls index each round; route fragments by call id, not index."""
     transport = FakeTransport(
         [
             [
@@ -1656,14 +2234,7 @@ def test_a_second_call_at_one_index_keeps_its_own_argument_fragments(executed):
 
 
 def test_a_fragment_naming_its_call_goes_back_to_that_call(executed):
-    """Two calls at index 0 with the id repeated on every argument fragment.
-
-    The latest-index mapping only exists to place fragments that carry no id, so
-    a fragment that names the call the index opened first has to go back to it
-    rather than fork a third slot. Forking left that call with truncated JSON,
-    which reaches the tool as ``_raw``, and dropped the fragment for having no
-    function name.
-    """
+    """A fragment naming its call must return to that call, not fork a third slot with truncated JSON."""
     transport = FakeTransport(
         [
             [
@@ -1693,9 +2264,6 @@ def test_a_fragment_naming_its_call_goes_back_to_that_call(executed):
     _run(transport)
 
     assert [call["arguments"] for call in executed] == [{"query": "first"}, {"query": "second"}]
-
-
-# ── MCP images ────────────────────────────────────────────────────
 
 
 def _mcp_image_transport() -> FakeTransport:
@@ -1849,3 +2417,212 @@ def test_a_trailing_image_turn_takes_the_notice_as_a_text_part():
             ],
         }
     ]
+
+
+def test_mcp_match_follows_user_and_stays_callable_without_changing_prefix(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+    from core.inference.tools import build_synthetic_search_exchange
+
+    search = _tool("mcp_tool_search")
+    ping = _tool("mcp__srv1__ping")
+    name = ping["function"]["name"]
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: ping} if name in names else {}
+    )
+    exchange = build_synthetic_search_exchange(
+        tool_name = "mcp_tool_search",
+        call_prefix = "mcp_auto_",
+        status_label = "Finding MCP tools",
+        query = "ping",
+        text = json.dumps(ping),
+        sources = None,
+    )
+    exchange["names"] = [name]
+    call = json.dumps({"name": name, "arguments": {"query": "ping"}})
+    transport = FakeTransport(
+        [
+            [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    transport.grammar_tools = None
+    messages = [{"role": "user", "content": "ping"}]
+    lines = _run(transport, messages = messages, tools = [search], mcp_match_exchange = exchange)
+    assert transport.grammar_tools == [search, ping]
+    assert transport.requests[0]["messages"] == messages + exchange["messages"]
+    assert [request["tools"] for request in transport.requests] == [[search], [search]]
+    assert [c["name"] for c in executed] == [name]
+    assert _events(lines, "tool_start")[0]["tool_name"] == "mcp_tool_search"
+
+
+def test_an_mcp_search_that_finds_nothing_new_declares_the_found_tools(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    search = _tool("mcp_tool_search")
+    ping, pong = _tool("mcp__srv1__ping"), _tool("mcp__srv1__pong")
+    specs = {tool["function"]["name"]: tool for tool in (ping, pong)}
+    found = iter([[ping], [pong], [ping]])
+    monkeypatch.setattr(controller_mod, "_mcp_tool_search_specs", lambda result: next(found))
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {n: specs[n] for n in names if n in specs}
+    )
+
+    def ask(query):
+        call = json.dumps({"name": "mcp_tool_search", "arguments": {"query": query}})
+        return [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE]
+
+    done = [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]
+    transport = FakeTransport([ask("ping"), ask("pong"), ask("send a ping"), done])
+    exchange = {"names": ["mcp__srv1__ping"]}
+    _run(transport, tools = [search], mcp_match_exchange = exchange)
+    assert [r["tools"] for r in transport.requests] == [[search]] * 3 + [[search, ping, pong]]
+
+
+def test_a_held_mcp_call_whose_text_was_lost_runs_once_the_tool_is_declared(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    name = "mcp__srv1__tag"
+    search, tag = _tool("mcp_tool_search"), _tool(name)
+    tag["function"]["parameters"] = {
+        "type": "object",
+        "properties": {"version": {"type": "string"}},
+    }
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: tag} if names else {}
+    )
+
+    def call(version):
+        function = {"name": name, "arguments": json.dumps({"version": version})}
+        delta = {"tool_calls": [{"index": 0, "id": "c", "function": function}]}
+        return [_sse(delta), _sse(finish = "tool_calls"), _DONE]
+
+    done = [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]
+    # A repeat before it counts as a fruitless round, and two of those end the reply.
+    transport = FakeTransport([call("3.9"), call("3.9"), call(3.1), call("3.10"), done])
+    _run(transport, tools = [search], mcp_match_exchange = {"names": [name]})
+    assert [r["tools"] for r in transport.requests] == [[search]] * 3 + [[search, tag]] * 2
+    assert "make the same call again" in json.dumps(transport.requests[3]["messages"])
+    assert [c["arguments"] for c in executed] == [{"version": "3.9"}, {"version": "3.10"}]
+
+
+@pytest.mark.parametrize(
+    "tool_choice, costs_thinking, knowledge_base, injected",
+    [
+        ({"type": "function", "function": {"name": "web_search"}}, False, False, False),
+        ("none", False, False, False),
+        (None, True, False, False),
+        (None, True, True, True),
+    ],
+)
+def test_mcp_match_stays_out_where_it_does_not_help(
+    monkeypatch, executed, tool_choice, costs_thinking, knowledge_base, injected
+):
+    found = {"events": [], "messages": [{"role": "tool", "content": "passage"}]}
+    monkeypatch.setattr(
+        loop_mod, "build_rag_autoinject", lambda *a, **k: found if knowledge_base else None
+    )
+    match = {"role": "tool", "content": "matches"}
+    transport = FakeTransport([[_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]])
+    exchange = {"events": [], "messages": [match], "costs_thinking": costs_thinking}
+    _run(transport, tool_choice = tool_choice, mcp_match_exchange = exchange)
+    assert (match in transport.requests[0]["messages"]) is injected
+
+
+def test_deferred_mcp_schema_reaches_external_transports(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    search = _tool("mcp_tool_search")
+    ping = _tool("mcp__srv1__ping")
+    monkeypatch.setattr(controller_mod, "_mcp_tool_search_specs", lambda args: [ping])
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: ping for name in names}
+    )
+    transport = FakeTransport(
+        [
+            [
+                _sse(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "search",
+                                "function": {
+                                    "name": "mcp_tool_search",
+                                    "arguments": '{"query":"ping"}',
+                                },
+                            }
+                        ]
+                    }
+                ),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            [_sse({"content": "ready"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, tools = [search])
+    assert transport.requests[1]["tools"] == [search, ping]
+
+
+@pytest.mark.parametrize("arguments", [{}, {"query": "ping"}])
+def test_a_searched_mcp_tool_called_as_text_is_healed(monkeypatch, executed, arguments):
+    from core.inference import tool_loop_controller as controller_mod
+
+    search = _tool("mcp_tool_search")
+    ping = _tool("mcp__srv1__ping")
+    monkeypatch.setattr(controller_mod, "_mcp_tool_search_specs", lambda args: [ping])
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: ping for name in names}
+    )
+    search_call = {
+        "index": 0,
+        "id": "search",
+        "function": {"name": "mcp_tool_search", "arguments": '{"query":"ping"}'},
+    }
+    call = json.dumps({"name": "mcp__srv1__ping", "arguments": arguments})
+    transport = FakeTransport(
+        [
+            [_sse({"tool_calls": [search_call]}), _sse(finish = "tool_calls"), _DONE],
+            [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, tools = [search])
+    expected = [("mcp_tool_search", {"query": "ping"})]
+    if arguments:
+        expected.append(("mcp__srv1__ping", arguments))
+    assert [(c["name"], c["arguments"]) for c in executed] == expected
+
+
+def test_each_python_call_runs_with_the_analysis_its_own_classification_made(executed, monkeypatch):
+    """Auto mode screens the code once: each run gets the handoff its own approval check used."""
+    from core.inference import tools as tools_mod
+
+    classified: list = []
+
+    def _is_high_risk(name, arguments):
+        classified.append((arguments.get("code"), tools_mod._python_call_analyses.get()))
+        return False
+
+    monkeypatch.setattr(loop_mod, "is_high_risk_tool_call", _is_high_risk)
+    calls = [
+        {
+            "index": i,
+            "id": f"c{i}",
+            "function": {"name": "python", "arguments": json.dumps({"code": f"print({i})"})},
+        }
+        for i in range(2)
+    ]
+    transport = FakeTransport(
+        [
+            [_sse({"tool_calls": calls}), _sse(finish = "tool_calls"), _DONE],
+            [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, tools = [PY], permission_mode = "auto", confirm_calls = True)
+
+    assert [call["arguments"]["code"] for call in executed] == ["print(0)", "print(1)"]
+    handed = [call["python_analyses"] for call in executed]
+    assert all(isinstance(a, tools_mod.PythonCallAnalyses) for a in handed)
+    assert handed[0] is not handed[1]
+    assert [a for _code, a in classified] == handed

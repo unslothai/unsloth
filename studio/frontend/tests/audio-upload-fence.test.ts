@@ -3,9 +3,9 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as paddedReply from "../src/lib/padded-reply.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-// A peer tab has written the fence and published the next account's token.
 const sent: string[] = [];
 class FakeXhr {
   upload = { onprogress: null as unknown };
@@ -43,6 +43,7 @@ const { uploadAudioInput } = loadWithStubs<{
   },
   "@/lib/account-transition": { accountTransitionPending: () => true },
   "@/lib/api-base": { apiUrl: (path: string) => path },
+  "@/lib/padded-reply": paddedReply,
   "@/lib/format-fastapi-error": {
     formatApiErrorBody: () => null,
     readFastApiError: async () => "error",

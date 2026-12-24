@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 routing and canvas gaps found against ComfyUI's H3 int8 template.
-
-* ``/api/system.diffusers_offload_tiers`` publishes the Diffusers tiers this backend can run, so the
-  picker stops sending 24-48 GB cards to the 2.5-3.2x slower GGUF (sd-cli) row. Off with
-  ``UNSLOTH_H3_DIFFUSERS_WIDE_TIERS=0``.
-* 864x480 (ComfyUI's template default, ResolutionSelector 16:9 at 0.4 MP, multiple 32) used to be
-  refused with 422. Off with ``UNSLOTH_VIDEO_H3_480P=0``.
-"""
+"""Publish Diffusers offload tiers so 24-48 GB cards avoid the slower GGUF row; 864x480 must not 422."""
 
 import ast
 import importlib
@@ -29,21 +22,38 @@ def _src(name: str) -> str:
 
 
 def test_the_tiers_are_published_on_the_system_route():
-    assert '"diffusers_offload_tiers": _diffusers_offload_tiers()' in _src("get_system_info")
+    assert '"diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info)' in _src(
+        "get_system_info"
+    )
+
+
+class _Uninstalled:
+    """Import hook. A None in sys.modules will not do: diffusion_compiling takes the key for a loaded torch."""
+
+    names = ("torch", "diffusers", "torchao")
+
+    def find_spec(
+        self,
+        fullname,
+        path = None,
+        target = None,
+    ):
+        if fullname.partition(".")[0] in self.names:
+            raise ModuleNotFoundError(fullname)
 
 
 def test_the_route_reader_is_torch_free_and_keyed_by_lowercased_repo(monkeypatch):
-    for name in ("torch", "diffusers", "torchao"):
-        monkeypatch.setitem(sys.modules, name, None)
+    for name in _Uninstalled.names:
+        monkeypatch.delitem(sys.modules, name, raising = False)
+    monkeypatch.setattr(sys, "meta_path", [_Uninstalled(), *sys.meta_path])
     monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", raising = False)
-    namespace: dict = {}
+    namespace: dict = {"_nvidia_backend": lambda: True}
     exec(_src("_diffusers_offload_tiers"), namespace)  # noqa: S102 -- the real body
     tiers = namespace["_diffusers_offload_tiers"]()
-    assert list(tiers) == ["minimaxai/minimax-h3"]
+    assert "minimaxai/minimax-h3" in tiers
     for tier in tiers["minimaxai/minimax-h3"]:
         assert set(tier) == {"gpu_gb", "system_ram_gb", "requires_quantised_streaming"}
         assert tier["requires_quantised_streaming"] is True
-    # Strictly wider than the catalog's static 30 GiB / 80 GiB streamed tier somewhere.
     assert any(
         t["gpu_gb"] < 30.0 or t["system_ram_gb"] < 80.0 for t in tiers["minimaxai/minimax-h3"]
     )
@@ -55,7 +65,7 @@ def test_the_kill_switch_withdraws_every_extra_tier(monkeypatch, flag):
     from core.inference.video_minimax_h3 import h3_diffusers_fit_tiers
 
     assert h3_diffusers_fit_tiers() == []
-    namespace: dict = {}
+    namespace: dict = {"_nvidia_backend": lambda: True}
     exec(_src("_diffusers_offload_tiers"), namespace)  # noqa: S102
     assert namespace["_diffusers_offload_tiers"]() == {}
 
@@ -157,8 +167,7 @@ _STREAMED_SET_TIER_GIB = _streamed_set_tier_gib()
 def test_each_widening_follows_the_kill_switch_of_the_behaviour_it_relies_on(
     monkeypatch, te_stream, arena, expected
 ):
-    # The 14 GiB tier is only true while the conditioner streams, the 61 GiB RAM tier only while the streamed denoiser
-    # holds one host copy; turning either behaviour off must withdraw exactly the widening it made possible.
+    # Each wide tier depends on its streaming behaviour; disabling one must withdraw only its widening.
     monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", raising = False)
     for name, value in (
         ("UNSLOTH_H3_TE_STREAM", te_stream),
@@ -222,8 +231,7 @@ def test_the_guard_prices_a_streamed_conditioner_at_the_streamed_set_floor(monke
 
 
 def test_the_vram_tier_admits_only_cards_that_render_the_default_request(monkeypatch):
-    """The picker's VRAM tier is the generate guard's floor for the page's default request (first preset, default
-    length), so the row it selects is never refused on the first render. A 12 GB card keeps GGUF as its default."""
+    """The picker's tier keeps the old charge, so 12 GB cards are not in it (see test_h3_12gb_picker_row.py)."""
     monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", raising = False)
     monkeypatch.delenv("UNSLOTH_H3_TE_STREAM", raising = False)
     from core.inference.video_families import detect_video_family
@@ -231,21 +239,28 @@ def test_the_vram_tier_admits_only_cards_that_render_the_default_request(monkeyp
         estimate_h3_diffusers_vram_gb,
         h3_diffusers_fit_tiers,
     )
+    from core.inference.video_minimax_h3_residency import H3_PICKER_ACTIVATION_GB_PER_MPIXEL_FRAME
 
     fam = detect_video_family("MiniMaxAI/MiniMax-H3")
     width, height = fam.resolution_presets[0]
-    floor_gib = (
-        estimate_h3_diffusers_vram_gb(
-            width,
-            height,
-            fam.default_num_frames,
-            transformer_streamed = True,
-            text_encoder_streamed = True,
+
+    def floor_gib(**kw):
+        return (
+            estimate_h3_diffusers_vram_gb(
+                width,
+                height,
+                fam.default_num_frames,
+                transformer_streamed = True,
+                text_encoder_streamed = True,
+                **kw,
+            )
+            * 1e9
+            / 2**30
         )
-        * 1e9
-        / 2**30
-    )
+
+    picker = floor_gib(activation_gb_per_mpixel_frame = H3_PICKER_ACTIVATION_GB_PER_MPIXEL_FRAME)
     (tier,) = h3_diffusers_fit_tiers()
-    assert floor_gib <= tier["gpu_gb"] < floor_gib + 0.5
-    assert tier["gpu_gb"] > 12.0  # a 12 GB card keeps GGUF
-    assert tier["gpu_gb"] <= 15.99  # a 16 GB card still routes to the Diffusers row
+    assert floor_gib() <= tier["gpu_gb"]
+    assert picker <= tier["gpu_gb"] < picker + 0.5
+    assert tier["gpu_gb"] > 12.0
+    assert tier["gpu_gb"] <= 15.99

@@ -11,7 +11,10 @@ from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import expect, sync_playwright
 
+from _playwright_robust import follow_os_reduced_motion
+
 from playwright_image_model_footprint import BASE_URL, REPO_ID, _api_payload, _json, klein_row
+from playwright_image_download_cancel_retry import _confirm_download
 
 # A refusal (value "off", status "fell_back"): the only shape the echoing stub cannot produce.
 DECLINE = os.environ.get("PW_DECLINE", "0") == "1"
@@ -56,9 +59,8 @@ def main():
                 base_repo = "black-forest-labs/FLUX.2-klein-4B",
                 family = "flux.2-klein",
                 model_kind = "gguf",
-                # The real status echoes the loaded checkpoint file. Reapply reloads the page's last pick
-                # only while it still matches what status reports (engine-choice.ts reapplyTarget, #14232),
-                # so without it nothing reloads.
+                # Status echoes the loaded checkpoint; reapplyTarget (engine-choice.ts, 14232)
+                # reloads the last pick only while it matches status.
                 gguf_filename = loads[-1].get("gguf_filename"),
                 dtype = "bfloat16",
                 text_encoder_quant = value,
@@ -87,6 +89,7 @@ def main():
         context = browser.new_context(
             viewport = {"width": 1440, "height": 1000}, reduced_motion = "reduce"
         )
+        follow_os_reduced_motion(context)
         context.add_init_script(
             "localStorage.setItem('unsloth_auth_token', 'rendered-ui-test');"
             "localStorage.setItem('unsloth_download_transport', 'http');"
@@ -208,8 +211,10 @@ def main():
         gguf = page.get_by_text("GGUF", exact = True)
         if gguf.count() == 1:
             gguf.click()
+        page.locator("button[data-model-picker-option]").filter(has_text = "Q4_K_M").click()
+        # A load pick with companions asks before downloading (#23554).
         with page.expect_request(lambda request: urlparse(request.url).path == "/api/hub/download"):
-            page.locator("button[data-model-picker-option]").filter(has_text = "Q4_K_M").click()
+            _confirm_download(page)
         assert plans and all(plan.get("text_encoder_quant") == "fp8" for plan in plans), plans
         assert not loads
         choose("INT8")
@@ -253,8 +258,9 @@ def main():
         gguf = page.get_by_text("GGUF", exact = True)
         if gguf.count() == 1:
             gguf.click()
+        page.locator("button[data-model-picker-option]").filter(has_text = "Q4_K_M").click()
         with page.expect_request(lambda request: urlparse(request.url).path == "/api/hub/download"):
-            page.locator("button[data-model-picker-option]").filter(has_text = "Q4_K_M").click()
+            _confirm_download(page)
         choose("FP8 (storage)")
         hold_status = True
         with page.expect_request(

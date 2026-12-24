@@ -12,6 +12,7 @@ from typing import Optional
 
 from fastapi import HTTPException
 from loggers import get_logger
+from utils.scan_memo import in_scan_memo
 
 from hub.utils import companion_assets, download_registry
 from hub.utils.gguf import gguf_variant_key
@@ -163,6 +164,62 @@ def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
     return _impl(repo_id, variant)
 
 
+def _delete_with(
+    repo_id: str, blockers: list[str], scans, by_id: dict[str, list], target_ids: list[str]
+) -> list[dict]:
+    """The installed copies that must go with *repo_id*: its dependents and theirs, most dependent first."""
+    # One delete removes one copy, and the models can keep using another, mirrors included.
+    seen = {name.strip().lower() for name in target_ids}
+    names = {name.strip().lower() for name in companion_assets._with_mirrors([repo_id])}
+    names -= {name.strip().lower() for name in blockers}
+    if sum(len(by_id.get(name, [])) for name in names | seen) != 1 or not seen & by_id.keys():
+        return []
+    order: list[str] = []
+
+    def visit(name: str) -> None:
+        key = name.strip().lower()
+        if key in seen:
+            return
+        seen.add(key)
+        if companion_assets.is_companion_base(name):
+            for holder in companion_dependents(name, scans, ignore_repo_ids = [name, *target_ids]):
+                visit(holder)
+        order.append(key)
+
+    for blocker in blockers:
+        visit(blocker)
+    # A copy in another cache that holds only shared assets blocks nothing, so it stays.
+    chosen = {
+        key: [r for r in by_id.get(key, []) if companion_assets.repo_is_install(r, scans)]
+        or by_id.get(key, [])
+        for key in order
+    }
+
+    def still_blocking() -> set[str]:
+        gone = {id(repo) for copies in chosen.values() for repo in copies}
+        left = [
+            _SingleRepoScan([repo for repo in scan.repos or () if id(repo) not in gone])
+            for scan in scans
+        ]
+        required = companion_assets.required_companion_bases(left, ignore_repo_ids = target_ids)
+        holders = set().union(*(required.get(key, set()) for key in seen))
+        return {name.strip().lower() for name in holders}
+
+    for key in still_blocking() & chosen.keys():
+        chosen[key] = by_id[key]
+    if order and still_blocking():
+        return []
+    return [
+        {
+            "repo_id": str(repo.repo_id),
+            "size_bytes": _repo_blob_bytes(repo),
+            "cache_path": str(Path(repo.repo_path)),
+        }
+        for copies in chosen.values()
+        for repo in copies
+    ]
+
+
 def _delete_impact_blocking(
     repo_id: str,
     variant: Optional[str],
@@ -201,7 +258,9 @@ def _delete_impact_blocking(
         )
 
     # companions become reclaimable only when no runnable checkpoint survives
-    removes_last_checkpoint = not any(_repo_holds_denoiser(repo) for repo in surviving)
+    removes_last_checkpoint = not any(
+        companion_assets.repo_is_install(repo, scans) for repo in surviving
+    )
     if variant:
         for repo_info in repos:
             if _remaining_main_gguf_variants(
@@ -232,8 +291,20 @@ def _delete_impact_blocking(
         # The SAME offerability test orphan_companions_response applies, since this row points at that list: a borrowed chat GGUF repo is a curated companion id but holds a denoiser, so advertising it sent the user to Free up space to remove a row that is never there.
         elif base_key in offerable and any(not _repo_holds_denoiser(r) for r in base_repos):
             freeable.append(entry)
-        # A base only a recorded link names: the orphan endpoint is table-only by design, so advertising it here pointed the user at a Free up space list it will never appear in.
 
+        # A base only a recorded link names: the orphan endpoint is table-only by design, so advertising it here pointed the user at a Free up space list it will never appear in.
+    # Same predicate the destructive path uses: the native Qwen-Image encoder is a named quant inside a chat GGUF repo, so previewing only whole-repo deletes left Delete enabled and the refusal arriving after the user confirmed.
+    # A base listed from its artifact mirror's copy is that copy, not a second model using it.
+    mirror_id = (
+        cache_inventory.artifact_mirror_delete_id(repo_id, cache_path) if variant is None else None
+    )
+    target_ids = [repo_id, mirror_id or repo_id]
+    blocked_by = (
+        companion_dependents(repo_id, scans, ignore_repo_ids = target_ids)
+        if companion_assets.is_companion_base(repo_id)
+        and (variant is None or _variant_is_a_required_companion_asset(repo_id, variant))
+        else []
+    )
     return {
         "repo_id": repo_id,
         "variant": variant,
@@ -241,13 +312,8 @@ def _delete_impact_blocking(
         "cache_path": cache_path,
         "retained_companions": retained,
         "freeable_companions": freeable,
-        # Same predicate the destructive path uses: the native Qwen-Image encoder is a named quant inside a chat GGUF repo, so previewing only whole-repo deletes left Delete enabled and the refusal arriving after the user confirmed.
-        "blocked_by": (
-            companion_dependents(repo_id, scans, ignore_repo_ids = [repo_id])
-            if companion_assets.is_companion_base(repo_id)
-            and (variant is None or _variant_is_a_required_companion_asset(repo_id, variant))
-            else []
-        ),
+        "blocked_by": blocked_by,
+        "delete_with": _delete_with(repo_id, blocked_by, scans, by_id, target_ids),
     }
 
 
@@ -281,9 +347,7 @@ def _folder_delete_impact_blocking(
 
 
 def _shared_folder_extra_bytes(repo_id: str, keys: list[str]) -> int:
-    """Bytes of the files several deleted variants of one folder share and no kept variant lists
-    (a voice embedding beside two quants). Each per-variant preview counts them as still needed by
-    the other, but deleting the variants in turn removes them with the last."""
+    """Bytes shared only by deleted variants of one folder; freed with the last variant deleted."""
     from core.inference.audio_cpp_models import resolve, snapshot_dirs
 
     model = resolve(repo_id, network = False)
@@ -302,7 +366,7 @@ def _shared_folder_extra_bytes(repo_id: str, keys: list[str]) -> int:
     deleting = {key.lower() for key in keys}
     listed: dict[str, int] = {}
     kept: set[str] = set()
-    for candidate in model.variants:
+    for candidate in model.cache_variants:
         files = {f.path for f in candidate.files}
         if candidate.primary and gguf_variant_key(candidate.primary).lower() in deleting:
             for path in files:
@@ -383,10 +447,8 @@ def _orphan_companions_blocking() -> dict:
         if required.get(base_key) or base_key in artifact_ggufs:
             continue
         repos = by_id[base_key]
-        # exclude user-installed copies with denoisers; companion fetches omit transformer/ and orphan rows are per root.
-        # An artifact mirror is judged by its root checkpoints only (an FP8 mirror's checkpoint is installed): a
-        # pipeline load of its id is refused, so with no GGUF left (checked above) transformer/ shards a GGUF speed
-        # load left are no installed checkpoint.
+        # Mirror judged by root checkpoints only (its pipeline load is refused), so with no GGUF
+        # left transformer/ shards from a GGUF speed load are no installed checkpoint
         folders = not cache_inventory._hosts_artifacts(base_key)
         repos = [r for r in repos if not _repo_holds_denoiser(r, folders = folders)]
         if not repos:
@@ -414,6 +476,7 @@ def _orphan_companions_blocking() -> dict:
     }
 
 
+@in_scan_memo
 async def orphan_companions_response() -> dict:
     """Cached companion bases that no installed model needs. Listing only; nothing is deleted."""
     return await asyncio.to_thread(_orphan_companions_blocking)

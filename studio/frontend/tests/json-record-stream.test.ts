@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Covers JSON framing and UTF-8 boundaries without reading the entire export.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -73,7 +71,6 @@ test("truncated JSON fails loudly instead of importing a half-read chat", async 
 });
 
 test("one mangled record is skipped, not treated as the end of the file", async () => {
-  // Balanced framing lets the scanner skip only the damaged record.
   const text = '[{"id":1},{bad},{"id":3}]';
   for (const size of [1, 5, 64, text.length]) {
     const out: unknown[] = [];
@@ -87,13 +84,11 @@ test("one mangled record is skipped, not treated as the end of the file", async 
     assert.deepEqual(malformed, ["{bad}"], `chunk size ${size}`);
   }
 
-  // Same for JSONL, which is where the old importer's leniency was visible.
   const jsonl = ['{"id":1}', "{bad}", '{"id":3}'].join("\n");
   assert.deepEqual(await collect(jsonl, 3), [{ id: 1 }, { id: 3 }]);
 });
 
 test("a row that loses its closing brace does not swallow the rows after it", async () => {
-  // Recover later rows using JSONL boundaries.
   const jsonl = ['{"id":1}', '{"id":2', '{"id":3}', '{"id":4}'].join("\n");
   for (const size of [1, 6, 64, jsonl.length]) {
     const out: unknown[] = [];
@@ -107,13 +102,11 @@ test("a row that loses its closing brace does not swallow the rows after it", as
     assert.deepEqual(malformed, ['{"id":2'], `chunk size ${size}`);
   }
 
-  // Windows line endings frame records the same way.
   const crlf = ['{"id":1}', '{"id":2', '{"id":3}'].join("\r\n");
   assert.deepEqual(await collect(crlf, 5), [{ id: 1 }, { id: 3 }]);
 });
 
 test("a broken first row is recovered even though nothing framed the file yet", async () => {
-  // With no prior record, only unindented objects establish line framing.
   const jsonl = ['{"id":1', '{"id":2}', '{"id":3}'].join("\n");
   const out: unknown[] = [];
   const malformed: string[] = [];
@@ -127,14 +120,12 @@ test("a broken first row is recovered even though nothing framed the file yet", 
 });
 
 test("a multi-line record still frames by nesting, so a pretty-printed file is not shredded", async () => {
-  // Recovery must not fire on input that is merely formatted across lines.
   const pretty = JSON.stringify({ id: 1, nested: { rows: [1, 2, 3] } }, null, 2);
   assert.deepEqual(await collect(pretty, 7), [{ id: 1, nested: { rows: [1, 2, 3] } }]);
   assert.deepEqual(await collect(JSON.stringify(TRICKY, null, 4), 11), TRICKY);
 });
 
 test("a pretty-printed record whose inner lines parse on their own stays one record", async () => {
-  // Parseable inner values must not be mistaken for JSONL records.
   const record = {
     id: "c1",
     tags: ["kept-tag"],
@@ -156,7 +147,6 @@ test("a pretty-printed record whose inner lines parse on their own stays one rec
     assert.deepEqual(malformed, [], `chunk size ${size}`);
   }
 
-  // Damaged rows after such a record are still recovered at end of input.
   const mixed = `${pretty}\n{"id":"after"\n{"id":"tail"}`;
   const after: unknown[] = [];
   const afterBad: string[] = [];
@@ -170,7 +160,6 @@ test("a pretty-printed record whose inner lines parse on their own stays one rec
 });
 
 test("a file that stops inside one record reports it once, not as a pile of fragments", async () => {
-  // Indented inner lines, one of which parses alone, must not become records.
   const truncated = '{\n  "id": 1,\n  "tags": [\n    "kept-tag"\n  ]';
   const malformed: string[] = [];
   const out: unknown[] = [];
@@ -198,7 +187,6 @@ test("byte counts are reported for progress, not decoded character counts", asyn
   assert.ok(bytes > text.length);
 });
 
-/** A File stub that emits fixed-size byte chunks. */
 function chunkedFile(text: string, name: string, chunkBytes: number): File {
   const bytes = Buffer.from(text, "utf-8");
   return {
@@ -238,19 +226,15 @@ test("multi-byte characters split across File reads decode intact, not as replac
 });
 
 test("an array that ends between records fails instead of reporting a complete import", async () => {
-  // An interrupted download stops on a record boundary as often as inside one,
-  // and every chat after the cut is missing either way.
   for (const truncated of ['[{"id":1}', '[{"id":1},', '[{"id":1},\n', "[", '[{"id":1},{"id":2}']) {
     await assert.rejects(collect(truncated, 3), SyntaxError, truncated);
   }
 
-  // The closing bracket is what makes it complete, at every chunk size.
   for (const size of [1, 4, 64]) {
     assert.deepEqual(await collect('[{"id":1},{"id":2}]', size), [{ id: 1 }, { id: 2 }]);
     assert.deepEqual(await collect('[{"id":1}]\n', size), [{ id: 1 }]);
   }
 
-  // JSONL has no closing delimiter to require.
   assert.deepEqual(await collect('{"id":1}\n{"id":2}', 5), [{ id: 1 }, { id: 2 }]);
   assert.deepEqual(await collect('{"id":1}\n{"id":2}\n', 5), [{ id: 1 }, { id: 2 }]);
 });
@@ -268,7 +252,6 @@ test("invalid UTF-8 is rejected on the desktop path and tolerated on the browser
 
   await assert.rejects(drain(decodeTextChunks(bytes(), true)), TypeError);
 
-  // A file that stops mid-character is a truncated read, not valid text.
   const cutShort = (async function* () {
     yield new Uint8Array([0xe6, 0x97]); // first two bytes of a 3-byte character
   })();
@@ -276,8 +259,7 @@ test("invalid UTF-8 is rejected on the desktop path and tolerated on the browser
 });
 
 test("the whole-file read is bounded by bytes, not by decoded string length", async () => {
-  // Three bytes per character, one UTF-16 unit each: a length check would pass a
-  // file three times the limit.
+  // Three bytes per character, one UTF-16 unit each: a length check would pass 3x the limit.
   const text = "日".repeat(64);
   const source = {
     name: "chats.csv",
@@ -293,8 +275,6 @@ test("the whole-file read is bounded by bytes, not by decoded string length", as
 });
 
 test("a pretty-printed record following a single-line one survives every chunk boundary", async () => {
-  // Recovery used to fire on the first newline of the pending record, so the
-  // same file imported differently depending on where the chunks fell.
   const record = { id: 2, tags: ["a", "b"], nested: { rows: [1, 2] } };
   const mixed = `{"id":1}\n${JSON.stringify(record, null, 2)}\n`;
   for (const size of [1, 5, 12, 64, mixed.length]) {
@@ -311,8 +291,7 @@ test("a pretty-printed record following a single-line one survives every chunk b
 });
 
 test("a broken first row is recovered while the file streams, not held until the end", async () => {
-  // With nothing emitted yet there is no proven framing, and waiting for end of
-  // input to recover would buffer the whole export.
+  // With nothing emitted yet there is no proven framing; waiting for EOF would buffer the export.
   const rows = `{"id":1\n${Array.from({ length: 60 }, (_, i) => `{"id":${i + 2}}`).join("\n")}\n`;
   let pulled = 0;
   async function* counted(): AsyncGenerator<TextChunk> {
@@ -342,8 +321,7 @@ test("a broken first row is recovered while the file streams, not held until the
 });
 
 test("a nested value at column 0 does not end the record that contains it", async () => {
-  // JSON cannot continue `{"nested":` with anything but a value, so the brace
-  // below it is nesting; after a finished value it would be the next record.
+  // After `{"nested":` only a value can follow, so the brace below it is nesting.
   const nested = '{"nested":\n{"id":2}\n}';
   for (const size of [1, 4, 9, 17, nested.length]) {
     const out: unknown[] = [];
@@ -359,9 +337,6 @@ test("a nested value at column 0 does not end the record that contains it", asyn
 });
 
 test("a pretty-printed conversation after a damaged row is framed, not shredded into lines", async () => {
-  // Line-parsing the region behind the boundary lost the whole record when it
-  // arrived in one chunk, and emitted its nested objects as records when it did
-  // not, so the outcome again depended on the chunk size.
   const conversation = {
     id: "c2",
     messages: [
@@ -384,8 +359,6 @@ test("a pretty-printed conversation after a damaged row is framed, not shredded 
 });
 
 test("an array cut mid-record explains itself instead of quoting the JSON engine", async () => {
-  // The records before the cut are still yielded, so the caller can report how
-  // many were saved; only the message the user sees changes.
   const truncated = '[{"id":1},{"id":2},{"title":"half a chat';
   for (const size of [1, 5, 64, 4096]) {
     const seen: unknown[] = [];
@@ -419,11 +392,143 @@ test("a complete array is unaffected by the truncation handling", async () => {
 });
 
 test("a record after the array's closing bracket is refused, not imported", async () => {
-  // A concatenated or corrupted export must not pass as one array's worth.
   for (const size of [1, 6, 64]) {
     await assert.rejects(collect('[{"id":1}]\n{"id":2}\n', size), SyntaxError, `chunk size ${size}`);
     await assert.rejects(collect('[{"id":1}] garbage', size), SyntaxError, `chunk size ${size}`);
-    // Trailing whitespace is still just the end of the file.
     assert.deepEqual(await collect('[{"id":1}]  \n\t\n', size), [{ id: 1 }], `chunk size ${size}`);
+  }
+});
+
+async function outcome(chunks: string[]) {
+  const records: unknown[] = [];
+  const malformed: string[] = [];
+  let error = "";
+  async function* feed(): AsyncGenerator<TextChunk> {
+    for (const text of chunks) yield { text, bytes: text.length };
+  }
+  try {
+    for await (const record of streamJsonRecords(feed(), {
+      onMalformed: (text) => malformed.push(text),
+    })) {
+      records.push(record);
+    }
+  } catch (caught) {
+    error = String(caught);
+  }
+  return { records, malformed, error };
+}
+
+test("damaged and multi-line files give the same records, damage and errors at every split", async () => {
+  const pretty = (value: unknown) => JSON.stringify(value, null, 2);
+  const corpus = [
+    `${pretty({ threads: [TRICKY[0]], messages: TRICKY.slice(1) })}\n`,
+    `${pretty(TRICKY[0]).slice(0, -2)}\n${pretty(TRICKY[1])}`,
+    `${pretty(TRICKY[0]).slice(0, -2)}\ngarbage line\n${JSON.stringify(TRICKY[1])}`,
+    `${JSON.stringify(TRICKY[0])}\r\nnot json\r\n${JSON.stringify(TRICKY[1])}\r\n{broken`,
+    '{"a": 1   \n \t\n{"b": 2}\n{"c":\n{"d": 3}}\n{"e": [\n[1]\n]}',
+    '{"a": "x" \n\n  \n[1, 2]\n{"b": "}\\n{"}\n{',
+    `${pretty({ a: 1 }).slice(0, -1)}\n${pretty({ b: 2 }).slice(0, -1)}\n${pretty({ c: 3 })}`,
+    pretty(TRICKY).slice(0, -3),
+  ];
+  for (const text of corpus) {
+    const whole = await outcome([text]);
+    for (let i = 0; i <= text.length; i++) {
+      for (const j of [i + 1, i + 2, i + 5, text.length]) {
+        if (j > text.length) continue;
+        const pieces = [text.slice(0, i), text.slice(i, j), text.slice(j)];
+        assert.deepEqual(await outcome(pieces), whole, JSON.stringify(pieces));
+      }
+    }
+  }
+});
+
+test("a backup that is one multi-line record is searched for damage once, not once per chunk", async () => {
+  const messages = Array.from({ length: 4000 }, (_, i) => ({
+    id: `m${i}`,
+    content: [{ type: "text", text: `message ${i} `.repeat(20) }],
+  }));
+  const text = `${JSON.stringify({ version: 1, threads: [{ id: "t" }] }, null, 2).slice(0, -2)},\n  "messages": [\n    ${messages.map((m) => JSON.stringify(m)).join(",\n    ")}\n  ]\n}`;
+  const exec = RegExp.prototype.exec;
+  let searched = 0;
+  RegExp.prototype.exec = function (this: RegExp, input: string) {
+    if (this.source.includes("\\n[[{]")) searched += input.length;
+    return exec.call(this, input);
+  };
+  try {
+    const records = await collect(text, 4096);
+    assert.equal(records.length, 1);
+    assert.equal((records[0] as { messages: unknown[] }).messages.length, 4000);
+  } finally {
+    RegExp.prototype.exec = exec;
+  }
+  // Re-searching everything read so far each time would be ~n^2 / (2 * 4096), here over 100x n.
+  assert.ok(searched < 2 * text.length, `searched ${searched} chars of a ${text.length}-char file`);
+});
+
+test("a whitespace run longer than a chunk is walked back once, not once per chunk", async () => {
+  const run = "  \n".repeat(40000);
+  const text = `{"a": 1,${run}"b": 2}\n{"c": 3}\n`;
+  const test = RegExp.prototype.test;
+  let walked = 0;
+  RegExp.prototype.test = function (this: RegExp, input: string) {
+    if (this.source === "\\s") walked++;
+    return test.call(this, input);
+  };
+  let records: unknown[];
+  try {
+    records = await collect(text, 4096);
+  } finally {
+    RegExp.prototype.test = test;
+  }
+  assert.deepEqual(records, [{ a: 1, b: 2 }, { c: 3 }]);
+  assert.ok(walked < 2 * text.length, `walked ${walked} chars of a ${text.length}-char file`);
+});
+
+test("a Studio backup parses the same at every chunk size, and a cut one is reported once", async () => {
+  const backup = {
+    exportedAt: "2026-12-07T00:00:00.000Z",
+    version: 1,
+    threadCount: 1,
+    projects: [],
+    threads: [{ id: "t", title: 'a } and ] with "quotes" and \\ slashes' }],
+    messages: TRICKY,
+    attachmentOriginals: { abc: "AAAA", def: "" },
+    extra: { n: -1.5e3, flag: true, nothing: null, list: [] },
+  };
+  const text = JSON.stringify(backup, null, 2);
+  for (const size of [1, 2, 7, 64, text.length]) {
+    assert.deepEqual(await collect(text, size), [backup], `chunk size ${size}`);
+  }
+  assert.deepEqual(await collect(`${text}\n${JSON.stringify(TRICKY[0])}`, 5), [backup, TRICKY[0]]);
+
+  let malformed = 0;
+  const records: unknown[] = [];
+  for await (const record of streamJsonRecords(asChunks(text.slice(0, -40), 9), {
+    onMalformed: () => malformed++,
+  })) records.push(record);
+  assert.deepEqual(records, []);
+  assert.equal(malformed, 1);
+});
+
+test("the file is closed when an import stops early or a backup is damaged", async () => {
+  const backup = JSON.stringify({ exportedAt: "x", version: 1, threads: [] }, null, 2);
+  for (const [text, stopEarly] of [
+    [`${backup}\n{"a":1}\n{"b":2}`, true],
+    [backup.slice(0, -5), false],
+    ['{"a":1}\n{"b":2}', true],
+  ] as const) {
+    let closed = false;
+    async function* source() {
+      try {
+        for (let i = 0; i < text.length; i += 4) yield { text: text.slice(i, i + 4), bytes: 4 };
+      } finally {
+        closed = true;
+      }
+    }
+    for await (const record of streamJsonRecords(source())) {
+      assert.ok(record);
+      if (stopEarly) break;
+    }
+    assert.ok(closed, text);
   }
 });

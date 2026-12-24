@@ -8,7 +8,9 @@ import {
   formatApiErrorBody,
   readFastApiError,
 } from "@/lib/format-fastapi-error";
+import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
 import type { AudioCatalogResponse } from "./audio-catalog-rows";
+import type { ConnectionSpeechModel } from "./speak-connection-models";
 import {
   type AudioRunRequest,
   type AudioSourceRef,
@@ -121,7 +123,7 @@ export async function generateAudio(
   const { signal, ...sampling } = options;
   const response = await authFetch("/api/inference/audio/generate", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify(
       withAudioSlotModel({
         messages: [{ role: "user", content: text }],
@@ -131,7 +133,7 @@ export async function generateAudio(
     ),
     signal,
   });
-  return parseJson<GenerateAudioResponse>(response);
+  return parseJson<GenerateAudioResponse>(await readPaddedReply(response));
 }
 
 export interface AudioGalleryClip {
@@ -145,26 +147,20 @@ export interface AudioGalleryClip {
   created_at: string;
   pinned?: boolean;
   archived?: boolean;
-  /** The server's unpinned sort key: the drag key, else the file mtime. */
   order_at?: number | null;
   /** The Audio workflow that made the clip. Older servers omit it; read it through clipWorkflow. */
   workflow?: string | null;
   reference_name?: string | null;
-  /** The history clip an edit changed or a conversion started from. */
   source_clip_id?: string | null;
   source_input_id?: string | null;
   voice_id?: string | null;
-  /** Served at /audio/gallery/{id}/source/file. */
   source_saved?: boolean;
   source_name?: string | null;
   target_builtin?: string | null;
   target_clip_id?: string | null;
   target_input_id?: string | null;
-  /** Clips one run made together share it (a separation's stems, music takes); null for one clip. */
   group_id?: string | null;
-  /** A stem's name (vocals, drums, ...) or an edit's run part ("output" or "source"). */
   role?: string | null;
-  /** The run's settings, e.g. a separation's stem list. */
   settings?: Record<string, unknown> | null;
 }
 
@@ -176,7 +172,6 @@ export interface AudioGalleryListResponse {
   next_before_pin?: number | null;
 }
 
-/** Where the next page starts: the last clip's order key, id and pin rank (null if unpinned). */
 export interface AudioGalleryCursor {
   mtime: number;
   id: string;
@@ -229,7 +224,6 @@ export async function setAudioClipFlags(
   return parseJson<AudioGalleryClip>(response);
 }
 
-/** Move one clip to just after `afterId` (null = top). */
 export async function moveAudioClip(
   id: string,
   afterId: string | null,
@@ -245,7 +239,6 @@ export async function moveAudioClip(
   return parseJson<AudioGalleryClip>(response);
 }
 
-/** Copy one clip into a chat project's folder. */
 export async function addAudioClipToProject(
   id: string,
   projectId: string,
@@ -294,11 +287,15 @@ export async function fetchClipBlob(url: string): Promise<Blob> {
   return response.blob();
 }
 
-export async function fetchClipObjectUrl(
-  url: string,
-): Promise<{ url: string; bytes: number; blob: Blob }> {
-  const blob = await fetchClipBlob(url);
-  return { url: URL.createObjectURL(blob), bytes: blob.size, blob };
+/** Let the media element buffer and seek without downloading the entire WAV first. */
+export async function fetchGalleryAudioSignedUrl(id: string): Promise<string> {
+  const response = await authFetch(
+    `/api/inference/audio/gallery/${encodeURIComponent(id)}/signed-url`,
+  );
+  const body = await parseJson<{ url?: string }>(response);
+  if (!body.url) throw new Error("The server returned no audio link.");
+  // Media elements bypass authFetch; desktop URLs need the backend origin.
+  return apiUrl(body.url);
 }
 
 export async function listTranscripts(
@@ -461,8 +458,7 @@ export async function uploadAudioInput(
   return parseAudioJson<AudioInputRecord>(response);
 }
 
-/** Whether an upload is still on the server; anything but a 404 counts as alive.
- * GET, not HEAD: the FastAPI route answers HEAD with 405, which would read as alive. */
+/** Upload alive unless 404. GET, not HEAD: FastAPI answers HEAD with 405. */
 export async function audioInputAlive(inputId: string): Promise<boolean> {
   try {
     const response = await authFetch(
@@ -499,6 +495,7 @@ export async function transcribeAudioInput(
     model: string;
     engine?: string;
     device?: string;
+    context_length?: number;
     language?: string;
     purpose?: "reference" | "convert";
   },
@@ -523,7 +520,6 @@ export interface AudioRunResponse {
     workflow: string;
     seed?: number | null;
   }[];
-  /** One separation's stems share it; null for a single clip. */
   group_id: string | null;
   model: string;
   audio: GeneratedAudio | null;
@@ -536,11 +532,64 @@ export async function runAudio(
 ): Promise<AudioRunResponse> {
   const response = await authFetch("/api/inference/audio/run", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify(withAudioSlotModel(buildAudioRunBody(request))),
     signal,
   });
-  return parseAudioJson<AudioRunResponse>(response);
+  return parseAudioJson<AudioRunResponse>(await readPaddedReply(response));
+}
+
+export async function runSpeechOnConnection(
+  request: {
+    text: string;
+    providerId: string;
+    model: string;
+    voice: string;
+    instructions: string | null;
+    speed: number;
+  },
+  signal?: AbortSignal,
+): Promise<AudioRunResponse> {
+  const response = await authFetch("/api/inference/audio/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
+    body: JSON.stringify({
+      workflow: "speak",
+      text: request.text,
+      provider_id: request.providerId,
+      model: request.model,
+      voice: request.voice,
+      speed: request.speed,
+      ...(request.instructions ? { instructions: request.instructions } : {}),
+    }),
+    signal,
+  });
+  return parseAudioJson<AudioRunResponse>(await readPaddedReply(response));
+}
+
+export async function fetchOpenAISpeechModels(
+  providerId: string,
+): Promise<ConnectionSpeechModel[]> {
+  const response = await authFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/speech-models`,
+  );
+  return parseJson<ConnectionSpeechModel[]>(response);
+}
+
+export interface ConnectionVoice {
+  id: string;
+  name: string;
+}
+
+export async function fetchConnectionVoices(
+  providerId: string,
+  model = "",
+): Promise<ConnectionVoice[]> {
+  const query = model ? `?model=${encodeURIComponent(model)}` : "";
+  const response = await authFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/voices${query}`,
+  );
+  return parseJson<ConnectionVoice[]>(response);
 }
 
 export interface AudioVoice {

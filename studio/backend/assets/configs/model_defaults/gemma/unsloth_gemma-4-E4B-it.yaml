@@ -1,10 +1,9 @@
-# Model defaults for unsloth/gemma-4-E4B-it
 # Also applies to: google/gemma-4-E4B-it, unsloth/gemma-4-E4B-it-GGUF
 
 training:
   max_seq_length: 2048
   num_epochs: 0
-  learning_rate: 2e-4
+  learning_rate: 1e-3
   batch_size: 2
   gradient_accumulation_steps: 4
   warmup_steps: 5

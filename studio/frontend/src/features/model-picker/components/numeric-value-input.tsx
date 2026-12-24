@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import { cn } from "@/lib/utils";
 import {
   forwardRef,
@@ -19,6 +20,8 @@ export function snapToStep(
   const lo = min ?? Number.NEGATIVE_INFINITY;
   const hi = max ?? Number.POSITIVE_INFINITY;
   const clamped = Math.min(Math.max(value, lo), hi);
+  // An endpoint is a valid value even off the step grid (a served window of 50,000).
+  if (clamped === hi) return hi;
   const stepStr = String(step);
   const decimals = stepStr.includes(".") ? stepStr.split(".")[1].length : 0;
   const base = Number.isFinite(lo) ? lo : 0;
@@ -27,15 +30,20 @@ export function snapToStep(
   return Number(reclamped.toFixed(decimals));
 }
 
+// Radix snaps to min + k*step, so an off-grid max is otherwise unreachable by drag or End.
+// The tolerance keeps max - step itself: 1.4 - 0.05 evaluates just under 1.35.
+export function snapSliderToStep(value: number, step: number, min: number, max: number): number {
+  return value > min && value > max - step + step * 1e-9
+    ? max
+    : snapToStep(value, step, min, max);
+}
+
 function sanitizeNumeric(raw: string, allowNegative: boolean): string {
   const sign = allowNegative && raw.startsWith("-") ? "-" : "";
-  const [head, ...rest] = raw.replace(/[^\d.]/g, "").split(".");
-  const tail = rest.length > 0 ? `.${rest.join("")}` : "";
-  return `${sign}${head}${tail}`;
+  return `${sign}${raw.replace(/[^\d.,]/g, "")}`;
 }
 
 export type NumericValueInputHandle = {
-  /** Commit a valid focused/same-click draft; null when none is pending. */
   commit: () => number | null;
 };
 
@@ -48,13 +56,17 @@ export const NumericValueInput = forwardRef<
     step: number;
     onChange: (v: number) => void;
     displayValue?: string;
+    // Formats the value itself for display; unlike displayValue it is no placeholder, so isEdit ignores it.
+    formatValue?: (v: number) => string;
     derived?: boolean;
     className?: string;
     ariaLabel?: string;
     size?: number;
     disabled?: boolean;
-    /** Take the width from `className` instead of the value's length. */
     fixedWidth?: boolean;
+    // Focus opens an empty editor (showing placeholder) instead of String(value): value is only a stand-in.
+    emptyOnFocus?: boolean;
+    placeholder?: string;
   }
 >(function NumericValueInput(
   {
@@ -64,12 +76,15 @@ export const NumericValueInput = forwardRef<
     step,
     onChange,
     displayValue,
+    formatValue,
     derived = false,
     className,
     ariaLabel,
     size: sizeAttr,
     disabled = false,
     fixedWidth = false,
+    emptyOnFocus = false,
+    placeholder,
   },
   ref,
 ) {
@@ -78,34 +93,25 @@ export const NumericValueInput = forwardRef<
   const cancelBlurCommitRef = useRef(false);
   const draftRef = useRef("");
   const dirtyRef = useRef(false);
-  // Same-click Load: blur commits via onChange and clears dirtyRef before the button onClick runs,
-  // while parent `value` is still stale. Keep the blur result for one imperative commit(); clear
-  // when `value` catches up or on focus or an external edit.
+  // Same-click Load: blur commits and clears dirtyRef before onClick while parent `value` is stale,
+  // so keep the blur result for one imperative commit().
   const lastBlurCommittedRef = useRef<number | null>(null);
 
-  // The blur bridge is only valid across the single synchronous gesture that set it: blur commits
-  // during a button's mousedown and that button's onClick consumes it before React re-renders. Any
-  // settled render means the gesture is over, so drop the cache on every commit. Keying on
-  // [value] alone missed a Reset that restores the shown value unchanged, so value netted back to
-  // its prior number, the effect never re-ran, and the next Load replayed the removed override.
+  // Valid only within the gesture that set it; clear on every render, since a Reset may not change value.
   useEffect(() => {
     lastBlurCommittedRef.current = null;
   });
 
-  // The shown number is not always the user's -- a placeholder hides it, and a derived
-  // one stands in for a choice never made -- but typing it is still a choice.
   const isEdit = (final: number) =>
     final !== value || displayValue != null || derived;
 
-  const commitDraft = (raw: string): number | null => {
+  const commitDraft = (typed: string): number | null => {
+    const raw = normalizeTypedNumber(typed, Number.isInteger(step));
     const parsed = Number.parseFloat(raw);
     if (!Number.isFinite(parsed)) {
       return null;
     }
-    // Committing the number already shown means that number, not the nearest one on the
-    // control's grid: a derived value describes what a load resolves to and need not sit
-    // on the grid. Outside what the control accepts it cannot be asked for at all, so it
-    // reads as no commit rather than as a value the blur bridge would hold.
+    // Committing the shown number means that number, even off the control's grid.
     const shown = parsed === value;
     if (shown && ((max != null && parsed > max) || (min != null && parsed < min))) {
       return null;
@@ -132,7 +138,8 @@ export const NumericValueInput = forwardRef<
           if (focused) {
             setFocused(false);
           }
-          return final;
+          // Same gate as the blur bridge: an unchanged number is no pin.
+          return final != null && isEdit(final) ? final : null;
         }
         const blurCommitted = lastBlurCommittedRef.current;
         if (blurCommitted != null) {
@@ -151,7 +158,7 @@ export const NumericValueInput = forwardRef<
     [derived, displayValue, draft, focused, max, min, onChange, step, value],
   );
 
-  const displayed = focused ? draft : (displayValue ?? String(value));
+  const displayed = focused ? draft : (displayValue ?? formatValue?.(value) ?? String(value));
 
   return (
     <input
@@ -168,26 +175,20 @@ export const NumericValueInput = forwardRef<
             }
       }
       value={displayed}
+      placeholder={placeholder}
       aria-label={ariaLabel}
       onFocus={(e) => {
         cancelBlurCommitRef.current = false;
         dirtyRef.current = false;
         lastBlurCommittedRef.current = null;
-        const next = String(value);
+        const next = emptyOnFocus ? "" : String(value);
         draftRef.current = next;
         setDraft(next);
         setFocused(true);
         const target = e.currentTarget;
         requestAnimationFrame(() => {
-          // Only while this input still holds focus. select() FOCUSES a blurred input in
-          // Chrome, and it takes focus off another element to do it, so an unconditional
-          // select a frame later steals focus back from wherever the user moved to. Two of
-          // these focused in the same task (tab, or a click straight from one field to the
-          // next) then steal from each other every frame forever: each steal fires focus on
-          // the other input, whose onFocus queues the next frame's steal. Measured on
-          // /images with Steps and Guidance: 7870 of 9081 animation frames in 76s scheduled
-          // from here, and every popover opened while it runs is dismissed immediately
-          // because focus keeps landing outside it.
+          // Only while focused: select() focuses a blurred input in Chrome, so two inputs would steal focus
+          // from each other every frame.
           if (document.activeElement === target) target.select();
         });
       }}
@@ -203,12 +204,7 @@ export const NumericValueInput = forwardRef<
             lastBlurCommittedRef.current = null;
           } else {
             draftRef.current = String(final);
-            // Only bridge the still-stale parent value when the blur actually dispatched onChange.
-            // Otherwise the parent is already current and there is nothing to bridge; caching here
-            // would leave a stale pin that a later Reset or external edit (which doesn't change the
-            // displayed value) can never clear, so a following Load/Save would recreate the
-            // override Reset removed. Same test as the dispatch, so a click in the same turn as the
-            // blur cannot see them disagree.
+            // Only bridge when the blur dispatched onChange, else a stale pin survives Reset and recreates the override.
             lastBlurCommittedRef.current = isEdit(final) ? final : null;
           }
         }
@@ -228,7 +224,7 @@ export const NumericValueInput = forwardRef<
           cancelBlurCommitRef.current = true;
           dirtyRef.current = false;
           lastBlurCommittedRef.current = null;
-          const next = String(value);
+          const next = emptyOnFocus ? "" : String(value);
           draftRef.current = next;
           setDraft(next);
           e.currentTarget.blur();

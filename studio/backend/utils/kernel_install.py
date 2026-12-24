@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Kernel install pieces shared by Studio setup, the training worker, the SSM runtime and
-`unsloth install-kernels [names]`.
-
-Imports only stdlib, wheel_utils and child_stdio so setup and torch-less hosts can import it.
-The CLI is wheel-only (never a source build) and uses --no-deps so torch is never touched.
-"""
+"""Kernel install helpers importable without torch; CLI installs wheels only, with --no-deps."""
 
 from __future__ import annotations
 
@@ -33,10 +28,13 @@ from utils.wheel_utils import (
     direct_wheel_url,
     flash_attn_wheel_url,
     install_wheel,
+    mslk_wheel_url,
     package_installs_offline_env,
+    pinned_source_build_supported,
     probe_torch_wheel_env,
     redact_url_credentials,
     url_exists,
+    xformers_requires_mslk,
     xformers_wheel_url,
 )
 
@@ -99,10 +97,7 @@ def install_prebuilt(
 
 
 def hipcc_gcc_install_dir() -> str | None:
-    """Highest-numbered ``/usr/lib/gcc/x86_64-linux-gnu/<N>`` that has BOTH the gcc runtime dir AND
-    ``/usr/include/c++/<N>`` headers, or None. Ubuntu 24.04 ships gcc-14 runtime but not
-    ``/usr/include/c++/14``; ROCm clang-20 picks the highest runtime dir, finds no ``<cstdlib>``,
-    and the HIP build fails, hence ``--gcc-install-dir``. Mirrors studio/setup.sh (PR #5301)."""
+    """Newest gcc runtime with C++ headers too; ROCm clang takes the highest runtime dir, headers or not."""
     if not sys.platform.startswith("linux") or platform.machine().lower() != "x86_64":
         return None
     for ver in (14, 13, 12, 11):
@@ -160,10 +155,8 @@ def _cuda_source_build_timeout() -> int:
     return value if value > 0 else 7200
 
 
-# Overall deadline for a CUDA source build. Far looser than HIP's: before the shared deadline a
-# CUDA build had none, and a slow one (causal-conv1d on aarch64 can compile for over an hour) must
-# not be aborted; this only stops a build that is truly stuck. Read once at import, so the lock
-# wait below covers it.
+# Overall CUDA source build deadline, far looser than HIP's; a slow build (causal-conv1d on aarch64
+# can compile over an hour) must not be aborted; read at import so the lock wait covers it.
 SOURCE_BUILD_TIMEOUT_CUDA = _cuda_source_build_timeout()
 # The real runner, captured at import: a caller handing in anything else (a test double, or
 # subprocess.run patched over) gets exactly that called.
@@ -221,8 +214,7 @@ def _kill_process_tree(process: subprocess.Popen) -> None:
         pass
 
 
-# Long enough for one source build (the longer of the HIP and CUDA deadlines) under another
-# process's lock, then give up rather than block.
+# Waits out the longer source build deadline for another process's lock, then gives up.
 KERNEL_LOCK_WAIT = max(SOURCE_BUILD_TIMEOUT, SOURCE_BUILD_TIMEOUT_CUDA) + 600
 _LOCK_CONTENDED = frozenset(
     code
@@ -237,8 +229,7 @@ _LOCK_CONTENDED = frozenset(
 )
 
 
-# How long an optional acceleration (causal-conv1d, an optional mamba-ssm wheel, flash-attn) waits
-# for another process's install of it before the load goes on without it.
+# How long an optional kernel waits for another process's install before loading without it.
 OPTIONAL_KERNEL_LOCK_WAIT = 120
 
 
@@ -390,14 +381,49 @@ def uninstall_command(
 # proof: `import causal_conv1d` never loads it, and `import mamba_ssm` fails on einops under --no-deps.
 # Install order: mamba_ssm's fast path imports causal_conv1d.
 KERNELS = {
+    # The same steps as `import unsloth`: xFormers 0.0.36+ registers its extension fine without
+    # mslk, yet then has no memory_efficient_attention. An mslk built for another torch passes that
+    # too (xformers retries it python-only), yet `import unsloth` hides it, so the mslk xformers
+    # declares must load first, as it does there.
     "xformers": (
         "xformers",
-        "from xformers._cpp_lib import _register_extensions; _register_extensions()",
+        "import re, importlib.metadata\n"
+        "try:\n"
+        "    requires = importlib.metadata.requires('xformers') or []\n"
+        "except Exception:\n"
+        "    requires = []\n"
+        "if any(re.match(r'\\s*mslk(?![\\w.-])', r, re.I) and 'extra' not in r.partition(';')[2]"
+        " for r in requires):\n"
+        "    import mslk\n"
+        "from xformers._cpp_lib import _register_extensions; _register_extensions()\n"
+        "import xformers.ops.fmha as fmha; fmha.memory_efficient_attention",
     ),
     "flash_attn": ("flash-attn", "import torch, flash_attn_2_cuda"),
     "causal_conv1d": ("causal-conv1d", "import torch, causal_conv1d_cuda"),
     "mamba_ssm": ("mamba-ssm", "import torch, selective_scan_cuda"),
 }
+_CHECKED_MODULE = {
+    "xformers": "xformers",
+    "flash_attn": "flash_attn_2_cuda",
+    "causal_conv1d": "causal_conv1d_cuda",
+    "mamba_ssm": "selective_scan_cuda",
+}
+
+
+def _load_check(name: str) -> str:
+    """KERNELS[name]'s check, exiting 1 before the ~2 s torch import when no path finds its module
+    (torch adds no path or finder). A raising find_spec leaves it to the check."""
+    return (
+        "import importlib.util, sys\n"
+        "try:\n"
+        f"    absent = importlib.util.find_spec({_CHECKED_MODULE[name]!r}) is None\n"
+        "except Exception:\n"
+        "    absent = False\n"
+        "if absent:\n"
+        "    sys.exit(1)\n"
+        f"{KERNELS[name][1]}"
+    )
+
 
 _PINNED = {"causal_conv1d": CAUSAL_CONV1D, "mamba_ssm": MAMBA_SSM}
 _WITHOUT_GPU_ENV = "UNSLOTH_INSTALL_KERNELS_WITHOUT_GPU"
@@ -415,7 +441,7 @@ def resolve_wheel_url(name: str, env: dict[str, str] | None) -> str | None:
     return _PINNED[name].wheel_url(env)
 
 
-# FlashAttention 2 needs sm80. mamba_ssm's Triton kernels also run on sm75 with Triton 3.4+
+# FlashAttention 2 needs sm80. mamba_ssm's Triton kernels also run on sm70 / sm75 with Triton 3.4+
 # (torch 2.8+), the same rule unsloth_zoo's patch_mamba_ssm_pre_ampere_fallback applies, which
 # turns the fast path off anywhere else, so the wheel would go unused there.
 _GPU_GATED = ("flash_attn", "mamba_ssm")
@@ -427,11 +453,7 @@ _TRITON: dict = {}
 
 
 def _triton_version(run: Callable[..., subprocess.CompletedProcess]) -> tuple[int, int] | None:
-    """The `triton` module's version, as unsloth_zoo reads it. Probed once per runner.
-
-    Asked of the module, not the `triton` distribution: pytorch-triton and other
-    providers ship the same import under another name.
-    """
+    """Read from the triton module, not the distribution, since other providers ship the same import."""
     if run not in _TRITON:
         try:
             result = run(
@@ -459,13 +481,13 @@ def _pre_ampere_skip_reason(
     forced = os.environ.get("UNSLOTH_MAMBA_PRE_AMPERE_FAST", "").strip()
     if forced in ("0", "1"):
         return None if forced == "1" else "UNSLOTH_MAMBA_PRE_AMPERE_FAST=0 turns off"
-    if capability < (7, 5):
-        return "needs sm80, or sm75 with Triton 3.4+"
+    if capability < (7, 0):
+        return "needs sm80, or sm70+ with Triton 3.4+"
     triton = _triton_version(run)
     if triton is not None and triton >= _MAMBA_SM75_MIN_TRITON:
         return None
     found = "missing" if triton is None else "%d.%d" % triton
-    return f"needs sm80, or sm75 with Triton 3.4+ (torch 2.8+), and Triton is {found}"
+    return f"needs sm80, or sm70+ with Triton 3.4+ (torch 2.8+), and Triton is {found}"
 
 
 def _gpu_capability(run: Callable[..., subprocess.CompletedProcess]) -> tuple[int, int] | None:
@@ -478,9 +500,8 @@ def _gpu_capability(run: Callable[..., subprocess.CompletedProcess]) -> tuple[in
 def gpu_below_flash_attn_floor(
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
 ) -> bool:
-    """Whether the best visible CUDA GPU is below sm80, where Unsloth leaves FlashAttention 2 off
-    (a T4 is sm75), so a flash-attn download would go unused. No visible GPU answers False: an
-    image build installs ahead of the GPU it will run on."""
+    """Whether the best visible CUDA GPU is below sm80, where FlashAttention 2 is left off (a T4 is
+    sm75); no visible GPU answers False, as an image build installs before its GPU exists."""
     capability = _gpu_capability(run)
     # ROCm reports a gfx version, not an sm, as its capability: the floor is NVIDIA's.
     return capability is not None and capability < (8, 0) and not _torch_is_hip(run)
@@ -560,9 +581,39 @@ def _uninstall(distribution: str, run: Callable[..., subprocess.CompletedProcess
     return run(cmd, stdout = subprocess.DEVNULL, stderr = subprocess.DEVNULL).returncode == 0
 
 
+_xformers_requires_mslk = xformers_requires_mslk
+
+
+def _install_mslk(
+    env: dict[str, str] | None,
+    run: Callable[..., subprocess.CompletedProcess],
+    exists: Callable[[str], bool | None],
+) -> bool:
+    """Install the PyTorch-index mslk for this torch when xformers needs it; True once installed."""
+    if not _xformers_requires_mslk():
+        return False
+    url = mslk_wheel_url(env)
+    if url is None or exists(url) is False:
+        return False
+    for _installer, result in install_wheel(
+        url,
+        python_executable = sys.executable,
+        use_uv = True,
+        uv_needs_system = _outside_venv(),
+        reinstall = True,
+        run = run,
+    ):
+        if getattr(result, "returncode", 1) == 0:
+            print(
+                f"Unsloth: installed mslk ({redact_url_credentials(url).rsplit('/', 1)[-1]}), which xformers needs."
+            )
+            return True
+    return False
+
+
 def install_kernel(
     name: str,
-    env: dict[str, str] | None,
+    env: dict[str, str] | None | Callable[[], dict[str, str] | None],
     *,
     dry_run: bool = False,
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
@@ -570,9 +621,9 @@ def install_kernel(
     install_without_gpu: bool = False,
     skipped: list[str] | None = None,
 ) -> int:
-    # install_without_gpu: no visible GPU yet (an image build for the GPU it will run on) still
-    # installs. Each kernel left uninstalled for this machine is appended to *skipped*.
-    distribution, check = KERNELS[name]
+    # install_without_gpu installs with no visible GPU; skipped kernels go to *skipped*.
+    distribution = KERNELS[name][0]
+    check = _load_check(name)
 
     def skip(message: str) -> int:
         print(message)
@@ -580,8 +631,7 @@ def install_kernel(
             skipped.append(name)
         return 0
 
-    # A copy that already loads (a ROCm source build, a GPU-hidden image builder's earlier install)
-    # is success whatever the wheel, GPU and network checks below would say.
+    # A copy that already loads succeeds whatever the wheel, GPU and network checks say.
     if not dry_run and _installed_version(distribution) is not None and _loads(check, run):
         print(f"Unsloth: {name} already installed and loads.")
         return 0
@@ -591,6 +641,22 @@ def install_kernel(
             f"Unsloth: not installing {name} while offline "
             "(UV_OFFLINE / HF_HUB_OFFLINE / TRANSFORMERS_OFFLINE)."
         )
+    # A callable env is probed only here, so a kernel that already loads costs no torch probe.
+    if callable(env):
+        env = env()
+    # An installed xformers missing only mslk is repaired in place rather than replaced.
+    if (
+        name == "xformers"
+        and not dry_run
+        and _installed_version(distribution) is not None
+        and _xformers_requires_mslk()
+    ):
+        with kernel_install_lock(
+            name,
+            on_wait = lambda: print(f"Unsloth: waiting for another process installing {name}..."),
+        ) as held:
+            if held and _install_mslk(env, run, exists) and _loads(check, run):
+                return 0
     url = resolve_wheel_url(name, env)
     if name in _GPU_GATED and url is not None:
         capability = _gpu_capability(run)
@@ -609,20 +675,32 @@ def install_kernel(
     torch_desc = f"torch {env.get('torch_version')}" if env else "this environment"
     # Only a 404 proves nothing is published; an unreachable check falls through to the install.
     if url is None or exists(url) is False:
+        source_built = (
+            name == "mamba_ssm"
+            and env
+            and env.get("hip_version")
+            and str(env.get("platform_tag") or "").startswith("linux")
+            and pinned_source_build_supported(env)
+        )
+        if source_built:
+            return skip(
+                f"Unsloth: no prebuilt mamba_ssm for {torch_desc}. Nemotron-H, Falcon-H1 and "
+                "Granite-4.0-H get it on first load (a source build with hipcc from the ROCm HIP "
+                "SDK, else its Triton-only wheel); other models use the torch fallback."
+            )
         return skip(f"Unsloth: no prebuilt {name} for {torch_desc}; using the torch fallback.")
     # mamba_ssm imports triton at load; on Windows that is triton-windows, which its metadata cannot name.
     if name == "mamba_ssm" and sys.platform == "win32" and not _loads("import triton", run):
         return skip(
             "Unsloth: skipping mamba_ssm, which needs Triton on Windows; "
-            "install triton-windows first (Studio setup does), then re-run."
+            "install triton-windows first (Unsloth Studio setup does), then re-run."
         )
     # UNSLOTH_PYTORCH_MIRROR may carry credentials, and notebook output gets shared.
     shown = redact_url_credentials(url)
     if dry_run:
         print(shown)
         return 0
-    # The lock Studio's workers take for the same kernel: never install or remove it under a
-    # running load's precheck / verify.
+    # Studio workers hold this lock: never install or remove the kernel under a running load.
     with kernel_install_lock(
         name, on_wait = lambda: print(f"Unsloth: waiting for another process installing {name}...")
     ) as held:
@@ -635,7 +713,8 @@ def install_kernel(
         outcome = install_prebuilt(
             url,
             install = install_wheel,
-            verify = lambda: _loads(check, run),
+            verify = lambda: _loads(check, run)
+            or (name == "xformers" and _install_mslk(env, run, exists) and _loads(check, run)),
             on_failed = lambda _installer, result: failures.append(result),
             use_uv = True,
             uv_needs_system = _outside_venv(),
@@ -671,7 +750,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "kernels",
         nargs = "*",
-        choices = list(KERNELS),
+        # Not choices=: Python < 3.12 argparse rejects the empty default as "invalid choice: []".
+        metavar = "{" + ",".join(KERNELS) + "}",
         help = "kernels to install (default: all, each skipped when no wheel matches)",
     )
     parser.add_argument(
@@ -691,13 +771,24 @@ def main(argv: list[str] | None = None) -> int:
         help = "exit 2 when a requested kernel was skipped (no GPU, no wheel, offline)",
     )
     args = parser.parse_args(argv)
+    for name in args.kernels:
+        if name not in KERNELS:
+            parser.error(
+                f"argument kernels: invalid choice: {name!r} (choose from {', '.join(map(repr, KERNELS))})"
+            )
     without_gpu = args.without_gpu or os.environ.get(_WITHOUT_GPU_ENV, "").strip().lower() in (
         "1",
         "true",
         "yes",
         "on",
     )
-    env = probe_torch_wheel_env(timeout = 120, include_windows = True)
+    probed: list[dict[str, str] | None] = []
+
+    def env() -> dict[str, str] | None:
+        if not probed:
+            probed.append(probe_torch_wheel_env(timeout = 120, include_windows = True))
+        return probed[0]
+
     status = 0
     skipped: list[str] = []
     for name in [name for name in KERNELS if not args.kernels or name in args.kernels]:

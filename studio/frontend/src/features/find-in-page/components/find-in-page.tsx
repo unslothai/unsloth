@@ -12,7 +12,7 @@ import {
   isImeComposing,
   useShortcut,
   useShortcutAvailable,
-} from "@/features/settings";
+} from "@/features/settings/hooks/use-shortcut";
 import { useDocumentFlag } from "@/lib/document-flag";
 import { Z_LAYER } from "@/lib/z-layers";
 import { Search01Icon } from "@hugeicons/core-free-icons";
@@ -29,8 +29,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { FIND_SCOPE_ATTRIBUTE } from "../lib/find-attributes.ts";
-import { isFindScopeBackgrounded } from "../lib/find-backgrounded.ts";
-import { type FindTarget, findTarget, findTargetHolding, onFindRequest, takeFindFocus } from "../lib/find-targets.ts";
+import { isFindHosted, isFindScopeBackgrounded } from "../lib/find-backgrounded.ts";
+import { type FindTarget, availableFindTargets, findTarget, findTargetHolding, onFindRequest, takeFindFocus } from "../lib/find-targets.ts";
 
 const DISMISSIBLE_SURFACE_SELECTOR =
   '[data-slot="popover-content"], [role="menu"], [role="listbox"]';
@@ -143,16 +143,11 @@ function FindBarLoading({
   );
 }
 
-/**
- * Lightweight controller; the bar and search engine load only when opened.
- */
 export function FindInPage({ enabled = true }: { enabled?: boolean }) {
   const t = useT();
-  // Session state belongs to the mounted shell: closing keeps the query, while signing out and
-  // unmounting the shell drops it without keeping a module-global user value.
+  // Session state lives in the mounted shell, so unmounting on sign-out drops the query.
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  /** What the bar searches: the chat (null), or a find target such as the browser's page. */
   const [scope, setScope] = useState<string | null>(null);
   const [focusToken, setFocusToken] = useState(0);
   const loadingSelectionRef = useRef<{
@@ -213,7 +208,8 @@ export function FindInPage({ enabled = true }: { enabled?: boolean }) {
     // again from the bar's own field, it keeps searching what it was.
     if (outside) outsideRef.current = outside;
     else if (!(active instanceof Element && active.closest('[role="search"]'))) outsideRef.current = null;
-    if (targetId !== undefined) setScope(targetId);
+    if (isFindHosted()) setScope(availableFindTargets()[0]?.id ?? null);
+    else if (targetId !== undefined) setScope(targetId);
     else if (outside) setScope(outside.id);
     else if (!(active instanceof Element && active.closest('[role="search"]')))
       setScope(findTargetHolding(active)?.id ?? null);
@@ -280,7 +276,6 @@ export function FindInPage({ enabled = true }: { enabled?: boolean }) {
     });
   }, []);
 
-  // The browser asks for its page from its menu, or when the chord is pressed inside the page.
   useEffect(
     () =>
       onFindRequest((targetId) => {
@@ -289,10 +284,8 @@ export function FindInPage({ enabled = true }: { enabled?: boolean }) {
     [enabled, requestFocus],
   );
 
-  // The chord works from text fields, including the composer and an already-open find input.
   useShortcut("findInPage", () => requestFocus(), {
     enabled,
-    // A modal backgrounds the shell and owns the chord while its surface is active.
     claims: () => !isFindScopeBackgrounded(),
   });
 
@@ -301,13 +294,14 @@ export function FindInPage({ enabled = true }: { enabled?: boolean }) {
   useDocumentFlag("data-find-bar-open", enabled && open && foreground);
 
   if (!enabled || !open) return null;
-  // Top layer, outside any stacking context. Hidden (not unmounted) under a modal so it returns as it was.
+  // Hidden, not unmounted, under a modal so it returns as it was.
   return createPortal(
     <div
       data-find-bar-layer=""
       hidden={!foreground}
       className="fixed top-0 right-0"
       style={{ zIndex: Z_LAYER.WINDOW_BARS }}
+      data-find-target={scope ?? undefined}
     >
       <LazyImportBoundary
         fallback={
@@ -317,7 +311,7 @@ export function FindInPage({ enabled = true }: { enabled?: boolean }) {
             dismissLabel={t("common.close")}
             onDismiss={close}
             testId="find-in-page-load-failure"
-            className="fixed top-3 right-3 z-[100] max-w-xs rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg"
+            className="glass-card fixed top-3 right-3 z-[100] max-w-xs rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg"
           />
         }
       >

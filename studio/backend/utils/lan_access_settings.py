@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import socket
 
 import threading
@@ -324,12 +325,20 @@ def save_lan_access_addresses(app, addresses: Any) -> dict:
 
 
 def _available_lan_addresses() -> list[dict]:
-    """Detected addresses with a public flag; a detection failure offers nothing rather than failing status."""
+    """Detected addresses, then virtual switch ones flagged ``host_only``; a detection failure offers nothing
+    rather than failing status."""
     try:
-        from lan_access import detect_lan_addresses, is_public_address
+        from lan_access import detect_host_only_addresses, detect_lan_addresses, is_public_address
+
+        detected = detect_lan_addresses()
+        host_only = [address for address in detect_host_only_addresses() if address not in detected]
         return [
-            {"address": address, "public": is_public_address(address)}
-            for address in detect_lan_addresses()
+            {
+                "address": address,
+                "public": is_public_address(address),
+                "host_only": address in host_only,
+            }
+            for address in (*detected, *host_only)
         ]
     except Exception:
         return []
@@ -389,16 +398,59 @@ def configure_lan_access(
     app_state.lan_access_ready = False
 
 
+_CONTAINER_NETWORKS = (ipaddress.ip_network("172.16.0.0/12"), ipaddress.ip_network("10.88.0.0/16"))
+
+
+def _container_network_address(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return any(ip in network for network in _CONTAINER_NETWORKS if ip.version == network.version)
+
+
+def _veth_addresses(sysfs: str = "/sys/class/net") -> set[str]:
+    """Addresses on a link whose peer (iflink) is outside this namespace: a bridged container's veth. A NIC or VLAN
+    links to an index visible here, so host networking keeps a 172.16/12 LAN (kernel ABI sysfs-class-net)."""
+
+    def read(name: str, attr: str) -> str:
+        with open(f"{sysfs}/{name}/{attr}", encoding = "utf-8") as handle:
+            return handle.read().strip()
+
+    try:
+        import psutil
+        interfaces = psutil.net_if_addrs()
+        indexes = {read(name, "ifindex") for name in os.listdir(sysfs)}
+    except Exception:
+        return set()
+    addresses = set()
+    for name, entries in interfaces.items():
+        try:
+            if read(name, "iflink") in indexes:
+                continue
+        except OSError:
+            continue
+        addresses.update(entry.address.split("%", 1)[0] for entry in entries)
+    return addresses
+
+
 def _launch_urls(app_state) -> list[str]:
     """Where a launch-managed bind answers on this network. A wildcard launch cannot rely only on ``server_url``: run.py gives that direct base one LAN-reachable address, while Settings must show every currently reachable address in each family the launch serves."""
     if getattr(app_state, "lan_access_wildcard_bind", False):
         from lan_access import detect_lan_addresses
+        from utils.paths.file_manager import _in_container
 
         addresses = []
         for ip_version in getattr(app_state, "lan_access_wildcard_ip_versions", ()) or (4,):
             for address in detect_lan_addresses(ip_version):
                 if address not in addresses:
                     addresses.append(address)
+        if _in_container():
+            # A bridged container's own IP reaches nothing outside it; host networking's addresses stay.
+            bridged = _veth_addresses()
+            addresses = [
+                a for a in addresses if not (a in bridged and _container_network_address(a))
+            ]
         return _listener_urls(
             addresses,
             getattr(app_state, "lan_access_port", None),
@@ -455,12 +507,7 @@ def _public_urls(urls: list[str], resolved_addresses: tuple[str, ...] = ()) -> l
 
 
 def _has_keyless_lan_url(urls: list[str]) -> bool:
-    """Whether any of these URLs is one a keyless caller can actually reach.
-
-    Resolution alone is not enough: `keyless_api_access._host_authority_is_direct` refuses a `Host` that names anything, so a hostname bind yields a URL that resolves to a private address and is still refused. Reporting it eligible is what made the LAN panel advertise `Bearer not-needed` against a URL that answers 401, so the literal is required here too.
-
-    Admission decides, through the shared `keyless_api_access.keyless_authority_address_allowed`. A second copy of the test is what let an IPv4-mapped literal like `::ffff:192.168.1.24` be advertised while admission refused it: `_normalized_ip` un-maps, which is exactly what that form is refused for.
-    """
+    """Shares admission's check, so a hostname bind or an IPv4-mapped literal is never advertised."""
     import ipaddress
     from urllib.parse import urlparse
 
@@ -528,7 +575,13 @@ def lan_access_status(app) -> dict:
     controllable = block_reason is None
     try:
         from utils.keyless_api_access import get_keyless_api_access_settings
+
         keyless_scope, keyless_tools = get_keyless_api_access_settings()
+        from auth.policy import installation_has_managed_accounts
+
+        # Effective, not saved: one managed account turns keyless admission off install-wide.
+        if installation_has_managed_accounts():
+            keyless_scope, keyless_tools = "off", False
     except Exception:
         keyless_scope, keyless_tools = "off", False
     return {
@@ -569,7 +622,7 @@ def _server_loop(app_state):
     return loop
 
 
-def start_lan_access(app) -> dict:
+def start_lan_access(app, prefer_port: int | None = None) -> dict:
     """Bring the LAN listener up for this launch. Repeated requests are idempotent."""
     from lan_access import start_lan_listener
     with _management_lock:
@@ -580,6 +633,9 @@ def start_lan_access(app) -> dict:
             raise RuntimeError(status["block_reason"] or "operation_in_progress")
 
         ports = lan_access_port_candidates()
+        # the first port that binds any address wins, so a refresh from 8888 could keep only the new address
+        if prefer_port in ports:
+            ports = (prefer_port, *(p for p in ports if p != prefer_port))
         selected = _read_lan_access_addresses(strict = True)
         addresses = start_lan_listener(
             app,
@@ -589,6 +645,7 @@ def start_lan_access(app) -> dict:
             selected,
         )
         logger.info("LAN access started on %s", ", ".join(addresses))
+        _ensure_address_poller_locked(app)
         return lan_access_status(app)
 
 
@@ -599,10 +656,12 @@ def stop_lan_access(app) -> dict:
     status = lan_access_status(app)
     if status["managed_by"] == "launch":
         raise RuntimeError("launch_managed")
-    # a stop that could not confirm the port is closed leaves the host reachable, and lan_access keeps the trust flag with the listener state it describes.
-    if stop_lan_listener():
-        clear_lan_listener_error()
-    return lan_access_status(app)
+    with _management_lock:
+        _stop_address_poller_locked()
+        # a stop that could not confirm the port is closed leaves the host reachable, and lan_access keeps the trust flag with the listener state it describes.
+        if stop_lan_listener():
+            clear_lan_listener_error()
+        return lan_access_status(app)
 
 
 def maybe_auto_start_lan_access(app) -> bool:
@@ -615,4 +674,108 @@ def maybe_auto_start_lan_access(app) -> bool:
         # an optional preference must never take the whole server down with it
         logger.info("LAN access auto-start skipped: %s", exc)
         return False
+    return True
+
+
+def restart_lan_access(app, prefer_port: int | None = None) -> dict:
+    from lan_access import clear_lan_listener_error, stop_lan_listener
+    from utils.process_lifetime import is_process_shutting_down
+    with _management_lock:
+        status = lan_access_status(app)
+        if status["managed_by"] == "launch":
+            raise RuntimeError("launch_managed")
+        # can_stop ignores blocks; check them before stopping, not after
+        if status["block_reason"] is not None:
+            raise RuntimeError(status["block_reason"])
+        if status["can_stop"]:
+            if not stop_lan_listener():
+                raise RuntimeError(lan_access_status(app)["error"] or "stop_timed_out")
+            clear_lan_listener_error()
+        if is_process_shutting_down():
+            raise RuntimeError("server_shutting_down")
+        return start_lan_access(app, prefer_port)
+
+
+# Binds each detected address, not 0.0.0.0 (collides with loopback).
+_ADDRESS_REFRESH_INTERVAL = 5.0
+_address_poller_stop: threading.Event | None = None
+_address_poller_app = None
+# Addresses a restart could not bind; retried only after they vanish, else every poll restarts.
+_unbindable_addresses: set[str] = set()
+
+
+def _automatic_refresh_applies(app) -> bool:
+    if _read_lan_access_addresses(strict = True) is not None:
+        return False
+    return not bool(getattr(app.state, "lan_access_wildcard_bind", False))
+
+
+def _ensure_address_poller_locked(app) -> None:
+    global _address_poller_stop, _address_poller_app
+
+    if _address_poller_stop is not None and _address_poller_app is not app:
+        _stop_address_poller_locked()
+    if _address_poller_stop is not None or not _automatic_refresh_applies(app):
+        return
+    status = lan_access_status(app)
+    if status["state"] != "online" or status["managed_by"] != "settings":
+        return
+    stop = threading.Event()
+    _address_poller_stop = stop
+    _address_poller_app = app
+    threading.Thread(
+        target = _address_poller_loop,
+        args = (app, stop),
+        name = "lan-access-address-refresh",
+        daemon = True,
+    ).start()
+
+
+def _stop_address_poller_locked() -> None:
+    global _address_poller_stop
+
+    if _address_poller_stop is not None:
+        _address_poller_stop.set()
+        _address_poller_stop = None
+
+
+def _address_poller_loop(app, stop: threading.Event) -> None:
+    while not stop.wait(_ADDRESS_REFRESH_INTERVAL):
+        try:
+            refresh_automatic_lan_access(app, stop)
+        except Exception as exc:
+            logger.info("LAN access address refresh skipped: %s", exc)
+
+
+def refresh_automatic_lan_access(app, stop: threading.Event | None = None) -> bool:
+    from lan_access import _already_served, detect_lan_addresses, lan_listener_status
+
+    if not _automatic_refresh_applies(app):
+        return False
+    listener = lan_listener_status()
+    bound = set(listener.get("addresses") or [])
+    port = listener.get("port")
+    if not bound or not isinstance(port, int):
+        return False
+    detected = detect_lan_addresses()
+    _unbindable_addresses.intersection_update(detected)
+    appeared = [a for a in detected if a not in bound and a not in _unbindable_addresses]
+    bindable = [a for a in appeared if not _already_served(a, port)]
+    if not bindable:
+        return False
+    with _management_lock:
+        if stop is not None and stop.is_set():
+            return False
+        status = lan_access_status(app)
+        if status["state"] != "online" or status["managed_by"] != "settings":
+            return False
+        if set(lan_listener_status().get("addresses") or []) != bound:
+            return False
+        logger.info(
+            "LAN access found new addresses after start (%s); restarting to bind them",
+            ", ".join(bindable),
+        )
+        restart_lan_access(app, prefer_port = port)
+        now_bound = set(lan_listener_status().get("addresses") or [])
+    _unbindable_addresses.update(a for a in bindable if a not in now_bound)
     return True

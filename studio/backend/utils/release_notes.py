@@ -26,10 +26,10 @@ from packaging.version import InvalidVersion, Version
 
 from .update_status import DISABLE_ENV_VAR, RELEASE_NOTES_URL
 
-# A release entry carries its whole body (~40 KiB lately), so per_page=100 would be ~4 MiB, twice the cap below, and the fetch would fail outright. 30 is ~1.2 MiB, newest first.
-RELEASES_API_URL = "https://api.github.com/repos/unslothai/unsloth/releases?per_page=30"
+# Entries carry full bodies and asset lists, so keep the page small (#17661); 10 still spans the asset-only releases (`Windows-ARM64`, `prebuilt-wheels-*`).
+RELEASES_API_URL = "https://api.github.com/repos/unslothai/unsloth/releases?per_page=10"
 RELEASES_URL_ENV_VAR = "UNSLOTH_RELEASES_URL"
-RELEASES_TIMEOUT_SECONDS = 3
+RELEASES_TIMEOUT_SECONDS = 10
 RELEASES_MAX_BYTES = 2 * 1024 * 1024
 _RELEASES_CHUNK_BYTES = 64 * 1024
 _RELEASES_MIN_READ_SECONDS = 0.05
@@ -46,9 +46,7 @@ _RELEASE_TAG_PATTERN = re.compile(r"^v\d+(?:\.\d+)+")
 
 # CommonMark needs a space, tab or line end after the hashes: a non-breaking space is text, and a bare `##` is an empty heading that still ends the section above.
 _HEADING_PATTERN = re.compile(r"^ {0,3}(?P<hashes>#{1,6})(?:[ \t]+(?P<title>.*?))?[ \t]*$")
-# A heading may close with its own run of hashes, which is not part of the title.
 _CLOSING_SEQUENCE = re.compile(r"(?:^|[ \t])#+[ \t]*$")
-# Inline markup the title carries but the words do not.
 _TITLE_MARKUP = re.compile(r"[`*_~]|\[|\]\([^)]*\)|<[^>]*>")
 _FULL_CHANGELOG_LINE = re.compile(r"^ {0,3}\*{0,2}full changelog\*{0,2}\s*:", re.IGNORECASE)
 _FENCE_PATTERN = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?P<rest>.*)$")
@@ -60,26 +58,24 @@ _RAW_BLOCKS = (
     (_RAW_HTML_OPEN, _RAW_HTML_CLOSE),
     (re.compile(r"^ {0,3}<\?"), re.compile(r"\?>")),
     (re.compile(r"^ {0,3}<!\[CDATA\["), re.compile(r"\]\]>")),
-    # A declaration needs an uppercase letter, so `<!note` stays ordinary text.
     (re.compile(r"^ {0,3}<![A-Z]"), re.compile(r">")),
 )
 # Type 6 runs to the next blank line, so `<details>` holds Markdown only after one. Open and close tags both start a block.
 _HTML_BLOCK_OPEN = re.compile(r"^ {0,3}</?([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>]|$)")
-# Blocks that break into an open paragraph, closing it rather than continuing it.
 _INTERRUPTS = re.compile(
     r"^ {0,3}(?:#{1,6}([ \t]|$)|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)"
 )
 # A definition is a block of its own but may not interrupt a paragraph.
 _LINK_DEFINITION = re.compile(r"^ {0,3}\[(?:[^\[\]\\]|\\.)+\]:")
 # Blocks that are not paragraph text, so a following underline is not setext.
-_PARAGRAPH_TEXT = re.compile(r"^ {0,3}(?![-*+>]([ \t]|$)|\d{1,9}[.)]([ \t]|$))\S")
+_PARAGRAPH_TEXT = re.compile(r"^ {0,3}(?![-*+>]([ \t]|$)|[0-9]{1,9}[.)]([ \t]|$))\S")
 # A line of = or - under a paragraph line makes that line a heading.
 _SETEXT_UNDERLINE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
 # A quoted paragraph continues on unmarked lines, which belong to the quote.
 _BLOCK_QUOTE = re.compile(r"^ {0,3}>")
 _QUOTE_MARKER = re.compile(r"^ {0,3}>[ \t]?")
 # A heading at an item's content column belongs to that item. The marker needs whitespace after it, so `2.0` is a version, not an item.
-_LIST_ITEM = re.compile(r"^[ \t]*(?P<marker>[-*+]|\d{1,9}[.)])(?P<space>[ \t]+|$)")
+_LIST_ITEM = re.compile(r"^[ \t]*(?P<marker>[-*+]|[0-9]{1,9}[.)])(?P<space>[ \t]+|$)")
 _THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
 # Past this the content after a marker is indented code, so the item's content starts one column past the marker instead.
 _MAX_ITEM_PADDING = 4
@@ -317,7 +313,6 @@ def scan_blocks(text: str):
         if in_raw_html is not None:
             visible, in_raw_html = _strip_raw_html(line, in_raw_html)
         elif in_html_block:
-            # A blank line is the only thing that ends a type 6 block.
             in_html_block = line.strip() != ""
             visible = ""
         elif (fence := _FENCE_PATTERN.match(fence_line)) and not in_comment:
@@ -330,7 +325,6 @@ def scan_blocks(text: str):
         elif open_fence:
             visible = ""
         else:
-            # A block already open owns this line, so it is content.
             hidden = in_comment or in_raw_html is not None
             # A comment is an HTML block too, so it opens inside an item as a fence does: the opener is read past a marker on the same line.
             block_open = (
@@ -363,7 +357,6 @@ def scan_blocks(text: str):
                     visible = ""
         # A `##` inside a fenced block is sample markdown, not a real heading.
         match = _HEADING_PATTERN.match(visible) if visible else None
-        # `1.0` over a line of dashes is the same heading written setext style.
         setext = (
             after_paragraph
             and match is None
@@ -471,7 +464,6 @@ def _normalise_title(title: str) -> str:
     """A heading title as its words, for comparison against the known ones."""
     title = _CLOSING_SEQUENCE.sub("", title)
     title = _TITLE_MARKUP.sub("", title)
-    # A curly apostrophe is the same word as a straight one.
     title = title.replace("’", "'")
     return " ".join(title.split()).strip(" :.").lower()
 
@@ -779,12 +771,11 @@ def _next_fence_state(open_fence: str | None, marker: str, rest: str) -> str | N
 
 
 def _code_span_ranges(line: str) -> list[tuple[int, int]]:
-    """Code span bounds. A run of backticks closes only on a run of its length."""
-    # Collected once: rescanning per opener is quadratic on a line of distinct unmatched runs, and notes are reparsed on every request.
+    """Collected once: rescanning per opener is quadratic on a line of many distinct unmatched runs, and notes are reparsed on every request."""
     runs: list[tuple[int, int]] = []
     index = 0
     while index < len(line):
-        if line[index] != "`" or _is_escaped(line, index):
+        if line[index] != "`":
             index += 1
             continue
         ticks = _run_length(line, index)
@@ -801,7 +792,14 @@ def _code_span_ranges(line: str) -> list[tuple[int, int]]:
     current = 0
     while current < len(runs):
         start, ticks = runs[current]
-        same = by_length[ticks]
+        # An escaped backtick is literal outside a span, so the rest of its run opens; escapes never apply inside one, so every run may close.
+        if _is_escaped(line, start):
+            start += 1
+            ticks -= 1
+            if ticks == 0:
+                current += 1
+                continue
+        same = by_length.get(ticks, [])
         cursor = cursors.get(ticks, 0)
         while cursor < len(same) and same[cursor] <= current:
             cursor += 1

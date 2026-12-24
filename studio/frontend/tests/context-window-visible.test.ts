@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// #8867: the bar rendered only once a token count existed, so a local model's context window was
-// invisible until a reply came back. An earlier version of this file pinned source text only, and
-// a build that fell back to 0 instead of null still passed every assertion.
-
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import { deriveContextUsageBar } from "../src/features/chat/lib/context-usage-bar-state.ts";
 import { hasKnownContextWindow } from "../src/features/chat/lib/context-window-known.ts";
@@ -26,12 +23,10 @@ test("a resident GGUF's window is known before the first turn", () => {
   assert.equal(hasKnownContextWindow(base), true);
 });
 
-// the window belongs to the outgoing model until the load response lands
 test("a load in flight has no window to name", () => {
   assert.equal(hasKnownContextWindow({ ...base, modelLoading: true }), false);
 });
 
-// selecting an API model nulls loadedContextLength, so a stale length must be refused on its own
 test("an API model shows no window even with a stale length in the store", () => {
   assert.equal(hasKnownContextWindow({ ...base, isExternalModel: true }), false);
 });
@@ -50,7 +45,6 @@ test("a model evicted for an image load has no window", () => {
   );
 });
 
-// same rule as chatModelLoaded: the first /status read has not landed yet
 test("residency not yet read still names the window", () => {
   assert.equal(
     hasKnownContextWindow({ ...base, residentCheckpoint: undefined }),
@@ -58,21 +52,19 @@ test("residency not yet read still names the window", () => {
   );
 });
 
-// the reported case: a GGUF is resident, its window is known, nothing has been counted
 test("an uncounted chat names the window and claims no usage", () => {
-  const state = deriveContextUsageBar({ used: null, total: 32768 });
+  const state = deriveContextUsageBar({ used: null, total: 32768 }, enText);
   assert.ok(state);
   assert.equal(state.face, "— / 32.8k");
   assert.equal(state.totalRowName, "Context window");
   assert.equal(state.totalRowValue, "32,768");
-  // null, not 0: an unmeasured prompt must not read as 0% of the window
+  // null, not 0: an unmeasured prompt must not read as 0%.
   assert.equal(state.percent, null);
   assert.match(state.label, /usage not counted yet/);
 });
 
-// the mutation the old source-regex tests could not see
 test("a counted zero is not the same as an uncounted chat", () => {
-  const state = deriveContextUsageBar({ used: 0, total: 32768 });
+  const state = deriveContextUsageBar({ used: 0, total: 32768 }, enText);
   assert.ok(state);
   assert.equal(state.face, "0 / 32.8k");
   assert.equal(state.percent, 0);
@@ -85,7 +77,7 @@ test("a counted chat states the ratio", () => {
     total: 32768,
     promptTokens: 4096,
     completionTokens: 0,
-  });
+  }, enText);
   assert.ok(state);
   assert.equal(state.face, "4.1k / 32.8k");
   assert.equal(state.percent, 12.5);
@@ -93,20 +85,16 @@ test("a counted chat states the ratio", () => {
   assert.equal(state.hasUsageDetails, true);
 });
 
-// a prompt already over the window pins at 100 rather than overflowing the fill
 test("usage past the window clamps to 100 percent", () => {
-  assert.equal(deriveContextUsageBar({ used: 40000, total: 32768 })?.percent, 100);
+  assert.equal(deriveContextUsageBar({ used: 40000, total: 32768 }, enText)?.percent, 100);
 });
 
-// llama.cpp stops at the window; MLX runs straight past it, so the advice differs, and
-// which side of the limit a chat is on cannot be read from the clamped percent
+// llama.cpp stops at the window, MLX runs past it, so advice uses the unclamped ratio.
 test("the limit advice follows the backend and the unclamped ratio", () => {
   const at = { used: 40000, total: 32768 };
-  assert.equal(deriveContextUsageBar(at)?.advice, "stops-at-limit");
-  // The MLX branches are about the ratio, so they state the bound they assume: an
-  // unconfirmed window advises on its own terms (see mlx-context-helpers).
+  assert.equal(deriveContextUsageBar(at, enText)?.advice, "stops-at-limit");
   assert.equal(
-    deriveContextUsageBar({ ...at, isMlx: true, contextEnforced: true })?.advice,
+    deriveContextUsageBar({ ...at, isMlx: true, contextEnforced: true }, enText)?.advice,
     "mlx-past-limit",
   );
   assert.equal(
@@ -115,17 +103,15 @@ test("the limit advice follows the backend and the unclamped ratio", () => {
       total: 32768,
       isMlx: true,
       contextEnforced: true,
-    })?.advice,
+    }, enText)?.advice,
     "mlx-near-limit",
   );
-  assert.equal(deriveContextUsageBar({ used: 4096, total: 32768 })?.advice, "none");
-  // no window and no count: nothing to advise against
-  assert.equal(deriveContextUsageBar({ used: 40000, total: null })?.advice, "none");
+  assert.equal(deriveContextUsageBar({ used: 4096, total: 32768 }, enText)?.advice, "none");
+  assert.equal(deriveContextUsageBar({ used: 40000, total: null }, enText)?.advice, "none");
 });
 
-// external providers: usage is known, the window is not
 test("an unknown window shows a bare token count and no ratio", () => {
-  const state = deriveContextUsageBar({ used: 4096, total: null });
+  const state = deriveContextUsageBar({ used: 4096, total: null }, enText);
   assert.ok(state);
   assert.equal(state.face, "4.1k tokens");
   assert.equal(state.percent, null);
@@ -133,14 +119,13 @@ test("an unknown window shows a bare token count and no ratio", () => {
 });
 
 test("no window and no count renders nothing", () => {
-  assert.equal(deriveContextUsageBar({ used: null, total: null }), null);
-  assert.equal(deriveContextUsageBar({ used: 0, total: null }), null);
+  assert.equal(deriveContextUsageBar({ used: null, total: null }, enText), null);
+  assert.equal(deriveContextUsageBar({ used: 0, total: null }, enText), null);
 });
 
-// the divider would otherwise float above an empty region
 test("an uncounted chat reports no per-turn rows", () => {
   assert.equal(
-    deriveContextUsageBar({ used: null, total: 32768 })?.hasUsageDetails,
+    deriveContextUsageBar({ used: null, total: 32768 }, enText)?.hasUsageDetails,
     false,
   );
 });
@@ -149,11 +134,13 @@ test("the header renders the bar for single chats and active project threads", (
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(
     page,
-    /\{showContextWindowUsage &&\s*\(view\.mode === "single" \|\|\s*\(view\.mode === "project" && activeThreadId != null\)\) &&\s*\(contextUsage \|\| contextWindowKnown\) \? \(/,
+    /const showContextMeter =\s*showContextWindowUsage &&\s*\(view\.mode === "single" \|\|\s*\(view\.mode === "project" && activeThreadId != null\)\) &&\s*Boolean\(contextUsage \|\| contextWindowKnown\);/,
   );
+  assert.equal(page.match(/<div ref=\{setContextMeterHost\}/g)?.length, 2);
+  assert.match(page, /showContextMeter && !activityDocked \? \(/);
   assert.match(
     page,
-    /used=\{contextUsage\?\.contextTokens \?\? contextUsage\?\.totalTokens \?\? null\}/,
+    /used=\{contextUsage\?\.recountedTokens \?\? contextUsage\?\.contextTokens \?\? contextUsage\?\.totalTokens \?\? null\}/,
   );
 });
 

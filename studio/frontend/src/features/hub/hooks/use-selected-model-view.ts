@@ -72,6 +72,7 @@ export function useSelectedModelView({
           localSource: selectedLocalRow.source,
           isLocal: true,
           isGguf: selectedLocalRow.isGguf || selectedDiscoverRow.result.isGguf,
+          isStrataPle: selectedLocalRow.isStrataPle,
           requiresVariant: selectedLocalRow.capabilities.requiresVariant,
           modelFormat:
             selectedLocalRow.modelFormat !== "unknown"
@@ -180,9 +181,7 @@ export function useSelectedModelView({
         capabilities: selectedDiscoverRow.capabilities,
         license: detectLicense(selectedDiscoverRow.result.tags),
         pipelineTag: selectedDiscoverRow.result.pipelineTag,
-        // From the matched on-device row, like every field above: its inventory task is the
-        // only record of the modality when the Hub metadata has no pipeline tag or only the
-        // generic text-generation one.
+        // Inventory task is the only modality record when Hub metadata lacks a specific pipeline tag.
         task: selectedCachedRow?.task ?? selectedLocalRow?.task ?? null,
         audioType: selectedCachedRow?.audioType ?? selectedLocalRow?.audioType ?? null,
         libraryName: selectedDiscoverRow.result.libraryName,
@@ -322,6 +321,7 @@ export function useSelectedModelView({
           path: selectedLocalRow.path,
           isLocal: false,
           isGguf: selectedLocalRow.isGguf,
+          isStrataPle: selectedLocalRow.isStrataPle,
           requiresVariant: selectedLocalRow.capabilities.requiresVariant,
           modelFormat: selectedLocalRow.modelFormat,
           isDownloaded: false,
@@ -374,6 +374,7 @@ export function useSelectedModelView({
         localSource: selectedLocalRow.source,
         isLocal: true,
         isGguf: selectedLocalRow.isGguf,
+        isStrataPle: selectedLocalRow.isStrataPle,
         requiresVariant: selectedLocalRow.capabilities.requiresVariant,
         modelFormat: selectedLocalRow.modelFormat,
         baseModel: selectedLocalRow.baseModel ?? null,

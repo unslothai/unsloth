@@ -4,16 +4,19 @@
 "use client";
 
 import { AppPortalGate } from "@/components/app-readiness";
+import { ModalDragStrip } from "@/components/tauri/modal-drag-strip";
 
 import { Dialog as DialogPrimitive } from "radix-ui";
 import type * as React from "react";
 import { createContext, useContext } from "react";
 
+import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import {
   DropdownGlowContext,
   dialogDropdownGlow,
 } from "@/components/ui/dropdown-glow";
+import { MODAL_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { cn } from "@/lib/utils";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -55,12 +58,15 @@ function DialogClose({
 function DialogOverlay({
   className,
   position = "fixed",
+  ref,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Overlay> & {
   position?: "fixed" | "absolute";
 }) {
+  const surfaceRef = useSurfaceRef(MODAL_SURFACE, ref);
   return (
     <DialogPrimitive.Overlay
+      ref={surfaceRef}
       data-slot="dialog-overlay"
       data-viewport-backdrop={position === "fixed" ? true : undefined}
       className={cn(
@@ -69,7 +75,9 @@ function DialogOverlay({
         className,
       )}
       {...props}
-    />
+    >
+      {position === "fixed" ? <ModalDragStrip /> : null}
+    </DialogPrimitive.Overlay>
   );
 }
 
@@ -83,6 +91,7 @@ function DialogContent({
   overlayPosition,
   overlayTone,
   onInteractOutside,
+  ref,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean;
@@ -94,6 +103,8 @@ function DialogContent({
   overlayTone?: "strong" | "dense";
 }) {
   const resolvedContainer = container ?? null;
+  const t = useT();
+  const surfaceRef = useSurfaceRef(MODAL_SURFACE, ref);
   const inheritedGlow = useContext(DropdownGlowContext);
   const glow =
     resolvedContainer === null
@@ -108,27 +119,26 @@ function DialogContent({
           data-viewport-backdrop-tone={overlayTone}
         />
         <DialogPrimitive.Content
+          ref={surfaceRef}
           data-slot="dialog-content"
           className={cn(
             // max-h + scroll keeps tall dialogs reachable on short viewports; a call site
             // managing its own height overrides both (twMerge drops the base classes).
-            "bg-background data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 ring-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-edge-gain,1)),transparent)] grid max-h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] max-w-[calc(100%-2rem)] gap-6 overflow-y-auto scroll-rounded rounded-4xl px-7 pt-8 pb-7 text-sm ring-1 duration-100 sm:max-w-md top-1/2 left-1/2 z-50 w-full -translate-x-1/2 -translate-y-1/2",
+            "bg-background data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 ring-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-edge-gain,1)),transparent)] grid max-h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] max-w-[calc(100%-2rem)] gap-6 overflow-y-auto scroll-rounded rounded-3xl px-7 pt-8 pb-7 text-sm ring-1 duration-100 sm:max-w-md top-1/2 left-1/2 z-50 w-full -translate-x-1/2 -translate-y-1/2",
             // Viewport-fixed dialogs center below the desktop titlebar, which paints over them at
             // z-70, and fill the screen at phone width instead of floating on a sliver of backdrop.
             // Both are viewport-sized, so neither applies to a dialog portaled into a container.
             position === "fixed"
-              // translate-none, not translate-x-0: a zero translate is still not `none`, so it
-              // keeps making this a containing block and the close button below stops being fixed.
-              // The phone branch starts below the chrome too, since a desktop window can reach
-              // this breakpoint in CSS px under Windows text scaling. On web the var is 0px.
+              // translate-none, not translate-x-0: any translate makes this the close button's
+              // containing block.
               ? "fixed top-[calc(50%+var(--studio-window-chrome-top,0px)/2)] max-sm:top-[var(--studio-window-chrome-top,0px)] max-sm:left-0 max-sm:h-[calc(100dvh-var(--studio-window-chrome-top,0px))] max-sm:w-dvw max-sm:max-h-none max-sm:max-w-none max-sm:translate-none max-sm:rounded-none max-sm:ring-0"
               : "absolute",
             className,
           )}
           onInteractOutside={(event) => {
             onInteractOutside?.(event);
-            // toasts render outside every dialog, so using one must not dismiss the dialog under it.
-            if ((event.target as Element | null)?.closest?.("[data-sonner-toaster]")) {
+            // The titlebar, toasts, corner cards and floating monitors render outside every dialog; using one must not dismiss it.
+            if ((event.target as Element | null)?.closest?.("[data-window-chrome], [data-sonner-toaster], [data-overlay-rail], [data-floating-panel]")) {
               event.preventDefault();
             }
           }}
@@ -141,11 +151,7 @@ function DialogContent({
             <DialogPrimitive.Close data-slot="dialog-close" asChild>
               <Button
                 variant="ghost"
-                // fixed on phones so the close stays put while a full-screen dialog scrolls; a
-                // container-portaled dialog is not full screen, so it keeps the absolute corner.
-                // Once fixed it is viewport-relative, so it needs the same chrome offset the
-                // dialog above takes: at top-5 alone it lands under the z-70 desktop titlebar,
-                // and its top-right corner sits on the window's own close button. 0px on web.
+                // Fixed on phones so the close stays put while scrolling; offset below the titlebar.
                 className={cn(
                   "absolute top-5 right-5 z-10",
                   position === "fixed" &&
@@ -154,7 +160,7 @@ function DialogContent({
                 size="icon-sm"
               >
                 <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
-                <span className="sr-only">Close</span>
+                <span className="sr-only">{t("common.close")}</span>
               </Button>
             </DialogPrimitive.Close>
           )}

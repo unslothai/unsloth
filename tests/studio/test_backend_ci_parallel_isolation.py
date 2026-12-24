@@ -7,12 +7,34 @@ import ast
 import fnmatch
 import importlib.util
 import re
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
-WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "studio-backend-ci.yml"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from ci_run_elsewhere import ALSO_HERE, named_paths  # noqa: E402
+
+WORKFLOWS = [
+    REPO_ROOT / ".github" / "workflows" / name
+    for name in (
+        "studio-backend-ci.yml",
+        "distributed-cpu-ci.yml",
+        "core-repo-tests-ci.yml",
+        "studio-cross-tests-ci.yml",
+        "studio-contract-tests-ci.yml",
+        "studio-installer-tests-ci.yml",
+    )
+]
+REPO_JOBS = (
+    "core-repo-tests",
+    "distributed-cpu-tests",
+    "studio-cross-tests",
+    "studio-contract-tests",
+    "studio-installer-tests",
+)
 
 # (ignored path, why it cannot share a worker)
 ISOLATED = [
@@ -25,39 +47,56 @@ ISOLATED = [
 
 
 def _jobs() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]
+    jobs = {}
+    for path in WORKFLOWS:
+        more = yaml.safe_load(path.read_text(encoding = "utf-8"))["jobs"]
+        assert not set(jobs) & set(more), f"job ids shared by workflows: {set(jobs) & set(more)}"
+        jobs.update(more)
+    return jobs
+
+
+def _entries(job_name: str) -> list[dict]:
+    """Skips entries with no selection key; the floor spot-check leg names its files directly."""
+    job = _jobs()[job_name]
+    include = job.get("strategy", {}).get("matrix", {}).get("include", [])
+    return [entry for entry in include if "selection" in entry]
 
 
 def _selections(job_name: str) -> list[str]:
-    """Entries without a `selection` are skipped, since the floor spot-check leg names its files
-    directly."""
-    job = _jobs()[job_name]
-    include = job.get("strategy", {}).get("matrix", {}).get("include", [])
-    return [" ".join(entry["selection"].split()) for entry in include if "selection" in entry]
+    return [" ".join(entry["selection"].split()) for entry in _entries(job_name)]
 
 
-def _commands_in(job_name: str) -> list[str]:
-    """Expands `${{ matrix.selection }}` from this job's own matrix, not the other parallel job's."""
+_WORKERS = re.compile(r"\$\{\{ matrix\.workers \|\| (\d+) \}\}")
+
+
+def _expand(line: str, entry: dict) -> str:
+    """One shard's command: its selection, and its `workers` or the expression's default."""
+    line = line.replace("${{ matrix.selection }}", " ".join(entry["selection"].split()))
+    return _WORKERS.sub(lambda match: str(entry.get("workers", match.group(1))), line)
+
+
+def _commands_in(job_name: str, backend: bool | None = None) -> list[str]:
+    """Expands `${{ matrix.selection }}` from this job's matrix; `backend` keeps studio/backend (True) or root (False) steps."""
     job = _jobs()[job_name]
-    selections = _selections(job_name)
     commands = []
+    elsewhere = " ".join(f"--ignore={path}" for path in sorted(set(named_paths()) - ALSO_HERE))
     for step in job.get("steps", []):
+        in_backend = step.get("working-directory") == "studio/backend"
+        if backend is not None and in_backend is not backend:
+            continue
         joined = re.sub(r"\\\s*\n\s*", " ", str(step.get("run", "")))
         for line in joined.splitlines():
             line = line.strip()
             if "python -m pytest" not in line or line.startswith("#"):
                 continue
             if "${{ matrix.selection }}" in line:
-                commands.extend(
-                    line.replace("${{ matrix.selection }}", selection) for selection in selections
-                )
+                commands.extend(_expand(line, entry) for entry in _entries(job_name))
             else:
-                commands.append(line)
+                commands.append(line.replace("$elsewhere", elsewhere))
     return commands
 
 
 def _pytest_commands() -> list[str]:
-    """Every pytest invocation in the workflow, across every job."""
     return [command for job_name in _jobs() for command in _commands_in(job_name)]
 
 
@@ -81,11 +120,17 @@ def _collects(command: str, path: str) -> bool:
     def under(prefix, candidate):
         return candidate == prefix or candidate.startswith(prefix + "/")
 
+    def rooted(root, candidate):
+        # A glob root (tests/test_fsdp2_*.py) is expanded by bash before pytest sees it.
+        if any(char in root for char in "*?["):
+            return fnmatch.fnmatch(candidate, root)
+        return under(root, candidate)
+
     if any(under(ignore, path) for ignore in ignores):
         return False
     if any(_ignore_glob_hits(pattern, path) for pattern in globs):
         return False
-    return any(under(root, path) for root in roots)
+    return any(rooted(root, path) for root in roots)
 
 
 def _ignore_glob_hits(pattern: str, path: str) -> bool:
@@ -93,12 +138,11 @@ def _ignore_glob_hits(pattern: str, path: str) -> bool:
     return fnmatch.fnmatch(path, pattern) or fnmatch.fnmatch(path, f"*/{pattern}")
 
 
-# The repo-root and backend matrix jobs are told apart by membership of each job's own matrix
-# selection; the shape test below keeps the two sets disjoint.
+# Repo-root and backend jobs split by matrix selection; the shape test keeps the sets disjoint.
 
 
 def _over_the_repo_tests(command: str) -> bool:
-    return any(selection in command for selection in _selections("repo-cpu-tests"))
+    return any(command in _commands_in(job_name, backend = False) for job_name in REPO_JOBS)
 
 
 # Ignored in the parallel run and rerun serially; dropping the rerun would be silent.
@@ -114,17 +158,32 @@ BACKEND_ISOLATED = [
     ("tests/test_web_fetch_extraction.py", "compares parse time at two input sizes"),
     ("tests/test_tool_call_parser_strict.py", "compares parse time at two nesting depths"),
     ("tests/test_pr5624_regressions.py", "R1 parser's 1s bound exceeded under CPU contention"),
+    (
+        "tests/test_web_tools_overlap.py",
+        "compares an overlapped batch's duration against a serial one",
+    ),
     # Found by staging; the scan cannot find it (see below).
     (
         "tests/test_tunnel_safe_long_post.py",
         ":101 requires len(chunks) > 2, which one 100ms stall falsifies",
     ),
     ("tests/test_scan_loras_off_event_loop.py", "counts heartbeats during a 0.3s sleep"),
+    (
+        "tests/test_diffusion_int8_cutlass_quick_race.py",
+        "asserts a render starts within 0.08s while the deferred CUTLASS race runs (#21598)",
+    ),
+    (
+        "tests/test_diffusion_int8_cutlass_batch_huge_idle.py",
+        "asserts renders start within 0.1s while the 16384-row CUTLASS race runs in idle spells or is paced",
+    ),
+    (
+        "tests/test_diffusion_int8_cutlass_priced_race.py",
+        "asserts renders wait under 0.05-0.1s while priced CUTLASS race points wait for credit",
+    ),
     ("tests/test_anthropic_messages.py", "counts SSE keepalives emitted during a 0.24s stall"),
     # Tight at :400: `assert elapsed < 0.2` around a 0.03s join.
     ("tests/test_profile_stats.py", ":400 asserts elapsed < 0.2 around a 0.03s join"),
-    # Timing-tight on a result at :1101 (patched _SWITCH_BUDGET_S = 0.3 vs a 1.98s cold path), and
-    # it mutates keepwarm globals at :2628-2630.
+    # Timing-tight at :1101 (patched 0.3s budget vs 1.98s cold path); mutates keepwarm globals.
     (
         "tests/test_media_auto_switch.py",
         ":1101 asserts started.is_set() under a patched 0.3s budget on a 1.98s cold path, "
@@ -142,8 +201,19 @@ def _over_the_backend(command: str) -> bool:
     return any(selection in command for selection in _selections("pytest"))
 
 
+def _backend_parallel() -> list[str]:
+    """Every -n backend run, matrix shards and named-file steps alike; they share the same four vCPUs."""
+    return [
+        command
+        for job_name in ("pytest", "studio-cross-tests")
+        for command in _commands_in(job_name, backend = True)
+        if " -n " in f" {command} "
+    ]
+
+
 BACKEND_TESTS = Path(__file__).resolve().parents[2] / "studio" / "backend" / "tests"
 _CLOCKS = ("monotonic", "perf_counter", "process_time", "time")
+_CLOCK_CALL = re.compile(rf"\.\s*(?:{'|'.join(_CLOCKS)})\s*\(")
 
 
 # Scan hits a human has read and found benign: sandwiches (`before <= t <= after`), poll
@@ -154,6 +224,8 @@ BENIGN_TIMING = {
     ("test_decision_native_gpu.py", "_bare_llama_server"),
     # A 10 s poll deadline: descheduling only delays the poll, it cannot make the condition false.
     ("test_npu_chat_route.py", "_wait_for"),
+    # A poll deadline for a Tk window and the file it writes: descheduling only delays the poll.
+    ("test_computer_use_live.py", "_wait_for"),
     ("test_openai_auto_switch.py", "test_any_finished_download_drops_the_resolver_cache"),
     # A 600-second expiry vs the wall clock; late reads cannot make it false.
     (
@@ -167,6 +239,20 @@ BENIGN_TIMING = {
     ),
     # A poll deadline with a 30s budget.
     ("test_gpu_query_cache.py", "wait_for_call"),
+    # 10 to 20 s poll deadlines for a child to reach its transfer barrier: descheduling only delays the poll.
+    ("test_hf_download_fallback_and_kill.py", "_wait_for_transfer"),
+    ("test_hf_download_reclaim_race.py", "test_gguf_reclaim_preserves_publication_and_active_peer"),
+    ("test_hf_download_ref_concurrency.py", "test_peer_completion_survives_an_older_process"),
+    # A 5 s poll deadline for a request to reach the admission queue: descheduling only delays the poll.
+    ("test_anthropic_admission.py", "_until_queued"),
+    # A 5 s poll deadline for two image requests to join one batch: descheduling only delays the poll.
+    ("test_openai_images_load_swap.py", "test_a_batch_waiting_through_a_reload_carries_the_pin"),
+    # A 120 s poll deadline for the video generate job to go idle: descheduling only delays the poll.
+    ("test_video_batch.py", "_wait_idle"),
+    ("test_video_batch_ltx25.py", "_wait_idle"),
+    # 60 s poll deadlines for the idle-time compile to finish: descheduling only delays the poll.
+    ("test_video_batch_resident_compile.py", "_wait"),
+    ("test_video_batch_resident_compile.py", "_wait_ready"),
 }
 
 
@@ -243,6 +329,9 @@ _FRAGILE_CACHE: dict = {}
 def _fragile_timing_asserts(path: Path) -> list:
     """Scheduler-sensitive: absolute bounds at or below TIGHT_BOUND_S, or one duration vs another."""
     source = path.read_text(encoding = "utf-8", errors = "replace")
+    # A finding needs a clock call somewhere in the file, and most files have none.
+    if not _CLOCK_CALL.search(source):
+        return []
     key = (str(path.resolve()), source)
     cached = _FRAGILE_CACHE.get(key)
     if cached is not None:
@@ -294,8 +383,8 @@ def test_an_isolated_path_is_ignored_by_every_parallel_pytest_run(path, reason):
         if " -n " not in f" {command} " or not _over_the_repo_tests(command):
             continue
         assert not _collects(command, path), (
-            f"{path} ({reason}) is collected by a parallel pytest run in "
-            f"{WORKFLOW.name}, so it shares four workers on the runner's four vCPUs: {command}"
+            f"{path} ({reason}) is collected by a parallel pytest run, so it shares four "
+            f"workers on the runner's four vCPUs: {command}"
         )
 
 
@@ -310,7 +399,7 @@ def test_an_isolated_path_still_runs_in_a_serial_step(path, reason):
     ]
     assert serial, (
         f"{path} is ignored from the parallel run ({reason}) and no serial pytest step runs "
-        f"it, so it runs nowhere in {WORKFLOW.name} while the job stays green."
+        f"it, so it runs nowhere while the job stays green."
     )
 
 
@@ -318,38 +407,49 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     """Pin the parser: a scan that matched nothing would pass both tests above."""
     commands = _pytest_commands()
     parallel = [command for command in commands if " -n " in f" {command} "]
-    assert len(parallel) == 6, (
-        f"expected six parallel pytest runs, three shards of the backend matrix and three "
-        f"of repo-cpu-tests, got {parallel}. If a job stopped running in parallel, or a "
-        f"shard was added or removed, say so here rather than letting this scan quietly "
-        f"cover fewer runs."
+    # From the matrices, so a shard split needs no edit here; the scan must still find every one.
+    shards = sum(len(_entries(job_name)) for job_name in REPO_JOBS)
+    assert shards > 2, shards
+    whole = ("studio-cross-tests", "studio-contract-tests", "studio-installer-tests")
+    shards += len(whole)
+    backend_steps = [command for command in _backend_parallel() if not _over_the_backend(command)]
+    assert len(parallel) == shards + 5 + len(backend_steps) + 1, (
+        f"expected {shards + 6 + len(backend_steps)} parallel pytest runs, five shards of the "
+        f"backend matrix, {len(backend_steps)} backend steps with their own file list, {shards} "
+        f"repo-root runs and cp-floor-pins' one, got {parallel}. If a job stopped running in "
+        f"parallel, say so here rather than letting this scan quietly cover fewer runs."
     )
     root = [command for command in parallel if _over_the_repo_tests(command)]
-    assert len(root) == 3, (
-        f"expected the three repo-root shards, got {root}. The isolation checks above apply "
+    assert len(root) == shards, (
+        f"expected the {shards} repo-root runs, got {root}. The isolation checks above apply "
         f"to those, and a scan that matched none of them would pass on nothing."
     )
     backend = [command for command in parallel if _over_the_backend(command)]
-    assert len(backend) == 3, (
-        f"expected the three backend shards, got {backend}. Same reason: the backend "
+    # Two in studio-cross-tests-ci.yml, and the narrowed run of a shard.
+    assert len(backend_steps) == 3, backend_steps
+    assert len(backend) == 5, (
+        f"expected the five backend shards, got {backend}. Same reason: the backend "
         f"isolation checks apply to those."
     )
     # The two jobs' sets must be disjoint or each job's isolation rules apply to the other.
     assert not set(root) & set(
         backend
     ), f"a command reads as belonging to both jobs: {set(root) & set(backend)}"
-    assert len(parallel) == len(root) + len(backend), (
-        f"a parallel run belongs to neither job's matrix, so nothing below checks it: "
-        f"{[command for command in parallel if command not in root + backend]}"
+    floor = _commands_in("cp-floor-pins")
+    assert len(floor) == 1 and floor[0] in parallel, floor
+    assert not any(_collects(floor[0], path) for path, _ in ISOLATED), floor
+    assert set(_backend_parallel()) == set(backend) | set(backend_steps)
+    assert not set(root) & set(backend_steps), set(root) & set(backend_steps)
+    assert len(parallel) == len(root) + len(backend) + len(backend_steps) + len(floor), (
+        f"a parallel run belongs to no job this file checks, so nothing below checks it: "
+        f"{[command for command in parallel if command not in root + backend + backend_steps + floor]}"
     )
     # Line joins and matrix substitution must be resolved, or a command has no paths.
     assert all("${{" not in command for command in root + backend)
     assert any("--ignore=" in command for command in root)
     assert {command for command in root} == set(root), "a shard selection appears twice"
-    assert len(set(backend)) == 3, "a backend shard selection appears twice"
-    # Non-vacuous for the backend side too.
+    assert len(set(backend)) == 5, "a backend shard selection appears twice"
     assert any(_collects(command, "tests/test_account_contract.py") for command in backend)
-    # Non-vacuous for the repo root too.
     assert any(_collects(command, "tests/test_model_registry.py") for command in root)
     assert len(commands) > 1, "no serial pytest steps found; the ignore checks cannot fail"
 
@@ -368,12 +468,10 @@ def test_the_backend_matrix_still_runs_in_parallel():
 @pytest.mark.parametrize("path, reason", BACKEND_ISOLATED, ids = [p for p, _ in BACKEND_ISOLATED])
 def test_a_backend_isolated_path_is_ignored_by_the_parallel_run(path, reason):
     """Relative timing breaks under four workers on four vCPUs, so isolated files stay out of -n runs."""
-    parallel = [
-        command
-        for command in _pytest_commands()
-        if " -n " in f" {command} " and _over_the_backend(command)
-    ]
-    assert parallel, "the backend parallel run is gone or was renamed past this scan"
+    parallel = _backend_parallel()
+    assert any(
+        _over_the_backend(command) for command in parallel
+    ), "the backend parallel run is gone or was renamed past this scan"
     # Asked of every shard as "does it reach the path", not "does it spell this --ignore".
     for command in parallel:
         assert not _collects(command, path), (
@@ -393,7 +491,7 @@ def test_a_backend_isolated_path_still_runs_serially(path, reason):
     ]
     assert serial, (
         f"{path} is ignored from the backend parallel run ({reason}) and no serial step "
-        f"runs it, so it runs nowhere in {WORKFLOW.name} while the job stays green."
+        f"runs it, so it runs nowhere while the job stays green."
     )
 
 

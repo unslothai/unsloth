@@ -79,6 +79,25 @@ class ExportCancelRequest(BaseModel):
     )
 
 
+class ExportRunStatus(BaseModel):
+    id: str = Field(..., description = "The op_id the run was started with")
+    phase: Literal["loading", "exporting", "success", "error", "cancelled"] = Field(
+        ...,
+        description = "A finished phase is reported once the worker has been freed",
+    )
+    steps_done: int = Field(0, description = "Exports finished so far")
+    steps_total: int = Field(1, description = "Exports the run was asked for")
+    outputs: List[Optional[Dict[str, Any]]] = Field(
+        default_factory = list,
+        description = "The details of each finished export, in request order",
+    )
+    error: Optional[str] = Field(None, description = "Why the run failed")
+    summary: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "The caller's summary, returned as sent",
+    )
+
+
 class ExportStatusResponse(BaseModel):
     """Current export backend status."""
 
@@ -98,8 +117,7 @@ class ExportStatusResponse(BaseModel):
         False,
         description = "True while a load / export / cleanup operation is running",
     )
-    # Recovery fields: when a blocking export POST is cut off by a Cloudflare tunnel timeout (524 at
-    # ~100s), the client polls this endpoint to learn the real outcome.
+    # Polled after a Cloudflare 524 cuts off a blocking export POST.
     active_op_kind: Optional[str] = Field(
         None,
         description = "Kind of the currently running op (load_checkpoint / export_* / cleanup)",
@@ -107,6 +125,10 @@ class ExportStatusResponse(BaseModel):
     last_op_seq: int = Field(
         0,
         description = "Monotonic counter of finished ops; client baseline to detect 'my op finished'",
+    )
+    last_op_id: Optional[str] = Field(
+        None,
+        description = "Client-supplied id of the most recently finished op, if any",
     )
     last_op_kind: Optional[str] = Field(
         None,
@@ -127,6 +149,10 @@ class ExportStatusResponse(BaseModel):
     decision: Optional[Dict[str, Any]] = Field(
         None,
         description = "{layout, adapter_only} when the loaded checkpoint is a decision model",
+    )
+    run: Optional[ExportRunStatus] = Field(
+        None,
+        description = "The latest POST /api/export/run, while it runs and after it ends",
     )
 
 
@@ -182,6 +208,39 @@ class ExportOperationResponse(BaseModel):
     )
 
 
+class ReapOptions(BaseModel):
+    """Opt-in REAP expert pruning (arXiv:2510.13999) applied to an MoE model before it is exported."""
+
+    sparsity: float = Field(
+        0.25,
+        gt = 0,
+        lt = 1,
+        description = "Fraction of the routed experts to remove in every MoE layer.",
+    )
+    num_calibration_samples: int = Field(
+        512,
+        ge = 8,
+        le = 4096,
+        description = "Calibration conversations used to score the experts.",
+    )
+    dataset: Optional[str] = Field(
+        None,
+        max_length = 200,
+        pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)?$",
+        description = "Hugging Face dataset id for calibration (default mlabonne/open-perfectblend).",
+    )
+
+
+class MoeInfoResponse(BaseModel):
+    """Routed-expert counts for a model, or None when it is not a routed MoE."""
+
+    model: str
+    num_experts: Optional[int] = None
+    top_k: Optional[int] = None
+    n_group: Optional[int] = Field(None, description = "Router groups (group-limited routing).")
+    topk_group: Optional[int] = Field(None, description = "Groups each token may route into.")
+
+
 class ExportCommonOptions(BaseModel):
     """Common options for export operations that save locally and/or push to Hub."""
 
@@ -228,6 +287,12 @@ class ExportCommonOptions(BaseModel):
     )
 
 
+# compressed_method that exports a QAT run's checkpoint in its trained scheme.
+QAT_EXPORT_METHOD = "qat"
+# REAP merges the adapter into the base, which leaves no LoRA for the QAT export to re-apply QAT to.
+_QAT_REAP_REFUSAL = "The trained QAT scheme export cannot be combined with REAP expert pruning."
+
+
 class ExportMergedModelRequest(ExportCommonOptions):
     """Request for exporting a merged PEFT model."""
 
@@ -246,7 +311,9 @@ class ExportMergedModelRequest(ExportCommonOptions):
         description = "Optional quantized-export alias. Either a compressed-tensors scheme "
         "(e.g. 'fp8', 'fp8_static', 'w8a8', 'w4a16', 'mxfp4', 'mxfp8', 'nvfp4' - NVIDIA only) "
         "from unsloth.save COMPRESSED_EXPORT_SCHEMES, or a portable torchao alias "
-        "('torchao_fp8', 'torchao_int8') from TORCHAO_EXPORT_SCHEMES that needs no NVIDIA GPU. "
+        "('torchao_fp8', 'torchao_int8') from TORCHAO_EXPORT_SCHEMES that needs no NVIDIA GPU, "
+        "or 'qat': a LoRA checkpoint of a Studio QAT run, quantized with torchao in the scheme it "
+        "trained with (written to '<save_directory>-torchao'). "
         "When set, it overrides format_type. Lets the export UI expose the full set of formats "
         "beyond the quick buttons.",
     )
@@ -255,10 +322,24 @@ class ExportMergedModelRequest(ExportCommonOptions):
         description = "User consent to install llm-compressor (or its shadow runtime) for "
         "compressed-tensors export.",
     )
+    reap: Optional[ReapOptions] = Field(
+        None, description = "Prune MoE experts with REAP before exporting (off when omitted)."
+    )
+
+    @field_validator("reap")
+    @classmethod
+    def _qat_without_reap(cls, reap, info):
+        if reap is not None and info.data.get("compressed_method") == QAT_EXPORT_METHOD:
+            raise ValueError(_QAT_REAP_REFUSAL)
+        return reap
 
 
 class ExportBaseModelRequest(ExportCommonOptions):
     """Request for exporting a non-PEFT (base) model."""
+
+    reap: Optional[ReapOptions] = Field(
+        None, description = "Prune MoE experts with REAP before exporting (off when omitted)."
+    )
 
 
 class ExportGGUFRequest(BaseModel):
@@ -321,6 +402,9 @@ class ExportGGUFRequest(BaseModel):
         description = "Also convert one Q4_0 / Q4_1 / Q4_K_M GGUF to FastFlowLM's Q4NX for the "
         "AMD Ryzen AI NPU, written to <save_directory>/npu-q4nx.",
     )
+    reap: Optional[ReapOptions] = Field(
+        None, description = "Prune MoE experts with REAP before converting (off when omitted)."
+    )
 
 
 class ConvertQ4NXRequest(BaseModel):
@@ -382,6 +466,33 @@ class ExportLoRAAdapterRequest(ExportCommonOptions):
         description = "GGUF LoRA output float type (only used when gguf=True). "
         "Q8_0 falls back to F16 per tensor for dims not divisible by the block size (32).",
     )
+
+
+class ExportRunRequest(BaseModel):
+    op_id: str = Field(
+        ...,
+        min_length = 1,
+        max_length = 128,
+        description = "Caller's id for the run; POST /api/export/cancel with it as expected_op_id stops it.",
+    )
+    load: LoadCheckpointRequest
+    merged: List[ExportMergedModelRequest] = Field(default_factory = list, max_length = 32)
+    gguf: Optional[ExportGGUFRequest] = None
+    lora: Optional[ExportLoRAAdapterRequest] = None
+    summary: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "Returned unchanged in the run's status, so a page that reloads can label the run.",
+    )
+
+    @field_validator("gguf")
+    @classmethod
+    def _qat_without_reap(cls, gguf, info):
+        merged = info.data.get("merged") or []
+        if getattr(gguf, "reap", None) is not None and any(
+            b.compressed_method == QAT_EXPORT_METHOD for b in merged
+        ):
+            raise ValueError(_QAT_REAP_REFUSAL)
+        return gguf
 
 
 class LlmCompressorExportProbeResponse(BaseModel):

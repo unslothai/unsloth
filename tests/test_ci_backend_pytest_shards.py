@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every backend test file must land in exactly one shard: two letter ranges plus a catch-all shard."""
-
 import fnmatch
 from pathlib import Path
 
@@ -12,7 +10,9 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-_BACKEND_CI = REPO_ROOT / ".github" / "workflows" / "studio-backend-ci.yml"
+_TESTS_CI = REPO_ROOT / ".github" / "workflows" / "studio-backend-ci.yml"
+_CROSS_CI = REPO_ROOT / ".github" / "workflows" / "studio-cross-tests-ci.yml"
+_CROSS_STEP = "Backend tests that read unsloth or the CLI"
 _BACKEND_TESTS = REPO_ROOT / "studio" / "backend" / "tests"
 
 # Named once so a rename fails here rather than silently weakening the tests.
@@ -31,7 +31,7 @@ _NOT_IN_ANY_SHARD = {
 
 
 def _backend_ci() -> dict:
-    return yaml.safe_load(_BACKEND_CI.read_text(encoding = "utf-8"))
+    return yaml.safe_load(_TESTS_CI.read_text(encoding = "utf-8"))
 
 
 def _job() -> dict:
@@ -108,6 +108,17 @@ def _serial_paths() -> list:
     raise AssertionError(f"the {_SERIAL_STEP!r} step is gone from the backend pytest job")
 
 
+def _cross_paths() -> list:
+    steps = yaml.safe_load(_CROSS_CI.read_text(encoding = "utf-8"))["jobs"]["studio-cross-tests"][
+        "steps"
+    ]
+    for step in steps:
+        if step.get("name") == _CROSS_STEP:
+            assert step["working-directory"] == "studio/backend"
+            return [token for token in str(step["run"]).split() if token.startswith("tests/")]
+    raise AssertionError(f"the {_CROSS_STEP!r} step is gone from studio-cross-tests-ci.yml")
+
+
 def _test_files() -> list:
     return sorted(
         str(path.relative_to(_BACKEND_TESTS.parent))
@@ -119,7 +130,7 @@ def _test_files() -> list:
 class TestEveryTestFileLandsInExactlyOneShard:
     def test_no_file_is_dropped_or_run_twice(self):
         shards = _shards()
-        serial = _serial_paths()
+        serial = _serial_paths() + _cross_paths()
         dropped, doubled = [], []
         for path in _test_files():
             if path in serial or path in _NOT_IN_ANY_SHARD:
@@ -137,8 +148,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
 
     @pytest.mark.parametrize("path", sorted(_NOT_IN_ANY_SHARD))
     def test_the_files_no_shard_runs_are_the_expected_ones(self, path):
-        """Excluded on purpose, and from every shard rather than from one: without this, a
-        dropped file and a deliberately-skipped one look identical to the test above."""
+        """Excluded from every shard on purpose, or a dropped file looks like a planned skip."""
         claiming = _claiming_shards(path, _shards())
         assert (
             claiming == []
@@ -150,21 +160,33 @@ class TestEveryTestFileLandsInExactlyOneShard:
     @pytest.mark.parametrize(
         "path, expected",
         [
-            ("tests/test_apple.py", "a-k"),
-            ("tests/test_kiwi.py", "a-k"),
-            ("tests/test_lemon.py", "l-r"),
-            ("tests/test_raisin.py", "l-r"),
+            ("tests/test_apple.py", "a-f"),
+            ("tests/test_fig.py", "a-f"),
+            ("tests/test_dog.py", "a-f"),
+            ("tests/test_diffusers_new.py", "a-f"),
+            ("tests/test_diffuse.py", "a-f"),
+            ("tests/test_diffusion_new.py", "diffusion"),
+            ("tests/test_diffusion.py", "diffusion"),
+            ("tests/test_grape.py", "g-l"),
+            ("tests/test_kiwi.py", "g-l"),
+            ("tests/test_lime.py", "g-l"),
+            ("tests/test_mango.py", "m-r"),
+            ("tests/test_raisin.py", "m-r"),
             ("tests/test_squash.py", _CATCH_ALL),
             ("tests/test_yam.py", _CATCH_ALL),
         ],
     )
     def test_a_brand_new_file_is_claimed_by_exactly_one_shard(self, path, expected):
-        """The property the split exists for: a file nobody has heard of yet runs, in one
-        place, without a workflow edit."""
+        """A brand-new test file runs in exactly one shard, with no workflow edit."""
         claiming = _claiming_shards(path, _shards())
         assert claiming == [
             expected
         ], f"{path} must be collected by {expected} and only there; got {claiming}"
+
+    @pytest.mark.parametrize("letter", "abcdefghijklmnopqrstuvwxyz")
+    def test_every_lowercase_first_letter_has_exactly_one_shard(self, letter):
+        claiming = _claiming_shards(f"tests/test_{letter}_new.py", _shards())
+        assert len(claiming) == 1, f"tests/test_{letter}*.py is collected by {claiming}"
 
     @pytest.mark.parametrize(
         "path",
@@ -178,25 +200,22 @@ class TestEveryTestFileLandsInExactlyOneShard:
         ids = ["new-subdir", "existing-subdir", "uppercase", "digit", "underscore-test-suffix"],
     )
     def test_the_names_the_ranges_do_not_describe_land_in_the_catch_all(self, path):
-        """Ranged shards exclude their complement, else odd names like uppercase files are claimed
-        by both."""
+        """Ranged shards exclude their complement, else uppercase files are claimed by both."""
         claiming = _claiming_shards(path, _shards())
         assert claiming == [_CATCH_ALL], (
-            f"{path} is not described by either range, so it must land in the "
+            f"{path} is not described by any range, so it must land in the "
             f"{_CATCH_ALL!r} shard and only there; got {claiming}"
         )
 
     def test_a_name_matching_both_discovery_patterns_falls_out_of_every_shard(self):
-        """Names matching both discovery patterns land in no shard; a known limit, forbidden by name
-        below."""
+        """Names matching both patterns land in no shard: a known limit, forbidden by name."""
         assert _claiming_shards("tests/test_api_test.py", _shards()) == [], (
             "this is a known limitation; if it now lands in a shard the patterns have "
             "changed and the naming rule below can be relaxed"
         )
 
     def test_a_subdirectory_named_like_a_test_file_falls_out_of_every_shard(self):
-        """A subdirectory named like a test file falls out of every shard: a known limit, forbidden
-        by name."""
+        """Subdirectory named like a test file is in no shard: a known limit, banned by name."""
         assert _claiming_shards("tests/test_api/test_auth.py", _shards()) == [], (
             "this is a known limitation of the split; if it now lands in a shard the "
             "patterns have changed and the naming rule below can be dropped"
@@ -228,9 +247,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
 
 class TestTheSplitKeepsTheSelectionItInherited:
     def test_every_shard_keeps_the_marker_filter(self):
-        """The one environment-specific deselection: a real llama.cpp process, which a
-        GPU-less runner does not have. The filter is on the shared step rather than per
-        shard, so it is checked there."""
+        """The shared -k filter drops the live llama.cpp test, which GPU-less runners lack."""
         run = _shared_pytest_step()["run"]
         assert (
             "not llama_cpp_load_progress_live" in run
@@ -259,26 +276,25 @@ class TestTheSplitKeepsTheSelectionItInherited:
         run = _shared_pytest_step()["run"]
         assert "--timeout=330" in run
         assert "timeout --signal=INT --kill-after=60" in run
+        # SIGALRM cannot interrupt a test blocked in C code; only the thread method names it.
+        assert "--timeout-method=thread" in run
 
     def test_the_serial_files_are_ignored_by_every_shard(self):
-        """The twelve cannot share a worker, and sharding does not change that: three
-        runners are still four workers each. They are held out by the shared --ignore list
-        on the step, so this asks the question of the shard AND the step together."""
+        """The twelve cannot share a worker, even sharded; the shared --ignore list holds them out."""
         run = _shared_pytest_step()["run"]
         shards = _shards()
-        for path in _serial_paths():
+        for path in _serial_paths() + _cross_paths():
             assert f"--ignore={path}" in run, (
-                f"{path} is rerun by the serial step and no longer ignored by the parallel "
+                f"{path} is rerun by the serial step or studio-cross-tests-ci.yml and no longer ignored by the parallel "
                 f"one, so it runs twice and its timing assertions run under four workers"
             )
             claiming = _claiming_shards(path, shards)
             assert (
                 claiming == []
-            ), f"{path} is rerun by the serial step and shard(s) {claiming} collect it too"
+            ), f"{path} is rerun elsewhere and shard(s) {claiming} collect it too"
 
     def test_the_serial_step_runs_in_one_process_in_one_shard(self):
-        """Splitting it would put its relative timings back on two machines, and running it
-        on every shard would run it three times."""
+        """Its relative timings must stay on one machine; every shard would run it four times."""
         for step in _job()["steps"]:
             if step.get("name") != _SERIAL_STEP:
                 continue
@@ -293,14 +309,25 @@ class TestTheSplitKeepsTheSelectionItInherited:
             return
         raise AssertionError(f"the {_SERIAL_STEP!r} step is gone")
 
-    def test_the_serial_step_runs_the_thirteen_isolated_files(self):
-        """The serial selection includes the timing-sensitive R1 parser regressions."""
+    def test_the_serial_and_cross_steps_run_exactly_the_files_the_parallel_run_ignores(self):
+        """Timing-sensitive R1 parser regressions run here; match the parallel step's ignores."""
         paths = _serial_paths()
-        assert len(paths) == 13, f"the serial step runs {len(paths)} files, not 13: {paths}"
-        assert len(set(paths)) == 13, f"the serial step names a file twice: {paths}"
         assert "tests/test_pr5624_regressions.py" in paths
+        paths += _cross_paths()
+        assert len(set(paths)) == len(
+            paths
+        ), f"the serial and cross steps name a file twice: {paths}"
+        ignored = {
+            token[len("--ignore=") :]
+            for token in str(_shared_pytest_step()["run"]).split()
+            if token.startswith("--ignore=tests/")
+        } - set(_NOT_IN_ANY_SHARD)
+        assert set(paths) == ignored, (
+            f"ignored by the parallel run but never rerun: {sorted(ignored - set(paths))}; "
+            f"rerun but not ignored: {sorted(set(paths) - ignored)}"
+        )
         missing = [path for path in paths if not (_BACKEND_TESTS.parent / path).is_file()]
-        assert not missing, f"the serial step names files that do not exist: {missing}"
+        assert not missing, f"these steps name files that do not exist: {missing}"
 
 
 class TestTheGuardIsNotVacuous:
@@ -315,14 +342,12 @@ class TestTheGuardIsNotVacuous:
         assert _claiming_shards("tests/multi_account/test_alice_bob_matrix.py", broken) == []
 
     def test_an_overlap_is_reported(self):
-        """The mistake the ranges are written to avoid: shard 1 excluding `l-z` rather than
-        excluding `not a-k`, which leaves every name outside a-z owned by both."""
+        """Shard 1 excluding `l-z`, not `not a-k`, leaves names outside a-z owned by both."""
         broken = {
             "a-k": (["tests/"], [], ["tests/*/*", "tests/test_[l-z]*.py"]),
             "l-r": (["tests/"], [], ["tests/*/*", "tests/test_[a-k]*.py", "tests/test_[s-z]*.py"]),
             _CATCH_ALL: (["tests/"], [], ["tests/test_[a-r]*.py"]),
         }
-        # A name outside a-z falls into the catch-all as well, while a-z still partitions correctly.
         assert _claiming_shards("tests/test_Zebra.py", broken) == ["a-k", "l-r", _CATCH_ALL]
         assert _claiming_shards("tests/test_apple.py", broken) == ["a-k"]
         assert _claiming_shards("tests/test_monkey.py", broken) == ["l-r"]

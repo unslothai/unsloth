@@ -6,11 +6,15 @@ import { useT } from "@/i18n";
 import { apiUrl } from "@/lib/api-base";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
+import {
+  type DesktopAppVersion,
+  formatDesktopAppVersion,
+} from "../desktop-app-version";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
 type ApiObject = Record<string, unknown>;
-type StudioVersions = {
+export type StudioVersions = {
   packageVersion: string | null;
   studioVersion: string | null;
 };
@@ -47,7 +51,8 @@ async function requestStudioVersions(
   return parseStudioVersions(data);
 }
 
-async function fetchStudioVersions(): Promise<StudioVersions> {
+// eslint-disable-next-line react-refresh/only-export-components
+export async function fetchStudioVersions(): Promise<StudioVersions> {
   try {
     const token = getAuthToken();
     const versions = await requestStudioVersions(token);
@@ -64,43 +69,49 @@ async function fetchStudioVersions(): Promise<StudioVersions> {
   }
 }
 
-// Shared "Unsloth" version block, shown in both General and About. The About
-// tab passes llamaCppVersion and audioCppVersion to surface the installed
-// llama.cpp and audio.cpp builds alongside the version rows; General omits them,
-// so those rows only show on About. Children are appended below the version
-// rows, for controls that act on them.
+// Shared "Unsloth" version block (General and About); engine builds live in EngineVersionsSection.
 export function StudioVersionSection({
-  llamaCppVersion,
-  audioCppVersion,
   desktopAppVersion,
+  showBackendVersion = false,
+  versions,
   children,
 }: {
-  llamaCppVersion?: string | null;
-  audioCppVersion?: string | null;
-  desktopAppVersion?: string | null;
+  desktopAppVersion: DesktopAppVersion | undefined;
+  showBackendVersion?: boolean;
+  // Passed by a parent that already fetched them, so the section skips its own request.
+  versions?: StudioVersions;
   children?: ReactNode;
-} = {}) {
+}) {
   const t = useT();
-  const [packageVersion, setPackageVersion] = useState("dev");
-  const [studioVersion, setStudioVersion] = useState("dev");
+  const [fetched, setFetched] = useState<StudioVersions>(EMPTY_VERSIONS);
+  const shown = versions ?? fetched;
+  const packageVersion = shown.packageVersion ?? "dev";
+  const studioVersion = shown.studioVersion ?? "dev";
+  const unslothVersion =
+    desktopAppVersion === undefined
+      ? studioVersion
+      : formatDesktopAppVersion(desktopAppVersion, {
+          loading: t("common.loading"),
+          unavailable: t("settings.about.desktopAppVersionUnavailable"),
+        });
+  const owned = versions === undefined;
 
   useEffect(() => {
+    if (!owned) return;
     let canceled = false;
     fetchStudioVersions().then((next) => {
-      if (canceled) return;
-      if (next.packageVersion) setPackageVersion(next.packageVersion);
-      if (next.studioVersion) setStudioVersion(next.studioVersion);
+      if (!canceled) setFetched(next);
     });
     return () => {
       canceled = true;
     };
-  }, []);
+  }, [owned]);
 
   return (
     <SettingsSection title="Unsloth" hideHeading={true}>
       <SettingsRow label={t("settings.about.studioVersion")}>
         <code className="font-mono text-xs text-muted-foreground">
-          {studioVersion}
+          {unslothVersion}
         </code>
       </SettingsRow>
       <SettingsRow label={t("settings.about.packageVersion")}>
@@ -108,25 +119,10 @@ export function StudioVersionSection({
           {packageVersion}
         </code>
       </SettingsRow>
-      {desktopAppVersion !== undefined ? (
-        <SettingsRow label={t("settings.about.desktopAppVersion")}>
+      {showBackendVersion && desktopAppVersion !== undefined ? (
+        <SettingsRow label={t("settings.about.backendVersion")}>
           <code className="font-mono text-xs text-muted-foreground">
-            {desktopAppVersion ??
-              t("settings.about.desktopAppVersionUnavailable")}
-          </code>
-        </SettingsRow>
-      ) : null}
-      {llamaCppVersion ? (
-        <SettingsRow label={t("settings.about.llamaCppVersion")}>
-          <code className="font-mono text-xs text-muted-foreground">
-            {llamaCppVersion}
-          </code>
-        </SettingsRow>
-      ) : null}
-      {audioCppVersion ? (
-        <SettingsRow label={t("settings.about.audioCppVersion")}>
-          <code className="font-mono text-xs text-muted-foreground">
-            {audioCppVersion}
+            {studioVersion}
           </code>
         </SettingsRow>
       ) : null}

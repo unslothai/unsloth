@@ -11,14 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Keep compressed-tensors ``pack-quantized`` INT4/INT8 Linears packed for LoRA training.
-
-The checkpoint's own ``weight_packed`` / ``weight_scale`` / ``weight_zero_point`` / ``weight_g_idx``
-load straight into ``Int4PackedLinear`` (no decompress, no re-quantization). ``.weight`` is the packed
-int32 tensor carrying an ``Int4QuantState``, so Unsloth's LoRA kernels treat it like a bitsandbytes
-weight and decode it exactly per use (kernels/int4_packed.py). ``UNSLOTH_COMPRESSED_TENSORS_INT4=nf4``
-selects the older NF4 re-quantization instead.
-"""
+"""Keep compressed-tensors INT4/INT8 packed for LoRA; UNSLOTH_COMPRESSED_TENSORS_INT4=nf4 requantizes."""
 
 import contextlib
 import functools
@@ -139,7 +132,8 @@ class Int4PackedLinear(nn.Linear):
     def weight(self):
         # The packed int32 words with `.quant_state`: the bitsandbytes contract Unsloth's kernels read.
         packed = self._parameters["weight_packed"]
-        if packed.__dict__.get("quant_state") is None:
+        # getattr, not packed.__dict__: Dynamo graph-breaks on a tensor's __dict__.
+        if getattr(packed, "quant_state", None) is None:
             self.quant_state
         return packed
 
@@ -200,7 +194,8 @@ class Int4PackedLinear(nn.Linear):
     def _apply(self, fn, *args, **kwargs):
         # Casts skip packed words, scales and zero points (fp32 scale stays exact); moves still apply.
         try:
-            probe = fn(torch.empty(0, dtype = torch.bfloat16))
+            current = self.__dict__.get("_int4_dtype") or torch.bfloat16
+            probe = fn(torch.empty(0, dtype = current))
             dtype, device = probe.dtype, probe.device
         except Exception:
             dtype = device = None
@@ -271,7 +266,7 @@ def make_int4_packed_linear(
 
 
 def finalize_int4_packed_linears(model, dtype = None) -> int:
-    from ..kernels.int4_packed import int4_repack_
+    from ..kernels.int4_packed import int4_fast_self_check, int4_repack_
 
     count = 0
     for module in model.modules():
@@ -286,6 +281,9 @@ def finalize_int4_packed_linears(model, dtype = None) -> int:
             qs = module.quant_state
             if qs.layout is None and int4_repack_(module._parameters["weight_packed"], qs):
                 module.__dict__["_int4_layout"] = qs.layout
+            if qs.layout is not None:
+                # Once per (layout, device, zero points, dtype); later layers hit the cache.
+                int4_fast_self_check(module._parameters["weight_packed"], qs)
             count += 1
     return count
 
@@ -362,14 +360,20 @@ def _swap_class(module, cls):
         module._old_forward = types.MethodType(cls.forward, module)
 
 
-def _densify(module):
+def _densify(module, stash_packed = True):
     weight = module.dequantize_weight()
     saved = {
         name: module._parameters.pop(name)
         for name in list(module._parameters)
         if name.startswith("weight_")
     }
-    module.__dict__[_PACKED_STATE] = saved
+    if stash_packed:
+        module.__dict__[_PACKED_STATE] = saved
+    else:
+        # Drop, not stash, the kernel launchers: they cannot be deep-copied, and PEFT deep-copies the module.
+        module.__dict__.pop("_int4_quant_state", None)
+        module.__dict__.pop("_int4_layout", None)
+        module._buffers.pop("weight_shape", None)
     _swap_class(module, nn.Linear)
     module.weight = nn.Parameter(weight, requires_grad = False)
 
@@ -445,7 +449,35 @@ def patch_peft_merge_for_int4_packed_linears() -> bool:
             return original_save(self, *args, **kwargs)
 
     PeftModel.save_pretrained = save_pretrained
+    _patch_peft_dequantize_for_int4_packed_linears()
     return True
+
+
+def _patch_peft_dequantize_for_int4_packed_linears():
+    # PEFT's dequantize_module_weight lacks packed int4 and DoRA imports it by name: wrap both bindings.
+    try:
+        from peft.utils import integrations as peft_integrations
+        from peft.tuners.lora import dora as peft_dora
+    except Exception:
+        return
+    for owner in (peft_integrations, peft_dora):
+        original = getattr(owner, "dequantize_module_weight", None)
+        if original is None or getattr(original, "_unsloth_int4_patched", False):
+            continue
+
+        @functools.wraps(original)
+        def dequantize_module_weight(
+            module,
+            *args,
+            _original = original,
+            **kwargs,
+        ):
+            if isinstance(module, Int4PackedLinear):
+                return module.dequantize_weight()
+            return _original(module, *args, **kwargs)
+
+        dequantize_module_weight._unsloth_int4_patched = True
+        owner.dequantize_module_weight = dequantize_module_weight
 
 
 patch_peft_merge_for_int4_packed_linears()

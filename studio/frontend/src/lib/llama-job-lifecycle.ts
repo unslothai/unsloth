@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { UNSLOTH_LLAMA_CPP_NAME } from "./llama-cpp-name.ts";
+
 export type LlamaJobState = "idle" | "running" | "success" | "error";
 export type LlamaJobOperation = "update" | "switch" | null;
 
@@ -19,7 +21,6 @@ export type OwnedLlamaSwitchOutcome =
   | "error"
   | "interrupted";
 
-/** Interpret a status only as the switch job that this surface accepted. */
 export function ownedLlamaSwitchOutcome(
   job: IdentifiedLlamaJob,
   acceptedStartedAt: string | null,
@@ -34,11 +35,7 @@ export function ownedLlamaSwitchOutcome(
   return job.state === "idle" ? "interrupted" : job.state;
 }
 
-/**
- * Whether an `already_running` /update response is the update this apply asked
- * for. A backend switch shares the same job: adopting it would resolve this
- * action as an applied update while the pending release is still uninstalled.
- */
+/** A backend switch shares the update job, so adopting it would mark a pending update applied. */
 export function llamaUpdateAdoptsRunningJob(
   reason: string | null | undefined,
   job: LlamaJob,
@@ -52,7 +49,6 @@ export interface LlamaUpdatePresentation {
   running: boolean;
 }
 
-/** Derive the update banner from every shared-job status transition. */
 export function llamaUpdatePresentation(
   updateAvailable: boolean,
   job: LlamaJob,
@@ -134,13 +130,18 @@ export function heldJobRows<T>(
   return held ?? (live.length > 0 ? live : null);
 }
 
+export function updateComponentName(component: UpdateComponent): string {
+  return component === "llama.cpp" ? UNSLOTH_LLAMA_CPP_NAME : component;
+}
+
 export function updateComponentsLabel(
   components: readonly UpdateComponent[],
 ): string {
-  if (components.length <= 1) {
-    return components[0] ?? "llama.cpp";
+  const names = components.map(updateComponentName);
+  if (names.length <= 1) {
+    return names[0] ?? UNSLOTH_LLAMA_CPP_NAME;
   }
-  return `${components.slice(0, -1).join(", ")} and ${components[components.length - 1]}`;
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
 /** non-llama offers use their advertised tag because job `to_tag` always identifies llama.cpp. */
@@ -187,7 +188,11 @@ export function llamaUpdateToastMessage({
   updatedTag: string | null;
   reloadRequired: boolean | null | undefined;
 }): string {
-  const reloadHint = reloadRequired ? " Reload your model to use it." : "";
+  const reloadHint = reloadRequired
+    ? /(^|\s)Reloaded \S/.test(jobMessage ?? "")
+      ? " Your model was reloaded."
+      : " Reload your model to use it."
+    : "";
   const migrationMessage = migrating ? (jobMessage ?? "").trim() : "";
   if (!migrationMessage) {
     const toTag = updatedTag === null ? "" : ` to ${updatedTag}`;

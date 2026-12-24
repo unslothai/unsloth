@@ -12,6 +12,7 @@ const overlays: {
   getBoundingClientRect: () => DOMRect;
   closest: () => null;
   querySelector: (selector: string) => object | null;
+  matches?: (selector: string) => boolean;
 }[] = [];
 const documentListeners = new Map<string, (event: { target: unknown }) => void>();
 const rect = (x: number, y: number, width: number, height: number) =>
@@ -24,6 +25,7 @@ const rect = (x: number, y: number, width: number, height: number) =>
     height,
   }) as DOMRect;
 let pageBox = rect(500, 100, 500, 600);
+let sidebarHandle: DOMRect | null = null;
 const placeholder = {
   style: {} as Record<string, string> & {
     removeProperty: (name: string) => void;
@@ -48,6 +50,7 @@ const noop = () => undefined;
 Object.assign(globalThis, {
   window: Object.assign(globalThis, {
     innerWidth: 1000,
+    location: { protocol: "http:" },
     addEventListener: noop,
     removeEventListener: noop,
   }),
@@ -59,10 +62,15 @@ Object.assign(globalThis, {
     removeEventListener: (type: string) => documentListeners.delete(type),
     querySelector: (selector: string) =>
       selector.startsWith("[data-native-page") ? placeholder : null,
-    querySelectorAll: (selector: string) =>
-      selector.startsWith(".chat-full-view-dock") ? [] : overlays,
+    querySelectorAll: (selector: string) => {
+      if (selector === '[data-slot="sidebar-resize-handle"]') {
+        return sidebarHandle ? [{ getBoundingClientRect: () => sidebarHandle }] : [];
+      }
+      return selector.startsWith(".chat-full-view-dock") ? [] : overlays;
+    },
   },
   CSS: { escape: (value: string) => value },
+  getComputedStyle: (element: { backgroundColor?: string }) => ({ backgroundColor: element.backgroundColor }),
   DOMRect: class {
     constructor(x: number, y: number, width: number, height: number) {
       // biome-ignore lint/correctness/noConstructorReturn: a plain rect stands in for DOMRect
@@ -134,6 +142,14 @@ const menu = {
   querySelector: () => null,
 };
 
+const viewportOverlay = (backgroundColor: string) => ({
+  backgroundColor,
+  getBoundingClientRect: () => rect(0, 0, 1000, 800),
+  closest: () => null,
+  querySelector: () => null,
+  matches: (selector: string) => selector === '[data-slot$="-overlay"]',
+});
+
 test("a menu that closes and reopens while the page is captured keeps the snapshot", async () => {
   useBrowserStore.getState().openUrl("https://example.com/");
   const stop = startNativeViews();
@@ -197,6 +213,27 @@ test("a menu that closes and reopens while the page is captured keeps the snapsh
     );
   } finally {
     stop();
+  }
+});
+
+test("a native page above the app leaves the sidebar resize handle reachable", async () => {
+  const stop = startNativeViews();
+  try {
+    useBrowserStore.getState().openUrl("https://example.org/sidebar", { newTab: true });
+    sidebarHandle = rect(279.25, 0, 8, 800);
+    pageBox = rect(280, 100, 720, 600);
+    await frame();
+    await frame();
+    const bounds = () => calls.filter(({ command }) => command === "browser_view_show").at(-1)?.args?.bounds;
+    assert.deepEqual(bounds(), { x: 288, y: 100, width: 712, height: 600, viewportWidth: 1000 });
+
+    pageBox = rect(500, 100, 500, 600);
+    await frame();
+    assert.deepEqual(bounds(), { x: 500, y: 100, width: 500, height: 600, viewportWidth: 1000 });
+  } finally {
+    stop();
+    sidebarHandle = null;
+    pageBox = rect(500, 100, 500, 600);
   }
 });
 
@@ -307,6 +344,83 @@ test("a capture that never lands keeps the page on screen instead of parking it 
   } finally {
     stop();
     overlays.length = 0;
+  }
+});
+
+test("a page that never captures is parked blank once the tries run out, not left over the dialog", async () => {
+  const stop = startNativeViews();
+  try {
+    useBrowserStore.getState().openUrl("https://example.net/", { newTab: true });
+    await frame();
+    await frame();
+    const tabId = useBrowserStore.getState().activeTabId;
+    const parked = () =>
+      calls.some(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId && args?.parked);
+    overlays.push(menu);
+    for (let sync = 0; sync < 8 && !parked(); sync += 1) {
+      await frame();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    assert.equal(parked(), true, "parked without a snapshot");
+
+    // the parked page is captured again, and its snapshot shows once one lands
+    await frame();
+    captureDone?.(new Uint8Array([137, 80, 78, 71]).buffer);
+    await settle();
+    assert.match(placeholder.style.backgroundImage ?? "", /^url\(blob:/);
+  } finally {
+    stop();
+    overlays.length = 0;
+    await frame();
+  }
+});
+
+test("a modal dialog over the page parks it at once and captures it there, not after a capture lands", async () => {
+  const stop = startNativeViews();
+  try {
+    useBrowserStore.getState().openUrl("https://example.info/modal", { newTab: true });
+    await frame();
+    await frame();
+    const tabId = useBrowserStore.getState().activeTabId;
+    const since = calls.length;
+    overlays.push(viewportOverlay("oklab(0 0 0 / 0.3)"));
+    await frame();
+    const after = calls.slice(since);
+    const park = after.findIndex(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId && args?.parked);
+    const capture = after.findIndex(({ command }) => command === "browser_capture");
+    assert.ok(park >= 0, "parked on the first sync, with no capture landed");
+    assert.ok(capture > park, "captured after it parked, where it sits");
+
+    // the snapshot shows under the backdrop once it lands
+    captureDone?.(new Uint8Array([137, 80, 78, 71]).buffer);
+    await settle();
+    assert.match(placeholder.style.backgroundImage ?? "", /^url\(blob:/);
+  } finally {
+    stop();
+    overlays.length = 0;
+    await frame();
+  }
+});
+
+test("a clear overlay (a panel drag, chat search) waits for the snapshot, not parking the page blank", async () => {
+  const stop = startNativeViews();
+  try {
+    useBrowserStore.getState().openUrl("https://example.info/drag", { newTab: true });
+    await frame();
+    await frame();
+    const tabId = useBrowserStore.getState().activeTabId;
+    const parked = () =>
+      calls.some(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId && args?.parked);
+    overlays.push(viewportOverlay("rgba(0, 0, 0, 0)"));
+    await frame();
+    assert.equal(parked(), false, "nothing dims the page, so it stays until its snapshot shows");
+    captureDone?.(new Uint8Array([137, 80, 78, 71]).buffer);
+    await settle();
+    assert.equal(parked(), true, "parked once a snapshot shows");
+  } finally {
+    stop();
+    overlays.length = 0;
+    await frame();
   }
 });
 
@@ -727,6 +841,43 @@ test("a native page begun beside a temporary chat keeps it through a redirect an
   } finally {
     useChatRuntimeStore.getState().setIncognito(false);
     stop();
+  }
+});
+
+test("a temporary chat's hidden page stays temporary when it navigates while another chat is shown", async () => {
+  const { useChatRuntimeStore } = await import("@/features/chat");
+  const runtime = useChatRuntimeStore.getState();
+  const store = useBrowserStore.getState();
+  const g = globalThis as { nativeViewListener?: (event: { payload: unknown }) => void; nativeViewVisits?: unknown };
+  const shown = store.chat;
+  runtime.setIncognito(true);
+  store.showChat("single:temporary-hidden");
+  store.openUrl("https://private.example/");
+  const tabId = useBrowserStore.getState().activeTabId as string;
+  const stop = startNativeViews();
+  try {
+    await frame();
+    const visits: { url: string; temporary: boolean }[] = [];
+    g.nativeViewVisits = visits;
+    const load = (url: string, loading: boolean) =>
+      g.nativeViewListener?.({ payload: { kind: "load", tabId, url, loading } });
+    load("https://private.example/", true);
+    load("https://private.example/", false);
+    store.showChat("single:ordinary-shown");
+    runtime.setIncognito(false);
+    await frame();
+    assert.ok(useBrowserStore.getState().tabs.some((tab) => tab.id === tabId));
+    load("https://private.example/next", true);
+    load("https://private.example/next", false);
+    assert.deepEqual(visits, [
+      { url: "https://private.example/", temporary: true },
+      { url: "https://private.example/next", temporary: true },
+    ]);
+  } finally {
+    runtime.setIncognito(false);
+    delete g.nativeViewVisits;
+    stop();
+    useBrowserStore.getState().showChat(shown);
   }
 });
 

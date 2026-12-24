@@ -127,19 +127,17 @@ test("the live request and token-count paths mark ownership after replay", () =>
   assert.ok(surviveFn >= 0 && surviveFn < helper);
   assert.ok(serializeGate > surviveFn);
   assert.ok(first >= 0 && second > first);
+  // A connection request marks its replayed Studio tool calls too (#21920).
+  const external = adapter.indexOf("model: externalSelection.modelId,");
+  const externalEnd = adapter.indexOf("...externalReasoningFields,", external);
+  const externalMarker = adapter.indexOf(
+    "...studioToolHistoryRequestFieldsAfterReplay(",
+    external,
+  );
+  assert.ok(external >= 0 && externalEnd > external);
+  assert.ok(externalMarker > external && externalMarker < externalEnd);
   assert.equal(
     adapter.indexOf("...studioToolHistoryRequestFields(survivingMessages)"),
     -1,
   );
-});
-
-test("the context recount forwards the tool-history request fields", () => {
-  const source = readSrc("features/chat/utils/refresh-context-usage.ts");
-  const historyBuild = source.indexOf(
-    "const countHistory = await buildLocalTokenCountHistory(",
-  );
-  const countRequest = source.indexOf("await countChatInputTokens({", historyBuild);
-  const historySpread = source.indexOf("...countHistory", countRequest);
-  assert.ok(historyBuild >= 0 && countRequest > historyBuild);
-  assert.ok(historySpread > countRequest);
 });

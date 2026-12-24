@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in NVENC H.264 mp4 export (``UNSLOTH_STUDIO_VIDEO_ENCODER=nvenc``); libx264 on any failure. Not the default:
-larger files, and slower than libx264 on many-core hosts."""
+"""Opt-in NVENC H.264 mp4 export (UNSLOTH_STUDIO_VIDEO_ENCODER=nvenc), falls back to libx264 on
+failure; not default: larger files, slower on many-core hosts."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import re
 import threading
 import time
 from typing import Any, Optional
+from .rocm_bf16 import is_rocm_torch
 
 ENCODER_ENV = "UNSLOTH_STUDIO_VIDEO_ENCODER"
 CODEC = "h264_nvenc"
@@ -63,22 +64,35 @@ def _encode(
 ) -> None:
     import av
 
+    from .video_encode import (
+        _tag_bt709,
+        bt709_export_enabled,
+        write_audio,
+        x264_frame,
+        x264_reformatter,
+    )
+
+    color = bt709_export_enabled()
+    reformatter = x264_reformatter(av, reference = color)
     stream = container.add_stream(CODEC, rate = int(fps), options = {**NVENC_OPTIONS, "gpu": str(gpu)})
     stream.width = int(frames.shape[2])
     stream.height = int(frames.shape[1])
     stream.pix_fmt = "yuv420p"
+    if color:
+        _tag_bt709(stream.codec_context)
     audio_stream = None
     if audio is not None:
         from diffusers.utils.export_utils import _prepare_audio_stream
         audio_stream = _prepare_audio_stream(container, audio_sample_rate)
     for frame in frames:
-        for packet in stream.encode(av.VideoFrame.from_ndarray(frame, format = "rgb24")):
+        for packet in stream.encode(
+            x264_frame(av, frame, reference = color, reformatter = reformatter)
+        ):
             container.mux(packet)
     for packet in stream.encode():
         container.mux(packet)
     if audio_stream is not None:
-        from diffusers.utils.export_utils import _write_audio
-        _write_audio(container, audio_stream, audio, audio_sample_rate, av)
+        write_audio(container, audio_stream, audio, audio_sample_rate, av)
 
 
 def _probe(gpu: int) -> bool:
@@ -99,7 +113,7 @@ def nvenc_gpu(device: Any = None, logger: Any = None) -> Optional[int]:
     try:
         import torch
 
-        if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+        if not torch.cuda.is_available() or is_rocm_torch(torch):
             return None
         index = torch.device(device).index if device is not None else None
         if index is None:

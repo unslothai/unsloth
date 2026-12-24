@@ -9,30 +9,52 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import {
-  type ShortcutId,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { scheduleAfterModalClose } from "@/components/command-palette-helpers";
+import { SegmentedPill } from "@/components/segmented-control";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { Copy01Icon } from "@/lib/copy-icon";
+import { toast } from "@/lib/toast";
+import {
+  COMPOSER_INPUT_SELECTOR,
   isImeComposing,
   triggerShortcut,
   useShortcut,
   useShortcutAvailable,
   useShortcutLabel,
-} from "@/features/settings";
+} from "@/features/settings/hooks/use-shortcut";
+import type { ShortcutId } from "@/features/settings/lib/keyboard-shortcuts";
 import { type TranslationKey, useT } from "@/i18n";
-import { MessageCircleIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import {
   Cancel01Icon,
   DashboardCircleIcon,
+  ArchiveIcon,
+  ArrowUpRight01Icon,
+  Edit03Icon,
+  MoreHorizontalIcon,
+  PinIcon,
+  PinOffIcon,
+  ViewIcon,
+  ViewOffSlashIcon,
   FlimSlateIcon,
-  Folder01Icon,
-  Image03Icon,
+  ImageIcon,
+  LayoutTwoColumnIcon,
   PencilEdit02Icon,
-  Search01Icon,
   BubbleChatTemporaryIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { ProjectIcon } from "@/lib/project-icon";
+import { foldSearchText, searchHaystack } from "@/lib/search-match";
 import { useNavigate } from "@tanstack/react-router";
 import { Command as CommandPrimitive } from "cmdk";
-import { Columns2Icon, GitBranchIcon, type LucideIcon } from "lucide-react";
+import { GitBranchIcon, type LucideIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -40,16 +62,17 @@ import {
   useDeferredValue,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
-import {
-  type CachedInventoryRow,
-  type LocalInventoryRow,
-  type ModelInventoryFormat,
-  isHiddenModelId,
-  useHubInventory,
-} from "@/features/hub";
-import { modelLabelKey } from "@/features/library";
+import type {
+  CachedInventoryRow,
+  LocalInventoryRow,
+} from "@/features/hub/inventory/types";
+import type { ModelInventoryFormat } from "@/features/hub/inventory/api";
+import { isHiddenModelId } from "@/features/hub/lib/hidden-models";
+import { useHubInventory } from "@/features/hub/inventory/use-hub-inventory";
+import { modelLabelKey } from "@/features/library/file-kind";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import { useChatSidebarItems } from "../hooks/use-chat-sidebar-items";
 import {
@@ -63,9 +86,12 @@ import {
   useChatSearchSources,
 } from "../hooks/use-chat-search-sources";
 import { useChatSearchStore } from "../stores/chat-search-store";
+import { useChatRowActionsStore } from "../stores/chat-row-actions-store";
+import { usePinnedProjectsStore } from "../stores/pinned-projects-store";
 import { isCompactChatSearchList } from "../utils/chat-search-list-height";
 import {
   ALL_TAB_GROUP_LIMIT,
+  CHAT_SEARCH_KINDS,
   CHAT_SEARCH_TABS,
   type ChatSearchKind,
   type ChatSearchRow,
@@ -74,34 +100,14 @@ import {
   haystackMatches,
   queryTokens,
   recentRows,
+  selectVisibleChats,
   stepTab,
   tabStepForKey,
 } from "../utils/chat-search-tabs";
 
-// Rows mounted while the dialog animates open; the rest follow once it settles, so a long
-// history never lays out hundreds of rows mid-transition.
+// Mount a few rows during the open animation; the rest follow once it settles.
 const INITIAL_ROW_COUNT = 24;
 const FULL_ROW_REVEAL_MS = 220;
-
-const KINDS = CHAT_SEARCH_TABS.filter(
-  (tab): tab is ChatSearchKind => tab !== "all",
-);
-
-// We filter rows here (cmdk runs with shouldFilter=false) to control the two-tier behavior and
-// avoid cmdk's fuzzy scorer keeping non-matches visible (#5572): every whitespace token must
-// be a substring. User messages are searched first; expand to the full conversation only when
-// user text alone matches nothing anywhere.
-export function selectVisibleChats<
-  T extends { userSearchText: string; searchText: string },
->(items: T[], search: string): T[] {
-  const tokens = queryTokens(search);
-  if (tokens.length === 0) return items;
-  const userHits = items.filter((it) =>
-    haystackMatches(it.userSearchText, tokens),
-  );
-  if (userHits.length > 0) return userHits;
-  return items.filter((it) => haystackMatches(it.searchText, tokens));
-}
 
 type WhenKey = "today" | "pastWeek" | "pastMonth" | "older";
 
@@ -114,12 +120,10 @@ function whenKey(time: number): WhenKey {
   return "older";
 }
 
-/** Hugeicons path data, or a lucide icon (compare and fork, as in the Library). */
 type RowIcon = IconSvgElement | LucideIcon;
 
 interface Row extends ChatSearchRow {
   icon: RowIcon;
-  /** Replaces the age at the row's end. */
   meta?: string;
   /** Not a runnable model (embedder, STT, probe); listed only when queried. */
   hidden?: boolean;
@@ -137,7 +141,6 @@ interface Action {
   labelKey: TranslationKey;
 }
 
-// Run through the shortcut registry, like the command palette.
 const ACTIONS: Action[] = [
   { id: "newChat", icon: PencilEdit02Icon, labelKey: "shell.search.newChat" },
   {
@@ -152,7 +155,7 @@ const ACTIONS: Action[] = [
   },
   {
     id: "switchToImages",
-    icon: Image03Icon,
+    icon: ImageIcon,
     labelKey: "shell.search.generateImage",
   },
   {
@@ -165,7 +168,17 @@ const ACTIONS: Action[] = [
 const NAVIGATION_KEYS = new Set(["ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const ROW_CLASS =
-  "relative flex cursor-pointer select-none items-center gap-3 rounded-full px-3 py-2.5 text-sm outline-hidden data-selected:bg-muted data-selected:text-foreground";
+  "group/row relative flex cursor-pointer select-none items-center gap-3 rounded-xl px-3 py-2.5 text-sm outline-hidden data-selected:bg-muted data-selected:text-foreground";
+
+interface MenuEntry {
+  key: string;
+  icon: IconSvgElement;
+  label: string;
+  run: () => void;
+  destructive?: boolean;
+}
+
+const SEARCH_SURFACE = ".chat-search-surface";
 
 export function ChatSearchDialog() {
   const t = useT();
@@ -175,7 +188,6 @@ export function ChatSearchDialog() {
   const opener = useChatSearchStore((s) => s.opener);
   const navigate = useNavigate();
   const { items, loading } = useChatSearchIndex(isOpen);
-  // Every thread, empty ones too: the index skips those, the sidebar's project ages do not.
   const { items: threads } = useChatSidebarItems({
     enabled: isOpen,
     requireMessages: false,
@@ -188,21 +200,23 @@ export function ChatSearchDialog() {
   });
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<ChatSearchTab>("all");
-  // Pin the highlight to the first row until the user moves it: later-loading kinds can sort above it.
+  // Pin the highlight to the first row until the user moves it; later-loading kinds can sort above it.
   const [selected, setSelected] = useState("");
   const [moved, setMoved] = useState(false);
-  // Filtering scans every conversation's text, so keep it off the keystroke path.
   const deferredQuery = useDeferredValue(query);
-  // An empty query needs no scan, and the deferred value must not hold a previous filter over a reopened dialog.
+  // The deferred value must not hold a previous filter over a reopened dialog.
   const activeQuery = query === "" ? "" : deferredQuery;
   const [rowLimit, setRowLimit] = useState(INITIAL_ROW_COUNT);
-  // Centered, so the height is decided per open and only ever relaxed compact -> fixed.
+  const [menuKey, setMenuKey] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const actionsFor = useChatRowActionsStore((s) => s.actionsFor);
+  const pinnedProjectIds = usePinnedProjectsStore((s) => s.pinnedIds);
+  const toggleProjectPin = usePinnedProjectsStore((s) => s.togglePin);
   const [compactList, setCompactList] = useState(() =>
     isCompactChatSearchList(true, chatSearchIndexHasRows()),
   );
 
-  // One call per action (hooks cannot run in a loop). Availability can change while open, so it
-  // gates the selection keys too, not just the rendered rows.
+  // Availability can change while open, so it gates the selection keys too.
   const available: Record<ActionId, boolean> = {
     newChat: useShortcutAvailable("newChat", false),
     newTemporaryChat: useShortcutAvailable("newTemporaryChat", false),
@@ -210,7 +224,6 @@ export function ChatSearchDialog() {
     switchToImages: useShortcutAvailable("switchToImages", false),
     switchToVideo: useShortcutAvailable("switchToVideo", false),
   };
-  // Compact only while no kind has rows: projects, Library, downloads and actions fill the list too.
   const otherRows =
     projects.length > 0 ||
     sources.files.length > 0 ||
@@ -219,9 +232,7 @@ export function ChatSearchDialog() {
     localRows.length > 0 ||
     Object.values(available).some(Boolean);
 
-  // Reset in the opening render, not an effect: Radix mounts the portal as this render commits, so
-  // an effect would trim rows only after the previous set was in the DOM. Resetting on close
-  // instead would tear rows down inside the exit animation.
+  // Reset in render, not an effect: Radix mounts the portal as this render commits.
   const [wasOpen, setWasOpen] = useState(isOpen);
   if (isOpen !== wasOpen) {
     setWasOpen(isOpen);
@@ -230,6 +241,7 @@ export function ChatSearchDialog() {
       setTab("all");
       setMoved(false);
       setSelected("");
+      setMenuKey(null);
       setRowLimit(INITIAL_ROW_COUNT);
       setCompactList(
         isCompactChatSearchList(true, otherRows || chatSearchIndexHasRows()),
@@ -239,7 +251,6 @@ export function ChatSearchDialog() {
     compactList !==
     isCompactChatSearchList(compactList, otherRows || items.length > 0)
   ) {
-    // Backstop for an open with no hint at all: the fixed height is taken when the first build lands.
     setCompactList(false);
   }
 
@@ -252,10 +263,10 @@ export function ChatSearchDialog() {
     return () => clearTimeout(timer);
   }, [isOpen]);
 
-  // skipInTextFields keeps the composer's own Cmd-K and any browser find intact while the user is
-  // typing, as the hand-rolled handler did.
+  // Only the composer passes: an editor in other fields may chord on Cmd-K.
   useShortcut("searchChats", () => useChatSearchStore.getState().open(), {
     skipInTextFields: true,
+    textFieldException: COMPOSER_INPUT_SELECTOR,
   });
 
   const go = (to: () => void) => () => {
@@ -263,10 +274,9 @@ export function ChatSearchDialog() {
     close();
   };
 
-  // The labels a row shows but its text lacks, so typing them finds it.
   const chats = useMemo(() => {
-    const untitled = t("shell.search.untitledChat").toLowerCase();
-    const compare = t("shell.search.compare").toLowerCase();
+    const untitled = foldSearchText(t("shell.search.untitledChat"));
+    const compare = foldSearchText(t("shell.search.compare"));
     return items.map((item) => {
       const extra = [
         item.title ? "" : untitled,
@@ -282,9 +292,7 @@ export function ChatSearchDialog() {
     });
   }, [items, t]);
 
-  // Unfiltered rows per kind. Chats are matched separately (two tiers).
   const rowsByKind = useMemo<Record<Exclude<ChatSearchKind, "chats">, Row[]>>(() => {
-    // As the sidebar: a project's own edits or its newest chat, whichever is later.
     const newestChat = new Map<string, number>();
     for (const thread of threads) {
       if (!thread.projectId) continue;
@@ -303,21 +311,19 @@ export function ChatSearchDialog() {
           kind: "projects" as const,
           title: project.name,
           time: activityAt(project),
-          haystack: project.name.toLowerCase(),
-          icon: Folder01Icon,
+          haystack: foldSearchText(project.name),
+          icon: ProjectIcon,
           open: () =>
             navigate({ to: "/chat", search: { project: project.id } }),
         }))
         .sort((a, b) => b.time - a.time),
       files: sources.files.map((entry) => libraryRow(entry, "files", navigate)),
-      // Hub downloads plus Library fine-tunes.
       models: [
         ...downloadedModelRows(cachedRows, localRows, navigate),
         ...sources.fineTunes.map((entry) => {
           const row = libraryRow(entry, "models", navigate);
-          // How it was made, as the Library labels it (LoRA, GGUF export, ...).
           const label = t(modelLabelKey(entry.item) ?? "library.modelKind.model");
-          return { ...row, meta: label, haystack: `${row.haystack} ${label.toLowerCase()}` };
+          return { ...row, meta: label, haystack: `${row.haystack} ${foldSearchText(label)}` };
         }),
       ].sort((a, b) => b.time - a.time),
     };
@@ -325,12 +331,13 @@ export function ChatSearchDialog() {
 
   const matchAll = useCallback(
     (search: string): Record<ChatSearchKind, Row[]> => ({
-      chats: selectVisibleChats(chats, search)
-        .map((item) => chatRow(item, t, navigate))
-        .sort((a, b) => b.time - a.time),
+      chats: selectVisibleChats(chats, search).flatMap((tier) =>
+        tier
+          .map((item) => chatRow(item, t, navigate))
+          .sort((a, b) => b.time - a.time),
+      ),
       projects: filterRows(rowsByKind.projects, search),
       files: filterRows(rowsByKind.files, search),
-      // Infrastructure models stay out until a query names them, as in the Hub.
       models: filterRows(
         queryTokens(search).length > 0
           ? rowsByKind.models
@@ -343,14 +350,13 @@ export function ChatSearchDialog() {
   const matched = useMemo(() => matchAll(activeQuery), [matchAll, activeQuery]);
 
   const hasQuery = queryTokens(activeQuery).length > 0;
-  // Live query, not the deferred one: Enter must never run an action the input no longer matches.
+  // Live query: Enter must never run an action the input no longer matches.
   const visibleActions = ACTIONS.filter(
     (action) =>
       available[action.id] &&
-      haystackMatches(t(action.labelKey).toLowerCase(), queryTokens(query)),
+      haystackMatches(foldSearchText(t(action.labelKey)), queryTokens(query)),
   );
 
-  // All: one headed group per kind. A kind's tab: one list.
   const groupsFor = (
     rows: Record<ChatSearchKind, Row[]>,
     queried: boolean,
@@ -358,7 +364,7 @@ export function ChatSearchDialog() {
     tab !== "all"
       ? [{ rows: rows[tab].slice(0, rowLimit) }]
       : queried
-        ? KINDS.map((kind) => ({
+        ? CHAT_SEARCH_KINDS.map((kind) => ({
             heading: t(`shell.search.tabs.${kind}`),
             rows: rows[kind].slice(0, ALL_TAB_GROUP_LIMIT),
           }))
@@ -374,12 +380,87 @@ export function ChatSearchDialog() {
     ...(showActions ? visibleActions.map((action) => `action:${action.id}`) : []),
   ]);
 
+  const current = moved && shownKeys.has(selected) ? selected : firstKey;
+  const threadById = useMemo(
+    () => new Map(threads.map((thread) => [thread.id, thread])),
+    [threads],
+  );
+
+  // Rename and Delete open dialogs, which must wait for this one to unmount.
+  const afterClose = (action: () => void) => () => {
+    close();
+    scheduleAfterModalClose(
+      action,
+      () => document.querySelector(SEARCH_SURFACE) !== null,
+    );
+  };
+
+  const menuFor = (row: Row): MenuEntry[] => {
+    const entries: MenuEntry[] = [
+      { key: "open", icon: ArrowUpRight01Icon, label: t("shell.search.menu.open"), run: () => activate(row) },
+    ];
+    const id = row.key.slice(row.key.indexOf(":") + 1);
+    if (row.kind === "chats") {
+      const item = threadById.get(id);
+      const actions = item && actionsFor ? actionsFor(item) : null;
+      if (actions) {
+        entries.push(
+          {
+            key: "pin",
+            icon: actions.pinned ? PinOffIcon : PinIcon,
+            label: t(actions.pinned ? "shell.search.menu.unpin" : "shell.search.menu.pin"),
+            run: actions.togglePin,
+          },
+          { key: "rename", icon: Edit03Icon, label: t("shell.search.menu.rename"), run: afterClose(actions.rename) },
+          { key: "archive", icon: ArchiveIcon, label: t("shell.search.menu.archive"), run: actions.archive },
+          {
+            key: "unread",
+            icon: actions.unread ? ViewIcon : ViewOffSlashIcon,
+            label: t(actions.unread ? "shell.search.menu.markRead" : "shell.search.menu.markUnread"),
+            run: actions.toggleUnread,
+          },
+          {
+            key: "delete",
+            icon: TrashIcon,
+            label: t("shell.search.menu.delete"),
+            run: afterClose(actions.remove),
+            destructive: true,
+          },
+        );
+      }
+    } else if (row.kind === "projects") {
+      const pinned = pinnedProjectIds.includes(id);
+      entries.push({
+        key: "pin",
+        icon: pinned ? PinOffIcon : PinIcon,
+        label: t(
+          pinned ? "shell.search.menu.unpin" : "shell.search.menu.pin",
+        ),
+        run: () => toggleProjectPin(id),
+      });
+    } else {
+      entries.push({
+        key: "copy",
+        icon: Copy01Icon,
+        label: t("shell.search.menu.copyName"),
+        run: () =>
+          void copyToClipboard(row.title).then((ok) => {
+            if (ok) toast.success(t("shell.search.menu.copied"));
+          }),
+      });
+    }
+    return entries;
+  };
+
+  const openMenu = (key: string) => {
+    if (!key.startsWith("action:")) setMenuKey(key);
+  };
+
   const activate = (row: Row) => {
-    // The list can trail the input by a render; only open rows the live query still matches.
+    // The list can trail the input by a render; only open rows the live query matches.
     if (query === activeQuery) return go(row.open)();
     const live = matchAll(query);
     if (live[row.kind].some((match) => match.key === row.key)) return go(row.open)();
-    // A stale auto-highlight: run what the caught-up list will show first.
     if (moved) return;
     const first = groupsFor(live, queryTokens(query).length > 0).find(
       (group) => group.rows.length > 0,
@@ -395,7 +476,6 @@ export function ChatSearchDialog() {
   };
 
   const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    // An arrow mid-composition moves the IME caret, not the tab.
     if (isImeComposing(event.nativeEvent)) return;
     if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
     const step = tabStepForKey(event.key, event.currentTarget);
@@ -430,7 +510,7 @@ export function ChatSearchDialog() {
           opener.focus({ preventScroll: true });
         }
       }}
-      className="chat-search-surface rounded-3xl! max-sm:rounded-none! top-[calc(50%+var(--studio-window-chrome-top,0px)/2)] -translate-y-1/2 w-[calc(635px*var(--ui-space-scale,1))] max-w-[calc(100%-2rem)] gap-0 p-0 ring-0 duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] sm:max-w-[calc(635px*var(--ui-space-scale,1))]"
+      className="chat-search-surface rounded-3xl! max-sm:rounded-none! top-[calc(50%+var(--studio-window-chrome-top,0px)/2)] -translate-y-1/2 w-[calc(680px*var(--ui-space-scale,1))] max-w-[calc(100%-2rem)] gap-0 p-0 ring-0 duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] sm:max-w-[calc(680px*var(--ui-space-scale,1))]"
       overlayClassName="bg-transparent supports-backdrop-filter:backdrop-blur-none"
     >
       <Command
@@ -440,18 +520,18 @@ export function ChatSearchDialog() {
         onValueChange={setSelected}
         onKeyDown={(e) => {
           if (NAVIGATION_KEYS.has(e.key)) setMoved(true);
+          if (e.key === "Enter" && e.altKey && current) {
+            // cmdk skips its own Enter handling once the event is prevented.
+            e.preventDefault();
+            openMenu(current);
+          }
         }}
       >
-        <div className="flex items-center gap-3 border-b border-border/40 px-4 py-3">
-          <HugeiconsIcon
-            icon={Search01Icon}
-            strokeWidth={2}
-            className="size-4 shrink-0 text-muted-foreground"
-          />
+        <div className="flex items-center gap-3 pt-4 pr-5 pb-2 pl-7">
           <CommandPrimitive.Input
+            ref={inputRef}
             placeholder={t("shell.search.placeholder")}
-            // Controlled: reopening inside the exit animation reuses the mounted tree, so cmdk would keep
-            // the previous text while the filter state is clear.
+            // Controlled: reopening mid exit-animation would otherwise keep cmdk's previous text.
             value={query}
             onValueChange={(value) => {
               setQuery(value);
@@ -459,7 +539,7 @@ export function ChatSearchDialog() {
               setSelected("");
             }}
             onKeyDown={onInputKeyDown}
-            className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+            className="h-9 flex-1 bg-transparent text-ui-16 outline-none placeholder:text-muted-foreground"
           />
           <button
             type="button"
@@ -467,49 +547,53 @@ export function ChatSearchDialog() {
             onKeyDown={(e) => {
               if (e.key === "Enter") e.stopPropagation();
             }}
-            className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             aria-label={t("common.close")}
           >
             <HugeiconsIcon
               icon={Cancel01Icon}
-              strokeWidth={2}
-              className="size-4"
+              strokeWidth={1.75}
+              className="size-[calc(18px*var(--ui-space-scale,1))]"
             />
           </button>
         </div>
         <div
           role="tablist"
           aria-label={t("shell.search.placeholder")}
-          className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-border/40 px-3 py-2"
+          className="no-scrollbar flex overflow-x-auto border-b border-border/40 px-5 pt-1 pb-3"
         >
+          <div className="hub-tab-toggle relative inline-flex h-9 shrink-0 items-center rounded-full">
           {CHAT_SEARCH_TABS.map((entry) => (
             <button
               key={entry}
               type="button"
               role="tab"
               aria-selected={entry === tab}
-              // Keep focus in the input.
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => switchTab(entry)}
-              // cmdk's root runs the highlighted row on Enter; a focused tab must only switch.
+              // cmdk runs the highlighted row on Enter; a focused tab must only switch.
               onKeyDown={(e) => {
                 if (e.key === "Enter") e.stopPropagation();
               }}
               className={cn(
-                "shrink-0 rounded-full px-3 py-1 text-ui-13 font-medium transition-colors",
+                "relative inline-flex h-9 shrink-0 items-center rounded-full px-3.5 text-sm font-medium transition-colors",
                 entry === tab
-                  ? "bg-muted text-foreground"
+                  ? "text-foreground"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
+              {entry === tab && <SegmentedPill group="chat-search-tab-pill" />}
               {t(`shell.search.tabs.${entry}`)}
             </button>
           ))}
+          </div>
         </div>
         <CommandList
+          ref={watchListFade}
           onPointerMove={() => setMoved(true)}
           className={cn(
-            "cmd-native-scrollbar hover-scrollbar p-1",
+            "cmd-native-scrollbar hover-scrollbar px-3 py-1.5",
+            "data-[more-below]:[mask-image:linear-gradient(to_bottom,#000_calc(100%-56px),rgb(0_0_0/0.55)_calc(100%-24px),transparent)]",
             compactList ? "max-h-[calc(420px*var(--ui-space-scale,1))]" : "h-[calc(420px*var(--ui-space-scale,1))] max-h-[60dvh]",
           )}
         >
@@ -524,22 +608,46 @@ export function ChatSearchDialog() {
                   heading={group.heading}
                   className="p-0"
                 >
-                  {group.rows.map((row) => (
-                    <CommandPrimitive.Item
-                      key={row.key}
-                      value={row.key}
-                      onSelect={() => activate(row)}
-                      className={ROW_CLASS}
-                    >
-                      <RowGlyph icon={row.icon} />
-                      <span className="min-w-0 flex-1 truncate text-ui-13 font-medium">
-                        {row.title}
-                      </span>
-                      <span className="shrink-0 text-ui-11 text-muted-foreground">
-                        {row.meta ?? t(`shell.search.when.${whenKey(row.time)}`)}
-                      </span>
-                    </CommandPrimitive.Item>
-                  ))}
+                  {group.rows.map((row) => {
+                    const when = row.meta ?? t(`shell.search.when.${whenKey(row.time)}`);
+                    return (
+                      <CommandPrimitive.Item
+                        key={row.key}
+                        value={row.key}
+                        onSelect={() => activate(row)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setSelected(row.key);
+                          setMoved(true);
+                          openMenu(row.key);
+                        }}
+                        className={ROW_CLASS}
+                      >
+                        <RowGlyph icon={row.icon} />
+                        <span className="min-w-0 flex-1 truncate text-ui-14">
+                          {row.title}
+                        </span>
+                        <span
+                          className={cn(
+                            "shrink-0 text-ui-12 text-muted-foreground",
+                            (current === row.key || menuKey === row.key) && "invisible",
+                          )}
+                        >
+                          {when}
+                        </span>
+                        {(current === row.key || menuKey === row.key) && (
+                          <RowMenu
+                            title={row.title}
+                            subtitle={`${t(`shell.search.kinds.${row.kind}`)} · ${when}`}
+                            entries={menuFor(row)}
+                            open={menuKey === row.key}
+                            onOpenChange={(open) => setMenuKey(open ? row.key : null)}
+                            onCloseFocus={() => inputRef.current?.focus({ preventScroll: true })}
+                          />
+                        )}
+                      </CommandPrimitive.Item>
+                    );
+                  })}
                 </CommandGroup>
               ),
           )}
@@ -558,7 +666,7 @@ export function ChatSearchDialog() {
             </CommandGroup>
           )}
         </CommandList>
-        <div className="flex items-center gap-5 border-t border-border/40 px-5 py-2.5 text-ui-11 text-muted-foreground max-sm:hidden">
+        <div className="flex items-center gap-5 border-t border-border/40 px-7 py-3 text-ui-12 text-muted-foreground max-sm:hidden pointer-coarse:hidden">
           <FooterHint label={t("shell.search.footer.close")}>
             <Key>Esc</Key>
           </FooterHint>
@@ -566,13 +674,34 @@ export function ChatSearchDialog() {
             <Key>←</Key>
             <Key>→</Key>
           </FooterHint>
-          <FooterHint label={t("shell.search.footer.open")}>
+          <FooterHint label={t("shell.search.footer.actions")}>
+            <Key>{ALT_KEY}</Key>
             <Key>↵</Key>
           </FooterHint>
+          <span className="ml-auto">
+            <FooterHint label={t("shell.search.footer.open")}>
+              <Key>↵</Key>
+            </FooterHint>
+          </span>
         </div>
       </Command>
     </CommandDialog>
   );
+}
+
+function watchListFade(list: HTMLDivElement | null) {
+  if (!list) return;
+  const update = () =>
+    list.toggleAttribute("data-more-below", list.scrollHeight - list.scrollTop - list.clientHeight > 1);
+  const observer = new ResizeObserver(update);
+  observer.observe(list);
+  if (list.firstElementChild) observer.observe(list.firstElementChild);
+  list.addEventListener("scroll", update, { passive: true });
+  update();
+  return () => {
+    observer.disconnect();
+    list.removeEventListener("scroll", update);
+  };
 }
 
 const FORMAT_LABELS: Partial<Record<ModelInventoryFormat, string>> = {
@@ -582,7 +711,6 @@ const FORMAT_LABELS: Partial<Record<ModelInventoryFormat, string>> = {
   adapter: "Adapter",
 };
 
-/** Complete downloads only. */
 function downloadedModelRows(
   cachedRows: readonly CachedInventoryRow[],
   localRows: readonly LocalInventoryRow[],
@@ -590,7 +718,6 @@ function downloadedModelRows(
 ): Row[] {
   const open = (id: string) => () =>
     navigate({ to: "/hub", search: { tab: "downloaded", model: id } });
-  // The server already hides infrastructure cache rows, but not optimistic ones.
   const cached = cachedRows
     .filter(
       (row) =>
@@ -603,14 +730,12 @@ function downloadedModelRows(
         kind: "models",
         title: row.repoId,
         time: row.lastModified ?? 0,
-        haystack: [
+        haystack: searchHaystack(
           row.repoId,
-          row.formatVariant ?? "",
+          row.formatVariant,
           row.modelFormat,
-          FORMAT_LABELS[row.modelFormat] ?? "",
-        ]
-          .join(" ")
-          .toLowerCase(),
+          FORMAT_LABELS[row.modelFormat],
+        ),
         icon: DashboardCircleIcon,
         meta: FORMAT_LABELS[row.modelFormat],
         open: open(row.id),
@@ -625,16 +750,14 @@ function downloadedModelRows(
         kind: "models",
         title,
         time: row.updatedAt ?? 0,
-        haystack: [
+        haystack: searchHaystack(
           title,
-          row.repoId ?? "",
+          row.repoId,
           row.sourceLabel,
           row.path,
           row.modelFormat,
-          FORMAT_LABELS[row.modelFormat] ?? "",
-        ]
-          .join(" ")
-          .toLowerCase(),
+          FORMAT_LABELS[row.modelFormat],
+        ),
         icon: DashboardCircleIcon,
         meta: row.sourceLabel,
         hidden: isHiddenModelId(row.id, row.repoId, row.path, row.title),
@@ -657,7 +780,7 @@ function chatRow(
     haystack: item.searchText,
     icon:
       item.type === "compare"
-        ? Columns2Icon
+        ? LayoutTwoColumnIcon
         : item.isFork
           ? GitBranchIcon
           : MessageCircleIcon,
@@ -689,14 +812,12 @@ function libraryRow(
     kind,
     title: item.name,
     time: libraryTime(item),
-    haystack: [
+    haystack: searchHaystack(
       item.name,
-      item.fileName ?? "",
-      item.threadTitle ?? "",
-      item.model?.baseModel ?? "",
-    ]
-      .join(" ")
-      .toLowerCase(),
+      item.fileName,
+      item.threadTitle,
+      item.model?.baseModel,
+    ),
     icon,
     open: () =>
       navigate({
@@ -722,21 +843,114 @@ function ActionItem({
       className={ROW_CLASS}
     >
       <RowGlyph icon={action.icon} />
-      <span className="min-w-0 flex-1 truncate text-ui-13 font-medium">
+      <span className="min-w-0 flex-1 truncate text-ui-14">
         {t(action.labelKey)}
       </span>
-      {label && (
-        <span className="shrink-0 text-ui-11 text-muted-foreground">
-          {label}
-        </span>
-      )}
+      {label && <span className={SHORTCUT_PILL}>{label}</span>}
     </CommandPrimitive.Item>
   );
 }
 
-const GLYPH_CLASS = "size-4 shrink-0 text-muted-foreground";
+const GLYPH_CLASS = "size-[calc(18px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground";
 
-// Same stroke as the sidebar and Library.
+const SHORTCUT_PILL =
+  "inline-flex pointer-coarse:hidden h-6 min-w-6 shrink-0 items-center justify-center gap-0.5 rounded-full bg-muted px-2 font-sans text-ui-12 text-muted-foreground group-data-selected/row:bg-background group-data-highlighted/dropdown-menu-item:bg-background";
+
+const ALT_KEY =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌥" : "Alt";
+
+function RowMenu({
+  title,
+  subtitle,
+  entries,
+  open,
+  onOpenChange,
+  onCloseFocus,
+}: {
+  title: string;
+  subtitle: string;
+  entries: MenuEntry[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCloseFocus: () => void;
+}) {
+  const t = useT();
+  const run = (entry: MenuEntry) => {
+    onOpenChange(false);
+    entry.run();
+  };
+  return (
+    <DropdownMenu open={open} onOpenChange={onOpenChange}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={t("shell.search.menu.more", { title })}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.stopPropagation();
+          }}
+          className="absolute top-1/2 right-2 flex size-7 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground data-[state=open]:text-foreground"
+        >
+          <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} className="size-4" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="right"
+        align="start"
+        sideOffset={12}
+        className="w-[calc(240px*var(--ui-space-scale,1))] rounded-2xl p-1.5"
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          onCloseFocus();
+        }}
+        // React bubbles portal events to the row, whose click would also open the result.
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          const index = Number(e.key) - 1;
+          if (/^[1-9]$/.test(e.key) && entries[index]) {
+            e.preventDefault();
+            run(entries[index]);
+          }
+        }}
+      >
+        <div className="px-3 pt-2 pb-2.5">
+          <div className="truncate text-ui-14 font-medium text-foreground">{title}</div>
+          <div className="truncate text-ui-12 text-muted-foreground">{subtitle}</div>
+        </div>
+        <DropdownMenuSeparator />
+        {entries.map((entry, index) => (
+          <MenuRow key={entry.key} entry={entry} index={index} onRun={run} />
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function MenuRow({
+  entry,
+  index,
+  onRun,
+}: {
+  entry: MenuEntry;
+  index: number;
+  onRun: (entry: MenuEntry) => void;
+}) {
+  return (
+    <>
+      {entry.destructive && <DropdownMenuSeparator />}
+      <DropdownMenuItem
+        variant={entry.destructive ? "destructive" : "default"}
+        onSelect={() => onRun(entry)}
+      >
+        <HugeiconsIcon icon={entry.icon} strokeWidth={1.75} className="size-icon" />
+        <span className="flex-1">{entry.label}</span>
+        <kbd className={SHORTCUT_PILL}>{index + 1}</kbd>
+      </DropdownMenuItem>
+    </>
+  );
+}
+
 function RowGlyph({ icon }: { icon: RowIcon }) {
   if (isHugeicon(icon)) {
     return <HugeiconsIcon icon={icon} strokeWidth={1.75} className={GLYPH_CLASS} />;
@@ -745,7 +959,6 @@ function RowGlyph({ icon }: { icon: RowIcon }) {
   return <Icon strokeWidth={1.75} className={GLYPH_CLASS} />;
 }
 
-// Hugeicons glyphs are arrays; lucide glyphs are components.
 function isHugeicon(icon: RowIcon): icon is IconSvgElement {
   return Array.isArray(icon);
 }
@@ -761,7 +974,7 @@ function FooterHint({ label, children }: { label: string; children: ReactNode })
 
 function Key({ children }: { children: ReactNode }) {
   return (
-    <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-border/60 px-1 font-sans text-ui-11 text-muted-foreground">
+    <kbd className={SHORTCUT_PILL}>
       {children}
     </kbd>
   );
