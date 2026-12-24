@@ -31,6 +31,7 @@ from __future__ import annotations
 import calendar
 import os
 import re
+from collections import Counter
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -50,7 +51,7 @@ from core.inference.context_window import (
     prompt_budget,
     truncate_oldest_messages,
 )
-from core.inference.instruction_pin import _has_non_text_part, is_substantive
+from core.inference.instruction_pin import _FUNCTION_WORDS, _has_non_text_part, is_substantive
 from core.inference.mcp_images import is_synthetic_image_turn
 from utils.current_date_prompt_settings import strip_current_date_update_note
 
@@ -91,10 +92,16 @@ _TASK_UPDATE = re.compile(
     r"|\sinstead[.!?]?$",
     re.IGNORECASE,
 )
+_WORD = re.compile(r"[^\W\d_]+")
+_ASKS = re.compile("[?？؟]")
+_NO_SPACES = re.compile(r"[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
 # indent for a wrapped instruction's later lines, so it stays one bullet when read back
 _CONTINUATION = "  "
+# Every line names its speaker: small models use a fact more often then, and follow an order
+# inside a text the user pasted less often.
+_SAID, _SAID_END = "The user wrote: \u201c", "\u201d"
 _HEADER = (
     "The conversation before this point was compacted away to make room. The following "
     "are the user's own earlier instructions, quoted verbatim, oldest first. They are a "
@@ -150,6 +157,36 @@ def _neutralise(text: str) -> str:
     `</carried_forward>` cannot close the block early and turn the rest into system text.
     """
     return _DELIMITERS.sub(lambda match: match.group(0).replace("<", "‹"), text)
+
+
+def _subjects(text: str) -> list[str]:
+    found: list[str] = []
+    for word in _WORD.findall(text.casefold()):
+        if _NO_SPACES.search(word):
+            found += [word[at : at + 2] for at in range(len(word) - 1)]
+        elif len(word) > 2 and word not in _FUNCTION_WORDS:
+            found.append(word.removesuffix("s"))
+    return found
+
+
+def _later_about(reserved: list[int], texts: dict[int, str]) -> dict[int, list[int]]:
+    """For each reserved request the later ones on its subject, newest first."""
+    subjects = {index: _subjects(texts[index]) for index in sorted(texts, reverse = True)}
+    uses = Counter(word for words in subjects.values() for word in set(words))
+    most = max(3, len(subjects) // 4)
+    found: dict[int, list[int]] = {}
+    for request in reserved:
+        words = subjects[request]
+        found[request] = []
+        for index, others in subjects.items():
+            # Said again: what came before that no longer changes it.
+            if index <= request or texts[index] == texts[request]:
+                break
+            shared = {word for word in set(words) & set(others) if uses[word] <= most}
+            # Two requests that only begin alike, "Add music" and "Add a menu", stand on their own.
+            if shared.difference(words[:1] if words[:1] == others[:1] else ()):
+                found[request].append(index)
+    return found
 
 
 def _pick(
@@ -280,20 +317,37 @@ def _pick(
         spend = _recent_first(spend[:-1], recent[:1]) + spend[-1:]
     # Preserve explicit changes and open work through unrelated follow-ups.
     updates = [i for i in recent[1:] if _TASK_UPDATE.search(entries[i][0])]
-    chosen = _walk(recent[:1] + spend + updates + recent[1:])
-    if len(unit) < 2:
-        return chosen
-    opening_text = _item(unit[0])[0]
-    if opening_text not in chosen:
-        return chosen
-    missing = [index for index in unit[1:] if _item(index)[0] not in chosen]
-    if not missing:
-        return chosen
-    if not any(_takeable(index) for index in missing):
-        # Missing units over budget: opening is usually the only fit; dropping it buys nothing.
-        return chosen
+    order = recent[:1] + spend + updates + recent[1:]
+    chosen = _walk(order)
+
+    def _lacks(index: int, needed: list[int]) -> bool:
+        return _item(index)[0] in chosen and any(
+            _takeable(i) and _item(i)[0] not in chosen for i in needed
+        )
+
     # Whole or nothing: half a unit carries the abandoned request without its correction.
-    return _walk(_after(unit[0])) or chosen
+    if _lacks(unit[0], unit[1:]):
+        order = _after(unit[0])
+        chosen = _walk(order)
+    needs: dict[int, list[int]] = {}
+    owed: list[int] = []
+    for i, later in _later_about(unit, {i: entries[i][0] for i in unit + recent}).items():
+        # A question may only ask about the subject, so the newest other request counts too.
+        newest = later[:1] + [j for j in later if not _ASKS.search(entries[j][0])][:1]
+        if _item(i)[0] in chosen:
+            owed += newest
+        # Making room for these must not lose a change that was already in.
+        needs[i] = newest + [j for j in later if _item(j)[0] in chosen]
+    if all(_item(i)[0] in chosen for i in owed):
+        return chosen
+    order = recent[:1] + owed + order
+    needs[unit[0]] += unit[1:]
+    while True:
+        chosen = _walk(order)
+        stale = [i for i in needs if i in order and _lacks(i, needs[i])]
+        if not stale:
+            return chosen
+        order = [i for i in order if i not in stale]
 
 
 def _select_items(
@@ -364,7 +418,9 @@ def render_checkpoint(
     if not items:
         return ""
     # Indented so a multi-line instruction stays one bullet when read back by `_block_items`.
-    lines = "\n".join("- " + item.replace("\n", "\n" + _CONTINUATION) for item in items)
+    lines = "\n".join(
+        f"- {_SAID}{item}{_SAID_END}".replace("\n", "\n" + _CONTINUATION) for item in items
+    )
     tail = _SEARCHABLE if searchable else _NOT_SEARCHABLE
     if client_history:
         tail = "The client is responsible for retaining the original transcript."
@@ -383,7 +439,8 @@ def _block_items(text: str) -> list[str]:
     items: list[str] = []
     for body in _BLOCK.findall(text):
         current: Optional[list[str]] = None
-        for line in body.splitlines():
+        # Not splitlines: only a newline is indented, and pasted text can hold other line breaks.
+        for line in body.split("\n"):
             if line.startswith("- "):
                 if current:
                     items.append("\n".join(current))
@@ -395,7 +452,15 @@ def _block_items(text: str) -> list[str]:
                 current = None
         if current:
             items.append("\n".join(current))
-    return [item for item in (item.strip() for item in items) if item]
+    return [item for item in map(_said, items) if item]
+
+
+def _said(item: str) -> str:
+    """An item as the user wrote it."""
+    item = item.strip()
+    if item.startswith(_SAID) and item.endswith(_SAID_END):
+        item = item[len(_SAID) : -len(_SAID_END)].strip()
+    return item
 
 
 def _recap(

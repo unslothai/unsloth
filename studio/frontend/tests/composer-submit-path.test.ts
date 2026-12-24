@@ -5,6 +5,7 @@ import { awaitsUserAnswer } from "../src/features/chat/utils/ask-user.ts";
 import {
   composerKeyEventForImeSubmit,
   composerSubmitIntent,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
   parkedSendSteer,
 } from "../src/features/chat/utils/composer-preferences.ts";
@@ -90,6 +91,7 @@ test("the shipped main composer key handler protects IME and mention selection",
   const deps = {
     composerSubmitIntent,
     composerKeyEventForImeSubmit,
+    enterClosesImeSession,
     imeKeydownBlocksComposerSubmit,
     sendShortcut: "mod-enter",
     submitOnEnter: true,
@@ -122,6 +124,7 @@ test("the shipped main composer key handler protects IME and mention selection",
       prevented += 1;
     },
   };
+  imeSessionOpenRef.current = true;
   onKey({ ...event, nativeEvent: { isComposing: true } });
   onKey(event); // Candidate-confirming Enter can arrive with native isComposing=false.
   assert.equal(submits, 0);
@@ -154,6 +157,7 @@ test("idle IME Enter sends, the WebKit candidate-confirming Enter does not (#121
   const deps = {
     composerSubmitIntent,
     composerKeyEventForImeSubmit,
+    enterClosesImeSession,
     imeKeydownBlocksComposerSubmit,
     sendShortcut: "enter",
     submitOnEnter: true,
