@@ -327,17 +327,17 @@ export function LoraManager({
               </li>
             );
           })}
-          {reloadPending && (
-            <li className="px-2 text-ui-11 font-medium text-control-accent" data-lora-pending="">
-              {t("modelConfigPage.lora.reloadToApply")}
-            </li>
-          )}
           {enabledCount > 1 && (
             <li className="px-2 text-ui-11 text-muted-foreground" data-lora-stack-note="">
               {t("modelConfigPage.lora.stacked", { count: enabledCount })}
             </li>
           )}
         </ul>
+      )}
+      {reloadPending && (
+        <p className="px-2 text-ui-11 font-medium text-control-accent" data-lora-pending="">
+          {t("modelConfigPage.lora.reloadToApply")}
+        </p>
       )}
     </div>
   );

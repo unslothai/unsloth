@@ -145,6 +145,8 @@ test("opening the panel never edits the draft, and the page flags a pending relo
   // update() marks the draft edited, which makes the page refuse the server's saved settings.
   assert.doesNotMatch(manager.slice(manager.indexOf("export function LoraManager(")), /useEffect\(/);
   assert.match(manager, /data-lora-pending=""[^]*t\("modelConfigPage\.lora\.reloadToApply"\)/);
+  // Outside the list, so removing the last adapter still says it.
+  assert.ok(manager.indexOf('data-lora-pending=""') > manager.indexOf("</ul>"));
   assert.equal(enText("modelConfigPage.lora.reloadToApply"), "Reload model to apply.");
   const page = readSrc("features/model-picker/components/model-config-page.tsx");
   assert.match(page, /loraReloadPending\(\s*isActiveModel,\s*config\.llamaExtraArgs,\s*loadedConfig\?\.llamaExtraArgs,/);
