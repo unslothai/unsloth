@@ -683,7 +683,12 @@ def run_safetensors_tool_loop(
     from core.inference.context_window import compaction_receipt_field
     from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
     from core.inference.tool_stream_exec import stream_tool_execution
-    from core.inference.tools import _PAGE_CONTEXT_SHARE, PythonCallAnalyses, StartedUrlRead
+    from core.inference.tools import (
+        _PAGE_CONTEXT_SHARE,
+        PythonCallAnalyses,
+        StartedUrlRead,
+        is_own_file_url,
+    )
     from state.tool_policy import (
         account_tool_stream,
         needs_tool_confirmation,
@@ -1598,6 +1603,7 @@ def run_safetensors_tool_loop(
                     or _next_host is None
                     or _next_host in _hosts
                     or _spec.key in _keys
+                    or is_own_file_url(_spec.arguments["url"], session_id)
                     or compaction_receipt_field(_spec.arguments) is not None
                 ):
                     return

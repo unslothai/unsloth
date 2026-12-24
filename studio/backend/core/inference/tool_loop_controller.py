@@ -1730,7 +1730,9 @@ class ToolLoopController:
         exact = True
         if extra_schema is not None and self.mcp_listing_held:
             arguments, exact = _restore_string_arguments(arguments, extra_schema)
-        if tool_name == "web_search" and UNPARSED_ARGUMENTS_KEY not in arguments:
+        # A client's own tool of that name has its own parameters.
+        own = tool_name == "web_search" and tool_name not in self._client_tool_names
+        if own and UNPARSED_ARGUMENTS_KEY not in arguments:
             from core.inference.tools import canonicalize_web_search_arguments
             arguments = canonicalize_web_search_arguments(arguments)
         page_healed = False
