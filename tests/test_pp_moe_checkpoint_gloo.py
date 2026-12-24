@@ -308,6 +308,7 @@ def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
     """Rows with and without padding in one step (the micro-batches of a stage run forward before the first one's
     recompute) and router logits recorded inside the compiled block: both ended in a CheckpointError."""
     pytest.importorskip("torch.distributed.pipelining")
+    pytest.importorskip("trl")
     from packaging.version import Version
 
     if Version(Version(torch.__version__).base_version) < Version("2.13"):
