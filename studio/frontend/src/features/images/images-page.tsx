@@ -240,6 +240,7 @@ import {
   PRECISION_REFUSAL_TITLE,
   denseTextEncoderBuildLabel,
   denseTransformerBuildLabel,
+  engineWeightsPrompt,
   isNativeEngineStatus,
   engagedAttentionBackend,
   formatResolvedValue,
@@ -3342,10 +3343,10 @@ export function ImagesPage({
     } else {
       toast.success("Settings restored to inputs", rescaled);
     }
-    // sd.cpp has no off switch for (word:1.2) syntax, so a literal-prompt run would replay weighted.
+    // sd.cpp has no per-request off switch for (word:1.2), so a literal prompt can't be replayed here.
     const literal =
       via === "restore"
-        ? literalPromptNotApplied(image, Boolean(status?.loaded && isNativeEngineStatus(status)), sdCaps)
+        ? literalPromptNotApplied(image, engineWeightsPrompt(status), sdCaps)
         : null;
     // Generate omits (or clamps) the SD controls this load lacks, so name them rather than claim a full restore.
     const notApplied = [
@@ -3482,8 +3483,9 @@ export function ImagesPage({
         ...importNotApplied(
           recipe,
           status?.loaded ? status.family : null,
-          Boolean(status?.loaded && isNativeEngineStatus(status)),
+          engineWeightsPrompt(status),
           sdCaps,
+          Boolean(status?.loaded && isNativeEngineStatus(status)),
         ),
         ...tagged.unmatched.map((name) => `LoRA ${name} (not installed)`),
         ...lorasOverLimit(merged).map((id) => `LoRA ${id} (over the ${MAX_LORAS} adapter limit)`),
