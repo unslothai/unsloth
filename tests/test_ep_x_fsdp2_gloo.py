@@ -64,7 +64,7 @@ rows = [dict(input_ids = [1] + [(7 * i + (3 + i % 5) * j) % 120 + 4 for j in ran
 trainer = trl.SFTTrainer(
     model = model, processing_class = tok, train_dataset = Dataset.from_list(rows), callbacks = [Look()],
     args = trl.SFTConfig(
-        output_dir = str(out / name), use_cpu = True, bf16 = False, fp16 = False, optim = "adamw_torch", max_steps = 4,
+        output_dir = str(out / name), use_cpu = True, bf16 = False, fp16 = False, optim = sys.argv[7], max_steps = 4,
         per_device_train_batch_size = 2, gradient_accumulation_steps = accumulate, max_length = 64,
         dataset_num_proc = 1, learning_rate = 1e-2, report_to = "none", logging_steps = 1, disable_tqdm = True,
         save_strategy = "no" if resume != "-" else "steps", save_steps = 2, gradient_checkpointing = False, seed = 425,
@@ -133,6 +133,7 @@ def _run(
     accumulate = 1,
     resume = "-",
     mode = "plain",
+    optim = "adamw_torch",
 ):
     port = free_port()
     env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
@@ -170,6 +171,7 @@ def _run(
                     str(accumulate),
                     str(resume),
                     mode,
+                    optim,
                 ],
                 env = dict(env, RANK = str(rank), LOCAL_RANK = str(rank)) if world > 1 else env,
                 stdout = logs[-1],
@@ -265,6 +267,26 @@ def test_replica_groups(work):
     assert replicas["kinds"] == {"experts": ["Parameter/own"], "rest": ["DTensor"]}
     assert replicas["loss"] == pytest.approx(reference["loss"], abs = 2e-4)
     _same_adapter(work, "one4", "replicas")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+@pytest.mark.parametrize("optim", ["muon", "adafactor"])
+def test_optimizers_that_read_the_whole_weight(work, optim):
+    """The experts are plain slices and the rest DTensors, in one optimizer."""
+    reference = _run(work, f"one_{optim}", 1, accumulate = 2, optim = optim)
+    run = _run(work, f"both_{optim}", 2, "ep=2,fsdp=1", optim = optim, resume = "-")
+    assert run["loss"] == pytest.approx(reference["loss"], abs = 2e-4)
+    _same_adapter(work, f"one_{optim}", f"both_{optim}")
+    resumed = _run(
+        work,
+        f"again_{optim}",
+        2,
+        "ep=2,fsdp=1",
+        optim = optim,
+        resume = work / f"both_{optim}" / "checkpoint-2",
+    )
+    assert resumed["loss"][-2:] == pytest.approx(run["loss"][-2:], abs = 2e-4)
+    _same_adapter(work, f"both_{optim}", f"again_{optim}")
 
 
 def test_own_quantized_experts_keep_their_scales():
