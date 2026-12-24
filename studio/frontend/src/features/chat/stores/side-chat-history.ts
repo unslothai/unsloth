@@ -139,12 +139,19 @@ function unsavedSideChats(): SideChatSession[] {
     );
 }
 
+const outdated = ({ id, updatedAt }: SideChatSession) =>
+  (inDatabase.get(id)?.updatedAt ?? updatedAt) > updatedAt;
+
+const waitingIds = () =>
+  waiting.sessions.flatMap((session) => (outdated(session) ? [] : [session.id]));
+
 function deletedSideChats(): string[] {
-  const kept = new Set(
-    useSideChatHistory
+  const kept = new Set([
+    ...waitingIds(),
+    ...useSideChatHistory
       .getState()
       .sessions.flatMap(({ id, temporary }) => (temporary ? [] : [id])),
-  );
+  ]);
   return [...inDatabase.keys()].filter((id) => !kept.has(id));
 }
 
@@ -161,12 +168,19 @@ function withoutSaved(session: SideChatSession): SideChatSession {
   const repo = session.repo as Repo | undefined;
   const there = inDatabase.get(session.id)?.repo as Repo | undefined;
   if (!repo || !there) return session;
-  const known = new Set(there.messages.map(({ message }) => message));
-  const messages = repo.messages.map((item) =>
-    known.has(item.message)
-      ? { ...item, message: (item.message as Message).id }
-      : item,
+  const known = new Map(
+    there.messages.map(({ message }) => [(message as Message).id, message]),
   );
+  const messages = repo.messages.map((item) => {
+    const { id } = item.message as Message;
+    const saved = known.get(id);
+    // By content: a side chat opened from storage has new objects for the same messages.
+    const same =
+      saved !== undefined &&
+      (saved === item.message ||
+        JSON.stringify(saved) === JSON.stringify(item.message));
+    return same ? { ...item, message: id } : item;
+  });
   return { ...session, repo: { ...repo, messages } };
 }
 
@@ -218,9 +232,14 @@ function newestFirst(sessions: SideChatSession[]): SideChatSession[] {
     .filter(({ id }) => !ids.has(id) && ids.add(id));
 }
 
-function receive(sessions: SideChatSession[]): void {
+function receive(given: SideChatSession[]): void {
+  // Showing the older version would let its next save replace the one still waiting.
+  const newer = new Set(waitingIds());
+  const sessions = given.filter(
+    (session) => !newer.has(session.id) || inDatabase.get(session.id) !== session,
+  );
   received = sessions;
-  useSideChatHistory.setState({ sessions, ready: true });
+  useSideChatHistory.setState({ sessions });
 }
 
 function receiveSaved(rows: SideChatSession[], ids: string[]): void {
@@ -237,23 +256,28 @@ function receiveSaved(rows: SideChatSession[], ids: string[]): void {
 
 async function fromBackup(session: SideChatSession): Promise<SideChatSession> {
   const row = inDatabase.get(session.id);
-  if (!row || row.updatedAt > session.updatedAt) return session;
+  if (!row || outdated(session)) return session;
   const repo = isWhole(session) ? row.repo : await readRepo(session.id);
   // The same messages in both, so that `withoutSaved` knows them again.
   if (repo) inDatabase.set(session.id, { ...row, repo });
   return withSaved(session, repo);
 }
 
-async function receiveLocal(): Promise<void> {
-  keptLocally = readLocal();
-  waiting = parseLocal(keptLocally);
+async function receiveLocal(fromDatabase: boolean): Promise<void> {
+  const raw = readLocal();
+  keptLocally = raw;
+  waiting = parseLocal(raw);
   const { gone } = waiting;
-  const here = connected
-    ? await Promise.all(waiting.sessions.map(fromBackup))
-    : waiting.sessions;
+  let here = waiting.sessions;
+  if (fromDatabase) {
+    here = await Promise.all(here.map(fromBackup));
+    // Side chats are usable by now if this took too long.
+    if (readLocal() !== raw) return receiveLocal(true);
+  }
+  here = here.filter((session) => !outdated(session));
   waiting = {
     sessions: here.filter((session) => !isWhole(session)),
-    gone: connected ? [] : gone,
+    gone: fromDatabase ? [] : gone,
   };
   const sessions = useSideChatHistory
     .getState()
@@ -261,6 +285,7 @@ async function receiveLocal(): Promise<void> {
       (session) => !gone.includes(session.id) || inDatabase.get(session.id) !== session,
     );
   receive(newestFirst([...here.filter(isWhole), ...sessions]));
+  useSideChatHistory.setState({ ready: true });
 }
 
 async function readSaved(ids?: string[]): Promise<SideChatSession[]> {
@@ -357,7 +382,7 @@ async function load(): Promise<void> {
   // In turns, not one timeout: a busy page is late to hear the database's answer.
   let turns = OPEN_DATABASE_TURNS;
   const late = setInterval(() => {
-    if (--turns === 0) void receiveLocal();
+    if (--turns === 0) void receiveLocal(false);
   }, 500);
   try {
     await moveIn().catch(() => []);
@@ -369,10 +394,9 @@ async function load(): Promise<void> {
     connected = true;
   } catch {
     // No database here: side chats stay in localStorage.
-  } finally {
-    clearInterval(late);
-    await receiveLocal();
   }
+  await receiveLocal(connected);
+  clearInterval(late);
 }
 
 let loading: Promise<void> | null = load().then(() => {
@@ -389,7 +413,7 @@ useSideChatHistory.subscribe((state, previous) => {
   if (state.sessions === previous.sessions || state.sessions === received)
     return;
   if (!state.ready || accountTransitionPending()) return;
-  if (!connected || leaving) keepLocally();
+  if (!connected || leaving || loading) keepLocally();
   if (connected) afterWrites(save);
 });
 
@@ -412,7 +436,7 @@ globalThis.addEventListener?.("storage", (event) => {
   }
   afterWrites(async () => {
     const ids = await moveIn().catch(() => null);
-    if (!ids) return receiveLocal();
+    if (!ids) return receiveLocal(true);
     if (ids.length === 0) return;
     channel?.postMessage(ids);
     receiveSaved(await readSaved(ids), ids);
@@ -510,7 +534,8 @@ export async function loadSideChat(
   const session = find();
   if (!repo || !session || session.repo !== undefined) return session;
   const loaded = { ...session, repo };
-  if (inDatabase.get(id) === session) inDatabase.set(id, loaded);
+  const row = inDatabase.get(id);
+  if (row) inDatabase.set(id, row === session ? loaded : { ...row, repo });
   useSideChatHistory.setState(({ sessions }) => ({
     sessions: sessions.map((entry) => (entry === session ? loaded : entry)),
   }));
@@ -520,10 +545,12 @@ export async function loadSideChat(
 function updateAll(
   update: (sessions: SideChatSession[]) => SideChatSession[],
 ): void {
-  const run = () =>
+  const run = () => {
+    waiting = { ...waiting, sessions: update(waiting.sessions) };
     useSideChatHistory.setState(({ sessions }) => ({
       sessions: update(sessions),
     }));
+  };
   run();
   // Again for the ones still being read.
   void loading?.then(run);

@@ -76,7 +76,7 @@ const settle = async () => {
 function browser() {
   const disk = { sessions: new Map<string, Row>(), repos: new Map<string, Row>() };
   const local = new Map<string, string>();
-  const state = { database: "works" as "works" | "missing" | "stuck" | "full", switching: false };
+  const state = { database: "works" as "works" | "missing" | "stuck" | "full", switching: false, reading: Promise.resolve() };
   const channels = new Set<{ onmessage?: (event: { data: unknown }) => void }>();
   const answer = async <T>(read: () => T, writes = false): Promise<T> => {
     if (state.database === "stuck") return new Promise<never>(() => {});
@@ -92,7 +92,7 @@ function browser() {
   });
   class Dexie {
     sessions = table(disk.sessions);
-    repos = table(disk.repos);
+    repos = { ...table(disk.repos), get: (id: string) => state.reading.then(() => answer(() => disk.repos.get(id))) };
     version = () => ({ stores() {} });
     transaction = (_mode: string, _one: unknown, _two: unknown, run: () => unknown) => run();
   }
@@ -354,4 +354,91 @@ test("an answer and a delete the database could not take outlast reloads until i
   const next = await start();
   assert.deepEqual([next.ids(), local.has(KEY)], [["last", "other", "next", "photo"], false]);
   assert.deepEqual((await next.loadSideChat("photo"))?.repo, { messages: [question, answer] });
+});
+
+const text = (id: string, said: string) => ({ parentId: null, message: { id, createdAt: new Date(1), content: [{ type: "text", text: said }] } });
+const picture = (id: string, fill = "x") => ({ parentId: null, message: { id, createdAt: new Date(1), content: [{ type: "image", image: fill.repeat(3_400_000) }] } });
+const said = (repo: unknown) => (repo as { messages: { message: { id: string; content: { image?: string; text?: string }[] } }[] }).messages.map(({ message }) => [message.id, message.content[0].text ?? message.content[0].image?.[0]]);
+
+test("a photo chat reopened with a full database keeps its new answers, and an edited message as edited", async () => {
+  const { local, state, start } = browser();
+  const page = await start();
+  page.add("photo", { repo: { messages: [picture("q"), text("a", "A cat")] } });
+  await settle();
+  state.database = "full";
+  let answers = 0;
+  for (const bound of [true, false]) {
+    const reopened = await start(new Map(bound ? [["unsloth_side_chat_tabs", '{"tab":"photo"}']] : []));
+    if (!bound) reopened.adoptSideChats("single:a", "single:b");
+    const saved = await reopened.loadSideChat("photo");
+    const { messages } = sideChat.repoWithDates<{ messages: unknown[] }>(saved?.repo);
+    const [question] = messages;
+    answers += 1;
+    reopened.add("photo", { chat: saved?.chat, repo: { messages: [question, text("a", "A dog"), text(`new${answers}`, "More")] }, updatedAt: answers + 1 });
+    await settle();
+    assert.ok(local.get(KEY)!.length < 10_000, "the photo is not copied");
+    const next = await start();
+    assert.deepEqual(said((await next.loadSideChat("photo"))?.repo), [["q", "x"], ["a", "A dog"], [`new${answers}`, "More"]]);
+  }
+  state.database = "works";
+  const last = await start();
+  const session = await last.loadSideChat("photo");
+  assert.deepEqual([session?.chat, said(session?.repo)], ["single:b", [["q", "x"], ["a", "A dog"], ["new2", "More"]]]);
+  state.database = "full";
+  last.add("photo", { repo: { messages: [picture("q", "y")] }, updatedAt: 9 });
+  await settle();
+  assert.equal(local.get(KEY)?.includes('"message":"q"') ?? false, false, "a changed photo is not taken for the saved one");
+});
+
+test("side chats are shown only once the backup is merged in, and wait no longer than before for a stuck database", async (t) => {
+  const { local, state, open, start } = browser();
+  const page = await start();
+  page.add("photo", { repo: { messages: [picture("q")] } });
+  await settle();
+  state.database = "full";
+  page.add("photo", { repo: { messages: [picture("q"), text("a", "A cat")] }, updatedAt: 2 });
+  await settle();
+  page.close();
+  const tabs = () => new Map([["unsloth_side_chat_tabs", '{"tab":"photo"}']]);
+  const shown = (from: typeof page) => from.useSideChatHistory.getState().sessions.map(({ id, repo }) => [id, repo && said(repo)]);
+  const whole = [["photo", [["q", "x"], ["a", "A cat"]]]];
+
+  const early = open(tabs());
+  const first: unknown[] = [];
+  early.useSideChatHistory.subscribe(({ ready }) => ready && first.length === 0 && first.push(shown(early)));
+  await settle();
+  assert.deepEqual(first, [whole]);
+  early.close();
+
+  let release = () => {};
+  state.reading = new Promise((resolve) => (release = resolve));
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const slow = open(tabs());
+  await settle();
+  t.mock.timers.tick(9_500);
+  assert.equal(slow.useSideChatHistory.getState().ready, false);
+  t.mock.timers.tick(500);
+  assert.deepEqual([slow.useSideChatHistory.getState().ready, shown(slow)], [true, []], "not the older one, which a save would put over the backup");
+  slow.add("other", { updatedAt: 3 });
+  slow.fire("pagehide");
+  assert.deepEqual(JSON.parse(local.get(KEY)!).state.sessions.map(({ id }: Row) => id).sort(), ["other", "photo"]);
+  assert.deepEqual(JSON.parse(local.get(KEY)!).state.gone, []);
+  release();
+  await settle();
+  assert.deepEqual(shown(slow), [["other", []], ...whole]);
+  slow.close();
+  const before = local.get(KEY)!;
+  state.reading = new Promise((resolve) => (release = resolve));
+  const deleting = open(tabs());
+  await settle();
+  t.mock.timers.tick(10_000);
+  deleting.forgetSideChats("single:a");
+  release();
+  await settle();
+  assert.deepEqual([shown(deleting), JSON.parse(local.get(KEY)!).state], [[], { sessions: [], gone: ["photo"] }]);
+  deleting.close();
+  local.set(KEY, before);
+  state.database = "works";
+  const next = await start(tabs());
+  assert.deepEqual([shown(next)[1], local.has(KEY)], [whole[0], false]);
 });
