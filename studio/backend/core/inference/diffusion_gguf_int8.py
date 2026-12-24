@@ -19,8 +19,19 @@ GGUF_INT8_ENV = "UNSLOTH_DIFFUSION_GGUF_INT8"
 MAX_GGUF_BITS = 4
 # Compared with bf16 on 8 prompts: at most 0.015 LPIPS behind the stored GGUF. Add a family only after that.
 FAMILIES = frozenset(
-    {"flux.3-klein", "flux.3-klein-base", "flux.2-klein", "qwen-image-2.1", "z-image"}
+    {
+        "flux.3-klein",
+        "flux.3-klein-base",
+        "flux.2-klein",
+        "qwen-image-2.1",
+        "z-image",
+        "qwen-image",
+        "qwen-image-edit",
+    }
 )
+# Their INT8 builds are not rotated, so they have no rotation table. ``diffusion_gguf_w8a8.mark`` rotates every layer it
+# takes from such a family: here the image side of each block (attention and MLP), the text side stays bf16.
+ROTATED_BY_THE_ROUTE = frozenset({"qwen-image", "qwen-image-edit"})
 # Members of these families whose pictures were not compared.
 NOT_COMPARED = frozenset(
     {
@@ -54,7 +65,6 @@ def takes(fam: Any, target: Any, gguf_filename: Optional[str], base_repo: Option
     import torch
 
     from .diffusion_families import named_variant_base
-    from .diffusion_transformer_quant import TQ_INT8, convrot_spec_for_scheme, int8_convrot_enabled
 
     family = getattr(fam, "name", None)
     return bool(
@@ -65,11 +75,24 @@ def takes(fam: Any, target: Any, gguf_filename: Optional[str], base_repo: Option
         and not getattr(fam, "single_file_is_pipeline", False)
         and family in FAMILIES
         and not any(named_variant_base(fam, n) in NOT_COMPARED for n in (base_repo, gguf_filename))
-        # unrotated INT8 costs accuracy, so only the families with a rotated table
-        and int8_convrot_enabled(family)
-        and convrot_spec_for_scheme(TQ_INT8, family)[0]
+        and _rotated(family)
         and narrow_enough(gguf_filename)
     )
+
+
+def _rotated(family: Optional[str]) -> bool:
+    """Unrotated INT8 costs accuracy, so only families whose layers this route multiplies rotated."""
+    from .diffusion_transformer_quant import (
+        INT8_CONVROT_ENV,
+        TQ_INT8,
+        convrot_spec_for_scheme,
+        int8_convrot_enabled,
+    )
+
+    if family in ROTATED_BY_THE_ROUTE:
+        switch = (os.environ.get(INT8_CONVROT_ENV) or "").strip().lower()
+        return switch not in ("0", "off", "false", "no")
+    return bool(int8_convrot_enabled(family) and convrot_spec_for_scheme(TQ_INT8, family)[0])
 
 
 def reason(gguf_filename: Optional[str]) -> str:

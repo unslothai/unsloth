@@ -54,6 +54,8 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
         "flux.2-klein",
         "qwen-image-2.1",
         "z-image",
+        "qwen-image",
+        "qwen-image-edit",
     }
 
 
