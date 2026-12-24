@@ -90,7 +90,7 @@
 @utility page-top {
 	padding-top: calc(var(--spacing) * 8);
 	@variant phone {
-		padding-top: calc(6px * var(--ui-space-scale, 1));
+		padding-top: calc(4px * var(--ui-space-scale, 1));
 	}
 }
 /* Cards, charts and tables on large monitors, as `3xl:page-wide`. Forms and reading columns keep their own caps. */
@@ -512,9 +512,10 @@
 	--container-7xl: calc(80rem * var(--ui-space-scale, 1));
 
 	/* The web shell sets no chrome vars; desktop shells override these in app/provider.tsx. */
-	--studio-chat-header-height: calc(48px * var(--ui-space-scale, 1));
-	--studio-chat-control-height: calc(33px * var(--ui-space-scale, 1));
-	--studio-chat-header-padding-top: calc(8px * var(--ui-space-scale, 1));
+	--studio-chat-header-height: calc(44px * var(--ui-space-scale, 1));
+	--studio-chat-control-height: calc(30px * var(--ui-space-scale, 1));
+	--studio-chat-header-padding-top: calc(7px * var(--ui-space-scale, 1));
+	--studio-top-bar-end: calc(10px + 2px * var(--ui-space-scale, 1));
 	--studio-media-header-left-inset: calc(0.5rem * var(--ui-space-scale, 1));
 
 	/* Scales at the same rate as text and padding (12 -> 12px, 20 -> 20px). */
