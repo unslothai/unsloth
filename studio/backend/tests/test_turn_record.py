@@ -297,8 +297,7 @@ def test_a_table_row_keeps_its_header():
 
     record, prompts, _ = loop("What is the fare for Route41?", [page(100, 0, table), *reads(8)])
 
-    quotes = left(record, prompts[-1]).partition("Exact quotes")[2].split("Other exact")[0]
-    assert -1 < quotes.find("| Route | Fare |") < quotes.find("| Route41 | 287 |")
+    assert "| Route | Fare |\n| Route41 | 287 |" in left(record, prompts[-1])
 
 
 @pytest.mark.parametrize(

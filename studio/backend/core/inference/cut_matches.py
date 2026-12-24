@@ -24,11 +24,24 @@ _MAX_ITEMS = 24
 _ITEMS = re.compile(r"[,;\n،؛、，；。？！]|[.?!؟।](?=\s|$)|\b(?:and|or|then)\b", re.IGNORECASE)
 # BM25's usual saturation, with less weight on length: passages are short already.
 _K1, _B = 1.2, 0.4
+# What two words of the request side by side are worth next to the rarer of the two.
+_PAIR = 0.5
+_ENDINGS = ("ing", "ed", "er", "or", "ion", "ly", "e")
+_ASKING = frozenset(
+    "who what when where which why how whose whom did do does is are was were many much".split()
+)
 
 
 def _terms(text: str) -> list[str]:
     from core.inference.instruction_pin import _FUNCTION_WORDS
-    return [word for word, _, _ in _words(text) if word not in _FUNCTION_WORDS]
+
+    terms = []
+    for word, _, _ in _words(text):
+        if word in _FUNCTION_WORDS or word in _ASKING:
+            continue
+        ending = next((e for e in _ENDINGS if len(word) > len(e) + 3 and word.endswith(e)), "")
+        terms.append(word[: len(word) - len(ending)])
+    return terms
 
 
 def _best(text: str, begin: int, request: str) -> list[list[tuple[int, str, str]]]:
@@ -40,6 +53,7 @@ def _best(text: str, begin: int, request: str) -> list[list[tuple[int, str, str]
     if not asked:
         return []
     words = frozenset(term for item in asked for term in item)
+    pairs = {pair for item in asked for pair in zip(item, item[1:])}
     blocks = list(_blocks(text[: begin + _SCAN_CHARS]))
     leads = {lead for _, lead, _ in blocks}
     passages, seen = [], set()
@@ -50,20 +64,23 @@ def _best(text: str, begin: int, request: str) -> list[list[tuple[int, str, str]
         seen.add(passage)
         own = _terms(passage)
         found = Counter(term for term in (*_terms(lead), *own) if term in words)
-        passages.append(((offset, lead, passage), len(own), found))
-    held = Counter(term for *_, found in passages for term in found)
+        close = pairs & set(zip(own, own[1:]))
+        passages.append(((offset, lead, passage), len(own), found, close))
+    held = Counter(term for _, _, found, _ in passages for term in found)
     count = len(passages)
     rare = {term: math.log(1 + (count - n + 0.5) / (n + 0.5)) for term, n in held.items()}
-    usual = sum(length for _, length, _ in passages) / max(1, count) or 1
+    usual = sum(length for _, length, _, _ in passages) / max(1, count) or 1
 
     columns = []
     for item in asked:
-        terms, shown, further = frozenset(item), 0.0, []
-        for place, length, found in passages:
+        terms, near = frozenset(item), frozenset(zip(item, item[1:]))
+        shown, further = 0.0, []
+        for place, length, found, close in passages:
             flat = _K1 * (1 - _B + _B * length / usual)
             score = sum(
                 rare[t] * n * (_K1 + 1) / (n + flat) for t, n in found.items() if t in terms
             )
+            score += _PAIR * sum(min(rare[a], rare[b]) for a, b in close & near)
             if place[0] + len(place[2]) > begin:
                 further.append((-score, place))
             else:
