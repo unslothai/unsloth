@@ -331,7 +331,10 @@ def _with_system_column(messages, system):
         and isinstance(messages[0], dict)
         and _chatml_role(messages[0].get("role")) != "system"
     ):
-        return [{"role": "system", "content": [{"type": "text", "text": system}]}, *messages]
+        # As the chat has it: a typed column holds text or parts, not both.
+        as_text = isinstance(messages[0].get("content"), str)
+        content = system if as_text else [{"type": "text", "text": system}]
+        return [{"role": "system", "content": content}, *messages]
     return messages
 
 

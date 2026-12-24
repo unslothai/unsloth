@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from datasets import Dataset, Features, Value
+from datasets import Dataset, Features, Value, load_dataset
 from datasets import Image as ImageFeature
 from PIL import Image
 
@@ -338,6 +338,17 @@ def test_reasoning_and_tool_responses_reach_gemma_4():
     assert "Brown spots." in text and "Rust." in text
 
 
+def test_a_chat_that_quotes_an_image_part_keeps_its_calls():
+    turns = [
+        {"role": "user", "content": "Is {'type': 'image'} right?"},
+        {"role": "assistant", "content": "", "tool_calls": [_zoom("call00001")]},
+        {"role": "tool", "content": "Yes.", "tool_call_id": "call00001"},
+        {"role": "assistant", "content": "It is."},
+    ]
+
+    assert "zoom" in _rendered(turns, "unsloth/Ministral-3-3B-Instruct-2512")
+
+
 def test_ministral_3_gets_tool_results_as_text():
     tokenizer = family_tokenizer("unsloth/Ministral-3-3B-Instruct-2512")
 
@@ -595,6 +606,19 @@ def test_system_column_is_the_system_turn(shape, name):
     assert first[0] == ("system", "Reply in one line.")
     assert sorted(first[1][1:], key = str) == [RED, "Q"]
     assert blank == [first[1:]] * 2
+
+
+def test_system_column_of_a_streamed_chat_of_plain_text(tmp_path):
+    row = {"images": [_image()], "system": "Be brief.", "messages": _messages("<|image_pad|>What?")}
+    path = str(tmp_path / "rows.parquet")
+    Dataset.from_list([row] * 2).to_parquet(path)
+    rows = load_dataset(
+        "parquet", data_files = path, split = "train", streaming = True, cache_dir = str(tmp_path)
+    )
+
+    (first, _) = _run(rows)["dataset"].select_columns(["messages"])
+
+    assert first["messages"][0] == {"role": "system", "content": "Be brief."}
 
 
 @pytest.mark.parametrize(

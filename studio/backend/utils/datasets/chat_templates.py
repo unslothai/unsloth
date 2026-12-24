@@ -639,13 +639,11 @@ def takes_system_beside_image(tokenizer):
 
 def _prints_parts(text, turns):
     """Whether the template wrote a content part as an object, in Python or JSON form, instead of its text."""
-    if "'type': 'image'" in text:
-        return True
     parts = [part for turn in turns if isinstance(turn["content"], list) for part in turn["content"]]
     return any(
-        str(part) in text or json.dumps(part, ensure_ascii = False) in text
+        str(part) in text
+        or (part.get("type") == "text" and json.dumps(part, ensure_ascii = False) in text)
         for part in parts
-        if part.get("type") == "text"
     )
 
 
