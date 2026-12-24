@@ -657,6 +657,7 @@ async def test_stop_ends_a_run_in_every_phase_for_good(claw, monkeypatch, phase)
     await service.stop()
     count = len(script.calls)
     await _start(service)
+    assert await _until(lambda: len(script.calls) - count == (phase == "slot"))
     await asyncio.sleep(0.3)
     assert len(script.calls) - count == (phase == "slot")
     assert len(store.recent_runs(job["id"])) == 1 and _texts(_messages(fake)) == [text]
