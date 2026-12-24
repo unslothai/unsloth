@@ -9,7 +9,10 @@ import { fileNameFromUrl, isLoopbackUrl, isPrivateLanUrl, resolveAddress, unwrap
 test("the address bar takes URLs as typed and hosts as https", () => {
   assert.equal(resolveAddress("https://unsloth.ai/docs", "duckduckgo"), "https://unsloth.ai/docs");
   assert.equal(resolveAddress("  docs.unsloth.ai/get-started ", "duckduckgo"), "https://docs.unsloth.ai/get-started");
-  assert.equal(resolveAddress("192.168.1.10:8080", "duckduckgo"), "https://192.168.1.10:8080");
+  for (const lan of ["192.168.1.10:8080", "10.0.0.5/admin", "[fd00::1]:8080"]) assert.equal(resolveAddress(lan, "duckduckgo"), `http://${lan}`);
+  assert.equal(resolveAddress("1.1.1.1", "duckduckgo"), "https://1.1.1.1");
+  // URL parsing would read this as 10.0.0.5.
+  assert.match(resolveAddress("10.5", "duckduckgo") ?? "", /duckduckgo\.com/);
   assert.equal(resolveAddress("localhost:8888", "duckduckgo"), "http://localhost:8888");
   assert.equal(resolveAddress("127.0.0.1:7860/app", "duckduckgo"), "http://127.0.0.1:7860/app");
   assert.equal(resolveAddress("[::1]:3000", "duckduckgo"), "http://[::1]:3000");

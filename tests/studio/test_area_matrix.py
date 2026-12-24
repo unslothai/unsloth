@@ -3,7 +3,9 @@
 
 """The long-chat gate's area matrix covers every appearance mode and every keyboard-opened surface."""
 
+import http.server
 import re
+import socket
 import sys
 from pathlib import Path
 
@@ -1056,3 +1058,17 @@ def test_idle_ratio_starts_at_its_base_floor(mode_ms, fails, monkeypatch):
         if v["kind"] == "appearance" and v["metric"] == "cpu_ms"
     ]
     assert row["fail"] is fails
+
+
+def test_the_page_server_holds_every_request_a_page_opens_at_once():
+    # Nothing accepts here, so only the listen queue answers: past it a connection is refused or times out.
+    server = am.AppServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    waiting = []
+    try:
+        for _ in range(40):
+            waiting.append(socket.create_connection(server.server_address, timeout = 3))
+    finally:
+        for connection in waiting:
+            connection.close()
+        server.server_close()
+    assert len(waiting) == 40

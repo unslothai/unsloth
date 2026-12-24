@@ -10,7 +10,9 @@ import {
   useEffectEvent,
   useState,
 } from "react";
-import type { EditProjectDialog as EditProjectDialogImpl } from "./edit-project-dialog";
+import { useChatProjects } from "../hooks/use-chat-projects";
+import { closeProjectSettings, useProjectSettingsDialogStore } from "../stores/project-settings-dialog-store";
+import type { ProjectRecord } from "../types";
 import type { NewProjectDialog as NewProjectDialogImpl } from "./new-project-dialog";
 
 // The sidebar, composer and chat page all hold these dialogs, but none opens on the first screen:
@@ -19,8 +21,8 @@ const newProjectDialog = onceLoader(() =>
   import("./new-project-dialog").then((module) => module.NewProjectDialog),
 );
 
-const editProjectDialog = onceLoader(() =>
-  import("./edit-project-dialog").then((module) => module.EditProjectDialog),
+const projectSettingsDialog = onceLoader(() =>
+  import("./project-settings-panel").then((module) => module.ProjectSettingsDialog),
 );
 
 /** The dialog once requested and loaded; stays mounted after that so closing keeps its animation.
@@ -95,13 +97,18 @@ export function NewProjectDialog(
   return Dialog ? <Dialog {...props} /> : null;
 }
 
-export function EditProjectDialog(
-  props: ComponentProps<typeof EditProjectDialogImpl>,
-) {
-  const Dialog = useLoadedDialog(
-    editProjectDialog,
-    props.project !== null,
-    () => props.onOpenChange(false),
-  );
-  return Dialog ? <Dialog {...props} /> : null;
+export function ProjectSettingsDialog({ onDelete }: { onDelete: (project: ProjectRecord) => void }) {
+  const { projectId, showFolder } = useProjectSettingsDialogStore();
+  const { projects } = useChatProjects();
+  const project = projectId ? projects.find(({ id }) => id === projectId) : undefined;
+  const Dialog = useLoadedDialog(projectSettingsDialog, projectId !== null, closeProjectSettings);
+  return Dialog && project ? (
+    <Dialog
+      key={project.id}
+      project={project}
+      showFolder={showFolder}
+      onClose={closeProjectSettings}
+      onDelete={() => onDelete(project)}
+    />
+  ) : null;
 }

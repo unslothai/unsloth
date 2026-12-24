@@ -124,7 +124,7 @@ test("status walks off, sign-in, failure and connected", () => {
     probe: {
       ok: false,
       toolCount: 0,
-      error: "Sign in to this app first: open Settings > Connected apps and choose Sign in.",
+      error: "Sign in to this app first: open Settings > Apps & Skills and choose Sign in.",
       checkedAt: 1,
     },
   });
@@ -256,7 +256,7 @@ test("Slack app creation includes only the selected user scopes and current Stud
 
 test("Slack permissions survive unrelated edits and clearing them requests new consent", () => {
   const saved = server({ connector_id: "slack", slack_permissions: ["private", "send"] });
-  const input = { name: "Slack", url: saved.url, catalog: true, clientId: null, auth: "oauth" } as const;
+  const input = { name: saved.display_name, url: saved.url, catalog: true, clientId: null, auth: "oauth" } as const;
   assert.equal(slackPermissionsChanged(saved, ["send", "private"]), false);
   assert.deepEqual(connectorEdits(saved, input), {});
   assert.deepEqual(connectorEdits(saved, { ...input, slackPermissions: [] }), { slackPermissions: [] });
@@ -339,27 +339,36 @@ test("the + menu shows the 5 most recently used apps, and drops the suggestions 
   assert.equal(menuSuggestedConnectors([server("a"), server("b")], catalog, "slack").length, 1);
 });
 
+test("the + menu keeps 5 app rows with every app on, and a More apps on row reveals the rest", async () => {
+  const { hiddenActiveConnectors, rankMenuConnectors } = await import("../src/features/connectors/connector-model.ts");
+  const rows = ["a", "b", "c", "d", "e", "f", "g"].map((id) => ({ server: { id } as McpServerConfig }));
+  const ids = (picked: { server: { id: string } }[]) => picked.map((r) => r.server.id);
+  const shown = rankMenuConnectors(rows, ["c"]);
+  assert.deepEqual(ids(shown), ["c", "a", "b", "d", "e"]);
+  assert.deepEqual(ids(hiddenActiveConnectors(rows, shown, () => true)), ["f", "g"]);
+  assert.deepEqual(ids(hiddenActiveConnectors(rows, shown, (s) => s.id === "g" || s.id === "a")), ["g"]);
+  assert.deepEqual(hiddenActiveConnectors(rows, shown, () => false), []);
+  assert.deepEqual(hiddenActiveConnectors(rows, rankMenuConnectors(rows, [], "x"), () => true), []);
+  // Unticking a revealed app keeps its row, or the next app would slide under the pointer.
+  assert.deepEqual(ids(hiddenActiveConnectors(rows, shown, (s) => s.id === "g", ["f"])), ["f", "g"]);
+  const src = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(src, /\(server\) => checked\(server\) && !server\.all_chat_tools_off,\n\s*held\?\.revealed,/);
+  assert.equal(src.match(/\?\.recent \?\? recentConnectorIds/g)?.length, 2);
+  assert.match(src, /\(held \? \[\.\.\.shown, \.\.\.hidden\] : shown\)\.map\(renderApp\)/);
+  // The open expander renders nothing, so it must not count as a search result.
+  assert.match(src, /if \(query \|\| \(hidden\.length === 0 && !held\)\) return rows;/);
+  assert.match(src, /<span className="min-w-0">\{t\("settings\.connectors\.moreAppsOn", \{ count \}\)/);
+  // The first revealed app takes over the focus or keyboard highlight of the row it replaces.
+  assert.match(src, /if \(open\) handoff\.current\?\.\(\);/);
+  assert.equal(en.settings.connectors.moreAppsOn, "More apps on ({count})");
+});
+
 test("a tool call or a menu pick marks a connected app as used", async () => {
   const { mcpToolServerId } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
   assert.equal(mcpToolServerId("mcp__abc123__search"), "abc123");
   assert.equal(mcpToolServerId("web_search"), null);
   assert.match(readSrc("features/chat/api/chat-adapter.ts"), /if \(toolEvent\.type === "tool_start"\) noteMcpToolUse\(toolEvent\.tool_name\);/);
   assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /if \(opts\.existing\) noteConnectorUse\(opts\.existing\.id\);/);
-});
-
-test("with apps added, the MCP submenu lists the recent ones under their own Connected apps heading", () => {
-  const src = readSrc("features/chat/mcp-composer-button.tsx");
-  assert.match(src, /const appRows = renderAppRows\("", true\);/);
-  assert.match(src, /\{appRows\.length > 0 \? \(\s*<>\s*<DropdownMenuSeparator \/>\s*<DropdownMenuLabel>\{t\("settings\.tabs\.connectors"\)\}<\/DropdownMenuLabel>\s*\{appRows\}/);
-  assert.match(src, /data-mcp-connectors="">\s*<HugeiconsIcon[^>]*\/>\s*\{t\("settings\.connectors\.manageApps"\)\}/);
-  assert.equal(en.settings.connectors.manageApps, "Manage connected apps");
-});
-
-test("the MCP submenu always heads its servers apart from Connected apps, and both Manage rows carry an icon", () => {
-  const src = readSrc("features/chat/mcp-composer-button.tsx");
-  assert.match(src, /<>\s*<DropdownMenuItem onSelect=\{\(\) => setMcpEnabledForChat\(!mcpEnabledForChat\)\}>[\s\S]{0,220}?<\/DropdownMenuItem>\s*<DropdownMenuSeparator \/>\s*<DropdownMenuLabel>MCP Servers<\/DropdownMenuLabel>/);
-  assert.match(src, /data-mcp-connectors="">\s*<HugeiconsIcon icon=\{ConnectorPlugIcon\} strokeWidth=\{2\} \/>/);
-  assert.match(src, /<HugeiconsIcon icon=\{McpServerIcon\} strokeWidth=\{2\} \/>\s*\{t\("shell\.commandPalette\.manageMcpServers"\)\}/);
 });
 
 test("MCP submenu: Unsloth always; then what is on, the 3 most recently used, and suggestions until another server is on", async () => {
@@ -458,4 +467,25 @@ test("a stored refusal keeps the OAuth action needed to restore access", () => {
     assert.equal(status.full, "Forbidden");
     assert.equal(status.action, action);
   }
+});
+
+test("a catalog app sits in the Apps tab, any other server in MCP servers", async () => {
+  const { serverTab } = await import("../src/features/connectors/connector-model.ts");
+  const entry = { id: "notion", category: "popular", auth: "none", url: "https://mcp.notion.com/mcp" } as never;
+  const row = (url: string, connector_id: string | null = null) =>
+    ({ url, connector_id, headers: {}, use_oauth: false, builtin_id: null }) as never;
+  assert.equal(serverTab(row("https://mcp.notion.com/mcp", "notion"), [entry]), "apps");
+  assert.equal(serverTab(row("https://other.example/mcp", "notion"), [entry]), "servers");
+  assert.equal(serverTab(row("npx -y notes"), [entry]), "servers");
+  assert.equal(serverTab(row("https://mcp.notion.com/mcp", "notion"), []), "apps");
+});
+
+test("a second account gets its own free name, and a catalog app can be renamed", async () => {
+  const { anotherAccountName, connectorEdits } = await import("../src/features/connectors/connector-model.ts");
+  const rows = ["Notion", "Notion 2"].map((display_name) => ({ display_name })) as never;
+  assert.equal(anotherAccountName("Notion", rows), "Notion 3");
+  const saved = { display_name: "Notion", url: "https://mcp.notion.com/mcp", headers: {}, use_oauth: true } as never;
+  const input = { url: "https://mcp.notion.com/mcp", auth: "oauth", clientId: null, catalog: true } as const;
+  assert.deepEqual(connectorEdits(saved, { ...input, name: "Work" }), { displayName: "Work" });
+  assert.deepEqual(connectorEdits(saved, { ...input, name: "Notion" }), {});
 });

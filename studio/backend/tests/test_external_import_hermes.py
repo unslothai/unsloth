@@ -787,6 +787,28 @@ def test_hermes_mcp_servers_from_config(home):
     assert servers["time"].local
 
 
+def test_hermes_mcp_servers_keep_their_tool_limits(home):
+    (home / "config.yaml").write_text(
+        "mcp_servers: {gh: {command: gh-mcp, tools: {include: [read], exclude: [read]}},"
+        " db: {command: db-mcp, tools: {exclude: [drop_table]}}}"
+    )
+    servers = {s.name: s for s in MCP_READERS["hermes"]()}
+    assert (servers["gh"].allowed_tools, servers["gh"].disabled_tools) == (["read"], [])
+    assert (servers["db"].allowed_tools, servers["db"].disabled_tools) == (None, ["drop_table"])
+
+
+@pytest.mark.parametrize("exclude", ["drop_table", "drop_*"])
+def test_hermes_tool_limit_written_as_a_string_or_pattern(home, exclude):
+    (home / "config.yaml").write_text(
+        f"mcp_servers: {{db: {{command: db-mcp, tools: {{exclude: '{exclude}'}}}}}}"
+    )
+    [server] = MCP_READERS["hermes"]()
+    if "*" in exclude:
+        assert server.problem
+    else:
+        assert server.problem is None and server.disabled_tools == ["drop_table"]
+
+
 def test_hermes_legacy_multi_undo_migration_does_not_resurrect_deleted_turn(home):
     conn = _db(home / "state.db")
     _session(conn, "u", 1000.0, cwd = _APP, title = "Legacy multi undo delete")

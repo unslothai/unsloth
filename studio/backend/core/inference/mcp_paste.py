@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import sys
+from pathlib import PurePosixPath, PureWindowsPath
+from typing import Mapping, Optional
+from urllib.parse import urlsplit
+
+from core.inference.mcp_client import join_stdio_command, parse_stdio_command
+from core.inference.mcp_config_import import ParsedMcpEntry, parse_mcp_config
+
+_COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.S)
+_TRAILING_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])', re.S)
+_ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
+_NOT_A_NAME = frozenset({"mcp", "server", "servers", "mcp-server", "latest", "sse", "api", "www"})
+_UNREADABLE = (
+    "Unsloth could not read this. Paste a link, a command, or the JSON from the app's guide."
+)
+
+
+def _strip(pattern: re.Pattern, text: str) -> str:
+    return pattern.sub(lambda match: match[1] or "", text)
+
+
+def _load_json(text: str) -> Optional[dict]:
+    text = _strip(_TRAILING_COMMA, _strip(_COMMENT, text)).strip().rstrip(",")
+    for candidate in (text, f"{{{text}}}"):
+        try:
+            value = json.loads(candidate)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def _load_toml(text: str) -> Optional[dict]:
+    if sys.version_info >= (3, 11):
+        import tomllib  # novermin
+    else:
+        import tomli as tomllib
+    from core.inference.mcp_local_configs import _codex_servers
+
+    try:
+        config = tomllib.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return _codex_servers(config, []) if isinstance(config.get("mcp_servers"), dict) else None
+
+
+def _name_from_url(url: str) -> str:
+    host = urlsplit(url).hostname or "App"
+    if ":" in host or re.fullmatch(r"[\d.]+", host):
+        return host
+    labels = [label for label in host.split(".") if label not in _NOT_A_NAME]
+    if len(labels) > 1:
+        labels = labels[:-1]
+    return labels[-1].replace("-", " ").capitalize() if labels else host
+
+
+def _name_from_command(argv: list[str]) -> str:
+    program = PureWindowsPath(argv[0]).name.lower()
+    runs_other = re.fullmatch(
+        r"(npx|bunx|uvx|uv|npm|pnpm|yarn|bun|deno|docker|node|python[\d.]*)(\.exe|\.cmd)?", program
+    )
+    skip = {"-y", "--yes", "run", "dlx", "exec", "x", "tool", "-m", "--from", "-i", "--rm"}
+    candidates = [a for a in argv[1:] if a not in skip and not a.startswith("-") and "=" not in a]
+    subject = candidates[0] if runs_other and candidates else argv[0]
+    subject = re.sub(r"(?<=.)@[^/@]*$", "", subject.replace("\\", "/"))
+    scope, _, package = subject.partition("/")
+    if scope.startswith("@") and package in ("mcp", "mcp-server", "server"):
+        return scope[1:]
+    name = PurePosixPath(subject.split(":")[0]).name
+    name = re.sub(r"\.(py|js|mjs|ts|exe|cmd|sh)$", "", name)
+    name = re.sub(r"^(mcp-server-|server-|mcp-)|(-mcp-server|-mcp|-server)$", "", name)
+    return name or program
+
+
+def _split_command(text: str) -> list[str]:
+    joined = re.sub(r"\\\r?\n\s*", " ", text).strip()
+    joined = re.sub(r"^[$>]\s+", "", joined)
+    try:
+        return shlex.split(joined) if sys.platform != "win32" else parse_stdio_command(joined)
+    except ValueError:
+        return []
+
+
+def _from_cli(argv: list[str]) -> Optional[tuple[Optional[str], list[str], dict, dict]]:
+    if argv[1:3] != ["mcp", "add"]:
+        return None
+    env: dict[str, str] = {}
+    headers: dict[str, str] = {}
+    positional: list[str] = []
+    rest = argv[3:]
+    while rest:
+        arg = rest.pop(0)
+        if arg == "--":
+            positional += rest
+            break
+        flag, _, inline = arg.partition("=")
+        if flag in ("-e", "--env", "-H", "--header", "-s", "--scope", "-t", "--transport", "--url"):
+            value = inline or (rest.pop(0) if rest else "")
+            if flag in ("-e", "--env") and (match := _ASSIGNMENT.fullmatch(value)):
+                env[match[1]] = match[2]
+            elif flag in ("-H", "--header") and ":" in value:
+                key, _, content = value.partition(":")
+                headers[key.strip()] = content.strip()
+            elif flag == "--url":
+                positional.append(value)
+        elif len(positional) >= 2 or not arg.startswith("-"):
+            positional.append(arg)
+    return (positional[0] if positional else None), positional[1:], env, headers
+
+
+def program(url: str, local: bool) -> str:
+    if not local:
+        return urlsplit(url).hostname or url
+    try:
+        argv = parse_stdio_command(url)
+        return " ".join(dict.fromkeys((PureWindowsPath(argv[0]).name, _name_from_command(argv))))
+    except (ValueError, IndexError):
+        return ""
+
+
+def _parse_line(text: str) -> Optional[ParsedMcpEntry]:
+    if re.fullmatch(r"https?://\S+", text, re.I):
+        return ParsedMcpEntry(_name_from_url(text), text, None, False)
+    argv = _split_command(text)
+    name, env, headers = None, {}, {}
+    while argv and (match := _ASSIGNMENT.fullmatch(argv[0])):
+        env[match[1]] = match[2]
+        argv = argv[1:]
+    if argv and (cli := _from_cli(argv)) is not None:
+        name, argv, more, headers = cli
+        env.update(more)
+    if not argv or any(character in argv[0] for character in "{}[]<>\"'"):
+        return None
+    if re.match(r"https?://", argv[0], re.I):
+        return ParsedMcpEntry(name or _name_from_url(argv[0]), argv[0], headers or None, False)
+    return ParsedMcpEntry(
+        name or _name_from_command(argv), join_stdio_command(argv), env or None, True
+    )
+
+
+_PLACEHOLDER = re.compile(
+    r"<[^<>]+>|\$?\{[^{}]*\}|(?i:\b(your|insert|replace|enter)\b.*)|x{4,}|\.{3}|(?i:YOUR_\w+|\w+_HERE)"
+)
+
+
+def _ask_for_placeholders(entry: ParsedMcpEntry) -> ParsedMcpEntry:
+    from core.inference.mcp_local_configs import is_credential_header
+
+    missing = list(entry.missing or [])
+    headers = dict(entry.headers or {})
+    for key, value in headers.items():
+        blank = not value.strip() and is_credential_header(key)
+        if key not in missing and (blank or _PLACEHOLDER.search(value)):
+            missing.append(key)
+            headers[key] = "Bearer " if value.lower().startswith("bearer ") else ""
+    entry.headers, entry.missing = headers or None, missing or None
+    secret = entry.client_secret
+    if not isinstance(secret, str) or "${" in secret or _PLACEHOLDER.search(secret):
+        entry.client_secret = None
+    return entry
+
+
+def parse_paste(
+    text: str, env: Optional[Mapping[str, str]] = None
+) -> tuple[list[ParsedMcpEntry], list[str]]:
+    text = re.sub(r"^\s*```[\w-]*\s*\n|\n\s*```\s*$", "", text or "").strip().lstrip("\ufeff")
+    if not text:
+        return [], []
+    config = _load_json(text) if re.match(r"[{\"/]", text) else None
+    if config is None and "mcp_servers" in text:
+        config = _load_toml(text)
+    if config is not None:
+        if any(isinstance(config.get(key), str) for key in ("url", "serverUrl", "httpUrl")) or (
+            isinstance(config.get("command"), (str, list))
+        ):
+            entries, errors = parse_mcp_config({"mcpServers": {"App": config}}, env)
+            for entry in entries:
+                entry.display_name = (
+                    _name_from_command(parse_stdio_command(entry.url))
+                    if entry.is_stdio
+                    else _name_from_url(entry.url)
+                )
+        else:
+            entries, errors = parse_mcp_config(config, env)
+            if errors == ["Config has no 'mcpServers' (or 'servers') object."]:
+                errors = ["This config has no MCP servers in it."]
+        return [_ask_for_placeholders(entry) for entry in entries], errors
+    if text[0] in "{[":
+        return [], ["This config is cut off or has a typo."]
+    entry = _parse_line(text)
+    return ([_ask_for_placeholders(entry)], []) if entry else ([], [_UNREADABLE])

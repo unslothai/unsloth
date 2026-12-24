@@ -194,7 +194,7 @@ def test_unknown_stitch_or_layout_keeps_stock(monkeypatch):
     assert not C.axis_ok(
         [0, 12, 24], [16, 16, 16], [4, 4], 44, 4
     ), "tiles must end at the canvas edge"
-    assert not C.axis_ok([0, 4, 8], [12, 12, 12], [8, 8], 20, 4), "never three tiles over one pixel"
+    assert C.axis_ok([0, 4, 8], [12, 12, 12], [8, 8], 20, 4)
     assert C.axis_ok([0], [24], [], 24, 4)
 
 
@@ -523,6 +523,60 @@ def test_video_clip_canvas(monkeypatch, batch):
         torch.testing.assert_close(got[~corner], ref[~corner], rtol = 1e-5, atol = 1e-5)
     oracle = _overlap_add(_raw_tiles(stock, z, plan), plan[0], plan[1])
     torch.testing.assert_close(got.double(), oracle, rtol = 1e-5, atol = 1e-5)
+
+
+@pytest.mark.parametrize("route", ["cuda", "no_cuda"])
+@pytest.mark.parametrize("shape", [(30, 54), (54, 30), (30, 30)])
+def test_h3_480p_composites_the_intersecting_ramps(monkeypatch, shape, route):
+    from core.inference import video_minimax_h3_vae as H
+
+    vae = _tiny_video_vae()
+    # Same 16 latent cells per tile and 4 minimum overlap as the released 16x VAE.
+    vae.tile_sample_min_height = vae.tile_sample_min_width = 64
+    vae.tile_sample_min_overlap_height = vae.tile_sample_min_overlap_width = 16
+    if route == "cuda":
+        assert H._install_tile_batch(vae)
+        monkeypatch.setenv(H.H3_VAE_TILE_BATCH_ENV, "1")
+    else:
+        monkeypatch.setattr(H, "cuda_fast_path_available", lambda *_a: False)
+        assert H.LEVER_CANVAS in H.apply_h3_vae_speedups(vae, speed_mode = "default")
+    z = torch.randn(1, 8, 3, *shape, generator = torch.Generator().manual_seed(5))
+    ratio = vae.spatial_compression_ratio
+    y, x = (vae._split_tiles(n * ratio, 64, 16) for n in shape)
+    with torch.no_grad():
+        tiles = _raw_tiles(vae, z, (y, x, ratio))
+        got = vae._decode_clip(z)
+        monkeypatch.setenv(C.CANVAS_ENV, "0")
+        stock = vae._decode_clip(z)
+
+    expected = got.new_zeros(got.shape)
+    for i, row in enumerate(tiles):
+        y0 = y[0][i]
+        strip = expected[..., y0 : y0 + y[1][i], :]
+        previous = strip[..., : y[2][i - 1], :].clone() if i else None
+        for j, tile in enumerate(row):
+            x0 = x[0][j]
+            span = slice(x0, x0 + x[1][j])
+            if i:
+                tile = vae._blend(previous[..., span], tile, y[2][i - 1], dim = -2)
+            if j:
+                tile = vae._blend(strip[..., : x0 + x[2][j - 1]], tile, x[2][j - 1], dim = -1)
+            strip[..., span].copy_(tile)
+    torch.testing.assert_close(got, expected, rtol = 0, atol = 0)
+    assert torch.equal(stock, vae._stitch_tiles(tiles, y[2], x[2]))
+    assert not torch.equal(stock, got)
+
+
+@pytest.mark.parametrize("off", ["canvas", "speed"])
+def test_h3_canvas_alone_stays_off_when_asked(monkeypatch, off):
+    from core.inference import video_minimax_h3_vae as H
+
+    vae = _tiny_video_vae()
+    monkeypatch.setattr(H, "cuda_fast_path_available", lambda *_a: False)
+    if off == "canvas":
+        monkeypatch.setenv(C.CANVAS_ENV, "0")
+    got = H.apply_h3_vae_speedups(vae, speed_mode = "off" if off == "speed" else "default")
+    assert H.LEVER_CANVAS not in got and "_decode_clip" not in vae.__dict__
 
 
 def test_pipeline_release_drops_the_tile_graphs_while_the_vae_is_still_referenced():

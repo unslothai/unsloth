@@ -8,15 +8,18 @@ from __future__ import annotations
 import contextlib
 import os
 import queue as _queue
+import sys
 import threading
 import time
 import uuid
+import weakref
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .media_decode_phase import denoise_phase
 
 logger = get_logger(__name__)
 
@@ -73,6 +76,9 @@ LATENT_UPSAMPLER_SUBFOLDER = "latent_upsampler"
 TEXT_ENCODER_MIN_TRANSFORMERS = "5.10.1"
 # Encoder CUDA context (~0.6 GB on Hopper / Blackwell) and allocator slack, beyond weights.
 LTX25_WORKER_RESIDENT_GB = 1.0
+# Apple Silicon, tight plan: the encoder streams from its file view, so an encode holds two layers and a 2 GiB margin.
+LTX25_STAGED_TE_GB = 3.0
+LTX25_TE_MPS_STAGED_ENV = "UNSLOTH_LTX25_TE_MPS_STAGED"
 # Auto: hosted int8 if confirmed, else bf16 (no load-time quant); env =0 keeps bf16, =1 int8.
 LTX25_TE_QUANT_DEFAULT = "int8"
 LTX25_TE_QUANT_ENV = "UNSLOTH_LTX25_TE_INT8"
@@ -782,6 +788,68 @@ def encoder_resident_for_plan(plan: Any) -> bool:
     return policy == OFFLOAD_GROUP and not bool(getattr(plan, "stream_text_encoders", False))
 
 
+# Once staged, a plan of the same size stays staged until it has this much more room: free memory moves between loads.
+_APPLE_STAY_STAGED_SHARE = 0.75
+_APPLE_STAGED: dict = {"required_mib": None}
+
+
+def stage_encoder_on_apple(
+    plan: Any,
+    te_scale: float,
+    requested_quant: Optional[str] = None,
+) -> bool:
+    """Whether a tight Apple Silicon plan keeps the hosted int8 encoder on its file view and streams it per encode.
+
+    The 12 GB would otherwise sit in the worker's Metal memory through the denoise and the decode. File pages are
+    clean, so macOS drops them instead of swapping. Only for the automatic encoder: bf16 (``te_scale`` 1.0) and a
+    precision the user picked stay resident."""
+    from .diffusion_memory import mps_plan_tight
+    from .diffusion_precision import te_quant_is_auto
+    from .video_ltx25_te_worker import STREAM_ENCODE_ENV
+
+    env = (os.environ.get(LTX25_TE_MPS_STAGED_ENV) or "").strip().lower()
+    if getattr(getattr(plan, "device_memory", None), "device", None) != "mps":
+        return False
+    if te_scale >= 1.0 or env in _OFF or (os.environ.get(STREAM_ENCODE_ENV) or "").strip() == "0":
+        return False
+    if not te_quant_is_auto(requested_quant):
+        return False
+    if env in _ON:
+        return True
+    required = plan.estimates.get("resident_required_mib")
+    again = required is not None and _APPLE_STAGED["required_mib"] == required
+    staged = mps_plan_tight(plan, _APPLE_STAY_STAGED_SHARE) if again else mps_plan_tight(plan)
+    _APPLE_STAGED["required_mib"] = required if staged else None
+    return staged
+
+
+def staged_clip_room_mib(plan: Any) -> Optional[int]:
+    """Memory left for a clip beside a staged plan's weights, at least the default clip the load was sized for."""
+    estimates = plan.estimates
+    free, weights = plan.device_memory.free_mib, estimates.get("model_dense_mib")
+    if free is None or weights is None:
+        return None
+    room = int(free) - int(weights) - int(estimates.get("base_overhead_mib") or 0)
+    return max(room, int(estimates.get("runtime_headroom_mib") or 0))
+
+
+def staged_clip_refusal(
+    room_mib: Optional[int], width: int, height: int, frames: int
+) -> Optional[str]:
+    from .diffusion_memory import estimate_video_runtime_mib
+
+    if room_mib is None:
+        return None
+    need = estimate_video_runtime_mib(width = width, height = height, num_frames = frames)
+    if need <= int(room_mib):
+        return None
+    return (
+        f"LTX-2.5 needs about {need / 1024:.1f} GB of memory beside its weights for {width}x{height} at {frames} "
+        f"frames, but this Mac has about {int(room_mib) / 1024:.1f} GB. Pick a shorter clip or a smaller size, or "
+        "load a lower GGUF quant."
+    )
+
+
 def ltx25_te_quant_scheme(text_encoder_quant: Optional[str]) -> Optional[str]:
     """``"int8"``, None (bf16) or ``AutoTeQuant("int8")`` for auto; other schemes raise ValueError."""
     from .diffusion_precision import AutoTeQuant, normalize_te_quant, te_quant_is_auto
@@ -1035,6 +1103,18 @@ def _release_cached_device_memory(device: Optional[str]) -> None:
             accel.empty_cache()
     except Exception:  # noqa: BLE001 -- best effort; the worker re-measures
         pass
+
+
+def _free_card_for_encode(config: dict) -> None:
+    """Release this process's cached blocks for the worker's encode. A resident worker needs it only on a card that is
+    short: there the cache of the clips before (an untiled decode fills it) leaves the worker no memory to launch."""
+    device = config.get("device")
+    if config.get("resident"):
+        from .video_ltx25_te_worker import ENCODE_MARGIN_MIB, _encode_room_mib
+        room = _encode_room_mib({"device": device})
+        if room is None or room >= ENCODE_MARGIN_MIB:
+            return
+    _release_cached_device_memory(device)
 
 
 def _server_reserved_mib(device: Optional[str]) -> Optional[int]:
@@ -1419,6 +1499,17 @@ class TextEncoderWorkerError(RuntimeError):
         self.cache_miss = cache_miss
 
 
+TE_STOP_ENV = "UNSLOTH_LTX25_TE_STOP"
+_TE_STOP_WAIT_S = 10.0
+
+
+def _wait_exit(proc: Any, timeout: float) -> None:
+    """``proc.join`` alone waits on a pipe that torch's macOS shared-memory helper inherits and keeps open after the exit."""
+    deadline = time.monotonic() + timeout
+    while proc.is_alive() and (left := deadline - time.monotonic()) > 0:
+        proc.join(timeout = min(left, 0.05))
+
+
 class Ltx25TextEncoderClient:
     """One spawned encoder worker for one loaded LTX-2.5 pipeline.
 
@@ -1446,6 +1537,7 @@ class Ltx25TextEncoderClient:
         te_quant: Optional[str] = None,
         te_prequant: Optional[dict] = None,
         hub_repo: Optional[str] = None,
+        hosted_only: bool = False,
     ) -> None:
         self.config = {
             "repo": repo,
@@ -1469,6 +1561,8 @@ class Ltx25TextEncoderClient:
             # A plan priced at the hosted file's size cannot cover the dense fallback's peak: the worker refuses it
             # when free memory does not hold the dense encoder.
             "dense_te_gb": LTX25_TE_BF16_GB if te_prequant else None,
+            # Priced as a file view: the dense fallback would hold the encoder in private memory.
+            "hosted_only": bool(hosted_only),
         }
         self.cancel_event = cancel_event
         self._proc: Any = None
@@ -1479,6 +1573,8 @@ class Ltx25TextEncoderClient:
         self._seq = 0
         # Request the worker is still computing (a cancel abandons it).
         self._inflight: Optional[int] = None
+        # Shared with the worker, which drops requests up to this id. Never reset between requests: ids only grow.
+        self._stop_upto: Any = None
         self._lock = threading.Lock()
         self._prompt_cache = None
         self._row_namespace = uuid.uuid4().hex
@@ -1494,6 +1590,7 @@ class Ltx25TextEncoderClient:
 
     def start(self) -> None:
         import multiprocessing as mp
+        from multiprocessing.sharedctypes import RawValue
 
         from utils.hf_cache_settings import child_environment_for_spawn, get_hf_cache_paths
         from utils.native_path_leases import (
@@ -1513,10 +1610,22 @@ class Ltx25TextEncoderClient:
         with child_environment_for_spawn(cache_env), native_path_secret_removed_for_child_start():
             self._cmd = ctx.Queue()
             self._resp = ctx.Queue()
+            self._stop_upto = None
+            if (os.environ.get(TE_STOP_ENV) or "").strip().lower() not in (
+                "0",
+                "off",
+                "false",
+                "no",
+            ):
+                self._stop_upto = RawValue("q", 0)
             proc = ctx.Process(
                 target = run_without_native_path_secret,
                 args = ("core.inference.video_ltx25_te_worker", "run_text_encoder_worker", cache_env),
-                kwargs = {"cmd_queue": self._cmd, "resp_queue": self._resp, "config": self.config},
+                kwargs = {
+                    "cmd_queue": self._cmd,
+                    "resp_queue": self._resp,
+                    "config": {**self.config, "_stop_upto": self._stop_upto},
+                },
                 daemon = True,
             )
             from utils.process_lifetime import spawn_on_lifetime_thread
@@ -1622,6 +1731,47 @@ class Ltx25TextEncoderClient:
                 )
             return msg
 
+    def _reply(self, seq: int, cancel: Optional[threading.Event], what: str) -> dict:
+        self._inflight = seq
+        try:
+            while True:
+                msg = self._get(cancel, what, request_id = seq)
+                if msg.get("type") == "embeds" and msg.get("id") == seq:
+                    self._inflight = None
+                    return msg
+        except TextEncoderWorkerError:
+            self._inflight = None
+            raise
+        except RuntimeError:
+            self._interrupt(seq)
+            raise
+
+    def _interrupt(self, seq: int) -> None:
+        """Wait for the worker to stop the abandoned encode; a silent worker stays ``_inflight``.
+        Runs under ``_lock``, before the cancelled request gives up its lent memory."""
+        if self._stop_upto is None:
+            return
+        began = time.monotonic()
+        self._stop_upto.value = seq
+        while time.monotonic() - began < _TE_STOP_WAIT_S:
+            try:
+                msg = self._resp.get(timeout = 0.25)
+            except _queue.Empty:
+                if not self.alive():
+                    self._inflight = None
+                    return
+                continue
+            if msg.get("id") == seq and msg.get("type") != "conditioning_bytes":
+                self._inflight = None
+                logger.info(
+                    "video.ltx25_te: stopped the prompt encode in %.2f s, encoder worker kept",
+                    time.monotonic() - began,
+                )
+                return
+        logger.warning(
+            "video.ltx25_te: the encoder worker did not stop within %.0f s", _TE_STOP_WAIT_S
+        )
+
     def wait_ready(self, cancel: Optional[threading.Event] = None) -> dict:
         if self._ready:
             return self.info
@@ -1642,7 +1792,7 @@ class Ltx25TextEncoderClient:
         logger.info("video.ltx25_te: encoder ready %s", self.info)
         return self.info
 
-    def close(self) -> None:
+    def close(self, wait: float = 10) -> None:
         proc, self._proc = self._proc, None
         self._ready = False
         self._ready_error = None
@@ -1654,14 +1804,16 @@ class Ltx25TextEncoderClient:
             return
         try:
             self._cmd.put({"type": "shutdown"})
-            proc.join(timeout = 10)
+            _wait_exit(proc, wait)
         except Exception:  # noqa: BLE001 -- fall through to terminate
             pass
         if proc.is_alive():
             proc.terminate()
-            proc.join(timeout = 5)
+            _wait_exit(proc, 5)
         if proc.is_alive():
             proc.kill()
+            # Its card memory is free only once it has exited.
+            _wait_exit(proc, 5)
         logger.info("video.ltx25_te: encoder worker stopped")
 
     def stop_if_busy(self) -> bool:
@@ -1669,7 +1821,7 @@ class Ltx25TextEncoderClient:
         if self._inflight is None or not self.alive():
             return False
         logger.info("video.ltx25_te: stopping the encoder worker mid-encode (request cancelled)")
-        self.close()
+        self.close(wait = 10 if self._stop_upto is None else 0)
         return True
 
     def _row_store(self, key: tuple) -> tuple:
@@ -1760,9 +1912,8 @@ class Ltx25TextEncoderClient:
             self.wait_ready(cancel)
             self._seq += 1
             seq = self._seq
-            if not self.config.get("resident"):
-                # Cached-only blocks must not count against the worker's room (it subtracts what we reserve).
-                _release_cached_device_memory(self.config.get("device"))
+            # Cached-only blocks must not count against the worker's room (it subtracts what we reserve).
+            _free_card_for_encode(self.config)
             self._cmd.put(
                 {
                     "type": "encode",
@@ -1776,17 +1927,7 @@ class Ltx25TextEncoderClient:
                     "compact": compact,
                 }
             )
-            self._inflight = seq
-            while True:
-                try:
-                    msg = self._get(cancel, "encoding the prompt", request_id = seq)
-                except TextEncoderWorkerError:
-                    self._inflight = None
-                    raise
-                # A reply to a request a cancel abandoned arrives first; skip it.
-                if msg.get("type") == "embeds" and msg.get("id") == seq:
-                    break
-            self._inflight = None
+            msg = self._reply(seq, cancel, "encoding the prompt")
             embeds, mask = msg["embeds"], msg["mask"]
             self.last_encode = {
                 k: v for k, v in msg.items() if k not in ("type", "id", "embeds", "mask")
@@ -1825,8 +1966,7 @@ class Ltx25TextEncoderClient:
             self.wait_ready(cancel)
             self._seq += 1
             seq = self._seq
-            if not self.config.get("resident"):
-                _release_cached_device_memory(self.config.get("device"))
+            _free_card_for_encode(self.config)
             self._cmd.put(
                 {
                     "type": "encode",
@@ -1840,16 +1980,7 @@ class Ltx25TextEncoderClient:
                     "compact": compact,
                 }
             )
-            self._inflight = seq
-            while True:
-                try:
-                    msg = self._get(cancel, "encoding the prompts", request_id = seq)
-                except TextEncoderWorkerError:
-                    self._inflight = None
-                    raise
-                if msg.get("type") == "embeds" and msg.get("id") == seq:
-                    break
-            self._inflight = None
+            msg = self._reply(seq, cancel, "encoding the prompts")
             rows = msg.get("rows")
             if not isinstance(rows, (list, tuple)) or len(rows) != len(prompts):
                 raise TextEncoderWorkerError(
@@ -2109,6 +2240,63 @@ def close_encoder(pipe: Any) -> None:
             logger.warning("video.ltx25_te: could not stop the encoder worker: %s", exc)
 
 
+# "0": the streamed host weights start pinning only after the load has committed, as before.
+PIN_BESIDE_WORKER_ENV = "UNSLOTH_LTX25_PIN_BESIDE_WORKER"
+# RAM the starting worker takes beside its weights (1.5 GiB when ready).
+_WORKER_START_MIB = 2048
+
+
+def _worker_start_mib(config: dict) -> int:
+    """RAM the starting worker may still take. A bf16 or hosted int8 encoder stays mapped from its file; another dtype
+    or quantizing at load copies it, and Windows charges the whole private mapping to the commit limit."""
+    dtype, hosted = str(config.get("dtype") or "bfloat16"), bool(config.get("te_prequant"))
+    quantizes = bool(config.get("te_quant")) and not hosted
+    if sys.platform != "win32" and dtype == "bfloat16" and not quantizes:
+        return _WORKER_START_MIB
+    scale = 1.0 if dtype in ("bfloat16", "float16") else 2.0
+    dense_part = max(0.0, 2.0 * LTX25_TE_INT8_GB - LTX25_TE_BF16_GB)
+    gb = LTX25_TE_INT8_GB + dense_part * (scale - 1.0) if hosted else LTX25_TE_BF16_GB * scale
+    return _WORKER_START_MIB + int(gb * 1e9 / (1 << 20))
+
+
+def wait_encoder_while_pinning(
+    client: Any,
+    pipe: Any,
+    cancel: Optional[threading.Event] = None,
+) -> dict:
+    """``client.wait_ready`` with the load's deferred pins running meanwhile, except beside a resident encoder, which is
+    reading its weights onto the card. A later failure before the commit stops them through ``stop_early_pins``."""
+    from .diffusion_memory import background_pins_fit, start_background_pins
+
+    off = str(os.environ.get(PIN_BESIDE_WORKER_ENV) or "").strip().lower()
+    config = getattr(client, "config", None) or {}
+    streamed = not config.get("resident", True)
+    if (
+        off in ("0", "off", "false", "no")
+        or not streamed
+        or (cancel is not None and cancel.is_set())
+        or not background_pins_fit(pipe, _worker_start_mib(config))
+    ):
+        return client.wait_ready(cancel)
+    client.early_pins = weakref.ref(pipe)
+    start_background_pins(pipe)
+    logger.info("video.ltx25_te: pinning the host weights while the encoder worker starts")
+    try:
+        return client.wait_ready(cancel)
+    except BaseException:
+        stop_early_pins(client)
+        raise
+
+
+def stop_early_pins(client: Any) -> None:
+    """Stop the pins a load that never committed started beside this worker."""
+    ref, client.early_pins = getattr(client, "early_pins", None), None
+    pipe = ref() if ref is not None else None
+    if pipe is not None:
+        from .diffusion_memory import stop_background_pins
+        stop_background_pins(pipe)
+
+
 def start_text_encoder(
     *,
     repo: str,
@@ -2123,6 +2311,7 @@ def start_text_encoder(
     te_quant: Optional[str] = None,
     base_repo: Optional[str] = None,
     bind_device: bool = False,
+    hosted_only: bool = False,
 ) -> Ltx25TextEncoderClient:
     """Check the sidecar (a named refusal before any weight is read), then spawn the encoder worker so the Gemma 4
     load overlaps the DiT load. ``base_repo`` is the upstream pack id (``repo`` may be its local snapshot); an int8
@@ -2157,6 +2346,7 @@ def start_text_encoder(
         te_quant = te_quant,
         te_prequant = te_prequant,
         hub_repo = hub_repo if hub_repo != repo else None,
+        hosted_only = hosted_only,
     )
     from .diffusion_families import pinned_revision_kwargs
 
@@ -2666,6 +2856,9 @@ class _UpsamplerOnload:
         self.moved.clear()
 
 
+STOP_BEFORE_DENOISE_ENV = "UNSLOTH_LTX25_STOP_BEFORE_DENOISE"
+
+
 def _render(
     pipe: Any,
     kwargs: dict[str, Any],
@@ -2787,8 +2980,21 @@ def _render(
 
     frames = int(kwargs.get("num_frames") or 121)
 
+    def _check_stop() -> None:
+        if cancel is not None and cancel.is_set():
+            from .video_families import VIDEO_CANCELLED_MSG
+            raise RuntimeError(VIDEO_CANCELLED_MSG)
+
+    # A Stop during conditioning ends the stage there; the step callback would only see it after a denoiser pass.
+    before_loop = (
+        _check_stop if (os.environ.get(STOP_BEFORE_DENOISE_ENV) or "").strip() != "0" else None
+    )
+
     def _call(params: dict[str, Any]) -> Any:
-        with ltx2_audio_timing(runner, params, call_params):
+        with (
+            ltx2_audio_timing(runner, params, call_params),
+            denoise_phase(runner, before_loop = before_loop),
+        ):
             return runner(**params)
 
     if dev:
@@ -2858,9 +3064,7 @@ def _render(
         companions = (getattr(pipe, "connectors", None), upsampler)
         with ltx23_verbatim_sigmas(pipe), hold_denoiser_between_calls(pipe, runner, companions):
             video_latents, audio_latents = _call(stage1)
-        if cancel is not None and cancel.is_set():
-            from .video_families import VIDEO_CANCELLED_MSG
-            raise RuntimeError(VIDEO_CANCELLED_MSG)
+        _check_stop()
 
         with torch.inference_mode() if torch.is_inference_mode_enabled() else torch.no_grad():
             param = next(upsampler.parameters())
@@ -2900,9 +3104,7 @@ def _render(
                     onload.restore()
                 elif moved:
                     upsampler.to(home)
-        if cancel is not None and cancel.is_set():
-            from .video_families import VIDEO_CANCELLED_MSG
-            raise RuntimeError(VIDEO_CANCELLED_MSG)
+        _check_stop()
 
         stage2 = dict(
             base,

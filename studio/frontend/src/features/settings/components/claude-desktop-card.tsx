@@ -19,6 +19,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AgentIcon } from "./agent-command-block";
 import {
   type ClaudeDesktopStatus,
+  type DesktopIntent,
   desktopAction,
 } from "./claude-desktop-switch";
 
@@ -29,7 +30,7 @@ export function ClaudeDesktopCard() {
   const [status, setStatus] = useState<ClaudeDesktopStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<DesktopIntent | null>(null);
 
   const call = useCallback(async (path: string, quit?: boolean) => {
     const res = await authFetch(
@@ -51,28 +52,44 @@ export function ClaudeDesktopCard() {
   }, []);
 
   useEffect(() => {
-    authFetch(BASE)
-      .then((res) => (res.ok ? res.json() : null))
-      .then(setStatus)
-      .catch(() => undefined);
+    const refresh = () => {
+      authFetch(BASE)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((next) => next && setStatus(next))
+        .catch(() => undefined);
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
   }, []);
 
   if (!(status?.installed && status.local)) {
     return null;
   }
-  const label = status.connected
-    ? t("settings.agents.claudeDesktop.disconnect")
-    : t("onboarding.connect.connect");
-  const toggle = async (quit: boolean) => {
+  const labels: Record<DesktopIntent, string> = {
+    connect: t("onboarding.connect.connect"),
+    disconnect: t("settings.agents.claudeDesktop.disconnect"),
+    open: t("settings.agents.claudeDesktop.open"),
+  };
+  const intents: DesktopIntent[] = status.connected
+    ? status.running
+      ? ["disconnect"]
+      : ["disconnect", "open"]
+    : ["connect"];
+  const run = async (intent: DesktopIntent, quit: boolean) => {
     setBusy(true);
     setError(null);
     try {
-      const action = desktopAction(status.connected, await call(""), quit);
+      const action = desktopAction(intent, await call(""), quit);
       if (!action) {
         return;
       }
+      if (action === "changed") {
+        setError(t("settings.agents.claudeDesktop.stateChanged"));
+        return;
+      }
       if (action === "confirm") {
-        setConfirming(true);
+        setConfirming(intent);
         return;
       }
       await call(action, quit);
@@ -101,15 +118,21 @@ export function ClaudeDesktopCard() {
           {error ?? t("settings.agents.claudeDesktop.description")}
         </span>
       </div>
-      <Button
-        size="sm"
-        variant={status.connected ? "outline" : "default"}
-        disabled={busy}
-        onClick={() => void toggle(false)}
+      {intents.map((intent) => (
+        <Button
+          key={intent}
+          size="sm"
+          variant={intent === "disconnect" ? "outline" : "default"}
+          disabled={busy}
+          onClick={() => void run(intent, false)}
+        >
+          {labels[intent]}
+        </Button>
+      ))}
+      <AlertDialog
+        open={confirming !== null}
+        onOpenChange={(open) => !open && setConfirming(null)}
       >
-        {label}
-      </Button>
-      <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -121,8 +144,10 @@ export function ClaudeDesktopCard() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void toggle(true)}>
-              {label}
+            <AlertDialogAction
+              onClick={() => confirming && void run(confirming, true)}
+            >
+              {labels[confirming ?? intents[0]]}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

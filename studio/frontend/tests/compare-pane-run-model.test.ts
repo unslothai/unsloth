@@ -295,7 +295,7 @@ test("Refresh or Edit selects a connected pane's model instead of loading it", (
   assert.ok(guard < preparer.indexOf("loadComparePaneModel("), "before the local load helper");
   assert.match(
     preparer.slice(guard),
-    /^if \(isExternalModelId\(sel\.id\)\) \{\s*if \(store\(\)\.params\.checkpoint !== sel\.id\) store\(\)\.setCheckpoint\(sel\.id, null\);\s*return;/,
+    /^if \(isExternalModelId\(sel\.id\)\) \{\s*if \(store\(\)\.params\.checkpoint !== sel\.id\)\s*store\(\)\.setCheckpoint\(sel\.id, null, \{ pickedInChat: true \}\);\s*return;/,
   );
   assert.ok(
     checkpointMatchesPick("external::p::model-a", null, { id: "external::p::Model-A" }),

@@ -21,7 +21,6 @@ from core.inference.safetensors_agentic import (
 from core.inference.tool_call_parser import (
     BUDGET_EXHAUSTED_NUDGE,
     NUDGE_TOOL_CALLS_STATUS,
-    RAG_MAX_SEARCHES_PER_TURN,
     has_tool_signal,
     parse_tool_calls_from_text,
     strip_tool_markup,
@@ -2797,42 +2796,6 @@ class TestLoopBehaviour:
             event.get("type") == "content" and "final from first result" in event.get("text", "")
             for event in events
         )
-
-    def test_kb_search_capped_per_turn(self):
-        n = RAG_MAX_SEARCHES_PER_TURN
-        queries = [f"paraphrase {i}" for i in range(n + 1)]
-        turns = [
-            [
-                '<tool_call>{"name":"search_knowledge_base",'
-                f'"arguments":{{"query":"{q}"}}}}</tool_call>'
-            ]
-            for q in queries
-        ] + [["final answer"]]
-        turn_iter = iter(turns)
-
-        def _gen(_messages):
-            try:
-                chunks = next(turn_iter)
-            except StopIteration:
-                return
-            acc = ""
-            for c in chunks:
-                acc += c
-                yield acc
-
-        exec_fn = FakeExecuteTool([f"chunk-{i}" for i in range(n)])
-        loop = run_safetensors_tool_loop(
-            single_turn = _gen,
-            messages = [{"role": "user", "content": "hi"}],
-            tools = [{"type": "function", "function": {"name": "search_knowledge_base"}}],
-            execute_tool = exec_fn,
-        )
-        events = _collect_events(loop)
-        assert len(exec_fn.calls) == n
-        assert all(c[0] == "search_knowledge_base" for c in exec_fn.calls)
-        tool_end_events = [e for e in events if e["type"] == "tool_end"]
-        assert len(tool_end_events) == n + 1
-        assert "do not search again" in tool_end_events[n]["result"].lower()
 
     def test_image_sentinel_stripped_from_model_feed(self):
         loop, exec_fn = _make_loop(

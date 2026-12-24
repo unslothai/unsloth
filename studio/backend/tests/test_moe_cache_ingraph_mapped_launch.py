@@ -31,6 +31,8 @@ CELLS = {
     "nc_user": ("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 64, "imap_user"),
     # 32 GB: the NemoChonk plan keeps every expert on the card, no MoE cache.
     "nc_resident": ("cuda-linux", "nemochonk_95b_a7b_q4kxl", 96, 64, "imap"),
+    "q12_iq3": ("cuda-linux", "qwen4_35b_a3b_iq3xxs", 12, 24, "imap"),
+    "q12_q4": ("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, 32, "imap"),
     "g12_rocm": ("rocm-linux", "gemma4_26b_a4b_q4kxl", 12, 32, "auto"),
     "g12_vk": ("vulkan-linux", "gemma4_26b_a4b_q4kxl", 12, 32, "auto"),
 }
@@ -125,6 +127,14 @@ def test_rocm_mapped_moe_cache_is_left_alone(plans):
     assert r["argv"], r["error"]
     assert _moe_cache(r["argv"]) and "--load-mode" not in r["argv"]
     assert ENV not in r["env"]
+
+
+def test_qwen4_mapped_moe_cache_is_left_alone(plans):
+    for key in ("q12_iq3", "q12_q4"):
+        r = plans["on"][key]
+        assert r["argv"], r["error"]
+        assert _moe_cache(r["argv"]) and "--load-mode" not in r["argv"], key
+        assert ENV not in r["env"]
 
 
 def test_unmapped_or_resident_or_vulkan_is_left_alone(plans):

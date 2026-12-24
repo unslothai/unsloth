@@ -153,6 +153,21 @@ def test_without_load_in_fp8_a_non_fp8_checkpoint_is_untouched(
     assert _WARNING not in out
 
 
+@pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
+@pytest.mark.parametrize("algo, warnings", [("FP8", 0), ("NVFP4", 1)])
+def test_format_declared_only_in_hf_quant_config(
+    monkeypatch, tmp_path, capsys, entry, algo, warnings
+):
+    _isolate(monkeypatch)
+    (tmp_path / "config.json").write_text(json.dumps(_TINY_LLAMA))
+    block = {"quant_algo": algo, "kv_cache_quant_algo": "FP8", "exclude_modules": ["lm_head"]}
+    (tmp_path / "hf_quant_config.json").write_text(
+        json.dumps({"producer": {"name": "modelopt", "version": "0.27.0"}, "quantization": block})
+    )
+    out = _load(capsys, entry, str(tmp_path), load_in_fp8 = True)
+    assert out.count(_WARNING) == warnings, out
+
+
 def test_fp8_classifier():
     for fmt, quant in _FP8.items():
         assert loader_utils._is_fp8_weight_quant_config(quant), fmt

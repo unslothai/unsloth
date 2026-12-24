@@ -15,6 +15,10 @@ def whole_pipeline_gguf_resident_mib(path: Optional[str], *, dense_bytes: int = 
     dense at ``dense_bytes`` per element. None when the header cannot be read."""
     try:
         from gguf import GGMLQuantizationType, GGUFReader
+
+        from utils.gguf_dims import read_padded_ggufs
+
+        read_padded_ggufs()
         tensors = GGUFReader(str(path)).tensors
     except Exception:  # noqa: BLE001 - caller falls back to the packed-file estimate
         return None

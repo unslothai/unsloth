@@ -748,6 +748,9 @@ def _from_local_keep_device(local, mesh, placements, shape, stride):
 
 
 class AdamW4bit(torch.optim.Optimizer):
+    # Every step path rounds bfloat16 weights stochastically: automatic bfloat16 LoRA adapters stay bfloat16.
+    _unsloth_rounds_bf16 = True
+
     def __init__(
         self,
         params,
@@ -1437,8 +1440,12 @@ class AdamW4bit(torch.optim.Optimizer):
             return st
         if bits == 32:
             return {
-                "exp_avg": m.reshape(local.shape).to(torch.float32, copy = True),
-                "exp_avg_sq": v.reshape(local.shape).to(torch.float32, copy = True),
+                "exp_avg": m.reshape(local.shape).to(
+                    torch.float32, copy = True, memory_format = torch.contiguous_format
+                ),
+                "exp_avg_sq": v.reshape(local.shape).to(
+                    torch.float32, copy = True, memory_format = torch.contiguous_format
+                ),
             }
         st = {}
         self._init_state(local, st, group, p.numel(), outer = p)
@@ -1551,7 +1558,11 @@ class AdamW4bit(torch.optim.Optimizer):
                 step = self.state.get(p, {}).get("step")
                 if torch.is_tensor(step):
                     self.state[p]["step"] = step.detach().clone()
-                values = {k: v.clone() for k, v in saved.get(i, {}).items()}
+                # The steps index codes flat, so a strided copy would be read in the wrong order.
+                values = {
+                    k: v.clone(memory_format = torch.contiguous_format)
+                    for k, v in saved.get(i, {}).items()
+                }
                 if _saved_bits(values) == 8:
                     _floor_8bit_v(values)
             for k, v in values.items():

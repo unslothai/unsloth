@@ -443,6 +443,24 @@ _FULL_LAYERS, _SLIDING_LAYERS = _static_layer_types()
 _COMPRESSED_LAYER = next((t for t in _FULL_LAYERS if t.__name__ == "StaticCompressedLayer"), None)
 
 
+def _slot_ring_types():
+    """transformers' own ring buffer windows (device counter, position p in slot p % window): a one-token step runs
+    the same device work whether the window is filling, full or wrapping, and rerunning it rewrites the same slot."""
+    out = []
+    for cls in _SLIDING_LAYERS:
+        try:
+            names = cls.__init__.__code__.co_names
+            source = inspect.getsource(cls.__dict__["update"])
+        except Exception:
+            continue
+        if "slots" in names and "self.cumulative_length.add_(" in source and ".roll(" not in source:
+            out.append(cls)
+    return tuple(out)
+
+
+_SLOT_RING_LAYERS = _slot_ring_types()
+
+
 def _linear_layer_types():
     # Exact types: LinearAttentionAndFullAttentionLayer has a dynamic KV part.
     try:
@@ -1469,6 +1487,10 @@ def _window_reason(cache, q_len):
     # step runs the same device work; _window_state keys each layer's branch for replay
     for layer in cache.layers:
         if type(layer) in _SLIDING_LAYERS:
+            if type(layer) in _SLOT_RING_LAYERS:
+                if q_len != 1:
+                    return "sliding ring takes one token"
+                continue
             count = _host_counter(layer)
             if count is None:
                 return "sliding layer without host counter"
@@ -1488,9 +1510,11 @@ def _window_fills(cache, q_len):
 
 
 def _window_state(cache):
-    """Per sliding layer: "ring" (_ring_update), True if full (rolls), False while filling."""
+    """Per sliding layer: "slots" (transformers' ring), "ring" (_ring_update), True if full (rolls), False while filling."""
     return tuple(
-        "ring"
+        "slots"
+        if type(layer) in _SLOT_RING_LAYERS
+        else "ring"
         if _ring_on(layer, _host_counter(layer))
         else _host_counter(layer) >= layer.max_cache_len
         for layer in cache.layers

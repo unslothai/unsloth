@@ -212,6 +212,138 @@ def test_installer_adds_ziglang_without_a_compiler(ips, monkeypatch):
     assert ips._calls == [("Installing a user-level C compiler", ips.ZIGLANG_SPEC)]
 
 
+@pytest.mark.parametrize("present", [True, False])
+def test_installer_names_the_package_when_the_headers_cannot_be_added(
+    ips, monkeypatch, tmp_path, present
+):
+    import sysconfig
+
+    if present:
+        (tmp_path / "Python.h").write_text("")
+    notes = []
+    monkeypatch.setattr(ips, "_note", lambda text, *a, **k: notes.append(text))
+    monkeypatch.setattr(ips.shutil, "which", lambda n: f"/usr/bin/{n}")
+    monkeypatch.setattr(sysconfig, "get_paths", lambda *a, **k: {"include": str(tmp_path)})
+    monkeypatch.setattr(ips, "_probe_installed_torch_version", lambda: "2.14.1+cu130")
+    fetched = []
+    monkeypatch.setattr(ips, "_fetch_python_headers", lambda *a: fetched.append(a))  # fails
+    ips._ensure_user_c_compiler()
+    assert ips._calls == [] and len(fetched) == (0 if present else 1)
+    assert [("Python.h" in n and "-dev" in n) for n in notes] == ([] if present else [True])
+
+
+@pytest.fixture
+def distro_python(ips, monkeypatch, tmp_path):
+    """An environment on a distro Python without Python.h, and a uv that installs its own."""
+    version = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    folder = tmp_path / "venv" / "include" / f"unsloth-python{version}"
+    uv = types.SimpleNamespace(runs = [], rc = 0, version = version, folder = folder, notes = [])
+
+    def run(
+        cmd,
+        env = None,
+        **kwargs,
+    ):
+        if cmd[:3] == ["uv", "python", "list"]:
+            return types.SimpleNamespace(returncode = 0, stdout = uv.offered)
+        uv.runs.append((cmd, env))
+        if isinstance(uv.rc, Exception):
+            raise uv.rc
+        root = (
+            Path(cmd[cmd.index("--install-dir") + 1]) / f"cpython-{uv.version}.9-linux-x86_64-gnu"
+        )
+        include = root / "include" / f"python{uv.version}"
+        (include / "cpython").mkdir(parents = True)
+        (include / "Python.h").write_text("")
+        (include / "cpython" / "object.h").write_text("")
+        return types.SimpleNamespace(returncode = uv.rc, stdout = b"")
+
+    config = {}
+    uv.config = config
+    uv.offered = b"cpython-3 <download available>\n"
+    monkeypatch.setattr(ips, "USE_UV", True)
+    monkeypatch.setattr(ips.subprocess, "run", run)
+    monkeypatch.setattr(ips, "_note", lambda text, *a, **k: uv.notes.append(text))
+    monkeypatch.setattr(ips, "_probe_installed_torch_version", lambda: "2.14.1+cu130")
+    monkeypatch.setattr(ips.sysconfig, "get_paths", lambda *a, **k: {"include": str(tmp_path)})
+    monkeypatch.setattr(ips.sysconfig, "get_config_var", config.get)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv"))
+    monkeypatch.setattr(sys, "base_prefix", "/usr")
+    return uv
+
+
+def test_installer_adds_the_headers_and_triton_gets_them(ips, distro_python, monkeypatch):
+    monkeypatch.setenv("UV_HTTP_RETRIES", "5")  # install.sh exports this
+    monkeypatch.delenv("TRITON_CUDART_PATH", raising = False)
+    ips._ensure_python_headers()
+    assert (distro_python.folder / "cpython" / "object.h").is_file()
+    assert os.listdir(distro_python.folder.parent) == [distro_python.folder.name]
+    assert "added" in distro_python.notes[0]
+    env = distro_python.runs[0][1]
+    assert env["UV_HTTP_RETRIES"] == "1" and env["UV_PYTHON_INSTALL_BIN"] == "0"
+    ips._ensure_python_headers()
+    assert len(distro_python.runs) == 1  # once is enough
+    monkeypatch.setattr(_linux_cc.sys, "platform", "linux")
+    monkeypatch.setattr(_linux_cc, "system_c_compiler", lambda: "/usr/bin/gcc")
+    _linux_cc.ensure_linux_c_compiler(_log)
+    assert os.environ.pop("TRITON_CUDART_PATH") == str(distro_python.folder)
+    assert _linux_cc.python_headers_present()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "free-threaded",
+        "debug",
+        "no environment",
+        "only-system",
+        "uv fails",
+        "timeout",
+        "other minor",
+    ],
+)
+def test_installer_leaves_the_note_when_it_cannot_add_the_headers(
+    ips, distro_python, monkeypatch, case
+):
+    if case == "free-threaded":
+        distro_python.config["Py_GIL_DISABLED"] = 1
+    elif case == "debug":
+        distro_python.config["Py_DEBUG"] = 1
+    elif case == "no environment":
+        monkeypatch.setattr(sys, "base_prefix", sys.prefix)
+    elif case == "only-system":
+        distro_python.offered = b""
+    elif case == "uv fails":
+        distro_python.rc = 2
+    elif case == "timeout":
+        distro_python.rc = ips.subprocess.TimeoutExpired("uv", 300)
+    else:
+        distro_python.version = "3.8"
+    ips._ensure_python_headers()
+    assert not distro_python.folder.exists()
+    assert len(distro_python.notes) == 1 and "-dev" in distro_python.notes[0]
+    assert len(distro_python.runs) == (case in ("uv fails", "timeout", "other minor"))
+
+
+def test_installer_needs_no_headers_for_a_torch_without_gpu(ips, distro_python, monkeypatch):
+    monkeypatch.setattr(ips, "_probe_installed_torch_version", lambda: "2.14.1+cpu")
+    ips._ensure_python_headers()
+    assert distro_python.runs == [] and distro_python.notes == []
+
+
+def test_a_python_with_its_own_headers_changes_nothing(clean_env, monkeypatch):
+    monkeypatch.delenv("TRITON_CUDART_PATH", raising = False)
+    _which_only(monkeypatch, {"gcc": "/usr/bin/gcc"})
+    own = clean_env / "Python.h"
+    own.write_text("")
+    import sysconfig
+
+    monkeypatch.setattr(sysconfig, "get_paths", lambda *a, **k: {"include": str(clean_env)})
+    monkeypatch.setattr(_linux_cc.sys, "prefix", str(clean_env / "venv"))
+    _linux_cc.ensure_linux_c_compiler(_log)
+    assert "TRITON_CUDART_PATH" not in os.environ
+
+
 def test_installer_respects_kill_switch_and_existing_install(ips, monkeypatch):
     monkeypatch.setattr(ips.shutil, "which", lambda n: None)
     monkeypatch.setenv("UNSLOTH_USER_CC_FALLBACK", "0")

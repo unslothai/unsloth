@@ -101,8 +101,9 @@ def test_kill_switch_keeps_dflash_alone(monkeypatch, tmp_path, moe):
     assert "--spec-draft-adaptive" not in flags
 
 
-def test_muse_cuda_auto_chains_by_default(monkeypatch, tmp_path):
-    backend, flags = _flags(monkeypatch, tmp_path)
+@pytest.mark.parametrize("backend_kind", ["cuda", "rocm", "metal"])
+def test_muse_auto_chains_by_default(monkeypatch, tmp_path, backend_kind):
+    backend, flags = _flags(monkeypatch, tmp_path, backend_kind = backend_kind)
     assert _spec_type(flags) == "ngram-mod,draft-dflash"
     assert _depth(flags) == 7
     assert flags[flags.index("--spec-ngram-mod-n-max") + 1] == "64"
@@ -113,7 +114,7 @@ def test_switch_name():
     assert lc._DFLASH_NGRAM_CHAIN_ENV == CHAIN_ENV
 
 
-@pytest.mark.parametrize("backend_kind", ["rocm", "vulkan", "metal", "unified", "sycl"])
+@pytest.mark.parametrize("backend_kind", ["vulkan", "unified", "sycl"])
 def test_default_stays_off_on_unmeasured_backends(monkeypatch, tmp_path, backend_kind):
     _backend, flags = _flags(monkeypatch, tmp_path, backend_kind = backend_kind)
     _assert_no_chain(flags)
@@ -213,9 +214,11 @@ def test_chain_predicate(raw, default, dense, spilled, split, expected):
         (True, "muse-glimmer", "cuda", True, True),
         (False, "muse-glimmer", "cuda", True, False),
         (True, "qwen3", "cuda", True, False),
-        (True, "muse-glimmer", "rocm", True, False),
+        (True, "muse-glimmer", "rocm", True, True),
         (True, "muse-glimmer", "vulkan", True, False),
-        (True, "muse-glimmer", "metal", True, False),
+        (True, "muse-glimmer", "metal", False, True),
+        (False, "muse-glimmer", "metal", False, False),
+        (True, "qwen3", "metal", False, False),
         (True, "muse-glimmer", "unified", True, False),
         (True, "muse-glimmer", "cuda", False, False),
     ],
@@ -270,6 +273,164 @@ def test_a_launch_the_planner_cannot_check_keeps_dflash_alone(
     assert types == ["draft-dflash"]
     assert "--spec-ngram-mod-n-max" not in cmd
     assert max(priced or [0]) == 0
+
+
+def _metal_launch(
+    monkeypatch,
+    tmp_path,
+    *,
+    n_ctx = 0,
+    budget_gib = 36,
+    wired_gib = None,
+    depth_bytes = 0,
+    **intent,
+):
+    import _sidecar_fit_helpers as h  # noqa: PLC0415
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: True)
+    drafter = _dflash_gguf(tmp_path / "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
+    caps = {**h.CAPS, "supports_ngram_mod": True, "ngram_mod_flavor": "new"}
+    monkeypatch.setattr(
+        lc.LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls, binary = None: dict(caps)),
+    )
+    from utils.models import gguf_metadata  # noqa: PLC0415
+
+    monkeypatch.setattr(gguf_metadata, "read_gguf_architecture", lambda _path: "muse-glimmer")
+    real_init = lc.GgufLoadIntent.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs.setdefault("dflash_draft_path", drafter)
+        kwargs.setdefault("speculative_type", "auto")
+        kwargs.update(intent)
+        real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(lc.GgufLoadIntent, "__init__", init)
+    backend = lc.LlamaCppBackend()
+    backend._architecture = "muse-glimmer"
+    backend._n_experts = 0
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: "metal")
+    backend._estimate_mtp_overhead_bytes = lambda n_ctx, spec_draft_n_max = None, **kw: (
+        1024 + int(spec_draft_n_max or 0) * depth_bytes
+    )
+    cmd = h.metal_guard._launch(
+        tmp_path,
+        monkeypatch,
+        n_ctx = n_ctx,
+        backend = backend,
+        real_fit = True,
+        budget_bytes = int(budget_gib * 1024**3),
+        wired_bytes = int((wired_gib or budget_gib) * 1024**3),
+        weights_bytes = 4 * 1024**3,
+        kv_per_token = 128 * 1024,
+    )["cmd"]
+    return backend, cmd
+
+
+@pytest.mark.parametrize("n_ctx", [0, 65536])
+def test_muse_auto_launches_the_chain_on_metal(monkeypatch, tmp_path, n_ctx):
+    backend, cmd = _metal_launch(monkeypatch, tmp_path, n_ctx = n_ctx)
+    assert backend._dflash_ngram_chain_plan is True
+    assert _spec_type(cmd) == "ngram-mod,draft-dflash"
+    assert _depth(cmd) == 7
+    assert cmd[cmd.index("--spec-ngram-mod-n-max") + 1] == "64"
+
+
+@pytest.mark.parametrize("n_ctx", [0, 65536])
+@pytest.mark.parametrize(
+    "budget_gib, wired_gib, kept",
+    [(24, None, True), (17.5, None, False), (24, 17.5, False)],
+)
+def test_auto_drops_a_metal_drafter_that_cuts_the_context(
+    monkeypatch, tmp_path, budget_gib, wired_gib, kept, n_ctx
+):
+    backend, cmd = _metal_launch(
+        monkeypatch, tmp_path, n_ctx = n_ctx, budget_gib = budget_gib, wired_gib = wired_gib
+    )
+    assert cmd[cmd.index("-c") + 1] == "65536"
+    assert ("--model-draft" in cmd) is kept
+    assert (backend.spec_fallback_reason == "drafter_no_vram") is not kept
+
+
+def test_a_chosen_dflash_stays_on_metal_at_the_depth_asked(monkeypatch, tmp_path):
+    _backend, cmd = _metal_launch(
+        monkeypatch,
+        tmp_path,
+        budget_gib = 14,
+        speculative_type = "dflash",
+        spec_draft_n_max = 3,
+    )
+    assert _spec_type(cmd) == "draft-dflash"
+    assert _depth(cmd) == 3
+
+
+@pytest.mark.parametrize(
+    "budget_gib, wired_gib, n_ctx, asked, depth",
+    [
+        (32, None, 0, None, 3),
+        (48, None, 0, None, 7),
+        (32, None, 65536, None, 3),
+        (32, None, 0, 7, 7),
+        (48, None, 0, 3, 3),
+        (48, 32, 0, None, 3),
+        (48, 32, 65536, None, 3),
+    ],
+)
+def test_a_chosen_dflash_goes_deep_on_metal_only_when_the_context_fits(
+    monkeypatch, tmp_path, budget_gib, wired_gib, n_ctx, asked, depth
+):
+    _backend, cmd = _metal_launch(
+        monkeypatch,
+        tmp_path,
+        n_ctx = n_ctx,
+        budget_gib = budget_gib,
+        wired_gib = wired_gib,
+        depth_bytes = 2 * 1024**3,
+        speculative_type = "dflash",
+        spec_draft_n_max = asked,
+    )
+    assert _spec_type(cmd) == "draft-dflash"
+    assert _depth(cmd) == depth
+    if asked is None:
+        assert cmd[cmd.index("-c") + 1] == "65536"
+
+
+def test_the_metal_chain_can_be_turned_off(monkeypatch, tmp_path):
+    monkeypatch.setenv(CHAIN_ENV, "0")
+    backend, cmd = _metal_launch(monkeypatch, tmp_path)
+    assert backend._dflash_ngram_chain_plan is False
+    assert _spec_type(cmd) == "draft-dflash"
+    assert _depth(cmd) == 7
+
+
+@pytest.mark.parametrize(
+    "budget_gib, wired_gib, explicit, expected",
+    [
+        (20, None, False, 65536),
+        (10, None, False, 49152),
+        (20, 10, False, 49152),
+        (10, None, True, 0),
+        (4, None, False, 0),
+    ],
+)
+def test_metal_context_beside(monkeypatch, budget_gib, wired_gib, explicit, expected):
+    gib = 1024**3
+    monkeypatch.setattr(
+        lc.LlamaCppBackend,
+        "_apple_metal_memory_budget_bytes",
+        staticmethod(lambda: budget_gib * gib),
+    )
+    monkeypatch.setattr(
+        lc.LlamaCppBackend,
+        "_apple_metal_wired_headroom_bytes",
+        staticmethod(lambda: None if wired_gib is None else wired_gib * gib),
+    )
+    got = lc.LlamaCppBackend._metal_ctx_beside(
+        65536, 4 * gib, lambda ctx: ctx * 128 * 1024, explicit = explicit
+    )
+    assert got == expected
 
 
 _MIB = 1024 * 1024
