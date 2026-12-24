@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import queue
 import threading
+import time
 import weakref
 from types import SimpleNamespace
 
@@ -405,32 +406,14 @@ def test_the_worker_answers_first_then_moves_and_leaves_at_once_on_unload(
     assert replies[1]["device"] == "cuda:0" and not requests and cards.copies == copies
 
 
-@pytest.mark.parametrize("rows", [False, True])
-@pytest.mark.parametrize("why", ["filled up", "never got there"])
-def test_a_full_second_card_gets_room_beside_the_denoiser_before_the_prompt_is_encoded_there(
-    host, cards, monkeypatch, why, rows
-):
-    """Without that room the encode would run on the CPU for minutes."""
-    events, config, model = [], _config(), _Deep()
+def _serve(monkeypatch, config, model, encode):
+    """A client whose worker is a thread running the real worker loop; returns it and what stops the thread."""
     model.config = SimpleNamespace(sizes = 1)
-
-    def encode(tokenizer, model, config, prompts, *_a, **_k):
-        events.append(config["device"])
-        if config["device"] == "cuda:1":
-            raise OOM
-        out = [torch.ones(1, 4) for _ in prompts]
-        return (out, out, config["device"]) if rows else (out[0], out[0], config["device"])
-
     monkeypatch.setattr(worker, "_activate_sidecar", lambda path: None)
     monkeypatch.setattr(worker, "_bind_device", lambda config: None)
     monkeypatch.setattr(worker, "_load", lambda config: (None, model))
     monkeypatch.setattr(worker, "_encode_on", encode)
     monkeypatch.setattr(v25, "_free_card_for_encode", lambda config: None)
-    monkeypatch.setattr(
-        v25,
-        "_lend_for_encode",
-        lambda pipe, client: events.append("room") or (lambda: events.append("back")),
-    )
     client = v25.Ltx25TextEncoderClient(
         repo = "r",
         hf_token = None,
@@ -442,12 +425,7 @@ def test_a_full_second_card_gets_room_beside_the_denoiser_before_the_prompt_is_e
         venv_dir = "",
     )
     client._cmd, client._resp = queue.Queue(), queue.Queue()
-    client.own_card, client.renders, client._own_state = 1, 2, config["_own_state"]
-    client._own_state.value = 1
-    if why == "filled up":
-        worker._move_while_idle(config, model, WANT, _Queue())
-    else:
-        cards.room = 1000
+    client.own_card, client._own_state = 1, config["_own_state"]
     thread = threading.Thread(
         target = worker.run_text_encoder_worker,
         kwargs = {"cmd_queue": client._cmd, "resp_queue": client._resp, "config": config},
@@ -455,14 +433,94 @@ def test_a_full_second_card_gets_room_beside_the_denoiser_before_the_prompt_is_e
     )
     thread.start()
     client._proc = SimpleNamespace(is_alive = thread.is_alive)
+
+    def stop():
+        client._cmd.put({"type": "shutdown"})
+        thread.join(10)
+
+    return client, stop
+
+
+@pytest.mark.parametrize("rows", [False, True])
+@pytest.mark.parametrize("why", ["filled up", "never got there"])
+def test_a_full_second_card_gets_room_beside_the_denoiser_before_the_prompt_is_encoded_there(
+    host, cards, monkeypatch, why, rows
+):
+    """Without that room the encode would run on the CPU for minutes."""
+    events, config, model = [], _config(), _Deep()
+
+    def encode(tokenizer, model, config, prompts, *_a, **_k):
+        events.append(config["device"])
+        if config["device"] == "cuda:1":
+            raise OOM
+        out = [torch.ones(1, 4) for _ in prompts]
+        return (out, out, config["device"]) if rows else (out[0], out[0], config["device"])
+
+    monkeypatch.setattr(
+        v25,
+        "_lend_for_encode",
+        lambda pipe, client: events.append("room") or (lambda: events.append("back")),
+    )
+    config["_own_state"].value = 1
+    if why == "filled up":
+        worker._move_while_idle(config, model, WANT, _Queue())
+    else:
+        cards.room = 1000
+    client, stop = _serve(monkeypatch, config, model, encode)
+    client.renders = 2
     restore = v25.lend_resident_dit_for_encode(object(), client)
     if rows:
         client.encode_rows(["a", "b"], 8)
     else:
         client.encode(["a"], 8)
     restore()
-    client._cmd.put({"type": "shutdown"})
-    thread.join(10)
+    stop()
     tried = ["cuda:1"] if why == "filled up" else []
     assert events == [*tried, "room", "cuda:0", "back"]
     assert client.last_encode["device"] == "cuda:0" and client.make_room is None
+
+
+def test_a_repeated_prompt_reuses_its_connector_output_wherever_it_was_encoded(
+    host, cards, monkeypatch
+):
+    from core.inference import diffusion_prompt_cache as pc
+
+    from . import test_video_ltx25_connector_cache as cc
+
+    pc.enabled() or pytest.skip("the prompt cache is switched off")
+    pipe, model, config, encoded, full = cc._Pipe(), _Deep(), _config(), [], []
+
+    def encode(tokenizer, model, config, prompts, *_a, **_k):
+        encoded.append((prompts[0], config["device"]))
+        if full and config["device"] == "cuda:1":
+            raise OOM
+        rows, mask, _, _ = cc._Pipe.encode_prompt(pipe, prompts, do_classifier_free_guidance = False)
+        return rows, mask, config["device"]
+
+    client, stop = _serve(monkeypatch, config, model, encode)
+    v25.install_remote_encode_prompt(pipe, client)
+    assert pc.install(pipe)
+
+    def clip(prompt, runs):
+        got = cc._render(pipe, prompt = prompt)
+        assert all(cc._equal(g, cc._reference(prompt = prompt)) for g in got)
+        assert pipe.connectors.calls == runs and client.make_room is None
+
+    clip("a fox", 1)
+    deadline = time.monotonic() + 10
+    while not (config.get("_own_ahead") or {}).get("whole") and time.monotonic() < deadline:
+        time.sleep(0.01)
+    clip("a red boat", 2)
+    clip("a fox", 2)
+    clip("a red boat", 2)
+    full.append(True)
+    clip("two owls", 3)
+    clip("two owls", 3)
+    clip("a red boat", 3)
+    stop()
+    assert encoded == [
+        ("a fox", "cuda:0"),
+        ("a red boat", "cuda:1"),
+        ("two owls", "cuda:1"),
+        ("two owls", "cuda:0"),
+    ]
