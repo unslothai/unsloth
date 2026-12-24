@@ -16,6 +16,7 @@ import torch
 from core.inference import host_pinning
 from core.inference import rocm_bf16
 from core.inference import rocm_card_room as R
+from core.inference import video_ltx2_vae_tiles
 from core.inference import video_stream_residency
 from utils import hardware
 
@@ -647,3 +648,64 @@ def test_the_background_compile_has_its_own_room(tmp_path, monkeypatch):
     B._background_compile(tmp_path, torch.randn(2, 5, 16))
     assert order == ["in", "out"]
     torch._dynamo.reset()
+
+
+def _after_the_first_steps(card, native, held, used):
+    """The first clip's decode begins: PyTorch holds ``held`` MiB, ``used`` of them in use."""
+    card.native, card.used, card.cached = native, used, held - used
+
+
+def _ltx25_tile():
+    """The tile LTX-2.5's decode of a 1280x704 clip with 121 frames takes, by the planner itself."""
+    vae = SimpleNamespace(
+        spatial_compression_ratio = 32,
+        temporal_compression_ratio = 8,
+        decoder = torch.nn.Linear(1, 1, dtype = torch.bfloat16),
+    )
+    latents = SimpleNamespace(shape = (1, 128, 16, 22, 40), device = torch.device("cuda", 0))
+    return video_ltx2_vae_tiles.plan_tiles(vae, latents)
+
+
+# The first decode of a later start on an RX 9060 XT: MiB outside PyTorch, held, in use, and the limit that was set.
+# With the 22x19 tile each of them was refused memory 8 times and took 247 to 276 s; the 22x16 tile took 18 to 42 s.
+_REFUSED = {
+    "GGUF INT8": (1_274, 14_290, 7_301, 14_809),
+    "GGUF bf16": (1_341, 13_832, 7_349, 14_771),
+    "Diffusers INT8": (1_234, 14_616, 7_430, 14_755),
+}
+
+
+@pytest.mark.parametrize("name", list(_REFUSED))
+def test_the_first_decode_takes_the_tile_that_fits_the_limit(card, monkeypatch, name):
+    native, held, used, limit = _REFUSED[name]
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda index = None: card.used * MIB)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda index = None: (card.free * MIB, card.total * MIB)
+    )
+    state = _start_16gb(card)
+    with R.render_room(state, clip = True):
+        _after_the_first_steps(card, native, held, used)
+        assert _ltx25_tile() == (22, 19)  # what the free memory alone gives
+        card.native = card.total - limit - R.DECODE_ROOM_MIB
+        assert not R.lift_for_decode(state)
+        assert round(card.fraction * card.total) == limit
+        assert _ltx25_tile() == (22, 16)
+    card.native = native
+    assert _ltx25_tile() == (22, 19)  # without a limit as before
+
+
+def test_a_choice_from_free_memory_fits_the_limit(card, monkeypatch):
+    reading = lambda index = None: (card.free * MIB, card.total * MIB)  # noqa: E731
+    monkeypatch.setattr(torch.cuda, "mem_get_info", reading)
+    card.used, card.cached = 20_000, 3_000
+    assert R.mem_get_info("cuda") == reading()
+    with R.card_room("cuda"):
+        for device in ("cuda", "cuda:0", 0, None, torch.device("cuda")):
+            free, total = R.mem_get_info(device)
+            assert abs(free / MIB - (card.free - R.NEW_KERNELS_MIB)) <= 1 and total == reading()[1]
+        assert R.mem_get_info("cuda:1") == reading() and R.over_limit_bytes("cpu") == 0
+        card.cached += 9_000  # more than the limit: free plus cache still ends at the limit
+        free = R.mem_get_info("cuda")[0]
+        assert abs(free / MIB + card.cached + card.used - card.fraction * card.total) <= 1
+        assert R.give_up("cuda") and R.mem_get_info("cuda") == reading()
+    assert R.mem_get_info("cuda") == reading()

@@ -42,10 +42,15 @@ DECODE_ROOM_MIB = 192
 
 
 def _card(device: Any) -> Optional[int]:
-    """The index of a card known to be a discrete ROCm one, else None. Not on Windows and WSL2: a full card spills to
-    system memory there, and a limit older PyTorch cannot take off again would end that."""
+    """``discrete_rocm_card`` unless the room is switched off."""
     if os.environ.get(ROOM_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return None
+    return discrete_rocm_card(device)
+
+
+def discrete_rocm_card(device: Any) -> Optional[int]:
+    """The index of a card known to be a discrete ROCm one, else None. Not on Windows and WSL2: a full card spills to
+    system memory there, and a limit older PyTorch cannot take off again would end that."""
     try:
         import torch
 
@@ -141,6 +146,34 @@ def give_up(device: Any) -> bool:
         torch.cuda.set_per_process_memory_fraction(1.0, index)
         entry[1] = False
     return True
+
+
+def over_limit_bytes(device: Any = None) -> int:
+    """Bytes the driver reports free that a limit set here keeps from PyTorch; 0 without one. A tile size or a batch
+    picked from free memory alone does not fit the limit. More than what is free when PyTorch holds more than the
+    limit: its unused cache, which callers count as free, is then not all usable."""
+    if not _LIMITED:
+        return 0
+    import torch
+
+    dev = torch.device(f"cuda:{device}" if isinstance(device, int) else device or "cuda")
+    if dev.type != "cuda":
+        return 0
+    index = torch.cuda.current_device() if dev.index is None else dev.index
+    entry = _LIMITED.get(index)
+    if entry is None or not entry[1]:
+        return 0
+    free, total = torch.cuda.mem_get_info(device)
+    left = int(entry[3] * int(total)) - int(torch.cuda.memory_reserved(index))
+    return max(0, int(free) - left)
+
+
+def mem_get_info(device: Any = None) -> tuple[int, int]:
+    """``torch.cuda.mem_get_info`` for a choice that depends on free memory: ``free`` within the limit."""
+    import torch
+
+    free, total = torch.cuda.mem_get_info(device)
+    return free - over_limit_bytes(device), total
 
 
 def _follow(index: int, entry: list) -> None:

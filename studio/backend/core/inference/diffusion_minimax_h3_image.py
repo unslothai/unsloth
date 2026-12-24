@@ -1909,7 +1909,9 @@ def resident_room_gb(device: Any) -> Optional[float]:
 
         dev = torch.device(device)
         if dev.type == "cuda":
-            free, total = torch.cuda.mem_get_info(dev)
+            from .rocm_card_room import mem_get_info
+
+            free, total = mem_get_info(dev)
             cached = torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
             reserve = max(STREAM_RESERVE_GB, STREAM_RESERVE_FRACTION * total / 1e9)
             return max(0.0, (free + max(0, cached)) / 1e9 - reserve)
@@ -3096,7 +3098,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if setting is None:
             import torch
 
-            free, _total = torch.cuda.mem_get_info(device)
+            from .rocm_card_room import mem_get_info
+
+            free, _total = mem_get_info(device)
             cached = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
             working = 0.0
             for job in jobs:
