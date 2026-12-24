@@ -7,6 +7,7 @@ switching between models needing different transformers versions (e.g. GLM-4.7-F
 Qwen needs 4.57.x), the old subprocess is killed and a new one spawned with the correct version.
 Pattern follows core/training/training.py."""
 
+from core.inference.chat_template_helpers import joined_to_partial
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 import atexit
 import contextvars
@@ -3770,7 +3771,7 @@ class InferenceOrchestrator:
         forced_tools: Optional[dict] = None,
     ) -> Generator[str, None, None]:
         """stats_holder is per request so concurrent streams never read each other stats; presence_penalty 0 disables it."""
-        yield from self._generate_inner(
+        stream = self._generate_inner(
             messages = messages,
             system_prompt = system_prompt,
             image = image,
@@ -3804,6 +3805,7 @@ class InferenceOrchestrator:
             perf_callback = perf_callback,
             forced_tools = forced_tools,
         )
+        yield from joined_to_partial(stream, messages, continue_final_message)
 
     def generate_chat_batch(
         self,
@@ -3837,7 +3839,7 @@ class InferenceOrchestrator:
         reasoning_is_extracted: bool = False,
     ) -> Generator[Any, None, None]:
         """Ask for several replies to one prompt in a single command."""
-        yield from self._generate_inner(
+        stream = self._generate_inner(
             messages = messages,
             system_prompt = system_prompt,
             image = image,
@@ -3868,6 +3870,7 @@ class InferenceOrchestrator:
             response_format = response_format,
             reasoning_is_extracted = reasoning_is_extracted,
         )
+        yield from joined_to_partial(stream, messages, continue_final_message)
 
     def generate_chat_completion_with_tools(
         self,
@@ -4234,6 +4237,9 @@ class InferenceOrchestrator:
             stats_holder = stats_holder,
             **gen_kwargs,
         )
+        stream = joined_to_partial(
+            stream, gen_kwargs.get("messages"), gen_kwargs.get("continue_final_message")
+        )
         try:
             for chunk in stream:
                 if isinstance(chunk, GenStreamError):
@@ -4296,7 +4302,6 @@ class InferenceOrchestrator:
                 "managed",
                 "kwargs",
                 "diffusion_frames",
-                "perf_callback",
                 "n_probs",
             ):
                 kwargs.pop(key, None)

@@ -88,6 +88,10 @@ def _safetensors_dtype(name: str) -> Any:
         "BOOL": torch.bool,
         "F8_E4M3": getattr(torch, "float8_e4m3fn", None),
         "F8_E5M2": getattr(torch, "float8_e5m2", None),
+        "F8_E8M0": getattr(torch, "float8_e8m0fnu", None),
+        "U64": torch.uint64,
+        "U32": torch.uint32,
+        "U16": torch.uint16,
     }.get(str(name))
 
 
