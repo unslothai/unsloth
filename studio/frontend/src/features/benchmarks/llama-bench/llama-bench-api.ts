@@ -59,6 +59,8 @@ export interface LlamaBenchJob {
   finishedAt: number | null;
   /** Finished, but the server could not save it, so it is not in the runs list. */
   unsaved?: boolean;
+  /** Set when chat's model has to be loaded again by hand. */
+  notice?: string | null;
 }
 
 /** A saved run as /runs lists it; the rows ride in `outcomes`. */
@@ -92,6 +94,8 @@ const BASE = "/api/benchmarks/llama-bench";
 
 export async function getLlamaBenchStatus(signal?: AbortSignal): Promise<{
   available: boolean;
+  /** Whether the server can load chat's model back after a run. */
+  restores: boolean;
   model: string | null;
   ggufVariant: string | null;
   job: LlamaBenchJob | null;
@@ -101,22 +105,15 @@ export async function getLlamaBenchStatus(signal?: AbortSignal): Promise<{
 
 export async function startLlamaBench(
   config: LlamaBenchConfig,
-  runId: string,
+  /** A downloaded model to measure instead of chat's. */
+  pick: { model: string; variant: string | null } | null,
 ): Promise<LlamaBenchJob> {
   const res = await authFetch(`${BASE}/run`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...config, run_id: runId }),
+    body: JSON.stringify({ ...config, ...pick }),
   });
   return parse(res, "Starting llama-bench");
-}
-
-export async function getLlamaBenchJob(
-  signal?: AbortSignal,
-): Promise<LlamaBenchJob | null> {
-  const res = await authFetch(`${BASE}/run`, { signal });
-  return (await parse<{ job: LlamaBenchJob | null }>(res, "Reading llama-bench"))
-    .job;
 }
 
 export async function cancelLlamaBench(): Promise<void> {

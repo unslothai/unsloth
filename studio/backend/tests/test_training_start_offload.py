@@ -79,33 +79,6 @@ def test_start_route_offloads_blocking_start(monkeypatch):
     assert fake.start_thread is not loop_thread
 
 
-def test_a_benchmark_that_started_during_validation_stops_the_start(monkeypatch):
-    from fastapi import HTTPException
-
-    from routes import benchmarks
-
-    fake = _FakeBackend()
-    monkeypatch.setattr(tr, "get_training_backend", lambda: fake)
-    monkeypatch.setattr(tr, "_diffusion_training_active", lambda: False)
-    monkeypatch.setattr(tr, "_diffusion_gpu_admission", contextlib.nullcontext)
-    monkeypatch.setattr(benchmarks, "_lease", None)
-
-    def validate(request, *_args):
-        benchmarks.claim_lease("llama-bench-0123456789ab", "llama-bench")
-        return tr._ModelPreflightResult(
-            model_name = request.model_name, model_local_path = None, cached_model_pin = None
-        )
-
-    monkeypatch.setattr(tr, "_reject_untrainable_model_request", validate)
-    monkeypatch.setattr(tr, "_preflight_hf_dataset_request", lambda *_args: None)
-    monkeypatch.setattr("utils.hardware.ensure_hardware_detected", lambda: None)
-    with pytest.raises(HTTPException) as refused:
-        asyncio.run(
-            tr.start_training(request = _request(), current_subject = "test-user", via_api_key = False)
-        )
-    assert refused.value.status_code == 409 and fake.start_thread is None
-
-
 def test_backend_start_guard_blocks_overlapping_starts():
     # Offloaded routes can overlap start_training; the reservation lets exactly one proceed.
     from core.training.training import TrainingBackend

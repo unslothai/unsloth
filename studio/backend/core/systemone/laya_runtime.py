@@ -607,21 +607,10 @@ def _select_gguf(checkpoint: Checkpoint, questions, preference: str) -> Checkpoi
     return checkpoint
 
 
-def _benchmark_running() -> bool:
-    from routes.benchmarks import benchmark_holds_gpu
-    return benchmark_holds_gpu()
-
-
-def _refuse_during_benchmark() -> None:
-    from core.inference import gpu_arbiter
-    if _benchmark_running():
-        raise gpu_arbiter.GpuOwnerBusyError(gpu_arbiter.CHAT)
-
-
 def _gpu_taken() -> bool:
-    """A benchmark or a chat, image or video model has the GPU (a decision server does not count)."""
+    """A chat, image or video model or llama-bench is on the GPU (a decision server does not count)."""
     from core.inference import gpu_arbiter
-    return _benchmark_running() or any(
+    return gpu_arbiter._benchmark_running or any(
         owner != gpu_arbiter.DECISIONS for owner in gpu_arbiter.residents()
     )
 
@@ -1149,7 +1138,6 @@ def _load_mlx(checkpoint: Checkpoint):
         with _state_lock:
             _gpu_load = True
         try:
-            _refuse_during_benchmark()
             gpu_arbiter.acquire_for(gpu_arbiter.DECISIONS, allow_evict = False)
         except gpu_arbiter.GpuOwnerBusyError:
             raise RuntimeError(_GPU_BUSY.format(checkpoint.name)) from None
@@ -1368,7 +1356,6 @@ def _load_native(checkpoint: Checkpoint):
         with _state_lock:
             _gpu_load = True
         try:
-            _refuse_during_benchmark()
             gpu_arbiter.acquire_for(gpu_arbiter.DECISIONS, allow_evict = False)
         except gpu_arbiter.GpuOwnerBusyError:
             raise NativeError(_GPU_BUSY.format("a decision model through llama.cpp")) from None
@@ -1761,12 +1748,6 @@ def _holds_gpu() -> bool:
     return _device_name not in (None, "cpu") or isinstance(_agent, LayaWorker)
 
 
-def occupies_gpu() -> bool:
-    """A decision model is on the GPU or loading onto it. The PyTorch ones never claim the arbiter."""
-    loading = _loading
-    return _holds_gpu() or (loading is not None and _torch_gpu(loading))
-
-
 def _misplaced() -> bool:
     # The resident model follows the same rule: off the GPU while training holds it, back on it after.
     if getattr(_agent, "_unsloth_for_training", False):
@@ -1834,16 +1815,6 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threa
         _loading = checkpoint
         if unloads is None:
             unloads = _unloads
-    # After the claim: a run takes its lease first and then looks for this load, so one sees the other.
-    if _torch_gpu(checkpoint) and _benchmark_running():
-        with _state_lock:
-            _loading = None
-        raise Unavailable(
-            409,
-            "gpu_busy",
-            f"A benchmark is using the GPU; {checkpoint.name} loads once it ends.",
-            retry_after = 5,
-        )
     # Checked after the claim, so an eviction that lands before it is still seen.
     if _torch_gpu(checkpoint) and _gpu_load_in_flight():
         with _state_lock:

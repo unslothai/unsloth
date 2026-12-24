@@ -125,7 +125,9 @@ def _evict_chat() -> None:
     from routes.inference import get_llama_cpp_backend
 
     from core.inference.llama_cpp import chat_load_active
+    from routes.benchmarks import refuse_chat_eviction
 
+    refuse_chat_eviction()
     unload_extra_models(strict = True)
     llama = get_llama_cpp_backend()
     # is_active, not is_loaded: a model still starting holds VRAM. chat_load_active covers HF GGUF downloads.
@@ -643,6 +645,49 @@ class RestyleRunningError(GpuOwnerBusyError):
         )
 
 
+class BenchmarkRunningError(GpuOwnerBusyError):
+    """llama-bench is measuring on the GPU with chat's model unloaded; loads wait for it (409)."""
+
+    MESSAGE = "llama-bench is using the GPU. Try again when it finishes, or stop it on the Benchmarks page."
+
+    def __init__(self):
+        super().__init__("llama-bench")
+        self.args = (self.MESSAGE,)
+
+    def as_http_exception(self, path: Optional[str] = None):
+        from fastapi import HTTPException
+        return HTTPException(status_code = 409, detail = self.MESSAGE, headers = {"Retry-After": "30"})
+
+
+_benchmark_running = False
+
+
+def begin_benchmark() -> None:
+    """Keep every load off the GPU until ``end_benchmark``. Only chat, which the caller unloads
+    next, may be resident; checked under the lock, so a load is either seen here or refused."""
+    global _benchmark_running
+    with _lock:
+        _refuse_beside_a_running_restyle()
+        _release_idle_decision_worker()
+        _sync_from_view()
+        for owner in _residents:
+            if owner != CHAT:
+                raise GpuOwnerBusyError(owner)
+        _benchmark_running = True
+
+
+def end_benchmark() -> None:
+    global _benchmark_running
+    with _lock:
+        _benchmark_running = False
+
+
+def refuse_during_benchmark() -> None:
+    """For GPU work that is not a model load, so never acquires: training and export."""
+    if _benchmark_running:
+        raise BenchmarkRunningError()
+
+
 def other_accounts_active(account_id: str) -> int:
     from state import active_generations
 
@@ -677,7 +722,12 @@ def acquire_for_request(
     from core.inference.gpu_residency import ChatLoadInFlightRefusal
     try:
         return acquire_for(owner, register, **kwargs)
-    except (GpuBusyForAnotherAccountError, ChatLoadInFlightRefusal, RestyleRunningError) as exc:
+    except (
+        GpuBusyForAnotherAccountError,
+        ChatLoadInFlightRefusal,
+        RestyleRunningError,
+        BenchmarkRunningError,
+    ) as exc:
         raise exc.as_http_exception() from exc
 
 
@@ -729,6 +779,7 @@ def acquire_for(
             admit()
         if expected_current is not None and (_owner, _owner_epoch) != expected_current:
             raise OwnerChangedError("The resident GPU model changed; retry the load.")
+        refuse_during_benchmark()
         _refuse_beside_a_running_restyle()
         coreside = policy != "off" and owner in _KEPT_UNDER_ALWAYS
         if (register is not None or replacing) and not coreside:

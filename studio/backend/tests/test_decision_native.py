@@ -1102,43 +1102,6 @@ def test_a_chat_load_refused_by_a_busy_decision_server_is_retryable(owner, statu
     assert refused.value.detail == "The Decision API is using the GPU; retry shortly."
 
 
-def test_a_decision_model_stays_off_the_gpu_during_a_benchmark(monkeypatch):
-    from core.systemone import laya_runtime
-    from core.systemone.native_worker import NativeError
-    from routes import benchmarks
-
-    checkpoint = SimpleNamespace(name = "clef")
-    monkeypatch.setattr(benchmarks, "benchmark_holds_gpu", lambda: True)
-    monkeypatch.setattr(gpu_arbiter, "residents", lambda: [])
-    acquired = []
-    monkeypatch.setattr(gpu_arbiter, "acquire_for", lambda *a, **k: acquired.append(a))
-    monkeypatch.setattr(laya_runtime, "_evict", lambda: None)
-    monkeypatch.setattr(laya_runtime, "_gpu_load", False)
-    monkeypatch.setattr(laya_runtime, "_native_files", lambda *a, **k: ("m", None))
-    monkeypatch.setattr(laya_runtime, "_mlx_dirs", lambda *a, **k: ("m", None))
-    monkeypatch.setattr(laya_runtime, "_native_gpu", lambda: True)
-    monkeypatch.setattr(laya_runtime, "_wants_gpu", lambda _checkpoint: True)
-    assert laya_runtime._gpu_taken()
-    with pytest.raises(NativeError):
-        laya_runtime._load_native(checkpoint)
-    with pytest.raises(RuntimeError):
-        laya_runtime._load_mlx(checkpoint)
-    assert acquired == []
-
-    # The PyTorch worker is refused before it starts, and the refused claim is dropped.
-    clef = SimpleNamespace(name = "clef", layout = "clef", backend = "pytorch")
-    monkeypatch.setattr(laya_runtime, "_wants_gpu", lambda _checkpoint: False)
-    monkeypatch.setattr(laya_runtime, "_torch_gpu", lambda _checkpoint: True)
-    monkeypatch.setattr(laya_runtime, "_clef_blocked_by_training", lambda _checkpoint: None)
-    monkeypatch.setattr(laya_runtime, "_loading", None)
-    with pytest.raises(laya_runtime.Unavailable) as refused:
-        laya_runtime._ensure_loading(clef)
-    assert refused.value.status == 409 and "benchmark" in str(refused.value)
-    assert laya_runtime._loading is None and not laya_runtime.occupies_gpu()
-    monkeypatch.setattr(laya_runtime, "_loading", clef)
-    assert laya_runtime.occupies_gpu()
-
-
 def _image_url(kind, data):
     import base64
     return f"data:image/{kind};base64," + base64.b64encode(data).decode()

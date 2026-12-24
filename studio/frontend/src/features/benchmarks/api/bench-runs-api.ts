@@ -6,11 +6,11 @@
 import { authFetch } from "@/features/auth";
 import type { BenchRun } from "../lib/bench-math";
 
-/** A run as the list returns it: everything but the measurements. */
 export type BenchRunSummary = Omit<BenchRun, "results"> & {
   resultCount: number;
-  /** Mean measured tok/s per row, so the history can show what won without the results. */
   rowMeans?: Record<string, number>;
+  /** Each row's slowest and fastest measured rep, so a tie reads as one. */
+  rowRanges?: Record<string, [number, number]>;
 };
 
 async function parse<T>(res: Response, what: string): Promise<T> {
@@ -68,15 +68,17 @@ export async function deleteBenchRun(id: string): Promise<void> {
 export class BenchLeaseHeldError extends Error {}
 
 /** Claim the GPU for a run. Resolves to the outside generations counted so far; rejects with
- * BenchLeaseHeldError when a run in another tab or on another device holds it. */
+ * BenchLeaseHeldError when a run in another tab or on another device holds it. `renew` also rejects
+ * when the lease lapsed and another load ran meanwhile. */
 export async function takeBenchLease(
   holder: string,
+  renew = false,
   kind: "sweep" | "llama-bench" | "evals" = "sweep",
 ): Promise<number> {
   const res = await authFetch("/api/benchmarks/lease", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ holder, kind }),
+    body: JSON.stringify({ holder, kind, renew }),
   });
   if (res.status === 409) {
     const body = await res.json().catch(() => null);
@@ -92,6 +94,7 @@ export async function takeBenchLease(
 export async function releaseBenchLease(holder: string): Promise<void> {
   await authFetch(
     `/api/benchmarks/lease?holder=${encodeURIComponent(holder)}`,
-    { method: "DELETE" },
+    // Also sent by a closing tab, which only a keepalive request outlives.
+    { method: "DELETE", keepalive: true },
   ).catch(() => undefined);
 }

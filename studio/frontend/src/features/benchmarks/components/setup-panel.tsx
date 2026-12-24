@@ -35,7 +35,6 @@ import {
   useMemo,
   useState,
 } from "react";
-import { toast } from "sonner";
 import {
   CUSTOM_PROMPT_ID,
   FAMILY_LABEL,
@@ -54,7 +53,6 @@ import { BenchModelPicker } from "./bench-model-picker";
 import { useFamilyColors } from "./family-colors";
 import { useFitToViewport } from "./use-fit-to-viewport";
 
-/** The Hub toolbar pill: icon, bold value, quiet label. */
 export function StatPill({
   icon,
   value,
@@ -82,7 +80,6 @@ export function StatPill({
   );
 }
 
-/** Train's field: small-caps label with an info hint, then the control. */
 export function Field({
   label,
   hint,
@@ -110,8 +107,7 @@ export function Field({
   );
 }
 
-/** A number box that clamps when you leave it, not on every keystroke, so clearing it to
- * type a new value doesn't snap to the minimum. */
+/** Clamps on blur, not per keystroke, so clearing it to type doesn't snap to the minimum. */
 export function CountInput({
   value,
   min,
@@ -171,7 +167,6 @@ function Dot({
   );
 }
 
-/** The family prefix is already on the group header, so the row drops it. */
 function shortLabel(label: string, family: Family): string {
   const prefix = `${FAMILY_LABEL[family]} \u00b7 `;
   return label.startsWith(prefix) ? label.slice(prefix.length) : label;
@@ -223,7 +218,6 @@ function VariantRow({
         title={isBase ? "Baseline" : "Make this the baseline"}
         className={cn(
           "grid size-6 shrink-0 place-items-center rounded-full transition-colors",
-          // The chart already labels the baseline, so the star only shows on hover.
           "text-transparent group-hover:text-muted-foreground/60 hover:!text-foreground focus-visible:text-foreground",
         )}
       >
@@ -310,9 +304,7 @@ function PromptListEditor({
   );
 }
 
-/** Chat's own model picker, on-device GGUFs and their quants. Picking one other than the
- * loaded model makes the run load it first, with chat's Run Settings. Backed by the sweeps
- * store; the dropdown itself is the shared BenchModelPicker the Evals page uses too. */
+/** Picking a model other than the loaded one makes the run load it first, with chat's Run Settings. */
 export function SweepsModelPicker({
   status,
   locked,
@@ -351,13 +343,6 @@ export function SweepsModelPicker({
       className="!h-[calc(34px*var(--ui-space-scale,1))] max-w-full"
       placeholder="Pick a GGUF to benchmark"
       onPick={(value, meta) => {
-        // The picker lists every model on the device, whatever `models` holds.
-        if (!meta.isGguf && !meta.ggufVariant && !meta.ggufFilename) {
-          toast.error("Pick a GGUF model", {
-            description: "Benchmarks run on llama.cpp, which only loads GGUFs.",
-          });
-          return;
-        }
         const same =
           value === status?.active_model &&
           (meta.ggufVariant ?? null) === (status?.gguf_variant ?? null);
@@ -401,7 +386,6 @@ export function SetupPanel({
     }
     return out;
   }, [config.variants]);
-  // Collapsed by default: 22 rows of detail is not what you open the page for.
   const [opened, setOpened] = useState<Family[]>([]);
   const [fitRef, fitHeight] = useFitToViewport();
   const prompts = [

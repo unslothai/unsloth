@@ -10,13 +10,14 @@
 import { type ReactElement, type RefObject, memo, useState } from "react";
 import {
   type AggRow,
+  acceptText,
   type DepthSeries,
   type Family,
   FAMILY_LABEL,
   type RunSeries,
   fmtMs,
-  fmtPct,
   fmtRate,
+  vsBaselineText,
 } from "../lib/bench-math";
 import { BarRows, type BarRow, barRowsHeight } from "./bar-chart";
 import {
@@ -57,7 +58,6 @@ function spreadLabels(
 export interface PendingRow {
   label: string;
   family: Family;
-  /** "Queued", "Loading", "Measuring 2/3" */
   status: string;
   active: boolean;
 }
@@ -82,9 +82,7 @@ export const BenchChart = memo(function BenchChart({
   subtitle?: string;
   footer: string[];
   svgRef?: RefObject<SVGSVGElement | null>;
-  /** Rows still to come in a live run, drawn as placeholders under the measured ones. */
   pending?: PendingRow[];
-  /** On screen: no title, subtitle or fine print. The page around it already says them. */
   bare?: boolean;
 }): ReactElement {
   const palette = useFamilyColors();
@@ -108,19 +106,21 @@ export const BenchChart = memo(function BenchChart({
             high: r.max,
             color: palette[r.family],
             quiet: r.isBaseline,
-            tail: r.isBaseline ? "baseline" : fmtPct(r.pct),
+            tail: vsBaselineText(r),
             tip: [
               r.label,
-              `${fmtRate(r.mean)}${r.n > 1 ? ` · ${r.min.toFixed(1)}–${r.max.toFixed(1)} over ${r.n} runs` : " · 1 run"}`,
+              `${fmtRate(r.mean)}${r.perStream !== null ? " across all streams" : ""}${r.n > 1 ? ` · ${r.min.toFixed(1)}–${r.max.toFixed(1)} over ${r.n} runs` : " · 1 run"}`,
+              r.perStream !== null
+                ? `${r.streams} stream${r.streams === 1 ? "" : "s"} at once · ${fmtRate(r.perStream)} each`
+                : "",
               [
                 r.ttftMs !== null ? `first token ${fmtMs(r.ttftMs)}` : "",
                 r.loadMs !== null ? `load ${fmtMs(r.loadMs)}` : "",
               ]
                 .filter(Boolean)
                 .join(" · "),
-              r.acceptRate !== null
-                ? `${Math.round(r.acceptRate * 100)}% of drafted tokens accepted`
-                : "",
+              r.acceptRate !== null ? `draft accept ${acceptText(r)}` : "",
+              r.draftNote,
               r.clientOnly ? "No server timings; timed in the browser" : "",
             ].filter(Boolean),
           }),
@@ -135,7 +135,11 @@ export const BenchChart = memo(function BenchChart({
         pending={queued}
         max={niceMax(Math.max(10, ...rows.map((r) => r.max)))}
         format={fmtRate}
-        axisLabel="Generation throughput (tokens / sec)"
+        axisLabel={
+          rows.some((r) => r.perStream !== null)
+            ? "Aggregate throughput, all streams over wall time (tokens / sec)"
+            : "Generation throughput (tokens / sec)"
+        }
         marker={baseline?.mean ?? null}
         ink={{ ink, muted, grid, card }}
         onTip={(t) => setTip(t && { ...t, y: head + t.y })}

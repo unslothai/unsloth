@@ -4356,6 +4356,7 @@ from core.inference.studio_tool_loop import (
     _delta_text,
     stream_with_studio_tools,
 )
+from core.inference.tool_time_zone import set_requested_zone
 from core.inference.chat_templates import resolve_effective_chat_template_override
 from routes.provider_credentials import provider_config_guard, resolve_provider_api_key_or_400
 from storage import providers_db
@@ -6755,6 +6756,11 @@ def _build_tool_action_nudge(
     skill_sections: Optional[list[str]] = None,
 ) -> str:
     """full_access_only omits general guidance, keeping environment, skills and memory rules."""
+    from core.inference.brief_tools import in_few_words
+
+    # The short descriptions already say when to call each tool, and the window has no room for both.
+    brief = in_few_words(tools)
+    full_access_only = full_access_only or brief
     tool_names = {
         (tool.get("function") or {}).get("name")
         for tool in tools
@@ -6772,9 +6778,9 @@ def _build_tool_action_nudge(
     has_artifact = "render_html" in tool_names
     has_research = "deep_research" in tool_names
     has_skills = bool({"read_skill", "create_skill"} & tool_names)
-    memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names else ""
+    memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names and not brief else ""
     ask_tip = _TOOL_ASK_USER_TIP if "ask_user" in tool_names else ""
-    if memory_tip and any(
+    if "update_memory" in tool_names and any(
         "lookup" in (tool["function"].get("parameters") or {}).get("properties", {})
         for tool in tools
         if isinstance(tool, dict) and (tool.get("function") or {}).get("name") == "update_memory"
@@ -6785,7 +6791,7 @@ def _build_tool_action_nudge(
         )
     model_size_b = _extract_model_size_b(model_name)
     # Small models get the shorter web tip and the smaller skill catalog.
-    compact = model_size_b is not None and model_size_b < 9
+    compact = brief or (model_size_b is not None and model_size_b < 9)
     from core.inference.tools import mcp_server_notes
 
     app_notes = mcp_server_notes(tools, compact = compact)
@@ -6801,6 +6807,9 @@ def _build_tool_action_nudge(
     folder_tip = _project_folder_tip(tool_names) if user_folder else ""
     if full_access_only:
         tips = [memory_tip]
+        # No short description says when to look for pictures.
+        if brief and has_images:
+            tips.append(_TOOL_IMAGES_TIP)
         if full_access and has_code:
             tips.append(_full_access_tip(code_tools))
         if folder_tip:
@@ -7217,6 +7226,7 @@ async def _select_request_tools(
     engine = None,
     encoder: "Optional[str | Callable[[], str]]" = None,
     recall_only: bool = False,
+    window: Optional[int] = None,
 ) -> list[dict]:
     """Empty result skips the loop, so a model-emitted built-in call cannot ride an empty allow-list."""
     from core.inference.tools import (
@@ -7404,6 +7414,11 @@ async def _select_request_tools(
     delegated = _delegated_tool_names.get()
     if delegated is not None:
         tools = [tool for tool in tools if tool["function"]["name"] in delegated]
+    if window is None and engine is not None:
+        window = _monitor_context_length()
+    if window:
+        from core.inference.brief_tools import fit_tool_descriptions
+        tools = fit_tool_descriptions(tools, window)
     return tools
 
 
@@ -10177,6 +10192,22 @@ def _unsloth_serving_fields(model_info: dict) -> dict:
     }
 
 
+def _served_cache_type_kv(llama_backend, field: str = "_effective_cache_types") -> Optional[str]:
+    """KV dtype llama-server runs, env and pass-through flags included ("q8_0", or "q8_0/f16" when K and V differ)."""
+    if not getattr(llama_backend, "is_loaded", False) or getattr(
+        llama_backend, "is_diffusion", False
+    ):
+        return None
+    pair = getattr(llama_backend, field, None)
+    if (
+        not isinstance(pair, tuple)
+        or len(pair) != 2
+        or not all(isinstance(x, str) and x for x in pair)
+    ):
+        return None
+    return pair[0] if pair[0] == pair[1] else f"{pair[0]}/{pair[1]}"
+
+
 def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
     """Runtime state shared by load, dedupe, and status; duplicates echo active settings."""
     from core.inference.chat_template_helpers import tts_voice_options
@@ -10248,6 +10279,13 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
         preserve_thinking_default = bool(getattr(llama_backend, "preserve_thinking_default", False)),
         reasoning_effort_default = getattr(llama_backend, "reasoning_effort_default", None),
         speculative_type = llama_backend.requested_spec_mode,
+        # Doubles in tests predate the field.
+        speculative_type_served = getattr(llama_backend, "speculative_type_served", None),
+        spec_draft_n_max_served = getattr(llama_backend, "spec_draft_n_max_served", None),
+        cache_type_kv_served = _served_cache_type_kv(llama_backend),
+        spec_draft_cache_type_served = _served_cache_type_kv(
+            llama_backend, "_effective_draft_cache_types"
+        ),
         requested_parallel_slots = (
             None if llama_backend.is_diffusion else llama_backend.requested_parallel_slots
         ),
@@ -10914,6 +10952,26 @@ async def _acquire_swap_gate() -> None:
     # Poll, not to_thread(acquire): a cancelled to_thread still acquires and deadlocks later swaps.
     while not _auto_switch_process_lock.acquire(blocking = False):
         await asyncio.sleep(0.02)
+
+
+# The swap gate's holder's benchmark admission; only the gate's holder touches it.
+_swap_admission: Optional[Callable[[], None]] = None
+
+
+def _begin_swap_admission(fastapi_request) -> None:
+    """Under the swap gate: 409 while a benchmark holds the server, else count the swap as a load
+    in flight until the gate is released, so no benchmark lease is granted under it."""
+    global _swap_admission
+    from routes.benchmarks import admit_swap
+
+    _swap_admission = admit_swap(fastapi_request)
+
+
+def _end_swap_admission() -> None:
+    global _swap_admission
+    release, _swap_admission = _swap_admission, None
+    if release is not None:
+        release()
 
 
 # Queued auto-switch requests are not generating; the drain wait excludes them.
@@ -13601,14 +13659,11 @@ async def _auto_switch_npu_model(
         async with _auto_switch_lock():
             await _acquire_swap_gate()
             try:
+                _begin_swap_admission(fastapi_request)
                 async with model_load_gate(), inference_lifecycle_gate():
                     # Re-read under the gate: another request may have loaded it while this one waited.
                     if await asyncio.to_thread(_loaded_satisfies, named_model):
                         return
-                    # Under the gates, so a benchmark that started during the wait counts.
-                    from routes.benchmarks import refuse_if_sweep_holds
-
-                    refuse_if_sweep_holds(fastapi_request)
                     # Again under the gates: a chat model can have loaded since the preflight.
                     _refuse_unless_any_load("llm", named_model, fastapi_request)
                     require_no_foreign_generations(path = switch_path)
@@ -13646,6 +13701,7 @@ async def _auto_switch_npu_model(
                 # Deregister before releasing the gate, as the GGUF switch does.
                 _note_switch_waiter(key, -1)
                 key = None
+                _end_swap_admission()
                 _auto_switch_process_lock.release()
     finally:
         if key is not None:
@@ -14608,6 +14664,7 @@ async def _maybe_auto_switch_model(
                 # Process-wide gate: the asyncio lock is per loop.
                 await _acquire_swap_gate()
                 try:
+                    _begin_swap_admission(fastapi_request)
                     # Hold the keep-warm gate across the swap so no new inference can
                     # start on the model while it is being torn down and replaced.
                     from utils.multi_model_settings import get_multi_model_enabled
@@ -14634,10 +14691,6 @@ async def _maybe_auto_switch_model(
                                 _set_preview_resident(None)
                             _record_serving_alias()
                             return
-                        # Under the gates, so a benchmark that started during the wait counts.
-                        from routes.benchmarks import refuse_if_sweep_holds
-
-                        refuse_if_sweep_holds(fastapi_request)
                         require_no_foreign_generations(path = switch_path)
                         if isinstance(_swap_scope, dict):
                             _swap_scope[_SWITCH_TARGET_SCOPE_KEY] = (switch_kind, named_model)
@@ -14849,6 +14902,7 @@ async def _maybe_auto_switch_model(
                     # Deregister before releasing the gate or another loop's swap counts this as queued.
                     _note_switch_waiter(key, -1)
                     waiter_noted = False
+                    _end_swap_admission()
                     _auto_switch_process_lock.release()
         finally:
             if waiter_noted:
@@ -15407,15 +15461,12 @@ async def load_model_for_preview(
         await _acquire_swap_gate()
         _swap_begun = False
         try:
+            try:
+                _begin_swap_admission(fastapi_request)
+            except HTTPException:
+                untrack_current_request(scope)
+                raise
             async with model_load_gate(), inference_lifecycle_gate():
-                from routes.benchmarks import refuse_if_sweep_holds
-
-                # Under the gates, so a benchmark that started during the wait counts.
-                try:
-                    refuse_if_sweep_holds(fastapi_request)
-                except HTTPException:
-                    untrack_current_request(scope)
-                    raise
                 # Preview loads bypass load_model(), so re-apply its sidecar install guard: a load must not finish mid-install or the installer later aborts.
                 if sidecar_swap_in_progress():
                     untrack_current_request(scope)
@@ -15534,6 +15585,7 @@ async def load_model_for_preview(
             # Cleared only after the lifecycle gate is released, so window arrivals are rejected.
             if _swap_begun:
                 note_preview_swap_end()
+            _end_swap_admission()
             _auto_switch_process_lock.release()
 
 
@@ -38713,6 +38765,7 @@ async def produce_openai_chat_completions(
     ):
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
     await _set_project_skill_scope(payload)
+    set_requested_zone(request)
     request_image_model.set(payload.image_generator)
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
@@ -53844,6 +53897,7 @@ async def anthropic_messages(
     _mark_claude_code_thinking(payload, request)
     _admit_tool_access(payload)
     await _set_project_skill_scope(payload)
+    set_requested_zone(request)
     await asyncio.to_thread(warm_anthropic_pdf_documents, payload.messages)
     connection = await _request_connection(payload.model)
     if connection is not None:
@@ -58348,11 +58402,6 @@ def _activate_unless_cancelled(preflight, check, activate):
 def _guard_diffusion_load_against_training() -> None:
     """Refuses image loads during training (409): diffusion VRAM not estimable; no-op if state unreadable."""
     from core.training import get_training_backend
-
-    # A benchmark on the GPU refuses the load for the same reason.
-    from routes.benchmarks import refuse_if_sweep_holds
-
-    refuse_if_sweep_holds()
 
     try:
         llm_active = get_training_backend().is_training_active()

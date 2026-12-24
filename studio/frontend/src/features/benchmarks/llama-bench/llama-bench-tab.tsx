@@ -43,7 +43,7 @@ import type {
   LlamaBenchRow,
 } from "./llama-bench-api";
 import { runEnding, toLlamaBenchMarkdown } from "./llama-bench-markdown";
-import { useLlamaBenchStore } from "./llama-bench-store";
+import { isRunning, useLlamaBenchStore } from "./llama-bench-store";
 
 const PROMPT_SIZES = [128, 512, 1024, 2048, 4096, 8192];
 const GEN_SIZES = [32, 64, 128, 256, 512];
@@ -108,18 +108,17 @@ function testCount(c: LlamaBenchConfig): number {
 function LlamaBenchSetup({
   model,
   variant,
-  loaded,
 }: {
   model: string | null;
   variant: string | null;
-  loaded: string | null;
 }): ReactElement {
   const config = useLlamaBenchStore((s) => s.config);
   const setConfig = useLlamaBenchStore((s) => s.setConfig);
   const available = useLlamaBenchStore((s) => s.available);
-  const phase = useLlamaBenchStore((s) => s.phase);
+  const loaded = useLlamaBenchStore((s) => s.loaded);
+  const restores = useLlamaBenchStore((s) => s.restores);
+  const busy = useLlamaBenchStore(isRunning);
   const start = useLlamaBenchStore((s) => s.start);
-  const busy = phase !== "idle";
   const count = testCount(config);
 
   return (
@@ -209,19 +208,21 @@ function LlamaBenchSetup({
           disabled={
             busy || available === false || !(model ?? loaded) || count === 0
           }
-          onClick={() => void start(model, variant)}
+          onClick={() => void start(model ? { model, variant } : null)}
         >
           <HugeiconsIcon
             icon={Rocket01Icon}
             strokeWidth={1.75}
             className="size-4"
           />
-          {(model ?? loaded)
+          {(model ?? loaded ?? busy)
             ? `Run ${count} test${count === 1 ? "" : "s"}`
             : "Pick a model"}
         </Button>
         <p className="text-center text-ui-11 leading-relaxed text-muted-foreground">
-          Chat's model is unloaded during the run and loaded back after.
+          {restores
+            ? "Chat's model is unloaded during the run and loaded back after."
+            : "Chat's model is unloaded for the run. Load it in chat again afterwards."}
         </p>
       </div>
     </fieldset>
@@ -362,16 +363,13 @@ function Results({
 
 function LiveCard(): ReactElement | null {
   const job = useLlamaBenchStore((s) => s.job);
-  const phase = useLlamaBenchStore((s) => s.phase);
+  const running = job?.status === "running";
   const cancel = useLlamaBenchStore((s) => s.cancel);
   const [showLog, setShowLog] = useState(false);
   const pct = job && job.total > 0 ? (job.done / job.total) * 100 : 0;
-  const stage =
-    phase === "loading"
-      ? "Loading the model"
-      : phase === "restoring"
-        ? "Loading chat's model back"
-        : job?.stage || "Starting llama-bench";
+  const stage = (running && job.stage) || "Starting llama-bench";
+  // Finished but still running: the server is loading chat's model back.
+  const measuring = running && job.finishedAt === null;
   return (
     <SectionCard
       icon={<HugeiconsIcon icon={SpeedTrain01Icon} className="size-5" />}
@@ -379,7 +377,7 @@ function LiveCard(): ReactElement | null {
       description={stage}
       className="shadow-border border border-border/60 bg-card/90 ring-0"
       headerAction={
-        phase === "running" ? (
+        measuring ? (
           <Button
             variant="destructive"
             size="sm"
@@ -393,7 +391,7 @@ function LiveCard(): ReactElement | null {
       }
     >
       <div className="flex flex-col gap-2">
-        {job && phase === "running" && (
+        {measuring && (
           <>
             <div className="flex justify-between text-xs tabular-nums text-muted-foreground">
               <span>
@@ -407,7 +405,7 @@ function LiveCard(): ReactElement | null {
             />
           </>
         )}
-        {job && job.log.length > 0 && (
+        {running && job.log.length > 0 && (
           <>
             <button
               type="button"
@@ -498,30 +496,34 @@ function SavedRuns(): ReactElement | null {
   );
 }
 
-/** The llama-bench tab. `model`/`variant` are the header pick, or null for chat's model;
- * `loaded` is chat's model, so a null pick can still run. */
+/** The llama-bench tab. `model`/`variant` are the header pick, or null for chat's model. */
 export function LlamaBenchTab({
   model,
   variant,
-  loaded,
 }: {
   model: string | null;
   variant: string | null;
-  loaded: string | null;
 }): ReactElement {
   const job = useLlamaBenchStore((s) => s.job);
-  const phase = useLlamaBenchStore((s) => s.phase);
+  const busy = useLlamaBenchStore(isRunning);
+  const starting = useLlamaBenchStore((s) => s.starting);
   const error = useLlamaBenchStore((s) => s.error);
   const runs = useLlamaBenchStore((s) => s.runs);
   const shownId = useLlamaBenchStore((s) => s.shownId);
   const refresh = useLlamaBenchStore((s) => s.refresh);
+  const loadRuns = useLlamaBenchStore((s) => s.loadRuns);
+  useEffect(() => void loadRuns(), [loadRuns]);
+  // Slower while idle: enough to notice a run started on another device.
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+    const timer = window.setInterval(() => void refresh(), busy ? 1000 : 5000);
+    return () => window.clearInterval(timer);
+  }, [refresh, busy]);
 
   // A run in flight shows its rows as they land; otherwise the picked saved run, or the newest.
   const shown = useMemo(() => {
-    if (job && (phase !== "idle" || (job.unsaved && !shownId)))
+    if (starting) return null;
+    if (job && (busy || (job.unsaved && !shownId)))
       return job.rows.length
         ? {
             rows: job.rows,
@@ -539,13 +541,13 @@ export function LlamaBenchTab({
           variant: run.ggufVariant,
         }
       : null;
-  }, [job, phase, runs, shownId]);
+  }, [job, busy, starting, runs, shownId]);
 
   return (
     <div className="@container/llamabench">
       <div className="grid grid-cols-1 items-start gap-6 @3xl/llamabench:grid-cols-[calc(264px*var(--ui-space-scale,1))_minmax(0,1fr)]">
         <div className="@3xl/llamabench:sticky @3xl/llamabench:top-6">
-          <LlamaBenchSetup model={model} variant={variant} loaded={loaded} />
+          <LlamaBenchSetup model={model} variant={variant} />
         </div>
         <div className="flex min-w-0 flex-col gap-4">
           {error && (
@@ -556,11 +558,11 @@ export function LlamaBenchTab({
               {error}
             </p>
           )}
-          {phase !== "idle" && <LiveCard />}
+          {busy && <LiveCard />}
           {shown ? (
             <Results {...shown} />
           ) : (
-            phase === "idle" && (
+            !busy && (
               <div className="corner-squircle flex flex-col items-center justify-center gap-1 rounded-3xl bg-card px-6 py-16 text-center ring-1 ring-border/60">
                 <span className="text-ui-13p5 font-medium text-foreground">
                   No llama-bench runs yet

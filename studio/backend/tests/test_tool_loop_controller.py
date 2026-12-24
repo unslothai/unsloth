@@ -630,8 +630,62 @@ def test_disabled_tool_is_internal_noop_not_visible_tool_error():
     assert not decision.emit_visible_events
     assert completion.model_message()["role"] == "user"
     assert "not enabled" in completion.model_message()["content"]
+    # One wrong name is a slip: the model hears which tools it has and goes on.
+    assert "The tools you have are: web_search." in completion.model_message()["content"]
+    assert not controller.force_final_answer
+    assert [t["function"]["name"] for t in controller.active_tools()] == ["web_search"]
+
+
+def _wrong_names(controller, *names):
+    controller.begin_batch()
+    return [
+        controller.record_noop(controller.prepare_call(_call(name, {"command": "ls"})))
+        for name in names
+    ]
+
+
+def test_only_replies_that_keep_asking_for_missing_tools_end_the_run():
+    controller = ToolLoopController(tools = [_tool("terminal"), _tool("web_search")])
+    # Several wrong names in one reply are one slip.
+    _wrong_names(controller, "bash", "shell", "bash", "run")
+    _wrong_names(controller, "bash")
+    assert not controller.force_final_answer
+    # A call that runs starts the count again.
+    controller.begin_batch()
+    controller.record_result(controller.prepare_call(_call("terminal", {"command": "ls"})), "a.py")
+    for _ in range(2):
+        _wrong_names(controller, "bash")
+    assert not controller.force_final_answer
+    last = _wrong_names(controller, "bash")[0]
     assert controller.force_final_answer
-    assert controller.active_tools() == []
+    assert "Provide the final answer now" in last.model_message()["content"]
+
+
+def test_a_reply_that_also_calls_a_real_tool_does_not_end_the_run():
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for _ in range(2):
+        _wrong_names(controller, "bash")
+    calls = [_call("bash", {"command": "ls"}), _call("terminal", {"command": "ls"})]
+    controller.begin_batch(calls)
+    controller.record_noop(controller.prepare_call(calls[0]))
+    controller.record_result(controller.prepare_call(calls[1]), "a.py")
+    assert not controller.force_final_answer
+
+
+def test_a_wrong_name_is_answered_with_a_bounded_list():
+    controller = ToolLoopController(tools = [_tool(f"tool_{i}") for i in range(200)])
+    text = _wrong_names(controller, "bash")[0].model_message()["content"]
+    assert "tool_29 and 170 more" in text and "tool_30" not in text
+
+
+def test_a_finished_one_shot_tool_is_not_offered_again():
+    controller = ToolLoopController(tools = [_tool("render_html"), _tool("web_search")])
+    controller.begin_batch()
+    controller.record_result(
+        controller.prepare_call(_call("render_html", {"code": "<p>x</p>"})), "ok"
+    )
+    text = _wrong_names(controller, "bash")[0].model_message()["content"]
+    assert "The tools you have are: web_search." in text
 
 
 def test_forced_mismatch_keeps_the_required_tool_active():

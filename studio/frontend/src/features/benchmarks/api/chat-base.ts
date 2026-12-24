@@ -6,28 +6,20 @@
 
 import {
   type InferenceStatusResponse,
-  buildLocalTokenCountReasoning,
+  applyActiveModelStatusToStore,
+  getInferenceStatus,
+  isExternalModelId,
+  isSpeechOnlyStatus,
   type loadModel,
-  reasoningCapsFromLoad,
+  resolveInferenceCheckpointId,
   useChatRuntimeStore,
 } from "@/features/chat";
-import { consumeNativePathToken } from "@/features/native-intents";
+import { servedCheckpoint } from "@/features/hub";
 import { useShallow } from "zustand/react/shallow";
 import { type BaseSetting, fmtTokens } from "../lib/bench-math";
 
 type LoadModelRequest = Parameters<typeof loadModel>[0];
 type ChatState = ReturnType<typeof useChatRuntimeStore.getState>;
-export type NativeFile = Pick<
-  ChatState,
-  "activeNativePathToken" | "activeNativePathExpiresAtMs"
->;
-
-/** The desktop file chat has loaded. Chat clears it once it sees the model unloaded. */
-export function chatNativeFile(): NativeFile {
-  const { activeNativePathToken, activeNativePathExpiresAtMs } =
-    useChatRuntimeStore.getState();
-  return { activeNativePathToken, activeNativePathExpiresAtMs };
-}
 
 const SPEC_LABEL: Record<string, string> = {
   auto: "Auto",
@@ -43,7 +35,6 @@ function orAuto(v: number | null | undefined): string {
   return v === null || v === undefined ? "auto" : String(v);
 }
 
-/** The sheet's values in its own words and order. */
 export function chatSettings(s: ChatState): BaseSetting[] {
   const spec = s.speculativeType ?? "auto";
   const rows: BaseSetting[] = [
@@ -104,7 +95,6 @@ export function chatSettings(s: ChatState): BaseSetting[] {
       label: "Reasoning Budget Message",
       value: s.reasoningBudgetMessage,
     });
-  // Every row prints, defaults included, so a chart never leaves a reader guessing what ran.
   rows.push(
     {
       field: "spec_draft_cache_type",
@@ -201,58 +191,58 @@ export function chatSampling(s: ChatState): ChatSampling {
   };
 }
 
-/** Chat's thinking toggle and effort as the measured model takes them, sent like the sampling:
- * the server would otherwise use the model's default mode. */
-export function chatReasoning(
-  s: ChatState,
-  status: InferenceStatusResponse,
-): Record<string, unknown> {
-  return buildLocalTokenCountReasoning({
-    ...s,
-    ...reasoningCapsFromLoad(status),
-    supportsReasoning: status.supports_reasoning ?? false,
-    supportsPreserveThinking: status.supports_preserve_thinking ?? false,
+/** Chat's own model. With several kept loaded, an unqualified status describes the primary one. */
+export function getChatModelStatus(signal?: AbortSignal): Promise<InferenceStatusResponse> {
+  const { loadedModels, params, activeGgufVariant } = useChatRuntimeStore.getState();
+  const selected = params.checkpoint;
+  return getInferenceStatus(
+    signal,
+    selected && !isExternalModelId(selected)
+      ? servedCheckpoint(loadedModels, selected, activeGgufVariant)
+      : undefined,
+  );
+}
+
+/** The name the server matches a load by, so its status comes from the slot that took it. */
+export function loadedModelKey(path: string, variant: string | null | undefined): string {
+  return variant ? `${path}:${variant}` : path;
+}
+
+/**
+ * Chat's sheet takes the loaded model's settings when Chat reads the status. Benchmarks does the
+ * same, for a tab opened here and for a model reloaded elsewhere. Unsaved edits stay.
+ */
+export async function adoptLoadedModel(status: InferenceStatusResponse): Promise<void> {
+  // Saved settings first, or hydrating them later would overwrite the model's.
+  await useChatRuntimeStore.getState().hydratePersistedSettings();
+  const s = useChatRuntimeStore.getState();
+  const checkpoint = s.params.checkpoint;
+  const id = resolveInferenceCheckpointId(status);
+  const variant = status.gguf_variant ?? null;
+  if (!id || status.loading?.length || isSpeechOnlyStatus(status)) return;
+  if (isExternalModelId(checkpoint)) return;
+  if (id !== checkpoint || variant !== (s.activeGgufVariant ?? null)) s.setCheckpoint(id, variant);
+  applyActiveModelStatusToStore(status, {
+    previousCheckpoint: checkpoint,
+    previousGgufVariant: s.activeGgufVariant,
+    adoptingExistingServerModel: checkpoint === "",
   });
 }
 
-/** The desktop app forgets a picked file after a while, or when its window reloads, though the
- * model stays loaded. A run has to know before it unloads that model, because it could not load
- * it again. */
-export function assertNativeFileUsable(
-  status: InferenceStatusResponse,
-  file: NativeFile,
-): void {
-  if (!status.native_load_id) return;
-  const expires = file.activeNativePathExpiresAtMs;
-  if (!file.activeNativePathToken || (expires != null && Date.now() >= expires))
-    throw new Error(
-      "Access to chat's model file has expired. Select the file again in chat, then retry.",
-    );
-}
-
-/** `payload` plus fresh access to a file picked or dropped in Unsloth Desktop: the status names such
- * a model by its label only. `file` is chat's, read while that model was loaded. */
-export async function withNativeFile(
-  payload: LoadModelRequest,
-  file: NativeFile | null | undefined,
-): Promise<LoadModelRequest> {
-  const token = file?.activeNativePathToken;
-  if (!token) return payload;
-  const { nativePathLease } = await consumeNativePathToken(token, "load-model");
-  return { ...payload, nativePathLease };
-}
-
-/** The load chat would send for the loaded model with its sheet as it stands now. */
+/**
+ * The load chat would send for the loaded model with its sheet as it stands now. `ownModel` false
+ * loads another model with chat's settings, minus those that only fit chat's own.
+ */
 export function chatBaseLoad(
   status: InferenceStatusResponse,
+  ownModel = true,
 ): LoadModelRequest {
   const s = useChatRuntimeStore.getState();
   const base: LoadModelRequest = {
     model_path: status.active_model ?? "",
     gguf_variant: status.gguf_variant ?? s.activeGgufVariant ?? null,
     hf_token: null,
-    // Null for a GGUF. The model restored after a run can be a full-precision checkpoint.
-    load_in_4bit: status.load_in_4bit ?? true,
+    load_in_4bit: true,
     is_lora: false,
     max_seq_length: s.customContextLength ?? 0,
     cache_type_kv: s.kvCacheDtype,
@@ -261,7 +251,7 @@ export function chatBaseLoad(
     n_parallel: s.nParallel,
     reasoning_budget: s.reasoningBudget,
     reasoning_budget_message: s.reasoningBudgetMessage,
-    llama_extra_args: s.loadedLlamaExtraArgs ?? [],
+    llama_extra_args: [...(s.loadedLlamaExtraArgs ?? [])],
     tensor_parallel: s.tensorParallel,
     disable_vision: s.disableVision,
     gpu_memory_mode: s.gpuMemoryMode,
@@ -276,72 +266,13 @@ export function chatBaseLoad(
     base.spec_draft_cache_type = s.specDraftCacheDtype;
   if (s.ctxCheckpoints != null) base.ctx_checkpoints = s.ctxCheckpoints;
   if (s.cacheRam != null) base.cache_ram = s.cacheRam;
-  // From the status, not the sheet: the table belongs to the loaded repo.
-  if (status.engram_precision != null)
-    base.engram_precision = status.engram_precision;
   if (s.splitRatio) base.tensor_split = s.splitRatio;
   if (s.selectedGpuIds?.length) base.gpu_ids = s.selectedGpuIds;
+  // Left out, the server drops them, and chat then clears its own copy from the status.
+  if (ownModel) {
+    if (s.chatTemplateOverride?.trim())
+      base.chat_template_override = s.chatTemplateOverride;
+    if (s.engramPrecision != null) base.engram_precision = s.engramPrecision;
+  }
   return base;
-}
-
-/** `chatBaseLoad` for the model that is loaded, not for a pick: a template belongs to its model. */
-export function chatResidentLoad(
-  status: InferenceStatusResponse,
-): LoadModelRequest {
-  const load = chatBaseLoad(status);
-  if (status.chat_template_override)
-    load.chat_template_override = status.chat_template_override;
-  return load;
-}
-
-/** The load that puts chat's own model back. Another model may have been loaded since, so what a
- * plain reload would inherit has to be sent: the engine, remote code trust, and MLX's options. */
-export function chatRestoreLoad(
-  status: InferenceStatusResponse,
-): LoadModelRequest {
-  const load = chatResidentLoad(status);
-  if (status.requires_trust_remote_code) load.trust_remote_code = true;
-  // Its context and GPUs are not on the sheet's llama.cpp controls.
-  if (status.is_gguf === false) {
-    load.max_seq_length =
-      status.requested_context_length ?? load.max_seq_length;
-    if (status.requested_gpu_ids?.length)
-      load.gpu_ids = status.requested_gpu_ids;
-  }
-  if (status.is_npu) {
-    // `active_model` is the bare name, which would load as an ordinary checkpoint.
-    load.model_path = status.model_identifier ?? load.model_path;
-    if (status.npu_power_mode)
-      load.npu_power_mode =
-        status.npu_power_mode as LoadModelRequest["npu_power_mode"];
-    if (status.npu_prefill_chunk_len != null)
-      load.npu_prefill_chunk_len = status.npu_prefill_chunk_len;
-    if (status.npu_img_pre_resize != null)
-      load.npu_img_pre_resize = status.npu_img_pre_resize;
-  }
-  if (status.engine && status.engine !== "auto") {
-    load.engine = status.engine;
-    load.engine_precision = status.engine_precision ?? "auto";
-    load.engine_parallelism = status.engine_parallelism ?? "tensor";
-    load.engine_kv_cache_dtype = status.engine_kv_cache_dtype ?? "auto";
-    load.engine_seed = status.engine_seed ?? null;
-    load.engine_gpu_memory_utilization =
-      status.engine_gpu_memory_utilization ?? null;
-    load.engine_mtp = status.engine_mtp ?? "auto";
-    load.engine_parallel_requests = status.engine_parallel_requests ?? null;
-    load.load_in_4bit = false;
-  }
-  if (status.is_mlx) {
-    const kept = (part?: { requested: "auto" | "off" | number | null }) =>
-      part?.requested === "auto" ? null : (part?.requested ?? null);
-    load.mlx_kv_quant = status.mlx_kv_quant_requested ?? null;
-    load.mlx_int8_prefill = status.mlx_int8_prefill_requested ?? false;
-    load.mlx_ane_prefill = status.mlx_ane_prefill_requested ?? false;
-    load.mlx_fast_verify = status.mlx_fast_verify_requested ?? false;
-    load.mlx_preserve_dtype = status.mlx_preserve_dtype ?? false;
-    load.mlx_ple_offload = kept(status.mlx_offload?.ple);
-    load.mlx_expert_offload = kept(status.mlx_offload?.experts);
-    load.spec_draft_model = status.spec_draft_model ?? null;
-  }
-  return load;
 }

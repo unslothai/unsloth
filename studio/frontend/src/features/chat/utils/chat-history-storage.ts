@@ -26,12 +26,14 @@ import {
   syncChatMessages,
   updateChatProject,
   type ChatThreadWritePatch,
+  type PatchedThreadRecord,
   updateChatThread,
 } from "../api/chat-api";
 import { DEXIE_DB_NAME, db } from "../db";
 import type {
   MessageRecord,
   ModelType,
+  MovedFiles,
   ProjectMemoryMode,
   ProjectPatch,
   ProjectRecord,
@@ -1037,22 +1039,30 @@ export async function deleteStoredChatProject(
 export async function moveStoredChatItemToProject(
   item: { type: "single" | "compare"; id: string },
   projectId: string | null,
-): Promise<void> {
-  const threadIds =
+): Promise<MovedFiles[]> {
+  const threads: Pick<ThreadRecord, "id" | "projectId">[] =
     item.type === "single"
-      ? [item.id]
-      : (
-          await listStoredChatThreads({
-            pairId: item.id,
-            includeArchived: true,
-          })
-        ).map((thread) => thread.id);
+      ? [{ id: item.id }]
+      : await listStoredChatThreads({ pairId: item.id, includeArchived: true });
 
-  await Promise.all(
-    Array.from(new Set(threadIds)).map((threadId) =>
-      updateStoredChatThread(threadId, { projectId }),
-    ),
-  );
+  const moved: MovedFiles[] = [];
+  const done: typeof threads = [];
+  for (const thread of threads) {
+    try {
+      const files = (await updateStoredChatThread(thread.id, { projectId }))?.movedFiles;
+      if (files) moved.push(files);
+      done.push(thread);
+    } catch (error) {
+      // The files can fail to copy, and the two chats of a comparison stay together.
+      await Promise.allSettled(
+        done.map(({ id, projectId: before }) =>
+          updateStoredChatThread(id, { projectId: before ?? null }),
+        ),
+      );
+      throw error;
+    }
+  }
+  return moved;
 }
 
 // Keyed by payload, not id: a 409 may be a transient generationSeq race.
@@ -1195,7 +1205,7 @@ export async function updateStoredChatThread(
   threadId: string,
   patch: ChatThreadWritePatch,
   options: { notify?: boolean; signal?: AbortSignal } = {},
-): Promise<ThreadRecord | undefined> {
+): Promise<PatchedThreadRecord | undefined> {
   if (isThreadIncognito(threadId)) return undefined;
   // Same bound as the following write, or the settings write chain can hang.
   const thread = await ensureStoredChatThread(threadId, undefined, {

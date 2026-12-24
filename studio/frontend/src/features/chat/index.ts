@@ -88,10 +88,8 @@ export type {
   GgufVariantsResponse,
   InferenceStatusResponse,
 } from "./types/api";
-export { buildLocalTokenCountReasoning } from "./api/chat-adapter";
 export {
   applyActiveModelStatusToStore,
-  reasoningCapsFromLoad,
   resolveInferenceCheckpointId,
 } from "./lib/apply-inference-status-to-store";
 export { isSpeechOnlyStatus } from "./lib/speech-only-status";
@@ -328,6 +326,7 @@ export {
   SystemPromptEditorDialog,
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
+export { getPromptVariablesError } from "./utils/prompt-variables";
 export {
   COMPACTION_NOTICE_LABEL,
   COMPACTION_NOTICE_TEXT,
@@ -804,3 +803,4 @@ export {
   markAskUserLiteralReply,
   takeAskUserLiteralReply,
 } from "./utils/ask-user";
+export { parseAssistantContent } from "./utils/parse-assistant-content";

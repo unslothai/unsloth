@@ -154,11 +154,6 @@ def _guard_video_load_against_training() -> None:
     """Video VRAM cannot be estimated up front: an active training run refuses the load with 409."""
     from core.training import get_training_backend
 
-    # A benchmark on the GPU refuses the load for the same reason.
-    from routes.benchmarks import refuse_if_sweep_holds
-
-    refuse_if_sweep_holds()
-
     try:
         llm_active = get_training_backend().is_training_active()
     except Exception as e:  # noqa: BLE001

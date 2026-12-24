@@ -390,7 +390,7 @@ export interface InferenceStatusResponse {
   npu_prefill_chunk_len?: number | null;
   npu_img_pre_resize?: number | null;
   active_model: string | null;
-  /** Set for a GGUF opened as a desktop file, whose path the status does not publish. */
+  /** Set only for a GGUF opened through the desktop file picker. */
   native_load_id?: string | null;
   model_identifier?: string | null;
   is_vision: boolean;

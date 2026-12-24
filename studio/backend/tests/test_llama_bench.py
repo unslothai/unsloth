@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import asyncio
 import os
 import sys
 import time
@@ -13,9 +12,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
+from core.inference import gpu_arbiter
 from routes import benchmarks as benchmarks_routes
 from routes import inference as inference_routes
 from routes import llama_bench
+from utils import llama_cpp_update
 
 # Prints what `llama-bench -o jsonl --progress` does: progress on stderr, one JSON row per test.
 FAKE = r"""
@@ -39,7 +40,6 @@ for i, (p, n, ts) in enumerate(rows, 1):
 
 class _Backend:
     is_loaded = True
-    is_active = False  # read once the unload is done
     gguf_path = "/models/qwen.gguf"
     model_identifier = "unsloth/Qwen3-4B-GGUF"
     hf_variant = "Q4_K_M"
@@ -56,11 +56,16 @@ def bench(tmp_path, monkeypatch):
     async def unload(request, subject):
         unloads.append(request.model_path)
 
+    reloads = []
+    snapshot = SimpleNamespace(model = "unsloth/Qwen3-4B-GGUF")
+    monkeypatch.setattr(llama_cpp_update, "_capture_reload_snapshot", lambda _backend: snapshot)
+    monkeypatch.setattr(llama_cpp_update, "_reload_after_update", reloads.append)
+
     monkeypatch.setattr(llama_bench, "find_llama_bench", lambda: tmp_path / "llama-bench")
     monkeypatch.setattr(
         llama_bench,
         "_command",
-        lambda binary, gguf, request, placement: [sys.executable, str(script)]
+        lambda binary, gguf, request: [sys.executable, str(script)]
         + ([slow["on"]] if isinstance(slow["on"], str) else ["--slow"] if slow["on"] else []),
     )
     monkeypatch.setattr(
@@ -77,6 +82,8 @@ def bench(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(llama_bench, "_job", None)
     monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    monkeypatch.setattr(gpu_arbiter, "_benchmark_running", False)
 
     app = FastAPI()
     app.dependency_overrides[get_current_subject] = lambda: "unsloth"
@@ -84,6 +91,7 @@ def bench(tmp_path, monkeypatch):
     app.include_router(benchmarks_routes.router, prefix = "/api/benchmarks")
     client = TestClient(app)
     client.tracked = tracked
+    client.reloads = reloads
     return client, slow, unloads
 
 
@@ -121,7 +129,7 @@ def test_a_second_run_is_refused_while_one_is_going_and_cancel_stops_it(bench):
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
     again = client.post("/api/benchmarks/llama-bench/run", json = {})
     assert again.status_code == 409
-    assert again.json()["detail"] == "A llama-bench run is already going"
+    assert again.json()["detail"]["error"] == "benchmark_running"
     client.delete("/api/benchmarks/llama-bench/run")
     assert _wait(client)["status"] == "cancelled"
 
@@ -151,9 +159,6 @@ def test_a_run_and_a_config_sweep_lock_each_other_out(bench):
     client.delete("/api/benchmarks/llama-bench/run")
     job = _wait(client)
     assert job["status"] == "cancelled"
-    # Held until the tab has put chat's model back and lets go.
-    assert client.post("/api/benchmarks/lease", json = sweep).status_code == 409
-    client.delete("/api/benchmarks/lease", params = {"holder": job["id"]})
     assert client.post("/api/benchmarks/lease", json = sweep).status_code == 200
 
     # A sweep holding the lease refuses the run before anything is unloaded.
@@ -173,17 +178,18 @@ def test_nothing_to_measure_is_a_400(bench):
     assert unloads == []
 
 
-def test_the_command_leaves_newer_and_default_flags_off():
+def test_the_command_fits_the_model_unless_given_layers():
     request = llama_bench.LlamaBenchRequest(prompt_tokens = [512, 512, 128], gen_tokens = [128])
     cmd = llama_bench._command(Path("llama-bench"), "m.gguf", request)
     assert cmd[cmd.index("-p") + 1] == "128,512"
     assert "-d" not in cmd and "-fa" not in cmd and "-ngl" not in cmd
+    assert cmd[-2:] == ["-fitt", "1024"]
 
     request = llama_bench.LlamaBenchRequest(depths = [0, 4096], flash_attn = "on", n_gpu_layers = 20)
     cmd = llama_bench._command(Path("llama-bench"), "m.gguf", request)
     assert cmd[cmd.index("-d") + 1] == "0,4096"
     assert cmd[cmd.index("-fa") + 1] == "1"
-    assert cmd[cmd.index("-ngl") + 1] == "20"
+    assert cmd[-2:] == ["-ngl", "20"] and "-fitt" not in cmd
 
 
 def test_managed_accounts_do_not_see_the_owners_model_or_run(bench):
@@ -235,30 +241,97 @@ def test_a_non_executable_llama_bench_is_not_offered(tmp_path, monkeypatch):
     assert llama_bench.find_llama_bench() == bench_bin
 
 
-def test_the_tab_restores_chat_under_the_runs_lease_then_frees_it(bench, monkeypatch):
-    # Loads are refused under a llama-bench lease, and between the run ending and the tab's
-    # restore another tab could take a fresh lease: the run's lease outlives it until then.
-    client, _, _ = bench
+def test_the_server_puts_chats_model_back_before_the_run_reads_done(bench, monkeypatch):
+    client, _, unloads = bench
     seen = []
-    hand_off = llama_bench._lease_until_restored
 
-    def record(holder):
-        seen.append(llama_bench._job.status)
-        hand_off(holder)
+    def reload(snapshot):
+        sweep = {"holder": "sweep-test-1234", "kind": "sweep"}
+        refused = client.post("/api/benchmarks/lease", json = sweep).json()["detail"]["error"]
+        seen.append((snapshot.model, llama_bench._job.status, refused))
+        # The reload itself passes both fences.
+        assert benchmarks_routes._admit_load(None)
+        benchmarks_routes._load_done(None)
+        gpu_arbiter.refuse_during_benchmark()
 
-    monkeypatch.setattr(llama_bench, "_lease_until_restored", record)
+    monkeypatch.setattr(llama_cpp_update, "_reload_after_update", reload)
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
     job = _wait(client)
-    assert job["status"] == "done" and seen[0] == "running"
-    lease = benchmarks_routes._lease
-    assert lease["holder"] == job["id"] and lease["expires"] < float("inf")
-    sweep = {"holder": "sweep-test-1234", "kind": "sweep"}
-    assert client.post("/api/benchmarks/lease", json = sweep).status_code == 409
-    assert benchmarks_routes._admit_load(job["id"])  # the restore, with the run's header
-    benchmarks_routes._load_done(job["id"])
-    assert not benchmarks_routes._admit_load(None)
-    client.delete("/api/benchmarks/lease", params = {"holder": job["id"]})
-    assert client.post("/api/benchmarks/lease", json = sweep).status_code == 200
+    assert unloads == ["unsloth/Qwen3-4B-GGUF"]
+    assert seen == [("unsloth/Qwen3-4B-GGUF", "running", "model_loading")]
+    assert job["status"] == "done" and job["notice"] is None
+    assert benchmarks_routes._lease is None and not benchmarks_routes._loads_pending("other")
+
+
+@pytest.mark.parametrize("ending", ["stop", "error"])
+def test_chats_model_comes_back_after_a_stop_or_an_error(bench, monkeypatch, ending):
+    client, slow, _ = bench
+    if ending == "stop":
+        slow["on"] = True
+    else:
+        monkeypatch.setattr(llama_bench, "_command", lambda *_: [sys.executable, "-c", "exit(3)"])
+    assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
+    if ending == "stop":
+        client.delete("/api/benchmarks/llama-bench/run")
+    assert _wait(client)["status"] == {"stop": "cancelled", "error": "error"}[ending]
+    assert len(client.reloads) == 1
+
+
+def test_a_model_that_cannot_come_back_is_said_before_and_after(bench, monkeypatch):
+    client, _, _ = bench
+    status = "/api/benchmarks/llama-bench/status"
+    assert client.get(status).json()["restores"] is True
+    monkeypatch.setattr(llama_cpp_update, "_capture_reload_snapshot", lambda _backend: None)
+    assert client.get(status).json()["restores"] is False
+    assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
+    job = _wait(client)
+    assert job["status"] == "done" and "again" in job["notice"] and client.reloads == []
+
+
+@pytest.mark.parametrize("now, notice", [(None, True), (("other", None, "other"), False)])
+def test_a_failed_reload_is_told_unless_another_model_was_loaded(bench, monkeypatch, now, notice):
+    client, _, _ = bench
+    monkeypatch.setattr(llama_cpp_update, "_reload_after_update", lambda _snap: "out of memory")
+    monkeypatch.setattr("core.inference.llama_keepwarm.loaded_identity", lambda: now)
+    assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
+    job = _wait(client)
+    assert job["status"] == "done"
+    assert ("out of memory" in job["notice"]) if notice else job["notice"] is None
+
+
+def test_a_pick_runs_from_disk_without_loading_into_chat(bench, monkeypatch, tmp_path):
+    client, _, unloads = bench
+    (tmp_path / "Llama-Q8_0.gguf").write_bytes(b"GGUF")
+    asked = []
+
+    def resolve(name):
+        asked.append(name)
+        return (str(tmp_path), "Q8_0", "org/Llama-GGUF") if name == "org/Llama-GGUF:Q8_0" else None
+
+    monkeypatch.setattr(
+        "core.inference.local_model_resolver.resolve_local_gguf_for_switch", resolve
+    )
+    used = []
+    command = llama_bench._command
+    monkeypatch.setattr(
+        llama_bench,
+        "_command",
+        lambda binary, gguf, request: used.append(gguf) or command(binary, gguf, request),
+    )
+    pick = {"model": "org/Llama-GGUF", "variant": "Q8_0"}
+    res = client.post("/api/benchmarks/llama-bench/run", json = pick)
+    assert res.status_code == 200, res.text
+    job = _wait(client)
+    assert used == [str(tmp_path / "Llama-Q8_0.gguf")]
+    assert (job["model"], job["ggufVariant"]) == ("org/Llama-GGUF", "Q8_0")
+    assert "model" not in job["config"]
+    # Chat's own model made room and came back.
+    assert unloads == ["unsloth/Qwen3-4B-GGUF"] and len(client.reloads) == 1
+
+    unloads.clear()
+    missing = client.post("/api/benchmarks/llama-bench/run", json = {"model": "/etc/passwd"})
+    assert missing.status_code == 409 and "downloaded" in missing.json()["detail"]
+    assert unloads == [] and benchmarks_routes._lease is None
 
 
 def test_a_run_waits_out_a_load_that_passed_the_fence_first(bench, monkeypatch):
@@ -341,39 +414,16 @@ def _server(*flags, **env):
     return Loaded()
 
 
-def test_the_run_uses_the_gpus_and_offload_chats_server_has():
-    request = llama_bench.LlamaBenchRequest()
-    env, flags = llama_bench._placement(
-        _server("-ngl", "-1", "--fit", "off", CUDA_VISIBLE_DEVICES = "1"), request
-    )
+def test_the_run_uses_chats_gpus():
+    env, flags = llama_bench._placement(_server("--fit", "on", CUDA_VISIBLE_DEVICES = "1"))
     assert env["CUDA_VISIBLE_DEVICES"] == "1" and env["HIP_VISIBLE_DEVICES"] is None
     assert flags == []
-
     # llama-bench runs a comma list as one test per value.
-    flags = llama_bench._placement(
-        _server("--device", "Vulkan0,Vulkan1", "--tensor-split", "3,1", "--split-mode", "row"),
-        request,
-    ).flags
-    assert flags == ["-dev", "Vulkan0/Vulkan1", "-ts", "3/1", "-sm", "row"]
-
-    # A model that does not fit: chat spills, so the run has to as well.
-    assert llama_bench._placement(_server("--fit", "on"), request).flags == ["-fitt", "1024"]
-    fitted = _server("--fit", "on", "--fit-target", "512,2048")
-    assert llama_bench._placement(fitted, request).flags == ["-fitt", "2048"]
-    spilled = _server("-ngl", "-1", "--fit", "off", "-ot", "blk.1.ffn=CPU")
-    assert llama_bench._placement(spilled, request).flags == ["-fitt", "1024"]
-    manual = _server("--gpu-layers", "20", "--fit", "off", "--n-cpu-moe", "4")
-    assert llama_bench._placement(manual, request).flags == ["-ngl", "20", "-ncmoe", "4"]
-    experts = _server("--gpu-layers", "20", "--fit", "off", "--cpu-moe", "-nkvo")
-    assert llama_bench._placement(experts, request).flags == (
-        ["-nkvo", "1", "-ngl", "20", "-ncmoe", "999"]
-    )
-    dense = _server("--gpu-layers", "20", "--fit", "off", "--n-cpu-ffn", "4")
-    assert llama_bench._placement(dense, request).flags == ["-fitt", "1024"]
-
-    # A layer count sent with the run wins.
-    asked = llama_bench.LlamaBenchRequest(n_gpu_layers = 5)
-    assert llama_bench._placement(manual, asked).flags == []
+    _, flags = llama_bench._placement(_server("--device", "Vulkan0,Vulkan1"))
+    assert flags == ["-dev", "Vulkan0/Vulkan1"]
+    unloaded = _server("--device", "Vulkan0")
+    unloaded.is_loaded = False
+    assert llama_bench._placement(unloaded) == ({}, [])
 
 
 def test_the_child_gets_chats_gpu_mask(bench, monkeypatch):
@@ -392,56 +442,42 @@ def test_the_child_gets_chats_gpu_mask(bench, monkeypatch):
     assert spawned[0]["CUDA_VISIBLE_DEVICES"] == "1" and "HIP_VISIBLE_DEVICES" not in spawned[0]
 
 
-@pytest.mark.parametrize("busy", ["kept", "image", "decisions", "clef", "training", "export"])
+@pytest.mark.parametrize(
+    "busy", ["kept", "image", "decisions", "training", "export", "transformers"]
+)
 def test_a_run_is_refused_while_something_else_holds_the_gpu(bench, monkeypatch, busy):
-    from core.inference import gpu_arbiter, model_slots
+    from core.inference import model_slots
 
     client, _, unloads = bench
     if busy == "kept":
-        # With one kept, a pick of the kept model would have benchmarked chat's instead.
         monkeypatch.setattr(model_slots, "slots", [object()])
-    elif busy == "image":
-        monkeypatch.setattr(gpu_arbiter, "holds", lambda kind: kind == gpu_arbiter.DIFFUSION)
-    elif busy == "clef":
-        # A PyTorch decision model runs in its own worker, outside the arbiter.
-        from core.systemone import laya_runtime
-        monkeypatch.setattr(laya_runtime, "_device_name", "cuda")
-    elif busy == "decisions":
-        monkeypatch.setattr(gpu_arbiter, "holds", lambda kind: kind == gpu_arbiter.DECISIONS)
+    elif busy in ("image", "decisions"):
+        owner = gpu_arbiter.DIFFUSION if busy == "image" else gpu_arbiter.DECISIONS
+        monkeypatch.setattr(gpu_arbiter, "_owner", owner)
+        monkeypatch.setattr(gpu_arbiter, "_residents", {owner: None})
     elif busy == "export":
         from core.export import get_export_backend
         monkeypatch.setattr(get_export_backend(), "current_checkpoint", "/runs/checkpoint")
         monkeypatch.setattr(get_export_backend(), "is_worker_alive", lambda: True)
-    else:
+    elif busy == "training":
         monkeypatch.setattr(inference_routes, "_training_is_active", lambda: True)
-    res = client.post("/api/benchmarks/llama-bench/run", json = {})
-    assert res.status_code == 409
-    says = {"training": "Training", "export": "An export"}.get(busy, "Other models")
-    assert says in res.json()["detail"]
-    assert unloads == [] and benchmarks_routes._lease is None
-
-
-@pytest.mark.parametrize("flag, says", [("--lora", "LoRA"), ("--ple", "Engram")])
-def test_weights_beside_the_gguf_are_refused_before_the_unload(bench, monkeypatch, flag, says):
-    client, _, unloads = bench
-    argv = ["llama-server", "-m", "base.gguf", flag, "other.gguf"]
-    monkeypatch.setattr(_Backend, "_launched_argv", argv, raising = False)
-    res = client.post("/api/benchmarks/llama-bench/run", json = {})
-    assert res.status_code == 409 and says in res.json()["detail"]
-    assert unloads == [] and benchmarks_routes._lease is None
-
-
-@pytest.mark.parametrize("backend", ["llama.cpp", "transformers"])
-def test_a_model_that_replaced_chats_during_the_unload_stops_the_run(bench, monkeypatch, backend):
-    client, _, _ = bench
-    if backend == "llama.cpp":
-        monkeypatch.setattr(_Backend, "is_active", True)
     else:
         other = SimpleNamespace(active_model_name = "org/checkpoint")
         monkeypatch.setattr(inference_routes, "_peek_inference_backend", lambda: other)
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 409
-    assert benchmarks_routes._lease is None
+    assert unloads == [] and benchmarks_routes._lease is None
+    assert not gpu_arbiter._benchmark_running
     assert client.get("/api/benchmarks/llama-bench/run").json()["job"] is None
+
+
+@pytest.mark.parametrize("flag", ["--lora", "--ple"])
+def test_weights_beside_the_gguf_are_refused_before_the_unload(bench, monkeypatch, flag):
+    client, _, unloads = bench
+    argv = ["llama-server", "-m", "base.gguf", flag, "other.gguf"]
+    monkeypatch.setattr(_Backend, "_launched_argv", argv, raising = False)
+    res = client.post("/api/benchmarks/llama-bench/run", json = {})
+    assert res.status_code == 409 and "single GGUF" in res.json()["detail"]
+    assert unloads == [] and benchmarks_routes._lease is None
 
 
 def test_a_run_that_could_not_be_saved_ends_in_an_error_and_keeps_its_rows(bench, monkeypatch):
@@ -457,131 +493,44 @@ def test_a_run_that_could_not_be_saved_ends_in_an_error_and_keeps_its_rows(bench
     assert "disk is full" in job["error"] and len(job["rows"]) == 2
 
 
-def test_the_tab_names_its_run(bench):
-    client, _, _ = bench
-    run_id = "llama-bench-0123456789ab"
-    res = client.post("/api/benchmarks/llama-bench/run", json = {"run_id": run_id})
-    assert res.json()["id"] == run_id
-    job = _wait(client)
-    assert job["id"] == run_id and "run_id" not in job["config"]
-    bad = client.post("/api/benchmarks/llama-bench/run", json = {"run_id": "../x"})
-    assert bad.status_code == 422
-
-
-def test_an_export_sees_a_run_that_started_while_it_was_being_checked(monkeypatch):
-    from fastapi import HTTPException
-
-    import utils.hardware
-    from routes import export
-
-    monkeypatch.setattr(benchmarks_routes, "_lease", None)
-
-    def run_starts_meanwhile():
-        benchmarks_routes.claim_lease("llama-bench-0123456789ab", "llama-bench")
-        return {"export_supported": True}
-
-    monkeypatch.setattr(utils.hardware, "export_capability", run_starts_meanwhile)
-    with pytest.raises(HTTPException) as refused:
-        asyncio.run(export._ensure_export_supported())
-    assert refused.value.detail == benchmarks_routes.GPU_BUSY_DETAIL
-
-
-def test_an_export_that_was_reading_metadata_does_not_spawn_beside_a_run(monkeypatch, tmp_path):
+def test_other_gpu_work_is_refused_during_a_run(bench, monkeypatch):
     from fastapi import HTTPException
 
     from core.export.orchestrator import ExportOrchestrator
-
-    monkeypatch.setattr(benchmarks_routes, "_lease", None)
-
-    def run_starts_meanwhile(*_args):
-        benchmarks_routes.claim_lease("llama-bench-0123456789ab", "llama-bench")
-        return False
-
-    monkeypatch.setattr(
-        "utils.models.checkpoints.is_unquantized_full_finetune", run_starts_meanwhile
-    )
-    export = ExportOrchestrator()
-    spawned = []
-    monkeypatch.setattr(export, "_spawn_subprocess", spawned.append)
-    with pytest.raises(HTTPException) as refused:
-        export.load_checkpoint("org/checkpoint", load_in_4bit = None)
-    assert refused.value.status_code == 409
-    assert spawned == [] and not export.is_export_active()
-
-
-def test_other_gpu_work_is_refused_during_a_run(bench):
-    from fastapi import HTTPException
-
-    from core.inference import stt_sidecar
-    from core.rag import conversation_archive
-    from routes import export, openai_fine_tuning, video
+    from core.systemone import laya_runtime
+    from routes import openai_fine_tuning
 
     client, slow, _ = bench
-    # Shared by the load routes, media auto-switch and video restyle.
-    guards = (
-        inference_routes._guard_diffusion_load_against_training,
-        video._guard_video_load_against_training,
-    )
     app = client.app
     app.add_api_route("/api/inference/load", lambda: {}, methods = ["POST"])
     app.add_middleware(benchmarks_routes.BenchmarkTrafficMiddleware)
     auth = {"Authorization": "Bearer token"}
-    for guard in guards:
-        guard()
-    assert not openai_fine_tuning._training_busy() and not stt_sidecar._training_active()
-    assert not conversation_archive._other_work_busy()
+    assert client.post("/api/inference/load", headers = auth).status_code == 200
     slow["on"] = True
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
-    mounted = TestClient(app, root_path = "/studio")
-    for res in (
-        client.post("/api/inference/load", headers = auth),
-        mounted.post("/studio/api/inference/load", headers = auth),
-    ):
-        assert res.status_code == 409
-        assert res.json()["detail"] == benchmarks_routes.GPU_BUSY_DETAIL
-    for refuse in (*guards, lambda: asyncio.run(export._ensure_export_supported())):
+
+    assert client.post("/api/inference/load", headers = auth).status_code == 409
+    for owner in (gpu_arbiter.CHAT, gpu_arbiter.DIFFUSION, gpu_arbiter.VIDEO):
         with pytest.raises(HTTPException) as refused:
-            refuse()
-        assert refused.value.detail == benchmarks_routes.GPU_BUSY_DETAIL
-    # A fine-tuning job sent to the API waits in its queue.
-    assert openai_fine_tuning._training_busy()
-    # Dictation loads on the CPU, and chats are not indexed in the background.
-    assert stt_sidecar._training_active() and conversation_archive._other_work_busy()
+            gpu_arbiter.acquire_for_request(owner, lambda: None)
+        assert refused.value.status_code == 409
+    with pytest.raises(gpu_arbiter.GpuOwnerBusyError):
+        gpu_arbiter.acquire_for(gpu_arbiter.DECISIONS, allow_evict = False)
+    assert laya_runtime._gpu_taken()
+
+    export = ExportOrchestrator()
+    spawned = []
+    monkeypatch.setattr(export, "_spawn_subprocess", spawned.append)
+    ok, message = export.load_checkpoint("org/checkpoint", load_in_4bit = False)
+    assert not ok and message == gpu_arbiter.BenchmarkRunningError.MESSAGE
+    assert spawned == [] and not export.is_export_active()
+
+    # What training raises: a queued fine-tuning job waits instead of failing.
+    with pytest.raises(gpu_arbiter.BenchmarkRunningError) as busy:
+        gpu_arbiter.refuse_during_benchmark()
+    assert openai_fine_tuning._transient(HTTPException(409, str(busy.value)))
+
     client.delete("/api/benchmarks/llama-bench/run")
     _wait(client)
-
-
-def test_training_starts_check_the_lease(bench, monkeypatch):
-    from fastapi import HTTPException
-
-    from models import TrainingStartRequest
-    from routes import training
-
-    monkeypatch.setattr(
-        benchmarks_routes,
-        "_lease",
-        {"holder": "h", "kind": "llama-bench", "expires": float("inf"), "outside": 0},
-    )
-    request = TrainingStartRequest(
-        model_name = "unsloth/Qwen3-0.6B",
-        hf_dataset = "org/data",
-        training_type = "LoRA/QLoRA",
-        format_type = "auto",
-    )
-    for start in (
-        lambda: training.start_training(request, current_subject = "unsloth", via_api_key = False),
-        lambda: training.start_diffusion_training(None, current_subject = "u", via_api_key = False),
-    ):
-        with pytest.raises(HTTPException) as refused:
-            asyncio.run(start())
-        assert refused.value.status_code == 409
-        assert refused.value.detail == benchmarks_routes.GPU_BUSY_DETAIL
-
-
-def test_an_image_load_that_got_in_first_stops_the_run(bench, monkeypatch):
-    from core.inference import gpu_arbiter
-
-    client, _, unloads = bench
-    monkeypatch.setattr(gpu_arbiter, "holds", lambda _kind: bool(unloads))
-    assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 409
-    assert unloads and benchmarks_routes._lease is None
+    assert client.post("/api/inference/load", headers = auth).status_code == 200
+    gpu_arbiter.refuse_during_benchmark()

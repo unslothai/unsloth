@@ -89,11 +89,6 @@ async def _ensure_export_supported(adapter: bool = False) -> None:
             or "Export is not supported on this platform.",
         )
 
-    from routes.benchmarks import refuse_if_sweep_holds
-
-    # Last, after the await: a run that starts later sees the export's worker instead.
-    refuse_if_sweep_holds()
-
 
 def _resolve_export_hf_token(
     raw_token: Optional[str],
