@@ -2532,3 +2532,87 @@ test("a thumbnail repack restores images in the notes its kept paragraphs refer 
   assert.ok(kept.includes("word/media/a.png"));
   assert.ok(!kept.includes("word/media/b.png"));
 });
+
+test("an opened Word file shows its own list numbers", async () => {
+  const w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const lvl = (ilvl: number, format: string, text: string) =>
+    `<w:lvl w:ilvl="${ilvl}"><w:start w:val="1"/><w:numFmt w:val="${format}"/><w:lvlText w:val="${text}"/></w:lvl>`;
+  const p = (text: string, numId = 0, ilvl = 0) =>
+    `<w:p>${numId ? `<w:pPr><w:numPr><w:ilvl w:val="${ilvl}"/><w:numId w:val="${numId}"/></w:numPr></w:pPr>` : ""}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const bytes = zipSync({
+    "[Content_Types].xml": strToU8("<Types/>"),
+    "_rels/.rels": relationships([["officeDocument", "word/document.xml"]]),
+    "word/_rels/document.xml.rels": relationships([["numbering", "numbering.xml"], ["footnotes", "footnotes.xml"]]),
+    "word/document.xml": strToU8(
+      `<w:document ${w}><w:body>` +
+        p("Rent", 1) +
+        p("The rent is due monthly.", 1, 1) +
+        p("Deposit", 1) +
+        p("The deposit is returned, less:", 1, 1) +
+        p("unpaid rent", 1, 2) +
+        p("damage", 1, 2) +
+        p("Deductions are listed in writing.") +
+        p("Notice", 1) +
+        p("Either side gives notice.", 1, 1) +
+        p("Name a gas.", 2) +
+        p("Answer:") +
+        p("Name a plant.", 2) +
+        p("Dogs", 3) +
+        '<w:p><w:r><w:t>See the note</w:t><w:footnoteReference w:id="2"/></w:r></w:p>' +
+        "</w:body></w:document>",
+    ),
+    "word/footnotes.xml": strToU8(`<w:footnotes ${w}><w:footnote w:id="2">${p("A cited source.")}</w:footnote></w:footnotes>`),
+    "word/numbering.xml": strToU8(
+      `<w:numbering ${w}>` +
+        `<w:abstractNum w:abstractNumId="1">${lvl(0, "decimal", "%1.")}${lvl(1, "decimal", "%1.%2")}${lvl(2, "lowerLetter", "(%3)")}</w:abstractNum>` +
+        `<w:abstractNum w:abstractNumId="2">${lvl(0, "decimal", "%1.")}</w:abstractNum>` +
+        `<w:abstractNum w:abstractNumId="3">${lvl(0, "bullet", "\u2022")}</w:abstractNum>` +
+        [1, 2, 3].map((id) => `<w:num w:numId="${id}"><w:abstractNumId w:val="${id}"/></w:num>`).join("") +
+        "</w:numbering>",
+    ),
+  });
+  const globals = globalThis as { DOMParser?: unknown; XMLSerializer?: unknown };
+  const original = { DOMParser: globals.DOMParser, XMLSerializer: globals.XMLSerializer };
+  globals.DOMParser = XmlDomParser;
+  globals.XMLSerializer = XmlSerializer;
+  try {
+    const { default: mammoth } = await import("mammoth");
+    for (const keptImagesOnly of [false, true]) {
+      const { archive, numbered } = repackDocxPreviewArchive("lease.docx", bytes, 60, { keptImagesOnly });
+      const { value } = await mammoth.convertToHtml({ buffer: Buffer.from(archive) });
+      const [body, notes] = value.split('<ol><li id="footnote-2">');
+      const lines = body.replace(/<sup>.*?<\/sup>/g, "").replace(/<[^>]+>/g, "|").split(/\|+/).filter(Boolean);
+      assert.deepEqual(lines, [
+        "1. Rent",
+        "1.1 The rent is due monthly.",
+        "2. Deposit",
+        "2.1 The deposit is returned, less:",
+        "(a) unpaid rent",
+        "(b) damage",
+        "Deductions are listed in writing.",
+        "3. Notice",
+        "3.1 Either side gives notice.",
+        "1. Name a gas.",
+        "Answer:",
+        "2. Name a plant.",
+        "Dogs",
+        "See the note",
+      ]);
+      assert.match(notes, /A cited source\./);
+      assert.equal(numbered, true);
+    }
+    const withLists = (...levels: string[]) =>
+      zipSync({
+        ...unzipSync(bytes),
+        "word/numbering.xml": strToU8(
+          `<w:numbering ${w}>${levels.map((level, id) => `<w:abstractNum w:abstractNumId="${id}">${level}</w:abstractNum><w:num w:numId="${id + 1}"><w:abstractNumId w:val="${id}"/></w:num>`).join("")}</w:numbering>`,
+        ),
+      });
+    const numbered = (file: Uint8Array) => repackDocxPreviewArchive("lease.docx", file, 60).numbered;
+    assert.equal(numbered(withLists()), false);
+    assert.equal(numbered(withLists(lvl(0, "bullet", "\u2022"))), false);
+    assert.equal(numbered(withLists(lvl(0, "none", ""))), true);
+  } finally {
+    Object.assign(globals, original);
+  }
+});

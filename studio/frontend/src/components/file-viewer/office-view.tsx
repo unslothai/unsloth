@@ -52,7 +52,7 @@ import {
 } from "./office";
 
 type Parsed =
-  | { kind: "docx"; html: string; truncated: boolean; header: string; footer: string }
+  | { kind: "docx"; html: string; numbered: boolean; truncated: boolean; header: string; footer: string }
   | { kind: "sheet"; sheets: Sheet[] }
   | { kind: "slides"; deck: Deck };
 
@@ -84,8 +84,8 @@ async function parse(
     const { html, truncated } = thumbnail
       ? sanitizeDocxHtml(value, THUMBNAIL_DOCX_ELEMENTS, { links: false })
       : sanitizeDocxHtml(value, MAX_DOCX_ELEMENTS);
-    const { header, footer } = repacked;
-    return { kind, html, header, footer, truncated: truncated || repacked.truncated || dropped };
+    const { numbered, header, footer } = repacked;
+    return { kind, html, numbered, header, footer, truncated: truncated || repacked.truncated || dropped };
   }
   if (kind === "slides") {
     if (!thumbnail) return { kind, deck: readPptx(bytes) };
@@ -165,6 +165,7 @@ const DOCX_MARGIN = "whitespace-pre-line text-ui-13 text-neutral-500";
 
 function DocxView({
   html,
+  numbered,
   header,
   footer,
   truncated,
@@ -205,7 +206,11 @@ function DocxView({
         className="mx-auto min-h-full select-text bg-white px-[clamp(24px,8%,80px)] py-16 text-ui-15 leading-relaxed text-neutral-900 shadow-sm ring-1 ring-black/5 [&_a]:text-blue-700 [&_a]:underline [&_h1]:mb-3 [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:mt-4 [&_h3]:mb-2 [&_h3]:text-lg [&_h3]:font-semibold [&_img]:inline-block [&_img]:max-w-full [&_li]:my-1 [&_ol]:mb-3 [&_ol]:list-decimal [&_ol]:pl-7 [&_p]:mb-2.5 [&_table]:my-3 [&_table]:border-collapse [&_td]:border [&_td]:border-neutral-300 [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_th]:border [&_th]:border-neutral-300 [&_th]:px-2 [&_th]:py-1 [&_ul]:mb-3 [&_ul]:list-disc [&_ul]:pl-7"
       >
         {header ? <header className={cn(DOCX_MARGIN, "mb-8")}>{header}</header> : null}
-        <div ref={setPage} dangerouslySetInnerHTML={markup} />
+        <div
+          ref={setPage}
+          className={numbered ? "[&_ol>li:not([id])]:list-none" : undefined}
+          dangerouslySetInnerHTML={markup}
+        />
         {footer ? <footer className={cn(DOCX_MARGIN, "mt-10 border-t border-neutral-200 pt-3")}>{footer}</footer> : null}
       </article>
       {truncated && (

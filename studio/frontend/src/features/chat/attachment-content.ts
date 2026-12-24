@@ -1431,6 +1431,7 @@ function injectDocxListNumbers(select: DocxPartSelect): Record<string, Uint8Arra
       }
       if (value.length > 256) return;
     }
+    found = true;
     if (!value.trim()) return;
     budget -= value.length;
     if (budget < 0) return;
@@ -1440,7 +1441,6 @@ function injectDocxListNumbers(select: DocxPartSelect): Record<string, Uint8Arra
     t.appendChild(doc.createTextNode(`${value} `));
     run.appendChild(t);
     p.insertBefore(run, pPr ? pPr.nextSibling : p.firstChild);
-    found = true;
   };
   // Mammoth reads only mc:Fallback, so paragraphs under mc:Choice must not count twice.
   const MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
@@ -1662,7 +1662,7 @@ export function repackDocxPreviewArchive(
   bytes: Uint8Array,
   maxParagraphs: number,
   { keptImagesOnly = false } = {},
-): { archive: Uint8Array; truncated: boolean; header: string; footer: string } {
+): { archive: Uint8Array; numbered: boolean; truncated: boolean; header: string; footer: string } {
   const archive = unpackDocxEntries(filename, bytes, true, keptImagesOnly);
   const mainDocument = assertDocxPartSizes(filename, archive);
   const main = archive.entries[mainDocument];
@@ -1671,9 +1671,11 @@ export function repackDocxPreviewArchive(
   if (keptImagesOnly && main) {
     addKeptDocxImages(bytes, archive, mainDocument, cut ?? strFromU8(main));
   }
+  const numbers = writeDocxListNumberParts(() => archive.entries);
   const margin = (kind: "header" | "footer") => (keptImagesOnly || !main ? "" : docxMarginText(archive, mainDocument, strFromU8(main), kind));
   return {
-    archive: zipSync(archive.entries, { level: 0 }),
+    archive: zipSync({ ...archive.entries, ...numbers }, { level: 0 }),
+    numbered: numbers !== null,
     truncated: cut !== null,
     header: margin("header"),
     footer: margin("footer"),
