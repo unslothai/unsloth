@@ -11,13 +11,11 @@ import sys
 import contextlib
 import contextvars
 import functools
+import importlib
 import logging
 import threading
 import time
 from typing import Callable, Optional
-
-# Imported before our fork hooks: hooks run in reverse order, so theirs run after our wait.
-import concurrent.futures.thread  # noqa: F401
 
 _PR_SET_PDEATHSIG = 1
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
@@ -467,8 +465,10 @@ def _fresh_fork_gate() -> None:
 
 
 if hasattr(os, "register_at_fork"):
-    with contextlib.suppress(Exception):
-        import filelock  # noqa: F401
+    # Hooks run in reverse order: imported first, theirs run after our wait. filelock's makes os.fork raise elsewhere.
+    for _name in ("concurrent.futures.thread", "filelock"):
+        with contextlib.suppress(Exception):
+            importlib.import_module(_name)
     os.register_at_fork(
         before = lambda: _fork_gate.before_fork(),
         after_in_parent = lambda: _fork_gate.after_fork(),
