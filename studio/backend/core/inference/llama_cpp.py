@@ -9476,6 +9476,13 @@ _AUTO_DFLASH_ONLY_DRAFTER_BACKENDS = frozenset(
 )
 # Free VRAM beside the target before Auto fetches the sidecar: 2.5 GiB, so 16 GB cards do not fetch then drop it.
 _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES = 5 << 29
+# What the plan charges for Muse's sidecar (1796 MiB of weights, the rest KV, rows and compute): 2506 / 2722 / 3009 MiB
+# at 1 / 4 / 8 slots, whatever the context.
+_AUTO_DFLASH_FETCH_DRAFTER_MIB = (2434, 72)
+# The question before the fetch is an estimate of the plan: this much over the budget still fetches.
+_AUTO_DFLASH_FETCH_SLACK_MIB = 256
+# On a shared pool, where the plan also swaps projectors: (beside the drafter, target alone).
+_AUTO_DFLASH_FETCH_SHARED_SLACK_MIB = (768, 1024)
 # An integrated NVIDIA SoC shares its pool with the system. Below this much free (32 GB laptops) the drafter would
 # halve the context and stand ngram-mod down, which nobody measured.
 _AUTO_DFLASH_UNIFIED_MIN_FREE_BYTES = 32 << 30
@@ -22959,9 +22966,11 @@ class LlamaCppBackend:
         extra_args: Optional[list[str]] = None,
         fitter_places: bool = True,
         n_threads: Optional[int] = None,
+        plan: Optional[Mapping[str, Any]] = None,
     ) -> bool:
         """Whether Auto takes the DFlash sidecar: it fits beside the target, or (``fitter_places``: --fit
-        chooses the layers, not the user) the target spills from one small CUDA card anyway."""
+        chooses the layers, not the user) the target spills from one small CUDA card anyway.
+        ``plan``: the launch's context settings; the plan would drop a drafter that does not fit beside them."""
         if _auto_dflash_mode() != "spill" or not model_path:
             return False
         try:
@@ -23018,6 +23027,28 @@ class LlamaCppBackend:
                 device * _AUTO_DFLASH_SPILL_MARGIN + _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES
                 <= free_bytes
             ) and (kind != "unified" or free_bytes >= _AUTO_DFLASH_UNIFIED_MIN_FREE_BYTES)
+            # Not on Metal: nobody compared that plan with this question.
+            # Nor where the user places the layers: that launch keeps the drafter whatever the context.
+            if (
+                resident
+                and plan is not None
+                and fitter_places
+                and len(free) == 1
+                and kind != "metal"
+            ):
+                try:
+                    resident = self._dflash_fits_beside_ctx(
+                        model_path,
+                        kind = kind,
+                        binary = binary,
+                        device_free_mib = free[0],
+                        weights = target - _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES,
+                        mmproj_bytes = max(0, device - target),
+                        extra_args = extra_args,
+                        **plan,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Auto DFlash context check failed, fetching: %s", exc)
             spill_free, host_mib = free_bytes, self._available_system_memory_mib() or 0
             if loaded:
                 # A spilled server's plan fills the card, so free + plan counts the margin twice: a reload
@@ -23066,6 +23097,103 @@ class LlamaCppBackend:
         except Exception as exc:  # noqa: BLE001
             logger.debug("Auto DFlash residency prediction failed: %s", exc)
             return False
+
+    def _dflash_fits_beside_ctx(
+        self,
+        model_path: str,
+        *,
+        kind: str,
+        binary: Optional[str],
+        device_free_mib: tuple[int, int],
+        weights: int,
+        mmproj_bytes: int,
+        extra_args: Optional[list[str]],
+        n_ctx: int,
+        n_parallel: int,
+        cache_type_kv: Optional[str],
+        ctx_checkpoints: Optional[int],
+        n_batch: Optional[int],
+        n_ubatch: Optional[int],
+    ) -> bool:
+        """Whether the plan of this launch would keep the DFlash sidecar, asked before Auto downloads it. The plan drops
+        the drafter where it costs too much context: any on a shared NVIDIA pool, elsewhere below
+        ``_FAST_MTP_MIN_CTX`` or a context the user typed. True where the header does not say."""
+        header = type(self)()
+        header._read_gguf_metadata(model_path)
+        native = int(header._context_length or 0)
+        if native <= 0 or not header._can_estimate_kv():
+            return True
+        idx, free = device_free_mib
+        totals = {
+            i: total for i, _free, total in self._get_gpu_memory(binary, for_llama_server = True)
+        }
+        budget = _vram_usable_mib(
+            free,
+            totals.get(idx, 0),
+            _active_vram_fraction(),
+            sysmem_fallback = kind != "unified" and self._sysmem_fallback_risk(binary),
+        )
+        shared = kind in ("unified", "apu") or totals.get(idx, 0) <= 0
+        typed = resolve_requested_ctx(extra_args, n_ctx)
+        ctx = typed or (native if kind == "unified" else min(native, _FAST_MTP_MIN_CTX))
+        swa_full = _swa_full_from_args_or_env(extra_args)
+        cache_type_kv = _extra_args_main_cache_type_for_budget(extra_args) or cache_type_kv
+        if (cache_type_kv or "").strip().lower() not in _VALID_CACHE_TYPES:
+            cache_type_kv = _env_main_cache_type_for_budget()
+        drafter_mib, slot_mib = _AUTO_DFLASH_FETCH_DRAFTER_MIB
+
+        def need_mib(slots: int, drafter: bool, mmproj: int) -> float:
+            ubatch = _extra_args_n_ubatch(
+                extra_args, n_ctx = ctx, n_batch = _emitted_n_batch(n_batch, slots), n_ubatch = n_ubatch
+            )
+            kv = dict(n_parallel = slots, n_ubatch = ubatch, swa_full = swa_full)
+            checkpoints = 0
+            if shared:  # snapshots are host RAM, which only a shared pool pays for
+                checkpoints = effective_ctx_checkpoints_for_caps(
+                    self.probe_server_capabilities(binary) or {},
+                    extra_args,
+                    ctx_checkpoints,
+                    per_checkpoint_bytes = header._ctx_checkpoint_bytes(
+                        cache_type_kv, swa_full = swa_full
+                    ),
+                    n_parallel = slots,
+                    total_host_bytes = ((self._host_memory_capacity_mib() or 0) * 1024 * 1024)
+                    or None,
+                )
+            return (
+                weights
+                + int(mmproj * self._MMPROJ_VRAM_SAFETY)
+                + self._CUDA_CONTEXT_RESERVE_BYTES
+                + header._estimate_compute_buffer_bytes(n_ubatch = ubatch, n_parallel = slots)
+                + header._compute_buffer_ctx_bytes(ctx, ubatch, cache_type_kv, n_parallel = slots)
+                + header._estimate_kv_cache_bytes(
+                    ctx, cache_type_kv, ctx_checkpoints = checkpoints, **kv
+                )
+            ) / (1024 * 1024) + (drafter_mib + slot_mib * slots if drafter else 0)
+
+        # On a card of its own the plan gives up slots and moves the projector to the CPU before the drafter.
+        slots = max(1, int(n_parallel or 1)) if shared else 1
+        mmproj = mmproj_bytes if shared else 0
+        if _resolved_mmproj_offload(extra_args, os.environ) is False:
+            mmproj = 0
+        beside = need_mib(slots, True, mmproj)
+        # Near the edge a file that is not used beats a drafter that is missed.
+        slack, alone_slack = (
+            _AUTO_DFLASH_FETCH_SHARED_SLACK_MIB if shared else (_AUTO_DFLASH_FETCH_SLACK_MIB, 0)
+        )
+        keeps = beside <= budget + slack
+        if not keeps and typed > 0:
+            # A typed context the target alone overflows goes to --fit, which keeps the drafter.
+            keeps = need_mib(slots, False, mmproj) > budget - alone_slack
+        if not keeps:
+            logger.info(
+                "Auto DFlash: not fetching the sidecar, the plan would drop it: %.1f GB needed at context %d, "
+                "%.1f GB usable.",
+                beside / 1024,
+                ctx,
+                budget / 1024,
+            )
+        return keeps
 
     def _mmproj_vram_tight(
         self,
@@ -42378,6 +42506,14 @@ class LlamaCppBackend:
                                 and not _placement_is_fitter_proof(extra_args, env = os.environ)
                                 and not _user_fit_disabled(extra_args),
                                 n_threads = n_threads,
+                                plan = dict(
+                                    n_ctx = n_ctx,
+                                    n_parallel = n_parallel,
+                                    cache_type_kv = cache_type_kv,
+                                    ctx_checkpoints = ctx_checkpoints,
+                                    n_batch = n_batch,
+                                    n_ubatch = n_ubatch,
+                                ),
                             )
                         )
                     )
