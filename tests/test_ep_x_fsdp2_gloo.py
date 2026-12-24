@@ -27,6 +27,7 @@ from unsloth import FastModel
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(root)), unsloth.__file__
 import torch
 import torch.distributed as dist
+import transformers
 import trl
 from datasets import Dataset
 from transformers import AutoTokenizer, TrainerCallback
@@ -38,7 +39,11 @@ model, tok = FastModel.from_pretrained(
 )
 model = FastModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0, random_state = 0, use_gradient_checkpointing = False,
-    target_modules = ["q_proj", "v_proj"], target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+    **(
+        dict(target_modules = ["q_proj", "v_proj"], target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"])
+        if int(transformers.__version__.split(".")[0]) >= 5  # fused expert stacks; one module per expert before
+        else dict(target_modules = ["q_proj", "v_proj", "gate_proj", "up_proj", "down_proj"])
+    ),
 )
 kinds, seen = {}, {}
 
@@ -211,8 +216,8 @@ def both(work):
 def test_matches_one_process(work, one, both):
     assert both["kinds"] == {"experts": ["Parameter/own"], "rest": ["DTensor"]}
     # The experts are split, the rest keeps its full (DTensor) shape.
-    halves = [n for n in both["shapes"] if both["shapes"][n] != one["shapes"][n]]
-    assert halves and all(".experts." in n for n in halves)
+    split = [n for n in one["shapes"] if both["shapes"].get(n) != one["shapes"][n]]
+    assert split and all(".experts." in n for n in split)
     assert both["loss"] == pytest.approx(one["loss"], abs = 2e-4)
     assert both["norm"] == pytest.approx(one["norm"], rel = 1e-3)
     _same_adapter(work, "one2", "both")

@@ -5665,8 +5665,11 @@ def _marks_32(groups):
 def _dropped_empty_group(saved, live):
     # AdamW4bit's embedding_bits = 32 drops the Trainer's empty groups even when no embedding trains (LoRA), and so
     # does a run that splits its groups by tensor kind (expert parallel with FSDP2, saved by parameter name).
-    return any(not g["params"] for g in live) and (
-        len(saved) < len(live) or all(g.get("params") for g in saved)
+    if all(g["params"] for g in live):
+        return False
+    named = all(isinstance(g.get("params"), (list, tuple)) for g in saved)
+    return len(saved) < len(live) or (
+        named and (len(saved) > len(live) or all(g["params"] for g in saved))
     )
 
 
