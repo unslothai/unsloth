@@ -16168,7 +16168,7 @@ def _hip_prompt_kernels_f16_kv(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return _hip_prompt_kernels_resident(cmd, env) and _cpu_fa_f16_kv_on(cmd, env)
 
 
-# Measured on gfx1151 (UD-Q4_K_XL, 4 slots) at exact sizes only; GLM-4.7-Flash gained nothing, so it is not listed.
+# Measured on gfx1151 (UD-Q4_K_XL, 4 slots); GLM-4.7-Flash gained nothing, so it is not listed.
 _HIP_PROMPT_GFX11_MOE = {
     "qwen35moe": (
         (2048, 256),
