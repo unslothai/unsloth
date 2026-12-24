@@ -5119,6 +5119,61 @@ def test_mcp_images_reach_a_vision_model_through_the_sink(monkeypatch):
     assert second_turn[-1]["content"][0] == {"type": "image"}
 
 
+def test_pictures_a_one_picture_model_does_not_see_are_named_and_can_be_opened_again(tmp_path):
+    import json
+
+    from PIL import Image
+
+    from core.inference.view_image import view_image
+
+    for name, colour in (("b.png", "red"), ("a.png", "green"), ("c.png", "blue")):
+        Image.new("RGB", (16, 16), colour).save(tmp_path / name)
+    call = '<tool_call>{"name": "view_image", "arguments": {"path": "%s"}}</tool_call>'
+    turns = [
+        call % "b.png" + call % "a.png" + call % "c.png",
+        call % "b.png" + call % "a.png",
+        call % "b.png",
+        "b.png is red.",
+    ]
+    seen: list[list] = []
+
+    def single_turn(conversation, *, active_tools = None):
+        seen.append([dict(message) for message in conversation])
+        yield turns[len(seen) - 1]
+
+    sink: list = []
+    opened: list = []
+
+    def execute(name, args, **kwargs):
+        opened.append(args["path"])
+        return view_image(args["path"], str(tmp_path))
+
+    list(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "compare the three"}],
+            tools = [{"type": "function", "function": {"name": "view_image"}}],
+            execute_tool = execute,
+            max_tool_iterations = 5,
+            images_sink = sink,
+        )
+    )
+
+    results = [message["content"] for message in seen[1] if message["role"] == "tool"]
+    assert results[0].startswith("b.png is not shown") and results[1].startswith(
+        "a.png is not shown"
+    )
+    assert results[2] == "Opened c.png."
+    assert seen[1][-1]["content"][0]["text"] == "\nImage file c.png:\n"
+    assert "(1 of 3)" in seen[1][-1]["content"][-1]["text"]
+    assert opened == ["b.png", "a.png", "c.png", "b.png", "a.png", "b.png"] and len(sink) == 3
+    assert [turn[-1]["content"][0]["text"] for turn in seen[2:]] == [
+        "\nImage file a.png:\n",
+        "\nImage file b.png:\n",
+    ]
+    assert "__MCP_IMAGES__" not in json.dumps(seen[3])
+
+
 def test_mcp_images_are_left_out_without_a_sink(monkeypatch):
     import json
 

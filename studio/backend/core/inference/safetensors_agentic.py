@@ -62,7 +62,8 @@ from core.inference.mcp_images import (
     DETACHED_IMAGE_TURN_TEXT as MCP_DETACHED_IMAGE_TURN_TEXT,
     IMAGE_TURN_TEXT as MCP_IMAGE_TURN_TEXT,
     append_placeholder_turn,
-    png_payloads_per_result,
+    newest_picture,
+    picture_not_shown_text,
     trim_image_turns,
 )
 from core.inference.tool_facts import STEPWISE, repeatable
@@ -1574,6 +1575,7 @@ def run_safetensors_tool_loop(
         deferred_noop_msgs: list = []
         # Per result; see append_image_turn's per_result note.
         batch_mcp_images: list = []
+        batch_image_calls: list = []
         # Where this batch's results start, for the image turn\'s wording.
         batch_conversation_start = len(conversation)
         _started_reads: dict = {}
@@ -1981,6 +1983,7 @@ def run_safetensors_tool_loop(
             _completion_images = completion.mcp_images() if images_sink is not None else []
             if _completion_images:
                 batch_mcp_images.append(_completion_images)
+                batch_image_calls.append((len(conversation) - 1, decision))
 
         # The turn that ends the loop offers no tools again, so do not ask for a retry there.
         over_cap_final = bool(over_cap) and (
@@ -2005,8 +2008,17 @@ def run_safetensors_tool_loop(
         append_deferred_nudges(conversation, deferred_noop_msgs)
         if batch_mcp_images and images_sink is not None:
             # Sink only for image-reading models: pixels ride beside the prompt, which carries markers only.
-            encoded = png_payloads_per_result(batch_mcp_images)
+            encoded, label, shown = newest_picture(batch_mcp_images)
             if encoded:
+                for number, (at, decision) in enumerate(batch_image_calls):
+                    if number != shown and decision.tool_name == "view_image":
+                        conversation[at] = {
+                            **conversation[at],
+                            "content": picture_not_shown_text(batch_mcp_images[number][0]),
+                        }
+                        tool_controller.picture_not_shown(
+                            decision, batch_image_calls[shown][1].tool_name
+                        )
                 images_sink.extend(encoded)
                 # Merged into the deferred nudge: two user turns in a row break strict VLM templates.
                 _batch_results = sum(
@@ -2021,6 +2033,7 @@ def run_safetensors_tool_loop(
                     lead = MCP_DETACHED_IMAGE_TURN_TEXT
                     if _batch_results != 1
                     else MCP_IMAGE_TURN_TEXT,
+                    label = label,
                 )
                 # Rebased: this trim deletes entries before the attachment, and a reused old index would protect the wrong payload and delete the attachment.
                 caller_images = trim_image_turns(conversation, images_sink, keep = caller_images)

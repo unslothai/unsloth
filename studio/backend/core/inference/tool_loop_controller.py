@@ -1480,6 +1480,7 @@ class ToolLoopController:
         # This batch's rerun grant (key -> call id), and the keys whose one rerun has run.
         self._rerun_grant: dict[str, str] = {}
         self._reran: set[str] = set()
+        self._shown_later: set[str] = set()
         # Duplicate note text -> (keys it was sent for, its wording once a result is dropped).
         self._duplicate_notes: dict[str, tuple[set[str], str]] = {}
         # `_workspace_novel_at[key]` is the distinct-call count when `key` last ran.
@@ -1868,6 +1869,14 @@ class ToolLoopController:
             if decision.tool_name == ASK_USER_TOOL_NAME:
                 self._asked_user = True
         return completion
+
+    def picture_not_shown(self, decision: ToolCallDecision, shown_tool: str) -> None:
+        """Lets the call run again; only once if another tool's picture, which can repeat, took its place."""
+        if shown_tool != "view_image":
+            if decision.key in self._shown_later:
+                return
+            self._shown_later.add(decision.key)
+        self._successful_keys.discard(decision.key)
 
     def _remember_mcp_tools(self, names) -> None:
         if not names:
