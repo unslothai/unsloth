@@ -7735,6 +7735,8 @@ def _video_offload_vram_floor_mib(
 _VIDEO_SIDECAR_ENCODER_FAMILIES = frozenset({"ltx-2.5"})
 # "0" keeps LTX-2.5 on one card under a multi-GPU selection.
 LTX25_MULTI_GPU_ENV = "UNSLOTH_LTX25_MULTI_GPU"
+# "0" keeps LTX-2.5's text encoder beside the denoiser when a second card is free.
+LTX25_TE_OWN_CARD_ENV = "UNSLOTH_LTX25_TE_OWN_CARD"
 
 
 def _video_sidecar_multigpu(fam: Any) -> bool:
@@ -7753,6 +7755,33 @@ def _video_sidecar_worker_card(fam: Any, plan: Any) -> Optional[int]:
     if secondary is None or not _video_sidecar_multigpu(fam):
         return None
     return int(secondary)
+
+
+def _video_spare_worker_card(fam: Any, pipe: Any, plan: Any) -> Optional[int]:
+    """The card the encoder worker may hold between prompts: of the primary's model, and one no part of the placed
+    pipeline uses. Asked last, after every split was refused, so the encoder never takes a card a split could use."""
+    if not _video_sidecar_multigpu(fam):
+        return None
+    if (os.environ.get(LTX25_TE_OWN_CARD_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return None
+    from .diffusion_multigpu import (
+        best_secondary,
+        current_selection,
+        placement_decision,
+        same_model_secondaries,
+    )
+    from .video_ltx25 import encoder_resident_for_plan
+
+    try:
+        decision = placement_decision(pipe)
+        if encoder_resident_for_plan(plan) or getattr(decision, "chosen", None) != "offload":
+            return None
+        selection = current_selection()
+        cards = same_model_secondaries(selection)
+        return best_secondary(dataclasses.replace(selection, secondaries = cards)) if cards else None
+    except Exception as exc:  # noqa: BLE001 - the encoder then stays beside the denoiser
+        logger.warning("video.ltx25_te: no own card for the text encoder: %s", exc)
+        return None
 
 
 def _video_single_card_for_sidecar(
@@ -8242,6 +8271,8 @@ def _ltx25_denoise_price_mib(
 VIDEO_WAN_TI2V_DENOISE_PRICE_ENV = "UNSLOTH_VIDEO_WAN_TI2V_DENOISE_PRICE"
 # Measured on a T4 at 1280x704x121 (27,280 tokens), above the floor: one branch per call 2,859 MiB, a paired CFG step 5,456 MiB.
 _WAN_TI2V_BRANCH_KIB_PER_TOKEN = 98.0
+# Of those, the timestep table and embedding (7 x 3072 numbers a token), gone with video_wan_time_rows.
+_WAN_TI2V_TIMESTEP_KIB_PER_TOKEN = 42.0
 _WAN_TI2V_FIXED_MIB = 256
 _WAN_TI2V_PRICE_MARGIN = 1.15
 
@@ -8267,11 +8298,15 @@ def wan_ti2v_denoise_mib(
     tokens: int,
     branches: str = "plain",
     compute_bytes: int = 2,
+    frame_rows: bool = False,
 ) -> int:
     import math
 
     held = 1 if branches == "plain" else 2
-    per_branch = _WAN_TI2V_BRANCH_KIB_PER_TOKEN * int(tokens) / 1024.0
+    per_token = _WAN_TI2V_BRANCH_KIB_PER_TOKEN
+    if frame_rows:
+        per_token -= _WAN_TI2V_TIMESTEP_KIB_PER_TOKEN
+    per_branch = per_token * int(tokens) / 1024.0
     widen = max(1.0, int(compute_bytes or 2) / 2.0)
     return int(math.ceil(held * per_branch * widen * _WAN_TI2V_PRICE_MARGIN)) + _WAN_TI2V_FIXED_MIB
 
@@ -8316,10 +8351,11 @@ def _wan_ti2v_request_plan(
             if armed
             else "plain"
         )
-        plain_mib = wan_ti2v_denoise_mib(tokens = tokens, compute_bytes = compute_bytes)
-        guided_mib = wan_ti2v_denoise_mib(
-            tokens = tokens, branches = guided, compute_bytes = compute_bytes
-        )
+        from .video_wan_time_rows import holds_frame_rows
+
+        price = dict(tokens = tokens, compute_bytes = compute_bytes, frame_rows = holds_frame_rows(pipe))
+        plain_mib = wan_ti2v_denoise_mib(**price)
+        guided_mib = wan_ti2v_denoise_mib(branches = guided, **price)
         # Not the recorded peak: a plain render's one-branch peak under this key would wave the next pair through.
         plain_cfg = guided != "plain" and int(floor_mib) + guided_mib > int(available_mib)
         return {
@@ -16106,6 +16142,9 @@ class VideoBackend:
                 logger = logger,
             ).get("wan_fused")
         )
+        from .video_wan_time_rows import install_for_pipe as install_wan_time_rows
+
+        wan_frame_rows = install_wan_time_rows(pipe, logger)
         # "off"/"fbcache" pinned; unset/"auto" only on max, by FBCACHE_MIN_STEPS. Run per expert.
         cache_request = normalize_transformer_cache(transformer_cache)
         cache_auto = transformer_cache is None or cache_request == TC_AUTO
@@ -16321,6 +16360,9 @@ class VideoBackend:
                     speed_optims += ("gguf_fp16",)
                 if wan_fused_engaged:
                     speed_optims += ("wan_fused_adaln",)
+                if wan_frame_rows:
+                    # Also keys the recorded request peaks: those with one row per token are up to 2 GiB higher.
+                    speed_optims += ("wan_frame_rows",)
                 if lowram_target is not None:
                     # Status shows the route runs eager (no compile on the per-layer cast hooks).
                     speed_optims += ("ltx25_lowram_eager",)
@@ -16457,6 +16499,8 @@ class VideoBackend:
                         del pipe
                         clear_gpu_cache()
                         raise RuntimeError(shortfall)
+            if getattr(pipe, "_unsloth_ltx25_encoder", None) is not None:
+                pipe._unsloth_ltx25_encoder.own_card = _video_spare_worker_card(fam, pipe, plan)
             # apply_memory_plan covers every DiT; a second pass would duplicate-hook.
             if not vae_tiling:
                 try:
@@ -20351,6 +20395,18 @@ class VideoBackend:
                     continuation = _resolved_inputs.continuation
                     shift = _resolved_inputs.flow_shift
                     audio_shift = _resolved_inputs.audio_flow_shift
+                from .video_ltx2_frame_rows import (
+                    frame_rows,
+                    frame_rows_apply,
+                    frame_rows_enabled,
+                )
+
+                ltx2_rows = (
+                    first_pil is not None
+                    and fam.name in ("ltx-2", "ltx-2.5")
+                    and frame_rows_enabled()
+                    and frame_rows_apply(getattr(state.pipe, "transformer", None))
+                )
                 frames = snap_num_frames(fam, num_frames or fam.default_num_frames)
                 validate_video_fps(fam, fps)
                 out_fps = (
@@ -20661,7 +20717,8 @@ class VideoBackend:
                         text_encoder_quant = getattr(state, "text_encoder_quant", None),
                         fps = out_fps if getattr(fam, "has_audio", False) else None,
                         conditioning = conditioning,
-                        first_frame = first_pil is not None,
+                        # "rows": the peaks recorded with one row per token are up to 2 GiB higher
+                        first_frame = "rows" if ltx2_rows else first_pil is not None,
                         last_frame = last_pil is not None,
                         references = len(references or ()),
                         cfg = bool(getattr(fam, "supports_cfg", True))
@@ -20955,6 +21012,8 @@ class VideoBackend:
                     if bg_eager:
                         # LTX-2 i2v passes a per-token timestep (t2v: per sample), so it must not seed the compile.
                         i2v_swap.enter_context(bg_compile.no_record())
+                if ltx2_rows:
+                    i2v_swap.enter_context(frame_rows(getattr(state.pipe, "transformer", None)))
                 if fam.name in COSMOS3_FAMILIES:
                     from .video_cosmos3 import seam_safe_tile_strides
                     from .video_i2v import offload_vae_after_encode
