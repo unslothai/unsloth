@@ -3937,7 +3937,9 @@ def _outer_layers_pattern(
 ):
     """layers_pattern for a list of targets. PEFT < 0.20 reads the last number in a name as the layer, which in
     "layers.31.mlp.experts.0.up_proj" is the expert, so name the outer stacks ("layers") for it."""
-    if layers_to_transform is None or layers_pattern:
+    if (
+        not layers_to_transform or layers_pattern
+    ):  # [] is no filter, and PEFT < 0.20 rejects a pattern with it
         return layers_pattern
     from peft import LoraConfig
     from peft.tuners.tuners_utils import check_target_module_exists

@@ -143,9 +143,13 @@ def _tiny_llama_with_experts():
     return model
 
 
-_EXPERT_LAYER_1 = {"model.layers.1.self_attn.q_proj", "model.layers.1.mlp.up_proj"} | {
-    f"model.layers.1.mlp.experts.{i}.up_proj" for i in range(3)
-}
+def _expert_layers(layers):
+    return {
+        f"model.layers.{layer}.{name}"
+        for layer in layers
+        for name in ["self_attn.q_proj", "mlp.up_proj"]
+        + [f"mlp.experts.{i}.up_proj" for i in range(3)]
+    }
 
 
 def _wrapped_names(wrapped):
@@ -157,8 +161,15 @@ def _wrapped_names(wrapped):
 
 
 @pytest.mark.parametrize("path", ["llama", "vision"])
-@pytest.mark.parametrize("request_", [{"layers_to_transform": [1]}, {"finetune_last_n_layers": 1}])
-def test_layer_filter_is_not_read_as_the_expert_index(monkeypatch, path, request_):
+@pytest.mark.parametrize(
+    "request_, layers",
+    [
+        ({"layers_to_transform": [1]}, [1]),
+        ({"finetune_last_n_layers": 1}, [1]),
+        ({"layers_to_transform": []}, [0, 1]),
+    ],
+)
+def test_layer_filter_is_not_read_as_the_expert_index(monkeypatch, path, request_, layers):
     """PEFT < 0.20 trained expert 1 of every layer instead of layer 1."""
     import unsloth.models.vision as vision_module
 
@@ -181,7 +192,7 @@ def test_layer_filter_is_not_read_as_the_expert_index(monkeypatch, path, request
             **request_,
         )
     wrapped = get_peft_model(_tiny_llama_with_experts(), info.value.args[0])
-    assert _wrapped_names(wrapped) == _EXPERT_LAYER_1
+    assert _wrapped_names(wrapped) == _expert_layers(layers)
 
 
 @pytest.mark.parametrize("stored_pattern", [None, ["layers"]])
