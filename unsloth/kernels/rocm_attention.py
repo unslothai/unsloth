@@ -20,7 +20,7 @@ __all__ = ["rocm_tiled_attention", "ROCM_TILED_STATS"]
 
 ROCM_TILED_STATS = {"calls": 0, "fallback": 0}
 _ENV = "UNSLOTH_ROCM_TILED_ATTENTION"
-_ARCHS = ("gfx1151",)
+_ARCHS = ("gfx1151", "gfx1201")
 _RDNA = ("gfx103", "gfx110", "gfx115", "gfx120")
 _HEAD_DIMS = (64, 128)
 _MIN_LENGTH = 32
