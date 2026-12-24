@@ -13,6 +13,7 @@ const {
   connectedChoiceValues,
   connectedConditioning,
   connectedModelId,
+  connectionForRestore,
   connectionOptionsField,
   findConnectedModel,
   lostComputer,
@@ -44,6 +45,16 @@ const nano: ConnectedImageModel = { ...gpt, provider_id: "p2", id: "gemini-nano-
 test("a picker id finds its model on its own connection only", () => {
   assert.equal(findConnectedModel([gpt, nano], connectedModelId(nano)), nano);
   assert.equal(findConnectedModel([gpt], connectedModelId({ ...gpt, provider_id: "other" })), null);
+});
+
+test("a restored picture never moves to another account's connection", () => {
+  const second = { ...gpt, provider_id: "p9" };
+  const both = [gpt, second];
+  assert.equal(connectionForRestore(both, { model: gpt.id, provider_id: "p9" }, connectedModelId(gpt)), second);
+  assert.equal(connectionForRestore([gpt], { model: gpt.id, provider_id: "p9" }, null), null);
+  assert.equal(connectionForRestore(both, { model: gpt.id }, connectedModelId(second)), second);
+  assert.equal(connectionForRestore(both, { model: gpt.id }, null), null);
+  assert.equal(connectionForRestore([gpt], { model: gpt.id }, null), gpt);
 });
 
 test("only settings changed from the model's defaults are sent, and unknown values fall back", () => {

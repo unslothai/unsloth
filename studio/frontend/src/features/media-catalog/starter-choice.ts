@@ -108,30 +108,29 @@ function ggufPick(
   const torchFree = host.hostClass === "torch-free" ? file?.torchFreeCompanionBytes : undefined;
   const companions = torchFree ?? file?.companionBytes ?? 0;
   if (fitOf(companions) === "oom") return null;
+  // One memory pool holds the model and its companions together; with a card they load in turn.
+  const pooled = host.isMac || Boolean(hostPooledMemory) || gpuGb <= 0;
   const sized = (variants: readonly StarterVariant[]) =>
     variants.map((v) => ({
       quant: v.quant,
       filename: v.filename,
       size_bytes: v.sizeBytes,
-      footprint: v.sizeBytes + companions,
+      download_size_bytes: pooled ? v.sizeBytes + companions : undefined,
     }));
+  const needOf = (v: { size_bytes: number }) => v.size_bytes + (pooled ? companions : 0);
   const local = sized(onDisk)
-    .filter((v) => fitOf(v.size_bytes) !== "oom")
+    .filter((v) => fitOf(needOf(v)) !== "oom")
     .sort((a, b) => b.size_bytes - a.size_bytes)[0];
   const listed = sized(file?.variants ?? []);
   const ladder =
-    scope === "image" && (host.isMac || gpuGb <= 0)
-      ? hostImageQuantPick(
-          listed.map((v) => ({ ...v, download_size_bytes: v.footprint })),
-          fitOf,
-          repoId,
-        )
+    scope === "image" && pooled
+      ? hostImageQuantPick(listed, fitOf, repoId)
       : null;
   const pick =
     local ??
     ladder ??
     recommendedQuantForDevice(listed, fitOf, listed[0] ?? null);
-  if (!pick || fitOf(pick.size_bytes) === "oom") return null;
+  if (!pick || fitOf(needOf(pick)) === "oom") return null;
   const downloaded = local !== undefined;
   return {
     id: repoId,
@@ -145,8 +144,8 @@ function ggufPick(
       expectedBytes: pick.size_bytes,
     },
     downloaded,
-    downloadBytes: pick.footprint,
-    usesSystemMemory: fitOf(pick.size_bytes) === "partial",
+    downloadBytes: pick.size_bytes + companions,
+    usesSystemMemory: fitOf(needOf(pick)) === "partial",
   };
 }
 
