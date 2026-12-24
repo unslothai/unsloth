@@ -161,13 +161,24 @@ def test_server_path_protects_saved_project_homes_and_live_or_orphaned_roots(
     assert studio_db.get_chat_project("p1")["workingFolder"] is None
 
 
-def test_a_ds_store_beside_the_kept_folder_records_does_not_block_a_new_home(saved_project_home):
+@pytest.mark.parametrize(
+    "name, data",
+    [
+        (".DS_Store", b"\x00\x00\x00\x01Bud1\x80"),
+        ("._project-0", b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X\xb0"),
+        ("Thumbs.db", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+        ("desktop.ini", "[.ShellClassInfo]\r\n".encode("utf-16")),
+    ],
+)
+def test_a_foreign_file_beside_the_kept_folder_records_does_not_block_a_new_home(
+    saved_project_home, name, data
+):
     from core.inference import tools
 
     kept = saved_project_home / "kept"
     kept.mkdir()
     tools.record_orphaned_project("kept", str(kept))
-    (Path(tools._orphan_records_dir()) / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1\x80")
+    (Path(tools._orphan_records_dir()) / name).write_bytes(data)
     home = saved_project_home.parent / "new-projects"
     home.mkdir()
 
