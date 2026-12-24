@@ -9678,6 +9678,9 @@ def _tp_resume_payload(self, checkpoint):
     cached = self.__dict__.get("_unsloth_tp_resume")
     if cached is not None and cached[0] == checkpoint:
         return cached[1]
+    from ..optimizers.adafactor_sharded import refuse_adafactor_on_another_layout
+
+    refuse_adafactor_on_another_layout(self, checkpoint)
     rank = dist.get_rank() if dist.is_initialized() else 0
     path = _ckpt_path(checkpoint, rank)
     payload, error = None, None

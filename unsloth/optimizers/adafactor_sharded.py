@@ -10,14 +10,20 @@ the row and column means of its own rows and columns; for DTensor weights they a
 them like any other state."""
 
 import functools
+import glob
 import math
+import os
 import sys
 
 import torch
 
 from .shard_axes import ShardAxes, join_missing_grads, shard_axes
 
-__all__ = ["install_sharded_adafactor", "is_sharded_adafactor"]
+__all__ = [
+    "install_sharded_adafactor",
+    "is_sharded_adafactor",
+    "refuse_adafactor_on_another_layout",
+]
 
 _FLAG = "_unsloth_sharded_step"
 
@@ -247,3 +253,81 @@ def is_sharded_adafactor(optimizer_or_cls):
     """transformers' Adafactor (the class optim = "adafactor" builds), which this module steps on cut weights."""
     cls = optimizer_or_cls if isinstance(optimizer_or_cls, type) else type(optimizer_or_cls)
     return cls.__name__ == "Adafactor" and cls.__module__.startswith("transformers.")
+
+
+def _parallel(sizes, fsdp2 = False):
+    named = [f"{k}={v}" for k, v in sizes if v > 1] + (["fsdp=1"] if fsdp2 else [])
+    return 'UNSLOTH_PARALLEL="' + ",".join(named) + '"'
+
+
+def _tp_words(layout):
+    sizes = [(k, layout.get(k, 1)) for k in ("dp", "pp", "cp", "tp")]
+    return _parallel(sizes, layout.get("dp_kind") == "fsdp2")
+
+
+def _ep_words(layout):
+    world, ep = layout["world"], layout["ep"]
+    return _parallel([("dp", world if world > ep else 1), ("ep", ep)])
+
+
+_WHOLE = "one GPU or DDP"
+
+
+def _saved_layout(checkpoint):
+    """(kind, words) of the layout an Adafactor checkpoint was written on, from the files each layout leaves."""
+    from ..models.tp_native import _load_payload_mapped
+
+    for kind, words in (("tp", _tp_words), ("ep", _ep_words)):
+        files = sorted(glob.glob(os.path.join(checkpoint, f"unsloth_{kind}", "rank*.pt")))
+        if files:
+            return kind, words(_load_payload_mapped(files[0])["layout"])
+    from ..models.fsdp2_native import _OPTIMIZER_DCP_DIR
+    from ..models.portable_resume import _is_named
+
+    path = os.path.join(checkpoint, "optimizer.pt")
+    if os.path.isdir(os.path.join(checkpoint, _OPTIMIZER_DCP_DIR)) or (
+        os.path.isfile(path) and _is_named(_load_payload_mapped(path))
+    ):
+        ranks = len(glob.glob(os.path.join(checkpoint, "rng_state_*.pth")))
+        return "fsdp2", _parallel([("dp", ranks)], True)
+    return "whole", _WHOLE
+
+
+def _live_layout(trainer):
+    import torch.distributed as dist
+
+    from ..models import ep_native, fsdp2_native, tp_native
+
+    model = trainer.model
+    if ep_native.is_expert_parallel(model):
+        return "ep", _ep_words(ep_native._layout(model))
+    if tp_native.is_tensor_parallel(model) or tp_native._pp_size(model) > 1:
+        return "tp", _tp_words(tp_native._tp_layout(trainer))
+    if fsdp2_native.is_native_fsdp2(model):
+        return "fsdp2", _parallel([("dp", dist.get_world_size())], True)
+    return "whole", _WHOLE
+
+
+def refuse_adafactor_on_another_layout(trainer, checkpoint):
+    """Before anything of `checkpoint` loads: Adafactor's row and column means belong to the parts the weights were
+    cut into, and nothing converts them. A checkpoint of whole weights still resumes under native FSDP2, and FSDP2's
+    on another number of GPUs."""
+    if not checkpoint or not os.path.isdir(str(checkpoint)):
+        return
+    optimizer = getattr(trainer, "optimizer", None)
+    optimizer = getattr(optimizer, "optimizer", optimizer)
+    if optimizer is None:
+        optim = getattr(trainer.args, "optim", "")
+        if str(getattr(optim, "value", optim)).lower() != "adafactor":
+            return
+    elif not is_sharded_adafactor(optimizer):
+        return
+    checkpoint = str(checkpoint)
+    (saved, was), (live, now) = _saved_layout(checkpoint), _live_layout(trainer)
+    if (saved, was) == (live, now) or (live == "fsdp2" and saved in ("fsdp2", "whole")):
+        return
+    raise RuntimeError(
+        f"Unsloth: a run with optim = 'adafactor' resumes only on the layout it was saved on. {checkpoint} was saved "
+        f"on {was}, and this run is on {now}. Resume it on {was}, or start a new optimizer from its weights: load "
+        "the checkpoint with from_pretrained and call train() without resume_from_checkpoint."
+    )

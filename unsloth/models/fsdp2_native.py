@@ -7684,6 +7684,9 @@ def _install_trainer_hooks():
             or getattr(self, "is_fsdp_enabled", False)
         ):
             return original_load_optimizer(self, checkpoint, *args, **kwargs)
+        from ..optimizers.adafactor_sharded import refuse_adafactor_on_another_layout
+
+        refuse_adafactor_on_another_layout(self, checkpoint)
         local = [
             _resolve_dcp_dir(os.path.join(checkpoint, _OPTIMIZER_DCP_DIR)) is not None,
             os.path.isfile(os.path.join(checkpoint, _OPTIMIZER_NAME)),

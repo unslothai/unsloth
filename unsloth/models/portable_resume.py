@@ -825,8 +825,8 @@ def write_portable_optimizer(
     if why:
         from .tp_native import _print_rank0
         _print_rank0(
-            f"Unsloth: {output_dir} resumes only on the layout it was saved on: the optimizer state of {why} "
-            "is not written in the 1-GPU form."
+            f"Unsloth: {output_dir} resumes only on the layout it was saved on: its optimizer state is not "
+            f"written in the 1-GPU form ({why})."
         )
 
 
@@ -2084,6 +2084,9 @@ def install_portable_resume(trainer):
             or _sharded_trainer(trainer)
         ):
             return original(checkpoint, *args, **kwargs)
+        from ..optimizers.adafactor_sharded import refuse_adafactor_on_another_layout
+
+        refuse_adafactor_on_another_layout(trainer, checkpoint)
         has_opt = os.path.isfile(os.path.join(checkpoint, PORTABLE_OPTIMIZER))
         tp_dir = os.path.isdir(os.path.join(checkpoint, "unsloth_tp"))
         ep_dir = os.path.isdir(os.path.join(checkpoint, "unsloth_ep"))

@@ -2432,6 +2432,9 @@ def ep_trainer_setup(trainer):
         """ "rank" (the saved layout: per-rank state) or "portable" (another layout: the 1-GPU adapter and
         optimizer.pt resharded); collective, every rank decides alike."""
         if checkpoint not in resume_mode:
+            from ..optimizers.adafactor_sharded import refuse_adafactor_on_another_layout
+
+            refuse_adafactor_on_another_layout(trainer, checkpoint)
             payload, error = stage(checkpoint)
             if portable_resume._agree(error is None):
                 resume_mode[checkpoint] = "rank"
