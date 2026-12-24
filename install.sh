@@ -4950,10 +4950,12 @@ _amd_request_has_a_wheel_route() {
     [ "$_arwr_sel" = gfx906 ] && [ "$_arwr_count" -gt 1 ] && return 1
     _amd_gfx_has_wheel_route "$_arwr_sel" || return 1
     # Forcing ROCm onto an iGPU would take CUDA torch off the NVIDIA card for it (#12248), unless
-    # an AMD mask names it. gfx1033 computes wrong results, so no mask buys it.
+    # an AMD mask names it or the replaced install already ran ROCm torch. gfx1033 computes wrong
+    # results, so neither buys it.
+    _arwr_keep="${HIP_VISIBLE_DEVICES:-}${ROCR_VISIBLE_DEVICES:-}"
+    case "${_PREV_TORCH_VER:-}" in *rocm*) _arwr_keep=1 ;; esac
     if _amd_gfx_is_shadowing_integrated "$_arwr_sel" && _rocm_torch_explicitly_requested && \
-       { [ "$_arwr_sel" = gfx1033 ] || \
-         [ -z "${HIP_VISIBLE_DEVICES:-}${ROCR_VISIBLE_DEVICES:-}" ]; } && _nvidia_gpu_visible; then
+       { [ "$_arwr_sel" = gfx1033 ] || [ -z "$_arwr_keep" ]; } && _nvidia_gpu_visible; then
         _AMD_REFUSED_IGPU="$_arwr_sel"
         return 1
     fi

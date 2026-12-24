@@ -11444,15 +11444,18 @@ def _rocm_torch_preferred() -> bool:
 def _rocm_request_refused_for_igpu(probed: HostInfo) -> bool:
     """The torch installers keep CUDA when UNSLOTH_FORCE_ROCM_TORCH would only reach an integrated
     GPU nobody named (_forced_rocm_route_is_viable in install_python_stack.py); llama.cpp follows."""
-    return (
-        probed.is_linux
-        and probed.rocm_gfx_target in SHADOWING_INTEGRATED_GFX
-        and not any(
+    if (
+        not probed.is_linux
+        or any(
             (os.environ.get(_name) or "").strip()
             for _name in ("UNSLOTH_ROCM_GFX_ARCH", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
         )
-        and _installed_torch_is_rocm() is False
-    )
+        or _installed_torch_is_rocm() is not False
+    ):
+        return False
+    # amd-smi can see the card without naming its arch; torch reads KFD then.
+    target = probed.rocm_gfx_target or _pick_rocm_gfx_target("\n".join(_kfd_rocm_gfx_targets()))
+    return target in SHADOWING_INTEGRATED_GFX
 
 
 def _auto_host_following_rocm_torch(host: HostInfo) -> HostInfo:

@@ -499,6 +499,26 @@ def test_forced_rocm_on_a_lone_igpu_follows_the_torch_refusal(
     assert (ilp.main() == 0) is follows
 
 
+@pytest.mark.parametrize(
+    "kfd, keeps_cuda", [(["gfx1036"], True), (["gfx1036", "gfx1201"], False), ([], False)]
+)
+def test_forced_rocm_reads_kfd_when_the_probe_names_no_arch(monkeypatch, kfd, keeps_cuda):
+    for name in (
+        "HIP_VISIBLE_DEVICES",
+        "ROCR_VISIBLE_DEVICES",
+        "CUDA_VISIBLE_DEVICES",
+        "UNSLOTH_ROCM_GFX_ARCH",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("UNSLOTH_FORCE_ROCM_TORCH", "1")
+    monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: False)
+    monkeypatch.setattr(ilp, "_kfd_rocm_gfx_targets", lambda: kfd)
+    seen = ilp.dataclasses_replace(_NVIDIA_ONLY_PROFILE, has_rocm = True, rocm_gfx_target = None)
+    monkeypatch.setattr(ilp, "detect_host", lambda **_: seen)
+
+    assert _route("auto").host.has_usable_nvidia is keeps_cuda
+
+
 def test_explicit_cuda_ignores_rocm_torch(monkeypatch):
     monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: True)
     probes = _stub_amd_probe(monkeypatch, amd_present = True)

@@ -2617,6 +2617,14 @@ def test_an_update_keeps_rocm_torch_already_installed_for_the_igpu(stack, monkey
     assert "ignored" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    "previous, target", [("2.11.0+rocm7.1", "gfx1036"), ("2.11.0+cu130", ""), ("", "")]
+)
+def test_a_rerun_keeps_rocm_torch_already_installed_for_the_igpu(stack, previous, target):
+    env = f"export UNSLOTH_FORCE_ROCM_TORCH=1; _PREV_TORCH_VER='{previous}';"
+    assert _forced_target(env, _igpu_host(["gfx1036"])) == target
+
+
 def test_the_python_route_lets_the_igpu_through_when_the_mask_hides_nvidia(stack, monkeypatch):
     _mixed_host(
         stack, monkeypatch, archs = ["gfx1201", "gfx1036"], masks = {"CUDA_VISIBLE_DEVICES": "1"}
