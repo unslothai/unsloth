@@ -365,6 +365,21 @@ def test_api_system_memory_reports_the_cgroup_view(fake_cgroup, host, monkeypatc
         assert _system_memory(monkeypatch)["available_gb"] < floor_gib
 
 
+def test_api_system_reports_what_a_media_load_frees_but_never_more_than_is_used(
+    fake_cgroup, host, monkeypatch
+):
+    from core.inference import gpu_residency
+
+    fake_cgroup.membership("0::/s.scope\n")
+    _v2(fake_cgroup.root, "s.scope", limit = 32 * GIB, current = 20 * GIB)
+    for held, told in ((0, 0.0), (8, 8.0), (50, 20.0)):
+        monkeypatch.setattr(
+            gpu_residency, "outgoing_host_mib", lambda *_a, _h = held, **_k: _h * 1024
+        )
+        memory = _system_memory(monkeypatch)
+        assert (memory["available_gb"], memory["media_load_frees_gb"]) == (12.0, told)
+
+
 def test_api_system_memory_without_a_limit_is_unchanged(fake_cgroup, host, monkeypatch):
     fake_cgroup.membership("0::/\n")
     memory = _system_memory(monkeypatch)
