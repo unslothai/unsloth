@@ -192,6 +192,11 @@ def _change(
         # A new import and a new function change nothing until something uses them.
         ("from os import path", "from os import path, sep", set()),
         ("def nobody", "def fresh(x):\n    return x\n\ndef nobody", set()),
+        (
+            "def nobody(x)",
+            "def nobody(x: torch.Tensor, y = LIMIT, *, z = None) -> list[int]",
+            set(),
+        ),
     ],
 )
 def test_a_change_starts_the_tests_that_run_it(repo, old, new, tests):
@@ -319,11 +324,14 @@ def test_a_constant_of_another_module(repo, files, changed, new):
         ("", "LIMIT = 4", "LIMIT = 4\n_DONE = setup()"),
         ("", "def nobody", "@register('x')\ndef fresh(x):\n    return x\n\ndef nobody"),
         ("", "    size = 1", "    size = setup()"),
+        ("", "def nobody(x)", "def nobody(x = int('invalid'))"),
+        ("", "def save(self)", "def save(self, x = setup())"),
+        ("", "def nobody(x)", "def nobody(x: trl.Gone)"),
         ("try:\n    import q\nexcept ImportError:\n    q = 1\n", "except ImportError", "except KeyError"),
         ("if path:\n    Q = 9\nelse:\n    pass\n", "    Q = 9\nelse:\n    pass", "    pass\nelse:\n    Q = 9"),
         ("setup()\nprint(1)\n", "setup()\nprint(1)", "print(1)\nsetup()"),
     ],
-    ids = ["module", "library", "call", "decorator", "class body", "except", "else", "order"],
+    ids = ["module", "library", "call", "decorator", "class body", "default", "method default", "annotation", "except", "else", "order"],
 )  # fmt: skip
 def test_what_can_fail_or_act_where_the_module_loads(repo, extra, old, new):
     _commit(repo, {"unsloth/a.py": A + extra})

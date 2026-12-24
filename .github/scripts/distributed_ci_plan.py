@@ -61,7 +61,7 @@ FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 # Calls and decorators at module level that only make a value. Any other can do anything where the module loads.
 PURE = set(
     "abstractmethod attrgetter bool cache cached_property chain classmethod compile contextmanager copy count dataclass "
-    "defaultdict deque dict encode enumerate field float format frozenset fromkeys get getLogger getenv inference_mode int "
+    "defaultdict deque dict encode enumerate field format frozenset fromkeys get getLogger getenv inference_mode "
     "isinstance itemgetter items join keys len list local lower lru_cache max min namedtuple no_grad object overload "
     "partial property range replace set setter sorted split staticmethod str strip tuple union upper values wraps zip "
     "ContextVar Counter Lock MappingProxyType OrderedDict Path RLock TypeVar WeakKeyDictionary WeakSet "
@@ -161,6 +161,8 @@ def units(source: str, layout = None) -> dict:
             for d in x.decorator_list:
                 if not _pure_decorator(d):
                     walk(d, parts, names, name + ".")
+            for d in _signature(x, lazy) if x is not n else ():
+                walk(d, parts, names, name + ".")
         for x in (*n.keywords, *_without_docstring(n.body)):
             if not isinstance(x, (*FUNCTION, ast.ClassDef)) and not _pure(x):
                 walk(x, parts, names, name + ".")
@@ -177,6 +179,12 @@ def units(source: str, layout = None) -> dict:
             parts, names = [], set()
             if isinstance(n, FUNCTION):
                 function(n, "")
+                effects = _signature(n, lazy)
+                if effects:
+                    for d in effects:
+                        walk(d, parts, names, "")
+                    put("s:!def " + n.name, parts, names)
+                    parts, names = [], set()
                 if n.decorator_list:
                     for d in n.decorator_list:
                         walk(d, parts, names, "")
@@ -223,7 +231,14 @@ def units(source: str, layout = None) -> dict:
                     bound,
                 )
 
-    statements(_without_docstring(ast.parse(source).body))
+    body = ast.parse(source).body
+    lazy = any(
+        isinstance(n, ast.ImportFrom)
+        and n.module == "__future__"
+        and any(a.name == "annotations" for a in n.names)
+        for n in body
+    )
+    statements(_without_docstring(body))
     return out
 
 
@@ -253,6 +268,27 @@ def _pure(n) -> bool:
             root = root.value
         return isinstance(root, ast.Name) and root.id in sys.stdlib_module_names
     return isinstance(n, ast.Lambda) or all(map(_pure, ast.iter_child_nodes(n)))
+
+
+def _signature(n, lazy: bool) -> list:
+    """The defaults and annotations of a function that can fail or act where it is defined."""
+    a = n.args
+    found = [d for d in (*a.defaults, *a.kw_defaults) if d and not _pure(d)]
+    if not lazy:
+        every = (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg)
+        notes = [n.returns, *(x.annotation for x in every if x)]
+        found += [x for x in notes if x and not _pure(x) and not _of_torch(x)]
+    return found
+
+
+def _of_torch(annotation) -> bool:
+    """torch.Tensor and the like, which every supported version has."""
+    known = ("torch.Tensor", "torch.dtype", "torch.device", "torch.nn.Module", "nn.Module")
+    outer = [x for x in ast.walk(annotation) if isinstance(x, ast.Attribute)]
+    inner = {id(x.value) for x in outer}
+    return not any(isinstance(x, ast.Call) for x in ast.walk(annotation)) and all(
+        ast.unparse(x) in known for x in outer if id(x) not in inner
+    )
 
 
 def _pure_decorator(d) -> bool:
