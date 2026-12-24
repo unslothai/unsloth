@@ -2877,6 +2877,9 @@ def _install_gguf_metadata_memo():
 
         _read_metadata._unsloth_fast_gguf = True
         reader_module._read_metadata = _read_metadata
+    if reader_module is not None:
+        from .gguf_fast_read import install_parallel_gguf_reads
+        install_parallel_gguf_reads(reader_module)
     _GGUF_METADATA_HOOKED.append(original)
 
 
@@ -5422,6 +5425,33 @@ def _gguf_param_names(header, config):
     return {
         info.name: rename_source_key(info.name, renamings, converters)[0] for info in header.tensors
     }
+
+
+def _gguf_row_order(header, config, name, rows):
+    """order[r]: the file row of GGUF tensor `name` at model row r; None if rows are kept or not a plain reorder."""
+    import copy
+
+    import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+    from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
+
+    permute = getattr(mapping_module, "PermuteRows", None)
+    mapping = None if permute is None else _arch_mapping(header, config)
+    if mapping is None:
+        return None
+    mapping = copy.deepcopy(mapping)
+    renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
+    converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
+    pattern = rename_source_key(name, renamings, converters)[1]
+    converter = next((c for c in converters if pattern in c.source_patterns), None)
+    if converter is None or len(converter.source_patterns) != 1:
+        return None
+    order = torch.arange(rows, device = "cpu")
+    for op in converter.operations:
+        if isinstance(op, permute):
+            if op.offset + op.permutation.numel() != rows:
+                return None
+            order = torch.cat([order[: op.offset], order[op.offset :][op.permutation.cpu()]])
+    return None if torch.equal(order, torch.arange(rows, device = "cpu")) else order
 
 
 def _load_holds(model, dtype):
