@@ -7054,11 +7054,11 @@ def _expert_number(pattern, key):
 
 def _buffer_skeleton(model):
     """The model rebuilt with meta parameters and real buffers (RoPE tables), as from_pretrained builds them."""
-    from accelerate import init_empty_weights
+    from ._meta_init import init_empty_weights_no_alloc
 
     dtype = next((p.dtype for p in model.parameters() if p.is_floating_point()), torch.float32)
     previous = torch.get_default_dtype()
-    with torch.random.fork_rng(devices = []), init_empty_weights(include_buffers = False):
+    with torch.random.fork_rng(devices = []), init_empty_weights_no_alloc():
         torch.set_default_dtype(dtype)
         try:
             return type(model)(copy.deepcopy(model.config))

@@ -174,6 +174,16 @@ def test_layers_swapped_before_the_layout_are_refused():
     assert caps._block_swap(model) and not caps._swapped_first(model)
 
 
+def test_tensor_parallel_refuses_layers_swapped_before_it():
+    """The shape checks reported "expects a Linear (got Linear)" for the empty placeholders."""
+    from unsloth.models import tp_native
+
+    model = Model()
+    model.model.layers._unsloth_block_swap = types.SimpleNamespace(indices = [1, 2])
+    with pytest.raises(NotImplementedError, match = "tensor parallel cannot cut .*UNSLOTH_PARALLEL"):
+        tp_native.apply_tensor_parallel(model)
+
+
 def test_expert_shards_follow_a_swapped_stack():
     """tensor parallel caches a local view of each frozen expert stack: it must read the slot the swap fetched into."""
     import tempfile
