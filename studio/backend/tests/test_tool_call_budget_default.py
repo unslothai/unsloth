@@ -183,11 +183,17 @@ def test_a_run_that_repeats_one_failing_script_ends(tmp_path):
     assert set(results) == {results[0]} and len(results) == 11
 
 
-def test_two_equal_scripts_at_once_get_two_files(tmp_path):
+@pytest.mark.parametrize("folders", [("one", "one"), ("one", "two")])
+def test_two_equal_scripts_at_once_get_two_names(tmp_path, monkeypatch, folders):
     from core.inference import tools
 
-    made = [tools._open_script("print(1)", str(tmp_path), "studio_exec_", ".py") for _ in "ab"]
-    for handle, _ in made:
+    monkeypatch.setattr(tools, "_active_scratch", set())
+    names = []
+    for folder in folders:
+        (tmp_path / folder).mkdir(exist_ok = True)
+        handle, path = tools._open_script("print(1)", str(tmp_path / folder), "studio_exec_", ".py")
         os.close(handle)
-    names = [Path(path).name for _, path in made]
-    assert len(set(names)) == 2 and all(name.startswith("studio_exec_") for name in names)
+        names.append(Path(path).name)
+    # One call ending must not unlist the script of the other, also not in another chat's folder.
+    assert tools._active_scratch == set(names) and len(set(names)) == 2
+    assert all(name.startswith("studio_exec_") for name in names)
