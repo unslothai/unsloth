@@ -539,7 +539,7 @@ function RootLayout() {
   const isChatLike = isChatRoute || isImagesRoute || isVideoRoute || isAudioRoute;
   const mobileShell = useIsMobileShell();
   const nonChatTopInset = mobileShell
-    ? "pt-14"
+    ? ""
     : "pt-[calc(var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))-var(--studio-non-chat-scroller-top,0px))] [--studio-titlebar-height:var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))]";
 
   useTrainingUnloadGuard();
@@ -782,6 +782,7 @@ function RootLayout() {
           setPinned={setPinned}
           togglePinned={togglePinned}
           data-wallpaper-workspace=""
+          data-mobile-shell={mobileShell || undefined}
           data-windows-wallpaper-page={windowsWallpaperPage || undefined}
           data-wallpaper-route={isChatRoute ? "chat" : "page"}
           data-wallpaper-media={isImagesRoute || isVideoRoute || isAudioRoute || undefined}
