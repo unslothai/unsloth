@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Block compiled and checkpointed training returns the plain model's gradients in every step, family by family.
-
-A graph that no longer fits its layer gives the right loss and wrong gradients, so only the gradients show it. Small
-random models of the real classes, float32, Dynamo with a pass-through backend. Lengths repeat (graphs are reused) and
-change (graphs are traced again), and an evaluation runs between two steps. Gemma 3n has a test of its own
-(test_block_compile_gemma3n_kv_gradients.py)."""
+"""Compiled and checkpointed blocks give the plain model's gradients. Loss alone would not show a stale graph."""
 
 import json
 import os
@@ -170,7 +165,7 @@ for kind, (options, reentrant_only) in json.loads(sys.argv[1]).items():
 
 @pytest.fixture(scope = "module")
 def results():
-    # One process for all families: the import costs more than a family, and the wrapped classes stay out of this one.
+    # The wrapped classes must stay out of this process, so the families run in a child.
     from unsloth.models import _block_compile
 
     if not _block_compile._torch_supported():

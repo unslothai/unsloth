@@ -7313,8 +7313,7 @@ def disable_block_compile(model):
 
 
 def _guard_own_dict_reads(model):
-    """Reads of an object's own `__dict__` in a compiled layer get a guard (_dynamo_dict_guards.py). The expert LoRA
-    records of unsloth_zoo are such reads: they are made before the trace, else every MoE layer compiles twice."""
+    """Expert LoRA records read their own `__dict__`: make them before the trace, else MoE layers compile twice."""
     try:
         from unsloth_zoo.temporary_patches.moe_utils import prepare_moe_lora_records
 

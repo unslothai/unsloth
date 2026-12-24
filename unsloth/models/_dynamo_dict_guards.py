@@ -1,14 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Guards for reads of an object's own `__dict__` inside a compiled layer.
-
-Dynamo puts a guard on every dict lookup except one: `obj.__dict__.get("name")` and `"name" in obj.__dict__`.
-A graph traced while the key was absent therefore still fits after the key has appeared (and the other way
-round), and the layer runs with a branch that is no longer true: right shapes, wrong gradients. Gemma 3n lost
-the gradient of its shared K/V that way in one step of five.
-
-`install()` gives these reads the guard every other dict has. A changed answer then traces a new graph."""
+"""Dynamo does not guard `obj.__dict__.get("name")` or `"name" in obj.__dict__`: a layer can run the branch of an
+earlier answer, with right shapes and wrong gradients. `install()` adds those guards."""
 
 import functools
 import os
@@ -21,8 +15,7 @@ def _enabled():
 
 
 def _guard_own_dict(tx, obj, key):
-    """Guard that `key` stays in / stays out of `obj.__dict__`. Skipped when the traced code itself has set or
-    deleted that key: the answer then comes from the trace and says nothing about the real dict."""
+    """Skipped for a key the trace itself sets or deletes: that answer says nothing about the real dict."""
     from torch._dynamo.guards import GuardBuilder, install_guard
     from torch._dynamo.source import AttrSource
 
@@ -48,7 +41,7 @@ def _install_on_dunder_dict(cls):
     @functools.wraps(original)
     def install_dict_contains_guard(self, tx, key, *args, **kwargs):
         original(self, tx, key, *args, **kwargs)
-        # The key: a list of one variable up to torch 2.15, a tracker holding the variable from 2.16 on.
+        # `key`: a one-item list up to torch 2.15, a tracker from 2.16 on.
         key = key[0] if isinstance(key, (list, tuple)) else getattr(key, "vt", key)
         obj = getattr(self.items, "item", None)
         if obj is not None and hasattr(obj, "value") and key.is_python_constant():
@@ -59,7 +52,6 @@ def _install_on_dunder_dict(cls):
 
 
 def _install_on_getattr(cls):
-    # Older torch: `obj.__dict__` stays an attribute access that answers the lookup itself.
     original = cls.call_method
 
     @functools.wraps(original)
@@ -81,7 +73,6 @@ def _install_on_getattr(cls):
 
 
 def install():
-    """Patch the installed Dynamo once. Returns whether these reads are guarded."""
     if not _enabled():
         return False
     try:
