@@ -2094,12 +2094,12 @@ function pdfPiece(item: PdfTextItem): PdfPiece {
   return { ...item, kind, hasEOL: false };
 }
 
-/** Whether `next` is drawn after `piece`, on its line and to its right, but not a table column away. */
-function drawnAfter(piece: PdfPiece, next: PdfPiece): boolean {
+/** Whether `next` is drawn after `piece`, on its line and to its right, within `reach` times the type's height. */
+function drawnAfter(piece: PdfPiece, next: PdfPiece, reach: number): boolean {
   const em = Math.max(piece.height, next.height);
   const gap = next.x - piece.x - piece.width;
   const rise = Math.abs(next.y - piece.y);
-  if (!next.forward || gap > em * 4) return false;
+  if (!next.forward || gap > em * reach) return false;
   // A vowel mark has no width: it hangs over its letter, which is drawn after it.
   return piece.width && next.width ? next.x > piece.x && rise < em * 0.7 : gap > -em && rise < em;
 }
@@ -2143,14 +2143,30 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
   const letters = all.match(RTL_TEXT)?.length ?? 0;
   if (!letters) return page;
   const rtlPage = letters * 2 > (all.match(LETTER)?.length ?? 0);
+  // Justified words can stand as far apart as the columns of a table, which rows of numbers side by side give away.
+  const drawn = page.map(pdfPiece).filter(({ str }) => str.trim());
+  const rows = drawn.filter((word, index) => {
+    const left = drawn[index - 1];
+    return left?.kind === "number" && word.kind === "number" && drawnAfter(left, word, 4) && !drawnAfter(left, word, 1);
+  });
+  const table = rows.some(({ y }) => y !== rows[0]!.y);
+  const reach = rtlPage && !table ? 4 : 0.75;
   // Runs drawn from left to right, each from its first word to its last, and between them the gaps and line ends.
   const runs: PdfPiece[][] = [];
   let last: PdfPiece | undefined;
+  let before: PdfPiece | undefined;
   let gap: PdfPiece[] = [];
   for (const item of page) {
     const piece = pdfPiece(item);
     if (item.str.trim()) {
-      const run = last && drawnAfter(last, piece) ? runs.at(-1)! : [];
+      if (!rtlPage && last) {
+        // Right-to-left text has the space before its comma as drawn, so this comma parts two items of a list.
+        if (last.kind === "other" && /[,;]\s+$/.test([last, ...gap].map(({ str }) => str).join(""))) last.kind = "ltr";
+        // Words drawn from right to left: the last one is not beside what stands past the one before it.
+        if (before && last.x + last.width < before.x + last.height * 0.1 && before.x < piece.x) last = undefined;
+      }
+      const run = last && drawnAfter(last, piece, reach) ? runs.at(-1)! : [];
+      if (!run.length) before = last;
       const mark = run.at(-1);
       if (!run.length) runs.push(gap, run);
       else if (mark?.kind !== "mark" || piece.kind === "mark") run.push(...gap);
@@ -2162,7 +2178,7 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
     } else gap.push(piece);
     if (item.hasEOL) {
       gap.push({ ...piece, str: "", hasEOL: true });
-      last = undefined;
+      last = before = undefined;
     }
   }
   runs.push(gap);

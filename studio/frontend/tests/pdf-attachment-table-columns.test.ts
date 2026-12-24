@@ -479,6 +479,42 @@ test("on a right-to-left page a mostly English line is read from the side it is 
   assert.deepEqual(lines.slice(2, 4), ["See אב here", "אבגד Visual Studio"]);
 });
 
+/** A line of words for each row, 20pt apart, in the fonts of readLine. */
+const readLines = (rows: Word[][]) =>
+  read(
+    pdf(
+      rows.flatMap((row, r) => row.map(([x, text, font]): Placed => (font ? [x, 330 - 20 * r, text, font] : [x, 330 - 20 * r, text]))),
+      "",
+      { font: [HEBREW, HELVETICA[1]!] },
+    ),
+  );
+
+test("a table of right-to-left words on a left-to-right page keeps its columns", async () => {
+  const head: Word[] = [[40, "Item", "F2"], [80, "Qty", "F2"], [116, "Total", "F2"]];
+  const row: Word[] = [[40, "BA"], [80, "3", "F2"], [102, "15.00", "F2"]];
+  const letters: Word[] = [[40, "A"], [56, "1", "F2"], [72, "B"], [88, "20", "F2"]];
+  assert.equal(await readLines([head, row, letters]), "Item Qty Total\nאב 3 15.00\nא 1 ב 20");
+});
+
+test("a table drawn from left to right on a right-to-left page keeps its headings over its numbers", async () => {
+  const rows: Word[][] = [
+    [[40, "BA"], [76, "DC"], [112, "FE"]],
+    [[40, "2021", "F2"], [76, "100", "F2"], [112, "50", "F2"]],
+    [[40, "2022", "F2"], [76, "240", "F2"], [112, "75", "F2"]],
+  ];
+  assert.equal(await readLines(rows), "אב גד הו\n2021 100 50\n2022 240 75");
+});
+
+test("a list of right-to-left words keeps the order its commas show", async () => {
+  const line: Word[] = [[40, "before", "F2"], [76, "A"], [82, ",", "F2"], [88, "B"], [94, ",", "F2"], [100, "C"], [109, "respectively", "F2"]];
+  assert.equal(await readLine(line), "before א, ב, ג respectively");
+});
+
+test("a number after right-to-left words drawn in their reading order stays after them", async () => {
+  const line: Word[] = [[40, "Conjunctive", "F2"], [122, "BA"], [110, "DC"], [137, "21", "F2"]];
+  assert.equal(await readLine(line), "Conjunctive אבגד 21");
+});
+
 test("a ruled table in a file with a NUL character outside it reads as the plain line join", async () => {
   // The row marker is a NUL, so one of the file's own would misplace the rows.
   const placed: Placed[] = [[90, 330, "QuarterlyG sales"], ...grid(RULES, FIRST)];
