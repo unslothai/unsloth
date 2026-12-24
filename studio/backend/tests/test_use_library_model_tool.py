@@ -280,7 +280,7 @@ def test_a_decision_model_is_refused_while_a_non_gguf_chat_holds_the_gpu(world, 
     monkeypatch.setattr(systemone, "_decide", decide)
     monkeypatch.setattr(systemone, "_require_enabled", lambda: None)
     monkeypatch.setattr(catalog, "resolve", lambda name: object())
-    monkeypatch.setattr(laya_runtime, "unload", lambda: seen.append("unload"))
+    monkeypatch.setattr(laya_runtime, "unload", lambda **kw: seen.append("unload"))
     args = {"model": "laya", "prompt": "an email", "questions": {"urgent": {"type": "noul"}}}
     assert _call(world, {**args, "unload_chat_model": "false"}) == tool.ERR_KEEP_NO_FIT.format(
         model = "laya", kind = "model"
@@ -971,6 +971,7 @@ def test_a_decision_model_unloads_the_chat_model_unless_told_to_keep_it(world, m
 
     async def decide(checkpoint, state, questions):
         seen.append((state, sorted(questions)))
+        laya_runtime.started_loads.get().append(7)
         return {"urgent": {"p": 0.9}, "_backend": "x"}
 
     def evict():
@@ -982,7 +983,7 @@ def test_a_decision_model_unloads_the_chat_model_unless_told_to_keep_it(world, m
     monkeypatch.setattr(systemone, "_decide", decide)
     monkeypatch.setattr(systemone, "_require_enabled", lambda: None)
     monkeypatch.setattr(catalog, "resolve", lambda name: object())
-    monkeypatch.setattr(laya_runtime, "unload", lambda: seen.append("unload"))
+    monkeypatch.setattr(laya_runtime, "unload", lambda **kw: seen.append("unload"))
     questions = {"urgent": {"type": "noul", "instructions": "Reply today?"}}
 
     kept = _call(
@@ -1854,3 +1855,144 @@ def test_a_stop_before_the_media_switch_evicts_keeps_the_chat_model(world, monke
     )
     assert result == tool.ERR_STOPPED
     assert world.chat == CHAT
+
+
+@pytest.fixture
+def decision_runtime(monkeypatch):
+    """The real decision runtime over a fake loader; ``gate`` holds a load, ``started`` lists them."""
+    from core.systemone import catalog, laya_runtime
+    from routes import systemone
+
+    state = SimpleNamespace(
+        gate = threading.Event(),
+        started = [],
+        checkpoints = {n: SimpleNamespace(name = n, layout = "laya") for n in ("laya", "other")},
+    )
+
+    def load(checkpoint, unloads):
+        state.started.append(checkpoint.name)
+        state.gate.wait(10)
+        with laya_runtime._state_lock:
+            if laya_runtime._unloads == unloads:
+                laya_runtime._agent, laya_runtime._loaded = object(), checkpoint
+            laya_runtime._loading = None
+
+    async def decide(checkpoint, prompt, questions):
+        def run():
+            try:
+                laya_runtime._agent_for(checkpoint, 0.05)
+            except laya_runtime.Unavailable as exc:
+                raise systemone._error(exc.status, exc.error_type, exc.message) from None
+            return {"urgent": {"p": 0.9}}
+
+        return await asyncio.to_thread(run)
+
+    for name in ("_agent", "_loaded", "_loading", "_loader", "_failure"):
+        monkeypatch.setattr(laya_runtime, name, None)
+    monkeypatch.setattr(laya_runtime, "_load", load)
+    monkeypatch.setattr(laya_runtime, "_close", lambda agent: None)
+    monkeypatch.setattr(laya_runtime, "_release_memory", lambda: None)
+    monkeypatch.setattr(laya_runtime, "_misplaced", lambda: False)
+    monkeypatch.setattr(laya_runtime, "_clef_blocked_by_training", lambda c: None)
+    monkeypatch.setattr(laya_runtime, "_wants_gpu", lambda c: False)
+    monkeypatch.setattr(laya_runtime, "_torch_gpu", lambda c: False)
+    monkeypatch.setattr(laya_runtime, "_hub_download_active", lambda c: False)
+    monkeypatch.setattr(tool, "_decision_model", lambda name: "laya" if name == "laya" else None)
+    monkeypatch.setattr(systemone, "_decide", decide)
+    monkeypatch.setattr(systemone, "_require_enabled", lambda: None)
+    monkeypatch.setattr(catalog, "resolve", lambda name: state.checkpoints[name])
+    yield state
+    state.gate.set()
+
+
+DECISION = {
+    "model": "laya",
+    "prompt": "an email",
+    "questions": {"urgent": {"type": "noul", "instructions": "Reply today?"}},
+}
+
+
+def test_a_refused_decision_leaves_another_requests_load_alone(world, decision_runtime):
+    from core.systemone import laya_runtime
+
+    world.chat = None
+    loader = laya_runtime._ensure_loading(decision_runtime.checkpoints["other"])
+    result = _call(world, DECISION)
+    assert result == "Error: other is loading"
+    decision_runtime.gate.set()
+    loader.join(10)
+    assert laya_runtime._loaded.name == "other"
+
+
+def test_a_decision_model_resident_before_the_call_stays(world, decision_runtime):
+    from core.systemone import laya_runtime
+
+    world.chat = None
+    decision_runtime.gate.set()
+    laya_runtime._ensure_loading(decision_runtime.checkpoints["laya"]).join(10)
+    assert _call(world, DECISION).startswith("laya decided:")
+    assert laya_runtime._loaded.name == "laya"
+
+
+def test_a_slow_decision_load_is_waited_out_and_unloaded_after(world, decision_runtime):
+    from core.systemone import laya_runtime
+
+    world.chat = None
+    threading.Timer(0.8, decision_runtime.gate.set).start()
+    assert _call(world, DECISION).startswith("laya decided:")
+    assert decision_runtime.started == ["laya"]
+    assert laya_runtime._loaded is None
+
+
+def test_a_native_music_model_gets_the_lyrics_and_the_description(monkeypatch, tmp_path):
+    seen = []
+
+    async def generate(text, payload, request, subject, **kwargs):
+        seen.append((text, payload.audio_instructions, payload.max_tokens, kwargs))
+        return b"wav", 44100, "MiniMaxAI/MiniMax-Music3", "minimax_music3"
+
+    monkeypatch.setattr(inference, "_generate_tts_wav", generate)
+    monkeypatch.setattr(inference, "_persist_tts_clip", lambda *a, **kw: None)
+    result, refused = asyncio.run(
+        tool._speak_tts(
+            "MiniMaxAI/MiniMax-Music3",
+            "slow jazz",
+            "owner",
+            str(tmp_path),
+            {"lyrics": "la la", "seconds": 20},
+        )
+    )
+    assert seen[0][:3] == ("la la", "slow jazz", 500)
+    assert seen[0][3]["speech_api_default_max_tokens"] is False
+    assert not refused and result.startswith("Made a track with") and "generated-music-" in result
+
+
+@pytest.mark.parametrize("lyrics", [None, "la la"])
+def test_a_native_music_model_is_not_run_as_speech(world, monkeypatch, lyrics):
+    seen = []
+
+    async def row(name):
+        return SimpleNamespace(id = name, task = "text-to-speech", path = None)
+
+    async def speak(
+        name,
+        text,
+        subject,
+        workdir,
+        song = None,
+    ):
+        seen.append(song and song["lyrics"])
+        return "Made a track", False
+
+    async def on_seat(arguments, model, swap, run):
+        return (await run())[0]
+
+    monkeypatch.setattr(tool, "_catalog_row", row)
+    monkeypatch.setattr(tool, "_speak_tts", speak)
+    monkeypatch.setattr(tool, "_on_chat_seat", on_seat)
+    model = "MiniMaxAI/MiniMax-Music3"
+    result = _call(world, {"model": model, "prompt": "slow jazz", "lyrics": lyrics})
+    if lyrics is None:
+        assert result == tool.ERR_NEEDS_LYRICS.format(model = model) and seen == []
+    else:
+        assert result == "Made a track" and seen == ["la la"]

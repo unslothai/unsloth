@@ -39,6 +39,9 @@ ERR_NON_GGUF_CHAT = (
     "Error: this model cannot run beside the chat model, and only a GGUF chat model can be "
     "unloaded and put back mid-chat. Run it from its own page instead."
 )
+ERR_NEEDS_LYRICS = (
+    "Error: {model} makes songs. Give the words in lyrics and describe the music in prompt."
+)
 ERR_KEPT_MODELS = (
     "Error: other chat models are kept loaded beside this one, and making room would unload them "
     "for good. Unload them first, or call again with unload_chat_model false."
@@ -207,6 +210,12 @@ def _http_code(exc: BaseException) -> Optional[str]:
             return error.get("code")
         return detail.get("code")
     return None
+
+
+def _error_type(exc: BaseException) -> Optional[str]:
+    """The Decision API's own error code."""
+    detail = getattr(exc, "detail", None)
+    return detail.get("error_type") if isinstance(detail, dict) else None
 
 
 class _Swap:
@@ -538,6 +547,12 @@ async def _swap_and_render(
         if task in _LLM_TASKS:
             return await on_seat(model, lambda: _ask_llm(prompt, model, subject))
         if task == _TTS_TASK:
+            if await asyncio.to_thread(_sings_lyrics, model, getattr(row, "path", None)):
+                if not str(arguments.get("lyrics") or "").strip():
+                    return ERR_NEEDS_LYRICS.format(model = model)
+                return await on_seat(
+                    model, lambda: _speak_tts(model, prompt, subject, workdir, arguments)
+                )
             return await on_seat(model, lambda: _speak_tts(model, prompt, subject, workdir))
         if task == _STT_TASK:
             # Its cleanup reads what is resident, so two transcriptions take turns like media calls.
@@ -1016,8 +1031,21 @@ async def _ask_llm(prompt: str, name: str, subject: str) -> tuple[str, bool]:
     return (text if refused or text.startswith("Error") else f"{name} answered:\n{text}"), refused
 
 
-async def _speak_tts(name: str, text: str, subject: str, workdir: str) -> tuple[str, bool]:
-    """(result, refused): one clip from TTS model ``name``, saved into the chat's sandbox."""
+def _sings_lyrics(model: str, path: Optional[str]) -> bool:
+    """MiniMax Music 3 in its native form, which the catalog lists as text-to-speech."""
+    from core.inference.native_audio import _native_audio_type
+    return "minimax_music3" in (_native_audio_type(model), path and _native_audio_type(path))
+
+
+async def _speak_tts(
+    name: str,
+    text: str,
+    subject: str,
+    workdir: str,
+    song: Optional[dict] = None,
+) -> tuple[str, bool]:
+    """(result, refused): one clip from TTS model ``name``, saved into the chat's sandbox. ``song``:
+    the call's arguments for a model that sings, whose ``text`` describes the music."""
     import hashlib
     import os
 
@@ -1038,8 +1066,17 @@ async def _speak_tts(name: str, text: str, subject: str, workdir: str) -> tuple[
         None, "library-model-speak", _abort_event(), "UTC", loaded_only = False
     )
     allow_model_switch_for_request(request.scope)
+    budget, seconds, description = AUDIO_GENERATION_MAX_TOKENS, None, None
+    if song is not None:
+        text, description = str(song["lyrics"]), text
+        seconds = song.get("seconds")
+        if seconds is not None:
+            # The model counts 25 frames a second.
+            budget = max(1, int(float(seconds) * 25))
     payload = ChatCompletionRequest(
-        messages = [{"role": "user", "content": text}], max_tokens = AUDIO_GENERATION_MAX_TOKENS
+        messages = [{"role": "user", "content": text}],
+        max_tokens = budget,
+        audio_instructions = description,
     )
     wav = None
     try:
@@ -1048,7 +1085,7 @@ async def _speak_tts(name: str, text: str, subject: str, workdir: str) -> tuple[
             payload,
             request,
             subject,
-            speech_api_default_max_tokens = True,
+            speech_api_default_max_tokens = seconds is None,
             requested_model = name,
         )
     except HTTPException as exc:
@@ -1062,11 +1099,12 @@ async def _speak_tts(name: str, text: str, subject: str, workdir: str) -> tuple[
     await asyncio.to_thread(_persist_tts_clip, wav, rate, text, served, audio_type)
     root = os.path.realpath(workdir)
     os.makedirs(root, exist_ok = True)
-    file = f"generated-speech-{hashlib.sha1(wav).hexdigest()[:8]}.wav"
+    kind, did = ("music", "Made a track") if song is not None else ("speech", "Spoke the text")
+    file = f"generated-{kind}-{hashlib.sha1(wav).hexdigest()[:8]}.wav"
     with open(os.path.join(root, file), "wb") as out:
         out.write(wav)
     saved = {"name": file, "size": len(wav)}
-    return f"Spoke the text with {name} and saved it as {file}." + "\n__FILES__:" + json.dumps(
+    return f"{did} with {name} and saved it as {file}." + "\n__FILES__:" + json.dumps(
         [saved]
     ), False
 
@@ -1173,10 +1211,25 @@ async def _decide_with(name: str, prompt: str, arguments: dict, swap: "_Swap") -
             refusal = await _take_chat_seat(swap)
             if refusal is not None:
                 return refusal
+        started: list[int] = []
+        token = laya_runtime.started_loads.set(started)
         try:
-            result = await _decide(checkpoint, prompt, parsed)
+            while True:
+                try:
+                    result = await _decide(checkpoint, prompt, parsed)
+                    break
+                except HTTPException as exc:
+                    # A request waits 20 s for a load; this call's own may take longer.
+                    if not started or _error_type(exc) != "model_loading":
+                        raise
+                if _abort_event().is_set():
+                    return ERR_STOPPED
+                await asyncio.sleep(_POLL_S)
         finally:
-            await asyncio.to_thread(laya_runtime.unload)
+            laya_runtime.started_loads.reset(token)
+            # Not a model that was resident before, nor one the Decision API is loading.
+            if started:
+                await asyncio.to_thread(laya_runtime.unload, load_id = started[-1])
         result.pop("_backend", None)
     except HTTPException as exc:
         return "Error: " + _detail(exc)
