@@ -101,6 +101,7 @@ AUTO_CUDA_ONLY = frozenset(
 # there (11% faster but LPIPS 0.025 mean, 0.057 max). UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN=0 keeps Klein
 # on flash on these two cards.
 # gfx1151, MOSS-Image on its hosted int8 file, against torch SDPA: 15 to 18% faster on Linux, 2.7% on Windows.
+# gfx1151 Linux, Krea-2-Turbo, against torch SDPA: 10% faster.
 _ROCM_CONSUMER_ARCHS = frozenset({"gfx1100", "gfx1200"})
 _ROCM_CONSUMER_KLEIN = "Flux3Transformer2DModel"
 ROCM_CONSUMER_KLEIN_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN"
@@ -108,7 +109,12 @@ ROCM_AUTO_DITS: dict = {
     ("gfx1100", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
     ("gfx1200", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
     ("gfx1151", "linux"): frozenset(
-        {"MOSSImageTransformer", "QwenImage21Transformer2DModel", "WanTransformer3DModel"}
+        {
+            "Krea2Transformer2DModel",
+            "MOSSImageTransformer",
+            "QwenImage21Transformer2DModel",
+            "WanTransformer3DModel",
+        }
     ),
     ("gfx1151", "win32"): frozenset({"MOSSImageTransformer", "QwenImage21Transformer2DModel"}),
     ("gfx1201", "linux"): frozenset(

@@ -3051,7 +3051,12 @@ INT8_ATTENTION_AUTO_TABLES = {
             {"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}
         ),
         ("gfx1151", "linux"): frozenset(
-            {"MOSSImageTransformer", "QwenImage21Transformer2DModel", "WanTransformer3DModel"}
+            {
+                "Krea2Transformer2DModel",
+                "MOSSImageTransformer",
+                "QwenImage21Transformer2DModel",
+                "WanTransformer3DModel",
+            }
         ),
         ("gfx1151", "win32"): frozenset({"MOSSImageTransformer", "QwenImage21Transformer2DModel"}),
         ("gfx1201", "linux"): frozenset(

@@ -43,6 +43,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
     "LLAMA_SERVER_LM_TAIL_MERGE",
@@ -52,6 +53,15 @@ ALL = (
     "GGML_HIP_MMVQ_DENSE_UNROLL",
     "GGML_HIP_MMVQ_DENSE_UNROLL",  # gfx1200 row
     "GGML_CUDA_MOE_REDUCE_COL_GRID",
+    # Qwen4 prompt kernels on gfx1201
+    "GGML_HIP_MOE_FFN_WMMA",
+    "GGML_HIP_GDN_CHUNK16",
+    "GGML_HIP_LI_WMMA",
+    "GGML_HIP_MM_F32_WMMA",
+    "GGML_HIP_HC_UPMIX",
+    "LLAMA_QSA_BIT_MASK",
+    "GGML_HIP_FA_256_GROUP",
+    "GGML_HIP_FA_512_GROUP",  # Gemma 4
     "LLAMA_MOE_CACHE_EARLY_RESIDENT",
     "GGML_CPU_FA_QUERY_TILES",
     "GGML_CPU_FA_PACK_K8",
@@ -951,6 +961,42 @@ def test_hip_mmvq_dense_mtp_on_one_rdna4_card_only(tmp_path, monkeypatch):
         monkeypatch.setenv(name, "on")
     assert _run(binary, MTP, hip_arch = "gfx1151", **q4) == on
     assert _run(binary, [], hip_arch = "gfx1201", **q4) == ([], {})
+
+
+HIP_FA_512 = "GGML_HIP_FA_512_GROUP"
+
+
+def test_hip_fa_512_whole_gemma4_moe_on_one_gfx1201_card(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.delenv("UNSLOTH_HIP_PROMPT_KERNELS", raising = False)
+    binary = _build(tmp_path, {"libggml-hip.so": (HIP_FA_512,)})
+    moe = _gguf(tmp_path / "moe.gguf", _experts(Q4_K, Q4_K, Q5_K))
+    dense = _gguf(tmp_path / "dense.gguf", (("blk.0.ffn_up.weight", Q4_K),))
+    whole = ["--parallel", "4", "--flash-attn", "on", "-ngl", "-1", "--fit", "off"]
+    g4 = {"arch": "gemma4", "backend": "rocm", "hip_arch": "gfx1201"}
+    on, off = ([HIP_FA_512], {HIP_FA_512: "1"}), ([], {})
+    assert _run(binary, [*whole, "-m", moe], **g4) == on
+    assert _run(binary, [*whole, *MTP, "-m", moe], **g4) == on
+    assert _run(binary, [*whole, "-m", dense], **g4) == off
+    for extra in (["--fit", "on"], CACHE, ["--flash-attn", "off"], ["--cache-type-k", "q8_0"]):
+        assert _run(binary, [*whole, *extra, "-m", moe], **g4) == off
+    for change in (
+        {"hip_arch": "gfx1200"},
+        {"hip_arch": "gfx1151"},
+        {"hip_arch": None},
+        {"arch": "qwen4exp"},
+        {"backend": "vulkan"},
+        {"backend": "unified"},
+        {"n_gpus": 2},
+    ):
+        assert _run(binary, [*whole, "-m", moe], **{**g4, **change}) == off
+    assert _run(binary, [*whole, "-m", moe], env = {HIP_FA_512: "0"}, **g4) == ([], {HIP_FA_512: "0"})
+    for switch in ("UNSLOTH_HIP_FA_512_GROUP", "UNSLOTH_HIP_PROMPT_KERNELS"):
+        monkeypatch.setenv(switch, "0")
+        assert _run(binary, [*whole, "-m", moe], **g4) == off
+        monkeypatch.delenv(switch)
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary, [*whole, "-m", moe], **g4) == off
 
 
 def test_rx_9060_xt_is_known_without_rocm_torch():

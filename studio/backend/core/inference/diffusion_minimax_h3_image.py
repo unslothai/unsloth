@@ -4653,8 +4653,23 @@ def _cast(tensor: Any, key: str, dtype: Any) -> Any:
     return tensor.to(dtype)
 
 
+def _write_codes_(quantized: Any, weight: Any) -> None:
+    """Remake a torchao weight's codes from float32 ``weight`` (used up) at the per-row scale it already has."""
+    # torchao <= 0.17 nests its int8 weight: activation wrapper > affine tensor > plain layout
+    inner = getattr(quantized, "original_weight_tensor", quantized)
+    inner = getattr(inner, "tensor_impl", inner)
+    codes = inner.qdata if hasattr(inner, "qdata") else inner.int_data
+    scaled = weight.div_(inner.scale.to(weight.dtype).reshape(-1, 1))
+    if codes.dtype.is_floating_point:
+        scaled.clamp_(-448.0, 448.0)
+    else:
+        scaled.round_().clamp_(-127.0, 127.0)
+    codes.copy_(scaled)
+
+
 def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
     """Quantize the six big Linears of one block in place on ``device`` (ConvRot-rotated for int8)."""
+    import torch
     from torch import nn
     from torchao.quantization import quantize_
 
@@ -4667,15 +4682,27 @@ def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
     ]
     if not names:
         return 0
+    modules = dict(block.named_modules())
+    dtype = next((p.dtype for p in block.parameters() if p.dtype != torch.float32), torch.float32)
+    exact = {}  # merged LoRAs: the float32 weights the codes are made from, on a layer that computes in ``dtype``
+    for name in names:
+        weight = modules[name].weight
+        if weight.dtype == torch.float32 != dtype:
+            exact[name] = weight.data
+            modules[name].weight = nn.Parameter(weight.to(dtype), requires_grad = False)
     block.to(device)
+    rotatable = []
     if scheme == "int8":
-        from .diffusion_convrot import rotate_linears_
-
-        modules = dict(block.named_modules())
+        from .diffusion_convrot import rotate_convrot_weight_, rotate_linears_
         rotatable = [n for n in names if modules[n].in_features % CONVROT_GROUP == 0]
         rotate_linears_(block, rotatable, CONVROT_GROUP)
     wanted = set(names)
     quantize_(block, _make_quant_config(scheme), filter_fn = lambda module, fqn: fqn in wanted)
+    for name in list(exact):
+        dense = types.SimpleNamespace(weight = exact.pop(name).to(device))
+        if name in rotatable:
+            rotate_convrot_weight_(dense, CONVROT_GROUP)
+        _write_codes_(modules[name].weight, dense.weight)
     wrap_row_multiple(block, names)
     return len(names)
 
@@ -6114,10 +6141,15 @@ def merge_lora_deltas_(
     deltas: dict,
     *,
     device: Any = None,
+    keep_float32: tuple = (),
 ) -> set:
-    """Add ``scale * B @ A`` (float32, on ``device``) to every ``<module>.weight`` of ``state`` a delta names, cast back
-    to the weight's dtype; returns the merged module paths. Runs on the dense weights before any quantization."""
+    """Add ``scale * B @ A`` (float32, on ``device``) to every ``<module>.weight`` of ``state`` a delta names; returns the
+    merged module paths. Runs on the dense weights before any quantization. A LoRA's change is often smaller than the
+    16-bit step of the weight: the sum stays float32 on a layer whose name ends in one of ``keep_float32`` (its weight is
+    used up in float32 later in the load), else ``round_merged`` stores it."""
     import torch
+
+    from .lora_rounding import round_merged
 
     merged = set()
     for key in list(state):
@@ -6136,7 +6168,9 @@ def merge_lora_deltas_(
                     f"LoRA for {module} is {tuple(b.shape[:1]) + tuple(a.shape[1:])}, the layer is {tuple(w.shape)}"
                 )
             w.addmm_(b.to(dev, torch.float32), a.to(dev, torch.float32), alpha = float(scale))
-        state[key] = w.to(weight.dtype).to(weight.device)
+        if not module.endswith(keep_float32):
+            w = round_merged(w, weight, weight.dtype, module)
+        state[key] = w.to(weight.device)
         merged.add(module)
     return merged
 
@@ -6162,9 +6196,15 @@ def load_h3_image_transformer(
     check = check_cancelled or (lambda: None)
     merged_loras: set = set()
 
-    def merge(state: dict) -> None:
+    def merge(state: dict, keep_float32: tuple = ()) -> None:
         if lora_deltas:
-            merged_loras.update(merge_lora_deltas_(state, lora_deltas, device = device))
+            merged_loras.update(
+                merge_lora_deltas_(state, lora_deltas, device = device, keep_float32 = keep_float32)
+            )
+
+    block_float32 = QUANT_LINEAR_SUFFIXES if scheme in QUANT_SCHEMES else ()
+    if table:
+        block_float32 += ("adaln_proj.linear",)
 
     native = _native_layout(root, "transformer", DIFFUSERS_TRANSFORMER_SUBFOLDER)
     tdir = root / ("transformer" if native else DIFFUSERS_TRANSFORMER_SUBFOLDER)
@@ -6199,7 +6239,7 @@ def load_h3_image_transformer(
             )
             for name, t in pairs:
                 out[name] = _cast(t, name, dtype)
-        merge(out)
+        merge(out, block_float32)
         return out
 
     try:
@@ -8109,6 +8149,30 @@ def stage_minimax_h3_image_downloads(
     return None
 
 
+def _streamed_plan_after_card_oom(plan: Any, plan_args: dict, device: Any) -> Optional[Any]:
+    """The stream tier on the memory free now, for the one retry of a hosted DiT that did not fit on the card.
+    ``plan_args`` follows it. None when the DiT was not on the card, or its placement was forced."""
+    from .diffusion_memory import CARD_OOM_REASON, card_oom_retry_enabled
+
+    if (
+        plan.placement not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT)
+        or plan_args.get("forced")
+        or plan_args.get("vram_gb") is None
+        or not card_oom_retry_enabled()
+    ):
+        return None
+    gc.collect()
+    _empty_cache()
+    vram, host = device_budgets(device)
+    plan_args.update(vram_gb = vram, host_gb = host, forced = PLACE_STREAM)
+    new = plan_placement(te_gb = plan.te_gb, **plan_args)
+    new.reasons = [CARD_OOM_REASON] + [
+        r for r in new.reasons if not r.startswith("placement forced")
+    ]
+    logger.warning("diffusion.minimax_h3_image: %s", CARD_OOM_REASON)
+    return new
+
+
 def load_minimax_h3_image_pipeline(
     repo_id: str = H3_IMAGE_BASE_REPO,
     *,
@@ -8366,18 +8430,30 @@ def load_minimax_h3_image_pipeline(
 
         # No torchao means the hosted file is unreadable: skip its 33 GB fetch and refuse.
         if transformer is None and scheme in QUANT_SCHEMES and torchao_quantize_importable():
-            transformer = load_hosted_prequant_transformer(
-                scheme,
-                base = repo_id,
-                device = device,
-                dtype = dtype,
-                hf_token = hf_token,
-                cache_dir = cache_dir,
-                local_files_only = local_files_only,
-                keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
-                cancel_event = cancel_event,
-                dense_cached = _staged_base_root is not None and dense_dit_cached(root),
-            )
+            from .diffusion_prequant import take_card_oom
+
+            def _hosted_dit() -> Optional[Any]:
+                return load_hosted_prequant_transformer(
+                    scheme,
+                    base = repo_id,
+                    device = device,
+                    dtype = dtype,
+                    hf_token = hf_token,
+                    cache_dir = cache_dir,
+                    local_files_only = local_files_only,
+                    keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
+                    cancel_event = cancel_event,
+                    dense_cached = _staged_base_root is not None and dense_dit_cached(root),
+                )
+
+            take_card_oom()
+            transformer = _hosted_dit()
+            if transformer is None and take_card_oom():
+                check()
+                streamed = _streamed_plan_after_card_oom(plan, plan_args, device)
+                if streamed is not None:
+                    plan = streamed
+                    transformer = _hosted_dit()
         if transformer is not None and stats.get("layout") != "hosted_native_w8a8_rdna":
             for block in transformer.transformer_blocks:
                 wrap_row_multiple(block, QUANT_LINEAR_SUFFIXES)

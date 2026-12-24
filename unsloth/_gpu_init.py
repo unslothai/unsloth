@@ -26,6 +26,7 @@ from .import_fixes import (
     fix_triton_module_cache_python_key,
     check_transformers_prequantized_vlm_quant_state,
     fix_torch_check_is_size,
+    settle_mkl_vector_math,
     fix_torchao_torch_symbol_skew,
     fix_torchao_pytree_register_constant,
     disable_unloadable_mslk,
@@ -102,6 +103,7 @@ disable_broken_causal_conv1d()
 disable_broken_vllm()
 fix_message_factory_issue()
 fix_torch_check_is_size()
+settle_mkl_vector_math()
 # The fixes above cover only this process; vLLM's architecture inspector is a subprocess that imports torchao and hits the same ImportError.
 propagate_torchao_fix_to_subprocesses()
 # Warn, do not raise: this only adds the correct remedy just before transformers prints its misleading one.
@@ -129,6 +131,7 @@ del disable_broken_vllm
 del fix_message_factory_issue
 del patch_torch_missing_attribute_error
 del fix_torch_check_is_size
+del settle_mkl_vector_math
 del fix_torchao_torch_symbol_skew
 del fix_torchao_pytree_register_constant
 del disable_unloadable_mslk

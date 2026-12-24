@@ -64,6 +64,10 @@ from torch_config_guard import install_monkeypatch_fix  # noqa: E402
 
 install_monkeypatch_fix()
 
+from mkl_first_call import install as _settle_mkl_vector_math  # noqa: E402
+
+_settle_mkl_vector_math()
+
 if os.environ.get("UNSLOTH_BACKEND_READS"):
     pytest_plugins = ("backend_reads",)
 
@@ -601,6 +605,23 @@ def _forget_load_budget_snapshots():
         for name, module in list(sys.modules.items()):
             if name.endswith("core.inference.diffusion_memory"):
                 getattr(module, "_LOAD_BUDGET_FRACTIONS", {}).clear()
+
+    _forget()
+    yield
+    _forget()
+
+
+@pytest.fixture(autouse = True)
+def _forget_wsl2_pin_switches():
+    """A video load, or a refused pin, keeps WSL2's streamed weights pageable until the next load."""
+
+    def _forget():
+        for name, module in list(sys.modules.items()):
+            if name.endswith("core.inference.diffusion_memory"):
+                for switch in ("_WSL2_PIN_REFUSED", "_WSL2_VIDEO_LOAD"):
+                    event = getattr(module, switch, None)
+                    if event is not None:
+                        event.clear()
 
     _forget()
     yield

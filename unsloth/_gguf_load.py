@@ -21,6 +21,7 @@ __all__ = [
     "recorded_gguf_retry_kwargs",
     "ADAPTER_GGUF_FILE_KEY",
     "ADAPTER_GGUF_RECORD",
+    "cache_original_tokenizer",
     "load_gguf_tokenizer_if_missing",
 ]
 
@@ -373,9 +374,10 @@ def load_gguf_tokenizer_if_missing(
     if local_files_only:
         hub_kwargs["local_files_only"] = True
     try:
-        tokenizer = AutoTokenizer.from_pretrained(
-            model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
-        )
+        with _gguf_tokenizer_scope(model_name, token, local_files_only, cache_dir):
+            tokenizer = AutoTokenizer.from_pretrained(
+                model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+            )
     except Exception as error:
         # Packed-only architectures (qwen4exp) read only inside the packed loader's config scope; Studio asks first.
         # transformers' own reader also builds configs its model class refuses (Gemma 4 E2B: per-layer feed forward
@@ -385,7 +387,7 @@ def load_gguf_tokenizer_if_missing(
         if scope is None:
             raise
         try:
-            with scope:
+            with scope, _gguf_tokenizer_scope(model_name, token, local_files_only, cache_dir):
                 tokenizer = AutoTokenizer.from_pretrained(
                     model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
                 )
@@ -393,10 +395,50 @@ def load_gguf_tokenizer_if_missing(
             if packed_only:
                 raise
         else:
-            return _drop_tokens_outside_the_gguf(tokenizer)
+            return _finish_gguf_tokenizer(tokenizer, model_name, gguf_file, hub_kwargs)
         # Bare raise keeps the first error's cause chain (offline detection walks it).
         raise
-    return _drop_tokens_outside_the_gguf(tokenizer)
+    return _finish_gguf_tokenizer(tokenizer, model_name, gguf_file, hub_kwargs)
+
+
+def cache_original_tokenizer(gguf_path, token = None):
+    """Before a local-files-only load of `gguf_path`, caches the original tokenizer.json it may need; errors are ignored."""
+    try:
+        _gguf_packed()._cache_original_tokenizer(gguf_path, token)
+    except Exception:
+        pass
+
+
+def _gguf_tokenizer_scope(
+    repo,
+    token,
+    local_files_only,
+    cache_dir = None,
+):
+    import contextlib
+
+    scope = contextlib.ExitStack()
+    try:
+        gguf_packed = _gguf_packed()
+        scope.enter_context(
+            gguf_packed._gguf_tokenizer_hub(repo, token, local_files_only, cache_dir)
+        )
+        scope.enter_context(gguf_packed._extra_gguf_tokenizer_overrides())
+    except Exception:
+        pass
+    return scope
+
+
+def _finish_gguf_tokenizer(tokenizer, model_name, gguf_file, hub_kwargs):
+    tokenizer = _drop_tokens_outside_the_gguf(tokenizer)
+    try:
+        gguf_packed = _gguf_packed()
+        options = {**hub_kwargs, "local_files_only": True}
+        path = gguf_packed._gguf_first_shard(model_name, gguf_file, options)
+        gguf_packed._set_gguf_sentencepiece_source(tokenizer, path)
+    except Exception:
+        pass
+    return tokenizer
 
 
 def _gguf_packed():
@@ -438,6 +480,13 @@ def _drop_tokens_outside_the_gguf(tokenizer):
     try:
         backend = tokenizer.backend_tokenizer
         size = backend.get_vocab_size(with_added_tokens = False)
+        unknown = tokenizer.unk_token
+        if unknown is not None and tokenizer.unk_token_id >= size:
+            # Phi-4's GGUF spells its unknown token U+FFFD; the vocabulary holds it byte by byte.
+            from transformers.convert_slow_tokenizer import bytes_to_unicode
+            spelled = "".join(map(bytes_to_unicode().get, unknown.encode("utf-8")))
+            if backend.token_to_id(spelled) is not None:
+                tokenizer.unk_token = spelled
         state = json.loads(backend.to_str())
         special = set(getattr(tokenizer, "all_special_tokens", None) or ())
         drop = {t["content"] for t in state["added_tokens"] if t["id"] >= size} - special

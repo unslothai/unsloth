@@ -1874,8 +1874,14 @@ _GGML_ABORT = (
 )
 
 
+def _off_a_physical_mac(monkeypatch):
+    import core.inference.sd_cpp_args as sd_cpp_args
+    monkeypatch.setattr(sd_cpp_args, "metal_te_on_gpu", lambda: False)
+
+
 def test_server_generation_restarts_on_the_cpu_backend_after_a_ggml_abort(monkeypatch):
     # ggml aborts on an unimplemented op with no CPU fallback, so the load restarts on --backend cpu.
+    _off_a_physical_mac(monkeypatch)
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers, device = "mps")
@@ -1892,6 +1898,7 @@ def test_server_generation_restarts_on_the_cpu_backend_after_a_ggml_abort(monkey
 
 
 def test_cpu_backend_restart_happens_once_per_load(monkeypatch):
+    _off_a_physical_mac(monkeypatch)
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers, device = "mps")
