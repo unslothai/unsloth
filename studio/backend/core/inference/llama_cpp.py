@@ -66916,8 +66916,12 @@ class LlamaCppBackend:
                             turn_record = _turn_record,
                             thread_id = thread_id,
                             # Forge a tool exchange only when search_conversation is advertised.
+                            # Nothing may stand behind a reply that goes on.
                             style = (
-                                "tool" if "search_conversation" in _enabled_tool_names else "inline"
+                                "tool"
+                                if "search_conversation" in _enabled_tool_names
+                                and _open_reply is None
+                                else "inline"
                             ),
                             # Checkpoint recalls once on reset; rolling recalls per eviction.
                             force_recall = bool(truncation.get("checkpoint_started", True)),
@@ -68491,20 +68495,44 @@ class LlamaCppBackend:
                         reasoning_accum = _open_reply.thought + reasoning_accum
                         conversation[:] = conversation[:-1]
                         continue_final_message, _resume_kind = _caller_continue_final_message, None
-                        *_before, _last_call = [c["function"] for c in tool_calls_acc.values()]
-                        # Zero for a call it began after the one it went on with.
-                        _shown_of_it = max(
-                            0, _carried_args - sum(len(c["arguments"]) for c in _before)
+                        _before = len(_open_reply.calls) - 1
+                        _written_now = list(tool_calls_acc.items())[_before:]
+                        _shown_of_it = _carried_args - sum(
+                            len(c["function"]["arguments"])
+                            for c in list(tool_calls_acc.values())[:_before]
                         )
-                        _own_words = before_the_outline(_last_call["arguments"], _shown_of_it)
-                        if _own_words != _last_call["arguments"]:
+                        for _at, (_, _call) in enumerate(_written_now):
+                            _raw = _call["function"]["arguments"]
+                            _own_words = before_the_outline(_raw, _shown_of_it)
+                            if _own_words != _raw:
+                                break
+                            # Of a call it began after that one, nothing was shown.
+                            _shown_of_it = 0
+                        if _own_words != _raw:
                             # It goes on from before the copy, once without an outline to copy.
-                            _last_call["arguments"], _iter_finish_reason = _own_words, "length"
+                            _call["function"]["arguments"] = _own_words
+                            _iter_finish_reason = "length"
                             _new_words = _own_words[_shown_of_it:].replace("\\n", "").strip()
                             _copied_alone = not (_outlined or _new_words)
                             _outlined = _copied_alone
-                        elif _iter_finish_reason != "length" and not is_whole(
-                            {"function": _last_call}
+                            # What it called after the copy is for it to call again.
+                            for _key, _call in _written_now[_at + 1 :]:
+                                del tool_calls_acc[_key]
+                                _pid = _call.get("id")
+                                _pname = provisional_started_tool_calls.pop(_pid, None)
+                                if _pname:
+                                    yield {
+                                        "type": "tool_end",
+                                        "tool_name": _pname,
+                                        "tool_call_id": _pid,
+                                        "result": TRUNCATED_TOOL_TURN_MESSAGE,
+                                        "provenance": provisional_tool_provenance(_pname),
+                                    }
+                        elif _iter_finish_reason != "length" and not all(
+                            is_whole(_call)
+                            for _at, (_, _call) in enumerate(_written_now)
+                            # A later call may have no arguments at all.
+                            if not _at or _call["function"]["arguments"].strip()
                         ):
                             # Taken up again, and still not written to its end.
                             _iter_finish_reason, _calls_go_on = "length", False
@@ -68650,6 +68678,7 @@ class LlamaCppBackend:
                             left != 0
                             and _calls_go_on
                             and not _copied_alone
+                            and (_written > 0 or _written_thought)
                             and has_structured_tc
                             and known
                             and _edit_draft is None
@@ -68679,9 +68708,14 @@ class LlamaCppBackend:
                             )
                             continue_final_message = True
                             _length_continuations += 1
-                            _cut_reply_tokens += spent
+                            # A reply had at least this room: a few words each time end the run too.
+                            _cut_reply_tokens += max(
+                                spent, _reply_floor(self._effective_context_length)
+                            )
                             _continuation_max_tokens = left
                             _continuation_credits += 1
+                            # Their tokens bound these; a cut call can still leave its note.
+                            _MAX_CONTINUATION_CREDITS += 1
                             _accumulated_completion_tokens += spent
                             timings = _iter_timings or {}
                             _accumulated_predicted_ms += timings.get("predicted_ms", 0)

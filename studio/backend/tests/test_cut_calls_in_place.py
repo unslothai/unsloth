@@ -734,3 +734,103 @@ def test_functions_without_a_body_are_not_taken_for_code(ends):
     # What stood in the call before it was cut is the model's own.
     text = raw + whole + heads
     assert cut_calls.before_the_outline(text + ends, len(text)) == text + ends
+
+
+def _call_at(index, call_id, arguments):
+    function = {"name": "terminal", "arguments": arguments}
+    call = {"index": index, "id": call_id, "type": "function", "function": function}
+    return _sse({"tool_calls": [call]})
+
+
+def test_a_copied_outline_does_not_run_when_another_call_follows(monkeypatch, tmp_path):
+    raw = json.dumps({"command": "cat > a.py <<'EOF'\n" + _module("first", 60)})
+    cut = raw.index("def step_40")
+    later = '{"command":"' + "echo later;" * 30 + '"}'
+    copied = '\\n\\n\\ndef step_41(value: int) -> int:  […6 lines…]\\nEOF"}'
+    # The word that ends before the line breaks is written again after the copy is dropped.
+    first, last = _pieces("terminal", raw, [cut], kept = cut_calls._up_to_its_break)
+    second = [_call_at(0, "n0", copied), _call_at(1, "n1", later)]
+    second += [_finish("tool_calls"), _usage(900), _done()]
+    ran = []
+    payloads, events = _run(monkeypatch, tmp_path, [first, second, last, _ANSWER], ran = ran)
+    assert len(payloads) == 4 and "lines…]" not in str(ran)
+    assert [command["command"].partition("\n")[0] for command in ran] == ["cat > a.py <<'EOF'"]
+    ended = [event["tool_call_id"] for event in events if event["type"] == "tool_end"]
+    assert sorted(ended) == ["n1", "srv0"]
+
+
+def test_a_call_begun_after_the_resumed_one_runs_with_it(monkeypatch, tmp_path):
+    raw = json.dumps({"command": "cat > page.html <<'EOF'\n" + _PAGE})
+    first, second = _pieces("terminal", raw, [4000])
+    second.insert(-3, _call_at(1, "n1", '{"command":"ls"}'))
+    ran = []
+    _run(monkeypatch, tmp_path, [first, second, _ANSWER], ran = ran)
+    assert ran == [json.loads(raw), {"command": "ls"}]
+
+
+def test_a_command_that_writes_two_files_alike_goes_on(monkeypatch, tmp_path):
+    style = "".join(
+        f".{name} {{\n    color: red;\n}}\n" for name in ("container", "header", "footer", "button")
+    )
+    files = [
+        f"cat > {name}.html <<'EOF'\n<style>\n{style}</style>\n<p>{name}</p>\nEOF\n"
+        for name in ("index", "about")
+    ]
+    command = "".join(files)
+    raw = json.dumps({"command": command})
+    ran = []
+    streams = [*_pieces("terminal", raw, [raw.index("about</p>")]), _ANSWER]
+    _run(monkeypatch, tmp_path, streams, ran = ran)
+    assert ran == [{"command": command}]
+    # All of it once more is still a new start.
+    again = cut_calls.before_it_repeated(json.dumps({"command": command * 2})[:-20])
+    assert again.text == command.rstrip()
+
+
+def test_a_recall_does_not_stand_behind_the_open_call(monkeypatch, tmp_path):
+    from core.inference import compaction_transcript
+    from core.rag import conversation_archive
+
+    def _recall(conversation, _thread, *, style, **_):
+        found = {"prefix": "RECALLED ", "events": [], "sources": 1}
+        found["messages"] = [{"role": "assistant", "content": "RECALLED"}]
+        return llama_cpp._inject_recall(conversation, found, style), found, 10, False
+
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)
+    monkeypatch.setattr(llama_cpp, "_search_recall", _recall)
+    answers = {"enabled": True, "can_archive": True, "reachable": True, "note_branch": None}
+    for name, answer in {**answers, "archive_turns": 1}.items():
+        monkeypatch.setattr(conversation_archive, name, lambda *_a, answer = answer, **_k: answer)
+    monkeypatch.setattr(compaction_transcript, "write", lambda *_a, **_k: None)
+    turn = [
+        {"role": "user", "content": "And this? " + "word " * 150},
+        {"role": "assistant", "content": "answer " * 100},
+    ]
+    raw = json.dumps({"command": "cat > page.html <<'EOF'\n" + _PAGE})
+    ran = []
+    payloads, _ = _run(
+        monkeypatch,
+        tmp_path,
+        [*_pieces("terminal", raw, [2500, 5000, 9000]), _ANSWER],
+        messages = [*turn * 12, dict(_QUESTION)],
+        offered = (tools.TERMINAL_TOOL, tools.SEARCH_CONVERSATION_TOOL),
+        thread_id = "t",
+        window = 8192,
+        ran = ran,
+    )
+    assert "RECALLED" in str(payloads[1]["messages"])
+    assert all("<tool_call>" in _open_text(payload) for payload in payloads[1:4])
+    assert ran == [json.loads(raw)]
+
+
+@pytest.mark.parametrize("brings, requests", [("", 1), ("x", 130)])
+def test_a_call_that_hardly_grows_ends_the_run(monkeypatch, tmp_path, brings, requests):
+    raw = json.dumps({"command": "cat > page.html <<'EOF'\n" + _PAGE})
+    first = _pieces("terminal", raw, [4000])[0]
+    more = [_call_at(0, "new", brings), _finish("length"), _usage(1), _done()]
+    ran = []
+    streams = [first, *(list(more) for _ in range(requests)), _ANSWER]
+    payloads, _ = _run(monkeypatch, tmp_path, streams, ran = ran)
+    noted = [p for p in payloads if "This call did not run" in str(p["messages"][-1]["content"])]
+    # However long it went on, its text is kept.
+    assert noted and not ran and "row 1 " in _saved(tmp_path, noted[0]["messages"][-1]["content"])

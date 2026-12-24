@@ -3,12 +3,8 @@
 
 """A tool call the window cut off: it never runs half-written, and nothing written in it is lost.
 
-The model goes on writing it where it stopped, from the end of what it wrote (``open_call``). A
-program or file it begins to write a second time ends where it did (``ended_where_it_began_again``),
-and lines that only copy the outline it saw are left out (``before_the_outline``). Where going on
-cannot be, the turn stays an ordinary tool exchange: the call keeps how it began, and its
-result says that it did not run, where the whole text is saved, how that text ends, and how much a
-reply can hold now (``cut_turn``).
+The model goes on where it stopped (``open_call``). Where it cannot, the call keeps how it began and
+its result says that it did not run and where the whole text is saved (``cut_turn``).
 """
 
 from __future__ import annotations
@@ -48,6 +44,8 @@ _FOLDED = "  […{} lines…]"
 _FOLD_WRITTEN = re.compile(r"\s\s\[(?:…|\\u2026)\d+ lines(?:…|\\u2026)\]")
 # A function without a body before the next one, as an outline has them and no program does.
 _HEAD_ALONE = re.compile(r'(?<=\\n)(?:def|class) (?:[^\\"]|\\[^n])*:\\n(?=(?:def|class) )')
+# A line of a command that opens a file or script of its own: `cat > a.py <<'EOF'`.
+_HEREDOC = re.compile(r"(?!.* = )\S.*<<-?\s*['\"\\]?[A-Za-z_]")
 # Where a line starts in the text of a JSON string: behind a break, or with the string.
 _LINE_START = re.compile(r'(?<!\\)(?:\\\\)*(?:\\n|")')
 _DANGLING_ESCAPE = re.compile(r"\\(?:u[0-9a-fA-F]{0,3})?\Z")
@@ -71,8 +69,7 @@ class BeforeRepeat(NamedTuple):
 
 
 class OpenReply(NamedTuple):
-    """A cut reply the next request goes on with: the message it ends in, every call as far as it
-    is written, what stood before them, and what the cards in the chat show of them."""
+    """A cut reply the next request goes on with, and what the cards in the chat show of it."""
 
     message: dict
     calls: list[dict]
@@ -172,11 +169,9 @@ def _from_line(text: str, limit: int) -> str:
 
 
 def _outline(text: str, limit: int) -> str:
-    """Of a text laid out by indentation, as code is, the lines that open its blocks and those at its
-    left edge, outermost first: each level that fits ``limit`` characters as a whole. The first line
-    is always there, since it can open what the last one has to close (``cat > a.py <<'EOF'``). A line
-    that others follow says how many, as an editor does with a folded block: a model that sees the
-    bare lines takes the blocks for empty and writes them again."""
+    """The lines that open a text's blocks, outermost first: each level that fits ``limit`` as a whole.
+    The first line is always there, since it can open what the last one has to close (``<<'EOF'``).
+    Without the count of what follows, a model takes the blocks for empty and writes them again."""
     lines = text.split("\n")
     indents = [len(line) - len(line.lstrip()) if line.strip() else None for line in lines]
     levels: dict[tuple[int, bool], list[int]] = {}
@@ -232,12 +227,10 @@ def open_call(
     limit: int,
     outlined: bool = True,
 ) -> Optional[tuple[str, list[dict]]]:
-    """A cut reply in the model's own words, for it to go on with, and its calls as far as they
-    count; None where nothing is written in the last one yet. A call that is ``asked`` for the value
-    it ends in goes on in that. ``render`` gives the prompt that ends
-    in one assistant message, or that asks for one. Of the value being written an outline and the
-    last part are kept, of finished ones as much as leaves it half the room, all in ``limit``
-    characters. Not ``outlined``, where the model wrote the outline off, only the last part is."""
+    """A cut reply in the model's own words, in ``limit`` characters, for it to go on with, and its
+    calls as far as they count; None where nothing is written in the last one yet. ``render`` gives
+    the prompt that ends in one assistant message, or that asks for one. A call that is ``asked`` for
+    the value it ends in goes on in that. Not ``outlined``, only the end of that value is shown."""
     *whole, last = [{**call, "function": dict(call["function"])} for call in calls]
     # A value it is asked for may be empty. One the window cut there is begun again.
     asked = last.pop("asked", False)
@@ -360,13 +353,16 @@ def written(raw: str) -> str:
 
 def _before_a_new_start(text: str) -> Optional[str]:
     """Up to where a text began once more: three of its opening lines in a row that stood there
-    before tell."""
+    before tell. Two files a command writes may open alike, so each has lines of its own."""
     lines = text.splitlines(keepends = True)
     seen: set[str] = set()
+    files: dict[str, set[str]] = {}
     again: list[str] = []
     opening: set[str] = {""}
     at = began = 0
     for position, line in enumerate(lines):
+        if _HEREDOC.match(line):
+            seen, again = files.setdefault(line, set()), []
         inside = ""
         if len(line.strip()) >= 8 and not line[0].isspace():
             inside = next((after for after in lines[position + 1 :] if after.strip()), "")
