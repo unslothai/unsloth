@@ -763,6 +763,8 @@ async def claw_pair(request: Request, subject: str = Depends(owner)):
     if previous is not None and previous.task is not None and not previous.task.done():
         previous.state = "cancelled"
         previous.task.cancel()
+        # Its end turns Telegram on again, and two readers of one bot are refused (409).
+        await asyncio.wait({previous.task}, timeout = 15)
     await service.pause_telegram()
     session = telegram_pairing.PairingSession(token, config["telegram"]["api_base"], username)
     telegram_pairing.set_current(session)
@@ -1208,17 +1210,12 @@ async def claw_workspace_file(path: str, subject: str = Depends(owner)):
     if not clean or any(part in ("", ".", "..") for part in clean.split("/")):
         raise HTTPException(status_code = 404, detail = "Not found.")
 
-    def read() -> Optional[bytes]:
-        if not workspace.workspace_dir():
-            return None
-        try:
-            return workspace.read_file(clean, MAX_FILE_BYTES)
-        except OSError:
-            return None
-
-    data = await asyncio.to_thread(read)
+    try:
+        data = await asyncio.to_thread(workspace.read_file, clean, MAX_FILE_BYTES)
+    except OSError:
+        raise HTTPException(status_code = 404, detail = "Not found.") from None
     if data is None:
-        raise HTTPException(status_code = 404, detail = "Not found.")
+        raise HTTPException(status_code = 413, detail = f"{clean} is over 50 MB.")
     return _bytes_response(data, Path(clean).name)
 
 

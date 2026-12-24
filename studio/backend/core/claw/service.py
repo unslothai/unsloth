@@ -755,6 +755,10 @@ class ClawService:
         approvals = self.config.get("approvals") or {}
         return float(max(1, min(240, int(approvals.get("timeout_minutes") or 30))) * 60)
 
+    def _approval_wait_s(self, kind: str, time_left_s: Optional[float]) -> float:
+        timeout = self.approval_timeout_s(kind)
+        return timeout if time_left_s is None else max(5.0, min(timeout, time_left_s))
+
     def refuses(self, kind: str) -> bool:
         approvals = self.config.get("approvals") or {}
         if kind == "heartbeat":
@@ -770,10 +774,7 @@ class ClawService:
         event: Optional[threading.Event] = None,
     ) -> threading.Event:
         event = event or threading.Event()
-        timeout = self.approval_timeout_s(kind)
-        if time_left_s is not None:
-            timeout = max(5.0, min(timeout, time_left_s))
-        event.approval_timeout_s = timeout
+        event.approval_timeout_s = self._approval_wait_s(kind, time_left_s)
         event.approval_refuse = self.refuses(kind)
         return event
 
@@ -827,6 +828,7 @@ class ClawService:
         origins: list[str],
         queued: list[dict],
         context: Optional[ClawContext] = None,
+        time_left_s: Optional[float] = None,
     ) -> Callable[[dict], None]:
         kind = "chat" if origin == "chat" else "heartbeat" if origin == "heartbeat" else "job"
         turn = TurnInfo(
@@ -834,7 +836,7 @@ class ClawService:
             thread_id = thread_id,
             run_id = mirror.run_id if mirror else None,
             origins = list(origins),
-            timeout_s = self.approval_timeout_s(kind),
+            timeout_s = self._approval_wait_s(kind, time_left_s),
             refuse = self.refuses(kind),
             full_access = context.full_access if context is not None else self.full_access,
             # The browser opens a site named here without asking, so only what the owner wrote counts.

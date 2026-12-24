@@ -92,6 +92,15 @@ async def test_only_full_access_answers_the_browsers_own_questions(claw):
     )
 
 
+async def test_a_question_ends_when_its_time_is_over(claw, ask, monkeypatch):
+    service, _script, _fake = claw
+    service.turn_events(None, "job:news", "t-job", [], [], None, 90.0)
+    assert service.turn_info_for("t-job").timeout_s == 90
+    monkeypatch.setattr(service, "approval_timeout_s", lambda kind: 0.2)
+    request = service.broker.requests[(await ask(question_id = 3, thread_id = None))["key"]]
+    assert request.thread_id == "" and await _until(lambda: request.outcome == "expired")
+
+
 async def test_gate_questions_are_settled_from_telegram_or_the_window(claw, ask):
     service, _script, fake = claw
     service.turn_events(None, "heartbeat", "t-hb", [], [])

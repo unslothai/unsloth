@@ -256,6 +256,8 @@ class TelegramChannel(Channel):
             except Exception as exc:
                 error = self.redact(str(exc))
                 self.last_error = self.claw.last_error = error
+                # A revoked token: the settings must not go on saying it is connected.
+                self.connected = getattr(exc, "code", None) != 401
                 if "409" in error or "Conflict" in error:
                     self.last_error = CONFLICT_TEXT
                     self.claw.emit("error", CONFLICT_TEXT)
@@ -266,6 +268,7 @@ class TelegramChannel(Channel):
                     backoff = min(60.0, backoff * 2)
                 continue
             backoff = 1.0
+            self.connected = True
             if self.last_error:
                 self.last_error = None
             for update in updates:

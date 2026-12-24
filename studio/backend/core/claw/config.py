@@ -72,7 +72,7 @@ def _write_private(path: Path, data: str) -> None:
     path.parent.mkdir(parents = True, exist_ok = True)
     fd, tmp = tempfile.mkstemp(prefix = f".{path.name}.", dir = str(path.parent))
     try:
-        with os.fdopen(fd, "w", encoding = "utf-8") as handle:
+        with os.fdopen(fd, "w", encoding = "utf-8", newline = "\n") as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())

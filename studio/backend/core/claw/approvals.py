@@ -441,7 +441,13 @@ class ApprovalBroker:
         )
         self.requests[request.key] = request
         self.claw.spawn(self.route(request, turn.origins if turn else []), "claw-approval-ask")
+        self.claw.spawn(self._expire(request.key, timeout), "claw-approval-expire")
         return request
+
+    async def _expire(self, key: str, timeout_s: float) -> None:
+        """The page waits for an answer without a limit of its own; a tool call has one."""
+        await asyncio.sleep(timeout_s)
+        await self.settle(key, "expired", None)
 
     def _wants_telegram(self, request: ApprovalRequest, origins: list[str]) -> bool:
         return (

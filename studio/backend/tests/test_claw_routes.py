@@ -22,6 +22,7 @@ from core.claw import config as claw_config
 from core.claw import conversation, engine, store, tools, workspace
 from core.claw import service as claw_service
 from core.claw.models import ModelKeeper
+from routes import claw as claw_routes
 from routes import scheduled_tasks
 from routes.chat_history import router as chat_router
 from routes.claw import router as claw_router
@@ -210,6 +211,14 @@ def test_files_go_in_and_out_but_never_from_outside_the_workspace(api, client, s
         api("GET", f"attachments/{path}", status = 404)
 
 
+def test_a_file_that_is_too_large_to_show_says_so(api, client, monkeypatch):
+    folder = Path(api("POST", "start", {})["workspace"])
+    (folder / "big.bin").write_bytes(b"x" * 64)
+    monkeypatch.setattr(claw_routes, "MAX_FILE_BYTES", 32)
+    for name, status in {"big.bin": 413, "none.bin": 404}.items():
+        assert client.get(f"/api/claw/attachments/workspace/{name}").status_code == status
+
+
 def test_memory_files_refuse_a_stale_save_and_an_oversized_one(api):
     opened = api("GET", "files/USER.md")
     user = "# User\n\n- Name: Ana\n"
@@ -276,6 +285,22 @@ def test_pairing_never_returns_or_logs_the_token(api, fake, caplog, monkeypatch)
     api("PUT", "telegram/token", {"token": TOKEN}, status = 409)
     api("DELETE", "telegram/token", status = 409)
     assert api("GET", "status")["channels"]["telegram"]["token_from_env"]
+
+
+def test_a_new_pairing_waits_for_the_end_of_the_old_one(api, fake):
+    config = claw_config.load_config(apply_env = False)
+    config["telegram"].update(api_base = fake.base, owner_user_id = 1, owner_chat_id = 1)
+    config["telegram"]["bot_username"] = "fake_claw_bot"
+    claw_config.save_config(config)
+    claw_config.save_token(TOKEN)
+    api("POST", "start", {})
+    assert claw_service._service.telegram is not None
+    codes = {api("POST", "telegram/pairing")["code"] for _ in range(2)}
+    time.sleep(1)
+    # One reader of the bot: the chat must stay paused while the second code waits.
+    assert len(codes) == 2 and claw_service._service.telegram is None
+    assert api("GET", "telegram/pairing")["state"] == "waiting"
+    api("DELETE", "telegram/pairing")
 
 
 NEWS = {"name": "Morning news", "schedule": "every day at 9am", "goal": "List the news."}

@@ -63,6 +63,17 @@ async def test_a_refused_token_leaves_the_claw_running_with_telegram_in_error(cl
     assert "x" * 35 not in str(status)
 
 
+async def test_a_revoked_token_no_longer_shows_as_connected(claw):
+    service, _script, fake = claw
+    assert service.telegram.connected
+    token, fake.token = fake.token, "1:revoked"
+    fake.inject_text("wakes the poll")
+    assert await _until(lambda: not service.telegram.connected, 40)
+    assert "Unauthorized" in service.telegram.status()["last_error"]
+    fake.token = token
+    assert await _until(lambda: service.telegram.connected, 20)
+
+
 async def test_a_message_that_starts_with_a_path_is_no_command(claw):
     service, script, fake = claw
     fake.inject_text("/home/me/notes.txt what is in this?")

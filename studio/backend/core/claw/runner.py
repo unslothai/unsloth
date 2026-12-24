@@ -501,7 +501,7 @@ class JobRunner:
             },
             claw_context = context,
             effort = effort,
-            on_event = claw.turn_events(mirror, origin, thread_id, [], [], context),
+            on_event = claw.turn_events(mirror, origin, thread_id, [], [], context, limited),
             confirmation_rule = claw.confirmation_rule(context),
             private_attrs = claw.mcp_attrs(context),
         )
