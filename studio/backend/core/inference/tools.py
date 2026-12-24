@@ -11727,13 +11727,25 @@ def apply_terminal_profile_for_request(
     return apply_terminal_profile_description(tools, profile)
 
 
+def _open_script(text: str, workdir: str, prefix: str, suffix: str) -> tuple[int, str]:
+    """A new file for the code or command ``text``, named after it: errors show the name, and the same
+    failure has to read the same, or a loop of it looks like progress. A random name if that is taken."""
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    path = os.path.join(workdir, f"{prefix}{digest}{suffix}")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    try:
+        return os.open(path, flags, 0o600), path
+    except FileExistsError:
+        return tempfile.mkstemp(suffix = suffix, prefix = prefix, dir = workdir)
+
+
 def _shell_argv(command: str, workdir: str, confinement) -> "tuple[list[str], str | None]":
     """Keep a confined account's command text off argv: other accounts' tools can read
     /proc/<pid>/cmdline and Landlock cannot deny per-pid reads."""
     argv = _get_shell_cmd(command)
     if confinement is None or sys.platform == "win32" or argv[1] != "-c":
         return argv, None
-    fd, path = tempfile.mkstemp(suffix = ".sh", prefix = ".studio_cmd_", dir = workdir)
+    fd, path = _open_script(command, workdir, ".studio_cmd_", ".sh")
     with os.fdopen(fd, "w", encoding = "utf-8") as f:
         f.write(command)
     name = os.path.basename(path)
@@ -26186,7 +26198,7 @@ def _python_exec(
     _before = _snapshot_and_history_begin(workdir, call_token, session_id)
     try:
         # In the workdir: sys.path[0] keeps earlier helpers importable and __file__ in the sandbox.
-        fd, tmp_path = tempfile.mkstemp(suffix = ".py", prefix = "studio_exec_", dir = workdir)
+        fd, tmp_path = _open_script(code, workdir, "studio_exec_", ".py")
         # utf-8 so non-ASCII code survives Windows cp1252.
         _scratch_name = os.path.basename(tmp_path)
         with _scratch_lock:

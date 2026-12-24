@@ -4,6 +4,7 @@
 """Every tool loop and request default share one tool-call budget (no limit) instead of scattered literals."""
 
 import ast
+import os
 import sys
 from pathlib import Path
 
@@ -160,3 +161,30 @@ def test_other_work_between_searches_that_find_nothing_keeps_a_run_going():
         call = {"id": f"c{i}", "function": {"name": name, "arguments": {"query": f"q {i}"}}}
         controller.record_result(controller.prepare_call(call), progress.annotate(name, result))
     assert not controller.force_final_answer
+
+
+def test_a_run_that_repeats_one_failing_script_ends(tmp_path):
+    from core.inference import tools
+
+    controller, results = ToolLoopController(tools = None), []
+    code = "open('no-such-file.txt').read()"
+    for i in range(12):
+        call = {"id": f"c{i}", "function": {"name": "python", "arguments": {"code": code}}}
+        decision = controller.prepare_call(call)
+        if controller.force_final_answer:
+            break
+        results.append(tools.execute_tool("python", decision.arguments, session_id = "one-failure"))
+        controller.record_result(decision, results[-1])
+    # The traceback names the script, which has to be called the same each time.
+    assert "FileNotFoundError" in results[0] and "studio_exec_" in results[0]
+    assert set(results) == {results[0]} and len(results) == 11
+
+
+def test_two_equal_scripts_at_once_get_two_files(tmp_path):
+    from core.inference import tools
+
+    made = [tools._open_script("print(1)", str(tmp_path), "studio_exec_", ".py") for _ in "ab"]
+    for handle, _ in made:
+        os.close(handle)
+    names = [Path(path).name for _, path in made]
+    assert len(set(names)) == 2 and all(name.startswith("studio_exec_") for name in names)
