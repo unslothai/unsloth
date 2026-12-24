@@ -53,7 +53,6 @@ def is_bad_image_text(error: object) -> bool:
 
 
 def smart_app_control_is_on() -> bool:
-    """Reads one registry value; no program is started for it."""
     if sys.platform != "win32":
         return False
     try:
@@ -70,9 +69,11 @@ def _local_violation_text() -> str:
     """Windows' own words for error 4551. A failed import carries only this translated text, no code."""
     if sys.platform != "win32":
         return ""
-    import ctypes
-
-    text = ctypes.FormatError(4551).strip().rstrip(".").lower()
+    try:
+        import ctypes
+        text = ctypes.FormatError(4551).strip().rstrip(".").lower()
+    except Exception:  # noqa: BLE001
+        return ""
     return "" if "<" in text else text
 
 
@@ -112,6 +113,10 @@ def code_integrity_block_reason(error: object) -> str | None:
         return _REASON_SAC_OR_POLICY
     # "Bad Image" alone is not a block: a corrupt DLL prints it too.
     return None
+
+
+def is_policy_refusal(error: object) -> bool:
+    return code_integrity_block_reason(error) == _REASON_SAC_OR_POLICY
 
 
 def code_integrity_user_message(binary: str, reason: str) -> str:

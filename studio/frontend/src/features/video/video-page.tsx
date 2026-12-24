@@ -324,10 +324,12 @@ import {
 } from "./reference-trim";
 import { useVideoDeployStore } from "./video-deploy-store";
 import {
-  bakedVideoLoraSpecs,
+  heldVideoLoraSpecs,
   trainedLoraId,
   videoLoraCapable,
+  videoLoraKind,
   videoLoraReloadNeeded,
+  videoLoraStrengthOnly,
   videoLoraSpecs,
 } from "./video-lora";
 import { VideoLoraField } from "./video-lora-field";
@@ -3482,7 +3484,7 @@ function VideoGenerator({
           // Not an Advanced control: the partition is chosen per pick.
           h3_task: opts.h3Task,
           // Absent unless a pipeline load names an adapter, so a plain load sends what it did before.
-          ...(opts.kind === "pipeline" && videoLoraSpecs(opts.loras) ? { loras: videoLoraSpecs(opts.loras) } : {}),
+          ...(videoLoraKind(opts.kind) && videoLoraSpecs(opts.loras, true) ? { loras: videoLoraSpecs(opts.loras, true) } : {}),
           gpu_ids: advanced.gpu_ids,
           allow_oversized_load: advanced.allow_oversized_load,
         });
@@ -3653,7 +3655,7 @@ function VideoGenerator({
           // A Load anyway retry sends it on the plan too, or the plan refuses the pick again.
           allow_oversized_load: advanced.allow_oversized_load,
           // A LoRA load bakes into the dense denoiser, so the plan must not stage a hosted quantized one.
-          ...(opts.kind === "pipeline" && videoLoraSpecs(opts.loras) ? { loras: videoLoraSpecs(opts.loras) } : {}),
+          ...(videoLoraKind(opts.kind) && videoLoraSpecs(opts.loras, true) ? { loras: videoLoraSpecs(opts.loras, true) } : {}),
         });
         // Superseded; report started so this pick's `.then` leaves the newer label alone.
         if (pick !== pickSeq.current || !owns()) {
@@ -3958,10 +3960,14 @@ function VideoGenerator({
         h3Task: l.h3Task,
         displayRepoId: l.displayRepoId,
         // The picker's current selection: adapters merge at load, so Reapply is how a new set takes.
-        loras: l.kind === "pipeline" ? videoLoraSpecs(loraSelection) : undefined,
+        // A LoRA at 0 is named only to a model that holds it.
+        loras:
+          videoLoraKind(l.kind)
+            ? videoLoraSpecs(loraSelection, videoLoraStrengthOnly(loraSelection, status))
+            : undefined,
       });
     }
-  }, [handleLoad, loraSelection]);
+  }, [handleLoad, loraSelection, status]);
 
   // Every pick supersedes the last: a staged download outlives its pick and plans may be in flight.
   const beginPick = useCallback(() => {
@@ -4141,7 +4147,7 @@ function VideoGenerator({
   // Load-time LoRAs: the picker reseeds from what each new resident build baked, so a plain pick clears it.
   const loraCapable = videoLoraCapable(status);
   const loraFamily = loraCapable ? (status?.family ?? null) : null;
-  const bakedLoraSpecs = useMemo(() => bakedVideoLoraSpecs(status), [status]);
+  const bakedLoraSpecs = useMemo(() => heldVideoLoraSpecs(status), [status]);
   const bakedLoraKey = `${status?.loaded ? (status.repo_id ?? "") : ""}|${JSON.stringify(bakedLoraSpecs)}`;
   const [seededLoraKey, setSeededLoraKey] = useState(bakedLoraKey);
   if (seededLoraKey !== bakedLoraKey) {
@@ -5611,6 +5617,7 @@ function VideoGenerator({
               onSelectionChange={setLoraSelection}
               baked={status?.baked_loras ?? []}
               reloadNeeded={loraReloadNeeded}
+              strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
               reloadDisabled={busy !== null || !canReapply}
               onReload={handleReapply}
             />

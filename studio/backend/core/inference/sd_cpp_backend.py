@@ -3960,11 +3960,11 @@ def _vae_tile(
     width: int,
     height: int,
     has_refs: bool = False,
-) -> Optional[tuple[int, int]]:
+) -> Optional["sd_cpp_args_mod.VaeTile"]:
     """``vae_tile_for_picture`` for the engine that renders this picture. None after a move to the CPU backend, whose
-    server got a tile of its own, on a Mac, and with references: the engine encodes them in the same tile, and one of
-    another shape than the picture would be cut."""
-    if has_refs or sys.platform == "darwin" or getattr(state, "device", None) == "cpu":
+    server got a tile of its own. Not whole on a Mac, nor with references: the engine encodes them in the same tile,
+    and one of another shape than the picture would be cut."""
+    if getattr(state, "device", None) == "cpu":
         return None
     return sd_cpp_args_mod.vae_tile_for_picture(
         getattr(state, "offload_flags", ()),
@@ -3972,6 +3972,7 @@ def _vae_tile(
         getattr(engine, "binary", None),
         width,
         height,
+        whole = not (has_refs or sys.platform == "darwin"),
     )
 
 
@@ -5976,16 +5977,10 @@ class SdCppDiffusionBackend:
                 negative = _qwen_nfc_prompt(state, negative_prompt)
                 layers = _layer_count(state.family) or None
                 finished = finished_images.current()
-                # Each request encodes its input images again (MiniMax-H3-Image with noise from its seed) and applies its
-                # adapters again: those batches stay one request. sd-cli runs once per image anyway.
+                # Per-request input encoding keeps those batches whole; LoRAs stay loaded; sd-cli runs per image anyway.
                 if layers or (
                     state.mode == "server"
-                    and (
-                        hires_plan is not None
-                        or ref_pngs
-                        or lora_resolved
-                        or not _batch_one_by_one(state)
-                    )
+                    and (hires_plan is not None or ref_pngs or not _batch_one_by_one(state))
                 ):
                     finished = None
 
