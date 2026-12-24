@@ -7,7 +7,6 @@ also stays inside the commit headroom. CPU only: the platform and the memory rea
 from __future__ import annotations
 
 import io
-import threading
 
 import pytest
 
@@ -25,9 +24,6 @@ def host(monkeypatch):
     monkeypatch.delenv(dm.WINDOWS_PIN_STREAMED_ENV, raising = False)
     monkeypatch.delenv(dm.GROUP_OFFLOAD_PIN_ENV, raising = False)
     monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: True)
-    # A video load in an earlier test leaves these set for the process.
-    monkeypatch.setattr(dm, "_WSL2_PIN_REFUSED", threading.Event())
-    monkeypatch.setattr(dm, "_WSL2_VIDEO_LOAD", threading.Event())
     return reading
 
 

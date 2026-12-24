@@ -423,6 +423,7 @@ from .diffusion_vae_upcast import pipeline_upcasts_keep_storage
 from .diffusion_vae_tiling import install as install_wide_vae_tiles
 from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
 from .diffusion_gguf_exact import install_exact_dequant
+from . import diffusion_gguf_int8 as gguf_int8
 from .diffusion_gguf_lowbit import install_lowbit_iq
 from .diffusion_gguf_mmap import install_gguf_mmap
 from .diffusion_attention import (
@@ -6788,8 +6789,11 @@ class DiffusionBackend:
 
     def _gc_settle_busy(self) -> bool:
         """A generation or load is running, queued, or about to launch."""
+        from .diffusion_triton_build import current_stop
+
+        # a render lock held by an idle kernel check is not a request
         if (
-            self._generate_lock.locked()
+            (self._generate_lock.locked() and current_stop() is None)
             or self._loading is not None
             or getattr(self, "_prelaunch", None)
         ):
@@ -7473,6 +7477,12 @@ class DiffusionBackend:
     ) -> bool:
         """``_dense_quant_prefetch_needed``'s body, run with the selected card current."""
         target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+        if (
+            auto
+            and _has_active_lora(kwargs.get("loras"))
+            and gguf_int8.takes(fam, target, kwargs.get("gguf_filename"), kwargs.get("base_repo"))
+        ):
+            return False  # load_pipeline puts the LoRA on the stored GGUF
         # Auto pick with an uncached hosted prequant keeps the GGUF, so skip base transformer/ shards; cached shards and explicit transformer_quant still stage.
         if (
             auto
@@ -12827,6 +12837,17 @@ class DiffusionBackend:
                         if _has_active_lora(loras):
                             raise ValueError(_WHOLE_PIPELINE_GGUF_LORA_MSG)
                         transformer_quant = "off"
+                requested_loras = loras
+                lora_on_stored_gguf = (
+                    kind == "gguf"
+                    and transformer_quant_auto
+                    and _has_active_lora(loras)
+                    and normalize_transformer_quant(transformer_quant) is not None
+                    and gguf_int8.takes(fam, target, gguf_filename, base)
+                )
+                if lora_on_stored_gguf:
+                    # the render brings the adapters; the stored file takes them, no full-model bake
+                    loras = None
                 # Named scheme must fail closed; normalized so FP8 and fp8 refuse identically.
                 transformer_quant_pinned = (
                     None
@@ -13151,9 +13172,13 @@ class DiffusionBackend:
                 gguf_offload_swap = False
                 # Auto on GGUF: a hosted pre-quant is free only if cached, else a second multi-GB denoiser the GGUF never uses; LoRA bakes and explicit schemes are exempt.
                 baking_loras = _has_active_lora(loras)
+                if lora_on_stored_gguf:
+                    dense_declined = True
+                    transformer_quant_decline = gguf_int8.STORED_FOR_LORA_REASON
                 # Only while a scheme is enabled: Speed=off GGUF is deliberate, not a decline.
                 if (
                     kind == "gguf"
+                    and not lora_on_stored_gguf
                     and transformer_quant_auto
                     and not baking_loras
                     and normalize_transformer_quant(transformer_quant) is not None
@@ -16031,6 +16056,16 @@ class DiffusionBackend:
                             logger = log,
                         ),
                     )
+                    if (
+                        kind == "gguf"
+                        and transformer_quant_auto
+                        and gguf_int8.takes(fam, target, gguf_filename, base)
+                    ):
+                        gguf_int8.allow(pipe)
+                    if gguf_int8.multiply_in_int8(pipe, fam, target, speed_applied, logger):
+                        transformer_quant_decline = gguf_int8.reason(gguf_filename)
+                    elif gguf_int8.waits_for_check(pipe):
+                        transformer_quant_decline = gguf_int8.FIRST_START_REASON
                     if vae_fp16:
                         speed_applied["vae_fp16_decode"] = True
                     # After the speed layer, so it wraps the fused / single-frame _decode the layer installed.
@@ -16691,13 +16726,15 @@ class DiffusionBackend:
                         ),
                         te_releaser = te_releaser,
                     )
-                    _record_load_lora_specs(pipe, loras)
+                    _record_load_lora_specs(pipe, requested_loras)
                     note_int8_placement(pipe, effective_policy, logger)
                     with self._load_cancel_lock:
                         self._raise_if_load_cancelled(_load_token)
                         self._publish_state_locked(state)
                         state_committed = True
                         commit_load_budget_fraction("image")
+                    if gguf_int8.waits_for_check(pipe):
+                        self._check_gguf_int8_on_idle(state, target)
                     try:
                         from .diffusion_multigpu import build_token_split_replica_at_load
                         build_token_split_replica_at_load(pipe, logger)
@@ -20208,6 +20245,12 @@ class DiffusionBackend:
                 logger = log,
             ),
         )
+        if gguf_int8.multiply_in_int8(state.pipe, state.family, target, speed_applied, logger):
+            quant_entry = (state.resolved or {}).get("transformer_quant")
+            if isinstance(quant_entry, dict):
+                quant_entry["reason"] = gguf_int8.reason(state.gguf_filename)
+        elif gguf_int8.waits_for_check(state.pipe):
+            self._check_gguf_int8_on_idle(state, target)
         if denoisers_pinned_resident(state.pipe):
             engage_pinned_denoisers(state.pipe, speed_applied, logger)
         if _denoiser_hooked(state.pipe):
@@ -20364,6 +20407,33 @@ class DiffusionBackend:
             return seeds
         except Exception:  # noqa: BLE001 - no seeds, main's compile
             return None
+
+    def _check_gguf_int8_on_idle(self, state: Any, target: Any) -> None:
+        held = weakref.ref(state.pipe)
+
+        def current() -> Any:
+            now = self._state
+            return now if now is not None and now.pipe is held() else None
+
+        def engaged() -> None:
+            now = current()
+            if now is None:
+                return
+            # the recorded CUDA graphs replay the bf16 multiply
+            cuda_graph.reset_all(getattr(now, "cuda_graphs", ()))
+            object.__setattr__(now, "speed_optims", (*now.speed_optims, gguf_int8.speed_optim()))
+            entry = (now.resolved or {}).get("transformer_quant")
+            if isinstance(entry, dict):
+                entry["reason"] = gguf_int8.reason(now.gguf_filename)
+
+        gguf_int8.check_on_idle(
+            state.pipe,
+            target,
+            self._generate_lock,
+            renders = lambda: getattr(current(), "generation_count", 0),
+            engaged = engaged,
+            logger = logger,
+        )
 
     @_card_replica_dispatch
     @_release_render_on_unload
