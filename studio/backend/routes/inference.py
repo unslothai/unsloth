@@ -175,6 +175,7 @@ from core.inference.orchestrator import (
     MINIMAX_MUSIC_MAX_FRAMES,
     MOSS_TTS_MAX_FRAMES,
     _summed_tool_loop_stats,
+    fits_prompts,
     routed_slot,
 )
 from core.inference.inference_gate import gated_async_client, holds_inference
@@ -42195,10 +42196,9 @@ async def produce_openai_chat_completions(
 
     # Classify capability flags from the loaded template.
     _sf_model_info = backend.models.get(backend.active_model_name, {})
-    _sf_fit_overflow = (
-        _rolling_context_policy(payload)
-        if _sf_model_info.get("is_mlx") or is_managed_engine(_sf_model_info.get("engine"))
-        else None
+    _sf_fit_overflow = _rolling_context_policy(payload) if fits_prompts(_sf_model_info) else None
+    _sf_loop_overflow = (
+        _rolling_context_policy(payload) if fits_prompts(_sf_model_info, tool_loop = True) else None
     )
     if is_managed_engine(_sf_model_info.get("engine")):
         if _managed_engine_unsupported_controls(payload, _sf_model_info):
@@ -42520,7 +42520,7 @@ async def produce_openai_chat_completions(
             tools_on = _sf_tools_on,
             mcp_allowed = _sf_mcp_allowed,
             supports_vision = bool(_sf_model_info.get("is_vision")),
-            checkpoint_fitted = _sf_fit_overflow is not None,
+            checkpoint_fitted = _sf_loop_overflow is not None,
             ui_events = _ui_events,
             engine = backend,
             encoder = functools.partial(
@@ -42594,7 +42594,7 @@ async def produce_openai_chat_completions(
         _sf_nudge = _apply_compaction_nudge(
             _sf_nudge,
             _sf_tools_to_use,
-            checkpoint_fitted = _sf_fit_overflow is not None,
+            checkpoint_fitted = _sf_loop_overflow is not None,
             payload = payload,
         )
 
@@ -42745,7 +42745,7 @@ async def produce_openai_chat_completions(
                 use_adapter = payload.use_adapter,
                 stats_holder = _sf_stats_holder,
                 reasoning_prefilled = _sf_reasoning_prefilled,
-                context_overflow = _sf_fit_overflow,
+                context_overflow = _sf_loop_overflow,
                 context_policy = _request_context_policy(payload),
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
                 compaction_percent = _request_compaction_percent(payload),

@@ -5824,6 +5824,14 @@ def _flex_split_hook():
     ALL_ATTENTION_FUNCTIONS["flex_attention"] = flex_attention_forward
 
 
+def _close_abandoned_contexts():
+    try:
+        from ._dynamo_abandoned_contexts import close_abandoned_contexts
+    except ImportError:  # this file loaded on its own
+        return
+    close_abandoned_contexts()
+
+
 def _nf4_in_blocks():
     """bitsandbytes NF4 Linear4bit inside a block: Unsloth's Triton dequantize + F.linear (bit-exact
     to bitsandbytes' dequantize; kernels/bnb_override.py), on every GPU. Outside blocks the
@@ -5996,6 +6004,18 @@ def _layer_kind(layer):
         getattr(attn, "is_sliding", None),
         getattr(attn, "sliding_window", None),
         getattr(attn, "head_dim", None),
+        # A layer with an extra part (Qwen4's n-gram layer) compiles another graph, which may fail alone.
+        tuple(
+            name
+            for name, module in layer.__dict__.get("_modules", {}).items()
+            if module is not None
+        ),
+    )
+
+
+def _flex_can_leave(layer):
+    return getattr(layer, "linear_attn", None) is None or any(
+        getattr(layer, name, None) is not None for name in ("self_attn", "cross_attn", "attention")
     )
 
 
@@ -6800,7 +6820,7 @@ def _wrap(
                 attempt.undo()
                 if python_wrapper_fallback(e):
                     continue
-                mode = _SPLIT if mode == _FULL else _OFF
+                mode = _SPLIT if mode == _FULL and _flex_can_leave(self) else _OFF
                 self.__dict__["_unsloth_block_mode"] = mode
                 kind = _layer_kind(self)
                 state["start"][kind] = max(
@@ -7521,6 +7541,7 @@ def patch_block_compile(model):
         ):
             _rebind_hooked_instances(model, cls, before)
     _flex_split_hook()
+    _close_abandoned_contexts()
     _sdpa_alignment_without_guard()
     _gemma4_router_hook()
     _stable_parametrized_classes()
