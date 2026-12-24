@@ -10,6 +10,7 @@ import { isExternalModelId } from "../external-providers";
 import {
   type ReasoningReplyUsage,
   reasoningPrefixNotice,
+  stoppedReplyUsage,
 } from "../lib/reasoning-prefix";
 import { messageModelStamp } from "../model-switch";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
@@ -19,13 +20,17 @@ export function useReasoningPrefixNotice() {
   const messages = useAuiState(({ thread }) => thread.messages);
   const last = messages.at(-1);
   const picker = useComposerReasoning();
-  const { model, variant, groups, defaultEffort, useDefault, eligible } =
+  const { model, variant, groups, defaultEffort, useDefault, eligible, meter } =
     useChatRuntimeStore(
       useShallow((s) => ({
         model: s.params.checkpoint,
         variant: s.activeGgufVariant,
         groups: s.reasoningPrefixGroups,
         defaultEffort: s.reasoningEffortDefault,
+        meter:
+          s.contextUsage?.modelId === s.params.checkpoint
+            ? s.contextUsage?.totalTokens
+            : undefined,
         useDefault:
           !s.reasoningEnabled && s.reasoningStyle === "reasoning_effort",
         // Fixed seeds disable first-pass prompt reuse in llama.cpp.
@@ -45,15 +50,17 @@ export function useReasoningPrefixNotice() {
       })),
     );
   const stamp = last?.role === "assistant" ? messageModelStamp(last) : null;
-  const usage = last?.metadata.custom?.contextUsage as
-    | ReasoningReplyUsage
-    | undefined;
+  const custom = last?.metadata.custom;
+  const usage =
+    (custom?.contextUsage as ReasoningReplyUsage | undefined) ??
+    stoppedReplyUsage(custom?.reasoningKey, meter);
   const nextEffort = useDefault ? defaultEffort : picker.value;
   const change =
     eligible &&
     model &&
     stamp?.modelId === model &&
-    (stamp.ggufVariant ?? null) === (variant ?? null) &&
+    // A stopped reply restored from the server names no variant.
+    (stamp.ggufVariant ?? variant) === variant &&
     nextEffort
       ? reasoningPrefixNotice(
           groups,

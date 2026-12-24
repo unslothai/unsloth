@@ -12,6 +12,7 @@ import {
   reasoningOptionKey,
   reasoningPrefixNotice,
   shouldWarnReasoningChange,
+  stoppedReplyUsage,
 } from "../src/features/chat/lib/reasoning-prefix.ts";
 
 // What the backend probe returns for Unsloth's Qwen3.8 template: off and medium share a prefix.
@@ -140,6 +141,16 @@ test("High then Low still restores the setting actually sent, and undo clears th
     ),
     null,
   );
+});
+
+test("a stopped reply compares its own settings at the meter's size", () => {
+  const { reasoningKey } = lastReply;
+  const notice = (key: unknown, meter: number | undefined) =>
+    reasoningPrefixNotice(QWEN38, stoppedReplyUsage(key, meter), high, null);
+  assert.equal(notice(reasoningKey, 9000)?.from, "medium");
+  assert.equal(notice(reasoningKey, 9000)?.tokens, 9000);
+  assert.equal(notice(reasoningKey, undefined), null);
+  assert.equal(notice(undefined, 9000), null);
 });
 
 test("tool loops use context length, not the sum of previous passes", () => {

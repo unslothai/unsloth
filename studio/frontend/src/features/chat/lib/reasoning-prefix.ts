@@ -94,6 +94,17 @@ export function preserveSwitchTokens(
   return cached === 0 ? 0 : Math.round((chatTokens * reread) / cached);
 }
 
+/** A stopped reply keeps the settings it ran with but no token count, so the
+ * context meter stands in for the chat's size. */
+export function stoppedReplyUsage(
+  reasoningKey: unknown,
+  meter: number | undefined,
+): ReasoningReplyUsage | undefined {
+  return typeof reasoningKey === "string"
+    ? { reasoningKey, totalTokens: meter }
+    : undefined;
+}
+
 /** Compare against the request that produced the last reply. The context meter
  * is recounted when settings change, so it cannot tell us what ran. */
 export function reasoningPrefixNotice(

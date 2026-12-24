@@ -243,6 +243,31 @@ test("recovery certifies usage only for a branch no edit could have revised", ()
   assert.equal(usageFor(1).estimatedTokens, MARKERS.estimatedTokens);
 });
 
+test("terminal recovery keeps a stopped local reply's reasoning settings", () => {
+  const recover = (model: string, usage?: Record<string, unknown>) =>
+    recoveredGenerationFinalMetadata({
+      current: {},
+      run: {
+        id: "run-1",
+        requestPayload: { model, enable_thinking: true, reasoning_effort: "high" },
+        createdAt: 100,
+        startedAt: 120,
+        completedAt: 1120,
+      },
+      usage,
+      totalChunks: 1,
+      markers: MARKERS,
+    });
+  assert.equal(recover("local/model").reasoningKey, '[true,"high",null]');
+  assert.equal(recover("external::openai::gpt-4o").reasoningKey, undefined);
+  const finished = recover("local/model", {
+    prompt_tokens: 8,
+    completion_tokens: 2,
+    total_tokens: 10,
+  });
+  assert.equal(finished.reasoningKey, undefined);
+});
+
 test("terminal recovery restores final local usage and timing metadata", () => {
   const metadata = recoveredGenerationFinalMetadata({
     current: { generationSettled: true },
