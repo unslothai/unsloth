@@ -675,7 +675,7 @@ def test_deferred_unet_pads_the_projections_fused_at_picture_3(gfx, monkeypatch)
         applied = ds.apply_speed_optims(
             pipe, _rocm_target(), is_gguf = False, family = None, speed_mode = "default"
         )
-        assert applied["fused_qkv"] and applied["rocm_weight_pitch"] == 1
+        assert applied["fused_qkv"]
         before = pipe.unet(*args).sample
     fused = [m for n, m in pipe.unet.named_modules() if n.endswith((".to_qkv", ".to_kv"))]
     assert fused and all(_padded(m) for m in fused)

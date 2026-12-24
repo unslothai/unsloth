@@ -604,17 +604,17 @@ def _pad_rocm_weights(
     *,
     rearm: bool = False,
 ) -> int:
-    """Denoisers armed for padding, or padded by an earlier call (a deferred load asks again at image 3)."""
     try:
         from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
-
-        name = family if isinstance(family, str) else getattr(family, "name", None)
-        count = 0
-        for attr in ("transformer", "transformer_2", "unet"):
-            module = getattr(pipe, attr, None)
-            armed = rocm_weight_pitch.install(module, logger, family = name, rearm = rearm)
-            count += bool(armed or rocm_weight_pitch.installed(module))
-        return count
+        return sum(
+            rocm_weight_pitch.install(
+                getattr(pipe, name, None),
+                logger,
+                family = family if isinstance(family, str) else getattr(family, "name", None),
+                rearm = rearm,
+            )
+            for name in ("transformer", "transformer_2", "unet")
+        )
     except Exception as exc:  # noqa: BLE001 - contiguous weights stay
         _warn(logger, "rocm weight pitch", exc)
         return 0

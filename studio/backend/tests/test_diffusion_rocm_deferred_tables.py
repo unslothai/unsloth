@@ -24,6 +24,7 @@ from core.inference import diffusion_rocm_weight_pitch as wp  # noqa: E402
 from core.inference import diffusion_speed as ds  # noqa: E402
 from core.inference.diffusion import DiffusionBackend  # noqa: E402
 from core.inference.diffusion_device import DiffusionDeviceTarget  # noqa: E402
+from utils.hardware import hardware  # noqa: E402
 
 STACK = {
     "arch": "gfx1151",
@@ -184,6 +185,8 @@ def rocm_win_gfx1151(monkeypatch, tmp_path):
 
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(rt.platform, "system", lambda: "Windows")
+    # Detection caches its answer for the process: a fake card must not reach later test files.
+    monkeypatch.setattr(hardware, "DEVICE", hardware.DeviceType.CPU)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "set_device", lambda _d: None)

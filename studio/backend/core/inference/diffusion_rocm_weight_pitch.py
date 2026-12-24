@@ -201,10 +201,6 @@ def install(
     return 1
 
 
-def installed(module: Any) -> bool:
-    return getattr(module, "__dict__", {}).get(_HOOK_ATTR) is not None
-
-
 def _child_hook(root_ref: Any, mod: Any, args: Any) -> None:
     root = root_ref()
     handle = root.__dict__.get(_HOOK_ATTR) if root is not None else None
