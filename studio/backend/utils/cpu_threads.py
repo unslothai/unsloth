@@ -89,12 +89,10 @@ _CUDA_BUILD_THREADS_MAX = 8
 
 
 def seed_cuda_build_threads(environ: Optional[MutableMapping[str, str]] = None) -> Optional[int]:
-    """Lets NVIDIA's driver build GPU code on several CPU threads, 1 by default; returns the count it set, else None.
+    """Lets NVIDIA's driver build GPU code on several CPU threads (1 by default); returns the count it set, else None.
 
-    Driver 620 rebuilds PyTorch's GPU code on RTX 50 cards and one process keeps only part of it, so the first three
-    starts of an install were 8 to 15 s slower each (klein INT8, RTX 5070); with 8 threads the first start keeps all.
-    Two thirds of the CPUs from 12 on (as measured), three eighths below, so a 4-core PC keeps cores for the load's own
-    threads. The driver reads it when CUDA starts; any value already set wins."""
+    On RTX 50 cards driver 620 rebuilds PyTorch's GPU code and with one thread stores only part per process, so the
+    first three starts were slow. Fewer threads below 12 CPUs leave cores for the load. Any value already set wins."""
     environ = os.environ if environ is None else environ
     if sys.platform == "darwin" or environ.get(CUDA_BUILD_THREADS_ENV, "").strip():
         return None
