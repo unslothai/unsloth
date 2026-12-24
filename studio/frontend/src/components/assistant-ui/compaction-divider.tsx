@@ -94,11 +94,11 @@ export const CompactionDivider: FC<
         {before !== undefined && after !== undefined && (
           <>
             <DetailRow
-              label="Prompt at this point"
+              label="Prompt tokens"
               value={`${before.toLocaleString()} → ${after.toLocaleString()}`}
             />
             <p className="text-muted-foreground leading-snug">
-              Later tool calls and replies add to it. The context meter shows the current size.
+              Measured at this compaction. The context bar shows the current size.
             </p>
           </>
         )}

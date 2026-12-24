@@ -243,7 +243,6 @@ test("the summary divider names the moment its prompt count was taken, not the c
   assert.equal(markers?.[0].truncation.prompt_tokens_after, 598);
 
   const divider = readSrc("components/assistant-ui/compaction-divider.tsx");
-  assert.doesNotMatch(divider, /label="Prompt tokens"/);
-  assert.match(divider, /label="Prompt at this point"/);
-  assert.match(divider, /The context meter shows the current size\./);
+  assert.match(divider, /label="Prompt tokens"/);
+  assert.match(divider, /Measured at this compaction\. The context bar shows the current size\./);
 });
