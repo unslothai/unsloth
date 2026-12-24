@@ -1088,10 +1088,10 @@ class TestArchCrashRetryEnv:
         [["--no-mmap"], ["--load-mode", "none"], ["--load-mode=none"], ["--no-direct-io"]],
         ids = ["no-mmap", "load-mode-none", "load-mode-none-equals", "no-direct-io"],
     )
-    def test_the_narrowed_retry_pages_an_unmapped_respawn(
+    def test_the_narrowed_retry_keeps_the_mode_of_an_unmapped_respawn(
         self, tmp_path, monkeypatch, probe_env, extra_args
     ):
-        """A narrowed retry must page an unmapped respawn, or the whole model is allocated in host RAM."""
+        """#25647: the mode is the user's choice on the respawn too, with a warning."""
         capture = {}
         first, retry = self._arch_retry_launches(
             tmp_path,
@@ -1102,8 +1102,8 @@ class TestArchCrashRetryEnv:
         )
 
         assert _unmapped_tokens(first) == list(extra_args), f"the fitting launch changed: {first}"
-        assert not _unmapped_tokens(retry), f"the respawn still loads unmapped: {retry}"
-        assert "memory mapping instead" in (capture["backend"].last_load_warning or "")
+        assert _unmapped_tokens(retry) == list(extra_args), f"the respawn lost its mode: {retry}"
+        assert "kept the load mode you chose" in (capture["backend"].last_load_warning or "")
 
     @pytest.mark.parametrize(
         "extra_args",
@@ -1128,11 +1128,11 @@ class TestArchCrashRetryEnv:
         assert _unmapped_tokens(retry) == list(extra_args), f"the respawn changed: {retry}"
         assert capture["backend"].last_load_warning is None
 
-    def test_the_retry_pages_an_unmapped_respawn_the_opt_out_silenced(
+    def test_the_opt_out_silences_the_warning_of_an_unmapped_respawn(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """UNSLOTH_ALLOW_HOST_OFFLOAD hides the retry's warning. It must not also hand
-        the respawn back the load mode that cannot complete."""
+        """UNSLOTH_ALLOW_HOST_OFFLOAD hides the retry's warning and leaves the
+        respawn's load mode alone."""
         monkeypatch.setenv("UNSLOTH_ALLOW_HOST_OFFLOAD", "1")
         capture = {}
         _first, retry = self._arch_retry_launches(
@@ -1143,7 +1143,7 @@ class TestArchCrashRetryEnv:
             intent_kwargs = {"extra_args": ["--no-mmap"]},
         )
 
-        assert not _unmapped_tokens(retry), f"the silenced respawn still loads unmapped: {retry}"
+        assert _unmapped_tokens(retry) == ["--no-mmap"], retry
         assert capture["backend"].last_load_warning is None
 
 
@@ -2260,10 +2260,10 @@ class TestArchCrashRetryRechecksTheApuRamGuard:
             intent_kwargs = {"extra_args": ["--no-mmap"]},
         )
 
-    def test_the_opt_out_silences_the_retrys_apu_advisory_and_keeps_the_override(
+    def test_the_opt_out_silences_the_retrys_apu_advisory_and_keeps_the_mode(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """UNSLOTH_ALLOW_HOST_OFFLOAD silences the APU advisory only; the override still applies."""
+        """UNSLOTH_ALLOW_HOST_OFFLOAD silences the APU advisory only; the chosen mode stays."""
         monkeypatch.setenv("UNSLOTH_ALLOW_HOST_OFFLOAD", "1")
         capture: dict = {}
         logged = self._override_log(monkeypatch)
@@ -2272,17 +2272,17 @@ class TestArchCrashRetryRechecksTheApuRamGuard:
 
         _retry = [cmd for cmd, env in launches if env.get("ROCR_VISIBLE_DEVICES") == "1"]
         assert _retry, "the arch-crash retry did not fire"
-        assert all("--no-mmap" not in cmd for cmd in _retry), _retry
+        assert all("--no-mmap" in cmd for cmd in _retry), _retry
         assert capture["backend"].last_load_warning is None, (
             "the opt-out left the retry's APU advisory in memory_warning: "
             f"{capture['backend'].last_load_warning}"
         )
-        assert [line for line in logged if "Overriding the unmapped load mode" in line], logged
+        assert [line for line in logged if "keeping the unmapped load mode" in line], logged
 
-    def test_without_the_opt_out_the_retrys_advisory_still_names_the_override(
+    def test_without_the_opt_out_the_retrys_advisory_still_names_the_mode(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """The control: without the opt-out, the respawn still warns and names the override."""
+        """The control: without the opt-out, the respawn still warns and names the chosen mode."""
         monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
         capture: dict = {}
 
@@ -2290,10 +2290,10 @@ class TestArchCrashRetryRechecksTheApuRamGuard:
 
         _retry = [cmd for cmd, env in launches if env.get("ROCR_VISIBLE_DEVICES") == "1"]
         assert _retry, "the arch-crash retry did not fire"
-        assert all("--no-mmap" not in cmd for cmd in _retry), _retry
+        assert all("--no-mmap" in cmd for cmd in _retry), _retry
         warning = capture["backend"].last_load_warning or ""
         assert "only about 8 GB" in warning, warning
-        assert "memory mapping instead" in warning, warning
+        assert "kept the load mode you chose" in warning, warning
 
 
 class TestArchCrashRetryReplacesTheCrashedSelectionsWarning:

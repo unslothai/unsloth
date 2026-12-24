@@ -12796,6 +12796,29 @@ def _qsa_compact_indexer(binary: Optional[str], env: Optional[Mapping[str, str]]
         return False
 
 
+# unslothai/llama.cpp#545 scores the pooled indexer keys of a Qwen4 KV cache in place. Vulkan refuses that view of a
+# quantized cache, so the scoring of every step ran on the CPU (#25596, #25647: 22 to 3 tok/s on an Intel GPU). A build
+# that reads LLAMA_QSA_VIEW_CHECK asks the device first and needs no help.
+_QSA_VIEW_ENV = "LLAMA_QSA_VIEW"
+_QSA_VIEW_CHECK_ENV = "LLAMA_QSA_VIEW_CHECK"
+
+
+def _vulkan_qsa_view_off(cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]) -> bool:
+    """Whether this Vulkan launch of Qwen4 with a quantized KV cache needs ``LLAMA_QSA_VIEW=0``."""
+    if arch != "qwen4exp" or _QSA_VIEW_ENV in env:
+        return False
+    types = (_effective_main_cache_types(cmd, env)[0], _extra_args_draft_cache_types(cmd, env)[0])
+    if all((t or "f16").strip().lower() in ("f16", "bf16", "f32") for t in types):
+        return False
+    try:
+        lib_dir = _llama_lib_dir(cmd[0])
+        return _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _QSA_VIEW_ENV) and not _lib_reads_env(
+            lib_dir, _LLAMA_LIB_GLOBS, _QSA_VIEW_CHECK_ENV
+        )
+    except Exception:  # noqa: BLE001 -- an unread build launches as before
+        return False
+
+
 # A lookup table that stays on disk: read the rows of a prompt ahead of it, and the whole table once while the
 # model is idle. The server skips the second part unless the table + 4 GiB of RAM are available after the load.
 _LAZY_LOOKAHEAD_ENV = "LLAMA_LAZY_LOOKAHEAD"
@@ -18164,6 +18187,14 @@ _PAGEABLE_LOCK_DROPPED_NOTE = (
 _PAGEABLE_AUTO_OVERRIDE_NOTE = (
     " Unsloth turned on memory mapping, which llama.cpp leaves off by default on this "
     "integrated GPU."
+)
+# A none the user chose is kept, however large the load is.
+_UNMAPPED_KEPT_NOTE = (
+    " Unsloth kept the load mode you chose, which reads the whole model into memory. If the load "
+    "fails or the computer becomes slow, set the load mode to Auto."
+)
+_MAPPED_WEIGHTS_SENTENCE = (
+    "The weights are memory-mapped, so the machine pages them in from disk as it runs. "
 )
 # The override is reported, not undone: the running server is already memory-mapped.
 _PAGEABLE_OVERRIDE_TEXT_ONLY_NOTICE = (
@@ -29411,8 +29442,8 @@ class LlamaCppBackend:
             f"About {need_gb} GB of this model {why}. "
             f"Only about {avail_mib / 1024:.0f} GB is available and "
             f"{headroom_mib / 1024:.0f} GB of that is kept free for the rest of the "
-            f"system, leaving about {usable_gb} GB usable. The weights are memory-mapped, "
-            "so the machine pages them in from disk as it runs. Loading anyway: expect "
+            f"system, leaving about {usable_gb} GB usable. {_MAPPED_WEIGHTS_SENTENCE}"
+            "Loading anyway: expect "
             "slow generation, and slower still on a hard disk than on an SSD. A smaller "
             f"or more quantized GGUF, {vision}or more free memory, would run faster."
         )
@@ -30181,11 +30212,15 @@ class LlamaCppBackend:
         lazy_table_flags: Optional[Callable[[list], list]] = None,
         fit_headroom_flags: Optional[Callable[[list], list]] = None,
         announce: bool = True,
+        user_unmapped: bool = False,
+        cannot_finish: Optional[Callable[[list], bool]] = None,
     ) -> tuple[list, Optional[str]]:
         """Returns (cmd, note); rewrites an oversized non-pageable load to mmap so it finishes; judges effective env state, not argv; never blocks.
 
         ``auto_unmapped``: auto is none for this child, so an unset mode is rewritten too, and
-        ``lazy_table_flags(argv)`` / ``fit_headroom_flags(argv)`` are appended."""
+        ``lazy_table_flags(argv)`` / ``fit_headroom_flags(argv)`` are appended.
+        ``user_unmapped``: a none in this launch is the user's, not Studio's, and stays (#25647),
+        unless ``cannot_finish(argv)`` says Windows has no commit left for it."""
         original = cmd if isinstance(cmd, list) else list(cmd or ())
         _mlock_now, _reserves_ram_now = resolve_effective_memory_state(
             original, env, auto_unmapped = auto_unmapped
@@ -30202,6 +30237,23 @@ class LlamaCppBackend:
             logger.debug("Could not price the load for a pageable override.", exc_info = True)
             return original, None
         from_auto = auto_unmapped and load_mode_left_auto(original, env)
+        if user_unmapped and _reserves_ram_now and not _mlock_now and not from_auto:
+            kept = list(original)
+            if auto_unmapped and lazy_table_flags is not None:
+                try:
+                    kept += lazy_table_flags(kept) or []
+                except Exception:  # noqa: BLE001 -- the table then stays in memory, as asked
+                    logger.debug("Lookup tables: could not price lazy reads.", exc_info = True)
+            if cannot_finish is None or not cannot_finish(kept):
+                if announce:
+                    logger.warning(
+                        "Load mode: keeping the unmapped load mode the user chose for a model "
+                        "larger than the free memory; set it to auto if the load fails.%s",
+                        f" Lookup tables: {' '.join(kept[len(original) :])}."
+                        if len(kept) > len(original)
+                        else "",
+                    )
+                return kept, _UNMAPPED_KEPT_NOTE if announce else None
         paged, overridden = force_pageable_load(
             original, env, auto_unmapped = auto_unmapped, drop_lock = _drop_lock
         )
@@ -30287,10 +30339,18 @@ class LlamaCppBackend:
         if self._last_load_warning is None:
             self._last_load_warning = message
 
+    @staticmethod
+    def _with_load_mode_note(message: str, note: str) -> str:
+        """``message`` plus the load-mode note, the last one only; a kept mode maps no weights."""
+        message = message.replace(_UNMAPPED_KEPT_NOTE, "")
+        if note == _UNMAPPED_KEPT_NOTE:
+            message = message.replace(_MAPPED_WEIGHTS_SENTENCE, "")
+        return message + note
+
     def _amend_load_warning(self, note: Optional[str]) -> None:
         """Appends the late pageable-load override to the recorded notice; a suppressed load has none to amend and keeps only the log."""
         if note and self._last_load_warning:
-            self._last_load_warning += note
+            self._last_load_warning = self._with_load_mode_note(self._last_load_warning, note)
 
     def _reprice_after_dropping_pinned_projector(
         self,
@@ -30317,6 +30377,8 @@ class LlamaCppBackend:
         elif host_msg:
             # The discrete guard never charged the projector, so its verdict stands.
             self._last_load_warning = host_msg + suffix
+        elif suffix == _UNMAPPED_KEPT_NOTE:
+            self._last_load_warning = None
         elif suffix == _PAGEABLE_LOCK_DROPPED_NOTE:
             # Only the lock was dropped: no unmapped mode to report, and it still holds.
             self._last_load_warning = suffix.strip()
@@ -30356,13 +30418,17 @@ class LlamaCppBackend:
         current = self._last_load_warning
         if current is None:
             # The model fit in VRAM, so nothing warned; on CPU it fits nowhere but disk.
-            self._record_load_warning((repriced + note) if repriced else None)
+            self._record_load_warning(
+                self._with_load_mode_note(repriced, note) if repriced else None
+            )
             return
         if not host_msg or not current.startswith(host_msg) or not repriced:
             # Nothing to re-price, but the override still changed the child: say so.
             self._amend_load_warning(pageable_note)
             return
-        self._last_load_warning = repriced + current[len(host_msg) :] + note
+        self._last_load_warning = self._with_load_mode_note(
+            repriced + current[len(host_msg) :], note
+        )
         logger.info(
             "Re-priced the host memory advisory for the CPU replay: it runs with no "
             "GPU, so the whole model is charged to system RAM."
@@ -41178,6 +41244,8 @@ class LlamaCppBackend:
                 )
             )
             or self._host_lock_oversized(_priced_replay, env, avail_mib = avail_mib),
+            # The fit's own none was dropped above.
+            user_unmapped = True,
         )
         cpu_binary = self._cpu_isolated_binary(binary)
         if cpu_binary is None:
@@ -57003,10 +57071,29 @@ class LlamaCppBackend:
                     _paged_headroom.extend(flags)
                     return _paged_headroom
 
+                def _unmapped_cannot_finish(argv: list) -> bool:
+                    # Windows does not overcommit: past the commit limit the load fails, and the
+                    # check below would refuse it. Free RAM alone does not decide here.
+                    return _commit_bound_spill or bool(
+                        self._windows_host_commit_refusal(
+                            argv,
+                            _reachable_gpus,
+                            env,
+                            child_has_no_gpu = _child_has_no_gpu
+                            and (not _cpu_build or bool(_unusable_gpus)),
+                            avail_mib = sys.maxsize,
+                            auto_unmapped = _launch_auto_unmapped,
+                            shared_gpu_ids = _shared_gpu_ids,
+                            integrated_gpu_ids = _vulkan_igpu_ids,
+                        )
+                    )
+
                 cmd, _pageable_note = self._page_an_oversized_unmapped_load(
                     cmd,
                     env,
                     _launch_is_oversized,
+                    user_unmapped = not self._fit_load_mode_flags,
+                    cannot_finish = _unmapped_cannot_finish,
                     auto_unmapped = _launch_auto_unmapped,
                     lazy_table_flags = lambda argv: self._paged_lookup_table_flags(
                         model_path, server_caps, argv, env
@@ -57021,7 +57108,9 @@ class LlamaCppBackend:
                 if _pageable_note:
                     # Record the argv that actually launches, and snapshot it too, since arch-crash retry restores it.
                     if _offload_msg:
-                        _offload_msg += _pageable_note
+                        _offload_msg = self._with_load_mode_note(_offload_msg, _pageable_note)
+                        if _pageable_note == _UNMAPPED_KEPT_NOTE:
+                            _host_ram_msg = _offload_msg.replace(_UNMAPPED_KEPT_NOTE, "")
                     # First notice wins, so amend whatever is already recorded.
                     self._amend_load_warning(_pageable_note)
                     if (
@@ -57072,7 +57161,9 @@ class LlamaCppBackend:
                     _reachable_gpus,
                     env,
                     child_has_no_gpu = _child_has_no_gpu and (not _cpu_build or bool(_unusable_gpus)),
-                    avail_mib = _preflight_avail_mib,
+                    avail_mib = sys.maxsize
+                    if _pageable_note == _UNMAPPED_KEPT_NOTE
+                    else _preflight_avail_mib,
                     auto_unmapped = _launch_auto_unmapped,
                     shared_gpu_ids = _shared_gpu_ids,
                     integrated_gpu_ids = _vulkan_igpu_ids,
@@ -57083,6 +57174,15 @@ class LlamaCppBackend:
                         # The chat load loop frees a loaded model and retries.
                         raise GpuMemoryShortError(_win_commit_msg, host = True)
                     raise RuntimeError(_win_commit_msg)
+
+                if is_vulkan_backend and _vulkan_qsa_view_off(cmd, env, self._architecture):
+                    # In the launch's own env, so every retry keeps it.
+                    env[_QSA_VIEW_ENV] = "0"
+                    logger.info(
+                        "Qwen4 on Vulkan with a quantized KV cache: launching with %s=0, this "
+                        "llama.cpp build would score it on the CPU.",
+                        _QSA_VIEW_ENV,
+                    )
 
                 # Windows GPU commit the refusal above misses: warn before the spawn, never block.
                 _gpu_commit_prelaunch = self._windows_gpu_commit_prelaunch_notice(
@@ -59862,6 +59962,8 @@ class LlamaCppBackend:
                             cmd,
                             env,
                             _retry_is_oversized,
+                            # The fit's own none was dropped above.
+                            user_unmapped = True,
                             auto_unmapped = _retry_auto_unmapped,
                             lazy_table_flags = lambda argv: self._paged_lookup_table_flags(
                                 model_path, server_caps, argv, env
@@ -72551,6 +72653,8 @@ _binary_scan.register(
             _RS_KEEP_OPEN_CELLS_ENV,
             _QSA_COMPACT_ALLFIT_ENV,
             _QSA_POOL_RESERVE_UNSHARED_ENV,
+            _QSA_VIEW_ENV,
+            _QSA_VIEW_CHECK_ENV,
             _LAZY_LOOKAHEAD_ENV,
             _LAZY_READ_ONCE_ENV,
             _LM_UNION_ENV,
