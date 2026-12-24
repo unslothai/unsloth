@@ -39,17 +39,17 @@ def _compacted_at(thread_id: str) -> Optional[list]:
 
 
 def _changes(before: dict[str, str], after: dict[str, str]) -> str:
+    """The lines exactly as they stand in the file: a model copies them into its next edit."""
+
     def lines(text: str) -> list[str]:
-        return [line.strip() for line in text.splitlines() if line.strip()]
+        return [line.rstrip() for line in text.splitlines() if line.strip()]
 
     out = []
     for name, text in after.items():
         old, new = lines(before.get(name, "")), lines(text)
-        gone, added = set(old) - set(new), set(new) - set(old)
-        if gone or added:
-            out.append(f"{name}:")
-            out += [f"  no longer there: {line[:LINE_CHARS]}" for line in old if line in gone]
-            out += [f"  there now: {line[:LINE_CHARS]}" for line in new if line in added]
+        for title, here, there in (("No longer in", old, new), ("Now in", new, old)):
+            if changed := [line[:LINE_CHARS] for line in here if line not in there]:
+                out += [f"{title} {name}:", *changed]
     return "\n".join(out)
 
 
@@ -90,5 +90,5 @@ def update(thread_id: str, window: Optional[int]) -> tuple[dict[str, str], str]:
     views[thread_id] = {**view, "told": now}
     store.set_state(STATE_KEY, dict(list(views.items())[-KEPT_CONVERSATIONS:]))
     if note:
-        note = f"[Your memory files have changed since you were shown them:\n{note}]"
+        note = f"[Your memory files have changed since you were shown them.\n{note}\n]"
     return view["files"], note

@@ -29,6 +29,10 @@ How this works:
 - This conversation is saved in the Agent window; scheduled job runs are listed in its Jobs tab.
 - The owner can send these commands, which are handled without you: /help, /status, /context (tokens in use), /jobs, /run NAME, /pause NAME, /resume NAME, /delete NAME, /heartbeat on|off, /model [ID], /stop (cancel the current reply), /stop NAME (stop a job's current run), /retry (retry a failed message), /new (start a fresh conversation; memory files are kept), /training (runs now and before), /research QUESTION (Deep Research), /skills. A message with @NAME uses that skill."""
 
+AS_SHOWN = (
+    "- The files below are as they were when this conversation started or was last compacted. "
+    "What a later message says about changes in them holds."
+)
 SHORT_PREAMBLE = """You are the owner's personal assistant, running on their own computer through Unsloth. They read your replies in the Agent window and, when it is connected, on their phone through Telegram.
 
 - Keep replies short. Markdown works. Text you write before a tool call is shown to the owner right away.
@@ -133,6 +137,8 @@ def system_prompt(
     preamble = {"chat": chat, "job": JOB_PREAMBLE, "heartbeat": HEARTBEAT_PREAMBLE}[kind]
     facts = environment_facts(access, tz, workspace_dir, browser, training_alerts, studio, missing)
     intro = f"{preamble}\n\n{facts}"
+    if files is not None:
+        intro += f"\n{AS_SHOWN}"
     budget = fit.memory_tokens(window, tool_tokens + fit.tokens(intro)) if window else None
     sections = workspace.persona_sections(kind == "chat", budget, files)
     shown = "\n\n".join(f"# {name}\n{text}" for name, text in sections)

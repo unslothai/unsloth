@@ -760,7 +760,8 @@ async def test_a_memory_change_leaves_the_sent_prompt_as_it_was(claw):
     first, second, third = (call["messages"] for call in script.calls[-3:])
     assert "Tulpstraat 14" in first[0]["content"]
     assert second[: len(first)] == first and third[: len(second)] == second
-    assert "there now: - Home address: Kanaalweg 82" in second[-1]["content"]
+    # The line as it is in the file, so that it can be copied into the next edit.
+    assert "Now in USER.md:\n- Home address: Kanaalweg 82\n]" in second[-1]["content"]
     assert "Kanaalweg" not in third[-1]["content"]
     service.conversation.new_thread()
     await _send_in_window(service, "A new day")
@@ -777,7 +778,7 @@ async def test_a_compaction_brings_the_memory_up_to_date(claw, monkeypatch):
     monkeypatch.setattr(memory_view, "_compacted_at", lambda thread_id: [4, "x"])
     await _send_in_window(service, "And now?")
     messages = script.calls[-1]["messages"]
-    assert "Kanaalweg 82" in messages[0]["content"] and "there now" not in messages[-1]["content"]
+    assert "Kanaalweg 82" in messages[0]["content"] and "Now in" not in messages[-1]["content"]
 
 
 async def test_the_owners_earlier_words_come_with_a_question(claw):
@@ -835,9 +836,7 @@ async def test_the_record_of_a_chat_quotes_only_the_owner(tmp_path):
     from core.inference import checkpoint
 
     said = "[Thu 2026-12-24 06:10 Europe/Berlin (UTC+01:00); first message]\nThe plumber comes on 14 March."
-    note = (
-        "[Your memory files have changed since you were shown them:\nUSER.md:\n  there now: - Tea]"
-    )
+    note = "[Your memory files have changed since you were shown them.\nNow in USER.md:\n- Tea\n]"
     turns = [
         {"role": "user", "content": f"{note}\n\n{said}"},
         {"role": "assistant", "content": "Ok"},
