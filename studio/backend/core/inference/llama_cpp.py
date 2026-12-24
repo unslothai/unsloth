@@ -15531,6 +15531,51 @@ def _cache_fit_target_argv(
     return out
 
 
+# 24 GB CUDA cards: reading a prompt that fills the context takes up to 900 MiB after the load, which fit does not count.
+# Qwen4-35B-A3B UD-Q4_K_XL with its DFlash draft at 153K on an RTX 3090: 1024 left 123 MiB free at the
+# lowest, 1280 left 241, 1344 left 303. Only that launch was measured, so only it changes. A 64K
+# prompt still left 283 at 1024.
+_CARD24_DFLASH_FIT_TARGET_MIB = 1344
+_CARD24_DFLASH_QUANT = "ud-q4_k_xl"
+_CARD24_DFLASH_UBATCH = "2048"
+_CARD24_DFLASH_MIN_CTX = 65536
+
+
+def _card24_fit_target_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    """``cmd`` with the --fit-target Qwen4 UD-Q4_K_XL with DFlash needs on a 24 GB card, or None."""
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+        ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
+    except ValueError:
+        return None
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if (
+        arch not in _QWEN4_ARCHS
+        or _CARD24_DFLASH_QUANT not in model
+        or not 0 < have < _CARD24_DFLASH_FIT_TARGET_MIB
+        or ctx <= _CARD24_DFLASH_MIN_CTX
+        or free_mib is None
+        or len(free_mib) != 1
+        or not _KV_LEND_FREE_MIB_24[0] < free_mib[0] <= _KV_LEND_FREE_MIB_24[1]
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != _CARD24_DFLASH_UBATCH
+        or "draft-dflash" not in _accumulated_spec_types(cmd, env)
+        or os.environ.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    out[at] = str(_CARD24_DFLASH_FIT_TARGET_MIB)
+    return out
+
+
 # RX 9060 XT 16 GB, Qwen4-35B-A3B UD-Q4_K_XL with KV lending: 1120 leaves 329 to 348 MiB free at the lowest point, 512 left 10 and
 # 992 left 215. Not higher: at 1248 the draft context keeps its idle 626 MiB compute buffer and 14 MiB were left.
 _QWEN4_ROCM_LEND_FIT_TARGET = 1120
@@ -41516,8 +41561,11 @@ class LlamaCppBackend:
         backend = self._mtp_draft_gpu_backend(cmd[0])
         raised = None
         if backend == "cuda":
-            raised = _cache_fit_target_argv(cmd, env, arch) or _gemma_lend_fit_target_argv(
-                cmd, env, arch, getattr(self, "_detected_gpu_free_mib", None)
+            free_mib = getattr(self, "_detected_gpu_free_mib", None)
+            raised = (
+                _card24_fit_target_argv(cmd, env, arch, free_mib)
+                or _cache_fit_target_argv(cmd, env, arch)
+                or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
             )
         elif backend == "rocm":
             raised = _rocm_lend_fit_target_argv(cmd, env, arch)

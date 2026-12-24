@@ -129,10 +129,11 @@ def test_launch_plans(tmp_path):
         tmp_path,
         [(CELLS, {}, ladder), (CELLS, {L._DFLASH_CACHE_FIT_TARGET_ENV: "0"}, ladder)],
     )
-    for cid, slots, before in (
-        (IQ3_16, "2", range(512, 513)),
-        (Q4_24, "2", range(700, 800)),
-        (Q4_24_ONE_SLOT, "1", range(700, 800)),
+    q4_24 = str(L._CARD24_DFLASH_FIT_TARGET_MIB)
+    for cid, slots, before, after in (
+        (IQ3_16, "2", range(512, 513), "1024"),
+        (Q4_24, "2", range(700, 800), q4_24),
+        (Q4_24_ONE_SLOT, "1", range(700, 800), "1024"),
     ):
         argv0, argv = off[cid][2], on[cid][2]
         assert H.flag(argv, "--spec-type") == "draft-dflash" and "--model-draft" in argv
@@ -141,7 +142,7 @@ def test_launch_plans(tmp_path):
         assert int(planned) in before, off[cid][1]
         # Only the target changes.
         want = list(argv0)
-        want[want.index("--fit-target") + 1] = "1024"
+        want[want.index("--fit-target") + 1] = after
         assert argv == want, on[cid][1]
         for key in ("env_added", "retry_env_added"):
             env0, env1 = (
