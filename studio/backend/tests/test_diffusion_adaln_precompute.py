@@ -1108,3 +1108,125 @@ def test_a_graph_that_failed_to_reset_keeps_the_buffers_it_reads():
     pipe._unsloth_cuda_graphs = ()
     gc.collect()
     assert all(r() is None for r in refs)
+
+
+def _bnb(model, match, kind):
+    bnb = pytest.importorskip("bitsandbytes")
+    if not hasattr(getattr(bnb, "nn", None), "Params4bit"):
+        pytest.skip("bitsandbytes is stubbed here")
+    dtype = next(model.parameters()).dtype
+    for name, mod in list(model.named_modules()):
+        for cname, child in list(mod.named_children()):
+            full = f"{name}.{cname}" if name else cname
+            if not (isinstance(child, torch.nn.Linear) and match(full)):
+                continue
+            shape = (child.in_features, child.out_features, child.bias is not None)
+            weight = child.weight.detach().clone()
+            if kind == "nf4":
+                lin = bnb.nn.Linear4bit(*shape, compute_dtype = dtype, quant_type = "nf4")
+                # like diffusers' loader, no ``module``: bitsandbytes cannot recover a lost quant_state from the layer
+                lin.weight = bnb.nn.Params4bit(weight, quant_type = "nf4")
+            else:
+                lin = bnb.nn.Linear8bitLt(*shape, has_fp16_weights = False)
+                lin.weight = bnb.nn.Int8Params(weight, requires_grad = False)
+            if child.bias is not None:
+                lin.bias = torch.nn.Parameter(child.bias.detach(), requires_grad = False)
+            setattr(mod, cname, lin.to(BNB_DEVICE))
+    return model.requires_grad_(False).to(BNB_DEVICE)
+
+
+BNB_DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+_MODULATION = ("_mod.", "norm1.linear", "norm1_context.linear", "norm.linear")
+
+
+def _bnb_case(family, parts, kind):
+    match = lambda n: any(p in n for p in parts)  # noqa: E731
+    if family == "flux":
+        model, calls = _flux().to(torch.bfloat16), _flux_calls(torch.bfloat16)
+    else:
+        model, calls = _qwen().to(torch.bfloat16), _qwen_calls(torch.bfloat16)
+    calls = [
+        {k: v.to(BNB_DEVICE) if isinstance(v, torch.Tensor) else v for k, v in kw.items()}
+        for kw in calls
+    ]
+    return _bnb(model, match, kind), calls
+
+
+@pytest.mark.parametrize("family", ["flux", "qwen"])
+@pytest.mark.parametrize(
+    "parts", [_MODULATION, ("time_text_embed",)], ids = ["modulation", "embedder"]
+)
+def test_bnb_4bit_layers_keep_their_quant_state(family, parts):
+    """Issue 24790: the per-request copy of an NF4 layer lost its quant_state, so every offloaded render failed."""
+    model, calls = _bnb_case(family, parts, "nf4")
+    ref = _run(model, calls)
+    assert ap.install(model, _pipe(len(calls)), offloaded = True)
+    st = model.__dict__[ap.STATE_ATTR]
+    if parts is _MODULATION:
+        assert any(type(s._unsloth_orig).__name__ == "Linear4bit" for s in st.stand_ins)
+    st._embedder = lambda _model, device: (ap._device_clone(st.tte_host, device),) * 2
+    for _ in range(2):
+        assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+    assert ap.uninstall(model, device = torch.device(BNB_DEVICE))
+    assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+def test_bnb_4bit_clone_leaves_the_host_state_in_place():
+    model, _calls = _bnb_case("qwen", _MODULATION, "nf4")
+    lin = model.transformer_blocks[0].img_mod[1].to("cpu")
+    state = lin.weight.quant_state
+    clone = ap._device_clone(lin, torch.device("cuda"))
+    moved = clone.weight.quant_state
+    assert {t.device.type for t in (moved.absmax, moved.code, moved.state2.absmax)} == {"cuda"}
+    assert lin.weight.quant_state is state
+    assert {t.device.type for t in (state.absmax, state.code, state.state2.absmax)} == {"cpu"}
+
+
+@pytest.mark.parametrize("family", ["flux", "qwen"])
+def test_bnb_int8_modulation_layers_stay_live(family):
+    model, calls = _bnb_case(family, _MODULATION, "int8")
+    ref = _run(model, calls)
+    assert ap.install(model, _pipe(len(calls)), offloaded = True)
+    assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+    stands = model.__dict__[ap.STATE_ATTR].stand_ins
+    assert [type(s._unsloth_orig).__name__ for s in stands] == ["Linear"]
+
+
+def test_bnb_int8_time_embedder_falls_back_when_off_the_card():
+    model, calls = _bnb_case("qwen", ("time_text_embed",), "int8")
+    ref = _run(model, calls)
+    assert ap.install(model, _pipe(len(calls)), offloaded = True)
+    st = model.__dict__[ap.STATE_ATTR]
+
+    def off_card(_model, _device):
+        assert st.tte_host is None
+        raise ap._Unsupported("the time embedder is not on the call's device")
+
+    st._embedder = off_card
+    assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+    assert not ap.installed(model)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+@pytest.mark.parametrize("family", ["flux", "qwen"])
+@pytest.mark.parametrize("kind", ["nf4", "int8"])
+def test_bnb_whole_model_offload_matches_stock(family, kind):
+    accelerate = pytest.importorskip("accelerate")
+
+    def render(precompute):
+        model, calls = _bnb_case(family, (*_MODULATION, "time_text_embed"), kind)
+        if precompute:
+            assert ap.install(model, _pipe(len(calls)), offloaded = True)
+        model, hook = accelerate.cpu_offload_with_hook(model, "cuda")
+        out = []
+        for _ in range(2):
+            hook.offload()
+            assert next(model.time_text_embed.parameters()).device.type == "cpu"
+            out += _run(model, calls)
+        return model, out
+
+    _stock, ref = render(False)
+    model, out = render(True)
+    assert all(torch.equal(a, b) for a, b in zip(ref, out))
+    assert ap.installed(model) is (kind == "nf4")  # int8 embedder: the stock modules are restored

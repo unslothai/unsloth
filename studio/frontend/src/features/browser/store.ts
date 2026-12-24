@@ -6,12 +6,16 @@ import { onChatThreadsDeleted } from "@/features/chat/utils/chat-thread-tombston
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { create } from "zustand";
 import { localOriginOf, unwrapRedirect } from "./address";
+import { followTabs, forgetMarks, markCount } from "./annotate-marks";
 import type { BrowserPage } from "./api";
 import { PageCache, cacheLimits, reportedDeviceMemory } from "./page-cache";
 import { copyTabPageStorage, dropTabPageStorage } from "./page-storage";
 import { setShownBrowserChat } from "./panel-availability";
 import { type ChatSide, defaultZoom, useBrowserPrefsStore } from "./prefs-store";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
+import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
+import { type SurfaceEntry, type SurfaceTarget, surfaceOpenKey } from "./surfaces";
+import { maxZoomFor } from "./media-kind";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
 
 export type BrowserEntry =
@@ -37,9 +41,10 @@ export type BrowserEntry =
       /** the tab's openKey while this entry shows, so Back restores it. */
       openKey?: string;
       chatPage?: boolean;
-      /** Unified diff of the chat's edits to this file, for the Changes view. */
       diff?: string;
-    };
+      pasteTitle?: string;
+    }
+  | SurfaceEntry;
 
 export type InternalPage = "history" | "downloads" | "bookmarks" | "editor";
 
@@ -47,7 +52,7 @@ export type DeviceMode = "off" | "mobile" | "tablet";
 
 export type ChatDock = "minimized" | "composer" | "expanded";
 
-export type RequestEdits = (prompt: string) => void;
+export type RequestEdits = (prompt: string, file?: File) => void;
 
 /** false keeps marks when the composer rejects them and explains why; `files` carries the annotation screenshot. */
 export type SendAnnotations = (annotations: DocumentAnnotations, files?: File[]) => Promise<boolean>;
@@ -122,10 +127,23 @@ export type OpenFileInput = {
   /** 1-based PDF page to show; reopening the tab jumps to it. */
   page?: number;
   diff?: string;
+  pasteTitle?: string;
 };
 
 // Blobs live outside the store; documents can be 50 MB.
 const files = new Map<string, Blob>();
+
+export type RereadFile = (wanted: () => boolean) => Promise<unknown>;
+
+const MAX_REREADS = 200;
+const rereads = new Map<string, RereadFile>();
+
+export function rereadFileWith(key: string, reread: RereadFile): void {
+  rereads.delete(key);
+  rereads.set(key, reread);
+  const [oldest] = rereads.keys();
+  if (rereads.size > MAX_REREADS && oldest !== undefined) rereads.delete(oldest);
+}
 
 export function browserFile(fileId: string): Blob | undefined {
   return files.get(fileId);
@@ -219,7 +237,7 @@ function createTab(entry: BrowserEntry, openKey: string | null = null): BrowserT
     chat: "",
     history: [entry],
     index: 0,
-    title: entry.kind === "file" ? entry.name : "",
+    title: entry.kind === "file" ? (entry.pasteTitle ?? entry.name) : "",
     favicon: null,
     documentType: null,
     displayUrl: null,
@@ -237,6 +255,17 @@ function createTab(entry: BrowserEntry, openKey: string | null = null): BrowserT
 }
 
 export const MAX_TAB_TITLE_CHARS = 120;
+
+export const reopenedFrom = new Map<string, string>();
+const closedSessions = new Set<string>();
+
+function dropClosedSessions(closed: readonly ClosedTab[]): void {
+  for (const id of closedSessions) {
+    if (closed.some((item) => item.tab.id === id)) continue;
+    closedSessions.delete(id);
+    dropTabPageStorage(id);
+  }
+}
 
 // A copy of each entry, so the copy keeps its own cached pages and native view.
 function copyTab(tab: BrowserTab, temporary = false): BrowserTab {
@@ -310,6 +339,17 @@ function sameBuffer(x: ArrayBuffer, y: ArrayBuffer): boolean {
   return true;
 }
 
+type ClosedTab = { tab: BrowserTab; at: number };
+
+const MAX_CLOSED_TABS = 10;
+const MAX_CLOSED_FILE_BYTES = 10 * 1024 * 1024;
+
+function reopenable(tab: BrowserTab): boolean {
+  if (isBlankTab(tab)) return false;
+  const bytes = tab.history.reduce((sum, entry) => sum + (entry.kind === "file" ? (files.get(entry.fileId)?.size ?? 0) : 0), 0);
+  return bytes <= MAX_CLOSED_FILE_BYTES;
+}
+
 function releaseFiles(tabs: BrowserTab[]): void {
   const live = new Set<string>(queuedFiles);
   for (const tab of tabs) {
@@ -352,6 +392,7 @@ type BrowserState = {
   sendAnnotations: SendAnnotations | null;
   attachToChat: AttachToChat | null;
   annotateTabId: string | null;
+  annotatingTabs: readonly string[];
   setAnnotating: (tabId: string | null) => void;
   fileViews: Record<string, FileViewState>;
   setFileView: (tabId: string, patch: Partial<FileViewState>) => void;
@@ -390,7 +431,10 @@ type BrowserState = {
   goForward: (tabId: string) => void;
   reload: (tabId: string) => void;
   activateTab: (tabId: string) => void;
-  closeTab: (tabId: string) => void;
+  closeTab: (tabId: string, forget?: boolean) => void;
+  closed: ClosedTab[];
+  reopenTab: () => BrowserTab | null;
+  forgetClosedTabs: () => void;
   moveTab: (tabId: string, index: number) => void;
   updateTab: (
     tabId: string,
@@ -413,6 +457,7 @@ type BrowserState = {
   focusAddress: () => void;
   bookmarkPage: () => void;
   openInternal: (page: InternalPage) => void;
+  openSurface: (target: SurfaceTarget, inTabId?: string) => void;
   setZoom: (tabId: string, zoom: number) => void;
   setDevice: (device: DeviceMode) => void;
   setFullView: (fullView: boolean) => void;
@@ -421,6 +466,9 @@ type BrowserState = {
   setFloating: (floating: boolean) => void;
   floatForAgent: () => void;
 };
+
+const maxZoom = (entry: BrowserEntry): number =>
+  entry.kind === "file" && !entry.plainText ? maxZoomFor(entry.name, entry.contentType) : maxZoomFor("", "");
 
 const patchTab = (tabs: BrowserTab[], tabId: string, update: (tab: BrowserTab) => BrowserTab) =>
   tabs.map((tab) => (tab.id === tabId ? update(tab) : tab));
@@ -432,15 +480,16 @@ const patchTab = (tabs: BrowserTab[], tabId: string, update: (tab: BrowserTab) =
 function zoomFor(tab: BrowserTab, entry: BrowserEntry, traversal = false): number {
   const from = tab.history[tab.index];
   if (!from) return tab.zoom;
+  const carried = Math.min(tab.zoom, maxZoom(entry));
   const preferred = defaultZoom();
   const at = (zoom: number) => Math.abs(tab.zoom - zoom) < 0.001;
   if (entry.kind === "web") {
     const unzoomedFile = from.kind === "file" && at(1);
     const blank = !traversal && (from.kind === "newtab" || from.kind === "internal");
-    return blank || unzoomedFile ? preferred : tab.zoom;
+    return blank || unzoomedFile ? preferred : carried;
   }
   if (entry.kind === "file" && from.kind === "web" && at(preferred)) return 1;
-  return tab.zoom;
+  return carried;
 }
 
 /** The same-origin address the page's router moved to, for Reload and Back; null if unmoved or a POST. */
@@ -465,7 +514,7 @@ function pushEntry(tab: BrowserTab, entry: BrowserEntry, replace = false): Brows
     ...tab,
     history,
     index: history.length - 1,
-    title: entry.kind === "file" ? entry.name : "",
+    title: entry.kind === "file" ? (entry.pasteTitle ?? entry.name) : "",
     favicon: null,
     documentType: null,
     displayUrl: null,
@@ -485,7 +534,7 @@ function moveTo(tab: BrowserTab, index: number): BrowserTab {
     ...tab,
     zoom: zoomFor(tab, entry, true),
     index,
-    title: entry.kind === "file" ? entry.name : "",
+    title: entry.kind === "file" ? (entry.pasteTitle ?? entry.name) : "",
     favicon: null,
     documentType: null,
     displayUrl: null,
@@ -611,7 +660,8 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         const saved = chats[from];
         delete chats[from];
         if (saved && !chats[to]) chats[to] = saved;
-        return { tabs, chats, chat: state.chat === from ? to : state.chat };
+        const closed = state.closed.map((item) => (item.tab.chat === from ? { ...item, tab: { ...item.tab, chat: to } } : item));
+        return { tabs, chats, closed, chat: state.chat === from ? to : state.chat };
       });
       for (const listener of adoptListeners) listener(from, to);
       claimRestored(to);
@@ -642,12 +692,16 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       return tab.id;
     },
     forgetChat: (chat) => {
-      for (const tab of get().tabs) if (tab.chat === chat) get().closeTab(tab.id);
+      for (const tab of get().tabs) if (tab.chat === chat) get().closeTab(tab.id, true);
       set((state) => {
-        if (!(chat in state.chats)) return state;
+        const closed = state.closed.some((item) => item.tab.chat === chat) ? state.closed.filter((item) => item.tab.chat !== chat) : state.closed;
+        if (!(chat in state.chats)) return closed === state.closed ? state : { closed };
         const { [chat]: _forgotten, ...chats } = state.chats;
-        return { chats };
+        return { chats, closed };
       });
+      dropClosedSessions(get().closed);
+      releaseFiles([...get().tabs, ...get().closed.map((item) => item.tab)]);
+      forgetMarks((marked) => marked.chat === chat);
     },
     openSequence: 0,
     focusAddressSequence: 0,
@@ -661,7 +715,12 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     sendAnnotations: null,
     attachToChat: null,
     annotateTabId: null,
-    setAnnotating: (annotateTabId) => set({ annotateTabId }),
+    annotatingTabs: [],
+    setAnnotating: (annotateTabId) =>
+      set((state) => {
+        const others = state.annotatingTabs.filter((id) => id !== (annotateTabId ?? state.annotateTabId));
+        return { annotateTabId, annotatingTabs: annotateTabId === null ? others : [...others, annotateTabId] };
+      }),
     fileViews: {},
     setFileView: (tabId, patch) =>
       set((state) => {
@@ -710,7 +769,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       openTab({ ...createTab(webEntry(url)), pinnedId, title, loading: true });
     },
     setTabPinned: (tabId, pinnedId) =>
-      set((state) => ({ tabs: patchTab(state.tabs, tabId, (tab) => ({ ...tab, pinnedId })) })),
+      set((state) => ({
+        tabs: patchTab(state.tabs, tabId, (tab) => ({ ...tab, pinnedId })),
+        closed: state.closed.map((item) => (item.tab.id === tabId ? { ...item, tab: { ...item.tab, pinnedId } } : item)),
+      })),
     renamingTabId: null,
     setRenamingTab: (renamingTabId) => set({ renamingTabId }),
     renameTab: (tabId, title) => {
@@ -730,7 +792,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     },
     closeChatPages: () => {
       for (const tab of chatTabs(get())) {
-        if (tab.history.some((entry) => entry.kind === "file" && entry.chatPage)) get().closeTab(tab.id);
+        if (tab.history.some((entry) => entry.kind === "file" && entry.chatPage)) get().closeTab(tab.id, true);
       }
     },
     openUrl: (url, options) => {
@@ -750,7 +812,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (options?.newTab === undefined && focusExisting(openKey)) return;
       openTab(createTab(webEntry(target, undefined, undefined, options?.from), openKey), options?.background);
     },
-    openFile: ({ blob, name, contentType, plainText, key, page, diff }) => {
+    openFile: ({ blob, name, contentType, plainText, key, page, diff, pasteTitle }) => {
       const openKey = key ? `file:${key}` : null;
       const fileId = newId("file");
       files.set(fileId, blob);
@@ -765,6 +827,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         ...(openKey ? { openKey } : {}),
         ...(key?.startsWith("html:") ? { chatPage: true } : {}),
         ...(diff ? { diff } : {}),
+        ...(pasteTitle ? { pasteTitle } : {}),
       };
       const existing = openKey ? chatTabs(get()).find((tab) => tab.openKey === openKey) : undefined;
       if (openKey && existing) {
@@ -782,7 +845,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           }
           if (await sameBytes(files.get(shown.fileId), blob)) {
             files.delete(fileId);
-            // Same bytes from the Files popover still bring the diff a chat card did not have.
+            // Same bytes can still bring a diff the open tab lacks.
             if (entry.diff && shown.diff !== entry.diff) {
               const withDiff = { ...shown, diff: entry.diff };
               set({
@@ -800,7 +863,8 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           }));
           set({ tabs });
           // Not releaseFiles: a later reopen's blob is stored but not referenced yet.
-          if (!tabs.some((other) => other.history.some((item) => item.kind === "file" && item.fileId === shown.fileId))) {
+          const kept = [...tabs, ...get().closed.map((item) => item.tab)];
+          if (!kept.some((other) => other.history.some((item) => item.kind === "file" && item.fileId === shown.fileId))) {
             files.delete(shown.fileId);
           }
         });
@@ -819,6 +883,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
       const shown = tab && currentEntry(tab);
       if (shown?.kind !== "file") return;
+      const previous = files.get(shown.fileId);
+      const origin = previous && sandboxHtmlOrigins.get(previous);
+      if (origin) sandboxHtmlOrigins.set(blob, origin);
       const fileId = newId("file");
       files.set(fileId, blob);
       // No openKey: a reopen from chat would replace the edit in place.
@@ -883,6 +950,13 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     reload: (tabId) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
       if (tab) pageCache.delete(currentEntry(tab));
+      const reread = tab?.openKey && currentEntry(tab).kind === "file" ? rereads.get(tab.openKey.slice("file:".length)) : undefined;
+      if (reread) {
+        const mode = get().fileViews[tabId]?.mode;
+        void reread(() => get().open && get().activeTabId === tabId)
+          .then(() => mode && get().setFileView(tabId, { mode }))
+          .catch(() => undefined);
+      }
       set((state) => ({
         tabs: patchTab(state.tabs, tabId, (tab) => {
           const moved = routerEntry(tab);
@@ -910,7 +984,44 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         tabs.splice(to > from ? at + 1 : at, 0, moved);
         return { tabs };
       }),
-    closeTab: (tabId) => {
+    closed: [],
+    reopenTab: () => {
+      const { closed, chat } = get();
+      const last = [...closed].reverse().find((item) => item.tab.chat === chat);
+      if (!last) return null;
+      set({ closed: closed.filter((item) => item !== last) });
+      const { tab, at } = last;
+      if (tab.openKey && focusExisting(tab.openKey)) return null;
+      const open = chatTabs(get());
+      const pinned = tab.pinnedId ? open.find((other) => other.pinnedId === tab.pinnedId) : undefined;
+      if (pinned) {
+        dropClosedSessions(get().closed);
+        set((state) => ({ open: true, activeTabId: pinned.id, openSequence: state.openSequence + 1 }));
+        return null;
+      }
+      const { openKey, muted, pinnedId } = tab;
+      const copy = { ...copyTab(tab), openKey, muted, pinnedId };
+      copyTabPageStorage(tab.id, copy.id);
+      dropClosedSessions(get().closed);
+      copy.history.forEach((entry, index) => {
+        const from = tab.history[index];
+        if (entry.kind !== "file" || from.kind !== "file" || !from.openKey) return;
+        if (!open.some((other) => other.openKey === from.openKey)) entry.openKey = from.openKey;
+      });
+      reopenedFrom.set(copy.id, tab.id);
+      openTab(copy);
+      get().moveTab(copy.id, at);
+      return copy;
+    },
+    forgetClosedTabs: () => {
+      if (get().closed.length === 0) return;
+      set({ closed: [] });
+      dropClosedSessions([]);
+      releaseFiles(get().tabs);
+      const live = new Set(get().tabs.map((tab) => tab.id));
+      forgetMarks((marked) => !live.has(marked.tabId));
+    },
+    closeTab: (tabId, forget = false) => {
       const { tabs, activeTabId, chat } = get();
       const closing = tabs.find((tab) => tab.id === tabId);
       if (!closing) return;
@@ -919,9 +1030,13 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const index = siblings.indexOf(closing);
       const left = siblings.filter((tab) => tab !== closing);
       for (const entry of closing.history) pageCache.delete(entry);
-      releaseFiles(remaining);
+      if (!forget && reopenable(closing)) {
+        set((state) => ({ closed: [...state.closed, { tab: closing, at: index }].slice(-MAX_CLOSED_TABS) }));
+      }
+      closedSessions.add(tabId);
+      dropClosedSessions(get().closed);
+      releaseFiles([...remaining, ...get().closed.map((item) => item.tab)]);
       pageDownloads.delete(tabId);
-      dropTabPageStorage(tabId);
       const { [tabId]: _closed, ...fileViews } = get().fileViews;
       const annotateTabId = get().annotateTabId === tabId ? null : get().annotateTabId;
       const renamingTabId = get().renamingTabId === tabId ? null : get().renamingTabId;
@@ -947,15 +1062,38 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         return { tabs: patchTab(state.tabs, tabId, (current) => ({ ...current, ...patch })) };
       }),
     focusAddress: () => set((state) => ({ focusAddressSequence: state.focusAddressSequence + 1 })),
-    bookmarkPage: () => set((state) => ({ bookmarkSequence: state.bookmarkSequence + 1 })),
+    bookmarkPage: () =>
+      set((state) => {
+        const tab = state.tabs.find((candidate) => candidate.id === state.activeTabId);
+        return tab && currentEntry(tab).kind === "web" ? { bookmarkSequence: state.bookmarkSequence + 1 } : state;
+      }),
     openInternal: (page) => {
       const openKey = `internal:${page}`;
       if (focusExisting(openKey)) return;
       openTab(createTab({ kind: "internal", page }, openKey));
     },
+    openSurface: (target, inTabId) => {
+      const openKey = surfaceOpenKey(target);
+      const blank = inTabId ? chatTabs(get()).find((tab) => tab.id === inTabId && isBlankTab(tab)) : undefined;
+      if (focusExisting(openKey)) {
+        if (blank) get().closeTab(blank.id);
+        return;
+      }
+      const entry: BrowserEntry = { kind: "surface", ...target };
+      if (!blank) {
+        openTab(createTab(entry, openKey));
+        return;
+      }
+      set((state) => ({
+        tabs: patchTab(state.tabs, blank.id, (tab) => ({ ...tab, history: [entry], index: 0, title: "", openKey })),
+        activeTabId: blank.id,
+        open: true,
+        openSequence: state.openSequence + 1,
+      }));
+    },
     setZoom: (tabId, zoom) =>
       set((state) => ({
-        tabs: patchTab(state.tabs, tabId, (tab) => ({ ...tab, zoom: Math.min(5, Math.max(0.25, zoom)) })),
+        tabs: patchTab(state.tabs, tabId, (tab) => ({ ...tab, zoom: Math.min(maxZoom(currentEntry(tab)), Math.max(0.25, zoom)) })),
       })),
     setDevice: (device) => set({ device }),
     setFullView: (fullView) =>
@@ -989,6 +1127,13 @@ useBrowserStore.subscribe((state) => setShownBrowserChat(state.chat));
 const SESSION_FIELDS = ["tabs", "chat", "chats", "open", "activeTabId", "fullView", "floating", "floatedForAgent"] as const;
 useBrowserStore.subscribe((state, previous) => {
   if (SESSION_FIELDS.some((field) => state[field] !== previous[field])) saveTabSession(state);
+});
+
+useBrowserStore.subscribe((state, previous) => {
+  if (state.tabs !== previous.tabs) followTabs(state.tabs, previous.tabs);
+  const shown = state.open && !state.floating ? state.activeTabId : null;
+  if (shown === null || state.annotateTabId === shown || !state.annotatingTabs.includes(shown)) return;
+  if (markCount(state.tabs.find((tab) => tab.id === shown)) > 0) useBrowserStore.setState({ annotateTabId: shown });
 });
 
 const adoptListeners = new Set<(from: string, to: string) => void>();

@@ -534,3 +534,134 @@ def test_one_element_scale_broadcasts_on_kernel_and_chunked_paths(monkeypatch):
     assert torch.equal(got, want)
     with pytest.raises(ValueError):
         fd.dequant_rows(codes, torch.ones(3), torch.bfloat16, lambda c: c.float(), triton_ok = False)
+
+
+def test_rocm_gfx11_dequant_writes_pitched_weight_and_honors_guards(monkeypatch):
+    import types
+
+    from core.inference import diffusion_rocm_weight_pitch as rwp
+
+    fd = _fd()
+    fd._ROCM_ARCH_CACHE.clear()
+    monkeypatch.delenv(fd.FP8_DEQUANT_ROCM_PITCH_ENV, raising = False)
+    monkeypatch.delenv(rwp.PITCH_ENV, raising = False)
+    monkeypatch.setattr(fd, "is_rocm_torch", lambda _t: True)
+    monkeypatch.setattr(rwp, "_arch", lambda dev: "gfx1151")
+    monkeypatch.setattr(rwp, "table_shapes", lambda: None)
+
+    def fake_codes(rows, cols):
+        return types.SimpleNamespace(
+            is_cuda = True,
+            dim = lambda: 2,
+            shape = (rows, cols),
+            device = types.SimpleNamespace(type = "cuda", index = 0),
+        )
+
+    assert fd._rocm_out_pitch(fake_codes(32, 1024), torch.bfloat16) == 64
+    assert fd._rocm_out_pitch(fake_codes(32, 1024), torch.float16) == 64
+    assert fd._rocm_out_pitch(fake_codes(32, 512), torch.bfloat16) == 0
+    assert fd._rocm_out_pitch(fake_codes(32, 1024), torch.float32) == 0
+
+    monkeypatch.setattr(rwp, "table_shapes", lambda: {(32, 1024)})
+    assert fd._rocm_out_pitch(fake_codes(32, 1024), torch.bfloat16) == 0
+    assert fd._rocm_out_pitch(fake_codes(64, 1024), torch.bfloat16) == 64
+    monkeypatch.setattr(rwp, "table_shapes", lambda: None)
+
+    monkeypatch.setenv(fd.FP8_DEQUANT_ROCM_PITCH_ENV, "0")
+    assert fd._rocm_out_pitch(fake_codes(32, 1024), torch.bfloat16) == 0
+    monkeypatch.delenv(fd.FP8_DEQUANT_ROCM_PITCH_ENV)
+
+    monkeypatch.setenv(rwp.PITCH_ENV, "0")
+    assert fd._rocm_out_pitch(fake_codes(32, 1024), torch.bfloat16) == 0
+    monkeypatch.delenv(rwp.PITCH_ENV)
+
+    codes = torch.randint(-127, 127, (8, 1024), dtype = torch.int8)
+    scale = torch.linspace(0.25, 1.5, 8, dtype = torch.float32)
+    want = (codes.float() * scale[:, None]).to(torch.bfloat16)
+
+    monkeypatch.setattr(fd, "_rocm_out_pitch", lambda c, dt: 64)
+    monkeypatch.setattr(fd, "chunk_rows", lambda *a, **k: 3)
+    got_chunked = fd.dequant_rows(
+        codes, scale, torch.bfloat16, lambda c: c.float(), triton_ok = False
+    )
+    assert got_chunked.shape == (8, 1024) and got_chunked.stride() == (1088, 1)
+    assert torch.equal(_bits(got_chunked.contiguous()), _bits(want))
+
+    monkeypatch.setattr(fd, "chunk_rows", lambda *a, **k: 0)
+    got_whole = fd.dequant_rows(codes, scale, torch.bfloat16, lambda c: c.float(), triton_ok = False)
+    assert got_whole.stride() == (1088, 1)
+    assert torch.equal(_bits(got_whole.contiguous()), _bits(want))
+
+    got_one_pass = fd.int8_one_pass(codes, scale, torch.bfloat16, pitch = 64)
+    assert got_one_pass.shape == (8, 1024) and got_one_pass.stride() == (1088, 1)
+    assert torch.equal(_bits(got_one_pass.contiguous()), _bits(want))
+
+    seen_strides = []
+
+    def fake_launch(c, s, out, fmt):
+        seen_strides.append(out.stride())
+        out.copy_((c.float() * s[:, None]).to(out.dtype))
+
+    monkeypatch.setattr(fd, "_triton_ok", lambda *a: True)
+    monkeypatch.setattr(fd, "launch_triton", fake_launch)
+    got_triton = fd.dequant_rows(codes, scale, torch.bfloat16, lambda c: c.float(), triton_ok = True)
+    assert seen_strides == [(1088, 1)]
+    assert got_triton.shape == (8, 1024) and got_triton.stride() == (1088, 1)
+    assert torch.equal(_bits(got_triton.contiguous()), _bits(want))
+
+
+_INTERP_PITCHED = textwrap.dedent(
+    """
+    import json, os, sys
+    os.environ["TRITON_INTERPRET"] = "1"
+    sys.path.insert(0, sys.argv[1])
+    import torch
+    import core.inference.diffusion_fp8_dequant as fd
+    res = []
+    for fmt in ("float8_e4m3fn", "float8_e5m2", None):
+        for cols in (1024, 1025):
+            codes = torch.randint(0, 256, (4, cols), dtype = torch.uint8).contiguous()
+            if fmt is None:
+                codes = codes.view(torch.int8)
+            scales = torch.tensor([0.5, 1.25, 2.0**-10, -0.75], dtype = torch.float32)
+            wide = codes.to(torch.float32) if fmt is None else codes.view(getattr(torch, fmt)).to(torch.float32)
+            for dt in (torch.bfloat16, torch.float16):
+                ref = (wide * scales[:, None]).to(dt)
+                buf = torch.full((4, cols + 64), 7, dtype = dt)
+                out = buf[:, :cols]
+                fd.launch_triton(codes, scales, out, fmt)
+                nan = torch.isnan(ref)
+                pad_intact = bool(torch.equal(buf[:, cols:], torch.full((4, 64), 7, dtype = dt)))
+                res.append(dict(
+                    fmt = fmt, cols = cols, dtype = str(dt),
+                    stride = list(out.stride()),
+                    nan_pos = bool(torch.equal(torch.isnan(out), nan)),
+                    values = bool(torch.equal(out.contiguous().view(torch.int16)[~nan], ref.view(torch.int16)[~nan])),
+                    pad_intact = pad_intact,
+                ))
+    print("RESULT " + json.dumps(res))
+    """
+)
+
+
+def test_triton_kernel_pitched_out_stride_is_bitwise_under_interpreter():
+    pytest.importorskip("triton")
+    backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, TRITON_INTERPRET = "1", CUDA_VISIBLE_DEVICES = "")
+    proc = subprocess.run(
+        [sys.executable, "-c", _INTERP_PITCHED, backend_dir],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 600,
+    )
+    line = [l for l in proc.stdout.splitlines() if l.startswith("RESULT ")]
+    if not line and "interpret" in proc.stderr.lower() and "not supported" in proc.stderr.lower():
+        pytest.skip(
+            reason = f"this Triton build has no interpreter for the kernel: {proc.stderr[-400:]}"
+        )
+    assert line, proc.stderr[-4000:]
+    res = json.loads(line[0][len("RESULT ") :])
+    for r in res:
+        assert r["stride"] == [r["cols"] + 64, 1], r
+        assert r["nan_pos"] and r["values"] and r["pad_intact"], r

@@ -3,6 +3,7 @@
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { translate } from "@/i18n";
 import {
   NPU_CATALOG_TAG,
   NPU_TAG_TEXT,
@@ -101,7 +102,9 @@ function NpuCatalogRow({
   const repo = npuRepoLabel(model);
   const onnx = isNpuOnnxModel(model);
   const details = [
-    onnx ? `Runs on ${npuEngineLabel(model)}` : NPU_TAG_TEXT[NPU_CATALOG_TAG],
+    onnx
+      ? `Runs on ${npuEngineLabel(model)}`
+      : translate(NPU_TAG_TEXT[NPU_CATALOG_TAG]),
     repo.includes("/") ? repo.slice(0, repo.indexOf("/")) : null,
     // An ONNX model's checkpoint is its Hugging Face repo, already named above.
     onnx ? null : model.checkpoint,

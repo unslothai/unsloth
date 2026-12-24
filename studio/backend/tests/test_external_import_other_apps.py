@@ -3,6 +3,7 @@
 
 import json
 import sqlite3
+from dataclasses import replace
 
 import pytest
 
@@ -112,6 +113,36 @@ def test_lmstudio_reads_the_selected_version_and_tool_steps(monkeypatch, tmp_pat
     )
     assert _imported(lmstudio.SOURCE, "17") == ["Capital of France?", "Paris", "Paris."]
     assert _chat(lmstudio.SOURCE, "17")[0]["title"] == "France"
+
+
+def test_lmstudio_preserves_multiple_image_attachment_order(monkeypatch, tmp_path):
+    import base64
+
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_LMSTUDIO_HOME")
+    user_files = home / "user-files"
+    user_files.mkdir(parents = True)
+    pngs = [b"\x89PNG\r\n\x1a\n" + label for label in (b"FIRST", b"SECOND", b"THIRD")]
+    for idx, data in enumerate(pngs, 1):
+        (user_files / f"img{idx}.png").write_bytes(data)
+
+    content = [
+        {"type": "text", "text": "Compare these"},
+        {"type": "file", "fileType": "image", "fileIdentifier": "img1.png"},
+        {"type": "file", "fileType": "image", "fileIdentifier": "img2.png"},
+        {"type": "file", "fileType": "image", "identifier": "img3.png"},
+    ]
+    messages = [_pick({"role": "user", "content": content}), _pick(_say("assistant", "Done."))]
+    _json(
+        home / "conversations" / "19.conversation.json",
+        {"name": "Images", "createdAt": 1757985544936, "messages": messages},
+    )
+    run_import(lmstudio.SOURCE)
+    user_row = _chat(lmstudio.SOURCE, "19")[1][0]
+    expected_images = [
+        {"type": "image", "image": f"data:image/png;base64,{base64.b64encode(data).decode()}"}
+        for data in pngs
+    ]
+    assert user_row["content"] == [*expected_images, {"type": "text", "text": "Compare these"}]
 
 
 def test_lmstudio_reimport_picks_up_a_switched_answer(monkeypatch, tmp_path):
@@ -228,6 +259,192 @@ def test_pi_imports_the_active_branch(monkeypatch, tmp_path):
     assert _chat(pi.SOURCE, "s1")[0]["title"] == "Greeting"
 
 
+def test_pi_preserves_multiple_image_attachment_order(monkeypatch, tmp_path):
+    first = {"type": "image", "mimeType": "image/png", "data": "AAA="}
+    second = {"type": "image", "mimeType": "image/jpeg", "data": "BBB="}
+    third = {"type": "image", "mimeType": "image/png", "data": "CCC="}
+    call = {"type": "toolCall", "name": "read", "arguments": {"path": "a"}}
+    _write(
+        _pi_session(monkeypatch, tmp_path),
+        [
+            _PI_HEAD,
+            _pi("e1", None, "user", [_txt("Compare these"), first, second, third]),
+            _pi("e2", "e1", "assistant", [first, call]),
+            _pi("e3", "e2", "toolResult", "ok", toolCallId = "1"),
+        ],
+    )
+    run_import(pi.SOURCE)
+    user_row, assistant_row = _chat(pi.SOURCE, "s1")[1]
+    assert user_row["content"] == [
+        {"type": "image", "image": "data:image/png;base64,AAA="},
+        {"type": "image", "image": "data:image/jpeg;base64,BBB="},
+        {"type": "image", "image": "data:image/png;base64,CCC="},
+        {"type": "text", "text": "Compare these"},
+    ]
+    assert assistant_row["content"][0] == {"type": "image", "image": "data:image/png;base64,AAA="}
+    assert assistant_row["content"][1]["toolCallId"] == "1"
+    assert assistant_row["content"][1]["result"] == "ok"
+
+
+_PNG = {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}
+_JPEG = {"type": "image", "mimeType": "image/jpeg", "data": "/9j/4AAQ"}
+
+
+def _pi_tool_turns(*results):
+    entries = [_PI_HEAD, _pi("u", None, "user", "Look")]
+    for n, content in enumerate(results):
+        call = {"type": "toolCall", "id": f"k{n}", "name": "read", "arguments": {"path": "a"}}
+        parent = entries[-1]["id"]
+        entries += [
+            _pi(f"a{n}", parent, "assistant", [call]),
+            _pi(f"r{n}", f"a{n}", "toolResult", content, toolCallId = f"k{n}"),
+        ]
+    return entries
+
+
+def _results(rows):
+    return [p["result"] for m in rows for p in m["content"] if p.get("type") == "tool-call"]
+
+
+def test_pi_tool_results_keep_their_images(monkeypatch, tmp_path):
+    _write(
+        _pi_session(monkeypatch, tmp_path),
+        _pi_tool_turns(
+            [_txt("Read image file [image/png]"), _PNG],
+            [_PNG],
+            [_txt("Two shots"), _PNG, _JPEG],
+            "plain text",
+        ),
+    )
+    run_import(pi.SOURCE)
+    png = {"data": "iVBORw0KGgo=", "mimeType": "image/png"}
+    assert _results(_chat(pi.SOURCE, "s1")[1]) == [
+        {"text": "Read image file [image/png]", "images": [png]},
+        {"text": "", "images": [png]},
+        {"text": "Two shots", "images": [png, {"data": "/9j/4AAQ", "mimeType": "image/jpeg"}]},
+        "plain text",
+    ]
+
+
+def test_pi_reimport_adds_tool_images_to_an_already_imported_chat(monkeypatch, tmp_path):
+    path = _pi_session(monkeypatch, tmp_path)
+    _write(path, _pi_tool_turns([_txt("Read image file [image/png]"), _PNG]))
+
+    def old_reader(path, thread_id, session_id):
+        bare = tmp_path / "bare.jsonl"
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            if record.get("message", {}).get("role") == "toolResult":
+                record["message"]["content"] = record["message"]["content"][:1]
+        _write(bare, records)
+        return pi.read_transcript(bare, thread_id, session_id)
+
+    run_import(replace(pi.SOURCE, read_transcript = old_reader))
+    assert _results(_chat(pi.SOURCE, "s1")[1]) == ["Read image file [image/png]"]
+
+    run_import(pi.SOURCE)
+    assert _results(_chat(pi.SOURCE, "s1")[1]) == [
+        {
+            "text": "Read image file [image/png]",
+            "images": [{"data": "iVBORw0KGgo=", "mimeType": "image/png"}],
+        }
+    ]
+
+
+def test_pi_imports_shell_executions(monkeypatch, tmp_path):
+    def shell(eid, parent, command, output, **status):
+        message = {
+            "role": "bashExecution",
+            "command": command,
+            "output": output,
+            "cancelled": False,
+            "truncated": False,
+            "timestamp": 1774089172000,
+            **status,
+        }
+        return {"type": "message", "id": eid, "parentId": parent, "message": message}
+
+    _write(
+        _pi_session(monkeypatch, tmp_path),
+        [
+            _PI_HEAD,
+            _pi("e1", None, "user", "Run commands", timestamp = 1774089171000),
+            shell("e2", "e1", "printf ok", "ok", exitCode = 0),
+            shell(
+                "e3",
+                "e2",
+                "sleep 10",
+                "",
+                cancelled = True,
+                excludeFromContext = True,
+                timestamp = 1774089173000,
+            ),
+            shell(
+                "e4",
+                "e3",
+                "false",
+                "error",
+                exitCode = 7,
+                truncated = True,
+                fullOutputPath = "/tmp/pi-bash-output.log",
+                timestamp = 1774089174000,
+            ),
+            _pi("e5", "e4", "assistant", "Done", timestamp = 1774089175000),
+        ],
+    )
+    assert _imported(pi.SOURCE, "s1") == [
+        "Run commands",
+        "Ran `printf ok`\n```\nok\n```",
+        "Ran `sleep 10`\n(no output)\n\n(command cancelled)",
+        (
+            "Ran `false`\n```\nerror\n```\n\nCommand exited with code 7\n\n"
+            "[Output truncated. Full output: /tmp/pi-bash-output.log]"
+        ),
+        "Done",
+    ]
+
+
+@pytest.mark.parametrize("version", [1, 3])
+def test_pi_reimport_backfills_shell_executions_from_the_old_reader(monkeypatch, tmp_path, version):
+    path = _pi_session(monkeypatch, tmp_path)
+    shell = {
+        "role": "bashExecution",
+        "command": "printf ok",
+        "output": "ok",
+        "exitCode": 0,
+        "timestamp": 1774089172000,
+    }
+    entries = [
+        _pi("e1", None, "user", "Run it", timestamp = 1774089171000),
+        {"type": "message", "id": "e2", "parentId": "e1", "message": shell},
+        _pi("e3", "e2", "assistant", "Done", timestamp = 1774089173000),
+    ]
+    if version == 1:
+        entries = [{"type": "message", "message": entry["message"]} for entry in entries]
+    _write(path, [{**_PI_HEAD, "version": version}, *entries])
+
+    def old_reader(path, thread_id, session_id):
+        bare = tmp_path / "bare.jsonl"
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            if record.get("message", {}).get("role") == "bashExecution":
+                record["type"] = "skipped"
+        _write(bare, records)
+        transcript = pi.read_transcript(bare, thread_id, session_id)
+        transcript.revision = transcript.revision.partition(":")[0]
+        return transcript
+
+    run_import(replace(pi.SOURCE, read_transcript = old_reader))
+    assert _texts(_chat(pi.SOURCE, "s1")[1]) == ["Run it", "Done"]
+
+    run_import(pi.SOURCE)
+    assert _texts(_chat(pi.SOURCE, "s1")[1]) == [
+        "Run it",
+        "Ran `printf ok`\n```\nok\n```",
+        "Done",
+    ]
+
+
 def test_pi_reimport_follows_a_tree_branch_switch(monkeypatch, tmp_path):
     path = _pi_session(monkeypatch, tmp_path)
     entries = [
@@ -299,6 +516,91 @@ def test_gemini_reimport_picks_up_a_completed_answer(monkeypatch, tmp_path, upda
     assert "Complete answer" in texts and "Partial" not in texts
 
 
+def test_gemini_reimport_applies_batched_patch_and_order(monkeypatch, tmp_path):
+    path = _gemini_path(_home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME"))
+
+    def result(text):
+        return [{"functionResponse": {"response": {"output": text}}}]
+
+    records = [
+        _GEMINI_HEAD,
+        _turn("u1", "user", "Hi"),
+        _turn(
+            "g1",
+            "gemini",
+            "Partial",
+            toolCalls = [
+                {"id": "c1", "name": "read", "args": {}, "result": result("partial result")}
+            ],
+        ),
+        _turn("u2", "user", "More"),
+        _turn("g2", "gemini", "Second answer"),
+    ]
+    _write(path, records)
+    run_import(gemini.SOURCE)
+    records.append(
+        {
+            "$patch": {
+                "updates": [
+                    {
+                        "id": "g1",
+                        "content": "Complete answer",
+                        "toolCalls": [{"id": "c1", "result": result("complete result")}],
+                    }
+                ],
+                "orderIds": ["u1", "g1"],
+            }
+        }
+    )
+    _write(path, records)
+    run_import(gemini.SOURCE)
+    rows = _chat(gemini.SOURCE, _GEMINI_SID)[1]
+    texts = _texts(rows)
+    assert {"More", "Second answer", "Hi", "Complete answer", "complete result"} <= set(texts)
+    assert {"Partial", "partial result"}.isdisjoint(texts)
+    by_text = {
+        next(part["text"] for part in row["content"] if part.get("type") == "text"): row
+        for row in rows
+    }
+    assert by_text["More"]["parentId"] is None
+    assert by_text["Second answer"]["parentId"] == by_text["More"]["id"]
+    assert by_text["Hi"]["parentId"] == by_text["Second answer"]["id"]
+    assert by_text["Complete answer"]["parentId"] == by_text["Hi"]["id"]
+
+
+def test_gemini_reimport_reparents_messages_moved_by_order(monkeypatch, tmp_path):
+    path = _gemini_path(_home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME"))
+    records = [
+        _GEMINI_HEAD,
+        _turn("u1", "user", "Hi"),
+        _turn("g1", "gemini", "First answer"),
+        _turn("u2", "user", "More"),
+        _turn("g2", "gemini", "Second answer"),
+    ]
+    _write(path, records)
+    run_import(gemini.SOURCE)
+    _write(path, [*records, {"$patch": {"orderIds": ["u1", "g1"]}}])
+    run_import(gemini.SOURCE)
+    rows = _chat(gemini.SOURCE, _GEMINI_SID)[1]
+    by_text = {
+        next(part["text"] for part in row["content"] if part.get("type") == "text"): row
+        for row in rows
+    }
+    assert len(rows) == 4
+    assert by_text["More"]["parentId"] is None
+    assert by_text["Second answer"]["parentId"] == by_text["More"]["id"]
+    assert by_text["Hi"]["parentId"] == by_text["Second answer"]["id"]
+    assert by_text["First answer"]["parentId"] == by_text["Hi"]["id"]
+
+
+def test_gemini_full_order_patch_is_not_a_rewrite(tmp_path):
+    path = tmp_path / "session-x.jsonl"
+    records = [_GEMINI_HEAD, _turn("u1", "user", "Hi"), _turn("g1", "gemini", "Hello")]
+    _write(path, [*records, {"$patch": {"orderIds": ["u1", "g1", "u1"]}}])
+    _, messages, rewrites, _ = gemini._replay(path)
+    assert [m["id"] for m in messages] == ["u1", "g1"] and rewrites == 0
+
+
 def test_gemini_replays_rewinds_and_its_summary(monkeypatch, tmp_path):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME")
     _json(home / "projects.json", {"projects": {"/Users/me/app": "app"}})
@@ -332,3 +634,29 @@ def test_an_app_with_only_setup_is_offered_for_import(monkeypatch, tmp_path, cli
     assert client.get("/api/import/gemini/status").json()["available"] is False
     (home / "GEMINI.md").write_text("Answer briefly.")
     assert client.get("/api/import/gemini/status").json() == {"available": True, "chats": 0}
+
+
+def test_pi_branch_switch_keeps_late_tool_result_on_image_turn(monkeypatch, tmp_path):
+    path = _pi_session(monkeypatch, tmp_path)
+    image = {"type": "image", "mimeType": "image/png", "data": "AAA="}
+    call = {"type": "toolCall", "id": "k", "name": "read", "arguments": {"path": "a"}}
+    entries = [
+        _PI_HEAD,
+        _pi("e1", None, "user", "Hi"),
+        _pi("e0", "e1", "assistant", "Alt"),
+        _pi("e2", "e1", "assistant", [image, call]),
+        _pi("e3", "e2", "user", "Side"),
+        _pi("e4", "e3", "assistant", "Side reply"),
+    ]
+    _write(path, entries)
+    run_import(pi.SOURCE)
+    entries += [
+        _pi("e5", "e2", "toolResult", "file", toolCallId = "k"),
+        _pi("e6", "e5", "assistant", "Done"),
+    ]
+    _write(path, entries)
+    run_import(pi.SOURCE)
+    rows = _chat(pi.SOURCE, "s1")[1]
+    (call_row,) = [m for m in rows if any(p.get("type") == "tool-call" for p in m["content"])]
+    assert call_row["content"][0] == {"type": "image", "image": "data:image/png;base64,AAA="}
+    assert call_row["content"][1]["result"] == "file"

@@ -104,6 +104,7 @@ def _load(
         "unsloth.device_type": types.SimpleNamespace(
             cuda_visible_capabilities = _cuda_visible_capabilities()
         ),
+        "unsloth.fake_tensors": types.SimpleNamespace(is_cpp_fake_tensor = lambda x: False),
         "unsloth.kernels.utils": types.SimpleNamespace(torch_gpu_device = torch_gpu_device),
         PKG: types.ModuleType(PKG),
         f"{PKG}.kernels": types.ModuleType(f"{PKG}.kernels"),

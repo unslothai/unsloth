@@ -69,7 +69,6 @@ _TORCHAO_MIN = 4096
 _4BIT_BLOCK = 128
 _4BIT_MIN = 4096
 
-# nn.Embedding keeps float32 states under 8-bit (the Trainer's 32-bit override).
 _BNB_FAMILIES = (("ademamix", 3), ("lion", 1), ("rmsprop", 1), ("adam", 2))
 _BNB_BLOCK = 256
 _BNB_MIN_8BIT = 4096
@@ -95,10 +94,26 @@ def bnb_layout(label):
     return None
 
 
-def _bnb_embedding_ids(model):
+def _bnb_embedding_ids(
+    model,
+    own_adam = False,
+    device = None,
+):
+    """ids of nn.Embedding weights kept float32 by the Trainer's 32-bit override. own_adam: unpaged 8-bit Adam/AdamW."""
     if model is None:
         return set()
-    return {id(m.weight) for m in model.modules() if isinstance(m, torch.nn.Embedding)}
+    # Only GPU init loads own_8bit. By name: fsdp2_perf loads this file by path.
+    own = sys.modules.get("unsloth.optimizers.own_8bit") if own_adam else None
+    return {
+        id(m.weight)
+        for m in model.modules()
+        if isinstance(m, torch.nn.Embedding)
+        and (
+            own is None
+            or type(m).__name__ == "StableEmbedding"
+            or not own.plans_embedding_state_8bit(m.weight, device)
+        )
+    }
 
 
 def resolve_optim_name(args):
@@ -141,7 +156,12 @@ def _adamw_4bit_options(
         )
     except ValueError:
         bits = 32  # the optimizer raises on it when it is built
-    if kwargs_built and not explicit and settings.get("embedding_numels") is None:
+    if (
+        kwargs_built
+        and not explicit
+        and settings.get("embedding_numels") is None
+        and not settings.get("token_row_ids")
+    ):
         bits = 4
     embeddings = set()
     if bits != 4 and settings.get("embedding_numels") is not None:
@@ -149,11 +169,30 @@ def _adamw_4bit_options(
     elif bits != 4 and model is not None:
         # AdamW4bitFromTrainer matches input / output embeddings by element count.
         embeddings = set(module.embedding_numels(model))
-    if bits == 8 and not explicit and embeddings and not torch.cuda.is_available():
-        params = [p for p in model.parameters() if p.numel() in embeddings]
+    rows = _adamw_4bit_token_rows(model, settings, kwargs_built, bits)
+    # As the optimizer: the CPU default reads the trained tensors' device; use_cpu fixes it before they move.
+    if (
+        bits == 8
+        and not explicit
+        and (embeddings or rows)
+        and model is not None
+        and (not torch.cuda.is_available() or getattr(args, "use_cpu", False))
+    ):
+        params = [p for p in model.parameters() if p.numel() in embeddings or id(p) in rows]
         if params and module.cpu_keeps_4bit(params):
             bits, embeddings = 4, set()
     return int(settings.get("min_4bit_numel", _4BIT_MIN)), embeddings, bits
+
+
+def _adamw_4bit_token_rows(model, options, kwargs_built, bits):
+    """ids of the PEFT token rows and input embedding factors AdamW4bitFromTrainer may give the embedding state bits."""
+    if bits == 4:
+        return set()
+    if kwargs_built:
+        return set((options or {}).get("token_row_ids") or ())
+    return (
+        set(_sibling("adamw_4bit")._token_row_ids(model, options)) if model is not None else set()
+    )
 
 
 def _muon_adamw_ids(model, options):
@@ -195,7 +234,8 @@ def state_bytes_fn(
             eight = True
         paged = paged or bool(options.get("is_paged", False))
         min_8bit = int(options.get("min_8bit_size", _BNB_MIN_8BIT))
-        embeddings = _bnb_embedding_ids(model) if eight else set()
+        own_adam = states == 2 and not paged and not options.get("skip_zeros", False)
+        embeddings = _bnb_embedding_ids(model, own_adam, device) if eight else set()
 
         # As fsdp2_bnb_optim does: ragged AdEMAMix 8-bit shards stay float32 where absmax1 is flat (CUDA, XPU).
         ragged_fp32 = "ademamix" in name and (sharded or world > 1)
@@ -230,12 +270,23 @@ def state_bytes_fn(
             args, model, options, kwargs_built
         )
 
+        row_ids = _adamw_4bit_token_rows(
+            model,
+            {**_parsed_optim_args(_sibling("adamw_4bit"), args), **(options or {})},
+            kwargs_built,
+            embedding_bits,
+        )
+
         def per_shard(p, shape, n):
-            if p.numel() in embeddings and embedding_bits == 8:
+            # As AdamW4bit._bits: only token rows that would take 4-bit move to the embedding bits.
+            embedding = p.numel() in embeddings or (
+                id(p) in row_ids and p.numel() >= min_numel and n % _4BIT_BLOCK == 0
+            )
+            if embedding and embedding_bits == 8:
                 # uint8 m and v, a float32 absmax per 256 each, two 256-entry float32 maps
                 return 2 * n + 2 * (-(n // -_BNB_BLOCK)) * 4 + 2 * 256 * 4
             # As AdamW4bit._bits: the full weight's size picks 4-bit, the local shard's must fit whole blocks.
-            if p.numel() not in embeddings and p.numel() >= min_numel and n % _4BIT_BLOCK == 0:
+            if not embedding and p.numel() >= min_numel and n % _4BIT_BLOCK == 0:
                 cols = shape[-1] if len(shape) >= 2 and shape[-1] % _4BIT_BLOCK == 0 else 0
                 return n + 2 * (n // _4BIT_BLOCK) * 4 + cols * 4
             return 8 * n

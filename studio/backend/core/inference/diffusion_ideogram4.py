@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Ideogram 4 assembled per component for transformers 4.x; -fp8 DiTs need fp8 dequant and qkv
-split, gated on weight_scale (-nf4 keeps stock path); create_causal_mask kwarg patch self-
+split, gated on weight_scale (-nf4: diffusion_ideogram4_6); create_causal_mask kwarg patch self-
 disables where supported."""
 
 from __future__ import annotations
@@ -59,12 +59,55 @@ _QKV_SPLIT = ("to_q", "to_k", "to_v")
 
 # "1" stores the vendor fp8 DiT codes even when the widened load fits host RAM, "0" always widens at load.
 FP8_STORAGE_ENV = "UNSLOTH_DIFFUSION_IDEOGRAM4_FP8_STORAGE"
+IDEOGRAM4_CACHE_ROOT_ENV = "UNSLOTH_IDEOGRAM_CACHE_ROOT"
+IDEOGRAM4_COMPONENT_FOLDERS = {
+    "tokenizer": ("tokenizer", "transformers", "AutoTokenizer"),
+    "scheduler": ("scheduler", "diffusers", "FlowMatchEulerDiscreteScheduler"),
+    "text_encoder": ("text_encoder", "transformers", "Qwen3VLModel"),
+    "vae": ("vae", "diffusers", "AutoencoderKLFlux2"),
+    "transformer": ("transformer", "diffusers", "Ideogram4Transformer2DModel"),
+    "unconditional_transformer": (
+        "unconditional_transformer",
+        "diffusers",
+        "Ideogram4Transformer2DModel",
+    ),
+}
 # Two ~9.3B DiTs per pipeline. The stored route keeps every fp8 Linear as its 1-byte codes (plus a float32 row
 # scale): half the bf16 bytes whatever the compute dtype. Norms, biases and embeddings still widen, about 2% of the
 # bf16 DiT, scaled by the compute width.
 _STORED_CODES_FRACTION = 0.50
 _STORED_WIDENED_FRACTION = 0.02
 _MIB = 1024 * 1024
+
+
+def ideogram_cache_root_enabled() -> bool:
+    return (os.environ.get(IDEOGRAM4_CACHE_ROOT_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _live_cache_dir() -> Optional[str]:
+    """Live hub root, since the import-time constant goes stale after a cache-folder change."""
+    if not ideogram_cache_root_enabled():
+        return None
+    from utils.hf_cache_settings import active_hf_hub_cache
+
+    return active_hf_hub_cache()
+
+
+def _hub_kwargs(token: Optional[str], local_files_only: bool) -> dict[str, Any]:
+    if not ideogram_cache_root_enabled():
+        return {"token": token} if token else {}
+    kwargs: dict[str, Any] = {"local_files_only": bool(local_files_only)}
+    cache_dir = _live_cache_dir()
+    if cache_dir:
+        kwargs["cache_dir"] = cache_dir
+    if token:
+        kwargs["token"] = token
+    return kwargs
 
 
 class _LazyTensors(Mapping):
@@ -128,6 +171,7 @@ def _transformer_shard_paths(
     subfolder: str,
     token: Optional[str],
     check_cancelled: Optional[Callable[[], None]] = None,
+    local_files_only: bool = False,
 ) -> list[str]:
     """The local safetensors shard paths for ``repo_id/subfolder``.
 
@@ -151,9 +195,10 @@ def _transformer_shard_paths(
             return [str(single)]
         raise FileNotFoundError(f"no transformer safetensors under {sub}")
 
+    hub_kw = _hub_kwargs(token, local_files_only)
     index_name = f"{subfolder}/diffusion_pytorch_model.safetensors.index.json"
     try:
-        index_path = hf_hub_download(repo_id, index_name, token = token)
+        index_path = hf_hub_download(repo_id, index_name, **hub_kw)
         weight_map = json.loads(Path(index_path).read_text(encoding = "utf-8"))["weight_map"]
         shards = sorted(set(weight_map.values()))
     except Exception:  # noqa: BLE001 -- single-file subfolder has no index
@@ -161,18 +206,25 @@ def _transformer_shard_paths(
     paths = []
     for name in shards:
         check_cancelled()
-        paths.append(hf_hub_download(repo_id, f"{subfolder}/{name}", token = token))
+        paths.append(hf_hub_download(repo_id, f"{subfolder}/{name}", **hub_kw))
     return paths
 
 
-def _read_transformer_config(repo_id: str, subfolder: str, token: Optional[str]) -> dict[str, Any]:
+def _read_transformer_config(
+    repo_id: str,
+    subfolder: str,
+    token: Optional[str],
+    local_files_only: bool = False,
+) -> dict[str, Any]:
     """``subfolder/config.json`` as a dict, from a local path or the Hub cache."""
     local = Path(repo_id).expanduser() / subfolder / "config.json"
     if local.is_file():
         return json.loads(local.read_text(encoding = "utf-8"))
     from huggingface_hub import hf_hub_download
 
-    path = hf_hub_download(repo_id, f"{subfolder}/config.json", token = token)
+    path = hf_hub_download(
+        repo_id, f"{subfolder}/config.json", **_hub_kwargs(token, local_files_only)
+    )
     return json.loads(Path(path).read_text(encoding = "utf-8"))
 
 
@@ -246,6 +298,7 @@ def _text_encoder_shard_paths(
     repo_id: str,
     token: Optional[str],
     check_cancelled: Optional[Callable[[], None]] = None,
+    local_files_only: bool = False,
 ) -> list[str]:
     """The local safetensors shard paths for ``repo_id/text_encoder`` (index or single file)."""
     check_cancelled = check_cancelled or (lambda: None)
@@ -264,10 +317,9 @@ def _text_encoder_shard_paths(
             return [str(single)]
         raise FileNotFoundError(f"no text_encoder safetensors under {sub}")
 
+    hub_kw = _hub_kwargs(token, local_files_only)
     try:
-        index_path = hf_hub_download(
-            repo_id, "text_encoder/model.safetensors.index.json", token = token
-        )
+        index_path = hf_hub_download(repo_id, "text_encoder/model.safetensors.index.json", **hub_kw)
         weight_map = json.loads(Path(index_path).read_text(encoding = "utf-8"))["weight_map"]
         shards = sorted(set(weight_map.values()))
     except Exception:  # noqa: BLE001 -- single-file text encoder has no index
@@ -275,11 +327,15 @@ def _text_encoder_shard_paths(
     paths = []
     for name in shards:
         check_cancelled()
-        paths.append(hf_hub_download(repo_id, f"text_encoder/{name}", token = token))
+        paths.append(hf_hub_download(repo_id, f"text_encoder/{name}", **hub_kw))
     return paths
 
 
-def _text_encoder_is_fp8(repo_id: str, token: Optional[str]) -> bool:
+def _text_encoder_is_fp8(
+    repo_id: str,
+    token: Optional[str],
+    local_files_only: bool = False,
+) -> bool:
     """True when the text_encoder ships the vendor fp8 layout (a ``*.weight_scale`` key)."""
     from huggingface_hub import hf_hub_download
 
@@ -294,7 +350,9 @@ def _text_encoder_is_fp8(repo_id: str, token: Optional[str]) -> bool:
     else:
         try:
             index_path = hf_hub_download(
-                repo_id, "text_encoder/model.safetensors.index.json", token = token
+                repo_id,
+                "text_encoder/model.safetensors.index.json",
+                **_hub_kwargs(token, local_files_only),
             )
             weight_map = json.loads(Path(index_path).read_text(encoding = "utf-8"))["weight_map"]
             return any(k.endswith("_scale") for k in weight_map)
@@ -314,16 +372,21 @@ def load_ideogram4_text_encoder(
     dtype,
     hf_token: Optional[str] = None,
     check_cancelled: Optional[Callable[[], None]] = None,
+    local_files_only: bool = False,
 ):
     """The -fp8 encoder needs only the float8 dequant: its keys already match Qwen3-VL, so no qkv rename."""
     check_cancelled = check_cancelled or (lambda: None)
     check_cancelled()
     token = hf_token or None
-    is_fp8 = _text_encoder_is_fp8(repo_id, token)
+    is_fp8 = _text_encoder_is_fp8(repo_id, token, local_files_only = local_files_only)
     check_cancelled()
     if not is_fp8:
         return load_krea2_text_encoder(
-            repo_id, dtype, hf_token = token, check_cancelled = check_cancelled
+            repo_id,
+            dtype,
+            hf_token = token,
+            check_cancelled = check_cancelled,
+            local_files_only = local_files_only,
         )
 
     import torch
@@ -331,14 +394,20 @@ def load_ideogram4_text_encoder(
 
     from .diffusion_krea2 import remap_rope_parameters
 
-    config_kwargs: dict[str, Any] = {"subfolder": "text_encoder"}
-    if token:
-        config_kwargs["token"] = token
+    config_kwargs: dict[str, Any] = {
+        "subfolder": "text_encoder",
+        **_hub_kwargs(token, local_files_only),
+    }
     config = AutoConfig.from_pretrained(repo_id, **config_kwargs)
     check_cancelled()
     remap_rope_parameters(getattr(config, "text_config", config))
 
-    shard_paths = _text_encoder_shard_paths(repo_id, token, check_cancelled = check_cancelled)
+    shard_paths = _text_encoder_shard_paths(
+        repo_id,
+        token,
+        check_cancelled = check_cancelled,
+        local_files_only = local_files_only,
+    )
     with contextlib.ExitStack() as stack:
         # Read lazily: holding every fp8 shard (~9 GB) beside the widened copy (~16 GB) was the old load's peak.
         raw = _open_shards(stack, shard_paths, check_cancelled)
@@ -381,10 +450,19 @@ def load_ideogram4_text_encoder(
     return model
 
 
-def ideogram4_repo_is_fp8(repo_id: str, hf_token: Optional[str] = None) -> bool:
+def ideogram4_repo_is_fp8(
+    repo_id: str,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+) -> bool:
     """Checks shard headers for a *.weight_scale key (wider in memory than on disk); any failure returns False."""
     try:
-        shard_paths = _transformer_shard_paths(repo_id, "transformer", hf_token or None)
+        shard_paths = _transformer_shard_paths(
+            repo_id,
+            "transformer",
+            hf_token or None,
+            local_files_only = local_files_only,
+        )
         import safetensors
     except Exception:  # noqa: BLE001 -- treat an unreadable / absent transformer as not fp8
         return False
@@ -393,6 +471,64 @@ def ideogram4_repo_is_fp8(repo_id: str, hf_token: Optional[str] = None) -> bool:
             if any(key.endswith("_scale") for key in handle.keys()):
                 return True
     return False
+
+
+_VENDOR_NF4_KEY = ".attention.qkv.weight.quant_map"
+
+
+def _towers_and_encoder_share_host(plan: Any) -> bool:
+    """False when the text encoder stays on the card, or moves to the host only after both denoisers left it."""
+    if getattr(plan, "offload_policy", "none") != "group":
+        return True
+    if not getattr(plan, "stream_transformer", True):
+        return False
+    if getattr(plan, "stream_text_encoders", False):
+        return True
+    if getattr(plan, "requested_mode", None) != "balanced":
+        return False
+    # balanced is fit-checked after the load (refine_balanced_plan_for_components), which can offload the encoder too
+    estimates = getattr(plan, "estimates", None) or {}
+    floor, budget = estimates.get("group_floor_mib"), estimates.get("safe_device_budget_mib")
+    return floor is None or budget is None or floor > budget
+
+
+def vendor_nf4_host_refusal(
+    repo_id: str,
+    plan: Any,
+    *,
+    text_encoder_ready: bool,
+    host_total_mib: Optional[int],
+    host_available_mib: Optional[int],
+) -> Optional[str]:
+    """Why this host cannot hold Ideogram's -nf4 export while the plan offloads it, else None. Reads cached files only.
+
+    Both towers are read into host RAM, and most plans keep the text encoder there too (15 GiB): on a 12.7 GB host
+    the server was killed seconds after the load."""
+    from .diffusion_small_host import _refusal, host_ram_check_disabled, host_reserve_mib
+
+    if host_available_mib is None or host_ram_check_disabled():
+        return None
+    if getattr(plan, "offload_policy", "none") == "none":
+        return None
+    try:
+        import safetensors
+
+        paths = _transformer_shard_paths(repo_id, "transformer", None, local_files_only = True)
+        with safetensors.safe_open(paths[0], "pt") as handle:
+            if not any(key.endswith(_VENDOR_NF4_KEY) for key in handle.keys()):
+                return None
+        paths += _transformer_shard_paths(
+            repo_id, "unconditional_transformer", None, local_files_only = True
+        )
+        if not text_encoder_ready and _towers_and_encoder_share_host(plan):
+            paths += _text_encoder_shard_paths(repo_id, None, local_files_only = True)
+        need = sum(os.path.getsize(p) for p in paths) >> 20
+    except Exception:  # noqa: BLE001 - unreadable sizes: let the load decide
+        return None
+    reserve = host_reserve_mib(host_total_mib)
+    if need + reserve <= host_available_mib:
+        return None
+    return _refusal(need, reserve, host_available_mib, "offloading its 4-bit parts to system RAM")
 
 
 def _fp8_storage_env() -> Optional[bool]:
@@ -475,6 +611,19 @@ def ideogram4_host_plan(
     )
 
 
+def _round_position_table(model: Any, table: Any = None) -> Any:
+    """Hold Ideogram 4's rotary table as Ideogram's own loader does: rounded to bf16, whatever the compute dtype.
+
+    Image positions start at 65536, so the rounding turns the phases by up to 85 rad, and the checkpoint expects it.
+    With the exact table, or one rounded to fp16 (a T4), images can come out as garbled text or the refusal card."""
+    import torch
+
+    rotary = getattr(model, "rotary_emb", None)
+    if rotary is not None:
+        rotary.inv_freq = (rotary.inv_freq if table is None else table).to(torch.bfloat16)
+    return model
+
+
 def load_ideogram4_transformer(
     repo_id: str,
     subfolder: str,
@@ -482,8 +631,13 @@ def load_ideogram4_transformer(
     hf_token: Optional[str] = None,
     check_cancelled: Optional[Callable[[], None]] = None,
     fp8_storage: bool = False,
+    model_class: Any = None,
+    local_files_only: bool = False,
 ):
-    """Vendor fp8 shards are dequantised and renamed; bnb -nf4 repos load via stock from_pretrained.
+    """Vendor fp8 shards are dequantised and renamed, vendor -nf4 ones split as stored; others use from_pretrained.
+
+    ``model_class``: the DiT class to build (Ideogram 4.6's single DiT shares this fp8 layout); None is
+    ``diffusers.Ideogram4Transformer2DModel``.
 
     ``fp8_storage``: keep every fp8 Linear as its stored codes and row scale (``NativeWeightOnlyLinear``), widened
     per call to the same values the dequantised load holds, so the DiT costs about half its bf16 size in host RAM
@@ -495,27 +649,52 @@ def load_ideogram4_transformer(
     import torch
 
     token = hf_token or None
-    config = _read_transformer_config(repo_id, subfolder, token)
+    model_class = model_class or diffusers.Ideogram4Transformer2DModel
+    config = _read_transformer_config(repo_id, subfolder, token, local_files_only = local_files_only)
     check_cancelled()
     shard_paths = _transformer_shard_paths(
-        repo_id, subfolder, token, check_cancelled = check_cancelled
+        repo_id,
+        subfolder,
+        token,
+        check_cancelled = check_cancelled,
+        local_files_only = local_files_only,
     )
 
     # Check every shard header so a dense-first multi-shard fp8 export still dequantizes.
-    is_fp8 = False
+    is_fp8 = vendor_nf4 = False
     for path in shard_paths:
         check_cancelled()
         with safetensors.safe_open(path, "pt") as handle:
-            if any(key.endswith("_scale") for key in handle.keys()):
-                is_fp8 = True
-                break
+            keys = list(handle.keys())
+        if any(key.endswith("_scale") for key in keys):
+            is_fp8 = True
+            break
+        vendor_nf4 = vendor_nf4 or any(k.endswith(_VENDOR_NF4_KEY) for k in keys)
     check_cancelled()
+    if not is_fp8 and vendor_nf4:
+        # Ideogram's own -nf4 export: from_pretrained reads its quantization_config but finds no split to_q/to_k/to_v.
+        from .diffusion_ideogram4_6 import _load_nf4_transformer
+        model = _load_nf4_transformer(
+            repo_id,
+            dtype,
+            token,
+            check_cancelled,
+            local_files_only = local_files_only,
+            subfolder = subfolder,
+            model_class = model_class,
+        )
+        return _round_position_table(model)
     if not is_fp8:
-        # Already the diffusers split layout (-nf4): let from_pretrained re-apply its quantization_config.
-        model_kwargs: dict[str, Any] = {"subfolder": subfolder, "torch_dtype": dtype}
-        if token:
-            model_kwargs["token"] = token
-        return diffusers.Ideogram4Transformer2DModel.from_pretrained(repo_id, **model_kwargs)
+        # Already the diffusers split layout (-nf4-diffusers): let from_pretrained re-apply its quantization_config.
+        model_kwargs: dict[str, Any] = {
+            "subfolder": subfolder,
+            "torch_dtype": dtype,
+            **_hub_kwargs(token, local_files_only),
+        }
+        model = model_class.from_pretrained(repo_id, **model_kwargs)
+        # Ideogram 4.6 shares this layout but expects the exact table.
+        is_ideogram4 = model_class is diffusers.Ideogram4Transformer2DModel
+        return _round_position_table(model) if is_ideogram4 else model
 
     check_cancelled()
     config.pop("quantization_config", None)
@@ -526,7 +705,7 @@ def load_ideogram4_transformer(
     torch.set_default_dtype(dtype)
     try:
         with _empty_weights():
-            model = diffusers.Ideogram4Transformer2DModel.from_config(config)
+            model = model_class.from_config(config)
     finally:
         torch.set_default_dtype(default_dtype)
     check_cancelled()
@@ -579,7 +758,10 @@ def load_ideogram4_transformer(
         )
     check_cancelled()
     # Integer-view buffers: a module-wide cast leaves the stored codes and scales untouched.
+    table = model.rotary_emb.inv_freq
     model.to(dtype)
+    if model_class is diffusers.Ideogram4Transformer2DModel:
+        _round_position_table(model, table)  # Ideogram 4.6 restores its exact table instead
     if stored:
         setattr(model, FP8_STORED_ATTR, len(stored))
         logger.info(
@@ -629,6 +811,7 @@ def load_ideogram4_pipeline(
     check_cancelled: Optional[Callable[[], None]] = None,
     text_encoder: Any = None,
     fp8_storage: bool = False,
+    local_files_only: bool = False,
 ):
     """Assemble Ideogram4Pipeline from ``repo_id`` per-component (see module doc).
 
@@ -644,16 +827,24 @@ def load_ideogram4_pipeline(
     check_cancelled()
 
     token = hf_token or None
-    model_kwargs: dict[str, Any] = {"torch_dtype": dtype}
-    if token:
-        model_kwargs["token"] = token
+    hub_kw = _hub_kwargs(token, local_files_only)
+    model_kwargs: dict[str, Any] = {"torch_dtype": dtype, **hub_kw}
 
     if text_encoder is None:
         text_encoder = load_ideogram4_text_encoder(
-            repo_id, dtype, hf_token = token, check_cancelled = check_cancelled
+            repo_id,
+            dtype,
+            hf_token = token,
+            check_cancelled = check_cancelled,
+            local_files_only = local_files_only,
         )
     check_cancelled()
-    tokenizer = load_krea2_tokenizer(repo_id, hf_token = token, check_cancelled = check_cancelled)
+    tokenizer = load_krea2_tokenizer(
+        repo_id,
+        hf_token = token,
+        check_cancelled = check_cancelled,
+        local_files_only = local_files_only,
+    )
     check_cancelled()
     # Pass fp8_storage only when set, so a loader stub with the old signature keeps working.
     storage_kwargs = {"fp8_storage": True} if fp8_storage else {}
@@ -663,6 +854,7 @@ def load_ideogram4_pipeline(
         dtype,
         hf_token = token,
         check_cancelled = check_cancelled,
+        local_files_only = local_files_only,
         **storage_kwargs,
     )
     check_cancelled()
@@ -673,13 +865,14 @@ def load_ideogram4_pipeline(
         dtype,
         hf_token = token,
         check_cancelled = check_cancelled,
+        local_files_only = local_files_only,
         **storage_kwargs,
     )
     check_cancelled()
     vae = diffusers.AutoencoderKLFlux2.from_pretrained(repo_id, subfolder = "vae", **model_kwargs)
     check_cancelled()
     scheduler = diffusers.FlowMatchEulerDiscreteScheduler.from_pretrained(
-        repo_id, subfolder = "scheduler", token = token
+        repo_id, subfolder = "scheduler", **hub_kw
     )
     check_cancelled()
     logger.info("diffusion.ideogram4: assembled pipeline from %s per-component", repo_id)

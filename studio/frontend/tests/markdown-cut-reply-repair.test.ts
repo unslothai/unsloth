@@ -19,14 +19,9 @@ import {
   ThreadPrimitive,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import { createServer } from "vite";
+import { createSsrServer } from "./tests/helpers/vite-ssr.ts";
 
-const vite = await createServer({
-  appType: "custom",
-  logLevel: "silent",
-  optimizeDeps: { noDiscovery: true },
-  server: { middlewareMode: true, watch: null },
-});
+const vite = await createSsrServer();
 const { MarkdownText } = await vite.ssrLoadModule(
   "/src/components/assistant-ui/markdown-text.tsx",
 );
@@ -82,7 +77,7 @@ function message(content: Part[], status: object, incomplete?: string): object {
 async function render(messages: object[]): Promise<string[]> {
   const { stdout } = await execFileAsync(
     process.execPath,
-    ["--input-type=module", "--eval", RENDER_MESSAGES],
+    ["--experimental-strip-types", "--input-type=module", "--eval", RENDER_MESSAGES],
     {
       cwd: process.cwd(),
       env: { ...process.env, MESSAGES: JSON.stringify(messages) },

@@ -560,7 +560,7 @@ test("Spotlight component wires loaded models, MCP, skills, safe permissions, an
   assert.doesNotMatch(spotlightSource, /useLoadedModels\(\s*isOpen,\s*false/);
   assert.doesNotMatch(
     spotlightSource,
-    /const handle(?:UnloadAll|ManageMcpServers|SwitchModel|ToggleMcp|ToggleSkills) = \(\) =>\s*runAndClose\(/,
+    /const handle(?:UnloadAll|ManageApps|SwitchModel|ToggleMcp|ToggleSkills) = \(\) =>\s*runAndClose\(/,
   );
   assert.doesNotMatch(paletteSource, /useShortcutAvailable\("toggleSidebar"/);
   assert.doesNotMatch(paletteSource, /useShortcutAvailable\("findInPage"/);
@@ -581,7 +581,7 @@ test("Spotlight component wires loaded models, MCP, skills, safe permissions, an
   assert.match(spotlightSource, /if \(!isDirectPermissionMode\(mode\)\) return;/);
   assert.doesNotMatch(spotlightSource, /setPermissionMode\("full"\)/);
   assert.match(spotlightSource, /setMcpEnabledForChat/);
-  assert.match(spotlightSource, /useMcpServersDialogStore\.getState\(\)\.setOpen\(true\)/);
+  assert.match(spotlightSource, /openAppsPage\(\)/);
   assert.match(spotlightSource, /navigate\(\{ to: "\/chat" \}\)\.then/);
   assert.match(spotlightSource, /useSkillsSwitch\(\)/);
   assert.match(

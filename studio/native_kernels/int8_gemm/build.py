@@ -151,6 +151,65 @@ extern "C" int ui8_sm100_rotq(int kind, const void* x, const void* v, long long 
 """
 
 
+EPILOGUE_TU = """#include "i8epilogue_impl.cuh"
+extern "C" int ui8_sm80_epilogue(int qkv, const void* a, const void* w, const void* xs, const void* ws, void* out,
+                                 const void* norm, const void* cos, const void* sin, int M, int N, int K, float eps,
+                                 void* stream) {
+  const ui8e::Args p{static_cast<const int8_t*>(a),  static_cast<const int8_t*>(w),   static_cast<const float*>(xs),
+                     static_cast<const float*>(ws),  static_cast<uint16_t*>(out),     static_cast<const float*>(norm),
+                     static_cast<const float*>(cos), static_cast<const float*>(sin),  M, N, K, eps};
+  return ui8e::launch(qkv != 0, p, static_cast<cudaStream_t>(stream));
+}
+"""
+
+
+def epilogue_api() -> str:
+    """``ui8_qkv_rope`` / ``ui8_swiglu`` (every build exports them; only an sm80 build has kernels behind them)."""
+    built = "sm80" in FAMILIES
+    args = "a, w, xs, ws, out"
+    decl = (
+        'extern "C" int ui8_sm80_epilogue(int, const void*, const void*, const void*, const void*, void*, const void*, '
+        "const void*, const void*, int, int, int, float, void*);"
+        if built
+        else ""
+    )
+    tail = "int(M), int(N), int(K)"
+    qkv = (
+        f"ui8_sm80_epilogue(1, {args}, norm, cos, sin, {tail}, eps, stream)"
+        if built
+        else "ui8::kNoKernel"
+    )
+    glu = (
+        f"ui8_sm80_epilogue(0, {args}, nullptr, nullptr, nullptr, {tail}, 0.f, stream)"
+        if built
+        else "ui8::kNoKernel"
+    )
+    return f"""{decl}
+static bool epilogue_args(const void* a, const void* w, const void* xs, const void* ws, const void* out, int64_t M,
+                          int64_t N, int64_t K) {{
+  return a && w && xs && ws && out && M > 0 && N > 0 && K > 0 && M <= 0x7fffffff && N <= 0x7fffffff && K <= 0x7fffffff;
+}}
+extern "C" {{
+// Contiguous s8 a [M, K], w [N, K], fp32 scales, bf16 out. qkv_rope: w = Q, K, V rows (N / 3 each, 128 wide heads),
+// out [M, N] with RMSNorm (fp32 norm [2, 128]) and RoPE (fp32 cos / sin [M, 128]) on Q and K. swiglu: w = gate, value
+// rows, out [M, N / 2]. 2 = no kernel for this family / build.
+UI8_API int ui8_qkv_rope(int family, const void* a, const void* w, const void* xs, const void* ws, void* out,
+                         const void* norm, const void* cos, const void* sin, int64_t M, int64_t N, int64_t K, float eps,
+                         void* stream) {{
+  if (family != 80) return ui8::kNoKernel;
+  if (!epilogue_args(a, w, xs, ws, out, M, N, K) || !norm || !cos || !sin) return ui8::kBadArgs;
+  return {qkv};
+}}
+UI8_API int ui8_swiglu(int family, const void* a, const void* w, const void* xs, const void* ws, void* out, int64_t M,
+                       int64_t N, int64_t K, void* stream) {{
+  if (family != 80) return ui8::kNoKernel;
+  if (!epilogue_args(a, w, xs, ws, out, M, N, K)) return ui8::kBadArgs;
+  return {glu};
+}}
+}}
+"""
+
+
 def rotq_api() -> str:
     """``ui8_rotq`` (every build exports it; only an sm100 build has a kernel behind it)."""
     built = "sm100" in FAMILIES
@@ -198,7 +257,8 @@ def api_tu() -> str:
         f"    case {FAMILY_ID[name]}: *table = k_{name}; *count = {len(fam['tiles'])}; *tiles = k_{name}_tiles; break;"
         for name, fam in FAMILIES.items()
     )
-    return f"""#include "i8gemm_impl.cuh"
+    return (
+        f"""#include "i8gemm_impl.cuh"
 #if defined(_WIN32)
 #define UI8_API __declspec(dllexport)
 #else
@@ -262,7 +322,10 @@ UI8_API int ui8_gemm(int family, int tile, int out_kind, int xs_kind, int ws_kin
   return fn(a, w, xs, ws, bias, out, int(M), int(N), int(K), lda, ldw, ldc, static_cast<cudaStream_t>(stream));
 }}
 }}
-""" + rotq_api()
+"""
+        + rotq_api()
+        + epilogue_api()
+    )
 
 
 def lib_name() -> str:
@@ -291,7 +354,7 @@ def main() -> int:
     obj = out / "obj"
     src.mkdir(parents = True, exist_ok = True)
     obj.mkdir(parents = True, exist_ok = True)
-    for header in ("i8gemm_impl.cuh", "i8gemm_sm100.cuh", "i8rotq_impl.cuh"):
+    for header in ("i8gemm_impl.cuh", "i8gemm_sm100.cuh", "i8rotq_impl.cuh", "i8epilogue_impl.cuh"):
         shutil.copy2(HERE / header, src / header)
     keep_fams = [f for f in args.families.split(",") if f]
     for name in list(FAMILIES):
@@ -343,6 +406,13 @@ def main() -> int:
             path = src / f"{name}_t{i}.cu"
             path.write_text(tile_tu(name, fam, i), encoding = "utf-8")
             units.append((path, gencode))
+    if "sm80" in FAMILIES:
+        epilogue = src / "sm80_epilogue.cu"
+        epilogue.write_text(EPILOGUE_TU, encoding = "utf-8")
+        gencode = []
+        for sm in FAMILIES["sm80"]["gencode"]:
+            gencode += ["-gencode", f"arch=compute_{sm},code=sm_{sm}"]
+        units.append((epilogue, gencode))
     if "sm100" in FAMILIES:
         rotq = src / "sm100_rotq.cu"
         rotq.write_text(ROTQ_TU, encoding = "utf-8")

@@ -18,6 +18,8 @@ for p in (_BACKEND, Path(__file__).resolve().parent):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+from _torchao_installed import needs_torchao  # noqa: E402
+
 
 def _stack():
     torch = pytest.importorskip("torch")
@@ -189,8 +191,95 @@ def test_merge_matches_peft_on_the_dense_layer():
     state = {"transformer_blocks.0.attn.to_q.weight": w.clone(), "other.weight": torch.zeros(3)}
     merged = h3i.merge_lora_deltas_(state, {"transformer_blocks.0.attn.to_q": [(a, b, 0.5)]})
     assert merged == {"transformer_blocks.0.attn.to_q"}
-    want = (w.float() + 0.5 * b @ a).to(torch.bfloat16)
-    assert torch.equal(state["transformer_blocks.0.attn.to_q.weight"], want)
+    want = w.float() + 0.5 * b @ a
+    got = state["transformer_blocks.0.attn.to_q.weight"]
+    assert got.dtype == torch.bfloat16
+    assert (
+        (got.float() - want).abs() <= want.abs() * 2**-7 + 1e-6
+    ).all()  # one of its two bf16 neighbours
+
+
+def _small_lora(rows = 256, cols = 512):
+    """A weight and a LoRA of a real one's size: 0.2% of it, below half a bf16 step for most entries."""
+    torch = _stack()
+    gen = torch.Generator().manual_seed(5)
+    w = (torch.randn(rows, cols, generator = gen) * 0.05).to(torch.bfloat16)
+    a, b = torch.randn(4, cols, generator = gen), torch.randn(rows, 4, generator = gen)
+    return w, a, b, 0.002 * float(w.float().norm() / (b @ a).norm())
+
+
+def _kept(got, before, delta):
+    return float(((got.float() - before.float()) * delta).sum() / delta.square().sum())
+
+
+def test_a_small_lora_keeps_its_strength_in_16_bit_weights():
+    torch = _stack()
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    w, a, b, scale = _small_lora()
+    delta = scale * b @ a
+    assert (
+        _kept((w.float() + delta).to(torch.bfloat16), w, delta) < 0.9
+    )  # nearest rounding drops it
+    out = []
+    for _ in range(2):
+        state = {"x.weight": w.clone()}
+        h3i.merge_lora_deltas_(state, {"x": [(a, b, scale)]})
+        out.append(state["x.weight"])
+    assert out[0].dtype == torch.bfloat16 and torch.equal(out[0], out[1])
+    assert abs(_kept(out[0], w, delta) - 1) < 0.05
+
+
+@needs_torchao
+@pytest.mark.parametrize("cols", [512, 520])  # with and without the rotation
+def test_an_int8_build_quantizes_a_merged_lora_from_float32(cols):
+    torch = _stack()
+    from torch import nn
+
+    from core.inference import diffusion_minimax_h3_image as h3i
+    from core.inference.diffusion_convrot import rotate_convrot_weight_
+
+    w, a, b, scale = _small_lora(cols = cols)
+    names = ("attn.to_q", "attn.to_k", "adaln_proj.linear")
+    state = {f"{n}.weight": w.clone() for n in names}
+    h3i.merge_lora_deltas_(
+        state,
+        {n: [(a, b, scale)] for n in names if n != "attn.to_k"},
+        keep_float32 = h3i.QUANT_LINEAR_SUFFIXES,
+    )
+    exact = w.float() + scale * b @ a
+    assert torch.allclose(state["attn.to_q.weight"], exact, atol = 1e-7)
+    # not a layer the quantizer takes: it has to compute in the block's dtype
+    assert state["adaln_proj.linear.weight"].dtype == torch.bfloat16
+
+    block = nn.Module()
+    block.norm = nn.LayerNorm(8, dtype = torch.bfloat16)
+    block.attn = nn.Module()
+    for n in ("to_q", "to_k"):
+        layer = nn.Linear(cols, 256, bias = False, device = "meta")
+        layer.weight = nn.Parameter(state[f"attn.{n}.weight"], requires_grad = False)
+        setattr(block.attn, n, layer)
+    assert h3i.quantize_block_(block, "int8", device = "cpu") == 2
+
+    def dense(weight):
+        inner = getattr(weight, "original_weight_tensor", weight)
+        inner = getattr(inner, "tensor_impl", inner)
+        codes = inner.qdata if hasattr(inner, "qdata") else inner.int_data
+        return codes.float() * inner.scale.float().reshape(-1, 1)
+
+    turned = []
+    for t in (w.float(), exact):
+        holder = nn.Linear(cols, 256, bias = False, device = "meta")
+        holder.weight = nn.Parameter(t.clone(), requires_grad = False)
+        if cols % h3i.CONVROT_GROUP == 0:
+            rotate_convrot_weight_(holder, h3i.CONVROT_GROUP)
+        turned.append(holder.weight.data)
+    merged = getattr(block.attn.to_q, "inner", block.attn.to_q).weight
+    assert merged.dtype == torch.bfloat16
+    assert abs(_kept(dense(merged), turned[0], turned[1] - turned[0]) - 1) < 0.06
+    assert ((dense(merged) - turned[1]).abs() <= turned[1].abs().amax(1, True) / 100).all()
+    out = block.attn.to_q(torch.randn(3, cols, dtype = torch.bfloat16))
+    assert out.dtype == torch.bfloat16
 
 
 def test_lora_reader_scales_by_alpha_over_rank(tmp_path):

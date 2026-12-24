@@ -61,6 +61,8 @@ def _place(
     if not tier_seeds:
         monkeypatch.setenv("UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_DENSE_TIERS", "0")
     Host(cards).install(monkeypatch)
+    # unpriced stream: the lopsided-split gate keeps the split and opens no CUDA context
+    monkeypatch.setattr(dm, "_offload_cost_measurements", lambda: None)
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda _: dict(KLEIN_LOADED))
     monkeypatch.setattr(dm, "_pipe_denoisers_hold_torchao", lambda _: torchao)
     monkeypatch.setattr(

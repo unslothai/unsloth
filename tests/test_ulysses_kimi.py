@@ -1137,6 +1137,73 @@ def test_flash_caller_padding_rows_are_zero_as_unpadded_flash():
     assert uh._caller_padding_rows(out, None, q, k, v, (4, 6), 3, "sdpa", never, {}) is out
 
 
+def _graph_nodes(tensor):
+    seen, stack, names = set(), [tensor.grad_fn], []
+    while stack:
+        node = stack.pop()
+        if node is None or node in seen:
+            continue
+        seen.add(node)
+        names.append(type(node).__name__)
+        stack.extend(fn for fn, _ in node.next_functions)
+    return names
+
+
+def _reference_padding_rows(out, query, key, value, lengths, attention_fn):
+    total, rows = out.shape[1], []
+    for row, length in enumerate(lengths):
+        if length <= 0 or length >= total:
+            rows.append(out[row])
+            continue
+        pad, _ = attention_fn(
+            None,
+            query[row : row + 1, :, length:],
+            key[row : row + 1, :, :length],
+            value[row : row + 1, :, :length],
+            None,
+            is_causal = False,
+        )
+        pad = pad.reshape(total - length, out.shape[2], -1)
+        rows.append(torch.cat([out[row, :length], pad.to(out.dtype)], dim = 0))
+    return torch.stack(rows, dim = 0)
+
+
+@pytest.mark.parametrize("lengths", [(16, 11, 7, 3), (16, 9), (5,), (16, 16, 4), (0, 16, 10)])
+@pytest.mark.parametrize("dtype", [torch.float64, torch.bfloat16])
+def test_sdpa_caller_padding_rows_share_batch_splits(lengths, dtype):
+    # No per-row SelectBackward0 in backward: each would scatter a full-batch grad.
+    from transformers.integrations.sdpa_attention import sdpa_attention_forward
+
+    def attention(module, q, k, v, mask, **kwargs):
+        return sdpa_attention_forward(
+            types.SimpleNamespace(is_causal = True), q, k, v, mask, **kwargs
+        )
+
+    g = torch.Generator().manual_seed(0)
+    batch, heads, total = len(lengths), 2, 16
+    inputs = [torch.randn(batch, heads, total, d, generator = g, dtype = dtype) for d in (12, 12, 8)]
+    out_base = torch.randn(batch, total, heads, 8, generator = g, dtype = dtype)
+    weight = torch.randn(batch, total, heads, 8, generator = g, dtype = dtype)
+    results = []
+    for fn in ("head", "reference"):
+        q, k, v, out = (x.detach().clone().requires_grad_() for x in (*inputs, out_base))
+        if fn == "head":
+            got = uh._caller_padding_rows(out, None, q, k, v, lengths, None, "sdpa", attention, {})
+        else:
+            got = _reference_padding_rows(out, q, k, v, lengths, attention)
+        names = _graph_nodes(got)
+        (got.float() * weight.float()).sum().backward()
+        results.append((names, [got.detach(), q.grad, k.grad, v.grad, out.grad]))
+    (names, head), (_, reference) = results
+    for a, b in zip(head, reference):
+        if b is None:
+            assert a is None or not a.any()
+        else:
+            torch.testing.assert_close(a, b, rtol = 0, atol = 0)
+    if batch > 1:
+        assert "SelectBackward0" not in names, names
+
+
 def test_kimi_gates():
     model = _model(False)
     kda = model.model.layers[0].self_attn

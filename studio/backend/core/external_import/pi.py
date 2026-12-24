@@ -20,9 +20,13 @@ from core.external_import import (
     iso_ms,
     linear_transcript,
     read_jsonl,
+    stable_id,
     text_part,
     tool_call,
 )
+
+# Ledger revision: the untagged reader skipped bashExecution messages.
+_REVISION = "shell"
 
 
 def _roots(home: Path) -> list[Path]:
@@ -78,10 +82,18 @@ def _forks(entries: list[dict], branch: list[dict]) -> list[int]:
     return [i for i, entry in enumerate(branch) if children.get(entry.get("parentId"), 0) > 1]
 
 
+def _image(block: dict) -> dict | None:
+    mime = str(block.get("mimeType") or "")
+    if block.get("type") == "image" and block.get("data") and mime.startswith("image/"):
+        return {"data": str(block["data"]), "mimeType": mime}
+    return None
+
+
 def _parts(message: dict) -> list[dict]:
     content = message.get("content")
     if isinstance(content, str):
         return text_part(content)
+    images: list[dict] = []
     parts: list[dict] = []
     for block in content if isinstance(content, list) else []:
         if not isinstance(block, dict):
@@ -89,23 +101,47 @@ def _parts(message: dict) -> list[dict]:
         kind = block.get("type")
         if kind == "text":
             parts += text_part(block.get("text"))
-        elif (
-            kind == "image"
-            and block.get("data")
-            and str(block.get("mimeType") or "").startswith("image/")
-        ):
-            parts.insert(
-                0, {"type": "image", "image": f"data:{block['mimeType']};base64,{block['data']}"}
+        elif image := _image(block):
+            images.append(
+                {"type": "image", "image": f"data:{image['mimeType']};base64,{image['data']}"}
             )
         elif kind == "toolCall":
             args = block.get("arguments")
             parts.append(
                 tool_call(
-                    str(block.get("id") or len(parts)),
+                    str(block.get("id") or (len(images) + len(parts))),
                     {"name": block.get("name"), "input": args if isinstance(args, dict) else {}},
                 )
             )
-    return parts
+    return images + parts
+
+
+def _result(message: dict) -> str | dict:
+    blocks = [b for b in message.get("content") or [] if isinstance(b, dict)]
+    text = clean_text(
+        "\n\n".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text")
+    )
+    images = [image for b in blocks if (image := _image(b))]
+    return {"text": text, "images": images} if images else text
+
+
+def _bash_parts(message: dict) -> list[dict]:
+    text = f"Ran `{message.get('command') or ''}`\n"
+    output = message.get("output")
+    text += f"```\n{output}\n```" if output else "(no output)"
+    if message.get("cancelled"):
+        text += "\n\n(command cancelled)"
+    elif message.get("exitCode") not in (None, 0):
+        text += f"\n\nCommand exited with code {message['exitCode']}"
+    if message.get("truncated"):
+        if message.get("fullOutputPath"):
+            note = f"Output truncated. Full output: {message['fullOutputPath']}"
+        elif message.get("fullOutputError"):
+            note = f"Output truncated. Could not save the full output: {message['fullOutputError']}"
+        else:
+            note = "Output truncated"
+        text += f"\n\n[{note}]"
+    return text_part(text)
 
 
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
@@ -117,6 +153,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             name = str(entry.get("name") or "")  # an empty name clears it
     turns = []
     calls: dict[str, dict] = {}
+    reread: set[str] = set()
+    shells = 0
     branch = _active_branch(entries)
     forks = _forks(entries, branch)
     inherited = 0
@@ -135,19 +173,20 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         if role == "toolResult":
             call = calls.get(str(message.get("toolCallId")))
             if call is not None:
-                call["result"] = clean_text(
-                    "\n\n".join(
-                        str(b.get("text") or "")
-                        for b in message.get("content") or []
-                        if isinstance(b, dict) and b.get("type") == "text"
-                    )
-                )
+                call["result"] = _result(message)
+            continue
+        if role == "bashExecution":
+            # v1 entries have no ids: keep the positional ids the old reader gave the other turns.
+            message_id = str(entry.get("id") or f"bash{index}")
+            turns.append((message_id, "user", _bash_parts(message), stamp))
+            reread.add(stable_id("pi", session_id, message_id, length = 16))
+            shells += 1
             continue
         if role not in ("user", "assistant"):
             continue
         parts = _parts(message)
         calls.update((p["toolCallId"], p) for p in parts if p["type"] == "tool-call")
-        turns.append((str(entry.get("id") or len(turns)), role, parts, stamp))
+        turns.append((str(entry.get("id") or len(turns) - shells), role, parts, stamp))
     transcript = linear_transcript(
         "pi",
         session_id,
@@ -161,6 +200,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     if forks:
         transcript.revision = str(branch[forks[-1]]["id"])
         transcript.inherited = inherited
+    transcript.revision += f":{_REVISION}"
+    transcript.reread = frozenset(reread)
     return transcript
 
 

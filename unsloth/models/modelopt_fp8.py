@@ -30,6 +30,7 @@ __all__ = [
     "pop_modelopt_key_mapping",
     "modelopt_rewritten",
     "keep_task_heads_unquantized",
+    "keep_task_heads_out_of_bnb",
     "modelopt_planner_quantization_config",
     "keep_fp8_scale_names_on_save",
     "attach_hf_quant_config",
@@ -522,13 +523,38 @@ _TASK_CLASS_SUFFIXES = (
 )
 
 
-def keep_task_heads_unquantized(config, *model_classes) -> bool:
+def _adds_task_head(config, model_classes) -> bool:
     names = [getattr(cls, "__name__", "") for cls in model_classes if cls is not None]
     if not any(name.endswith(_TASK_CLASS_SUFFIXES) for name in names):
         return False
     # A task checkpoint already ships its head, quantized unless the ignore list names it.
     architectures = getattr(config, "architectures", None) or []
-    if any(str(name).endswith(_TASK_CLASS_SUFFIXES) for name in architectures):
+    return not any(str(name).endswith(_TASK_CLASS_SUFFIXES) for name in architectures)
+
+
+def keep_task_heads_out_of_bnb(config, *model_classes) -> bool:
+    """A 4-bit checkpoint's config wins over ours, so name the head in its skip list (or transformers finds it)."""
+    quant = getattr(config, "quantization_config", None)
+    if quant is None or not _adds_task_head(config, model_classes):
+        return False
+    is_dict = isinstance(quant, dict)
+    get = quant.get if is_dict else lambda key: getattr(quant, key, None)
+    method = get("quant_method")
+    if str(getattr(method, "value", method)) != "bitsandbytes":
+        return False
+    skip = get("llm_int8_skip_modules")
+    if skip is None:
+        return False
+    skip = [*skip, *(name for name in _TASK_HEAD_MODULES if name not in skip)]
+    if is_dict:
+        quant["llm_int8_skip_modules"] = skip
+    else:
+        quant.llm_int8_skip_modules = skip
+    return True
+
+
+def keep_task_heads_unquantized(config, *model_classes) -> bool:
+    if not _adds_task_head(config, model_classes):
         return False
     quant = getattr(config, "quantization_config", None)
     if not isinstance(quant, dict) or quant.get("quant_method") != "fp8":

@@ -482,6 +482,35 @@ def test_preraced_keys_are_per_arch_and_per_key(env, monkeypatch):
     assert _call(env, n = 512) == FAST  # another shape races
 
 
+@pytest.mark.parametrize("m", [8192, 9600, 16384, 24000])
+@pytest.mark.parametrize("n, k", [(7168, 5376), (5376, 7168), (28672, 5376), (5376, 14336)])
+def test_h3_video_shapes_skip_the_inline_race_on_gfx1151(env, monkeypatch, n, k, m):
+    monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
+    monkeypatch.setattr(race, "_defer_armed", lambda: False)
+    env["ms"] = {"today": 10.0, FAST: 5.0}
+    today = rdna._mm_cfg(m, k, "gfx1151")
+    xq = torch.zeros(1, 1, dtype = torch.int8)
+    out = torch.empty(0, n, dtype = torch.bfloat16)
+    assert race.pick(0, env["launch"], today, xq, None, None, None, None, out, m, n, k) is None
+    assert env["launches"] == [] and env["store"].puts == []
+    rep = race.report()
+    assert rep["races"] == 0
+    (info,) = rep["keys"].values()
+    assert info["source"] == "preraced"
+
+
+@pytest.mark.parametrize("m", [4096, 32768])
+def test_h3_video_shapes_outside_the_measured_rows_still_race(env, monkeypatch, m):
+    monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
+    monkeypatch.setattr(race, "_defer_armed", lambda: False)
+    env["ms"] = {"today": 10.0, FAST: 5.0}
+    n, k = 5376, 7168
+    today = rdna._mm_cfg(m, k, "gfx1151")
+    xq = torch.zeros(1, 1, dtype = torch.int8)
+    out = torch.empty(0, n, dtype = torch.bfloat16)
+    assert race.pick(0, env["launch"], today, xq, None, None, None, None, out, m, n, k) == FAST
+
+
 def test_forced_race_ignores_the_preraced_table(env, monkeypatch):
     monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
     monkeypatch.setitem(race.PRERACED_TODAY, "gfx1151", frozenset({KEY}))
@@ -493,11 +522,16 @@ def test_forced_race_ignores_the_preraced_table(env, monkeypatch):
 def test_shipped_preraced_keys_name_todays_gfx1151_tile():
     # each shipped key carries the tile gfx1151 builds today for its shape, so the verdict keeps the default build
     keys = race.PRERACED_TODAY["gfx1151"]
-    assert len(keys) == 6
+    assert len(keys) == 14
+    flux3 = ((3072, 3072), (18432, 3072), (3072, 9216))
+    h3_video = ((7168, 5376), (5376, 7168), (28672, 5376), (5376, 14336))
     for skey in keys:
         nk, mb, dt, b, today = skey.split("|")
         n, k = (int(v) for v in nk.split("x"))
-        assert (n, k) in ((3072, 3072), (18432, 3072), (3072, 9216)) and mb in ("m4096", "m8192")
+        if (n, k) in flux3:
+            assert mb in ("m4096", "m8192")
+        else:
+            assert (n, k) in h3_video and mb in ("m8192", "m16384")
         assert dt == "torch.bfloat16" and b == "bias0"
         cfg = rdna._mm_cfg(int(mb[1:]), k, "gfx1151")
         live = race._skey((0, n, k, int(mb[1:]), "torch.bfloat16", False), cfg)

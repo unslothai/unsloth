@@ -304,12 +304,21 @@ def test_gguf_update_keeps_the_selected_copy_repo_casing(settings_store, monkeyp
     assert calls["repo"] == ["org/model"]
     assert set(seen) == {"org/model"}
     assert not list((active.hub_cache / "models--Org--Model").iterdir())
+    (quants := active.hub_cache / "models--Org--Model" / "snapshots" / "b").mkdir(parents = True)
+    (quants / "model-Q4_K_M.gguf").write_bytes(b"GGUF")
+    ref = cache_reference(str(snapshot))
+    claim = _start(monkeypatch, _body(update_cache_path = ref))[1]["claim"][0]
+    assert (claim["variant"], claim["hub_cache"]) == (None, str(other.hub_cache))
+    (repo / "blobs").mkdir()
+    (repo / "blobs" / "x.incomplete").write_bytes(b"x")
+    status = downloads.get_model_transport_status_response("Org/Model", "", update_cache_path = ref)
+    assert asyncio.run(status)["has_partial"] is True
 
 
 def test_gguf_update_rejects_a_copy_outside_known_caches(settings_store, monkeypatch, tmp_path):
     unlisted = tmp_path / "unlisted" / "hub" / "models--Org--Model"
     unlisted.mkdir(parents = True)
-    with pytest.raises(HTTPException, match = "selected GGUF copy") as exc:
+    with pytest.raises(HTTPException, match = "selected copy") as exc:
         _start(monkeypatch, _body(gguf_variant = "Q4_K_M", update_cache_path = str(unlisted)))
     assert exc.value.status_code == 400
 
@@ -353,6 +362,10 @@ def test_managed_account_updates_another_cache_copy_into_the_models_folder(
             "Org/Model", "Q4_K_M", update_cache_path = str(snapshot)
         )
     )
+    (quants := active.hub_cache / "models--Org--Model" / "snapshots" / "a").mkdir(parents = True)
+    (quants / "model-Q4_K_M.GGUF").write_bytes(b"GGUF")
+    with pytest.raises(HTTPException, match = "GGUF quants"):
+        _start(monkeypatch, _body(update_cache_path = str(snapshot)))
 
 
 def test_paused_update_in_another_cache_reports_resumable_with_cold_hash_caches(
