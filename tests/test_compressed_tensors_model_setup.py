@@ -268,7 +268,46 @@ def test_a_packed_embedding_keeps_its_scale(e2b_checkpoint):
     assert torch.allclose(table(ids).float(), 4 * table.weight[ids].float())
 
 
-def test_a_layer_of_two_groups_loads_in_the_format_of_the_file(checkpoint, packed_experts):
+def test_a_packed_embedding_is_decoded_a_few_rows_at_a_time(e2b_checkpoint, monkeypatch):
+    """E4B's table takes 10.5 GiB in float32: decoded in one piece it did not fit a 16 GB card."""
+    from unsloth.models import loader_utils
+
+    folder, _ = e2b_checkpoint
+    tables = [_load(folder)[0].model.language_model.embed_tokens_per_layer for _ in range(2)]
+    rows, columns = (int(n) for n in tables[0].weight_shape)
+    monkeypatch.setattr(loader_utils, "_EMBEDDING_DECODE_VALUES", 10 * columns)
+    largest, to = [0], torch.Tensor.to
+
+    def counted(self, *args, **kwargs):
+        out = to(self, *args, **kwargs)
+        if out.dtype == torch.float32:
+            largest[0] = max(largest[0], out.numel())
+        return out
+
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "to", counted)
+        ours = loader_utils._decode_packed_int8_embedding(tables[0])
+    assert 0 < largest[0] <= 10 * columns < rows * columns
+    decoded = pytest.importorskip("compressed_tensors.compressors")
+    decoded.decompress_module(tables[1])
+    assert ours.dtype == tables[1].weight.dtype and ours.shape == (rows, columns)
+    assert torch.allclose(ours.float(), tables[1].weight.float(), rtol = 2**-7, atol = 0)
+
+
+def test_running_out_of_memory_stops_the_load(e2b_checkpoint, monkeypatch):
+    from unsloth.models import loader_utils
+
+    model, _ = _load(e2b_checkpoint[0])
+
+    def full(*args, **kwargs):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    monkeypatch.setattr(model.hf_quantizer.compressor, "decompress_model", full)
+    with pytest.raises(torch.cuda.OutOfMemoryError, match = "decode the quantized layers"):
+        loader_utils._decompress_compressed_tensors_model(model)
+
+
+def test_a_layer_of_two_groups_loads_in_the_format_of_the_file(checkpoint, packed_experts, capfd):
     folder, _ = checkpoint
     model, _ = _load(folder)
     layers = model.model.language_model.layers
@@ -278,6 +317,7 @@ def test_a_layer_of_two_groups_loads_in_the_format_of_the_file(checkpoint, packe
         for leaf in (layer.mlp.gate_proj, layer.mlp.up_proj, layer.mlp.down_proj)
     ]
     assert formats == [{"nvfp4-pack-quantized"}] * 3 + [{"float-quantized"}] * 3
+    assert "Could not match" not in "".join(capfd.readouterr())
     assert layers[1].mlp.up_proj.weight.dtype == torch.float8_e4m3fn
 
 

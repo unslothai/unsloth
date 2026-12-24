@@ -16102,7 +16102,7 @@ def _ct_wrapper_module_names(model):
 
 
 def _ct_layers_of_two_groups(model, config):
-    """{group: layer names} for the layers that match the targets of more than one config group. A checkpoint stores
+    """{group: (layer names, targets)} for the layers that match the targets of more than one config group. A checkpoint stores
     such a layer in the format of the first group. compressed-tensors takes the target that sorts first as text, so
     the FP8 MLPs of the Gemma 4 E2B, E4B and 31B NVFP4 checkpoints were set up as NVFP4 and could not be loaded."""
     import torch
@@ -16115,14 +16115,27 @@ def _ct_layers_of_two_groups(model, config):
     except ImportError:  # before 0.11
         return {}
 
+    layers = [
+        (name, module)
+        for name, module in model.named_modules()
+        if isinstance(module, (torch.nn.Linear, torch.nn.Embedding))
+    ]
     shared = {}
-    for name, module in model.named_modules():
-        if not isinstance(module, (torch.nn.Linear, torch.nn.Embedding)):
-            continue
+    for name, module in layers:
         matches = [group for group, s in groups.items() if is_match(name, module, s.targets)]
         if len(matches) > 1:
             shared.setdefault(matches[0], []).append(name)
-    return shared
+
+    def spent(group, names):
+        """The group's targets that match no other layer: beside the names they would be reported as unmatched."""
+        names = set(names)
+        found = {
+            target: {name for name, module in layers if is_match(name, module, target)}
+            for target in groups[group].targets
+        }
+        return {target for target, matched in found.items() if matched and matched <= names}
+
+    return {group: (names, spent(group, names)) for group, names in shared.items()}
 
 
 def _ct_ignored_under_another_name(model, config):
@@ -16163,10 +16176,10 @@ def _ct_config_for_unsloth(model, config):
     if not skipped and not drop_cache and not shared:
         return config
     config = config.model_copy(deep = True)
-    for group, names in shared.items():
+    for group, (names, spent) in shared.items():
         # A full name wins over every pattern.
         scheme = config.config_groups[group]
-        scheme.targets = list(scheme.targets) + names
+        scheme.targets = names + [target for target in scheme.targets if target not in spent]
     if skipped:
         config.ignore = list(config.ignore or []) + skipped
     if drop_cache:
