@@ -413,6 +413,51 @@ def test_seeded_zero_tool_iterations_keeps_cold_cache_on_the_final_pass(monkeypa
     assert payloads[0]["cache_prompt"] is False
 
 
+@pytest.mark.parametrize("server_died", [False, True])
+@pytest.mark.parametrize("max_tool_iterations", [0, 1, 2])
+def test_a_compacted_chat_stays_compacted(monkeypatch, max_tool_iterations, server_died):
+    """/compact replays once while the chat still fits, with tool calls off and after a respawn too."""
+    dead = [httpx.ConnectError("server is down")] if server_died else []
+    call = (
+        [_structured_tool_call("web_search", {"query": "q"}, "call_1")]
+        if max_tool_iterations
+        else []
+    )
+    streams = [*dead, *call, [_sse({"content": "ok"}), _done()]]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._effective_context_length = 4000
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_kw: "result")
+    respawned = _patch_successful_respawn(monkeypatch, backend)
+
+    def count(messages, *_a, **_kw):
+        if server_died and not respawned:
+            raise httpx.ConnectError("server is down")
+        return sum(len(str(m.get("content", ""))) for m in messages)
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+    monkeypatch.setattr(llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (2, True, True))
+
+    _run_tool_loop(
+        backend,
+        [
+            {"role": "user", "content": "ancient " * 5},
+            {"role": "assistant", "content": "Prior answer"},
+            {"role": "user", "content": "Kept question"},
+            {"role": "assistant", "content": "Kept answer"},
+            {"role": "user", "content": "continue"},
+        ],
+        [{"type": "function", "function": {"name": "web_search"}}],
+        max_tool_iterations = max_tool_iterations,
+        context_overflow = "truncate_oldest",
+        max_tokens = 80,
+    )
+
+    sent = [m["content"] for m in payloads[-1]["messages"]]
+    assert "Prior answer" not in sent
+    assert {"Kept question", "Kept answer", "continue"} <= set(sent)
+    assert any(m.startswith("result") for m in sent) == bool(max_tool_iterations)
+
+
 def test_tool_stream_reports_progress_without_leaking_a_content_event(monkeypatch):
     stream = [
         _progress(processed = 512, cached = 0, time_ms = 64),
@@ -4181,7 +4226,56 @@ def test_a_rolling_request_still_recalls_once(monkeypatch):
 
     assert sum(event.get("type") == "context_truncated" for event in events) >= 2
     assert len(recalls) == 1 and _recalled_in(payloads[-1]) == ["PASSAGE-1"]
-    assert not any(_records_in(payload["messages"]) for payload in payloads)
+    assert not any(event.get("checkpoint_started") for event in events)
+    assert len(_records_in(payloads[-1]["messages"])) == 1
+
+
+@pytest.mark.parametrize("context_policy", [None, "rolling"])
+def test_a_long_run_with_no_saved_chat_makes_room_and_keeps_what_it_read(
+    monkeypatch, context_policy
+):
+    """Nothing here may reset (a temporary chat, a scheduled task), so the next fit drops the oldest results."""
+    pages = iter(["Harbour fee: 412 euros\n\n" + "R" * 5000])
+    budgets: list[int] = []
+    payloads: list[dict] = []
+    streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
+    backend = _make_backend(monkeypatch, streams, payloads)
+
+    def count(candidate, *_args, **_kwargs):
+        return sum(20 + len(str(message.get("content") or "")) // 4 for message in candidate)
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+
+    def execute(
+        _name,
+        _arguments,
+        *,
+        result_budget_tokens = None,
+        **_kwargs,
+    ):
+        if result_budget_tokens is not None:
+            budgets.append(result_budget_tokens)
+        body = next(pages, "R" * 5000)
+        return body if result_budget_tokens is None else body[: result_budget_tokens * 4]
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "read every page and report the harbour fee"}],
+        [_web_search_tool()],
+        max_tool_iterations = 12,
+        max_tokens = 400,
+        context_overflow = "truncate_oldest",
+        context_policy = context_policy,
+    )
+
+    assert budgets and min(budgets) > 500
+    [record] = _records_in(payloads[-1]["messages"])
+    assert "Harbour fee: 412 euros" in record and "search_conversation" not in record
+    limit = llama_cpp.prompt_budget(backend._effective_context_length, 400)
+    assert max(count(payload["messages"]) for payload in payloads) <= limit
+    fits = [event for event in events if event.get("type") == "context_truncated"]
+    assert fits and not any(event.get("checkpoint_started") for event in fits)
 
 
 def _fee_first():
@@ -4441,11 +4535,13 @@ def test_rolling_preflight_counts_the_sanitized_payload(monkeypatch):
     backend._effective_context_length = 100
     counted: list[list[dict]] = []
 
-    def count_tokens(candidate, *_args, **_kwargs):
-        counted.append(copy.deepcopy(candidate))
-        return 10
+    def llama_server(request):
+        if request.url.path == "/apply-template":
+            counted.append(json.loads(request.content)["messages"])
+        return httpx.Response(200, json = {"prompt": "rendered", "tokens": [0] * 10})
 
-    monkeypatch.setattr(backend, "count_chat_tokens", count_tokens)
+    client, transport = httpx.Client, httpx.MockTransport(llama_server)
+    monkeypatch.setattr(httpx, "Client", lambda **_kw: client(transport = transport))
     messages = [
         {
             "role": "user",
@@ -6798,6 +6894,7 @@ def test_the_exact_recall_budget_is_recomputed_after_an_intervening_tool(monkeyp
         return "x" * 12000
 
     monkeypatch.setattr("core.inference.tools.execute_tool", execute_tool)
+    monkeypatch.setattr(llama_cpp, "_fit_without_reset", lambda *_args, **_kwargs: None)
 
     list(
         backend.generate_chat_completion_with_tools(

@@ -79,6 +79,10 @@ _REQUEST_RESULT_BUDGET: ContextVar = ContextVar(
     default = None,
 )
 
+_REQUEST_TEXT: ContextVar = ContextVar("unsloth_request_text", default = "")
+# None: the GGUF backend's tokenizer, if any.
+_REQUEST_COUNT_TEXT: ContextVar = ContextVar("unsloth_request_count_text", default = None)
+
 import uuid
 import time
 import urllib.parse
@@ -191,6 +195,7 @@ EMPTY_SEARCH_RESULTS = (
 EMPTY_PAGE_TEXT = "(page returned no readable text)"
 _UNREADABLE_PAGE = re.compile(
     r"\((?:PDF contains no extractable text[^()]*|PDF content could not be read as text"
+    r"|start \d+ is past the end of this page[^()]*"
     r"|[^()]*; not readable as text)\)"
 )
 
@@ -14227,12 +14232,12 @@ def _web_search_start(arguments) -> int:
     start = arguments.get("start") if isinstance(arguments, dict) else None
     try:
         return max(0, int(start or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
 def canonicalize_web_search_arguments(arguments) -> dict:
-    # URL mode returns before _web_search reads query or image_queries, so they are dropped from the key.
+    # A page is read without image_queries; the query picks which passages of a cut page are shown.
     args = dict(arguments) if isinstance(arguments, dict) else {}
     query, url = _resolve_web_search_args(args)
     # As search words, a bare address only finds other pages.
@@ -14240,7 +14245,10 @@ def canonicalize_web_search_arguments(arguments) -> dict:
         query, url = "", query
     if url:
         start = _web_search_start(args)
-        return {"url": url, "start": start} if start else {"url": url}
+        if start:
+            # Only a first read quotes passages, so a query changes nothing here.
+            return {"url": url, "start": start}
+        return {"url": url, "query": query} if query and query != url else {"url": url}
     canonical: dict = {}
     if query:
         canonical["query"] = query
@@ -16628,6 +16636,10 @@ def execute_tool(
     background_tasks: bool = False,
     edit_version = None,
     result_reader: str | None = None,
+    page_chars: int | None = None,
+    page_out: dict | None = None,
+    request_text: str = "",
+    count_text = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -16638,6 +16650,8 @@ def execute_tool(
     _REQUEST_CONTEXT_TOKENS.set(context_tokens)
     # A stale budget predates this turn's tool results, undercounting so the last result overflows.
     _REQUEST_RESULT_BUDGET.set(result_budget_tokens)
+    _REQUEST_TEXT.set(request_text or "")
+    _REQUEST_COUNT_TEXT.set(count_text)
     from .skills import session_project_skills, set_project_skills
 
     # Read again for each call, so a change to the project's skills applies to the next one.
@@ -17011,6 +17025,8 @@ def execute_tool(
         own_file, read_it = _own_file(url or query, session_id, result_reader, is_url = bool(url))
         if url and own_file:
             return f"Error: {own_file}{_NOT_READ}, not a web page. {read_it}"
+        if url and query:
+            _REQUEST_TEXT.set(f"{query}\n{request_text or ''}")
         if started_read is not None:
             return fit_output(started_read.result(start))
         return fit_output(
@@ -17023,6 +17039,8 @@ def execute_tool(
                 include_images = search_images,
                 image_queries = image_queries,
                 start = start,
+                page_chars = page_chars,
+                page_out = page_out,
                 note = f"\n\n{own_file}{_NOT_READ}, and this search did not read it. {read_it}"
                 if own_file
                 else "",
@@ -17508,6 +17526,9 @@ def _last_user_text(conversation: list[dict]) -> str:
     return ""
 
 
+_SHOWN_QUERY_CHARS = 200
+
+
 def build_synthetic_search_exchange(
     *,
     tool_name: str,
@@ -17524,6 +17545,9 @@ def build_synthetic_search_exchange(
     import uuid as _uuid
 
     call_id = call_prefix + _uuid.uuid4().hex[:id_digits]
+    # The model reads the whole request right before this call: a long one would take its room twice.
+    if len(query) > _SHOWN_QUERY_CHARS:
+        query = query[:_SHOWN_QUERY_CHARS].rstrip() + "..."
     args = {"query": query}
     full_result = (
         text
@@ -20005,14 +20029,30 @@ def set_local_tokenizer_applies(applies: bool) -> None:
     _LOCAL_TOKENIZER_APPLIES.set(bool(applies))
 
 
+class _RequestTokenizer:
+    """Stands in for the GGUF backend in `_loaded_token_counter`."""
+
+    is_loaded = True
+
+    def __init__(self, count_text, context_length: int):
+        self._count_text = count_text
+        self.context_length = context_length
+
+    def count_chat_tokens(self, messages, *_, **__) -> int:
+        return self._count_text(messages[0]["content"])
+
+
 def _loaded_token_counter(ctx: int):
     """Uses the GGUF backend only when its window matches, so other models are never priced by it."""
-    if not _LOCAL_TOKENIZER_APPLIES.get():
+    count_text = _REQUEST_COUNT_TEXT.get()
+    if count_text is None and not _LOCAL_TOKENIZER_APPLIES.get():
         return None
     try:
         from routes.inference import get_llama_cpp_backend  # noqa: PLC0415
 
-        llama = get_llama_cpp_backend()
+        llama = (
+            get_llama_cpp_backend() if count_text is None else _RequestTokenizer(count_text, ctx)
+        )
         if not getattr(llama, "is_loaded", False):
             return None
         if getattr(llama, "context_length", None) != ctx:
@@ -20230,9 +20270,13 @@ def _dense_char_limit(
 
 
 _PAGE_READ_ON_NOTICE = '\n\n... (truncated, {} chars total. To read the rest, call web_search again with the same url and "start": {}.)'
-_PAGE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)") + r"\Z")
+_PAGE_MATCHES = "\n\nWhat the rest of the page says about the request:\n"
+_PAGE_READ_ON_RE = re.compile(
+    re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)")
+    + rf"(?P<matches>{re.escape(_PAGE_MATCHES)}(?s:.+))?\Z"
+)
 # A recalled page read ends on the position to read on from, which later reads have passed.
-_STALE_READ_ON_RE = re.compile(_PAGE_READ_ON_RE.pattern.removesuffix(r"\Z"))
+_STALE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)"))
 _READ_ENDED = "\n\n... (this earlier read ended here)"
 
 
@@ -20267,7 +20311,43 @@ def _truncate_page_text(
     if len(window) <= cut:
         return window
     cut = _between_lines(window, cut)
-    return window[:cut] + _PAGE_READ_ON_NOTICE.format(len(text), start + cut)
+    found = "" if start else _page_matches(text, cut, max_chars)
+    if found:
+        cut = _page_end(text, cut, max_chars, len(found))
+    return window[:cut] + _PAGE_READ_ON_NOTICE.format(len(text), start + cut) + found
+
+
+def _page_end(text: str, cut: int, max_chars: int, beside: int) -> int:
+    """Where the page ends with ``beside`` characters of matches: they take room the window has
+    left, else the page's own."""
+    room = max(0, _dense_char_limit(text, max_chars + beside) - beside)
+    return min(cut, _between_lines(text, room))
+
+
+def _page_matches(text: str, cut: int, max_chars: int) -> str:
+    """Passages past ``cut`` that bear on the request, for the first read of a page only: they are
+    from all of the rest, so the reads that follow need not say them again."""
+    request = _REQUEST_TEXT.get()
+    if not request or cut <= 0:
+        return ""
+    from . import cut_matches  # noqa: PLC0415
+
+    beside = _dense_char_limit(text, max_chars + cut_matches.MAX_CHARS) - cut
+    room = min(cut_matches.MAX_CHARS, max(beside, int(cut * cut_matches.SHARE)))
+    begin, page_end = cut, None
+    if room > beside:
+        # Somewhat early: the page ends between two lines, and gives up room for the list of places too.
+        begin = max(0, cut - (room - beside) - cut // 8)
+
+        def page_end(chars: int) -> int:
+            return _page_end(text, cut, max_chars, chars + len(_PAGE_MATCHES))
+
+    try:
+        found = cut_matches.told(text, begin, request, room - len(_PAGE_MATCHES), page_end)
+    except Exception:  # noqa: BLE001 -- the page itself is still an answer
+        logger.debug("page matches failed", exc_info = True)
+        return ""
+    return _PAGE_MATCHES + found if found else ""
 
 
 def _fetch_page_text(
@@ -20278,11 +20358,15 @@ def _fetch_page_text(
     cancel_event = None,
     website_policy: dict | None = None,
     start: int = 0,
+    page_out: dict | None = None,
 ) -> str:
     """Fetches a URL as readable text (HTML to Markdown); blocks private, loopback and link-local hosts"""
     page = _download_page(
         url, timeout = timeout, cancel_event = cancel_event, website_policy = website_policy
     )
+    if page_out is not None:
+        # The text of a page can itself start like an error.
+        page_out["read"] = not isinstance(page, str)
     return _render_page(page, max_chars, start)
 
 
@@ -21052,16 +21136,20 @@ def _web_search(
     include_images: bool = False,
     image_queries = None,
     start: int = 0,
+    page_chars: int | None = None,
+    page_out: dict | None = None,
     note: str = "",
 ) -> str:
     """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone."""
     if url and url.strip():
         return _fetch_page_text(
             url.strip(),
+            max_chars = min(page_chars, _page_char_budget()) if page_chars else None,
             timeout = _url_read_timeout(timeout),
             cancel_event = cancel_event,
             website_policy = website_policy,
             start = start,
+            **({} if page_out is None else {"page_out": page_out}),
         )
 
     subjects = _clean_image_queries(image_queries)
@@ -24886,8 +24974,12 @@ def _truncate(
     if _request_result_room() is not None:
         cost += _RESULT_NOTICE_RESERVE
         limit = _dense_char_limit(text, cap, cost)
-    if limit <= 0 and len(_zero_room_stub(size, None, True)) >= len(text):
-        return text + hint
+    if limit <= 0:
+        from .tool_call_parser import starved_result_message  # noqa: PLC0415
+
+        # What is said instead takes as much room as the result itself.
+        if len(starved_result_message("", _zero_room_stub(size, None, True))) >= len(text):
+            return text + hint
     if reader in _TOOL_TEXT_READERS:
         spill, complete = _save_reader_output(text, session_id, None)
         if limit > 0 and spill:
@@ -25057,7 +25149,8 @@ def _fit_result_to_room(
         if limit:
             limit = _between_lines(page, min(limit, len(page)))
             next_start = max(0, next_start - (len(page) - limit))
-            return page[:limit] + _PAGE_READ_ON_NOTICE.format(total, next_start) + suffix
+            matches = read_on.group("matches") or ""
+            return page[:limit] + _PAGE_READ_ON_NOTICE.format(total, next_start) + matches + suffix
         # No room for the notice: the short form, cut as any other result.
         body = page + f"\n\n... (truncated, {total} chars total)"
         text = body + suffix

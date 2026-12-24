@@ -494,6 +494,7 @@ def test_ideogram_assemblers_pin_every_component_to_live_cache_and_honor_local_f
     hub_calls.clear()
     seen46: dict[str, dict] = {}
     fake_diffusers46 = SimpleNamespace(
+        Ideogram4Transformer2DModel = object(),
         AutoencoderKLFlux2 = _Comp(seen46, "vae"),
         FlowMatchEulerDiscreteScheduler = _Comp(seen46, "scheduler"),
     )

@@ -972,6 +972,8 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "gguf_variant",
                         "precision_folder",
                         "audio_workflows",
+                        "counts_prompts",
+                        "truncates_past_window",
                         "audio_reference_text",
                         "audio_required_inputs",
                         "audio_clone",
@@ -1554,11 +1556,7 @@ def _handle_image_tokens(backend, cmd: dict, resp_queue: Any) -> None:
     _send_response(resp_queue, reply)
 
 
-def _decline_count_tokens(
-    cmd: dict,
-    resp_queue: Any,
-    reason: str = "Counting is not supported on the transformers backend.",
-) -> None:
+def _decline_count_tokens(cmd: dict, resp_queue: Any, reason: str) -> None:
     """Answer a count this backend cannot serve; dropping it costs the caller its timeout."""
     _send_response(
         resp_queue,
@@ -2901,7 +2899,7 @@ def run_inference_process(
                 _dispatch_generate(backend, cmd, resp_queue, cancel_event)
 
             elif cmd_type == "count_tokens":
-                _decline_count_tokens(cmd, resp_queue)
+                _handle_count_tokens(backend, cmd, resp_queue)
 
             elif cmd_type == "image_tokens":
                 _handle_image_tokens(backend, cmd, resp_queue)
