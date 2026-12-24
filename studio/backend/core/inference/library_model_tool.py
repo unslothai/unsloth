@@ -41,6 +41,14 @@ ERR_NON_GGUF_CHAT = (
     "Error: this model cannot run beside the chat model, and only a GGUF chat model can be "
     "unloaded and put back mid-chat. Run it from its own page instead."
 )
+ERR_KEPT_MODELS = (
+    "Error: other chat models are kept loaded beside this one, and making room would unload them "
+    "for good. Unload them first, or call again with unload_chat_model false."
+)
+ERR_NOT_RESTORABLE = (
+    "Error: this chat model could not be loaded back by this chat if it were unloaded, so nothing "
+    "was run. Call again with unload_chat_model false."
+)
 ERR_RESTORE = "The chat model could not be loaded back ({detail}); reload it from the model picker."
 
 _DESCRIPTION = (
@@ -134,7 +142,17 @@ def offers_use_library_model() -> bool:
     from utils.account_context import is_owner_context
 
     # It unloads the shared chat model, which only the owner may do from a chat.
-    return is_owner_context() and get_media_auto_switch_enabled()
+    return is_owner_context() and _may_unload_chat() and get_media_auto_switch_enabled()
+
+
+def _may_unload_chat() -> bool:
+    """As chat_media_swap: not an inference-only or beside-only key, nor keyless API access."""
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+    from utils.account_context import current_account
+
+    account = current_account()
+    keyless = account.via_api_key and account.key_id is None
+    return current_load_policy() is LoadPolicy.ANY and not keyless
 
 
 def _listing(groups: tuple = ()) -> str:
@@ -206,6 +224,8 @@ class _Swap:
         self.pick = None
         self.chat_identity = None
         self.chat_launch = None
+        # A model picked in the UI is exempt from the idle unload, also after the put back.
+        self.chat_user_loaded = False
         self.chat_unloaded = False
         # Set when putting things back failed, appended to the tool result.
         self.note = ""
@@ -300,33 +320,60 @@ async def _unload_media(owner: str, subject: str) -> None:
 
 async def _restore_chat(swap: _Swap, subject: str) -> Optional[str]:
     """Load the chat model this call evicted back, as the scheduled-task swap does. None on success."""
-    from core.inference.llama_keepwarm import (
-        end_in_process_request,
-        loaded_identity,
-        stash_for_reload,
-    )
-    from core.scheduled_tasks.scheduler import _producer_request
-    from routes.inference import (
-        _RELOAD_ONLY_MODEL,
-        _maybe_auto_switch_model,
-        allow_model_switch_for_request,
-    )
+    from fastapi import HTTPException
 
-    if swap.chat_identity is None or loaded_identity() is not None:
+    from core.inference.chat_media_swap import ChatSnapshot, StudioChat
+    from core.inference.llama_keepwarm import loaded_identity
+
+    if swap.chat_identity is None:
         return None
-    stash_for_reload(swap.chat_identity, swap.chat_launch)
-    request = _producer_request(None, "library-model-restore", threading.Event(), "UTC")
-    allow_model_switch_for_request(request.scope)
-    restored = False
+    resident = loaded_identity()
+    if resident is not None:
+        return None if resident == swap.chat_identity else "another model was loaded in its place"
+    snap = ChatSnapshot(
+        identity = swap.chat_identity,
+        launch = swap.chat_launch,
+        extra = {"user_loaded": swap.chat_user_loaded},
+    )
     try:
-        await _own_task(_maybe_auto_switch_model(_RELOAD_ONLY_MODEL, request, subject))
-        restored = loaded_identity() is not None
+        await _own_task(StudioChat(subject).reload(snap, None))
     except Exception as exc:  # noqa: BLE001 - reported in the tool result
         logger.warning("use_library_model: chat model reload failed: %s", exc, exc_info = True)
-        return _detail(exc)
-    finally:
-        end_in_process_request(request.scope, answered = restored)
-    return None if restored else "it did not come back up"
+        return _detail(exc) if isinstance(exc, HTTPException) else "it did not come back up"
+    return None
+
+
+def _remember_chat(swap: _Swap) -> None:
+    """Read before anything loads, so the put back restores this model with its launch settings."""
+    from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
+    from routes.inference import get_llama_cpp_backend
+
+    swap.chat_identity = loaded_identity()
+    if swap.chat_identity is not None:
+        swap.chat_launch = launch_to_replay()
+        swap.chat_user_loaded = bool(
+            getattr(get_llama_cpp_backend(), "_loaded_by_user_action", False)
+        )
+
+
+def _unload_refusal() -> Optional[str]:
+    """Why the chat model must stay loaded, by the rules of chat_media_swap; None when it may go."""
+    from core.inference import gpu_arbiter, model_slots
+    from core.inference.chat_media_swap import ERR_BUSY as ERR_CHAT_BUSY
+    from routes.inference import get_llama_cpp_backend
+    from state import active_generations
+    from utils.account_context import current_account_id
+
+    if active_generations.count() > 1:
+        return ERR_CHAT_BUSY
+    if model_slots.slots:
+        return ERR_KEPT_MODELS
+    loaded_by = gpu_arbiter.owner_account(gpu_arbiter.CHAT)
+    if loaded_by not in (None, current_account_id()) or getattr(
+        get_llama_cpp_backend(), "_native_grant_backed", False
+    ):
+        return ERR_NOT_RESTORABLE
+    return None
 
 
 async def _own_task(coro):
@@ -376,19 +423,27 @@ async def _swap_and_render(
         from utils.account_context import current_account
 
         subject = current_account().username
+
+        async def on_seat(model: str, run) -> str:
+            # Load through unload takes turns: a second call on this model would be cut off by the unload.
+            return await _locked(
+                "chat", "chat", deadline, abort, lambda: _on_chat_seat(arguments, model, swap, run)
+            )
+
         music = await asyncio.to_thread(_music_model, name)
         if music is not None:
-            return await _on_chat_seat(
-                arguments,
-                music,
-                swap,
-                lambda beside: _compose_music(
-                    music, prompt, arguments, subject, workdir, beside = beside
-                ),
+            return await on_seat(
+                music, lambda: _compose_music(music, prompt, arguments, subject, workdir)
             )
         decision = await asyncio.to_thread(_decision_model, name)
         if decision is not None:
-            return await _decide_with(decision, prompt, arguments, swap)
+            return await _locked(
+                "chat",
+                "chat",
+                deadline,
+                abort,
+                lambda: _decide_with(decision, prompt, arguments, swap),
+            )
         row = await _catalog_row(name)
         task, model = (getattr(row, "task", None), row.id) if row is not None else ("missing", name)
         if task == "missing":
@@ -401,14 +456,9 @@ async def _swap_and_render(
                     task, model = kind, hit
                     break
         if task in _LLM_TASKS:
-            return await _ask_llm(arguments, prompt, model, swap)
+            return await on_seat(model, lambda: _ask_llm(prompt, model, subject))
         if task == _TTS_TASK:
-            return await _on_chat_seat(
-                arguments,
-                model,
-                swap,
-                lambda beside: _speak_tts(model, prompt, subject, workdir, beside = beside),
-            )
+            return await on_seat(model, lambda: _speak_tts(model, prompt, subject, workdir))
         if task == _STT_TASK:
             # Its cleanup reads what is resident, so two transcriptions take turns like media calls.
             return await _locked(
@@ -452,7 +502,7 @@ async def _swap_and_render_as(
     from fastapi import HTTPException
 
     from core.inference.ensure_model import media_load_keeps_chat
-    from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
+    from core.inference.llama_keepwarm import loaded_identity
     from core.inference.media_model_index import satisfied_by
     from core.inference.media_switch_backends import backend_for
     from utils.account_context import current_account
@@ -462,14 +512,17 @@ async def _swap_and_render_as(
     resident = satisfied_by(before, name, pick)
     keeps_chat = True
     if not resident:
-        swap.chat_identity = loaded_identity()
-        swap.chat_launch = launch_to_replay() if swap.chat_identity is not None else None
+        _remember_chat(swap)
         keeps_chat = await asyncio.to_thread(media_load_keeps_chat, swap.owner)
         if swap.chat_identity is None and not keeps_chat:
             from core.inference import get_inference_backend
             orchestrator = await asyncio.to_thread(get_inference_backend)
             if getattr(orchestrator, "active_model_name", None):
                 return ERR_NON_GGUF_CHAT
+        if not keeps_chat and mode != "always":
+            refusal = _unload_refusal()
+            if refusal is not None:
+                return refusal
     try:
         if not resident:
             if mode == "always" and swap.chat_identity is not None and not keeps_chat:
@@ -731,11 +784,15 @@ async def _unload_llm(name: str, subject: str) -> None:
     from models.inference import UnloadRequest
     from routes.inference import _unload_model_impl
 
-    if _model_is_loaded(name):
+    if not _model_is_loaded(name):
+        return
+    try:
         await _own_task(_unload_model_impl(UnloadRequest(model_path = name), subject))
+    except Exception as exc:  # noqa: BLE001 - in use by another request; the answer still counts
+        logger.warning("use_library_model: %s was left loaded: %s", name, _detail(exc))
 
 
-async def _complete_llm(name: str, prompt: str, subject: str, *, beside: bool) -> tuple[str, bool]:
+async def _complete_llm(name: str, prompt: str, subject: str) -> tuple[str, bool]:
     """(text, refused): one completion on ``name``, loaded by the chat switch as scheduled tasks do."""
     from fastapi import HTTPException
 
@@ -791,8 +848,7 @@ def _with_note(text: str, note: str) -> str:
 
 async def _on_chat_seat(arguments: dict, name: str, swap: "_Swap", run) -> str:
     """A model that loads through the chat switch (an LLM, a TTS model): beside the chat model when it
-    stays, else after unloading it. ``run(beside)`` returns (text, refused)."""
-    from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
+    stays, else after unloading it. ``run()`` returns (text, refused)."""
     from core.scheduled_tasks.scheduler import _model_is_loaded
     from utils.account_context import current_account
     from utils.multi_model_settings import get_multi_model_mode, multi_model_mode_for_request
@@ -803,28 +859,35 @@ async def _on_chat_seat(arguments: dict, name: str, swap: "_Swap", run) -> str:
         return ERR_UNLOAD_ARG
     mode = mode or await asyncio.to_thread(get_multi_model_mode)
     if _model_is_loaded(name):
-        return (await _own_task(run(True)))[0]
+        return (await _own_task(run()))[0]
     if mode in ("always", "fit"):
-        with multi_model_mode_for_request("always"):
-            text, refused = await _own_task(run(True))
-        if not refused:
+        try:
+            with multi_model_mode_for_request("always"):
+                text, refused = await _own_task(run())
+        finally:
             await _unload_llm(name, subject)
+        if not refused:
             if text.startswith("Error"):
                 return text
             return _with_note(text, f"{name} ran beside the chat model, which stayed loaded.")
         if mode == "always":
             return ERR_KEEP_NO_FIT.format(model = name, kind = "model")
-    swap.chat_identity = loaded_identity()
-    swap.chat_launch = launch_to_replay() if swap.chat_identity is not None else None
+    _remember_chat(swap)
     if swap.chat_identity is None and await _non_gguf_chat():
         return ERR_NON_GGUF_CHAT
+    refusal = _unload_refusal()
+    if refusal is not None:
+        return refusal
     try:
         await asyncio.to_thread(_evict_chat_model)
-        with multi_model_mode_for_request("off"):
-            text, _ = await _own_task(run(False))
-        # It holds the chat seat now, and an unload there would wait on this chat's own request.
-        await asyncio.to_thread(_evict_chat_model)
-        await _unload_llm(name, subject)
+        try:
+            with multi_model_mode_for_request("off"):
+                text, _ = await _own_task(run())
+        finally:
+            # It holds the chat seat now, and an unload there would wait on this chat's own request.
+            # Another request may have switched the seat to its own model since: that one stays.
+            if _model_is_loaded(name):
+                await asyncio.to_thread(_evict_chat_model)
     finally:
         # Shielded: a stop must never leave the chat without its model.
         swap.note = await asyncio.shield(_put_back(swap, subject))
@@ -841,23 +904,12 @@ async def _non_gguf_chat() -> bool:
     return bool(getattr(orchestrator, "active_model_name", None))
 
 
-async def _ask_llm(arguments: dict, prompt: str, name: str, swap: "_Swap") -> str:
-    from utils.account_context import current_account
-
-    subject = current_account().username
-
-    async def run(beside: bool) -> tuple[str, bool]:
-        text, refused = await _complete_llm(name, prompt, subject, beside = beside)
-        return (
-            text if refused or text.startswith("Error") else f"{name} answered:\n{text}"
-        ), refused
-
-    return await _on_chat_seat(arguments, name, swap, run)
+async def _ask_llm(prompt: str, name: str, subject: str) -> tuple[str, bool]:
+    text, refused = await _complete_llm(name, prompt, subject)
+    return (text if refused or text.startswith("Error") else f"{name} answered:\n{text}"), refused
 
 
-async def _speak_tts(
-    name: str, text: str, subject: str, workdir: str, *, beside: bool
-) -> tuple[str, bool]:
+async def _speak_tts(name: str, text: str, subject: str, workdir: str) -> tuple[str, bool]:
     """(result, refused): one clip from TTS model ``name``, saved into the chat's sandbox."""
     import hashlib
     import os
@@ -965,7 +1017,7 @@ async def _decide_with(name: str, prompt: str, arguments: dict, swap: "_Swap") -
     and false is then refused."""
     from fastapi import HTTPException
 
-    from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
+    from core.inference.llama_keepwarm import loaded_identity
     from core.systemone import catalog, laya_runtime
     from routes.systemone import QuestionIn, _decide, _require_enabled
     from utils.account_context import current_account
@@ -997,8 +1049,10 @@ async def _decide_with(name: str, prompt: str, arguments: dict, swap: "_Swap") -
         return ERR_NON_GGUF_CHAT
     subject = current_account().username
     if holds_gpu:
-        swap.chat_identity = loaded_identity()
-        swap.chat_launch = launch_to_replay()
+        refusal = _unload_refusal()
+        if refusal is not None:
+            return refusal
+        _remember_chat(swap)
     try:
         if holds_gpu:
             await asyncio.to_thread(_evict_chat_model)
@@ -1016,7 +1070,7 @@ async def _decide_with(name: str, prompt: str, arguments: dict, swap: "_Swap") -
 
 
 async def _compose_music(
-    name: str, prompt: str, arguments: dict, subject: str, workdir: str, *, beside: bool
+    name: str, prompt: str, arguments: dict, subject: str, workdir: str
 ) -> tuple[str, bool]:
     """(result, refused): one track from music model ``name``, copied into the chat's sandbox."""
     import os

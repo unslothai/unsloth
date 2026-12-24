@@ -937,7 +937,7 @@ def status_for_tool(tool_name: str, arguments: Mapping[str, Any]) -> str:
     if tool_name == "use_library_model":
         model = str(arguments.get("model") or "").strip()
         if not model:
-            return "Listing image models..."
+            return "Listing downloaded models..."
         return f"Swapping to {model[:60]}: " + str(arguments.get("prompt") or "")[:60]
     if tool_name in MEDIA_CHAT_TOOLS:
         kind = "image" if tool_name == "generate_image" else "video"

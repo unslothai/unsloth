@@ -709,23 +709,26 @@ def llm(world, monkeypatch):
     async def llms():
         return (("chat", ["org/other-llm"]),)
 
-    async def complete(name, prompt, subject, *, beside):
+    async def complete(name, prompt, subject):
         mode = multi_model_settings.get_multi_model_mode()
         state.modes.append(mode)
-        if beside and mode == "always" and not state.fits:
+        if mode == "always" and not state.fits:
             state.calls.append(("refused", name))
             return "Keep multiple models loaded is set to Always", True
-        state.calls.append(("ask", name, beside))
+        state.calls.append(("ask", name))
         state.loaded.add(name)
         return f"echo: {prompt}", False
 
     async def unload(name, subject):
+        if name not in state.loaded:
+            return
         state.calls.append(("unload", name))
         state.loaded.discard(name)
 
     def evict():
         state.calls.append(("evict",))
         world.chat = None
+        state.loaded.clear()
 
     monkeypatch.setattr(tool, "_catalog_row", row)
     monkeypatch.setattr(tool, "_downloaded_llms", llms)
@@ -743,9 +746,8 @@ def test_an_llm_with_unload_true_runs_after_the_chat_model_leaves(world, llm):
     result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"})
     assert llm.calls == [
         ("evict",),
-        ("ask", "org/other-llm", False),
+        ("ask", "org/other-llm"),
         ("evict",),
-        ("unload", "org/other-llm"),
     ]
     assert llm.modes == ["off"]
     assert result.startswith("org/other-llm answered:\necho: hi")
@@ -758,7 +760,7 @@ def test_an_llm_with_unload_true_runs_after_the_chat_model_leaves(world, llm):
 
 def test_an_llm_with_unload_false_runs_beside_the_chat_model(world, llm):
     result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "false"})
-    assert llm.calls == [("ask", "org/other-llm", True), ("unload", "org/other-llm")]
+    assert llm.calls == [("ask", "org/other-llm"), ("unload", "org/other-llm")]
     assert llm.modes == ["always"]
     assert result.endswith("org/other-llm ran beside the chat model, which stayed loaded.")
     assert world.chat == CHAT
@@ -778,9 +780,8 @@ def test_auto_falls_back_to_unloading_when_the_llm_does_not_fit(world, llm):
     assert llm.calls == [
         ("refused", "org/other-llm"),
         ("evict",),
-        ("ask", "org/other-llm", False),
+        ("ask", "org/other-llm"),
         ("evict",),
-        ("unload", "org/other-llm"),
     ]
     assert "loaded back" in result
     assert world.chat == CHAT
@@ -792,9 +793,9 @@ def test_a_refused_beside_load_does_not_leave_this_call_on_its_empty_slot(world,
     empty_slot = object()
     complete = tool._complete_llm
 
-    async def routes_then_refuses(name, prompt, subject, *, beside):
+    async def routes_then_refuses(name, prompt, subject):
         model_slots.routed_slot.set(empty_slot)  # as _select_load_slot does for a beside load
-        return await complete(name, prompt, subject, beside = beside)
+        return await complete(name, prompt, subject)
 
     monkeypatch.setattr(tool, "_complete_llm", routes_then_refuses)
     monkeypatch.setattr(
@@ -820,14 +821,14 @@ def test_an_llm_swap_whose_put_back_fails_does_not_say_the_chat_model_is_back(wo
 def test_omitted_follows_the_setting_for_an_llm(world, llm):
     llm.setting = "fit"
     result = _call(world, {"model": "org/other-llm", "prompt": "hi"})
-    assert llm.calls[0] == ("ask", "org/other-llm", True)
+    assert llm.calls[0] == ("ask", "org/other-llm")
     assert "stayed loaded" in result
 
 
 def test_an_llm_already_loaded_is_asked_without_a_swap(world, llm):
     llm.loaded.add("org/other-llm")
     result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"})
-    assert llm.calls == [("ask", "org/other-llm", True)]
+    assert llm.calls == [("ask", "org/other-llm")]
     assert result == "org/other-llm answered:\necho: hi"
 
 
@@ -847,8 +848,8 @@ def test_a_tts_model_speaks_beside_the_chat_model_and_keeps_the_file_envelope_la
 
     spoken = []
 
-    async def speak(name, text, subject, workdir, *, beside):
-        spoken.append((name, text, beside))
+    async def speak(name, text, subject, workdir):
+        spoken.append((name, text))
         return (
             'Spoke the text with org/tts and saved it as a.wav.\n__FILES__:[{"name": "a.wav", "size": 1}]',
             False,
@@ -864,7 +865,7 @@ def test_a_tts_model_speaks_beside_the_chat_model_and_keeps_the_file_envelope_la
     result = _call(
         world, {"model": "org/tts", "prompt": "hello there", "unload_chat_model": "false"}
     )
-    assert spoken == [("org/tts", "hello there", True), ("unload", "org/tts")]
+    assert spoken == [("org/tts", "hello there"), ("unload", "org/tts")]
     body, files = result.split("\n__FILES__")
     assert body.endswith("org/tts ran beside the chat model, which stayed loaded.")
     assert "a.wav" in files
@@ -919,8 +920,8 @@ def test_a_music_model_uses_the_chat_seat_and_returns_its_track(world, monkeypat
 
     made = []
 
-    async def compose(name, prompt, arguments, subject, workdir, *, beside):
-        made.append((name, prompt, arguments.get("seconds"), beside))
+    async def compose(name, prompt, arguments, subject, workdir):
+        made.append((name, prompt, arguments.get("seconds")))
         return (
             'Made a track with org/music and saved it as t.wav.\n__FILES__:[{"name": "t.wav", "size": 1}]',
             False,
@@ -946,9 +947,7 @@ def test_a_music_model_uses_the_chat_seat_and_returns_its_track(world, monkeypat
     )
     assert made == [
         ("evict",),
-        ("org/music", "lofi beat", 20, False),
-        ("evict",),
-        ("unload", "org/music"),
+        ("org/music", "lofi beat", 20),
     ]
     body, files = result.split("\n__FILES__")
     assert body.endswith("The chat model was unloaded so org/music could run, and loaded back.")
@@ -1034,7 +1033,6 @@ def test_a_music_run_asks_for_a_song_and_is_instrumental_without_lyrics(monkeypa
                 {"seconds": 10, "lyrics": lyrics},
                 "owner",
                 str(tmp_path),
-                beside = False,
             )
         )
     assert [(r.mode, r.instrumental, r.lyrics) for r in seen] == [
@@ -1141,7 +1139,7 @@ def test_tts_and_music_see_the_calls_stop_event(world, monkeypatch):
 
     saw = []
 
-    async def speak(name, text, subject, workdir, *, beside):
+    async def speak(name, text, subject, workdir):
         event = inference._audio_run_event()
         for _ in range(60):
             if event.is_set():
@@ -1296,7 +1294,7 @@ def test_a_switch_that_did_not_load_the_model_renders_nothing(world, monkeypatch
 
 
 def test_a_failed_llm_run_still_reports_a_failed_put_back(world, llm, monkeypatch):
-    async def fails(name, prompt, subject, *, beside):
+    async def fails(name, prompt, subject):
         return "Error: out of memory", False
 
     monkeypatch.setattr(tool, "_complete_llm", fails)
@@ -1331,6 +1329,106 @@ def test_a_failed_decision_still_reports_a_failed_put_back(world, monkeypatch):
     )
     assert result.startswith("Error: decision crashed")
     assert result.count(tool.ERR_RESTORE.format(detail = "it did not come back up")) == 1
+
+
+def test_a_different_model_in_the_chat_seat_is_not_reported_as_restored(monkeypatch):
+    swap = tool._Swap()
+    swap.chat_identity = CHAT
+    other = ("/models/other.gguf", "Q4_K_M", "org/other-GGUF")
+    monkeypatch.setattr(llama_keepwarm, "loaded_identity", lambda: other)
+    assert asyncio.run(tool._restore_chat(swap, "owner")) == "another model was loaded in its place"
+
+
+@pytest.mark.parametrize("landed", [CHAT, ("/models/other.gguf", "Q4_K_M", "org/other-GGUF")])
+def test_a_put_back_reloads_that_model_and_keeps_it_a_user_pick(monkeypatch, landed):
+    backend = SimpleNamespace(_loaded_by_user_action = False)
+    seat = {"model": None}
+
+    async def switch(model, request, subject):
+        seat["model"] = landed
+
+    monkeypatch.setattr(llama_keepwarm, "loaded_identity", lambda: seat["model"])
+    monkeypatch.setattr(llama_keepwarm, "stash_for_reload", lambda identity, launch: None)
+    monkeypatch.setattr(inference, "_maybe_auto_switch_model", switch)
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: backend)
+    swap = tool._Swap()
+    swap.chat_identity, swap.chat_user_loaded = CHAT, True
+    failure = asyncio.run(tool._restore_chat(swap, "owner"))
+    assert failure == (None if landed == CHAT else "it did not come back up")
+    assert backend._loaded_by_user_action is (landed == CHAT)
+
+
+@pytest.mark.parametrize("kind", ["llm", "image", "decision"])
+@pytest.mark.parametrize("why", ["other chat", "kept model"])
+def test_a_swap_that_would_cut_a_chat_off_or_lose_a_kept_model_is_refused(
+    world, llm, monkeypatch, kind, why
+):
+    from core.inference import model_slots
+    from core.inference.chat_media_swap import ERR_BUSY
+    from core.systemone import catalog
+    from routes import systemone
+    from state import active_generations
+
+    monkeypatch.setattr(tool, "_decision_model", lambda name: name if name == "laya" else None)
+    monkeypatch.setattr(systemone, "_require_enabled", lambda: None)
+    monkeypatch.setattr(catalog, "resolve", lambda name: object())
+    if why == "other chat":
+        monkeypatch.setattr(active_generations, "count", lambda: 2)
+    else:
+        monkeypatch.setattr(model_slots, "slots", [object()])
+    arguments = {
+        "llm": {"model": "org/other-llm"},
+        "image": {"model": "org/image-model"},
+        "decision": {"model": "laya", "questions": {"urgent": {"type": "noul"}}},
+    }[kind]
+    result = _call(world, {**arguments, "prompt": "hi", "unload_chat_model": "true"})
+    assert result == (ERR_BUSY if why == "other chat" else tool.ERR_KEPT_MODELS)
+    assert world.chat == CHAT and world.calls == [] and llm.calls == []
+
+
+def test_a_crashed_llm_run_leaves_the_seat_to_the_chat_model(world, llm, monkeypatch):
+    async def crashes(name, prompt, subject):
+        llm.loaded.add(name)
+        raise RuntimeError("bad reply")
+
+    monkeypatch.setattr(tool, "_complete_llm", crashes)
+    result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"})
+    assert result == "Error: use_library_model failed: bad reply"
+    assert llm.calls == [("evict",), ("evict",)]
+    assert world.chat == CHAT
+
+
+def test_two_calls_on_one_llm_take_turns_through_the_unload(world, llm, monkeypatch):
+    complete = tool._complete_llm
+
+    async def slow(name, prompt, subject):
+        reply = await complete(name, prompt, subject)
+        await asyncio.sleep(0.3)
+        return reply
+
+    monkeypatch.setattr(tool, "_complete_llm", slow)
+    args = {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "false"}
+    first = threading.Thread(target = lambda: _call(world, args))
+    first.start()
+    time.sleep(0.1)
+    _call(world, args)
+    first.join(10)
+    assert llm.calls == [("ask", "org/other-llm"), ("unload", "org/other-llm")] * 2
+
+
+def test_a_key_that_may_not_unload_the_chat_model_is_not_offered_the_tool(monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.setattr(auto_switch, "get_media_auto_switch_enabled", lambda: True)
+    api = replace(OWNER, via_api_key = True)
+    assert run_as(OWNER, tool.offers_use_library_model)
+    assert run_as(replace(api, key_id = 1), tool.offers_use_library_model)
+    for held_back in (
+        api,
+        replace(api, key_id = 1, load_policy = "never"),
+        replace(api, key_id = 1, load_policy = "beside_only"),
+    ):
+        assert not run_as(held_back, tool.offers_use_library_model)
 
 
 def test_two_transcriptions_take_turns_through_cleanup(world, monkeypatch):
