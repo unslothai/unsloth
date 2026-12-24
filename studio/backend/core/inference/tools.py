@@ -3373,7 +3373,8 @@ _STUDIO_CREDENTIAL_BASENAME_RE = re.compile(
     # `unsloth start` keeps coding-agent keys here; path form only.
     + r"|[/\\]agent_api_key\.json"
     + _WORD_END
-    + r"|[/\\]claw[/\\]secrets\.json"
+    # The agent's Telegram token, also after a `cd` into its folder.
+    + r"|[/\\]claw(?:[/\\]|(?![\w-]).{0,200}?[\s'\"/\\])secrets\.json"
     + _WORD_END,
     re.IGNORECASE,
 )
@@ -3398,6 +3399,7 @@ _STUDIO_CREDENTIAL_HINTS = (
     ".desktop_secret",
     "llama_api_key",
     "agent_api_key",
+    "secrets.json",
 )
 
 # Both reach the tool subprocess env, so `$STUDIO_HOME/auth` is the real path.
@@ -17145,6 +17147,7 @@ def execute_tool(
             from .generate_video_tool import run_generate_video as run_media_tool
         from core.claw.tools import after_media
         from .moved_chats import note_generated
+
         with _session_in_flight(session_id):
             result = run_media_tool(
                 arguments,

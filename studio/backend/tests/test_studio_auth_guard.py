@@ -40,12 +40,15 @@ _CREDENTIAL_COMMANDS = (
     "sqlite3 /home/u/.unsloth/studio/auth/auth.db .dump",
     "cat /home/u/.unsloth/studio/auth/agent_api_key.json",
     "cd ~/.unsloth/studio/auth && cat agent_api_key.json",
+    "cat ~/.unsloth/studio/claw/secrets.json",
+    "cd ~/.unsloth/studio/claw && cat secrets.json",
 )
 _CREDENTIAL_CODE = (
     "from pathlib import Path\n"
     "print(Path('/home/u/.unsloth/studio/auth/.cli_api_key_cli_99bb88401742').read_text())",
     "print(open('/home/u/.unsloth/studio/auth/.desktop_secret').read())",
     "import os\nprint(os.listdir('/home/u/.unsloth/studio/auth'))",
+    "print(open('/home/u/.unsloth/studio/claw/secrets.json').read())",
 )
 
 
@@ -89,6 +92,8 @@ def test_refusal_names_no_path_and_no_value():
         "python -m pytest tests/ -q",
         "echo agent_api_key.json",
         "grep -rn agent_api_key.json src/",
+        "cat src/claw/config.py && cat client_secrets.json",
+        "ls ~/.unsloth/studio/claw/jobs && cat out/secrets.json.bak",
     ],
 )
 def test_ordinary_commands_are_not_blocked(command):
