@@ -8904,6 +8904,7 @@ def test_only_tools_that_return_pages_take_room_from_a_long_document(
         ("auto_compact", True),
         ("no_searches", True),
         ("no_searches", False),
+        ("long_history", False),
     ],
 )
 def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resumed, room):
@@ -8925,6 +8926,11 @@ def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resum
         items += 2200
     partial = " ".join(f"item {i * 7919 % 100_003}" for i in range(items))
     chat = [{"role": "user", "content": "How many orders are there?"}]
+    if room == "long_history":
+        chat[:0] = [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "word " * 40_000},
+        ]
     call = {"id": "c0", "type": "function"}
     call["function"] = {"name": "web_search", "arguments": json.dumps({"query": "q"})}
     streams = [[_sse({"content": "OK"}), _done()]]
@@ -8978,7 +8984,11 @@ def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resum
         continue_final_message = resumed,
         context_overflow = "truncate_oldest",
         context_policy = "rolling",
-        rag_scope = {"thread_id": "t1", "context_length": 32_768},
+        rag_scope = {
+            "thread_id": "t1",
+            "context_length": 32_768,
+            "autoinject": room != "long_history",
+        },
     )
     sent = payloads[-1]["messages"]
     assert str(sent[-1]["content"]).endswith(partial[-200:])

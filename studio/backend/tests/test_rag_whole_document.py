@@ -1617,7 +1617,8 @@ def test_named_subset_does_not_force_every_attachment_into_the_overview(
 
 def test_an_excerpt_keeps_the_cited_numbers_and_one_copy_of_a_repeated_page(rag_conn, monkeypatch):
     pages = [{"filename": "a.pdf", "text": text} for text in ["one", *["same"] * 5, "last"]]
-    found = [{"filename": "a.pdf", "text": text} for text in ("last", "same")]
+    # A search returns the text a chunk shares with the one before it.
+    found = [{"filename": "a.pdf", "text": text} for text in ("shared\nlast", "same")]
     monkeypatch.setattr(
         tool, "search_for_autoinject", lambda **_kw: (tool.render_sources(found), found)
     )
@@ -1626,5 +1627,5 @@ def test_an_excerpt_keeps_the_cited_numbers_and_one_copy_of_a_repeated_page(rag_
         tool.render_sources(pages), _convo(), {"thread_id": "t1", "context_length": 32_768}
     )
     assert excerpt == (
-        '<chunk id="2" source="a.pdf">\nsame\n</chunk>\n\n<chunk id="7" source="a.pdf">\nlast\n</chunk>'
+        '<chunk id="2" source="a.pdf">\nsame\n</chunk>\n\n<chunk id="7" source="a.pdf">\nshared\nlast\n</chunk>'
     )

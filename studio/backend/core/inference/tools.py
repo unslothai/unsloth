@@ -17510,19 +17510,26 @@ def with_shorter_copies(messages: list[dict], copies: list[tuple[dict, str]]) ->
     return [{**msg, "content": shorter[id(msg)]} if id(msg) in shorter else msg for msg in messages]
 
 
+def _document_chunks(text: str) -> list[tuple[str, str]]:
+    chunks = [chunk.partition(">\n") for chunk in re.split(r'\n\n(?=<chunk id=")', text)]
+    return [(head, rest.rpartition("\n</chunk>")[0]) for head, _, rest in chunks]
+
+
 def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | None) -> str:
-    """The parts of a sent document that a search finds, under the numbers already cited."""
-    found = build_rag_autoinject(conversation, rag_scope, passages_only = True)
+    """The passages a search finds in a sent document, under the numbers already cited."""
+    # The search must fit beside the question, not beside turns the prompt has dropped.
+    questions = [message for message in conversation if message.get("role") == "user"]
+    found = build_rag_autoinject(questions, rag_scope, passages_only = True)
     if not found:
         return ""
-    passages = found["messages"][1]["content"]
-    # By text, so a repeated page is kept once.
-    kept: dict[str, str] = {}
-    for chunk in re.split(r'\n\n(?=<chunk id=")', document):
-        body = chunk.partition(">\n")[2].removesuffix("\n</chunk>")
-        if body in passages:
-            kept.setdefault(body, chunk)
-    return "\n\n".join(kept.values())
+    chunks = _document_chunks(document)
+    kept: dict[int, str] = {}
+    for _, passage in _document_chunks(found["messages"][1]["content"]):
+        # The document leaves out what a chunk repeats from the one before it.
+        same = [i for i, (_, body) in enumerate(chunks) if body and passage.endswith(body)]
+        if same:
+            kept[max(same, key = lambda i: len(chunks[i][1]))] = passage
+    return "\n\n".join(f"{chunks[i][0]}>\n{kept[i]}\n</chunk>" for i in sorted(kept))
 
 
 def _last_searchable_text(messages):
