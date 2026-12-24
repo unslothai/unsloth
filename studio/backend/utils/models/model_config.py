@@ -937,20 +937,65 @@ def _read_raw_config_json(
     revision: Optional[str] = None,
 ) -> Optional[dict]:
     """config.json as a dict, read without executing any repo code; None when the repo publishes none.
+    On MLX, a Mistral 5 release that ships params.json instead reads as its converted config.
     Raises on read errors: callers decide what an unreadable config means."""
+    from huggingface_hub.errors import EntryNotFoundError
+
+    args = (model_name, hf_token, local_files_only, revision)
+    try:
+        path = _repo_json_path("config.json", *args)
+        if path is not None:
+            return json.loads(path.read_text(encoding = "utf-8-sig"))
+    except (FileNotFoundError, EntryNotFoundError):  # absent on disk, or a 404 the probe missed
+        if release := read_mistral_release_config(*args):
+            return release
+        raise
+    return read_mistral_release_config(*args)
+
+
+def read_mistral_release_config(
+    model_name: str,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+    revision: Optional[str] = None,
+) -> Optional[dict]:
+    """The converted config of a folder or repo that is a Mistral 5 release this host can load, else None."""
+    from huggingface_hub.errors import EntryNotFoundError
+    from utils import checkpoint_config
+
+    if not checkpoint_config.reads_mistral_releases():
+        return None
+    try:
+        path = _repo_json_path(
+            checkpoint_config.RELEASE_PARAMS, model_name, hf_token, local_files_only, revision
+        )
+    except (FileNotFoundError, EntryNotFoundError):
+        return None
+    return (path and checkpoint_config.mistral_release_config(path.parent)) or None
+
+
+def _repo_json_path(
+    filename: str,
+    model_name: str,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+    revision: Optional[str] = None,
+) -> Optional[Path]:
+    """Where a root JSON file of a folder or repo is on disk, downloaded if need be; None when the repo
+    publishes none or this caller may not read the cached one."""
     current = (
         None
         if revision is not None
         else _current_cached_snapshot(model_name, hf_token, local_files_only)
     )
     if is_local_path(model_name):
-        config_path = Path(normalize_path(model_name)).expanduser() / "config.json"
-    elif current is not None and (current[0] / "config.json").is_file():
+        return Path(normalize_path(model_name)).expanduser() / filename
+    elif current is not None and (current[0] / filename).is_file():
         # The current commit's own copy: skips the absence probe and the freshness check.
-        config_path = current[0] / "config.json"
-    elif current is not None and "config.json" not in current[1]:
+        return current[0] / filename
+    elif current is not None and filename not in current[1]:
         # The document just said the repo publishes none; the probe below re-asks.
-        logger.debug("'%s' has no config.json on the Hub", model_name)
+        logger.debug("'%s' has no %s on the Hub", model_name, filename)
         return None
     else:
         from huggingface_hub import hf_hub_download
@@ -959,15 +1004,15 @@ def _read_raw_config_json(
         # Avoid caching the expected 404 for GGUF repos without config.json.
         if not local_files_only and hf_file_definitely_absent(
             model_name,
-            "config.json",
+            filename,
             revision = revision,
             token = hf_token,
         ):
-            logger.debug("'%s' has no config.json on the Hub", model_name)
+            logger.debug("'%s' has no %s on the Hub", model_name, filename)
             return None
         download_kwargs = {
             "repo_id": model_name,
-            "filename": "config.json",
+            "filename": filename,
             "token": hf_token,
             "local_files_only": local_files_only,
             "cache_dir": active_hf_hub_cache(),
@@ -980,16 +1025,15 @@ def _read_raw_config_json(
         if cached_read_refused(
             hf_token,
             repo_id = model_name,
-            is_cached = lambda: _config_json_already_cached(model_name, revision),
+            is_cached = lambda: _config_json_already_cached(model_name, revision, filename),
         ):
             return None
-        config_path = Path(
+        return Path(
             call_with_anonymous_retry(
                 lambda token: hf_hub_download(**{**download_kwargs, "token": token}),
                 hf_token,
             )
         )
-    return json.loads(config_path.read_text(encoding = "utf-8-sig"))
 
 
 def _raw_config_has_vision_config(
@@ -1037,13 +1081,17 @@ def _offline_cache_read_refused(hf_token, model_name: str, repo_id: str, offline
     )
 
 
-def _config_json_already_cached(model_name: str, revision: Optional[str] = None) -> bool:
-    """True if this repo's config.json is on disk, so an unauthorized read could be served it."""
+def _config_json_already_cached(
+    model_name: str,
+    revision: Optional[str] = None,
+    filename: str = "config.json",
+) -> bool:
+    """True if this repo's root JSON file is on disk, so an unauthorized read could be served it."""
     try:
         from huggingface_hub import try_to_load_from_cache
         hit = try_to_load_from_cache(
             repo_id = model_name,
-            filename = "config.json",
+            filename = filename,
             revision = revision,
             cache_dir = active_hf_hub_cache(),
         )
@@ -1051,7 +1099,7 @@ def _config_json_already_cached(model_name: str, revision: Optional[str] = None)
         return isinstance(hit, str)
     except Exception as exc:
         # Never let the guard's own failure open the path it guards.
-        logger.debug("Could not check cached config.json for '%s': %s", model_name, exc)
+        logger.debug("Could not check cached %s for '%s': %s", filename, model_name, exc)
         return True
 
 

@@ -3931,6 +3931,31 @@ def _in_layers(
     return index in layers_to_transform
 
 
+def _outer_layer_stacks(model):
+    names = [name.split(".") for name, _ in model.named_modules()]
+    numbered = [(name, [i for i in range(2, len(name) - 1) if name[i].isdigit()]) for name in names]
+    if not any(len(at) > 1 for _, at in numbered):
+        return None
+    return sorted({name[at[0] - 1] for name, at in numbered if at})
+
+
+def _outer_layers_pattern(
+    model,
+    layers_to_transform,
+    layers_pattern = None,
+):
+    """PEFT < 0.20 reads the last number in a name as the layer, so name the outer stacks ("layers") instead."""
+    if not layers_to_transform or layers_pattern:  # PEFT < 0.20 rejects a pattern with []
+        return layers_pattern
+    from peft import LoraConfig
+    from peft.tuners.tuners_utils import check_target_module_exists
+
+    probe = LoraConfig(target_modules = ["proj"], layers_to_transform = [1])
+    if check_target_module_exists(probe, "model.layers.1.experts.0.proj"):
+        return layers_pattern
+    return _outer_layer_stacks(model) or layers_pattern
+
+
 def _regex_targets_as_names(
     model,
     target_modules,
@@ -7532,6 +7557,8 @@ class FastBaseModel:
         if _expanded:
             # The names pin the layers; PEFT < 0.20 would re-filter them (or its compacted suffixes) by the expert index.
             layers_to_transform = layers_pattern = None
+        else:
+            layers_pattern = _outer_layers_pattern(model, layers_to_transform, layers_pattern)
 
         from ._moe_lora_dropout import drop_blocked_expert_targets, lora_config_dropout
 
@@ -7881,6 +7908,9 @@ class FastBaseModel:
 
         zero_pad_embedding_rows(model, tokenizer)
         apply_vision_tower_checkpoint_policy(model)
+        from ..utils.packing import install_packed_forward_boundaries
+
+        install_packed_forward_boundaries(model)
         # One compiled region per decoder layer (_block_compile.py).
         try:
             from ._block_compile import patch_block_compile
