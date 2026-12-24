@@ -2032,25 +2032,31 @@ def _leave_own_card(config: dict) -> None:
     print(f"video.ltx25_te: the encoder left {card}", file = sys.stderr, flush = True)
 
 
+class _OwnCardLost(Exception):
+    """The denoiser made no room for this prompt, and the second card cannot take it."""
+
+
 def _encode_settled(
     config: dict,
     model: Any,
     want: Optional[dict],
     encode: Any,
     now: bool = True,
+    only: bool = False,
 ) -> Any:
     """``encode()`` after ``_settle_on_own_card``; a card that has filled up since is given back and the prompt encoded
-    beside the denoiser."""
+    beside the denoiser. With ``only`` the server has to make room there first."""
     _settle_on_own_card(config, model, want, now)
-    if config.get("_own_hold") is None:
-        return encode()
-    try:
-        return encode()
-    except Exception as exc:
-        if not _is_out_of_memory(exc):
-            raise
-    config["_own_refused"] = True
-    _leave_own_card(config)
+    if config.get("_own_hold") is not None:
+        try:
+            return encode()
+        except Exception as exc:
+            if not _is_out_of_memory(exc):
+                raise
+        config["_own_refused"] = True
+        _leave_own_card(config)
+    if only:
+        raise _OwnCardLost
     return encode()
 
 
@@ -2568,6 +2574,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                         **({"rows": True} if rows else {}),
                     ),
                     now = bool(msg.get("own_card_now")),
+                    only = bool(msg.get("own_card_only")),
                 )
             _send_conditioning(
                 resp_queue,
@@ -2601,6 +2608,8 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
             )
         except _Stopped:
             stopped = True
+        except _OwnCardLost:
+            resp_queue.put({"type": "own_card_lost", "id": msg.get("id")})
         except Exception as exc:  # noqa: BLE001 -- report, keep serving
             resp_queue.put(
                 {
