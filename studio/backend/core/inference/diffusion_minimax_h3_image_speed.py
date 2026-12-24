@@ -144,12 +144,7 @@ def install_h3_image_speed(
     env switch ``1``, its ``off`` keeps it off). ``attention_backend``: the load's attention pick; an explicit one other
     than SageAttention replaces the automatic pick here (SageAttention is the DiT blocks' checkpoint route)."""
     levers: list = []
-    if _rocm_miopen_immediate(device, logger):
-        try:
-            from . import rocm_conv_pieces
-            rocm_conv_pieces.install(getattr(pipe, "vae", None), logger)
-        except Exception:  # noqa: BLE001 - PyTorch's own way stays
-            pass
+    _rocm_miopen_immediate(device, logger)
     try:
         levers = _install(
             pipe,
