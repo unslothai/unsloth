@@ -127,6 +127,46 @@ def test_train_begin_reports_loop_entry_before_any_loss():
     assert owner.training_progress.status_message == STARTING
 
 
+def test_a_step_no_reward_scored_warns_once_and_a_scored_one_does_not():
+    from core.training.rl import UNSCORED_STEP_WARNING
+
+    owner = _make_owner()
+    owner.training_objective = "grpo"
+    callback = owner._create_progress_callback()
+    state, control = _state(), SimpleNamespace(should_training_stop = False)
+    callback.on_train_begin(None, state, control)
+    state.global_step = 1
+    callback.on_log(None, state, control, logs = {"loss": 0.1, "rewards/exact/mean": 1.0})
+    assert UNSCORED_STEP_WARNING not in owner.training_progress.warnings
+    for step in (2, 3):
+        state.global_step = step
+        unscored = {"loss": 0.1, "rewards/exact/mean": float("nan"), "rewards/fmt/mean": None}
+        callback.on_log(None, state, control, logs = unscored)
+    assert owner.training_progress.warnings.count(UNSCORED_STEP_WARNING) == 1
+
+
+def test_each_rl_path_reports_its_own_metric_names():
+    logs = {"loss": 0.1, "reward": 1.0, "rewards/exact/mean": 1.0, "completions/mean_length": 8.0}
+    pairs = {"loss": 0.1, "rewards/chosen": 1.0, "rewards/rejected": 0.5}
+    trl_grpo = {k: v for k, v in logs.items() if k != "loss"}
+    trl_pairs = {k: v for k, v in pairs.items() if k != "loss"}
+    cases = [
+        ("grpo", logs, trl_grpo),
+        ("sft", logs, {"reward": 1.0, "completion_length": 8.0, "rewards": {"exact": 1.0}}),
+        ("dpo", pairs, trl_pairs),
+        ("sft", pairs, {"chosen_reward": 1.0, "rejected_reward": 0.5, "reward_margin": 0.5}),
+    ]
+    for objective, record, expected in cases:
+        owner = _make_owner()
+        owner.training_objective = objective
+        callback = owner._create_progress_callback()
+        state, control = _state(), SimpleNamespace(should_training_stop = False)
+        callback.on_train_begin(None, state, control)
+        state.global_step = 1
+        callback.on_log(None, state, control, logs = record)
+        assert owner.training_progress.rl_metrics == expected
+
+
 def test_logging_reports_an_empty_status_so_the_active_one_is_sent_once():
     owner = _make_owner()
     reported: list[str] = []

@@ -299,7 +299,13 @@ def _paths_logged(logs):
 
 
 def test_quiet_success_get_2xx_suppressed(logs):
-    for path in ("/api/chat/threads", "/api/export/status", "/api/hub/download-status"):
+    for path in (
+        "/api/chat/threads",
+        "/api/export/status",
+        "/api/hub/download-status",
+        "/api/train/rl-samples",
+        "/api/rewards/python-isolation",
+    ):
         _run(LoggingMiddleware(_status_app(200))(_http_scope(path), _noop_receive, _drop))
     assert logs.events == []
 

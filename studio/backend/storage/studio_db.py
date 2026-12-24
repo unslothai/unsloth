@@ -14,8 +14,8 @@ import base64
 import binascii
 import hashlib
 import json
-import math
 import logging
+import math
 import os
 import platform
 import re
@@ -486,7 +486,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    # GRPO / RL numbers per step (reward, KL, completion length, per-reward means) as JSON; NULL for SFT.
+    # RL numbers per step (reward, KL, completion length, per-reward means) as JSON; NULL for SFT.
     metric_cols = {row[1] for row in conn.execute("PRAGMA table_info(training_metrics)").fetchall()}
     if "rl_json" not in metric_cols:
         conn.execute("ALTER TABLE training_metrics ADD COLUMN rl_json TEXT")
@@ -2049,14 +2049,14 @@ _INSERT_METRICS_SQL = """
         (run_id, step, loss, learning_rate, grad_norm, eval_loss, epoch, num_tokens, elapsed_seconds, rl_json)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(run_id, step) DO UPDATE SET
-        rl_json = COALESCE(excluded.rl_json, rl_json),
         loss = COALESCE(excluded.loss, loss),
         learning_rate = COALESCE(excluded.learning_rate, learning_rate),
         grad_norm = COALESCE(excluded.grad_norm, grad_norm),
         eval_loss = COALESCE(excluded.eval_loss, eval_loss),
         epoch = COALESCE(excluded.epoch, epoch),
         num_tokens = COALESCE(excluded.num_tokens, num_tokens),
-        elapsed_seconds = COALESCE(excluded.elapsed_seconds, elapsed_seconds)
+        elapsed_seconds = COALESCE(excluded.elapsed_seconds, elapsed_seconds),
+        rl_json = COALESCE(excluded.rl_json, rl_json)
 """
 
 
@@ -2080,6 +2080,9 @@ def _rl_json(rl_metrics) -> Optional[str]:
             isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
         ):
             out[str(key)] = float(value)
+        elif value is None and str(key).startswith("rewards/") and str(key).endswith("/mean"):
+            # An objective run's reward that scored nothing keeps its series, as a gap.
+            out[str(key)] = None
     return json.dumps(out, sort_keys = True) if out else None
 
 

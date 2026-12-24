@@ -145,6 +145,35 @@ def _start(request):
     return captured
 
 
+@pytest.mark.parametrize("field", ["use_pissa", "use_loftq"])
+def test_a_dpo_objective_refuses_a_residual_base(field):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as refused:
+        _start(_request(load_in_4bit = False, objective = "dpo", **{field: True}))
+    assert refused.value.status_code == 400
+    assert "scores its reference" in refused.value.detail
+
+
+def test_an_rl_objective_refuses_supervised_regularizers():
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as refused:
+        _start(_request(objective = "orpo", neftune_noise_alpha = 5))
+    assert refused.value.status_code == 400
+    assert "ORPO training does not use it" in refused.value.detail
+
+
+def test_rl_configs_keep_the_loraplus_ratio():
+    import dataclasses
+
+    from core.training.rl import _config_kwargs
+
+    config_cls = dataclasses.make_dataclass("Config", [("learning_rate", float)])
+    kwargs = {"learning_rate": 1e-5, "loraplus_lr_ratio": 16.0, "packing": True}
+    assert _config_kwargs(config_cls, kwargs) == {"learning_rate": 1e-5, "loraplus_lr_ratio": 16.0}
+
+
 def test_route_forwards_loraplus_and_pissa():
     from core.training.training import _build_training_worker_config
 

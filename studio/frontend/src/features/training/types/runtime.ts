@@ -58,7 +58,8 @@ export interface TrainingStatusResponse {
     grad_norm_steps?: number[];
     eval_loss?: number[];
     eval_steps?: number[];
-    rl?: RlMetricPoint[];
+    /** RlMetricPoint rows, or TRL's own log keys for an `objective` run. */
+    rl?: (RlMetricPoint | ({ step: number } & TrlMetrics))[];
   } | null;
 }
 
@@ -115,12 +116,21 @@ export interface TrainingProgressPayload {
   grad_norm: number | null;
   num_tokens: number | null;
   eval_loss: number | null;
-  rl_metrics?: RlMetrics | null;
+  rl_metrics?: RlMetrics | TrlMetrics | null;
 }
 
 export interface TrainingSeriesPoint {
   step: number;
   value: number;
+}
+
+/** An `objective` run's log values keyed as TRL logs them (reward, kl, rewards/margins, ...).
+ * null: a reward that scored nothing that step, kept so its series shows the gap. */
+export type TrlMetrics = Record<string, number | null>;
+
+export interface TrlMetricPoint {
+  step: number;
+  values: TrlMetrics;
 }
 
 export interface TrainingRuntimeState {
@@ -164,6 +174,7 @@ export interface TrainingRuntimeState {
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
+  rlMetricHistory: TrlMetricPoint[];
   rlHistory: RlMetricPoint[];
   resetGeneration: number;
   stopRequested: boolean;

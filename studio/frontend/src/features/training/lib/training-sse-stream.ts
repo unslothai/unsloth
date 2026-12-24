@@ -6,13 +6,12 @@ import type {
   RlMetricPoint,
   RlMetrics,
   TrainingProgressPayload,
+  TrlMetricPoint,
+  TrlMetrics,
 } from "../types/runtime";
 
 export type TrainingProgressEventName =
-  | "progress"
-  | "heartbeat"
-  | "complete"
-  | "error";
+  "progress" | "heartbeat" | "complete" | "error";
 
 export interface ParsedTrainingProgressEvent {
   event: TrainingProgressEventName;
@@ -57,6 +56,32 @@ function normalizeNullableFiniteNumber(value: unknown): number | null {
   return isFiniteNumber(value) ? value : null;
 }
 
+/** An `objective` run logs TRL's own keys (`rewards/x/mean`); Studio's RlMetrics names have no slash. */
+export function isTrlMetrics(value: unknown): value is TrlMetrics {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.keys(value).some((key) => key.includes("/"))
+  );
+}
+
+function parseTrlMetrics(value: unknown): TrlMetrics | null {
+  if (!isTrlMetrics(value)) {
+    return null;
+  }
+  const out: TrlMetrics = {};
+  for (const [key, metric] of Object.entries(value)) {
+    if (isFiniteNumber(metric)) {
+      out[key] = metric;
+    } else if (metric === null && /^rewards\/.+\/mean$/.test(key)) {
+      // A reward that scored nothing this step.
+      out[key] = null;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 function parseTrainingProgressPayload(
   value: unknown,
 ): TrainingProgressPayload | null {
@@ -99,7 +124,8 @@ function parseTrainingProgressPayload(
     grad_norm: normalizeNullableFiniteNumber(payload.grad_norm),
     num_tokens: normalizeNullableFiniteNumber(payload.num_tokens),
     eval_loss: normalizeNullableFiniteNumber(payload.eval_loss),
-    rl_metrics: parseRlMetrics(payload.rl_metrics),
+    rl_metrics:
+      parseTrlMetrics(payload.rl_metrics) ?? parseRlMetrics(payload.rl_metrics),
   };
 }
 
@@ -161,6 +187,9 @@ export function parseRlHistory(value: unknown): RlMetricPoint[] {
   }
   const byStep = new Map<number, RlMetricPoint>();
   for (const item of value) {
+    if (isTrlMetrics(item)) {
+      continue;
+    }
     const step =
       typeof item === "object" && item !== null
         ? (item as { step?: unknown }).step
@@ -172,6 +201,25 @@ export function parseRlHistory(value: unknown): RlMetricPoint[] {
     }
   }
   return [...byStep.values()].sort((a, b) => a.step - b.step);
+}
+
+/** The same history for an `objective` run: its points keep TRL's own log keys. */
+export function parseTrlHistory(value: unknown): TrlMetricPoint[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const points: TrlMetricPoint[] = [];
+  for (const item of value) {
+    if (!isTrlMetrics(item)) {
+      continue;
+    }
+    const { step, ...raw } = item;
+    const values = parseTrlMetrics(raw);
+    if (values && isFiniteNumber(step) && step > 0) {
+      points.push({ step, values });
+    }
+  }
+  return points.sort((a, b) => a.step - b.step);
 }
 
 function parseTrainingProgressData(

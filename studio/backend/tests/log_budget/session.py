@@ -76,6 +76,8 @@ BUSY_POLLS: dict[str, tuple[float, str]] = {
     "/api/train/status": (2.0, "declared"),
     "/api/train/metrics": (2.0, "declared"),
     "/api/train/hardware": (2.0, "declared"),
+    "/api/train/rl-samples": (5.0, "declared"),
+    "/api/rewards/python-isolation": (10.0, "declared"),
 }
 
 ALL_POLLS: dict[str, tuple[float, str]] = {**IDLE_POLLS, **BUSY_POLLS}
