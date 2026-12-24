@@ -992,3 +992,23 @@ def test_no_picture_starts_while_an_admitted_run_still_checks_the_load(gated, mo
     _until(lambda: two.status(job) == "done")
     assert not early and two.replies == {"run": 200}
     assert order == ["run", "theirs"] and not inference_routes._direct_sequences
+
+
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_a_job_that_no_worker_will_finish_does_not_hold_a_run(gated, monkeypatch, status):
+    from core.inference.image_queue import ImageJob
+
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    _gate(gates, "run").set()
+    queue = inference_routes._get_image_queue()
+    client.portal.call(lambda: queue.direct_started(inference_routes.current_account_id()))
+    queue._turns._turn["second"] = -1
+    left = ImageJob(id = "left", account_id = "second", account = None, request = None, status = status)
+    queue._jobs.append(left)
+    sending = two.runs(["run"])
+    sending.join(5)
+    stuck = sending.is_alive()
+    queue._jobs.clear()
+    sending.join(5)
+    assert not stuck and two.replies == {"run": 200}

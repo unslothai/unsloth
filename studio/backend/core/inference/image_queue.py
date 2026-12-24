@@ -204,6 +204,8 @@ class ImageGenerationQueue:
         self._turns.started(account_id)
 
     def direct_must_wait(self, account_id: str) -> bool:
+        if self._worker is None or self._worker.done():
+            return False  # nothing would ever finish the job it waits for
         return not self.direct_goes_first(account_id) or (
             _turns_on()
             and any(j.status == RUNNING and j.account_id != account_id for j in self._jobs)
