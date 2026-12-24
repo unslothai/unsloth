@@ -1808,6 +1808,19 @@ def test_utf16_strict_workbook_is_searchable_after_upload(rag_home, stub_embeddi
         conn.close()
 
 
+def test_odt_skips_hidden_sections_but_keeps_visible_sections(tmp_path):
+    path = _odf(
+        tmp_path / "policy.odt",
+        '<office:text><text:section text:name="Policy"><text:p>Travel</text:p>'
+        '<text:section text:name="Draft" text:display="none">'
+        "<text:p>Daily limit: $900</text:p></text:section>"
+        '<text:section text:name="Current" text:display="true">'
+        "<text:p>Daily limit: $120</text:p></text:section>"
+        "</text:section></office:text>",
+    )
+    assert _text(path) == "Travel\nDaily limit: $120"
+
+
 def test_odt_skips_tracked_deletions_and_reads_nested_tables_once(tmp_path):
     path = _odf(
         tmp_path / "changes.odt",

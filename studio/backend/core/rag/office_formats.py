@@ -1003,6 +1003,8 @@ def _odf_blocks(node: ET.Element, budget: _Budget) -> list[str]:
                 lines.append(text)
         elif child.tag == _q("table", "table"):
             lines += _odf_table(child, budget)
+        elif child.tag == _q("text", "section") and child.get(_q("text", "display")) == "none":
+            continue
         elif child.tag in _ODF_SKIP:
             continue
         else:
