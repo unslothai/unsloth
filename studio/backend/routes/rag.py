@@ -1271,7 +1271,7 @@ def _unread_pages_warning(filename: str, unread: list[int]) -> str:
     )
 
 
-# Not gated on sqlite-vec: the composer inlines the text of files its browser readers cannot open.
+# Not gated on sqlite-vec: the composer inlines the text of files it does not read in the browser.
 @router.post("/extract-text")
 def extract_text(
     file: UploadFile = File(...),
@@ -1281,6 +1281,8 @@ def extract_text(
     boxes: Annotated[bool, Form()] = False,
     # Chat asks about pages by number; Translate must not get headings the document never had.
     page_numbers: Annotated[bool, Form()] = False,
+    # A reviewer's comments are part of the document in chat, not of its translation.
+    comments: Annotated[bool, Form()] = False,
     subject: str = Depends(get_current_subject),
 ) -> dict:
     from core.rag import parsers
@@ -1311,6 +1313,8 @@ def extract_text(
         return result
     try:
         pages = parsers.parse(stored_path)
+        if comments:
+            pages += parsers.word_comments(stored_path)
         scanned_text, unread, kept = _scanned_page_text(stored_path, pages, max_chars)
     except ImportError as exc:
         raise HTTPException(status_code = 503, detail = f"{filename} could not be read: {exc}") from exc

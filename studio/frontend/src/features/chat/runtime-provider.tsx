@@ -98,7 +98,6 @@ import {
   extractOfficeAttachmentText,
   extractPdfAttachmentText,
   getDocumentAttachmentSizeError,
-  getDocxAttachmentError,
   getPdfAttachmentTextError,
 } from "./attachment-content";
 import {
@@ -863,12 +862,10 @@ class DocxAttachmentAdapter extends ReadDocumentAdapter {
   protected label = () => "DOCX";
 
   protected async read(file: File): Promise<string> {
-    const refusal = await getDocxAttachmentError(file);
-    if (refusal) throw new Error(await officeFileError(file, refusal));
     try {
       return await extractDocxAttachmentText(file);
-    } catch {
-      throw new Error(await officeFileError(file, `DOCX file could not be read: ${file.name}`));
+    } catch (cause) {
+      throw new Error(await officeFileError(file, (cause as Error).message));
     }
   }
 }
@@ -3348,7 +3345,7 @@ function useStudioRuntimeAdapters(
           text,
           new HtmlAttachmentAdapter(),
           largeFallback(new PDFAttachmentAdapter()),
-          largeFallback(new DocxAttachmentAdapter()),
+          new DocxAttachmentAdapter(),
           largeFallback(new OfficeAttachmentAdapter()),
           largeFallback(new OpenDocumentAttachmentAdapter()),
           new RtfAttachmentAdapter(),

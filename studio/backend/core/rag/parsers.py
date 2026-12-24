@@ -9,13 +9,16 @@ from __future__ import annotations
 import codecs
 import contextlib
 import functools
+import io
 import logging
 import os
+import posixpath
 import re
 import secrets
 import struct
 import sys
 import threading
+import zipfile
 from bisect import bisect_right
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -1357,12 +1360,12 @@ def render_pdf_pages(
 
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-_MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 _DOCX_MATH = frozenset((_M + "oMathPara", _M + "oMath"))
 # Runs not shown as body text; text boxes are read as blocks of their own.
 _DOCX_SKIP_RUNS_UNDER = frozenset(
-    (_W + "del", _W + "moveFrom", _W + "rt", _W + "txbxContent", _MC_FALLBACK)
+    (_W + "del", _W + "moveFrom", _W + "rt", _W + "txbxContent", _MC + "Fallback")
 )
 _DOCX_SKIP_RUNS_OR_MATH = _DOCX_SKIP_RUNS_UNDER | _DOCX_MATH
 _DOCX_MATH_ROWS = {
@@ -1371,7 +1374,7 @@ _DOCX_MATH_ROWS = {
     "m": ("mr", " \\\\ "),
     "mr": ("e", " & "),
 }
-# Symbol-font characters from 0x20, as mammoth (the + attachment reader) maps them.
+# Symbol-font characters from 0x20, as mammoth maps them.
 _DOCX_SYMBOL_FONTS = {
     "symbol": (
         " !∀#∃%&∍()*+,−./0123456789:;<=>?"
@@ -1479,7 +1482,6 @@ def _docx_blocks(element, parent):
 
 
 def _docx_math_text(element) -> str:
-    # Mirrored by docxMathText in the frontend's attachment-content.ts.
     tag = element.tag
     if tag in _DOCX_SKIP_RUNS_UNDER or _docx_placeholder(element):
         return ""
@@ -1579,8 +1581,10 @@ def _docx_run_text(run) -> str:
     if parts is None:
         from lxml import etree
         parts = _docx_xpath.run_parts = etree.XPath(
-            "w:br | w:cr | w:noBreakHyphen | w:ptab | w:t | w:tab | w:fldChar | w:sym | w:rPr/w:vanish",
-            namespaces = {"w": _W[1:-1]},
+            "w:br | w:cr | w:noBreakHyphen | w:ptab | w:t | w:tab | w:fldChar | w:sym | w:rPr/w:vanish"
+            # An emoji: Word keeps its text only in the copy for older versions.
+            " | mc:AlternateContent/mc:Fallback/w:t",
+            namespaces = {"w": _W[1:-1], "mc": _MC[1:-1]},
         )
     text = []
     for part in parts(run):
@@ -1591,6 +1595,9 @@ def _docx_run_text(run) -> str:
             text.append(_docx_checkbox(part))
         elif part.tag == _W + "sym":
             text.append(_docx_symbol(part))
+        elif part.tag == _W + "br":
+            # str() drops page and column breaks, joining the words around them.
+            text.append("\n")
         else:
             text.append(str(part))
     return "".join(text)
@@ -1659,22 +1666,26 @@ def _docx_int(value) -> int:
         return 0
 
 
+def _docx_related(document, reltype):
+    """Root element of the part the document links to as *reltype*, or None."""
+    from docx.oxml import parse_xml
+
+    part = next(
+        (
+            r.target_part
+            for r in document.part.rels.values()
+            if r.reltype == reltype and not r.is_external
+        ),
+        None,
+    )
+    if part is None:
+        return None
+    return part.element if hasattr(part, "element") else parse_xml(part.blob)
+
+
 def _docx_number_lists(document) -> None:
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
-    from docx.oxml import OxmlElement, parse_xml
-
-    def related(reltype):
-        part = next(
-            (
-                r.target_part
-                for r in document.part.rels.values()
-                if r.reltype == reltype and not r.is_external
-            ),
-            None,
-        )
-        if part is None:
-            return None
-        return part.element if hasattr(part, "element") else parse_xml(part.blob)
+    from docx.oxml import OxmlElement
 
     def val(node, name):
         child = None if node is None else node.find(_W + name)
@@ -1686,10 +1697,10 @@ def _docx_number_lists(document) -> None:
             by_level.setdefault(node.get(_W + "ilvl"), node)
         return by_level
 
-    numbering = related(RT.NUMBERING)
+    numbering = _docx_related(document, RT.NUMBERING)
     if numbering is None:
         return
-    styles = related(RT.STYLES)
+    styles = _docx_related(document, RT.STYLES)
     style_by_id = {
         style.get(_W + "styleId"): style
         for style in (() if styles is None else styles.iterchildren(_W + "style"))
@@ -1938,12 +1949,82 @@ def _docx_table_rows(table) -> list[str]:
     return rows
 
 
+def _docx_flat_text(element, document) -> str:
+    """A note or comment on one line."""
+    from docx.table import Table
+
+    texts: list[str] = []
+    for block in _docx_blocks(element, document):
+        if isinstance(block, Table):
+            texts.extend(_docx_table_rows(block))
+        else:
+            texts.append(" ".join(_docx_paragraph_text(block).split()))
+    return " ".join(t for t in texts if t)
+
+
 _WORD_EXTS = frozenset((".docx", ".docm", ".dotx", ".dotm"))
 _WORD_MAIN_TYPES = (
     "application/vnd.ms-word.document.macroEnabled.main+xml",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
     "application/vnd.ms-word.template.macroEnabledTemplate.main+xml",
 )
+# What the reader follows; the package's other parts never reach the text.
+_WORD_LINKS = frozenset(
+    ("officeDocument", "styles", "numbering", "footnotes", "endnotes", "comments")
+)
+_STRICT_WORD_NS = re.compile(
+    rb"""(=\s*["'])http://purl\.oclc\.org/ooxml/(wordprocessingml|officeDocument)/(main|math|relationships)\b"""
+)
+
+
+def _readable_word_copy(path: str) -> io.BytesIO:
+    """The parts the reader follows, repacked for python-docx: it refuses ISO Strict files, and any file
+    with a link to a part that is missing, damaged or without a content type."""
+    from docx.opc.oxml import parse_xml
+    from lxml import etree
+
+    from .office_formats import _Archive
+
+    copy = io.BytesIO()
+    pending = ["[Content_Types].xml", "_rels/.rels"]
+    seen = set(pending)
+    with _Archive(path) as source, zipfile.ZipFile(copy, "w") as target:
+        while pending:
+            name = pending.pop()
+            data = _STRICT_WORD_NS.sub(
+                rb"\1http://schemas.openxmlformats.org/\2/2006/\3", source.read(name)
+            )
+            if name == "[Content_Types].xml":
+                root = parse_xml(data)
+                default = root.makeelement(
+                    root.tag.replace("}Types", "}Default"),
+                    {"Extension": "xml", "ContentType": "application/xml"},
+                )
+                root.insert(0, default)  # first, so the file's own default wins
+                data = etree.tostring(root)
+            elif name.endswith(".rels"):
+                root = parse_xml(data)
+                folder = posixpath.dirname(posixpath.dirname(f"/{name}"))
+                for link in root.findall("{*}Relationship"):
+                    part = posixpath.normpath(posixpath.join(folder, link.get("Target", "")))[1:]
+                    if (
+                        link.get("Type", "").rpartition("/")[2] not in _WORD_LINKS
+                        or not part.endswith(".xml")
+                        or not source.has(part)
+                    ):
+                        root.remove(link)
+                        continue
+                    links = posixpath.join(
+                        posixpath.dirname(part), "_rels", f"{posixpath.basename(part)}.rels"
+                    )
+                    for found in (part, links):
+                        if found not in seen and source.has(found):
+                            seen.add(found)
+                            pending.append(found)
+                data = etree.tostring(root)
+            target.writestr(name, data)
+    copy.seek(0)
+    return copy
 
 
 def _open_word(path: str):
@@ -1956,7 +2037,10 @@ def _open_word(path: str):
 
     for content_type in _WORD_MAIN_TYPES:
         PartFactory.part_type_for.setdefault(content_type, DocumentPart)
-    part = Package.open(path).main_document_part
+    try:
+        part = Package.open(path).main_document_part
+    except Exception:
+        part = Package.open(_readable_word_copy(path)).main_document_part
     if part.content_type not in (CT.WML_DOCUMENT_MAIN, *_WORD_MAIN_TYPES):
         raise ValueError(
             f"file '{os.path.basename(path)}' is not a Word file, content type is '{part.content_type}'"
@@ -1985,6 +2069,51 @@ def _docx(path: str) -> list[Page]:
         elif isinstance(block, Table):
             lines.extend(_docx_table_rows(block))
     return [_page(label_notes("\n".join(lines)), None)]
+
+
+_MAX_COMMENTED_CHARS = 200
+
+
+def word_comments(path: str) -> list[Page]:
+    """Reviewers' comments in a Word file, each with its author and the words it is on. Not part of
+    parse(): an index or a translation holds only the document's own text."""
+    if os.path.splitext(path)[1].lower() not in _WORD_EXTS:
+        return []
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+
+    document = _open_word(path)
+    comments = _docx_related(document, RT.COMMENTS)
+    if comments is None:
+        return []
+    body = document.element.body
+    hidden = _DOCX_SKIP_RUNS_UNDER - {_W + "txbxContent"}
+    start, end = _W + "commentRangeStart", _W + "commentRangeEnd"
+    quotes: dict[str, str] = {}
+    active: set[str] = set()
+    for node in body.iter(start, end, _W + "p", _W + "r", _M + "t"):
+        if node.tag == start:
+            active.add(node.get(_W + "id"))
+        elif node.tag == end:
+            active.discard(node.get(_W + "id"))
+        elif active and not _docx_inside(node, body, hidden):
+            text = " " if node.tag == _W + "p" else _docx_math_text(node)
+            for comment_id in tuple(active):
+                quotes[comment_id] = quotes.get(comment_id, "") + text
+                if len(quotes[comment_id]) > _MAX_COMMENTED_CHARS:
+                    active.discard(comment_id)
+    lines = []
+    for comment in comments.iterchildren(_W + "comment"):
+        text = _docx_flat_text(comment, document)
+        if not text:
+            continue
+        author = (comment.get(_W + "author") or "").strip()
+        quote = " ".join(quotes.get(comment.get(_W + "id"), "").split())
+        if len(quote) > _MAX_COMMENTED_CHARS:
+            quote = f"{quote[:_MAX_COMMENTED_CHARS]}…"
+        by = f" by {author}" if author else ""
+        on = f' on "{quote}"' if quote else ""
+        lines.append(f"[Comment{by}{on}: {text}]")
+    return [_page("\n".join(["Comments", *lines]), None)] if lines else []
 
 
 def _roman(n: int) -> str:
@@ -2025,35 +2154,21 @@ def _list_number(n: int, fmt: str | None) -> str:
 def _docx_mark_notes(document):
     """Sentinels after body note references; the returned function labels the surviving ones (1, 2 / i, ii) and appends the notes."""
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
-    from docx.oxml import OxmlElement, parse_xml
-    from docx.table import Table
+    from docx.oxml import OxmlElement
 
     kinds = []
     for kind, reltype, label in (
         ("footnote", RT.FOOTNOTES, str),
         ("endnote", RT.ENDNOTES, _roman),
     ):
-        part = next(
-            (
-                r.target_part
-                for r in document.part.rels.values()
-                if r.reltype == reltype and not r.is_external
-            ),
-            None,
-        )
-        if part is None:
+        notes = _docx_related(document, reltype)
+        if notes is None:
             continue
         bodies: dict[str, str] = {}
-        for note in parse_xml(part.blob).iterchildren(_W + kind):
+        for note in notes.iterchildren(_W + kind):
             if note.get(_W + "type", "normal") != "normal":
                 continue
-            texts = []
-            for block in _docx_blocks(note, document):
-                if isinstance(block, Table):
-                    texts.extend(_docx_table_rows(block))
-                else:
-                    texts.append(" ".join(_docx_paragraph_text(block).split()))
-            bodies[note.get(_W + "id")] = " ".join(t for t in texts if t)
+            bodies[note.get(_W + "id")] = _docx_flat_text(note, document)
         if bodies:
             kinds.append((kind, label, bodies))
     if not kinds:

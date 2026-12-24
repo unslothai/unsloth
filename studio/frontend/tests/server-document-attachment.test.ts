@@ -35,7 +35,7 @@ test("the composer takes every document type chat with files parses", () => {
     [...split(SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS)].sort(),
     expected.sort(),
   );
-  // The base RAG types all have browser readers already (.pdf, .docx, .html, text).
+  // The base RAG types all have adapters of their own (.pdf, .docx, .html, text).
   for (const ext of split(RAG_UPLOAD_ACCEPT)) {
     assert.equal(isServerDocumentAttachmentName(`a${ext}`), false, ext);
   }
@@ -93,9 +93,11 @@ test("server documents are routed ahead of text and tool-only adapters", () => {
   // Ahead of text, which also lists .dot/.pot, so a binary template is sniffed before text refuses it.
   assert.ok(order("new OfficeTemplateAdapter(text, server)") < order("          text,"));
   assert.ok(order("          server,") < order("new ToolOnlyAttachmentAdapter(detached)"));
-  for (const adapter of ["PDF", "Docx", "Office", "OpenDocument"]) {
+  for (const adapter of ["PDF", "Office", "OpenDocument"]) {
     assert.ok(order(`largeFallback(new ${adapter}AttachmentAdapter())`) > 0);
   }
+  // Reads every size on the server, so it needs no fallback.
+  assert.ok(order("          new DocxAttachmentAdapter(),") > 0);
 });
 
 test("Desktop reads the same server-document types the composer does", () => {
@@ -118,7 +120,7 @@ test("an extraction started by one account never settles in another's composer",
   );
   assert.match(reader, /const epoch = getAuthSessionEpoch\(\);/);
   // Retries refuse a changed account, and the answer is checked again before its text is used.
-  assert.match(reader, /await extractDocumentText\(file, sameAccount, undefined, false, true\);\s*sameAccount\(\);/);
+  assert.match(reader, /await extractDocumentText\(file, sameAccount, undefined, false, true, true\);\s*sameAccount\(\);/);
   const api = readFileSync(new URL("../src/features/rag/api/rag-api.ts", import.meta.url), "utf8");
   assert.match(api, /\{ method: "POST", body: form \},\s*\{ beforeRetry \},/);
 });
