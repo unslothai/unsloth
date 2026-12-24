@@ -315,9 +315,7 @@ def test_a_picture_leaves_ram_to_the_system(
     monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, *a: seen.append(f))
     if off:
         monkeypatch.setenv(rocm_card_room.ROOM_ENV, "0")
-    with rocm_card_room.shared_ram_room(
-        types.SimpleNamespace(offload_policy = policy, device = "cuda")
-    ):
+    with rocm_card_room.render_room(types.SimpleNamespace(offload_policy = policy, device = "cuda")):
         pass
     assert seen == limits
 

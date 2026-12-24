@@ -251,7 +251,8 @@ def render_room(
     a pass inside a picture (Hires fix, Detailer). ``clip``: wait until the driver has an emptied cache back."""
     index = _state_card(state)
     if index is None:
-        yield
+        with shared_ram_room(state):
+            yield
         return
     done = _done(state)
     names = tuple(str(entry[0]) for entry in loras or ())
