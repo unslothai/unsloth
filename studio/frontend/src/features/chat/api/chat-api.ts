@@ -418,7 +418,19 @@ export async function getInferenceStatus(
 
 export async function getApiMonitor(): Promise<ApiMonitorResponse> {
   const response = await authFetch("/api/inference/monitor");
-  return parseJsonOrThrow<ApiMonitorResponse>(response);
+  // A 2xx response can still have a truncated body. Reject it here so pollers
+  // keep their last good snapshot instead of merging invalid data during render.
+  const snapshot = await parseJsonOrThrow<ApiMonitorResponse | null>(response);
+  if (
+    !snapshot ||
+    !Array.isArray(snapshot.entries) ||
+    snapshot.entries.some(
+      (entry) => typeof entry?.id !== "string" || typeof entry.endpoint !== "string",
+    )
+  ) {
+    throw new Error("Invalid API monitor response");
+  }
+  return snapshot;
 }
 
 export async function getApiMonitorEntry(

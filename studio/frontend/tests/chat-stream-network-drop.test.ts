@@ -18,7 +18,7 @@ const fetched: {
 
 type ChatApi = typeof import("../src/features/chat/api/chat-api.ts");
 
-const { completeChat, streamChatCompletions, StreamInterruptedError: Interrupted } =
+const { completeChat, getApiMonitor, streamChatCompletions, StreamInterruptedError: Interrupted } =
   loadWithStubs<ChatApi>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
     "./skill-load-event": { skillLoadCardEvent },
     "./thread-read-cache.ts": loadWithStubs(
@@ -291,4 +291,19 @@ test("an unmount that detaches, or a non-resumable stream, sends no stream id or
   assert.deepEqual(deletes, []);
   assert.equal(await readOneThenStop({}), undefined);
   assert.deepEqual(deletes, []);
+});
+
+test("a broken monitor poll rejects before the overlay merges it, then polling recovers", async () => {
+  const valid = { status: "ready", active_requests: 0, entries: [{ id: "a", endpoint: "/v1/chat" }] };
+  nextResponse = () => Response.json(valid);
+  assert.deepEqual(await getApiMonitor(), valid);
+
+  for (const body of ["", "null", '{"entries":[', "{}", '{"entries":null}', '{"entries":[null]}']) {
+    nextResponse = () => new Response(body);
+    await assert.rejects(getApiMonitor(), /Invalid API monitor response/);
+  }
+
+  const empty = { ...valid, entries: [] };
+  nextResponse = () => Response.json(empty);
+  assert.deepEqual(await getApiMonitor(), empty);
 });
