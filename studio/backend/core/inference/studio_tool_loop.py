@@ -1592,7 +1592,11 @@ async def _stream_with_studio_tools(
     tool_choice = run.tool_choice if run.tool_choice is not None else "auto"
     allowed_tool_names = _tool_names(tools)
     tool_call_timeout = policy.timeout
-    from state.tool_hooks import asking_rule as asking_tool_rule, denial as tool_hook_denial
+    from state.tool_hooks import (
+        asking_rule as asking_tool_rule,
+        denial as tool_hook_denial,
+        holds_autoinject,
+    )
     from state.tool_policy import (
         account_tool_stream,
         needs_tool_confirmation,
@@ -1654,8 +1658,12 @@ async def _stream_with_studio_tools(
     )
     transport_sanitizes = bool(getattr(transport, "sanitizes_provider_frames", False))
 
-    skip_autoinject = run.continue_final_message or (
-        confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
+    skip_autoinject = (
+        run.continue_final_message
+        or (
+            confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
+        )
+        or holds_autoinject(run.model, session_id, thread_id)
     )
     autoinject = (
         None

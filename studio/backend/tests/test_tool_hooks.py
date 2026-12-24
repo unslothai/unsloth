@@ -69,6 +69,10 @@ class TestNormalize:
         with pytest.raises(ValueError, match = "Rule 2: pattern"):
             hooks.normalize_rules([{"tool": "*"}, {"tool": "*", "pattern": "("}])
 
+    def test_a_pattern_keeps_its_whitespace(self):
+        [rule, blank] = hooks.normalize_rules([{"pattern": "^ls "}, {"pattern": "  "}])
+        assert rule["pattern"] == "^ls " and blank["pattern"] == ""
+
     def test_a_scoped_rule_needs_its_value(self):
         with pytest.raises(ValueError, match = "scope value is required"):
             hooks.normalize_rules([{"scope": "model"}])
@@ -432,6 +436,26 @@ class TestToolLoop:
         [end] = [e for e in events if e["type"] == "tool_end"]
         assert end["provenance"]["approval_outcome"] == "blocked"
 
+    @pytest.mark.parametrize(
+        "rule, searched",
+        [
+            ({"action": "ask", "pattern": "x"}, False),
+            ({"action": "deny"}, False),
+            ({"action": "allow"}, True),
+            ({"action": "deny", "scope": "model", "scope_value": "*gemma*"}, True),
+        ],
+    )
+    def test_a_held_document_search_is_not_run_automatically(
+        self, rules, owner, monkeypatch, rule, searched
+    ):
+        import core.inference.tools as tools
+
+        ran = []
+        monkeypatch.setattr(tools, "build_rag_autoinject", lambda *a, **k: ran.append(a))
+        rules([{"tool": "search_knowledge_base", **rule}])
+        _run_loop(monkeypatch, confirm = True, bypass = True)
+        assert bool(ran) is searched
+
     def test_a_model_scoped_rule_follows_the_loaded_model(self, rules, owner, monkeypatch):
         rules([{"tool": "terminal", "action": "deny", "scope": "model", "scope_value": "*gemma*"}])
         _, ran, _ = _run_loop(monkeypatch, confirm = True, bypass = True)
@@ -447,6 +471,22 @@ def test_execute_tool_refuses_a_denied_call(rules, owner):
     rules([{"tool": "terminal", "action": "deny", "name": "no shell"}])
     result = execute_tool("terminal", {"command": "echo should-not-run"}, session_id = "s")
     assert result == "Error: " + hooks.DENIED_MESSAGE.format(name = "no shell")
+
+
+@pytest.mark.parametrize(
+    "inference, expected",
+    [
+        (
+            {"model": "external::p::gpt-5", "externalModel": "gpt-5", "providerType": "openai"},
+            "gpt-5",
+        ),
+        ({"model": "Qwen4-35B"}, "Qwen4-35B"),
+        ({}, "fallback"),
+    ],
+)
+def test_a_research_run_is_scoped_to_the_model_that_answers_it(inference, expected):
+    from core.research_runs import _run_model
+    assert _run_model({"config": {"inferenceRequest": inference, "model": "fallback"}}) == expected
 
 
 @pytest.mark.parametrize(

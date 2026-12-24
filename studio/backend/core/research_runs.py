@@ -454,6 +454,14 @@ def _run_inference_request(run: dict) -> dict[str, Any]:
     return (run.get("config") or {}).get("inferenceRequest") or {}
 
 
+def _run_model(run: dict) -> str | None:
+    """The model that answers the run, by the id chat's tool rules match on."""
+    inference = _run_inference_request(run)
+    if _external_provider_run(inference):
+        return inference.get("externalModel")
+    return inference.get("model") or run["config"].get("model")
+
+
 def _uses_local_marco(run: dict) -> bool:
     inference = _run_inference_request(run)
     return not _external_provider_run(inference) and is_marco_deepresearch(
@@ -2383,10 +2391,8 @@ class ResearchSupervisor:
                 await self._plan(run)
             else:
                 session_id, _servers = await asyncio.to_thread(mcp_thread_scope, run["threadId"])
-                config = run["config"]
                 with cardless_run(
-                    model = (config.get("inferenceRequest") or {}).get("model")
-                    or config.get("model"),
+                    model = _run_model(run),
                     session_id = session_id,
                     thread_id = run["threadId"],
                 ):

@@ -693,7 +693,11 @@ def run_safetensors_tool_loop(
         runs_without_os_sandbox,
         tool_call_may_prompt,
     )
-    from state.tool_hooks import asking_rule as asking_tool_rule, denial as tool_hook_denial
+    from state.tool_hooks import (
+        asking_rule as asking_tool_rule,
+        denial as tool_hook_denial,
+        holds_autoinject,
+    )
 
     permission_mode, bypass_permissions = normalize_tool_permissions(
         permission_mode, bypass_permissions
@@ -723,7 +727,8 @@ def run_safetensors_tool_loop(
 
     # Resumed turn keeps partial trailing (autoinject would move the boundary); off/auto never prompt, so keep first-pass RAG despite a stale confirm flag.
     _skip_autoinject = (
-        confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
+        (confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off"))
+        or holds_autoinject(model, session_id, thread_id)
     ) or bool(continue_final_message and trailing_assistant_resume_kind(conversation) is not None)
     _auto = None if _skip_autoinject else build_rag_autoinject(conversation, rag_scope)
     if _auto:

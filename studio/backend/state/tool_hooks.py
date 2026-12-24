@@ -115,12 +115,14 @@ def _text(
     number: int,
     *,
     required: bool = False,
+    strip: bool = True,
 ) -> str:
     if value is None:
         value = ""
     if not isinstance(value, str):
         raise ValueError(f"Rule {number}: {label} must be text.")
-    value = value.strip()
+    if strip:
+        value = value.strip()
     if len(value) > MAX_TEXT:
         raise ValueError(f"Rule {number}: {label} is longer than {MAX_TEXT} characters.")
     if required and not value:
@@ -156,7 +158,9 @@ def normalize_rules(value: Any) -> list[dict[str, Any]]:
             rule_id = uuid.uuid4().hex[:12]
         seen.add(rule_id)
         tool = _text(item.get("tool"), "tool", number) or "*"
-        pattern = _text(item.get("pattern"), "pattern", number)
+        pattern = _text(item.get("pattern"), "pattern", number, strip = False)
+        if not pattern.strip():
+            pattern = ""
         if pattern:
             try:
                 _compile_pattern(pattern)
@@ -454,6 +458,21 @@ def may_gate(name: str) -> bool:
     rules = _active_rules()
     return rules is None or any(
         rule.action != "allow" and _tool_matches(rule, name) for rule in rules
+    )
+
+
+def holds_autoinject(
+    model: Optional[str], session_id: Optional[str], thread_id: Optional[str]
+) -> bool:
+    """Whether an ask or deny rule could cover this chat's automatic document search, which no card precedes.
+
+    Patterns are ignored: there is no model-written query yet, and the model can still call the tool."""
+    rules = _active_rules()
+    return rules is None or any(
+        rule.action != "allow"
+        and _tool_matches(rule, "search_knowledge_base")
+        and _scope_matches(rule, model, session_id, thread_id)
+        for rule in rules
     )
 
 
