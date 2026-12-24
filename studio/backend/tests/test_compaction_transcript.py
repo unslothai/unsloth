@@ -143,6 +143,28 @@ def test_recovery_follows_progress_but_stops_a_cycle(monkeypatch):
     assert cut_thought.mark(THREAD, "step 2")
 
 
+def test_automatic_recall_is_not_copied_into_the_transcript(sandbox):
+    copy = "Use the 2024 dataset for every chart."
+    recall = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "conv_recall_1",
+                    "function": {"name": "search_conversation", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "conv_recall_1", "content": copy},
+    ]
+
+    compaction_transcript.write(THREAD, [*_branch(), *recall, *recall])
+
+    text = (sandbox / f"transcript-{THREAD}.md").read_text()
+    assert text.count(copy) == 1 and "search_conversation" not in text
+
+
 def test_tool_calls_and_their_results_are_in_the_transcript(sandbox):
     branch = _branch() + [
         {
