@@ -1181,7 +1181,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
         caps.check(_q(cp = 4, cp_backend = "ulysses", router_aux_loss = True, memory = "gc", **moe_q))
     with pytest.raises(
-        NotImplementedError, match = r"^Unsloth: MoE x pp / cp: .*router_aux_loss_coef = 0.0"
+        NotImplementedError, match = r"^Unsloth: MoE x pp / cp: .*run it without context parallel"
     ):
         caps.check(
             _q(cp = 2, cp_backend = "ulysses", router_aux_loss = True, **{**moe_q, "family": "phimoe"})

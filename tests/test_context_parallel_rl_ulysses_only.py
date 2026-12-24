@@ -16,7 +16,6 @@ from unsloth.models.llama import LlamaAttention_fast_forward
 
 transformers = pytest.importorskip("transformers")
 
-RL_REFUSAL = "DPO / GRPO context parallelism supports Unsloth's Llama-style"
 RL_HYBRID_REFUSAL = "DPO / GRPO context parallelism does not support linear attention hybrids"
 
 
@@ -92,16 +91,14 @@ def _minimax_m2():
 
 
 @pytest.mark.skipif(not hasattr(transformers, "MiniMaxM2Config"), reason = "no MiniMax-M2")
-def test_rl_refuses_real_minimax_m2_and_sft_accepts_it():
+def test_rl_and_sft_accept_real_minimax_m2():
     model = _minimax_m2()
     assert not cp._stateful_mixers(model)
     # main's generic route: every attention layer goes through ALL_ATTENTION_FUNCTIONS.
     assert cp._generic_hf_attention(model)
     _sft(model)
-    with pytest.raises(NotImplementedError, match = RL_REFUSAL):
-        _rl(model)
-    with pytest.raises(NotImplementedError, match = RL_REFUSAL):
-        cp._check_cp_trainer(_trainer(), 2, "ulysses", [_llama_style(), model])
+    _rl(model)
+    cp._check_cp_trainer(_trainer(), 2, "ulysses", [_llama_style(), model])
 
 
 @pytest.mark.skipif(not hasattr(transformers, "MiniMaxConfig"), reason = "no MiniMax")

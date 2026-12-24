@@ -320,8 +320,7 @@ def test_ulysses_deepseek_route(kind):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_deepseek_model_checks_as_main_does(kind):
-    # SFT accepts every DeepSeek generation under Ulysses; DPO / GRPO refuse it like any generic Hugging Face
-    # attention model; ring and the router auxiliary loss stay refused.
+    # SFT accepts every DeepSeek generation under Ulysses; DPO / GRPO, ring and the router auxiliary loss stay refused.
     model = _model(kind)
     if any(isinstance(getattr(m, "experts", None), torch.nn.ModuleList) for m in model.modules()):
         # transformers 4.x: per-expert modules stall DDP's reduction under CP (find_unused_parameters off).
@@ -329,8 +328,20 @@ def test_deepseek_model_checks_as_main_does(kind):
             cp._check_cp_model(model, 2, "ulysses", allow_hybrids = True)
         return
     cp._check_cp_model(model, 2, "ulysses", allow_hybrids = True)
-    with pytest.raises(NotImplementedError, match = "verified for SFTTrainer"):
-        cp._check_cp_model(model, 2, "ulysses", allow_hybrids = False)
+    # DPO / GRPO: the exchange fits, the support table refuses it until a test of this family covers it.
+    cp._check_cp_model(model, 2, "ulysses", allow_hybrids = False)
+    from unsloth import parallel_capabilities as caps
+
+    query = caps.Query(
+        trainer = "dpo",
+        family = model.config.model_type,
+        moe = True,
+        cp = 2,
+        cp_backend = "ulysses",
+        torch = (2, 13),
+    )
+    with pytest.raises(NotImplementedError, match = "no numeric parity"):
+        caps.check(query)
     with pytest.raises(NotImplementedError):
         cp._check_cp_model(model, 2, "ring", allow_hybrids = True)
     model.config.output_router_logits = True

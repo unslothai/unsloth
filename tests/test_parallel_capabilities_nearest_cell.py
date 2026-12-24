@@ -75,4 +75,4 @@ def test_a_named_cell_that_needs_a_newer_torch_says_so():
     ]
     assert named and all("(supported: 2.13+)" in part for part in named), message
     message = caps.cell_status(dataclasses.replace(query, cp = 2))[1]
-    assert "two ranks, block' is proven on torch >= 2.13 only" in message, message
+    assert "is proven on torch >= 2.13 only (torch 2.10 < 2.13)" in message, message

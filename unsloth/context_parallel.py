@@ -2211,12 +2211,8 @@ def _check_cp_model(
             f"Unsloth: context parallelism does not support n-gram lookup tables ({table}): their hashes read "
             "the tokens before each position, which a sequence shard boundary would cut off."
         )
-    # DPO / GRPO (allow_hybrids False) use the Llama-style rule; generic hooks are unverified.
     generic = (
-        allow_hybrids
-        and backend == "ulysses"
-        and not _uses_unsloth_attention(model)
-        and _generic_hf_attention(model)
+        backend == "ulysses" and not _uses_unsloth_attention(model) and _generic_hf_attention(model)
     )
     unsupported = _unsupported_attention(model_config, backend, generic = generic)
     if unsupported is not None:
@@ -2242,17 +2238,13 @@ def _check_cp_model(
         raise NotImplementedError(
             f"Unsloth: Ulysses context parallelism does not support {blocker}."
         )
-    if not allow_hybrids and (
-        _uses_unsloth_attention(model)
+    if (
+        not allow_hybrids
+        and _uses_unsloth_attention(model)
         and not _uses_unsloth_attention(model, rl = True)
-        or not _uses_unsloth_attention(model)
-        and _generic_hf_attention(model)
     ):
-        # Fast forwards not declared for RL (Mistral, Granite, Cohere) and generic HF attention: SFTTrainer only.
         raise NotImplementedError(
-            "Unsloth: DPO / GRPO context parallelism supports Unsloth's Llama-style and Qwen3 attention only; "
-            "Unsloth's Mistral / Granite / Cohere attention and generic Ulysses on other Hugging Face attention "
-            "models are verified for SFTTrainer."
+            "Unsloth: this model trains with SFTTrainer under context parallelism, but not yet with DPO or GRPO."
         )
     if not _supports_context_parallel(model, backend):
         raise NotImplementedError(
@@ -2808,6 +2800,15 @@ def _rl_decoder_pre_hook(module, args, kwargs):
     for key in ("prefix_seg_info", "output_attentions"):
         if kwargs.get(key):
             raise NotImplementedError(f"Unsloth: context parallelism does not support {key}.")
+    media = _multimodal_inputs(kwargs)
+    if media:
+        raise NotImplementedError(
+            "Unsloth: DPO / GRPO context parallelism trains on text rows only, not on batches with image / video "
+            f"inputs ({', '.join(media)})."
+        )
+    for name in _MEDIA_ROW_BUFFERS:
+        if kwargs.get(name) is not None:
+            kwargs[name] = None  # no media rows: every token is text
     batch = {
         name: kwargs.get(name)
         for name in ("input_ids", "attention_mask", "position_ids", "packed_seq_lengths")
@@ -2819,6 +2820,9 @@ def _rl_decoder_pre_hook(module, args, kwargs):
         if batch.get(name) is not None:
             # Fresh in the ambient grad / inference mode: a shard view keeps its base's inference flag.
             kwargs[name] = batch[name].clone()
+    if module._unsloth_cp_rl_takes_use_cache:
+        # Without checkpointing GRPO leaves the config's use_cache on, and the decoder would build a cache.
+        kwargs["use_cache"] = False
     # Validated right padding needs no mask under Ulysses since attention drops it anyway; a shard
     # mask differs per peer (only the last holds padding) and recompiles blocks on that rank.
     if "attention_mask" in kwargs:
@@ -3232,21 +3236,30 @@ def _rl_decoder_post_hook(module, args, kwargs, output):
 
 
 def _decoders(model):
-    # The text decoder of each CausalLM (its embed_tokens + layers), under any PEFT / DDP wrapping.
-    found = []
-    for name, module in model.named_modules():
+    # The text decoder of each CausalLM (its embed_tokens + layers), under any PEFT / DDP wrapping. A vision
+    # language model hands that decoder inputs_embeds: there it is the module around it that takes the input_ids.
+    found, modules = [], dict(model.named_modules())
+    for name, module in modules.items():
         if hasattr(module, "embed_tokens") and hasattr(module, "layers"):
-            if not any(name.startswith(prefix + ".") for prefix, _ in found):
-                found.append((name, module))
+            if any(name.startswith(prefix + ".") for prefix, _ in found):
+                continue
+            parent, _, leaf = name.rpartition(".")
+            owner = modules.get(parent)
+            if leaf == "language_model" and owner is not None and not hasattr(owner, "lm_head"):
+                name, module = parent, owner
+            found.append((name, module))
     return [module for _, module in found]
 
 
 def attach_rl_hooks(manager, model) -> None:
+    from .import_fixes import _accepts_keyword
+
     decoders = _decoders(model)
     if not decoders:
         raise NotImplementedError("Unsloth: context parallelism could not find the text decoder.")
     for decoder in decoders:
         decoder._unsloth_cp_rl_manager = manager
+        decoder._unsloth_cp_rl_takes_use_cache = _accepts_keyword(decoder.forward, "use_cache")
         decoder._unsloth_cp_rl_stack = []
         if not getattr(decoder, "_unsloth_cp_rl_hooked", False):
             decoder.register_forward_pre_hook(_rl_decoder_pre_hook, with_kwargs = True)
