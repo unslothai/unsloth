@@ -957,7 +957,9 @@ def _validated_edits(
             changes["oauth_callback_host"] = None
     elif not changes.get("oauth_callback_host", old.get("oauth_callback_host")):
         changes["oauth_callback_host"] = DEFAULT_OAUTH_CALLBACK_HOST
-    if changes.get("url", old["url"]) != old["url"] or changes.get("use_oauth") is False:
+    # All Settings sends use_oauth on every save, a rename too.
+    switched_off = old.get("use_oauth") and changes.get("use_oauth") is False
+    if changes.get("url", old["url"]) != old["url"] or switched_off:
         changes["oauth_scopes_json"] = None
         changes["oauth_resource"] = None
     client_id = changes.get("oauth_client_id", old.get("oauth_client_id"))
@@ -1023,6 +1025,8 @@ async def _apply_server_update(old, payload, via_api_key, no_credential):
     changed = {
         k for k in changes.keys() & TOOL_CACHE_INVALIDATING_FIELDS if changes[k] != old.get(k)
     }
+    if changed & {"url", "headers_json", "use_oauth"}:
+        changes["sign_in_unchecked"] = None
     if changed - {"is_enabled"}:
         mcp_connectors.cancel_server_flows(server_id)
     # Clear persisted OAuth tokens when the URL, the OAuth flag or the client changes
@@ -1213,24 +1217,19 @@ async def refresh_mcp_server_tools(
 
 
 async def _switched_to_sign_in(server: dict, refusal: McpAccessRefused) -> bool:
-    url, headers = server["url"], parse_server_headers(server) or {}
-    if server.get("use_oauth") or any(map(mcp_local_configs.is_credential_header, headers)):
+    # Only a server whose import left this check for later.
+    if not server.get("sign_in_unchecked"):
         return False
-    if mcp_local_configs.url_has_credential(url) or mcp_local_configs.is_token_app(url):
+    if not await offers_sign_in(server["url"], refusal, probe_timeout(server["url"], False)):
         return False
-    if mcp_servers_db.saved_tools(server):
-        return False
-    if not await offers_sign_in(url, refusal, probe_timeout(url, False)):
-        return False
+    # An edit or another check may have settled it meanwhile.
     current = mcp_servers_db.get_server(server["id"])
-    if current is None or any(
-        current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
-    ):
+    if current is None or not current["sign_in_unchecked"]:
         return False
-    # Another check may have reached it while its sign-in was looked up.
-    if mcp_servers_db.saved_tools(current):
-        return False
-    mcp_servers_db.update_server(server["id"], {"use_oauth": True, "oauth_flow": OAUTH_FLOW_WEB})
+    mcp_servers_db.update_server(
+        server["id"],
+        {"use_oauth": True, "oauth_flow": OAUTH_FLOW_WEB, "sign_in_unchecked": None},
+    )
     invalidate_tool_cache(server["id"])
     return True
 
@@ -1339,12 +1338,12 @@ async def _asks_for_sign_in(entry) -> bool:
         return True
     # Nobody has seen the address yet: a value from this computer waits for Refresh or the switch.
     if entry.from_env or not entry.is_enabled:
+        entry.sign_in_unchecked = True
         return False
     timeout = probe_timeout(url, False)
     try:
         headers = _normalize_headers(entry.headers)
         await list_tools_async(url = url, headers = headers, timeout = timeout)
-        entry.answered = True
     except McpAccessRefused as exc:
         return await offers_sign_in(url, exc, timeout)
     except Exception:  # noqa: BLE001
@@ -1448,7 +1447,7 @@ def _import_config(
         if provider:
             url = provider.url
         # A server that turns out to need a sign-in later still asks for these.
-        keeps_options = mcp_local_configs.uses_oauth(entry) and not provider
+        keeps_options = (use_oauth or entry.sign_in_unchecked) and not provider
         credential = _credential(url, headers, use_oauth)
         name = _import_name(entry.display_name, project)
         if _already_saved(seen, name, url, credential, local = web_sign_in, provider = provider):
@@ -1457,7 +1456,11 @@ def _import_config(
             if row is not None:
                 if replace:
                     mcp_servers_db.update_server(
-                        row["id"], {"headers_json": json.dumps(headers) if headers else None}
+                        row["id"],
+                        {
+                            "headers_json": json.dumps(headers) if headers else None,
+                            "sign_in_unchecked": None,
+                        },
                     )
                     invalidate_tool_cache(row["id"])
                     updated.append(entry.display_name)
@@ -1500,12 +1503,10 @@ def _import_config(
             if entry.allowed_tools is not None
             else None,
             oauth_flow = OAUTH_FLOW_WEB if asks_sign_in and use_oauth else None,
+            sign_in_unchecked = entry.sign_in_unchecked,
         )
         seen.append((name, url, None if no_credential else credential))
-        row = mcp_servers_db.get_server(server_id)
-        if entry.answered:
-            save_tools(row, [])
-        created.append(_row_to_response(row))
+        created.append(_row_to_response(mcp_servers_db.get_server(server_id)))
 
     return McpServerImportResult(
         created = created,

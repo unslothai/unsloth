@@ -17,7 +17,12 @@ pytest.importorskip("uvicorn")
 import routes.mcp_servers as routes_mcp
 from core.inference import mcp_client, mcp_connectors
 from core.inference import tools
-from models.mcp_servers import McpServerImportRequest, McpServerTestRequest
+from models.mcp_servers import (
+    McpServerCreate,
+    McpServerImportRequest,
+    McpServerTestRequest,
+    McpServerUpdate,
+)
 from storage import mcp_servers_db as db
 
 GOOD = {"Authorization": "Bearer good-token"}
@@ -393,11 +398,22 @@ def test_a_server_not_contacted_on_import_offers_sign_in_on_refresh(vault, login
     assert (_listed(row.id).use_oauth, _listed(row.id).oauth_flow) == (True, "web")
 
 
-def test_a_server_not_contacted_on_import_keeps_what_its_sign_in_asks_for(vault, monkeypatch):
+def _edit(row, **fields):  # fmt: skip
+    edit = McpServerUpdate(**fields)
+    asyncio.run(routes_mcp.update_mcp_server(row.id, edit, current_subject = "u"))
+
+
+@pytest.mark.parametrize("renamed", [False, True])
+def test_a_server_not_contacted_on_import_keeps_what_its_sign_in_asks_for(
+    vault, monkeypatch, renamed
+):
     vault.accept("good-token", login = "advertised")
     monkeypatch.setattr(routes_mcp, "probe_timeout", lambda *_: 3.0)
     auth = {"scopes": ["read"], "oauth_resource": "https://api.example.com"}
     row = _import({"Off": {"url": vault.url, "disabled": True, "auth": auth}})["Off"]
+    if renamed:
+        # What All Settings sends.
+        _edit(row, display_name = "Vault", headers = {}, use_oauth = False)
     asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u"))
     oauth = mcp_client.oauth_client_kwargs(db.get_server(row.id))
     assert (oauth["oauth_scopes"], oauth["oauth_resource"]) == (["read"], auth["oauth_resource"])
@@ -410,6 +426,34 @@ def test_refresh_keeps_token_auth_where_import_does(vault, headers, login):
     row = _import({"Off": config})["Off"]
     result = asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u"))
     assert not result.ok and not result.sign_in_required
+    assert _listed(row.id).use_oauth is False
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        [{"url": "http://127.0.0.1:9/mcp"}, {"url": None}],
+        [{"headers": {"X-Workspace": "mine"}}],
+        [{"use_oauth": True}, {"use_oauth": False}],
+    ],
+    ids = ["address", "headers", "oauth"],
+)
+def test_an_edited_server_is_not_turned_into_a_sign_in_app(vault, edits):
+    vault.accept("good-token", login = "advertised")
+    row = _import({"Off": {"url": vault.url, "disabled": True}})["Off"]
+    for edit in edits:
+        _edit(row, **{k: vault.url if v is None else v for k, v in edit.items()})
+    result = asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u"))
+    assert result.access_refused and not result.sign_in_required
+    assert _listed(row.id).use_oauth is False
+
+
+def test_a_server_added_by_hand_is_not_turned_into_a_sign_in_app(vault):
+    vault.accept("good-token", login = "advertised")
+    server = McpServerCreate(display_name = "Vault", url = vault.url)
+    row = asyncio.run(routes_mcp.create_mcp_server(server, current_subject = "u"))
+    result = asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u"))
+    assert result.access_refused and not result.sign_in_required
     assert _listed(row.id).use_oauth is False
 
 

@@ -3163,16 +3163,14 @@ def cache_tools(server_id: str, tools: list[dict]) -> None:
 def save_tools(server: dict, tools: Optional[list[dict]]) -> None:
     from storage import mcp_servers_db
 
-    if server.get("builtin_id"):
+    if tools is not None and server.get("sign_in_unchecked"):
+        mcp_servers_db.update_server(server["id"], {"sign_in_unchecked": None})
+    if not is_stdio(server["url"]) or server.get("builtin_id"):
         return
-    remote = not is_stdio(server["url"])
-    if not remote and not getattr(tools, "complete", True):
+    if not getattr(tools, "complete", True):
         return
     saved = (
-        # Only that it worked: a later 401 must not turn it into a sign-in app.
-        "{}"
-        if remote and tools is not None
-        else json.dumps(
+        json.dumps(
             {
                 "tools": list(tools),
                 "resources": getattr(tools, "resources", None),
