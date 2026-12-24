@@ -5974,6 +5974,53 @@ class _UnusedHeadPlan(Exception):
 _UNUSED_HEAD_PLAN = threading.local()
 
 
+class _SharedTablePlan(Exception):
+    """Plan again with the table in RAM; ``today`` stands unless the new plan fits on the GPU and keeps all of it."""
+
+    def __init__(
+        self,
+        today: _one_card.Plan,
+        cache_mib: int,
+        on: bool = True,
+    ):
+        super().__init__(today)
+        self.today = today
+        self.cache_mib = cache_mib
+        self.on = on
+
+    def settle(self, plan: _one_card.Plan, spilled: bool, cache_mib: int) -> None:
+        if self.on and (spilled or cache_mib < self.cache_mib or not plan.keeps(self.today)):
+            raise _SharedTablePlan(self.today, self.cache_mib, on = False)
+
+
+_SHARED_TABLE_PLAN = threading.local()
+
+
+def _plan_again_with_table_in_ram(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _SharedTablePlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while Auto planned the lookup table")
+                            return False
+                        _SHARED_TABLE_PLAN.plan = again
+            finally:
+                _SHARED_TABLE_PLAN.plan = None
+
+    return wrapped
+
+
 def _plan_again_without_unused_head(load: Callable):
     """Whether the head drafts is known only once the placement is, and by then the context was chosen beside it."""
 
@@ -18550,6 +18597,25 @@ def _host_pinned_input_bytes(
         if not _override_places_tensor_on_device("token_embd.weight", extra_args, env):
             total += token_embd
     return total
+
+
+# The 4-bit table (IQ4_NL, 11.5 GB) is plain RAM on Vulkan and on ROCm, which cannot read its 128-value rows; bigger
+# ones may be pinned, taking from the GPU pool.
+_QWEN4_PLAIN_TABLE_MAX_BYTES = 12 * 1000**3
+
+
+def _plain_ram_tables(
+    scan: "Optional[tuple[Optional[str], Mapping[str, int], int]]",
+) -> "Optional[tuple[Optional[str], Mapping[str, int], int]]":
+    if not scan or scan[0] not in _QWEN4_ARCHS:
+        return None
+    architecture, named, experts = scan
+    tables = {
+        name: size
+        for name, size in (named or {}).items()
+        if _is_per_layer_embedding(name) and int(size) <= _QWEN4_PLAIN_TABLE_MAX_BYTES
+    }
+    return architecture, tables, experts
 
 
 def _build_ngram_mod_flags(
@@ -42830,6 +42896,7 @@ class LlamaCppBackend:
     @holds_inference
     @_retry_failed_auto_tensor_split
     @_plan_again_with_inkling_mask
+    @_plan_again_with_table_in_ram
     @_plan_again_without_unused_head
     @_plan_again_on_one_card
     @_plan_again_for_moe_edge
@@ -43099,12 +43166,17 @@ class LlamaCppBackend:
             _spill_edge_asked = None if _spill_edge_plan is None else _spill_edge_plan.asked
             _moe_edge_plan = getattr(_MOE_EDGE_PLAN, "plan", None)
             _unused_head_plan = getattr(_UNUSED_HEAD_PLAN, "plan", None)
+            _shared_table_plan = getattr(_SHARED_TABLE_PLAN, "plan", None)
+            _table_in_ram = _shared_table_plan is not None and _shared_table_plan.on
+            _shared_table_hits = False
+            _slots_floor = max(1, _shared_table_plan.today.slots) if _table_in_ram else 1
             # First pass only: a second pass must not undo a cancel.
             if (
                 _one_card_plan is None
                 and _spill_edge_plan is None
                 and _moe_edge_plan is None
                 and _unused_head_plan is None
+                and _shared_table_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
             ):
                 self._cancel_event.clear()
@@ -46342,12 +46414,39 @@ class LlamaCppBackend:
                             ).intersection(_ids)
                         )
 
+                    def _shared_host_room_bytes(_ids: list) -> int:
+                        rows = [g for g in gpus if g[0] in _ids]
+                        if len(rows) != 1 or rows[0][0] not in _unified_margin_ids:
+                            return 0
+                        _free, _ram, _usable = _gpu_free_usable(rows[0], _vram_frac)
+                        if _ram is None:
+                            return 0
+                        _cache = _prompt_cache_host_bytes(
+                            cache_ram,
+                            extra_args,
+                            supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
+                        )
+                        if _cache is None:  # a typed cache without a limit
+                            return 0
+                        _cache_mib = max(_LLAMA_CACHE_RAM_DEFAULT_MIB, _cache / 1024**2)
+                        _pool = total_by_idx.get(rows[0][0], 0) or _free
+                        _all = min(_ram - _unified_fit_margin_mib(_pool), _ram * _vram_frac)
+                        _room = _all - _usable - _cache_mib - _LLAMA_SERVER_HOST_MIB
+                        return int(max(0.0, _room) * 1024 * 1024)
+
                     def _host_input_bytes_now(
                         weights: int, on: Optional[Iterable[int]] = None
                     ) -> int:
+                        nonlocal _shared_table_hits
                         _ids = [i for i, _f in gpus] if on is None else list(on)
-                        if not _own_vram(_ids):
-                            return 0
+                        _most = max(0, int(weights) - 1)
+                        _shared = not _own_vram(_ids)
+                        if _shared:
+                            if _shared_table_plan is not None and not _table_in_ram:
+                                return 0
+                            _most = min(_most, _shared_host_room_bytes(_ids))
+                            if _most <= 0:
+                                return 0
                         # A streamed table stays on the host whatever -ot says.
                         _inp_extras = (
                             self._strip_device_extra_args(extra_args)
@@ -46385,8 +46484,9 @@ class LlamaCppBackend:
                                 integrated_gpu_ids = _vulkan_igpu_ids,
                             ):
                                 _inp_lazy = "off"
+                            _scan = self._gguf_tensor_scan(model_path)
                             found = _host_pinned_input_bytes(
-                                self._gguf_tensor_scan(model_path),
+                                _plain_ram_tables(_scan) if _shared else _scan,
                                 _inp_extras,
                                 _inp_env,
                                 lazy_mode = _inp_lazy,
@@ -46395,7 +46495,11 @@ class LlamaCppBackend:
                         except Exception as e:  # unread header: charge the whole file
                             logger.debug("Host-pinned input embeddings unpriced: %s", e)
                             return 0
-                        return min(max(0, found), max(0, int(weights) - 1))
+                        found = min(max(0, found), _most)
+                        if _shared and not _table_in_ram:
+                            _shared_table_hits = _shared_table_hits or found > 0
+                            return 0
+                        return found
 
                     _mm_budgeted_gpus = [
                         (_idx, _free) for _idx, _free in gpus if total_by_idx.get(_idx, 0) > 0
@@ -46689,7 +46793,7 @@ class LlamaCppBackend:
                                     return True
                                 if not _mm_slots_reducible:
                                     return False
-                                for _s in range(n_parallel - 1, 0, -1):
+                                for _s in range(n_parallel - 1, _slots_floor - 1, -1):
                                     _keep = 1 - (_MTP_SLOT_CTX_TRIM if _s == 1 else 0)
                                     _c = _mm_max_ctx(proj, True, _s)
                                     if _c > 0 and _c >= ctx_wo * _keep:
@@ -46700,7 +46804,9 @@ class LlamaCppBackend:
                                 drafter = _mm_mtp_on_gpu and (
                                     _mm_df_kind is None or _mm_keeps_drafter(proj)
                                 )
-                                least = 1 if drafter and _mm_slots_reducible else n_parallel
+                                least = (
+                                    _slots_floor if drafter and _mm_slots_reducible else n_parallel
+                                )
                                 return max(
                                     _mm_max_ctx(proj, drafter, s)
                                     for s in range(least, n_parallel + 1)
@@ -47450,7 +47556,7 @@ class LlamaCppBackend:
                                 return 0
                             _budget = _pool_budget_mib(_subset, _probe_frac(True))
                             _ckpts = _subset_ckpts(_subset)
-                            for _s in range(n_parallel - 1, 0, -1):
+                            for _s in range(n_parallel - 1, _slots_floor - 1, -1):
                                 _keep = 1 - (
                                     _MTP_SLOT_CTX_TRIM if _s == 1 and not explicit_ctx else 0
                                 )
@@ -47608,7 +47714,7 @@ class LlamaCppBackend:
                                 and self._mtp_draft_gpu_backend(binary) == "cuda"
                             )
                             _slot_near = []
-                            for _s in range(n_parallel - 1, 0, -1):
+                            for _s in range(n_parallel - 1, _slots_floor - 1, -1):
                                 _keep = 1 - (
                                     _MTP_SLOT_CTX_TRIM if _s == 1 and not explicit_ctx else 0
                                 )
@@ -47657,7 +47763,7 @@ class LlamaCppBackend:
                                 _best = max(
                                     (
                                         (_ctx_with_drafter(_n, _ctx_c, _budget_c, _s, _ckpts_c), _s)
-                                        for _s in range(n_parallel - 1, 0, -1)
+                                        for _s in range(n_parallel - 1, _slots_floor - 1, -1)
                                     ),
                                     default = (0, 0),
                                 )
@@ -55982,6 +56088,13 @@ class LlamaCppBackend:
                         _unused_head_plan.settle(_this_plan, spilled = use_fit)
                     elif _unused_head_bytes and not use_fit:
                         raise _UnusedHeadPlan(_this_plan._replace(drafter = False))
+                    _cache_mib = _LLAMA_CACHE_RAM_DEFAULT_MIB
+                    if _planned_cache_ram is not None:
+                        _cache_mib = min(_cache_mib, int(_planned_cache_ram))
+                    if _shared_table_plan is not None:
+                        _shared_table_plan.settle(_this_plan, use_fit, _cache_mib)
+                    elif _shared_table_hits and gpu_memory_mode != "manual":
+                        raise _SharedTablePlan(_this_plan, _cache_mib)
                     if (
                         self._inkling2_one_slot
                         and n_parallel == 1
