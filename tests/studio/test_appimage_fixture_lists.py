@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The AppImage test's fake backend answers a list wherever the real backend does."""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +42,6 @@ def fake_backend(tmp_path, monkeypatch):
 
 def test_every_list_route_answers_a_list(fake_backend):
     routes = webdriver.backend_list_routes()
-    # The menu in the message box asks for the first two on every page.
     assert {"/api/mcp/servers/", "/api/mcp/servers/connectors", "/api/providers/"} <= set(routes)
     for route in [*routes, "/api/something/else"]:
         with urllib.request.urlopen(fake_backend + route, timeout = 10) as response:

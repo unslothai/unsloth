@@ -151,8 +151,7 @@ def _wait_for_quantization(
 
 
 def backend_list_routes() -> list[str]:
-    """GET routes of the real backend that answer a list; the app crashes on ``{}`` there. Read from the routes, so a
-    screen that asks for a new one needs no change here."""
+    """GET routes of the real backend that answer a list; the app crashes on ``{}`` there."""
     backend = REPO_ROOT / "studio" / "backend"
     main = (backend / "main.py").read_text(encoding = "utf-8")
     # These two answer a list but declare no response_model.
