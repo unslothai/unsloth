@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS chat_workdirs(chat_id TEXT NOT NULL, workdir TEXT NOT
 CREATE TABLE IF NOT EXISTS chat_files(
   chat_id TEXT NOT NULL, session_id TEXT NOT NULL, rel_path TEXT NOT NULL, digest TEXT NOT NULL,
   name TEXT, checkpoint_id INTEGER NOT NULL, PRIMARY KEY(chat_id, session_id, rel_path));
+CREATE INDEX IF NOT EXISTS cf_name ON chat_files(chat_id, session_id, name);
 CREATE TABLE IF NOT EXISTS trimmed_changes(
   workdir TEXT NOT NULL, rel_path TEXT NOT NULL, chat_id TEXT NOT NULL, after_kind TEXT NOT NULL,
   kind TEXT NOT NULL, ambiguous INTEGER NOT NULL, checkpoint_id INTEGER NOT NULL,
@@ -547,6 +548,18 @@ class FileHistory:
                 gone.pop(rel, None)
                 owner[rel] = bool(ambiguous) if (chat, kind) == (chat_id, "tool") else None
         return {rel: unsure for rel, unsure in owner.items() if unsure is not None}
+
+    def last_written(self, chat_id, workdir) -> dict:
+        """rel -> digest of what this chat's own calls last left in it."""
+        with self._lock:
+            return dict(
+                self._db.execute(
+                    "SELECT fv.rel_path, fv.after_blob FROM file_versions fv"
+                    " JOIN checkpoints c ON c.id=fv.checkpoint_id"
+                    " WHERE c.chat_id=? AND c.workdir=? AND c.ambiguous=0 ORDER BY c.id",
+                    (chat_id, os.path.realpath(workdir)),
+                )
+            )
 
     def note_moved(self, chat_id, rows) -> None:
         """(session, path, digest, name) of each file. A name has one path per session: the path it had

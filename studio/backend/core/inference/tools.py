@@ -25226,13 +25226,15 @@ def _install_upload(
                     if not overwrite:
                         raise SandboxUploadExists(name) from None
         try:
-            if keep_as:
-                spare = os.path.join(os.path.dirname(dest), keep_as)
+            # Without hard links the name can hold the empty file that claimed it: nothing to keep.
+            keep = keep_as if existed else None
+            if keep:
+                spare = os.path.join(os.path.dirname(dest), keep)
                 os.replace(dest, spare, **pair)
             try:
                 os.replace(tmp, dest, **pair)
             except OSError:
-                if keep_as:
+                if keep:
                     os.replace(spare, dest, **pair)
                 raise
         except (IsADirectoryError, NotADirectoryError, PermissionError) as exc:

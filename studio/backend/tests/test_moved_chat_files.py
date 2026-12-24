@@ -232,6 +232,25 @@ def test_a_file_another_chat_made_with_the_same_text_is_not_replaced_later(app):
     assert (app.folder("project-p1") / "requirements.txt").read_text() == "numpy\n"
 
 
+@pytest.mark.parametrize("starts_in", ["p1", None])
+def test_a_file_changed_by_someone_else_replaces_nothing_and_is_not_replaced(app, starts_in):
+    app.project("p1")
+    app.chat("c1", starts_in)
+    app.edit("c1", "data.csv", "chat\n")
+    if starts_in is None:
+        app.move("c1", "p1")
+    (app.folder("project-p1") / "data.csv").write_text("typed by the user\n")
+    moved = app.move("c1", None).get("movedFiles")
+    name = "data (2).csv" if starts_in is None else "data.csv"
+    assert (moved or {}).get("renamed") == (None if starts_in else {"data.csv": name})
+    assert (app.folder("c1") / name).read_text() == "typed by the user\n"
+    app.edit("c1", name, "chat again", old = "typed by the user")
+    app.move("c1", "p1")
+    texts = {p.read_text() for p in app.folder("project-p1").glob("*.csv")}
+    assert {"typed by the user\n", "chat again\n"} <= texts
+    assert (app.folder("project-p1") / "data.csv").read_text() == "typed by the user\n"
+
+
 def test_moving_back_updates_only_the_version_this_chat_left(app):
     app.project("p1")
     app.chat("c1")
@@ -262,6 +281,19 @@ def test_nothing_is_added_to_a_folder_of_the_users_own(app, tmp_path):
     assert (repo / tools._ATTACHMENTS_DIR / ".gitignore").read_text() == "*\n"
     app.next_turn("c1", sha256)
     assert "rent,950" in (repo / path).read_text()
+
+
+def test_a_file_the_users_own_folder_already_has_is_not_named_as_left_behind(app, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    app.project("p1", repo)
+    app.chat("c1", "p1")
+    app.edit("c1", "same.py", "1\n")
+    app.edit("c1", "changed.py", "1\n")
+    app.move("c1", None)
+    app.edit("c1", "changed.py", "2", old = "1")
+    assert app.move("c1", "p1").get("movedFiles")["kept"] == ["changed.py"]
+    assert (repo / "changed.py").read_text() == "1\n"
 
 
 @pytest.mark.skipif(os.name == "nt", reason = "creating links needs a privilege there")
@@ -389,6 +421,18 @@ def test_a_long_chat_still_takes_the_files_it_made_first(app, monkeypatch, cap):
     ]
     app.client.request("DELETE", "/api/chat/threads", json = {"ids": ["c1"]})
     assert not store.owned_by("c1", app.folder("project-p1"), "project-p1")
+
+
+def test_a_volume_without_hard_links_gets_only_the_files(app, monkeypatch):
+    def no_links(*args, **kwargs):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "1\n")
+    monkeypatch.setattr(os, "link", no_links)
+    app.move("c1", "p1")
+    assert [p.name for p in app.folder("project-p1").iterdir()] == ["a.md"]
 
 
 def test_a_project_whose_drive_is_gone_does_not_trap_its_chats(app):
