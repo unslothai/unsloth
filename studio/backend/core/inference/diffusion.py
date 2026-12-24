@@ -22480,8 +22480,11 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
-                            if not isinstance(exc, StopRequested):  # a stop has done it already
-                                offload_after_failed_render(pipe, state.offload_policy, logger)
+                            # state.pipe owns the hooks: a workflow pipe's own cleanup (a stop's too) moves nothing
+                            if pipe is not state.pipe or not isinstance(exc, StopRequested):
+                                offload_after_failed_render(
+                                    state.pipe, state.offload_policy, logger
+                                )
                             oom = is_oom_error(exc)
                             graphs_held = oom and cuda_graph.holds_any_graph(state.cuda_graphs)
                             if oom:

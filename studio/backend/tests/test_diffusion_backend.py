@@ -43,6 +43,7 @@ from core.inference.diffusion import (
 # diffusion.py imports these lazily, so pull them in under the real torch before the fake-torch fixtures land.
 import core.inference.diffusion_eager_patches  # noqa: E402,F401
 import core.inference.diffusion_arch_patches  # noqa: E402,F401
+from core.inference.stop_pacing import StopRequested  # noqa: E402
 from core.inference.diffusion_families import (
     DIFFUSION_CANCELLED_MSG,
     _GATED_MIRROR_PAIRS,
@@ -8335,6 +8336,34 @@ def test_a_failed_image_leaves_nothing_on_the_card_for_the_next_one(fake_runtime
     assert not pipe.on_card
     pipe.error = None
     assert len(backend.generate(prompt = "p", seed = 1)["images"]) == 1
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_failed_image_to_image_offloads_through_the_loaded_pipe(
+    fake_runtime, tmp_path, monkeypatch, stopped
+):
+    backend = _load_zimage_backend(tmp_path)
+    pipe = _OffloadedPipe()
+    object.__setattr__(backend._state, "pipe", pipe)
+    object.__setattr__(backend._state, "offload_policy", "model")
+
+    def fail(
+        self,
+        *,
+        prompt = None,
+        image = None,
+        strength = None,
+        **kwargs,
+    ):
+        pipe.on_card = True
+        if stopped:
+            raise StopRequested("stopped")
+        raise _FakeOutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(_FakeImg2ImgPipe, "__call__", fail)
+    with pytest.raises(RuntimeError):
+        backend.generate(prompt = "p", seed = 1, init_image = _tiny_png_b64(), strength = 0.5)
+    assert not pipe.on_card
 
 
 def test_a_batch_that_runs_out_of_memory_offloads_before_the_smaller_one(fake_runtime, tmp_path):
