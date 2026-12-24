@@ -2222,6 +2222,7 @@ def test_load_forwards_loras_on_an_ltx_gguf_pick(client, monkeypatch, tmp_path):
 
 
 def test_load_refuses_loras_on_a_gguf_pick(client, monkeypatch, tmp_path):
+    """Only the LTX-2.x GGUFs take LoRAs."""
     _lora_catalog(monkeypatch, tmp_path, my_wan = "wan2.2-ti2v-5b")
     backend = _real_family_validation(monkeypatch, "wan2.2-ti2v-5b")
     resp = client.post(
