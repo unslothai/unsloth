@@ -58,8 +58,15 @@ class FakeDexie {
   };
   version = () => ({ stores: () => undefined });
 }
-const landed = () => new Promise((resolve) => setTimeout(resolve, 1));
-const settled = () => new Promise((resolve) => setTimeout(resolve, 150));
+let calls = 0;
+const landed = () => ((calls += 1), new Promise((resolve) => setTimeout(resolve, 1)));
+/** No database call for 150 ms: a fixed wait is too short where a 1 ms timer takes 16 ms (Windows). */
+const settled = async () => {
+  for (let seen = -1; seen !== calls; ) {
+    seen = calls;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+};
 const fileKeys = () => [...rows.keys()];
 Object.assign(globalThis, { FakeDexie });
 registerHooks({
