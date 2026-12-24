@@ -4,6 +4,11 @@
 /** `history.messages` is the authoritative DAG and `currentId` its active branch. */
 
 import type { MessageRecord, ParsedConversation } from "../types";
+import {
+  isSafeNavigableSourceUrl,
+  webLinkMarkdown,
+} from "./document-citation-source.ts";
+import { FENCED_CODE } from "./fenced-code.ts";
 
 type Dict = Record<string, unknown>;
 
@@ -84,9 +89,6 @@ export function isOpenWebUIRecord(value: unknown): boolean {
   return blob.messages.some(looksLikeOpenWebUIMessage);
 }
 
-// Unclosed fences are anchored to line start; unanchored, a stray ``` swallowed the message.
-const FENCED_CODE =
-  /```[\s\S]*?```|~~~[\s\S]*?~~~|(?:^|\n)[ \t]{0,3}(?:```|~~~)[\s\S]*$/g;
 const DETAILS_BLOCK = /<details\b([^>]*)>([\s\S]*?)<\/details>/gi;
 const ATTRIBUTE = /([\w-]+)="([^"]*)"/g;
 
@@ -157,11 +159,8 @@ function pushText(parts: unknown[], text: string): void {
 
 function fencedRanges(content: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
-  FENCED_CODE.lastIndex = 0;
-  let match = FENCED_CODE.exec(content);
-  while (match !== null) {
-    ranges.push([match.index, match.index + match[0].length]);
-    match = FENCED_CODE.exec(content);
+  for (const { index, 0: code } of content.matchAll(new RegExp(FENCED_CODE, "g"))) {
+    ranges.push([index, index + code.length]);
   }
   return ranges;
 }
@@ -453,9 +452,125 @@ function arrayContentToParts(raw: unknown[]): unknown[] {
   });
 }
 
+// Formulas, a link's address and a bare one with [1] inside: ?v[1]=x. A price is no formula: $5 [1] and $6 [2].
+const KEPT_WHOLE =
+  /\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$(?!\s|\d[\d,.]*[KMBkmb]?[\s[])[^$\n]*[^\s$\\]\$(?!\d)|\]\((?:[^()\n]|\([^()\n]*\))*\)|<https?:[^\s<>]*>|https?:\/\/[^\s<>[\]]*(?:(?:\[[^\s\]]*\])+[=&/][^\s<>[\]]*)+/;
+// Code comes back whole: [1] in it is an index, not a source.
+const SOURCE_MARKS = new RegExp(
+  `(${FENCED_CODE.source}|${KEPT_WHOLE.source}|(?<ticks>\`+)(?!\`)[^\\n]*?[^\`\\n]\\k<ticks>(?!\`))|\\[(\\d+(?:#[^,\\]\\s]+)?(?:,\\s*\\d+(?:#[^,\\]\\s]+)?)*)\\](?![(\\]])`,
+  "g",
+);
+
+interface SourceDocument {
+  id: string;
+  url: string;
+  saved?: number;
+}
+
+/** A turn's sources, linked to those of the turns before it. */
+interface SourcedTurn {
+  documents: SourceDocument[];
+  earlier?: SourcedTurn;
+  known?: KnownSources;
+}
+
+/** Every source up to a turn. */
+interface KnownSources {
+  numbers: Map<string, number>;
+  urls: Map<number, string>;
+  highest: number;
+}
+
+function sourceDocuments(message: Dict): SourceDocument[] {
+  const sources = message.sources ?? message.citations;
+  return (Array.isArray(sources) ? sources : []).flatMap((entry) => {
+    if (!isDict(entry) || !Array.isArray(entry.document)) return [];
+    const origin = isDict(entry.source) ? entry.source : {};
+    const metadata = Array.isArray(entry.metadata) ? entry.metadata : [];
+    const saved = Array.isArray(entry.citation_ids) ? entry.citation_ids : [];
+    return entry.document.map((_, index) => {
+      const id = str(metadata[index]?.source) ?? str(origin.id) ?? "N/A";
+      return {
+        id,
+        url: isSafeNavigableSourceUrl(id) || isSafeNavigableSourceUrl(origin.url),
+        saved: Number.isInteger(saved[index]) && saved[index] > 0 ? saved[index] : undefined,
+      };
+    });
+  });
+}
+
+// Numbered as Open WebUI's getCitations does: by document, unless a number was saved.
+function ownUrls(documents: SourceDocument[]): Map<number, string> {
+  const urls = new Map<number, string>();
+  const seen = new Set<string>();
+  for (const { id, url, saved } of documents) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    urls.set(saved ?? seen.size, url);
+  }
+  return urls;
+}
+
+// Open WebUI's getCarriedSources: an answer can cite a source only an earlier turn holds.
+function carriedUrls(turn: SourcedTurn | undefined): Map<number, string> | undefined {
+  if (!turn) return undefined;
+  const added: SourcedTurn[] = [];
+  let at: SourcedTurn | undefined = turn;
+  for (; at && !at.known; at = at.earlier) added.push(at);
+  const known = at?.known ?? { numbers: new Map(), urls: new Map(), highest: 0 };
+  // Moved, not copied, so a long chat is read once; another branch starts over.
+  if (at) at.known = undefined;
+  for (const { id, url, saved } of added.reverse().flatMap(({ documents }) => documents)) {
+    const number = saved ?? known.numbers.get(id) ?? known.highest + 1;
+    known.highest = Math.max(known.highest, number);
+    known.numbers.set(id, number);
+    known.urls.set(number, url);
+  }
+  turn.known = known;
+  return known.urls;
+}
+
+function linkSources(parts: unknown[], { documents, earlier }: SourcedTurn): void {
+  const own = ownUrls(documents);
+  const texts = (parts as Dict[]).filter((part) => part.type === "text");
+  if ((own.size === 0 && !earlier) || texts.length === 0) return;
+  let carried: Map<number, string> | undefined;
+  const urlOf = (number: number) =>
+    own.get(number) ?? (carried ??= carriedUrls(earlier))?.get(number);
+  const written = new Set(
+    JSON.stringify(texts).match(/https?:\/\/[^\s"'<>()[\]\\]+/g),
+  );
+  for (const part of texts) {
+    // [1] with a definition of its own is a link the answer wrote.
+    const defined = new Set(
+      [...(part.text as string).matchAll(/^ {0,3}\[(\d+)\]:/gm)].map(([, number]) => Number(number)),
+    );
+    part.text = (part.text as string).replace(
+      SOURCE_MARKS,
+      (whole, code: string | undefined, _fence: string | undefined, _ticks: string | undefined, marks: string) => {
+        const cited = code ? [] : marks.split(/,\s*/).map((mark) => Number.parseInt(mark, 10));
+        if (!cited.some(urlOf) || cited.some((number) => defined.has(number))) return whole;
+        return cited
+          .map((number) => {
+            const url = urlOf(number);
+            if (url) written.add(url);
+            return webLinkMarkdown(url, `[${number}]`) || `[${number}]`;
+          })
+          .join("");
+      },
+    );
+  }
+  // Open WebUI lists every source under the answer.
+  const unmentioned = [...own.values()].filter((url) => url && !written.has(url));
+  if (unmentioned.length > 0) {
+    pushText(parts, `(${unmentioned.map((url) => webLinkMarkdown(url)).join(", ")})`);
+  }
+}
+
 function messageParts(
   message: Dict,
   role: MessageRecord["role"],
+  turn: SourcedTurn,
 ): { content: unknown[]; attachments: unknown[] } {
   const parts: unknown[] = [];
   let sawMessage = false;
@@ -479,6 +594,8 @@ function messageParts(
     if (role === "assistant") parts.push(...contentWithDetailsToParts(content));
     else if (content.trim()) parts.push({ type: "text", text: content });
   }
+
+  if (role === "assistant") linkSources(parts, turn);
 
   const { parts: fileParts, attachments } = filesToParts(message.files);
   parts.push(...fileParts);
@@ -625,10 +742,14 @@ export function openWebUIRecordToConversation(
   // Stored messages sort by createdAt, so timestamps must strictly increase.
   let previousTs = createdAt - 1;
   const keptIdByOriginal = new Map<string, string>();
+  const turns = new Map<string, SourcedTurn | undefined>();
 
   for (const node of nodes) {
     const role = roleOf(node.raw);
-    const { content, attachments } = messageParts(node.raw, role);
+    const earlier = node.parentId ? turns.get(node.parentId) : undefined;
+    const turn = { documents: sourceDocuments(node.raw), earlier };
+    turns.set(node.id, turn.documents.length > 0 ? turn : earlier);
+    const { content, attachments } = messageParts(node.raw, role, turn);
     // Empty messages are dropped and children relink; attachment-only user turns still render.
     const renders = content.length > 0 || (role === "user" && attachments.length > 0);
     const parentId = node.parentId ? (keptIdByOriginal.get(node.parentId) ?? null) : null;

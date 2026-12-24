@@ -2034,6 +2034,14 @@ class FastLanguageModel(FastLlamaModel):
         )
 
         _unsloth_load_begins()
+        if not kwargs.get("gguf_file"):
+            from .nemochonk import resolve_nemochonk
+            resolved_name = resolve_nemochonk(
+                model_name, token, revision, kwargs.get("cache_dir"), kwargs.get("local_files_only")
+            )
+            if resolved_name != model_name:
+                # The converted copy is a local folder: it has no hub revision and no 4-bit twin.
+                model_name, revision, use_exact_model_name = resolved_name, None, True
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
         gguf_dense_load_goes_packed(
@@ -3241,6 +3249,13 @@ class FastModel(FastBaseModel):
         )
 
         _unsloth_load_begins()
+        if not kwargs.get("gguf_file"):
+            from .nemochonk import resolve_nemochonk
+            resolved_name = resolve_nemochonk(
+                model_name, token, revision, kwargs.get("cache_dir"), kwargs.get("local_files_only")
+            )
+            if resolved_name != model_name:
+                model_name, revision, use_exact_model_name = resolved_name, None, True
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
         gguf_dense_load_goes_packed(
@@ -3845,6 +3860,10 @@ class FastModel(FastBaseModel):
             # transformers has no causal LM class for a text-only merged GLM-5.3-Flash GGUF save.
             from .gguf_packed_archs import glm5_next_causal_lm
             glm5_next_causal_lm()
+        elif "muse_glimmer_text" in model_types or "muse_glimmer" in model_types:
+            # Neither for Muse Glimmer: GGUF saves and text_only = True need this one.
+            from .muse_glimmer import muse_glimmer_causal_lm
+            muse_glimmer_causal_lm()
         _maybe_advise_fla_install(model_types)
         _raise_if_modeling_ignores_config(model_config, model_types)
         _vllm_unsupported = _vllm_unsupported_model_types(model_types) if fast_inference else []
@@ -4011,6 +4030,8 @@ class FastModel(FastBaseModel):
                 or _dsv41_gguf_trains_eager(_gguf_packed)
             ):
                 _set_partial_compile_disable()
+        elif "nemochonk," in model_types_all:
+            _set_partial_compile_disable()
         elif "csm" in model_types_all:
             _set_partial_compile_disable()  # Inference is too slow
             os.environ["UNSLOTH_DISABLE_STATIC_GENERATION"] = "1"  # Sesame fails

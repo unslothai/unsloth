@@ -218,6 +218,7 @@ from ..kernels import (
     post_patch_loss_function,
 )
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
+from ..kernels.rocm_patch_conv import install_patch_conv_matmul
 from ..kernels.rope_embedding import register_split_model
 from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
@@ -7164,6 +7165,12 @@ class FastBaseModel:
                     and finetune_language_layers
                     and name in ("gate_proj", "up_proj", "down_proj", "gate_up_proj")
                 ]
+                _frozen_experts_note = getattr(model, "unsloth_frozen_experts_note", None)
+                if callable(_frozen_experts_note) and _remapped_moe_targets:
+                    # Too many expert stacks for a default LoRA: only target_parameters trains them.
+                    _remapped_moe_targets = []
+                    if target_parameters is None and type(r) is int:
+                        print(_frozen_experts_note(r))
                 target_modules = _remapped
                 # Final module-name suffixes: get_peft_regex would read the qualified ones as leaves.
                 _targets_remapped = True
@@ -7734,6 +7741,7 @@ class FastBaseModel:
         set_deepspeed_moe_leaf_modules(model)
         # Mamba fused kernels read x_proj / dt_proj / out_proj .weight raw, skipping adapters on them.
         patch_mamba_fused_lora(model)
+        install_patch_conv_matmul(model)
         from ..import_fixes import fix_transformers_voxtral_realtime_inplace_audio_add
 
         fix_transformers_voxtral_realtime_inplace_audio_add()

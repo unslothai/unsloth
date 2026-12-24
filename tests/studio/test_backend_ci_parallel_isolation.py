@@ -100,6 +100,8 @@ def _commands_in(job_name: str, backend: bool | None = None) -> list[str]:
 PLANNED = {
     "affected-cpu-tests": "distributed-cpu-tests",
     "affected-cp-floor-pins": "cp-floor-pins",
+    "affected-core-repo-tests": "core-repo-tests",
+    "record-core-repo-tests": "core-repo-tests",
 }
 
 
