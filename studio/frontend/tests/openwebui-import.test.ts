@@ -1137,6 +1137,55 @@ test("missing send times are distinguished from real Open WebUI timestamps", () 
   assert.notEqual(conversation.messages[1].metadata?.createdAtEstimated, true);
 });
 
+const qwenAnswer = (content_list: unknown[], fields: Record<string, unknown> = {}) =>
+  openWebUIRecordToConversation(
+    recordOf(
+      [
+        { id: "u", parentId: null, childrenIds: ["a"], role: "user", content: "Which shop?", timestamp: 1 },
+        { id: "a", parentId: "u", childrenIds: [], role: "assistant", content: "", content_list, timestamp: 2, ...fields },
+      ],
+      "a",
+    ),
+    "fallback",
+  );
+
+const qwenSummary = (titles: string[], thoughts: string[]) => ({
+  phase: "thinking_summary",
+  content: "",
+  extra: { summary_title: { content: titles }, summary_thought: { content: thoughts } },
+});
+
+test("a Qwen Chat answer keeps its thinking and its text, in order", () => {
+  const conversation = qwenAnswer([
+    qwenSummary(["Compare prices", "Check stock"], ["Two shops sell it.", "Both have it."]),
+    {
+      phase: "web_search",
+      role: "function",
+      content: "",
+      extra: { web_search_info: [{ title: "SEARCHOUTPUT", url: "https://a.example", snippet: "SEARCHOUTPUT" }] },
+    },
+    { phase: "code_interpreter", role: "function", content: "CODEOUTPUT", extra: { tool_result: "CODEOUTPUT" } },
+    { phase: "think", content: "Corner is cheaper.", extra: null },
+    { phase: "answer", content: "Corner Books.", extra: null },
+    { phase: "answer", content: "It costs 12 euros.", extra: null },
+  ]);
+  assert.ok(conversation);
+  assert.equal(conversation.messages.length, 2);
+  assert.deepEqual(parts(conversation, 1), [
+    { type: "reasoning", text: "Compare prices\n\nTwo shops sell it.\n\nCheck stock\n\nBoth have it." },
+    { type: "reasoning", text: "Corner is cheaper." },
+    { type: "text", text: "Corner Books.\n\nIt costs 12 euros." },
+  ]);
+});
+
+test("a Qwen Chat message with its own content is read from it, and one with nothing is dropped", () => {
+  const list = [{ phase: "image_gen", content: "https://cdn.example/1.png" }, { phase: "answer", content: "twice" }];
+  const conversation = qwenAnswer(list, { content: "https://cdn.example/1.png" });
+  assert.ok(conversation);
+  assert.deepEqual(parts(conversation, 1), [{ type: "text", text: "https://cdn.example/1.png" }]);
+  assert.equal(qwenAnswer([{ phase: "answer", content: "" }, qwenSummary([], [])])?.messages.length, 1);
+});
+
 test("hosted calls replay cannot strip get no made-up result", () => {
   const record = recordOf(
     [
@@ -1166,5 +1215,169 @@ test("hosted calls replay cannot strip get no made-up result", () => {
       ["fs__read_file", undefined],
       ["web_search", "completed"],
     ],
+  );
+});
+
+const answerWith = (fields: Record<string, unknown>) => {
+  const conversation = openWebUIRecordToConversation(
+    recordOf(
+      [
+        { id: "u", parentId: null, childrenIds: ["a"], role: "user", content: "Which shop?", timestamp: 1 },
+        { id: "a", parentId: "u", childrenIds: [], role: "assistant", timestamp: 2, ...fields },
+      ],
+      "a",
+    ),
+    "fallback",
+  );
+  assert.ok(conversation);
+  return parts(conversation, 1);
+};
+
+const webSource = (...urls: string[]) => ({
+  source: { name: "search", type: "web_search" },
+  document: urls.map(() => "text"),
+  metadata: urls.map((source) => ({ source })),
+});
+
+test("the numbers in a web answer link to the sources Open WebUI shows for them", () => {
+  const sources = [
+    webSource("https://a.example/1", "https://b.example/2", "https://a.example/1"),
+    { source: { id: "file-1", name: "notes.pdf" }, document: ["x"], metadata: [{ source: "notes.pdf" }] },
+    { source: { name: "Tool page", url: "https://c.example/4" }, document: ["x"], metadata: [{ source: "Tool page" }] },
+  ];
+  const content = "Corner [1][2], see [1, 3] and [4#2]. `row[1]` and ``row[1]`` stay, so do [7] and [1](https://own.example).\n\n```\nrow[2]\n```";
+  const linked =
+    "Corner [[1]](<https://a.example/1>)[[2]](<https://b.example/2>), see [[1]](<https://a.example/1>)[3] and [[4]](<https://c.example/4>). `row[1]` and ``row[1]`` stay, so do [7] and [1](https://own.example).\n\n```\nrow[2]\n```";
+  assert.deepEqual(answerWith({ content, sources }), [{ type: "text", text: linked }]);
+  assert.deepEqual(answerWith({ content, citations: sources }), [{ type: "text", text: linked }]);
+  assert.deepEqual(
+    answerWith({ content: "", sources, output: [{ type: "message", content: [{ type: "output_text", text: content }] }] }),
+    [{ type: "text", text: linked }],
+  );
+});
+
+test("a source only a tool call names is still listed under the answer", () => {
+  const output = [
+    { type: "function_call", call_id: "c", name: "fetch_url", arguments: '{"url":"https://a.example/1"}' },
+    { type: "message", content: [{ type: "output_text", text: "Corner." }] },
+  ];
+  assert.deepEqual(answerWith({ content: "", output, sources: [webSource("https://a.example/1")] }).at(-1), {
+    type: "text", text: "Corner.\n\n([a.example](<https://a.example/1>))",
+  });
+});
+
+test("source numbers inside formulas and link addresses are left alone", () => {
+  const sources = [webSource("https://a.example/1")];
+  const kept = "$a[1]$, $2x[1] + 3$, $1/2 a[1]$, \\(b[1]\\), $$\nc[1]\n$$ and [API](https://docs.example/?v[1]=a_(b)) cost $5 ";
+  assert.deepEqual(answerWith({ content: `${kept}[1] or $6.`, sources }), [
+    { type: "text", text: `${kept}[[1]](<https://a.example/1>) or $6.` },
+  ]);
+  assert.deepEqual(answerWith({ content: "From $5[1] to $1.5M [1] or 10$.", sources }), [
+    { type: "text", text: "From $5[[1]](<https://a.example/1>) to $1.5M [[1]](<https://a.example/1>) or 10$." },
+  ]);
+  const two = [webSource("https://a.example/1"), webSource("https://a.example/2")];
+  assert.deepEqual(answerWith({ content: "It was $5 [1] and $6 [2].", sources: two }), [
+    { type: "text", text: "It was $5 [[1]](<https://a.example/1>) and $6 [[2]](<https://a.example/2>)." },
+  ]);
+});
+
+test("a closed code block after some words does not hide what follows it", () => {
+  const sources = [webSource("https://a.example/1")];
+  const code = "Run this:\n```py\nrow[1]\n```\n";
+  assert.deepEqual(answerWith({ content: `${code}It works [1].\n\n~~~\nrow[1]`, sources }), [
+    { type: "text", text: `${code}It works [[1]](<https://a.example/1>).\n\n~~~\nrow[1]` },
+  ]);
+  const quoted = ["```js\nconst fence = '```';\nrow[1]\n```", "````md\n```\nrow[1]\n```\nrow[1]\n````", "- ```py\n  row[1]\n  ```", "> ```py\n> row[1]\n> ```"];
+  for (const block of quoted) {
+    assert.deepEqual(answerWith({ content: `So:\n${block}\nIt works [1].`, sources }), [
+      { type: "text", text: `So:\n${block}\nIt works [[1]](<https://a.example/1>).` },
+    ]);
+  }
+  const thought = '<details type="reasoning"><summary>Thought</summary>\n> Hm.\n</details>';
+  assert.deepEqual(answerWith({ content: `${code}${thought}\nDone.` }), [
+    { type: "text", text: code.trim() },
+    { type: "reasoning", text: "Hm." },
+    { type: "text", text: "Done." },
+  ]);
+});
+
+test("a source number inside a bare address is part of it", () => {
+  const sources = [webSource("https://a.example/1")];
+  const kept = "<https://api.example/?v[1]> and https://api.example/?v[1][name]=x&w[1]=y or https://b.example/2";
+  assert.deepEqual(answerWith({ content: `${kept}[1].`, sources }), [
+    { type: "text", text: `${kept}[[1]](<https://a.example/1>).` },
+  ]);
+});
+
+test("a reference link the answer defines keeps its own address", () => {
+  const sources = [webSource("https://a.example/1", "https://b.example/2")];
+  const content = "See [docs][1] and [2].\n\n[1]: https://own.example/";
+  assert.deepEqual(answerWith({ content, sources }), [
+    {
+      type: "text",
+      text: "See [docs][1] and [[2]](<https://b.example/2>).\n\n[1]: https://own.example/\n\n([a.example](<https://a.example/1>))",
+    },
+  ]);
+});
+
+test("a source keeps the number Open WebUI saved with it", () => {
+  assert.deepEqual(
+    answerWith({ content: "Corner [5].", sources: [{ ...webSource("https://a.example/1"), citation_ids: [5] }] }),
+    [{ type: "text", text: "Corner [[5]](<https://a.example/1>)." }],
+  );
+});
+
+test("web sources an answer does not number follow it, once", () => {
+  const sources = [webSource("https://www.a.example/1", "https://b.example/2")];
+  assert.deepEqual(answerWith({ content: "Corner, says https://b.example/2 today.", sources }), [
+    { type: "text", text: "Corner, says https://b.example/2 today.\n\n([a.example](<https://www.a.example/1>))" },
+  ]);
+});
+
+test("sources without a web address leave the answer as it was", () => {
+  const content = "See [1] and [2].";
+  const sources = [
+    { source: { id: "file-1", name: "notes.pdf" }, document: ["x", "y"], metadata: [{ source: "notes.pdf" }, { source: "javascript:alert(1)" }] },
+  ];
+  assert.deepEqual(answerWith({ content, sources }), [{ type: "text", text: content }]);
+  assert.deepEqual(answerWith({ content }), [{ type: "text", text: content }]);
+});
+
+test("a later answer links the sources only an earlier turn holds", () => {
+  const file = { source: { id: "file-1", name: "notes.pdf" }, document: ["x"], metadata: [{ source: "notes.pdf" }] };
+  const turn = (id: string, parentId: string | null, content: string, fields = {}) => ({
+    id, parentId, childrenIds: [], role: id.startsWith("u") ? "user" : "assistant", content, timestamp: 1, ...fields,
+  });
+  const conversation = openWebUIRecordToConversation(
+    recordOf(
+      [
+        turn("u1", null, "Which shop?"),
+        turn("a1", "u1", "Corner [1][2].", { sources: [webSource("https://a.example/1", "https://b.example/2")] }),
+        turn("u2", "a1", "Sure [1]?"),
+        turn("a2", "u2", "Yes [2], as said [3]."),
+        turn("u3", "a2", "And today?"),
+        turn("a3", "u3", "Open [1][2][4].", {
+          sources: [file, { ...webSource("https://d.example/4"), citation_ids: [4] }],
+        }),
+        turn("a2b", "u2", "No [4]."),
+        turn("a2c", "u2", "No [2] or [4]."),
+      ],
+      "a3",
+    ),
+    "fallback",
+  );
+  assert.ok(conversation);
+  assert.deepEqual(
+    conversation.messages.map((_, index) => parts(conversation, index)[0].text as string).sort(),
+    [
+      "Which shop?",
+      "Corner [[1]](<https://a.example/1>)[[2]](<https://b.example/2>).",
+      "Sure [1]?",
+      "Yes [[2]](<https://b.example/2>), as said [3].",
+      "And today?",
+      "Open [1][[2]](<https://b.example/2>)[[4]](<https://d.example/4>).",
+      "No [4].",
+      "No [[2]](<https://b.example/2>) or [4].",
+    ].sort(),
   );
 });

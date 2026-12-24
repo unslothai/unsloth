@@ -1048,6 +1048,9 @@ function persistSetting(key: string, raw: string): void {
 const THREAD_SETTINGS_DEBOUNCE_MS = 400;
 
 let threadScopedSettingsThreadId: string | null = null;
+/** Stands in for a temporary chat's id until its first message. */
+const UNSENT_TEMPORARY_CHAT = "unsent-temporary-chat";
+const temporaryChatSettings = new Map<string, ThreadScopedSettings>();
 // A later thread snapshot also contains inherited values. Keep the source seen on entry.
 let inheritsSystemPrompt = false;
 let activeThreadScopedSettings: ThreadScopedSettings | null = null;
@@ -1293,7 +1296,7 @@ const CONSTRAINT_SUPPRESSIBLE_KEYS = ["reasoningEnabled", "toolsEnabled"] as con
 function noteConstraintSuppressedThreadField(
   field: (typeof CONSTRAINT_SUPPRESSIBLE_KEYS)[number],
 ): void {
-  if (useChatRuntimeStore.getState().activeThreadId === null) return;
+  if (settingsChatId() === null) return;
   constraintSuppressedThreadFields.add(field);
 }
 
@@ -1584,7 +1587,7 @@ function restoreThreadScopedParams(params: InferenceParams): InferenceParams {
 export function chatSamplingKeys(
   written: Partial<InferenceParams> = {},
 ): RecommendedSamplingKey[] {
-  const threadId = useChatRuntimeStore.getState().activeThreadId;
+  const threadId = settingsChatId();
   const edited = threadId === null ? undefined : chatEditedSamplingKeys(threadId);
   return RECOMMENDED_SAMPLING_KEYS.filter((key) => {
     if (!isThreadScopedParamKey(key)) return false;
@@ -1840,6 +1843,67 @@ function buildThreadScopedSnapshot(threadId: string): ThreadScopedSettings {
   return settings;
 }
 
+function keepTemporaryChatSettings(threadId: string): boolean {
+  if (threadId !== UNSENT_TEMPORARY_CHAT && !temporaryChatSettings.has(threadId)) return false;
+  if (threadId === threadScopedSettingsThreadId) {
+    temporaryChatSettings.set(threadId, buildThreadScopedSnapshot(threadId));
+    explicitlyEditedThreadFields.clear();
+  }
+  return true;
+}
+
+/** The chat a settings edit belongs to; null while a new chat still edits the defaults. */
+function settingsChatId(): string | null {
+  return threadScopedSettingsThreadId === UNSENT_TEMPORARY_CHAT
+    ? UNSENT_TEMPORARY_CHAT
+    : useChatRuntimeStore.getState().activeThreadId;
+}
+
+function ownUnsentTemporaryChat(): void {
+  const { incognito, settingsHydrated, applyThreadScopedSettings } = useChatRuntimeStore.getState();
+  if (!incognito || !settingsHydrated) return;
+  if (threadScopedSettingsThreadId !== null || pendingPairingThreadId !== null) return;
+  applyThreadScopedSettings(UNSENT_TEMPORARY_CHAT, null, { temporary: true });
+}
+
+export function ownsUnsentTemporaryChat(): boolean {
+  return threadScopedSettingsThreadId === UNSENT_TEMPORARY_CHAT;
+}
+
+export function forgetUnsentTemporaryChat(): void {
+  if (ownsUnsentTemporaryChat()) flushThreadScopedSettingsWrite();
+  temporaryChatSettings.delete(UNSENT_TEMPORARY_CHAT);
+}
+
+export function takeTemporaryChatSettings(
+  threadId: string,
+  character?: ThreadScopedSettings,
+): ThreadScopedSettings | undefined {
+  const unsent = temporaryChatSettings.get(UNSENT_TEMPORARY_CHAT);
+  temporaryChatSettings.delete(UNSENT_TEMPORARY_CHAT);
+  return temporaryChatSettings.get(threadId) ?? character ?? unsent;
+}
+
+export function temporaryChatSettingsForRow(threadId: string): ThreadScopedSettings | undefined {
+  if (threadId === threadScopedSettingsThreadId) flushThreadScopedSettingsWrite();
+  const percent = unsavedChatAutoCompact.get(threadId);
+  const settings = {
+    ...temporaryChatSettings.get(threadId),
+    ...(percent != null && { autoCompactPercent: percent }),
+  };
+  return hasKeys(settings) ? settings : undefined;
+}
+
+export function saveTemporaryChatSettings(threadId: string): void {
+  if (threadId === threadScopedSettingsThreadId) flushThreadScopedSettingsWrite();
+  const settings = temporaryChatSettings.get(threadId);
+  if (!settings) return;
+  temporaryChatSettings.delete(threadId);
+  void mergeThreadScopedSettingsIntoRow(threadId, settings).catch(() => undefined);
+  const percent = unsavedChatAutoCompact.get(threadId);
+  if (percent !== undefined) saveChatAutoCompactPercent(threadId, percent);
+}
+
 /** The open chat's settings as a save would write them; null when another chat's are applied. */
 export function threadScopedSettingsSnapshot(threadId: string): ThreadScopedSettings | null {
   return threadId === threadScopedSettingsThreadId ? buildThreadScopedSnapshot(threadId) : null;
@@ -2029,6 +2093,7 @@ const settledChatAutoCompact = new Set<string>();
 function saveChatAutoCompactPercent(threadId: string, percent: number | null): void {
   unsavedChatAutoCompact.set(threadId, percent);
   settledChatAutoCompact.delete(threadId);
+  if (temporaryChatSettings.has(threadId)) return;
   threadSettingsEditVersion += 1;
   const next = (chatAutoCompactWrites.get(threadId) ?? Promise.resolve()).then(async () => {
     if (!unsavedChatAutoCompact.has(threadId)) return;
@@ -2060,6 +2125,7 @@ function sendThreadScopedSettingsBeacon(
   snapshot: ThreadScopedSettings | null,
   merge = false,
 ): void {
+  if (keepTemporaryChatSettings(threadId)) return;
   const { fields, settingsDefaults } = merge
     ? { fields: stageThreadFields(threadId, snapshot ?? {}), settingsDefaults: undefined }
     : captureThreadWrite(threadId, snapshot);
@@ -2223,6 +2289,7 @@ function trackUnsettledThreadSettingsWrite(
   threadId: string,
   snapshot: ThreadScopedSettings | null,
 ): void {
+  if (keepTemporaryChatSettings(threadId)) return;
   // Identity, not value: two edits can both carry a null snapshot.
   const entry: UnsettledThreadSettingsWrite = { snapshot };
   unsettledThreadSettingsWrites.set(threadId, entry);
@@ -2525,7 +2592,7 @@ function isHeldThreadScopedField(field: string): boolean {
 // Reports whether the edit was taken; with no chat open the caller persists globally as before.
 /** Whether a chat-scoped edit made now goes to the open chat, as captureThreadScopedEdit decides it. */
 function threadCapturesSampling(): boolean {
-  const threadId = useChatRuntimeStore.getState().activeThreadId;
+  const threadId = settingsChatId();
   return (
     threadId !== null &&
     (threadId === threadScopedSettingsThreadId || threadId === pendingPairingThreadId)
@@ -2538,7 +2605,8 @@ function captureThreadScopedEdit(
   value?: unknown,
 ): boolean {
   if (!isThreadOwnedSettingKey(field)) return false;
-  const threadId = useChatRuntimeStore.getState().activeThreadId;
+  ownUnsentTemporaryChat();
+  const threadId = settingsChatId();
   if (threadId === null) return false;
   // Both ids: until the snapshot arrives the store still holds the old values.
   if (threadId === threadScopedSettingsThreadId) {
@@ -3560,7 +3628,7 @@ type ChatRuntimeStore = {
   applyThreadScopedSettings: (
     threadId: string | null,
     settings: ThreadScopedSettings | null,
-    options?: { fromRemote?: boolean },
+    options?: { fromRemote?: boolean; temporary?: boolean },
   ) => void;
   setActiveProjectId: (projectId: string | null) => void;
   setIncognito: (incognito: boolean) => void;
@@ -5573,6 +5641,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   resetDraftChatSettings: () => {
     // Flush first: the pending write reads the live value this clears.
     flushThreadScopedSettingsWrite();
+    if (ownsUnsentTemporaryChat()) {
+      forgetUnsentTemporaryChat();
+      get().applyThreadScopedSettings(null, null);
+    }
     set(clearDraftChatSettings);
   },
   mcpEnabledForChat: loadBool(CHAT_MCP_ENABLED_KEY, false),
@@ -5994,7 +6066,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   setActivePresetSource: (activePresetSource, editedKey) => {
     let returnedToBuiltInDefault = false;
-    const threadId = get().activeThreadId;
+    if (editedKey) ownUnsentTemporaryChat();
+    const threadId = settingsChatId();
     const chatKey =
       editedKey && threadId !== null && threadCapturesSampling() && isThreadScopedParamKey(editedKey)
         ? editedKey
@@ -6006,7 +6079,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           captureThreadScopedEdit(marker, null, false);
         }
       } else if (chatKey) {
-        setChatEditedSamplingKeys(threadId, chatEditedSamplingKeys(threadId).add(chatKey));
+        // Every unsent temporary chat shares one id; its markers alone record the edit and move with it.
+        if (threadId !== UNSENT_TEMPORARY_CHAT) {
+          setChatEditedSamplingKeys(threadId, chatEditedSamplingKeys(threadId).add(chatKey));
+        }
         captureThreadScopedEdit(THREAD_SAMPLING_EDIT_MARKERS[chatKey], null, true);
         captureThreadScopedEdit(chatKey, null, get().params[chatKey]);
       }
@@ -6044,7 +6120,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }
   },
   releasePresetEditedKeys: (keys) => {
-    const threadId = get().activeThreadId;
+    const threadId = settingsChatId();
     if (threadId !== null && threadCapturesSampling()) {
       const edited = chatEditedSamplingKeys(threadId);
       for (const key of keys) {
@@ -6454,7 +6530,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   applyThreadScopedSettings: (threadId, settings, options) => {
     const savedFullAccess = (settings as { fullAccess?: unknown } | null | undefined)?.fullAccess;
-    {
+    if (threadId !== null) {
+      if (options?.temporary) temporaryChatSettings.set(threadId, settings ?? {});
+      else temporaryChatSettings.delete(threadId);
+    }
+    if (threadId !== UNSENT_TEMPORARY_CHAT) {
       const saved =
         normalizeAutoCompactPercent(settings?.autoCompactPercent) ?? null;
       const current = get();
@@ -6497,12 +6577,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       flushThreadScopedSettingsWrite();
       // Edits made while this chat's snapshot was in flight are kept and stored on the chat.
       const heldFields = new Set<string>();
+      const opening = threadId === state.activeThreadId || threadId === UNSENT_TEMPORARY_CHAT;
       if (threadId !== null && threadScopedSettingsThreadId === null &&
-          threadId === state.activeThreadId && state.codexFastMode && !settings?.codexFastMode) {
+          opening && state.codexFastMode && !settings?.codexFastMode) {
         heldFields.add("codexFastMode");
       }
       if (threadId !== null && threadScopedSettingsThreadId === null &&
-          threadId === state.activeThreadId && state.mcpChatServerIds && !settings?.mcpChatServerIds) {
+          opening && state.mcpChatServerIds && !settings?.mcpChatServerIds) {
         heldFields.add("mcpChatServerIds");
         heldFields.add("mcpEnabledForChat");
       }
@@ -6890,8 +6971,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         if (moved) keys.delete(key);
       }
       const chatOpen =
-        state.activeThreadId !== null &&
-        state.activeThreadId === threadScopedSettingsThreadId;
+        settingsChatId() !== null && settingsChatId() === threadScopedSettingsThreadId;
       if (row && chatOpen && state.params.checkpoint === modelId) {
         for (const key of keys) {
           if (row[key as keyof PersistedInferenceParams] !== undefined) {
@@ -7198,6 +7278,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       get().setPermissionMode(permissionMode);
       return;
     }
+    ownUnsentTemporaryChat();
     rememberFullAccess(false);
     persistGlobalSetting(CHAT_PERMISSION_MODE_KEY, permissionMode);
     persistGlobalSetting(

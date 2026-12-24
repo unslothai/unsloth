@@ -4,6 +4,7 @@
 """Smart App Control refuses jsonpath-rust-bindings, which Data Designer imports for one template filter."""
 
 import importlib.abc
+import importlib.metadata
 import queue
 import subprocess
 import sys
@@ -34,6 +35,14 @@ sys.meta_path.insert(0, Refuse())
 """
 
 
+def _needs_the_library() -> None:
+    """Not importorskip: once a test imported core.data_recipe, its stand-in answers that import on any machine."""
+    try:
+        importlib.metadata.version("jsonpath-rust-bindings")
+    except importlib.metadata.PackageNotFoundError:
+        pytest.skip("jsonpath-rust-bindings is not installed")
+
+
 def _run(code: str) -> str:
     run = subprocess.run(
         [sys.executable, "-c", _REFUSE + textwrap.dedent(code), str(_BACKEND)],
@@ -46,7 +55,7 @@ def _run(code: str) -> str:
 
 def test_a_recipe_runs_when_windows_refuses_the_filter_library(tmp_path, monkeypatch):
     pytest.importorskip("data_designer")
-    pytest.importorskip("jsonpath_rust_bindings")
+    _needs_the_library()
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     out = _run(
         """
@@ -78,7 +87,7 @@ def test_a_recipe_runs_when_windows_refuses_the_filter_library(tmp_path, monkeyp
 
 
 def test_the_filter_uses_the_real_library_where_it_loads():
-    pytest.importorskip("jsonpath_rust_bindings")
+    _needs_the_library()
     code = """
         import sys
         sys.path.insert(0, sys.argv[1])

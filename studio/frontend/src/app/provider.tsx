@@ -700,18 +700,18 @@ const MAC_NATIVE_CHROME_STYLE = {
   "--studio-mac-titlebar-height": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   "--studio-desktop-titlebar-height": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   "--studio-titlebar-navigation-margin-top": "4px",
-  "--studio-titlebar-navigation-offset-y": "4px",
+  "--studio-titlebar-navigation-offset-y": "2px",
   "--studio-mac-traffic-light-inset": NATIVE_MAC_TRAFFIC_LIGHT_INSET_VAR,
-  "--studio-collapsed-chat-controls-inset": `calc(110px + ${NATIVE_MAC_TRAFFIC_LIGHT_INSET_VAR})`,
+  "--studio-collapsed-chat-controls-inset": `calc(108px + ${NATIVE_MAC_TRAFFIC_LIGHT_INSET_VAR})`,
   "--studio-startup-top-inset": `calc(24px + ${NATIVE_MAC_TITLEBAR_HEIGHT_VAR})`,
   "--studio-content-top-inset": "0px",
   "--studio-non-chat-content-top-inset": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   "--studio-hidden-route-top-inset": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   // Chat chrome follows the UI font size; window geometry is the OS window's and does not.
   "--studio-chat-header-height": "calc(44px * var(--ui-space-scale, 1))",
-  "--studio-chat-header-padding-top": "calc(9px * var(--ui-space-scale, 1))",
+  "--studio-chat-header-padding-top": "calc(7px * var(--ui-space-scale, 1))",
   "--studio-media-header-left-inset": "calc(0.5rem * var(--ui-space-scale, 1))",
-  "--studio-chat-control-height": "calc(33px * var(--ui-space-scale, 1))",
+  "--studio-chat-control-height": "calc(30px * var(--ui-space-scale, 1))",
   "--studio-chat-header-right-inset": "0px",
 } as CSSProperties;
 
@@ -729,10 +729,10 @@ const CUSTOM_CHROME_STYLE = {
   "--studio-chat-scroller-top": "34px",
   "--studio-hidden-route-top-inset": "34px",
   // Same split as the native-mac block: chat chrome scales, window chrome does not.
-  "--studio-chat-header-height": "calc(48px * var(--ui-space-scale, 1))",
-  "--studio-chat-header-padding-top": "calc(9px * var(--ui-space-scale, 1))",
+  "--studio-chat-header-height": "calc(44px * var(--ui-space-scale, 1))",
+  "--studio-chat-header-padding-top": "calc(7px * var(--ui-space-scale, 1))",
   "--studio-media-header-left-inset": "calc(0.5rem * var(--ui-space-scale, 1))",
-  "--studio-chat-control-height": "calc(33px * var(--ui-space-scale, 1))",
+  "--studio-chat-control-height": "calc(30px * var(--ui-space-scale, 1))",
   "--studio-chat-header-right-inset": "0px",
   "--studio-window-control-inset": "138px",
 } as CSSProperties;
@@ -777,8 +777,17 @@ function DesktopChromeVarsEffect({
       "--studio-window-control-inset",
       usesCustomTitlebar ? (customTitlebarHidden ? "0px" : "138px") : null,
     );
-    // The toaster renders outside the wrapper.
+    // The toaster and the update screen render outside the wrapper.
     set("--studio-content-top-inset", usesCustomTitlebar ? customTop : null);
+    const customStartupTop = customTitlebarHidden ? "8px" : "42px";
+    set(
+      "--studio-startup-top-inset",
+      usesNativeMacTitlebar
+        ? `calc(24px + ${NATIVE_MAC_TITLEBAR_HEIGHT_VAR})`
+        : usesCustomTitlebar
+          ? customStartupTop
+          : null,
+    );
     set(
       "--studio-window-chrome-top",
       usesCustomTitlebar
@@ -797,6 +806,7 @@ function DesktopChromeVarsEffect({
       set("--studio-mac-titlebar-height", null);
       set("--studio-window-control-inset", null);
       set("--studio-content-top-inset", null);
+      set("--studio-startup-top-inset", null);
       set("--studio-window-chrome-top", null);
       refreshWindowChromeTop();
     };

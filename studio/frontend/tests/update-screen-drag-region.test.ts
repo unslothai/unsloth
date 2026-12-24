@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as motion from "motion/react";
+import * as radix from "radix-ui";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as jsxRuntime from "react/jsx-runtime";
@@ -15,6 +16,7 @@ let nativeMacTitlebar = true;
 const { UpdateScreen } = loadWithStubs<typeof UpdateScreenModule>(
   new URL("../src/components/tauri/update-screen.tsx", import.meta.url),
   {
+    react: React,
     "react/jsx-runtime": jsxRuntime,
     "motion/react": motion,
     "@/components/tauri/backend-download-progress": {
@@ -28,8 +30,13 @@ const { UpdateScreen } = loadWithStubs<typeof UpdateScreenModule>(
       shouldUseNativeMacWindowTitlebar: () => nativeMacTitlebar,
     },
     "@/components/ui/button": { Button: () => null },
+    "@/components/ui/dialog": {
+      DialogPortal: ({ children }: React.PropsWithChildren) => React.createElement("portal-stub", null, children),
+    },
     "@/components/ui/spinner": { Spinner: () => null },
     "@/i18n": { useT: () => (key: string) => key },
+    "@/lib/surface-registry": { MODAL_SURFACE: "modal", useSurfaceRef: () => null },
+    "radix-ui": radix,
   },
 );
 
@@ -75,4 +82,17 @@ test("the mac update screen drag region opts back into pointer events", () => {
 test("the update screen adds no drag region beside the custom titlebar", () => {
   nativeMacTitlebar = false;
   assert.doesNotMatch(render("updating-backend"), /data-tauri-drag-region/);
+});
+
+// Radix hides the app from screen readers while a window is open, and leaves it hidden.
+test("the update screen renders outside the app", () => {
+  assert.match(render("error"), /<portal-stub><div[^>]* role="dialog"/);
+});
+
+// An open window sits at z-50 and the titlebar at z-70; as a modal, it also takes over Esc and typing.
+test("the update screen is a modal above an open window", () => {
+  assert.match(
+    render("updating-backend"),
+    /<div(?=[^>]* role="dialog")(?=[^>]* data-blocking-screen)[^>]* class="fixed inset-0 z-60 /,
+  );
 });

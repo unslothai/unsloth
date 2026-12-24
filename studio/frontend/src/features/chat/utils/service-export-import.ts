@@ -3,6 +3,12 @@
 
 /** Data exports' `conversations.json` records, in the `{title, created_at, messages}` shape the JSON importer reads. */
 
+import {
+  isSafeNavigableSourceUrl,
+  webLinkMarkdown,
+} from "./document-citation-source.ts";
+import { FENCED_CODE } from "./fenced-code.ts";
+
 type Json = Record<string, unknown>;
 
 export interface OpenAIStyleRecord {
@@ -39,6 +45,82 @@ const fileName = (name: unknown): string =>
 
 // ChatGPT marks citations and entities inline between private-use delimiters.
 const INLINE_MARKERS = /\ue200[^\ue201]*\ue201/g;
+const NAME_MARKERS =
+  /\ue200(?:product_)?entity\ue202([^\ue200\ue201]*)\ue201/g;
+// A label can hold a name marker of its own.
+const URL_MARKERS =
+  /\ue200url\ue202((?:\ue200[^\ue201]*\ue201|[^\ue200-\ue202])*)(?:\ue202([^\ue201]*))?\ue201/g;
+
+const CONTAINER_PREFIX = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*/;
+
+// Not brackets: the page reads \[ as the start of a formula.
+const plainMarkdown = (text: string): string =>
+  text.replace(/[\\*`<|$]/g, "\\$&");
+
+function markerJson(payload: string): unknown {
+  try {
+    return JSON.parse(payload);
+  } catch {
+    return null;
+  }
+}
+
+// The payload is like ["city","Lisbon","Portugal"].
+function markerName(payload: string): string {
+  const fields = markerJson(payload);
+  const name = Array.isArray(fields) ? fields[1] : null;
+  return typeof name === "string" ? name : "";
+}
+
+const withNames = (text: string): string =>
+  text.replace(NAME_MARKERS, (_, payload: string) => markerName(payload));
+
+// LaTeX often comes unescaped in this JSON, where \frac would read as a form feed and \nu as a new line.
+const LATEX_AFTER_N =
+  "(?:abla|atural|cong|e|earrow|eg|eg(?:med|thick|thin)space|eq|ewcommand|ewline|exists|(?:geq|leq)(?:q|slant)?|gtr|i|less|(?:left|right|leftright|Left|Right|Leftright)arrow|mid|obreak(?:space)?|olimits|onumber|ormalsize|ot|otag|ot(?:in|ni)|parallel|(?:prec|succ)(?:eq)?|short(?:mid|parallel)|sim|su[bp]seteqq?|triangle(?:left|right)(?:eq)?|u|[Vv][Dd]ash|warrow)(?![A-Za-z])";
+const READ_AS_CONTROL = /[\b\f\r\t](?=[A-Za-z])/;
+const READ_AS_NEW_LINE = new RegExp(`\\n${LATEX_AFTER_N}`);
+const RAW_BACKSLASH = new RegExp(`\\\\\\\\|\\\\"|\\\\n(?!${LATEX_AFTER_N})|\\\\t(?![A-Za-z])|\\\\`, "g");
+
+function markerFormula(payload: string): string {
+  const strict = markerJson(payload);
+  const read = formulaIn(strict);
+  const escaped =
+    strict !== null &&
+    !READ_AS_CONTROL.test(read) &&
+    (!READ_AS_NEW_LINE.test(read) || /\\\\[A-Za-z]/.test(payload));
+  const raw = () =>
+    markerJson(payload.replace(RAW_BACKSLASH, (found) => (/^\\+$/.test(found) ? found + found : found)));
+  const formula = (escaped ? read : formulaIn(raw())).trim();
+  return formula && `\n$$\n${formula}\n$$\n`;
+}
+
+function formulaIn(widgets: unknown): string {
+  const block = isObject(widgets)
+    ? Object.entries(widgets).find(([name]) => name.startsWith("math_block"))
+    : undefined;
+  const formula = isObject(block?.[1]) ? block[1].content : null;
+  return typeof formula === "string" ? formula : "";
+}
+
+function withoutMarkers(text: string): string {
+  return text
+    .replace(URL_MARKERS, (_, value: string, address?: string) => {
+      const label = plainMarkdown(withNames(value));
+      return webLinkMarkdown(address, label) || label;
+    })
+    .replace(NAME_MARKERS, (_, payload: string) =>
+      plainMarkdown(markerName(payload)),
+    )
+    .replace(INLINE_MARKERS, (marker, at: number, whole: string) => {
+      const [kind, value = ""] = marker.slice(1, -1).split("\ue202");
+      if (kind !== "genui") return "";
+      const line = whole.slice(whole.lastIndexOf("\n", at) + 1, at);
+      // A list item's or quote's later lines start with its indent or bars.
+      const inside = (CONTAINER_PREFIX.exec(line)?.[0] ?? "").replace(/[^\s>]/g, " ");
+      return markerFormula(value).replaceAll("\n", `\n${inside}`);
+    });
+}
 
 function joinedText(parts: unknown): string {
   if (!Array.isArray(parts)) return "";
@@ -120,13 +202,17 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
       continue;
     }
     if (kind === "reasoning_recap") continue;
-    const text = (
+    const written =
       typeof content.text === "string"
         ? content.text
-        : joinedText(content.parts)
-    )
-      .replace(INLINE_MARKERS, "")
-      .trim();
+        : joinedText(content.parts);
+    // A tool's input and output are not markdown: an escape would break a call's JSON.
+    const forTool =
+      role === "tool" ||
+      (typeof message.recipient === "string" && message.recipient !== "all");
+    const text = (
+      forTool ? written.replace(INLINE_MARKERS, "") : withoutMarkers(written)
+    ).trim();
 
     if (role === "user") {
       const files = objects(metadata.attachments).map((file) =>
@@ -229,10 +315,65 @@ function claudeBranch(chat: Json[]): Json[] {
   return branch.reverse();
 }
 
+const webResultUrl = (part: Json): string =>
+  part.type === "knowledge" ? isSafeNavigableSourceUrl(part.url) : "";
+
+// The form Studio's own search returns, which its card reads.
+function webResultsText(parts: Json[]): string {
+  return parts
+    .flatMap((part) => {
+      const text = typeof part.text === "string" ? part.text.trim() : "";
+      const url = webResultUrl(part);
+      if (!url) return text ? [text] : [];
+      const title =
+        typeof part.title === "string"
+          ? part.title.replace(/\s+/g, " ").trim()
+          : "";
+      return [
+        `Title: ${title || url}\nURL: ${url}${text && `\nSnippet: ${text}`}`,
+      ];
+    })
+    .join("\n---\n");
+}
+
 function toolResultText(content: unknown): string {
   if (typeof content === "string") return content;
+  const parts = objects(content);
+  if (parts.some(webResultUrl)) return webResultsText(parts);
   const text = joinedText(content);
   return text || (content === undefined ? "" : JSON.stringify(content));
+}
+
+// Code, formulas and links, which a link inside would break.
+const UNLINKABLE = new RegExp(
+  `${FENCED_CODE.source}|${/\$\$[\s\S]*?(?:\$\$|$)|(?<ticks>`+)(?!`)[^\n]*?[^`\n]\k<ticks>(?!`)|\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/.source}`,
+  "g",
+);
+
+function withCitedLinks(text: string, citations: unknown): string {
+  if (objects(citations).length === 0) return text;
+  // Claude counts an emoji as one character.
+  const offsets = [0];
+  for (const character of text) offsets.push(offsets[offsets.length - 1] + character.length);
+  const ranges = [...text.matchAll(UNLINKABLE)].map(({ index, 0: range }) => [index, index + range.length]);
+  const links = new Map<number, Set<string>>();
+  for (const { details, end_index: end } of objects(citations)) {
+    const link = isObject(details) ? webLinkMarkdown(details.url) : "";
+    if (!link) continue;
+    let at = offsets[end as number] ?? text.length;
+    // Before a closing space or table bar.
+    while (at > 0 && /[\s|]/.test(text[at - 1])) at--;
+    at = ranges.find(([from, to]) => from < at && at < to)?.[1] ?? at;
+    links.set(at, (links.get(at) ?? new Set()).add(link));
+  }
+  let linked = text;
+  for (const [at, cited] of [...links].sort(([a], [b]) => b - a)) {
+    const before = linked.slice(0, at);
+    // Text on a closing fence's line would keep the block open.
+    const gap = /(?:```|~~~|\$\$)$/.test(before) ? "\n\n" : " ";
+    linked = `${before}${gap}(${[...cited].join(", ")})${linked.slice(at)}`;
+  }
+  return linked;
 }
 
 function claudeToRecord(record: Json): OpenAIStyleRecord {
@@ -302,7 +443,10 @@ function claudeToRecord(record: Json): OpenAIStyleRecord {
         typeof block.text === "string" &&
         block.text.trim()
       ) {
-        parts.push({ type: "text", text: block.text });
+        parts.push({
+          type: "text",
+          text: withCitedLinks(block.text, block.citations),
+        });
       } else if (
         block.type === "thinking" &&
         typeof block.thinking === "string" &&
