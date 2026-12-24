@@ -108,6 +108,14 @@ def test_cmd_terminal_runs_system32_cmd_with_its_own_quoting(monkeypatch, tmp_pa
         assert request["config"]["process"]["commandLine"] == f'"{system_cmd}" /d /s /c "{payload}"'
 
 
+@pytest.mark.parametrize("limit, clock", [(None, 0), (10, 15_000)])
+def test_the_container_stops_a_call_later_than_studio_does(tmp_path, system_cmd, limit, clock):
+    """Stopped by the container, a call ends with exit code 4294967295 and not with "timed out"."""
+    plan = replace(_cmd_plan(_workdir(tmp_path), "dir"), timeout_seconds = limit)
+    request = mxc_policy.build_launch_request(plan)
+    assert request["config"]["process"]["timeout"] == clock
+
+
 def test_non_cmd_terminal_keeps_argument_quoting(monkeypatch, tmp_path):
     shell = tmp_path / "Program Files" / "Git" / "bin" / "bash.exe"
     shell.parent.mkdir(parents = True)
