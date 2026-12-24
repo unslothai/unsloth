@@ -626,6 +626,32 @@ def test_packed_load_matches_the_dense_reference(fixture):
     torch.testing.assert_close(exact, want, rtol = 1e-5, atol = 1e-5)
 
 
+def test_mixed_halves_stay_packed_beside_an_unpacked_stack(fixture, tmp_path):
+    tmp, paths, config, model, state, tensors, kv = fixture
+    # Layer 1's float gate unpacks that layer, so the loader's shared Dequantize op also sees layer 0's halves.
+    gate = "blk.1.ffn_gate_exps.weight"
+    kind, blocks = tensors[gate]
+    dense = state["model.layers.1.mlp.experts.gate_up_proj"]
+    E, N, K = dense.shape
+    floats = _dequant(kind, blocks, (E, N // 2, K)).to(torch.bfloat16)
+    loaded = _gguf_load(_write_split(tmp_path, kv, {**tensors, gate: ("BF16", floats)}))
+    halves, unpacked = (loaded.model.layers[i].mlp.experts.gate_up_proj for i in (0, 1))
+    assert gp._type_halves(halves.ggml_type) == (_TYPES["IQ2_XXS"], _TYPES["Q8_0"])
+    assert torch.equal(
+        halves.dequantize(dtype = torch.float32), state["model.layers.0.mlp.experts.gate_up_proj"]
+    )
+    want = torch.cat([floats.float(), dense[:, N // 2 :]], dim = 1)
+    assert not hasattr(unpacked, "ggml_type") and torch.equal(unpacked.float(), want)
+
+
+def test_layer_bytes_count_the_padding_of_mixed_halves(fixture):
+    tmp, paths, config, model, state, tensors, kv = fixture
+    gate, up = (tensors[f"blk.0.ffn_{leaf}_exps.weight"][1].numel() for leaf in ("gate", "up"))
+    without = gp.gguf_layer_bytes(paths[0])
+    sized = gp.gguf_layer_bytes(paths[0], config)
+    assert gate < up and sized[0] - without[0] == up - gate
+
+
 def test_fused_converter_layout_loads_the_same(fixture, tmp_path):
     tmp, paths, config, model, state, tensors, kv = fixture
     fused = _fuse(tensors, config)
@@ -859,6 +885,7 @@ _REAL_PLE = [
 
 
 def test_config_full_attention_interval_is_optional_like_llama_cpp():
+    _skip_unless_supported()
     from unsloth.models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
 
     a = "qwen4exp"

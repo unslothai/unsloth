@@ -2085,14 +2085,16 @@ def _type_halves(ggml_type):
     return ((ggml_type >> 8) & 0xFF, ggml_type & 0xFF) if ggml_type & _HALVES_TAG else None
 
 
+def _stack_types(ggml_type):
+    return _type_halves(ggml_type) or (int(ggml_type),)
+
+
 def _expert_row_bytes(ggml_type, cols):
-    return max(_ref.row_bytes(t, cols) for t in _type_halves(ggml_type) or (int(ggml_type),))
+    return max(_ref.row_bytes(t, cols) for t in _stack_types(ggml_type))
 
 
 def _expert_type_name(ggml_type):
-    return " + ".join(
-        _ref.GGML_TYPE_NAMES.get(t, str(t)) for t in _type_halves(ggml_type) or (int(ggml_type),)
-    )
+    return " + ".join(_ref.GGML_TYPE_NAMES.get(t, str(t)) for t in _stack_types(ggml_type))
 
 
 @functools.lru_cache(maxsize = None)
@@ -5312,27 +5314,48 @@ def _gguf_reader_types():
                 dequant_module.GGML_NAME.update(saved_name)
 
 
-def _dequantized_tensor_names(header, config):
-    """GGUF tensors the packed load dequantizes because they merge with sources of another quant type."""
-    if config is None:
-        return set()
-    import copy
-
+def _arch_mapping(header, config):
     import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
-    from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
 
     from .gguf_packed_archs import EXTRA_GGUF_ARCHS
 
     builder = mapping_module.GGUF_ARCHS.get(header.architecture) or EXTRA_GGUF_ARCHS.get(
         header.architecture
     )
-    if builder is None:
-        return set()
-    mapping = builder(config)
-    mixed = _mixed_type_sources(header, mapping)
-    mixed = {
-        param: by for param, by in mixed.items() if param not in _packed_halves(mixed, mapping)
+    return None if builder is None else builder(config)
+
+
+def _padded_half_bytes(header, config):
+    """{GGUF tensor name: bytes held} of the expert tensors whose rows are padded to the other half's type."""
+    import math
+
+    mapping = None if config is None else _arch_mapping(header, config)
+    halves = _packed_halves(_mixed_type_sources(header, mapping), mapping)
+    if not halves:
+        return {}
+    names = _gguf_param_names(header, config)
+    return {
+        info.name: math.prod(info.shape[:-1])
+        * _expert_row_bytes(halves[names[info.name]], info.shape[-1])
+        for info in header.tensors
+        if names.get(info.name) in halves
     }
+
+
+def _dequantized_tensor_names(header, config):
+    """GGUF tensors the packed load dequantizes because they merge with sources of another quant type."""
+    if config is None:
+        return set()
+    import copy
+
+    from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
+
+    mapping = _arch_mapping(header, config)
+    if mapping is None:
+        return set()
+    mixed = _mixed_type_sources(header, mapping)
+    halves = _packed_halves(mixed, mapping)
+    mixed = {param: by for param, by in mixed.items() if param not in halves}
     mapping = copy.deepcopy(mapping)
     renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
@@ -5358,17 +5381,12 @@ def _gguf_param_names(header, config):
         return {}
     import copy
 
-    import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
     from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
 
-    from .gguf_packed_archs import EXTRA_GGUF_ARCHS
-
-    builder = mapping_module.GGUF_ARCHS.get(header.architecture) or EXTRA_GGUF_ARCHS.get(
-        header.architecture
-    )
-    if builder is None:
+    mapping = _arch_mapping(header, config)
+    if mapping is None:
         return {}
-    mapping = copy.deepcopy(builder(config))
+    mapping = copy.deepcopy(mapping)
     renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
     return {
@@ -5453,6 +5471,7 @@ def gguf_layer_bytes(
     # A scaled 2-D weight is made dense with its scale folded in; scaled expert stacks stay packed.
     scaled = {name for name in _weight_scale_tensors(header) if len(shapes[name]) == 2}
     dense = _dequantized_tensor_names(header, config) | scaled
+    padded = _padded_half_bytes(header, config)
     dtype_size = torch.empty((), dtype = dtype).element_size()
     params = _gguf_param_names(header, config) if model is not None else {}
     holds = _load_holds(model, dtype) if params else None
@@ -5476,12 +5495,12 @@ def gguf_layer_bytes(
             elif held == "float32":
                 size = math.prod(info.shape) * 4
             elif held == "packed":
-                size = int(info.nbytes)
+                size = padded.get(info.name, int(info.nbytes))
             elif int(info.ggml_type) in _UNPACKED_TYPES:
                 # Cast to the load dtype, except float32-kept modules: the larger of the two.
                 size = max(int(info.nbytes), math.prod(info.shape) * dtype_size)
             else:
-                size = int(info.nbytes)
+                size = padded.get(info.name, int(info.nbytes))
             out[index] = out.get(index, 0) + size
     return out
 
@@ -5752,10 +5771,12 @@ def _expert_parallel_cuts(model, experts_plan, kernel):
         for param_name, ggml_type in planned:
             param = module._parameters.get(param_name)
             packable = packable and (
-                kernel.supports(ggml_type)
-                and param is not None
+                param is not None
                 and param.dim() == 3
-                and not param.shape[cols_dim] % _ref.GGML_BLOCK[ggml_type][0]
+                and all(
+                    kernel.supports(t) and not param.shape[cols_dim] % _ref.GGML_BLOCK[t][0]
+                    for t in _stack_types(ggml_type)
+                )
             )
         cut = cut_of(model, module) if packable else None
         if cut is not None:
@@ -5824,7 +5845,7 @@ def _replace_with_packed_modules_factory(original):
         elif experts_plan:
             cuts = _expert_parallel_cuts(model, experts_plan, kernel)
             for name, ggml_type in experts_plan.items():
-                if not all(kernel.supports(t) for t in _type_halves(ggml_type) or (ggml_type,)):
+                if not all(kernel.supports(t) for t in _stack_types(ggml_type)):
                     continue
                 module_name, _, param_name = name.rpartition(".")
                 module = model.get_submodule(module_name)
@@ -5836,9 +5857,7 @@ def _replace_with_packed_modules_factory(original):
                 transposed = bool(getattr(module, "is_transposed", False))
                 if transposed:
                     rows, cols = cols, rows
-                if any(
-                    cols % _ref.GGML_BLOCK[t][0] for t in _type_halves(ggml_type) or (ggml_type,)
-                ):
+                if any(cols % _ref.GGML_BLOCK[t][0] for t in _stack_types(ggml_type)):
                     continue
                 cut = cuts.get(module_name)
                 if cut is not None:
@@ -5893,7 +5912,7 @@ def _packed_halves(mixed, mapping):
     """{param: type code} of the `mixed` params that stay packed: expert stacks joined from two quantized tensors."""
     from transformers.integrations.gguf.gguf_conversion_mapping import ConcatenateRows
 
-    if gguf_expert_param_class() is None:
+    if not mixed or gguf_expert_param_class() is None:
         return {}
     joins = {
         tuple(getattr(entry, "source_patterns", ()))
@@ -5917,7 +5936,7 @@ def _gguf_plan_factory(original):
     def plan(header, mapping):
         quantized, packable, permutations = original(header, mapping)
         mixed = _mixed_type_sources(header, mapping)
-        halves = _packed_halves(mixed, mapping) if mixed else {}
+        halves = _packed_halves(mixed, mapping)
         for param, code in halves.items():
             if param in packable:
                 packable[param] = code
@@ -5997,7 +6016,8 @@ def _per_source_dequantize_class():
             **kwargs,
         ):
             by_source = getattr(self, "per_source", {}).get(full_layer_name)
-            if by_source is None:
+            # `ggml_types` names only what must unpack; a stack whose halves stay packed is not in it.
+            if by_source is None or full_layer_name not in self.ggml_types:
                 return super().convert(
                     input_dict,
                     source_patterns,
