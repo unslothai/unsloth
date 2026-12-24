@@ -55,3 +55,12 @@ test("the trend fits the valid samples at their own steps", () => {
   assert.ok(Math.abs(trend["0"][1] - 0.2) < 1e-9);
   assert.equal(trend["0"][2], 0);
 });
+
+test("a channel alive at step 0 and dead at the shown step is onset dead, not dead", () => {
+  const records = [rec(0, [0.5, 0.5, 0]), rec(1, [0.5, 0.001, 0]), rec(2, [0.001, 0.5, 0])];
+  assert.deepEqual([...computeOverlaySets(records, 0).onsetDead], []);
+  assert.deepEqual([...computeOverlaySets(records, 1).onsetDead], ["0:1"]);
+  const last = computeOverlaySets(records, 2);
+  assert.deepEqual([...last.onsetDead], ["0:0"]);
+  assert.deepEqual([...last.dead], ["0:2"]);
+});

@@ -145,8 +145,10 @@ export function computeOverlaySets(
 
       if (maxVal < DEAD_THRESHOLD) {
         dead.add(id);
-        if (isSample(firstVal) && firstVal >= DEAD_THRESHOLD) onsetDead.add(id);
         continue;
+      }
+      if (isSample(firstVal) && firstVal >= DEAD_THRESHOLD && vals[vals.length - 1] < DEAD_THRESHOLD) {
+        onsetDead.add(id);
       }
 
       if (vals.length >= MIN_STEPS_FOR_CONSTANT) {

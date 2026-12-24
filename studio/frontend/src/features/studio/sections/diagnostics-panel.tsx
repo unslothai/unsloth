@@ -65,7 +65,7 @@ export function InterpretabilityInfoDialog({ open, onOpenChange }: InfoDialogPro
     {
       label: "studio.interpretability.onsetDead",
       color: "rgb(147,51,234)",
-      latex: String.raw`\bar{a}_0 \geq \varepsilon \;\wedge\; \max_{t>0}(\bar{a}_t) < \varepsilon`,
+      latex: String.raw`\bar{a}_0 \geq \varepsilon \;\wedge\; \bar{a}_t < \varepsilon`,
       desc: "studio.interpretability.guide.onsetDeadDescription",
     },
   ];

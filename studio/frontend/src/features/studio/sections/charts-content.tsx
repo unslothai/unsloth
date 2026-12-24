@@ -426,7 +426,7 @@ export function ChartsContent({
   };
 
   return (
-    <div className="grid grid-cols-2 grid-rows-2 gap-4 h-full">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
       <ExpandableChartCard
         title={t("studio.charts.trainingLoss")}
         chart={() => (

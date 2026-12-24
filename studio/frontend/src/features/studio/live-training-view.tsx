@@ -143,6 +143,7 @@ export function LiveTrainingView(): ReactElement {
       isTrainingRunning: state.isTrainingRunning,
       startModelName: state.startModelName,
       startProjectName: state.startProjectName,
+      startDatasetName: state.startDatasetName,
       lossHistory: state.lossHistory,
       lrHistory: state.lrHistory,
       gradNormHistory: state.gradNormHistory,
@@ -161,7 +162,6 @@ export function LiveTrainingView(): ReactElement {
       enableActivationCapture: state.enableActivationCapture,
       isAudioModel: state.isAudioModel,
       isEmbeddingModel: state.isEmbeddingModel,
-      dataset: state.dataset,
       modelType: state.modelType,
     })),
   );
@@ -171,6 +171,7 @@ export function LiveTrainingView(): ReactElement {
   const [fetchedRunConfig, setFetchedRunConfig] = useState<{
     jobId: string;
     override: RunConfigOverride | undefined;
+    datasetName: string | null;
   } | null>(null);
   const [fetchAttempt, setFetchAttempt] = useState<{
     jobId: string;
@@ -192,6 +193,7 @@ export function LiveTrainingView(): ReactElement {
         setFetchedRunConfig({
           jobId,
           override: mapRunConfigToOverride(detail.config),
+          datasetName: detail.run.dataset_name ?? null,
         });
       })
       .catch(() => {
@@ -240,7 +242,9 @@ export function LiveTrainingView(): ReactElement {
     parallel: runtime.parallel,
     modelName: runtime.startModelName ?? config.selectedModel ?? "",
     projectName: activeProjectName,
-    datasetName: config.dataset ?? null,
+    datasetName:
+      (fetchedRunConfig?.jobId === runtime.jobId ? fetchedRunConfig?.datasetName : null) ??
+      runtime.startDatasetName,
     // The form may have been edited since start (e.g. LoRA -> Full).
     trainingMethod:
       runConfigOverride?.trainingMethod ?? config.trainingMethod ?? "",

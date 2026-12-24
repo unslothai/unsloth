@@ -27,3 +27,15 @@ test("the live tab prefers the run's capture flag over the form store", () => {
   );
   assert.doesNotMatch(src, /\{config\.enableActivationCapture \? \(/);
 });
+
+test("the live progress card names the run's dataset, not the form's", () => {
+  const src = readSrc("features/studio/live-training-view.tsx");
+  assert.match(src, /datasetName: detail\.run\.dataset_name \?\? null,/);
+  assert.match(src, /runtime\.startDatasetName,/);
+  assert.doesNotMatch(src, /config\.dataset\b/);
+});
+
+test("the charts stay in one column on narrow screens", () => {
+  const src = readSrc("features/studio/sections/charts-content.tsx");
+  assert.match(src, /className="grid grid-cols-1 gap-4 lg:grid-cols-2"/);
+});
