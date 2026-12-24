@@ -4681,8 +4681,8 @@ class _PromptBoundaries:
     cannot be rewound to them later: the last end, and the last one clear of the generation
     prompt, which a template may render differently once the reply is history."""
 
-    def __init__(self, history, key, tokens, cached, rows):
-        self._history, self.key, self.tokens, self._cached = history, key, tokens, cached
+    def __init__(self, history, cached, rows):
+        self._history, self._cached = history, cached
         self._keeps = functools.partial(_owner_eligible, rows = rows, converts = False)
         self._last = 0
         self.banked = []
@@ -4746,20 +4746,24 @@ class _MLXPromptCacheHistory:
         the same way. One ``max_kv_size`` bounds loses rows a cold prefill would keep."""
         return _kv_prefix_coverage(cache, lambda window: window != self._max_kv_size)
 
-    def record(self, key, tokens, cache, cached, max_new_tokens):
-        """The recorder for a turn whose cache could not be rewound after it, else None."""
-        rows, stuck = len(tokens) + int(max_new_tokens or 0), False
+    def _stuck(self, cache, rows):
+        """Whether ``cache`` cannot be rewound once it holds ``rows``, yet serves a longer prompt."""
+        stuck = False
         for entry in _flatten_kv_entries(cache):
             window = getattr(entry, "max_size", None)
             if window is not None:
                 if window == self._max_kv_size:
-                    return None
+                    return False
                 stuck = stuck or window <= rows
             elif getattr(entry, "offset", None) is None:
                 stuck = True
-        if not stuck:
+        return stuck
+
+    def record(self, cache, cached, rows):
+        """The recorder for a turn whose cache may reach ``rows`` and be stuck there, else None."""
+        if not self._stuck(cache, rows):
             return None
-        recorder = _PromptBoundaries(self, key, list(tokens), cached, rows)
+        recorder = _PromptBoundaries(self, cached, rows)
         self._recording.add(recorder)
         return recorder
 
@@ -4970,11 +4974,10 @@ class _MLXPromptCacheHistory:
         boundaries = None,
     ):
         banked = boundaries.take() if boundaries is not None else []
-        covered = _kv_prefix_coverage(cache)
-        # Not the LRU: it trims what it holds, and its copies of one chat share no rows.
-        if (boundaries is not None and not self._can_trim(cache)) or (
-            covered is None and self.coverage(cache) is not None
-        ):
+        covered = self.coverage(cache)
+        # By what the cache holds, so a restored one lands here too. Not the LRU: it trims what it
+        # holds, and its copies of one chat share no rows.
+        if covered is not None and self._stuck(cache, covered):
             self._insert_snapshots(key, list(tokens), cache, banked)
             return
         sizes = [_kv_entry_nbytes(entry) for entry in cache]
@@ -4982,6 +4985,7 @@ class _MLXPromptCacheHistory:
             logger.debug("MLX prompt cache: skipping state whose size is unmeasurable")
             return
         nbytes = sum(sizes)
+        covered = _kv_prefix_coverage(cache)
         if covered is None:
             logger.debug("MLX prompt cache: skipping cache with unverifiable prefix coverage")
             return
@@ -5036,7 +5040,8 @@ class _MLXPromptCacheHistory:
                 > _resume_save_max_bytes()
             ):
                 kept = kept[:1]
-            return [(key, tokens[:n], entries, False) for n, entries in kept]
+            # Restored in this order: the whole turn last, so it is the newest again.
+            return [(key, tokens[:n], entries, False) for n, entries in reversed(kept)]
         held = self._oversized
         if held is not None and held[0] == key and held[1] == tokens:
             return [(key, tokens, held[2], False)]
@@ -6359,6 +6364,8 @@ class _TextBatchSession:
             self.generator.remove([row.uid])
             self._rows.pop(row.handle, None)
             self._by_uid.pop(row.uid, None)
+            # The failure's traceback holds the row, and with it the budget its snapshots took.
+            row.boundaries = None
             yield row.handle, row.failure
         for event in events:
             row = self._by_uid.get(event.uid)
@@ -7446,7 +7453,7 @@ class MLXInferenceBackend:
         if history is None or key is None or not tokens or not isinstance(cache, list):
             return None
         try:
-            return history.record(key, tokens, cache, cached, max_new_tokens)
+            return history.record(cache, cached, len(tokens) + int(max_new_tokens or 0))
         except Exception as exc:
             logger.debug("MLX prompt cache: prompt boundaries not recorded (%s)", exc)
             return None

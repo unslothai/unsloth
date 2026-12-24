@@ -203,7 +203,7 @@ def test_a_chat_keeps_the_prompt_it_read(kind, turn):
     check(second, 499)
     check(second, len(second) - 1)  # regenerated
     check(second[:-10] + _ids(12, 4), 499)  # the last message edited
-    check(first + reply + _ids(5, 5), 512)  # rendered as sampled, less the token never fed back
+    check(first + reply + _ids(5, 5), 512)  # rendered as sampled
     third = second + _ids(300, 6)
     check(third, len(second) - 1)
     check(second + _ids(30, 7), len(second) - 1)  # back on the older branch
@@ -309,11 +309,64 @@ def test_a_window_the_load_pinned_is_still_refused():
         return [entry]
 
     ids = _ids(90, 1)
-    assert history.record("k", ids, ring(WINDOW), 0, 10) is None
+    assert history.record(ring(WINDOW), 0, 100) is None
     history.insert("k", ids, ring(WINDOW))
     assert not len(history._snapshots) and not len(history._lru)
     history.insert("k", ids, ring(WINDOW // 2))
     assert len(history._snapshots) == 1 and not len(history._lru)
+
+
+def test_a_prompt_stopped_inside_the_window_still_rewinds():
+    """What the cache holds decides, not the longer prompt it was meant to read."""
+    history = _MLXPromptCacheHistory(6, 1 << 30)
+    ring, rows = mlx_cache.RotatingKVCache(max_size = WINDOW), mx.zeros((1, 1, 40, 4))
+    ring.update_and_fetch(rows, rows)
+    ids = _ids(300, 1)
+    history.insert("k", ids, [ring])
+    assert len(history._lru) == 1 and not len(history._snapshots)
+    assert len(history.fetch(object(), "k", ids[:25] + _ids(5, 2))[1]) == 5
+
+
+@pytest.mark.parametrize("route", ["alone", "batched"])
+def test_a_reply_that_fails_gives_its_share_of_the_budget_back(route, monkeypatch):
+    import gc
+
+    monkeypatch.setattr(
+        MLXInferenceBackend, "_generation_scopes", lambda *_a, **_k: mlx_inference.nullcontext()
+    )
+    backend = _backend("gpt_oss")
+    history, seen = backend._prompt_cache_history, []
+
+    def failing(tokens, logits):
+        seen.append(sum(recorder.nbytes for recorder in history._recording))
+        if len(seen) == 3:
+            raise ValueError("no such token")
+        return logits
+
+    monkeypatch.setattr(mlx_inference, "_mlx_sampling_processors", lambda **_k: [failing])
+    gc.collect()
+    gc.disable()  # Freed as the reply ends, not whenever a collection comes round.
+    try:
+        if route == "alone":
+            with pytest.raises(ValueError):
+                _alone(backend, _ids(500, 1))
+        else:
+            session = _TextBatchSession(backend, width = 2, owns_model = True)
+            try:
+                session.admit(
+                    {"prompt_ids": _ids(500, 1), "temperature": 0.0, "max_new_tokens": 12}, "row"
+                )
+                events = []
+                while session.rows_in_flight:
+                    events += session.step()
+                assert isinstance(events[-1][1], ValueError)
+            finally:
+                session._held.close()
+            del events
+        assert max(seen) > 0
+        assert not sum(recorder.nbytes for recorder in history._recording)
+    finally:
+        gc.enable()
 
 
 @pytest.mark.parametrize("kind", STUCK)
@@ -361,14 +414,16 @@ def test_a_saved_chat_restores_its_turn_and_a_prompt_boundary(tmp_path):
         backend = _backend(kind)
         prompt = _ids(500, 1)
         reply, _ = _alone(backend, prompt)
-        saved = backend._prompt_cache_history.resume_entries()
-        assert [len(ids) for _key, ids, _entries, _replay in saved] == [512, 3 * STEP]
-
-        restored = _backend(kind)
-        for key, ids, entries, _replay in saved:
-            path = str(tmp_path / "cache.safetensors")
-            save_resume_cache(path, key, ids, entries)
-            restored._prompt_cache_history.insert(*load_resume_cache(path))
+        restored = backend
+        # Unloaded twice with no turn between: the second save must not lose what the first kept.
+        for _unload in range(2):
+            saved = restored._prompt_cache_history.resume_entries()
+            assert sorted(len(ids) for _key, ids, _entries, _replay in saved) == [3 * STEP, 512]
+            restored = _backend(kind)
+            for key, ids, entries, _replay in saved:
+                path = str(tmp_path / "cache.safetensors")
+                save_resume_cache(path, key, ids, entries)
+                restored._prompt_cache_history.insert(*load_resume_cache(path))
         rewritten = prompt + _ids(20, 2)
         again, cached = _alone(restored, rewritten)
         assert cached == 3 * STEP and again == _alone(_backend(kind), rewritten)[0]

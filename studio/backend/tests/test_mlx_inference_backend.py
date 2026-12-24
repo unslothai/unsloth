@@ -5161,7 +5161,9 @@ def test_mlx_prompt_cache_covers_hybrid_recurrent_layouts(monkeypatch):
     assert "recurrent" not in history._lru.entries
 
     history.insert("hybrid", list(range(40)), hybrid)
-    assert tuple(range(30)) in history._lru.entries["hybrid"]
+    # Kept, and never by the LRU, whose copies share no rows.
+    assert "hybrid" not in history._lru.entries
+    assert history.fetch(object(), "hybrid", list(range(40)))[1] == list(range(30, 40))
 
 
 def test_mlx_prompt_cache_resume_restores_the_newest_entries_under_the_same_load(tmp_path):
