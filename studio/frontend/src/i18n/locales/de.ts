@@ -4325,25 +4325,11 @@ export const de = {
         imagesDescription:
           "Bilder in Suchergebnisse aufnehmen.",
         sectionTitle: "Websuche",
-        provider: "Suchanbieter",
-        providerDescription: "Automatisch nutzt kostenlose öffentliche Suchmaschinen. Bei jeder anderen Auswahl wird nur dort gesucht.",
-        automatic: "Automatisch",
-        searxngUrl: "SearXNG-Adresse",
-        searxngDescription: "Dein eigener Server mit aktivierter JSON-Ausgabe. Die Bildersuche ist mit SearXNG deaktiviert.",
-        apiKey: "{provider}-API-Schlüssel",
-        apiKeyDescription: "Verschlüsselt auf dem Computer gespeichert, auf dem Unsloth läuft.",
-        keySaved: "Schlüssel gespeichert",
-        useProvider: "Speichern und verwenden",
         results: "Ergebnisse pro Suche",
         resultsDescription: "Mehr Ergebnisse belegen mehr vom Kontext des Modells.",
         blocked: "Blockierte Websites",
         blockedDescription: "Werden aus den Ergebnissen ausgelassen und der Chat kann sie nicht öffnen. Eine pro Zeile.",
-        test: "Suche testen",
-        testing: "Suche läuft…",
-        testOk: "Die Suche funktioniert",
         saveError: "Websuche-Einstellungen konnten nicht gespeichert werden",
-        keywords: "searxng brave tavily exa duckduckgo google engine api key",
-        removeKey: "Entfernen",
       },
       artifacts: {
         collapseHtmlBlocks: "HTML-Blöcke einklappen",
@@ -4588,7 +4574,7 @@ export const de = {
       exportFormatsSummary:
         "Exportiere Chats aus Zuletzt und Projekten im gewünschten Format.",
       trainingSummary: "Erstelle aus deinen Chats einen Datensatz für das Fine-Tuning.",
-      confirmDeletionSummary: "Vor dem Löschen eines Chats oder einer Nachricht nachfragen.",
+      confirmDeletionSummary: "Vor dem Löschen einzelner Chats nachfragen.",
       sandboxFiles: "Sandbox-Dateien der Chats",
       sandboxFilesDescription: "Standardaktion beim Löschen eines Chats.",
       keepSandboxFiles: "Sandbox-Dateien behalten",
@@ -4618,6 +4604,8 @@ export const de = {
       fineTuneRecipeFailed: "Chats konnten nicht in „Rezepte“ geöffnet werden",
       fineTuneTrainFailed:
         "Datensatz konnte nicht in den Tab „Trainieren“ geladen werden",
+      confirmDeletingMessages: "Vor dem Löschen von Nachrichten bestätigen",
+      confirmDeletingMessagesDescription: "Vor dem Löschen einer Nachricht in einem Chat nachfragen.",
     },
     connections: {
       title: "Modellanbieter",
@@ -8447,6 +8435,7 @@ export const de = {
       title: "Diese Nachricht löschen?",
       prompt: "Deine Nachricht und die Antwort darauf werden gelöscht. Das lässt sich nicht rückgängig machen.",
       reply: "Die Antwort wird gelöscht. Das lässt sich nicht rückgängig machen.",
+      dontAsk: "Nicht mehr nachfragen",
     },
   },
   chatPage: {

@@ -4580,25 +4580,11 @@ export const es419 = {
         images: "Imágenes de la búsqueda web",
         imagesDescription: "Incluye imágenes en los resultados de búsqueda.",
         sectionTitle: "Búsqueda web",
-        provider: "Proveedor de búsqueda",
-        providerDescription: "Automático usa buscadores públicos gratuitos. Con cualquier otra opción, las búsquedas se hacen solo allí.",
-        automatic: "Automático",
-        searxngUrl: "Dirección de SearXNG",
-        searxngDescription: "Tu propio servidor, con la salida JSON activada. La búsqueda de imágenes está desactivada con SearXNG.",
-        apiKey: "Clave de API de {provider}",
-        apiKeyDescription: "Se guarda cifrada en la computadora donde se ejecuta Unsloth.",
-        keySaved: "Clave guardada",
-        useProvider: "Guardar y usar",
         results: "Resultados por búsqueda",
         resultsDescription: "Más resultados ocupan más contexto del modelo.",
         blocked: "Sitios bloqueados",
         blockedDescription: "Se excluyen de los resultados y el chat no puede abrirlos. Uno por línea.",
-        test: "Probar búsqueda",
-        testing: "Buscando…",
-        testOk: "La búsqueda funciona",
         saveError: "No se pudo guardar la configuración de búsqueda web",
-        keywords: "searxng brave tavily exa duckduckgo google engine api key",
-        removeKey: "Quitar",
       },
       artifacts: {
         title: "Páginas HTML",
@@ -4865,7 +4851,7 @@ export const es419 = {
       trainingSummary:
         "Convierte tus chats en un conjunto de datos para ajuste fino.",
       confirmDeletionSummary:
-        "Pedir confirmación antes de eliminar un chat o un mensaje.",
+        "Pide confirmación antes de eliminar chats individuales.",
       sandboxFiles: "Archivos del sandbox del chat",
       sandboxFilesDescription: "Acción predeterminada al eliminar un chat.",
       keepSandboxFiles: "Conservar archivos del sandbox",
@@ -4896,6 +4882,8 @@ export const es419 = {
       fineTuneRecipeFailed: "No se pudieron abrir los chats en Recetas",
       fineTuneTrainFailed:
         "No se pudo cargar el conjunto de datos en la pestaña Entrenar",
+      confirmDeletingMessages: "Confirmar antes de eliminar mensajes",
+      confirmDeletingMessagesDescription: "Preguntar antes de eliminar un mensaje de un chat.",
     },
     connections: {
       title: "Proveedores de modelos",
@@ -8853,6 +8841,7 @@ export const es419 = {
       title: "¿Eliminar este mensaje?",
       prompt: "Se eliminarán tu mensaje y su respuesta. Esta acción no se puede deshacer.",
       reply: "Se eliminará la respuesta. Esta acción no se puede deshacer.",
+      dontAsk: "No volver a preguntar",
     },
   },
   chatPage: {

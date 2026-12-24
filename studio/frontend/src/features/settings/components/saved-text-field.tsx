@@ -11,16 +11,12 @@ export function SavedTextField({
   value,
   placeholder,
   disabled = false,
-  secret = false,
-  saveLabel,
   onSave,
 }: {
   label: string;
   value: string;
   placeholder?: string;
   disabled?: boolean;
-  secret?: boolean;
-  saveLabel?: string;
   onSave: (value: string) => Promise<boolean>;
 }): ReactElement {
   const t = useT();
@@ -42,8 +38,8 @@ export function SavedTextField({
   return (
     <div className="flex min-w-0 max-w-full items-center gap-2">
       <Input
-        type={secret ? "password" : "text"}
-        autoComplete={secret ? "new-password" : "off"}
+        type="text"
+        autoComplete="off"
         spellCheck={false}
         aria-label={label}
         value={draft ?? value}
@@ -61,7 +57,7 @@ export function SavedTextField({
         disabled={disabled || saving || !ready}
         onClick={() => void save()}
       >
-        {saving ? t("common.saving") : (saveLabel ?? t("common.save"))}
+        {saving ? t("common.saving") : t("common.save")}
       </Button>
     </div>
   );

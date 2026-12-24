@@ -4064,25 +4064,11 @@ export const it = {
         imagesDescription:
           "Include immagini nei risultati di ricerca.",
         sectionTitle: "Ricerca web",
-        provider: "Provider di ricerca",
-        providerDescription: "Automatico usa motori di ricerca pubblici gratuiti. Con qualsiasi altra scelta, le ricerche passano solo da lì.",
-        automatic: "Automatico",
-        searxngUrl: "Indirizzo SearXNG",
-        searxngDescription: "Il tuo server, con l'output JSON attivo. Con SearXNG la ricerca di immagini è disattivata.",
-        apiKey: "Chiave API {provider}",
-        apiKeyDescription: "Salvata in forma cifrata sul computer che esegue Unsloth.",
-        keySaved: "Chiave salvata",
-        useProvider: "Salva e usa",
         results: "Risultati per ricerca",
         resultsDescription: "Più risultati occupano più contesto del modello.",
         blocked: "Siti bloccati",
         blockedDescription: "Esclusi dai risultati e non apribili dalla chat. Uno per riga.",
-        test: "Prova la ricerca",
-        testing: "Ricerca in corso…",
-        testOk: "La ricerca funziona",
         saveError: "Impossibile salvare le impostazioni di ricerca web",
-        keywords: "searxng brave tavily exa duckduckgo google engine api key",
-        removeKey: "Rimuovi",
       },
       artifacts: {
         collapseHtmlBlocks: "Comprimi i blocchi HTML",
@@ -4325,7 +4311,7 @@ export const it = {
       exportFormatsSummary:
         "Esporta le chat di Recenti e dei progetti nel formato che preferisci.",
       trainingSummary: "Trasforma le chat in un dataset per il fine-tuning.",
-      confirmDeletionSummary: "Chiedi conferma prima di eliminare una chat o un messaggio.",
+      confirmDeletionSummary: "Chiedi conferma prima di eliminare le singole chat.",
       sandboxFiles: "File della sandbox delle chat",
       sandboxFilesDescription: "Azione predefinita quando elimini una chat.",
       keepSandboxFiles: "Conserva i file della sandbox",
@@ -4356,6 +4342,8 @@ export const it = {
       fineTuneRecipeFailed: "Apertura delle chat in Ricette non riuscita",
       fineTuneTrainFailed:
         "Caricamento del dataset nella scheda Addestra non riuscito",
+      confirmDeletingMessages: "Conferma prima di eliminare i messaggi",
+      confirmDeletingMessagesDescription: "Chiedi conferma prima di eliminare un messaggio in una chat.",
     },
     connections: {
       title: "Fornitori di modelli",
@@ -8434,6 +8422,7 @@ export const it = {
       title: "Eliminare questo messaggio?",
       prompt: "Il tuo messaggio e la relativa risposta verranno eliminati. L'operazione non può essere annullata.",
       reply: "La risposta verrà eliminata. L'operazione non può essere annullata.",
+      dontAsk: "Non chiedere più",
     },
   },
   chatPage: {

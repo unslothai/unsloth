@@ -20889,96 +20889,6 @@ def _search_snippets(parts, footer):
     return separator.join(header + body for header, body in parts) + footer
 
 
-def _search_result_parts(results, max_results, website_policy) -> list:
-    from .web_access_policy import check_url_access
-
-    parts = []
-    for r in results:
-        if len(parts) >= max_results:
-            break
-        href = str(r.get("href") or "").strip()
-        allowed, _reason, _hostname = check_url_access(href, website_policy)
-        if not allowed:
-            continue
-        title = " ".join(str(r.get("title") or href).split())
-        snippet = " ".join(str(r.get("body") or "").split())
-        parts.append((f"Title: {title}\nURL: {href}\nSnippet: ", snippet))
-    return parts
-
-
-def _provider_web_search(
-    settings,
-    query: str,
-    max_results: int,
-    timeout,
-    cancel_event,
-    website_policy,
-    include_images: bool,
-    subjects: list,
-) -> str:
-    from . import web_search_providers
-    from .web_access_policy import scope_search_query
-
-    restricted = bool(settings.blocked_sites) or any(
-        (website_policy or {}).get(key) for key in ("allowedDomains", "blockedDomains")
-    )
-    try:
-        candidates = web_search_providers.search(
-            settings,
-            query,
-            max_results = max_results,
-            restricted = restricted,
-            website_policy = website_policy,
-            timeout = timeout,
-            cancel_event = cancel_event,
-        )
-    except web_search_providers.SearchCancelled:
-        return "Search cancelled."
-    except web_search_providers.ProviderError as exc:
-        return f"Search failed: {exc}"
-    except Exception as exc:  # noqa: BLE001 - unlike a ProviderError, its text may quote the key
-        logger.warning("web search provider failed (%s)", type(exc).__name__)
-        label = web_search_settings.PROVIDER_LABELS[settings.provider]
-        return f"Search failed: {label} could not be asked."
-    results = _usable_search_results(candidates, website_policy, settings.blocked_sites)
-    if not results:
-        return _empty_result_with_requested_images(
-            EMPTY_SEARCH_RESULTS[1] if candidates and restricted else EMPTY_SEARCH_RESULTS[0],
-            subjects,
-            include_images,
-            timeout,
-            cancel_event,
-            website_policy,
-        )
-    parts = _search_result_parts(results, max_results, website_policy)
-    text = _search_snippets(parts, _SEARCH_SNIPPETS_FOOTER)
-    if subjects:
-        found = IMAGE_SEARCH_DISABLED
-        if include_images:
-            found = _image_search_or_none(subjects, timeout, cancel_event, website_policy)
-        if found is not None:
-            text += "\n\n---\n\n" + found
-    elif include_images and settings.provider != web_search_settings.SEARXNG:
-        try:
-            from ddgs import DDGS
-
-            _install_ddgs_http1_retry()
-            _install_ddgs_connect_timeout()
-            client = DDGS(timeout = timeout)
-        except Exception:  # noqa: BLE001 - optional extra; the text results stand on their own
-            return text
-        text += _web_search_images_suffix(
-            client,
-            scope_search_query(query, website_policy),
-            max_results,
-            cancel_event,
-            website_policy,
-            None,
-            settings.blocked_sites,
-        )
-    return text
-
-
 def _web_search(
     query: str,
     max_results: int | None = None,
@@ -20990,7 +20900,7 @@ def _web_search(
     image_queries = None,
     start: int = 0,
 ) -> str:
-    """search the saved provider, fetch a URL, or return registered ``[[img:<id>]]`` images alone.
+    """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone.
     ``max_results`` defaults to the saved number."""
     if url and url.strip():
         return _fetch_page_text(
@@ -21030,17 +20940,6 @@ def _web_search(
         return f"Search failed: {SEARCH_SETTINGS_UNREADABLE}"
     if max_results is None:
         max_results = settings.max_results
-    if settings.provider != web_search_settings.AUTO:
-        return _provider_web_search(
-            settings,
-            query,
-            max_results,
-            timeout,
-            cancel_event,
-            website_policy,
-            include_images,
-            subjects,
-        )
     blocked_sites = settings.blocked_sites
     sweep = None
     try:
@@ -21146,7 +21045,17 @@ def _web_search(
                 website_policy,
                 sweep,
             )
-        parts = _search_result_parts(results, max_results, website_policy)
+        parts = []
+        for r in results:
+            if len(parts) >= max_results:
+                break
+            href = str(r.get("href") or "").strip()
+            allowed, _reason, _hostname = check_url_access(href, website_policy)
+            if not allowed:
+                continue
+            title = " ".join(str(r.get("title") or href).split())
+            snippet = " ".join(str(r.get("body") or "").split())
+            parts.append((f"Title: {title}\nURL: {href}\nSnippet: ", snippet))
         if not parts:
             return _empty_result_with_requested_images(
                 EMPTY_SEARCH_RESULTS[1],
@@ -21157,9 +21066,18 @@ def _web_search(
                 website_policy,
                 sweep,
             )
-        text = _search_snippets(parts, _SEARCH_SNIPPETS_FOOTER)
+        footer = (
+            "\n\n---\n\nIMPORTANT: These are only short snippets. "
+            "To get the full page content, call web_search with "
+            'the url parameter (e.g. {"url": "<URL>"}).'
+        )
+        text = _search_snippets(parts, footer)
         if wikipedia_fallback:
-            text = WIKIPEDIA_ONLY_NOTICE + text
+            text = (
+                "General web search was unavailable or returned no usable results. "
+                "These are Wikipedia-only encyclopedia results, not current web coverage.\n\n"
+                + text
+            )
         if include_images and subjects:
             # named subjects require one image each rather than a generic image batch.
             found = _image_search_or_none(subjects, timeout, cancel_event, website_policy, sweep)
@@ -21195,15 +21113,6 @@ def _web_search(
         return failure
 
 
-_SEARCH_SNIPPETS_FOOTER = (
-    "\n\n---\n\nIMPORTANT: These are only short snippets. "
-    "To get the full page content, call web_search with "
-    'the url parameter (e.g. {"url": "<URL>"}).'
-)
-WIKIPEDIA_ONLY_NOTICE = (
-    "General web search was unavailable or returned no usable results. "
-    "These are Wikipedia-only encyclopedia results, not current web coverage.\n\n"
-)
 SEARCH_SETTINGS_UNREADABLE = "the saved web search settings could not be read."
 # Bounds the credential scan; no search engine uses a query this long.
 SEARCH_QUERY_MAX_CHARS = 2000
@@ -21219,10 +21128,6 @@ IMAGE_SEARCH_MAX_QUERIES = 5
 IMAGE_SEARCH_PER_QUERY = 2
 IMAGE_SEARCH_DISABLED = (
     "Image search is turned off. It can be enabled under Settings > Chat > Web search."
-)
-IMAGE_SEARCH_NOT_WITH_SEARXNG = (
-    "Image search is not available while web search uses SearXNG, because pictures come from "
-    "public search engines."
 )
 
 
@@ -21292,8 +21197,6 @@ def _image_search(
     settings = _saved_search_settings()
     if settings is None:
         return f"Search failed: {SEARCH_SETTINGS_UNREADABLE}"
-    if settings.provider == web_search_settings.SEARXNG:
-        return IMAGE_SEARCH_NOT_WITH_SEARXNG
     expected_generation = cache_generation() if sweep is None else sweep.generation
     try:
         from ddgs import DDGS

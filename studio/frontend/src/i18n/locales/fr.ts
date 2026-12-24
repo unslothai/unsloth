@@ -4323,25 +4323,11 @@ export const fr = {
         imagesDescription:
           "Inclut des images dans les résultats de recherche.",
         sectionTitle: "Recherche web",
-        provider: "Fournisseur de recherche",
-        providerDescription: "Automatique utilise des moteurs de recherche publics et gratuits. Avec un autre choix, les recherches ne passent que par lui.",
-        automatic: "Automatique",
-        searxngUrl: "Adresse SearXNG",
-        searxngDescription: "Votre propre serveur, avec la sortie JSON activée. La recherche d'images est désactivée avec SearXNG.",
-        apiKey: "Clé API {provider}",
-        apiKeyDescription: "Stockée chiffrée sur l'ordinateur qui exécute Unsloth.",
-        keySaved: "Clé enregistrée",
-        useProvider: "Enregistrer et utiliser",
         results: "Résultats par recherche",
         resultsDescription: "Plus il y a de résultats, plus ils occupent le contexte du modèle.",
         blocked: "Sites bloqués",
         blockedDescription: "Exclus des résultats et impossibles à ouvrir dans les discussions. Un par ligne.",
-        test: "Tester la recherche",
-        testing: "Recherche…",
-        testOk: "La recherche fonctionne",
         saveError: "Impossible d'enregistrer les réglages de recherche web",
-        keywords: "searxng brave tavily exa duckduckgo google engine api key",
-        removeKey: "Retirer",
       },
       artifacts: {
         collapseHtmlBlocks: "Réduire les blocs HTML",
@@ -4588,7 +4574,7 @@ export const fr = {
         "Exportez les discussions de Récents et des projets dans le format de votre choix.",
       trainingSummary:
         "Transformez vos discussions en jeu de données pour le réglage fin.",
-      confirmDeletionSummary: "Demander confirmation avant de supprimer une discussion ou un message.",
+      confirmDeletionSummary: "Demander confirmation avant de supprimer une discussion.",
       sandboxFiles: "Fichiers du bac à sable",
       sandboxFilesDescription:
         "Action par défaut lors de la suppression d’une discussion.",
@@ -4620,6 +4606,8 @@ export const fr = {
         "Échec de l'ouverture des discussions dans Recettes",
       fineTuneTrainFailed:
         "Échec du chargement du jeu de données dans l'onglet Entraîner",
+      confirmDeletingMessages: "Confirmer avant de supprimer des messages",
+      confirmDeletingMessagesDescription: "Demander confirmation avant de supprimer un message d'une discussion.",
     },
     connections: {
       title: "Fournisseurs de modèles",
@@ -8458,6 +8446,7 @@ export const fr = {
       title: "Supprimer ce message ?",
       prompt: "Votre message et sa réponse seront supprimés. Cette action est irréversible.",
       reply: "La réponse sera supprimée. Cette action est irréversible.",
+      dontAsk: "Ne plus demander",
     },
   },
   chatPage: {

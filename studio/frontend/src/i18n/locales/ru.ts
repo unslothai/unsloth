@@ -4292,25 +4292,11 @@ export const ru = {
         imagesDescription:
           "Добавляет изображения в результаты поиска.",
         sectionTitle: "Веб-поиск",
-        provider: "Поисковый провайдер",
-        providerDescription: "В автоматическом режиме используются бесплатные публичные поисковые системы. При любом другом выборе поиск идёт только через него.",
-        automatic: "Автоматически",
-        searxngUrl: "Адрес SearXNG",
-        searxngDescription: "Ваш собственный сервер с включённым выводом JSON. Поиск изображений с SearXNG отключён.",
-        apiKey: "Ключ API {provider}",
-        apiKeyDescription: "Хранится в зашифрованном виде на компьютере, где запущен Unsloth.",
-        keySaved: "Ключ сохранён",
-        useProvider: "Сохранить и использовать",
         results: "Результатов на запрос",
         resultsDescription: "Чем больше результатов, тем больше контекста модели они занимают.",
         blocked: "Заблокированные сайты",
         blockedDescription: "Исключаются из результатов, и чат не может их открывать. По одному в строке.",
-        test: "Проверить поиск",
-        testing: "Поиск…",
-        testOk: "Поиск работает",
         saveError: "Не удалось сохранить настройки веб-поиска",
-        keywords: "searxng brave tavily exa duckduckgo google engine api key",
-        removeKey: "Удалить",
       },
       artifacts: {
         collapseHtmlBlocks: "Сворачивать блоки HTML",
@@ -4549,7 +4535,7 @@ export const ru = {
       exportFormatsSummary: "Экспортируйте чаты из Недавних и проектов в нужном формате.",
       trainingSummary: "Создайте из чатов набор данных для дообучения.",
       confirmDeletionSummary:
-        "Спрашивать перед удалением чата или сообщения.",
+        "Запрашивать подтверждение перед удалением отдельных чатов.",
       sandboxFiles: "Файлы песочниц чатов",
       sandboxFilesDescription: "Действие по умолчанию при удалении чата.",
       keepSandboxFiles: "Сохранять файлы песочниц",
@@ -4579,6 +4565,8 @@ export const ru = {
       fineTuneRecipeFailed: "Не удалось открыть чаты в «Рецептах»",
       fineTuneTrainFailed:
         "Не удалось загрузить датасет во вкладку «Обучение»",
+      confirmDeletingMessages: "Подтверждать удаление сообщений",
+      confirmDeletingMessagesDescription: "Спрашивать перед удалением сообщения в чате.",
     },
     connections: {
       title: "Поставщики моделей",
@@ -8385,6 +8373,7 @@ export const ru = {
       title: "Удалить это сообщение?",
       prompt: "Будут удалены ваше сообщение и ответ на него. Это действие нельзя отменить.",
       reply: "Будет удалён ответ. Это действие нельзя отменить.",
+      dontAsk: "Больше не спрашивать",
     },
   },
   chatPage: {

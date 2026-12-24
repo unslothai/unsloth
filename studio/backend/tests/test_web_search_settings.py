@@ -3,26 +3,21 @@
 
 from __future__ import annotations
 
-import logging
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from core.inference import tools
 from routes import web_search_settings as routes
-from storage import credential_secrets, studio_db
+from storage import studio_db
 from utils import web_search_settings as settings
 from utils.account_context import OWNER, AccountContext, bind_account, reset_account
 
-KEY = "sk-secret-value-123"
 URL = "/api/settings/web-search"
 DEFAULTS = {
-    "provider": "auto",
-    "searxng_url": "",
     "max_results": 5,
     "default_max_results": 5,
     "blocked_sites": [],
-    "saved_keys": {"brave": False, "tavily": False, "exa": False},
     "can_edit": True,
 }
 
@@ -31,9 +26,6 @@ DEFAULTS = {
 def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(studio_db, "_schema_ready", set())
-    credential_secrets.reset_schema_state_for_tests()
-    yield
-    credential_secrets.reset_schema_state_for_tests()
 
 
 def client(account = OWNER, via_api_key = False):
@@ -55,58 +47,22 @@ def client(account = OWNER, via_api_key = False):
 def test_partial_updates_keep_the_other_fields():
     with client() as api:
         assert api.get(URL).json() == DEFAULTS
-        saved = api.put(
-            URL, json = {"provider": "searxng", "searxng_url": " http://LOCALHOST:8080/searx/ "}
-        )
-        assert saved.status_code == 200
-        assert saved.json()["searxng_url"] == "http://localhost:8080/searx"
         assert api.put(URL, json = {"max_results": 20}).status_code == 200
-        body = api.put(
-            URL,
-            json = {
-                "blocked_sites": ["https://Example.com/x", "*.foo.org", "foo.org", " ", "bücher.de"]
-            },
-        ).json()
+        sites = ["https://Example.com/x", "*.foo.org", "foo.org", " ", "bücher.de"]
+        body = api.put(URL, json = {"blocked_sites": sites}).json()
         assert body == api.get(URL).json()
         assert body == {
             **DEFAULTS,
-            "provider": "searxng",
-            "searxng_url": "http://localhost:8080/searx",
             "max_results": 20,
             "blocked_sites": ["example.com", "foo.org", "xn--bcher-kva.de"],
         }
 
 
-def test_keys_are_saved_encrypted_and_never_returned(tmp_path, caplog, capsys):
-    with client() as api, caplog.at_level(logging.DEBUG):
-        saved = api.put(URL, json = {"provider": "brave", "api_keys": {"brave": f" {KEY} "}})
-        assert saved.status_code == 200
-        assert saved.json()["saved_keys"] == {"brave": True, "tavily": False, "exa": False}
-        assert KEY not in saved.text and KEY not in api.get(URL).text
-        assert settings.get_api_key("brave") == KEY
-        for path in tmp_path.rglob("*"):
-            if path.is_file():
-                assert KEY.encode() not in path.read_bytes(), path
-
-        removed = api.put(URL, json = {"provider": "auto", "api_keys": {"brave": None}})
-        assert removed.json()["saved_keys"]["brave"] is False
-    output = capsys.readouterr()
-    assert KEY not in caplog.text + output.out + output.err
-
-
 @pytest.mark.parametrize(
     "payload, message",
     [
-        ({"provider": "brave"}, "Brave Search needs an API key."),
-        ({"provider": "searxng"}, "SearXNG needs the address of your server."),
-        ({"provider": "bing"}, "Choose one of the listed search providers."),
         ({"max_results": 21}, "Choose between 1 and 20 results."),
         ({"blocked_sites": ["not a site"]}, "'not a site' is not a website."),
-        ({"api_keys": {"bing": KEY}}, "Brave Search, Tavily and Exa only."),
-        ({"api_keys": {"brave": f"{KEY}\nX: y"}}, "That Brave Search API key is not valid."),
-        ({"searxng_url": "file:///etc/passwd"}, "must start with http:// or https://."),
-        ({"searxng_url": "http://user:pw@host"}, "must not contain a user name or password."),
-        ({"searxng_url": "http://host:99999"}, "That SearXNG address is not valid."),
     ],
 )
 def test_a_bad_value_gets_a_plain_message_and_saves_nothing(payload, message):
@@ -114,19 +70,112 @@ def test_a_bad_value_gets_a_plain_message_and_saves_nothing(payload, message):
         response = api.put(URL, json = {"max_results": 9, **payload})
         assert response.status_code == 400
         assert message in response.json()["detail"]
-        assert KEY not in response.text
         assert api.get(URL).json() == DEFAULTS
 
 
 def test_only_the_owners_ui_session_writes():
-    settings.update({"max_results": 8, "api_keys": {"exa": KEY}})
-    calls = [("put", {"json": {"max_results": 2}}), ("post", {"json": {}})]
+    settings.update({"max_results": 8})
     for account, via_api_key in ((AccountContext("a" * 32, "alice"), False), (OWNER, True)):
         with client(account, via_api_key) as api:
-            for method, kwargs in calls:
-                url = URL + "/test" if method == "post" else URL
-                assert getattr(api, method)(url, **kwargs).status_code == 403
+            assert api.put(URL, json = {"max_results": 2}).status_code == 403
             body = api.get(URL).json()
-            assert body["max_results"] == 8 and body["saved_keys"]["exa"] is True
-            assert body["can_edit"] is False
-    assert settings.load().max_results == 8
+            assert body["max_results"] == 8 and body["can_edit"] is False
+
+
+def test_result_count_and_blocked_sites_apply_to_a_search(monkeypatch):
+    pytest.importorskip("ddgs")
+    hosts = ["a.blocked.example", "blocked.example"] + [f"ok{i}.example" for i in range(9)]
+    pages = [{"title": "t", "href": f"https://{host}/", "body": "b"} for host in hosts]
+    monkeypatch.setattr(
+        tools, "_ddgs_text", lambda client, query, max_results, backend: pages[:max_results]
+    )
+    assert tools._web_search("q").count("\nURL: ") == 5
+    settings.update({"max_results": 3, "blocked_sites": ["blocked.example"]})
+    result = tools._web_search("q")
+    assert [line for line in result.splitlines() if line.startswith("URL: ")] == [
+        f"URL: https://ok{i}.example/" for i in range(3)
+    ]
+
+
+def test_unreadable_settings_stop_every_request(monkeypatch):
+    def broken(keys):
+        raise OSError("disk")
+
+    monkeypatch.setattr(studio_db, "get_app_settings", broken)
+    monkeypatch.setattr(tools, "_ddgs_text", lambda *args: pytest.fail("searched"))
+    monkeypatch.setattr(tools, "_fetch_url_raw", lambda *a, **k: pytest.fail("fetched"))
+    assert tools._web_search("q") == f"Search failed: {tools.SEARCH_SETTINGS_UNREADABLE}"
+    assert "could not be read" in tools._web_search("", url = "https://example.com/")
+
+
+def _serve_pages(monkeypatch, pages):
+    from email.message import Message
+    from urllib.error import HTTPError
+
+    asked = []
+
+    class Response:
+        def __init__(self, body):
+            self.body, self.headers = body, Message()
+            self.headers["Content-Type"] = "text/html"
+
+        def read(self, size = -1):
+            body, self.body = self.body, b""
+            return body
+
+    class Opener:
+        def open(
+            self,
+            request,
+            timeout = None,
+        ):
+            host = request.get_header("Host")
+            asked.append(host)
+            page = pages[host]
+            if isinstance(page, str):
+                headers = Message()
+                headers["Location"] = page
+                raise HTTPError(request.full_url, 302, "Found", headers, None)
+            return Response(page)
+
+    monkeypatch.setattr(
+        tools, "_validate_and_resolve_host", lambda host, port: (True, "", ["93.184.216.34"])
+    )
+    monkeypatch.setattr(tools.urllib.request, "build_opener", lambda *a, **k: Opener())
+    return asked
+
+
+def test_page_reads_refuse_blocked_sites_on_every_hop(monkeypatch):
+    refresh = b'<html><head><meta http-equiv="refresh" content="0; url=https://a.blocked.example/">'
+    asked = _serve_pages(
+        monkeypatch,
+        {
+            "ok.example": b"<html><body><p>FINE</p></body></html>",
+            "hop.example": "https://www.blocked.example/x",
+            "refresh.example": refresh + b"</head><body>moved</body></html>",
+            "youtu.be": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        },
+    )
+    captions = tools._youtube_transcript_text
+
+    def transcript(url, *args):
+        assert "youtu" not in url, "captions were read from a blocked site"
+        return captions(url, *args)
+
+    monkeypatch.setattr(tools, "_youtube_transcript_text", transcript)
+    settings.update({"blocked_sites": ["blocked.example", "github.com", "youtube.com"]})
+
+    def read(url):
+        return tools.execute_tool("web_search", {"query": "", "url": url})
+
+    assert "FINE" in read("https://ok.example/")
+    for url in (
+        "https://blocked.example/",
+        "https://sub.blocked.example/page",
+        "https://hop.example/",
+        "https://refresh.example/",
+        "https://github.com/unslothai/unsloth",
+        "https://youtu.be/dQw4w9WgXcQ",
+    ):
+        assert read(url).startswith("Blocked: website access policy disallows "), url
+    assert asked == ["ok.example", "hop.example", "refresh.example", "youtu.be"]
