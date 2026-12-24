@@ -43,6 +43,9 @@ const fileName = (name: unknown): string =>
 const INLINE_MARKERS = /\ue200[^\ue201]*\ue201/g;
 const NAME_MARKERS =
   /\ue200(?:product_)?entity\ue202([^\ue200\ue201]*)\ue201/g;
+// A label can hold a name marker of its own.
+const URL_MARKERS =
+  /\ue200url\ue202((?:\ue200[^\ue201]*\ue201|[^\ue200-\ue202])*)(?:\ue202([^\ue201]*))?\ue201/g;
 
 // Not brackets: the page reads \[ as the start of a formula.
 const plainMarkdown = (text: string): string =>
@@ -60,34 +63,52 @@ function markerJson(payload: string): unknown {
 function markerName(payload: string): string {
   const fields = markerJson(payload);
   const name = Array.isArray(fields) ? fields[1] : null;
-  return typeof name === "string" ? plainMarkdown(name) : "";
+  return typeof name === "string" ? name : "";
 }
 
+const withNames = (text: string): string =>
+  text.replace(NAME_MARKERS, (_, payload: string) => markerName(payload));
+
+// LaTeX often comes unescaped in this JSON, where \frac would read as a form feed and \nu as a new line.
+const LATEX_AFTER_N =
+  "(?:abla|atural|e|earrow|eg|eq|ewline|exists|geq|gtr|i|leq|less|mid|olimits|onumber|ot|otin|parallel|prec|subseteq|succ|supseteq|u|warrow)(?![A-Za-z])";
+const UNESCAPED_LATEX = new RegExp(`[\\b\\f\\r\\t](?=[A-Za-z])|\\n${LATEX_AFTER_N}`);
+const LATEX_BACKSLASH = new RegExp(`\\\\[\\\\"]|\\\\n(?!${LATEX_AFTER_N})|\\\\t(?![A-Za-z])|\\\\`, "g");
+
 function markerFormula(payload: string): string {
-  // LaTeX often comes unescaped in this JSON, where \frac would read as a form feed.
-  const escaped = payload.replace(
-    /\\[\\"]|\\n(?![a-z])|\\/g,
-    (found) => (found === "\\" ? "\\\\" : found),
-  );
-  const widgets = markerJson(escaped);
+  const strict = markerJson(payload);
+  const widgets =
+    strict && !UNESCAPED_LATEX.test(formulaIn(strict))
+      ? strict
+      : markerJson(
+          payload.replace(LATEX_BACKSLASH, (found) =>
+            found === "\\" ? "\\\\" : found,
+          ),
+        );
+  const formula = formulaIn(widgets).trim();
+  return formula && `\n$$\n${formula}\n$$\n`;
+}
+
+function formulaIn(widgets: unknown): string {
   const block = isObject(widgets)
     ? Object.entries(widgets).find(([name]) => name.startsWith("math_block"))
     : undefined;
   const formula = isObject(block?.[1]) ? block[1].content : null;
-  return typeof formula === "string" && formula.trim()
-    ? `\n$$\n${formula.trim()}\n$$\n`
-    : "";
+  return typeof formula === "string" ? formula : "";
 }
 
 function withoutMarkers(text: string): string {
   return text
-    .replace(NAME_MARKERS, (_, payload: string) => markerName(payload))
-    .replace(INLINE_MARKERS, (marker) => {
-      const [kind, value = "", address] = marker.slice(1, -1).split("\ue202");
-      if (kind === "genui") return markerFormula(value);
-      if (kind !== "url") return "";
-      const label = plainMarkdown(value);
+    .replace(URL_MARKERS, (_, value: string, address?: string) => {
+      const label = plainMarkdown(withNames(value));
       return webLinkMarkdown(address, label) || label;
+    })
+    .replace(NAME_MARKERS, (_, payload: string) =>
+      plainMarkdown(markerName(payload)),
+    )
+    .replace(INLINE_MARKERS, (marker) => {
+      const [kind, value = ""] = marker.slice(1, -1).split("\ue202");
+      return kind === "genui" ? markerFormula(value) : "";
     });
 }
 

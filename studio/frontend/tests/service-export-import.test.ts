@@ -129,6 +129,11 @@ test("a ChatGPT answer keeps its inline links, for web addresses only", () => {
     chatGPTAnswer(`See ${marker("url", marker("entity", ["city", "Lisbon"]), "https://a.example/")}.`),
     "See [Lisbon](<https://a.example/>).",
   );
+  const lamp = marker("product_entity", ["turn0product1", "Lamp X|2 *new*"]);
+  assert.equal(
+    chatGPTAnswer(`See ${marker("url", lamp, "https://a.example/")}.`),
+    "See [Lamp X\\|2 \\*new\\*](<https://a.example/>).",
+  );
   assert.equal(chatGPTAnswer(`See ${marker("url", "the docs", "turn0search0")}.`), "See the docs.");
   assert.equal(chatGPTAnswer(`See ${marker("url", "this", "javascript:alert(1)")}.`), "See this.");
 });
@@ -138,6 +143,8 @@ test("a ChatGPT answer keeps its formulas, whether or not their LaTeX was escape
   const block = "Mean:\n\n$$\n\\frac{a}{b} \\neq \\theta\n$$\n\nDone.";
   assert.equal(chatGPTAnswer(`Mean:\n${widget("\\frac{a}{b} \\neq \\theta")}\nDone.`), block);
   assert.equal(chatGPTAnswer(`Mean:\n${widget("\\n\\\\frac{a}{b} \\\\neq \\\\theta\\n")}\nDone.`), block);
+  assert.equal(chatGPTAnswer(widget("x + y\\nz + w")), "$$\nx + y\nz + w\n$$");
+  assert.equal(chatGPTAnswer(widget("\\frac{a}{b}\\nz \\nu + \\nabla f")), "$$\n\\frac{a}{b}\nz \\nu + \\nabla f\n$$");
 });
 
 test("ChatGPT markers with nothing to show, or that cannot be read, are still left out", () => {
