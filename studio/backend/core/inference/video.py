@@ -6990,8 +6990,8 @@ def _video_seed_plan(
         base = base_repo,
     )
     if ltx25_te_staged:
-        from .video_ltx25 import LTX25_STAGED_TE_GB
-        te_scale = LTX25_STAGED_TE_GB / components[1]
+        from .video_ltx25 import LTX25_STAGED_TE_LINUX_GB
+        te_scale = LTX25_STAGED_TE_LINUX_GB / components[1]
     vae_scale = 1.0 if getattr(fam, "vae_force_fp32", False) else dtype_scale
     mib_per_gb = 1000.0**3 / (1024.0 * 1024.0)
     # As the load's own plan: a hosted file keeps its stored size in a float32 family.
@@ -14721,6 +14721,7 @@ class VideoBackend:
         if fam.name == "ltx-2.5" and components is not None:
             from .video_ltx25 import (
                 LTX25_STAGED_TE_GB,
+                LTX25_STAGED_TE_LINUX_GB,
                 stage_encoder_on_apple,
                 stage_encoder_on_linux,
                 staged_clip_room_mib,
@@ -14734,7 +14735,8 @@ class VideoBackend:
                 # Only the staged price admits this load: no dense fallback, and no clip past the memory left.
                 ltx25_staged_only = unified_memory_shortfall_message(plan) is not None
                 ltx25_hosted_only = ltx25_staged_only or staged_on_linux
-                settled_te_scale = LTX25_STAGED_TE_GB / components[1]
+                staged_te_gb = LTX25_STAGED_TE_LINUX_GB if staged_on_linux else LTX25_STAGED_TE_GB
+                settled_te_scale = staged_te_gb / components[1]
                 plan, bf16_plan, quant_replanned = _plan_for_te_scale(
                     settled_te_scale, log = False, denoiser_gb = denoiser_seed_gb
                 )

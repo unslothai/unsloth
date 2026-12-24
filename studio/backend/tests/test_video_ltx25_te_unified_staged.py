@@ -20,8 +20,8 @@ import test_video_backend as tvb  # noqa: E402
 from _sparse_file import extend_sparse  # noqa: E402
 from test_video_backend import fake_runtime  # noqa: E402,F401
 
-# Measured distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf resident DiT size (12,295 MiB = 12,892,241,920 bytes).
-_UD_Q4_K_XL_BYTES = 12_295 * 1024 * 1024
+# distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf
+_UD_Q4_K_XL_BYTES = 14_000_000_000
 
 
 @pytest.fixture(autouse = True)
@@ -119,17 +119,20 @@ def _load_gguf(
     return backend, status, started
 
 
+# A desktop that holds 1 GB of the GPU's half, and one that holds 2 GB.
+@pytest.mark.parametrize("free_gib", [30.2, 29.1])
 def test_a_64_gb_linux_ryzen_ai_loads_the_default_ltx25_gguf(
     fake_runtime,  # noqa: F811
     monkeypatch,
     tmp_path,
+    free_gib,
 ):
     _unified_linux_host(
         monkeypatch,
         backend = "rocm",
         vendor = "amd",
         pool_total_gib = 31.2,
-        pool_free_gib = 30.4,
+        pool_free_gib = free_gib,
         avail_ram_gib = 55.0,
     )
     backend, status, started = _load_gguf(monkeypatch, tmp_path)

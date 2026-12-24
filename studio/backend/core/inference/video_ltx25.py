@@ -78,6 +78,8 @@ TEXT_ENCODER_MIN_TRANSFORMERS = "5.10.1"
 LTX25_WORKER_RESIDENT_GB = 1.0
 # Unified memory, tight plan: the encoder streams from its file view, so an encode holds two layers and a 2 GiB margin.
 LTX25_STAGED_TE_GB = 3.0
+# On Linux what an encode takes (1,328 MiB on ROCm): it ends before the clip starts, and the budget keeps a reserve.
+LTX25_STAGED_TE_LINUX_GB = 1.4
 LTX25_TE_MPS_STAGED_ENV = "UNSLOTH_LTX25_TE_MPS_STAGED"
 # 0: a load that Linux unified memory cannot hold with a resident encoder is refused, as before.
 LTX25_TE_LINUX_STAGED_ENV = "UNSLOTH_LTX25_TE_LINUX_STAGED"
