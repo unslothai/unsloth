@@ -39,7 +39,7 @@ _PREWARM_MAX_CHUNKS = 2048
 _VECTOR_CACHE_MAX = 8192
 _NOTED_MAX = 8
 _PAUSE_JOIN_S = 10.0
-# How long archiving leaves the embedder alone after a background timeout, doubling until a batch succeeds.
+# How long this module leaves the embedder alone after a timeout, doubling until a batch succeeds.
 _REST_S = 15 * 60.0
 _REST_MAX_S = 4 * 3600.0
 
@@ -478,6 +478,8 @@ def _cached_vectors(identity: Optional[str], texts: list[str]) -> list:
 
 
 def _remember_vectors(identity: str, texts: list[str], vectors) -> None:
+    global _rest_s
+    _rest_s = 0.0
     with _vector_cache_lock:
         for text, vector in zip(texts, vectors):
             key = _chunk_key(identity, text)
@@ -563,6 +565,7 @@ _prewarm_stop = threading.Event()
 _rest_s = 0.0
 _rest_until = 0.0
 _rested_embedder: Optional[tuple] = None
+_rest_hung = False
 
 
 def _embedder_in_use() -> tuple:
@@ -574,12 +577,26 @@ def _resting() -> bool:
     return time.monotonic() < _rest_until and _rested_embedder == _embedder_in_use()
 
 
-def _rest_embedder(exc: Exception) -> None:
-    global _rest_s, _rest_until, _rested_embedder
+def _rest_embedder(exc: embeddings.EmbedderTimeoutError, model: str) -> None:
+    """``model`` is the one that timed out: Settings may have moved on to another meanwhile."""
+    global _rest_s, _rest_until, _rested_embedder, _rest_hung
+    embedder = (embeddings._backend, model)
+    if embedder != _rested_embedder:
+        _rest_s = 0.0
+    elif time.monotonic() < _rest_until:
+        # A caller that was already waiting when the rest began.
+        _rest_hung = _rest_hung or exc.stopped
+        return
     _rest_s = min(max(_REST_S, _rest_s * 2), _REST_MAX_S)
-    _rested_embedder = _embedder_in_use()
+    _rested_embedder, _rest_hung = embedder, exc.stopped
     _rest_until = time.monotonic() + _rest_s
     logger.warning("conversation_archive.embedder_resting minutes=%d reason=%s", _rest_s / 60, exc)
+
+
+def _rest_if_hung(exc: Exception, model: str) -> None:
+    """For work a reply waits on: a server that is only slow keeps being used."""
+    if isinstance(exc, embeddings.EmbedderTimeoutError) and exc.stopped:
+        _rest_embedder(exc, model)
 
 
 def note_branch(
@@ -738,11 +755,12 @@ def _prewarm_jobs(jobs: list) -> None:
         stopped = cancel_check or (lambda: False)
         if stopped():
             continue
+        model = config.effective_embedding_model()
         try:
             run_as(account, _prewarm_thread, thread_id, messages, stopped)
         except embeddings.EmbedderTimeoutError as exc:
             # The same turns would time out again after every reply.
-            _rest_embedder(exc)
+            _rest_embedder(exc, model)
             return
         except Exception:  # noqa: BLE001 -- a cache warm-up is never worth a log storm
             logger.debug(
@@ -842,7 +860,6 @@ def _embedder_free() -> bool:
 
 
 def _prewarm_batch(model: str, identity: str, texts: list[str]) -> int:
-    global _rest_s
     if not _embedder_free():
         return 0
     vectors, got = embeddings.encode_with_identity(texts, model_name = model, normalize = True)
@@ -850,7 +867,6 @@ def _prewarm_batch(model: str, identity: str, texts: list[str]) -> int:
         # The embedder changed under us; the next request's archive re-embeds in the new space.
         _prewarm_stop.set()
         return 0
-    _rest_s = 0.0
     _remember_vectors(got, texts, vectors)
     return len(texts)
 
@@ -1014,8 +1030,6 @@ def _archive_groups(
     try:
         if cancel_check is not None and cancel_check():
             return 0
-        if _resting():
-            raise _EmbedderResting
         count = embeddings.token_counter(model)
         chunk_limit = None
         conn = rag_db.get_connection()
@@ -1054,6 +1068,8 @@ def _archive_groups(
             if collected >= max_chunks:
                 skipped += 1
                 continue
+            if _resting():
+                raise _EmbedderResting
             if chunk_limit is None:
                 chunk_limit = embeddings.chunk_tokens(model)
             chunks = _turn_chunks(text, chunk_limit, count)
@@ -1282,6 +1298,7 @@ def _archive_groups(
         # Failing to archive must not raise; what was written before the failure stays searchable.
         globals()["_INGEST_FAILED"] = True
         dense_failed = not embedded or exc is embed_error
+        _rest_if_hung(exc, model)
         logger.warning("conversation_archive.ingest_failed thread_id=%s", thread_id, exc_info = True)
     finally:
         if conn is not None:
@@ -1438,9 +1455,10 @@ def degraded() -> bool:
 # Short enough to notice a returning store within a turn or two; long enough to share one probe.
 def reachable() -> bool:
     """Probes with a real encode of x, never empty (empty input upsets llama); never memoised across requests, callers memoise per fit."""
-    if not enabled():
+    if not enabled() or _resting():
         return False
     conn = None
+    model = config.effective_embedding_model()
     try:
         conn = rag_db.get_connection()
         # Check WRITABLE with a real statement, rolled back: BEGIN IMMEDIATE alone succeeds on a read-only connection.
@@ -1449,12 +1467,12 @@ def reachable() -> bool:
             conn.execute("CREATE TABLE IF NOT EXISTS _archive_write_probe(x)")
         finally:
             conn.rollback()
-        model = config.effective_embedding_model()
         embeddings.embedding_identity(model)
         embeddings.token_counter(model)("")
         embeddings.encode(["x"], model_name = model, normalize = True)
         return True
-    except Exception:  # noqa: BLE001 -- an unreachable archive is "no", never an error
+    except Exception as exc:  # noqa: BLE001 -- an unreachable archive is "no", never an error
+        _rest_if_hung(exc, model)
         logger.debug("conversation_archive.unreachable", exc_info = True)
         return False
     finally:
@@ -2830,7 +2848,7 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
                 query,
                 k = fetch,
                 model_name = model,
-                mode = "hybrid",
+                mode = "lexical" if _rest_hung and _resting() else "hybrid",
                 lexical_k = legs,
                 dense_k = legs,
             ):
@@ -2841,7 +2859,8 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
                     break
         except embeddings.EmbeddingModelDownloadRequiredError as exc:
             _log_embedder_pending(model, exc)
-        except Exception:
+        except Exception as exc:
+            _rest_if_hung(exc, model)
             # Dense retrieval raises if no embedder starts; lexical hits stand alone, so this top-up may fail.
             logger.warning(
                 "conversation_archive.dense_unavailable thread_id=%s", thread_id, exc_info = True

@@ -188,7 +188,17 @@ DOWNLOAD_REQUIRED_HINT = "Finish its Settings download before indexing documents
 
 
 class EmbedderTimeoutError(RuntimeError):
-    """The embed server left a request unanswered twice, the second time freshly started."""
+    """The embed server left a request unanswered twice, the second time freshly started; ``stopped``
+    when it was hung rather than slow."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        stopped: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.stopped = stopped
 
 
 def download_required_message(name: str) -> str:

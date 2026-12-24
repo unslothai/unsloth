@@ -2137,7 +2137,7 @@ def test_an_interrupted_gap_requeues_what_it_did_not_finish(conn, monkeypatch):
     assert queued == ["requeue-a", "requeue-b"]
 
 
-def _timing_out_embedder(monkeypatch):
+def _timing_out_embedder(monkeypatch, stopped = True):
     """Records every encode; each one fails as a hung embed server does while ``hung[0]`` is set."""
     from core.rag import embeddings
 
@@ -2149,7 +2149,7 @@ def _timing_out_embedder(monkeypatch):
     def encode(texts, **kwargs):
         calls.append(len(texts))
         if hung[0]:
-            raise embeddings.EmbedderTimeoutError("failed after retry")
+            raise embeddings.EmbedderTimeoutError("failed after retry", stopped = stopped)
         return real(texts, **kwargs)
 
     monkeypatch.setattr(embeddings, "encode_with_identity", encode)
@@ -2199,6 +2199,73 @@ def test_a_reply_does_not_wait_for_a_resting_embedder(conn, monkeypatch):
     monkeypatch.setattr(embeddings, "_backend", object())
     assert conversation_archive.archive_turns("resting", turns) == 3
     assert calls
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_only_a_hung_embedder_rests_after_a_timeout_a_reply_waited_for(conn, monkeypatch, stopped):
+    calls, hung = _timing_out_embedder(monkeypatch, stopped)
+    turns = _gap_thread(f"waited-{stopped}", 2, tag = "waited")
+    assert conversation_archive.archive_turns(f"waited-{stopped}", turns) == 2
+    assert len(calls) == 1
+    assert conversation_archive._resting() is stopped
+
+
+def test_recall_during_the_rest_is_keyword_only_and_waits_for_nothing(conn, monkeypatch):
+    from core.rag import embeddings
+
+    calls, hung = _timing_out_embedder(monkeypatch)
+    turns = _gap_thread("rest-recall", 3, tag = "walrus")
+    conversation_archive.archive_turns("rest-recall", turns)
+    calls.clear()
+    monkeypatch.setattr(embeddings, "encode", lambda *_a, **_k: calls.append("probe"))
+    found = conversation_archive.recall("rest-recall", "walrus question", top_k = 3)
+    assert found and "walrus answer" in found[0]
+    assert conversation_archive.reachable() is False
+    assert calls == []
+
+
+def test_turns_kept_for_keywords_during_the_rest_get_vectors_after_a_restart(conn, monkeypatch):
+    calls, hung = _timing_out_embedder(monkeypatch)
+    turns = _gap_thread("rest-restart", 3, tag = "restart")
+    conversation_archive.archive_turns("rest-restart", turns)
+    scope = store.conversation_archive_scope("rest-restart")
+
+    def keyword_only():
+        return conn.execute(
+            "SELECT COUNT(*) FROM documents WHERE scope = ? AND embedding_model = ?",
+            (scope, conversation_archive.LEXICAL_ONLY_IDENTITY),
+        ).fetchone()[0]
+
+    assert keyword_only() == 3
+    # A new process knows of no rest.
+    hung[0] = False
+    monkeypatch.setattr(conversation_archive, "_rest_until", 0.0)
+    assert conversation_archive.archive_turns("rest-restart", turns) == 3
+    assert keyword_only() == 0
+    assert not conversation_archive.degraded()
+
+
+def test_the_rest_leaves_archived_turns_and_another_model_alone(conn, monkeypatch):
+    from core.rag import embeddings
+
+    calls, hung = _timing_out_embedder(monkeypatch)
+    hung[0] = False
+    turns = _gap_thread("rest-archived", 2, tag = "archived")
+    assert conversation_archive.archive_turns("rest-archived", turns) == 2
+    model = config.effective_embedding_model()
+    timeout = embeddings.EmbedderTimeoutError("failed after retry", stopped = True)
+    conversation_archive._rest_embedder(timeout, model)
+    assert conversation_archive._resting()
+    assert conversation_archive.archive_turns("rest-archived", turns) == 0
+    assert not conversation_archive.degraded()
+
+    # A caller that queued before the rest does not lengthen it.
+    until = conversation_archive._rest_until
+    conversation_archive._rest_embedder(timeout, model)
+    assert conversation_archive._rest_until == until
+
+    conversation_archive._rest_embedder(timeout, "an earlier model")
+    assert not conversation_archive._resting()
 
 
 def test_a_direct_llama_call_holds_the_gap_closed(conn, monkeypatch):
