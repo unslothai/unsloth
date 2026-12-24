@@ -1639,6 +1639,11 @@ export const vi = {
       failedToDeleteRun: "Không thể xóa lượt chạy",
       failedToRenameChat: "Không thể đổi tên cuộc trò chuyện",
       failedToRenameRun: "Không thể đổi tên lượt chạy",
+      filesKept: "Không được sao chép: {names}",
+      filesKeptDescription: "Các tệp vẫn ở thư mục trước đó của cuộc trò chuyện, nơi mô hình không mở được nữa.",
+      filesKeptOwnFolder: "Dự án này làm việc trong thư mục của riêng bạn nên không có gì được thêm vào đó. Các tệp vẫn ở thư mục trước đó của cuộc trò chuyện, nơi mô hình không mở được nữa.",
+      filesRenamed: "Đã sao chép với tên mới: {names}",
+      filesRenamedDescription: "Một tệp khác đã dùng tên cũ.",
     },
   },
   settings: {
@@ -5194,6 +5199,11 @@ export const vi = {
         dockerUpdateCommand: "Lệnh cập nhật Docker",
         dockerPullThenRecreate: "Để chuyển sang image mới nhất, hãy pull image đó, sau đó xóa container và khởi động lại bằng cùng lệnh docker run và cùng các volume. Các volume giữ dữ liệu của Unsloth:",
         dockerPullCommand: "Lệnh docker pull",
+        dockerDataNotKept: "Dữ liệu của Unsloth không nằm trên volume có tên hay thư mục trên máy chủ, nên tài khoản, cuộc trò chuyện, dự án và mô hình đã huấn luyện của bạn sẽ mất khi container này bị xóa.",
+        dockerCopyData: "Để giữ lại, hãy sao chép chúng vào một volume mới trước khi chuyển sang image mới nhất. Lệnh này dừng Unsloth trước. Các tệp lưu trong thư mục khác của container sẽ không được sao chép. Trên Windows, hãy chạy lệnh trong Command Prompt (cmd), vì PowerShell có thể làm hỏng bản sao:",
+        dockerCopyDataCommand: "Lệnh sao chép Docker",
+        dockerPullThenAddVolume: "Sau đó pull image mới nhất, xóa container và khởi động lại bằng cùng lệnh docker run, thêm tùy chọn volume bên dưới:",
+        dockerVolumeOption: "Tùy chọn volume của docker run",
         desktopReady: "Cập nhật ứng dụng máy tính",
         desktopReadyDescription:
           "Kiểm tra xem có phiên bản ứng dụng máy tính mới hơn không.",
