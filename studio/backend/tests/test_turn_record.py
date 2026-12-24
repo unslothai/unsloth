@@ -663,7 +663,11 @@ _SIGNS = (
 )
 
 
-def walk(length, says = "At the well sits {0}, who greets you."):
+def walk(
+    length,
+    says = "At the well sits {0}, who greets you.",
+    note = "",
+):
     out = []
     for index in range(length):
         who = _MET.get(index)
@@ -681,7 +685,8 @@ def walk(length, says = "At the well sits {0}, who greets you."):
                 for state in states
             )
         )
-        out.append(call(index, body = body, url = f"https://example.org/trail/page-{index}"))
+        own = note.format(page = index, sign = sign, state = states[index % 4])
+        out.append(call(index, body = body, note = own, url = f"https://example.org/trail/page-{index}"))
     return out
 
 
@@ -695,7 +700,16 @@ def walk(length, says = "At the well sits {0}, who greets you."):
     ids = ["named", "not named"],
 )
 @pytest.mark.parametrize("searched", [False, True], ids = ["", "after a search"])
-def test_a_long_walk_keeps_what_it_met(asks, searched):
+@pytest.mark.parametrize(
+    "note",
+    [
+        "",
+        "I'm now on page {page} of the trail. The {sign} is {state}, so I go on to the page for "
+        '"{state}". I will open it and keep following the trail until I reach its end.',
+    ],
+    ids = ["", "with a sentence of its own"],
+)
+def test_a_long_walk_keeps_what_it_met(asks, searched, note):
     # Results of another kind stand out as a whole: they leave room for what the pages showed.
     snippets = "\n\n".join(
         f"Title: {name}\nSnippet: {name} means {' and '.join(f'{name}{part}' for part in range(20))}"
@@ -705,7 +719,7 @@ def test_a_long_walk_keeps_what_it_met(asks, searched):
     record, prompts, resets = loop(
         "Follow the trail that starts at https://example.org/trail/page-0. Open each page and go on "
         f"to the next one it sends you to, until a page says that it is the last. {asks}.",
-        [*(search if searched else []), *walk(44)],
+        [*(search if searched else []), *walk(44, note = note)],
     )
 
     assert resets >= 3

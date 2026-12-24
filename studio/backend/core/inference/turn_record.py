@@ -567,9 +567,10 @@ def _without_lead_in(first: str, others: list[str]) -> list[str]:
 
 
 def _telling(units: list[_Unit]) -> frozenset:
-    """Words of the request that few passages have, also without what the model wrote in between."""
+    """Words of the request that few passages have: of all, of the results and of the model's own."""
     telling = {feature for unit in units for feature in unit.features}
-    for some in (units, [unit for unit in units if not unit.own]):
+    own = [unit for unit in units if unit.own]
+    for some in (units, [unit for unit in units if not unit.own], own):
         counts = Counter(feature for unit in some for feature in unit.features)
         common = max(_COMMON, len(some) * _COMMON_SHARE)
         telling -= {feature for feature, count in counts.items() if count > common}
