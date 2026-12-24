@@ -654,7 +654,12 @@ sys.exit(1)
 """
 
 
-def _old_install_and_new_model(tmp_path, monkeypatch, newer):
+def _old_install_and_new_model(
+    tmp_path,
+    monkeypatch,
+    newer,
+    config = None,
+):
     """An installed converter that does not know the base; `newer` is unsloth_zoo's _newer_converter_for or None."""
     zoo = ModuleType("unsloth_zoo.llama_cpp")
     if newer is not None:
@@ -664,12 +669,21 @@ def _old_install_and_new_model(tmp_path, monkeypatch, newer):
     base = tmp_path / "base"
     base.mkdir()
     (base / "config.json").write_text(
-        '{"architectures": ["BrandNewForCausalLM"]}', encoding = "utf-8"
+        json.dumps(config or {"architectures": ["BrandNewForCausalLM"]}), encoding = "utf-8"
     )
     return _writer(tmp_path, _CONVERTER_TOO_OLD, base = str(base))
 
 
-def test_an_install_older_than_the_base_model_uses_the_newer_converter(tmp_path, monkeypatch):
+_NESTED = {
+    "architectures": ["KnownWrapper"],
+    "text_config": {"architectures": ["BrandNewForCausalLM"]},
+}
+
+
+@pytest.mark.parametrize("config", [None, _NESTED], ids = ["top-level", "text_config"])
+def test_an_install_older_than_the_base_model_uses_the_newer_converter(
+    tmp_path, monkeypatch, config
+):
     stage = tmp_path / "cache" / "b9999"
     stage.mkdir(parents = True)
     (stage / "convert_lora_to_gguf.py").write_text(_CONVERTER_FUTURE, encoding = "utf-8")
@@ -679,7 +693,7 @@ def test_an_install_older_than_the_base_model_uses_the_newer_converter(tmp_path,
         asked.append((architecture, converter_location))
         return str(stage / "unsloth_convert_hf_to_gguf.py"), {architecture}, set()
 
-    save = _old_install_and_new_model(tmp_path, monkeypatch, newer)
+    save = _old_install_and_new_model(tmp_path, monkeypatch, newer, config)
     out = save(_Peft(), None, str(tmp_path / "out"))
     assert os.path.getsize(out) > 0
     installed = tmp_path / "llama.cpp"

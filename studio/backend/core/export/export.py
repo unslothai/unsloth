@@ -1323,6 +1323,27 @@ def _adapter_on_gguf_base(checkpoint_path: str, gguf_base: str):
         yield staged
 
 
+def _newer_lora_converter(zoo_llama_cpp, converter: str, base_dir: str) -> str:
+    """unsloth.save._newer_lora_gguf_converter without its peft import, which a Mac may lack."""
+    newer_for = getattr(zoo_llama_cpp, "_newer_converter_for", None)
+    if newer_for is None or not getattr(zoo_llama_cpp, "_auto_install_enabled", lambda: True)():
+        return converter
+    try:
+        with open(os.path.join(base_dir, "config.json"), encoding = "utf-8") as f:
+            config = json.load(f)
+    except (OSError, ValueError):
+        return converter
+    installed = os.path.join(os.path.dirname(converter), "convert_hf_to_gguf.py")
+    for part in (config.get("text_config") or {}, config):
+        names = part.get("architectures")
+        newer = newer_for(names[0], installed) if names else None
+        if newer is not None:
+            newer_converter = os.path.join(os.path.dirname(newer[0]), "convert_lora_to_gguf.py")
+            if os.path.isfile(newer_converter):
+                return newer_converter
+    return converter
+
+
 class ExportBackend:
     # {"layout", "adapter_only"} for a decision checkpoint (GGUF only), else None.
     decision: Optional[dict] = None
@@ -3473,6 +3494,7 @@ class ExportBackend:
         )
         if loaded_base:
             cmd += ["--base", loaded_base]
+            cmd[1] = _newer_lora_converter(_zoo_llama_cpp, converter, loaded_base)
         else:
             cmd += ["--base-model-id", str(base_model_id)]
         if getattr(self, "trust_remote_code", False):

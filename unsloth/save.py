@@ -7855,31 +7855,34 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
 
 
 def _newer_lora_gguf_converter(converter, base_config_dir, model):
-    """`converter`, or the latest llama.cpp release's one when the installed one does not know the base model.
+    """`converter`, or the latest llama.cpp release's when the installed one does not know the base model.
 
-    unsloth_zoo decides as for a merged export: not when the user pinned a llama.cpp or is offline, and from its
-    converter cache, so the installed folder stays as it is."""
+    unsloth_zoo decides as for a merged export: never when llama.cpp is pinned or Unsloth is offline."""
     try:
         from unsloth_zoo.llama_cpp import _newer_converter_for
     except ImportError:
-        return converter  # older unsloth_zoo: the converter names the unsupported model itself
-    architectures = None
+        return converter  # older unsloth_zoo
+    config = {}
     if base_config_dir is not None:
         try:
             with open(os.path.join(base_config_dir, "config.json"), encoding = "utf-8") as f:
-                architectures = json.load(f).get("architectures")
+                config = json.load(f)
         except (OSError, ValueError):
             pass
-    architectures = architectures or getattr(getattr(model, "config", None), "architectures", None)
-    if not architectures:
-        return converter
-    newer = _newer_converter_for(
-        architectures[0], os.path.join(os.path.dirname(converter), "convert_hf_to_gguf.py")
-    )
-    if newer is None:
-        return converter
-    newer_converter = os.path.join(os.path.dirname(newer[0]), "convert_lora_to_gguf.py")
-    return newer_converter if os.path.isfile(newer_converter) else converter
+    live = getattr(model, "config", None)
+    architectures = config.get("architectures") or getattr(live, "architectures", None)
+    # The converter prefers text_config's own architecture for all but a few models.
+    text_config = config.get("text_config") or getattr(live, "text_config", None)
+    if not isinstance(text_config, dict):
+        text_config = getattr(text_config, "__dict__", {})
+    installed = os.path.join(os.path.dirname(converter), "convert_hf_to_gguf.py")
+    for names in (text_config.get("architectures"), architectures):
+        newer = _newer_converter_for(names[0], installed) if names else None
+        if newer is not None:
+            newer_converter = os.path.join(os.path.dirname(newer[0]), "convert_lora_to_gguf.py")
+            if os.path.isfile(newer_converter):
+                return newer_converter
+    return converter
 
 
 @_model_parallel_refuses_save("save_pretrained_gguf")

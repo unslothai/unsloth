@@ -306,6 +306,40 @@ def test_gguf_converter_token_env(monkeypatch, tmp_path, token, expect):
     assert env.get("HF_HUB_DISABLE_IMPLICIT_TOKEN") == ("1" if token is False else "0")
 
 
+@pytest.mark.parametrize(
+    "config", [{"architectures": ["New"]}, {"text_config": {"architectures": ["New"]}}]
+)
+@pytest.mark.parametrize("case", ["newer", "none", "declined", "old-zoo"])
+def test_gguf_converter_older_than_the_base_model(monkeypatch, tmp_path, config, case):
+    import sys
+
+    backend, adapter, calls = _converter_harness(monkeypatch, tmp_path, True)
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.json").write_text(json.dumps(config))
+    backend.current_model._src_path = str(base)
+    backend.current_model._config_src_path = None
+    stage = tmp_path / "cache"
+    stage.mkdir()
+    (stage / "convert_lora_to_gguf.py").write_text("")
+    installed = tmp_path / "home" / "llama.cpp"
+    asked = []
+
+    def newer(architecture, location):
+        asked.append((architecture, location))
+        return None if case == "none" else (str(stage / "x.py"), {"New"}, set())
+
+    zoo = sys.modules["unsloth_zoo.llama_cpp"]
+    if case != "old-zoo":
+        zoo._newer_converter_for = newer
+    zoo._auto_install_enabled = lambda: case != "declined"
+    backend._convert_peft_dir_to_gguf(adapter, "q8_0", None)
+    used = stage if case == "newer" else installed
+    assert calls[-1][0][1] == str(used / "convert_lora_to_gguf.py")
+    expect = [("New", str(installed / "convert_hf_to_gguf.py"))]
+    assert asked == (expect if case in ("newer", "none") else [])
+
+
 def _fork_source_tarball(tag, members = None):
     import io
     import tarfile
