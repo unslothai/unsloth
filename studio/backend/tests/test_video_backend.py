@@ -694,7 +694,7 @@ def _load_h3_modular(backend, *, hf_token = None):
 
 class _FakeLtx25Encoder:
     def __init__(self, te_quant = None):
-        self.config = {"te_quant": te_quant}  # the real client reports the encoder it was asked for
+        self.config = {"te_quant": te_quant}
 
     def wait_ready(self, cancel = None):
         return {}
