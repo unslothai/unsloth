@@ -1766,11 +1766,11 @@ export function MonitorPage(): ReactElement {
   }, [editing]);
 
   return (
-    <main className="monitor-page mx-auto flex w-full max-w-6xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] flex-col gap-5 px-6 pb-10 pt-8 max-sm:px-4 max-sm:pt-5 sm:px-10">
+    <main className="monitor-page mx-auto flex w-full max-w-6xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] flex-col gap-5 page-top px-6 pb-10 max-sm:px-4 sm:px-10">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="font-heading text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
+            <h1 className="page-title font-heading">
               Monitor
             </h1>
             <span
@@ -1785,7 +1785,7 @@ export function MonitorPage(): ReactElement {
             Live hardware and model activity on this machine.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-between">
           <Segmented
             legend="View"
             value={view}
