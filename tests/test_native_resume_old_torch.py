@@ -65,7 +65,7 @@ def test_fsdp2_optimizer_refuses(tmp_path, old_torch):
     p = tmp_path / "optimizer.pt"
     p.write_bytes(b"x")
     with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
-        m.native_load_optimizer(None, None, str(p))
+        m.native_load_optimizer(torch.nn.Linear(1, 1), None, str(p))
     assert old_torch == []
 
 
