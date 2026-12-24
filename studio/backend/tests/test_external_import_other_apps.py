@@ -312,13 +312,16 @@ def test_an_ollama_chat_edited_between_imports_keeps_one_start(
     assert (thread["q3"], thread["a3"]) == (before, "q3")
 
 
-def test_ollama_turns_that_appear_before_the_imported_ones_make_no_loop(monkeypatch, tmp_path):
+def test_ollama_turns_that_appear_before_the_imported_ones_leave_those_alone(monkeypatch, tmp_path):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_OLLAMA_HOME")
     _ollama_save(home, _Q2, _A2)
     run_import(ollama.SOURCE)
+    chat, rows = _chat(ollama.SOURCE, "c1")
+    edited = {**rows[0], "content": [{"type": "text", "text": "edited"}]}
+    studio_db.sync_chat_messages(chat["id"], [edited, rows[1]])
     _ollama_save(home, _Q1, _A1, _Q2, _A2, _Q3)
     run_import(ollama.SOURCE)
-    assert _ollama_thread() == [("q2", None), ("a2", "q2"), ("q3", "a2")]
+    assert _ollama_thread() == [("edited", None), ("a2", "edited"), ("q3", "a2")]
 
 
 def test_an_ollama_message_deleted_in_studio_stays_deleted(monkeypatch, tmp_path):

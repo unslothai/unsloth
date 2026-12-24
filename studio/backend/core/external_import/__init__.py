@@ -547,10 +547,12 @@ def _pending_messages(
     by_id = {message["id"]: message for message in transcript.messages}
     imported = (m["id"] for m in reversed(stored) if (m.get("metadata") or {}).get("importedFrom"))
     last = next(imported, None) if transcript.follow_last else None
+    if transcript.follow_last:
+        pending = [message for message in pending if message["id"] not in present]
     reseated = []
     for message in pending:
         parent = _reseat_parent(message.get("parentId"), present, by_id)
-        if parent is None and message.get("parentId") and message["id"] not in present:
+        if parent is None and message.get("parentId"):
             parent = last
         reseated.append({**message, "parentId": parent})
         present.add(message["id"])
