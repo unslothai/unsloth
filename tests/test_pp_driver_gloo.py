@@ -6,7 +6,7 @@ losses, logged metrics, every gradient and the weights equal one process. CPU gl
 
 import pytest
 import torch
-from pp_gloo_train import MOE, checkpoint, same_training, train
+from pp_gloo_train import MOE, checkpoint, close, merged, same_training, train
 
 
 def _same_logs(
@@ -112,3 +112,66 @@ def test_pp2_x_ddp2_dpo_replicas_match_the_mean_of_two_batches(tmp_path):
     for pair in zip(*stages):
         same_training(pair, ddp[0])
         _same_logs(pair, ddp[0])
+
+
+def test_pp2_dpo_resumes_a_checkpoint_and_saves_the_one_process_adapter(tmp_path):
+    pytest.importorskip("trl")
+    from safetensors.torch import load_file
+
+    checkpoint("llama", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    args = dict(max_steps = 4, save_strategy = "steps", save_steps = 2)
+    kw = dict(trainer = "dpo", args = args, save = True)
+    [one] = train(str(tmp_path), "one", path, **kw)
+    whole = train(str(tmp_path), "whole", path, "pp=2", 2, **kw)
+    same_training(whole, one)
+    again = train(
+        str(tmp_path),
+        "again",
+        path,
+        "pp=2",
+        2,
+        resume = str(tmp_path / "whole_run" / "checkpoint-2"),
+        **kw,
+    )
+    close(merged(again, "weights"), merged(whole, "weights"), 1e-6, "resumed weights")
+    assert again[0]["loss"][-2:] == pytest.approx(whole[0]["loss"][-2:], abs = 1e-6)
+    adapters = [
+        load_file(str(tmp_path / f"{name}_saved" / "adapter_model.safetensors"))
+        for name in ("whole", "one")
+    ]
+    close(*adapters, 2e-5, "saved adapter")
+
+
+def test_pp4_dpo_matches_one_process(tmp_path):
+    # Four stages of one layer: hidden states and gradients pass through stages that neither embed nor score.
+    pytest.importorskip("trl")
+    checkpoint("qwen3", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    [one] = train(str(tmp_path), "one", path, trainer = "dpo")
+    four = train(str(tmp_path), "four", path, "pp=4", 4, trainer = "dpo")
+    same_training(four, one)
+    _same_logs(four, one)
+
+
+def test_pp4_grpo_matches_one_process(tmp_path):
+    pytest.importorskip("trl")
+    checkpoint("llama", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    args = dict(num_generations = 4, max_completion_length = 12, beta = 0.1, learning_rate = 1e-2)
+    [one] = train(str(tmp_path), "one", path, trainer = "grpo", args = args)
+    four = train(str(tmp_path), "four", path, "pp=4", 4, trainer = "grpo", args = args)
+    same_training(four, one, limit = 2e-4, loss = 1e-4)
+
+
+@pytest.mark.parametrize("trainer", ["sft", "dpo"])
+@pytest.mark.parametrize("family", MOE)
+def test_pp4_moe_with_checkpointing_matches_one_process(family, trainer, tmp_path):
+    # Four stages, router auxiliary loss on, every layer checkpointed, attention and experts trained.
+    pytest.importorskip("trl")
+    checkpoint(family, str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    kw = dict(trainer = trainer, gc = True, args = dict(router_aux_loss_coef = 0.5))
+    [one] = train(str(tmp_path), "one", path, **kw)
+    four = train(str(tmp_path), "four", path, "pp=4", 4, **kw)
+    same_training(four, one)

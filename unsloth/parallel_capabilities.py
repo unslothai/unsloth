@@ -1571,7 +1571,7 @@ def _moe_cells():
                         # First match wins: before the row of any stage count, which ran without checkpointing.
                         two = {
                             **match,
-                            "pp": (2,),
+                            "pp": (2,) if precision == "qlora" else (2, 4),
                             "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
                             "block_swap": (False,),
                             "packing": (False, True),
