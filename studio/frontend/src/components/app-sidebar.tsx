@@ -75,6 +75,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { ChatRecordingBadge } from "@/components/chat-recording-badge";
 import { Switch } from "@/components/ui/switch";
 import { useAnimatedThemeToggle } from "@/components/ui/animated-theme-toggler";
 import {
@@ -102,7 +103,9 @@ import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
 import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
-import { useWebUpdateCheck } from "@/hooks/use-web-update-check";
+import { SidebarUpdateButton } from "@/components/sidebar-update-button";
+import { useTauriUpdateController } from "@/hooks/tauri-update-context";
+import { useWebUpdateOffer } from "@/hooks/use-web-update-check";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useHoverFlyout } from "@/hooks/use-hover-flyout";
 import { NAV_FLYOUT_INTENT, NAV_TOOLTIP_INTENT } from "@/lib/hover-intent";
@@ -111,7 +114,6 @@ import {
   Cancel01Icon,
   GiftIcon,
   SnowflakeIcon,
-  BadgeInfoIcon,
   ChefHatIcon,
   CloudIcon,
   CursorInfo02Icon,
@@ -145,6 +147,7 @@ import {
   LayerIcon,
   ActivityIcon,
   ApiIcon,
+  PauseIcon,
   Clock01Icon,
   AiTranslateIcon,
   MaskTheater02Icon,
@@ -169,7 +172,7 @@ import {
   HolidayLights,
 } from "@/features/holiday";
 import { ProjectIcon } from "@/lib/project-icon";
-import { ArrowRightIcon, GitBranchIcon } from "lucide-react";
+import { GitBranchIcon } from "lucide-react";
 import { SortIcon } from "@/lib/sort-icon";
 import { ForkIcon } from "@/lib/fork-icon";
 import {
@@ -206,7 +209,8 @@ import {
   regenerateChatTitleWithToast,
   sandboxSessionIdsHolding,
 } from "@/features/chat/components/chat-row-menu";
-import { EditProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
+import { ProjectSettingsDialog } from "@/features/chat/components/lazy-project-dialogs";
+import { openProjectSettings } from "@/features/chat/stores/project-settings-dialog-store";
 import {
   showForkCreatedToast,
   showForkFailedToast,
@@ -227,6 +231,10 @@ import {
 import { getActiveChatGenerationRuns } from "@/features/chat/api/chat-generation-api";
 import { getResearchThreadState } from "@/features/chat/api/research-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import {
+  applyTemporaryChatDefault,
+  newChatsStartTemporary,
+} from "@/features/chat/utils/temporary-chat-default";
 import { useChatSearchStore } from "@/features/chat/stores/chat-search-store";
 import {
   useSidebarRowPages,
@@ -251,6 +259,7 @@ import {
 } from "@/features/chat/utils/row-selection";
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 import { usePromptQueueUI } from "@/features/chat/stores/prompt-queue-ui-store";
+import { findSavedPromptQueues } from "@/features/chat/utils/prompt-queue-storage";
 import {
   useSidebarOrganizationStore,
   applyManualOrder,
@@ -726,6 +735,7 @@ function NavItem({
   alwaysTooltip,
   onIntent,
   badge,
+  trailing,
   overlay,
   flyout,
   testId,
@@ -750,6 +760,7 @@ function NavItem({
   // stands in for the hidden label.
   alwaysTooltip?: boolean;
   badge?: string;
+  trailing?: ReactNode;
   overlay?: ReactNode;
   // Wraps the row in a hover flyout that names it, so the label tooltip is dropped.
   flyout?: (row: ReactNode) => ReactNode;
@@ -789,6 +800,7 @@ function NavItem({
         {badge && (
           <span className={cn(NAV_TAG, "group-data-[collapsible=icon]:hidden")}>{badge}</span>
         )}
+        {trailing}
         {waiting ? (
           <>
             <span className="sr-only"> {waiting}</span>
@@ -1484,13 +1496,31 @@ export function AppSidebar() {
   );
   const imagesPageMode = useImageWorkflowStore((s) => s.pageMode);
 
-  const { status: webUpdate } = useWebUpdateCheck();
-  const showUpdateCard = Boolean(webUpdate);
-  const updateVersion = webUpdate?.latestVersion ?? null;
+  const webUpdate = useWebUpdateOffer((s) => s.offer);
+  const desktopUpdate = useTauriUpdateController();
 
   const closeMobileIfOpen = () => {
     if (isMobile) setOpenMobile(false);
   };
+  const updateVersion = webUpdate?.latestVersion ?? desktopUpdate?.info?.version;
+  const updateButton = desktopUpdate?.updating
+    ? { label: t("desktopUpdate.installing"), updating: true, onClick: () => undefined }
+    : updateVersion
+      ? {
+          label: `${t("shell.updateAvailable")} · v${updateVersion.replace(/^v/, "")}`,
+          updating: false,
+          onClick: () => {
+            if (desktopUpdate) {
+              desktopUpdate.reopen();
+            } else {
+              useSettingsDialogStore
+                .getState()
+                .openDialog("about", { scrollTarget: "about-updates" });
+            }
+            closeMobileIfOpen();
+          },
+        }
+      : null;
   // SidebarProvider outlives navigation and chords register above it, so close on route change.
   useEffect(() => {
     if (isMobile) setOpenMobile(false);
@@ -2255,6 +2285,12 @@ export function AppSidebar() {
     setPendingNewChatSection,
   ]);
   const queueByThreadId = usePromptQueueUI((s) => s.byThreadId);
+  const savedQueueThreadIds = usePromptQueueUI((s) => s.savedThreadIds);
+  useEffect(() => {
+    void findSavedPromptQueues().then((savedThreadIds) =>
+      usePromptQueueUI.setState({ savedThreadIds }),
+    );
+  }, []);
   // In the navigation store: the unread chords register outside this tree.
   const unreadThreadIds = useChatNavigationStore((s) => s.unreadThreadIds);
   const unreadRowIds = useChatNavigationStore((s) => s.unreadRowIds);
@@ -3895,9 +3931,10 @@ export function AppSidebar() {
   function openNewChat(projectId = activeProjectId) {
     setActiveThreadId(null);
     useChatRuntimeStore.getState().setActiveProjectId(projectId);
-    useChatRuntimeStore.getState().setIncognito(false);
+    const incognito = !projectId && newChatsStartTemporary();
+    useChatRuntimeStore.getState().setIncognito(incognito);
     const plain = () => navigate({ to: "/chat", search: chatSearchForProject(projectId) });
-    if (!(!projectId && newChatAsDefaultAssistant((thread) => navigate({ to: "/chat", search: { thread } }), plain))) {
+    if (!(!projectId && !incognito && newChatAsDefaultAssistant((thread) => navigate({ to: "/chat", search: { thread } }), plain))) {
       plain();
     }
     closeMobileIfOpen();
@@ -3923,6 +3960,20 @@ export function AppSidebar() {
     navigate({ to: "/chat", search: { project: projectId } });
     closeMobileIfOpen();
   }
+
+  function isFolderEmpty(projectId: string): boolean {
+    const pages = folderPages(projectId);
+    return Boolean(pages?.loaded && !pages.error) && !sortedChatsByProjectId.get(projectId)?.length;
+  }
+
+  // A closed folder's chats load once it opens, so only then is it known to be empty.
+  const [homeIfEmptyId, setHomeIfEmptyId] = useState<string | null>(null);
+  useEffect(() => setHomeIfEmptyId(null), [pathname, search]);
+  useEffect(() => {
+    if (!homeIfEmptyId || !folderPages(homeIfEmptyId)?.loaded) return;
+    setHomeIfEmptyId(null);
+    if (isFolderEmpty(homeIfEmptyId)) openProject(homeIfEmptyId);
+  });
 
   async function handleDeleteThread(
     item: Parameters<typeof deleteChatItem>[0],
@@ -4220,9 +4271,6 @@ export function AppSidebar() {
     | { mode: "rename"; section: SidebarCustomSection }
     | null
   >(null);
-  const [editingProject, setEditingProject] = useState<ProjectRecord | null>(
-    null,
-  );
   const [projectCreateMoveTarget, setProjectCreateMoveTarget] =
     useState<SidebarItem | null>(null);
   const renameTrimmed = renameDraft.trim();
@@ -4321,6 +4369,7 @@ export function AppSidebar() {
       clearSelection();
       if (activeThreadId !== undefined) {
         useChatRuntimeStore.getState().setActiveThreadId(null);
+        applyTemporaryChatDefault();
         navigate({ to: "/chat", search: { new: createNavigationNonce() } });
       }
       try {
@@ -4374,6 +4423,7 @@ export function AppSidebar() {
           (runtimeProjectId !== null && deletedIds.has(runtimeProjectId)))
       ) {
         useChatRuntimeStore.getState().setActiveProjectId(null);
+        applyTemporaryChatDefault();
         navigate({ to: "/chat", search: { new: createNavigationNonce() } });
       }
       return;
@@ -4393,6 +4443,7 @@ export function AppSidebar() {
             runtimeProjectId === target.project.id)
         ) {
           useChatRuntimeStore.getState().setActiveProjectId(null);
+          applyTemporaryChatDefault();
           navigate({ to: "/chat", search: { new: createNavigationNonce() } });
         }
       } catch (err) {
@@ -5976,7 +6027,7 @@ export function AppSidebar() {
     // A paused queue is not activity: its entry outlives Stop, so the row would spin on.
     const hasQueuedActivity = threadIds.some((threadId) => {
       const entry = queueByThreadId[threadId];
-      return Boolean(entry) && !entry.paused;
+      return Boolean(entry) && !entry.paused && !entry.editing;
     });
     const showQueuedActivity = hasQueuedActivity && !isGenerating;
     const showWorkSpinner = isGenerating || showQueuedActivity;
@@ -5988,10 +6039,27 @@ export function AppSidebar() {
     );
     const hasUnreadActivity =
       !isGenerating && !hasQueuedActivity && alreadyUnread;
+    const showPausedMark =
+      !showWorkSpinner &&
+      threadIds.some(
+        (threadId) =>
+          queueByThreadId[threadId]?.held ??
+          savedQueueThreadIds.includes(threadId),
+      );
+    const showUnreadDot = hasUnreadActivity && !showPausedMark;
     // A scheduled task's chat carries a clock in the same slot, once there is no news to show.
-    const showScheduledMark = Boolean(item.isScheduled) && !showWorkSpinner && !hasUnreadActivity;
+    const showScheduledMark =
+      Boolean(item.isScheduled) && !showWorkSpinner && !hasUnreadActivity && !showPausedMark;
     const showForkMark =
-      Boolean(item.isFork) && !showWorkSpinner && !hasUnreadActivity && !showScheduledMark;
+      Boolean(item.isFork) &&
+      !showWorkSpinner &&
+      !hasUnreadActivity &&
+      !showPausedMark &&
+      !showScheduledMark;
+    const markFade =
+      variant === "project"
+        ? "group-hover/project-chat-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0"
+        : "group-hover/recent-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0";
     const itemClass = cn(
       variant === "project"
         ? "group/project-chat-item relative"
@@ -6008,7 +6076,7 @@ export function AppSidebar() {
       isPinned && variant !== "project" && "gap-[calc(8.5px*var(--ui-space-scale,1))]",
       // A spinner glyph cannot truncate, and the pin and the kebab overlay that same edge, so a
       // working row holds their room open whether or not it is hovered.
-      showWorkSpinner ? "pr-16" : hasUnreadActivity || showForkMark ? "pr-9" : showScheduledMark ? "pr-7" : undefined,
+      showWorkSpinner ? "pr-16" : hasUnreadActivity || showPausedMark || showForkMark ? "pr-9" : showScheduledMark ? "pr-7" : undefined,
       // Coarse pointers reveal the actions permanently, so the spinner drops back beside
       // them (right-16, ending 78px in) and the title has to clear that, not just pr-16.
       showWorkSpinner && "[@media(pointer:coarse)]:pr-[calc(78px*var(--ui-space-scale,1))]",
@@ -6091,6 +6159,7 @@ export function AppSidebar() {
               <span className="truncate">
                 {pendingRename?.id === item.id ? pendingRename.title : item.title}
               </span>
+              {item.type === "single" ? <ChatRecordingBadge chatId={item.id} /> : null}
               {/* The mark and the dot sit outside the button, so its name carries them. */}
               {awaitingApproval ? (
                 <span className="sr-only"> {translate("shell.navigation.chatAwaitingApproval")}</span>
@@ -6106,9 +6175,7 @@ export function AppSidebar() {
                   // Touch reveals the pin and kebab for good, so there is nothing to fade
                   // behind: sit left of them instead, where this used to be.
                   "[@media(pointer:coarse)]:right-16",
-                  variant === "project"
-                    ? "group-hover/project-chat-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0"
-                    : "group-hover/recent-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
+                  markFade,
                 )}
               >
                 {awaitingApproval ? (
@@ -6120,21 +6187,32 @@ export function AppSidebar() {
                     label={
                       isGenerating
                         ? translate("shell.navigation.chatGenerating")
-                        : "Queued"
+                        : translate("shell.navigation.chatQueued")
                     }
                     className="size-3.5 shrink-0 text-muted-foreground"
                   />
                 )}
               </span>
             ) : null}
-            {hasUnreadActivity ? (
+            {showPausedMark ? (
+              <span
+                role="img"
+                data-testid="chat-row-queue-paused"
+                aria-label={translate("shell.navigation.chatQueuePaused")}
+                className={cn(
+                  "pointer-events-none absolute right-4 top-1/2 z-10 flex size-3.5 -translate-y-1/2 items-center justify-center text-muted-foreground transition-opacity [@media(pointer:coarse)]:right-16",
+                  markFade,
+                )}
+              >
+                <HugeiconsIcon icon={PauseIcon} strokeWidth={2} className="size-3.5" />
+              </span>
+            ) : null}
+            {showUnreadDot ? (
               // Same box and anchor as the spinner, so both share one column.
               <span
                 className={cn(
                   "pointer-events-none absolute right-4 top-1/2 z-10 flex size-3.5 -translate-y-1/2 items-center justify-center text-muted-foreground transition-opacity",
-                  variant === "project"
-                    ? "group-hover/project-chat-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0"
-                    : "group-hover/recent-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
+                  markFade,
                 )}
                 aria-hidden
               >
@@ -6148,9 +6226,7 @@ export function AppSidebar() {
                 aria-label={translate("scheduledTasks.chatMark")}
                 className={cn(
                   "pointer-events-none absolute right-2 top-1/2 z-10 flex size-4 -translate-y-1/2 items-center justify-center text-muted-foreground transition-opacity",
-                  variant === "project"
-                    ? "group-hover/project-chat-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0"
-                    : "group-hover/recent-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
+                  markFade,
                 )}
               >
                 <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-3.5" />
@@ -6163,9 +6239,7 @@ export function AppSidebar() {
                 aria-label="Forked chat"
                 className={cn(
                   "pointer-events-none absolute right-4 top-1/2 z-10 flex -translate-y-1/2 text-muted-foreground transition-opacity [@media(pointer:coarse)]:hidden",
-                  variant === "project"
-                    ? "group-hover/project-chat-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0"
-                    : "group-hover/recent-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
+                  markFade,
                 )}
               >
                 <GitBranchIcon aria-hidden={true} strokeWidth={1.75} className="size-3.5" />
@@ -6268,7 +6342,7 @@ export function AppSidebar() {
             <HugeiconsIcon icon={isProjectPinned ? PinOffIcon : PinIcon} strokeWidth={1.75} className="size-icon" />
             <span>{isProjectPinned ? "Unpin" : "Pin"}</span>
           </P.Item>
-          <P.Item onSelect={() => setEditingProject(project)}>
+          <P.Item onSelect={() => openProjectSettings(project.id)}>
             <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-icon" />
             <span>Edit</span>
           </P.Item>
@@ -6376,8 +6450,14 @@ export function AppSidebar() {
             )
               return;
             clearSelection();
-            if (listsChats) toggleProjectCollapsed(project.id);
-            else openProject(project.id);
+            setHomeIfEmptyId(null);
+            const atHome = activeProjectId === project.id && !activeThreadId;
+            if (!listsChats || (expanded && !atHome && isFolderEmpty(project.id))) {
+              openProject(project.id);
+              return;
+            }
+            toggleProjectCollapsed(project.id);
+            if (!expanded && !atHome) setHomeIfEmptyId(project.id);
           }}
             className="sidebar-nav-btn h-[calc(33px*var(--ui-space-scale,1))] rounded-full gap-[calc(8.5px*var(--ui-space-scale,1))] pl-3 pr-2.5 font-medium group-hover/recent-item:pr-16 [&:has(~.sidebar-row-action[data-state=open])]:pr-16 [@media(pointer:coarse)]:pr-16"
           >
@@ -6574,7 +6654,7 @@ export function AppSidebar() {
                   </span>
                   {holidayLights && <HolidayLights />}
                 </Link>
-              <div className="flex shrink-0 items-center gap-0.25">
+              <div className="flex shrink-0 items-center gap-1">
                 <Tooltip>
                   <TooltipPrimitive.Trigger asChild>
                     <button
@@ -6584,8 +6664,8 @@ export function AppSidebar() {
                         closeMobileIfOpen();
                       }}
                       className={cn(
-                        "inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                        usesDesktopTitlebar && "relative top-px",
+                        "inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                        usesNativeMacTitlebar && "relative top-px",
                       )}
                       aria-label={t("shell.navigation.search")}
                     >
@@ -6616,7 +6696,7 @@ export function AppSidebar() {
                       <button
                         type="button"
                         onClick={isMobile ? () => setOpenMobile(false) : togglePinned}
-                        className="inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-icon-idle dark:text-nav-fg-muted transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        className="inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-icon-idle dark:text-nav-fg-muted transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                         aria-label={t("shell.aria.closeSidebar")}
                       >
                         <HugeiconsIcon icon={PanelLeftIcon} strokeWidth={1.75} className="size-icon" />
@@ -6674,6 +6754,12 @@ export function AppSidebar() {
             <NavItem
               icon={PencilEdit02Icon}
               label={t("shell.navigation.newChat")}
+              trailing={
+                <ChatRecordingBadge
+                  chatId=""
+                  className="group-data-[collapsible=icon]:hidden"
+                />
+              }
               onIntent={prefetchChatPage}
               // On every route: the waiting row can be folded away, behind Show more, or scrolled off.
               waiting={
@@ -6923,7 +7009,7 @@ export function AppSidebar() {
                     </Tooltip>
                     <DropdownMenuContent
                       ref={moreContentRef}
-                      side="right"
+                      side={isMobile ? "bottom" : "right"}
                       align="start"
                       sideOffset={6}
                       className="sidebar-more-menu w-max min-w-48 max-w-72 p-1 [--icon-dot-ring:var(--popover)] dark:[--icon-dot-ring:var(--sidebar)]"
@@ -7354,7 +7440,7 @@ export function AppSidebar() {
           "relative pb-[calc(11px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:px-0",
           unrailedRowPadding,
           // Cancels the profile button's -3px margin so 8px sits above and below it.
-          showUpdateCard ? "pt-1" : "pt-[calc(3px*var(--ui-space-scale,1))] [html.client-windows_&]:pt-0",
+          "pt-[calc(3px*var(--ui-space-scale,1))] [html.client-windows_&]:pt-0",
         )}
       >
         {/* Fade above the profile box, shown only when there's more list below
@@ -7366,56 +7452,15 @@ export function AppSidebar() {
           data-slot="sidebar-footer-fade"
           aria-hidden="true"
           className={cn(
-            "pointer-events-none absolute start-0 end-[var(--sidebar-rail,0px)] bottom-full transition-opacity duration-200",
-            showUpdateCard ? "h-7" : "h-12",
+            "pointer-events-none absolute start-0 end-[var(--sidebar-rail,0px)] bottom-full h-12 transition-opacity duration-200",
             // data-visible is written by syncFade, not React.
             "opacity-0 data-[visible=true]:opacity-100",
           )}
         />
         <SidebarMenu className="gap-3 group-data-[collapsible=icon]:gap-1">
-          {showUpdateCard && (
-            <SidebarMenuItem>
-              <button
-                type="button"
-                aria-label={t("shell.updateAvailable")}
-                onClick={() => {
-                  useSettingsDialogStore
-                    .getState()
-                    .openDialog("about", { scrollTarget: "about-updates" });
-                  closeMobileIfOpen();
-                }}
-                className="btn-fill flex h-[calc(44px*var(--ui-space-scale,1))] w-full items-center gap-[calc(9px*var(--ui-space-scale,1))] rounded-[14px] px-2 py-[calc(3px*var(--ui-space-scale,1))] text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:h-[calc(34px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:w-[calc(34px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0 group-data-[collapsible=icon]:rounded-full group-data-[collapsible=icon]:p-0"
-              >
-                <span
-                  aria-hidden="true"
-                  className="flex size-[calc(32px*var(--ui-space-scale,1))] shrink-0 items-center justify-center group-data-[collapsible=icon]:size-full"
-                >
-                  <HugeiconsIcon
-                    icon={BadgeInfoIcon}
-                    strokeWidth={1.75}
-                    className="size-[calc(21px*var(--ui-space-scale,1))] text-nav-fg"
-                  />
-                </span>
-                <div className="flex min-w-0 flex-col gap-px leading-tight group-data-[collapsible=icon]:hidden">
-                  <span className="truncate font-heading text-ui-13p5 font-semibold text-nav-fg">
-                    {t("shell.updateAvailable")}
-                  </span>
-                  {updateVersion && (
-                    <span className="truncate text-ui-11p5 text-muted-foreground">
-                      v{updateVersion}
-                    </span>
-                  )}
-                </div>
-                <span
-                  aria-hidden="true"
-                  className="ml-auto flex size-[calc(32px*var(--ui-space-scale,1))] shrink-0 items-center justify-center text-muted-foreground group-data-[collapsible=icon]:hidden"
-                >
-                  <ArrowRightIcon
-                    className="size-[calc(17px*var(--ui-space-scale,1))]"
-                    strokeWidth={1.75}
-                  />
-                </span>
-              </button>
+          {updateButton && (
+            <SidebarMenuItem className="hidden justify-center group-data-[collapsible=icon]:flex">
+              <SidebarUpdateButton {...updateButton} />
             </SidebarMenuItem>
           )}
           {/* Collapsed rail has no room for the cog on the profile row, so it
@@ -7441,7 +7486,12 @@ export function AppSidebar() {
                   ref={triggerRef}
                   size="lg"
                   aria-label={t("shell.accountMenu", { name: displayTitle })}
-                  className="sidebar-nav-btn app-user-trigger !h-[calc(44px*var(--ui-space-scale,1))] -my-[calc(3px*var(--ui-space-scale,1))] gap-[calc(9px*var(--ui-space-scale,1))] pl-2 pr-[calc(45px*var(--ui-space-scale,1))] py-[calc(3px*var(--ui-space-scale,1))] rounded-[14px] group-data-[collapsible=icon]:!size-[calc(34px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:!rounded-full group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:justify-center"
+                  className={cn(
+                    "sidebar-nav-btn app-user-trigger !h-[calc(44px*var(--ui-space-scale,1))] -my-[calc(3px*var(--ui-space-scale,1))] gap-[calc(9px*var(--ui-space-scale,1))] pl-2 py-[calc(3px*var(--ui-space-scale,1))] rounded-[14px] group-data-[collapsible=icon]:!size-[calc(34px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:!rounded-full group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:justify-center",
+                    updateButton
+                      ? "pr-[calc(85px*var(--ui-space-scale,1))]"
+                      : "pr-[calc(45px*var(--ui-space-scale,1))]",
+                  )}
                 >
                   <div className="flex shrink-0 items-center">
                     <UserAvatar
@@ -7601,13 +7651,19 @@ export function AppSidebar() {
                 </DropdownMenuItem>
               )}
             </NonModalDropdownMenu>
+            {updateButton && (
+              <SidebarUpdateButton
+                {...updateButton}
+                className="absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden"
+              />
+            )}
             {/* settings cog; sibling of the trigger (buttons cannot nest),
                 overlaid on the row's right edge, opens settings directly */}
             <button
               type="button"
               aria-label={t("shell.navigation.settings")}
               onClick={() => useSettingsDialogStore.getState().openDialog()}
-              className="absolute right-2 top-1/2 flex size-[calc(32px*var(--ui-space-scale,1))] -translate-y-1/2 items-center justify-center rounded-[10px] text-muted-foreground transition-colors hover:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-data-[collapsible=icon]:hidden"
+              className="absolute right-2 top-1/2 flex size-[calc(32px*var(--ui-space-scale,1))] -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-data-[collapsible=icon]:hidden"
             >
               <HugeiconsIcon
                 icon={Settings01Icon}
@@ -7865,13 +7921,7 @@ export function AppSidebar() {
         );
       }}
     />
-    <EditProjectDialog
-      project={editingProject}
-      onOpenChange={(open) => {
-        if (!open) setEditingProject(null);
-      }}
-      onDelete={(project) => openDeleteDialog({ kind: "project", project })}
-    />
+    <ProjectSettingsDialog onDelete={(project) => openDeleteDialog({ kind: "project", project })} />
     </>
   );
 }

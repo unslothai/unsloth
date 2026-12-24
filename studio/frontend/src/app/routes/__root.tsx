@@ -35,6 +35,10 @@ import {
 import { startLlamaCppAutoReload } from "@/features/chat/llama-cpp-auto-reload";
 import { StopRunningChatsDialog } from "@/features/chat/components/stop-running-chats-dialog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import {
+  applyTemporaryChatDefaultAtLaunch,
+  newChatsStartTemporary,
+} from "@/features/chat/utils/temporary-chat-default";
 import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
 import { useSidebarSectionsSync } from "@/features/chat/hooks/use-sidebar-sections-sync";
 import { usePinnedChatsSync } from "@/features/chat/hooks/use-pinned-chats-sync";
@@ -106,7 +110,7 @@ import {
 import { FIND_SCOPE_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { loadAudioPage, loadImagesPage, loadVideoPage } from "../media-page-loaders";
 import { AppProvider } from "../provider";
-import { useDesktopShellReady } from "../desktop-shell-ready";
+import { useDesktopShellReady, useUpdatePopupOpen } from "../desktop-shell-ready";
 import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
 import { type HelpAction, helpActionAvailable, runHelpAction } from "@/components/help-actions";
 import type { SettingsMenuAction } from "../app-menu-chords";
@@ -144,6 +148,8 @@ function ReloadSnapshotReady() {
   }, [signalReady]);
   return null;
 }
+
+applyTemporaryChatDefaultAtLaunch(window.location.search);
 
 // reload-snapshot.js runs outside React; mirror privacy state so Temporary Chat is never serialized.
 function ReloadSnapshotPrivacy() {
@@ -533,7 +539,7 @@ function RootLayout() {
   const isChatLike = isChatRoute || isImagesRoute || isVideoRoute || isAudioRoute;
   const mobileShell = useIsMobileShell();
   const nonChatTopInset = mobileShell
-    ? "pt-14"
+    ? ""
     : "pt-[calc(var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))-var(--studio-non-chat-scroller-top,0px))] [--studio-titlebar-height:var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))]";
 
   useTrainingUnloadGuard();
@@ -563,6 +569,7 @@ function RootLayout() {
 
   // Desktop mounts this root before the port exists; authFetch retries keep the URL it started with.
   const desktopShellReady = useDesktopShellReady();
+  const updatePopupOpen = useUpdatePopupOpen();
 
   useEffect(() => {
     if (isAuthFlowRoute || !desktopShellReady) {
@@ -597,9 +604,10 @@ function RootLayout() {
     // Off Chat, the hidden runtime project must not become the new chat's project.
     const openProjectId = isChatRoute ? chatRuntime.activeProjectId : null;
     const projectId = options?.standalone ? null : openProjectId;
+    const incognito = options?.incognito ?? (!projectId && newChatsStartTemporary());
     chatRuntime.setActiveThreadId(null);
     chatRuntime.setActiveProjectId(projectId);
-    chatRuntime.setIncognito(Boolean(options?.incognito));
+    chatRuntime.setIncognito(incognito);
     const plain = () =>
       void navigate({
         to: "/chat",
@@ -607,7 +615,7 @@ function RootLayout() {
       });
     if (
       !projectId &&
-      !options?.incognito &&
+      !incognito &&
       newChatAsDefaultAssistant((thread) => void navigate({ to: "/chat", search: { thread } }), plain)
     ) {
       return;
@@ -694,7 +702,7 @@ function RootLayout() {
     "go-audio": goAction(routeShortcutEnabled, goTo("/audio")),
     "go-export": goAction(routeShortcutEnabled, goTo("/export")),
     ...settingsActions,
-  }, desktopShellReady);
+  }, desktopShellReady && !updatePopupOpen);
 
   useShortcut(
     "switchToChat",
@@ -736,7 +744,7 @@ function RootLayout() {
     if (anyRunning) return;
     chatRuntime.setActiveProjectId(null);
     chatRuntime.setActiveThreadId(null);
-    chatRuntime.setIncognito(false);
+    chatRuntime.setIncognito(newChatsStartTemporary());
   }, [isChatRoute]);
 
   const content = (
@@ -774,6 +782,7 @@ function RootLayout() {
           setPinned={setPinned}
           togglePinned={togglePinned}
           data-wallpaper-workspace=""
+          data-mobile-shell={mobileShell || undefined}
           data-windows-wallpaper-page={windowsWallpaperPage || undefined}
           data-wallpaper-route={isChatRoute ? "chat" : "page"}
           data-wallpaper-media={isImagesRoute || isVideoRoute || isAudioRoute || undefined}

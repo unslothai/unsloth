@@ -4,6 +4,7 @@ type PreStreamRunReservation = {
   threadIds: Set<string>;
   usesLocalModel: boolean;
   cancel?: (threadIds: string[]) => void;
+  failed?: () => void;
   cancelled: boolean;
   claimed: boolean;
 };
@@ -16,6 +17,7 @@ export interface LocalPreStreamRunReservation {
 export interface PreStreamRunReservationOptions {
   usesLocalModel: boolean;
   cancel?: (threadIds: string[]) => void;
+  failed?: () => void;
 }
 
 const reservations = new Map<symbol, PreStreamRunReservation>();
@@ -93,6 +95,7 @@ export function reservePreStreamRun(
     threadIds: new Set(ids),
     usesLocalModel: options.usesLocalModel,
     cancel: options.cancel,
+    failed: options.failed,
     cancelled: false,
     claimed: false,
   });
@@ -210,6 +213,13 @@ export function releasePreStreamRunReservation(token: symbol): boolean {
     }
   }
   notifyReservationsChanged();
+  return true;
+}
+
+export function failPreStreamRunReservation(token: symbol): boolean {
+  const failed = reservations.get(token)?.failed;
+  if (!releasePreStreamRunReservation(token)) return false;
+  failed?.();
   return true;
 }
 

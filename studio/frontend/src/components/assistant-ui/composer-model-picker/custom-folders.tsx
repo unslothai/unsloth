@@ -15,6 +15,7 @@ import {
   folderDisplayName,
   removeScanFolderFromStore,
   scanFolderStatusCopy,
+  revalidateScanFolders,
   useScanFolders,
 } from "@/features/hub";
 import { FolderBrowser } from "@/features/model-picker";
@@ -47,9 +48,12 @@ function Hint({ label, children }: { label: string; children: ReactNode }) {
 
 export function useCustomFolders({
   enabled,
+  prefetch = false,
   onFoldersChange,
 }: {
   enabled: boolean;
+  /** Read once ahead of the first open; each open still reads again. */
+  prefetch?: boolean;
   onFoldersChange?: () => void;
 }): { actions: ReactNode; body: ReactNode } {
   const { folders } = useScanFolders(enabled);
@@ -60,7 +64,12 @@ export function useCustomFolders({
   const t = useT();
 
   useEffect(() => {
-    if (!enabled) {
+    if (prefetch) {
+      revalidateScanFolders();
+    }
+  }, [prefetch]);
+  useEffect(() => {
+    if (!(enabled || prefetch)) {
       return;
     }
     let live = true;
@@ -74,7 +83,7 @@ export function useCustomFolders({
     return () => {
       live = false;
     };
-  }, [enabled]);
+  }, [enabled, prefetch]);
 
   const add = useCallback(
     async (raw: string) => {

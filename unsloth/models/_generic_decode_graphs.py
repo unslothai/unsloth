@@ -443,6 +443,24 @@ _FULL_LAYERS, _SLIDING_LAYERS = _static_layer_types()
 _COMPRESSED_LAYER = next((t for t in _FULL_LAYERS if t.__name__ == "StaticCompressedLayer"), None)
 
 
+def _slot_ring_types():
+    """transformers' own ring buffer windows (device counter, position p in slot p % window): a one-token step runs
+    the same device work whether the window is filling, full or wrapping, and rerunning it rewrites the same slot."""
+    out = []
+    for cls in _SLIDING_LAYERS:
+        try:
+            names = cls.__init__.__code__.co_names
+            source = inspect.getsource(cls.__dict__["update"])
+        except Exception:
+            continue
+        if "slots" in names and "self.cumulative_length.add_(" in source and ".roll(" not in source:
+            out.append(cls)
+    return tuple(out)
+
+
+_SLOT_RING_LAYERS = _slot_ring_types()
+
+
 def _linear_layer_types():
     # Exact types: LinearAttentionAndFullAttentionLayer has a dynamic KV part.
     try:
@@ -1469,6 +1487,10 @@ def _window_reason(cache, q_len):
     # step runs the same device work; _window_state keys each layer's branch for replay
     for layer in cache.layers:
         if type(layer) in _SLIDING_LAYERS:
+            if type(layer) in _SLOT_RING_LAYERS:
+                if q_len != 1:
+                    return "sliding ring takes one token"
+                continue
             count = _host_counter(layer)
             if count is None:
                 return "sliding layer without host counter"
@@ -1488,9 +1510,11 @@ def _window_fills(cache, q_len):
 
 
 def _window_state(cache):
-    """Per sliding layer: "ring" (_ring_update), True if full (rolls), False while filling."""
+    """Per sliding layer: "slots" (transformers' ring), "ring" (_ring_update), True if full (rolls), False while filling."""
     return tuple(
-        "ring"
+        "slots"
+        if type(layer) in _SLOT_RING_LAYERS
+        else "ring"
         if _ring_on(layer, _host_counter(layer))
         else _host_counter(layer) >= layer.max_cache_len
         for layer in cache.layers
@@ -2045,8 +2069,9 @@ def _param_devices(model):
     host = _offloaded_input_embedding(model)
     exempt = {id(p) for p in host.parameters()} if host is not None else set()
     exempt.update(_int8_host_masters(model))
-    # So are host n-gram tables (Qwen4 PLE): their rows are looked up before the replay (_host_ngram_rows).
+    # So are host n-gram (Qwen4 PLE) and per-layer (Gemma 3n / 4) tables: their rows are looked up before the replay.
     exempt.update(id(m.ngram_embedding.weight) for m in _host_ngram_modules(model))
+    exempt.update(id(p) for table in _host_tables(model) for p in table.parameters())
     return {p.device for p in model.parameters() if id(p) not in exempt}
 
 
@@ -2068,11 +2093,19 @@ def _multidevice_reason(model, devices):
 def _fingerprint(model, state = None):
     """Keys graphs by parameter address, dtype, shape, quant state and adapter state; None for
     non-CUDA, offload or other hooks; state gets the other cards and refusal"""
+    from ._decode_promote import caches_experts
+
+    if caches_experts(model):
+        # Each step copies the experts it is routed to: host work a replay would skip.
+        if state is not None:
+            state.fp_reason = "offload_layers reads routed experts per step"
+        return None
     items = []
     host = _offloaded_input_embedding(model)
     # Its weights stay fingerprinted, by identity too (a swapped table re-captures); only their device is exempt.
     exempt = {id(p) for p in host.parameters()} if host is not None else set()
     exempt = exempt | {id(m.ngram_embedding.weight) for m in _host_ngram_modules(model)}
+    exempt = exempt | {id(p) for table in _host_tables(model) for p in table.parameters()}
     masters = _int8_host_masters(model)
     for p in model.parameters():
         if id(p) in exempt:
@@ -2280,6 +2313,44 @@ def _host_ngram_modules(model):
     return [m for m in found if _is_host_param(m.ngram_embedding.weight)]
 
 
+_TABLE_OWNERS = "_unsloth_per_layer_table_owners"
+
+
+def _host_tables(model):
+    if os.environ.get("UNSLOTH_DECODE_HOST_EMBEDDING_GRAPHS", "1") == "0":
+        return []
+    owners = model.__dict__.get(_TABLE_OWNERS)
+    if owners is None:
+        owners = [
+            module
+            for module in model.modules()
+            if isinstance(module._modules.get("embed_tokens_per_layer"), torch.nn.Module)
+        ]
+        model.__dict__[_TABLE_OWNERS] = owners
+    tables = [owner.embed_tokens_per_layer for owner in owners]
+    return [
+        table
+        for table in tables
+        if getattr(table, "_unsloth_offload_hooks_installed", False)
+        and all(p.device.type != _BACKEND.device_type for p in table.parameters())
+    ]
+
+
+def _table_ids(model, ids):
+    """Ids Gemma's per-layer lookup reads: pad for a media placeholder (Gemma 4), 0 when out of range (Gemma 3n)."""
+    config = getattr(model, "config", None)
+    text = getattr(config, "text_config", None) or config
+    if str(getattr(config, "model_type", "")).startswith("gemma3n"):
+        size = text.vocab_size_per_layer_input
+        return torch.where((ids >= 0) & (ids < size), ids, torch.zeros_like(ids))
+    if text is not config:
+        for name in ("image_token_id", "video_token_id", "audio_token_id"):
+            token = getattr(config, name, None)
+            if type(token) is int:
+                ids = torch.where(ids == token, text.pad_token_id, ids)
+    return ids
+
+
 class _NgramContext:
     """A cache stand-in for one n-gram lookup: returns the stored context, writes nothing."""
 
@@ -2371,41 +2442,52 @@ def _host_embeds(model, kwargs):
     ids = kwargs.get("input_ids")
     if not isinstance(ids, torch.Tensor) or kwargs.get("inputs_embeds") is not None:
         return kwargs
+    tables = _host_tables(model)
+    if tables:
+        with torch.no_grad():
+            rows = [table(_table_ids(model, ids)).detach().to(ids.device) for table in tables]
+        kwargs = {**kwargs, **{f"{_TABLE_ROWS}{i}": row for i, row in enumerate(rows)}}
     module = _offloaded_input_embedding(model)
     if module is None:
         return kwargs
+    # Gemma 4 reads the pad row for a placeholder token here too; other models read the token's own row.
+    model_type = str(getattr(getattr(model, "config", None), "model_type", ""))
     with torch.no_grad():
-        embeds = module(ids)
+        embeds = module(_table_ids(model, ids) if model_type.startswith("gemma4") else ids)
     embeds = embeds.detach()
     if embeds.device != ids.device:
         embeds = embeds.to(ids.device)
     if _reads_input_ids(model):
-        # Qwen4 PLE reads input_ids: without them, inputs_embeds is reversed against the host table.
+        # Qwen4 PLE and Gemma's per-layer table read input_ids: keep them and pass the rows as _EMBED_ROWS.
         return {**kwargs, _EMBED_ROWS: embeds}
     return {**kwargs, "input_ids": None, "inputs_embeds": embeds}
 
 
 _EMBED_ROWS = "_unsloth_host_embed_rows"
+_TABLE_ROWS = "_unsloth_host_table_rows_"
 
 
 def _reads_input_ids(model):
     config = getattr(model, "config", None)
     for cfg in (config, getattr(config, "text_config", None)):
-        if getattr(cfg, "ple_layer_ids", None):
+        if getattr(cfg, "ple_layer_ids", None) or getattr(cfg, "hidden_size_per_layer_input", None):
             return True
     return False
 
 
-def _embed_forward(forward, module):
-    """Forward fed the host embedding rows as its lookup result, skipping the offload hooks while recording."""
+def _embed_forward(
+    forward,
+    module,
+    name = _EMBED_ROWS,
+):
     inner_eager = _eager(forward)
 
     def eager(**kwargs):
-        kwargs.pop(_EMBED_ROWS, None)
+        kwargs.pop(name, None)
         return inner_eager(**kwargs)
 
     def run(**kwargs):
-        rows = kwargs.pop(_EMBED_ROWS)
+        rows = kwargs.pop(name)
         state = module.__dict__
         saved = state.get("forward", _NgramContext)
         hooks = (module._forward_pre_hooks, module._forward_hooks)
@@ -2593,6 +2675,9 @@ def decode_step(
         forward = _ngram_forward(forward, ngram)
     if _EMBED_ROWS in kwargs:
         forward = _embed_forward(forward, _offloaded_input_embedding(model))
+    if f"{_TABLE_ROWS}0" in kwargs:
+        for i, table in enumerate(_host_tables(model)):
+            forward = _embed_forward(forward, table, f"{_TABLE_ROWS}{i}")
     regions = eager_regions() if eager_regions is not None else contextlib.nullcontext()
     with regions:
         entry = state.graphs.get(key)

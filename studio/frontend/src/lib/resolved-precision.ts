@@ -182,6 +182,15 @@ export function isNativeEngineStatus(status: {
   return status.dtype === "gguf";
 }
 
+export function engineWeightsPrompt(
+  status:
+    | { loaded?: boolean; engine?: string | null; dtype?: string | null; parses_prompt_attention?: boolean | null }
+    | null
+    | undefined,
+): boolean {
+  return Boolean(status?.loaded && isNativeEngineStatus(status) && status.parses_prompt_attention !== false);
+}
+
 /**
  * BF16 is the last resort: GGUF and native sd.cpp loads run the checkpoint's own quantisation.
  * single_file loads are upcast to `torch_dtype`, so they read the dtype like any dense load.

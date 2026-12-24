@@ -27,11 +27,11 @@ const hydrate = (checkpointId: string, status: Record<string, unknown>) =>
   hydrateBody(checkpointId, status, engineLaunchFieldsFrom) as Record<string, unknown>;
 
 const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
-const rollbackStart = runtime.indexOf("engine: stateBeforeUnload.loadedEngine,");
+const rollbackStart = runtime.indexOf("engine: rollbackState.loadedEngine,");
 const rollbackEnd = runtime.indexOf("is_lora: previousIsLora,", rollbackStart);
 assert.ok(rollbackStart >= 0 && rollbackEnd > rollbackStart);
 const rollback = new Function(
-  "stateBeforeUnload",
+  "rollbackState",
   "rollbackNativePathLease",
   "hfToken",
   "rollbackMaxSeqLength",

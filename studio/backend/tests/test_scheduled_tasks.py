@@ -455,7 +455,7 @@ def test_a_task_defaults_to_no_mcp_servers_and_can_change_its_selection(client):
 def test_task_tools_defaults_and_fields_round_trip(client):
     task = create(client).json()
     assert (task["tools"], task["skills"], task["access"]) == ([], None, "sandboxed")
-    assert (task["sandboxLevel"], task["maxToolCalls"], task["maxRunMinutes"]) == ("high", 50, 30)
+    assert (task["sandboxLevel"], task["maxToolCalls"], task["maxRunMinutes"]) == ("high", 200, 30)
     chosen = {
         "tools": ["web_search", "code"],
         "skills": ["haiku-notes"],
@@ -3523,14 +3523,15 @@ def _delta(text, model = "Qwen4-35B-A3B-GGUF"):
 
 
 def test_a_local_run_that_keeps_making_progress_outlasts_the_limit(monkeypatch):
-    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    # Pauses total over the limit; one alone leaves 0.75 s of headroom on a busy host.
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 1.0)
     stream = _local_stream(
         ": prefill-progress\n\n",
         ": tool-heartbeat\n\n",
         _delta("Server "),
         _delta("is fine."),
         "data: [DONE]\n\n",
-        pause = 0.1,
+        pause = 0.25,
     )
     producer = FakeProducer(stream)
     monkeypatch.setattr(
@@ -3660,12 +3661,13 @@ def test_a_run_admitted_late_gets_the_full_limit_to_answer(monkeypatch):
     real_start = llama_keepwarm.InferenceActivityReservation.start
 
     async def slow_admission(self, cancel_event = None):
-        await asyncio.sleep(0.15)
+        await asyncio.sleep(1.2)
         await real_start(self, cancel_event)
 
     monkeypatch.setattr(llama_keepwarm.InferenceActivityReservation, "start", slow_admission)
-    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
-    stream = _local_stream(_delta("Done."), "data: [DONE]\n\n", pause = 0.1)
+    # Admission plus first pause exceed the limit; each alone leaves at least 0.8 s for a busy host.
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 2.0)
+    stream = _local_stream(_delta("Done."), "data: [DONE]\n\n", pause = 1.0)
 
     assert generate(monkeypatch, FakeProducer(stream)).content == "Done."
 
@@ -4584,10 +4586,11 @@ def test_system_prompt_variables_with_nan_are_unreadable_as_in_chat():
     assert resolve("{{a}}", '{"a": "x", "b": NaN}', {"timezone": "UTC"}, 0) == "{{a}}"
 
 
-def test_a_run_without_a_chat_keeps_the_default_overflow(monkeypatch):
+def test_a_run_without_a_chat_makes_room_instead_of_failing(monkeypatch):
     producer = FakeProducer(completion("Done."))
     generate(monkeypatch, producer)
-    assert producer.payload.context_overflow is None
+    assert producer.payload.context_overflow == "truncate_oldest"
+    assert producer.payload.context_policy is None
 
 
 def test_a_failed_run_takes_back_only_its_own_messages(monkeypatch):

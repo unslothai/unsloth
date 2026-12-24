@@ -52,13 +52,14 @@ def get_inference_family(model_id: str) -> Optional[str]:
         return None
 
     normalized = model_id.lower()
-    if "/" in normalized:
+    if "/" in normalized and not normalized.endswith(".gguf"):
         normalized = normalized.split("/", 1)[1]
 
-    # Match patterns, ordered longest-match-first in the JSON.
-    for pattern in _FAMILY_PATTERNS:
-        if pattern in normalized and _FAMILY_DEFAULTS.get(pattern):
-            return pattern
+    # Match patterns, ordered longest-match-first in the JSON; the file name outranks its parent folders.
+    for part in reversed(re.split(r"[\\/]", normalized)):
+        for pattern in _FAMILY_PATTERNS:
+            if pattern in part and _FAMILY_DEFAULTS.get(pattern):
+                return pattern
     return None
 
 
@@ -306,9 +307,10 @@ def resolve_effective_sampling(
         if isinstance(variant, str) and variant
         else _recommended_sampling(model_id or "")
     )
-    if thinking is not None and "qwen3" in (model_id or "").lower():
+    family = get_inference_family(model_id or "")
+    if thinking is not None and "qwen3" in (family or (model_id or "").lower()):
         recommended = {**recommended, **_QWEN3_THINKING_SAMPLING[thinking]}
-    elif thinking is False and get_inference_family(model_id or "") == "qwen4":
+    elif thinking is False and family == "qwen4":
         recommended = {
             **recommended,
             **_QWEN3_THINKING_SAMPLING[False],

@@ -182,6 +182,21 @@ def test_the_key_uses_a_private_tokenizer_copy_and_never_builds_the_modular_pipe
     assert seen == [(own, pipe._modular)]
 
 
+@pytest.mark.parametrize("speed", [{"speed_optims": ("compiled",)}, {"cuda_graphs": (object(),)}])
+def test_the_first_render_copies_no_tokenizer_until_a_request_asked_for_a_pair_key(speed):
+    pipe = types.SimpleNamespace(tokenizer = _Processor(), _modular = object())
+    state = types.SimpleNamespace(
+        family = _family(F.FLUX3_KLEIN_FAMILY_NAME),
+        pipe = pipe,
+        **{"speed_optims": (), "cuda_graphs": (), "offload_policy": "none", **speed},
+    )
+    D.prime_coalesce_tokenizers_for(state)
+    assert pipe.tokenizer.tokenizer not in D._KEY_TOKENIZERS
+    assert D._flux3_coalesce_key(pipe, "a fox") is None
+    D.prime_coalesce_tokenizers_for(state)
+    assert pipe.tokenizer.tokenizer in D._KEY_TOKENIZERS
+
+
 # ------------------------------------------------------------------------------------------- route
 
 

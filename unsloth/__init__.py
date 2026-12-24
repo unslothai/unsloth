@@ -23,6 +23,16 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
+from ._windows_refused_libraries import install as _survive_refused_libraries
+
+_survive_refused_libraries()
+del _survive_refused_libraries
+
+from ._windows_without_scipy import install as _install_scipy_stand_ins
+
+_install_scipy_stand_ins()
+del _install_scipy_stand_ins
+
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
 
 # Windows: before torch loads, since its CPU allocator (mimalloc) reads its options once, at load. Freed step buffers
@@ -259,6 +269,12 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        from .import_fixes import fix_torch_jit_script_removed as _fix_jit_script
+        _fix_jit_script()
+        del _fix_jit_script
+    except Exception:
+        pass
+    try:
         from .import_fixes import fix_transformers_is_torch_fx_available as _fix_torch_fx
         _fix_torch_fx()
         del _fix_torch_fx
@@ -330,6 +346,20 @@ if _IS_MLX:
         )
         _fix_unquantized_converters()
         del _fix_unquantized_converters
+    except Exception:
+        pass
+    try:
+        # A torchcodec without FFmpeg breaks every datasets Audio column; few Macs have FFmpeg, so hide that warning.
+        # Not patch_torchcodec_audio_decoder, as elsewhere: it loads trl and peft, 0.8 s.
+        import warnings as _warnings
+        from .import_fixes import disable_torchcodec_if_broken as _disable_torchcodec
+
+        with _warnings.catch_warnings():
+            _warnings.filterwarnings(
+                "ignore", message = ".*cannot load its FFmpeg libraries.*decode through soundfile"
+            )
+            _disable_torchcodec()
+        del _warnings, _disable_torchcodec
     except Exception:
         pass
     try:
@@ -2421,6 +2451,12 @@ else:
     except Exception:
         pass
     try:
+        from .import_fixes import fix_transformers_nemochonk_native as _fix_nemochonk
+        _fix_nemochonk()
+        del _fix_nemochonk
+    except Exception:
+        pass
+    try:
         from .import_fixes import patch_trainer_max_steps_none as _patch_max_steps_none
         _patch_max_steps_none()
         del _patch_max_steps_none
@@ -2444,6 +2480,14 @@ else:
         )
         _patch_resume_converted()
         del _patch_resume_converted
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            patch_trainer_resume_without_grad_scaler as _patch_resume_scaler,
+        )
+        _patch_resume_scaler()
+        del _patch_resume_scaler
     except Exception:
         pass
     try:
@@ -2547,6 +2591,13 @@ try:
     from .import_fixes import fix_dill_module_by_value_pickling as _fix_dill
     _fix_dill()
     del _fix_dill
+except Exception:
+    pass
+
+try:
+    from .import_fixes import fix_slow_tokenizer_pickling as _fix_tokenizer_pickling
+    _fix_tokenizer_pickling()
+    del _fix_tokenizer_pickling
 except Exception:
     pass
 

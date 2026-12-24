@@ -7,6 +7,7 @@ import atexit
 import base64
 import contextlib
 import errno
+import fnmatch
 import functools
 import hashlib
 import http.client
@@ -98,7 +99,7 @@ _DSH_YOLO_PERMISSION_MODE = "danger-full-access"
 # dsh's pi-ai provider sends max_tokens = contextWindow - its prompt estimate - 4,096 (pi-ai CONTEXT_SAFETY_TOKENS), floored at 1, and dsh's own instructions and tools are about 6,500 tokens: at 8,192 every reply is cut after one token (#14315).
 _DSH_MIN_CONTEXT = 16384
 # First request of a stock install (system prompt + tool schemas) before any user text, measured on Claude Code 2.1, OpenCode 1.19 / 2.1 and the Mistral Vibe 3.2 TUI. MCP servers and project instructions add to it.
-_CLAUDE_PROMPT_TOKENS = 23_000
+_CLAUDE_PROMPT_TOKENS = _claude_desktop.PROMPT_TOKENS
 _CLAUDE_LEAN_TOOLS = ("Bash", "Read", "Edit", "Write")
 # The measured stock project prompt with these tools was about 4,000 tokens.
 _CLAUDE_LEAN_PROMPT_TOKENS = 4_500
@@ -176,6 +177,17 @@ _SUBAGENT_PLAN_INSTRUCTIONS = (
     "task with read-only tools, produce a concrete plan or answer, and return a concise result "
     "to the parent agent. Do not modify files."
 )
+# Beside the task, not in the system prompt: small models otherwise reread the file forever.
+_SUBAGENT_READ_ONLY_NOTE = (
+    "You can only read and search files here. You cannot edit files or run commands, so do not try. "
+    "If the task needs an edit or a command, read each file once, then answer with the exact change "
+    "or command for the parent agent to make."
+)
+_SUBAGENT_REFUSED_NOTE = (
+    "Nobody can approve a command here, so some are refused. When one is refused, do not try another "
+    "way to run it: finish the rest of the task, then answer and name the command the parent agent "
+    "should run."
+)
 _CLAUDE_SUBAGENT_MCP_MODULE = "unsloth_cli.claude_subagent_mcp"
 _CLAUDE_SUBAGENT_SETTINGS_ENV = "UNSLOTH_CLAUDE_SUBAGENT_SETTINGS"
 _CLAUDE_SUBAGENT_AUTO_ROUTE_ENV = "UNSLOTH_CLAUDE_SUBAGENT_AUTO_ROUTE"
@@ -227,9 +239,6 @@ _PI_USER_PROVIDERS_MANIFEST = ".unsloth-user-providers.json"
 _OPENCODE_PROVIDER = "unsloth-studio"
 # OpenCode sends min(limit.output, this) as max_tokens unless the env var below raises it.
 _OPENCODE_OUTPUT_TOKEN_MAX = 32_000
-_CLAUDE_COMPACT_OUTPUT_RESERVE = 20_000
-# Claude Code 2.1.307-2.1.309 compact one token past window - min(max output, 20k) - 3k, in the TUI and -p alike.
-_CLAUDE_COMPACT_BUFFER = 3_000
 claude_autocompact_pct = _claude_desktop.claude_autocompact_pct
 
 
@@ -739,6 +748,24 @@ _OPENCODE_GLOBAL_VALUE_OPTIONS = frozenset(
     "--log-level --port --hostname --mdns-domain --cors --server --completions --cpu-profile".split()
 )
 _OPENCODE_NATIVE_AUTO_MIN_VERSION = (1, 17, 12)
+_OPENCODE_V2_ACTIONS = {
+    "write": "edit",
+    "patch": "edit",
+    "apply_patch": "edit",
+    "bash": "shell",
+    "task": "subagent",
+}
+# A top-level edit rule overrides these agents' own deny, so it is restated here.
+_OPENCODE_READ_ONLY_AGENTS = {
+    "plan": {
+        "*": "deny",
+        ".opencode/plans/*.md": "allow",
+        "*/opencode/plans/*.md": "allow",
+        "~/.opencode/plan/*": "allow",
+    },
+    # "**" marks the rule as ours, the "*" after it hides the edit tools.
+    "explore": {"**": "deny", "*": "deny"},
+}
 
 
 def _opencode_version(executable: str) -> Optional[tuple[int, int, int]]:
@@ -6052,14 +6079,16 @@ def _connection_entry(base: str, key: str, model: Optional[str]) -> Optional[dic
         # A 4xx is an older server or a key without Connections; anything else must not fall
         # through to a load that could evict the resident model.
         if explicit or not (isinstance(exc, urllib.error.HTTPError) and exc.code < 500):
-            _fail_request(exc, "Couldn't list Connections")
+            _fail_request(exc, "Couldn't list model providers")
         return None
     enabled = [p for p in providers or [] if isinstance(p, dict) and p.get("is_enabled")]
     if explicit:
         provider_id = model[len(_CONNECTION_MODEL_PREFIX) :].partition("::")[0]
         matches = [p for p in enabled if p.get("id") == provider_id]
         if not matches:
-            _fail(f"No enabled Connection {provider_id!r} on {base}. Check Settings → Connections.")
+            _fail(
+                f"No enabled Connection {provider_id!r} on {base}. Check Settings → Model providers."
+            )
     else:
         matches = [p for p in enabled if model in (p.get("models") or [])]
         if not matches:
@@ -7124,8 +7153,7 @@ def _agent_compacts_at(
     max_tokens: Optional[int] = None,
 ) -> int:
     if agent == "claude":
-        output = min(opencode_output_limit(window), _CLAUDE_COMPACT_OUTPUT_RESERVE)
-        return min(window * 9 // 10, window - output - _CLAUDE_COMPACT_BUFFER)
+        return _claude_desktop.compacts_at(window)
     if agent == "vibe":
         return min(window * 9 // 10, window - min(24_000, math.ceil(window / 4)))
     return window - opencode_compaction_reserved(window, opencode_output_limit(window, max_tokens))
@@ -7351,6 +7379,159 @@ def _opencode_provider(
     }
 
 
+def _opencode_configs(directory: Path, *extra: str) -> list[dict]:
+    configs = []
+    for name in (*extra, "opencode.json", "opencode.jsonc"):
+        path = directory / name
+        try:
+            configs.append(_load_app_config(path, path.read_text(encoding = "utf-8")))
+        except (OSError, ValueError):
+            continue
+    return configs
+
+
+def _opencode_project_configs(v2: bool) -> list[dict]:
+    configs = []
+    for directory in (Path.cwd(), *Path.cwd().parents):
+        configs += _opencode_configs(directory) + _opencode_configs(directory / ".opencode")
+        if not v2 and (directory / ".git").exists():
+            break
+    if not v2:
+        configs += _opencode_configs(Path.home() / ".opencode")
+        if os.environ.get("OPENCODE_CONFIG_DIR"):
+            configs += _opencode_configs(Path(os.environ["OPENCODE_CONFIG_DIR"]))
+    return configs
+
+
+def _opencode_agent_files(root: Path, name: str) -> list[dict]:
+    import yaml
+
+    entries = []
+    for directory in ("agent", "agents", "mode", "modes"):
+        try:
+            text = (root / directory / f"{name}.md").read_text(encoding = "utf-8-sig")
+            head = re.match(r"---\s*\n(.*?)\n---", text, re.DOTALL)
+            head = head[1] if head else ""
+            try:
+                entry = yaml.safe_load(head)
+            except yaml.YAMLError:
+                entry = yaml.safe_load(
+                    re.sub(r"(?m)^(\w+):[ \t]+([^\s\"'\[{|>].*:.*)$", r"\1: |-\n  \2", head)
+                )
+        except (OSError, ValueError, yaml.YAMLError):
+            continue
+        if isinstance(entry, dict):
+            entries.append(entry)
+    return entries
+
+
+def _opencode_rules(configs: list[dict], tool: str, v2: bool) -> list[tuple[str, str]]:
+    named = []
+    for config in configs:
+        tools, permission, rules = map(config.get, ("tools", "permission", "permissions"))
+        if isinstance(tools, dict):
+            named += [
+                ("edit" if name in ("write", "patch") else name, "allow" if enabled else "deny")
+                for name, enabled in tools.items()
+            ]
+        if isinstance(permission, str):
+            named.append(("*", permission))
+        elif isinstance(permission, dict):
+            named += permission.items()
+        if v2 and isinstance(rules, list):
+            named += [
+                (str(rule.get("action")), {str(rule.get("resource")): rule.get("effect")})
+                for rule in rules
+                if isinstance(rule, dict)
+            ]
+    if v2:
+        tool = _OPENCODE_V2_ACTIONS.get(tool, tool)
+        named = [(_OPENCODE_V2_ACTIONS.get(name, name), rule) for name, rule in named]
+    found = []
+    for name, rule in named:
+        if rule and fnmatch.fnmatchcase(tool, name):
+            found += rule.items() if isinstance(rule, dict) else [("*", rule)]
+    return found
+
+
+def _set_opencode_asks(config: dict, ask: bool, v2: bool) -> None:
+    permission = config.get("permission")
+    if isinstance(permission, str):
+        return
+    permission = _subdict(config, "permission")
+    root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode"
+    if v2:
+        root = Path(os.environ.get("OPENCODE_CONFIG_DIR") or root)
+    user = _opencode_configs(root, *(() if v2 else ("config.json",)))
+    project = _opencode_project_configs(v2)
+    # V1 applies the older tools form before any permission, so a project's would lose to ours.
+    ruled = user if v2 else [*user, *({"tools": c.get("tools")} for c in project)]
+    asks_edit = False
+    for tool in ("edit", "bash", "webfetch", "external_directory", "task"):
+        stale = set()
+        if permission.get(tool) in ("allow", "ask", {"*": "allow"}, {"*": "ask"}):
+            stale.add(tool)
+        if tool not in ("external_directory", "task") and permission.get(f"{tool}*") == "ask":
+            stale.add(f"{tool}*")
+        others = {name: rule for name, rule in permission.items() if name not in stale}
+        wanted = ask and tool != "task" and (tool != "external_directory" or v2)
+        if (
+            not wanted
+            or _opencode_rules(ruled, tool, v2)
+            or (not stale and _opencode_rules([{"permission": others}], tool, v2))
+        ):
+            permission = others
+            continue
+        # V1 merges configs by key: a plain "bash" here would move the project's own "bash" ahead of its "*".
+        key = tool if v2 or f"{tool}*" in others else f"{tool}*"
+        permission = {
+            key if name in stale else name: "ask" if name in stale else rule
+            for name, rule in permission.items()
+        }
+        permission.setdefault(key, "ask")
+        asks_edit = asks_edit or tool == "edit"
+    if permission:
+        config["permission"] = permission
+    else:
+        del config["permission"]
+
+    agents = _subdict(config, "agent")
+    for name, base in _OPENCODE_READ_ONLY_AGENTS.items():
+        entry = agents.get(name, {})
+        if not isinstance(entry, dict):
+            continue
+        rules = entry.get("permission")
+        for key in ("edit", "edit*"):
+            ours = list(rules.get(key) or ()) if isinstance(rules, dict) else []
+            if ours[:1] == list(base)[:1] and base.keys() <= set(ours):
+                del rules[key]
+                if not rules:
+                    del entry["permission"]
+                if not entry:
+                    del agents[name]
+        entries = _opencode_agent_files(root, name) if v2 else []
+        for c in user:
+            entries += [_subdict(dict(c), key).get(name) for key in ("agent", "agents", "mode")]
+        entries = [e for e in entries if isinstance(e, dict)]
+        granular = _opencode_rules([*project, *entries, entry], "edit", v2)
+        if (
+            not asks_edit
+            or any(not pattern.strip("*") for pattern, _ in granular)
+            or (v2 and any(e.get("disable") or e.get("disabled") for e in entries))
+        ):
+            continue
+        rule = dict(base)
+        for pattern, effect in granular:
+            rule.pop(pattern, None)
+            rule[pattern] = effect
+        rules = _subdict(entry, "permission")
+        keys = ("edit", "edit*") if v2 else ("edit*", "edit")
+        rules[next((key for key in keys if key not in rules), keys[0])] = rule
+        agents[name] = entry
+    if not agents:
+        del config["agent"]
+
+
 def write_opencode_config(
     base: str,
     key: str,
@@ -7361,6 +7542,8 @@ def write_opencode_config(
     max_tokens: Optional[int] = None,
     request_body: Optional[dict] = None,
     vision: bool = False,
+    native_auto: bool = False,
+    v2: bool = False,
 ) -> dict:
     config = _read_json_object(path)
     if config is None:
@@ -7370,7 +7553,12 @@ def write_opencode_config(
             err = True,
         )
         return {}
-    before = json.dumps(config, sort_keys = True)
+    # The last matching permission rule wins, so a new order alone must be saved too.
+    current = lambda: (
+        json.dumps(config, sort_keys = True),
+        json.dumps([config.get("permission"), config.get("agent")]),
+    )
+    before = current()
     config.setdefault("$schema", "https://opencode.ai/config.json")
     window = _model_window(model)
     reserved = None
@@ -7411,21 +7599,14 @@ def write_opencode_config(
         compaction = _subdict(config, "compaction")
         compaction["auto"] = True
         compaction["reserved"] = reserved
-    tools = ("edit", "bash", "webfetch", *(("task",) if as_subagent else ()))
-    if yolo:
+    _set_opencode_asks(config, ask = not yolo, v2 = v2)
+    session_permission: dict = {}
+    if yolo and not native_auto:
+        tools = ("edit", "bash", "webfetch", *(("task",) if as_subagent else ()))
         session_permission = {t: "allow" for t in tools}
         session_permission["external_directory"] = {"*": "allow"}
         config["permission"] = dict(session_permission)
-    else:
-        session_permission: dict = {}
-        permission = config.get("permission")
-        if isinstance(permission, dict):
-            for tool in tools:
-                if permission.get(tool) == "allow":
-                    permission[tool] = "ask"
-            if permission.get("external_directory") == {"*": "allow"}:
-                permission["external_directory"] = {"*": "ask"}
-    if json.dumps(config, sort_keys = True) != before:
+    if current() != before:
         _write_private_json(path, config)
         typer.echo(f"Updated {path}")
     return session_permission
@@ -9189,14 +9370,20 @@ def _release_desktop_key(record: dict) -> bool:
     if key_id is None:
         return True
     key = _claude_desktop.profile_key(record)
-    if not key:
-        return False
-    if record.get("key_proof"):
-        return _desktop_auth_storage().revoke_matching_api_key(
-            int(key_id), key, record["key_proof"]
-        )
-    return _revoke_app_key(
-        record.get("base", ""), key_id, expected_key = key, created_at = record.get("key_created_at")
+    created_at = record.get("key_created_at")
+    if key:
+        if record.get("key_proof"):
+            released = _desktop_auth_storage().revoke_matching_api_key(
+                int(key_id), key, record["key_proof"]
+            )
+        else:
+            released = _revoke_app_key(
+                record.get("base", ""), key_id, expected_key = key, created_at = created_at
+            )
+        if released:
+            return True
+    return _desktop_auth_storage().revoke_desktop_key(
+        int(key_id), created_at, record.get("key_row_proof")
     )
 
 
@@ -9233,7 +9420,7 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
         key, key_id = answer["key"], answer["api_key"]["id"]
         created_at = answer["api_key"].get("created_at")
 
-    proof = None
+    proof = row_proof = None
 
     def revoke_session_key() -> None:
         if key_id is None or _revoke_app_key(base, key_id, expected_key = key, created_at = created_at):
@@ -9244,6 +9431,7 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
     try:
         if key_id is not None:
             proof = _desktop_auth_storage().desktop_key_proof(int(key_id), key)
+            row_proof = _desktop_auth_storage().desktop_key_proof(int(key_id), created_at)
         if not _quit_claude_desktop():
             _fail("Claude Desktop didn't quit. Quit it and re-run.")
         previous = _refuse_a_live_desktop_owner()
@@ -9259,7 +9447,10 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             key_id = key_id,
             key_created_at = created_at,
             key_proof = proof,
+            key_row_proof = row_proof,
             owner = _codex_app_owner(),
+            model = entry["id"],
+            window = window,
         )
         _claude_desktop.open_app(window)
     except BaseException as exc:
@@ -9823,6 +10014,18 @@ def claude(
 
     def check_context(entry, *, loaded = True):
         nonlocal lean
+        if app:
+            return _check_agent_context(
+                "claude",
+                "Claude Desktop",
+                entry,
+                _CLAUDE_PROMPT_TOKENS,
+                loaded = loaded,
+                model = model,
+                gguf_variant = gguf_variant,
+                ctx = ctx,
+                connections = False,
+            )
         window = _model_window(entry)
         if profile:
             lean = profile != "auto" or bool(
@@ -9863,7 +10066,7 @@ def claude(
         )
 
     context_check = None
-    if max_seq_length > 0 and not as_subagent and not app:
+    if max_seq_length > 0 and not as_subagent:
         context_check = _early_context_check(
             model,
             functools.partial(
@@ -9890,7 +10093,7 @@ def claude(
     try:
         if not entry.get("connection"):
             _require_gguf_for_agent(_CLAUDE_GGUF_AGENT, base, key, entry["id"])
-        if not as_subagent and not app:
+        if not as_subagent and not (app and entry.get("connection")):
             check_context(entry)
     except BaseException:
         _shutdown_auto_served()
@@ -10464,7 +10667,9 @@ def opencode(
                 key,
                 subagent_model,
                 config_path,
-                yolo = yolo and not native_auto,
+                yolo = yolo,
+                native_auto = native_auto,
+                v2 = opencode_v2,
                 as_subagent = True,
                 max_tokens = max_tokens,
                 request_body = server_options.request_body(),
@@ -10546,7 +10751,9 @@ def opencode(
             key,
             entry,
             config_path,
-            yolo = yolo and not native_auto,
+            yolo = yolo,
+            native_auto = native_auto,
+            v2 = opencode_v2,
             max_tokens = max_tokens,
             request_body = server_options.request_body(),
             vision = _accepts_images(base, key, entry),

@@ -229,6 +229,11 @@ def _declined(w):
     stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
     if stack is not None and stack() != 0:
         return True
+    # torch 2.16's C++ fake mode is not on that stack.
+    if hasattr(torch._C, "_CppFakeTensorMode") and (
+        torch._C._get_dispatch_mode(torch._C._TorchDispatchModeKey.FAKE) is not None
+    ):
+        return True
     try:
         from torch._C._functorch import is_functorch_wrapped_tensor
         if is_functorch_wrapped_tensor(w):

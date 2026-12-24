@@ -564,6 +564,7 @@ def _run_security_gates(
     # Block CRITICAL/HIGH auto_map code unless pinned-approved; adapter + base share one fingerprint.
     if trust_remote_code:
         from utils.security import evaluate_remote_code_consent_for_targets
+
         _rc = evaluate_remote_code_consent_for_targets(
             scoped_targets,
             hf_token = hf_token,
@@ -581,6 +582,19 @@ def _run_security_gates(
                     "message": _rc.blocked_message(),
                     "error_kind": "remote_code_blocked",
                     "remote_code": _rc.response_payload(),
+                },
+            )
+            return False
+        from core.inference.science_packages import add_what_model_code_imports
+
+        refusal = add_what_model_code_imports(_rc)
+        if refusal:
+            _send_response(
+                resp_queue,
+                {
+                    "type": "loaded",
+                    "success": False,
+                    "message": refusal,
                 },
             )
             return False
@@ -958,6 +972,8 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "gguf_variant",
                         "precision_folder",
                         "audio_workflows",
+                        "counts_prompts",
+                        "truncates_past_window",
                         "audio_reference_text",
                         "audio_required_inputs",
                         "audio_clone",
@@ -1540,11 +1556,7 @@ def _handle_image_tokens(backend, cmd: dict, resp_queue: Any) -> None:
     _send_response(resp_queue, reply)
 
 
-def _decline_count_tokens(
-    cmd: dict,
-    resp_queue: Any,
-    reason: str = "Counting is not supported on the transformers backend.",
-) -> None:
+def _decline_count_tokens(cmd: dict, resp_queue: Any, reason: str) -> None:
     """Answer a count this backend cannot serve; dropping it costs the caller its timeout."""
     _send_response(
         resp_queue,
@@ -2710,10 +2722,10 @@ def run_inference_process(
 
         install_torchao_windows_rocm_stub()
 
-        # Windows ROCm miscomputes fused SDPA at head dim > 256 (Gemma 4 global layers): pin those calls to math.
-        from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
+        # Windows ROCm and gfx11 on Linux miscompute fused SDPA at head dim > 256 (Gemma 4 global layers): use math.
+        from core._rocm_wide_head_sdpa import install_rocm_wide_head_sdpa_guard
 
-        install_windows_rocm_wide_head_sdpa_guard(logger)
+        install_rocm_wide_head_sdpa_guard(logger)
 
     # Resolve the base once before activation, gates and install; _lora_base is set only for a genuine adapter, never a full fine-tune's base.
     import json as _json
@@ -2887,7 +2899,7 @@ def run_inference_process(
                 _dispatch_generate(backend, cmd, resp_queue, cancel_event)
 
             elif cmd_type == "count_tokens":
-                _decline_count_tokens(cmd, resp_queue)
+                _handle_count_tokens(backend, cmd, resp_queue)
 
             elif cmd_type == "image_tokens":
                 _handle_image_tokens(backend, cmd, resp_queue)

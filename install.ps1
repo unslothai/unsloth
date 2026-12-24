@@ -269,6 +269,9 @@ function Install-UnslothStudio {
         )
     }
     $script:WoaTorchAudio = $false
+    # Newest torch minor (exclusive) with a win_arm64 flash-attn build. Raise with NVIDIA_WOA_FLASH_ATTN_RELEASES
+    # in wheel_utils.py and $WoaTorchCeiling in setup.ps1. dev0 sorts below every 2.16 build.
+    $script:WoaTorchCeiling = "2.16.0.dev0"
 
     # Wheels PyPI lacks for win_arm64 (pyarrow, sqlite-vec), built and signed by
     # .github/workflows/woa-wheelhouse.yml. UNSLOTH_WOA_WHEELHOUSE overrides.
@@ -1362,16 +1365,20 @@ function Install-UnslothStudio {
             $verdict = & $admits $TorchVersion $TorchRequirement
             if ($null -ne $verdict) { return [bool]$verdict }
         }
-        # Unread metadata: stable releases share an empty stamp, so they pair by offset: torchvision 0.(M+15) to 2.M.
+        # Unread metadata: stable releases share an empty stamp, so they pair by offset: torchvision 0.(M+15) to 2.M,
+        # and 0.29.2 or a later 0.29 to every torch from 2.15 on (there is no 0.30).
         $rel = {
             param($v)
-            $m = [regex]::Match($v, '^(\d+)\.(\d+)')
-            if ($m.Success) { return @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value) } else { return $null }
+            $m = [regex]::Match($v, '^(\d+)\.(\d+)(?:\.(\d+))?')
+            if ($m.Success) { return @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]("0" + $m.Groups[3].Value)) } else { return $null }
         }
         $t = & $rel $TorchVersion; $o = & $rel $OtherVersion
         if (-not $t -or -not $o) { return $false }
         switch (($Project -replace '[-_.]+', '-').ToLowerInvariant()) {
-            "torchvision" { return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq ($t[1] + 15))) }
+            "torchvision" {
+                if ($t[1] -ge 15) { return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq 29) -and ($o[2] -ge 2)) }
+                return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq ($t[1] + 15)))
+            }
             "torchaudio"  { return (($o[0] -eq $t[0]) -and ($o[1] -eq $t[1])) }
             default       { return $true }
         }
@@ -1531,7 +1538,11 @@ function Install-UnslothStudio {
         $_woaMaxCuda = if ($_woaDriverCap) { "$($_woaDriverCap[0]).$($_woaDriverCap[1])" } else { "" }
         foreach ($candidate in $candidates) {
             if (-not (Test-WoaCudaWheel -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -Project "torch")) { continue }
-            $_woaTorchVersion = Get-WoaCudaWheelVersion -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -MaxCuda $_woaMaxCuda
+            $_woaTorchVersion = Get-WoaCudaWheelVersion -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -Below $script:WoaTorchCeiling -MaxCuda $_woaMaxCuda
+            # The nightly index keeps old 2.15 dev builds: only a release is worth stopping at, else take the newest.
+            if (-not $_woaTorchVersion -or $_woaTorchVersion -match '(?i)\d(a|b|rc)\d|\.dev\d') {
+                $_woaTorchVersion = Get-WoaCudaWheelVersion -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -MaxCuda $_woaMaxCuda
+            }
             # An index qualifies only with a torchvision build PAIRED to that torch, or a lagging nightly or partial mirror leaves torchvision resolving against a torch it was not built for.
             # The newest torch is not the only candidate: a nightly torchvision lags by days, so the newest COMPLETE pair is searched for, a few versions deep.
             $_woaVisionVersion = $null
@@ -1605,7 +1616,7 @@ function Install-UnslothStudio {
         if ([string]::IsNullOrWhiteSpace($TorchIndexUrl)) { return "none" }
         # Drop query/fragment first so a token-authenticated pin classifies by family.
         $leaf = (($TorchIndexUrl -split '[?#]', 2)[0].TrimEnd('/') -split '/')[-1].ToLowerInvariant()
-        if (@("cpu", "xpu", "cu118", "cu124", "cu126", "cu128", "cu130") -contains $leaf) { return $leaf }
+        if (@("cpu", "xpu", "cu118", "cu124", "cu126", "cu128", "cu130", "cu132", "cu134") -contains $leaf) { return $leaf }
         if ($leaf -match '^rocm[0-9]+\.[0-9]+$') { return $leaf }
         return "auto"
     }
@@ -4907,9 +4918,14 @@ function Install-UnslothStudio {
         }
     }
 
+    function Test-SmartAppControlOn {
+        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
+        return ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1)
+    }
+
     # Does Application Control deny this launcher here? Windows cannot be asked without
-    # trying: AppLocker's cmdlets need the policy and an admin token, WDAC and Smart App
-    # Control expose nothing. A denial is free (CreateProcess fails synchronously, no
+    # trying: AppLocker's cmdlets need the policy and an admin token, WDAC exposes nothing.
+    # A denial is free (CreateProcess fails synchronously, no
     # child, the policy code straight back); an unaffected machine pays one `--version`,
     # measured at a quarter second. A process that started is not blocked whatever it does next,
     # so the timeout path still answers "not blocked" and just stops waiting.
@@ -4917,6 +4933,8 @@ function Install-UnslothStudio {
         param([Parameter(Mandatory = $true)][string]$Path)
 
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+        # Not tried: each refused start shows a Windows notification.
+        if (Test-SmartAppControlOn) { return $true }
         # Both the PATH-shadow warning and the launch instructions ask, and the answer
         # cannot change between them.
         if ($null -ne $script:ShimLaunchBlockedCache -and
@@ -5036,8 +5054,7 @@ function Install-UnslothStudio {
     }
 
     # Write bin\unsloth.cmd, but only when the bytes would change, so a re-run is a
-    # no-op. Never fatal: the .exe shim is still the primary launcher and nothing
-    # requires this file to exist.
+    # no-op. Never fatal: without it, `python -I -m unsloth_cli` still starts Unsloth.
     function Write-UnslothCmdShim {
         param(
             [Parameter(Mandatory = $true)][string]$ShimDir,
@@ -5671,6 +5688,13 @@ exit 0
         }
         if (Test-Path -LiteralPath $ShortcutShimDir -PathType Container) {
             Write-UnslothCmdShim -ShimDir $ShortcutShimDir -PythonPath $ShortcutPython
+            # As in a full install: an .exe from before would win over the .cmd and be refused.
+            $ShortcutShimExe = Join-Path $ShortcutShimDir "unsloth.exe"
+            if ((Test-SmartAppControlOn) -and
+                (Test-Path -LiteralPath $ShortcutShimExe -PathType Leaf) -and
+                (Test-UnslothCmdShimFile -Path (Join-Path $ShortcutShimDir "unsloth.cmd"))) {
+                Remove-Item -LiteralPath $ShortcutShimExe -Force -ErrorAction SilentlyContinue
+            }
             # Older installers put Scripts on PATH instead; add the shim dir (idempotent). Env mode
             # never writes the registry.
             if ($StudioRedirectMode -ne 'env') {
@@ -7035,7 +7059,8 @@ exit 0
             [System.IO.Directory]::CreateDirectory($work) | Out-Null
             # .zip extension is needed by Expand-Archive in Windows PowerShell 5.1.
             $archive = Join-Path $work 'python.zip'
-            substep "Windows blocked uv's Python; downloading signed Python $($package.Version) ($Arch) for Unsloth." "Yellow"
+            $why = if ($script:PythonPolicyBlocked) { "Windows blocked uv's Python" } else { "Smart App Control is on" }
+            substep "$why; downloading signed Python $($package.Version) ($Arch) for Unsloth." "Yellow"
             Invoke-WebRequest -UseBasicParsing -Uri $package.Url -OutFile $archive -TimeoutSec 180 -ErrorAction Stop
             if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $package.Sha256) {
                 throw 'The signed Python package failed checksum verification.'
@@ -7219,7 +7244,14 @@ exit 0
     if ($script:StudioKeepsTools -and [string]::IsNullOrWhiteSpace($env:UV_PYTHON_INSTALL_DIR)) {
         $env:UV_PYTHON_INSTALL_DIR = Join-Path $StudioHome "python"
     }
-    $DetectedPython = Resolve-UvManagedPython -Minor $PythonVersion -Patch $PythonPatchRequest -Arch $PythonArch
+    # uv's Python is unsigned: Smart App Control refuses it on many PCs, with a Windows notification each time.
+    $DetectedPython = $null
+    if (Test-SmartAppControlOn) {
+        $DetectedPython = Resolve-SignedManagedPython -Minor $PythonVersion -Patch $PythonPatchRequest -Arch $PythonArch
+    }
+    if (-not $DetectedPython) {
+        $DetectedPython = Resolve-UvManagedPython -Minor $PythonVersion -Patch $PythonPatchRequest -Arch $PythonArch
+    }
     if (-not $DetectedPython) {
         $DetectedPython = Resolve-SignedManagedPython -Minor $PythonVersion -Patch $PythonPatchRequest -Arch $PythonArch -CacheOnly:(-not $script:PythonPolicyBlocked)
     }
@@ -7277,6 +7309,7 @@ exit 0
     $script:StudioVenvRollbackPartial = $false
     # Reset per run: under `irm | iex` the script scope IS the caller's session.
     $script:PrevTorchVer = ""
+    $script:PrevTorchFallbackIndexUrl = $null
     $script:PrevTorchPin = $null
     $script:ExistingInstall = $false
     # The release being replaced, shown next to the new one at the end (#9910).
@@ -10128,7 +10161,8 @@ main()
         return [pscustomobject]@{
             Release    = $release
             TorchSpec  = "torch==$($release.PublicBase)"
-            VisionSpec = "torchvision==0.$visionMinor.*"
+            # torchvision 0.29.2 is the build for every torch from 2.15 on; there is no 0.30.
+            VisionSpec = if ($release.Minor -ge 15) { "torchvision>=0.29.2,<0.30.0" } else { "torchvision==0.$visionMinor.*" }
             # torchaudio 2.11 is the last release (stable ABI), so newer torch minors pair with it.
             AudioSpec  = "torchaudio==2.$([Math]::Min($release.Minor, 11)).*"
         }
@@ -10139,6 +10173,44 @@ main()
     $script:Cu130NewInstallTorchSpec = "torch>=2.14.0,<2.15.0"
     $script:Cu130NewInstallVisionSpec = "torchvision>=0.29.0,<0.30.0"
     $script:Cu130NewInstallFloor = "2.14.0"
+
+    # Mirrors install.sh's _KEPT_TORCH_CEILING and _newer_torch_index: torch 2.15 / 2.16
+    # are never picked for a new home, but a home that runs one keeps it, and cu134 has nothing older.
+    $script:KeptNewerTorchWindow = "torch>=2.15.0,<2.17.0"
+
+    # The index a resident 2.15 / 2.16 reinstalls from, else $null. cu130 stops at 2.14.
+    function Get-NewerTorchIndexUrl {
+        param([string]$TorchVersion, [string]$IndexUrl, [bool]$IndexPinned)
+        if ((Get-HostMachineArch) -ne "x86_64") { return $null }
+        $release = ConvertTo-TorchNumericRelease $TorchVersion
+        if (-not $release -or -not (Test-TorchReleaseInWindow -Release $release -Constraint $script:KeptNewerTorchWindow)) { return $null }
+        $leaf = Get-TorchIndexLeafName $IndexUrl
+        if ($leaf -eq "cpu") {
+            if ($TorchVersion -match '\+cpu\s*$') { return $IndexUrl }
+            return $null
+        }
+        if ($TorchVersion -notmatch '\+(cu13[245])\s*$') { return $null }
+        # cu135 has no torchaudio; cu134 has the same torch release.
+        $tag = if ($Matches[1] -eq "cu135") { "cu134" } else { $Matches[1] }
+        if (@("cu132", "cu134") -contains $leaf) { return $IndexUrl }
+        # An index the user named is not swapped for another one.
+        if ($leaf -ne "cu130" -or $IndexPinned) { return $null }
+        return ($IndexUrl -replace '/cu130/?$', "/$tag")
+    }
+
+    # Specs of a CUDA 13 index with nothing below torch 2.12, else $null.
+    function Get-NewerCudaIndexSpecs {
+        param([string]$IndexUrl)
+        switch (Get-TorchIndexLeafName $IndexUrl) {
+            "cu132" { return [pscustomobject]@{ Torch = $script:Cu130NewInstallTorchSpec; Vision = $script:Cu130NewInstallVisionSpec; Preserve = "torch>=2.12.0,<2.17.0" } }
+            "cu134" { return [pscustomobject]@{ Torch = $script:KeptNewerTorchWindow; Vision = "torchvision>=0.29.2,<0.30.0"; Preserve = $script:KeptNewerTorchWindow } }
+            "cu135" {
+                substep "[WARN] PyTorch publishes no torchaudio for cu135, so this install can fail: set UNSLOTH_TORCH_INDEX_FAMILY=cu134 for the same PyTorch" "Yellow"
+                return [pscustomobject]@{ Torch = $script:KeptNewerTorchWindow; Vision = "torchvision>=0.29.2,<0.30.0"; Preserve = $script:KeptNewerTorchWindow }
+            }
+        }
+        return $null
+    }
 
     # Local facts only: decides the keep window, so a PyPI outage cannot shrink it.
     function Test-Cu130Torch213Platform {
@@ -10528,8 +10600,8 @@ main()
 
     $_desktopMinVer = if ($env:UNSLOTH_DESKTOP_BACKEND_VERSION) { $env:UNSLOTH_DESKTOP_BACKEND_VERSION.Trim() } else { "" }
     $_unslothDesktopInstallSpec = if ($_desktopMinVer) { "unsloth>=$_desktopMinVer" } else { $null }
-    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.14" }
-    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.11"
+    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.16" }
+    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.13"
     # typer 0.29 imports pydantic, so `unsloth studio setup` would hold pydantic_core's .pyd open while
     # the Studio requirements re-pin pydantic, and Windows refuses to replace a loaded .pyd.
     $_typerCapSpec = "typer<0.29"
@@ -10728,7 +10800,9 @@ print(*pair)
             $_migTorchVer = Get-InstalledTorchVersionRaw -PythonExe $VenvPython
             if ($_migTorchVer -and -not $ROCmIndexUrl -and ((Get-TorchIndexLeafName $TorchIndexUrl) -match '^cu\d+$')) {
                 $_migWindow = if (Test-Cu130Torch213Platform -IndexUrl $TorchIndexUrl -PythonExe $VenvPython) { "torch>=2.4,<$($script:Cu130TorchCeiling)" } else { "torch>=2.4,<2.12.0" }
-                $script:PrevTorchPin = Get-PreviousTorchPin -TorchVersion $_migTorchVer -Constraint $_migWindow
+                $_migNewerUrl = Get-NewerTorchIndexUrl -TorchVersion $_migTorchVer -IndexUrl $TorchIndexUrl -IndexPinned $TorchIndexPinned
+                if ($_migNewerUrl) { $script:PrevTorchFallbackIndexUrl = $TorchIndexUrl; $TorchIndexUrl = $_migNewerUrl; $_migWindow = $script:KeptNewerTorchWindow }
+                $script:PrevTorchPin = Get-PreviousTorchPin -TorchVersion $_migTorchVer -Constraint $_migWindow -Keep:([bool]$_migNewerUrl)
                 if ($script:PrevTorchPin) { $env:UNSLOTH_KEPT_TORCH = $script:PrevTorchPin.Release.PublicBase }
             }
         }
@@ -10764,6 +10838,13 @@ print(*pair)
             $_preserveTorchSpec = $_cu130Route.PreserveSpec
             $_cu130NewInstallRoute = $_cu130Route.NewInstall
         }
+        $script:PrevTorchFallbackIndexUrl = $null
+        if (-not $SkipTorch -and -not $ROCmIndexUrl -and -not $script:WoaNativeCudaTorch) {
+            $_newerSpecs = Get-NewerCudaIndexSpecs -IndexUrl $TorchIndexUrl
+            if ($_newerSpecs) {
+                $_pinTorchSpec = $_newerSpecs.Torch; $_pinVisionSpec = $_newerSpecs.Vision; $_preserveTorchSpec = $_newerSpecs.Preserve
+            }
+        }
         # Release preservation, after every floor choice. Exported as UNSLOTH_KEPT_TORCH.
         $script:PrevTorchPin = $null
         # An interrupted run leaks a stale pin, so clear before deciding.
@@ -10773,7 +10854,13 @@ print(*pair)
             # Vet the kept release against the XPU window, or a kept 2.5 becomes an unsatisfiable pin.
             if ((Get-TorchIndexLeafName $TorchIndexUrl) -eq "xpu") { $_routeWindow = (Get-XpuTorchSpecs -Platform (Get-VenvPlatformTag -PythonExe $VenvPython))[0] }
             if ($ROCmIndexUrl -and $ROCmTorchFloor) { $_routeWindow = $ROCmTorchFloor }
-            $script:PrevTorchPin = Get-PreviousTorchPin -TorchVersion $script:PrevTorchVer -Constraint $_routeWindow
+            $_newerUrl = if ($ROCmIndexUrl) { $null } else { Get-NewerTorchIndexUrl -TorchVersion $script:PrevTorchVer -IndexUrl $TorchIndexUrl -IndexPinned $TorchIndexPinned }
+            if ($_newerUrl) {
+                $script:PrevTorchFallbackIndexUrl = $TorchIndexUrl
+                $TorchIndexUrl = $_newerUrl
+                $_routeWindow = $script:KeptNewerTorchWindow
+            }
+            $script:PrevTorchPin = Get-PreviousTorchPin -TorchVersion $script:PrevTorchVer -Constraint $_routeWindow -Keep:([bool]$_newerUrl)
             if (-not $script:PrevTorchPin -and $_routeWindow -eq $_preserveTorchSpec) {
                 $script:PrevTorchPin = Get-UpgradeKeptTorchPin -TorchVersion $script:PrevTorchVer `
                     -DefaultSpec $_pinTorchSpec -PreserveSpec $_preserveTorchSpec -NewInstallRoute $_cu130NewInstallRoute
@@ -10930,6 +11017,7 @@ print(*pair)
                 if ($torchInstallExit -ne 0) {
                     substep "[WARN] $_keptTorch is not installable from $(Remove-IndexUrlCredentials $TorchIndexUrl) -- installing the newest supported release instead" "Yellow"
                     $script:PrevTorchPin = $null
+                    if ($script:PrevTorchFallbackIndexUrl) { $TorchIndexUrl = $script:PrevTorchFallbackIndexUrl }
                     Remove-Item Env:UNSLOTH_KEPT_TORCH -ErrorAction SilentlyContinue
                 }
             }
@@ -11148,6 +11236,8 @@ sys.exit(2 if conflict else (0 if installed else 1))
                     $installedTorchTag = Get-InstalledTorchTag -PythonExe $VenvPython
                 } elseif ($expectedTorchTag -ne 'rocm') {
                     $_fixTorchSpec = "torch>=2.4,<2.12.0"; $_fixVisionSpec = "torchvision>=0.19,<0.27.0"; $_fixAudioSpec = "torchaudio>=2.4,<2.12.0"
+                    $_newerSpecs = Get-NewerCudaIndexSpecs -IndexUrl $(if ($script:PrevTorchFallbackIndexUrl) { $script:PrevTorchFallbackIndexUrl } else { $TorchIndexUrl })
+                    if ($_newerSpecs) { $_fixTorchSpec = $_newerSpecs.Torch; $_fixVisionSpec = $_newerSpecs.Vision }
                     $_cudaKept = $false
                     if ($script:PrevTorchPin) {
                         $_origFixTorchSpec = $_fixTorchSpec; $_origFixVisionSpec = $_fixVisionSpec; $_origFixAudioSpec = $_fixAudioSpec
@@ -11171,6 +11261,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
                         substep "[WARN] $_fixTorchSpec is not installable from $(Remove-IndexUrlCredentials $TorchIndexUrl) -- installing the newest supported release instead" "Yellow"
                         $_fixTorchSpec = $_origFixTorchSpec; $_fixVisionSpec = $_origFixVisionSpec; $_fixAudioSpec = $_origFixAudioSpec
                         $_fixSpecs = $_origFixSpecs
+                        if ($script:PrevTorchFallbackIndexUrl) { $TorchIndexUrl = $script:PrevTorchFallbackIndexUrl }
                         $script:PrevTorchPin = $null
                         Remove-Item Env:UNSLOTH_KEPT_TORCH -ErrorAction SilentlyContinue
                         $torchFixExit = Invoke-InstallCommand -Label "reinstall PyTorch ($expectedTorchTag)" { & $script:UvExe pip install --python $VenvPython @_fixSpecs --default-index $TorchIndexUrl --reinstall-package torch --reinstall-package torchvision --reinstall-package torchaudio }
@@ -11607,11 +11698,14 @@ sys.exit(2 if conflict else (0 if installed else 1))
     $shimUpdated = $false
     try {
         if (Test-Path -LiteralPath $ShimExe) { Remove-Item -LiteralPath $ShimExe -Force -ErrorAction Stop }
-        try {
-            # New-Item -ItemType HardLink takes no -LiteralPath, so brackets in $ShimExe glob-expand.
-            New-Item -ItemType HardLink -Path $ShimExe -Target $UnslothExe -ErrorAction Stop | Out-Null
-        } catch {
-            Copy-Item -LiteralPath $UnslothExe -Destination $ShimExe -Force -ErrorAction Stop # fallback: copy
+        # With Smart App Control on only unsloth.cmd: beside an .exe, typing "unsloth" would start the .exe.
+        if (-not (Test-SmartAppControlOn)) {
+            try {
+                # New-Item -ItemType HardLink takes no -LiteralPath, so brackets in $ShimExe glob-expand.
+                New-Item -ItemType HardLink -Path $ShimExe -Target $UnslothExe -ErrorAction Stop | Out-Null
+            } catch {
+                Copy-Item -LiteralPath $UnslothExe -Destination $ShimExe -Force -ErrorAction Stop
+            }
         }
         $shimUpdated = $true
     } catch {
@@ -11690,7 +11784,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
                 substep "to use this install, call the absolute path above,"
                 substep "or put its dir earlier on PATH."
                 # That path is the console script a policy denies; name the launcher that works.
-                if (Test-ShimLaunchBlocked -Path $ShimExe) {
+                if ((Test-SmartAppControlOn) -or (Test-ShimLaunchBlocked -Path $ShimExe)) {
                     substep "(Windows blocks that file here; use $_ourCmdShim instead)"
                 }
                 Write-StudioLine ""

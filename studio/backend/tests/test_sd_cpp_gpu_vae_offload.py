@@ -29,6 +29,8 @@ from core.inference.sd_cpp_args import (
 )
 from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB
 
+from ._sparse_file import extend_sparse
+
 VAE_MIB = 320
 
 
@@ -91,7 +93,7 @@ def test_video_opt_out_is_unchanged():
 def _files(tmp_path, vae_mib: int = VAE_MIB) -> SimpleNamespace:
     path = tmp_path / "vae.safetensors"
     with open(path, "wb") as f:
-        f.truncate(vae_mib << 20)
+        extend_sparse(f, vae_mib << 20)
     return SimpleNamespace(diffusion_model = None, vae = str(path))
 
 

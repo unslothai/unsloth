@@ -124,7 +124,7 @@ class TestWorkflowAndResolverAgree:
             "win_arm64",
             "macosx_14_0_arm64",
         ):
-            for torch_mm in ("2.6", "2.9", "2.10", "2.11", "2.12", "2.13", "2.14", "2.15"):
+            for torch_mm in ("2.6", "2.9", "2.10", "2.11", "2.12", "2.13", "2.14", "2.15", "2.16"):
                 for python_tag in ("cp310", "cp311", "cp312", "cp313", "cp314"):
                     for cuda_version in ("12.8", "13.0", "13.4"):
                         for spec in prebuilt_wheels.SPECS.values():
@@ -300,16 +300,17 @@ class TestOverrideScope:
             "cxx11abiTRUE-cp313-cp313-linux_x86_64.whl"
         )
 
-    def test_torch_2_15_is_served_the_torch_2_14_assets(self):
+    @pytest.mark.parametrize("torch_mm", ["2.15", "2.16"])
+    def test_newer_torch_is_served_the_torch_2_14_assets(self, torch_mm):
         url = wheel_utils.unsloth_prebuilt_wheel_url(
-            filename_prefix = "flash_attn", env = env(torch_mm = "2.15")
+            filename_prefix = "flash_attn", env = env(torch_mm = torch_mm)
         )
         assert (
             url
             == f"{OUR_BASE}flash_attn-2.8.4+cu13torch2.14cxx11abiTRUE-cp313-cp313-linux_x86_64.whl"
         )
 
-    @pytest.mark.parametrize("torch_mm", ["2.4", "2.9", "2.10", "2.11", "2.12", "2.16", "3.0"])
+    @pytest.mark.parametrize("torch_mm", ["2.4", "2.9", "2.10", "2.11", "2.12", "2.17", "3.0"])
     def test_other_torch_minors_are_not_ours(self, torch_mm):
         assert (
             wheel_utils.unsloth_prebuilt_wheel_url(
@@ -736,7 +737,7 @@ class TestWorkflow:
         for name, job in workflow["jobs"].items():
             for step in job["steps"]:
                 uses = step.get("uses")
-                if uses is None:
+                if uses is None or uses.startswith("./"):
                     continue
                 assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", uses), (name, uses)
 
@@ -914,7 +915,7 @@ class TestWarmWiring:
             return {a for n in needs(name) for a in {n} | ancestors(n)}
 
         downstream = [name for name in jobs if "warm" in ancestors(name)]
-        assert set(downstream) == {"build", "gpu-smoke", "sign", "publish"}
+        assert set(downstream) == {"build", "gpu-smoke", "sign-windows", "sign", "publish"}
         for name in downstream:
             assert "!cancelled()" in jobs[name]["if"], name
             for parent in needs(name):
