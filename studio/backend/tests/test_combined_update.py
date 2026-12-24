@@ -436,6 +436,29 @@ def test_whisper_plan_eligible_when_behind(monkeypatch, tmp_path, platform, pin)
     assert plan["phase"]["pin_release_tag"] == pin
 
 
+def test_a_slim_whisper_updates_only_to_a_release_that_fits_the_installed_llama(
+    monkeypatch, tmp_path
+):
+    install_dir = _setup_whisper(monkeypatch, tmp_path)
+    monkeypatch.setattr(wupd.sys, "platform", "win32")
+    marker_path = install_dir / WHISPER_MARKER
+    marker = json.loads(marker_path.read_text())
+    marker["install_kind"] = "slim"
+    marker_path.write_text(json.dumps(marker))
+    wfresh.reset_caches()
+    fitting = {"prebuilt_available": True, "release_tag": marker["release_tag"]}
+    monkeypatch.setattr(wupd, "_resolve_prebuilt_for_host", lambda **kwargs: fitting)
+
+    # The newest release needs a newer llama.cpp and the one that fits is installed already.
+    plan = wupd.chained_phase_plan(force_refresh = True)
+    assert (plan["update_available"], plan["skip_reason"]) == (False, "paired_llama_unavailable")
+
+    fitting["release_tag"] = "v1.9.1-unsloth.99"
+    plan = wupd.chained_phase_plan(force_refresh = True)
+    assert plan["update_available"] is True
+    assert plan["phase"]["pin_release_tag"] == "v1.9.1-unsloth.99"
+
+
 def test_whisper_plan_requires_a_repairable_pair_for_slim_installs(monkeypatch, tmp_path):
     install_dir = _setup_whisper(monkeypatch, tmp_path)
     marker_path = install_dir / WHISPER_MARKER

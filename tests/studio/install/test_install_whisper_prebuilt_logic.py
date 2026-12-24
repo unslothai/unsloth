@@ -3175,6 +3175,95 @@ def test_macos_still_walks_back_for_a_same_build_mix_not_known_to_be_newer(
     assert listed == ["unslothai/whisper.cpp"]
 
 
+def _releases_built_for(monkeypatch, tmp_path, whisper_os, llama_tags, installed_llama_tag):
+    """Published whisper.cpp releases, newest first, each built for one llama.cpp tag."""
+    tags = [f"v1.9.6-unsloth.{len(llama_tags) - n}" for n in range(len(llama_tags))]
+    libraries = {
+        "linux": ["libggml.so.1", "libggml-cpu.so"],
+        "windows": ["ggml.dll", "ggml-cpu.dll"],
+    }[whisper_os]
+    for name in libraries:
+        (tmp_path / name).write_bytes(b"x")
+    bundles = {
+        tag: _release_for_selection(
+            tag,
+            "v1.9.6",
+            _slim_artifact(
+                os = whisper_os,
+                asset = f"whisper-{tag}-{whisper_os}-x64-slim",
+                requires_llama_tag = llama_tag,
+                requires_ggml_sonames = libraries[:1],
+            ),
+        )
+        for tag, llama_tag in zip(tags, llama_tags)
+    }
+    monkeypatch.setattr(
+        M, "installed_llama_runtime", lambda *a, **k: (tmp_path, installed_llama_tag, "")
+    )
+    monkeypatch.setattr(M, "installed_llama_ggml_tree", lambda *a, **k: None)
+    monkeypatch.setattr(M, "installed_llama_tree_repo", lambda *a, **k: "unslothai/llama.cpp")
+    monkeypatch.setattr(M, "published_llama_ggml_tree", lambda *a, **k: None)
+    monkeypatch.setattr(
+        M,
+        "fetch_release_for_install",
+        lambda repo, *, published_release_tag = None: (
+            bundles[published_release_tag or tags[0]],
+            {},
+        ),
+    )
+    monkeypatch.setattr(M, "_published_release_tags", lambda repo: tags)
+    fetched: list[str] = []
+
+    def fetch(repo, tag):
+        fetched.append(tag)
+        return bundles[tag]
+
+    monkeypatch.setattr(M, "_fetch_release_candidate", fetch)
+    return fetched
+
+
+def _plan_for(whisper_os, published_release_tag = None):
+    return M._release_plan_for_host(
+        _host(whisper_os, "x64"),
+        published_repo = "unslothai/whisper.cpp",
+        published_release_tag = published_release_tag,
+        whisper_tag = "latest",
+        requested_backend = "cpu",
+        verify_checksums = False,
+    )
+
+
+@pytest.mark.parametrize("whisper_os", ["linux", "windows"])
+def test_an_older_llama_gets_the_whisper_release_built_for_it(monkeypatch, tmp_path, whisper_os):
+    _releases_built_for(
+        monkeypatch,
+        tmp_path,
+        whisper_os,
+        ["b300-mix-ccccccc", "b200-mix-bbbbbbb", "b100-mix-aaaaaaa"],
+        "b200-mix-bbbbbbb",
+    )
+    assert _plan_for(whisper_os).bundle.release_tag == "v1.9.6-unsloth.2"
+    # A pin names one release and still never walks.
+    with pytest.raises(M.LlamaPairingGapError):
+        _plan_for(whisper_os, "v1.9.6-unsloth.3")
+
+
+@pytest.mark.parametrize("whisper_os", ["linux", "windows"])
+def test_the_walk_stops_once_releases_are_older_than_the_installed_llama(
+    monkeypatch, tmp_path, whisper_os
+):
+    fetched = _releases_built_for(
+        monkeypatch,
+        tmp_path,
+        whisper_os,
+        ["b300-mix-ccccccc", "b200-mix-bbbbbbb", "b100-mix-aaaaaaa", "b090-mix-9999999"],
+        "b150-mix-1111111",
+    )
+    with pytest.raises(M.LlamaPairingGapError, match = "b300-mix-ccccccc"):
+        _plan_for(whisper_os)
+    assert fetched == ["v1.9.6-unsloth.3", "v1.9.6-unsloth.2"]
+
+
 def test_the_ggml_tree_and_the_build_time_share_one_manifest_fetch(monkeypatch):
     fetched = _serve_llama_manifests(monkeypatch, {SLIM_LLAMA_TAG: "2026-12-09T03:16:40Z"})
     assert M.published_llama_ggml_tree(SLIM_LLAMA_TAG) is None

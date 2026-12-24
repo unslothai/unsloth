@@ -563,15 +563,22 @@ def chained_phase_plan(
         # Skew note: a slim install's hardlinks to the old llama ggml inodes are still the build whisper was installed against, so skipping needs no re-wiring.
         plan["skip_reason"] = "up_to_date"
         return plan
+    pin_release_tag = status.get("latest_tag")
     if marker.get("install_kind") == "slim" and not paired_llama_will_update:
         # A slim install can only be refreshed from a COMPLETED managed llama prebuilt, so ask the installer's read-only resolver: local links, markerless source builds and incomplete managed trees must not produce an Update button that can only fail.
         resolved = _resolve_prebuilt_for_host(
             force_refresh = force_refresh,
             backend = marker.get("backend") if isinstance(marker.get("backend"), str) else None,
         )
-        if not (resolved or {}).get("prebuilt_available"):
+        fitting = (resolved or {}).get("release_tag")
+        # The installer takes the newest release that fits the installed llama.cpp, which can be the one already here.
+        if not (resolved or {}).get("prebuilt_available") or (
+            isinstance(fitting, str) and not is_behind(marker.get("release_tag"), fitting)
+        ):
             plan["skip_reason"] = "paired_llama_unavailable"
             return plan
+        if isinstance(fitting, str):
+            pin_release_tag = fitting
     script = _installer_script()
     if script is None:
         plan["skip_reason"] = "installer_missing"
@@ -588,7 +595,7 @@ def chained_phase_plan(
         "backend": marker.get("backend"),
         "script": script,
         # Install exactly the release the check offered: the unpinned "latest" sorts by commit date and can lag the published_at pick, reinstalling an older build in a loop (#6219). Not on macOS: the llama phase is unpinned there (walk-back to an os-compatible release), so pinning whisper to the newest tag could be an impossible pairing (min_os / requires_llama_tag) on every retry.
-        "pin_release_tag": None if sys.platform == "darwin" else status.get("latest_tag"),
+        "pin_release_tag": None if sys.platform == "darwin" else pin_release_tag,
     }
     return plan
 
