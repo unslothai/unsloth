@@ -3345,7 +3345,7 @@ def list_chat_threads(
 ) -> list[dict]:
     clauses = []
     values: list[object] = []
-    if not include_system and project_id is None:
+    if not include_system:
         clauses.append(f"COALESCE(project_id, '') NOT IN {_SYSTEM_PROJECT_IDS_SQL}")
     if model_type is not None:
         clauses.append("model_type = ?")
@@ -3660,26 +3660,24 @@ def lookup_chat_sidebar_row_ids(thread_ids: list[str]) -> dict[str, str]:
 def build_chat_history_export(
     archived_only: bool = False,
 ) -> tuple[list[dict], list[dict], list[dict]]:
-    archived = "WHERE archived = 1" if archived_only else ""
-    in_archived = (
-        "WHERE thread_id IN (SELECT id FROM chat_threads WHERE archived = 1)"
-        if archived_only
-        else ""
-    )
+    # The agent's hidden project is not the user's, and an import would show it as a normal one.
+    shown = f"WHERE COALESCE(project_id, '') NOT IN {_SYSTEM_PROJECT_IDS_SQL}"
+    shown += " AND archived = 1" if archived_only else ""
     conn = get_connection()
     try:
         conn.execute("BEGIN")
         thread_rows = conn.execute(
             f"""
-            SELECT * FROM chat_threads {archived}
+            SELECT * FROM chat_threads {shown}
             ORDER BY COALESCE(updated_at, created_at) DESC, created_at DESC
             """
         ).fetchall()
         project_rows = conn.execute(
-            "SELECT * FROM chat_projects ORDER BY updated_at DESC"
+            "SELECT * FROM chat_projects WHERE system IS NULL ORDER BY updated_at DESC"
         ).fetchall()
         message_rows = conn.execute(
-            f"SELECT * FROM chat_messages {in_archived} ORDER BY created_at ASC, id ASC"
+            f"SELECT * FROM chat_messages WHERE thread_id IN (SELECT id FROM chat_threads {shown})"
+            " ORDER BY created_at ASC, id ASC"
         ).fetchall()
         conn.commit()
         return (

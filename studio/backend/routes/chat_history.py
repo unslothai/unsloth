@@ -1083,6 +1083,7 @@ def save_thread(
 ):
     if payload.projectId and get_chat_project(payload.projectId) is None:
         raise _missing_project_error(payload.projectId)
+    _refuse_system_move(payload.id, payload.projectId)
     try:
         write = payload.model_dump()
         with _files_follow(payload.id, write), chat_revision_probe(payload.id) as probe:
@@ -1137,6 +1138,33 @@ def _refuse_system_thread(thread_id: str) -> None:
         )
 
 
+def _refuse_system_threads(
+    payload: ChatDeleteRequest, _subject: str = Depends(get_current_subject)
+) -> None:
+    for thread_id in payload.ids:
+        _refuse_system_thread(thread_id)
+
+
+def _refuse_system_project(project_id: str, _subject: str = Depends(get_current_subject)) -> None:
+    if (get_chat_project(project_id) or {}).get("system"):
+        raise HTTPException(
+            status_code = 409, detail = "This project belongs to the agent; use the Agent window."
+        )
+
+
+# Route dependencies: the agent's own delete calls the functions below without them.
+_NOT_THE_AGENTS_THREADS = [Depends(_refuse_system_threads)]
+_NOT_THE_AGENTS_PROJECT = [Depends(_refuse_system_project)]
+
+
+def _refuse_system_move(thread_id: str, project_id: Optional[str]) -> None:
+    if thread_system_project(thread_id):
+        if (get_chat_thread(thread_id) or {}).get("projectId") != project_id:
+            _refuse_system_thread(thread_id)
+    elif project_id:
+        _refuse_system_project(project_id)
+
+
 @router.patch("/threads/{thread_id}", response_model = ChatThreadPatched)
 def patch_thread(
     thread_id: str,
@@ -1153,6 +1181,8 @@ def patch_thread(
             raise HTTPException(status_code = 400, detail = f"{field} cannot be null")
     if patch.get("projectId") and get_chat_project(patch["projectId"]) is None:
         raise _missing_project_error(patch["projectId"])
+    if "projectId" in patch:
+        _refuse_system_move(thread_id, patch["projectId"])
     settings_write = _settings_write_from_patch(patch)
     if settings_write is not None:
         settings_write["check_settings"] = _api_check(_check_api_thread_settings)
@@ -1288,7 +1318,7 @@ def _cancel_chat_generation_runs(request: Request, run_ids: list[str]) -> None:
             logger.warning("Could not signal chat generation run %s", run_id, exc_info = True)
 
 
-@router.delete("/threads")
+@router.delete("/threads", dependencies = _NOT_THE_AGENTS_THREADS)
 async def delete_threads(
     payload: ChatDeleteRequest,
     request: Request,
@@ -1693,6 +1723,7 @@ def _require_ui_for_project_skills() -> None:
 
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
+    _refuse_system_project(payload.id)
     lease = getattr(payload, "nativePathLease", None)
     if lease is not None and not is_owner_context():
         raise HTTPException(status_code = 403, detail = "Only the owner can use a local folder.")
@@ -1781,7 +1812,9 @@ def get_agents_md(
     return ChatAgentsMd(text = agents_md_text(project))
 
 
-@router.patch("/projects/{project_id}", response_model = ChatProject)
+@router.patch(
+    "/projects/{project_id}", response_model = ChatProject, dependencies = _NOT_THE_AGENTS_PROJECT
+)
 def patch_project(
     project_id: str,
     payload: ChatProjectPatch,
@@ -1926,7 +1959,11 @@ def get_project_folder_access(current_subject: str = Depends(get_current_subject
     return ChatProjectFolderAccess(serverPath = policy.server_folder_pick_permitted())
 
 
-@router.put("/projects/{project_id}/working-folder", response_model = ChatProject)
+@router.put(
+    "/projects/{project_id}/working-folder",
+    response_model = ChatProject,
+    dependencies = _NOT_THE_AGENTS_PROJECT,
+)
 def set_project_working_folder(
     project_id: str,
     payload: ChatProjectWorkingFolder,
@@ -1959,7 +1996,11 @@ def set_project_working_folder(
     return _project_out(project)
 
 
-@router.delete("/projects/{project_id}/working-folder", response_model = ChatProject)
+@router.delete(
+    "/projects/{project_id}/working-folder",
+    response_model = ChatProject,
+    dependencies = _NOT_THE_AGENTS_PROJECT,
+)
 def clear_project_working_folder(
     project_id: str, current_subject: str = Depends(get_current_subject)
 ):
@@ -2161,7 +2202,11 @@ def _delete_project_rag_sources(project_id: str) -> None:
             folder_sync.delete_retired_scope(scope)
 
 
-@router.delete("/projects/{project_id}", response_model = ChatProjectDeleted)
+@router.delete(
+    "/projects/{project_id}",
+    response_model = ChatProjectDeleted,
+    dependencies = _NOT_THE_AGENTS_PROJECT,
+)
 async def delete_project(
     project_id: str,
     request: Request,
@@ -3119,6 +3164,7 @@ def fork_thread(
     source = get_chat_thread(thread_id)
     if source is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    _refuse_system_thread(thread_id)
     # Refuse while generating: the tip is unsettled and a client check races other tabs.
     if thread_id in active_generations.active_thread_ids(account_access.account_scope()):
         raise HTTPException(

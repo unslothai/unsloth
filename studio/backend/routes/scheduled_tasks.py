@@ -229,7 +229,11 @@ def _response(task: dict, live_chats: Optional[set[str]] = None) -> dict:
 
 def _existing_project(project_id: Optional[str]) -> Optional[str]:
     from storage import studio_db
-    if project_id is not None and studio_db.get_chat_project(project_id) is None:
+
+    if project_id is None:
+        return None
+    project = studio_db.get_chat_project(project_id)
+    if project is None or project.get("system"):
         raise HTTPException(status_code = 400, detail = "Project not found")
     return project_id
 
@@ -240,7 +244,7 @@ def _existing_chat(thread_id: Optional[str]) -> Optional[str]:
     if thread_id is None:
         return None
     thread = studio_db.get_chat_thread(thread_id)
-    if thread is None or thread.get("pairId"):
+    if thread is None or thread.get("pairId") or studio_db.thread_system_project(thread_id):
         raise HTTPException(status_code = 400, detail = "Chat not found")
     return thread_id
 

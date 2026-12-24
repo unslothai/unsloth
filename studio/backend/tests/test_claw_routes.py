@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
@@ -22,6 +22,7 @@ from core.claw import config as claw_config
 from core.claw import conversation, engine, store, tools, workspace
 from core.claw import service as claw_service
 from core.claw.models import ModelKeeper
+from routes import scheduled_tasks
 from routes.chat_history import router as chat_router
 from routes.claw import router as claw_router
 from storage import studio_db
@@ -328,6 +329,42 @@ def test_jobs_are_run_and_stopped_from_the_window(api):
     workspace.heartbeat_add("Check the render")
     api("POST", "jobs/heartbeat/run")
     assert store.recent_runs(store.get_job("heartbeat")["id"], 1)[0]["source"] == "manual"
+
+
+def _own_chat(client, **fields) -> dict:
+    chat = {"id": "mine", "title": "Mine", "modelType": "base", "modelId": "m", "archived": False}
+    chat |= {"createdAt": store.now_ms(), "updatedAt": store.now_ms(), **fields}
+    return client.post("/api/chat/threads", json = chat)
+
+
+def test_the_chat_routes_leave_the_agents_project_alone(api, client):
+    started = api("POST", "start", {})
+    thread, project = started["thread_id"], started["project_id"]
+    at = {"createdAt": store.now_ms(), "updatedAt": store.now_ms()}
+    assert _own_chat(client).status_code == 200
+    assert _own_chat(client, id = "new", projectId = project).status_code == 409
+    for method, path, body in (
+        ("PATCH", "threads/mine", {"projectId": project}),
+        ("PATCH", f"threads/{thread}", {"projectId": None}),
+        ("DELETE", "threads", {"ids": ["mine", thread]}),
+        ("POST", f"threads/{thread}/fork", {"newThreadId": "fork", "createdAt": 1}),
+        ("POST", "projects", {"id": project, "name": "x", **at}),
+        ("PATCH", f"projects/{project}", {"name": "x"}),
+        ("DELETE", f"projects/{project}/working-folder", None),
+        ("DELETE", f"projects/{project}", None),
+    ):
+        answer = client.request(method, f"/api/chat/{path}", json = body)
+        assert answer.status_code == 409, (method, path, answer.text)
+    # A title or a setting of the agent's conversation is still the window's to save.
+    assert client.patch(f"/api/chat/threads/{thread}", json = {"title": "New"}).status_code == 200
+    listed = client.get("/api/chat/threads", params = {"project_id": project}).json()
+    exported = client.get("/api/chat/export").text
+    assert listed["threads"] == [] and "mine" in exported
+    assert project not in exported and thread not in exported
+    with pytest.raises(HTTPException):
+        scheduled_tasks._existing_project(project)
+    with pytest.raises(HTTPException):
+        scheduled_tasks._existing_chat(thread)
 
 
 def test_delete_leaves_nothing_of_the_agent(api, client, monkeypatch):
