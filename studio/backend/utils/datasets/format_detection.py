@@ -1111,7 +1111,7 @@ def is_text_chat(value, part_types = ("text",)) -> bool:
 
 
 def _image_column(row, columns):
-    """The first one, or the one with the pictures themselves where the first only has addresses."""
+    """The first one, or the one with the pictures themselves where the first only has web addresses."""
     cells = {
         col: [
             value
@@ -1120,7 +1120,12 @@ def _image_column(row, columns):
         ]
         for col in columns
     }
-    count = len(cells[columns[0]])
+    first = cells[columns[0]]
+    if not all(
+        isinstance(value, str) and value.startswith(("http://", "https://")) for value in first
+    ):
+        return columns[0]
+    count = len(first)
     for col, images in cells.items():
         if len(images) == count and all(
             _is_image_value(value) and not isinstance(value, str) for value in images

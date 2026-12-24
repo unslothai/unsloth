@@ -414,6 +414,12 @@ def test_two_addresses_are_not_replaced_by_one_picture():
     assert detect_vlm_dataset_structure(rows)["image_column"] == "images"
 
 
+def test_a_picture_file_is_not_replaced_by_the_mask_beside_it():
+    rows = [{"image": "images/001.png", "image_mask": _image(), "messages": _messages()}]
+
+    assert detect_vlm_dataset_structure(rows)["image_column"] == "image"
+
+
 def test_text_chat_with_an_empty_image_column_is_not_an_image_chat():
     rows = Dataset.from_list([{"images": [], "messages": _messages()}])
 
