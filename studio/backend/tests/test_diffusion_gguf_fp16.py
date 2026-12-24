@@ -333,3 +333,105 @@ def test_a_failed_load_puts_the_old_attention_back(ltx25_load, monkeypatch):
     assert order == ["clear", "fp16"]
     backend._rollback_precommit_globals(None)  # what the load worker does with the error
     assert order == ["clear", "fp16", "clear"]
+
+
+def _live_at_feed_forward(pipe):
+    """Video-sized tensors alive when each block's feed-forward layer starts, and the widest activation inside it."""
+    import gc
+
+    tokens, wide = 32, [0]
+    counts = []
+
+    def enter(module, args):
+        width = args[0].shape[-1]
+        found = {
+            t.untyped_storage().data_ptr()
+            for t in gc.get_objects()
+            if isinstance(t, torch.Tensor)
+            and t.dtype == torch.float32
+            and tuple(t.shape) == (1, tokens, width)
+        }
+        counts.append(len(found))
+
+    def act(module, args, out):
+        wide[0] = max(wide[0], out.shape[1])
+
+    for block in pipe.transformer.transformer_blocks:
+        block.ff.register_forward_pre_hook(enter)
+        block.ff.net[0].register_forward_hook(act)
+    out = _run(pipe)
+    return out, counts, wide[0]
+
+
+def test_blocks_free_video_tensors_before_the_feed_forward_layer(turing, monkeypatch):
+    monkeypatch.setattr(diffusion_gguf_fp16, "_ROWS", 8)
+    monkeypatch.setenv("UNSLOTH_LTX2_BLOCK_MEMORY", "0")
+    stock = _dit()
+    _install(stock)
+    want, before, wide = _live_at_feed_forward(stock)
+    assert wide == 32
+
+    monkeypatch.delenv("UNSLOTH_LTX2_BLOCK_MEMORY")
+    pipe = _dit()
+    _install(pipe)
+    got, after, wide = _live_at_feed_forward(pipe)
+    assert wide == 8
+    assert len(before) == len(after) > 0
+    assert all(b - a == 4 for b, a in zip(before, after)), (before, after)
+    assert all(torch.equal(x, y) for x, y in zip(got, want))
+    held = "_unsloth_fp16_held_weight"
+    assert not any(held in m.__dict__ for m in pipe.transformer.modules())
+
+
+def test_a_changed_diffusers_block_keeps_its_forward(turing, monkeypatch):
+    from core.inference import video_ltx2_block_memory
+
+    monkeypatch.setattr(
+        video_ltx2_block_memory, "_LAST_USES", (("no such line in this version", "x"),)
+    )
+    pipe = _dit()
+    assert _install(pipe) > 0
+    assert not any("forward" in b.__dict__ for b in pipe.transformer.transformer_blocks)
+    assert all(torch.isfinite(x).all() for x in _run(pipe))
+
+
+@pytest.mark.parametrize("target", ["ff.net.2", "attn1.to_q"])
+def test_a_lora_renders_the_same_bits(turing, monkeypatch, target):
+    pytest.importorskip("peft")
+    from core.inference import video_gguf_lora, video_ltx2_block_memory
+
+    monkeypatch.setattr(diffusion_gguf_fp16, "_ROWS", 8)
+    out = []
+    for switch in ("0", "1"):
+        monkeypatch.setenv("UNSLOTH_LTX2_BLOCK_MEMORY", switch)
+        pipe = _dit()
+        name = f"transformer_blocks.0.{target}"
+        layer = pipe.transformer.get_submodule(name)
+        g = torch.Generator().manual_seed(2)
+        a = torch.randn(2, layer.in_features, generator = g)
+        b = torch.randn(layer.out_features, 2, generator = g)
+        video_gguf_lora.attach_(pipe.transformer, {name: [(a, b, 0.5)]})
+        _install(pipe)
+        before = video_ltx2_block_memory.CALLS[0]
+        out.append(_run(pipe))
+        pieces = video_ltx2_block_memory.CALLS[0] - before
+        assert pieces == (0 if switch == "0" else 1 if target == "ff.net.2" else 2)
+    assert all(torch.equal(x, y) for x, y in zip(*out))
+
+
+def test_a_stop_inside_the_feed_forward_layer_drops_the_held_weights(turing, monkeypatch):
+    monkeypatch.setattr(diffusion_gguf_fp16, "_ROWS", 8)
+    pipe = _dit()
+    _install(pipe)
+    held = diffusion_gguf_fp16._HELD
+    seen = []
+
+    def stop(module, args, out):
+        seen.append(held in pipe.transformer.transformer_blocks[0].ff.net[2].__dict__)
+        raise KeyboardInterrupt
+
+    pipe.transformer.transformer_blocks[0].ff.net[0].register_forward_hook(stop)
+    with pytest.raises(KeyboardInterrupt):
+        _run(pipe)
+    assert seen == [True]
+    assert not any(held in m.__dict__ for m in pipe.transformer.modules())

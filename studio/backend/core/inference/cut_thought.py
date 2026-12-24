@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
+import re
 import sys
 import threading
 import time
+from collections import deque
 from typing import Callable, Optional
 
 # Own role, so recall tells it from live-branch turns; the branch filter never sees thoughts.
@@ -202,6 +205,187 @@ def window_budget(
         return requested
     budget = room - max(room // 4, min(room // 2, 1024))
     return budget if requested is None or requested < 0 else min(budget, requested)
+
+
+NOTES_TOKENS = 600
+_NOTES = (
+    "The context is almost full, so before I go on I write down where I am. What is established so "
+    "far (exact values and formulas), what I tried and ruled out, and what is left to do:\n\n"
+)
+_LAST_PART = "\n\nThe last part of my reasoning before these notes:\n"
+_NOT_FOR_NOTES = {"grammar", "logit_bias", "stop", "stream_options", "thinking_budget_tokens"}
+
+
+def thought_tail(thought: str, limit: int) -> str:
+    """The end of a thought, from the start of a word."""
+    thought = thought.strip()
+    if len(thought) <= limit:
+        return thought
+    tail = thought[len(thought) - max(0, limit) :]
+    return tail[re.match(r"\S*\s*", tail).end() :] or tail
+
+
+@dataclasses.dataclass(frozen = True)
+class CutThought:
+    """A thought the window cut: ``written`` characters of it took ``spent`` tokens."""
+
+    text: str
+    written: int
+    spent: int
+    prompt_tokens: int
+    window: int
+
+    @property
+    def _per_token(self) -> float:
+        return max(1, self.written) / max(1, self.spent)
+
+    @property
+    def _room(self) -> int:
+        carried = int((len(self.text) - self.written) / self._per_token)
+        return max(self.window - max(0, self.prompt_tokens - carried), 1)
+
+    def _last(self, tokens: int) -> str:
+        return thought_tail(self.text, int(tokens * self._per_token))
+
+    def ask_for_notes(
+        self,
+        payload: dict,
+        before: list[dict],
+        shown: bool = True,
+    ) -> dict:
+        """``shown``: the template keeps a thought beside a message's text; else the thought is text."""
+        most = min(NOTES_TOKENS, self._room // 4)
+        # Less room for the notes' opening, and for what the size estimate may miss.
+        thought = self._last(self._room - most - 64 - self._room // 32)
+        own = {"role": "assistant", "content": _NOTES, "reasoning_content": thought}
+        if not shown:
+            own = {"role": "assistant", "content": f"{thought}\n\n{_NOTES}"}
+        asked = {
+            **{key: value for key, value in payload.items() if key not in _NOT_FOR_NOTES},
+            "messages": [*before, own],
+            "max_tokens": most,
+            "continue_final_message": True,
+            "add_generation_prompt": False,
+        }
+        return {**asked, "tool_choice": "none"} if "tools" in asked else asked
+
+    def carried_on(self, notes: str) -> str:
+        if not notes.strip():
+            return f"Where I had got to:\n{self._last(self._room // 2)}"
+        return f"{notes.strip()}{_LAST_PART}{self._last(self._room // 4)}"
+
+
+def notes_alone(text: str) -> str:
+    return text.partition(_LAST_PART)[0]
+
+
+def with_newest_notes_alone(messages: list[dict]) -> list[dict]:
+    """The newest notes without the thought's last part, once the model went on from them: what a
+    compaction drops first. The same list where nothing goes."""
+    from core.inference.context_window import Shortened, goes_on_from_notes
+
+    for at in range(len(messages) - 2, 0, -1):
+        if goes_on_from_notes(messages[at]):
+            notes = messages[at - 1]
+            text = notes.get("content")
+            if isinstance(text, str) and _LAST_PART in text:
+                notes = Shortened(notes, content = notes_alone(text))
+                return [*messages[: at - 1], notes, *messages[at:]]
+            break
+    return messages
+
+
+class ReplyRoom:
+    """Room kept for the reply: a quarter of the window; after a cut, the last two replies up to half."""
+
+    def __init__(self, window: Optional[int]):
+        self.window = window or 0
+        self._sizes: deque = deque(maxlen = 2)
+        self._cut = False
+
+    def replied(
+        self,
+        tokens: int,
+        cut: bool = False,
+    ) -> None:
+        self._cut = self._cut or cut
+        self._sizes.append(int(tokens * (2 if cut else 1.25)))
+
+    @property
+    def tokens(self) -> int:
+        needed = max(self._sizes) if self._cut else 0
+        return max(self.window // 4, min(self.window // 2, needed))
+
+    def percent(self, asked: Optional[int]) -> Optional[int]:
+        if self.tokens <= self.window // 4:
+            return asked
+        return min(asked or 100, 100 * (self.window - self.tokens) // self.window)
+
+
+_NEXT_PART = 'data: {"choices": [{"index": 0, "delta": {"reasoning_content": "\\n\\n"}}]}\n'
+
+
+def stream_event(line: str) -> dict:
+    try:
+        return json.loads(line[6:]) if line.startswith("data: {") else {}
+    except ValueError:
+        return {}
+
+
+def read_on(chunks, reopen: Callable):
+    """One reply across its cuts: ``reopen(thought, said, usage)`` gives the next stream and the
+    tokens spent on the way to it, or None."""
+    earlier, begins, answering = {}, False, False
+    while True:
+        thought, said, buffer, finish, usage, own, ending = "", "", "", None, {}, {}, []
+        for chunk in chunks:
+            *complete, buffer = (buffer + chunk).split("\n")
+            for line in complete:
+                event = stream_event(line)
+                usage, own = event.get("usage") or usage, event.get("timings") or own
+                for choice in event.get("choices") or ():
+                    delta = choice.get("delta") or {}
+                    thought += delta.get("reasoning_content") or ""
+                    said += delta.get("content") or ""
+                    finish = choice.get("finish_reason") or finish
+                if finish:
+                    ending.append((line, event))
+                    continue
+                if begins and thought:
+                    begins = False
+                    yield _NEXT_PART
+                yield f"{line}\n"
+        spent = usage.get("completion_tokens") or own.get("predicted_n") or 0
+        written, more = (thought + said).strip(), None
+        if finish == "length" and spent and written:
+            more = reopen(thought, said, {**usage, "completion_tokens": spent})
+        if more is None:
+            for line, event in ending:
+                if earlier and event:
+                    if last := event.get("usage"):
+                        # Only the last part is in the window, whatever the whole reply came to.
+                        last["context_tokens"] = (last.get("prompt_tokens") or 0) + spent
+                    for counts in (event.get("usage") or {}, event.get("timings") or {}):
+                        for key in earlier.keys() & counts:
+                            counts[key] = (counts[key] or 0) + earlier[key]
+                    for choice in event.get("choices") or ():
+                        if answering and not written and choice.get("finish_reason") == "length":
+                            # The model added nothing a reader sees: the answer was complete.
+                            choice["finish_reason"] = "stop"
+                    line = f"data: {json.dumps(event, ensure_ascii = False)}"
+                yield f"{line}\n"
+            if buffer:
+                yield f"{buffer}\n"
+            return
+        begins, answering = not said, bool(said)
+        chunks, notes = more
+        for key, value in {
+            "completion_tokens": spent + notes,
+            "total_tokens": spent + notes,
+            "predicted_n": own.get("predicted_n") or 0,
+            "predicted_ms": own.get("predicted_ms") or 0,
+        }.items():
+            earlier[key] = earlier.get(key, 0) + value
 
 
 def _persisted(thread_id: str) -> bool:
