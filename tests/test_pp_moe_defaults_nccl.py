@@ -35,6 +35,7 @@ def test_pp2_moe_default_run_matches_one_gpu(family, case, tmp_path):
             assert res["compiled"] == "block", res["compiled"]
             [blocks] = res["blocks"].values()
             assert blocks["compiled"] == 2 and not blocks["fallback"], blocks
+            assert not blocks["recompile_limit"] + blocks["compile_error"], blocks
             assert (res["packed"] > 0) == bool(four)
             assert res["loss"] == pytest.approx(one["loss"], abs = 5e-3)
         for step, want in one["grads"].items():

@@ -330,6 +330,7 @@ def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
             assert res["memory"] == "gc" and res["compiled"] == "block"
             [blocks] = res["blocks"].values()
             assert blocks["compiled"] == 2 and not blocks["fallback"], blocks
+            assert not blocks["recompile_limit"] + blocks["compile_error"], blocks
             # A stage's list of router logits must not become one graph per layer and micro-batch.
             reasons = " ".join(res["used"]["recompile_reasons"])
             assert "router_logits" not in reasons, reasons
@@ -440,6 +441,30 @@ def test_block_compile_the_user_asked_for_keeps_the_refusal(monkeypatch):
     assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is False
     with pytest.raises(NotImplementedError, match = "torch >= 2.13 only"):
         caps.check(caps.query_from(_Layout(), object, model, None))
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_block_compile_stays_on_where_it_is_proven(family, monkeypatch, capsys):
+    caps, _ = _query()
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
+    monkeypatch.setattr(caps, "_torch_version", lambda: (2, 13))
+    model = _compiled_model(family)
+    assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is False
+    assert caps._compile_mode(model) == "block" and "without" not in capsys.readouterr().out
+    caps.check(caps.query_from(_Layout(), object, model, None))
+
+
+def test_an_unproven_family_still_runs_eager_on_new_torch(monkeypatch):
+    """Qwen3.5-MoE ran over stages without checkpointing and without compiled blocks only: no refusal for its default run."""
+    caps, _ = _query()
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
+    monkeypatch.setattr(caps, "_torch_version", lambda: (2, 14))
+    model = _compiled_model("qwen3_5_moe")
+    assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is True
+    assert caps._compile_mode(model) == "eager"
+    caps.check(caps.query_from(_Layout(), object, model, None))
 
 
 def test_layers_another_layout_keeps_eager_still_count_as_block_compiled():
