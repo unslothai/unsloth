@@ -270,11 +270,23 @@ _STANDING_PROMISE = re.compile(
 )
 
 
+_SPEAKER = re.compile(r"(?i)\W*(?:i\b|let me|allow me|now i|next i)")
+# Under an announcement, a shell command or a list of steps is what is still to do.
+_STILL_TO_DO = re.compile(
+    r"(?im)^\s*```(?:bash|sh|shell|console|powershell)\b|^[\s\d.)*#>-]*" + _ACTION_VERB + r"\b"
+)
+
+
 def _acted_on(text: str) -> bool:
-    """The last announcement has an answer under it ("Let me list them:" and the list), not a call written as text."""
-    last = max((match.end() for match in INTENT_SIGNAL.finditer(text)), default = len(text))
-    below = text[last:].partition("\n")[2].strip()
-    return len(below) >= 40 and not has_tool_signal(below)
+    """The last announcement has its answer under it: "Let me list them:" and the list."""
+    *_, last = INTENT_SIGNAL.finditer(text)
+    below = text[last.end() :].partition("\n")[2].strip()
+    return bool(
+        _SPEAKER.match(last[0])
+        and len(below) >= 40
+        and not has_tool_signal(below)
+        and not _STILL_TO_DO.search(below)
+    )
 
 
 def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:

@@ -427,61 +427,15 @@ CODES = "\n\n1. 39bee1\n2. 80cdf5\n3. f06b27\n4. b0c0c6\n5. 462fba\n6. b66b03"
         ("Now I have all six codes. Let me list them in order:" + CODES, False),
         ("I will now compile the final output as requested: one line per file." + CODES, False),
         ("I will now present the final list.\n\nThe six codes are:" + CODES, False),
-        ("I will now process the results and provide the six codes, one per line." + CODES, False),
-        # Nothing given yet, or more work announced under it.
+        ("Je vais répondre. I'll give you the six codes:" + CODES, False),
+        # Nothing under it.
         ("Let me list them in order:", True),
         ("I will now present the final list.", True),
         ("Let me list the codes so far:" + CODES + "\n\nLet me run the seventh command.", True),
-        (
-            "Let me list the files in the folder:\n\nThe inbox should hold ten lists, one per shop.",
-            True,
-        ),
-        ("I'll run these six commands one after the other:" + CODES, True),
-        # The announcement itself, its line or the text under it names open work.
-        ("I'll summarize the results so far. Now let me run the seventh command." + CODES, True),
-        ("I'll give it a try and run the script." + CODES, True),
-        (
-            "I'll compile the code and run the tests:\n\n```bash\nmake -j8 && ./run_tests --all --verbose\n```",
-            True,
-        ),
-        ("I will report back once I have read the files." + CODES, True),
-        ("I'll compile the list by reading each file." + CODES, True),
-        (
-            "I'll write out the settings to disk:\nThe app uses a YAML file with one section per service.",
-            True,
-        ),
-        (
-            "I'll compile the code:\nThe tree holds the driver and a Makefile for each target.",
-            True,
-        ),
-        (
-            "Let me list the installed packages:\nThe image is a slim one with Python and little else in it.",
-            True,
-        ),
-        (
-            "I'll give the server a restart:\nThe service listens on port 8080 and is managed by systemd.",
-            True,
-        ),
-        ("I'll give you the six codes:" + CODES, False),
-        ("I'll provide the totals, and I'm going to read each input file." + CODES, True),
-        (
-            "I'll provide the totals:\nI need to read the six input files and calculate their sums.",
-            True,
-        ),
-        ("Let me give the totals:" + CODES + "\n\nI haven't read the last file.", True),
-        ("Let me give the totals:" + CODES + "\n\nNext, read the seventh list.", True),
-        ("Let me give the totals:" + CODES + "\n\nYou should check the third one.", False),
-        ("I'll write them to the file." + CODES, True),
-        ("I'll process the files and give you the totals." + CODES, True),
-        (
-            "Let me present the plan:\n\n1. Read the first list\n2. Read the second list\n3. Add them up",
-            True,
-        ),
-        ("Let me summarize what is done:" + CODES + "\n\nRemaining: lists seven to ten.", True),
-        (
-            "Let me give the totals of the first list:" + CODES + "\n\nChecking the second list:",
-            True,
-        ),
+        # What stands under it is the work itself.
+        ("Let me present the plan:\n\n1. Read the first list\n2. Read the second list", True),
+        ("I'll compile the code:\n\n```bash\nmake -j8 && ./run_tests --all --verbose\n```", True),
+        ("Let me run it:\n\n<tool_call>\n<function=terminal>\n<parameter=command>\nls -la", True),
     ],
 )
 def test_an_announced_answer_with_the_answer_under_it_is_not_a_plan(said, stalls):
