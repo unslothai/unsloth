@@ -38,6 +38,7 @@ export function BenchModelPicker({
     <div className={cn("min-w-0", locked && "pointer-events-none opacity-60")}>
       <ModelSelector
         models={models}
+        format="gguf"
         value={value ?? undefined}
         activeGgufVariant={ggufVariant ?? null}
         loaded={loaded}

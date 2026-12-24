@@ -15,6 +15,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import { isUnderKeepaliveBudget } from "@/lib/keepalive-budget";
+import { ggufOnManagedEngine } from "@/lib/managed-engine";
 import { gpuMemoryDisplay } from "@/hooks/gpu-memory-display";
 import { resolveGpuVramUsedGb } from "@/hooks/gpu-vram";
 import type { SystemInfoResponse } from "@/hooks/use-system";
@@ -477,6 +478,11 @@ export async function runBenchmark(
       (config.tuneModel !== status.active_model ||
         (config.tuneVariant ?? null) !== (status.gguf_variant ?? null))
     ) {
+      // The restore sends llama.cpp settings, which would bring this model back in 4-bit or on another engine.
+      if (config.restoreAfter && original.active_model && !onLlamaCpp(original))
+        throw new BenchSetupError(
+          "The model loaded in chat runs on another backend, so a sweep can't put it back afterwards. Unload it, or turn off \"Restore chat's settings after\", then run again.",
+        );
       events.onProgress(`Loading ${config.tuneModel}`);
       // Set before the load: an aborted swap may already have switched the server, so restore covers it.
       swapped = true;
@@ -503,7 +509,7 @@ export async function runBenchmark(
       throw new BenchSetupError(
         "Load a GGUF model in chat first. Benchmarks measure the model that is loaded.",
       );
-    if (status.is_gguf === false)
+    if (!onLlamaCpp(status))
       throw new BenchSetupError(
         "Benchmarks run on GGUF models. The loaded model runs on another backend.",
       );
@@ -810,6 +816,10 @@ export async function runBenchmark(
   // A Stop during setup, before any row: reject as a cancel, the restore above already ran.
   if (!run) throw abortError();
   return run;
+}
+
+function onLlamaCpp(status: InferenceStatusResponse): boolean {
+  return status.is_gguf !== false && !ggufOnManagedEngine(true, status.engine);
 }
 
 function restorePayload(before: InferenceStatusResponse, base: LoadPayload): LoadPayload {

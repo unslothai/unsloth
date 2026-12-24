@@ -586,11 +586,6 @@ function stripFlags(
   return out;
 }
 
-/** The user's own extra args, minus any ngram tuning an earlier variant left behind. */
-export function userExtraArgs(args: readonly string[] | null | undefined): string[] {
-  return stripFlags(args ?? [], NGRAM_FLAGS);
-}
-
 export function variantLoad<T extends LoadPayload>(
   base: T,
   variant: Variant,
@@ -610,6 +605,7 @@ export function variantLoad<T extends LoadPayload>(
       ],
       SPEC_MODE_BOOL_FLAGS,
     );
+  if (extra?.some((a) => NGRAM_FLAGS.includes(a))) baseArgs = stripFlags(baseArgs, NGRAM_FLAGS);
   if (load.max_seq_length !== undefined) baseArgs = stripFlags(baseArgs, CONTEXT_FLAGS);
   if (load.n_parallel !== undefined) baseArgs = stripFlags(baseArgs, PARALLEL_FLAGS);
   if (load.cache_type_kv !== undefined) baseArgs = stripFlags(baseArgs, KV_CACHE_FLAGS);

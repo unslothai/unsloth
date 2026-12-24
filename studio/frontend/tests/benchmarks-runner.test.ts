@@ -7,6 +7,7 @@ import type * as Runner from "../src/features/benchmarks/api/bench-runner.ts";
 import type * as ChatBase from "../src/features/benchmarks/api/chat-base.ts";
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
 import * as hold from "../src/features/benchmarks/lib/chat-hold.ts";
+import * as managedEngine from "../src/lib/managed-engine.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Body = Record<string, unknown>;
@@ -41,6 +42,7 @@ const chatState = {
   hydratePersistedSettings: async () => {},
   chatTemplateOverride: TEMPLATE as string,
   engramPrecision: "Q8_0",
+  loadedLlamaExtraArgs: null as string[] | null,
   kvCacheDtype: null,
   speculativeType: "auto",
   gpuMemoryMode: "auto",
@@ -101,6 +103,7 @@ const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
 const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
   "@/features/auth": { authFetch },
   "@/features/chat": chat,
+  "@/lib/managed-engine": managedEngine,
   "@/lib/keepalive-budget": { isUnderKeepaliveBudget: () => true },
   "@/hooks/gpu-memory-display": { gpuMemoryDisplay: () => ({}) },
   "@/hooks/gpu-vram": { resolveGpuVramUsedGb: () => null },
@@ -145,6 +148,7 @@ beforeEach(() => {
   adopted = [];
   chatState.params.checkpoint = MODEL;
   chatState.chatTemplateOverride = TEMPLATE;
+  chatState.loadedLlamaExtraArgs = null;
   status = { active_model: MODEL, gguf_variant: "Q4_K_M", is_gguf: true };
 });
 
@@ -232,4 +236,27 @@ test("a GGUF from the desktop file picker is refused before anything loads", asy
   status = { ...status, native_load_id: "abc" };
   await assert.rejects(run(), /opened with the file picker/);
   assert.equal(loads().length, 0);
+});
+
+test("a sweep never replaces a model on another backend that it could not put back", async () => {
+  const swap = { tuneModel: "unsloth/other-GGUF", tuneVariant: "Q4_K_M" };
+  for (const other of [{ is_gguf: false, load_in_4bit: false }, { engine: "strata" }]) {
+    status = { active_model: MODEL, gguf_variant: null, is_gguf: true, ...other };
+    await assert.rejects(run(swap), /can't put it back/);
+    await assert.rejects(run(), /runs on another backend/);
+    assert.equal(loads().length, 0);
+  }
+  onLoad = async (body) => {
+    status = { active_model: body.model_path, gguf_variant: "Q4_K_M", is_gguf: true };
+    return loaded();
+  };
+  const { outcomes } = await run({ ...swap, restoreAfter: false });
+  assert.equal(outcomes[0].state, "done");
+});
+
+test("a KV sweep keeps chat's ngram tuning on every row", async () => {
+  chatState.loadedLlamaExtraArgs = math.ngramArgs({ match: 12, min: 8 });
+  await run();
+  for (const { body } of loads())
+    assert.deepEqual(body.llama_extra_args, chatState.loadedLlamaExtraArgs);
 });

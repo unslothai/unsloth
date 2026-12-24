@@ -51,7 +51,6 @@ import {
   toMarkdown,
   toCsv,
   tuneVerdict,
-  userExtraArgs,
   variantLoad,
   withPin,
 } from "../src/features/benchmarks/lib/bench-math.ts";
@@ -182,9 +181,9 @@ test("context steps stop at the model's window and keep at most five rows", () =
   assert.deepEqual(contextSteps(2048), [2048]);
 });
 
-test("each variant sends its extra args explicitly, so ngram tuning never leaks into the next row", () => {
-  const base: LoadPayload = { model_path: "unsloth/m", llama_extra_args: userExtraArgs(["--threads", "8", ...ngramArgs({ match: 12, min: 8 })]) };
-  assert.deepEqual(base.llama_extra_args, ["--threads", "8"]);
+test("a row replaces chat's ngram tuning only when it brings its own", () => {
+  const chat = ["--threads", "8", ...ngramArgs({ match: 12, min: 8 })];
+  const base: LoadPayload = { model_path: "unsloth/m", llama_extra_args: chat };
   const tuned = variantLoad(base, {
     label: "Ngram · match 16, min 8",
     load: { speculative_type: "ngram", llama_extra_args: ngramArgs({ match: 16, min: 8 }) },
@@ -192,8 +191,10 @@ test("each variant sends its extra args explicitly, so ngram tuning never leaks 
   assert.deepEqual(tuned.llama_extra_args, ["--threads", "8", ...ngramArgs({ match: 16, min: 8 })]);
   assert.equal(tuned.force_reload, true);
   const plain = variantLoad(base, MTP3);
-  assert.deepEqual(plain.llama_extra_args, ["--threads", "8"]);
+  assert.deepEqual(plain.llama_extra_args, chat);
   assert.equal(plain.speculative_type, "mtp");
+  const kv = variantLoad(base, { label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } });
+  assert.deepEqual(kv.llama_extra_args, chat);
 });
 
 test("a fallen-back or silently kept load is caught before it is measured", () => {
