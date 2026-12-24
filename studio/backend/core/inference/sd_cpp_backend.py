@@ -6264,8 +6264,8 @@ class SdCppDiffusionBackend:
             while offset < total:
                 if cancel.is_set():
                     raise SdCppCancelled("sd-server generation was cancelled.")
-                # The first image may show that the engine drops the model for each decode: the rest is one request.
-                single = on_images is not None and not getattr(state.server, "model_dropped", False)
+                # Asked again per image: a decode may drop the model, a restart may offload it. The rest is then one request.
+                single = on_images is not None and _batch_one_by_one(state)
                 count = min(1 if single else _MAX_SERVER_BATCH, total - offset)
                 chunk_seed = (base_seed + offset) & ((1 << 63) - 1)
                 payload = build_img_gen_request(

@@ -583,6 +583,29 @@ def test_a_pc_short_of_memory_reads_the_model_again_once_and_not_per_image(
     assert [seed for _, seed, _ in saved] == early
 
 
+def test_a_card_restarted_with_less_memory_gets_the_rest_as_one_request(monkeypatch):
+    import dataclasses
+
+    backend, server = _native_backend(monkeypatch)
+    backend._state = dataclasses.replace(backend._state, device = "cuda")
+    server.weights_on_device = True
+    render, refused = server.img_gen, []
+
+    def img_gen(payload, **kwargs):
+        if len(server.payloads) == 1 and not refused:
+            refused.append(payload["seed"])
+            raise RuntimeError("the card has no room for this picture")
+        return render(payload, **kwargs)
+
+    server.img_gen = img_gen
+    monkeypatch.setattr(backend, "_restart_server_with_vram_headroom", lambda *_args: (server, "4"))
+    monkeypatch.setattr(backend, "_hand_over_replacement", lambda *_args: None)
+    result = _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 4)
+    assert refused == [8]
+    assert [(p["seed"], p["batch_count"]) for p in server.payloads] == [(7, 1), (8, 1), (9, 2)]
+    assert result["seeds"] == [7, 8, 9, 10]
+
+
 def test_the_one_picture_program_hands_over_what_it_has(monkeypatch):
     """Without sd-server, sd-cli runs once per picture on every device: each is there when its run ends."""
     from test_sd_cpp_backend import _loaded_backend
