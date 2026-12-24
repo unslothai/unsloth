@@ -9550,7 +9550,7 @@ const DeleteMessageButton: FC = () => {
     return null;
   }
   const requestDelete = () => {
-    if (!useChatPreferencesStore.getState().confirmDeleteChats) {
+    if (!useChatPreferencesStore.getState().confirmDeleteMessages) {
       void handleDelete();
       return;
     }

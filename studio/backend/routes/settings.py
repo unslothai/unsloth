@@ -5852,6 +5852,7 @@ class ChatPrefsPayload(BaseModel):
     sendShortcut: Optional[Literal["enter", "mod-enter-multiline", "mod-enter"]] = None
     followUpBehavior: Optional[Literal["queue", "steer"]] = None
     confirmDeleteChats: Optional[bool] = None
+    confirmDeleteMessages: Optional[bool] = None
     alwaysDeleteChatFiles: Optional[bool] = None
     showResponseModel: Optional[bool] = None
     showLinkPreviews: Optional[bool] = None

@@ -40,6 +40,8 @@ export interface ChatPreferencesState {
   setFollowUpBehavior: (value: ComposerFollowUpBehavior) => void;
   confirmDeleteChats: boolean;
   setConfirmDeleteChats: (value: boolean) => void;
+  confirmDeleteMessages: boolean;
+  setConfirmDeleteMessages: (value: boolean) => void;
   alwaysDeleteChatFiles: boolean;
   setAlwaysDeleteChatFiles: (value: boolean) => void;
   showResponseModel: boolean;
@@ -119,6 +121,9 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       confirmDeleteChats: true,
       setConfirmDeleteChats: (confirmDeleteChats) =>
         set({ confirmDeleteChats }),
+      confirmDeleteMessages: true,
+      setConfirmDeleteMessages: (confirmDeleteMessages) =>
+        set({ confirmDeleteMessages }),
       alwaysDeleteChatFiles: false,
       setAlwaysDeleteChatFiles: (alwaysDeleteChatFiles) =>
         set({ alwaysDeleteChatFiles }),
@@ -192,6 +197,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           ...normalizeComposerPreferences(saved),
           shareComposerDraft: saved?.shareComposerDraft === true,
           confirmDeleteChats: saved?.confirmDeleteChats ?? true,
+          confirmDeleteMessages: saved?.confirmDeleteMessages ?? true,
           alwaysDeleteChatFiles: saved?.alwaysDeleteChatFiles ?? false,
           showResponseModel: saved?.showResponseModel ?? false,
           showLinkPreviews: saved?.showLinkPreviews !== false,

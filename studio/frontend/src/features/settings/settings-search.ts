@@ -198,7 +198,6 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.tools.foldIntoThinking",
     "settings.chat.tools.followUpQuestions",
     "settings.chat.webSearch.sectionTitle",
-    "settings.chat.webSearch.provider",
     "settings.chat.webSearch.results",
     "settings.chat.webSearch.blocked",
     "settings.chat.webSearch.images",
@@ -282,6 +281,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.data.archivedChats",
     "settings.data.archiveAllChats",
     "settings.data.confirmBeforeDeleting",
+    "settings.data.confirmDeletingMessages",
     "settings.data.sandboxFiles",
     "settings.data.deletionSection",
     "settings.data.archives",
@@ -560,7 +560,6 @@ const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
   "settings.chat.firstTokenLabel",
   "settings.general.network.sectionTitle",
   "settings.general.network.proxy",
-  "settings.chat.webSearch.provider",
   "settings.chat.webSearch.results",
   "settings.chat.webSearch.blocked",
 ]);
@@ -627,7 +626,6 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.chat.tools.foldIntoThinking": "settings.chat.visibilityKeywords",
   "settings.chat.tools.followUpQuestions":
     "settings.chat.tools.followUpQuestionsDescription",
-  "settings.chat.webSearch.provider": "settings.chat.webSearch.keywords",
   "settings.chat.autoScroll": "settings.chat.autoScrollKeywords",
   "settings.chat.replyNotification": "settings.chat.replyNotificationKeywords",
   "settings.chat.showLinkPreviews": "settings.chat.showLinkPreviewsDescription",

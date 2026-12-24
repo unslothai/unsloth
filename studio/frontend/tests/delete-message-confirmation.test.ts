@@ -12,10 +12,10 @@ const button = thread.slice(
   thread.indexOf("const RewindDialogMount: FC"),
 );
 
-test("deleting a message asks first unless chat delete confirmation is off", () => {
+test("deleting a message asks first unless that was turned off", () => {
   assert.match(
     button,
-    /if \(!useChatPreferencesStore\.getState\(\)\.confirmDeleteChats\) \{\s+void handleDelete\(\);\s+return;/,
+    /if \(!useChatPreferencesStore\.getState\(\)\.confirmDeleteMessages\) \{\s+void handleDelete\(\);\s+return;/,
   );
   assert.match(button, /useDeleteMessageDialogStore\.getState\(\)\.ask\(/);
   assert.match(button, /onClick=\{requestDelete\}/);
