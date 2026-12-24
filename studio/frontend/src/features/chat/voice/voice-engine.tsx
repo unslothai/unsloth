@@ -624,6 +624,7 @@ export const VoiceControlButton: FC = () => {
       <TooltipIconButton
         tooltip="Back to chat"
         aria-label="Back to chat"
+        type="button"
         variant="ghost"
         className="size-8 rounded-full text-foreground"
         onClick={() => setVoiceOrbCollapsed(true)}
@@ -642,6 +643,7 @@ export const VoiceControlButton: FC = () => {
     <TooltipIconButton
       tooltip={tooltip}
       aria-label={tooltip}
+      type="button"
       variant="ghost"
       className="size-8 rounded-full"
       onClick={() => {

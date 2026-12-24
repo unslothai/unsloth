@@ -261,3 +261,11 @@ test("leaving the Chat route turns voice mode off", () => {
   const engine = readSrc("features/chat/voice/voice-engine.tsx");
   assert.match(engine, /const chatActive = useChatActive\(\);\s*useEffect\(\(\) => \{\s*if \(!chatActive && voiceModeRef\.current !== "off"\) toggle\(\);/);
 });
+
+test("the voice buttons never submit the composer they sit in", () => {
+  const engine = readSrc("features/chat/voice/voice-engine.tsx");
+  const control = engine.slice(engine.indexOf("export const VoiceControlButton"));
+  const buttons = control.split("<TooltipIconButton").slice(1);
+  assert.equal(buttons.length, 2);
+  for (const button of buttons) assert.match(button.slice(0, button.indexOf("onClick")), /type="button"/);
+});
