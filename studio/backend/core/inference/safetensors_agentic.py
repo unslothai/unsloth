@@ -960,7 +960,6 @@ def run_safetensors_tool_loop(
         _goes_on = bool(continue_final_message and trailing_assistant_resume_kind(conversation))
 
         def _joined(stripped: str) -> str:
-            """A continued turn keeps the whitespace it goes on with, as it was streamed."""
             if not (_goes_on and stripped):
                 return stripped
             lead = content_accum[: len(content_accum) - len(content_accum.lstrip())]

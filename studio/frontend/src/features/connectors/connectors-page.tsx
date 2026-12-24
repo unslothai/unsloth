@@ -36,7 +36,7 @@ import {
   updateMcpServer,
 } from "@/features/chat";
 import { isTauri } from "@/lib/api-base";
-import { ConnectorError, ConnectorLogo, ConnectorSearch, serverLogoId } from "./connector-layout";
+import { AppIcon, ConnectorError, ConnectorLogo, ConnectorSearch, serverLogoId } from "./connector-layout";
 import { appIconKey, useProviderIconsStore } from "@/features/chat/stores/provider-icons-store";
 import { Refresh01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -193,7 +193,7 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
   return (
     <form
       data-connector-local={item.name}
-      className="flex min-w-0 flex-wrap items-center gap-3 px-4 py-2.5"
+      className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-3 px-3 py-[calc(15px*var(--ui-space-scale,1))]"
       onSubmit={(event) => {
         event.preventDefault();
         if (item.replacement) {
@@ -205,12 +205,12 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
         setSecret("");
       }}
     >
-      <ConnectorLogo connectorId={item.connector_id} name={item.name} />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-sm font-medium">
+      <AppIcon connectorId={item.connector_id} name={item.name} />
+      <div className="flex min-w-0 flex-1 flex-col gap-[calc(2px*var(--ui-space-scale,1))]">
+        <span className="truncate text-ui-15 leading-ui-20 font-medium">
           {item.name}{item.provider_name && item.provider_name !== item.name && " · " + item.provider_name}
         </span>
-        <span className="truncate text-xs text-muted-foreground">
+        <span className="truncate text-xs leading-ui-20 text-muted-foreground">
           {item.app} · {item.kind === "command" ? t("settings.connectors.runsHere", { program: item.target }) : item.target}
         </span>
         {!item.replacement && (item.project || item.disabled) && (
@@ -1582,9 +1582,9 @@ export function ConnectorsPage() {
             </div>
           )}
           {foundInTab.length > 0 && (
-            <section className="flex flex-col gap-2" data-settings-label={t("settings.connectors.found")}>
-              <h2 className="text-base font-semibold font-heading">{t("settings.connectors.found")}</h2>
-              <div className="divide-y divide-border/60 rounded-2xl border border-border/80">
+            <section className="flex flex-col gap-3 pt-3" data-settings-label={t("settings.connectors.found")}>
+              <AppSectionHeading title={t("settings.connectors.found")} />
+              <div className={cn("-mx-3", DIVIDED_ROWS)}>
                 {foundInTab.map((item) => {
                   const state = signIn.states[localKey(item)];
                   const adding = busyIds.has(localKey(item)) || Boolean(state && state.status !== "failed");

@@ -3003,13 +3003,11 @@ def _mlx_stream_detokenizer(source):
 
 
 def _begin_inside_a_text(detokenizer, tokenizer) -> None:
-    """These drop the space their text begins with. A reply that goes on after "for" needs it."""
     before = _id_before(tokenizer) if detokenizer is not None else None
     if before is None:
         return
     detokenizer.add_token(before)
     if not detokenizer.last_segment.endswith("a"):
-        # Held until the next word starts, where it would be shown.
         detokenizer.reset()
 
 
@@ -10627,7 +10625,6 @@ class MLXInferenceBackend:
                     ):
                         decodes = prompt_ids is not None or (goes_on and vlm_streamed_text is None)
                         raw_ids = [] if decodes else None
-                        # Unlike the runtime's text, a decode shows a stop id the tokenizer calls text.
                         unshown = (
                             _mlx_stop_token_ids(self._tokenizer, self._model)
                             if decodes and goes_on

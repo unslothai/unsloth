@@ -8916,7 +8916,6 @@ def _drive_vlm_generation(
 )
 @pytest.mark.parametrize("vision", [False, True])
 def test_a_continued_reply_or_thought_keeps_its_first_space(monkeypatch, vision, partial):
-    """SentencePiece drops the space of a decode's first piece, and mlx-vlm's text that of the reply."""
     from core.inference import mlx_inference
 
     pieces = {1: "a", 2: " in", 3: " rows", 9: "<end>"}
@@ -15188,7 +15187,6 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
     ):
         row = mlx_inference._row_kwargs({"temperature": 0.7, **request})
         if "continue_final_message" in request:
-            # Sized, then refused: these rows have no decoder that keeps the first space.
             with pytest.raises(mlx_inference.RowRefused):
                 vision._plan_vlm_row(resumed, None, **row)
             continue

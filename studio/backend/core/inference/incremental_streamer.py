@@ -29,7 +29,6 @@ def _line_decoder(tokenizer, decode_kwargs):
 
 
 class IncrementalTextIteratorStreamer(TextIteratorStreamer):
-    # The reply goes on inside a text of the prompt, so the space it starts with belongs to it.
     continued = False
     _decoder = False  # False = unresolved, None = never splits
     _line_ids = None  # token_cache list _decoder consumed; upstream rebinds it on every flush
