@@ -1026,20 +1026,12 @@ def side_branch_enabled(fam: Any = None) -> bool:
     )
 
 
-def attach_side_branch_(
-    module: Any,
-    files: Iterable[tuple[str, float]],
-    *,
-    label: str = "denoiser",
-    family: Optional[str] = None,
-    dtype: Any = None,
-) -> int:
-    """Attach every LoRA in ``files`` to ``module`` as one unmerged PEFT LoRA layer per adapted Linear: the forward is
-    ``base(x) + (x @ A.T) @ B.T`` with ``A`` the adapters' factors stacked along the rank and ``B`` carrying each
-    file's ``scale * weight``, so the base weights (bf16 or hosted int8 codes) are never rewritten and the update is
-    never rounded into them. Validates every layer first; returns the number of adapted layers."""
+def _side_branch_factors(
+    module: Any, files: Iterable[tuple[str, float]], *, label: str, family: Optional[str]
+) -> tuple[dict, set]:
+    """``({layer: (A, B)}, native int8 layer types)`` of ``files``, stacked along the rank, each file's ``scale *
+    weight`` in ``B``. Validates every layer."""
     import torch
-    from peft import LoraConfig, inject_adapter_in_model
 
     from .diffusion_native_quant import NATIVE_INT8, is_native_linear
 
@@ -1056,6 +1048,8 @@ def attach_side_branch_(
         ):
             m, layer = m + ".inner", layer.inner
         deltas[m] = terms
+        if SIDE_BRANCH_ADAPTER in getattr(layer, "lora_B", ()):
+            layer = layer.get_base_layer()
         if layer is None:
             raise ValueError(
                 f"This LoRA adapts a layer the {label} does not have ({m}); it was trained for a different model."
@@ -1071,13 +1065,32 @@ def attach_side_branch_(
             got = (int(b.shape[0]), int(a.shape[1]))
             if got != want or b.shape[1] != a.shape[0]:
                 raise ValueError(f"LoRA for {m} is {got}, the {label} layer is {want}")
-    if not deltas:
-        return 0
     factors = {}
     for m, terms in deltas.items():
         a = torch.cat([t[0].float() for t in terms], dim = 0)
         b = torch.cat([t[1].float() * float(t[2]) for t in terms], dim = 1)
         factors[m] = (a, b)
+    return factors, native_types
+
+
+def attach_side_branch_(
+    module: Any,
+    files: Iterable[tuple[str, float]],
+    *,
+    label: str = "denoiser",
+    family: Optional[str] = None,
+    dtype: Any = None,
+) -> int:
+    """Attach every LoRA in ``files`` to ``module`` as one unmerged PEFT LoRA layer per adapted Linear: the forward is
+    ``base(x) + (x @ A.T) @ B.T`` with ``A`` the adapters' factors stacked along the rank and ``B`` carrying each
+    file's ``scale * weight``, so the base weights (bf16 or hosted int8 codes) are never rewritten and the update is
+    never rounded into them. Validates every layer first; returns the number of adapted layers."""
+    import torch
+    from peft import LoraConfig, inject_adapter_in_model
+
+    factors, native_types = _side_branch_factors(module, files, label = label, family = family)
+    if not factors:
+        return 0
     ranks = {m: int(a.shape[0]) for m, (a, _b) in factors.items()}
     first = next(iter(ranks.values()))
     config = LoraConfig(
@@ -1121,6 +1134,90 @@ def attach_side_branch_(
     # Read by every cache writer keyed on the base's shards: an adapted denoiser must never be served as the base.
     setattr(module, LORAS_BAKED_ATTR, True)
     return len(factors)
+
+
+STRENGTH_IN_PLACE_ENV = "UNSLOTH_VIDEO_LORA_STRENGTH_IN_PLACE"
+# On the pipe: (what the load asked for, the adapter files its side branch was built from).
+SIDE_BRANCH_SOURCE_ATTR = "_unsloth_side_branch_source"
+
+
+def file_marks(baked: tuple) -> tuple:
+    """Path, size and time of every adapter file, in stacking order."""
+    out = []
+    for _name, path, _weight, _path_2 in baked:
+        st = Path(str(path)).stat()
+        out.append((str(path), st.st_size, st.st_mtime_ns))
+    return tuple(out)
+
+
+def strength_only_change(pipe: Any, request: tuple, baked: tuple, specs: Any) -> bool:
+    """Whether a load asks for the resident side-branch build again with nothing but other strengths."""
+    import os
+
+    source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None)
+    if (
+        not baked
+        or source is None
+        or (os.environ.get(STRENGTH_IN_PLACE_ENV) or "").strip().lower()
+        in ("0", "off", "false", "no")
+    ):
+        return False
+    held, asked = list(getattr(pipe, BAKED_SPECS_ATTR, ()) or ()), active_specs(specs)
+    if held == asked or [i for i, _w in held] != [i for i, _w in asked]:
+        return False
+    try:
+        return source == (request, file_marks(baked))
+    except OSError:
+        return False
+
+
+def rescale_side_branch_(
+    module: Any,
+    files: Iterable[tuple[str, float]],
+    *,
+    label: str = "denoiser",
+    family: Optional[str] = None,
+) -> int:
+    """Give an attached side branch the strengths in ``files``, whose order must be the attached one: every ``B`` is
+    rewritten in its own storage with the values ``attach_side_branch_`` would build, on the device and in the host
+    copies streamed blocks are read from. Compiled code and shapes stay. Not while a render runs. Raises before the
+    first write when the layers do not match."""
+    import torch
+
+    from .diffusion_memory import _BG_PIN_ATTR, _offload_groups
+    from .diffusion_offload_prefetch import module_prefetcher
+
+    factors, _native = _side_branch_factors(module, files, label = label, family = family)
+    if not factors or len(factors) != getattr(module, SIDE_BRANCH_ATTR, 0):
+        raise ValueError(f"the {label}'s LoRA layers are not the ones of this selection")
+    modules = dict(module.named_modules())
+    writes = []
+    for m, (_a, b) in factors.items():
+        weight = modules[m].lora_B[SIDE_BRANCH_ADAPTER].weight
+        if tuple(weight.shape) != tuple(b.shape):
+            raise ValueError(f"{m}: the LoRA has rank {b.shape[1]}, not {weight.shape[1]}")
+        writes.append((weight, b.to(weight.dtype)))
+    groups = _offload_groups(module)
+    for group in groups:
+        # A pin in progress copies the old values: let it finish.
+        wait = getattr(getattr(group, _BG_PIN_ATTR, None), "wait", None)
+        if callable(wait):
+            wait(group)
+    prefetcher = module_prefetcher(module)
+    if prefetcher is not None:
+        prefetcher.drop_carried()
+    held = [getattr(group, "cpu_param_dict", None) or {} for group in groups]
+    swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
+    with torch.inference_mode(False), torch.no_grad():
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        for weight, b in writes:
+            copies = [weight.data, swapped.get(id(weight)), *(cpu.get(weight) for cpu in held)]
+            for copy in {t.data_ptr(): t for t in copies if t is not None}.values():
+                copy.copy_(b)
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+    return len(writes)
 
 
 def mark_baked(pipe: Any, baked: tuple, specs: Any) -> None:

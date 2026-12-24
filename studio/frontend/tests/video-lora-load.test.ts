@@ -14,6 +14,7 @@ import {
   videoLoraCapable,
   videoLoraReloadNeeded,
   videoLoraSpecs,
+  videoLoraStrengthOnly,
 } from "../src/features/video/video-lora.ts";
 import type { VideoStatus } from "../src/features/video/api.ts";
 
@@ -86,6 +87,24 @@ test("the picker needs a reload exactly when it differs from what the resident b
   // Nothing resident: nothing to reload.
   assert.equal(videoLoraReloadNeeded([{ id: "a", weight: 1 }], status({ loaded: false })), false);
   assert.equal(videoLoraReloadNeeded([{ id: "a", weight: 1 }], null), false);
+});
+
+test("only another strength of an unmerged LoRA is applied without a reload", () => {
+  const held = [
+    { id: "a", weight: 1 },
+    { id: "b", weight: 0.5 },
+  ];
+  const side = status({ baked_lora_specs: held, lora_fuse: "side_branch" });
+  const pick = (a: number, b = 0.5) => [
+    { id: "a", weight: a },
+    { id: "b", weight: b },
+  ];
+  assert.equal(videoLoraStrengthOnly(pick(0.7), side), true);
+  assert.equal(videoLoraStrengthOnly(held, side), false);
+  // 0 takes the LoRA out, which is another build, as is another set.
+  assert.equal(videoLoraStrengthOnly(pick(0), side), false);
+  assert.equal(videoLoraStrengthOnly([{ id: "a", weight: 0.7 }], side), false);
+  assert.equal(videoLoraStrengthOnly(pick(0.7), status({ baked_lora_specs: held, lora_fuse: "baked" })), false);
 });
 
 test("only a full pipeline load offers LoRAs; an older backend reads as none baked", () => {

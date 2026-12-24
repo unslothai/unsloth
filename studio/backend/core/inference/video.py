@@ -13763,6 +13763,11 @@ class VideoBackend:
         diffusion_memory.wsl2_pins_for(video = True)
         lora_specs = video_lora.active_specs(loras)
         baked_loras: tuple = ()
+        lora_request = (
+            (repo_id, gguf_filename, base_repo, family_override, kind, h3_task, gpu_ordinal),
+            (transformer_quant, text_encoder_quant, memory_mode, speed_mode, allow_oversized_load),
+            (attention_backend, int8_policy, transformer_cache, transformer_cache_threshold),
+        )
         if lora_specs:
             lora_refusal = video_lora.load_refusal(fam, kind, transformer_quant, lora_specs)
             if lora_refusal:
@@ -13833,6 +13838,8 @@ class VideoBackend:
         # tables key on; a predownload's exact-name choice wins so assembly reads what it staged.
         fetch_base = _base_fetch_repo or _video_fetch_repo(base, hf_token) or base
 
+        if self._change_lora_strength(lora_request, baked_loras, lora_specs, _load_token):
+            return self.status()
         with self._lock:
             if _load_token is not None and _load_token != self._load_token:
                 raise RuntimeError("Video load was cancelled or superseded.")
@@ -14008,6 +14015,7 @@ class VideoBackend:
                 transformer_cache = transformer_cache,
                 baked_loras = baked_loras,
                 lora_specs = lora_specs,
+                lora_request = lora_request,
             )
 
         transformer_quant_requested = None if _int8_auto else transformer_quant
@@ -16902,6 +16910,50 @@ class VideoBackend:
         raise_on_unified_memory_shortfall(plan, family = family, logger = logger)
         return bool(from_file)
 
+    def _change_lora_strength(
+        self, request: tuple, baked: tuple, specs: list, token: Optional[int]
+    ) -> bool:
+        """Apply a load that differs from the resident MiniMax-H3 build only in its LoRA strengths without loading
+        anything. False: load as usual."""
+        state = self._state
+        if state is None or not video_lora.strength_only_change(state.pipe, request, baked, specs):
+            return False
+        with self._lock:
+            if token is not None and token != self._load_token:
+                raise RuntimeError("Video load was cancelled or superseded.")
+            if self._active_generate_cancel is not None:
+                self._active_generate_cancel.set()
+            self._teardown_waiters += 1
+        try:
+            # The running clip leaves first, as before a reload.
+            with self._generate_lock:
+                with self._lock:
+                    if token is not None and token != self._load_token:
+                        raise RuntimeError("Video load was cancelled or superseded.")
+                    if self._state is not state:
+                        return False
+                start = time.monotonic()
+                try:
+                    layers = video_lora.rescale_side_branch_(
+                        getattr(state.pipe, h3_denoiser_component(state.h3_task)),
+                        [(path, weight) for _name, path, weight, _path_2 in baked],
+                        family = state.family.name,
+                    )
+                except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew
+                    logger.warning("video.lora_strength: loading the model instead: %s", exc)
+                    return False
+                video_lora.mark_baked(state.pipe, tuple(e[:3] for e in baked), specs)
+            logger.info(
+                "video.lora_strength: %d adapter(s) on %d layer(s) changed in place in %.2f s",
+                len(baked),
+                layers,
+                time.monotonic() - start,
+            )
+            return True
+        finally:
+            with self._lock:
+                self._teardown_waiters -= 1
+
     def _load_h3_modular_pipeline(
         self,
         *,
@@ -16937,6 +16989,7 @@ class VideoBackend:
         gguf_filename: Optional[str] = None,
         baked_loras: tuple = (),
         lora_specs: Any = None,
+        lora_request: tuple = (),
     ) -> dict[str, Any]:
         """Load MiniMax-H3 through its official Modular Diffusers workflow.
 
@@ -17472,6 +17525,11 @@ class VideoBackend:
                 family = getattr(fam, "name", None),
             )
             video_lora.mark_baked(pipe, tuple(e[:3] for e in baked_loras), lora_specs)
+            setattr(
+                pipe,
+                video_lora.SIDE_BRANCH_SOURCE_ATTR,
+                (lora_request, video_lora.file_marks(baked_loras)),
+            )
             logger.info(
                 "video.lora_side_branch: %d adapter(s) on %d layer(s) of the %s denoiser, weights unmerged",
                 len(baked_loras),

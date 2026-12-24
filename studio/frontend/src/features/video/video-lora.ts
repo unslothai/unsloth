@@ -49,6 +49,17 @@ export function videoLoraReloadNeeded(
   return specKey(videoLoraSpecs(selection)) !== specKey(bakedVideoLoraSpecs(status));
 }
 
+/** True when an unmerged (side-branch) build differs from the picker only in strengths above 0: the backend then
+ * changes them in the loaded model. */
+export function videoLoraStrengthOnly(
+  selection: readonly LoraSpecInput[],
+  status: VideoStatus | null | undefined,
+): boolean {
+  if (status?.lora_fuse !== "side_branch" || !videoLoraReloadNeeded(selection, status)) return false;
+  const ids = (specs: readonly LoraSpecInput[] | undefined) => JSON.stringify((specs ?? []).map((s) => s.id));
+  return ids(videoLoraSpecs(selection)) === ids(bakedVideoLoraSpecs(status));
+}
+
 /** Only a loaded pipeline with no lora_refusal; GGUF, single-file and two-expert refuse. */
 export function videoLoraCapable(status: VideoStatus | null | undefined): boolean {
   return Boolean(status?.loaded && status.model_kind === "pipeline" && !status.lora_refusal);
