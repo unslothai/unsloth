@@ -90,7 +90,7 @@ except Sized:
 json.dump(
     dict(
         loss = [x["loss"] for x in trainer.state.log_history if "loss" in x], calls = calls, phase = auto["phase"],
-        why = auto["why"], kind = session.get("kind"), done = session.get("done"), recomputes = recomputes, buckets = bc.BUCKET_STATS,
+        why = auto["why"], kind = session.get("kind"), done = session.get("done"), recomputes = recomputes, pending = auto.get("pending"), buckets = bc.BUCKET_STATS,
     ),
     open(f"{out}.{rank}", "w"),
 )
@@ -181,6 +181,9 @@ def test_both_stages_switch_in_one_step_and_pad_alike(ga, path, tmp_path):
 
     lengths = set().union(*(l for _, l in steps[0].values()))
     assert len(lengths) > 1 and all(graph_bucket_length(l) == l for l in lengths), lengths
+    assert (
+        "CUDA graphs on (" in res[0]["pending"]
+    )  # printed at the first recorded graph: none on CPU ranks
     for a, b in zip(res, off):
         assert (a["kind"], a["phase"], a["why"], a["done"]) == ("PP", "on", None, False)
         assert a["recomputes"] and not b["recomputes"]  # kept activations would end the graphs

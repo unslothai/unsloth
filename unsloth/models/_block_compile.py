@@ -1251,7 +1251,15 @@ def _graphs_off(reason, message):
     """Every block runs its graphs-off copy from now on; the pool is released at a later call."""
     if _CUDAGRAPH_STATE["off"] is None:
         _CUDAGRAPH_STATE["off"] = reason
+        _CUDAGRAPH_STATE["auto"].pop("pending", None)
         _rank0_note("off", message)
+
+
+def _note_first_graph():
+    """The "graphs on" line, held back from the decision until a graph really was recorded."""
+    message = _CUDAGRAPH_STATE["auto"].pop("pending", None)
+    if message is not None:
+        _rank0_note("auto", message)
 
 
 def _tree_manager(device):
@@ -2546,7 +2554,10 @@ def _watch_graph_captures():
             def wrapper(*args, **kwargs):
                 t = time.perf_counter()
                 try:
-                    return method(*args, **kwargs)
+                    out = method(*args, **kwargs)
+                    if captured:
+                        _note_first_graph()
+                    return out
                 finally:
                     _GRAPH_COSTS["seconds"] += time.perf_counter() - t
                     _GRAPH_COSTS["graphs"] += captured
@@ -2760,6 +2771,7 @@ def _auto_restart_probe(auto):
     """Probe again from the first pass, without the timings, verdict and shapes seen so far."""
     for key in ("detail", "saving", "launch", "careful", "shapes", "note", "late", "collated"):
         auto.pop(key, None)
+    auto.pop("pending", None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
     auto["host"].clear()
     auto["gpu"].clear()
@@ -3160,10 +3172,9 @@ def _auto_ddp_agree(auto, session, ddp, live):
             if session.get("keep") is not None:
                 session["kept"] = True
                 session["keep"](True)
-            _rank0_note(
-                "auto",
+            auto["pending"] = (
                 auto.get("note", "Unsloth: block CUDA graphs on.")
-                + f" (every {session.get('kind', 'DDP')} rank agreed)",
+                + f" (every {session.get('kind', 'DDP')} rank agreed)"
             )
         session["next"] = count + session["interval"]
         session["interval"] = min(session["interval"] * 2, max(1, _AUTO_DDP_RECHECK))
@@ -3655,7 +3666,7 @@ def _auto_settle(auto):
         "UNSLOTH_BLOCK_CUDAGRAPHS=0 keeps them off."
     )
     if not auto["ddp"]:
-        _rank0_note("auto", auto["note"])  # DDP: noted once every rank agreed
+        auto["pending"] = auto["note"]  # DDP: once every rank agreed
 
 
 def _auto_time(call, device):

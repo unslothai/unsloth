@@ -517,3 +517,36 @@ def test_auto_nonreentrant_wait_for_the_plan_is_capped(monkeypatch):
     auto = bc._CUDAGRAPH_STATE["auto"]
     assert auto["phase"] == "off" and auto["why"] == "non-reentrant checkpointing"
     assert not timed
+
+
+def test_the_graphs_on_line_waits_for_a_recorded_graph(monkeypatch, capsys):
+    """The decision alone printed it, so a run whose graphs never recorded claimed them all the same."""
+    from torch._inductor import cudagraph_trees
+
+    class Manager:
+        def record_function(self, fail = False):
+            if fail:
+                raise RuntimeError("no graph")
+            return "out"
+
+        def run_eager(self):
+            return "warm"
+
+    monkeypatch.setattr(cudagraph_trees, "CUDAGraphTreeManager", Manager)
+    monkeypatch.setattr(bc._watch_graph_captures, "on", False, raising = False)
+    monkeypatch.setattr(bc, "_install_fast_path_lookups", lambda: None)
+    bc._watch_graph_captures()
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    auto["pending"] = "Unsloth: block CUDA graphs on."
+    assert Manager().run_eager() == "warm"
+    with pytest.raises(RuntimeError):
+        Manager().record_function(fail = True)
+    assert capsys.readouterr().out == ""
+    assert Manager().record_function() == Manager().record_function() == "out"
+    assert capsys.readouterr().out.count("CUDA graphs on") == 1
+    # Vetoed before anything was recorded: only the reason is printed.
+    monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+    bc._CUDAGRAPH_STATE["auto"]["pending"] = "Unsloth: block CUDA graphs on."
+    bc._graphs_off("ddp", "Unsloth: block CUDA graphs off: why.")
+    Manager().record_function()
+    assert capsys.readouterr().out.strip() == "Unsloth: block CUDA graphs off: why."
