@@ -125,6 +125,33 @@ def test_a_run_that_only_fails_the_same_way_still_ends(monkeypatch, calls):
     assert len(payloads) < 25 and payloads[-1].get("tool_choice") in (None, "none")
 
 
+def test_a_run_that_rewords_a_call_with_the_same_error_ends(monkeypatch):
+    payloads, _ = _run_with_the_default(monkeypatch, range(120), "Error: invalid filter.")
+    assert 30 < len(payloads) < 40 and payloads[-1].get("tool_choice") in (None, "none")
+
+
+def test_an_error_now_and_then_does_not_end_a_run():
+    controller = ToolLoopController(tools = None)
+    for i in range(90):
+        result = f"page {i}" if i % 20 == 19 else "Error: HTTP 404"
+        call = {"id": f"c{i}", "function": {"name": "web_search", "arguments": {"url": f"u{i}"}}}
+        controller.record_result(controller.prepare_call(call), result)
+    assert not controller.force_final_answer
+
+
+def test_a_success_that_shows_nothing_new_does_not_restart_the_count():
+    controller = ToolLoopController(tools = None)
+    for i in range(80):
+        name, arguments, result = (
+            ("mcp__x__list", {}, "no items")
+            if i % 2
+            else ("mcp__x__create", {"title": f"t{i}"}, "Error: permission denied")
+        )
+        call = {"id": f"c{i}", "function": {"name": name, "arguments": arguments}}
+        controller.record_result(controller.prepare_call(call), result)
+    assert controller.force_final_answer
+
+
 def test_failures_that_differ_and_polls_that_wait_do_not_end_a_run(monkeypatch):
     payloads, _ = _run_with_the_default(monkeypatch, range(120), "Error: no connection for {}")
     assert len(payloads) == 121

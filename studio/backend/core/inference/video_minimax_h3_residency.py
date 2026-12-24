@@ -27,6 +27,9 @@ H3_VAE_DECODE_GB = 6.0
 H3_VAE_DECODE_BASE_GB = 5.2
 H3_VAE_DECODE_GB_PER_MPIXEL_FRAME = 0.035
 H3_PHASE_OVERHEAD_GB = 1.8
+#   a decode into a host uint8 clip keeps one chunk on the card: 0.87 GB beside the VAEs at 864x480, 1.10 at 1344x768
+H3_VAE_SINK_DECODE_BASE_GB = 0.75
+H3_VAE_SINK_DECODE_GB_PER_MPIXEL = 0.4
 #   top-level group: 0.81 GB int8
 H3_TOP_LEVEL_GB = 1.0
 
@@ -50,9 +53,11 @@ def h3_phase_need_gb(
     fragmentation: bool = True,
     top_gb: float = 0.0,
     activation_gb_per_mpixel_frame: Optional[float] = None,
+    sink_vae_gb: Optional[float] = None,
 ) -> float:
     """Device GB a request needs beyond the resident set: its largest phase. ``fragmentation`` is slack only the
-    residency plan keeps; the refusal floor leaves it out so residency never refuses what the streamed tier admitted."""
+    residency plan keeps; the refusal floor leaves it out so residency never refuses what the streamed tier admitted.
+    ``sink_vae_gb``: the built VAEs' GB when the decode streams into a host uint8 clip (refusal floor only)."""
     volume = width * height * num_frames / 1_000_000
     per = (
         H3_ACTIVATION_GB_PER_MPIXEL_FRAME
@@ -69,12 +74,14 @@ def h3_phase_need_gb(
         denoise += carried if fragmentation else max(0.0, carried - H3_PHASE_OVERHEAD_GB)
     from .video_minimax_h3_sol_vae import sol_decode_need_gb
 
-    # 0.0 unless UNSLOTH_H3_SOL_VAE=1: Sol's weights + one whole-clip decode peak
     decode = max(
-        H3_VAE_DECODE_GB,
-        H3_VAE_DECODE_BASE_GB + H3_VAE_DECODE_GB_PER_MPIXEL_FRAME * volume,
-        sol_decode_need_gb(width, height, num_frames),
+        H3_VAE_DECODE_GB, H3_VAE_DECODE_BASE_GB + H3_VAE_DECODE_GB_PER_MPIXEL_FRAME * volume
     )
+    if sink_vae_gb is not None:
+        chunk = H3_VAE_SINK_DECODE_BASE_GB + H3_VAE_SINK_DECODE_GB_PER_MPIXEL * width * height / 1e6
+        decode = min(decode, float(sink_vae_gb) + chunk)
+    # 0.0 unless UNSLOTH_H3_SOL_VAE=1: Sol's weights + one whole-clip decode peak
+    decode = max(decode, sol_decode_need_gb(width, height, num_frames))
     return max(te_streamed_gb, denoise, decode) + H3_PHASE_OVERHEAD_GB
 
 

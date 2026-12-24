@@ -98,6 +98,8 @@ def _run_startup(
     env = os.environ.copy()
     env.pop("UNSLOTH_STUDIO_DISABLE_TORCH_WARM", None)
     env.pop("UNSLOTH_STUDIO_DISABLE_DIFFUSERS_PREWARM", None)
+    # conftest.py lifts this rule for its mocked GPU loads; users run with it, and its status answer imported torch.
+    env.pop("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", None)
     env.update(
         {
             "UNSLOTH_HOME": str(tmp_path / "unsloth"),
