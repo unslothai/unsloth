@@ -1340,6 +1340,14 @@
     },
     {
       "file": "unsloth_cli/commands/eval.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "d8dabdd1dbb5f944",
+      "count": 1,
+      "reason": "_keep_onednn_off_broken_amx() loads Unsloth's own unsloth/_onednn_amx_env.py (standard library only) from a fixed path next to unsloth_cli (Path(__file__).parents[2]), without importing unsloth; no user, network or checkpoint input chooses the file."
+    },
+    {
+      "file": "unsloth_cli/commands/eval.py",
       "rule": "unsafe-deserialize",
       "sink": "yaml.load",
       "digest": "7a94da1fd84a23da",
