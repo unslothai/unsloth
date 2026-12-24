@@ -3532,9 +3532,11 @@ else
     step "python" "dependencies up to date"
     verbose_substep "python deps check: installed=$_PKG_NAME@${INSTALLED_VER:-unknown} latest=${LATEST_VER:-unknown}"
     # The pass remembers UNSLOTH_FORCE_ROCM_TORCH; skipped, an explicit =1 or =0 would be forgotten.
-    if [ -n "$(printf '%s' "${UNSLOTH_FORCE_ROCM_TORCH:-}" | tr -d '[:space:]')" ] && [ -x "$VENV_DIR/bin/python" ]; then
+    # A new or remembered =1 that kept CUDA prints why, so stdout stays visible.
+    if { [ -n "$(printf '%s' "${UNSLOTH_FORCE_ROCM_TORCH:-}" | tr -d '[:space:]')" ] || \
+         [ -f "$VENV_DIR/.unsloth-rocm-torch-requested" ]; } && [ -x "$VENV_DIR/bin/python" ]; then
         "$VENV_DIR/bin/python" "$SCRIPT_DIR/install_python_stack.py" --record-rocm-torch-request \
-            >/dev/null 2>&1 || true
+            2>/dev/null || true
     fi
     _hnsw_backfill || true
 fi

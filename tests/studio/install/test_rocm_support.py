@@ -3415,7 +3415,9 @@ class TestInstallShStructure:
         if not shell:
             pytest.skip("bash needed to execute the probe block")
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
-        probe_fn = _extract_sh_function_body(source, "_probe_amd_gfx_arch")
+        probe_fn = "\n".join(
+            _extract_sh_function_body(source, _n) for _n in ("_run_bounded", "_probe_amd_gfx_arch")
+        )
         assert probe_fn, "could not extract _probe_amd_gfx_arch"
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "rocminfo"), "w", encoding = "utf-8") as f:
@@ -3449,7 +3451,9 @@ class TestInstallShStructure:
             pytest.skip("bash needed to execute get_torch_index_url")
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         fn = _extract_sh_function_body(source, "get_torch_index_url")
-        probe_fn = _extract_sh_function_body(source, "_probe_amd_gfx_arch")
+        probe_fn = "\n".join(
+            _extract_sh_function_body(source, _n) for _n in ("_run_bounded", "_probe_amd_gfx_arch")
+        )
         family_fn = _extract_sh_function_body(source, "_amd_arch_index_family_for_gfx")
         arch_fns = "\n".join(
             _extract_sh_function_body(source, _n)
@@ -3538,7 +3542,9 @@ class TestInstallShStructure:
             pytest.skip("bash needed to execute get_torch_index_url")
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         fn = _extract_sh_function_body(source, "get_torch_index_url")
-        probe_fn = _extract_sh_function_body(source, "_probe_amd_gfx_arch")
+        probe_fn = "\n".join(
+            _extract_sh_function_body(source, _n) for _n in ("_run_bounded", "_probe_amd_gfx_arch")
+        )
         family_fn = _extract_sh_function_body(source, "_amd_arch_index_family_for_gfx")
         bnb_floor_constant = re.search(r"^_ROCM_BNB_GENERIC_FLOOR_TAG=.*$", source, re.M)
         bnb_floor_fn = _extract_sh_function_body(source, "_rocm_bnb_compatible_generic_tag")

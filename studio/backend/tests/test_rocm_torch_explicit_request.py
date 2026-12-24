@@ -184,6 +184,8 @@ def _wheel_route_defs(*, arch_family: bool = True, rocminfo: str = _rocminfo_stu
         _shell_function("_rocminfo_gpu_records"),
         _shell_function("_amd_ordered_gfx_devices"),
         "_ensure_rocm_probe_env() { :; }",
+        # timeout cannot exec the rocminfo shell function below.
+        '_run_bounded() { "$@"; }',
         rocminfo,
         _shell_function("_amd_request_has_a_wheel_route"),
     ]

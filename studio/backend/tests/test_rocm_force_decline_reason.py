@@ -350,3 +350,49 @@ def test_update_on_aarch64_says_the_wheels_are_x86_only(stack, monkeypatch, caps
 def test_update_on_aarch64_stays_quiet_without_a_live_request(stack, monkeypatch, capsys, host):
     out = _update(stack, monkeypatch, capsys, machine = "aarch64", **host)
     assert "UNSLOTH_FORCE_ROCM_TORCH" not in out, out
+
+
+@pytest.mark.parametrize(
+    "host, said",
+    [
+        (dict(archs = ["gfx1010"]), True),
+        (dict(archs = ["gfx1100"]), False),
+        (dict(archs = ["gfx1010"], backend = "cuda"), False),
+        (dict(archs = ["gfx1010"], pin = "cu130"), False),
+        (dict(archs = ["gfx1010"], request = False), False),
+    ],
+    ids = ["declined", "viable", "under-install-sh", "cuda-pin", "no-request"],
+)
+def test_an_up_to_date_update_says_why_too(stack, monkeypatch, capsys, host, said):
+    _mixed_host(stack, monkeypatch, **host)
+    monkeypatch.setattr(stack, "IS_LINUX", True)
+    monkeypatch.setattr(stack, "_is_wsl", lambda: False)
+    stack._note_forced_rocm_declined_without_a_pass()
+    assert (_PY_REASON in capsys.readouterr().out) is said
+
+
+@pytest.mark.parametrize(
+    "flag, remembered, runs",
+    [("1", False, True), ("", True, True), ("", False, False)],
+    ids = ["flag", "remembered", "neither"],
+)
+def test_setup_sh_shows_the_reason_when_dependencies_are_up_to_date(
+    tmp_path, flag, remembered, runs
+):
+    text = (_STACK.parent / "setup.sh").read_text(encoding = "utf-8")
+    start = text.index('    if { [ -n "$(printf \'%s\' "${UNSLOTH_FORCE_ROCM_TORCH:-}"')
+    block = text[start : text.index("    _hnsw_backfill", start)]
+    python = tmp_path / "bin" / "python"
+    python.parent.mkdir()
+    python.write_text('#!/bin/sh\necho "ran $2"\n', encoding = "utf-8")
+    python.chmod(0o755)
+    if remembered:
+        (tmp_path / ".unsloth-rocm-torch-requested").touch()
+    out = subprocess.run(
+        ["bash", "-c", f"set -euo pipefail\nVENV_DIR='{tmp_path}'\nSCRIPT_DIR=/x\n{block}"],
+        capture_output = True,
+        text = True,
+        env = _clean_env({"UNSLOTH_FORCE_ROCM_TORCH": flag}),
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == ("ran --record-rocm-torch-request" if runs else "")

@@ -3134,6 +3134,27 @@ def _target_route_or_decline(target: str, host_codes: "list[str] | None") -> boo
     return _forced_rocm_declined(_no_wheels_reason(target, _codes))
 
 
+def _forced_rocm_request_declined() -> bool:
+    return (
+        _rocm_torch_explicitly_requested()
+        and _has_usable_nvidia_gpu()
+        and _explicit_rocm_torch_index_url() is None
+        and _explicit_cuda_torch_index_url() is None
+        and _explicit_cpu_torch_index_url() is None
+        and not _forced_rocm_route_is_viable()
+    )
+
+
+def _note_forced_rocm_declined_without_a_pass() -> None:
+    """setup.sh's "dependencies up to date" path, which never reaches _ensure_rocm_torch."""
+    if not IS_LINUX or NO_TORCH or _TORCH_BACKEND in ("cuda", "cpu", "xpu"):
+        return
+    if _explicit_torch_index_family() or _explicit_unknown_family_torch_index_url() is not None:
+        return
+    if _forced_rocm_request_declined():
+        _note_forced_rocm_declined()
+
+
 def _note_forced_rocm_declined() -> None:
     """Say once why CUDA torch stays; _ensure_rocm_torch runs twice on Linux."""
     global _FORCED_ROCM_DECLINE_NOTED
@@ -6072,14 +6093,7 @@ def _ensure_rocm_torch() -> "bool | None":
     # ── Linux x86_64 only: PyTorch ROCm wheels are not published for aarch64 ──
     # PyTorch ROCm wheels are not published for aarch64.
     if platform.machine().lower() not in {"x86_64", "amd64"}:
-        if (
-            _rocm_torch_explicitly_requested()
-            and _has_usable_nvidia_gpu()
-            and _explicit_rocm_torch_index_url() is None
-            and _explicit_cuda_torch_index_url() is None
-            and _explicit_cpu_torch_index_url() is None
-            and not _forced_rocm_route_is_viable()
-        ):
+        if _forced_rocm_request_declined():
             _note_forced_rocm_declined()
         return
     # An explicit ROCm pin commits to ROCm wheels whatever the visible GPU (headless / CI).
@@ -6106,11 +6120,7 @@ def _ensure_rocm_torch() -> "bool | None":
             return
         # A stale UNSLOTH_ROCM_GFX_ARCH could pass the presence test below with no AMD card; require a
         # viable route. Checked first so a forced request with no AMD GPU visible says why too.
-        if (
-            _rocm_torch_explicitly_requested()
-            and _has_usable_nvidia_gpu()
-            and not _forced_rocm_route_is_viable()
-        ):
+        if _forced_rocm_request_declined():
             _note_forced_rocm_declined()
             return
         # rocminfo / amd-smi rows are authoritative; /opt/rocm or hipcc misses runtime-only installs.
@@ -13094,6 +13104,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--record-rocm-torch-request"]:
         # setup.sh / setup.ps1 fast path: the pass that would sync the marker is skipped.
         _sync_rocm_torch_marker()
+        _note_forced_rocm_declined_without_a_pass()
         sys.exit(0)
     if sys.argv[1:] == ["--xpu-torch-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.

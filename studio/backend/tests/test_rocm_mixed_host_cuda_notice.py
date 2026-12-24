@@ -69,6 +69,8 @@ def _host(
             f"_infer_linux_amd_gfx_arch() {{ {'echo ' + amd[0] if amd else 'return 1'}; }}",
             f"_detect_rocm_version_tag() {{ echo {rocm_tag}; }}",
             "_ensure_rocm_probe_env() { :; }",
+            # timeout cannot exec the rocminfo shell function below.
+            '_run_bounded() { "$@"; }',
             _fake_rocminfo(amd) if rocm else "",
             f"_amd_nodes_closed_to_this_user() {{ printf '%s\\n' {' '.join(closed_nodes or [])}; }}"
             if closed_nodes
@@ -295,3 +297,31 @@ def test_a_non_x86_host_is_not_offered_the_flag():
     )
     out = _notice(host, _CUDA)
     assert out.stdout == "" and out.stderr == ""
+
+
+def test_a_hung_rocminfo_does_not_block_a_cuda_install(tmp_path):
+    """The default CUDA install ran no AMD tool before this notice, so a wedged one must time out."""
+    tool = tmp_path / "rocminfo"
+    tool.write_text("#!/bin/sh\nexec sleep 60\n", encoding = "utf-8")
+    tool.chmod(0o755)
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            _shell_function("_run_bounded").replace("_rb_secs=10", "_rb_secs=1"),
+            "_ensure_rocm_probe_env() { :; }",
+            _shell_function("_rocminfo_gpu_records"),
+            _shell_function("_probe_amd_gfx_arch"),
+            _shell_function("_amd_ordered_gfx_devices"),
+            "_probe_amd_gfx_arch physical",
+            "_amd_ordered_gfx_devices || true",
+            "echo done",
+        ]
+    )
+    out = subprocess.run(
+        ["bash", "-c", script],
+        capture_output = True,
+        text = True,
+        timeout = 20,
+        env = {"PATH": f"{tmp_path}:/usr/bin:/bin"},
+    )
+    assert out.stdout.split() == ["done"], out.stderr
