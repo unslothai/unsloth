@@ -462,31 +462,72 @@ def _unlinked_open_bytes(pid: int, extra = ()) -> int:
     return sum(int(line[1:]) for line in out.splitlines() if line[:1] == "s" and line[1:].isdigit())
 
 
+def _scratch_dirs(
+    prepared,
+    pid: Optional[int],
+    extra = (),
+) -> list[str]:
+    """Where a sandboxed reward can write besides its folder: Seatbelt's private temp folder, and
+    bubblewrap's /tmp and /dev/shm, which are the host's RAM and visible only through /proc."""
+    if prepared is None:
+        return []
+    dirs = [path for path in prepared.cleanup_paths if os.path.isdir(path)]
+    if prepared.backend != "bubblewrap" or pid is None:
+        return dirs
+    seen = set()
+    for name in ("tmp", "dev/shm"):
+        try:
+            seen.add(os.stat(f"/{name}").st_dev)
+        except OSError:
+            pass
+    for p in _worker_pids(pid, extra):
+        for name in ("tmp", "dev/shm"):
+            path = f"/proc/{p}/root/{name}"
+            try:
+                device = os.stat(path).st_dev
+            except OSError:
+                continue
+            if device not in seen:
+                seen.add(device)
+                dirs.append(path)
+    return dirs
+
+
 def _workdir_over_quota(
     root: str,
     pid: Optional[int] = None,
     extra = (),
+    scratch = (),
 ) -> bool:
-    """Whether the worker holds more than the quota: its folder, counted without following
-    links, plus files it deleted but kept open."""
+    """Whether the worker holds more than the quota: its folder and ``scratch``, counted without
+    following links or entering other mounts, plus files it deleted but kept open."""
     total = _unlinked_open_bytes(pid, extra) if pid is not None else 0
     if total > REWARD_WORKDIR_BYTES:
         return True
     entries = 0
-    stack = [root]
-    while stack:
+    stack = []
+    for top in (root, *scratch):
         try:
-            it = os.scandir(stack.pop())
+            stack.append((top, os.lstat(top).st_dev))
+        except OSError:
+            continue
+    while stack:
+        folder, device = stack.pop()
+        try:
+            it = os.scandir(folder)
         except OSError:
             continue
         with it:
             for entry in it:
                 entries += 1
                 try:
+                    st = os.lstat(entry.path)
+                    if st.st_dev != device:
+                        continue
                     if entry.is_dir(follow_symlinks = False):
-                        stack.append(entry.path)
+                        stack.append((entry.path, device))
                     else:
-                        total += _disk_bytes(entry.stat(follow_symlinks = False))
+                        total += _disk_bytes(st)
                 except OSError:
                     continue
                 if total > REWARD_WORKDIR_BYTES or entries > REWARD_WORKDIR_ENTRIES:
@@ -806,7 +847,8 @@ class RewardWorker:
             return self._over_quota
         pid = proc.pid if proc is not None else None
         extra = self._escaped(proc)
-        if not memory_only and _workdir_over_quota(workdir, pid, extra):
+        scratch = () if memory_only else _scratch_dirs(self._prepared, pid, extra)
+        if not memory_only and _workdir_over_quota(workdir, pid, extra, scratch):
             self._over_quota = "disk"
         elif pid is not None and _reward_as_bytes and _tree_rss(pid, extra) > _reward_as_bytes:
             self._over_quota = "memory"
