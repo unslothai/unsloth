@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The time zone Python and Terminal run in: the browser's or the scheduled task's, else the server's TZ."""
-
 from __future__ import annotations
 
 import functools
