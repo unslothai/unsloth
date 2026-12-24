@@ -271,13 +271,24 @@ _STANDING_PROMISE = re.compile(
 
 
 # "Let me list the six codes in order:" with the list under it is an answer, not work left to do.
+# Only that sentence goes, and only when neither it nor the text under it names work still to come.
 _ANNOUNCED_ANSWER = re.compile(
     r"(?i)\b(?:let me|i['’]ll|i\s+will|i['’]m\s+going\s+to|i\s+am\s+going\s+to)\s+"
-    r"(?:(?:now|then|just|simply|finally|also)\s+)*(?:process\b[^.!?\n]*?\b(?:and|to)\s+)?"
-    r"(?:compile|present|provide|report|give|state|say|summari[sz]e|recap|answer|write\s+(?:down|out|them)"
+    r"(?:(?:now|then|just|simply|finally|also)\s+)*"
+    r"(?:process\s+(?:\w+\s+){0,3}?(?:results?|outputs?|findings|information)\s+(?:and|to)\s+)?"
+    r"(?:compile(?!\s+(?:\w+\s+){0,3}?(?:code|program|project|sources?|binary|kernel|app|it)\b)"
+    r"|present|provide|report(?!\s+back\b)|give(?![^.!?\n]*\b(?:try|shot|go)\b)|state|say|summari[sz]e|recap|answer"
+    r"|write\s+(?:down|out|them)"
     # Listing files is what `ls` does.
-    r"|list(?![^.:!?\n]*\b(?:files|director(?:y|ies)|folders?)\b))\b"
-    r"[^\n]*(?=\n\s*\S(?:.|\n){40})"
+    r"|list(?![^.:!?\n]*\b(?:files|director(?:y|ies)|folders?|contents?|processes|what)\b))\b"
+    r"(?!(?:[^.!?\n]|[.!?](?=\S))*?(?:\b(?:after|before|once|when|until|then|so\s+far|progress|plan|approach|steps"
+    r"|by\s+\w+ing|let me|i['’]ll|i\s+(?:will|need)|first(?=\W*(?:\n|[.!?]\s))"
+    r"|and\s+(?:\w+ly\s+)?(?:"
+    + _ACTION_VERB
+    + r"|save|write|create|update|edit|fix|open|execute|test|continue|move|start))\b"
+    r"|\b(?:in|to|into)\s+(?:(?:the|a)\s+)?(?:\w+\s+)?(?:files?\b|[\w-]*/|[\w-]+\.\w)))"
+    r"(?!(?:.|\n)*(?:\b(?:remaining|pending|not\s+yet|still\s+(?:need|have|to)|next\s+steps?)\b|:\s*\Z))"
+    r"(?:[^.!?\n]|[.!?](?=\S))*(?=[^\n]*\n\s*\S(?:.|\n){40})"
 )
 
 

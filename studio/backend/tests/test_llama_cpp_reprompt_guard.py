@@ -437,6 +437,26 @@ CODES = "\n\n1. 39bee1\n2. 80cdf5\n3. f06b27\n4. b0c0c6\n5. 462fba\n6. b66b03"
             True,
         ),
         ("I'll run these six commands one after the other:" + CODES, True),
+        # The announcement itself, its line or the text under it names open work.
+        ("I'll summarize the results so far. Now let me run the seventh command." + CODES, True),
+        ("I'll give it a try and run the script." + CODES, True),
+        (
+            "I'll compile the code and run the tests:\n\n```bash\nmake -j8 && ./run_tests --all --verbose\n```",
+            True,
+        ),
+        ("I will report back once I have read the files." + CODES, True),
+        ("I'll compile the list by reading each file." + CODES, True),
+        ("I'll write them to the file." + CODES, True),
+        ("I'll process the files and give you the totals." + CODES, True),
+        (
+            "Let me present the plan:\n\n1. Read the first list\n2. Read the second list\n3. Add them up",
+            True,
+        ),
+        ("Let me summarize what is done:" + CODES + "\n\nRemaining: lists seven to ten.", True),
+        (
+            "Let me give the totals of the first list:" + CODES + "\n\nChecking the second list:",
+            True,
+        ),
     ],
 )
 def test_an_announced_answer_with_the_answer_under_it_is_not_a_plan(said, stalls):
