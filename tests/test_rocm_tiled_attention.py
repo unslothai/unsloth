@@ -192,6 +192,66 @@ def test_arch_gate(monkeypatch, setting, arch, want):
     assert ra._arch_ok(0) is want
 
 
+def _attend(q, k, v, cu, window):
+    """What a compiled block does: the ranges from the document offsets, then the kernel's op."""
+    from unsloth.kernels.large_head_attention import large_head_attention
+
+    rows = torch.arange(q.shape[2], device = q.device, dtype = torch.int32)
+    lo = cu[torch.searchsorted(cu, rows, right = True) - 1]
+    lo = torch.maximum(lo, rows - (window - 1))
+    return large_head_attention(q, k, v, lo[None], rows[None])
+
+
+# First row: no size in it equals another one, or torch assumes the two stay equal (one more graph).
+_LAYOUTS = ((3, 4, 5, 6, 7, 8), (20, 21), (5, 6, 7, 8), (33, 4), (50, 9), (77, 5))
+
+
+def _check_one_graph(backend, device, dtype, tolerance):
+    from torch._dynamo.testing import CompileCounterWithBackend
+
+    counter = CompileCounterWithBackend(backend)
+    compiled = torch.compile(_attend, backend = counter, dynamic = True, fullgraph = True)
+    for lengths in _LAYOUTS:
+        q, k, v = _qkv(sum(lengths), 1, dtype, device)
+        cu = torch.tensor([0, *lengths], dtype = torch.int32).cumsum(0).to(device, torch.int32)
+        out = compiled(q, k, v, cu, 6)
+        grad = torch.randn_like(out)
+        got = (out, *torch.autograd.grad(out, (q, k, v), grad))
+        x = [t.detach().float().requires_grad_() for t in (q, k, v)]
+        ref = _reference(*x, _keep(lengths, 6).to(device))
+        for a, b in zip(got, (ref, *torch.autograd.grad(ref, x, grad.float()))):
+            assert (a.float() - b).norm() <= tolerance * b.norm()
+    assert counter.frame_count == 1
+
+
+def test_one_graph_serves_every_row_length(monkeypatch):
+    """The op traces without a graph break and with symbolic lengths (a CPU stand-in for the kernels)."""
+    lh = pytest.importorskip("unsloth.kernels.large_head_attention")
+
+    def keep(lo, hi, total):
+        cols = torch.arange(total)
+        return (cols[None, :] >= lo[0][:, None]) & (cols[None, :] <= hi[0][:, None])
+
+    def fwd(q, k, v, lo, hi, scale):
+        out = _reference(q, k, v, keep(lo, hi, q.shape[2]), scale)
+        return out.contiguous().transpose(1, 2), q.new_zeros(q.shape[:3])
+
+    def bwd(do, q, k, v, o, lse, lo, hi, scale):  # by hand: autograd does not record inside an op
+        groups = q.shape[1] // k.shape[1]
+        kk, vv = (x.repeat_interleave(groups, 1) for x in (k, v))
+        scores = (q @ kk.transpose(-1, -2)) * scale
+        p = scores.masked_fill(~keep(lo, hi, q.shape[2]), float("-inf")).softmax(-1)
+        dp = do @ vv.transpose(-1, -2)
+        ds = p * (dp - (p * dp).sum(-1, keepdim = True)) * scale
+        dk, dv = ds.transpose(-1, -2) @ q, p.transpose(-1, -2) @ do
+        dk, dv = (x.unflatten(1, (-1, groups)).sum(2) for x in (dk, dv))
+        return ds @ kk, dk, dv
+
+    monkeypatch.setattr(lh, "_fwd_impl", fwd)
+    monkeypatch.setattr(lh, "_bwd_impl", bwd)
+    _check_one_graph("aot_eager", "cpu", torch.float32, 1e-5)
+
+
 gpu = pytest.mark.skipif(
     not (torch.cuda.is_available() and torch.version.hip and ra._arch_ok(0)),
     reason = "needs a Radeon card this kernel is on for",
@@ -218,6 +278,12 @@ def test_output_and_gradients_match_fp32(dtype, head_dim, heads, lengths, window
     for a, b in zip(got, want):
         assert torch.isfinite(a).all()
         assert (a.float() - b).norm() <= 0.01 * b.norm()
+
+
+@gpu
+@pytest.mark.parametrize("backend", ["aot_eager", "inductor"])
+def test_the_compiled_kernel_matches_fp32_at_every_length(backend):
+    _check_one_graph(backend, "cuda", torch.bfloat16, 0.01)
 
 
 @gpu
