@@ -885,7 +885,7 @@ class TestConfirmedSpoofIsClearedBeforeLaunch:
             for i, ln in enumerate(source.splitlines())
             if ln.strip().startswith("unset HSA_OVERRIDE_GFX_VERSION")
         ]
-        assert len(_lasting) == 2, _lasting
+        assert len(_lasting) == 3, _lasting
         _lines = source.splitlines()
         for _at in _lasting:
             _guard = "\n".join(_lines[max(0, _at - 6) : _at])
