@@ -315,9 +315,51 @@ def test_a_picture_leaves_ram_to_the_system(
     monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, *a: seen.append(f))
     if off:
         monkeypatch.setenv(rocm_card_room.ROOM_ENV, "0")
-    with rocm_card_room.render_room(types.SimpleNamespace(offload_policy = policy, device = "cuda")):
-        pass
-    assert seen == limits
+    state = types.SimpleNamespace(offload_policy = policy, device = "cuda")
+    with rocm_card_room.render_room(state):
+        assert rocm_card_room.ram_is_limited() is bool(limits)
+    assert seen == limits and not rocm_card_room.ram_is_limited()
+
+
+@pytest.mark.parametrize("limited", [True, False])
+def test_a_decode_short_of_memory_moves_no_weights_into_limited_ram(monkeypatch, limited):
+    import torch
+
+    from core.inference import diffusion_vae_oom, rocm_card_room
+
+    monkeypatch.setattr(rocm_card_room, "_RAM_LIMITED", [1] if limited else [])
+    session = diffusion_vae_oom.DecodeSession.__new__(diffusion_vae_oom.DecodeSession)
+    session.device, session.freed, session.log = torch.device("cuda"), False, []
+    for name in ("_hook_torchao_resident", "_release_groups"):
+        monkeypatch.setattr(session, name, lambda pipe: 0)
+    monkeypatch.setattr(session, "_move_components", lambda pipe: 1)
+    assert session.free_others(types.SimpleNamespace()) == (0 if limited else 1)
+
+
+@pytest.mark.parametrize("second_run", [True, False])
+def test_the_second_run_reads_no_learned_peak(monkeypatch, second_run):
+    labels = []
+    monkeypatch.setattr(dm, "_loaded_component_mib", lambda pipe: {"transformer": (5000, "dit")})
+    monkeypatch.setattr(dm, "_learned_read_label", lambda *a: ("exact build", False))
+    monkeypatch.setattr(
+        dm, "measured_image_runtime_mib", lambda *a, quant, **k: labels.append(quant)
+    )
+    token = dm._APU_POOL_CARD.set(second_run)
+    try:
+        dm._refine_plan_from_loaded_weights(
+            types.SimpleNamespace(),
+            types.SimpleNamespace(
+                requested_mode = "auto",
+                offload_policy = "group",
+                device_memory = DeviceMemory("rocm", "cuda", "discrete_vram", 15_000, 16_000),
+                estimates = dict(safe_device_budget_mib = 13_000),
+            ),
+            family = "z-image",
+            speed_mode = "default",
+        )
+    finally:
+        dm._APU_POOL_CARD.reset(token)
+    assert labels == (["exact build|apu_pool"] if second_run else ["exact build"])
 
 
 @pytest.mark.parametrize("integrated", [True, False])

@@ -29,6 +29,8 @@ _DONE_ATTR = "_unsloth_card_room_done"
 _LOCK = threading.Lock()
 # card -> [renders inside, limit still set, lifted for a clip's decode]
 _LIMITED: dict[int, list] = {}
+# Pictures inside ``shared_ram_room`` with its limit set.
+_RAM_LIMITED: list = []
 # The driver counts memory PyTorch gave back as used for about 10 ms more (R9700, up to 8 GB at once): a limit from such
 # a reading refuses requests on a card with room. So a jump over the last settled reading is read again until it falls.
 _OUTSIDE: dict[int, int] = {}  # card -> bytes in use outside this PyTorch, last settled reading
@@ -207,6 +209,10 @@ def _state_card(state: Any) -> Optional[int]:
     return _card(f"cuda:{placed}" if placed is not None and str(device) == "cuda" else device)
 
 
+def ram_is_limited() -> bool:
+    return bool(_RAM_LIMITED)
+
+
 @contextlib.contextmanager
 def shared_ram_room(state: Any) -> Iterator[None]:
     """Around one picture of a model that an integrated GPU keeps in the RAM beside its pool (``apu_pool_offload_fits``).
@@ -224,16 +230,19 @@ def shared_ram_room(state: Any) -> Iterator[None]:
             if available is not None and rocm_is_integrated(state.device):
                 room = max(0, available - system_ram_reserve_mib(available)) << 20
                 read = getattr(torch.cuda, "get_per_process_memory_fraction", None)
-                before = float(read()) if callable(read) else 1.0
+                old = float(read()) if callable(read) else 1.0
                 total = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
                 limit = (torch.cuda.memory_reserved() + room) / int(total)
-                torch.cuda.set_per_process_memory_fraction(min(before, limit))
+                torch.cuda.set_per_process_memory_fraction(min(old, limit))
+                before = old
+                _RAM_LIMITED.append(1)
     except Exception as exc:  # noqa: BLE001 - render without it
         logging.getLogger(__name__).debug("diffusion.rocm_room: RAM limit not set (%s)", exc)
     try:
         yield
     finally:
         if before is not None:
+            _RAM_LIMITED.pop()
             with contextlib.suppress(Exception):
                 torch.cuda.set_per_process_memory_fraction(before)
 

@@ -6614,6 +6614,10 @@ def _refine_plan_from_loaded_weights(
         except Exception:  # noqa: BLE001 - a pipe refusing attributes only skips recording
             pass
         read_quant, cfg_off_only = _learned_read_label(pipe, family, quant, speed_mode)
+        if apu_pool_is_card():
+            # A learned peak keeps more weights on the GPU and streams them out for the decode, into the same RAM: no
+            # peak is recorded under this label, so a second load is placed like the first one.
+            read_quant, cfg_off_only = f"{read_quant}|apu_pool", False
         headroom = measured_image_runtime_mib(
             family,
             speed_mode,
