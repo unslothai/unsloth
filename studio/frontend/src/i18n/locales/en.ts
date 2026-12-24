@@ -1546,6 +1546,11 @@ export const en = {
       failedToDeleteRun: "Failed to delete run",
       failedToRenameChat: "Failed to rename chat",
       failedToRenameRun: "Failed to rename run",
+      filesKept: "Not copied: {names}",
+      filesKeptDescription: "They stay in the chat's previous folder, where the model can no longer open them.",
+      filesKeptOwnFolder: "This project works in your own folder, so nothing was added to it. The files stay in the chat's previous folder, where the model can no longer open them.",
+      filesRenamed: "Copied under a new name: {names}",
+      filesRenamedDescription: "Another file already had the old name.",
     },
   },
   settings: {
@@ -4919,6 +4924,14 @@ export const en = {
         dockerPullThenRecreate:
           "To move to the newest image, pull it, then remove the container and start it again with the same docker run command and volumes. The volumes keep Unsloth's data:",
         dockerPullCommand: "docker pull command",
+        dockerDataNotKept:
+          "Unsloth's data is not on a named volume or a host folder, so your account, chats, projects and trained models are lost when this container is removed.",
+        dockerCopyData:
+          "To keep them, copy them into a new volume before moving to the newest image. The command stops Unsloth first. Files saved in other folders of the container are not copied. On Windows, run it in Command Prompt, because PowerShell can corrupt the copy:",
+        dockerCopyDataCommand: "Docker copy command",
+        dockerPullThenAddVolume:
+          "Then pull the newest image, remove the container and start it again with the same docker run command, adding the volume option below:",
+        dockerVolumeOption: "docker run volume option",
         desktopReady: "Desktop app updates",
         desktopReadyDescription:
           "Check whether a newer desktop app version is available.",

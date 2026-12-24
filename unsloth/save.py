@@ -721,9 +721,20 @@ def _gguf_converter_remote_code(approved):
             os.environ["HF_MODULES_CACHE"] = existing
 
 
+def _converter_text_only_config(config):
+    """The config llama.cpp's converters need for a text-only class only Unsloth has, else None."""
+    if config.get("model_type") == "glm5_next_text":
+        from .models.gguf_packed_archs import glm5_next_lora_gguf_base_config
+        return glm5_next_lora_gguf_base_config(config)
+    if config.get("model_type") == "muse_glimmer_text":
+        from .models.muse_glimmer import muse_glimmer_full_config
+        return muse_glimmer_full_config(config)
+    return None
+
+
 @contextmanager
-def _gguf_converter_glm5_next_config(directory):
-    """convert_hf_to_gguf.py knows only Glm5NextForConditionalGeneration: swap in the text-only config for the run."""
+def _gguf_converter_text_only_config(directory):
+    """convert_hf_to_gguf.py knows only the ForConditionalGeneration class: swap in its config for the run."""
     path = os.path.join(str(directory), "config.json")
     try:
         with open(path, "rb") as f:
@@ -731,14 +742,14 @@ def _gguf_converter_glm5_next_config(directory):
         config = json.loads(original)
     except (OSError, ValueError):
         config = {}
-    if config.get("model_type") != "glm5_next_text":
+    full = _converter_text_only_config(config)
+    if full is None:
         yield
         return
-    from .models.gguf_packed_archs import glm5_next_lora_gguf_base_config
 
     try:
         with open(path, "w", encoding = "utf-8") as f:
-            json.dump(glm5_next_lora_gguf_base_config(config), f, indent = 2)
+            json.dump(full, f, indent = 2)
         yield
     finally:
         # A tight disk may have deleted the merged folder by now.
@@ -6153,7 +6164,7 @@ def unsloth_save_pretrained_gguf(
         from .models.gguf_packed import gguf_source_tokenizer_for_export
         with (
             _gguf_converter_remote_code(remote_code_approved),
-            _gguf_converter_glm5_next_config(save_directory),
+            _gguf_converter_text_only_config(save_directory),
             gguf_source_tokenizer_for_export(self),
         ):
             all_file_locations, want_full_precision, is_vlm_update = save_to_gguf(
@@ -7078,6 +7089,20 @@ def save_lora_to_custom_dir(model, tokenizer, save_directory):
     )
 
 
+# Runs convert_lora_to_gguf.py as a script, with the `ndim` its LoRA tensors lack (the Muse Glimmer mapping reads it).
+_LORA_CONVERTER_RUNNER = """
+import os, sys
+path = sys.argv[1]
+sys.argv, sys.path[0], __file__ = sys.argv[1:], os.path.dirname(path), path
+with open(path, encoding = "utf-8") as f:
+    source = f.read()
+method = "    def dim(self) -> int:\\n"
+if "def ndim(self)" not in source:
+    ndim = "    @property\\n    def ndim(self) -> int:\\n        return len(self.shape)\\n\\n"
+    source = source.replace(method, ndim + method, 1)
+exec(compile(source, path, "exec"))
+"""
+
 # Valid output float types for llama.cpp's convert_lora_to_gguf.py.
 _LORA_GGUF_OUTTYPES = ("f32", "f16", "bf16", "q8_0", "auto")
 
@@ -7218,29 +7243,30 @@ def _live_base_config_dir(model):
                 "gate_rank": part["loop_gate_rank"],
                 "is_varloop": False,
             }
-    if config.get("model_type") == "glm5_next_text":
-        from .models.gguf_packed_archs import glm5_next_lora_gguf_base_config
-        config = glm5_next_lora_gguf_base_config(config)
     directory = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
     with open(os.path.join(directory, "config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2, ensure_ascii = False, default = str)
     return directory
 
 
-def _with_mtp_layer_count(base, temp_dir):
-    """Return (base, temp_dir) for --base with a placeholder MTP layer count on Qwen configs: llama.cpp's Qwen converters assert one, and an adapter has no MTP tensors."""
+def _converter_base_config(base, temp_dir):
+    """(base, temp_dir) for --base, in a temporary copy when llama.cpp's converters need another config: the published
+    class for a text-only one, and a placeholder MTP layer count on Qwen (they assert one; an adapter has none)."""
     import json
     import tempfile
 
     with open(os.path.join(base, "config.json"), encoding = "utf-8") as f:
-        config = json.load(f)
+        original = json.load(f)
+    config = _converter_text_only_config(original) or original
     text = config.get("text_config")
     text = text if isinstance(text, dict) else config
-    if not str(text.get("model_type") or config.get("model_type")).startswith(
+    needs_mtp = str(text.get("model_type") or config.get("model_type")).startswith(
         ("qwen3_5", "qwen3_next", "qwen4_exp", "qwen4_moe")
-    ) or {**config, **text}.get("mtp_num_hidden_layers"):
+    ) and not {**config, **text}.get("mtp_num_hidden_layers")
+    if config is original and not needs_mtp:
         return base, temp_dir
-    text["mtp_num_hidden_layers"] = 1
+    if needs_mtp:
+        text["mtp_num_hidden_layers"] = 1
     temp_dir = temp_dir or tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
     with open(os.path.join(temp_dir, "config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2, ensure_ascii = False)
@@ -8054,6 +8080,8 @@ def _unsloth_save_lora_gguf(
         else:
             cmd = [
                 sys.executable,
+                "-c",
+                _LORA_CONVERTER_RUNNER,
                 converter,
                 converter_input,
                 "--outfile",
@@ -8082,13 +8110,14 @@ def _unsloth_save_lora_gguf(
                 if local_base is None:
                     local_base = base_config_dir = _live_base_config_dir(model)
             if local_base is not None:
-                local_base, base_config_dir = _with_mtp_layer_count(local_base, base_config_dir)
+                local_base, base_config_dir = _converter_base_config(local_base, base_config_dir)
                 cmd += ["--base", local_base]
             else:
                 cmd += ["--base-model-id", base_model_id]
             if loaded_via_remote_code:
                 cmd.append("--trust-remote-code")
-            converter = cmd[1] = _newer_lora_gguf_converter(converter, local_base, model)
+            slot = cmd.index(converter)
+            converter = cmd[slot] = _newer_lora_gguf_converter(converter, local_base, model)
 
             env = os.environ.copy()
             _apply_token_to_child_env(env, token, explicit = token_is_explicit)

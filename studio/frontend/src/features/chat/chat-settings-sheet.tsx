@@ -82,13 +82,13 @@ import {
 import { OpenAICodeExecSection } from "./components/openai-code-exec-section";
 import {
   SystemPromptEditorDialog,
-  type SystemPromptEditorDraft,
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
 import { PermissionModeDropdown } from "./permission-mode-select";
 import { ensureServedWindow } from "./served-window-refresh";
 import { servedWindowsVersion, subscribeServedWindows } from "./served-windows";
 import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
+import { useSystemPromptDraft } from "./hooks/use-system-prompt-draft";
 import {
   type ExternalProviderConfig,
   getExternalProviderApiKey,
@@ -466,6 +466,8 @@ function CollapsibleSection({
 
 interface ChatSettingsPanelProps {
   open: boolean;
+  /** Stays the same when a new chat gets its id. */
+  chatKey: string;
   onOpenChange?: (open: boolean) => void;
   actionsBefore?: ReactNode;
   actionsAfter?: ReactNode;
@@ -529,6 +531,7 @@ function specFallbackMessage({
 
 export function ChatSettingsPanel({
   open,
+  chatKey,
   onOpenChange,
   actionsBefore = null,
   actionsAfter = null,
@@ -807,8 +810,7 @@ export function ChatSettingsPanel({
       inheritedSystemPrompt() !== undefined,
   );
   // Held here, not in the dialog: the Sheet/aside switch at the compact breakpoint remounts it.
-  const [systemPromptEditorDraft, setSystemPromptEditorDraft] =
-    useState<SystemPromptEditorDraft | null>(null);
+  const systemPromptDraft = useSystemPromptDraft(chatKey);
   // Raw draft until blur: clamping mid-entry would rewrite the box.
   const [seedDraft, setSeedDraft] = useState<string | null>(null);
   // Save's mousedown blurs before React re-renders, so onClick needs this pre-blur commit value.
@@ -1174,7 +1176,7 @@ export function ChatSettingsPanel({
   const editorContext = useRef({ epoch: 0, checkpoint: "", prompt: "" });
 
   function openSystemPromptEditor() {
-    setSystemPromptEditorDraft(null);
+    systemPromptDraft.open();
     const state = useChatRuntimeStore.getState();
     editorContext.current = {
       epoch: state.activeThreadEpoch,
@@ -1656,7 +1658,10 @@ export function ChatSettingsPanel({
             <textarea
               ref={attachPromptBox}
               value={currentSystemPrompt}
-              onChange={(e) => set("systemPrompt")(e.target.value)}
+              onChange={(e) => {
+                set("systemPrompt")(e.target.value);
+                systemPromptDraft.typedBeside();
+              }}
               rows={2}
               placeholder={t("runSettings.systemPrompt.placeholder")}
               aria-label={t("runSettings.systemPrompt.label")}
@@ -1888,8 +1893,8 @@ export function ChatSettingsPanel({
         clearLabel={t("runSettings.systemPrompt.clear")}
         canClearDefault={systemPromptInherited}
         saveDisabled={!settingsHydrated || threadScopedSettingsPending}
-        draft={systemPromptEditorDraft}
-        onDraftChange={setSystemPromptEditorDraft}
+        draft={systemPromptDraft.draft}
+        onDraftChange={systemPromptDraft.keep}
         title={t("runSettings.systemPrompt.editorTitle")}
         description={t("runSettings.systemPrompt.editorDescription")}
         helperText={t("runSettings.systemPrompt.editorHelper")}
