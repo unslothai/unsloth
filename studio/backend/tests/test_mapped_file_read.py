@@ -7,16 +7,15 @@ import contextlib
 import ctypes
 import os
 import sys
-from pathlib import Path
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _sparse_file import extend_sparse  # noqa: E402
 from core.inference import diffusion_fast_load as fl  # noqa: E402
 from core.inference import mapped_file_read as mf  # noqa: E402
+
+from ._sparse_file import extend_sparse  # noqa: E402
 
 MIB = 1 << 20
 SIZE = 6 * MIB + 1234  # ends inside a page and inside a chunk
