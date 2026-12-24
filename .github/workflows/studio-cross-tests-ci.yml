@@ -281,6 +281,7 @@ jobs:
             tests/studio/install/test_windows_torch_flavor_invariant.py \
             tests/studio/install/test_xpu_auto_route_update.py \
             tests/studio/test_about_tab_xpu_runtime_contract.py \
+            tests/studio/test_appimage_fixture_lists.py \
             tests/studio/test_audio_snapshot_download_targets.py \
             tests/studio/test_cached_model_path_selection.py \
             tests/studio/test_cancel_atomicity.py \
