@@ -8052,10 +8052,16 @@ _LTX25_OUTSIDE_TORCH_MIB = 640
 
 def _memory_levers_key(state: Any) -> dict[str, str]:
     from .video_ltx2 import ltx2_memory_levers
+
     levers = ltx2_memory_levers(
         getattr(state, "pipe", None), getattr(state, "offload_policy", None)
     )
-    return {"memory_levers": levers} if levers else {}
+    key = {"memory_levers": levers} if levers else {}
+    if getattr(state, "kind", None) == "gguf" and video_lora.baked_lora_names(
+        getattr(state, "pipe", None)
+    ):
+        key["loras"] = "beside"
+    return key
 
 
 _LTX25_MEASURED_FPS = 24
@@ -9647,6 +9653,8 @@ class VideoBackend:
                 )
                 if lora_refusal:
                     raise ValueError(lora_refusal)
+                if not local_files_only:
+                    video_lora.refuse_other_model(fam, kwargs.get("loras"), kwargs.get("hf_token"))
                 # Planned as the load will run: the dense denoiser the adapters merge into.
                 kwargs["transformer_quant"] = video_lora.dense_transformer_quant(
                     fam, kwargs.get("transformer_quant"), kwargs.get("loras")
@@ -12657,6 +12665,7 @@ class VideoBackend:
             lora_refusal = video_lora.load_refusal(fam, kind, transformer_quant, loras)
             if lora_refusal:
                 raise ValueError(lora_refusal)
+            video_lora.refuse_other_model(fam, loras, hf_token)
             transformer_quant = video_lora.dense_transformer_quant(fam, transformer_quant, loras)
             # From the adapters' headers on the Hub: a plan downloads nothing.
             transformer_quant = video_lora.planned_side_branch_quant(
@@ -14148,6 +14157,12 @@ class VideoBackend:
                 return mib, scan
 
             transformer_mib, comfy_scan = _price_checkpoint(checkpoint_path)
+            if baked_loras and transformer_mib is not None:
+                from .video_gguf_lora import resident_mib
+                from .video_ltx25_lowram import gguf_dit_dtype
+
+                lora_dtype = gguf_dit_dtype(kind, dtype, lowram_target is not None)
+                transformer_mib += resident_mib([e[1] for e in baked_loras], lora_dtype)
             if getattr(fam, "is_moe", False):
                 # Both experts stay loaded, so price the pair; the planner splits the total per expert.
                 partner_path = self._resolve_moe_partner_path(
@@ -15420,7 +15435,9 @@ class VideoBackend:
             raise RuntimeError("Video load was cancelled or superseded.")
 
         if baked_loras:
-            self._bake_video_loras(pipe, baked_loras, lora_specs, fam = fam, target = target)
+            self._bake_video_loras(
+                pipe, baked_loras, lora_specs, fam = fam, target = target, packed = kind == "gguf"
+            )
 
         # Dual-DiT MoE: sites cover BOTH experts (``views`` = pipe, _SecondDiTView(pipe)); single: (pipe,).
         views = _views_for(pipe, fam)
@@ -16769,9 +16786,11 @@ class VideoBackend:
         fam: Any,
         target: Any = None,
         component: str = "transformer",
+        packed: bool = False,
     ) -> int:
         """Merge the resolved adapters into the dense denoiser in place and record them on ``pipe``. A two-expert
-        pair's second file (``path_2``) merges into ``transformer_2``, the low-noise expert."""
+        pair's second file (``path_2``) merges into ``transformer_2``, the low-noise expert. ``packed``: a GGUF
+        denoiser keeps them beside its weights instead."""
         name = getattr(fam, "label", None) or getattr(fam, "name", "video")
         device = (
             getattr(target, "torch_device", None)
@@ -16805,6 +16824,7 @@ class VideoBackend:
                 family = getattr(fam, "name", None),
                 connectors = connectors if attr == component else None,
                 connectors_label = f"{name} text connectors",
+                packed = packed,
             )
             for attr, label, files in targets
         )
@@ -16818,9 +16838,10 @@ class VideoBackend:
         if sampler:
             apply_scheduler_overrides(pipe, sampler, logger)
         logger.info(
-            "video.lora_bake: %d adapter(s), %d layer(s) merged into the bf16 %s",
+            "video.lora_bake: %d adapter(s), %d layer(s) %s %s",
             len(baked),
             merged,
+            "beside the packed weights of the" if packed else "merged into the bf16",
             " + ".join(labels),
         )
         return merged

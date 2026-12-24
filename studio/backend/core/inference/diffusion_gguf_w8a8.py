@@ -240,6 +240,8 @@ def _packed(module: Any, types: Any) -> bool:
 def _mark_shared(attn: Any) -> None:
     """Q, K and V of one attention read one tensor: all but the last one called keep its INT8 rows for the next."""
     qkv = [getattr(attn, n, None) for n in ("to_q", "to_k", "to_v")]
+    # A LoRA hands its input to the packed layer first, so the three still read one tensor.
+    qkv = [getattr(m, "base_layer", m) for m in qkv]
     if not all(getattr(m, _MARK, 0) for m in qkv):
         return
     # the perturbed-attention processors call V first, K last
