@@ -208,6 +208,7 @@ def _merge_int8(base, delta_rows, key):
     merged = merge_bnb_8bit(weight.data, scale, delta_rows, key)
     if merged is None:
         return None
+    merged, scale = merged
     # As a new Int8Params: the next forward takes both from the weight.
     state.reset_grads()
     weight.CB, weight.SCB = merged, scale

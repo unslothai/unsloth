@@ -139,9 +139,25 @@ def test_int8_rows_keep_a_small_lora():
     codes, scale = codes.to(torch.int8), torch.linspace(0.05, 0.2, 64)
     base = codes.float() * scale[:, None] / 127
     delta = _update(64, 1024, 0.002 * base.norm())
-    merged = lora_rounding.merge_bnb_8bit(codes, scale, lambda start, stop: delta[start:stop], "a")
-    assert merged.dtype == torch.int8
+    merged, same = lora_rounding.merge_bnb_8bit(
+        codes, scale, lambda start, stop: delta[start:stop], "a"
+    )
+    assert merged.dtype == torch.int8 and torch.equal(same, scale)
     assert 0.9 < _share(merged.float() * scale[:, None] / 127, base, delta) < 1.1
+
+
+def test_a_zero_int8_row_takes_the_lora():
+    codes = torch.randint(-127, 128, (64, 1024), generator = torch.Generator().manual_seed(5))
+    codes, scale = codes.to(torch.int8), torch.full((64,), 0.1)
+    codes[3], scale[3] = 0, 0
+    base = codes.float() * scale[:, None] / 127
+    delta = _update(64, 1024, 0.002 * base.norm())
+    merged, new = lora_rounding.merge_bnb_8bit(
+        codes, scale, lambda start, stop: delta[start:stop], "a"
+    )
+    got = merged.float() * new[:, None] / 127
+    assert 0.98 < _share(got[3], base[3], delta[3]) < 1.02
+    assert scale[3] == 0 and torch.equal(new[4:], scale[4:])
 
 
 class _Tiny(nn.Module):

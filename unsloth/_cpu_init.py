@@ -393,7 +393,11 @@ def _cpu_stream_merged_gguf(model, save_directory, tokenizer, quantization_metho
     merge = _import_without_triton("models.gguf_stream_merge")
     try:
         plan, reason = merge.plan_stream_merge(
-            model, tokenizer, quantization_method, imatrix_file = options.get("imatrix_file")
+            model,
+            tokenizer,
+            quantization_method,
+            imatrix_file = options.get("imatrix_file"),
+            first_conversion = options.get("first_conversion"),
         )
     except merge.StreamMergeFallback as error:
         plan, reason = None, str(error)

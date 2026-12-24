@@ -217,10 +217,11 @@ def _round_steps(codes, step, change, chance):
 
 @torch.no_grad()
 def merge_bnb_8bit(weight, scb, delta_rows, key):
-    """int8 codes of a bitsandbytes 8-bit weight (row maximum `scb` at 127) plus a LoRA, on the row scales it has. None for
-    a LoRA that survives round to nearest: new scales then hold it best."""
+    """(int8 codes, scb) of a bitsandbytes 8-bit weight (row maximum `scb` at 127) plus a LoRA, on the row scales it has; a
+    row of zeros gets one. None for a LoRA that survives round to nearest: new scales then hold it best."""
     rows, cols = weight.shape
     out = torch.empty_like(weight)
+    scb = scb.clone()
     scale = scb.to(weight.device).reshape(-1, 1).float() / 127
     step = max(1, _CHUNK_ELEMENTS // cols)
     for start in range(0, rows, step):
@@ -228,10 +229,14 @@ def merge_bnb_8bit(weight, scb, delta_rows, key):
         delta = delta_rows(part.start, part.stop)
         if start == 0 and _nearest_keeps(scale[part].expand_as(delta), delta):
             return None
+        largest = delta.abs().amax(dim = 1, keepdim = True) / 127
+        scale[part] = torch.where(scale[part] == 0, largest, scale[part])
         chance = _chance(key, part.start, *delta.shape, weight.device)
         codes = weight[part]
         out[part] = _round_steps(codes, scale[part], delta, chance).clamp_(-127, 127).to(torch.int8)
-    return out
+    empty = scb == 0
+    scb[empty] = (scale.reshape(scb.shape).to(scb) * 127)[empty]
+    return out, scb
 
 
 # GGUF code fields: (block, bytes) uint8 -> (block, codes) int16 and back. Only the codes change, never the scales.
