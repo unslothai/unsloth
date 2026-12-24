@@ -67,7 +67,7 @@ def rdna_h3_image_stream_enabled() -> bool:
 
 
 def h3_image_rdna_archs() -> frozenset:
-    """The gfx archs whose cards may read the hosted H3-Image DiT on the RDNA kernels (H3 video: ``video_minimax_h3_rdna.h3_video_rdna_archs``)."""
+    """The gfx archs whose cards may read the hosted H3-Image DiT on the RDNA kernels."""
     from .diffusion_rocm_hosted_int8 import ROCM_IMAGE_HOSTED_INT8_ARCHS
 
     if (os.environ.get(H3_IMAGE_RDNA_GFX1201_ENV) or "").strip().lower() in _OFF:

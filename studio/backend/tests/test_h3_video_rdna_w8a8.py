@@ -677,16 +677,11 @@ def test_the_h3_loader_reads_natively_for_autos_rdna_pick():
     assert "_h3_video_rdna_auto_reason(fam, umem_target, dtype) is not None" in text
 
 
-# -- gfx1201 (R9700 32 GB): the same route as gfx1151; off it Linux Auto runs torchao's per-Linear torch._int_mm and
-# Windows (torchao stub) loads the 66.3 GB bf16 denoiser --
-
-
 def test_gfx1201_reads_the_hosted_denoiser_on_the_rdna_kernels(monkeypatch):
     calls: list = []
     _fake_rocm(monkeypatch, arch = "gfx1201", calls = calls)
     assert R.rdna_h3_video_w8a8_reason(H3, _target(1), "int8") == R.RDNA_H3_VIDEO_W8A8_REASON
     assert [str(c) for c in calls] == ["cuda:1"]  # the kernels' parity probe still gates the load
-    # what the H3 loader asks (video.py rdna_reason): Auto's pick reads natively, never the torchao build
     assert (
         V._h3_video_rdna_auto_reason(H3, _target(), torch.bfloat16) == R.RDNA_H3_VIDEO_AUTO_REASON
     )
@@ -694,7 +689,7 @@ def test_gfx1201_reads_the_hosted_denoiser_on_the_rdna_kernels(monkeypatch):
         V._h3_video_rdna_int8_reason(H3, _target(), "int8", probe = True)
         == R.RDNA_H3_VIDEO_W8A8_REASON
     )
-    # Windows: no torchao reader, yet Auto still takes the hosted int8 denoiser; explicit int8 passes preflight
+    # Windows: no torchao reader
     assert _auto(monkeypatch, torchao_ok = False) == "int8"
     _preflight(_target())
 

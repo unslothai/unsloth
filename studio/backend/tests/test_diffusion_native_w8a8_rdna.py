@@ -360,7 +360,6 @@ def test_gemm_tiles_gfx1201_are_the_measured_ones(shipped_gemm_tiles):
 
 
 def test_long_calls_on_gfx1201_take_the_128_row_tile(shipped_gemm_tiles):
-    # R9700 at MiniMax-H3 video's 15431 rows; the wide-K tile of the shorter calls stays theirs.
     for k in (5376, 7168, 14336):
         assert rdna._mm_cfg(15431, k, "gfx1201") == (128, 128, 128, 8, 4, 1)
         assert rdna._mm_cfg(4301, k, "gfx1201") == (64, 128, 128, 8, 4, 1)

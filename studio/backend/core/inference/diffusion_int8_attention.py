@@ -173,8 +173,7 @@ ROCM_KERNEL_CONFIGS: dict = {
 # gfx1200 / gfx1100: gfx1201's config won or was within 3% of a 49-config sweep (Qwen-Image-2.1 1024^2, Triton 3.6).
 ROCM_KERNEL_CONFIGS["gfx1200"] = ROCM_KERNEL_CONFIGS["gfx1201"]
 ROCM_KERNEL_CONFIGS["gfx1100"] = ROCM_KERNEL_CONFIGS["gfx1201"]
-# R9700, MiniMax-H3 video (15431 rows, 56 heads): 128-row tiles + block V^T 54.5 ms per call vs 58.6, same bytes. Only
-# measured there, so gfx1200 / gfx1100 keep the short config at every length.
+# R9700, 15431 rows, 56 heads: 128-row tiles + block V^T 54.5 ms per call vs 58.6, same bytes (gfx1201 only measured).
 ROCM_KERNEL_CONFIGS["gfx1201"] = {
     128: {
         **ROCM_KERNEL_CONFIGS["gfx1201"][128],

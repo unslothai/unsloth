@@ -759,9 +759,8 @@ def install_gfx1151_video_auto(
             if not _GFX1151_VIDEO_RACES[key]:
                 return 0
 
-        # The speed and accuracy checks cover only the attention kernel: stock normalization, RoPE and, on exact steps,
-        # the original dispatch. On RDNA4 Q, K and V share one rotation + rounding (the same bytes) where all three run
-        # on the RDNA kernels.
+        # The checks cover only the attention kernel: stock normalization, RoPE and, on exact steps, original dispatch.
+        # RDNA4's shared Q / K / V rotation + rounding gives the same bytes.
         saved = {m: m.processor for m in modules}
         shared = (
             rdna4
