@@ -1171,7 +1171,7 @@ def names_side_branch(pipe: Any, loras: Any) -> bool:
 
 
 def strength_change_files(
-    pipe: Any, request: tuple, loras: Any, baked: tuple
+    pipe: Any, request: Optional[tuple], loras: Any, baked: tuple
 ) -> Optional[list[tuple[str, float]]]:
     """``[(path, new strength), ...]`` when a load asks for the resident side-branch build with nothing but other
     strengths, else None. ``baked``: the adapters above 0 as this load resolved them."""
@@ -1229,7 +1229,8 @@ def rescale_side_branch_(
         prefetcher.drop_carried()
     held = [getattr(group, "cpu_param_dict", None) or {} for group in groups]
     swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
-    with torch.inference_mode(False), torch.no_grad():
+    # Inference mode: a host copy rebuilt during a render is an inference tensor, read-only outside it.
+    with torch.inference_mode():
         if torch.cuda.is_available():
             torch.cuda.synchronize()
         for weight, b in writes:

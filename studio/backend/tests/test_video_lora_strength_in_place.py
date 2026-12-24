@@ -118,6 +118,19 @@ def test_the_ram_copy_of_a_streamed_block_changes_too(files, monkeypatch):
     assert all(torch.equal(a, b) for a, b in zip((q, k, v), want))
 
 
+def test_a_ram_copy_made_during_a_render_changes_too(files, monkeypatch):
+    from core.inference import diffusion_memory
+
+    net = _fresh([(files[0], 1.0)])
+    with torch.inference_mode():
+        copies = {p: p.data.clone() for p in _b(net)}
+    group = types.SimpleNamespace(cpu_param_dict = copies)
+    monkeypatch.setattr(diffusion_memory, "_offload_groups", lambda module: [group])
+    video_lora.rescale_side_branch_(net, [(files[0], 0.4)], family = H3)
+    want = _b(_fresh([(files[0], 0.4)]))
+    assert all(torch.equal(copies[p], w) and torch.equal(p, w) for p, w in zip(_b(net), want))
+
+
 def test_strength_0_is_the_model_without_the_lora_and_comes_back(files):
     start = [(files[0], 0.6), (files[1], 1.0)]
     net = _fresh(start)
@@ -163,6 +176,33 @@ def test_only_a_strength_counts_as_a_strength_change(files, monkeypatch):
     assert video_lora.strength_change_files(merged, REQUEST, specs, baked) is None
 
 
+class _Fam:
+    name = H3
+    label = "MiniMax-H3"
+    modular_workflow = True
+
+
+@pytest.fixture
+def ask(monkeypatch, files):
+    """``backend._change_lora_strength`` for a load of ``[(file, strength), ...]``."""
+    paths = {f"id{i}": path for i, path in enumerate(files)}
+    monkeypatch.setattr(
+        video_lora,
+        "resolve",
+        lambda specs, **_k: tuple((f"l{i[2:]}", paths[i], w, None) for i, w in specs),
+    )
+
+    def change(
+        backend,
+        new,
+        token = None,
+    ):
+        asked = {"loras": _asked(new)[0], "_lora_request": REQUEST}
+        return backend._change_lora_strength(_Fam, asked, token)
+
+    return change
+
+
 def _backend(pipe):
     backend = vid.VideoBackend()
     backend._state = types.SimpleNamespace(
@@ -171,7 +211,7 @@ def _backend(pipe):
     return backend
 
 
-def test_the_backend_changes_it_after_the_running_clip(files):
+def test_the_backend_changes_it_after_the_running_clip(files, ask):
     held = [(files[0], 1.0)]
     pipe = _pipe(_fresh(held), held)
     backend = _backend(pipe)
@@ -181,9 +221,7 @@ def test_the_backend_changes_it_after_the_running_clip(files):
     done = []
     before = [p.clone() for p in _b(pipe.transformer)]
     with backend._generate_lock:
-        worker = threading.Thread(
-            target = lambda: done.append(backend._change_lora_strength(REQUEST, *_asked(new), None))
-        )
+        worker = threading.Thread(target = lambda: done.append(ask(backend, new)))
         worker.start()
         assert cancel.wait(10)
         # The clip still on the card keeps its strength.
@@ -196,7 +234,7 @@ def test_the_backend_changes_it_after_the_running_clip(files):
     assert video_lora.baked_lora_specs(pipe) == [{"id": "id0", "weight": 0.3}]
 
 
-def test_the_status_keeps_a_lora_at_0(files):
+def test_the_status_keeps_a_lora_at_0(files, ask):
     held = [(files[0], 1.0)]
     pipe = _pipe(_fresh(held), held)
     backend = _backend(pipe)
@@ -205,18 +243,18 @@ def test_the_status_keeps_a_lora_at_0(files):
     assert not backend._keeps_loras([{"id": "other", "weight": 0}])
     assert not backend._keeps_loras([])
     assert not vid.VideoBackend()._keeps_loras([{"id": "id0", "weight": 0}])
-    assert backend._change_lora_strength(REQUEST, *_asked([(files[0], 0.0)]), None)
+    assert ask(backend, [(files[0], 0.0)])
     assert video_lora.baked_lora_specs(pipe) == [{"id": "id0", "weight": 0.0}]
     assert video_lora.lora_fuse_status(pipe) == video_lora.LORA_FUSE_SIDE_BRANCH
     # A clip made now had no LoRA, and the cache writers still see an adapted denoiser.
     assert video_lora.baked_lora_names(pipe) == []
     assert getattr(pipe.transformer, video_lora.LORAS_BAKED_ATTR) is True
-    assert backend._change_lora_strength(REQUEST, *_asked(held), None)
+    assert ask(backend, held)
     assert video_lora.baked_lora_names(pipe) == ["l0"]
     assert all(torch.equal(a, b) for a, b in zip(_b(pipe.transformer), _b(_fresh(held))))
 
 
-def test_a_failed_change_loads_the_model(files, monkeypatch):
+def test_a_failed_change_loads_the_model(files, ask, monkeypatch):
     held = [(files[0], 1.0)]
     pipe = _pipe(_fresh(held), held)
     backend = _backend(pipe)
@@ -225,61 +263,74 @@ def test_a_failed_change_loads_the_model(files, monkeypatch):
         raise RuntimeError("no")
 
     monkeypatch.setattr(video_lora, "rescale_side_branch_", boom)
-    assert not backend._change_lora_strength(REQUEST, *_asked([(files[0], 0.3)]), None)
+    assert not ask(backend, [(files[0], 0.3)])
     assert backend._teardown_waiters == 0
     assert video_lora.baked_lora_specs(pipe) == [{"id": "id0", "weight": 1.0}]
 
 
-def test_a_superseded_load_changes_nothing(files):
+def test_a_superseded_load_changes_nothing(files, ask):
     held = [(files[0], 1.0)]
     backend = _backend(_pipe(_fresh(held), held))
     with pytest.raises(RuntimeError, match = "superseded"):
-        backend._change_lora_strength(REQUEST, *_asked([(files[0], 0.3)]), backend._load_token + 1)
+        ask(backend, [(files[0], 0.3)], backend._load_token + 1)
     assert backend._teardown_waiters == 0
 
 
-def test_the_load_route_ends_there(files, monkeypatch):
-    """``load_pipeline`` itself, with the resident build it asks for again."""
-    asked = []
+def test_a_load_from_the_start(files, ask, monkeypatch):
+    """``begin_load`` and its worker, with the resident build they ask for again."""
     backend = vid.VideoBackend()
-    monkeypatch.setattr(vid, "refuse_without_guardrail_access", lambda *a, **k: None)
+    planned = []
+    asked = {}
+
+    def plan(self, *_a, **_k):
+        planned.append(True)
+        raise RuntimeError("a full load")
+
+    cards = iter(range(99))
+    run = backend._run_load
+
+    def worker(**kwargs):
+        asked.update(kwargs)
+        run(**kwargs)
+
     # Refuses this model on a Mac.
     monkeypatch.setattr(
         backend, "validate_load_request", lambda *a, **k: vid.detect_video_family(H3)
     )
+    monkeypatch.setattr(vid, "refuse_without_guardrail_access", lambda *a, **k: None)
+    monkeypatch.setattr(vid, "assert_video_precision_available", lambda *a, **k: None)
+    monkeypatch.setattr(vid, "_assert_pick_is_not_speech", lambda *a, **k: None)
+    # The automatic card moves with the free memory, and a LoRA on the modulation pins an unset precision.
+    monkeypatch.setattr(vid, "auto_cuda_ordinal_for_load", lambda: next(cards))
+    monkeypatch.setattr(video_lora, "planned_side_branch_quant", lambda *a, **k: "none")
+    monkeypatch.setattr(vid.VideoBackend, "_te_prequant_sources", plan)
+    monkeypatch.setattr(backend, "_run_load", worker)
     monkeypatch.setattr(
-        video_lora, "resolve", lambda specs, **_k: _asked([(files[0], specs[0][1])])[1]
+        vid,
+        "account_thread",
+        lambda target, kwargs, daemon: types.SimpleNamespace(start = lambda: target(**kwargs)),
     )
-    monkeypatch.setattr(video_lora, "side_branch_transformer_quant", lambda _f, quant, _b: quant)
-    monkeypatch.setattr(backend, "status", lambda: {"loaded": True})
+    monkeypatch.setattr(backend, "status", lambda: {})
 
-    def load(weight, **more):
-        return backend.load_pipeline(
-            "MiniMaxAI/MiniMax-H3",
-            model_kind = "pipeline",
-            loras = [{"id": "id0", "weight": weight}],
-            **more,
-        )
-
-    def first(request, loras, baked, token):
-        asked.append(request)
-        return True
-
-    with monkeypatch.context() as m:
-        m.setattr(backend, "_change_lora_strength", first)
-        assert load(1.0) == {"loaded": True}
-        load(1.0, memory_mode = "low_vram")
-    assert asked[0] != asked[1]
+    def in_place(new, **more):
+        planned.clear()
+        backend._loading = None
+        loras = [{"id": i, "weight": w} for i, w in _asked(new)[0]]
+        backend.begin_load("MiniMaxAI/MiniMax-H3", model_kind = "pipeline", loras = loras, **more)
+        assert (backend._loading is None) != bool(planned)
+        return not planned
 
     held = [(files[0], 1.0)]
-    pipe = _pipe(_fresh(held), held, request = asked[0])
+    assert not in_place(held)
+    pipe = _pipe(_fresh(held), held, request = asked["_lora_request"])
     backend._state = _backend(pipe)._state
-    assert load(0.3) == {"loaded": True}
-    # Nothing above 0, then back.
-    assert load(0.0) == {"loaded": True}
-    assert not _b(pipe.transformer)[0].any()
-    assert load(0.3) == {"loaded": True}
-    assert backend._state.pipe is pipe
-    assert all(
-        torch.equal(a, b) for a, b in zip(_b(pipe.transformer), _b(_fresh([(files[0], 0.3)])))
-    )
+    for strength in (0.3, 0.0, 0.7):
+        assert in_place([(files[0], strength)])
+        got = _b(pipe.transformer)
+        if strength:
+            assert all(torch.equal(a, b) for a, b in zip(got, _b(_fresh([(files[0], strength)]))))
+        else:
+            assert not any(b.any() for b in got)
+    assert not in_place([(files[0], 0.2)], memory_mode = "low_vram")
+    assert not in_place([(files[0], 0.7)])
+    assert video_lora.baked_lora_specs(pipe) == [{"id": "id0", "weight": 0.7}]

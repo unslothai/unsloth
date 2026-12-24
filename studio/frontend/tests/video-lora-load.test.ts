@@ -109,6 +109,10 @@ test("only another strength of an unmerged LoRA is applied without a reload", ()
   assert.deepEqual(heldVideoLoraSpecs(off), pick(0, 0));
   assert.deepEqual(bakedVideoLoraSpecs(off), []);
   assert.equal(videoLoraReloadNeeded(pick(0, 0), off), false);
+  // Removing one at 0 is a reload, and offered as one.
+  assert.equal(videoLoraReloadNeeded([{ id: "a", weight: 0 }], off), true);
+  assert.equal(videoLoraReloadNeeded([], off), true);
+  assert.equal(videoLoraStrengthOnly([], off), false);
   assert.equal(videoLoraStrengthOnly(held, off), true);
   assert.equal(videoLoraStrengthOnly([{ id: "a", weight: 0.7 }], side), false);
   assert.equal(videoLoraStrengthOnly(pick(0.7), status({ baked_lora_specs: held, lora_fuse: "baked" })), false);

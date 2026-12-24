@@ -9521,6 +9521,13 @@ class VideoBackend:
                 asset_repos = claimed_assets,
             )
 
+        # As asked: the automatic card and precision can settle differently next to the resident model.
+        lora_request = (
+            (repo_id, resolve_video_model_kind(gguf_filename, model_kind), family_override),
+            (h3_task, tuple(gpu_ids or ()), memory_mode, speed_mode, bool(allow_oversized_load)),
+            (transformer_quant, text_encoder_quant, attention_backend, int8_policy),
+            (transformer_cache, transformer_cache_threshold),
+        )
         account_thread(
             target = carry_load_budget(hub_replay.carry(self._run_load)),
             kwargs = dict(
@@ -9548,7 +9555,11 @@ class VideoBackend:
                 _gpu_ordinals = gpu_ordinals,
                 _nvfp4_route = nvfp4_route,
                 # Only when sent, so a plain load runs exactly as before.
-                **({"loras": loras} if self._keeps_loras(loras) else {}),
+                **(
+                    {"loras": loras, "_lora_request": lora_request}
+                    if self._keeps_loras(loras)
+                    else {}
+                ),
             ),
             daemon = True,
         ).start()
@@ -9654,6 +9665,12 @@ class VideoBackend:
                 allow_network = not local_files_only,
             )
             kind = resolve_video_model_kind(kwargs.get("gguf_filename"), kwargs.get("model_kind"))
+            # Before the plan below settles, or downloads, anything for a new build.
+            if self._change_lora_strength(fam, kwargs, token, cancel_event):
+                with self._lock:
+                    if self._load_token == token:
+                        self._loading = None
+                return
             baking_loras = video_lora.has_active(kwargs.get("loras"))
             if baking_loras:
                 lora_refusal = video_lora.load_refusal(
@@ -9675,8 +9692,9 @@ class VideoBackend:
                     local_files_only = local_files_only,
                     cancel_event = cancel_event,
                 )
-            elif not self._keeps_loras(kwargs.get("loras")):
+            else:
                 kwargs.pop("loras", None)
+                kwargs.pop("_lora_request", None)
             ltx25_dev = _ltx25_dev_load(
                 fam,
                 kind,
@@ -13753,6 +13771,7 @@ class VideoBackend:
         # auto runs this load as an int8 one: the status says so
         _int8_auto: bool = False,
         loras: Any = None,
+        _lora_request: tuple = (),
     ) -> dict[str, Any]:
         from .diffusion_int8_attention import Int8Policy, normalize_int8_attention, resolve_policy
 
@@ -13777,11 +13796,6 @@ class VideoBackend:
         diffusion_memory.wsl2_pins_for(video = True)
         lora_specs = video_lora.active_specs(loras)
         baked_loras: tuple = ()
-        lora_request = (
-            (repo_id, gguf_filename, base_repo, family_override, kind, h3_task, gpu_ordinal),
-            (transformer_quant, text_encoder_quant, memory_mode, speed_mode, allow_oversized_load),
-            (attention_backend, int8_policy, transformer_cache, transformer_cache_threshold),
-        )
         if lora_specs:
             lora_refusal = video_lora.load_refusal(fam, kind, transformer_quant, lora_specs)
             if lora_refusal:
@@ -13852,8 +13866,6 @@ class VideoBackend:
         # tables key on; a predownload's exact-name choice wins so assembly reads what it staged.
         fetch_base = _base_fetch_repo or _video_fetch_repo(base, hf_token) or base
 
-        if self._change_lora_strength(lora_request, loras, baked_loras, _load_token):
-            return self.status()
         with self._lock:
             if _load_token is not None and _load_token != self._load_token:
                 raise RuntimeError("Video load was cancelled or superseded.")
@@ -14029,7 +14041,7 @@ class VideoBackend:
                 transformer_cache = transformer_cache,
                 baked_loras = baked_loras,
                 lora_specs = lora_specs,
-                lora_request = lora_request,
+                lora_request = _lora_request,
             )
 
         transformer_quant_requested = None if _int8_auto else transformer_quant
@@ -16931,12 +16943,29 @@ class VideoBackend:
         )
 
     def _change_lora_strength(
-        self, request: tuple, loras: Any, baked: tuple, token: Optional[int]
+        self,
+        fam: Any,
+        asked: dict,
+        token: Optional[int],
+        cancel_event: Any = None,
     ) -> bool:
         """Apply a load that differs from the resident MiniMax-H3 build only in its LoRA strengths without loading
         anything. False: load as usual."""
         state = self._state
-        files = state and video_lora.strength_change_files(state.pipe, request, loras, baked)
+        loras = asked.get("loras")
+        if state is None or not video_lora.names_side_branch(state.pipe, loras):
+            return False
+        specs = video_lora.active_specs(loras)
+        baked = specs and video_lora.resolve(
+            specs,
+            family = getattr(fam, "name", None),
+            hf_token = asked.get("hf_token"),
+            cancel_event = cancel_event,
+            local_files_only = bool(asked.get("local_files_only")),
+        )
+        files = video_lora.strength_change_files(
+            state.pipe, asked.get("_lora_request"), loras, baked
+        )
         if not files:
             return False
         with self._lock:

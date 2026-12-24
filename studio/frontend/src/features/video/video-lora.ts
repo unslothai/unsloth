@@ -52,6 +52,9 @@ export function videoLoraReloadNeeded(
   status: VideoStatus | null | undefined,
 ): boolean {
   if (!status?.loaded) return false;
+  // A held LoRA still slows the model at 0, so taking it out of the picker is a reload.
+  const picked = new Set((videoLoraSpecs(selection, true) ?? []).map((s) => s.id));
+  if (heldVideoLoraSpecs(status).some((s) => !picked.has(s.id))) return true;
   return specKey(videoLoraSpecs(selection)) !== specKey(bakedVideoLoraSpecs(status));
 }
 
