@@ -412,6 +412,9 @@ test("a Claude link never lands inside a table bar, code or another link", () =>
   assert.equal(cite("```bash\nnpm i\n```\n\nDone.", "npm i\n```"), `\`\`\`bash\nnpm i\n\`\`\`\n\n${link}\n\nDone.`);
   assert.equal(cite("Run `npm i` now.", "Run `npm"), `Run \`npm i\` ${link} now.`);
   assert.equal(cite("See [the docs](https://b.example) first.", "the docs"), `See [the docs](https://b.example) ${link} first.`);
+  assert.equal(cite("See [Lisp](https://b.example/Lisp_(language)) first.", "Lisp"), `See [Lisp](https://b.example/Lisp_(language)) ${link} first.`);
+  assert.equal(cite("Run ``a `b` c`` now.", "``a `b`"), `Run \`\`a \`b\` c\`\` ${link} now.`);
+  assert.equal(cite("~~~py\nprint(1)\n~~~\n\nDone.", "print(1)"), `~~~py\nprint(1)\n~~~\n\n${link}\n\nDone.`);
 });
 
 test("Claude web results keep their title and address in the form the search card reads", () => {

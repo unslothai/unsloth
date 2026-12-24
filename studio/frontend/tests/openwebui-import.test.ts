@@ -1196,9 +1196,9 @@ test("the numbers in a web answer link to the sources Open WebUI shows for them"
     { source: { id: "file-1", name: "notes.pdf" }, document: ["x"], metadata: [{ source: "notes.pdf" }] },
     { source: { name: "Tool page", url: "https://c.example/4" }, document: ["x"], metadata: [{ source: "Tool page" }] },
   ];
-  const content = "Corner [1][2], see [1, 3] and [4#2]. `row[1]` stays, so do [7] and [1](https://own.example).\n\n```\nrow[2]\n```";
+  const content = "Corner [1][2], see [1, 3] and [4#2]. `row[1]` and ``row[1]`` stay, so do [7] and [1](https://own.example).\n\n```\nrow[2]\n```";
   const linked =
-    "Corner [[1]](<https://a.example/1>)[[2]](<https://b.example/2>), see [[1]](<https://a.example/1>)[3] and [[4]](<https://c.example/4>). `row[1]` stays, so do [7] and [1](https://own.example).\n\n```\nrow[2]\n```";
+    "Corner [[1]](<https://a.example/1>)[[2]](<https://b.example/2>), see [[1]](<https://a.example/1>)[3] and [[4]](<https://c.example/4>). `row[1]` and ``row[1]`` stay, so do [7] and [1](https://own.example).\n\n```\nrow[2]\n```";
   assert.deepEqual(answerWith({ content, sources }), [{ type: "text", text: linked }]);
   assert.deepEqual(answerWith({ content, citations: sources }), [{ type: "text", text: linked }]);
   assert.deepEqual(

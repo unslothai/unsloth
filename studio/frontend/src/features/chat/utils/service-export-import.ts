@@ -265,7 +265,7 @@ function toolResultText(content: unknown): string {
 
 // Code, formulas and links, which a link inside would break.
 const UNLINKABLE =
-  /```[\s\S]*?(?:```|$)|\$\$[\s\S]*?(?:\$\$|$)|`[^`\n]+`|\[[^\]\n]*\]\([^)\n]*\)/g;
+  /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|\$\$[\s\S]*?(?:\$\$|$)|(`+)(?!`)[^\n]*?[^`\n]\1(?!`)|\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/g;
 
 function withCitedLinks(text: string, citations: unknown): string {
   // Claude counts an emoji as one character.
@@ -286,7 +286,7 @@ function withCitedLinks(text: string, citations: unknown): string {
   for (const [at, cited] of [...links].sort(([a], [b]) => b - a)) {
     const before = linked.slice(0, at);
     // Text on a closing fence's line would keep the block open.
-    const gap = /(?:```|\$\$)$/.test(before) ? "\n\n" : " ";
+    const gap = /(?:```|~~~|\$\$)$/.test(before) ? "\n\n" : " ";
     linked = `${before}${gap}(${[...cited].join(", ")})${linked.slice(at)}`;
   }
   return linked;

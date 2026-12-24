@@ -430,7 +430,7 @@ function arrayContentToParts(raw: unknown[]): unknown[] {
 
 // Code comes back whole: [1] in it is an index, not a source.
 const SOURCE_MARKS = new RegExp(
-  `(${FENCED_CODE.source}|\`[^\`\\n]*\`)|\\[(\\d+(?:#[^,\\]\\s]+)?(?:,\\s*\\d+(?:#[^,\\]\\s]+)?)*)\\](?![(\\]])`,
+  `(${FENCED_CODE.source}|(?<ticks>\`+)(?!\`)[^\\n]*?[^\`\\n]\\k<ticks>(?!\`))|\\[(\\d+(?:#[^,\\]\\s]+)?(?:,\\s*\\d+(?:#[^,\\]\\s]+)?)*)\\](?![(\\]])`,
   "g",
 );
 
@@ -465,7 +465,7 @@ function linkSources(parts: unknown[], sources: unknown): void {
   for (const part of texts) {
     part.text = (part.text as string).replace(
       SOURCE_MARKS,
-      (whole, code: string | undefined, marks: string) => {
+      (whole, code: string | undefined, _ticks: string | undefined, marks: string) => {
         const cited = code ? [] : marks.split(/,\s*/).map((mark) => Number.parseInt(mark, 10));
         if (!cited.some((number) => urls.has(number))) return whole;
         return cited
