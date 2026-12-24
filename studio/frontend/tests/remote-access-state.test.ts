@@ -10,6 +10,7 @@ import { readSrc } from "./helpers/kit.ts";
 import {
   type ApiRemoteAccessStatus,
   normalizeRemoteAccessStatus,
+  remoteAccessAction,
   remoteAccessAutoStartReadOnly,
   remoteAccessBlockMessage,
   remoteAccessErrorMessage,
@@ -378,6 +379,56 @@ test("the Remote section offers Restart and labels the URL it returns", () => {
   assert.match(
     readSrc("features/settings/api/remote-access.ts"),
     /requestRemoteAccess\("\/restart"/,
+  );
+});
+
+test("a failed launch tunnel offers Retry; a running one keeps a Stop only its owner can use", () => {
+  const failedLaunch = normalizeRemoteAccessStatus(
+    apiStatus({
+      state: "error",
+      error: "Cloudflare rate limited the request",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      managed_by: "launch",
+    }),
+  );
+  assert.equal(remoteAccessAction(failedLaunch), "retry");
+  assert.equal(failedLaunch.canStart, true);
+  for (const state of ["starting", "online"] as const) {
+    const running = normalizeRemoteAccessStatus(
+      apiStatus({
+        state,
+        // biome-ignore lint/style/useNamingConvention: API schema
+        managed_by: "launch",
+        // biome-ignore lint/style/useNamingConvention: API schema
+        can_start: false,
+        // biome-ignore lint/style/useNamingConvention: API schema
+        block_reason: "launch_managed",
+      }),
+    );
+    assert.equal(remoteAccessAction(running), "stop", state);
+    assert.equal(running.canStop, false, state);
+  }
+  const unstopped = normalizeRemoteAccessStatus(
+    apiStatus({
+      state: "error",
+      error: "cloudflared could not be stopped",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      managed_by: "settings",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      can_start: false,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      can_stop: true,
+    }),
+  );
+  assert.equal(remoteAccessAction(unstopped), "stop");
+  assert.equal(
+    remoteAccessAction(normalizeRemoteAccessStatus(apiStatus())),
+    "start",
+  );
+  assert.equal(remoteAccessAction(null), "start");
+  assert.match(
+    readSrc("features/settings/components/remote-access-section.tsx"),
+    /remoteAccessAction\(status\)/,
   );
 });
 

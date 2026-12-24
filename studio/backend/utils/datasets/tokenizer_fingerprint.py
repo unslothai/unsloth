@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hash tokenizers for datasets cache names without transformers 5's init-only ``_vocab`` / ``_merges``.
 
-Read only in ``__init__`` to build the hashed Rust ``_tokenizer``; only datasets' hashing Pickler is patched,
-the live tokenizer is never modified, and only transformers' own classes qualify (custom or remote-code
-subclasses may read ``_vocab`` while encoding).
-"""
+import sys
 
 _INIT_ONLY_STATE = ("_vocab", "_merges")
 _MARKER = "_unsloth_studio_tokenizer_fingerprint"
@@ -14,6 +10,10 @@ _MARKER = "_unsloth_studio_tokenizer_fingerprint"
 
 def _is_rust_tokenizer(value) -> bool:
     from tokenizers import Tokenizer
+
+    wrapper = getattr(sys.modules.get("unsloth.tokenizers_v1"), "TokenizersV1Backend", None)
+    if wrapper is not None and type(value) is wrapper:
+        value = value._unsloth_base
     return isinstance(value, Tokenizer)
 
 

@@ -80,6 +80,16 @@ def test_failed_slow_reload_still_repairs(tmp_path):
     assert tokenizer.sep_token is None
 
 
+def test_non_tokenizer_slow_reload_still_repairs(tmp_path):
+    # transformers 4.52 returns False instead of raising for a fast-only repo with use_fast = False.
+    path = _tiny_tokenizer(tmp_path, sep_token = "<sep>")
+    original = AutoTokenizer.from_pretrained(path)
+    stub = types.SimpleNamespace(from_pretrained = lambda *a, **k: False)
+    with patch.object(tu, "AutoTokenizer", stub):
+        tokenizer = tu.check_tokenizer(_model(len(VOCAB)), original, model_name = path)
+    assert _max_added_id(tokenizer) < len(VOCAB)
+
+
 def test_failed_slow_reload_still_raises_when_unrepairable(tmp_path):
     path = _tiny_tokenizer(tmp_path, additional_special_tokens = ["<x>"])
     original = AutoTokenizer.from_pretrained(path)

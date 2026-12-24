@@ -83,7 +83,7 @@ test("every load and status writer resolves rather than taking the raw default",
     "../src/features/chat/shared-composer.tsx",
   ]) {
     const source = readFileSync(new URL(path, import.meta.url), "utf8");
-    assert.match(source, /resolvePreserveThinkingOnLoad\(/, path);
+    assert.match(source, /resolvePreserveThinkingOnLoad\(|\.\.\.loadedModelState\(/, path);
     assert.doesNotMatch(source, /preserveThinkingDefaultFromLoad\(/, path);
   }
 });

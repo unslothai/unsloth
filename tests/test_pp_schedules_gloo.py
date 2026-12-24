@@ -87,11 +87,13 @@ def _case_multi(
     tie = None,
     bsz = 4,
     compile_layers = False,
+    float64 = False,
 ):
     from torch.distributed.device_mesh import init_device_mesh
 
     repo = ARCHS[arch]
-    ref = build(repo, layers = layers, tie = tie)
+    dtype = torch.float64 if float64 else torch.float32
+    ref = build(repo, layers = layers, tie = tie).to(dtype)
     ids, labels = batch(ref, bsz = bsz)
     if gc == "reentrant":
         _enable_reentrant_gc(ref)
@@ -100,7 +102,7 @@ def _case_multi(
     ref_res = _reference(ref, ids, labels, steps)
     if rank == 0:
         ref.save_pretrained(os.path.join(tmp, "ref"))
-    model = build(repo, layers = layers, tie = tie)
+    model = build(repo, layers = layers, tie = tie).to(dtype)
     if gc == "reentrant":
         _enable_reentrant_gc(model)
     elif gc == "non_reentrant":
@@ -503,9 +505,12 @@ def test_pp2_interleaved1f1b_other_archs_match_one_process(arch):
 
 def test_pp2_dualpipev_tied_embeddings_both_ends_on_rank0():
     # V placement puts the first and the last stage on rank 0: the tied embedding / lm_head stay there only.
+    # float64: on some CPUs float32 rounding moves Gemma 3's gradient norms past the limits.
     _skip_v("dualpipev")
     saved = {}
-    results = _spawn("multi", 2, keep = saved, arch = "gemma3", schedule = "dualpipev", tie = True)
+    results = _spawn(
+        "multi", 2, keep = saved, arch = "gemma3", schedule = "dualpipev", tie = True, float64 = True
+    )
     _check_multi(results, saved, 2, "dualpipev")
     assert results[0]["alive"] == {"embed": True, "head": True}
     assert results[1]["alive"] == {"embed": False, "head": False}

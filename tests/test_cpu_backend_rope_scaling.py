@@ -147,11 +147,12 @@ def test_gpu_loader_uses_the_shared_rope_helpers():
     assert set(_HELPERS) <= imported
     for call in (
         "_user_rope_scaling(model_config, rope_scaling)",
-        "_extended_rope_scaling(model_config, factor)",
+        "_extended_rope_scaling(model_config, factor, gguf_native_type)",
         "factor = max_seq_length / model_max_seq_length",
         "max_position_embeddings = max(max_seq_length, model_max_seq_length)",
     ):
-        assert call in source, call
+        # Whitespace-blind: the formatter wraps a call that grows past the line length.
+        assert "".join(call.split()) in "".join(source.split()), call
 
 
 def test_rope_module_is_loadable_by_file_without_torch():

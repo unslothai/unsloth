@@ -12,12 +12,14 @@ import { formatBytes } from "../lib/format";
 import { fingerprintToken } from "../lib/token-fingerprint";
 import { useHfTokenStore } from "../stores/hf-token-store";
 import { DotTag } from "./dot-tag";
-import { ModelRunActionButton } from "./download-card";
+import { ModelRunActionButton, useConfigureIntent } from "./download-card";
 import { MlxUpdateAction } from "./mlx-update-action";
 
 export function MlxPrecisionCard({
   repoId,
   onRun,
+  onConfigure,
+  configureIntent,
   runPending = false,
   cachePath,
   activeQuant = null,
@@ -25,6 +27,8 @@ export function MlxPrecisionCard({
 }: {
   repoId: string;
   onRun?: (selection: HubModelRunSelection) => void;
+  onConfigure?: (selection: HubModelRunSelection) => void;
+  configureIntent?: number;
   runPending?: boolean;
   /** The cached copy an update writes into. */
   cachePath?: string | null;
@@ -61,12 +65,24 @@ export function MlxPrecisionCard({
   }, [repoId, hfToken, version, scope]);
 
   const listing = fetched?.scope === scope ? fetched.listing : null;
-  if (!listing) return null;
   const pickedQuant =
-    picked?.scope === scope ? picked.quant : listing.default_variant;
-  const chosen =
-    listing.variants.find((v) => v.quant === pickedQuant) ??
-    listing.variants[0];
+    picked?.scope === scope ? picked.quant : listing?.default_variant;
+  const picks = listing?.variants;
+  const chosen = picks?.find((v) => v.quant === pickedQuant) ?? picks?.[0];
+  const selection: HubModelRunSelection | null = chosen
+    ? {
+        ggufVariant: chosen.quant,
+        ggufFilename: chosen.filename,
+        expectedBytes: chosen.size_bytes,
+        precisionFolder: true,
+        downloaded: chosen.downloaded === true,
+      }
+    : null;
+  useConfigureIntent(
+    configureIntent,
+    selection && onRun && onConfigure ? () => onConfigure(selection) : null,
+  );
+  if (!listing || !chosen || !selection) return null;
   // A listing read before the last download ended still calls the updated folder stale.
   const canUpdate =
     fetched?.version === version &&
@@ -127,15 +143,8 @@ export function MlxPrecisionCard({
             <ModelRunActionButton
               label={`Configure and run ${repoId} ${chosen.quant}`}
               loading={runPending}
-              onClick={() =>
-                onRun({
-                  ggufVariant: chosen.quant,
-                  ggufFilename: chosen.filename,
-                  expectedBytes: chosen.size_bytes,
-                  precisionFolder: true,
-                  downloaded: chosen.downloaded === true,
-                })
-              }
+              onClick={() => onRun(selection)}
+              onConfigure={onConfigure ? () => onConfigure(selection) : undefined}
             />
           )}
         </div>

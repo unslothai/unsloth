@@ -169,7 +169,8 @@ _UNREACHABLE_EXC_NAMES = frozenset(
         "NameResolutionError",
     }
 )
-_UNREACHABLE_PACKAGES = frozenset({"requests", "httpx", "urllib3"})
+# httpx2: huggingface_hub 2.x transport.
+_UNREACHABLE_PACKAGES = frozenset({"requests", "httpx", "httpx2", "urllib3"})
 
 
 # Matched by name, not imported: a version that moves one must not turn a denial into "could not ask".

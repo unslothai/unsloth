@@ -556,6 +556,53 @@ def test_trainer_precheck_refuses_a_prebuilt_muon_under_ep(clean_env, monkeypatc
     )
 
 
+@pytest.mark.parametrize("positional", [False, True, "varargs"])
+def test_ep_optimizer_class_overrides_optim(clean_env, positional):
+    from transformers.optimization import Adafactor
+    from unsloth.models import _utils
+
+    clean_env.setenv("UNSLOTH_EP_SIZE", "2")
+    clean_env.setenv("WORLD_SIZE", "2")
+    clean_env.setattr(caps, "_ep_stacks", lambda m, ep: True)
+    clean_env.setattr(caps, "_mode", lambda m: "lora")
+    clean_env.setattr(caps, "_expert_lora", lambda m: True)
+    model = _meta("qwen3_moe")
+
+    class Trainer:
+        def __init__(
+            self,
+            model = None,
+            args = None,
+            optimizer_cls_and_kwargs = None,
+        ):
+            pass
+
+    class Wrapped(Trainer):
+        def __init__(self, *args, **kwargs):  # no functools.wraps: the signature cannot be read
+            super().__init__(*args, **kwargs)
+
+    def check(cls, optim = "adamw_torch"):
+        args = types.SimpleNamespace(packing = False, optim = optim, optim_args = None)
+        override = (cls, {"lr": 0.01})
+        if positional == "varargs":
+            trainer, values = Wrapped, (model, args) + (None,) * 9 + (override,)
+            call = (values, {})
+        else:
+            trainer, values = (
+                Trainer,
+                dict(model = model, args = args, optimizer_cls_and_kwargs = override),
+            )
+            call = (tuple(values.values()), {}) if positional else ((), values)
+        _utils._parallel_capabilities_pre(trainer(), trainer.__init__, *call, model)
+
+    for cls in (Adafactor, getattr(torch.optim, "Muon", type("Muon", (), {}))):
+        with pytest.raises(NotImplementedError, match = r"^Unsloth: ep x optimizer: "):
+            check(cls)
+    check(torch.optim.AdamW, optim = "adafactor")
+    clean_env.setattr(caps, "_expert_lora", lambda m: False)
+    check(Adafactor)
+
+
 @pytest.mark.parametrize("name", ["AsyncGRPO", "AsyncDistillation"])
 def test_async_vllm_trainers_count_as_vllm_under_ep_and_tp(name):
     # TRL's async trainers always sync a vLLM server but have no use_vllm, so the vLLM rules missed them.

@@ -710,7 +710,7 @@ function formatText(text: string, rawCode: string | undefined): string {
     .join("");
 }
 
-function columnIndex(ref: string): number {
+export function columnIndex(ref: string): number {
   let index = 0;
   for (const char of ref) {
     const code = char.charCodeAt(0) & ~32;
@@ -726,6 +726,31 @@ export function columnName(index: number): string {
     name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
   }
   return name;
+}
+
+const MAX_CELLS_CHARS = 16_000;
+
+export function cellsText(sheet: Sheet, rows: [number, number] | null, columns: [string, string] | null): string {
+  const [from, to] = columns ? columns.map(columnIndex) : [0, Number.POSITIVE_INFINITY];
+  const lines: string[] = [];
+  for (let r = rows ? rows[0] - 1 : 0; r < Math.min(rows ? rows[1] : Number.POSITIVE_INFINITY, sheet.rows.length); r++) {
+    if (sheet.hidden?.rows.has(r)) continue;
+    const row = sheet.rows[r] ?? [];
+    const cells: string[] = [];
+    for (let c = from!; c <= Math.min(to!, row.length - 1); c++) {
+      if (!sheet.hidden?.columns.has(c)) cells.push((row[c]?.text ?? "").replace(/\s+/g, " ").trim());
+    }
+    lines.push(cells.join("\t").trimEnd());
+  }
+  while (lines.at(-1) === "") lines.pop();
+  let chars = 0;
+  const kept = lines.findIndex((line) => (chars += line.length + 1) > MAX_CELLS_CHARS);
+  const left = kept === -1 ? 0 : lines.length - Math.max(kept, 1);
+  const notes = [
+    ...(left > 0 ? [`[${left} more rows not included]`] : []),
+    ...(!rows && sheet.truncated ? ["[Only the start of this sheet was loaded]"] : []),
+  ];
+  return [...lines.slice(0, lines.length - left).map((line) => line.slice(0, MAX_CELLS_CHARS)), ...notes].join("\n");
 }
 
 interface CellStyle {
@@ -1247,6 +1272,24 @@ export function readDelimited(
   return { name, rows, widths: [], truncated };
 }
 
+const CSV_DELIMITERS = [",", ";", "\t", "|"];
+const CSV_SAMPLE_CHARS = 64 * 1024;
+
+export function withDelimiter(text: string): { delimiter: string; text: string } {
+  const declared = /^sep=([^\r\n])\r?\n/i.exec(text);
+  if (declared) return { delimiter: declared[1]!, text: text.slice(declared[0].length) };
+  const sample = text.slice(0, CSV_SAMPLE_CHARS);
+  let best = { delimiter: ",", rows: 0, columns: 1 };
+  for (const delimiter of CSV_DELIMITERS) {
+    const { rows } = readDelimited(sample, delimiter, "", { sheets: 1, rows: 20, columns: 200 });
+    const counts = new Map<number, number>();
+    for (const { length } of rows) if (length > 1) counts.set(length, (counts.get(length) ?? 0) + 1);
+    for (const [columns, count] of counts) {
+      if (count > best.rows || (count === best.rows && columns > best.columns)) best = { delimiter, rows: count, columns };
+    }
+  }
+  return { delimiter: best.delimiter, text };
+}
 
 export interface SlideBox {
   frame?: {

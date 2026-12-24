@@ -44,6 +44,7 @@ const NON_PERSISTED_STATE_KEYS: ReadonlySet<keyof TrainingConfigState> =
     "trainOnCompletionsDefaultPendingFor",
     "maxPositionEmbeddings",
     "trainingGguf",
+    "modelLoadRepos",
     "decisionCheckpoints",
     "decisionLayout",
     "s3Config",
@@ -340,7 +341,8 @@ function isLoraVariant(value: unknown): value is LoraVariant {
     value === "lora" ||
     value === "rslora" ||
     value === "loftq" ||
-    value === "dora"
+    value === "dora" ||
+    value === "pissa"
   );
 }
 

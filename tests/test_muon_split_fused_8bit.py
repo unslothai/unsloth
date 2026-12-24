@@ -24,8 +24,11 @@ def _load(name, filename):
 
 M = _load("unsloth.optimizers.muon_split8_under_test", "muon.py")
 import transformers
+from real_accelerator import has_real_cuda
 
 LR = 2e-3
+# On a GPU host the gated delta net binds fla's Triton kernels, which cannot read CPU tensors.
+DEVICE = torch.device("cuda" if has_real_cuda() else "cpu")
 
 
 def _phi3():
@@ -42,7 +45,7 @@ def _phi3():
         tie_word_embeddings = False,
         pad_token_id = 0,
     )
-    model = transformers.Phi3ForCausalLM(config).float()
+    model = transformers.Phi3ForCausalLM(config).float().to(DEVICE)
     weight = model.model.layers[0].mlp.gate_up_proj.weight
     return model, weight, [512, 512]
 
@@ -68,7 +71,7 @@ def _qwen3_5():
         linear_value_head_dim = 64,
         tie_word_embeddings = False,
     )
-    model = transformers.Qwen3_5ForCausalLM(config).float()
+    model = transformers.Qwen3_5ForCausalLM(config).float().to(DEVICE)
     (gdn,) = [m for m in model.modules() if type(m).__name__.endswith("GatedDeltaNet")]
     return model, gdn.in_proj_qkv.weight, [gdn.key_dim, gdn.key_dim, gdn.value_dim]
 
@@ -106,10 +109,27 @@ def _rel(a, b):
     return ((a - b).norm() / b.norm()).item()
 
 
+@pytest.fixture
+def _ieee_float32_matmul():
+    # TF32 misses the 1e-3 fp64 oracle bound; torch >= 2.9 rejects allow_tf32 with fp32_precision.
+    matmul = torch.backends.cuda.matmul
+    name, value = (
+        ("fp32_precision", "ieee") if hasattr(matmul, "fp32_precision") else ("allow_tf32", False)
+    )
+    previous = getattr(matmul, name)
+    setattr(matmul, name, value)
+    try:
+        yield
+    finally:
+        setattr(matmul, name, previous)
+
+
 @pytest.mark.parametrize("batched", [True, False])
 @pytest.mark.parametrize("split", [True, False])
 @pytest.mark.parametrize("arch", ["phi3", "qwen3_5"])
-def test_8bit_split_fused_matches_fp64_oracle(arch, split, batched, monkeypatch):
+def test_8bit_split_fused_matches_fp64_oracle(
+    arch, split, batched, monkeypatch, _ieee_float32_matmul
+):
     monkeypatch.setenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", "0")
     monkeypatch.setenv("UNSLOTH_MUON_8BIT_SR", "0")
     model, weight, sizes = _phi3() if arch == "phi3" else _qwen3_5()
@@ -121,7 +141,7 @@ def test_8bit_split_fused_matches_fp64_oracle(arch, split, batched, monkeypatch)
     assert id(weight) in kwargs["fused_blocks"]
     opt = cls([p for p in model.parameters() if p.requires_grad], **kwargs)
     plain = model.model.layers[-1].self_attn.o_proj.weight
-    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1)).to(DEVICE)
     for _ in range(2):
         opt.zero_grad()
         model(input_ids = ids, labels = ids).loss.backward()

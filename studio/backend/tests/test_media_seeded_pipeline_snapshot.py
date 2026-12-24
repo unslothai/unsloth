@@ -226,3 +226,30 @@ def test_the_video_switch_loads_a_seeded_snapshot_by_its_repo(tmp_path, monkeypa
     (full / "model_index.json").write_text(json.dumps(_WAN_INDEX))
     asyncio.run(mas._start_load(arb.VIDEO, MediaModelPick(WAN, str(full)), "s"))
     assert seen == [(WAN, WAN), (str(full), WAN)]
+
+
+def test_a_complete_ltx25_dev_snapshot_keeps_loading_from_its_path(tmp_path, monkeypatch):
+    """Only a distilled LTX-2.5 load reads latent_upsampler/, and the cache folder's repo name tells the two apart."""
+    from core.inference import video_ltx25
+
+    monkeypatch.delenv(video_ltx25.TWO_STAGE_ENV, raising = False)
+    repo = "org/LTX-2.5-dev"
+    snapshot = _snapshot(tmp_path, repo, transformer_weights = True)
+    index = {
+        "_class_name": "LTX2Pipeline",
+        "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+        "text_encoder": ["transformers", "Gemma4UnifiedForConditionalGeneration"],
+        "tokenizer": ["transformers", "GemmaTokenizer"],
+        "transformer": ["diffusers", "LTX2VideoTransformer3DModel"],
+        "vae": ["diffusers", "AutoencoderKLLTX2Video"],
+        "audio_vae": ["diffusers", "AutoencoderKLLTX2Audio"],
+        "vocoder": ["ltx2", "LTX2VocoderWithBWE"],
+        "connectors": ["ltx2", "LTX2TextConnectors"],
+    }
+    (snapshot / "model_index.json").write_text(json.dumps(index))
+    for component in ("audio_vae", "vocoder", "connectors"):
+        (snapshot / component).mkdir()
+        (snapshot / component / "config.json").write_text("{}")
+        _weights(snapshot / component / "diffusion_pytorch_model.safetensors")
+    assert locality._pipeline_components_present(snapshot, display_repo_id = repo)
+    assert locality.seeded_cache_repo(snapshot) is None

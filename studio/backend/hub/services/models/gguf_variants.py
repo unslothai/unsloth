@@ -32,6 +32,7 @@ from core.inference.engram_tables import (
     engram_tables,
     remember_listing,
     remembered_listing,
+    standalone_table_cached,
 )
 from hub.schemas.inventory import (
     CheckpointUpdateResponse,
@@ -78,6 +79,7 @@ from hub.utils.paths import (
 from utils.paths import normalize_path as _loader_normalize_path
 from utils.paths import is_unfinished_hf_local_dir
 from utils.utils import hf_env_offline
+from utils.scan_memo import in_scan_memo
 from hub.services.models.common import (
     _STRATA_PLE_FILENAMES,
     _has_strata_ple_header,
@@ -304,6 +306,7 @@ def _with_remembered_engram(
                     filename = t.filename,
                     size_bytes = t.size_bytes,
                     downloaded = cached[t.precision],
+                    deletable = standalone_table_cached(repo_id, t.precision),
                 )
                 for t in tables
             ],
@@ -438,13 +441,13 @@ def hf_upstream_siblings(repo_id: str) -> Optional[list]:
     except OfflineModeIsEnabled:
         return []
     except Exception as e:
-        from httpx import TransportError
-
-        from core.inference.hub_reachability import connection_failed
+        from core.inference.hub_reachability import connection_failed, httpx_modules
 
         logger.debug("Hugging Face hashes for the update check of %s unavailable: %s", repo_id, e)
         found = None
-        unreachable = isinstance(e, TransportError) or connection_failed(e)
+        unreachable = connection_failed(e) or any(
+            isinstance(e, httpx.TransportError) for httpx in httpx_modules()
+        )
     now = time.monotonic()
     with _VARIANT_HASH_LOCK:
         if unreachable:
@@ -3267,6 +3270,8 @@ async def get_gguf_variants_answer(
                     filename = table.filename,
                     size_bytes = table.size_bytes,
                     downloaded = _table_cached(table.filename, table.size_bytes),
+                    deletable = cache_reads_authorized
+                    and standalone_table_cached(repo_id, table.precision),
                 )
                 for table in repo_tables
             ],
@@ -3468,7 +3473,7 @@ async def get_gguf_variants_answer(
     )
     try:
         answer = await _shared_variants_scan(
-            inflight_key, _compute_with_cleanables, offline = bool(offline)
+            inflight_key, in_scan_memo(_compute_with_cleanables), offline = bool(offline)
         )
         # Only after an empty GGUF listing, so GGUF answers never change.
         if not answer.response.variants and not local_path:

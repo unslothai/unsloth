@@ -81,6 +81,8 @@ import {
   UNSLOTH_START_DOCS_URL,
   detailsFor,
 } from "../components/coding-agent-list";
+import { AgentHealthCard } from "../components/agent-health-card";
+import { ClaudeDesktopCard } from "../components/claude-desktop-card";
 import { McpAccessSection } from "../components/mcp-access-section";
 import { SettingsSection } from "../components/settings-section";
 import {
@@ -105,7 +107,16 @@ const MODEL_RESULT_LIMIT = 7;
 const STATUS_POLL_MS = 5000;
 const HUGGING_FACE_REPO_PATTERN = /^[^/\\:\s]+\/[^/\\:\s]+$/;
 const SEARCH_TOKEN_PATTERN = /\s+/;
-const SUBAGENT_AGENT_IDS = new Set(["claude", "codex", "opencode", "pi"]);
+const SUBAGENT_AGENT_IDS = new Set([
+  "claude",
+  "codex",
+  "hermes",
+  "openclaw",
+  "opencode",
+  "pi",
+  "dsh",
+  "vibe",
+]);
 
 function isLoopbackBase(base: string): boolean {
   try {
@@ -491,6 +502,8 @@ export function AgentsTab() {
   // a restored pick counts as explicit, or detection would overwrite it.
   const agentSelectionChanged = useRef(storedPrefs.agentsAgent != null);
   const [detectedAgents, setDetectedAgents] = useState<Set<string>>(new Set());
+  const [detectionAvailable, setDetectionAvailable] = useState(false);
+  const [checkCount, setCheckCount] = useState(0);
   const [loaded, setLoaded] = useState(false);
   // list the restored model until the discovery scan confirms or retires it.
   const [models, setModels] = useState<string[]>(
@@ -655,6 +668,7 @@ export function AgentsTab() {
       return;
     }
     let cancelled = false;
+    setDetectionAvailable(false);
     loadCodingAgents()
       .then((next) => {
         if (cancelled) {
@@ -663,7 +677,7 @@ export function AgentsTab() {
         if (next.agents.length > 0) {
           setAgents(next.agents);
           setSelectedAgent((current) => {
-            if (agentSelectionChanged.current) {
+            if (checkCount > 0 || agentSelectionChanged.current) {
               return current;
             }
             const detected = next.detected.find(
@@ -678,6 +692,7 @@ export function AgentsTab() {
           });
         }
         setDetectedAgents(new Set(next.detected));
+        setDetectionAvailable(true);
       })
       .catch(() => {
         // Best-effort; the tab still works without PATH detection.
@@ -690,7 +705,7 @@ export function AgentsTab() {
     return () => {
       cancelled = true;
     };
-  }, [localDetection]);
+  }, [localDetection, checkCount]);
 
   useEffect(() => {
     if (!agentSelectionChanged.current) return;
@@ -873,30 +888,29 @@ export function AgentsTab() {
   );
 
   // Keep tracking the shared server's resident model, or the command would switch it back.
+  const [health, setHealth] = useState<InferenceStatusResponse | null>();
+  const syncStatus = useCallback(async () => {
+    const seq = ++statusSeq.current;
+    try {
+      const status = await getInferenceStatus();
+      if (seq !== statusSeq.current) return;
+      setHealth(status);
+      applyStatus(status);
+      setStatusSettled(true);
+    } catch {
+      // An unanswered poll cannot retire a restored model selection.
+      if (seq === statusSeq.current) setHealth(null);
+    }
+  }, [applyStatus]);
+
   useEffect(() => {
-    let cancelled = false;
-    const sync = () => {
-      const seq = ++statusSeq.current;
-      getInferenceStatus()
-        .then((status) => {
-          if (!cancelled && seq === statusSeq.current) {
-            applyStatus(status);
-            // Only a current, answered poll is evidence for the retire.
-            setStatusSettled(true);
-          }
-        })
-        .catch(() => {
-          // Not settled: a request that never answered proves nothing about
-          // what is resident, so the retire below must keep waiting.
-        });
-    };
-    sync();
-    const timer = window.setInterval(sync, STATUS_POLL_MS);
+    void syncStatus();
+    const timer = window.setInterval(syncStatus, STATUS_POLL_MS);
     return () => {
-      cancelled = true;
+      ++statusSeq.current;
       window.clearInterval(timer);
     };
-  }, [applyStatus]);
+  }, [syncStatus]);
 
   // Retiring a restored pick needs both reads; either alone can miss a model.
   useEffect(() => {
@@ -1211,7 +1225,7 @@ export function AgentsTab() {
                           />
                           <span className="truncate">{agent.name}</span>
                           {localDetection &&
-                          loaded &&
+                          detectionAvailable &&
                           detectedAgents.has(agent.id) ? (
                             <span className="shrink-0 rounded-full bg-control-accent/10 px-2 py-1 text-ui-10 leading-none font-semibold text-control-accent">
                               {t("settings.agents.quickstart.installed")}
@@ -1438,6 +1452,22 @@ export function AgentsTab() {
           </p>
         </div>
 
+        <AgentHealthCard
+          agent={selectedAgentDetails}
+          installed={
+            localDetection && detectionAvailable
+              ? detectedAgents.has(selectedAgent)
+              : undefined
+          }
+          status={health}
+          onCheck={() => {
+            setCheckCount((count) => count + 1);
+            setHealth(undefined);
+            void syncStatus();
+          }}
+          doctor={shellCommands.doctor}
+        />
+
         <SubagentSection
           key={`${selectedAgent}:${commandModel}`}
           command={shellCommands.subagent}
@@ -1449,6 +1479,8 @@ export function AgentsTab() {
           {t("settings.agents.modelNote")}
         </p>
       </section>
+
+      <ClaudeDesktopCard />
 
       <SettingsSection
         title={t("settings.agents.options.title")}

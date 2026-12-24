@@ -614,7 +614,8 @@ def test_variant_expander_refreshes_after_delete():
     """Deleting a cached quant must bump the refresh key, else a removed file stays clickable."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     del_confirm = re.search(
-        r"await onDeleteVariant\(v\.quant, v\.cache_ref \?\? v\.cache_path\);.*?setRefreshKey\(\(key\) => key \+ 1\)",
+        r"onConfirm: async \(\w*\) => \{\s*await onDeleteVariant\(v\.quant, v\.cache_ref \?\? v\.cache_path\b[^;]*\);"
+        r"(?:(?!onConfirm:).)*?setRefreshKey\(\(key\) => key \+ 1\);\s*\},",
         src,
         re.S,
     )
@@ -970,13 +971,15 @@ def test_local_mtp_warning_uses_backend_source_metadata():
 
     status = _read("features/chat/lib/apply-inference-status-to-store.ts")
     assert "activeModelIsLocal: status.is_local_model ?? false" in status
+    assert "activeModelIsLocal: resp.is_local_model ?? false" in status
 
     runtime = _read("features/chat/stores/chat-runtime-store.ts")
     assert "activeModelIsLocal: boolean" in runtime
-    assert runtime.count("activeModelIsLocal: false") >= 2
+    assert "activeModelIsLocal: false" in runtime
+    assert runtime.count("...unloadedModelState()") == 2
 
     load = _read("features/chat/hooks/use-chat-model-runtime.ts")
-    assert "activeModelIsLocal: loadResponse.is_local_model ?? false" in load
+    assert "...loadedModelState(loadResponse)" in load
 
     models = _read_backend("models/inference.py")
     assert models.count("is_local_model: bool = Field(") >= 2
@@ -1085,7 +1088,7 @@ def test_initial_load_uses_staged_config_payload():
     assert "dirtyRef.current = false;" in numeric
     assert "draftRef.current = String(final);" in numeric
     assert "lastBlurCommittedRef" in numeric
-    assert "const commitDraft = (raw: string): number | null" in numeric
+    assert re.search(r"const commitDraft = \(\w+: string\): number \| null =>", numeric)
     assert re.search(r"if \(!Number\.isFinite\(parsed\)\) \{\s*return null;", numeric)
     assert re.search(
         r"if \(final == null\) \{\s*"
@@ -1209,7 +1212,10 @@ def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     assert en_string("modelConfigPage.context.label") == "Context"
     assert en_string("modelConfigPage.context.maxSeqLength") == "Max Seq Length"
     # A number, not a word: the placeholder is only for a window nobody has read.
+    # Separators go through formatValue: a non-null displayValue marks every blur an edit and pins it.
     assert "displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}" in page
+    assert "formatValue={formatCount}" in page
+    assert "const formatCount = (v: number) => v.toLocaleString();" in page
     assert 'unknownLabel = "—",' in page
     assert (
         "savedContextPin(config) == null &&\n                mlxServedWindow == null &&\n"
@@ -1239,6 +1245,7 @@ def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     # A record from before the pin moved fields carries it in maxSeqLength, and wins.
     assert "servedWindow(savedContextPin(config)) ??\n    mlxServedWindow ??" in page
     assert "final !== value || displayValue != null || derived;" in numeric
+    assert "displayValue ?? formatValue?.(value) ?? String(value)" in numeric
     assert "if (isEdit(final)) {\n      onChange(final);\n    }\n    return final;" in numeric
     assert "lastBlurCommittedRef.current = isEdit(final) ? final : null;" in numeric
     assert "update(contextPinPatch(value, pinsContextLength, config.npuPrefillChunkLen))" in page
@@ -1733,8 +1740,11 @@ def test_a_plan_that_lands_after_a_newer_pick_is_dropped():
             'if (source !== "hub"'
         ), f"{rel}: a non-hub pick returns without invalidating an in-flight hub plan"
         # The guard may release the pick first (dropReleasedPick, #18420); it must still return true.
+        # Images folds the check into superseded(), which must still compare the pick sequence.
+        helper = re.search(r"const superseded = \(\) =>([^;]*);", text)
+        assert helper is None or "pick !== pickSeq.current || !owns()" in helper.group(1), rel
         guards = re.findall(
-            r"if \((?:!downloadOnly && \()?pick !== pickSeq\.current(?: \|\| !owns\(\))?\){1,2} "
+            r"if \((?:superseded\(\)\)|(?:!downloadOnly && \()?pick !== pickSeq\.current(?: \|\| !owns\(\))?\){1,2}) "
             r"(?:\{\s*pickToast\.dismiss\(pickToastId\);\s*(?:\w+\([^;{}]*\);\s*)*)?return (\w+);",
             text,
         )
@@ -1744,7 +1754,7 @@ def test_a_plan_that_lands_after_a_newer_pick_is_dropped():
         ), f"{rel}: a superseded pick reports failure, so its rollback fires at the newer pick's label"
         tail = text[text.rindex("} catch") :]
         assert re.search(
-            r"if \((?:!downloadOnly && \()?pick !== pickSeq\.current(?: \|\| !owns\(\))?\){1,2} "
+            r"if \((?:superseded\(\)\)|(?:!downloadOnly && \()?pick !== pickSeq\.current(?: \|\| !owns\(\))?\){1,2}) "
             r"(?:\{\s*pickToast\.dismiss\(pickToastId\);\s*(?:\w+\([^;{}]*\);\s*)*)?return true;.*?return handleLoadRef",
             tail,
             re.S,
@@ -1907,7 +1917,7 @@ def test_staged_downloads_use_one_actionable_download_surface():
 
     panel = _read("features/hub/download-manager/download-manager-panel.tsx")
     assert 'job.variant?.startsWith("@")' in panel
-    assert '"Model file"' in panel
+    assert '"Model files"' in panel
     assert "assetLabel(" in panel and '"Required assets"' in panel
 
 
@@ -1940,8 +1950,8 @@ def test_staged_plans_label_the_checkpoint_without_guessing_from_the_extension()
     assert 'typeof value.checkpoint === "boolean"' in state
     assert "{ checkpoint: job.checkpoint }" in state
 
-    panel = _read("features/hub/download-manager/download-manager-panel.tsx")
-    suffix = re.search(r"function isRequiredAssetJob\(.*?\n\}", panel, re.S)
+    assets = _read("features/hub/download-manager/required-assets.ts")
+    suffix = re.search(r"function isRequiredAssetJob\(.*?\n\}.*?\n\}", assets, re.S)
     assert suffix, "isRequiredAssetJob not found"
     body = suffix.group(0)
     assert "job.checkpoint ??" in body, "the label ignores the flag the plan carried"
@@ -2096,7 +2106,7 @@ def test_a_lost_generate_post_must_prove_it_reached_the_backend():
     baseline = src.index("const probeBaseline = newRecordProbeBaseline(")
     assert snapshot.start() < baseline
     assert baseline < src.index("await generateDiffusionImage(", baseline)
-    assert "settleLostGeneration(() => isMounted.current, probeBaseline)" in src
+    assert "settleLostGeneration(() => isMounted.current, probeBaseline, pending.sawActive)" in src
 
     flags = _read("lib/gallery-flags.ts")
     assert "export async function hasUnknownRecord" in flags
@@ -2564,7 +2574,7 @@ def test_auth_retries_tag_transport_failures_like_the_first_attempt():
     ), "every tag belongs to the one helper"
     retry = src.split("async function retryWithCurrentToken", 1)[1]
     retry = retry.split("\n}\n", 1)[0]
-    assert "fetchWithTauriNetworkRetry" in retry
+    assert "fetchWithNetworkRetry" in retry
     # Without the await a pending promise is thrown and the tag is never seen.
     assert "throw await asTransportFailure(err);" in retry
     first = src.split("export async function authFetch", 1)[1]
@@ -2579,7 +2589,7 @@ def test_adoption_takes_its_own_pin_before_moving_the_checkpoint():
     assert "activeLoadId: adoptPath === modelId ? null : adoptPath," in branch
     # Before the checkpoint moves, so nothing reads the pair half updated.
     assert branch.index("activeLoadId: adoptPath === modelId ? null : adoptPath,") < branch.index(
-        ".setCheckpoint(modelId, confirmedStatus.gguf_variant)"
+        ".setCheckpoint(modelId, confirmedStatus.gguf_variant, { pickedInChat })"
     ), "the pin must be written before the checkpoint is adopted"
 
 

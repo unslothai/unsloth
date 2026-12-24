@@ -245,7 +245,9 @@ test("the page wires the control behind the gate and keeps it out of the startup
   const api = readFileSync(new URL("../src/features/images/api.ts", import.meta.url), "utf8");
   assert.match(api, /^import type \{ DetailerRecord, DetailerRequest \} from "\.\/lib\/detailer";$/m);
   const root = readFileSync(new URL("../src/app/routes/__root.tsx", import.meta.url), "utf8");
-  assert.match(root, /import\("@\/features\/images"\)/);
+  assert.match(root, /lazy\(\(\) =>\s*loadImagesPage\(\)/);
+  const loaders = readFileSync(new URL("../src/app/media-page-loaders.ts", import.meta.url), "utf8");
+  assert.match(loaders, /import\("@\/features\/images"\)/);
 });
 
 test("a recorded Detailer negative prompt and CFG restore and are sent again (ADetailer's separate ones)", () => {

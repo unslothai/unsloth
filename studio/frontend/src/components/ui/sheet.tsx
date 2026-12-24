@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { AppPortalGate } from "@/components/app-readiness";
+import { ModalDragStrip } from "@/components/tauri/modal-drag-strip";
 import { Dialog as SheetPrimitive } from "radix-ui";
 import type * as React from "react";
 import { useState } from "react";
@@ -77,7 +78,9 @@ function SheetOverlay({
         className,
       )}
       {...props}
-    />
+    >
+      {position === "fixed" ? <ModalDragStrip /> : null}
+    </SheetPrimitive.Overlay>
   );
 }
 
@@ -122,7 +125,7 @@ function SheetContent({
         )}
         onInteractOutside={(event) => {
           onInteractOutside?.(event);
-          if ((event.target as Element | null)?.closest?.("[data-sonner-toaster], [data-overlay-rail], [data-floating-panel]")) {
+          if ((event.target as Element | null)?.closest?.("[data-window-chrome], [data-sonner-toaster], [data-overlay-rail], [data-floating-panel]")) {
             event.preventDefault();
           }
         }}

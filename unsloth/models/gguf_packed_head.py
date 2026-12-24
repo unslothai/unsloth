@@ -223,6 +223,7 @@ def patch_peft_for_packed_output_head():
             return original(lora_config, adapter_name, target, *args, **kwargs)
 
         _create_new_module._unsloth_packed_head = True
+        _create_new_module.__wrapped__ = original
         LoraModel._create_new_module = staticmethod(_create_new_module)
     try:
         from peft.utils.other import TrainableTokensWrapper

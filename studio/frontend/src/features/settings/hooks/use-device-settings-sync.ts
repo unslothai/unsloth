@@ -197,6 +197,8 @@ export function startClientPreferencesSync(): () => void {
   const touched = readPending();
   let edits = 0;
   const touch = (section: keyof Pending, fields: PendingFields = true) => {
+    // A menu record without its layout stamp is read as pre-layout on the next load and reset.
+    if (section === "plusMenu") fields = addPending(fields, ["layout"]);
     touched[section] = addPending(touched[section], fields);
     edits++;
     markPending([section], fields);

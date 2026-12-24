@@ -155,3 +155,26 @@ def test_unhooked_weight_still_accumulates_in_place(gg, monkeypatch, hook):
     assert path == "inplace"
     torch.testing.assert_close(out_w, ref_w)
     torch.testing.assert_close(out_x, ref_x, rtol = 0, atol = 0)
+
+
+def test_the_kernel_write_moves_the_gradient_version(gg, monkeypatch):
+    """The out-of-memory retry runs a micro-batch again only if no held gradient's version moved."""
+
+    def raw_write(dW, X, dY, **kw):
+        dW.numpy()[...] += (dY.T @ X).unsqueeze(0).numpy()
+
+    versions = []
+    apply = gg.GroupedGemm.apply
+
+    def recording_apply(X, W, *args):
+        versions.append((W, W.grad, W.grad._version))
+        return apply(X, W, *args)
+
+    monkeypatch.setattr(gg, "grouped_gemm_dW_accumulate", raw_write)
+    monkeypatch.setattr(gg.GroupedGemm, "apply", recording_apply)
+    ref_w, _, _ = _run(gg, monkeypatch, enabled = False)
+    out_w, _, path = _run(gg, monkeypatch, enabled = True)
+    assert path == "inplace"
+    torch.testing.assert_close(out_w, ref_w)
+    W, grad, version = versions[-1]
+    assert W.grad is grad and grad._version > version

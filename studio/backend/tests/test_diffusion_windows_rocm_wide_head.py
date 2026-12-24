@@ -39,6 +39,7 @@ def test_windows_rocm_wide_head_is_not_a_fused_call(monkeypatch, rocm, head_dim)
 def test_other_heads_and_platforms_keep_the_kernel_query(monkeypatch, rocm, platform, head_dim):
     # A fake query makes torch's own SDPAParams query raise, which counts as "a fused kernel takes it".
     monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(C, "linux_wide_heads_untrusted", lambda device = None: False)  # not gfx11
     q = _cuda_q(head_dim)
     assert C.fused_sdpa_available(q, q, q) is True
 
@@ -87,6 +88,7 @@ def test_vae_decode_compile_stays_eager_on_windows_rocm(monkeypatch, rocm, platf
     from core.inference import diffusion_speed as S
 
     monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(C, "linux_wide_heads_untrusted", lambda device = None: False)  # not gfx11
     monkeypatch.setattr(S, "_fused_vae_planned", lambda pipe: False)
     monkeypatch.setattr(S, "_UNET_WHOLE_COMPILE", frozenset({"_UNet2DConditionModel"}))
     pipe = types.SimpleNamespace(unet = _UNet2DConditionModel(), vae = object())
@@ -142,7 +144,7 @@ def test_windows_rocm_fp32_wide_head_never_reaches_the_stock_kernel(monkeypatch,
     monkeypatch.setattr(sys, "platform", "win32")
     # CPU tensors answer "fused" before the device check: stand in for the cuda branch's head guard.
     monkeypatch.setattr(
-        C, "fused_sdpa_available", lambda q, k, v: not C._windows_rocm_untrusted_head(q, torch)
+        C, "fused_sdpa_available", lambda q, k, v: not C._rocm_untrusted_head(q, torch)
     )
     stock = []
 
@@ -177,7 +179,7 @@ def test_windows_rocm_fp64_wide_head_keeps_fp64_precision(monkeypatch, rocm, bud
 
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(
-        C, "fused_sdpa_available", lambda q, k, v: not C._windows_rocm_untrusted_head(q, torch)
+        C, "fused_sdpa_available", lambda q, k, v: not C._rocm_untrusted_head(q, torch)
     )
     q, k, v = (torch.full((1, 1, 3, 512), 1e20, dtype = torch.float64) for _ in range(3))
     ref = F.scaled_dot_product_attention(q, k, v)
@@ -197,7 +199,7 @@ def test_a_rejected_fp32_head_runs_explicit_math_not_the_default_dispatch(
     # leave the default dispatch (which picks the broken fused kernels), also with half math turned off.
     monkeypatch.setenv(C.VAE_ATTN_HALF_MATH_ENV, half_math_env)
     monkeypatch.setattr(C, "fused_sdpa_available", lambda q, k, v: False)
-    monkeypatch.setattr(C, "_windows_rocm_untrusted_head", lambda q, torch: True)
+    monkeypatch.setattr(C, "_rocm_untrusted_head", lambda q, torch: True)
     calls = []
     real = C.half_math_sdpa
     monkeypatch.setattr(C, "half_math_sdpa", lambda *a, **k: calls.append(1) or real(*a, **k))
@@ -295,7 +297,7 @@ def test_a_rejected_half_head_honours_the_half_math_switch(monkeypatch, half_mat
     # instead of falling back to the default dispatch (broken there) or to half-precision math.
     monkeypatch.setenv(C.VAE_ATTN_HALF_MATH_ENV, half_math_env)
     monkeypatch.setattr(C, "fused_sdpa_available", lambda q, k, v: False)
-    monkeypatch.setattr(C, "_windows_rocm_untrusted_head", lambda q, torch: True)
+    monkeypatch.setattr(C, "_rocm_untrusted_head", lambda q, torch: True)
     # CPU tensors are never a half-math call: stand in for the cuda + ROCm part of the check.
     monkeypatch.setattr(
         C, "_half_math_call", lambda q: q.dtype == torch.bfloat16 and C.half_math_enabled()

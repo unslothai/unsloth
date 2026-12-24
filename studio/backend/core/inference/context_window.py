@@ -23,14 +23,14 @@ _COMPACTION_HEADROOM_RATIO = max(
 )
 
 
-def _message_without_unpriced_media(message: dict) -> dict:
+def _message_without_unpriced_media(message: dict, priced: frozenset = frozenset()) -> dict:
     content = message.get("content")
     if not isinstance(content, list):
         return message
     countable = [
         part
         for part in content
-        if not (isinstance(part, dict) and part.get("type") in _UNPRICED_MEDIA_TYPES)
+        if not (isinstance(part, dict) and part.get("type") in _UNPRICED_MEDIA_TYPES - priced)
     ]
     if len(countable) == len(content):
         return message
@@ -319,10 +319,12 @@ def truncate_oldest_messages(
     return kept, dropped
 
 
-def messages_without_unpriced_media(messages: list[dict]) -> list[dict]:
+def messages_without_unpriced_media(
+    messages: list[dict], priced: frozenset = frozenset()
+) -> list[dict]:
     """Text-only lower bound: ``/apply-template`` misses tokens the multimodal processor adds later.
-    The request still sends every media part."""
-    stripped = [_message_without_unpriced_media(message) for message in messages]
+    The request still sends every media part. ``priced`` part types are kept: the caller counts them."""
+    stripped = [_message_without_unpriced_media(message, priced) for message in messages]
     return (
         messages if all(before is after for before, after in zip(messages, stripped)) else stripped
     )
@@ -344,6 +346,40 @@ def prompt_budget(context_length: int, max_tokens: Optional[int]) -> int:
         return context_length
     requested = max_tokens if max_tokens is not None and max_tokens > 0 else context_length
     return context_length - min(requested, max(1, context_length // 4))
+
+
+# "Auto-compact at" never lets the prompt past this share: the reply needs room in the window too.
+MAX_PROMPT_SHARE_PERCENT = 90
+
+
+def prompt_trigger(window: int, percent: int) -> int:
+    return max(1, window * min(int(percent), MAX_PROMPT_SHARE_PERCENT) // 100)
+
+
+def context_length_for_prompt_budget(target: int, max_tokens: Optional[int]) -> int:
+    target = max(1, int(target))
+    if max_tokens is not None and 0 < max_tokens and 3 * max_tokens <= target:
+        length = target + max_tokens
+    else:
+        length = target * 4 // 3
+    while prompt_budget(length + 1, max_tokens) <= target:
+        length += 1
+    while length > 1 and prompt_budget(length, max_tokens) > target:
+        length -= 1
+    return length
+
+
+def local_fit_limits(
+    window: int, max_tokens: Optional[int], percent: Optional[int]
+) -> tuple[int, Optional[int]]:
+    """Keeps the real window as context_length when the reply reserve alone moves the trigger (refusal wording reads it)."""
+    if not percent or window <= 1:
+        return window, max_tokens
+    target = prompt_trigger(window, percent)
+    reserve = window - target
+    if reserve <= max(1, window // 4):
+        return window, reserve
+    return context_length_for_prompt_budget(target, None), None
 
 
 _RETRIEVAL_BUDGET_SHARE = 0.5
