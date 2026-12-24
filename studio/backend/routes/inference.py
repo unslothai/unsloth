@@ -25632,8 +25632,8 @@ def _cached_estimate_config(
     # Offline FIRST: repo is on disk, so avoid Hub round trips per tick; the reachable retry stays as fallback, since a slow right answer beats a blank row.
     config = None
     try:
-        from utils.utils import force_hf_offline
-        with force_hf_offline():
+        from utils.utils import hub_scope
+        with hub_scope(True):
             config = _resolve()
     except Exception as exc:
         logger.debug(
@@ -59615,10 +59615,9 @@ def _sd_controls_kwargs(generate: Any, request: Any) -> dict:
     if controls.prompt_weighting is False and getattr(
         getattr(generate, "__self__", None), "parses_prompt_attention", False
     ):
-        # sd.cpp reads (word:1.5) itself, so the prompt would still render weighted.
         raise ValueError(
             "Turning prompt weighting off is supported on the diffusers engine only: the native "
-            "sd.cpp engine always reads (word:1.2) attention syntax."
+            "sd.cpp engine always reads (word:1.2) attention syntax for this model."
         )
     return {}
 

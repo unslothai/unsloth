@@ -408,7 +408,7 @@ def test_a_load_passes_its_family_to_the_tile_choice(tmp_path, monkeypatch, fami
     assert _tile(flags) == want
 
 
-CHUNKED_TAG = next(iter(args_mod.VAE_ATTN_CHUNKED_TAGS))
+CHUNKED_TAG = "master-982-0518b34-ue027360"
 PREVIOUS_PIN = "master-982-0518b34-u0c69df2"
 
 
@@ -430,7 +430,7 @@ def _installed(
     return str(binary)
 
 
-def test_only_the_chunked_build_is_allowlisted(tmp_path):
+def test_prebuilts_since_the_change_are_chunked(tmp_path):
     import importlib.util
     from pathlib import Path
 
@@ -440,8 +440,7 @@ def test_only_the_chunked_build_is_allowlisted(tmp_path):
     spec.loader.exec_module(module)
     DEFAULT_TAG = module.DEFAULT_TAG
 
-    assert DEFAULT_TAG in args_mod.VAE_ATTN_CHUNKED_TAGS
-    assert PREVIOUS_PIN not in args_mod.VAE_ATTN_CHUNKED_TAGS
+    assert args_mod.vae_attn_chunked(_installed(tmp_path, DEFAULT_TAG))
     assert args_mod.vae_attn_chunked(_installed(tmp_path, CHUNKED_TAG))
     assert not args_mod.vae_attn_chunked(_installed(tmp_path, PREVIOUS_PIN))
     assert not args_mod.vae_attn_chunked(None)
