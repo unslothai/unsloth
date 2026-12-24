@@ -6042,6 +6042,12 @@ def _private_opencode_rules(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse = True)
+def _forget_probed_versions():
+    # Tests stub the probe for one path with several versions.
+    getattr(start, "_probed_versions", {}).clear()
+
+
+@pytest.fixture(autouse = True)
 def _reset_auto_served():
     # Never leave a fake server in the module slot: the atexit backstop would signal it.
     yield
@@ -6309,6 +6315,188 @@ def test_start_studio_server_reads_the_port_the_child_reported_once(monkeypatch)
     assert base == "http://127.0.0.1:8889"
     assert progress_bases == [base]
     assert healthy == [base]
+
+
+def _start_with_scripted_child(monkeypatch, tmp_path, script, healthy = True):
+    """Run _start_studio_server on a fake clock; script maps a time to the bytes the child logs then, or to its exit code."""
+    clock = SimpleNamespace(now = 0.0)
+    events = SimpleNamespace(clock = clock, polls = [], health = [], exit_code = None)
+    log_path = tmp_path / f"unsloth-start-server-{os.getpid()}.log"
+    pending = sorted(script.items())
+
+    def sleep(seconds):
+        clock.now += seconds
+        while pending and pending[0][0] <= clock.now + 1e-9:
+            _at, event = pending.pop(0)
+            if isinstance(event, int):
+                events.exit_code = event
+            else:
+                with open(log_path, "ab") as log:
+                    log.write(event)
+
+    class FakeProgress:
+        downloaded_bytes = 0
+
+        def __init__(self, _base, key, *_args):
+            events.key = key
+
+        def poll(self):
+            events.polls.append(clock.now)
+
+        def complete(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(start.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(
+        start.subprocess,
+        "Popen",
+        lambda *a, **k: SimpleNamespace(pid = 4242, poll = lambda: events.exit_code),
+    )
+    monkeypatch.setattr(start, "_shutdown_server", lambda _server: None)
+    monkeypatch.setattr(start, "_studio_healthy", lambda _b: events.health.append(clock.now) or healthy)
+    monkeypatch.setattr(start, "_ModelDownloadProgress", FakeProgress)
+    monkeypatch.setattr(
+        start, "time", SimpleNamespace(monotonic = lambda: clock.now, sleep = sleep, time = time.time)
+    )
+    try:
+        start._start_studio_server(BASE, "owner/model", start.LoadOptions())
+    except typer.Exit:
+        events.failed = True
+    return events
+
+
+def test_start_studio_server_returns_as_soon_as_the_model_is_loaded(monkeypatch, tmp_path):
+    events = _start_with_scripted_child(
+        monkeypatch,
+        tmp_path,
+        {
+            2.1: b"UNSLOTH_START_API_KEY: sk-unsloth-ear",
+            2.35: b"ly\n",
+            2.7: b"Loading model...\n" * 1000,
+            11.05: b"  Model loaded: owner/model\n",
+        },
+    )
+    assert events.key == "sk-unsloth-early"
+    assert events.clock.now == pytest.approx(11.1, abs = 0.11)
+    # Nothing is asked for its health before it says it is ready, and progress keeps its 2 s pace.
+    assert len(events.health) == 1
+    gaps = [b - a for a, b in zip(events.polls, events.polls[1:])]
+    assert gaps[:-1] == pytest.approx([2.0] * (len(gaps) - 1))
+
+
+def test_start_studio_server_reports_a_dead_child_at_once(monkeypatch, tmp_path, capsys):
+    events = _start_with_scripted_child(
+        monkeypatch, tmp_path, {0.45: b"boom: out of memory\n", 0.5: 1}
+    )
+    assert events.failed
+    assert events.clock.now <= 0.6
+    err = capsys.readouterr().err
+    assert "The Unsloth server stopped before it was ready." in err
+    assert "boom: out of memory" in err
+
+
+@pytest.mark.parametrize("healthy", [True, False])
+def test_start_studio_server_still_gives_up_without_progress(
+    monkeypatch, tmp_path, capsys, healthy
+):
+    script = {1.0: b"UNSLOTH_START_API_KEY: sk-unsloth-early\n"}
+    if not healthy:
+        script[2.0] = b"Model loaded: owner/model\n"
+    events = _start_with_scripted_child(monkeypatch, tmp_path, script, healthy = healthy)
+    assert events.failed
+    assert events.clock.now == pytest.approx(start._SERVER_START_TIMEOUT_S, abs = 2.1)
+    assert "didn't become ready and made no progress for 900s" in capsys.readouterr().err
+
+
+def test_start_log_watch_reads_only_new_bytes_and_bounds_a_progress_line(tmp_path):
+    log = tmp_path / "log"
+    watch = start._StartLogWatch(log)
+    assert not watch._marker_arrived()
+    log.write_bytes(b"\r 10%|#" * 100_000)
+    assert not watch._marker_arrived()
+    assert len(watch._partial) <= 4096
+    with open(log, "ab") as handle:
+        handle.write(b"\nModel load")
+        handle.flush()
+        assert not watch._marker_arrived()
+        handle.write(b"ed: m\n")
+        handle.flush()
+        assert watch._marker_arrived()
+    assert not watch._marker_arrived()
+
+
+@pytest.mark.parametrize(
+    "probe, runner, output",
+    [
+        ("_codex_executable_version", "check_output", "codex-cli 0.150.0"),
+        ("_opencode_version", "check_output", "1.18.2"),
+        ("_claude_version", "run", "2.1.200 (Claude Code)"),
+    ],
+)
+def test_agent_version_is_probed_once_until_the_executable_changes(
+    monkeypatch, tmp_path, probe, runner, output
+):
+    executable = tmp_path / "agent"
+    executable.write_text("one")
+    answers = ["no version here"]
+    spawned = []
+
+    def spawn(command, **_kwargs):
+        spawned.append(command)
+        return SimpleNamespace(stdout = answers[-1]) if runner == "run" else answers[-1]
+
+    monkeypatch.setattr(start.subprocess, runner, spawn)
+    monkeypatch.setattr(start, "_which_with_install_dirs", lambda _name: str(executable))
+    args = () if probe == "_claude_version" else (str(executable),)
+    version = lambda: getattr(start, probe)(*args)
+
+    failed = version()
+    assert failed in (None, (0,)) and version() == failed
+    assert len(spawned) == 2  # A failure is asked again.
+    answers.append(output)
+    found = version()
+    assert len(found) == 3 and version() == found
+    assert len(spawned) == 3
+    answers.append("9.9.9")
+    executable.write_text("updated")
+    assert version() == (9, 9, 9)
+    assert len(spawned) == 4
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "symlinks need a privilege on Windows")
+def test_agents_sharing_one_shim_keep_their_own_versions(monkeypatch, tmp_path):
+    shim = tmp_path / "volta-shim"
+    shim.write_text("shim")
+    for name in ("codex", "pi"):
+        (tmp_path / name).symlink_to(shim)
+    monkeypatch.setattr(
+        start.subprocess,
+        "check_output",
+        lambda command, **_k: "0.150.0" if command[0].endswith("codex") else "0.84.0",
+    )
+    for _ in range(2):
+        assert start._codex_executable_version(str(tmp_path / "codex")) == (0, 150, 0)
+        assert start._codex_executable_version(str(tmp_path / "pi")) == (0, 84, 0)
+
+
+def test_installing_an_agent_forgets_probed_versions(monkeypatch, tmp_path):
+    executable = tmp_path / "codex"
+    executable.write_text("shim")
+    answers = ["0.130.0"]
+    monkeypatch.setattr(start.subprocess, "check_output", lambda *a, **k: answers[-1])
+    assert start._codex_executable_version(str(executable)) == (0, 130, 0)
+    # The npm shim itself is unchanged by the update.
+    answers.append("0.150.0")
+    monkeypatch.setattr(start.sys, "stdin", SimpleNamespace(isatty = lambda: True))
+    monkeypatch.setattr(start.typer, "confirm", lambda *a, **k: True)
+    monkeypatch.setattr(start, "_install_command", lambda hint: (["installer"], None))
+    monkeypatch.setattr(start.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode = 0))
+    monkeypatch.setattr(start.shutil, "which", lambda _name: str(executable))
+    assert start._install_agent("codex", "npm install -g @openai/codex", update = True)
+    assert start._codex_executable_version(str(executable)) == (0, 150, 0)
 
 
 def test_load_model_with_progress_uses_selected_gguf_size(monkeypatch, capsys):
