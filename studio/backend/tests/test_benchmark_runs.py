@@ -497,6 +497,9 @@ def test_a_runner_can_cancel_its_own_running_load(monkeypatch):
 def test_a_closing_tabs_restore_waits_for_the_reply_it_dropped(monkeypatch):
     import asyncio
 
+    import pytest
+    from fastapi import HTTPException
+
     monkeypatch.setattr(benchmarks_routes, "_lease", None)
     monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
     monkeypatch.setattr(benchmarks_routes, "_generations_in_flight", {})
@@ -527,10 +530,19 @@ def test_a_closing_tabs_restore_waits_for_the_reply_it_dropped(monkeypatch):
         restore = post("/api/inference/load")
         await asyncio.sleep(0.2)
         assert order == []
+        # The closing tab let its lease go; another tab's sweep still waits for the restore.
+        benchmarks_routes.release_lease("tab-aaaaaaaa", current_subject = "unsloth")
+        other = benchmarks_routes.BenchmarkLease(holder = "tab-bbbbbbbb")
+        with pytest.raises(HTTPException) as refused:
+            benchmarks_routes.take_lease(other, current_subject = "unsloth")
+        assert refused.value.detail["error"] == "model_loading"
         dropped.set()
         await asyncio.wait_for(asyncio.gather(reply, restore), 5)
 
         # One that never ends only delays the load.
+        benchmarks_routes.take_lease(
+            benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa"), current_subject = "unsloth"
+        )
         dropped.clear()
         monkeypatch.setattr(benchmarks_routes, "GENERATION_DRAIN_SECONDS", 0.1)
         stuck = post("/v1/chat/completions")
@@ -542,6 +554,7 @@ def test_a_closing_tabs_restore_waits_for_the_reply_it_dropped(monkeypatch):
     asyncio.run(main())
     assert order == ["reply ended", "restore", "restore", "reply ended"]
     assert benchmarks_routes._generations_in_flight == {}
+    assert benchmarks_routes._loads_waiting == {}
 
 
 def test_an_expired_lease_is_not_renewed_over_a_load_that_started_since(monkeypatch):

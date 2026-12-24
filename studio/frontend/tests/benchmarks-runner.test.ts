@@ -36,6 +36,7 @@ const page = Object.assign(new EventTarget(), {
 globalThis.window = page as unknown as Window & typeof globalThis;
 
 let adopted: Body[] = [];
+let caps: Body = {};
 let onChat: ((signal: AbortSignal) => Response) | null = null;
 const chatState = {
   activeGgufVariant: "Q4_K_M" as string | null,
@@ -90,6 +91,7 @@ const authFetch = async (path: string, init: RequestInit = {}) => {
     headers: init.headers,
     keepalive: init.keepalive,
   });
+  if (path.startsWith("/api/benchmarks/capabilities")) return Response.json(caps);
   if (path !== "/v1/chat/completions") return Response.json({});
   if (onChat) return onChat(init.signal as AbortSignal);
   const chunk = {
@@ -153,6 +155,7 @@ beforeEach(() => {
   onLoad = loaded;
   onChat = null;
   kept = {};
+  caps = {};
   adopted = [];
   chatState.params.checkpoint = MODEL;
   chatState.chatTemplateOverride = TEMPLATE;
@@ -338,4 +341,22 @@ test("Benchmarks reads chat's own model, not the primary one", async () => {
   await run();
   assert.equal(chatState.params.checkpoint, mine);
   assert.deepEqual(loads().map((c) => c.body.model_path), [mine, mine]);
+});
+
+test("an ngram sweep skips the combined rows a legacy build would run identically", async () => {
+  caps = { ngram_mod_flavor: "legacy" };
+  const step = (min: number) => math.ngramArgs({ match: 24, min });
+  const variants = [
+    { label: "ngram", load: { speculative_type: "ngram", llama_extra_args: step(8) } },
+    { label: "both", load: { speculative_type: "mtp+ngram", llama_extra_args: step(8) } },
+  ];
+  onLoad = async (body) => {
+    status = { ...status, speculative_type: body.speculative_type };
+    return loaded();
+  };
+  const legacy = await run({ sweep: "ngram", variants });
+  assert.deepEqual(legacy.outcomes.map((o) => o.state), ["done", "skipped"]);
+  caps = { ngram_mod_flavor: "new" };
+  const current = await run({ sweep: "ngram", variants });
+  assert.deepEqual(current.outcomes.map((o) => o.state), ["done", "done"]);
 });

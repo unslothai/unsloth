@@ -543,13 +543,15 @@ export async function runBenchmark(
     events.onStart(run);
     const wantsDrafter = config.variants.some((v) => drafterKind(v.load.speculative_type) !== null);
     const caps =
-      config.variants.some((v) => v.load.spec_draft_cache_type) || wantsDrafter
+      config.variants.some((v) => v.load.spec_draft_cache_type) || wantsDrafter || config.sweep === "ngram"
         ? await getJson(
             `/api/benchmarks/capabilities${wantsDrafter ? `?drafters=true&model=${encodeURIComponent(benched)}` : ""}`,
             signal,
           )
         : null;
     const draftCacheType = caps?.draft_cache_type ?? null;
+    // Older builds drop the ngram floor beside MTP, so those rows would all run the same settings.
+    const fixedCombined = config.sweep === "ngram" && caps?.ngram_mod_flavor === "legacy";
     const noDrafter = new Map<string, string>();
     const offered = (caps?.drafters ?? {}) as Record<string, { available?: boolean | null; reason?: string | null }>;
     for (const [kind, o] of Object.entries(offered))
@@ -581,6 +583,14 @@ export async function runBenchmark(
       const kind = drafterKind(variant.load.speculative_type);
       if (kind && noDrafter.has(kind)) {
         setOutcome({ label: variant.label, state: "skipped", reason: noDrafter.get(kind) ?? "" });
+        continue;
+      }
+      if (fixedCombined && variant.load.speculative_type === "mtp+ngram") {
+        setOutcome({
+          label: variant.label,
+          state: "skipped",
+          reason: "this llama.cpp build can't tune ngram while MTP is on. Update llama.cpp to compare these rows",
+        });
         continue;
       }
       setOutcome({ label: variant.label, state: "loading" });

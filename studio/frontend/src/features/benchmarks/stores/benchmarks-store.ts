@@ -286,8 +286,12 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             effective,
             {
               // Copied: the runner keeps pushing into its own array and also emits onResult.
-              onStart: (run) =>
-                patchLive(() => ({ ...run, results: [...run.results] })),
+              onStart: (run) => {
+                // Moved after the runner's own listener, so a closing tab sends the restore first.
+                window.removeEventListener("pagehide", onPageHide);
+                window.addEventListener("pagehide", onPageHide);
+                patchLive(() => ({ ...run, results: [...run.results] }));
+              },
               onOutcome: (o) =>
                 patchLive((r) => ({
                   ...r,
