@@ -1542,6 +1542,11 @@ export const fr = {
       failedToDeleteRun: "Échec de la suppression de l'entraînement",
       failedToRenameChat: "Échec du renommage de la discussion",
       failedToRenameRun: "Échec du renommage de l'entraînement",
+      filesKept: "Non copiés : {names}",
+      filesKeptDescription: "Ils restent dans l'ancien dossier du chat, où le modèle ne peut plus les ouvrir.",
+      filesKeptOwnFolder: "Ce projet travaille dans votre propre dossier, rien n'y a donc été ajouté. Les fichiers restent dans l'ancien dossier du chat, où le modèle ne peut plus les ouvrir.",
+      filesRenamed: "Copiés sous un nouveau nom : {names}",
+      filesRenamedDescription: "Un autre fichier portait déjà l'ancien nom.",
     },
   },
   settings: {
@@ -1923,7 +1928,6 @@ export const fr = {
       fromAppsDescription:
         "Ces applications ont été détectées sur cet ordinateur. Vérifiez le contenu à importer avant de continuer.",
       lastImported: "Dernière importation : {when}",
-      reviewFirst: "Vérifier les éléments disponibles avant l’importation",
       recents: "Discussions hors projet",
       chatCount: "{count} discussions",
       chatCountOne: "1 discussion",
@@ -1959,7 +1963,27 @@ export const fr = {
       addedInstructions: "Instructions ajoutées à la mémoire.",
       addedMcpServer: "1 serveur MCP ajouté et laissé désactivé.",
       addedMcpServers: "{count} serveurs MCP ajoutés et laissés désactivés.",
-      notFound: "Aucune discussion de {source} trouvée sur cet ordinateur.",
+      notFound:
+        "Aucune autre application contenant des discussions n’a été trouvée sur cet ordinateur.",
+      unreadable:
+        "{source} est bien là, mais ses discussions n’ont pas pu être lues. Fermez l’application et réessayez.",
+      checkingApps: "Recherche d’applications sur cet ordinateur…",
+      llamaCppDescription:
+        "Ses discussions sont dans votre navigateur, exportez-les d’abord",
+      llamaCppTitle: "Importer depuis llama.cpp",
+      llamaCppIntro:
+        "llama.cpp garde les discussions dans le navigateur où vous l’utilisez, où les autres applications ne peuvent pas les lire. L’export ne prend qu’un instant.",
+      llamaCppOpen: "Ouvrez llama.cpp dans le navigateur où vous discutez.",
+      llamaCppExport:
+        "Allez dans Settings > Data, choisissez Everything, puis cliquez sur Export.",
+      llamaCppChoose:
+        "Choisissez ici le fichier téléchargé. Si vous recommencez plus tard, seules les nouveautés sont ajoutées.",
+      chooseFile: "Choisir un fichier…",
+      importAlreadyHere: "Déjà dans Unsloth, rien de nouveau : {count}.",
+      importKnown:
+        "Déjà dans Unsloth : {updated} avec de nouveaux messages, {unchanged} sans changement.",
+      skippedChats:
+        "Ignorées : {count} sans message ou déjà supprimées d’Unsloth.",
       fromFileSection: "Importer depuis des fichiers",
       importFiles: "Fichiers…",
       importFolder: "Dossier…",
@@ -4955,6 +4979,11 @@ export const fr = {
         dockerUpdateCommand: "Commande de mise à jour Docker",
         dockerPullThenRecreate: "Pour passer à l'image la plus récente, téléchargez-la, puis supprimez le conteneur et relancez-le avec la même commande docker run et les mêmes volumes. Les volumes conservent les données d'Unsloth :",
         dockerPullCommand: "Commande docker pull",
+        dockerDataNotKept: "Les données d'Unsloth ne sont ni sur un volume nommé ni dans un dossier de l'hôte : votre compte, vos discussions, vos projets et vos modèles entraînés seront perdus à la suppression de ce conteneur.",
+        dockerCopyData: "Pour les conserver, copiez-les dans un nouveau volume avant de passer à l'image la plus récente. La commande arrête d'abord Unsloth. Les fichiers enregistrés dans d'autres dossiers du conteneur ne sont pas copiés. Sous Windows, exécutez-la dans l'Invite de commandes (cmd), car PowerShell peut corrompre la copie :",
+        dockerCopyDataCommand: "Commande de copie Docker",
+        dockerPullThenAddVolume: "Téléchargez ensuite l'image la plus récente, supprimez le conteneur et relancez-le avec la même commande docker run, en ajoutant l'option de volume ci-dessous :",
+        dockerVolumeOption: "Option de volume de docker run",
         desktopReady: "Mises à jour de l’application de bureau",
         desktopReadyDescription:
           "Vérifiez si une version plus récente de l’application de bureau est disponible.",
@@ -7660,18 +7689,11 @@ export const fr = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Mise à jour du backend...",
-    updatingUnslothAndBackend: "Mise à jour d'Unsloth et du backend...",
-    downloadingApp: "Téléchargement de la mise à jour de l'application...",
-    installing: "Installation de la mise à jour...",
+    updatingUnslothAndBackend: "Mise à jour d'Unsloth et du backend",
+    installing: "Installation de la mise à jour",
+    restartWhenDone: "Unsloth redémarrera une fois l’installation terminée.",
     failed: "Échec de la mise à jour",
-    updating: "Mise à jour...",
-    updatingBackendDetail: "Cela peut prendre quelques minutes. Ne fermez pas l'application.",
-    percentDownloaded: "{percent} % téléchargés",
-    restartShortly: "L'application va bientôt redémarrer.",
     failedDetail: "Un problème est survenu pendant la mise à jour.",
-    downloadingFile: "Téléchargement de {file}",
-    downloadingAppLabel: "Téléchargement de la mise à jour de l'application",
     skipRestart: "Passer et redémarrer",
     banner: {
       dismiss: "Fermer la notification de mise à jour de l'application",
@@ -7849,6 +7871,16 @@ export const fr = {
       title: "Bienvenue dans Unsloth",
       titleName: "Bienvenue, {name}",
       body: "Exécutez et entraînez des modèles ouverts, directement sur votre ordinateur.",
+    },
+    import: {
+      title: "Vos discussions",
+      body: "Trouvées sur cet ordinateur. Les originaux restent en place.",
+      doneTitle: "Importées",
+      doneBody: "Vos discussions sont dans la barre latérale",
+      failed:
+        "Échec de l’import depuis {sources}. Vous pouvez réessayer dans les paramètres.",
+      partial:
+        "Certaines discussions de {sources} n’ont pas pu être importées. Vous pouvez réessayer dans les paramètres.",
     },
     profile: {
       label: "Votre nom",
@@ -8069,6 +8101,7 @@ export const fr = {
       droppedImagesFailed: "Impossible de joindre les images déposées",
       droppedDocumentFailed: "Impossible de joindre le document déposé",
       audioReadFailed: "Impossible de lire ce fichier audio.",
+      loadChatFailed: "Impossible de charger ce chat",
       prepareAttachmentsFailed: "Impossible de préparer les pièces jointes",
       removeOrRetryFile: "Retirez-le ou réessayez, puis envoyez votre message.",
       sendWithoutFile: "Envoyer sans ce fichier",
@@ -8360,6 +8393,8 @@ export const fr = {
     edit: "Modifier",
     editResponse: "Modifier la réponse",
     continueResponse: "Continuer la réponse",
+    continueBlockedByTools: "Non disponible pour les réponses qui ont utilisé des outils",
+    continueBlockedBySources: "Non disponible pour les réponses avec des sources citées",
     refresh: "Actualiser",
     readAloud: "Lire à voix haute",
     stopReading: "Arrêter la lecture",

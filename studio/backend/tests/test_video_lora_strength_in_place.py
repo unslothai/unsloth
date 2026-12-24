@@ -169,11 +169,18 @@ def test_only_a_strength_counts_as_a_strength_change(files, monkeypatch):
     with monkeypatch.context() as m:
         m.setenv(video_lora.STRENGTH_IN_PLACE_ENV, "0")
         assert change(new) is None
+        assert not video_lora.strength_in_place(pipe)
+    assert video_lora.strength_in_place(pipe)
     os.utime(files[1], ns = (1, 1))
     assert change(new) is None
     # A merged LoRA has no side branch to change.
     merged = types.SimpleNamespace(transformer = _net())
     assert video_lora.strength_change_files(merged, REQUEST, specs, baked) is None
+    # Nor has a GGUF's branch a recorded source: the page must offer a reload.
+    gguf = types.SimpleNamespace(transformer = _fresh(held))
+    video_lora.mark_baked(gguf, baked, specs)
+    assert video_lora.lora_fuse_status(gguf) == video_lora.LORA_FUSE_SIDE_BRANCH
+    assert not video_lora.strength_in_place(gguf)
 
 
 class _Fam:

@@ -162,13 +162,25 @@ def sign_wheel(
     return destination, signed, skipped
 
 
+def unsigned_binaries(wheel: Path) -> "list[str]":
+    with zipfile.ZipFile(wheel) as archive:
+        blobs = ((name, archive.read(name)) for name in archive.namelist())
+        return [
+            name for name, blob in blobs if pe_machine(blob) is not None and not is_signed(blob)
+        ]
+
+
 def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(description = __doc__)
     parser.add_argument("wheels", nargs = "+", type = Path)
-    parser.add_argument("--out", required = True, type = Path)
+    parser.add_argument(
+        "--check",
+        action = "store_true",
+        help = "sign nothing, fail when a wheel holds an unsigned PE (runs on any system)",
+    )
+    parser.add_argument("--out", type = Path)
     parser.add_argument(
         "--signer",
-        required = True,
         help = "signing command; the file to sign is appended as the last argument",
     )
     parser.add_argument(
@@ -178,6 +190,17 @@ def main(argv: "list[str] | None" = None) -> int:
         help = "refuse a wheel carrying a PE for another architecture (default: arm64)",
     )
     args = parser.parse_args(argv)
+
+    if args.check:
+        unsigned = [
+            f"{wheel.name}: {name}" for wheel in args.wheels for name in unsigned_binaries(wheel)
+        ]
+        for line in unsigned:
+            print(f"::error::not signed for Windows: {line}")
+        print(f"{len(args.wheels)} wheels checked, {len(unsigned)} unsigned Windows libraries")
+        return 1 if unsigned else 0
+    if args.out is None or args.signer is None:
+        parser.error("--out and --signer are required")
 
     import shlex
 

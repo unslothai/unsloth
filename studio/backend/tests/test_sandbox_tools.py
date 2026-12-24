@@ -2766,6 +2766,8 @@ class TestSandboxEnvIsolation:
             "HOME",
             "TMPDIR",
             "LANG",
+            "TZ",
+            "TZDIR",
             "TERM",
             "PYTHONIOENCODING",
             "PYTHONUNBUFFERED",

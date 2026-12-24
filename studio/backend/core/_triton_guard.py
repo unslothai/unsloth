@@ -9,6 +9,7 @@ cached on disk), so the check is work the first kernel does anyway."""
 from __future__ import annotations
 
 import atexit
+import importlib.metadata
 import logging
 import os
 import shutil
@@ -179,6 +180,24 @@ def _switch_off(reason: str) -> None:
         logger.debug("torch.compile could not be switched off", exc_info = True)
 
 
+def _too_old_for_smart_app_control() -> str | None:
+    """Same rule as unsloth/_triton_off.py, which this process never imports."""
+    from utils.code_integrity import smart_app_control_is_on  # noqa: PLC0415
+
+    if not smart_app_control_is_on():
+        return None
+    try:
+        version = importlib.metadata.version("triton-windows")
+        if tuple(map(int, version.split(".")[:2])) >= (3, 7):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return (
+        f"Triton {version} compiles a new library for each kernel, and Windows Smart App Control refuses some of "
+        "them (PyTorch 2.12 or newer with triton-windows 3.7 or newer works)"
+    )
+
+
 def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
     """Call before a load uses the GPU. False: Triton cannot start a kernel here and is off until Studio restarts.
 
@@ -197,6 +216,14 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
 
             if not torch.cuda.is_available():
                 return True  # not latched: nothing was checked
+            refused = _too_old_for_smart_app_control()
+            if refused is not None:
+                _switch_off(refused)
+                _CHECKED = True
+                log.warning(
+                    "Triton stays off: %s. Pictures and videos still render, only slower.", refused
+                )
+                return False
             import triton  # noqa: PLC0415
 
             usable = callable(getattr(triton, "jit", None))
