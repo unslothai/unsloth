@@ -16,7 +16,6 @@ for _up in _iso.parents:
         _spec.loader.exec_module(_mod)
         break
 
-# Some of GitHub's Windows runners announce AMX without tiles: a bfloat16 product on the CPU ends pytest there.
 _amx = _iso.parents[3] / "unsloth" / "_onednn_amx_env.py"
 if _amx.is_file():
     _spec = _ilu.spec_from_file_location("_unsloth_onednn_amx_env", _amx)

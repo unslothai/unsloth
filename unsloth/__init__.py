@@ -42,7 +42,6 @@ from ._cpu_allocator_env import keep_freed_cpu_memory_committed as _keep_freed_c
 _keep_freed_cpu_memory_committed()
 del _keep_freed_cpu_memory_committed
 
-# Windows virtual machines that announce AMX without tiles: torch's CPU bfloat16 products end the process there.
 from ._onednn_amx_env import install as _keep_onednn_off_broken_amx
 
 _keep_onednn_off_broken_amx()

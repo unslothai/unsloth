@@ -147,8 +147,7 @@ def turn_windows_loader_error_boxes_off() -> None:
 
 
 def survive_refused_windows_libraries() -> None:
-    """Before the first native import. Loads unsloth's modules by path: importing unsloth loads torch.
-    Also keeps torch off a virtual machine's broken AMX unit, which would end the process."""
+    """Before the first native import. Loads unsloth's modules by path: importing unsloth loads torch."""
     if sys.platform != "win32":
         return
     try:

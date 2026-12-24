@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""oneDNN stays below AMX on Windows machines that announce AMX but describe no tiles (0xC000001D otherwise)."""
-
 import importlib.util
 import os
 import subprocess
@@ -16,7 +14,6 @@ MODULE = ROOT / "unsloth" / "_onednn_amx_env.py"
 
 
 def _load():
-    # By path: importing unsloth._onednn_amx_env would run unsloth/__init__.py (and import torch).
     spec = importlib.util.spec_from_file_location("_onednn_amx_env_under_test", MODULE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -42,8 +39,8 @@ def _machine(
     "saves, model, capped",
     [
         (True, HYPER_V, True),
-        (False, HYPER_V, False),  # the same processor with AMX hidden, or AMD
-        (True, ("Dell Inc.", "Precision 7960 Tower"), False),  # a real AMX keeps its speed
+        (False, HYPER_V, False),
+        (True, ("Dell Inc.", "Precision 7960 Tower"), False),
         (True, ("Microsoft Corporation", "Surface Laptop"), False),
     ],
 )
@@ -98,7 +95,6 @@ def test_the_real_machine_is_read():
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "the crash is Windows only")
 def test_a_bfloat16_product_survives_on_this_machine():
-    """Ends with 0xC000001D on an affected machine without the module."""
     pytest.importorskip("torch")
     code = (
         "import importlib.util, sys\n"
