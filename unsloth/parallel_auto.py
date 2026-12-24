@@ -475,6 +475,111 @@ def _gguf_route(call):
     )
 
 
+# general.architecture of the MoE GGUFs with an expert parallel parity run: the family it loads as.
+_EP_AUTO_GGUF = {
+    "qwen3moe": "qwen3_moe", "qwen35moe": "qwen3_5_moe", "qwen4exp": "qwen4_exp", "gemma4": "gemma4",
+}  # fmt: skip
+_GGUF_EXPERT_STACK = re.compile(r"blk\.\d+\.ffn_(gate|up|down|gate_up)_exps\.weight$")
+_GGUF_TABLES = ("per_layer_token_embd.weight",)
+
+
+def _gguf_moe_sizes(
+    architecture,
+    tensors,
+    dtype_bytes = 2,
+    lora_rank = _LORA_RANK,
+    tables = True,
+):
+    """(experts, weights, LoRA parameters, expert weights, expert LoRA parameters) of a gguf_packed load of a MoE
+    file from its header's (name, shape, bytes, unpacked): quantized block tensors keep their bytes, everything else is
+    charged in the load dtype. None without expert stacks of one count. `tables`: the n-gram table stays off the GPU."""
+    counts, weights, lora, expert_weights, expert_lora, gates = set(), 0, 0, 0, 0, {}
+    for name, shape, nbytes, unpacked in tensors:
+        if tables and architecture == "qwen4exp" and name in _GGUF_TABLES:
+            continue
+        block = name.startswith("blk.")
+        held = (
+            int(nbytes)
+            if block and not unpacked
+            else max(int(nbytes), math.prod(shape) * dtype_bytes)
+        )
+        weights += held
+        stack = _GGUF_EXPERT_STACK.match(name)
+        if stack is not None and len(shape) == 3:
+            counts.add(int(shape[0]))
+            adapter = lora_rank * math.prod(shape[:1]) * (int(shape[1]) + int(shape[2]))
+            if stack[1] in ("gate", "up"):
+                # The load joins gate and up into one gate_up_proj: one adapter input, not two.
+                other = gates.setdefault(name.split(".ffn_")[0], [])
+                if other:
+                    adapter -= lora_rank * int(shape[0]) * int(shape[2])
+                other.append(name)
+            expert_weights += held
+            expert_lora += adapter
+            lora += adapter
+        elif (
+            block
+            and len(shape) == 2
+            and not unpacked
+            and "norm" not in name
+            and "gate_inp" not in name
+        ):
+            lora += lora_rank * (int(shape[0]) + int(shape[1]))
+    if len(counts) != 1 or min(counts) < 2:
+        return None
+    return counts.pop(), weights, lora, expert_weights, expert_lora
+
+
+def _gguf_moe_header(call):
+    """(architecture, [(name, shape, bytes, unpacked)]) of a gguf_packed load's file, every shard."""
+    from .models import gguf_packed
+
+    name = call.get("model_name") or call.get("pretrained_model_name_or_path")
+    keys = ("token", "revision", "cache_dir", "local_files_only", "subfolder")
+    paths = gguf_packed._gguf_local_paths(name, call["gguf_file"], {k: call.get(k) for k in keys})
+    with gguf_packed._gguf_reader_types():
+        header, _ = gguf_packed._merged_header(paths[0])
+    unpacked = gguf_packed._UNPACKED_TYPES
+    return header.architecture, [
+        (t.name, tuple(t.shape), int(t.nbytes), int(t.ggml_type) in unpacked)
+        for t in header.tensors
+    ]
+
+
+def _gguf_moe_estimate(call, probe):
+    """(weights, state, held) of a gguf_packed LoRA load of a MoE file, with probe["ep"], so auto can take DDP or
+    expert parallel for it; None keeps _gguf_route (dense files, dequantized loads, an unknown architecture)."""
+    if not call.get("gguf_packed") or not _ep_auto_enabled() or call.get("fast_inference"):
+        return None
+    try:
+        if _ep_load_refusal({k: v for k, v in call.items() if k != "config"}, None) is not None:
+            return None
+        architecture, tensors = _gguf_moe_header(call)
+        if architecture not in _EP_AUTO_GGUF or not _fused_experts_transformers():
+            return None
+        mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
+        sizes = _gguf_moe_sizes(architecture, tensors, tables = mode != "gpu")
+        if sizes is None:
+            return None
+        from .models.ep_native import ep_size_for
+
+        experts, weights, lora, expert_weights, expert_lora = sizes
+        ep = ep_size_for(experts, _world(os.environ))
+    except Exception:
+        return None  # unreadable here: the loader names the reason
+    probe["refusal"] = "a gguf_file load is not sized for block swap"
+    full_state = training_state_bytes(lora, grad_itemsize = 4)
+    if ep is not None:
+        gone = expert_lora - expert_lora // ep
+        probe["ep"] = dict(
+            size = ep,
+            experts = experts,
+            weights = weights - expert_weights + expert_weights // ep + 4 * (lora - gone),
+            state = training_state_bytes(lora - gone, grad_itemsize = 4) - 4 * (expert_lora // ep),
+        )
+    return weights + 4 * lora, full_state, 0
+
+
 class _NvmlPciInfo(ctypes.Structure):
     # Mirrors nvmlPciInfo_t from nvml.h; field order must match the driver's ABI.
     _fields_ = [
@@ -1832,6 +1937,9 @@ def resolve_for_load(loader, args, kwargs):
                     "offload_layers = 'auto' on a gguf_packed = True load streams decoder layers from host RAM "
                     "(block swap), so the weights need no sharding and DDP is used",
                 )
+            sized = _gguf_moe_estimate(call, probe)
+            if sized is not None:
+                return sized
             _gguf_route(call)
         probe["refusal"] = _block_swap_refusal(call)
         if call.get("quantization_config") is not None or call.get("load_in_fp8") not in (

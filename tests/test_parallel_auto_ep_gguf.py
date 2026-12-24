@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+"""UNSLOTH_PARALLEL=auto on a gguf_packed load of a mixture-of-experts file: sized from the GGUF header, so it can take
+DDP or expert parallel instead of the unsized FSDP2 route."""
+
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_parallel_auto import _GiB, _ep_env, clean  # noqa: E402, F401  (fixture)
+
+E, I, H = 128, 768, 2048
+
+
+def _stack(
+    name,
+    rows,
+    cols,
+    bits = 4.5,
+):
+    return (name, (E, rows, cols), int(E * rows * cols * bits / 8), False)
+
+
+def _tensors(layers = 48, fused = False):
+    out = [
+        ("token_embd.weight", (151936, H), 175_030_272, False),
+        ("output_norm.weight", (H,), 4 * H, True),
+        ("output.weight", (151936, H), 255_252_480, False),
+    ]
+    for i in range(layers):
+        p = f"blk.{i}."
+        out += [
+            (p + "attn_norm.weight", (H,), 4 * H, True),
+            (p + "attn_q.weight", (4096, H), 4_718_592, False),
+            (p + "ffn_gate_inp.weight", (E, H), 4 * E * H, True),
+            _stack(p + "ffn_down_exps.weight", H, I),
+        ]
+        out += (
+            [_stack(p + "ffn_gate_up_exps.weight", 2 * I, H)]
+            if fused
+            else [_stack(p + f"ffn_{n}_exps.weight", I, H) for n in ("gate", "up")]
+        )
+    return out
+
+
+def _auto(
+    clean,
+    monkeypatch,
+    architecture = "qwen35moe",
+    tensors = None,
+    budget_gib = 24,
+):  # noqa: F811
+    mp, _, auto = clean
+    _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = budget_gib)
+    monkeypatch.setattr(
+        auto, "_gguf_moe_header", lambda call: (architecture, tensors or _tensors())
+    )
+    monkeypatch.setattr(auto, "_fsdp2_keeps_packed", lambda: True)
+    return auto
+
+
+def _load(auto, **kwargs):
+    def from_pretrained(
+        model_name = None,
+        load_in_4bit = True,
+        gguf_file = None,
+        gguf_packed = False,
+        **kwargs,
+    ):
+        pass
+
+    kwargs = {"gguf_file": "m.gguf", "gguf_packed": True, **kwargs}
+    return auto.resolve_for_load(from_pretrained, ("org/moe-GGUF",), kwargs), auto._STATE["reason"]
+
+
+def test_expert_parallel_when_only_half_the_experts_fit(clean, monkeypatch):  # noqa: F811
+    auto = _auto(clean, monkeypatch)
+    got, reason = _load(auto)
+    assert got == "ep" and os.environ["UNSLOTH_EP_SIZE"] == "2", reason
+    assert "64 of the 128 routed experts" in reason, reason
+
+
+def test_ddp_when_the_file_fits_each_gpu(clean, monkeypatch):  # noqa: F811
+    got, reason = _load(_auto(clean, monkeypatch, budget_gib = 80))
+    assert got == "ddp" and "UNSLOTH_EP_SIZE" not in os.environ, reason
+
+
+@pytest.mark.parametrize(
+    "case", ["dense", "dequantized", "unknown", "switch", "unreadable", "too_big", "block_swap"]
+)
+def test_everything_else_keeps_todays_route(clean, monkeypatch, case):  # noqa: F811
+    auto = _auto(
+        clean,
+        monkeypatch,
+        architecture = "somemoe" if case == "unknown" else "qwen35moe",
+        tensors = [t for t in _tensors() if "_exps" not in t[0]] if case == "dense" else None,
+        budget_gib = 8 if case == "too_big" else 24,
+    )
+    if case == "switch":
+        monkeypatch.setenv("UNSLOTH_PARALLEL_AUTO_EP", "0")
+    if case == "unreadable":
+
+        def broken(call):
+            raise OSError("no header")
+
+        monkeypatch.setattr(auto, "_gguf_moe_header", broken)
+    kwargs = {"gguf_packed": False} if case == "dequantized" else {}
+    if case == "block_swap":
+        kwargs["offload_layers"] = "auto"
+    got, reason = _load(auto, **kwargs)
+    assert got == ("ddp" if case == "block_swap" else "fsdp2"), reason
+    assert "UNSLOTH_EP_SIZE" not in os.environ, reason
+
+
+@pytest.mark.parametrize("fused", [False, True])
+def test_sizes_follow_the_packed_load(clean, fused):  # noqa: F811
+    _, _, auto = clean
+    experts, weights, lora, expert_weights, expert_lora = auto._gguf_moe_sizes(
+        "qwen35moe", _tensors(layers = 2, fused = fused)
+    )
+    stacks = 2 * 3 * E * I * H * 4.5 / 8
+    assert experts == 128 and expert_weights == pytest.approx(stacks, rel = 1e-6)
+    # Embedding and head in 16 bit, the router and norms as stored (float32), the attention linear as packed.
+    embeds = 2 * 151936 * H * 2
+    rest = embeds + 4 * H + 2 * (4 * H + 4 * E * H + 4_718_592)
+    assert weights == pytest.approx(stacks + rest, rel = 1e-6)
+    # gate and up are one adapter: E x r x ((I + I) + H), down E x r x (H + I).
+    assert expert_lora == 2 * 16 * E * ((2 * I + H) + (H + I))
+    assert lora == expert_lora + 2 * 16 * (4096 + H)
+
+
+def test_the_ngram_table_stays_off_the_gpu(clean):  # noqa: F811
+    _, _, auto = clean
+    table = ("per_layer_token_embd.weight", (160_000_000, 128), 11_520_000_000, False)
+    base = auto._gguf_moe_sizes("qwen4exp", _tensors(2))
+    assert auto._gguf_moe_sizes("qwen4exp", [*_tensors(2), table]) == base
+    on_gpu = auto._gguf_moe_sizes("qwen4exp", [*_tensors(2), table], tables = False)
+    assert on_gpu[1] - base[1] > 10 * _GiB
+
+
+def test_header_of_a_real_file(clean, tmp_path):  # noqa: F811
+    pytest.importorskip("gguf")
+    pytest.importorskip("transformers.integrations.gguf.reader")
+    from test_gguf_packed_moe_export import _C, _write_qwen35moe_gguf
+
+    _, _, auto = clean
+    _write_qwen35moe_gguf(tmp_path / "tiny.gguf")
+    architecture, tensors = auto._gguf_moe_header(
+        {"model_name": str(tmp_path), "gguf_file": "tiny.gguf"}
+    )
+    assert architecture == "qwen35moe"
+    experts, _, _, _, expert_lora = auto._gguf_moe_sizes(architecture, tensors)
+    assert experts == _C["experts"]
+    n, h = _C["expert_ffn"], _C["hidden"]
+    assert expert_lora == _C["layers"] * 16 * experts * ((2 * n + h) + (h + n))
