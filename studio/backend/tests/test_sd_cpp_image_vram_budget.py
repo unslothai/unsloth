@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -228,3 +229,13 @@ def test_a_retained_video_budget_does_not_replace_the_image_loads(monkeypatch):
     _set_fraction(monkeypatch, 0.40)
     monkeypatch.setitem(dm._LOAD_BUDGET_FRACTIONS, "video", DEFAULT)
     assert bk._image_vram_budget_flags("/x/sd-server", "cuda", None, []) == ["--max-vram", "5.15"]
+
+
+@pytest.mark.parametrize("retry_budget, cap", [(None, "5.00"), ("3.25", "3.25")])
+def test_a_restart_after_a_stopped_render_keeps_the_cap(monkeypatch, retry_budget, cap):
+    b, events = _vram_refusal_backend(monkeypatch, refusals = 0)
+    b._state = dataclasses.replace(
+        b._state, vram_budget_flags = ("--max-vram", "5.00"), vram_budget = retry_budget
+    )
+    b._restart_after_stop(b._state, threading.Event())
+    assert [e[1] for e in events if e[0] == "start"] == [("--max-vram", cap)]

@@ -326,13 +326,13 @@ export function NewProjectDialog({
           disabled={busy}
           onPendingChange={setPickingFolder}
         />
-        <DialogFooter className="flex-wrap items-start gap-2 sm:justify-between">
+        <DialogFooter className="flex-wrap items-start gap-2 max-sm:flex-col max-sm:flex-nowrap max-sm:items-stretch max-sm:gap-4 sm:justify-between">
           <NewProjectMemory
             value={memoryMode}
             onChange={setMemoryMode}
             disabled={busy || !!createdProject}
           />
-          <span className="flex flex-wrap gap-2">
+          <span className="flex flex-wrap gap-2 max-sm:[&>*]:flex-1">
             <Button
               type="button"
               variant="ghost"

@@ -69,7 +69,9 @@ def test_explicit_int8_runs_w8a8_on_gfx1151(gfx1151, family):
 @pytest.mark.parametrize("arch", ["gfx1100", "gfx1101", "gfx1201", ""])
 def test_unmeasured_rdna_archs_stay_weight_only(gfx1151, monkeypatch, family, arch):
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: arch)
-    assert tq.rdna_explicit_w8a8_reason(_target(), family) is None
+    # Krea-2 was measured on the R9700 too (test_diffusion_rocm_gfx1201_int8_picks.py)
+    measured = family == "krea-2" and arch == "gfx1201"
+    assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) is measured
 
 
 @pytest.mark.parametrize("family", FAMILIES)

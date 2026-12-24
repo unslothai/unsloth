@@ -43,6 +43,7 @@ from core.inference.diffusion import (
 # diffusion.py imports these lazily, so pull them in under the real torch before the fake-torch fixtures land.
 import core.inference.diffusion_eager_patches  # noqa: E402,F401
 import core.inference.diffusion_arch_patches  # noqa: E402,F401
+from core.inference.stop_pacing import StopRequested  # noqa: E402
 from core.inference.diffusion_families import (
     DIFFUSION_CANCELLED_MSG,
     _GATED_MIRROR_PAIRS,
@@ -1223,6 +1224,27 @@ def test_speed_auto_compile_reports_that_a_reload_brings_lora_back(
     assert backend.status()["lora_after_reload"] is False
 
 
+@pytest.mark.parametrize("precision", [None, "off"])
+def test_speed_max_leaves_a_gguf_open_for_the_lora_it_was_loaded_with(
+    precision, fake_runtime, tmp_path, monkeypatch
+):
+    from core.inference import diffusion as dmod
+
+    monkeypatch.setattr(
+        dmod,
+        "apply_speed_optims",
+        lambda pipe, target, **k: {"compiled": k.get("speed_mode") == "max"},
+    )
+    load = dict(speed_mode = "max", transformer_quant = precision)
+    backend = _cuda_backend(tmp_path, monkeypatch)
+    status = _load_m(backend, tmp_path, loras = [("adapter", 1.0)], **load)
+    assert status["supports_lora"] is True and "compiled" not in status["speed_optims"]
+    assert status["resolved"]["speed_mode"]["value"] == "default"
+    assert "LoRA" in status["resolved"]["speed_mode"]["reason"]
+    status = _load_m(backend, tmp_path, **load)
+    assert status["supports_lora"] is False and "compiled" in status["speed_optims"]
+
+
 def test_a_gguf_on_diffusers_applies_loras_unfused(fake_runtime, tmp_path, monkeypatch):
     backend = _loaded_backend(tmp_path)
     status = backend.status()
@@ -2228,22 +2250,21 @@ def test_qwen_edit_variant_gguf_refuses_a_pinned_quant(fake_runtime, tmp_path, m
     assert attempted == []
 
 
-def test_qwen_edit_variant_gguf_with_baked_loras_fails_instead_of_silent_drop(
-    fake_runtime, tmp_path, monkeypatch
-):
+def test_qwen_edit_variant_gguf_puts_a_lora_on_the_stored_file(fake_runtime, tmp_path, monkeypatch):
     backend = DiffusionBackend()
     attempted = _qwen_edit_dense_route(backend, monkeypatch)
     (tmp_path / "qwen-image-edit-2509-Q6_K.gguf").write_bytes(b"x")
-    with pytest.raises(RuntimeError, match = "LoRA adapters could not be applied"):
-        _load_into(
-            backend,
-            tmp_path,
-            gguf_filename = "qwen-image-edit-2509-Q6_K.gguf",
-            base_repo = "Qwen/Qwen-Image-Edit-2511",
-            family_override = "qwen-image-edit",
-            loras = [("adapter", 1.0)],
-        )
-    assert attempted == []
+    status = _load_into(
+        backend,
+        tmp_path,
+        gguf_filename = "qwen-image-edit-2509-Q6_K.gguf",
+        base_repo = "Qwen/Qwen-Image-Edit-2511",
+        family_override = "qwen-image-edit",
+        loras = [("adapter", 1.0)],
+    )
+    assert attempted == [] and status["loaded"] is True
+    assert _FakeTransformer.last["path"].endswith("qwen-image-edit-2509-Q6_K.gguf")
+    assert status["load_lora_specs"] == [{"id": "adapter", "weight": 1.0}]
 
 
 def test_load_pipeline_kind_uses_from_pretrained(fake_runtime):
@@ -5557,6 +5578,141 @@ def test_dense_quant_skipped_when_dense_transformer_does_not_fit(
     assert _FakeTransformer.last["path"]
 
 
+@pytest.fixture
+def quantise_on_card(fake_runtime, tmp_path, monkeypatch):
+    """Base Z-Image with its 16-bit weights on disk, sizes as logged on an RTX 3090: transformer 11758 MiB, INT8 6451,
+    companions 5108. ``load`` returns (status, the plan the INT8 build got or None)."""
+    from core.inference import diffusion as dmod
+    from core.inference import diffusion_memory as dmem
+
+    monkeypatch.setattr(dmod, "dense_transformer_supported", lambda target: True)
+    monkeypatch.setattr(dmod, "select_transformer_quant_scheme", lambda target, mode, **_kw: "int8")
+    monkeypatch.setattr(dmod, "usable_prequant_source", lambda *a, **k: None)
+    monkeypatch.setattr(
+        dmod,
+        "resolve_dense_quant_candidate",
+        lambda **k: dmod.estimate_dense_quant(k["fam"], "int8", base_repo = k["base_repo"]),
+    )
+    monkeypatch.setattr(
+        dmod,
+        "_calibrated_activation",
+        lambda *a, **k: dmem.calibrated_image_activation("z-image"),
+    )
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_dense_transformer_resident_bytes",
+        staticmethod(lambda base, staged_dir = None: 11_758 << 20),
+    )
+    orig_plan = DiffusionBackend._plan_memory
+
+    def plan(self, *a, **k):
+        return orig_plan(
+            self, *a, **{**k, "companion_override_mib": 5_108, "text_encoder_override_mib": 4_949}
+        )
+
+    monkeypatch.setattr(DiffusionBackend, "_plan_memory", plan)
+    with open(tmp_path / "m.gguf", "wb") as f:
+        extend_sparse(f, 3_700 << 20)
+
+    def load(
+        free_gib,
+        total_gib,
+        gguf_mib = None,
+        **kwargs,
+    ):
+        memory = dmem.DeviceMemory(
+            "cuda", "cuda", "discrete_vram", int(free_gib * 1024), total_gib * 1024
+        )
+        monkeypatch.setattr(dmod, "settled_snapshot_device_memory", lambda *a, **k: memory)
+        if gguf_mib is not None:
+            with open(tmp_path / "m.gguf", "r+b") as f:
+                extend_sparse(f, gguf_mib << 20)
+        backend = DiffusionBackend()
+        _force_cuda_target(backend, monkeypatch)
+        built = []
+
+        def build(self, *a, **k):
+            if self is backend:
+                built.append((k["seed_plan"], k["allow_dense_fallback"]))
+            raise RuntimeError("stop here: the build was reached")
+
+        monkeypatch.setattr(DiffusionBackend, "_load_dense_quant_pipeline", build)
+        kwargs.setdefault("_transformer_prefetched", True)
+        status = _load_m(backend, tmp_path, **{"transformer_quant": "auto", **kwargs})
+        assert status["loaded"] is True
+        return built[0] if built else None
+
+    return load
+
+
+def test_int8_build_is_sized_as_int8_once_the_16_bit_weights_are_converted(quantise_on_card):
+    # 24 GB: 16-bit plus companions fit while converting (18914 MiB), but not together with the memory of an image
+    plan, may_build_dense = quantise_on_card(23.5, 24)
+    assert plan.offload_policy == "none" and may_build_dense is True
+    assert plan.estimates["model_dense_mib"] == 6_451 + 5_108
+
+
+@pytest.mark.parametrize("free_gib, total_gib", [(15.5, 16), (19.5, 24)])
+def test_int8_build_is_skipped_when_the_16_bit_weights_do_not_fit_beside_the_companions(
+    quantise_on_card, free_gib, total_gib
+):
+    assert quantise_on_card(free_gib, total_gib) is None
+
+
+def test_a_card_with_room_for_16_bit_builds_as_before(quantise_on_card):
+    plan, may_build_dense = quantise_on_card(47, 48)
+    assert plan.offload_policy == "none" and may_build_dense is True
+    # still the plan of the picked file (it is priced 5% above its size)
+    assert plan.estimates["model_dense_mib"] == int(3_700 * 1.05) + 5_108
+
+
+def test_a_gguf_that_offloads_gets_the_same_two_sizes(quantise_on_card):
+    # an 11 GB GGUF leaves the encoder streamed on 24 GB; so does the INT8 build when it is sized at 16-bit
+    plan, _ = quantise_on_card(23.5, 24, gguf_mib = 11_000)
+    assert plan.offload_policy == "none"
+
+
+def test_an_int8_build_that_would_stream_its_encoder_is_not_made(quantise_on_card):
+    # 16-bit fits while converting (18914 of 18944 MiB), but the images would need the text encoder off the card
+    assert quantise_on_card(20.5, 24) is None
+
+
+def test_without_the_16_bit_weights_the_gguf_runs(quantise_on_card):
+    assert quantise_on_card(23.5, 24, _transformer_prefetched = False) is None
+
+
+def test_the_kept_int8_build_is_read_again(quantise_on_card, tmp_path, monkeypatch):
+    from core.inference import diffusion as dmod
+    from core.inference.diffusion_prequant import PrequantSource
+
+    kept = PrequantSource(kind = "path", location = str(tmp_path / "kept"), filename = None)
+    monkeypatch.setattr(dmod, "usable_prequant_source", lambda *a, **k: kept)
+    monkeypatch.setattr(
+        dmod,
+        "resolve_dense_quant_candidate",
+        lambda **k: dmod.estimate_dense_quant(
+            k["fam"], "int8", base_repo = k["base_repo"], prequant_available = True
+        ),
+    )
+    load = DiffusionBackend._load_dense_quant_pipeline
+    assert quantise_on_card(23.5, 24)[0].offload_policy == "none"
+    monkeypatch.setattr(DiffusionBackend, "_load_dense_quant_pipeline", load)
+    calls = _stub_dense_quant(monkeypatch, scheme = "int8")
+    monkeypatch.setattr(dmod, "resolve_prequant_source", lambda *a, **k: kept)
+    read = []
+    monkeypatch.setattr(
+        dmod,
+        "load_prequantized_transformer",
+        lambda cls, base, source, **k: read.append(source.location) or object(),
+    )
+    backend = DiffusionBackend()
+    _force_cuda_target(backend, monkeypatch)
+    status = _load_m(backend, tmp_path, transformer_quant = "auto", _transformer_prefetched = True)
+    assert status["transformer_quant"] == "int8" and status["offload_policy"] == "none"
+    assert read == [kept.location]
+    assert calls["from_pretrained"] == calls["quantize"] == 0
+
+
 def test_dense_quant_prequant_proceeds_but_forbids_dense_fallback(
     fake_runtime, tmp_path, monkeypatch, allow_precision_fallback
 ):
@@ -5891,7 +6047,7 @@ def test_declined_dense_without_loras_still_falls_back_to_gguf(
     assert backend.status()["transformer_quant"] is None
 
 
-def test_an_uncompilable_gguf_baking_loras_keeps_the_dense_build(
+def test_an_uncompilable_gguf_with_loras_falls_back_to_the_stored_file(
     fake_runtime, tmp_path, monkeypatch
 ):
     from core.inference import diffusion as dmod
@@ -5900,8 +6056,9 @@ def test_an_uncompilable_gguf_baking_loras_keeps_the_dense_build(
     _decline_dense_quant(backend, monkeypatch, tmp_path)
     monkeypatch.setattr(dmod, "family_compiles_regionally", lambda _fam: False)
     monkeypatch.setattr(dmod, "_plan_proves_resident", lambda _plan: True)
-    with pytest.raises(RuntimeError, match = "LoRA adapters could not be applied"):
-        _load_m(backend, tmp_path, loras = [("adapter", 1.0)])
+    status = _load_m(backend, tmp_path, loras = [("adapter", 1.0)])
+    assert status["loaded"] is True and status["transformer_quant"] is None
+    assert status["load_lora_specs"] == [{"id": "adapter", "weight": 1.0}]
 
 
 class _BakePipe:
@@ -6464,13 +6621,19 @@ def test_all_zero_weight_loras_do_not_look_like_a_bake(loras, fake_runtime, tmp_
     assert _dense_calls(calls, backend) == []
 
 
-def test_a_weighted_lora_is_still_treated_as_a_bake(fake_runtime, tmp_path, monkeypatch):
+@pytest.mark.parametrize("on_disk", [False, True])
+def test_a_weighted_lora_bakes_only_into_weights_on_disk(
+    on_disk, fake_runtime, tmp_path, monkeypatch
+):
     _stub_hosted_prequant(monkeypatch, cached = False)
-    _spy_dense_quant(monkeypatch)
+    calls = _spy_dense_quant(monkeypatch)
     backend = _cuda_backend(tmp_path, monkeypatch)
 
-    with pytest.raises(RuntimeError, match = "LoRA adapters could not be applied"):
-        _load_m(backend, tmp_path, loras = [("adapter", 0.8)])
+    # the spy's bake fails, so both end on the stored file
+    status = _load_m(backend, tmp_path, loras = [("adapter", 0.8)], _transformer_prefetched = on_disk)
+    assert len(_dense_calls(calls, backend)) == int(on_disk)
+    assert status["loaded"] is True and status["transformer_quant"] is None
+    assert status["load_lora_specs"] == [{"id": "adapter", "weight": 0.8}]
 
 
 def test_an_explicit_quant_request_still_downloads_the_hosted_prequant(
@@ -6490,8 +6653,7 @@ def test_a_baked_lora_load_is_unaffected_by_the_prequant_cache(fake_runtime, tmp
     calls = _spy_dense_quant(monkeypatch)
     backend = _cuda_backend(tmp_path, monkeypatch)
 
-    with pytest.raises(RuntimeError, match = "LoRA"):
-        _load_m(backend, tmp_path, loras = [("adapter", 1.0)])
+    _load_m(backend, tmp_path, loras = [("adapter", 1.0)])
 
     assert len(_dense_calls(calls, backend)) == 1
 
@@ -6571,6 +6733,7 @@ def test_the_plan_reads_pydantic_lora_specs_as_the_load_reads_tuples(fake_runtim
         lambda **kw: consulted.append(kw) or types.SimpleNamespace(prequant = True),
     )
     _stub_hosted_prequant(monkeypatch, cached = False)
+    _stub_dense_transformer_cached(monkeypatch, cached = True)
 
     assert (
         backend._dense_quant_prefetch_needed(fam, {"loras": [LoraSpec(id = "adapter", weight = 0)]})
@@ -6595,6 +6758,7 @@ def test_the_plan_reads_zero_weight_loras_exactly_as_the_load_does(fake_runtime,
         lambda **kw: consulted.append(kw) or types.SimpleNamespace(prequant = True),
     )
     _stub_hosted_prequant(monkeypatch, cached = False)
+    _stub_dense_transformer_cached(monkeypatch, cached = True)
 
     for loras in ([("adapter", 0.0)], [("a", 0.0), ("b", 0.0)]):
         consulted.clear()
@@ -6664,10 +6828,13 @@ def test_an_explicit_transformer_quant_still_buys_the_dense_base(fake_runtime, m
         dmod, "resolve_dense_quant_candidate", lambda **kw: types.SimpleNamespace(prequant = False)
     )
     _stub_dense_transformer_cached(monkeypatch, cached = False)
+    lora = {"loras": [("adapter", 0.8)]}
 
     assert backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "fp8"}) is True
     assert backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "int8"}) is True
-    assert backend._dense_quant_prefetch_needed(fam, {"loras": [("adapter", 0.8)]}) is True
+    assert backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "int8", **lora}) is True
+    # on Auto the GGUF file takes the LoRA, so nothing is bought for it
+    assert backend._dense_quant_prefetch_needed(fam, lora) is False
 
 
 def test_the_load_declines_when_the_prefetch_skipped_the_dense_shards(
@@ -8160,6 +8327,81 @@ class _OomOncePipe(_CountingPipe):
             self.batch_attempts.append(kwargs.get("num_images_per_prompt", 1))
             raise _FakeOutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
         return super().__call__(prompt = prompt, **kwargs)
+
+
+class _OffloadedPipe(_CountingPipe):
+    on_card = False
+    error = None
+
+    def __call__(
+        self,
+        *,
+        prompt = None,
+        **kwargs,
+    ):
+        assert not self.on_card, "the last render's module is still on the card"
+        self.on_card = True
+        if self.error is not None:
+            raise self.error
+        out = super().__call__(prompt = prompt, **kwargs)
+        self.maybe_free_model_hooks()
+        return out
+
+    def maybe_free_model_hooks(self):
+        self.on_card = False
+
+
+@pytest.mark.parametrize(
+    "error", [_FakeOutOfMemoryError("CUDA out of memory"), RuntimeError("shape mismatch")]
+)
+def test_a_failed_image_leaves_nothing_on_the_card_for_the_next_one(fake_runtime, tmp_path, error):
+    backend = _load_zimage_backend(tmp_path)
+    pipe = _OffloadedPipe()
+    object.__setattr__(backend._state, "pipe", pipe)
+    object.__setattr__(backend._state, "offload_policy", "model")
+    pipe.error = error
+    with pytest.raises(RuntimeError):
+        backend.generate(prompt = "p", seed = 1)
+    assert not pipe.on_card
+    pipe.error = None
+    assert len(backend.generate(prompt = "p", seed = 1)["images"]) == 1
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_failed_image_to_image_offloads_through_the_loaded_pipe(
+    fake_runtime, tmp_path, monkeypatch, stopped
+):
+    backend = _load_zimage_backend(tmp_path)
+    pipe = _OffloadedPipe()
+    object.__setattr__(backend._state, "pipe", pipe)
+    object.__setattr__(backend._state, "offload_policy", "model")
+
+    def fail(
+        self,
+        *,
+        prompt = None,
+        image = None,
+        strength = None,
+        **kwargs,
+    ):
+        pipe.on_card = True
+        if stopped:
+            raise StopRequested("stopped")
+        raise _FakeOutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(_FakeImg2ImgPipe, "__call__", fail)
+    with pytest.raises(RuntimeError):
+        backend.generate(prompt = "p", seed = 1, init_image = _tiny_png_b64(), strength = 0.5)
+    assert not pipe.on_card
+
+
+def test_a_batch_that_runs_out_of_memory_offloads_before_the_smaller_one(fake_runtime, tmp_path):
+    backend = _load_zimage_backend(tmp_path)
+    pipe = _OffloadedPipe(max_images = 1)
+    object.__setattr__(backend._state, "pipe", pipe)
+    object.__setattr__(backend._state, "offload_policy", "model")
+    assert len(backend.generate(prompt = "p", seeds = [1, 2])["images"]) == 2
+    assert pipe.batch_attempts == [2, 1, 1]
 
 
 def test_generate_single_image_oom_with_graphs_retries_once_eager(fake_runtime, tmp_path):
@@ -16144,18 +16386,27 @@ def test_an_own_int8_file_of_an_unsized_family_stages_no_16_bit_weights(pick_hub
     assert not set(_PICK_SHARDS) & set(pick_hub.staged)
 
 
-@pytest.mark.parametrize("asked", [{"transformer_quant": "int8"}, {"loras": [("adapter", 0.8)]}])
-def test_a_named_precision_or_lora_that_was_not_staged_still_gets_its_weights(
-    pick_hub, monkeypatch, asked
-):
-    # the size check before the download can be wrong; only plain Auto has the GGUF to go back to
-    monkeypatch.setenv("UNSLOTH_DIFFUSION_GGUF_INT8", "0")  # else the stored GGUF takes the LoRA
+def test_a_named_precision_that_was_not_staged_still_gets_its_weights(pick_hub, monkeypatch):
+    # the size check before the download can be wrong; only Auto has the GGUF to go back to
     monkeypatch.setattr(
         DiffusionBackend, "_dense_quant_prefetch_needed", lambda self, *a, **k: False
     )
-    pick_hub.load(ok = False, **asked)
+    pick_hub.load(ok = False, transformer_quant = "int8")
     assert not set(_PICK_SHARDS) & set(pick_hub.staged)
     assert pick_hub.inline == [(_PICK_REPO, "transformer")]
+
+
+@pytest.mark.parametrize("on_disk", [False, True])
+def test_a_lora_picked_before_the_load_downloads_no_16_bit_weights(pick_hub, monkeypatch, on_disk):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_GGUF_INT8", "0")  # as for a family outside that route
+    if on_disk:
+        pick_hub.cached |= set(_PICK_SHARDS)
+    status = pick_hub.load(loras = [("adapter", 0.8)])
+    # weights on disk are still used for the bake; the stand-in ends that build, and the GGUF takes over
+    assert pick_hub.inline == ([(_PICK_REPO, "transformer")] if on_disk else [])
+    assert on_disk or not set(_PICK_SHARDS) & set(pick_hub.staged)
+    assert status["loaded"] is True and status["transformer_quant"] is None
+    assert status["load_lora_specs"] == [{"id": "adapter", "weight": 0.8}]
 
 
 @pytest.mark.parametrize("on_disk, asked", [(False, []), (True, [(_PICK_REPO, "transformer")])])

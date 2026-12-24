@@ -27,7 +27,7 @@ from core.inference.llama_cpp import (
 from core.inference.tool_call_parser import NUDGE_TOOL_CALLS_STATUS
 from state import tool_approvals
 from state.tool_approvals import TOOL_REJECTED_MESSAGE, resolve_tool_decision
-from core.inference import llama_cpp
+from core.inference import llama_cpp, prefix_boundary
 from core.inference.llama_cpp import _should_suppress_forced_no_tool_output as suppress
 import httpx
 
@@ -411,6 +411,51 @@ def test_seeded_zero_tool_iterations_keeps_cold_cache_on_the_final_pass(monkeypa
     assert len(payloads) == 1
     assert payloads[0]["seed"] == 3407
     assert payloads[0]["cache_prompt"] is False
+
+
+@pytest.mark.parametrize("server_died", [False, True])
+@pytest.mark.parametrize("max_tool_iterations", [0, 1, 2])
+def test_a_compacted_chat_stays_compacted(monkeypatch, max_tool_iterations, server_died):
+    """/compact replays once while the chat still fits, with tool calls off and after a respawn too."""
+    dead = [httpx.ConnectError("server is down")] if server_died else []
+    call = (
+        [_structured_tool_call("web_search", {"query": "q"}, "call_1")]
+        if max_tool_iterations
+        else []
+    )
+    streams = [*dead, *call, [_sse({"content": "ok"}), _done()]]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._effective_context_length = 4000
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_kw: "result")
+    respawned = _patch_successful_respawn(monkeypatch, backend)
+
+    def count(messages, *_a, **_kw):
+        if server_died and not respawned:
+            raise httpx.ConnectError("server is down")
+        return sum(len(str(m.get("content", ""))) for m in messages)
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+    monkeypatch.setattr(llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (2, True, True))
+
+    _run_tool_loop(
+        backend,
+        [
+            {"role": "user", "content": "ancient " * 5},
+            {"role": "assistant", "content": "Prior answer"},
+            {"role": "user", "content": "Kept question"},
+            {"role": "assistant", "content": "Kept answer"},
+            {"role": "user", "content": "continue"},
+        ],
+        [{"type": "function", "function": {"name": "web_search"}}],
+        max_tool_iterations = max_tool_iterations,
+        context_overflow = "truncate_oldest",
+        max_tokens = 80,
+    )
+
+    sent = [m["content"] for m in payloads[-1]["messages"]]
+    assert "Prior answer" not in sent
+    assert {"Kept question", "Kept answer", "continue"} <= set(sent)
+    assert any(m.startswith("result") for m in sent) == bool(max_tool_iterations)
 
 
 def test_tool_stream_reports_progress_without_leaking_a_content_event(monkeypatch):
@@ -1781,29 +1826,37 @@ def test_duplicate_web_search_noop_allows_distinct_followup_tool(monkeypatch):
     assert len(duplicate_nudges) == 1
 
 
-@pytest.mark.parametrize("deduplicate", [True, False])
-def test_rebuild_without_an_edit_runs_again_only_when_deduplication_is_off(
-    monkeypatch, deduplicate
+@pytest.mark.parametrize(
+    ("deduplicate", "seconds", "runs"), [(True, 0, 3), (True, 60, 4), (False, 0, 4)]
+)
+def test_a_repeated_command_runs_until_its_output_has_settled(
+    monkeypatch, tool_clock, deduplicate, seconds, runs
 ):
-    # #10379: a second identical build command after no file edit is a duplicate by default.
+    # #10379: once settled, a repeat is a duplicate unless the call waited or deduplication is off.
     build = {"command": "./gradlew build"}
     streams = [
-        [_tool_call_sse("terminal", build, "call_build_1"), _done()],
-        [_tool_call_sse("terminal", build, "call_build_2"), _done()],
+        *([_tool_call_sse("terminal", build, f"call_build_{n}"), _done()] for n in range(4)),
         [_sse({"content": "Built."}), _done()],
     ]
     backend = _make_backend(monkeypatch, streams, [])
-    calls = _record_tool_calls(monkeypatch, lambda name: "BUILD SUCCESSFUL")
 
-    _run_tool_loop(
+    def result(_name):
+        tool_clock[0] += seconds
+        return "BUILD SUCCESSFUL"
+
+    calls = _record_tool_calls(monkeypatch, result)
+
+    events = _run_tool_loop(
         backend,
-        [{"role": "user", "content": "build it twice"}],
+        [{"role": "user", "content": "build it until it settles"}],
         [{"type": "function", "function": {"name": "terminal"}}],
-        max_tool_iterations = 3,
+        max_tool_iterations = 5,
         deduplicate_tool_calls = deduplicate,
     )
 
-    assert calls == [("terminal", build)] * (1 if deduplicate else 2)
+    assert calls == [("terminal", build)] * runs
+    noted = [e for e in events if "returned exactly this" in str(e.get("result"))]
+    assert len(noted) == (0 if seconds else 1)
 
 
 def _duplicate_after_a_fit(monkeypatch, context_length):
@@ -2204,6 +2257,31 @@ def test_disabled_tool_call_is_internal_noop(monkeypatch):
     assert "tool_calls" not in reasoning_turn
 
 
+def test_a_wrong_tool_name_does_not_end_the_run(monkeypatch):
+    streams = [
+        [_tool_call_sse("bash", {"command": "ls"}, "call_wrong"), _done()],
+        [_tool_call_sse("terminal", {"command": "ls"}, "call_right"), _done()],
+        [_sse({"content": "There is one file."}), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    ran = []
+
+    def execute(name, arguments, **_kwargs):
+        ran.append((name, arguments))
+        return "a.py"
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "which files are here?"}],
+        [{"type": "function", "function": {"name": "terminal"}}],
+    )
+
+    assert ran == [("terminal", {"command": "ls"})]
+    assert payloads[1].get("tools")
+    assert "The tools you have are: terminal." in str(payloads[1]["messages"][-1]["content"])
+
+
 def test_render_html_success_does_not_reprompt_render_html_intent(monkeypatch):
     """Once render_html succeeds, its intent text is not re-prompted, since the canvas already exists."""
 
@@ -2294,6 +2372,34 @@ def test_post_tool_stall_still_nudged_after_a_pre_tool_reprompt(monkeypatch):
     assert len(nudges) == 2
     content_texts = [event.get("text", "") for event in events if event.get("type") == "content"]
     assert content_texts[-1] == "Final answer: the square is red."
+
+
+@pytest.mark.parametrize(
+    "reply, requests", [("Fixed the loop, all tests pass.", 2), ("Fixing the loop now.", 3)]
+)
+def test_a_thought_after_reply_and_record_is_not_nudged(monkeypatch, reply, requests):
+    streams = [
+        [
+            _sse({"content": reply}),
+            _tool_call_sse("update_memory", {"content": "loop fixed"}, "call_1"),
+            _done(),
+        ],
+        [_sse({"reasoning_content": "I'll wait for the next message."}), _done()],
+        [_sse({"content": "ANSWER"}), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "Saved.")
+    tool = _web_search_tool()
+    tool["function"]["name"] = "update_memory"
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Fix the loop."}],
+        [tool],
+        max_tool_iterations = 3,
+        nudge_tool_calls = True,
+    )
+
+    assert len(payloads) == requests
 
 
 def test_post_tool_reprompt_budget_is_one(monkeypatch):
@@ -2512,7 +2618,7 @@ def test_forced_turn_answer_with_an_intent_lead_in_survives_pre_tool(monkeypatch
         [_sse({"content": text}), _done()]
         for text in (
             "I will look that up for you.",
-            "Now I have the search results. The capital of Japan is Tokyo.",
+            "Now I see the search results. The capital of Japan is Tokyo.",
             "Now I can confirm it. Japan's capital city is Tokyo.",
             answer,
         )
@@ -3709,6 +3815,7 @@ def test_tool_loop_refits_each_preflight_path_after_context_shrinking_respawn(mo
                 tools = [{"type": "function", "function": {"name": "python"}}],
                 max_tool_iterations = max_tool_iterations,
                 context_overflow = "truncate_oldest",
+                context_policy = "rolling",
             )
         )
 
@@ -4002,6 +4109,243 @@ def test_recall_searches_the_users_question_not_the_loops_own_notices(monkeypatc
     assert queries and set(queries) == {question}
 
 
+def _recalling_loop(
+    monkeypatch,
+    streams,
+    *,
+    result = "R" * 5000,
+    context_policy = "checkpoint",
+    earlier = True,
+    max_tool_iterations = 12,
+    respawn_context = None,
+):
+    from core.rag import conversation_archive
+
+    payloads: list[dict] = []
+    backend = _make_backend(monkeypatch, streams, payloads)
+    monkeypatch.setattr(type(backend), "supports_tools", property(lambda self: True))
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda candidate, *_args, **_kwargs: sum(
+            20 + len(str(message.get("content") or "")) // 4 for message in candidate
+        ),
+    )
+    _record_tool_calls(monkeypatch, result)
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(conversation_archive, "can_archive", lambda *_args, **_kwargs: False)
+    archived: list[dict] = []
+
+    def fake_archive(
+        _thread_id,
+        evicted,
+        live = None,
+        branch = None,
+        cancel_check = None,
+    ):
+        archived.extend([*evicted, *(live or ()), *(branch or ())])
+        return 1
+
+    monkeypatch.setattr(conversation_archive, "archive_turns", fake_archive)
+    monkeypatch.setattr(
+        conversation_archive, "note_branch", lambda _thread, before, *_args: archived.extend(before)
+    )
+    recalls: list[str] = []
+
+    def fake_recall(_thread_id, query, **_kwargs):
+        recalls.append(query)
+        return f"PASSAGE-{len(recalls)}", [{"text": "p"}]
+
+    monkeypatch.setattr(conversation_archive, "recall", fake_recall)
+
+    def fake_respawn():
+        backend._effective_context_length = respawn_context
+        return respawn_context is not None
+
+    monkeypatch.setattr(backend, "_respawn_if_dead", fake_respawn)
+    before = [
+        {"role": "user", "content": "always answer in French"},
+        {"role": "assistant", "content": "D'accord."},
+    ]
+    events = _run_tool_loop(
+        backend,
+        [
+            *(before if earlier else ()),
+            {"role": "user", "content": "read every page and report the harbour fee"},
+        ],
+        [_web_search_tool(), {"type": "function", "function": {"name": "search_conversation"}}],
+        max_tool_iterations = max_tool_iterations,
+        max_tokens = 400,
+        context_overflow = "truncate_oldest",
+        context_policy = context_policy,
+        thread_id = "recall-epochs",
+    )
+    return events, payloads, recalls, archived
+
+
+def _recalled_in(payload):
+    return [
+        message["content"]
+        for message in payload["messages"]
+        if str(message.get("tool_call_id") or "").startswith("conv_recall_")
+    ]
+
+
+def _records_in(messages):
+    return [
+        message["content"]
+        for message in messages
+        if message.get("role") == "tool"
+        and str(message.get("content")).startswith("[Compacted to save room:")
+    ]
+
+
+def _page_reads(rounds):
+    return [
+        [
+            _tool_call_sse("web_search", {"query": f"page {index}"}, f"call_{index}"),
+            _finish("tool_calls"),
+            _done(),
+        ]
+        for index in range(rounds)
+    ]
+
+
+@pytest.mark.parametrize("record_share", [0.125, 0])
+def test_each_reset_of_a_long_request_replaces_what_the_last_one_recalled(
+    monkeypatch, record_share
+):
+    monkeypatch.setattr("core.inference.turn_record.MAX_FRACTION", record_share)
+    streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
+
+    events, payloads, recalls, _ = _recalling_loop(monkeypatch, streams)
+
+    resets = [e for e in events if e.get("type") == "context_truncated" and e["checkpoint_started"]]
+    assert len(resets) >= 3 and len(recalls) == len(resets)
+    assert max(len(_recalled_in(payload)) for payload in payloads) == 1
+    assert _recalled_in(payloads[-1]) == [f"PASSAGE-{len(resets)}"]
+
+
+def test_a_rolling_request_still_recalls_once(monkeypatch):
+    streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
+
+    events, payloads, recalls, _ = _recalling_loop(monkeypatch, streams, context_policy = "rolling")
+
+    assert sum(event.get("type") == "context_truncated" for event in events) >= 2
+    assert len(recalls) == 1 and _recalled_in(payloads[-1]) == ["PASSAGE-1"]
+    assert not any(event.get("checkpoint_started") for event in events)
+    assert len(_records_in(payloads[-1]["messages"])) == 1
+
+
+@pytest.mark.parametrize("context_policy", [None, "rolling"])
+def test_a_long_run_with_no_saved_chat_makes_room_and_keeps_what_it_read(
+    monkeypatch, context_policy
+):
+    """Nothing here may reset (a temporary chat, a scheduled task), so the next fit drops the oldest results."""
+    pages = iter(["Harbour fee: 412 euros\n\n" + "R" * 5000])
+    budgets: list[int] = []
+    payloads: list[dict] = []
+    streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
+    backend = _make_backend(monkeypatch, streams, payloads)
+
+    def count(candidate, *_args, **_kwargs):
+        return sum(20 + len(str(message.get("content") or "")) // 4 for message in candidate)
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+
+    def execute(
+        _name,
+        _arguments,
+        *,
+        result_budget_tokens = None,
+        **_kwargs,
+    ):
+        if result_budget_tokens is not None:
+            budgets.append(result_budget_tokens)
+        body = next(pages, "R" * 5000)
+        return body if result_budget_tokens is None else body[: result_budget_tokens * 4]
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "read every page and report the harbour fee"}],
+        [_web_search_tool()],
+        max_tool_iterations = 12,
+        max_tokens = 400,
+        context_overflow = "truncate_oldest",
+        context_policy = context_policy,
+    )
+
+    assert budgets and min(budgets) > 500
+    [record] = _records_in(payloads[-1]["messages"])
+    assert "Harbour fee: 412 euros" in record and "search_conversation" not in record
+    limit = llama_cpp.prompt_budget(backend._effective_context_length, 400)
+    assert max(count(payload["messages"]) for payload in payloads) <= limit
+    fits = [event for event in events if event.get("type") == "context_truncated"]
+    assert fits and not any(event.get("checkpoint_started") for event in fits)
+
+
+def _fee_first():
+    pages = iter(["Harbour fee: 412 euros\n\n" + "R" * 5000])
+    return lambda _name: next(pages, "R" * 5000)
+
+
+# At 8 the loop stops at its tool limit, and the closing pass fits and answers on its own.
+@pytest.mark.parametrize("limit", [12, 8])
+def test_a_long_request_keeps_what_its_first_result_said(monkeypatch, limit):
+    reads = min(limit, 9)
+    streams = [*_page_reads(reads), [_sse({"content": "answer"}), _finish("stop"), _done()]]
+
+    events, payloads, recalls, archived = _recalling_loop(
+        monkeypatch, streams, result = _fee_first(), earlier = False, max_tool_iterations = limit
+    )
+
+    assert len(payloads) == reads + 1
+    assert sum(bool(event.get("checkpoint_started")) for event in events) >= 3
+    [record] = _records_in(payloads[-1]["messages"])
+    assert "Harbour fee: 412 euros" in record
+    assert recalls == []
+    # The originals are what gets stored and searched, never the record.
+    assert archived and not _records_in(archived)
+
+
+def test_the_record_stays_ahead_of_every_result_still_shown(monkeypatch):
+    streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
+
+    _, payloads, recalls, _ = _recalling_loop(monkeypatch, streams, result = "R" * 3000)
+
+    assert len(recalls) >= 2 and _records_in(payloads[-1]["messages"])
+    for payload in payloads:
+        own = [
+            int(message["tool_call_id"].removeprefix("call_"))
+            for message in payload["messages"]
+            if message.get("role") == "tool" and message["tool_call_id"].startswith("call_")
+        ]
+        assert own == sorted(own)
+
+
+@pytest.mark.parametrize("at", [3, 6])
+def test_a_respawn_into_a_smaller_window_rebuilds_the_record(monkeypatch, at):
+    reads = _page_reads(8)
+    streams = [
+        *reads[:at],
+        httpx.ConnectError("server is down"),
+        *reads[at:],
+        [_sse({"content": "answer"}), _finish("stop"), _done()],
+    ]
+
+    _, payloads, _, archived = _recalling_loop(
+        monkeypatch, streams, result = _fee_first(), earlier = False, respawn_context = 3000
+    )
+
+    for payload in payloads[at + 1 :]:
+        [record] = _records_in(payload["messages"])
+        assert "Harbour fee: 412 euros" in record
+    assert not _records_in(archived)
+
+
 def test_a_respawn_refit_that_misses_its_target_still_archives_and_reports(monkeypatch):
     """A rescued respawn refit archives its evictions and emits metadata."""
     # Captured once: the second pass would otherwise wrap the first pass's spy.
@@ -4200,11 +4544,13 @@ def test_rolling_preflight_counts_the_sanitized_payload(monkeypatch):
     backend._effective_context_length = 100
     counted: list[list[dict]] = []
 
-    def count_tokens(candidate, *_args, **_kwargs):
-        counted.append(copy.deepcopy(candidate))
-        return 10
+    def llama_server(request):
+        if request.url.path == "/apply-template":
+            counted.append(json.loads(request.content)["messages"])
+        return httpx.Response(200, json = {"prompt": "rendered", "tokens": [0] * 10})
 
-    monkeypatch.setattr(backend, "count_chat_tokens", count_tokens)
+    client, transport = httpx.Client, httpx.MockTransport(llama_server)
+    monkeypatch.setattr(httpx, "Client", lambda **_kw: client(transport = transport))
     messages = [
         {
             "role": "user",
@@ -4266,6 +4612,7 @@ def test_a_respawn_refit_archives_what_it_evicts(monkeypatch):
             tools = [{"type": "function", "function": {"name": "python"}}],
             max_tool_iterations = 1,
             context_overflow = "truncate_oldest",
+            context_policy = "rolling",
             thread_id = "t-respawn-archive",
         )
     )
@@ -4323,6 +4670,8 @@ def test_the_respawn_retry_keeps_the_thread(monkeypatch):
 
 def test_rolling_respawn_retry_refits_when_the_effective_context_changes(monkeypatch):
     """A smaller replacement window can evict more without repeating the first eviction."""
+    # An earlier test cuts the same chat.
+    prefix_boundary.clear()
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -4354,6 +4703,7 @@ def test_rolling_respawn_retry_refits_when_the_effective_context_changes(monkeyp
                 {"role": "user", "content": "final"},
             ],
             context_overflow = "truncate_oldest",
+            context_policy = "rolling",
         )
     )
 
@@ -6557,6 +6907,7 @@ def test_the_exact_recall_budget_is_recomputed_after_an_intervening_tool(monkeyp
         return "x" * 12000
 
     monkeypatch.setattr("core.inference.tools.execute_tool", execute_tool)
+    monkeypatch.setattr(llama_cpp, "_fit_without_reset", lambda *_args, **_kwargs: None)
 
     list(
         backend.generate_chat_completion_with_tools(
@@ -8351,6 +8702,7 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
         scope,
         *,
         whole_document_only = False,
+        **_kwargs,
     ):
         if not scope["whole_doc"]:
             return None
@@ -8427,6 +8779,514 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     if isinstance(tool_choice, dict):
         assert [t["function"]["name"] for t in payloads[0]["tools"]] == ["search_knowledge_base"]
     assert bool(truncation.get("checkpoint_started")) is (policy == "checkpoint" and not sticky)
+
+
+def test_a_newer_copy_of_a_document_replaces_the_earlier_one(monkeypatch):
+    from core.inference import tools
+
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+
+    def exchange(query):
+        return tools.build_synthetic_search_exchange(
+            tool_name = "search_knowledge_base",
+            call_prefix = "rag_auto_",
+            status_label = "Searching documents",
+            query = query,
+            text = "full text",
+            sources = None,
+        )
+
+    def inject(messages, _scope, **_kwargs):
+        copies = [(m, "note") for m in messages if m.get("content") == "full text"]
+        return {**exchange("second"), "whole_document": True, "earlier_copies": copies}
+
+    monkeypatch.setattr(tools, "build_rag_autoinject", inject)
+    messages = [
+        {"role": "user", "content": "first"},
+        *exchange("first")["messages"],
+        {"role": "assistant", "content": "answer"},
+        {"role": "user", "content": "second"},
+    ]
+    _run_tool_loop(
+        backend,
+        messages,
+        [{"type": "function", "function": {"name": "search_knowledge_base"}}],
+        rag_scope = {"thread_id": "t1"},
+    )
+    sent = [m["content"] for m in payloads[0]["messages"] if m["role"] == "tool"]
+    assert sent == ["note", "full text"]
+    assert messages[2]["content"] == "full text"
+
+
+@pytest.mark.parametrize("case", ["first_question", "later_question", "continued_final_answer"])
+def test_later_trims_take_older_results_before_the_long_document(rag_conn, monkeypatch, case):
+    from core.inference import tools
+
+    from .test_rag_whole_document import _add_orders, _passages
+
+    lines = _add_orders(rag_conn, 215)
+    _passages(monkeypatch)
+    monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_kw: "result " * 3500)
+    whole = tools.build_rag_autoinject(
+        [{"role": "user", "content": "How many orders are there?"}],
+        {"thread_id": "t1", "context_length": 32_768},
+        prompt_room = lambda messages: 24_576 - len(json.dumps(messages)) // 3,
+    )
+    streams = [[_sse({"content": "OK"}), _done()]]
+    continued = case == "continued_final_answer"
+    for i in reversed(range(2 if continued else 5)):
+        call = {"index": 0, "id": f"c{i}", "type": "function"}
+        call["function"] = {"name": "web_search", "arguments": json.dumps({"query": f"q{i}"})}
+        streams.insert(0, [_sse({"tool_calls": [call]}), _finish("tool_calls"), _done()])
+    if continued:
+        partial = " ".join(f"item {i * 7919 % 100_003}" for i in range(4100))
+        streams.insert(2, [_sse({"content": partial}), _finish("length"), _done()])
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._effective_context_length = 32_768
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: int(len(json.dumps(messages)) / 3.5),
+    )
+    chat = [{"role": "user", "content": "How many orders are there?"}]
+    if case != "first_question":
+        chat += [
+            *whole["messages"],
+            {"role": "assistant", "content": "215"},
+            {"role": "user", "content": "And the last one?"},
+        ]
+    _run_tool_loop(
+        backend,
+        chat,
+        [
+            {"type": "function", "function": {"name": name}}
+            for name in ("search_knowledge_base", "web_search")
+        ],
+        max_tool_iterations = 2 if continued else 7,
+        context_overflow = "truncate_oldest",
+        context_policy = "rolling",
+        rag_scope = {"thread_id": "t1", "context_length": 32_768},
+    )
+    assert len(payloads) == (4 if continued else 6)
+    for payload in payloads:
+        held = [m for m in payload["messages"] if lines[-1] in str(m.get("content"))]
+        assert len(held) == 1
+
+
+@pytest.mark.parametrize(
+    "other, whole",
+    [
+        ("search_conversation", True),
+        ("ask_user", True),
+        ("update_memory", True),
+        ("web_search", False),
+    ],
+)
+def test_only_tools_that_return_pages_take_room_from_a_long_document(
+    rag_conn, monkeypatch, other, whole
+):
+    from .test_rag_whole_document import _add_orders, _passages
+
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    backend._effective_context_length = 32_768
+    monkeypatch.setattr(
+        backend, "count_chat_tokens", lambda messages, *_a, **_kw: len(json.dumps(messages)) // 2
+    )
+    lines = _add_orders(rag_conn, 400)
+    _passages(monkeypatch)
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "How many orders are there?"}],
+        [
+            {"type": "function", "function": {"name": name}}
+            for name in ("search_knowledge_base", other)
+        ],
+        rag_scope = {"thread_id": "t1", "context_length": 32_768},
+    )
+    document = payloads[0]["messages"][-1]["content"]
+    assert (lines[-1] in document) is whole and (document == "PASSAGES") is not whole
+
+
+@pytest.mark.parametrize(
+    "room, resumed",
+    [
+        ("whole", True),
+        ("whole", False),
+        ("excerpt", True),
+        ("excerpt", False),
+        ("auto_compact", True),
+        ("no_searches", True),
+        ("no_searches", False),
+        ("long_history", False),
+    ],
+)
+def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resumed, room):
+    from core.inference import tools
+    from core.rag import tool
+
+    from .test_rag_whole_document import _add_orders
+
+    lines = _add_orders(rag_conn, 215)
+    hit = {"filename": "orders.csv", "text": "\n".join(lines[28:42])}
+    monkeypatch.setattr(
+        tool, "search_for_autoinject", lambda **_kw: (tool.render_sources([hit]), [hit])
+    )
+    monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_kw: "result " * 3500)
+    # A resumed request keeps more room for the reply.
+    items = {"whole": 3900, "auto_compact": 1900}.get(room, 5300 if resumed else 6500)
+    searches = {"whole": 2, "no_searches": 0}.get(room, 1)
+    if room == "no_searches":
+        items += 2200
+    partial = " ".join(f"item {i * 7919 % 100_003}" for i in range(items))
+    chat = [{"role": "user", "content": "How many orders are there?"}]
+    if room == "long_history":
+        chat[:0] = [
+            {"role": "user", "content": "word " * 40_000},
+            {"role": "assistant", "content": "word " * 40_000},
+        ]
+    call = {"id": "c0", "type": "function"}
+    call["function"] = {"name": "web_search", "arguments": json.dumps({"query": "q"})}
+    streams = [[_sse({"content": "OK"}), _done()]]
+    if resumed:
+        whole = tools.build_rag_autoinject(
+            chat,
+            {"thread_id": "t1", "context_length": 32_768},
+            prompt_room = lambda messages: 24_576 - len(json.dumps(messages)) // 3,
+        )
+        chat += whole["messages"]
+        for i in range(searches):
+            chat += [
+                {"role": "assistant", "content": "", "tool_calls": [{**call, "id": f"c{i}"}]},
+                {
+                    "role": "tool",
+                    "name": "web_search",
+                    "tool_call_id": f"c{i}",
+                    "content": "result " * 3500,
+                },
+            ]
+        chat.append({"role": "assistant", "content": partial})
+    else:
+        streams = [
+            *(
+                [
+                    _sse({"tool_calls": [{**call, "index": 0, "id": f"c{i}"}]}),
+                    _finish("tool_calls"),
+                    _done(),
+                ]
+                for i in range(searches)
+            ),
+            [_sse({"content": partial}), _finish("length"), _done()],
+            *streams,
+        ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._effective_context_length = 32_768
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: int(len(json.dumps(messages)) / 3.5),
+    )
+    _run_tool_loop(
+        backend,
+        chat,
+        [
+            {"type": "function", "function": {"name": name}}
+            for name in ("search_knowledge_base", "web_search")
+        ],
+        max_tool_iterations = max(1, searches),
+        compaction_percent = 50 if room == "auto_compact" else None,
+        continue_final_message = resumed,
+        context_overflow = "truncate_oldest",
+        context_policy = "rolling",
+        rag_scope = {
+            "thread_id": "t1",
+            "context_length": 32_768,
+            "autoinject": room != "long_history",
+        },
+    )
+    sent = payloads[-1]["messages"]
+    assert str(sent[-1]["content"]).endswith(partial[-200:])
+    document = next(m["content"] for m in sent if m.get("name") == "search_knowledge_base")
+    if room in ("whole", "auto_compact"):
+        assert lines[0] in document and lines[-1] in document
+    else:
+        assert document == '<chunk id="3" source="orders.csv">\n' + hit["text"] + "\n</chunk>"
+
+
+@pytest.mark.parametrize("policy", ["checkpoint", "rolling"])
+@pytest.mark.parametrize("taken_by", [None, "mcp", "tools", "thoughts", "auto_compact"])
+def test_a_long_document_that_does_not_fit_the_request_leaves_its_passages(
+    rag_conn, monkeypatch, policy, taken_by
+):
+    from core.inference import tools
+
+    from .test_rag_whole_document import _add_orders, _passages
+
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    backend._effective_context_length = 32_768
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, _system = None, tools = None, **_kw: int(
+            len(json.dumps([messages, tools])) / 1.86
+        ),
+    )
+    monkeypatch.setattr("routes.inference.get_llama_cpp_backend", lambda: backend)
+    lines = _add_orders(rag_conn, 500)
+    _passages(monkeypatch)
+    mcp = tools.build_synthetic_search_exchange(
+        tool_name = tools.MCP_TOOL_SEARCH_NAME,
+        call_prefix = "mcp",
+        status_label = "Finding MCP tools",
+        query = "orders",
+        text = "schema " * 1000,
+        sources = None,
+    )
+    catalog = [
+        {"type": "function", "function": {"name": "search_knowledge_base", "description": ""}}
+    ]
+    if taken_by == "tools":
+        catalog[0]["function"]["description"] = "d" * 7000
+    earlier = {"role": "assistant", "content": "Hello"}
+    if taken_by == "thoughts":
+        earlier["reasoning_content"] = "t" * 7000
+    _run_tool_loop(
+        backend,
+        [
+            {"role": "user", "content": "Hi"},
+            earlier,
+            {"role": "user", "content": "How many orders are there?"},
+        ],
+        catalog,
+        mcp_match_exchange = {**mcp, "names": []} if taken_by == "mcp" else None,
+        context_overflow = "truncate_oldest",
+        context_policy = policy,
+        compaction_percent = 50 if taken_by == "auto_compact" else None,
+        thread_id = "t1",
+        rag_scope = {"thread_id": "t1", "context_length": 32_768},
+    )
+    sent = payloads[0]["messages"]
+    document = next(m["content"] for m in sent if m.get("name") == "search_knowledge_base")
+    assert sent[0]["content"] == "Hi"
+    if taken_by:
+        assert document == "PASSAGES"
+    else:
+        assert lines[0] in document and lines[-1] in document
+
+
+@pytest.mark.parametrize(
+    "rows, searches_web, whole", [(540, False, True), (540, True, False), (270, True, True)]
+)
+def test_a_long_document_leaves_room_for_a_tool_result(
+    rag_conn, monkeypatch, rows, searches_web, whole
+):
+    from core.inference import tools
+
+    from .test_rag_whole_document import _add_orders, _passages
+
+    call = {"index": 0, "id": "c1", "type": "function"}
+    call["function"] = {"name": "web_search", "arguments": '{"query": "x"}'}
+    streams = [[_sse({"content": "OK"}), _done()]]
+    if searches_web:
+        streams.insert(0, [_sse({"tool_calls": [call]}), _finish("tool_calls"), _done()])
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._effective_context_length = 32_768
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, _system = None, tools = None, **_kw: int(
+            len(json.dumps([messages, tools])) / 1.86
+        ),
+    )
+    monkeypatch.setattr("routes.inference.get_llama_cpp_backend", lambda: backend)
+    budgets = []
+
+    def search(
+        _name,
+        _arguments,
+        *,
+        result_budget_tokens = None,
+        **_kwargs,
+    ):
+        budgets.append(result_budget_tokens)
+        return "result"
+
+    monkeypatch.setattr(tools, "execute_tool", search)
+    lines = _add_orders(rag_conn, rows)
+    _passages(monkeypatch)
+    names = ["search_knowledge_base", *(["web_search"] if searches_web else [])]
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "How many orders are there?"}],
+        [{"type": "function", "function": {"name": name}} for name in names],
+        max_tool_iterations = 2,
+        context_overflow = "truncate_oldest",
+        thread_id = "t1",
+        rag_scope = {"thread_id": "t1", "context_length": 32_768},
+    )
+    for payload in payloads:
+        document = next(
+            m["content"] for m in payload["messages"] if m.get("name") == "search_knowledge_base"
+        )
+        assert (lines[-1] in document) is whole
+        assert whole or document == "PASSAGES"
+    assert len(budgets) == searches_web
+    assert all(budget >= 32_768 * tools._PAGE_CONTEXT_SHARE for budget in budgets)
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_a_document_sent_after_compaction_replaces_its_earlier_copy(
+    rag_conn, monkeypatch, accepted
+):
+    from core.inference import tools
+    from core.rag.tool import whole_document_context
+
+    from .test_rag_whole_document import _add_orders, _passages
+
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    backend._effective_context_length = 32_768
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: int(len(json.dumps(messages)) / 2.5),
+    )
+    archived = []
+
+    def archive_and_recall(conversation, before, **_kw):
+        archived.extend(m["content"] for m in llama_cpp.evicted_messages(before, conversation))
+        return dict(conversation = conversation, counts = {}, recalled = False)
+
+    monkeypatch.setattr(llama_cpp, "_archive_and_recall", archive_and_recall)
+    if not accepted:
+        monkeypatch.setattr(llama_cpp, "_effective_headroom_ratio", lambda _ratio: 1.0)
+    _add_orders(rag_conn, 215)
+    _passages(monkeypatch)
+    whole, _ = whole_document_context(scope_thread_id = "t1", max_tokens = 100_000)
+    earlier = tools.build_synthetic_search_exchange(
+        tool_name = "search_knowledge_base",
+        call_prefix = "rag_auto_",
+        status_label = "Searching documents",
+        query = "first",
+        text = whole,
+        sources = None,
+    )
+    _run_tool_loop(
+        backend,
+        [
+            {"role": "user", "content": "unrelated " * 5000},
+            {"role": "assistant", "content": "Noted"},
+            {"role": "user", "content": "How many orders are there?"},
+            *earlier["messages"],
+            {"role": "assistant", "content": "215"},
+            {"role": "user", "content": "And the last one?"},
+        ],
+        [{"type": "function", "function": {"name": "search_knowledge_base"}}],
+        context_overflow = "truncate_oldest",
+        context_policy = "rolling",
+        rag_scope = {"thread_id": "t1", "context_length": 32_768},
+    )
+    sent = [m["content"] for m in payloads[0]["messages"] if m["role"] == "tool"]
+    assert sent == ([tools._DOCUMENT_MOVED_NOTE, whole] if accepted else [whole, "PASSAGES"])
+    assert whole not in archived and tools._DOCUMENT_MOVED_NOTE not in archived
+
+
+@pytest.mark.parametrize("rows", [0, 20, 215])
+def test_a_long_chat_is_not_counted_whole_to_place_a_document(rag_conn, monkeypatch, rows):
+    from core.rag import config
+
+    from .test_rag_whole_document import _add_orders, _passages
+
+    if rows:
+        _add_orders(rag_conn, rows)
+    _passages(monkeypatch)
+    chat = [
+        {"role": role, "content": "word " * 1000}
+        for _ in range(200)
+        for role in ("user", "assistant")
+    ]
+
+    def counted(fills_context):
+        backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+        backend._effective_context_length = 32_768
+        sizes = []
+
+        def count(messages, *_a, **_kw):
+            sizes.append(len(json.dumps(messages)))
+            return sizes[-1] // 4
+
+        monkeypatch.setattr(backend, "count_chat_tokens", count)
+        monkeypatch.setattr(config, "WHOLE_DOC_FILLS_CONTEXT", fills_context)
+        _run_tool_loop(
+            backend,
+            [
+                {"role": "user", "content": f"{fills_context:d}"},
+                {"role": "assistant", "content": "ok"},
+                *chat,
+                {"role": "user", "content": "How many orders are there?"},
+            ],
+            [{"type": "function", "function": {"name": "search_knowledge_base"}}],
+            context_overflow = "truncate_oldest",
+            context_policy = "rolling",
+            rag_scope = {"thread_id": "t1", "context_length": 32_768},
+        )
+        sent = [m["content"] for m in payloads[0]["messages"] if m["role"] == "tool"]
+        assert sent == ["PASSAGES"]
+        return sizes
+
+    without, sizes = counted(False), counted(True)
+    if rows < 215:
+        assert sizes == without
+    else:
+        assert max(sizes) < 200_000
+
+
+def test_a_document_the_fit_takes_out_leaves_its_passages(monkeypatch):
+    from core.inference import tools
+
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    backend._effective_context_length = 1000
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: sum(len(str(m.get("content", ""))) for m in messages),
+    )
+
+    def inject(
+        _messages,
+        _scope,
+        *,
+        whole_document_only = False,
+        passages_only = False,
+        **_kw,
+    ):
+        if whole_document_only:
+            return None
+        text = "Passages" if passages_only else "document " * 80
+        exchange = tools.build_synthetic_search_exchange(
+            tool_name = "search_knowledge_base",
+            call_prefix = "rag_auto_",
+            status_label = "Searching documents",
+            query = "q",
+            text = text,
+            sources = None,
+        )
+        return {**exchange, "whole_document": not passages_only}
+
+    monkeypatch.setattr(tools, "build_rag_autoinject", inject)
+    exchange = _mcp_match_exchange()
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Summarize the document"}],
+        [
+            {"type": "function", "function": {"name": name}}
+            for name in ("search_knowledge_base", tools.MCP_TOOL_SEARCH_NAME)
+        ],
+        mcp_match_exchange = exchange,
+        context_overflow = "truncate_oldest",
+        rag_scope = {"thread_id": "t1", "context_length": 1000},
+    )
+    sent = [m["content"] for m in payloads[0]["messages"] if m["role"] == "tool"]
+    assert sent == ["Passages", exchange["messages"][1]["content"]]
+    assert [e["result"] for e in events if e["type"] == "tool_end"] == sent
 
 
 @pytest.mark.parametrize(
@@ -8575,6 +9435,11 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
     elif case == "cap":
         assert delivered[0].startswith(page[:200])
         assert "truncated to 300 chars" in delivered[0]
+    elif case in ("threadless", "degraded"):
+        # The rolling fit compacts older turns once the page crosses the threshold (#25533).
+        assert delivered == [page]
+        assert any(event.get("dropped_messages") for event in events)
+        assert not any(event.get("checkpoint_started") for event in events)
     elif case != "last_call":
         assert len(delivered) == 1 and fact not in delivered[0]
         assert not any(event.get("checkpoint_started") for event in events)
