@@ -1219,9 +1219,16 @@ test("a source only a tool call names is still listed under the answer", () => {
 
 test("source numbers inside formulas and link addresses are left alone", () => {
   const sources = [webSource("https://a.example/1")];
-  const kept = "$a[1]$, \\(b[1]\\), $$\nc[1]\n$$ and [API](https://docs.example/?v[1]=a_(b)) cost $5 ";
+  const kept = "$a[1]$, $2x[1] + 3$, $1/2 a[1]$, \\(b[1]\\), $$\nc[1]\n$$ and [API](https://docs.example/?v[1]=a_(b)) cost $5 ";
   assert.deepEqual(answerWith({ content: `${kept}[1] or $6.`, sources }), [
     { type: "text", text: `${kept}[[1]](<https://a.example/1>) or $6.` },
+  ]);
+  assert.deepEqual(answerWith({ content: "From $5[1] to $1.5M [1] or 10$.", sources }), [
+    { type: "text", text: "From $5[[1]](<https://a.example/1>) to $1.5M [[1]](<https://a.example/1>) or 10$." },
+  ]);
+  const two = [webSource("https://a.example/1"), webSource("https://a.example/2")];
+  assert.deepEqual(answerWith({ content: "It was $5 [1] and $6 [2].", sources: two }), [
+    { type: "text", text: "It was $5 [[1]](<https://a.example/1>) and $6 [[2]](<https://a.example/2>)." },
   ]);
 });
 
