@@ -289,6 +289,19 @@ def test_one_graph_serves_every_row_length(monkeypatch):
     _check_one_graph("aot_eager", "cpu", torch.float32, 1e-5)
 
 
+@pytest.mark.parametrize("dense", [True, False])
+def test_the_traced_backward_declares_the_layout_it_returns(monkeypatch, dense):
+    lh = pytest.importorskip("unsloth.kernels.large_head_attention")
+    from torch._subclasses import FakeTensorMode
+
+    monkeypatch.setattr(lh, "_is_rocm_torch", lambda torch: True)
+    monkeypatch.setattr(lh, "_tiles", lambda device, head_dim: {"dense": True} if dense else None)
+    with FakeTensorMode():
+        view = torch.empty(1, 40, 4, 64, device = "cuda").transpose(1, 2)
+        for x in lh._bwd_op_fake(None, view, view, view, *[None] * 5):
+            assert x.shape == view.shape and x.is_contiguous() is dense
+
+
 gpu = pytest.mark.skipif(
     not (torch.cuda.is_available() and torch.version.hip and ra._arch_ok(0)),
     reason = "needs a Radeon card this kernel is on for",
@@ -321,6 +334,27 @@ def test_output_and_gradients_match_fp32(dtype, head_dim, heads, lengths, window
 @pytest.mark.parametrize("backend", ["aot_eager", "inductor"])
 def test_the_compiled_kernel_matches_fp32_at_every_length(backend):
     _check_one_graph(backend, "cuda", torch.bfloat16, 0.01)
+
+
+def _attend_views(q, k, v, lo, hi):
+    from unsloth.kernels.large_head_attention import large_head_attention
+    return large_head_attention(*((x * 1.5).transpose(1, 2) for x in (q, k, v)), lo, hi)
+
+
+@gpu
+@pytest.mark.parametrize("backend", ["aot_eager", "inductor"])
+@pytest.mark.parametrize("head_dim", [64, 128])
+def test_compiled_gradients_of_transposed_views_match_fp32(backend, head_dim):
+    inputs = _qkv(300, 1, torch.bfloat16, "cuda", head_dim)
+    q, k, v = (x.detach().transpose(1, 2).contiguous().requires_grad_() for x in inputs)
+    lo, hi = ra._dense_intervals(1, 300, None, q.device)
+    out = torch.compile(_attend_views, backend = backend, fullgraph = True)(q, k, v, lo, hi)
+    grad = torch.randn_like(out)
+    got = (out, *torch.autograd.grad(out, (q, k, v), grad))
+    x = [t.detach().float().requires_grad_() for t in (q, k, v)]
+    ref = _reference(*((t * 1.5).transpose(1, 2) for t in x), _keep((300,)).cuda())
+    for a, b in zip(got, (ref, *torch.autograd.grad(ref, x, grad.float()))):
+        assert (a.float() - b).norm() <= 0.02 * b.norm()
 
 
 @gpu
