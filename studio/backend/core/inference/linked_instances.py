@@ -23,12 +23,14 @@ from fastapi import HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
 from core.inference.api_monitor import api_monitor
+from hub.dependencies import HUB_HF_TOKEN_HEADER
 from storage import linked_instances_db
 
 MODEL_PREFIX = "@"
 # Set on forwarded requests so a remote never forwards again (A links B links A).
 HOP_HEADER = "X-Unsloth-Linked-Hop"
-_FORWARDED_HEADERS = ("anthropic-version", "anthropic-beta")
+# The Hugging Face token is the caller's own, for a private model the remote downloads by request.
+_FORWARDED_HEADERS = ("anthropic-version", "anthropic-beta", HUB_HF_TOKEN_HEADER)
 _CATALOG_TTL_S = 10.0
 # A remote builds /v1/models from a disk scan; a busy Windows box takes 5 to 6 s.
 _PROBE_TIMEOUT = httpx.Timeout(20.0, connect = 5.0)
@@ -145,12 +147,34 @@ def _prompt_preview(body: dict) -> str:
 
 
 def _record_usage(entry_id: str, usage: object) -> None:
-    if isinstance(usage, dict):
+    if not isinstance(usage, dict):
+        return
+    if "cache_read_input_tokens" in usage or "cache_creation_input_tokens" in usage:
+        # Anthropic counts cached input apart from input_tokens.
+        api_monitor.set_usage(
+            entry_id,
+            uncached_prompt_tokens = usage.get("input_tokens"),
+            cached_prompt_tokens = usage.get("cache_read_input_tokens"),
+            cache_creation_prompt_tokens = usage.get("cache_creation_input_tokens"),
+            completion_tokens = usage.get("output_tokens"),
+        )
+    else:
         api_monitor.set_usage(
             entry_id,
             prompt_tokens = usage.get("prompt_tokens", usage.get("input_tokens")),
             completion_tokens = usage.get("completion_tokens", usage.get("output_tokens")),
         )
+
+
+def _record_error(entry_id: str, payload: dict) -> None:
+    """Fail the row for an error sent in a 200 response, at top level or under "response"."""
+    nested = payload.get("response")
+    error = payload.get("error") or (nested.get("error") if isinstance(nested, dict) else None)
+    if not error and payload.get("type") == "error":
+        error = payload
+    if error:
+        message = error.get("message") if isinstance(error, dict) else error
+        api_monitor.fail_open(entry_id, str(message or "The linked instance reported an error."))
 
 
 def _record_json(entry_id: str, payload: object) -> None:
@@ -174,6 +198,7 @@ def _record_json(entry_id: str, payload: object) -> None:
     if isinstance(text, str):
         api_monitor.append_reply(entry_id, text, stamp_first_token = False)
     _record_usage(entry_id, payload.get("usage"))
+    _record_error(entry_id, payload)
 
 
 def _record_sse_line(entry_id: str, line: str) -> Optional[dict]:
@@ -210,6 +235,7 @@ def _record_sse_line(entry_id: str, line: str) -> Optional[dict]:
     _record_usage(
         entry_id, event.get("usage") or (nested.get("usage") if isinstance(nested, dict) else None)
     )
+    _record_error(entry_id, event)
     return event
 
 

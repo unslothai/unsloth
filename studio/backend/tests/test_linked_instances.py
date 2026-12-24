@@ -14,6 +14,7 @@ from starlette.requests import Request
 
 from auth import storage as auth_storage
 from core.inference import linked_instances
+from core.inference.api_monitor import ApiMonitor
 from storage import credential_secrets, linked_instances_db
 from utils.account_context import bind_account, current_account, reset_account
 
@@ -444,3 +445,66 @@ def test_responses_api_replies_are_recorded(monkeypatch):
     linked_instances._record_json("e", {"output": [message], "usage": usage})
     counted = {"prompt_tokens": 3, "completion_tokens": 5}
     assert seen == {"text": ["hi", "yo"], "first": 1, "usage": [counted, counted]}
+
+
+@pytest.mark.parametrize(
+    "usage, prompt",
+    [
+        ({"input_tokens": 2, "cache_read_input_tokens": 98, "output_tokens": 5}, 100),
+        ({"input_tokens": 100, "input_tokens_details": {"cached_tokens": 98}}, 100),
+        ({"prompt_tokens": 100, "completion_tokens": 5}, 100),
+    ],
+)
+def test_cached_input_counts_toward_the_prompt(monkeypatch, usage, prompt):
+    monitor = ApiMonitor()
+    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
+    entry_id = monitor.start(endpoint = "/v1/messages", method = "POST", model = "@a/m", prompt = "")
+    linked_instances._record_usage(entry_id, usage)
+    assert monitor._find_locked(entry_id).prompt_tokens == prompt
+
+
+@pytest.mark.parametrize(
+    "event, status",
+    [
+        ({"type": "response.failed", "response": {"error": {"message": "boom"}}}, "error"),
+        ({"type": "error", "error": {"type": "api_error", "message": "boom"}}, "error"),
+        ({"type": "error", "message": "boom"}, "error"),
+        ({"error": {"message": "boom"}}, "error"),
+        ({"type": "response.completed", "response": {"error": None}}, "completed"),
+        ({"choices": [{"delta": {"content": "hi"}}], "error": None}, "completed"),
+    ],
+)
+def test_an_error_inside_a_200_stream_fails_the_monitor_row(monkeypatch, event, status):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    monitor = ApiMonitor()
+    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
+    raw = f"data: {json.dumps(event)}\n\n".encode()
+    _remote(
+        lambda r: httpx.Response(200, content = raw, headers = {"content-type": "text/event-stream"}),
+        monkeypatch,
+    )
+    request = _request({"model": "@wsl/x", "stream": True})
+
+    async def run():
+        target = await linked_instances.resolve(request, "@wsl/x")
+        response = await linked_instances.forward(request, "responses", target)
+        return b"".join([chunk async for chunk in response.body_iterator])
+
+    assert asyncio.run(run()) == raw
+    (entry,) = monitor._entries
+    assert (entry.status, entry.error) == (status, "boom" if status == "error" else None)
+
+
+def test_the_callers_hugging_face_token_reaches_the_remote(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    seen = []
+    _remote(lambda r: (seen.append(r.headers), httpx.Response(200, json = {}))[1], monkeypatch)
+
+    async def run(headers):
+        request = _request({"model": "@wsl/x"}, headers)
+        target = await linked_instances.resolve(request, "@wsl/x")
+        await linked_instances.forward(request, "chat/completions", target)
+
+    asyncio.run(run({"X-Unsloth-HF-Token": "hf_mine"}))
+    asyncio.run(run({}))
+    assert [h.get("x-unsloth-hf-token") for h in seen] == ["hf_mine", None]
