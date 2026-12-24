@@ -3373,6 +3373,7 @@ export function ImagesPage({
       return false;
     }
     const viaConnection = isCloudRun(image);
+    if (!viaConnection) localRecipe.current = null;
     // Negative prompt only applies when guidance>0 (the base pass's, or Hires CFG's for the refine pass); do not
     // restore a hidden value.
     const restoredNegative =
@@ -5683,6 +5684,7 @@ export function ImagesPage({
       pickToast,
       quant,
       revertPick,
+      pickExternal,
     ],
   );
 

@@ -283,8 +283,9 @@ def calls(monkeypatch) -> list:
         calls.append(etag)
         raise OSError("no network")
 
-    inline = lambda target, **_: SimpleNamespace(start = target)  # noqa: E731
-    monkeypatch.setattr(updates.threading, "Thread", inline)
+    # The module's own name only: Windows starts programs through threading.Thread.
+    inline = SimpleNamespace(Thread = lambda target, **_: SimpleNamespace(start = target))
+    monkeypatch.setattr(updates, "threading", inline)
     monkeypatch.setattr(updates, "_fetch", fetch)
     return calls
 

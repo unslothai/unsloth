@@ -296,6 +296,19 @@ def test_a_silent_computer_never_delays_the_list(studios):
     assert body["checking"] == [] and len(studios.sent) == 1
 
 
+def test_a_slow_recheck_keeps_the_picked_computer_listed(studios):
+    listed = _wait(lambda: studios.client.get(MODELS).json()["models"])
+
+    async def slow(request):
+        await asyncio.sleep(1.5)
+        raise httpx.ConnectTimeout("slow")
+
+    studios.off = slow
+    for key, (at, reading) in remote_unsloth_images._readings.items():
+        remote_unsloth_images._readings[key] = (at - 120, reading)
+    assert studios.client.get(MODELS).json()["models"] == listed
+
+
 def test_an_api_key_learns_nothing_about_the_connected_computers(studios):
     body = studios.client.get(MODELS, headers = OWN).json()
     assert body == {"models": [], "unreachable": [], "checking": []} and studios.sent == []
