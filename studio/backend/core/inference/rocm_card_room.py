@@ -226,7 +226,11 @@ def shared_ram_room(state: Any) -> Iterator[None]:
         if getattr(state, "offload_policy", None) not in (None, "none") and not _off():
             import torch
 
-            from .diffusion_memory import _available_system_memory_mib, system_ram_reserve_mib
+            from .diffusion_memory import (
+                _available_system_memory_mib,
+                system_ram_reserve_mib,
+                windows_apu_share_mib,
+            )
             from .host_pinning import rocm_is_integrated
 
             available = _available_system_memory_mib()
@@ -234,7 +238,13 @@ def shared_ram_room(state: Any) -> Iterator[None]:
             if available is not None and rocm_is_integrated(device):
                 index = torch.device(device).index
                 index = torch.cuda.current_device() if index is None else index
-                room = max(0, available - system_ram_reserve_mib(available)) << 20
+                room = available - system_ram_reserve_mib(available)
+                share = windows_apu_share_mib(index)
+                if (
+                    share is not None
+                ):  # and what Windows lets the GPU use, for all programs together
+                    room = min(room, share[0])
+                room = max(0, room) << 20
                 read = getattr(torch.cuda, "get_per_process_memory_fraction", None)
                 old = float(read(index)) if callable(read) else 1.0
                 total = torch.cuda.get_device_properties(index).total_memory

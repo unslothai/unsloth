@@ -1865,10 +1865,25 @@ def _cuda_memory_reading(
                 return commit[0], commit[1], kind, WINDOWS_COMMIT_CREDIT
             free_mib, total_mib = _unified_reclaimable_memory_mib(free_mib, total_mib)
         if kind == "unified_memory" and apu_pool_is_card():
+            free_mib, total_mib = windows_apu_share_mib(ordinal) or (free_mib, total_mib)
             kind = "discrete_vram"
         return free_mib, total_mib, kind, None
     except Exception:
         return None, None, "discrete_vram", None
+
+
+def windows_apu_share_mib(ordinal: Optional[int] = None) -> Optional[tuple[int, int]]:
+    """(free, usable size) in MiB of the memory a Radeon that shares the RAM can really use under Windows. The driver
+    names more: past this limit it hands memory out, and the first use of it ends the process (#24653). None elsewhere."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from core.inference.llama_cpp import _windows_hip_shared_cap_share
+        from utils.hardware import rocm_windows_apu_card_bytes
+        card = rocm_windows_apu_card_bytes(_windows_hip_shared_cap_share(), ordinal)
+    except Exception:  # noqa: BLE001 - an optional reading
+        return None
+    return None if card is None else (card[0] >> 20, card[1] >> 20)
 
 
 WINDOWS_COMMIT_CREDIT = "windows_commit"
@@ -3730,8 +3745,12 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
         ram = (
             _host_ram_capacity_mib() if memory.free_mib is None else _available_system_memory_mib()
         )
-        if ram is None or not _rocm_linux_apu_os_room_outside_pool(
-            replace(memory, free_mib = memory.total_mib) if memory.free_mib is None else memory, ram
+        if ram is None or not (
+            _rocm_linux_apu_os_room_outside_pool(
+                replace(memory, free_mib = memory.total_mib) if memory.free_mib is None else memory,
+                ram,
+            )
+            or windows_apu_share_mib() is not None
         ):
             return False
         # The measured need with a tiled decode where the family has one; the flat estimate starts at 8 GiB.
@@ -3772,6 +3791,26 @@ def apu_pool_takes(
     raise ApuPoolReplan("planned again with the GPU's pool as a card")
 
 
+def windows_apu_picture_does_not_fit(plan: Any, family: Optional[str] = None) -> bool:
+    """Whether a load that main memory's check lets through would pass Windows' real limit in its first picture."""
+    if _APU_POOL_CARD.get() is not False:
+        return False
+    share = windows_apu_share_mib()
+    if share is None:
+        return False
+    try:
+        estimates = plan.estimates
+        measured = calibrated_image_activation(family, max_speed = False)
+        working = (
+            measured.headroom(False)
+            if measured is not None
+            else estimates.get("runtime_headroom_mib")
+        )
+        return int(estimates["model_dense_mib"]) + int(working or 0) + 2048 > share[0]
+    except Exception:  # noqa: BLE001 - unreadable: load as before
+        return False
+
+
 def shared_pool_memory(memory: DeviceMemory) -> DeviceMemory:
     """``memory`` as the unified memory it is, for the checks of the second run."""
     if apu_pool_is_card() and memory.memory_kind == "discrete_vram":
@@ -3782,6 +3821,10 @@ def shared_pool_memory(memory: DeviceMemory) -> DeviceMemory:
 def request_device_memory(memory: DeviceMemory, offload_policy: Optional[str]) -> DeviceMemory:
     """``memory`` as the loaded model was planned: only the second run offloads on unified memory."""
     if memory.memory_kind == "unified_memory" and offload_policy not in (None, OFFLOAD_NONE):
+        share = windows_apu_share_mib()
+        if share is not None:
+            free = min(share[1], share[0] + (cuda_reclaimable_bytes() or 0) // (1024 * 1024))
+            memory = replace(memory, free_mib = free, total_mib = share[1])
         return replace(memory, memory_kind = "discrete_vram")
     return memory
 
@@ -3838,7 +3881,11 @@ def raise_on_unified_memory_shortfall(
     if apu_pool_is_card():  # plan may be a stand-in elsewhere
         plan = replace(plan, device_memory = shared_pool_memory(plan.device_memory))
     message = _unified_memory_shortfall_text(plan, family)
-    if message is None or apu_pool_takes(plan, family = family, logger = logger):
+    if message is None:
+        if windows_apu_picture_does_not_fit(plan, family):
+            apu_pool_takes(plan, family = family, logger = logger)
+        return
+    if apu_pool_takes(plan, family = family, logger = logger):
         return
     if _unified_oversize_override():
         if logger is not None:
