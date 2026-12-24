@@ -28,6 +28,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -229,8 +230,8 @@ def render_markdown(
     if detected:
         lines += ["", "#### Flagging engines", ""]
         for report in detected:
-            engines = ", ".join(_md_text(detection) for detection in report.detections)
-            lines.append(f"- `{_md_code(report.name)}`: {engines}")
+            detections = ", ".join(_md_text(detection) for detection in report.detections)
+            lines.append(f"- `{_md_code(report.name)}`: {detections}")
 
     notes = [report for report in reports if report.note]
     if notes:
@@ -357,7 +358,7 @@ class VirusTotalClient:
                 self._last_request_at = self._clock()
 
             if status == 429:
-                last_error = "429 rate limited"
+                last_error = "429 rate limited or out of quota"
                 if attempt < max_attempts:
                     self._backoff(backoff * (2 ** (attempt - 1)), deadline)
                 continue
@@ -448,20 +449,17 @@ class VirusTotalClient:
 
         raise RuntimeError(f"VirusTotal upload failed after {attempts} attempt(s): {last_error}")
 
-    def wait_for_analysis(self, analysis_id: str, deadline: float) -> object:
-        """Poll until the analysis completes or the caller's deadline passes."""
-        while True:
-            if self._clock() >= deadline:
-                raise TimeoutError(f"analysis {analysis_id} did not complete before the deadline")
-            _, payload = self.request(
-                "GET", f"{API_ROOT}/analyses/{analysis_id}", deadline = deadline
-            )
-            attributes = _attributes(payload)
-            if attributes.get("status") == "completed":
-                return payload
-            if self._request_interval <= 0:
-                # With throttling disabled (premium key) the loop would otherwise spin.
-                self._sleep(1.0)
+    def poll_analysis(self, analysis_id: str, deadline: float) -> object | None:
+        """Return the analysis once it has completed, or None while it is still running."""
+        if self._clock() >= deadline:
+            raise TimeoutError(f"analysis {analysis_id} did not complete before the deadline")
+        _, payload = self.request("GET", f"{API_ROOT}/analyses/{analysis_id}", deadline = deadline)
+        if _attributes(payload).get("status") == "completed":
+            return payload
+        if self._request_interval <= 0:
+            # With throttling disabled (premium key) the caller's loop would otherwise spin.
+            self._sleep(1.0)
+        return None
 
 
 def _build_multipart(path: Path) -> tuple[bytes, str]:
@@ -550,19 +548,28 @@ def submit_file(
 def scan_files(
     client: VirusTotalClient, paths: Sequence[Path], deadline: float
 ) -> Iterator[FileReport]:
-    """Scan the bundles, yielding each row once it is final. All are submitted before any is waited for, so VirusTotal can work on them side by side: one alone can take half the budget."""
-    submitted = [submit_file(client, path, deadline) for path in paths]
-    for report, analysis_id in submitted:
-        if analysis_id is not None:
-            with _degrading(report):
-                attributes = _attributes(client.wait_for_analysis(analysis_id, deadline))
-                _record(
-                    report,
-                    "uploaded",
-                    attributes.get("stats"),
-                    attributes.get("results"),
-                    completed = True,
-                )
+    """Scan the bundles, yielding each row once it is final. All are submitted before any is waited for, so VirusTotal can work on them side by side: one alone can take half the budget. They are polled in turn, so a stalled analysis cannot hide the verdict of a finished one."""
+    pending: deque[tuple[FileReport, str]] = deque()
+    for report, analysis_id in [submit_file(client, path, deadline) for path in paths]:
+        if analysis_id is None:
+            yield report
+        else:
+            pending.append((report, analysis_id))
+    while pending:
+        report, analysis_id = pending.popleft()
+        with _degrading(report):
+            analysis = client.poll_analysis(analysis_id, deadline)
+            if analysis is None:
+                pending.append((report, analysis_id))
+                continue
+            attributes = _attributes(analysis)
+            _record(
+                report,
+                "uploaded",
+                attributes.get("stats"),
+                attributes.get("results"),
+                completed = True,
+            )
         yield report
 
 
@@ -576,11 +583,15 @@ def _gha_escape(text: str) -> str:
 def _emit(report: FileReport) -> None:
     """One deterministic, greppable line per asset."""
     stats = report.stats or ScanStats()
+    counts = (
+        f"malicious={stats.malicious} suspicious={stats.suspicious} "
+        f"undetected={stats.undetected} harmless={stats.harmless} timeout={stats.timeout}"
+    )
+    if report.stats is None:
+        counts = "not checked"
     print(
         f"virustotal_scan: asset={report.name} sha256={report.sha256 or 'n/a'} "
-        f"bytes={report.size} source={report.source!r} malicious={stats.malicious} "
-        f"suspicious={stats.suspicious} undetected={stats.undetected} "
-        f"harmless={stats.harmless} timeout={stats.timeout}",
+        f"bytes={report.size} source={report.source!r} {counts}",
         flush = True,
     )
     if report.detections:

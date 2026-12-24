@@ -379,7 +379,7 @@ class TestDeadlineEnforcement:
             client.request("GET", "https://api.example/x", deadline = 999.0)
         assert calls == []
 
-    def test_wait_for_analysis_stops_at_the_deadline(self):
+    def test_polling_an_analysis_stops_at_the_deadline(self):
         def transport(
             method,
             url,
@@ -399,7 +399,7 @@ class TestDeadlineEnforcement:
         )
         with pytest.raises(TimeoutError):
             now[0] = 100.0
-            client.wait_for_analysis("an-1", deadline = 50.0)
+            client.poll_analysis("an-1", deadline = 50.0)
 
     def test_a_scan_reports_a_timeout_row_rather_than_raising(self, tmp_path):
         bundle = tmp_path / "a.exe"
