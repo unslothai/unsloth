@@ -2286,7 +2286,7 @@ def _check(
             out["long"] = long
     if not out["ok"] or not timed:
         return out
-    from .diffusion_race_timing import Times, settle
+    from .diffusion_race_timing import Times, keep_until, noisy_win, settle
 
     def arms(q: Any, k: Any, v: Any) -> dict:
         return {
@@ -2310,6 +2310,7 @@ def _check(
             got.update({(tokens, name): value for name, value in ms.items()})
             steady = steady and getattr(ms, "steady", True)
             got.awake_s = getattr(ms, "awake_s", got.awake_s)
+            got.slept = got.slept or getattr(ms, "slept", False)
         got.steady = steady
         return got
 
@@ -2340,6 +2341,14 @@ def _check(
     out["settled"] = bool(best.settled)
     wins = {tokens: beats(row) for tokens, row in rows(best).items()}
     large, small = RACE_TOKENS
+    if not best.settled:
+        sure = {
+            tokens: noisy_win(best.tries, (tokens, "int8"), (tokens, "incumbent"), RACE_MARGIN)
+            for tokens in RACE_TOKENS
+        }
+        # a win at the small size alone is what low clocks look like (``_implausible``)
+        if None not in sure.values() and (sure[large] or not sure[small]):
+            wins, out["settled"], out["until"] = sure, True, keep_until()
     if wins[large]:
         out["min_tokens"] = 0 if wins[small] else (large + small) // 2
     return out
@@ -2359,6 +2368,13 @@ def _storable(found: dict) -> bool:
     return not (
         found.get("ok") and found.get("timed") and len(found.get("ms") or {}) < len(RACE_TOKENS)
     )
+
+
+def race_note(found: dict) -> str:
+    """Log suffix for a race whose times were not steady."""
+    if found.get("settled") is False:
+        return " (times not steady, not stored)"
+    return " (times not steady, stored for a week)" if found.get("until") is not None else ""
 
 
 def _persist_verdict(index: int, key: tuple, found: dict) -> None:
@@ -2430,7 +2446,9 @@ def _adopt_verdict(index: int, dtype: Any, head_dim: int, key: tuple) -> Optiona
     found["ms"] = {
         int(t): v for t, v in (found.get("ms") or {}).items()
     }  # JSON keys come back as strings
-    if _implausible(found["ms"]):
+    from .diffusion_race_timing import expired
+
+    if _implausible(found["ms"]) or expired(found.get("until")):
         return None
     if found.get("ok"):
         try:
@@ -2823,7 +2841,7 @@ def _install(
             card, heads, head_dim, name = key if len(key) == 4 else (index, *key)
             logger.info(
                 "diffusion.int8_attention: cuda:%d heads=%d head_dim=%d vs %s: impl=%s ok=%s cos=%s ms=%s "
-                "min_tokens=%s%s%s%s%s",
+                "min_tokens=%s%s%s%s%s%s",
                 card,
                 heads,
                 head_dim,
@@ -2842,6 +2860,7 @@ def _install(
                     else ""
                 ),
                 " (forced)" if force else "",
+                race_note(found),
                 f" error={found['error']}" if found.get("error") else "",
             )
         if engaged:
