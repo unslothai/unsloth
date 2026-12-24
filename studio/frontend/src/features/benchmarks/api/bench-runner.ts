@@ -750,9 +750,10 @@ export async function runBenchmark(
             repResults.push(result);
           }
         }
-        // A concurrent row is judged on its throughput across streams: one lane runs slower by design.
+        // A slots sweep is judged on throughput across streams, its one-slot row included: a decode
+        // rate leaves out the prompt, so it would set a floor the other rows can't reach.
         const rates =
-          streams > 1
+          config.sweep === "parallel"
             ? [repRate(repResults, true) ?? 0]
             : repResults.map((r) => r.tps ?? r.clientTps ?? 0);
         for (const rate of rates) {

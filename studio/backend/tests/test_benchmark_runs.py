@@ -494,6 +494,71 @@ def test_a_runner_can_cancel_its_own_running_load(monkeypatch):
     assert reached == ["/api/inference/unload", 409]
 
 
+def test_a_closing_tabs_restore_waits_for_the_reply_it_dropped(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    monkeypatch.setattr(benchmarks_routes, "_generations_in_flight", {})
+    benchmarks_routes.take_lease(
+        benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa"), current_subject = "unsloth"
+    )
+    order = []
+
+    async def main():
+        dropped = asyncio.Event()
+
+        async def endpoint(scope, receive, send):
+            if scope["path"] == "/v1/chat/completions":
+                await dropped.wait()
+                order.append("reply ended")
+            else:
+                order.append("restore")
+
+        app = benchmarks_routes.BenchmarkTrafficMiddleware(endpoint)
+        headers = [(b"authorization", b"Bearer t"), (b"x-unsloth-bench-lease", b"tab-aaaaaaaa")]
+
+        def post(path):
+            scope = {"type": "http", "method": "POST", "path": path, "headers": headers}
+            return asyncio.ensure_future(app(scope, None, None))
+
+        reply = post("/v1/chat/completions")
+        await asyncio.sleep(0)
+        restore = post("/api/inference/load")
+        await asyncio.sleep(0.2)
+        assert order == []
+        dropped.set()
+        await asyncio.wait_for(asyncio.gather(reply, restore), 5)
+
+        # One that never ends only delays the load.
+        dropped.clear()
+        monkeypatch.setattr(benchmarks_routes, "GENERATION_DRAIN_SECONDS", 0.1)
+        stuck = post("/v1/chat/completions")
+        await asyncio.sleep(0)
+        await asyncio.wait_for(post("/api/inference/load"), 5)
+        dropped.set()
+        await stuck
+
+    asyncio.run(main())
+    assert order == ["reply ended", "restore", "restore", "reply ended"]
+    assert benchmarks_routes._generations_in_flight == {}
+
+
+def test_an_expired_lease_is_not_renewed_over_a_load_that_started_since(monkeypatch):
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    client = _client()
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    benchmarks_routes._lease["expires"] = 0
+    assert benchmarks_routes._admit_load(None) is True
+    refused = client.post("/api/benchmarks/lease", json = mine)
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["error"] == "model_loading"
+    benchmarks_routes._load_done(None)
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+
+
 def test_an_image_or_video_load_cannot_evict_chat_mid_sweep(monkeypatch):
     import pytest
 

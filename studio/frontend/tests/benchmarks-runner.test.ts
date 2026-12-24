@@ -296,3 +296,25 @@ test("a row that fails on a tool approval closes its open stream before the next
   assert.equal(reply?.aborted, true);
   assert.equal(loads().length, 2);
 });
+
+test("a slots sweep judges its one-slot row on wall time, as it does the others", async () => {
+  // 8 tokens at a 4000 tok/s decode rate behind a 50 ms prompt.
+  onChat = () => {
+    const chunk = {
+      choices: [{ delta: { content: "hi" }, finish_reason: "stop" }],
+      timings: { predicted_per_second: 4000, predicted_n: 8 },
+    };
+    return new Response(
+      new ReadableStream({
+        start: (c) =>
+          void setTimeout(() => {
+            c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`));
+            c.close();
+          }, 50),
+      }),
+    );
+  };
+  const variants = [1, 2].map((n) => ({ label: `${n}`, load: { n_parallel: n } }));
+  const { outcomes } = await run({ sweep: "parallel", variants });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "done"]);
+});

@@ -29,6 +29,10 @@ _lease_lock = threading.Lock()
 _lease: Optional[dict[str, Any]] = None
 # Admitted loads still running, by lease header: a new lease waits them out.
 _loads_in_flight: dict[Optional[str], int] = {}
+# A sweep's own generations still running, by lease header.
+_generations_in_flight: dict[str, int] = {}
+# Bounds the wait for a dropped generation to end; past it the load route answers as usual.
+GENERATION_DRAIN_SECONDS = 10.0
 
 
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
@@ -175,8 +179,9 @@ def take_lease(lease: BenchmarkLease, current_subject: str = Depends(get_current
                     "Stop it or let it finish first.",
                 },
             )
-        if _loads_pending(lease.holder) and not (_lease and _lease["holder"] == lease.holder):
-            # It passed the fence before this lease existed and would land after the run's first load.
+        renewing = _lease and _lease["holder"] == lease.holder and _lease["expires"] > now
+        if _loads_pending(lease.holder) and not renewing:
+            # It passed the fence before this lease existed, or after it expired, and would land mid-run.
             raise HTTPException(
                 status_code = 409,
                 detail = {
@@ -337,6 +342,23 @@ async def _admit_load_in_turn(holder: Optional[str]) -> bool:
     return admitted
 
 
+async def _own_generations_done(holder: Optional[str]) -> None:
+    """A closing tab sends its restore while the reply it drops is still unwinding, and the load
+    route refuses a load during a generation."""
+    deadline = time.monotonic() + GENERATION_DRAIN_SECONDS
+    while _generations_in_flight.get(holder) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+
+
+def _count_generation(holder: str, step: int) -> None:
+    with _lease_lock:
+        n = _generations_in_flight.get(holder, 0) + step
+        if n > 0:
+            _generations_in_flight[holder] = n
+        else:
+            _generations_in_flight.pop(holder, None)
+
+
 def _load_done(holder: Optional[str]) -> None:
     with _lease_lock:
         n = _loads_in_flight.get(holder, 0) - 1
@@ -410,6 +432,7 @@ class BenchmarkTrafficMiddleware:
                 return
             # Uncredentialed calls go on to the route's own 401.
             if path.rstrip("/") in LOAD_PATHS and _carries_bearer_credentials(scope, path):
+                await _own_generations_done(holder)
                 if not await _admit_load_in_turn(holder):
                     from starlette.responses import JSONResponse
                     await JSONResponse({"detail": SWEEP_BUSY_DETAIL}, status_code = 409)(
@@ -446,4 +469,11 @@ class BenchmarkTrafficMiddleware:
                 or path.rstrip("/") == CHAT_RUN_PATH
             ):
                 note_inference_request(holder)
+                if holder is not None:
+                    _count_generation(holder, 1)
+                    try:
+                        await self.app(scope, receive, send)
+                    finally:
+                        _count_generation(holder, -1)
+                    return
         await self.app(scope, receive, send)
