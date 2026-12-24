@@ -72,10 +72,25 @@ if case.get("checkpoint", True):
 trainer.train()
 auto = bc._CUDAGRAPH_STATE["auto"]
 session = auto["ddp"] or {}
+# The memory planner: activations kept on a stage would end its graphs, so with graphs on it plans none.
+class Sized(Exception):
+    pass
+def sized(*_):
+    raise Sized
+planner = object.__new__(_utils._AutoCheckpointSkip)
+vars(planner).update(
+    model = model, quiet = True, remove = lambda: None, _recheck_probes = lambda: None, _single_process = lambda: False,
+    _distributed_layout = lambda: "pp", _default_layout = lambda layout: True, _pp_multi_stage = sized,
+)
+_utils._default_checkpoint_skip_allowed = lambda **kwargs: True
+try:
+    recomputes = planner.plan(None) == []
+except Sized:
+    recomputes = False
 json.dump(
     dict(
         loss = [x["loss"] for x in trainer.state.log_history if "loss" in x], calls = calls, phase = auto["phase"],
-        why = auto["why"], kind = session.get("kind"), done = session.get("done"), buckets = bc.BUCKET_STATS,
+        why = auto["why"], kind = session.get("kind"), done = session.get("done"), recomputes = recomputes, buckets = bc.BUCKET_STATS,
     ),
     open(f"{out}.{rank}", "w"),
 )
@@ -168,6 +183,7 @@ def test_both_stages_switch_in_one_step_and_pad_alike(ga, path, tmp_path):
     assert len(lengths) > 1 and all(graph_bucket_length(l) == l for l in lengths), lengths
     for a, b in zip(res, off):
         assert (a["kind"], a["phase"], a["why"], a["done"]) == ("PP", "on", None, False)
+        assert a["recomputes"] and not b["recomputes"]  # kept activations would end the graphs
         assert a["loss"] == pytest.approx(b["loss"], abs = 1e-5)
 
 
@@ -177,6 +193,7 @@ def test_one_gpu_bound_stage_keeps_graphs_off_on_both(path, tmp_path):
     assert steps[0] == steps[1] and all(tags == {"plain"} for tags, _ in steps[0].values())
     assert res[0]["why"].startswith("rank 1") and res[1]["why"].startswith("GPU-bound")
     assert res[0]["buckets"] == res[1]["buckets"] and res[0]["done"] and res[1]["done"]
+    assert not res[0]["recomputes"] and not res[1]["recomputes"]
 
 
 def test_stages_that_keep_the_activations_of_waiting_micro_batches_stay_plain(path, tmp_path):

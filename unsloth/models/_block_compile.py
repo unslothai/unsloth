@@ -3935,6 +3935,13 @@ def _auto_pp_enroll(stage, group, micro):
     return session
 
 
+def pipeline_graphs_on():
+    """True once every pipeline stage agreed to run its blocks as CUDA graphs."""
+    auto = _CUDAGRAPH_STATE["auto"]
+    kind = (auto["ddp"] or {}).get("kind")
+    return kind == "PP" and auto["phase"] == "on" and _CUDAGRAPH_STATE["off"] is None
+
+
 @contextlib.contextmanager
 def pipeline_step(stage, group, micro):
     """Around the schedule of one training step (the same call on every stage): agree on CUDA graphs, then own the blocks."""

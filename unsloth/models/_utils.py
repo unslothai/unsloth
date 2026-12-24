@@ -14454,6 +14454,9 @@ class _AutoCheckpointSkip:
                 return self.kept
             vote_only = True
         in_flight, microbatches, multi = 1, 1, None
+        if layout == "pp" and self.quiet and self._pipeline_graphs_on():
+            self.kept = []
+            return self.kept
         if layout == "pp":
             multi = self._pp_multi_stage()
             if multi is False:
@@ -15058,6 +15061,22 @@ class _AutoCheckpointSkip:
             return pipeline_stage_of(self.model)
         except Exception:
             return None
+
+    @staticmethod
+    def _pipeline_graphs_on():
+        """The stages agreed on CUDA graphs, which kept activations would end (each waiting micro-batch needs a copy
+        of its own): recomputing with graphs is the faster of the two and holds less memory. An explicit
+        checkpoint_skip_layers keeps its layers."""
+        from . import _block_compile
+
+        if not _block_compile.pipeline_graphs_on():
+            return False
+        _block_compile._rank0_note(
+            "pp_graphs_recompute",
+            "Unsloth: gradient checkpointing recomputes every decoder layer: the pipeline stages run CUDA graphs, "
+            "which kept activations would switch off. UNSLOTH_BLOCK_CUDAGRAPHS=0 keeps activations where they fit.",
+        )
+        return True
 
     def _pp_multi_stage(self):
         """None: one stage per rank. False: layers stay checkpointed (opt-out or unsized). Else in_flight_profile()."""
