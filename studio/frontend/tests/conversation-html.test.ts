@@ -69,6 +69,21 @@ test("the system prompt keeps its text as typed", () => {
   assert.doesNotMatch(body, /<strong>|<ol>|<h1>|<p>/);
 });
 
+test("a reply keeps the line breaks the model wrote", () => {
+  assert.equal(
+    markdownToHtml("Kind regards,\n**Anna Miller**\r\n12 Hill Street"),
+    "<p>Kind regards,<br><strong>Anna Miller</strong><br>12 Hill Street</p>\n",
+  );
+  assert.equal(
+    markdownToHtml("- Roses are red  \n  Violets are blue\n\n> one\n> two\n"),
+    "<ul>\n<li>Roses are red<br>Violets are blue</li>\n</ul>\n<blockquote>\n<p>one<br>two</p>\n</blockquote>\n",
+  );
+  const blocks = markdownToHtml(
+    "# Title\n```\na\nb\n```\n| A |\n| --- |\n| 1 |\n\n- x\n- y\n",
+  );
+  assert.doesNotMatch(blocks, /<br>/);
+});
+
 test("raw HTML from a model is shown as text, except the thinking wrapper", () => {
   const html = markdownToHtml(
     '<script>alert(1)</script>\n\n<img src=x onerror="alert(1)">\n\n<details>\n<summary>thinking</summary>\n\nhmm\n\n</details>',
