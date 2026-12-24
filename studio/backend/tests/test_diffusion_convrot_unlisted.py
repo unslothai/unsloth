@@ -471,6 +471,30 @@ def test_a_card_the_latency_check_rejects_is_checked_again(monkeypatch, _saved):
     assert _start(monkeypatch, slow)[1] == []
 
 
+def test_a_forced_pass_is_not_read_by_a_normal_start(monkeypatch, tmp_path):
+    """The switches are part of the key: ``=1`` skips the latency check, so its pass must stay its own."""
+    from core.inference import diffusion_probe_cache as pc
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_PROBE_CACHE", raising = False)
+    monkeypatch.setattr(pc, "_cache_file", lambda: tmp_path / "x.json")
+    monkeypatch.setattr(pc, "fingerprint", lambda card: {"card": card, "env": pc._env_switches()})
+    slow = {"h16": 30.0, "stock": 20.0}
+    monkeypatch.setenv(cq.INT8_ROTQUANT_UNLISTED_ENV, "1")
+    assert _start(monkeypatch, slow)[1:] == (["h16", "swiglu", "producer"], True)
+    assert _start(monkeypatch, slow)[1:] == ([], True)
+    monkeypatch.delenv(cq.INT8_ROTQUANT_UNLISTED_ENV)
+    assert _start(monkeypatch, slow) == ((True, True), ["h16", "latency"], False)
+
+
+def test_a_failed_probe_is_not_saved(monkeypatch, _saved):
+    with monkeypatch.context() as m:
+        _new_process(m)
+        _fake_device(m, (8, 6))
+        m.setattr(cq, "_h16_probe", lambda index: False)
+        assert not cq.unlisted_device_ok(0)
+    assert _start(monkeypatch)[:2] == ((True, True), ["h16", "latency", "swiglu", "producer"])
+
+
 def test_a_saved_unlisted_result_is_no_dense_tile(monkeypatch, _saved):
     _start(monkeypatch)
     assert cq._verdict_load(0) is None and cq._unlisted_verdict(0)["unlisted_h16"] == "ieee"
