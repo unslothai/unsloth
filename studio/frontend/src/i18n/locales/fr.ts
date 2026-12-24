@@ -7876,6 +7876,8 @@ export const fr = {
       doneBody: "Vos discussions sont dans la barre latérale",
       failed:
         "Échec de l’import depuis {sources}. Vous pouvez réessayer dans les paramètres.",
+      partial:
+        "Certaines discussions de {sources} n’ont pas pu être importées. Vous pouvez réessayer dans les paramètres.",
     },
     profile: {
       label: "Votre nom",

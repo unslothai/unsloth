@@ -7828,6 +7828,7 @@ export const zhTW = {
       doneTitle: "已匯入",
       doneBody: "你的對話在側邊欄中",
       failed: "無法從 {sources} 匯入。你可以在設定中再試一次。",
+      partial: "{sources} 中的部分對話無法匯入。你可以在設定中再試一次。",
     },
     profile: {
       label: "你的名字",

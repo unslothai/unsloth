@@ -8180,6 +8180,8 @@ export const vi = {
       doneTitle: "Đã nhập",
       doneBody: "Các cuộc trò chuyện nằm ở thanh bên",
       failed: "Không thể nhập từ {sources}. Bạn có thể thử lại trong Cài đặt.",
+      partial:
+        "Không thể nhập một số cuộc trò chuyện từ {sources}. Bạn có thể thử lại trong Cài đặt.",
     },
     profile: {
       label: "Tên của bạn",

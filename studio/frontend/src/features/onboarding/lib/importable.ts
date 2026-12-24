@@ -18,3 +18,13 @@ export function importableApps<Source extends string>(
     .map((source) => ({ source, chats: statuses[source]?.chats ?? 0 }))
     .filter(({ chats }) => chats > 0);
 }
+
+/** The server answers 200 with warnings for chats it could not read. */
+export function importOutcome(result: {
+  newChats: number;
+  messages: number;
+  warnings: readonly string[];
+}): "done" | "partial" | "failed" {
+  if (result.warnings.length === 0) return "done";
+  return result.newChats > 0 || result.messages > 0 ? "partial" : "failed";
+}

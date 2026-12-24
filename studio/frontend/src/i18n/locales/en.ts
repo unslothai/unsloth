@@ -7563,6 +7563,8 @@ export const en = {
       doneTitle: "Imported",
       doneBody: "Your chats are in the sidebar",
       failed: "Could not import from {sources}. You can try again in Settings.",
+      partial:
+        "Some chats from {sources} could not be imported. You can try again in Settings.",
     },
     profile: {
       label: "Your name",

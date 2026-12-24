@@ -7708,6 +7708,7 @@ export const ja = {
       doneTitle: "インポートしました",
       doneBody: "チャットはサイドバーにあります",
       failed: "{sources} からインポートできませんでした。設定からもう一度お試しください。",
+      partial: "{sources} の一部のチャットをインポートできませんでした。設定からもう一度お試しください。",
     },
     profile: {
       label: "お名前",

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { importableApps } from "../src/features/onboarding/lib/importable.ts";
+import { importOutcome, importableApps } from "../src/features/onboarding/lib/importable.ts";
 
 test("the first page offers only apps that hold chats and were never imported", () => {
   assert.deepEqual(
@@ -14,4 +14,9 @@ test("the first page offers only apps that hold chats and were never imported", 
     ),
     [{ source: "claude", chats: 12 }],
   );
+});
+
+test("chats the server could not read are not reported as imported", () => {
+  const outcome = (newChats: number, warnings: string[]) => importOutcome({ newChats, messages: 0, warnings });
+  assert.deepEqual([outcome(2, []), outcome(1, ["a.json"]), outcome(0, ["a.json"])], ["done", "partial", "failed"]);
 });

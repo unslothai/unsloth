@@ -8279,6 +8279,8 @@ export const es419 = {
       doneBody: "Tus chats están en la barra lateral",
       failed:
         "No se pudo importar desde {sources}. Puedes intentarlo de nuevo en Configuración.",
+      partial:
+        "No se pudieron importar algunos chats de {sources}. Puedes intentarlo de nuevo en Configuración.",
     },
     profile: {
       label: "Tu nombre",

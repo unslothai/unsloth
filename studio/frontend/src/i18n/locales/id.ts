@@ -8186,6 +8186,8 @@ export const id = {
       doneBody: "Chat Anda ada di sidebar",
       failed:
         "Tidak dapat mengimpor dari {sources}. Anda dapat mencoba lagi di Pengaturan.",
+      partial:
+        "Beberapa chat dari {sources} tidak dapat diimpor. Anda dapat mencoba lagi di Pengaturan.",
     },
     profile: {
       label: "Nama Anda",

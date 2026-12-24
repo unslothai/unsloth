@@ -7864,6 +7864,8 @@ export const de = {
       doneBody: "Deine Chats sind in der Seitenleiste",
       failed:
         "Import aus {sources} fehlgeschlagen. Du kannst es in den Einstellungen erneut versuchen.",
+      partial:
+        "Einige Chats aus {sources} konnten nicht importiert werden. Du kannst es in den Einstellungen erneut versuchen.",
     },
     profile: {
       label: "Dein Name",

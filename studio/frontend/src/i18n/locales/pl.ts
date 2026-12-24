@@ -8238,6 +8238,8 @@ export const pl = {
       doneBody: "Czaty są na pasku bocznym",
       failed:
         "Nie udało się zaimportować z {sources}. Możesz spróbować ponownie w Ustawieniach.",
+      partial:
+        "Nie udało się zaimportować niektórych czatów z {sources}. Możesz spróbować ponownie w Ustawieniach.",
     },
     profile: {
       label: "Twoje imię",

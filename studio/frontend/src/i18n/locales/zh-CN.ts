@@ -7654,6 +7654,7 @@ export const zhCN = {
       doneTitle: "已导入",
       doneBody: "你的对话在侧边栏中",
       failed: "无法从 {sources} 导入。你可以在设置中重试。",
+      partial: "{sources} 中的部分对话无法导入。你可以在设置中重试。",
     },
     profile: {
       label: "你的名字",

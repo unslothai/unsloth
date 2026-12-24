@@ -8242,6 +8242,8 @@ export const nl = {
       doneBody: "Je chats staan in de zijbalk",
       failed:
         "Importeren uit {sources} is mislukt. Je kunt het opnieuw proberen in Instellingen.",
+      partial:
+        "Sommige chats uit {sources} konden niet worden geïmporteerd. Je kunt het opnieuw proberen in Instellingen.",
     },
     profile: {
       label: "Je naam",

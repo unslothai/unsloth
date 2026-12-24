@@ -274,6 +274,22 @@ for (const app of Object.keys(EXPORTS)) {
   });
 }
 
+for (const app of ["llama.cpp", "Open WebUI"]) {
+  test(`a branch added to a newer ${app} export comes in while another stays open`, async () => {
+    const { module, threads, messages } = harness();
+    const u = { id: "u", parent: null, role: "user", text: "Hi", at: 1_760_000_000 };
+    const open = { id: "a", parent: "u", role: "assistant", text: "First", at: 1_760_000_001 };
+    const added = { id: "b", parent: "u", role: "assistant", text: "Second", at: 1_760_000_002 };
+    const read = (steps: Step[]) =>
+      module.importConversationsFromSource(sourceOf("conversations.json", [EXPORTS[app](steps)]));
+    await read([u, open]);
+    assert.deepEqual(await read([u, added, open]), { imported: 0, failed: 0, updated: 1 });
+    const records = messages.get(threads[0].id) ?? [];
+    assert.deepEqual(texts(records), ["Hi", "First", "Second"]);
+    assert.equal(records[2].parentId, records[0].id);
+  });
+}
+
 test("a chat deleted here comes back when its file is picked again, and only once", async () => {
   const { module, threads, tombstones } = harness();
   const read = () => module.importConversationsFromSource(exported("llama.cpp", 2));

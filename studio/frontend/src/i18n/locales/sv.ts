@@ -8023,6 +8023,8 @@ export const sv = {
       doneBody: "Dina chattar finns i sidofältet",
       failed:
         "Det gick inte att importera från {sources}. Du kan försöka igen i Inställningar.",
+      partial:
+        "Vissa chattar från {sources} kunde inte importeras. Du kan försöka igen i Inställningar.",
     },
     profile: {
       label: "Ditt namn",

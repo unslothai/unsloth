@@ -8205,6 +8205,8 @@ export const cs = {
       doneBody: "Chaty najdete v postranním panelu",
       failed:
         "Import z {sources} se nezdařil. Zkusit to znovu můžete v Nastavení.",
+      partial:
+        "Některé chaty z {sources} se nepodařilo importovat. Zkusit to znovu můžete v Nastavení.",
     },
     profile: {
       label: "Vaše jméno",

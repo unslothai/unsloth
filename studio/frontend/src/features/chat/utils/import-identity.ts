@@ -50,17 +50,24 @@ export function withImportedIds(
   };
 }
 
-/** A message missing before the last one kept was deleted here, so it stays out. */
+/** A missing message that a kept one descends from was deleted here, so it stays out. */
 export function newImportedMessages(
   messages: MessageRecord[],
   storedIds: ReadonlySet<string>,
 ): MessageRecord[] {
-  let last = messages.length - 1;
-  while (last >= 0 && !storedIds.has(messages[last].id)) last--;
-  if (last < 0) return [];
-  const fresh = messages.slice(last + 1);
-  const present = new Set([...storedIds, ...fresh.map(({ id }) => id)]);
   const parents = new Map(messages.map(({ id, parentId }) => [id, parentId]));
+  const settled = new Set<string>();
+  for (const { id } of messages) {
+    if (!storedIds.has(id)) continue;
+    let at: string | null = id;
+    while (at && !settled.has(at)) {
+      settled.add(at);
+      at = parents.get(at) ?? null;
+    }
+  }
+  if (settled.size === 0) return [];
+  const fresh = messages.filter(({ id }) => !settled.has(id));
+  const present = new Set([...storedIds, ...fresh.map(({ id }) => id)]);
   return fresh.map((message) => {
     let parentId = message.parentId ?? null;
     while (parentId && !present.has(parentId)) {

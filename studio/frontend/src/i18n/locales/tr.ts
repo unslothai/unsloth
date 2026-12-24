@@ -8180,6 +8180,8 @@ export const tr = {
       doneBody: "Sohbetleriniz kenar çubuğunda",
       failed:
         "{sources} içe aktarılamadı. Ayarlar'dan yeniden deneyebilirsiniz.",
+      partial:
+        "{sources} içindeki bazı sohbetler içe aktarılamadı. Ayarlar'dan yeniden deneyebilirsiniz.",
     },
     profile: {
       label: "Adınız",

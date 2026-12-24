@@ -14,7 +14,11 @@ import {
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type ImportableApp, importableApps } from "./lib/importable";
+import {
+  type ImportableApp,
+  importOutcome,
+  importableApps,
+} from "./lib/importable";
 
 export type ChatImport = {
   apps: ImportableApp<ExternalImportSource>[];
@@ -86,20 +90,27 @@ export function useChatImport(onStart: () => void): ChatImport {
     setPhase("importing");
     setProblem(null);
     const failed: string[] = [];
+    const partial: string[] = [];
     for (const { source } of apps.filter((app) => !left.has(app.source))) {
       try {
-        await importExternalChats(source);
+        const outcome = importOutcome(await importExternalChats(source));
+        if (outcome === "failed") failed.push(EXTERNAL_IMPORT_LABELS[source]);
+        if (outcome === "partial") partial.push(EXTERNAL_IMPORT_LABELS[source]);
         notifyChatProjectsUpdated();
       } catch {
         failed.push(EXTERNAL_IMPORT_LABELS[source]);
       }
     }
-    const message =
-      failed.length > 0
-        ? t("onboarding.import.failed", { sources: failed.join(", ") })
-        : null;
+    const message = [
+      failed.length > 0 &&
+        t("onboarding.import.failed", { sources: failed.join(", ") }),
+      partial.length > 0 &&
+        t("onboarding.import.partial", { sources: partial.join(", ") }),
+    ]
+      .filter(Boolean)
+      .join(" ");
     if (mounted.current) {
-      setProblem(message);
+      setProblem(message || null);
       setPhase("done");
     } else if (message) toast.error(message);
     else

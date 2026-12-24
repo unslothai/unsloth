@@ -7815,6 +7815,8 @@ export const ptBR = {
       doneBody: "Seus chats estão na barra lateral",
       failed:
         "Não foi possível importar de {sources}. Você pode tentar novamente nas Configurações.",
+      partial:
+        "Não foi possível importar alguns chats de {sources}. Você pode tentar novamente nas Configurações.",
     },
     profile: {
       label: "Seu nome",

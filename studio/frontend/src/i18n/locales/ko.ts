@@ -7745,6 +7745,7 @@ export const ko = {
       doneTitle: "가져왔습니다",
       doneBody: "채팅은 사이드바에 있습니다",
       failed: "{sources}에서 가져오지 못했습니다. 설정에서 다시 시도할 수 있습니다.",
+      partial: "{sources}의 일부 채팅을 가져오지 못했습니다. 설정에서 다시 시도할 수 있습니다.",
     },
     profile: {
       label: "이름",
