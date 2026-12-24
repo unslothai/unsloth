@@ -62,15 +62,10 @@ def test_linux_takes_onednn_only_for_amds_own_wheel(monkeypatch, platform, hip, 
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)
     monkeypatch.setattr(torch.backends.mkl, "is_available", lambda: mkl)
 
-    assert embeddings._route_linears_through_onednn(_model()) == routed
-
-
-def test_nothing_changes_without_rocm_openblas(monkeypatch):
-    monkeypatch.setattr(embeddings, "runtime_capped_openblas_loaded", lambda: False)
     model = _model()
 
-    assert embeddings._route_linears_through_onednn(model) == 0
-    assert type(model[0]) is torch.nn.Linear
+    assert embeddings._route_linears_through_onednn(model) == routed
+    assert (type(model[0]) is torch.nn.Linear) == (routed == 0)
 
 
 def test_a_cuda_wheel_on_windows_keeps_its_blas(monkeypatch):
