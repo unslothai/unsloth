@@ -119,7 +119,7 @@ jobs:
           # pytest 9.2.0 breaks later torch config reads after a monkeypatch undo.
           # torchvision: unsloth_zoo.vision_utils imports it at module scope.
           uv pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-            'torch>=2.4,<2.11' 'torchvision<0.26' 'torchaudio<2.11'
+            'torch>=2.4,<2.15' 'torchvision<0.30' 'torchaudio<2.12'
           # sentence-transformers rides the transformers pin so it cannot raise the ceiling; without it a trust-gate test skips.
           uv pip install --system 'transformers>=4.51,<=5.27.1' sentence-transformers
           # bitsandbytes: hard import in unsloth/models/_utils.py; recent versions import on CPU.

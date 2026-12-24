@@ -210,12 +210,12 @@ def gemm_check(monkeypatch):
     return reason
 
 
-@pytest.mark.parametrize("cap", [(8, 0), (8, 9), (12, 0)])
+@pytest.mark.parametrize("cap", [(8, 0), (8, 6), (8, 9), (12, 0)])
 def test_measured_gpu_with_triton_grouped_gemm_takes_graphs(gemm_check, cap):
     assert gemm_check(cap) is None
 
 
-@pytest.mark.parametrize("cap", [(9, 0), (10, 0), (7, 5), (8, 6), (12, 1)])
+@pytest.mark.parametrize("cap", [(9, 0), (10, 0), (7, 5), (12, 1)])
 def test_unmeasured_gpu_stays_plain(gemm_check, cap):
     assert gemm_check(cap) == f"MoE layer (sm_{cap[0]}{cap[1]} unproven)"
 
@@ -413,7 +413,7 @@ def test_4bit_environment_switch(monkeypatch):
     assert _load()._MOE_GRAPHS_4BIT is True
 
 
-@pytest.mark.parametrize("cap", [(8, 0), (8, 9), (12, 0)])
+@pytest.mark.parametrize("cap", [(8, 0), (8, 6), (8, 9), (12, 0)])
 def test_nf4_stacks_count_as_fused_experts(gemm_check, monkeypatch, cap):
     for name, _ in _HOST_PLANNED:
         monkeypatch.delenv(name, raising = False)
@@ -443,4 +443,4 @@ def test_nf4_on_a_gpu_proven_only_for_16bit_stays_plain(gemm_check, monkeypatch)
 
 def test_nf4_proven_caps_are_16bit_proven_caps():
     assert set(bc._MOE_4BIT_PROVEN_CAPS) <= set(bc._MOE_GRAPHS_PROVEN_CAPS)
-    assert (8, 0) in bc._MOE_4BIT_PROVEN_CAPS
+    assert {(8, 0), (8, 6)} <= set(bc._MOE_4BIT_PROVEN_CAPS)

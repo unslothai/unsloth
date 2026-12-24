@@ -767,13 +767,15 @@ def test_one_shot_retries_once_smaller_on_device_oom():
 
 
 def _load(monkeypatch, tmp_path, **kw):
-    from test_video_backend import _SAGE_HELP, _load_h3_native_offload
+    from test_video_backend import _SAGE_HELP, _load_h3_native_offload, roomy_host_ram
+    roomy_host_ram(monkeypatch)
     return _load_h3_native_offload(monkeypatch, tmp_path, help_text = _SAGE_HELP, **kw)
 
 
 def test_load_commits_the_placeholder_and_a_probe(monkeypatch, tmp_path):
-    from test_video_backend import _GRAPH_CUT_HELP, _load_h3_native_offload
+    from test_video_backend import _GRAPH_CUT_HELP, _load_h3_native_offload, roomy_host_ram
 
+    roomy_host_ram(monkeypatch)
     reads = []
     monkeypatch.setattr(
         video_mod,
