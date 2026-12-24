@@ -220,3 +220,18 @@ def test_block_compiled_layers_follow_their_own_dict():
         pytest.skip("this torch is not block compiled")
     assert wrapped == ["LlamaDecoderLayer"] and graphs == 2
     assert max(errors) < 1e-4, errors
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_guards_need_the_prepared_records(monkeypatch, fails):
+    pytest.importorskip("unsloth_zoo")
+    from unsloth.models import _block_compile, _dynamo_dict_guards
+    from unsloth_zoo.temporary_patches import moe_utils
+
+    def prepare(model):
+        if fails:
+            raise RuntimeError("no records")
+
+    monkeypatch.setattr(moe_utils, "prepare_moe_lora_records", prepare, raising = False)
+    monkeypatch.setattr(_dynamo_dict_guards, "install", lambda: True)
+    assert _block_compile._guard_own_dict_reads(torch.nn.Module()) is not fails

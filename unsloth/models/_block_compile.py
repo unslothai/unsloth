@@ -7318,9 +7318,9 @@ def _guard_own_dict_reads(model):
         from unsloth_zoo.temporary_patches.moe_utils import prepare_moe_lora_records
 
         from ._dynamo_dict_guards import install
+        prepare_moe_lora_records(model)
     except Exception:
         return False  # an older unsloth_zoo makes them inside the trace
-    prepare_moe_lora_records(model)
     return install()
 
 
