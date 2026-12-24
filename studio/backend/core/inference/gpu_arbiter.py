@@ -118,6 +118,15 @@ def refusal_for(
 
 
 def _evict_chat() -> None:
+    from routes.benchmarks import admit_chat_eviction
+    release = admit_chat_eviction()
+    try:
+        _unload_chat()
+    finally:
+        release()
+
+
+def _unload_chat() -> None:
     import time
 
     from core.inference import get_inference_backend

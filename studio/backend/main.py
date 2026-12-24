@@ -510,6 +510,7 @@ from datetime import datetime
 
 from routes import (
     auth_router,
+    benchmark_router,
     chat_export_router,
     chat_history_router,
     data_recipe_router,
@@ -534,6 +535,7 @@ from routes import (
     video_router,
     video_openai_router,
     youtube_router,
+    benchmarks_router,
 )
 import routes.browser as _browser_routes
 from routes.llama import router as llama_router
@@ -2281,6 +2283,9 @@ app.add_middleware(
     large_body_caller_check = _large_body_caller_allowed,
 )
 
+from routes.benchmarks import BenchmarkTrafficMiddleware  # noqa: E402
+
+app.add_middleware(BenchmarkTrafficMiddleware)
 
 from starlette.responses import RedirectResponse as _RedirectResponse  # noqa: E402
 
@@ -2460,6 +2465,7 @@ app.include_router(personas_router, prefix = "/api/characters/personas", tags = 
 app.include_router(character_chats_router, prefix = "/api/characters/chats", tags = ["characters"])
 app.include_router(characters_router, prefix = "/api/characters", tags = ["characters"])
 app.include_router(library_router, prefix = "/api/library", tags = ["library"])
+app.include_router(benchmarks_router, prefix = "/api/benchmarks", tags = ["benchmarks"])
 app.include_router(profile_stats_router, prefix = "/api/profile", tags = ["profile"])
 app.include_router(datasets_router, prefix = "/api/datasets", tags = ["datasets"])
 app.include_router(data_recipe_router, prefix = "/api/data-recipe", tags = ["data-recipe"])
@@ -2467,6 +2473,7 @@ app.include_router(llama_router, prefix = "/api/llama", tags = ["llama"])
 app.include_router(engines_router, prefix = "/api/engines", tags = ["engines"])
 app.include_router(whisper_router, prefix = "/api/whisper", tags = ["whisper"])
 app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
+app.include_router(benchmark_router, prefix = "/api/benchmarks/evals", tags = ["benchmarks"])
 app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
 app.include_router(external_import_router, prefix = "/api/import", tags = ["import"])

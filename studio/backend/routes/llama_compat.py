@@ -185,8 +185,12 @@ def _server_props() -> dict:
 @router.get("/props/", include_in_schema = False)
 @router.get("/v1/props", include_in_schema = False)
 @router.get("/v1/props/", include_in_schema = False)
-async def llama_props(current_subject: str = Depends(get_current_subject)):
-    """llama-server-compatible ``GET /props``. The body reveals the resident model, so another account gets the same answer ``/api/inference/status`` gives it."""
+async def llama_props(
+    model: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+):
+    """llama-server-compatible ``GET /props``. ``model`` picks one kept loaded beside the primary. The body reveals the resident model, so another account gets the same answer ``/api/inference/status`` gives it."""
+    if model:
+        await _inference()._route_to_extra_slot(model, touch = False)
     if await asyncio.to_thread(_resident_hidden_from_caller):
         from hub.services.models.account_access import hidden_resident_response
         return hidden_resident_response()

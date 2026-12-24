@@ -41,6 +41,8 @@ IDLE_POLLS: dict[str, tuple[float, str]] = {
     # Cross-device chat sync: every 4s while the page is visible (REMOTE_HISTORY_POLL_MS, remote-history-sync.ts).
     "/api/chat/revision": (4.0, "declared"),
     "/api/chat/sidebar-sections": (30.0, "declared"),
+    # use-benchmark-runtime-lifecycle.ts, mounted at the app root.
+    "/api/benchmarks/evals/status": (5.0, "declared"),
 }
 
 # Polls only while an operation is in flight; separate so the idle envelope is not averaged.
