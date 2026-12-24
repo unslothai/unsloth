@@ -1920,7 +1920,8 @@ def _reset_rng_capture_flag(device):
         try:
             with torch.cuda.device(device):
                 x = torch.zeros(1, device = device)
-                stream = capture_stream(StreamClaim())
+                claim = StreamClaim()  # held while the graph below lives
+                stream = capture_stream(claim)
                 stream.wait_stream(torch.cuda.current_stream())
                 graph = torch.cuda.CUDAGraph()
                 with torch.inference_mode(inference), torch.cuda.stream(stream):
