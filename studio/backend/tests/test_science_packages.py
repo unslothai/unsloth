@@ -64,6 +64,30 @@ def test_reads_the_script_a_command_runs(windows, tmp_path):
     assert windows == [["sklearn"]]
 
 
+@pytest.mark.parametrize(
+    "command, script",
+    [
+        ('python "my fit.py"', "my fit.py"),
+        ("python 'my fit.py' --out x", "my fit.py"),
+        ('python "{folder}/fit.py"', "fit.py"),
+        ('echo "a" && python "my fit.py"', "my fit.py"),
+        ('cmd /c "python fit.py"', "fit.py"),
+    ],
+)
+def test_a_quoted_path_may_have_spaces(windows, tmp_path, command, script):
+    folder = tmp_path / "Jane Doe"
+    folder.mkdir()
+    (folder / script).write_text("import scipy\n", encoding = "utf-8")
+    science.add_what_code_imports(command.format(folder = folder), str(folder))
+    assert windows == [["scipy"]]
+
+
+def test_a_long_word_in_a_command_is_read_once():
+    start = time.monotonic()
+    assert science._scripts("echo " + "A" * 200_000, "chat") == []
+    assert time.monotonic() - start < 5
+
+
 def test_other_systems_install_nothing(windows, monkeypatch):
     monkeypatch.setattr(science, "sys", types.SimpleNamespace(platform = "linux"))
     science.add_what_code_imports("import scipy")
@@ -167,6 +191,8 @@ def test_studio_opens_only_scripts_of_the_chats_folder(windows, monkeypatch):
     ):
         science.add_what_code_imports(command, folder)
     assert opened == []
+    for command in (r'python "\\server\my share\x.py"', r'python "C:\Users\Jane Doe\x.py"'):
+        assert all(path.startswith(folder + "\\") for path in science._scripts(command, folder))
     for command in ("python sub/fit.py", r"python c:\sandbox\CHAT\sub\fit.py"):
         with pytest.raises(ZeroDivisionError):
             science.add_what_code_imports(command, folder)

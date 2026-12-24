@@ -23,7 +23,9 @@ logger = get_logger(__name__)
 
 _PACKAGES = {"scipy": "scipy", "sklearn": "scikit-learn", "numba": "numba", "librosa": "librosa"}
 _IMPORT = re.compile(r"""(?:^|[\n;"'])[ \t]*(?:from[ \t]+([\w.]+)|import[ \t]+([^\n;#"']+))""")
-_SCRIPT = re.compile(r"""[^\s"'|<>&;]+\.py\b""")
+# A word, or all of a quoted text: "my script.py" is one path, "python fit.py" is not.
+_SCRIPT = re.compile(r"""(?<![^\s"'|<>&;])[^\s"'|<>&;]+\.py\b""")
+_QUOTED_SCRIPT = re.compile(r""""([^"\n]+\.py)"|'([^'\n]+\.py)'""")
 _TIMEOUT_S = 900
 _RETRY_AFTER_S = 600
 
@@ -124,7 +126,9 @@ def _missing(names: set[str]) -> list[str]:
 def _scripts(command: str, workdir: str) -> list[str]:
     """Only the chat's folder: a UNC path would make Windows sign in to a server."""
     folder = os.path.join(os.path.normpath(workdir), "")
-    paths = (os.path.normpath(os.path.join(folder, name)) for name in _SCRIPT.findall(command))
+    names = _SCRIPT.findall(command)
+    names += (double or single for double, single in _QUOTED_SCRIPT.findall(command))
+    paths = dict.fromkeys(os.path.normpath(os.path.join(folder, name)) for name in names)
     return [path for path in paths if os.path.normcase(path).startswith(os.path.normcase(folder))]
 
 
