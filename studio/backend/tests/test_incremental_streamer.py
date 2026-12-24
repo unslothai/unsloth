@@ -39,9 +39,9 @@ from ._stub_unsloth import stubbed_unsloth
 
 try:
     with stubbed_unsloth():
-        import core.inference.inference  # noqa: F401
-except ImportError:  # no peft: the test that needs it skips
-    pass
+        from core.inference import inference
+except ImportError:  # no peft
+    inference = None
 
 
 class _Recording:
@@ -336,13 +336,13 @@ def test_a_continued_reply_decodes_after_the_end_of_the_prompt(name, cut):
     )
 
 
+@pytest.mark.skipif(inference is None, reason = "core.inference.inference needs peft")
 @pytest.mark.parametrize("name", sorted(_TOKENIZERS))
 @pytest.mark.parametrize("stop", [None, ["ZZZ"]])
 @pytest.mark.parametrize(
     "before, reply", [("for cell", " in rows"), ("done 😀", "😀 yes"), ("a", "b c")]
 )
 def test_a_continued_reply_decodes_as_a_text_that_goes_on(name, stop, before, reply):
-    inference = pytest.importorskip("core.inference.inference")
     source = _TOKENIZERS[name]()
     prompt = source.encode(before, add_special_tokens = False)
     lead = source.encode("a", add_special_tokens = False)
