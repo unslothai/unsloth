@@ -37,6 +37,7 @@ import {
   attachmentBodyText,
   attachmentTextLanguage,
   countAttachmentTextLines,
+  isExtractedAttachmentText,
   parseAttachmentText,
   readAttachmentText,
   truncateAttachmentPreviewText,
@@ -499,7 +500,7 @@ const AttachmentTextDialog: FC<
   const { file, text: sentText } = source;
   const load = file
     ? () => Promise.resolve<Blob>(file)
-    : ready && !ready.label && sentText !== undefined
+    : ready && sentText !== undefined && !isExtractedAttachmentText(source.name, sentText)
       ? () =>
           Promise.resolve(
             new Blob([attachmentBodyText(sentText)], { type: source.contentType || "text/plain" }),

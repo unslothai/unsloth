@@ -9,9 +9,9 @@ import { authFetch } from "@/features/auth";
 import {
   attachmentBodyText,
   fetchChatAttachmentBlob,
+  isExtractedAttachmentText,
   isPastedTextContent,
   isPastedTextFile,
-  parseAttachmentText,
   pastedTextOpening,
   pastedTextTitle,
 } from "@/features/chat";
@@ -61,7 +61,7 @@ function localLoader(source: AttachmentSource): (() => Promise<Opened>) | null {
       return () => {
         const body = attachmentBodyText(text);
         const plainText =
-          Boolean(parseAttachmentText(text).label) || (/\.ipynb$/i.test(source.name) && !body.trimStart().startsWith("{"));
+          isExtractedAttachmentText(source.name, text) || (/\.ipynb$/i.test(source.name) && !body.trimStart().startsWith("{"));
         return Promise.resolve({
           blob: new Blob([body], { type: plainText ? "text/plain" : source.contentType || "text/plain" }),
           plainText,

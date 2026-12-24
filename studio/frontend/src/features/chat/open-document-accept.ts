@@ -34,6 +34,13 @@ export function isServerDocumentAttachmentName(name: string): boolean {
   );
 }
 
+/** Types the backend parser reads: a sent one holds the extracted text, not the file. */
+export function isServerReadAttachmentName(name: string): boolean {
+  return (
+    isServerDocumentAttachmentName(name) || isOpenDocumentAttachmentName(name) || isRtfAttachmentName(name)
+  );
+}
+
 // Matched by extension only: their MIME types are missing or shared with unrelated files.
 // Keep in sync with TOOL_ONLY_ATTACHMENT_EXTS in native_path_policy.rs.
 export const TOOL_ONLY_ATTACHMENT_EXTENSIONS = [

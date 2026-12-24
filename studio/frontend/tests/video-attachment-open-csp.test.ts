@@ -40,7 +40,7 @@ function load() {
       "@/features/chat": {
         isPastedTextFile: () => false,
         isPastedTextContent: () => false,
-        parseAttachmentText: () => ({ label: null }),
+        isExtractedAttachmentText: () => false,
         attachmentBodyText: (text: string) => text,
       },
       "@/features/browser": { openFileInBrowser: (o: { blob: Blob; name: string }) => opened.push(o) },

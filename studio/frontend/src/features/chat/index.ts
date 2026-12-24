@@ -466,6 +466,7 @@ export {
   attachmentTextLanguage,
   countAttachmentTextLines,
   isAudioAttachment,
+  isExtractedAttachmentText,
   attachmentBodyText,
   parseAttachmentText,
   isTextAttachment,

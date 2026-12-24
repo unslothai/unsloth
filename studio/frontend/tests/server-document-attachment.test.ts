@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import test from "node:test";
 
+import type * as OpenModule from "../src/components/assistant-ui/attachment-browser-open.tsx";
 import {
   OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
   RTF_ATTACHMENT_EXTENSIONS,
@@ -18,6 +19,9 @@ import {
   RAG_UPLOAD_ACCEPT,
 } from "../src/features/rag/types/rag.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
+import { loadWithStubs, type StubElement, stubJsxRuntime } from "./helpers/module-stubs.ts";
+
+registerBundlerResolver();
 
 const split = (list: string) => list.split(",").map((ext) => ext.trim());
 
@@ -58,7 +62,6 @@ test("no earlier composer adapter claims a server document by extension", () => 
 });
 
 test("OpenDocument and RTF previews show the text the server reads", async () => {
-  registerBundlerResolver();
   const stub = 'export const extractServerDocumentText = async (file) => "server text of " + file.name;';
   const hook = `export const resolve = (specifier, context, next) =>
     specifier === "./server-document"
@@ -74,6 +77,74 @@ test("OpenDocument and RTF previews show the text the server reads", async () =>
       truncated: false,
     });
   }
+});
+
+test("a sent document the server read opens as text, not as the original file", async () => {
+  const { attachmentBodyText, isExtractedAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const { attachmentContentText } = await import("../src/features/chat/utils/pasted-text.ts");
+  type Opened = { blob: Blob; name: string; contentType: string; plainText?: boolean };
+  const opened: Opened[] = [];
+  const mod = loadWithStubs<typeof OpenModule>(
+    new URL("../src/components/assistant-ui/attachment-browser-open.tsx", import.meta.url),
+    {
+      "react/jsx-runtime": stubJsxRuntime(),
+      react: { useCallback: (fn: unknown) => fn, useLayoutEffect: () => {}, useRef: (v: unknown) => ({ current: v }) },
+      "@/features/auth": {},
+      "@/i18n": {},
+      "@/features/chat": {
+        attachmentBodyText,
+        isExtractedAttachmentText,
+        isPastedTextFile: () => false,
+        isPastedTextContent: () => false,
+      },
+      "@/features/browser": { openFileInBrowser: (file: Opened) => opened.push(file) },
+      "@/lib/api-base": {},
+      "@/lib/native-files": {},
+      "@/lib/toast": {},
+      "@assistant-ui/react": { useAuiState: () => "id" },
+      "radix-ui": { Slot: { Root: "Slot" } },
+      "./attachment-browser-open-context": { AttachmentBrowserOpenContext: { Provider: "Provider" } },
+      "./link-context-menu": { FileContextMenu: "FileContextMenu" },
+    },
+  );
+  const wrapped = (name: string) => attachmentContentText(name, "Fee is $120", false);
+  for (const [name, contentType, text, openedName, openedType] of [
+    ["memo.odt", "application/vnd.oasis.opendocument.text", wrapped("memo.odt"), "memo.txt", "text/plain"],
+    ["Sales.ODS", "application/vnd.oasis.opendocument.spreadsheet", wrapped("Sales.ODS"), "Sales.txt", "text/plain"],
+    ["letter.rtf", "application/rtf", wrapped("letter.rtf"), "letter.txt", "text/plain"],
+    ["old.doc", "application/msword", wrapped("old.doc"), "old.txt", "text/plain"],
+    // Chats saved before the server read these types keep the labelled form.
+    ["memo.odt", "application/vnd.oasis.opendocument.text", "[ODT: memo.odt]\nFee is $120", "memo.txt", "text/plain"],
+    ["fee.py", "text/x-python", wrapped("fee.py"), "fee.py", "text/x-python"],
+  ]) {
+    opened.length = 0;
+    const element = mod.AttachmentBrowserOpenProvider({
+      source: {
+        kind: "text",
+        name,
+        contentType,
+        text,
+        file: undefined,
+        src: undefined,
+        audio: undefined,
+        video: undefined,
+        hasOriginal: false,
+      },
+      children: null,
+    }) as unknown as StubElement;
+    (element.props.open as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(
+      opened.map((file) => [file.name, file.contentType, file.plainText]),
+      [[openedName, openedType, openedType === "text/plain"]],
+    );
+    assert.equal(await opened[0].blob.text(), "Fee is $120");
+  }
+  // The dialog offers a download only for text that is the file itself.
+  assert.match(
+    readFileSync(new URL("../src/components/assistant-ui/attachment-preview.tsx", import.meta.url), "utf8"),
+    /: ready && sentText !== undefined && !isExtractedAttachmentText\(source\.name, sentText\)\s*\? \(\) =>/,
+  );
 });
 
 test("a failed read cancels the send, and a textless file with a kept original falls back to the python tool", () => {

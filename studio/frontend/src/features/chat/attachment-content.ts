@@ -16,9 +16,7 @@ import { SUPERSCRIPT_BASE_CHARS, isNoteReference, raiseSuperscript } from "./sup
 import {
   MAX_OPEN_DOCUMENT_ARCHIVE_BYTES,
   MAX_OPEN_DOCUMENT_XML_BYTES,
-  isOpenDocumentAttachmentName,
-  isRtfAttachmentName,
-  isServerDocumentAttachmentName,
+  isServerReadAttachmentName,
   isToolOnlyAttachmentName,
 } from "./open-document-accept";
 import { pdfDataOptions } from "../../lib/pdf-data";
@@ -2896,9 +2894,7 @@ export async function readAttachmentText(
 ): Promise<AttachmentText> {
   // Before text, which claims a .mht sent as message/rfc822.
   if (
-    isServerDocumentAttachmentName(name) ||
-    isOpenDocumentAttachmentName(name) ||
-    isRtfAttachmentName(name) ||
+    isServerReadAttachmentName(name) ||
     (OFFICE_TEMPLATE_NAME_RE.test(name) && (await isBinaryOfficeTemplate(file)))
   ) {
     const { extractServerDocumentText } = await import("./server-document");
@@ -2978,6 +2974,11 @@ export function parseAttachmentText(raw: string): AttachmentText {
 export function attachmentBodyText(raw: string): string {
   const { start, end } = attachmentBodyRange(raw);
   return raw.slice(start, Math.max(start, end));
+}
+
+/** Whether a sent attachment's text was extracted from the file, so it must not be opened or saved as that file. */
+export function isExtractedAttachmentText(name: string, raw: string): boolean {
+  return attachmentBodyRange(raw).label !== null || isServerReadAttachmentName(name);
 }
 
 function attachmentBodyRange(raw: string): {
