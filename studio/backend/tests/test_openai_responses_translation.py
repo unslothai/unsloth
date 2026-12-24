@@ -609,11 +609,28 @@ def test_responses_follow_up_tool_result_uses_function_call_output_items(monkeyp
         {"type": "response.completed", "response": {"status": "incomplete"}},
     ],
 )
-def test_responses_response_incomplete_maps_to_length_finish_reason(monkeypatch, end_event):
+@pytest.mark.parametrize(
+    "output_event",
+    [
+        {"type": "response.output_text.delta", "delta": "partial"},
+        {
+            "type": "response.output_item.done",
+            "item": {"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}"},
+        },
+    ],
+    ids = ["text", "tool_call"],
+)
+@pytest.mark.parametrize(
+    "details, expected",
+    [({}, "length"), ({"incomplete_details": {"reason": "content_filter"}}, "content_filter")],
+)
+def test_responses_response_incomplete_maps_to_cut_off_finish_reason(
+    monkeypatch, end_event, output_event, details, expected
+):
     def handler(request: httpx.Request) -> httpx.Response:
         events = [
-            {"type": "response.output_text.delta", "delta": "partial"},
-            end_event,
+            output_event,
+            {**end_event, "response": {**end_event["response"], **details}},
         ]
         return httpx.Response(
             200,
@@ -645,7 +662,7 @@ def test_responses_response_incomplete_maps_to_length_finish_reason(monkeypatch,
         for line in lines
         if line.startswith("data:") and line[len("data:") :].strip() not in ("", "[DONE]")
     ]
-    assert "length" in finish_reasons
+    assert [reason for reason in finish_reasons if reason] == [expected]
 
 
 def test_responses_reasoning_effort_included_when_requested(monkeypatch):
