@@ -42522,7 +42522,7 @@ class LlamaCppBackend:
             and row.grow_floor
             and _LM_GROW_FLOOR_ENV not in _env
             # The floor without the raised target is slower, and a target the user set is not raised.
-            and fit_target_margin_in(user_args or (), os.environ) is None
+            and margin is None
             and _pin_backend() == "cuda"
             and _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
         ):
