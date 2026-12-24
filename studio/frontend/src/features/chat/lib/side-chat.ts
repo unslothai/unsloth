@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isMcpToolOnly } from "../api/mcp-image.ts";
 import { toolDetail } from "./activity.ts";
 
 type MessageLike = {
@@ -8,9 +9,15 @@ type MessageLike = {
   content: readonly unknown[];
   attachments?: readonly unknown[];
 };
-type ChatMessage = { role: "user" | "assistant"; content: string };
+type Picture = { name: string; url: string };
+export type SideChatMessage = {
+  role: "user" | "assistant";
+  content: string;
+  pictures?: Picture[];
+};
 
 export const SIDE_CHAT_HISTORY_CHARS = 48_000;
+const MAX_PICTURES = 8;
 const MIN_PIECE_CHARS = 200;
 const MAX_TOOL_INPUT_CHARS = 500;
 const MAX_TOOL_OUTPUT_CHARS = 1_500;
@@ -55,14 +62,40 @@ function attachmentText(raw: unknown): string {
   return `(Attached file ${name}${body ? `:\n${body}` : ""})`;
 }
 
+function picturesIn(source: unknown): Picture[] {
+  const { name, content } = source as { name?: string; content?: unknown[] };
+  if (isMcpToolOnly(source)) return [];
+  return (content ?? []).flatMap((part) => {
+    const { type, image } = part as { type: string; image?: string };
+    return type === "image" && !isMcpToolOnly(part) && /^(?:data:|https?:)/i.test(image ?? "")
+      ? [{ name: name || "image", url: image as string }]
+      : [];
+  });
+}
+
+function picturesOf({ role, content, attachments = [] }: MessageLike): Picture[] {
+  return role === "user" ? [{ content }, ...attachments].flatMap(picturesIn) : [];
+}
+
 function messageText(message: MessageLike): string {
   return [
-    ...(message.attachments ?? []).map(attachmentText),
+    ...(message.attachments ?? [])
+      .filter((attachment) => picturesIn(attachment).length === 0)
+      .map(attachmentText),
     ...message.content.map((part) => textOf([part])[0] ?? toolText(part)),
   ]
     .filter(Boolean)
     .join("\n\n")
     .trim();
+}
+
+function sideMessage(message: MessageLike, content: string): SideChatMessage {
+  const pictures = picturesOf(message);
+  return {
+    role: message.role as SideChatMessage["role"],
+    content,
+    ...(pictures.length > 0 ? { pictures } : {}),
+  };
 }
 
 const speaks = ({ role }: MessageLike) =>
@@ -71,8 +104,8 @@ const speaks = ({ role }: MessageLike) =>
 export function sideChatHistory(
   messages: readonly MessageLike[],
   budget = SIDE_CHAT_HISTORY_CHARS,
-): ChatMessage[] {
-  const kept: ChatMessage[] = [];
+): SideChatMessage[] {
+  const kept: SideChatMessage[] = [];
   const most = Math.floor(budget / 2);
   let left = budget;
   let index = messages.length - 1;
@@ -80,35 +113,57 @@ export function sideChatHistory(
     const message = messages[index];
     if (!speaks(message)) continue;
     const whole = cutMiddle(messageText(message), most);
-    if (!whole) continue;
+    if (!whole && picturesOf(message).length === 0) continue;
     const fits = whole.length <= left;
     if (!fits && left < MIN_PIECE_CHARS) break;
     const text = cutMiddle(whole, left);
     left -= text.length;
+    const turn = sideMessage(message, text);
     const next = kept[0];
     // Strict chat templates want user and assistant to alternate.
-    if (next?.role === message.role)
-      next.content = `${text}\n\n${next.content}`;
-    else
-      kept.unshift({
-        role: message.role as ChatMessage["role"],
-        content: text,
-      });
+    if (next?.role === message.role) {
+      next.content = [text, next.content].filter(Boolean).join("\n\n");
+      if (turn.pictures) next.pictures = [...turn.pictures, ...(next.pictures ?? [])];
+    } else kept.unshift(turn);
     if (!fits) break;
   }
   if (kept[0]?.role === "assistant") {
     const asked = messages
       .slice(0, Math.max(index, 0) + 1)
       .reverse()
-      .find((message) => message.role === "user" && messageText(message));
+      .find(
+        (message) =>
+          message.role === "user" &&
+          (messageText(message) || picturesOf(message).length > 0),
+      );
     if (asked)
-      kept.unshift({
-        role: "user",
-        content: cutMiddle(messageText(asked), MIN_PIECE_CHARS),
-      });
+      kept.unshift(sideMessage(asked, cutMiddle(messageText(asked), MIN_PIECE_CHARS)));
     else kept.shift();
   }
   return kept;
+}
+
+export function sideChatTurns(history: readonly SideChatMessage[], seesPictures: boolean) {
+  let room = seesPictures ? MAX_PICTURES : 0;
+  return [...history]
+    .reverse()
+    .map(({ role, content, pictures = [] }) => {
+      const named = pictures.slice(0, Math.max(0, pictures.length - room));
+      const shown = pictures.slice(named.length);
+      room -= shown.length;
+      const text = [...named.map(({ name }) => `(Attached file ${name})`), content]
+        .filter(Boolean)
+        .join("\n\n");
+      if (shown.length === 0) return { role, content: text };
+      return {
+        role,
+        content: [
+          ...(text ? [{ type: "text" as const, text }] : []),
+          ...shown.map(({ url }) => ({ type: "image_url" as const, image_url: { url } })),
+        ],
+      };
+    })
+    .reverse();
 }
 
 type Repo = {

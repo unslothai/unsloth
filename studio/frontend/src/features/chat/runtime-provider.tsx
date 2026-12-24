@@ -145,6 +145,7 @@ import {
   readChatImageDataURL,
 } from "./image-normalize";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
+import type { SideChatMessage } from "./lib/side-chat";
 import {
   MAX_OPEN_DOCUMENT_ARCHIVE_BYTES,
   OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
@@ -4769,7 +4770,7 @@ export function useInComparePane(): boolean {
 const DetachedChatContext = createContext(false);
 
 type SideChatBinding = {
-  context: () => { role: "user" | "assistant"; content: string }[];
+  context: () => SideChatMessage[];
   messages: () => readonly MessageWithFiles[];
   chat: () => string;
 };
