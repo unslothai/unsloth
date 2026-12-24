@@ -646,6 +646,9 @@ def _deepseek41_config(metadata, tensor_names):
         raise KeyError(
             "Unsloth: the DeepSeek-V4.1 GGUF has no vocabulary to size the embeddings from."
         )
+    from .deepseek_v41 import register_deepseek_v41
+
+    register_deepseek_v41()  # a tokenizer read before any model needs the config class
     config = {
         "model_type": "deepseek_v41_text",
         "architectures": ["DeepseekV41TextForCausalLM"],
@@ -2171,6 +2174,9 @@ def _nemochonk_config(metadata, tensor_names):
         raise NotImplementedError(
             "Unsloth: this NemoChonk GGUF does not use normalized sigmoid routing."
         )
+    from .nemochonk import register_nemochonk
+
+    register_nemochonk()  # a tokenizer read before any model needs the config class
     return {
         "model_type": "nemochonk",
         "architectures": ["NemoChonkForCausalLM"],

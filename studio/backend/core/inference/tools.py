@@ -80,6 +80,10 @@ _REQUEST_RESULT_BUDGET: ContextVar = ContextVar(
 )
 
 _REQUEST_TEXT: ContextVar = ContextVar("unsloth_request_text", default = "")
+# The hash of an output before a small window cut it.
+_WHOLE_OUTPUT: ContextVar = ContextVar("unsloth_whole_output", default = None)
+# None: the GGUF backend's tokenizer, if any.
+_REQUEST_COUNT_TEXT: ContextVar = ContextVar("unsloth_request_count_text", default = None)
 
 import uuid
 import time
@@ -143,6 +147,7 @@ from core.inference.mcp_client import (
     tool_visible_to,
     tools_stale,
 )
+from core.inference.mcp_images import _is_image_turn_note, is_synthetic_image_turn
 from storage import mcp_servers_db
 from utils.account_context import (
     account_thread,
@@ -168,6 +173,7 @@ from pathlib import Path
 from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
 
 from . import os_sandbox
+from .science_packages import add_what_code_imports
 
 from loggers import get_logger
 
@@ -16636,6 +16642,7 @@ def execute_tool(
     page_chars: int | None = None,
     page_out: dict | None = None,
     request_text: str = "",
+    count_text = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -16647,6 +16654,7 @@ def execute_tool(
     # A stale budget predates this turn's tool results, undercounting so the last result overflows.
     _REQUEST_RESULT_BUDGET.set(result_budget_tokens)
     _REQUEST_TEXT.set(request_text or "")
+    _REQUEST_COUNT_TEXT.set(count_text)
     from .skills import session_project_skills, set_project_skills
 
     # Read again for each call, so a change to the project's skills applies to the next one.
@@ -17505,7 +17513,7 @@ def _last_searchable_text(messages):
 def _last_user_text(conversation: list[dict]) -> str:
     """Plain text of the most recent user turn (text parts only)."""
     for msg in reversed(conversation):
-        if msg.get("role") != "user":
+        if msg.get("role") != "user" or is_synthetic_image_turn(msg):
             continue
         content = msg.get("content")
         if isinstance(content, str):
@@ -17514,7 +17522,9 @@ def _last_user_text(conversation: list[dict]) -> str:
             parts = [
                 strip_attached_image_note(p.get("text", ""))
                 for p in content
-                if isinstance(p, dict) and p.get("type") in ("text", "input_text")
+                if isinstance(p, dict)
+                and p.get("type") in ("text", "input_text")
+                and not _is_image_turn_note(p.get("text"))
             ]
             return strip_current_date_update_note(" ".join(t for t in parts if t)).strip()
         return ""
@@ -20024,14 +20034,30 @@ def set_local_tokenizer_applies(applies: bool) -> None:
     _LOCAL_TOKENIZER_APPLIES.set(bool(applies))
 
 
+class _RequestTokenizer:
+    """Stands in for the GGUF backend in `_loaded_token_counter`."""
+
+    is_loaded = True
+
+    def __init__(self, count_text, context_length: int):
+        self._count_text = count_text
+        self.context_length = context_length
+
+    def count_chat_tokens(self, messages, *_, **__) -> int:
+        return self._count_text(messages[0]["content"])
+
+
 def _loaded_token_counter(ctx: int):
     """Uses the GGUF backend only when its window matches, so other models are never priced by it."""
-    if not _LOCAL_TOKENIZER_APPLIES.get():
+    count_text = _REQUEST_COUNT_TEXT.get()
+    if count_text is None and not _LOCAL_TOKENIZER_APPLIES.get():
         return None
     try:
         from routes.inference import get_llama_cpp_backend  # noqa: PLC0415
 
-        llama = get_llama_cpp_backend()
+        llama = (
+            get_llama_cpp_backend() if count_text is None else _RequestTokenizer(count_text, ctx)
+        )
         if not getattr(llama, "is_loaded", False):
             return None
         if getattr(llama, "context_length", None) != ctx:
@@ -20251,11 +20277,11 @@ def _dense_char_limit(
 _PAGE_READ_ON_NOTICE = '\n\n... (truncated, {} chars total. To read the rest, call web_search again with the same url and "start": {}.)'
 _PAGE_MATCHES = "\n\nWhat the rest of the page says about the request:\n"
 _PAGE_READ_ON_RE = re.compile(
-    re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)")
+    re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d{1,12})")
     + rf"(?P<matches>{re.escape(_PAGE_MATCHES)}(?s:.+))?\Z"
 )
 # A recalled page read ends on the position to read on from, which later reads have passed.
-_STALE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)"))
+_STALE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d{1,12})"))
 _READ_ENDED = "\n\n... (this earlier read ended here)"
 
 
@@ -24933,6 +24959,8 @@ def _truncate(
     if limit is None:
         limit = _tool_result_char_budget()
     size = len(text) + omitted[0]
+    if (whole := _WHOLE_OUTPUT.get()) is not None:
+        whole[:] = [hash((text, size))]
     if omitted[0]:
         limit = min(limit, _SPILL_MAX_BYTES)
     cap, cost = limit, _appended_by_the_loop(text) + reserve_tokens
@@ -26971,6 +26999,9 @@ def _python_exec(
     # No spill in shared sandboxes (`_default` or a project): see `_spill_scope`.
     spill_scope = _spill_scope(session_id, thread_id)
     spill_dir = workdir if session_id else None
+    refusal = add_what_code_imports(code, cancel_event = cancel_event)
+    if refusal:
+        return refusal
     call_token = _call_started(workdir)
     # Snapshot mtimes to detect new and overwritten files.
     _before = _snapshot_and_history_begin(workdir, call_token, session_id)
@@ -27293,6 +27324,9 @@ def _bash_exec(
         # Same scoping as _python_exec: nothing is retained in a sandbox that is shared.
         spill_scope = _spill_scope(session_id, thread_id)
         spill_dir = workdir if session_id else None
+        refusal = add_what_code_imports(command, workdir, cancel_event)
+        if refusal:
+            return refusal
         call_token = _call_started(workdir)
         # Same pre-run snapshot as _python_exec, so files a command writes are reported, not "(no output)".
         _before = _snapshot_and_history_begin(workdir, call_token, session_id)

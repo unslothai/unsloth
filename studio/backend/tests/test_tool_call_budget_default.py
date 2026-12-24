@@ -9,12 +9,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from core.inference import tool_loop_controller
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
-from core.inference.tool_loop_controller import (
-    RagSearchProgress,
-    ToolCallDecision,
-    ToolLoopController,
-)
+from core.inference.tool_loop_controller import RagSearchProgress, ToolLoopController
 from models.inference import ChatCompletionRequest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -131,7 +128,7 @@ def test_a_run_that_only_fails_the_same_way_still_ends(monkeypatch, calls):
 def test_failures_that_differ_and_polls_that_wait_do_not_end_a_run(monkeypatch):
     payloads, _ = _run_with_the_default(monkeypatch, range(120), "Error: no connection for {}")
     assert len(payloads) == 121
-    monkeypatch.setattr(ToolCallDecision, "waited", lambda self: True)
+    monkeypatch.setattr(tool_loop_controller, "_WAITED_S", 0)
     payloads, _ = _run_with_the_default(monkeypatch, [7] * 120, "Error: no connection for {}")
     assert len(payloads) == 121
 
@@ -150,7 +147,7 @@ def test_failures_that_differ_and_polls_that_wait_do_not_end_a_run(monkeypatch):
 def test_a_run_that_only_rewords_a_search_still_ends(monkeypatch, run, first_chunk, searches):
     monkeypatch.setattr(rag, "WANTED", 20)
     # A slow search is not a poll.
-    monkeypatch.setattr(ToolCallDecision, "waited", lambda self: True)
+    monkeypatch.setattr(tool_loop_controller, "_WAITED_S", 0)
     ran, _, _ = rag._search(monkeypatch, run, first_chunk)
     assert len(ran) == searches
 
