@@ -6402,7 +6402,11 @@ def _stream_merged_gguf_export(
     except Exception as e:
         print(f"Warning: Could not create Ollama modelfile: {e}")
     print(f"Unsloth: Saved {output}")
-    note = _packed_gguf_requant_note(model, [plan["method"]]) if added is None else None
+    note = (
+        _packed_gguf_requant_note(model, [plan["method"]], same_types = True)
+        if added is None
+        else None
+    )
     if note:
         print(note)
     return {
@@ -6427,10 +6431,19 @@ def _remove_if_exists(path):
 _COARSE_GGUF_QUANT = re.compile(r"^(ud-)?(i?q[1-5]|tq|mxfp4|nvfp4|quantized$)")
 
 
-def _packed_gguf_requant_note(model, quantization_methods):
+def _packed_gguf_requant_note(
+    model,
+    quantization_methods,
+    same_types = False,
+):
     """A warning for a merged export of a packed-GGUF LoRA: the base already sits on the quantization grid, so
-    requantizing rounds an update under half a step back to the base weight."""
-    coarse = [m for m in quantization_methods if _COARSE_GGUF_QUANT.match(m)]
+    requantizing rounds an update under half a step back to the base weight. `same_types`: written in the very types of
+    the base, where Q6_K and Q8_0 lose it too (after a short training Q6_K kept 1% of a LoRA, Q8_0 60%)."""
+    coarse = [
+        m
+        for m in quantization_methods
+        if _COARSE_GGUF_QUANT.match(m) or (same_types and m not in ("f16", "bf16", "f32"))
+    ]
     if not coarse or not getattr(model, "peft_config", None):
         return None
     from unsloth.models.gguf_packed import is_gguf_packed_model
@@ -6441,7 +6454,7 @@ def _packed_gguf_requant_note(model, quantization_methods):
         f"Unsloth: this model was trained on packed GGUF weights. Quantizing its merge to {', '.join(coarse)} can "
         "round the LoRA away, so test the file before using it. To keep the LoRA, export the adapter with "
         'save_pretrained_gguf(..., save_method = "lora") and run llama.cpp with your original GGUF and '
-        '--lora <that file>, or use quantization_method = "q8_0" or "bf16".'
+        f"""--lora <that file>, or use quantization_method = {'"bf16"' if same_types else '"q8_0" or "bf16"'}."""
     )
 
 
