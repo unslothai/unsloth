@@ -50,6 +50,25 @@ _METHOD_FTYPE = {
     "q5_k": 17,
     "q6_k": 18,
     "bf16": 32,
+    # Low-bit files: the merge copies their IQ / Q2 tensors (experts, tables) and requantizes only adapted ones, so
+    # it needs no imatrix.
+    "iq2_xxs": 19,
+    "iq2_xs": 20,
+    "q2_k_s": 21,
+    "iq3_xs": 22,
+    "iq3_xxs": 23,
+    "iq1_s": 24,
+    "iq4_nl": 25,
+    "iq3_s": 26,
+    "iq3_m": 27,
+    "iq2_s": 28,
+    "iq2_m": 29,
+    "iq4_xs": 30,
+    "iq1_m": 31,
+    "q2_0": 41,
+}
+_FTYPE_METHOD = {
+    ftype: method for method, ftype in _METHOD_FTYPE.items() if method not in ("q4_k", "q5_k")
 }
 
 _SCALAR_SIZE = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
@@ -816,11 +835,15 @@ def plan_stream_merge(
     if len(methods) != 1:
         return None, "several quantizations requested"
     method = methods[0]
-    if (
-        _METHOD_FTYPE.get(method) is None
-        or values.get("general.file_type") != _METHOD_FTYPE[method]
-    ):
-        return None, f"{method} differs from the source's file type"
+    file_type = values.get("general.file_type")
+    if _METHOD_FTYPE.get(method) is None or file_type != _METHOD_FTYPE[method]:
+        reason = f"{method} differs from the source's file type"
+        same = _FTYPE_METHOD.get(file_type)
+        if same is not None:
+            reason += (
+                f'; quantization_method = "{same}" would merge into a copy of the source instead'
+            )
+        return None, reason
     base = model.get_base_model()
     if _merge_densified_bases(base):
         return None, "densified packed layers"

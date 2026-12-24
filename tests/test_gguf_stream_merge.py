@@ -376,6 +376,21 @@ def test_legacy_q4_targets_merge_directly(tmp_path, method, type_name):
         assert not np.array_equal(data, np.asarray(tensor.data)), name
 
 
+@pytest.mark.parametrize("method", ["iq1_s", "iq2_xs", "iq3_xxs", "q2_0"])
+def test_low_bit_sources_merge_without_an_imatrix(tmp_path, method):
+    """A low-bit file quantizes its experts and tables to IQ types and the adapted Linears to Q5_K .. Q8_0."""
+    model = _packed_lora(tmp_path, file_type = sm._METHOD_FTYPE[method])
+    plan, reason = sm.plan_stream_merge(model, None, method.upper())
+    assert plan is not None, reason
+    assert plan["method"] == method and len(plan["targets"]) == len(_TARGETS) * _LAYERS
+    out = tmp_path / "merged.gguf"
+    sm.write_stream_merged_gguf(plan, out)
+    field = _tensors(out)[0].fields["general.file_type"]
+    assert int(field.parts[field.data[0]][0]) == sm._METHOD_FTYPE[method]
+    plan, reason = sm.plan_stream_merge(model, None, "q8_0")
+    assert plan is None and f'quantization_method = "{method}"' in reason
+
+
 def test_stream_merge_output_runs_the_merged_model(tmp_path):
     from transformers import AutoModelForCausalLM
 
