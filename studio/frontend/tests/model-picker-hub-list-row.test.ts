@@ -181,6 +181,9 @@ function rowData(over: Record<string, unknown>) {
       est > gpu.memoryTotalGb ? "exceeds" : null,
     gpu: { memoryTotalGb: 8 },
     inferenceGpu: { memoryTotalGb: 8 },
+    audioCardGb: 0,
+    budgetFraction: 1,
+    loadFreesResident: false,
     task: "text-to-speech",
     diffusionLoad: false,
   });
