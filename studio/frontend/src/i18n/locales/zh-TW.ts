@@ -8580,6 +8580,7 @@ export const zhTW = {
       auto: "自動",
       off: "關閉",
       default: "預設",
+      defaultWithValue: "預設（{value}）",
       defaultColon: "預設：",
       manual: "手動",
       manualColon: "手動：",
@@ -8712,6 +8713,7 @@ export const zhTW = {
       fastVerifyHint: "透過更快地檢查草稿模型的 token 來加速推測解碼。回答可能與一般解碼略有不同，且每次執行的變化都相同。只在載入草稿模型時套用；變更後會重新載入。",
       ggufHint: "加快生成速度。「自動」會為模型和平台選擇最佳策略，也可選擇某一策略強制使用。DSpark 和 DFlash 會下載草稿模型附屬檔案（約 11 GB 和 1.5 GB），以 VRAM 換取速度；MTP 和 ngram 不會改變輸出。",
       ggufDraftTokensHint: "每步最大草稿 token 數。留空則使用預設值（2 或 3，取決於策略和裝置）。",
+      autoDraftTokens: "自動模式下每步草稿 token 數：{count}。",
     },
     npu: {
       powerSaver: "省電",

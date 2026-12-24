@@ -8662,6 +8662,7 @@ export const it = {
       auto: "Auto",
       off: "Disattivato",
       default: "Predefinito",
+      defaultWithValue: "Predefinito ({value})",
       defaultColon: "Predefinito:",
       manual: "Manuale",
       manualColon: "Manuale:",
@@ -8794,6 +8795,7 @@ export const it = {
       fastVerifyHint: "Accelera la decodifica speculativa con controlli più rapidi dei token del drafter. Le risposte possono cambiare leggermente rispetto alla decodifica normale, sempre allo stesso modo a ogni esecuzione. Si applica solo quando viene caricato un drafter; modificarla ricarica il modello.",
       ggufHint: "Generazione più veloce. Auto sceglie la strategia migliore per il modello e la piattaforma, oppure scegline una per forzarla. DSpark e DFlash scaricano un sidecar drafter (circa 11 GB e 1,5 GB) e scambiano VRAM per velocità; MTP e ngram non cambiano l'output.",
       ggufDraftTokensHint: "Numero massimo di token del draft per passo. Lascia vuoto per il predefinito (2 o 3, a seconda della strategia e del dispositivo).",
+      autoDraftTokens: "Token del draft per passo in Auto: {count}.",
     },
     npu: {
       powerSaver: "Risparmio energetico",

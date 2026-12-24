@@ -2480,6 +2480,22 @@ class _InferenceRuntimeFields(BaseModel):
             "None off GGUF and before a load."
         ),
     )
+    effective_speculative_type: Optional[str] = Field(
+        None,
+        description = (
+            "Speculative mode the running llama-server was launched with, after Auto, "
+            "fallbacks and extra args ('mtp', 'mtp+ngram', 'dspark', 'dflash', 'eagle3', "
+            "'ngram' or 'off'); speculative_type above is the REQUEST. None off GGUF, "
+            "before a load, and for a custom type with no such mode."
+        ),
+    )
+    effective_spec_draft_n_max: Optional[int] = Field(
+        None,
+        description = (
+            "Max draft tokens per step the running llama-server was launched with; None "
+            "without a drafter or when the command does not name it."
+        ),
+    )
     requested_load_mode: Optional[str] = Field(
         None,
         description = (

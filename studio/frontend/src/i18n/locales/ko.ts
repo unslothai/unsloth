@@ -8509,6 +8509,7 @@ export const ko = {
       auto: "자동",
       off: "끄기",
       default: "기본값",
+      defaultWithValue: "기본값({value})",
       defaultColon: "기본값:",
       manual: "수동",
       manualColon: "수동:",
@@ -8641,6 +8642,7 @@ export const ko = {
       fastVerifyHint: "드래프터 토큰을 더 빠르게 확인해 추측 디코딩 속도를 높입니다. 답변이 일반 디코딩과 약간 달라질 수 있으며, 실행할 때마다 같은 방식으로 달라집니다. 드래프터가 로드될 때만 적용되며, 변경하면 다시 로드합니다.",
       ggufHint: "생성이 빨라집니다. 자동은 모델과 플랫폼에 가장 적합한 전략을 고르며, 강제로 사용하려면 하나를 선택하세요. DSpark와 DFlash는 드래프터 사이드카(약 11 GB와 1.5 GB)를 다운로드하며 VRAM을 써서 속도를 높입니다. MTP와 ngram은 출력을 바꾸지 않습니다.",
       ggufDraftTokensHint: "단계당 최대 드래프트 토큰 수입니다. 비워 두면 기본값(전략과 기기에 따라 2 또는 3)을 사용합니다.",
+      autoDraftTokens: "자동에서 단계당 드래프트 토큰: {count}.",
     },
     npu: {
       powerSaver: "절전",

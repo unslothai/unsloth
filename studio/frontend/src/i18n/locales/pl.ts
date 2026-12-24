@@ -9036,6 +9036,7 @@ export const pl = {
       auto: "Automatycznie",
       off: "Wył.",
       default: "Domyślne",
+      defaultWithValue: "Domyślne ({value})",
       defaultColon: "Domyślne:",
       manual: "Ręcznie",
       manualColon: "Ręcznie:",
@@ -9168,6 +9169,7 @@ export const pl = {
       fastVerifyHint: "Przyspiesza dekodowanie spekulatywne dzięki szybszemu sprawdzaniu tokenów modelu szkicującego. Odpowiedzi mogą się nieco różnić od zwykłego dekodowania, w ten sam sposób przy każdym uruchomieniu. Działa tylko, gdy wczytany jest model szkicujący; zmiana powoduje ponowne wczytanie.",
       ggufHint: "Szybsze generowanie. Tryb automatyczny wybiera najlepszą strategię dla modelu i platformy; możesz też wybrać jedną, aby ją wymusić. DSpark i DFlash pobierają dodatkowy model szkicujący (około 11 GB i 1,5 GB) i wymieniają VRAM na szybkość; MTP i ngram nie zmieniają wyniku.",
       ggufDraftTokensHint: "Maksymalna liczba tokenów szkicu na krok. Pozostaw puste, aby użyć wartości domyślnej (2 lub 3, zależnie od strategii i urządzenia).",
+      autoDraftTokens: "Tokeny szkicu na krok w trybie automatycznym: {count}.",
     },
     npu: {
       powerSaver: "Oszczędzanie energii",

@@ -8471,6 +8471,7 @@ export const ja = {
       auto: "自動",
       off: "オフ",
       default: "デフォルト",
+      defaultWithValue: "デフォルト ({value})",
       defaultColon: "デフォルト:",
       manual: "手動",
       manualColon: "手動:",
@@ -8603,6 +8604,7 @@ export const ja = {
       fastVerifyHint: "ドラフターのトークンをより速く検証して、投機的デコードを高速化します。回答は通常のデコードとわずかに異なる場合がありますが、毎回同じように変わります。ドラフターが読み込まれる場合にのみ適用され、変更するとモデルが再読み込みされます。",
       ggufHint: "生成を高速化します。「自動」ではモデルとプラットフォームに最適な方式を選びます。方式を選ぶと強制的に使います。DSpark と DFlash はドラフターのサイドカー（約 11 GB と 1.5 GB）をダウンロードし、VRAM と引き換えに速度を上げます。MTP と ngram は出力を変えません。",
       ggufDraftTokensHint: "ステップあたりの最大ドラフトトークン数です。空欄にするとデフォルト（方式とデバイスに応じて 2 または 3）になります。",
+      autoDraftTokens: "自動でのステップあたりのドラフトトークン数: {count}。",
     },
     npu: {
       powerSaver: "省電力",

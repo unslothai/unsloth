@@ -64,6 +64,8 @@ test("an MLX response carries a window without a native one", () => {
     loadedParallelSlots: null,
     loadedEffectiveNBatch: null,
     loadedEffectiveNUbatch: null,
+    loadedEffectiveSpeculativeType: null,
+    loadedEffectiveSpecDraftNMax: null,
     loadedNpuContextFit: null,
     loadedContextBudget: null,
   });
@@ -78,6 +80,8 @@ test("an MLX response carries a window without a native one", () => {
     loadedParallelSlots: null,
     loadedEffectiveNBatch: null,
     loadedEffectiveNUbatch: null,
+    loadedEffectiveSpeculativeType: null,
+    loadedEffectiveSpecDraftNMax: null,
     loadedNpuContextFit: null,
     loadedContextBudget: null,
   });
@@ -435,6 +439,8 @@ test("a background load cannot leave the visible model reading another model's w
     "loadedParallelSlots",
     "loadedEffectiveNBatch",
     "loadedEffectiveNUbatch",
+    "loadedEffectiveSpeculativeType",
+    "loadedEffectiveSpecDraftNMax",
   ]) {
     assert.match(list, new RegExp(`"${key}"`), `${key} is not preserved`);
   }

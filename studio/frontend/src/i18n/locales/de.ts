@@ -8678,6 +8678,7 @@ export const de = {
       auto: "Auto",
       off: "Aus",
       default: "Standard",
+      defaultWithValue: "Standard ({value})",
       defaultColon: "Standard:",
       manual: "Manuell",
       manualColon: "Manuell:",
@@ -8810,6 +8811,7 @@ export const de = {
       fastVerifyHint: "Beschleunigt die spekulative Dekodierung durch schnellere Prüfung der Drafter-Tokens. Antworten können leicht von normaler Dekodierung abweichen, bei jedem Lauf auf dieselbe Weise. Gilt nur, wenn ein Drafter geladen wird; eine Änderung lädt neu.",
       ggufHint: "Schnellere Generierung. Auto wählt die beste Strategie für Modell und Plattform, oder wähle eine, um sie zu erzwingen. DSpark und DFlash laden eine Drafter-Sidecar-Datei herunter (etwa 11 GB bzw. 1,5 GB) und tauschen VRAM gegen Geschwindigkeit; MTP und ngram verändern die Ausgabe nicht.",
       ggufDraftTokensHint: "Max. Draft-Tokens pro Schritt. Leer lassen für den Standard (2 oder 3, je nach Strategie und Gerät).",
+      autoDraftTokens: "Draft-Tokens pro Schritt bei Auto: {count}.",
     },
     npu: {
       powerSaver: "Energiesparen",

@@ -8977,6 +8977,7 @@ export const vi = {
       auto: "Tự động",
       off: "Tắt",
       default: "Mặc định",
+      defaultWithValue: "Mặc định ({value})",
       defaultColon: "Mặc định:",
       manual: "Thủ công",
       manualColon: "Thủ công:",
@@ -9109,6 +9110,7 @@ export const vi = {
       fastVerifyHint: "Tăng tốc giải mã suy đoán bằng cách kiểm tra token của mô hình nháp nhanh hơn. Câu trả lời có thể hơi khác so với giải mã thường, theo cùng một cách ở mọi lần chạy. Chỉ áp dụng khi nạp mô hình nháp; thay đổi sẽ nạp lại.",
       ggufHint: "Tạo nhanh hơn. Tự động chọn chiến lược tốt nhất cho mô hình và nền tảng, hoặc chọn một chiến lược để buộc dùng. DSpark và DFlash tải xuống tệp sidecar mô hình nháp (khoảng 11 GB và 1,5 GB) và đổi VRAM lấy tốc độ; MTP và ngram không làm thay đổi đầu ra.",
       ggufDraftTokensHint: "Số token nháp tối đa mỗi bước. Để trống để dùng mặc định (2 hoặc 3, tùy chiến lược và thiết bị).",
+      autoDraftTokens: "Token nháp mỗi bước khi để Tự động: {count}.",
     },
     npu: {
       powerSaver: "Tiết kiệm điện",

@@ -8973,6 +8973,7 @@ export const tr = {
       auto: "Otomatik",
       off: "Kapalı",
       default: "Varsayılan",
+      defaultWithValue: "Varsayılan ({value})",
       defaultColon: "Varsayılan:",
       manual: "Manuel",
       manualColon: "Manuel:",
@@ -9105,6 +9106,7 @@ export const tr = {
       fastVerifyHint: "Taslakçının tokenlarını daha hızlı denetleyerek spekülatif kod çözmeyi hızlandırır. Yanıtlar düz kod çözmeye göre biraz değişebilir, her çalıştırmada aynı şekilde. Yalnızca bir taslakçı yüklendiğinde geçerlidir; değiştirmek yeniden yükler.",
       ggufHint: "Daha hızlı üretim. Otomatik, model ve platform için en iyi stratejiyi seçer; zorlamak için birini seçin. DSpark ve DFlash bir taslakçı eki indirir (yaklaşık 11 GB ve 1,5 GB) ve VRAM karşılığında hız kazandırır; MTP ve ngram çıktıyı değiştirmez.",
       ggufDraftTokensHint: "Adım başına maksimum taslak tokenı. Varsayılan için (stratejiye ve cihaza bağlı olarak 2 veya 3) boş bırakın.",
+      autoDraftTokens: "Otomatik modda adım başına taslak tokenı: {count}.",
     },
     npu: {
       powerSaver: "Güç tasarrufu",

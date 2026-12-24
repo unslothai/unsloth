@@ -8406,6 +8406,7 @@ export const zhCN = {
       auto: "自动",
       off: "关闭",
       default: "默认",
+      defaultWithValue: "默认（{value}）",
       defaultColon: "默认：",
       manual: "手动",
       manualColon: "手动：",
@@ -8538,6 +8539,7 @@ export const zhCN = {
       fastVerifyHint: "通过更快地检查草稿模型的 token 来加速推测解码。回答可能与普通解码略有不同，且每次运行的变化相同。仅在加载了草稿模型时生效；更改后会重新加载。",
       ggufHint: "加快生成速度。“自动”会为模型和平台选择最佳策略，也可选择某一策略强制使用。DSpark 和 DFlash 会下载草稿模型附属文件（约 11 GB 和 1.5 GB），以 VRAM 换取速度；MTP 和 ngram 不会改变输出。",
       ggufDraftTokensHint: "每步最大草稿 token 数。留空使用默认值（2 或 3，取决于策略和设备）。",
+      autoDraftTokens: "自动模式下每步草稿 token 数：{count}。",
     },
     npu: {
       powerSaver: "省电",

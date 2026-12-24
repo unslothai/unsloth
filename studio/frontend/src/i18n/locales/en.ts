@@ -8633,6 +8633,7 @@ export const en = {
       auto: "Auto",
       off: "Off",
       default: "Default",
+      defaultWithValue: "Default ({value})",
       defaultColon: "Default:",
       manual: "Manual",
       manualColon: "Manual:",
@@ -8765,6 +8766,7 @@ export const en = {
       fastVerifyHint: "Speeds up speculative decoding with faster checks of the drafter's tokens. Answers can change slightly from plain decoding, the same way on every run. Applies only when a drafter loads; changing it reloads.",
       ggufHint: "Faster generation. Auto picks the best strategy for the model and platform, or choose one to force it. DSpark and DFlash download a drafter sidecar (about 11 GB and 1.5 GB) and trade VRAM for speed; MTP and ngram do not change output.",
       ggufDraftTokensHint: "Max draft tokens per step. Leave blank for the default (2 or 3, depending on the strategy and device).",
+      autoDraftTokens: "Draft tokens per step under Auto: {count}.",
     },
     npu: {
       powerSaver: "Power saver",

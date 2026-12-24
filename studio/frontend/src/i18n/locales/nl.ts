@@ -9052,6 +9052,7 @@ export const nl = {
       auto: "Automatisch",
       off: "Uit",
       default: "Standaard",
+      defaultWithValue: "Standaard ({value})",
       defaultColon: "Standaard:",
       manual: "Handmatig",
       manualColon: "Handmatig:",
@@ -9184,6 +9185,7 @@ export const nl = {
       fastVerifyHint: "Versnelt speculatieve decodering door de tokens van de drafter sneller te controleren. Antwoorden kunnen iets afwijken van gewoon decoderen, bij elke run op dezelfde manier. Geldt alleen als er een drafter wordt geladen; wijzigen laadt het model opnieuw.",
       ggufHint: "Sneller genereren. Automatisch kiest de beste strategie voor het model en platform, of kies er een om die af te dwingen. DSpark en DFlash downloaden een drafter-sidecar (ongeveer 11 GB en 1,5 GB) en ruilen VRAM in voor snelheid; MTP en ngram veranderen de uitvoer niet.",
       ggufDraftTokensHint: "Maximaal aantal drafttokens per stap. Leeg laten voor de standaard (2 of 3, afhankelijk van de strategie en het apparaat).",
+      autoDraftTokens: "Drafttokens per stap bij Automatisch: {count}.",
     },
     npu: {
       powerSaver: "Energiebesparing",

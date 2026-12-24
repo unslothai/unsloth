@@ -12800,6 +12800,38 @@ def _named_batch_sizes(
     return values["batch"], values["ubatch"], named["batch"], named["ubatch"]
 
 
+# llama.cpp's --spec-type values by the mode name the UI uses; the ngram-* family is one mode.
+_SPEC_TYPE_MODES = {
+    "mtp": "mtp",
+    "draft-mtp": "mtp",
+    "draft-dspark": "dspark",
+    "draft-dflash": "dflash",
+    "draft-eagle3": "eagle3",
+}
+
+
+def _launched_speculation(
+    cmd: Sequence[str], env: Optional[Mapping[str, str]]
+) -> tuple[Optional[str], Optional[int]]:
+    """(mode, max draft tokens) the launched argv runs; mode None when it names a type Studio has no
+    mode for. Read off the argv because a fallback or retry can drop the drafter Auto resolved."""
+    args = [str(a) for a in cmd][1:]
+    types = _accumulated_spec_types(args, env or {}) - {"none"}
+    if any(_flag_name(a) == "--spec-default" for a in args):
+        types.add("ngram-mod")
+    ngram = {t for t in types if t.startswith("ngram-")}
+    drafters = types - ngram
+    if not drafters:
+        return ("ngram" if ngram else "off"), None
+    if len(drafters) > 1:
+        return None, None
+    mode = _SPEC_TYPE_MODES.get(next(iter(drafters)))
+    if mode is None:
+        return None, None
+    depth = _extra_args_spec_draft_n_max(args)
+    return ("mtp+ngram" if mode == "mtp" and ngram else mode), depth
+
+
 def _launched_batch_sizes(
     cmd: Sequence[str], env: Optional[Mapping[str, str]], n_ctx: Optional[int], *, causal: bool
 ) -> tuple[int, int]:
@@ -20219,6 +20251,7 @@ class LlamaCppBackend:
         self._loaded_by_user_action: bool = False
         self._n_ubatch: int = self._DEFAULT_N_UBATCH
         self._launched_batch_sizes: Optional[tuple[int, int]] = None
+        self._launched_speculation: tuple[Optional[str], Optional[int]] = (None, None)
         self._flash_attn_enabled: bool = True
         self._effective_cache_types: tuple[str, str] = ("f16", "f16")
         # The pair this load ASKED for, before any launch-time rewrite.
@@ -20778,6 +20811,14 @@ class LlamaCppBackend:
     def effective_n_ubatch(self) -> Optional[int]:
         sizes = getattr(self, "_launched_batch_sizes", None)
         return sizes[1] if sizes else None
+
+    @property
+    def effective_speculative_type(self) -> Optional[str]:
+        return getattr(self, "_launched_speculation", (None, None))[0]
+
+    @property
+    def effective_spec_draft_n_max(self) -> Optional[int]:
+        return getattr(self, "_launched_speculation", (None, None))[1]
 
     @property
     def requested_load_mode(self) -> Optional[str]:
@@ -38129,6 +38170,7 @@ class LlamaCppBackend:
         self._memory_pending_launch = None
         self._n_ubatch = self._DEFAULT_N_UBATCH
         self._launched_batch_sizes = None
+        self._launched_speculation = (None, None)
         self._requested_n_batch = None
         self._requested_n_ubatch = None
         # The runner passes none of these, so a previous GGUF's values must not be reported.
@@ -62669,6 +62711,7 @@ class LlamaCppBackend:
                     self._kv_cache_context_total,
                     causal = not self.is_embedding_gguf,
                 )
+                self._launched_speculation = _launched_speculation(_last_spawn_cmd, env)
 
                 # Commit caller intent only after _healthy, so a failed start cannot poison the next inheritance check. None keeps prior, [] clears, list sets.
                 if extra_args is not None and not (gguf_lora_path and _caller_extra_args_none):
@@ -63975,6 +64018,7 @@ class LlamaCppBackend:
             self._loaded_by_user_action = False
             self._n_ubatch = self._DEFAULT_N_UBATCH
             self._launched_batch_sizes = None
+            self._launched_speculation = (None, None)
             self._flash_attn_enabled = True
             self._effective_cache_types = ("f16", "f16")
             self._requested_cache_types = ("f16", "f16")

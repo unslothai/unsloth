@@ -3309,6 +3309,9 @@ type ChatRuntimeStore = {
   loadedParallelSlots: number | null;
   loadedEffectiveNBatch: number | null;
   loadedEffectiveNUbatch: number | null;
+  /** The mode Auto resolved to on the running llama-server; null off GGUF or when unknown. */
+  loadedEffectiveSpeculativeType: string | null;
+  loadedEffectiveSpecDraftNMax: number | null;
   loadedNpuContextFit: number | null;
   loadedContextBudget: number | null;
   modelRequiresTrustRemoteCode: boolean;

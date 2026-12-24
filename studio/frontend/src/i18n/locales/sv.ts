@@ -8824,6 +8824,7 @@ export const sv = {
       auto: "Auto",
       off: "Av",
       default: "Standard",
+      defaultWithValue: "Standard ({value})",
       defaultColon: "Standard:",
       manual: "Manuell",
       manualColon: "Manuell:",
@@ -8956,6 +8957,7 @@ export const sv = {
       fastVerifyHint: "Snabbar upp spekulativ avkodning genom snabbare kontroller av utkastmodellens token. Svaren kan skilja sig något från vanlig avkodning, på samma sätt vid varje körning. Gäller endast när en utkastmodell läses in; en ändring läser in modellen igen.",
       ggufHint: "Snabbare generering. Auto väljer den bästa strategin för modellen och plattformen, eller välj en för att tvinga fram den. DSpark och DFlash laddar ned en separat utkastmodell (cirka 11 GB och 1,5 GB) och byter VRAM mot hastighet; MTP och ngram ändrar inte utdata.",
       ggufDraftTokensHint: "Max antal utkasttoken per steg. Lämna tomt för standard (2 eller 3, beroende på strategi och enhet).",
+      autoDraftTokens: "Utkasttoken per steg med Auto: {count}.",
     },
     npu: {
       powerSaver: "Energisparläge",

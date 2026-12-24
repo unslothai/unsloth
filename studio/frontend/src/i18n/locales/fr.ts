@@ -8687,6 +8687,7 @@ export const fr = {
       auto: "Auto",
       off: "Désactivé",
       default: "Par défaut",
+      defaultWithValue: "Par défaut ({value})",
       defaultColon: "Par défaut :",
       manual: "Manuel",
       manualColon: "Manuel :",
@@ -8819,6 +8820,7 @@ export const fr = {
       fastVerifyHint: "Accélère le décodage spéculatif grâce à des vérifications plus rapides des tokens du drafter. Les réponses peuvent légèrement différer du décodage simple, de la même façon à chaque exécution. S'applique uniquement lorsqu'un drafter est chargé ; le modifier recharge le modèle.",
       ggufHint: "Génération plus rapide. Auto choisit la meilleure stratégie pour le modèle et la plateforme, ou choisissez-en une pour la forcer. DSpark et DFlash téléchargent un sidecar de drafter (environ 11 GB et 1,5 GB) et échangent de la VRAM contre de la vitesse ; MTP et ngram ne modifient pas la sortie.",
       ggufDraftTokensHint: "Nombre maximal de tokens de brouillon par étape. Laissez vide pour la valeur par défaut (2 ou 3, selon la stratégie et l'appareil).",
+      autoDraftTokens: "Tokens de brouillon par étape en mode Auto : {count}.",
     },
     npu: {
       powerSaver: "Économie d'énergie",
