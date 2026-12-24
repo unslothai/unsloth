@@ -18,7 +18,7 @@ export function Navbar() {
   if (!isMobile) {
     return (
       <>
-        <header className="modal-pe-live pointer-events-none absolute inset-x-0 top-0 z-40 h-[calc(48px*var(--ui-space-scale,1))]">
+        <header className="modal-pe-live pointer-events-none absolute inset-x-0 top-0 z-40 h-[var(--studio-chat-header-height,48px)]">
           {usesNativeMacTitlebar && (
             <div
               data-tauri-drag-region
@@ -45,7 +45,7 @@ export function Navbar() {
         "modal-pe-live absolute top-0 inset-x-0 pointer-events-none",
         usesCustomTitlebar
           ? "z-[80] h-[var(--studio-custom-titlebar-height,34px)]"
-          : "z-[45] h-[calc(48px*var(--ui-space-scale,1))]",
+          : "z-[45] h-[var(--studio-chat-header-height,48px)]",
       )}
     >
       <div
@@ -54,8 +54,8 @@ export function Navbar() {
           usesCustomTitlebar
             ? "items-center pl-3"
             : usesNativeMacTitlebar
-              ? "items-start pt-[calc(7px*var(--ui-space-scale,1))] pl-[calc(var(--studio-mac-traffic-light-inset,78px)+calc(6px*var(--ui-space-scale,1)))]"
-              : "items-start pt-[calc(7px*var(--ui-space-scale,1))] pl-2",
+              ? "items-start pt-[calc(5px*var(--ui-space-scale,1))] pl-[calc(var(--studio-mac-traffic-light-inset,78px)+calc(6px*var(--ui-space-scale,1)))]"
+              : "items-start pt-[calc(5px*var(--ui-space-scale,1))] pl-2",
         )}
       >
         <SidebarTrigger
