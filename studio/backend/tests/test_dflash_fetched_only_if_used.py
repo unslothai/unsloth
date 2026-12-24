@@ -18,7 +18,10 @@ for _p in (str(_TESTS_DIR.parent), str(_TESTS_DIR)):
 import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness"),
+    pytest.mark.xdist_group("dflash_fetched_only_if_used"),
+]
 
 Q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
 # name: (group, VRAM GB, base profile, free MiB, launch settings, fetched)
