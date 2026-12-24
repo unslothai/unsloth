@@ -50,9 +50,15 @@ def _character_cut(
         lo = max(0, at - 4)
         try:
             left, right = decode(tokens[lo:at]), decode(tokens[at : at + 4])
-            # Literal U+FFFD in the corpus decodes the same split or joined.
-            if not (left.endswith("\ufffd") and right.startswith("\ufffd")) or (
-                left + right == decode(tokens[lo : at + 4])
+            if not (left.endswith("\ufffd") and right.startswith("\ufffd")):
+                return at
+            # Only a split character gets shorter when joined; literal U+FFFD does not. Byte-fallback decoders
+            # (Mistral, Llama 2) garble a whole run of byte tokens, so try every window a character can fill.
+            if not any(
+                len(decode(tokens[start:end]))
+                < len(decode(tokens[start:at])) + len(decode(tokens[at:end]))
+                for start in range(max(0, at - 3), at)
+                for end in range(at + 1, min(start + 4, len(tokens)) + 1)
             ):
                 return at
         except UnicodeDecodeError:  # errors="strict" tokenizers: keep the plain cut.

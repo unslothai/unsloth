@@ -114,6 +114,22 @@ def test_text_chunks_cut_between_characters_not_inside_one(raw_text, byte_tokeni
     assert chunks[-1] == "\né[EOS]" and not any("�" in chunk for chunk in chunks)
 
 
+def test_text_chunks_cut_between_byte_fallback_characters(raw_text):
+    # Mistral and Llama 2 decoders turn a whole run of byte tokens into U+FFFD when one byte is missing.
+    vocabulary = {f"<0x{byte:02X}>": byte for byte in range(256)}
+    vocabulary.update({"[UNK]": 256, "[EOS]": 257})
+    model = tokenizers.models.BPE(vocabulary, [], unk_token = "[UNK]", byte_fallback = True)
+    backend = tokenizers.Tokenizer(model)
+    decoders = tokenizers.decoders
+    backend.decoder = decoders.Sequence([decoders.ByteFallback(), decoders.Fuse()])
+    tokenizer = transformers.PreTrainedTokenizerFast(tokenizer_object = backend, eos_token = "[EOS]")
+    text = "日本語のテキスト😀é" * 4
+    for chunk_size in range(7, 13):
+        loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = chunk_size, stride = 0)
+        chunks = loader.chunk_text(text, return_tokenized = False)
+        assert len(chunks) > 4 and all(chunk in text + "[EOS]" for chunk in chunks)
+
+
 def test_text_chunks_keep_literal_replacement_characters(raw_text, byte_tokenizer):
     loader = raw_text.RawTextDataLoader(byte_tokenizer, chunk_size = 4, stride = 0)
     assert loader.chunk_text("a\ufffd\ufffd", return_tokenized = False) == ["a\ufffd", "\ufffd[EOS]"]

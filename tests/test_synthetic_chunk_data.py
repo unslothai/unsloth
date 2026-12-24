@@ -3,6 +3,7 @@
 
 import os
 import tempfile
+from itertools import groupby, product
 from types import SimpleNamespace
 
 from unsloth.dataprep.synthetic import SyntheticDataKit
@@ -32,6 +33,20 @@ class _ByteTokenizer:
 
     def decode(self, token_ids):
         return bytes(token_ids).decode("utf-8", errors = "replace")
+
+
+class _ByteFallbackTokenizer(_ByteTokenizer):
+    """Like Mistral and Llama 2: one bad byte turns its whole run of byte tokens into U+FFFD."""
+
+    def decode(self, token_ids):
+        out = []
+        for _, run in groupby(token_ids, key = lambda token: token < 128):
+            run = bytes(run)
+            try:
+                out.append(run.decode("utf-8"))
+            except UnicodeDecodeError:
+                out.append("\ufffd" * len(run))
+        return "".join(out)
 
 
 def _make_kit(
@@ -165,19 +180,20 @@ def test_chunk_data_does_not_over_split():
 def test_chunk_data_cuts_between_characters():
     text = "".join(chr(0x4E00 + i) + chr(0x1F600 + i % 64) + "é" * (i % 3) for i in range(150))
     # The byte length shifts every window edge through all positions inside a character.
-    for overlap in (0, 1, 2, 3, 16):
-        for pad in range(12):
-            document = "a" * pad + text
-            kit = _make_kit(max_seq_length = 188, max_generation_tokens = 10, overlap = overlap)
-            kit.tokenizer = _ByteTokenizer()
-            _, contents = _chunk(document, kit = kit)  # max_tokens = 40
-            end = 0
-            for content in contents:
-                assert "\ufffd" not in content, (overlap, pad, content)
-                start = document.find(content)
-                assert 0 <= start <= end, f"text lost between chunks: {(overlap, pad, content)}"
-                end = start + len(content)
-            assert end == len(document), (overlap, pad)
+    for tokenizer, overlap, pad in product(
+        (_ByteTokenizer(), _ByteFallbackTokenizer()), (0, 1, 2, 3, 16), range(12)
+    ):
+        document = "a" * pad + text
+        kit = _make_kit(max_seq_length = 188, max_generation_tokens = 10, overlap = overlap)
+        kit.tokenizer = tokenizer
+        _, contents = _chunk(document, kit = kit)  # max_tokens = 40
+        end = 0
+        for content in contents:
+            assert "\ufffd" not in content, (overlap, pad, content)
+            start = document.find(content)
+            assert 0 <= start <= end, f"text lost between chunks: {(overlap, pad, content)}"
+            end = start + len(content)
+        assert end == len(document), (overlap, pad)
 
 
 def test_chunk_data_keeps_spaces_before_punctuation():
