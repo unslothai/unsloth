@@ -1742,11 +1742,20 @@ function revokeChatFullAccessAndForget(state: ChatRuntimeStore): ChatFullAccessG
   return revokeChatFullAccess(state.chatFullAccessGrants, state.activeThreadId, state.chatFullAccessPendingRunId);
 }
 
+const sideChatThreads = new Set<() => string | undefined>();
+
+/** A side chat shares the open chat's level. `thread` gives its id while its own chat is open. */
+export function shareLevelWithSideChat(thread: () => string | undefined): () => void {
+  sideChatThreads.add(thread);
+  return () => void sideChatThreads.delete(thread);
+}
+
 /** With no chat open the choice is the default, so it covers every chat. */
 function withoutAlwaysAllowed({ activeThreadId, alwaysAllowToolsBySession }: ChatRuntimeStore) {
+  const asking = [activeThreadId, ...Array.from(sideChatThreads, (thread) => thread())];
   return new Map(
     [...alwaysAllowToolsBySession].filter(
-      ([scope]) => activeThreadId !== null && !scope.endsWith(`:${activeThreadId}`),
+      ([scope]) => activeThreadId !== null && !asking.some((id) => scope.endsWith(`:${id}`)),
     ),
   );
 }

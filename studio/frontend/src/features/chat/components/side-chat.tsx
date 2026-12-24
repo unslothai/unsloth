@@ -37,7 +37,7 @@ import {
   takeSideChatQuotes,
   useSideChatInbox,
 } from "../side-chat-return";
-import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { shareLevelWithSideChat, useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { trackThreadScroll } from "../thread-scroll-flag";
 import { onChatThreadsDeleted } from "../utils/chat-thread-tombstones";
 import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
@@ -225,6 +225,9 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       name();
       save();
     });
+    const stopSharing = shareLevelWithSideChat(() =>
+      shown() ? aui.threadListItem().getState().remoteId : undefined,
+    );
     tabTitle();
     const stopTitle = useBrowserStore.subscribe(() => {
       const before = titled;
@@ -235,6 +238,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
     return () => {
       stop();
       stopTemporary();
+      stopSharing();
       stopTitle();
       window.removeEventListener("pagehide", leave);
       try {

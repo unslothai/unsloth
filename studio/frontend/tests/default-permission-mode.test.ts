@@ -333,3 +333,28 @@ test("Always allow holds when pressed while asking, and through every looser lev
   state().setConfirmToolCalls(false);
   assert.deepEqual([...state().alwaysAllowToolsBySession.keys()], ["_default:chat-a"]);
 });
+
+test("Ask takes back Always allow in the open chat and its side chats together, and in no other chat", async () => {
+  const state = await load("ask-with-side-chats");
+  open(state, "main");
+  const shared = ["side-1", "side-2", undefined].map((id) => state.module.shareLevelWithSideChat(() => id));
+  const allow = (...chats: string[]) => {
+    for (const chat of chats) state().allowToolAlways(`_default:${chat}`, "terminal");
+  };
+  const remembered = () => [...state().alwaysAllowToolsBySession.keys()].map((scope) => scope.split(":")[1]).sort();
+  for (const ask of [() => state().setPermissionMode("ask"), () => state().setConfirmToolCalls(true)]) {
+    state().setPermissionMode("auto");
+    allow("main", "side-1", "side-2", "other", "side-of-other");
+    ask();
+    assert.deepEqual(remembered(), ["other", "side-of-other"]);
+    allow("side-1");
+    open(state, "other");
+    open(state, "main");
+    state().setDeepResearchEnabled(true);
+    assert.deepEqual(remembered(), ["other", "side-1", "side-of-other"], "pressed while asking, it holds");
+  }
+  for (const closed of shared) closed();
+  state().setPermissionMode("auto");
+  state().setPermissionMode("ask");
+  assert.deepEqual(remembered(), ["other", "side-1", "side-of-other"], "a closed side chat is no longer asked for");
+});
