@@ -597,8 +597,7 @@ def detect_custom_format_heuristic(dataset):
         mapping.update({"prompt": "user", "completion": "assistant"})
         has_user = has_assistant = True
 
-    # In reading comprehension the article already occupies the system slot. A letter
-    # alone is meaningless without its options. Keep both inputs in the same user turn.
+    # A letter answer means nothing without its options, so they join the question's user turn.
     if mapping.get("question") == "user" and mapping.get("answer") == "assistant":
         passages = [c for c in ("article", "passage", "context") if isinstance(sample.get(c), str)]
         choices = [c for c in ("options", "choices") if isinstance(sample.get(c), list)]
