@@ -475,8 +475,6 @@ def test_a_signed_download_address_is_not_kept(hub):
 
 
 def _write_at_once(record, answers):
-    """80 writes from 8 threads: every odd one renews the same record, and each writer then reads it while the others
-    write. Returns the keys written."""
     from concurrent.futures import ThreadPoolExecutor
 
     # Windows refuses to replace a file another thread is replacing.
@@ -512,11 +510,10 @@ def test_servers_that_write_and_prune_at_once_leave_only_whole_records(hub, monk
     answers = json.loads(record.read_text())["answers"]
     monkeypatch.setattr(hub_replay, "_MAX_RECORDS", 1)
     _write_at_once(record, answers)
-    # Maybe none: a server can prune a record that another one renewed after the first listed it. It is asked for again.
+    # May be empty: a record pruned after another server renewed it is asked for again.
     left = list(record.parent.iterdir())
     assert all(p.suffix == ".json" for p in left)
     assert all(json.loads(p.read_text())["answers"] == answers for p in left)
-    # The next write alone still keeps itself and prunes the rest.
     for path in left:
         os.utime(path, (1, 1))
     session = hub_replay._Session("last", None, None)
