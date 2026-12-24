@@ -8,6 +8,8 @@ import { readSrc } from "./helpers/kit.ts";
 
 const API = readSrc("features/chat/api/chat-api.ts");
 const STORAGE = readSrc("features/chat/utils/chat-history-storage.ts");
+const DELETE = readSrc("features/chat/utils/delete-thread-message.ts");
+const RUNTIME = readSrc("features/chat/runtime-provider.tsx");
 const BAR = readSrc("features/rag/components/thread-documents-bar.tsx");
 
 function slice(source: string, from: string, to: string): string {
@@ -23,6 +25,9 @@ test("only the UI readers share a thread read; every post-write reader stays pri
   assert.match(uiRead, /share: true/);
   const history = slice(STORAGE, "export async function readStoredChatMessages", "\n}");
   assert.match(history, /getChatThread\(threadId, \{ share: true \}\)/);
+  assert.match(history, /listChatMessages\(threadId, \{ share: true \}\)/);
+  const beforeSync = slice(DELETE, "async function withStoredResearchMessages", "\n}");
+  assert.match(beforeSync, /listChatMessages\(remoteId\)/);
   for (const name of [
     "export async function ensureStoredChatThread",
     "async function retryFailedThreadRecord",
@@ -46,6 +51,11 @@ test("every thread write through chat-api drops the thread's in-flight read when
   assert.match(slice(API, "export async function saveChatMessage", "\n}"), /\[message\.threadId\],\s*\);/);
   assert.match(slice(API, "export async function forkChatThread", "\n}"), /forgetThreadReads\(\[threadId, args\.newThreadId\]\)/);
   assert.match(slice(API, "export async function deleteChatProject", "\n}"), /forgetThreadReads\(null\)/);
+});
+
+test("a change from another device drops the in-flight read before re-reading the chat", () => {
+  const changed = slice(RUNTIME, "onThreadChanged: () => {", "\n      },");
+  assert.match(changed, /forgetThreadReads\(\[remoteId\]\);\s*return recoverCurrentThread\(\);/);
 });
 
 test("the shared read keeps the deadline and abort handling the pairing relies on", () => {

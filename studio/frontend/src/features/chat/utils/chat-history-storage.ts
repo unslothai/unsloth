@@ -829,7 +829,7 @@ export async function readStoredChatMessages(
   );
   const [backendThread, backendMessages] = await Promise.all([
     getChatThread(threadId, { share: true }).catch(() => undefined),
-    listChatMessages(threadId).catch((error) => {
+    listChatMessages(threadId, { share: true }).catch((error) => {
       if (legacyMessages.length > 0) {
         return undefined;
       }

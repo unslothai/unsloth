@@ -14,8 +14,10 @@ export type InFlightThreadRead = {
 
 export const inFlightThreadReads = new Map<string, InFlightThreadRead>();
 
+export type JsonBody = Pick<Response, "ok" | "status" | "json">;
+
 export type InFlightMessageRead = {
-  promise: Promise<Response>;
+  promise: Promise<JsonBody>;
   startedAt: number;
   authEpoch: number;
 };
