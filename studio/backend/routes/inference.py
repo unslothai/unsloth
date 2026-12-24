@@ -60238,8 +60238,7 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
 
 
 async def _take_image_turn(sequence: tuple[Any, str]) -> None:
-    """A run sent without the queue takes its account's turn too: while another account's queued job is due first, it
-    waits for that job, so somebody's many runs in a row never hold back everybody else's queue."""
+    """Direct runs wait behind another account's due queued job, so one account's many runs never hold the others back."""
     queue = _image_queue
     if queue is None:
         return
@@ -60252,9 +60251,8 @@ async def _take_image_turn(sequence: tuple[Any, str]) -> None:
         stop = (account, ticket)
         _xy_grid_stops.append(stop)
         try:
-            # Until that job has ended: beside another account's render this run's prompt would not be enhanced.
+            # Also while any job renders: beside another account's render this run's prompt would not be enhanced.
             while not queue.direct_goes_first(account) or queue.running():
-                # The next run of a sequence, already here: the jobs after this turn wait for it.
                 _direct_sequences[sequence] = time.monotonic() + _DIRECT_SEQUENCE_HOLD_S
                 await asyncio.sleep(0.25)
                 if ticket.cancelled():
@@ -60267,8 +60265,7 @@ async def _take_image_turn(sequence: tuple[Any, str]) -> None:
     queue.direct_started(account)
 
 
-# Running grids by account: a Stop between cells or before a queued cell finds no denoise to land on. A run waiting
-# for its turn (_take_image_turn) is stopped here too.
+# Stop tickets by account, for grids (a Stop between cells finds no denoise to land on) and for runs in _take_image_turn.
 _xy_grid_stops: list[tuple[Optional[str], Any]] = []
 
 
@@ -62222,7 +62219,6 @@ def _direct_goes_first(account: Any) -> bool:
 
 
 def _sequence_held() -> bool:
-    """Whether a next run is expected that comes before the next queued job."""
     now = time.monotonic()
     for sequence, until in list(_direct_sequences.items()):
         if until <= now:
@@ -62466,9 +62462,7 @@ async def enqueue_diffusion_image(
     request: DiffusionGenerateRequest, current_subject: str = Depends(get_current_subject)
 ):
     """Add a generate request to the queue. Jobs run in queue order, one at a time (two at once where the model gives
-    each of two cards a whole picture), and accounts take turns. They go through the same path as POST
-    /images/generate, and their images land in the gallery. A job runs only on the model loaded when it was queued:
-    nothing loaded is a 409 here, and a model swapped in meanwhile fails the job instead of reloading."""
+    each of two cards a whole picture); accounts take turns. A model swapped meanwhile fails the job rather than reloading."""
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_families import DIFFUSION_NOT_LOADED_MSG
     from core.inference.image_queue import QueueFull

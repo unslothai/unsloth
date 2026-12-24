@@ -686,7 +686,6 @@ def test_another_clients_run_does_not_release_a_sequence_hold(client, monkeypatc
 
 
 def test_a_second_account_waits_for_one_picture_not_for_the_whole_queue(gated, monkeypatch):
-    """The real enqueue route and queue worker: ten jobs of one account, then one of another."""
     from models.inference import DiffusionGenerateRequest
     from utils.account_context import AccountContext, arun_as
 
@@ -706,7 +705,6 @@ def test_a_second_account_waits_for_one_picture_not_for_the_whole_queue(gated, m
         return await arun_as(other, inference_routes.enqueue_diffusion_image(request, "second"))
 
     job = client.portal.call(enqueue)
-    # first of its own, and the page shows its real place: one picture of the first account goes before it
     assert job.status == "queued" and job.position == 0 and job.place == 1
     assert [j["place"] for j in _jobs(client) if j["status"] == "queued"] == [0, *range(2, 10)]
     for prompt in (*mine, "theirs"):
@@ -723,8 +721,6 @@ GENERATE = "/api/inference/images/generate"
 
 
 class _TwoAccounts:
-    """The client's own account sends a run of several ("Generate" with Runs above 1); ``second`` queues."""
-
     def __init__(self, client, monkeypatch):
         from utils.account_context import AccountContext
 
@@ -758,8 +754,6 @@ class _TwoAccounts:
         return inference_routes._image_queue.get("second", job.id).status
 
     def runs(self, prompts):
-        """As the page does: the next run is sent when the one before has answered."""
-
         def send():
             for index, prompt in enumerate(prompts):
                 headers = {"X-Unsloth-Run-Sequence": "mine"}
@@ -795,7 +789,6 @@ def test_many_runs_of_one_account_let_another_accounts_queued_picture_in(gated, 
     sending.join(20)
     _until(lambda: all(two.status(job) == "done" for job in jobs))
     assert order.index("theirs-0") <= 2 and order.index("theirs-1") <= 4, order
-    # nobody loses a run or an order, and the second job does not follow the first directly
     assert [p for p in order if p.startswith("run")] == runs
     assert two.replies == dict.fromkeys(runs, 200)
     assert order.index("theirs-1") - order.index("theirs-0") == 2
@@ -836,7 +829,6 @@ def test_stop_ends_a_run_that_waits_for_its_turn_and_leaves_the_other_picture(ga
     _until(lambda: order == ["run-0"])
     job = two.queue("theirs")
     _gate(gates, "run-0").set()
-    # run-1 goes by the older turn; run-2 waits for the queued picture, which has not reached the engine
     _until(lambda: two.status(job) == "running" and inference_routes._xy_grid_stops)
     assert client.post(f"{GENERATE}/cancel").json() == {"cancelled": True}
     sending.join(10)
@@ -851,7 +843,6 @@ def test_stop_ends_a_run_that_waits_for_its_turn_and_leaves_the_other_picture(ga
 def test_a_removed_job_or_a_deleted_account_releases_the_run_that_waits_for_it(gated, monkeypatch):
     client, gates, order, _ = gated
     two = _TwoAccounts(client, monkeypatch)
-    # another render holds the engine, so the queued job cannot start
     busy = {"on": True}
     job = None
     monkeypatch.setattr(inference_routes, "_engine_rendering", lambda: busy["on"])

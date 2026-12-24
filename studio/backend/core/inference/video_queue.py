@@ -51,7 +51,6 @@ class FairOrder:
                     self._turn.pop(stale, None)
 
     def before(self, account_id: str, other: str) -> bool:
-        """Whether ``account_id``'s turn is older; an account that never took one comes first."""
         with self._lock:
             return self._turn.get(account_id, -1) < self._turn.get(other, -1)
 

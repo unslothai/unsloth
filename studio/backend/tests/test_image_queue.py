@@ -267,9 +267,7 @@ def test_one_accounts_long_queue_does_not_hold_back_another_accounts_picture():
         queue.enqueue(OTHER, _request("b0"))
         queue.enqueue(OTHER, _request("b1"))
         await _run_through(queue, runner, [*mine, "b0", "b1"])
-        # a0 renders already; then one picture each until the other account has none left
         assert runner.started.index("b0") <= 2 and runner.started.index("b1") <= 4
-        # each account's own order stays as it was queued
         assert [p for p in runner.started if p.startswith("a")] == mine
         assert [p for p in runner.started if p.startswith("b")] == ["b0", "b1"]
 

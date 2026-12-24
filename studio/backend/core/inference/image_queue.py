@@ -2,8 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """In-process image queue on the event loop (no lock): one job at a time, or two where the loaded model gives each of
-two cards a whole picture. Accounts take turns, each in its own order. Lost on server restart; each account sees and
-edits only its own jobs."""
+two cards a whole picture."""
 
 from __future__ import annotations
 
@@ -31,7 +30,6 @@ FINISHED = (DONE, FAILED, CANCELLED)
 MAX_QUEUED_PER_ACCOUNT = 100
 MAX_FINISHED_PER_ACCOUNT = 20
 
-# "0": jobs of all accounts run in the order they were queued, so one account's hundred go before another's one.
 TURNS_ENV = "UNSLOTH_IMAGE_QUEUE_TURNS"
 
 
@@ -187,15 +185,13 @@ class ImageGenerationQueue:
             self._jobs.remove(stale)
 
     def waiting(self) -> list[ImageJob]:
-        """In run order: accounts take turns as in the video queue, each account's own jobs keep theirs."""
         queued = [job for job in self._jobs if job.status == QUEUED]
         if len({job.account_id for job in queued}) < 2 or not _turns_on():
             return queued
         return self._turns.order(queued, _account_of)
 
     def direct_goes_first(self, account_id: str) -> bool:
-        """Whether a run this account sends without the queue comes before the next job: always before its own jobs,
-        before another account's only while its turn is older."""
+        """Direct runs go first: before this account's own jobs always, another's only while its turn is older."""
         head = self._next()
         return (
             head is None
@@ -205,7 +201,6 @@ class ImageGenerationQueue:
         )
 
     def direct_started(self, account_id: str) -> None:
-        """A run outside the queue takes its account's turn too."""
         self._turns.started(account_id)
 
     def running(self) -> bool:
