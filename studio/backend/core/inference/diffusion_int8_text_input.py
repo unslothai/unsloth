@@ -4,7 +4,7 @@
 """Keep an int8 denoiser's text projection in floating point (``FamilyProfile.int8_float_input``).
 
 FLUX.2 klein reads Qwen3 hidden states whose few massive channels set the int8 scale of the whole token, so the other
-channels share a handful of the 255 steps. Not for the T4's weight-only build: its inputs are not rounded."""
+channels share a handful of the 255 steps. torchao builds only: the native W8A8 of Turing and ROCm keeps the layer int8."""
 
 from __future__ import annotations
 

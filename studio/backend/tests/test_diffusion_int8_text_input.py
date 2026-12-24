@@ -85,20 +85,24 @@ def published(cuda_rules, monkeypatch, tmp_path):
     assert is_rotated_linear(stored.context_embedder)
     rotated = [n for n, mod in stored.named_modules() if is_rotated_linear(mod)]
     path = str(tmp_path / "FLUX.2-klein-4B-INT8-ConvRot.safetensors")
-    save_prequant_safetensors(
-        path,
-        fmt = pq.prequant_format_for({"scheme": "int8", **rotation_metadata(256, rotated)}),
-        state_dict = stored.state_dict(),
-        metadata = {
-            "scheme": "int8",
-            "base_model_id": BASE,
-            "min_features": 512,
-            "exclude_name_tokens": list(tq.exclude_tokens_for_scheme("int8", "flux.2-klein")),
-            "family": "flux.2-klein",
-            "torch_dtype": "bfloat16",
-            **rotation_metadata(256, rotated),
-        },
-    )
+
+    def write(family = "flux.2-klein"):
+        save_prequant_safetensors(
+            path,
+            fmt = pq.prequant_format_for({"scheme": "int8", **rotation_metadata(256, rotated)}),
+            state_dict = stored.state_dict(),
+            metadata = {
+                "scheme": "int8",
+                "base_model_id": BASE,
+                "min_features": 512,
+                "exclude_name_tokens": list(tq.exclude_tokens_for_scheme("int8", "flux.2-klein")),
+                "family": family,
+                "torch_dtype": "bfloat16",
+                **rotation_metadata(256, rotated),
+            },
+        )
+
+    write()
     monkeypatch.setattr(pq, "_resolve_checkpoint_path", lambda *a, **k: path)
     monkeypatch.setattr(pq, "hosted_prequant_refusal", lambda *a, **k: None)
     monkeypatch.setattr(pq, "_load_transformer_config", lambda *a, **k: dict(stored.config))
@@ -115,7 +119,7 @@ def published(cuda_rules, monkeypatch, tmp_path):
         )
         return out["transformer"]
 
-    load.rotated = rotated
+    load.rotated, load.write = rotated, write
     return load
 
 
@@ -140,6 +144,11 @@ def test_the_published_file_loads_with_a_float_text_projection(published):
     assert sorted(still) == sorted(set(published.rotated) - {"context_embedder"}) and still
     weight = _dense().context_embedder.weight.float()
     assert (model.context_embedder.weight.float() - weight).norm() < 0.01 * weight.norm()
+
+
+def test_the_model_studio_loads_decides_not_the_family_tag_of_the_file(published):
+    published.write(family = "my-klein-merge")
+    _float_text_input(published())
 
 
 def test_the_text_reaches_the_blocks_at_less_than_half_the_error(published, monkeypatch):
