@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Float32 GGUF denoisers on Turing / Volta: the LTX-2.5 DiT multiplies and attends in float16 inside a float32 residual (CPU, tiny DiT)."""
+"""Float32 GGUF denoisers on Turing / Volta: the LTX-2.x DiT multiplies and attends in float16 inside a float32 residual (CPU, tiny DiT)."""
 
 from __future__ import annotations
 
@@ -301,6 +301,23 @@ def test_the_gguf_load_installs_it_before_placement(ltx25_load, speed_mode, inst
     order.clear()
     backend.unload()
     assert order == ["clear"]
+
+
+@pytest.mark.parametrize("speed_mode, installs", [(None, 1), ("off", 0)])
+def test_an_ltx2_gguf_load_installs_it_too(ltx25_load, tmp_path, speed_mode, installs):
+    """LTX-2.3 has LTX-2.5's DiT class: without this its GGUF multiplies in float32 on a T4 (68 s per step)."""
+    backend, order, _load = ltx25_load
+    (tmp_path / "model.gguf").write_bytes(b"weights")
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = "model.gguf",
+        base_repo = "Lightricks/LTX-2",
+        family_override = "ltx-2",
+        speed_mode = speed_mode,
+    )
+    assert status["loaded"] is True and status["family"] == "ltx-2"
+    assert order == ["clear"] + ["fp16"] * installs + ["placement"]
+    assert ("gguf_fp16" in status["speed_optims"]) is bool(installs)
 
 
 def test_a_failed_load_puts_the_old_attention_back(ltx25_load, monkeypatch):
