@@ -107,7 +107,7 @@ test("on VRAM the rest is unattributed: Unsloth's KV cache and training land the
     ["unsloth", "unattributed", "free"],
   );
   // Unless the backend measured Unsloth's own VRAM per process (covered by the poolSplit tests below).
-  assert.match(readSrc("components/monitor-share.ts"), /memorySegments\(vramShare, vramBreakdown, measuredGb !== null, vramAppOnly\)/);
+  assert.match(readSrc("components/monitor-share.ts"), /memorySegments\(vramShare, vramBreakdown, measuredAll\)/);
 });
 
 test("the VRAM split counts only models known to sit on the reported GPUs", () => {
@@ -351,24 +351,16 @@ test("a measured per-process figure is the VRAM Unsloth slice, with the models b
     entries, showShare: true, showBreakdown: true, modelsInVram: true, inferenceCards: null,
     processGb: 3, ramUsedGb: 20, ramTotalGb: 32, vramUsedGb: 22, vramTotalGb: 36,
   };
-  // Without it, the unsized row still hides the split (today's behaviour).
   assert.equal(poolSplit(base).vram, null);
   assert.equal(poolSplit({ ...base, vramUnslothGb: null }).vram, null);
-  const detailed = poolSplit({ ...base, vramUnslothGb: 21, vramDetail: true });
-  assert.deepEqual(detailed.vram?.map((s) => [s.kind, s.name ?? null, s.gb]), [
+  const byModel = poolSplit({ ...base, vramUnslothGb: 21 });
+  assert.deepEqual(byModel.vram?.map((s) => [s.kind, s.name ?? null, s.gb]), [
     ["model", "G-GGUF", 7.5], ["app", null, 13.5], ["other", null, 1], ["free", null, 14],
   ]);
-  // Simple (the default): one Unsloth slice, whatever the model breakdown toggle says.
-  for (const showBreakdown of [true, false]) {
-    assert.deepEqual(
-      poolSplit({ ...base, showBreakdown, vramUnslothGb: 21 }).vram?.map((s) => [s.kind, s.gb]),
-      [["unsloth", 21], ["other", 1], ["free", 14]],
-    );
-  }
-  // Detail alone still needs the share or breakdown toggle to draw anything.
-  assert.equal(
-    poolSplit({ ...base, showShare: false, showBreakdown: false, vramUnslothGb: 21, vramDetail: true }).vram,
-    null,
+  // "Break down by model" off: one Unsloth slice.
+  assert.deepEqual(
+    poolSplit({ ...base, showBreakdown: false, vramUnslothGb: 21 }).vram?.map((s) => [s.kind, s.gb]),
+    [["unsloth", 21], ["other", 1], ["free", 14]],
   );
 });
 
@@ -385,10 +377,6 @@ test("training with no loaded model counts as Unsloth once VRAM is measured per 
     poolSplit({ ...base, vramUnslothGb: 9 }).vram?.map((s) => [s.kind, s.gb]),
     [["unsloth", 9], ["other", 1], ["free", 14]],
   );
-  assert.deepEqual(
-    poolSplit({ ...base, vramUnslothGb: 9, vramDetail: true }).vram?.map((s) => [s.kind, s.gb]),
-    [["app", 9], ["other", 1], ["free", 14]],
-  );
 });
 
 test("sized models stay the floor when the per-process figure misses them (Vulkan llama-server)", () => {
@@ -396,9 +384,9 @@ test("sized models stay the floor when the per-process figure misses them (Vulka
     entries: [{ id: "g", name: "org/G-GGUF", source: "chat", residentMib: 6 * 1024, residentOnGpu: true }],
     showShare: true, showBreakdown: true, modelsInVram: true, inferenceCards: null,
     processGb: 3, ramUsedGb: 20, ramTotalGb: 32, vramUsedGb: 10, vramTotalGb: 24, vramUnslothGb: 1,
-    vramDetail: true,
   });
-  assert.deepEqual(split.vram?.map((s) => [s.kind, s.gb]), [["model", 6], ["other", 4], ["free", 14]]);
+  // The measurement missed the model, so it may have missed more: the rest is not blamed on other apps.
+  assert.deepEqual(split.vram?.map((s) => [s.kind, s.gb]), [["model", 6], ["unattributed", 4], ["free", 14]]);
 });
 
 test("a measured figure does not turn a Vulkan model with unproven cards into other apps", () => {
@@ -409,12 +397,13 @@ test("a measured figure does not turn a Vulkan model with unproven cards into ot
       vramUsedGb: 10, vramTotalGb: 24, vramUnslothGb,
     }).vram;
   assert.equal(split({ "1": 6 * 1024 }, 1), null);
-  assert.deepEqual(split({ "0": 6 * 1024 }, 1)?.map((s) => [s.kind, s.gb]), [["unsloth", 6], ["other", 4], ["free", 14]]);
+  assert.deepEqual(split({ "0": 6 * 1024 }, 1)?.map((s) => [s.kind, s.gb]), [["unsloth", 6], ["unattributed", 4], ["free", 14]]);
+  // Training measures more than the model, but the Vulkan model is still outside the measurement.
+  assert.deepEqual(split({ "0": 2 * 1024 }, 5)?.map((s) => [s.kind, s.gb]), [["unsloth", 5], ["unattributed", 5], ["free", 14]]);
 });
 
 test("both monitors pass the per-process VRAM figure to poolSplit", () => {
   for (const file of ["components/floating-monitor.tsx", "features/settings/tabs/resources-tab.tsx"]) {
-    assert.match(readSrc(file), /vramUnslothGb: vram\.unslothGb,\s*vramDetail: showVramDetail/, file);
+    assert.match(readSrc(file), /vramUnslothGb: vram\.unslothGb/, file);
   }
-  assert.match(readSrc("features/settings/tabs/resources-tab.tsx"), /checked=\{showVramDetail\}/);
 });

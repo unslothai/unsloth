@@ -3725,8 +3725,6 @@ export const sv = {
         unslothShareDescription: "Delar upp minnet i det Unsloth använder, det andra appar använder och det lediga.",
         modelBreakdown: "Dela upp per modell",
         modelBreakdownDescription: "Delar upp Unsloths del av minnesstapeln i varje inläst modell och resten av appen.",
-        vramDetail: "Detaljerad VRAM-uppdelning",
-        vramDetailDescription: "När GPU-drivrutinen rapporterar minne per process delas Unsloths VRAM upp i varje inläst modell och resten: träning, KV-cache och GPU-körmiljön. Avstängt visas det som en enda Unsloth-del.",
       },
       gpu: {
         title: "GPU-enheter",

@@ -132,7 +132,6 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.resources.liveMonitor.refreshRate",
     "settings.resources.liveMonitor.unslothShare",
     "settings.resources.liveMonitor.modelBreakdown",
-    "settings.resources.liveMonitor.vramDetail",
     "settings.resources.gpu.title",
     "settings.resources.modelMemory.title",
     "settings.resources.modelMemory.keepResident",

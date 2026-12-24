@@ -3630,8 +3630,6 @@ export const es = {
         unslothShareDescription: "Divide la memoria entre lo que usa Unsloth, lo que usan otras apps y lo libre.",
         modelBreakdown: "Desglosar por modelo",
         modelBreakdownDescription: "Divide la parte de Unsloth en la barra de memoria entre cada modelo cargado y el resto de la app.",
-        vramDetail: "Desglose detallado de VRAM",
-        vramDetailDescription: "Cuando el controlador de la GPU informa de la memoria por proceso, divide la VRAM de Unsloth entre cada modelo cargado y el resto: entrenamiento, caché KV y el entorno de ejecución de la GPU. Desactivado, se muestra como una sola parte de Unsloth.",
       },
       gpu: {
         title: "Dispositivos GPU",

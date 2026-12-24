@@ -3784,8 +3784,6 @@ export const cs = {
         unslothShareDescription: "Rozdělí paměť na to, co používá Unsloth, co používají ostatní aplikace a co je volné.",
         modelBreakdown: "Rozpis podle modelu",
         modelBreakdownDescription: "Rozdělí část paměťového pruhu patřící Unsloth na jednotlivé načtené modely a zbytek aplikace.",
-        vramDetail: "Podrobný rozpis VRAM",
-        vramDetailDescription: "Pokud ovladač GPU hlásí paměť pro jednotlivé procesy, rozdělí VRAM používanou Unsloth na jednotlivé načtené modely a zbytek: trénování, mezipaměť KV a běhové prostředí GPU. Když je vypnuto, zobrazí se jako jeden díl Unsloth.",
         autoOpen: "Automaticky otevírat plovoucí sledování",
         autoOpenDescription: "Když dorazí provoz API, otevře malý panel.",
         cpu: "CPU",

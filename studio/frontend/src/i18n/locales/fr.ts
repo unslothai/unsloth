@@ -3637,8 +3637,6 @@ export const fr = {
         unslothShareDescription: "Répartit la mémoire entre Unsloth, les autres apps et la mémoire libre.",
         modelBreakdown: "Détail par modèle",
         modelBreakdownDescription: "Répartit la part d'Unsloth dans la barre de mémoire entre chaque modèle chargé et le reste de l'app.",
-        vramDetail: "Détail de la VRAM",
-        vramDetailDescription: "Lorsque le pilote GPU indique la mémoire par processus, répartit la VRAM d'Unsloth entre chaque modèle chargé et le reste : entraînement, cache KV et environnement d'exécution GPU. Désactivé, elle s'affiche en une seule part Unsloth.",
       },
       gpu: {
         title: "Périphériques GPU",

@@ -3651,8 +3651,6 @@ export const th = {
         unslothShareDescription: "แบ่งหน่วยความจำเป็นส่วนที่ Unsloth ใช้ ส่วนที่แอปอื่นใช้ และส่วนที่ว่าง",
         modelBreakdown: "แยกตามโมเดล",
         modelBreakdownDescription: "แบ่งส่วนของ Unsloth ในแถบหน่วยความจำออกเป็นแต่ละโมเดลที่โหลดและส่วนที่เหลือของแอป",
-        vramDetail: "รายละเอียดการใช้ VRAM",
-        vramDetailDescription: "เมื่อไดรเวอร์ GPU รายงานหน่วยความจำแยกตามโปรเซส จะแบ่ง VRAM ของ Unsloth ออกเป็นแต่ละโมเดลที่โหลดและส่วนที่เหลือ ได้แก่ การฝึก แคช KV และรันไทม์ของ GPU หากปิดไว้จะแสดงเป็นส่วนเดียวของ Unsloth",
         autoOpen: "เปิดตัวตรวจสอบแบบลอยโดยอัตโนมัติ",
         autoOpenDescription: "เปิดแผงขนาดเล็กเมื่อมีทราฟฟิก API เข้ามา",
         cpu: "CPU",

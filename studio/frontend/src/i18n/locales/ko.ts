@@ -3579,8 +3579,6 @@ export const ko = {
         unslothShareDescription: "메모리를 Unsloth, 다른 앱, 여유 공간으로 나눠 보여줍니다.",
         modelBreakdown: "모델별로 나누기",
         modelBreakdownDescription: "메모리 막대의 Unsloth 부분을 로드된 각 모델과 나머지 앱으로 나눠 보여줍니다.",
-        vramDetail: "VRAM 상세 분석",
-        vramDetailDescription: "GPU 드라이버가 프로세스별 메모리를 보고하면 Unsloth의 VRAM을 로드된 각 모델과 나머지(학습, KV 캐시, GPU 런타임)로 나눠 보여줍니다. 끄면 하나의 Unsloth 부분으로 표시됩니다.",
       },
       gpu: {
         title: "GPU 장치",

@@ -3771,8 +3771,6 @@ export const vi = {
         unslothShareDescription: "Chia bộ nhớ thành phần Unsloth dùng, phần các ứng dụng khác dùng và phần còn trống.",
         modelBreakdown: "Chia theo mô hình",
         modelBreakdownDescription: "Chia phần của Unsloth trên thanh bộ nhớ thành từng mô hình đã tải và phần còn lại của ứng dụng.",
-        vramDetail: "Chi tiết VRAM",
-        vramDetailDescription: "Khi trình điều khiển GPU báo cáo bộ nhớ theo từng tiến trình, chia VRAM của Unsloth thành từng mô hình đã tải và phần còn lại: huấn luyện, bộ nhớ đệm KV và môi trường chạy GPU. Khi tắt, hiển thị thành một phần Unsloth duy nhất.",
         autoOpen: "Tự động mở trình giám sát nổi",
         autoOpenDescription: "Mở một bảng nhỏ khi có lưu lượng API.",
         cpu: "CPU",

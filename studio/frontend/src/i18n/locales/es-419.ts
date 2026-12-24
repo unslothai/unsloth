@@ -3810,8 +3810,6 @@ export const es419 = {
         unslothShareDescription: "Divide la memoria en lo que usa Unsloth, lo que usan otras apps y lo que está libre.",
         modelBreakdown: "Desglosar por modelo",
         modelBreakdownDescription: "Divide la parte de Unsloth en la barra de memoria entre cada modelo cargado y el resto de la app.",
-        vramDetail: "Desglose detallado de VRAM",
-        vramDetailDescription: "Cuando el controlador de la GPU informa la memoria por proceso, divide la VRAM de Unsloth entre cada modelo cargado y el resto: entrenamiento, caché KV y el entorno de ejecución de la GPU. Desactivado, se muestra como una sola parte de Unsloth.",
         autoOpen: "El monitor flotante se abre automáticamente",
         autoOpenDescription:
           "Abre un panel pequeño cuando llega tráfico de la API.",

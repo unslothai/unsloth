@@ -3557,8 +3557,6 @@ export const zhCN = {
         unslothShareDescription: "将内存分为 Unsloth 占用、其他应用占用和空闲。",
         modelBreakdown: "按模型细分",
         modelBreakdownDescription: "在内存条中将 Unsloth 的占用拆分为每个已加载模型和应用其余部分。",
-        vramDetail: "详细显存细分",
-        vramDetailDescription: "当 GPU 驱动按进程报告内存时，将 Unsloth 的显存拆分为每个已加载模型和其余部分：训练、KV 缓存和 GPU 运行时。关闭时合并显示为一个 Unsloth 部分。",
       },
       gpu: {
         title: "GPU 设备",

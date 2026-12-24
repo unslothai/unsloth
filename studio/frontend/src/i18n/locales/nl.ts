@@ -3805,8 +3805,6 @@ export const nl = {
         unslothShareDescription: "Verdeel het geheugen in wat Unsloth gebruikt, wat andere apps gebruiken en wat vrij is.",
         modelBreakdown: "Uitsplitsen per model",
         modelBreakdownDescription: "Verdeel het deel van Unsloth in de geheugenbalk over elk geladen model en de rest van de app.",
-        vramDetail: "Gedetailleerde VRAM-uitsplitsing",
-        vramDetailDescription: "Als het GPU-stuurprogramma geheugen per proces meldt, wordt het VRAM van Unsloth verdeeld over elk geladen model en de rest: training, KV-cache en de GPU-runtime. Uitgeschakeld wordt het als één Unsloth-deel getoond.",
         autoOpen: "Zwevende monitor opent automatisch",
         autoOpenDescription:
           "Opent een klein paneel wanneer er API-verkeer binnenkomt.",

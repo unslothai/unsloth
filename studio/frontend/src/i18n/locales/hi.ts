@@ -3606,8 +3606,6 @@ export const hi = {
         unslothShareDescription: "मेमोरी को Unsloth, अन्य ऐप्स और खाली हिस्से में बांटें।",
         modelBreakdown: "मॉडल के अनुसार विवरण",
         modelBreakdownDescription: "मेमोरी बार में Unsloth के हिस्से को हर लोड किए गए मॉडल और बाकी ऐप में बांटें।",
-        vramDetail: "VRAM का विस्तृत विवरण",
-        vramDetailDescription: "जब GPU ड्राइवर हर प्रोसेस की मेमोरी बताता है, तब Unsloth की VRAM को हर लोड किए गए मॉडल और बाकी हिस्से में बांटें: ट्रेनिंग, KV कैश और GPU रनटाइम। बंद होने पर यह Unsloth के एक ही हिस्से के रूप में दिखती है।",
       },
       gpu: {
         title: "GPU डिवाइस",

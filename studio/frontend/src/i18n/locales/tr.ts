@@ -3763,8 +3763,6 @@ export const tr = {
         unslothShareDescription: "Belleği Unsloth'un kullandığı, diğer uygulamaların kullandığı ve boş olan kısımlara ayırır.",
         modelBreakdown: "Modele göre ayır",
         modelBreakdownDescription: "Bellek çubuğundaki Unsloth payını yüklü her modele ve uygulamanın geri kalanına ayırır.",
-        vramDetail: "Ayrıntılı VRAM dökümü",
-        vramDetailDescription: "GPU sürücüsü belleği işlem başına bildirdiğinde, Unsloth'un VRAM'ini yüklü her modele ve geri kalanına ayırır: eğitim, KV önbelleği ve GPU çalışma zamanı. Kapalıyken tek bir Unsloth payı olarak gösterilir.",
         autoOpen: "Kayan izleyici otomatik açılır",
         autoOpenDescription: "API trafiği geldiğinde küçük bir panel açar.",
         cpu: "CPU",

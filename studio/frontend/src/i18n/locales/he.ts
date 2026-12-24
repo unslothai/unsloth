@@ -3645,8 +3645,6 @@ export const he = {
         unslothShareDescription: "חלוקת הזיכרון בין Unsloth, אפליקציות אחרות וזיכרון פנוי.",
         modelBreakdown: "פירוט לפי מודל",
         modelBreakdownDescription: "חלוקת החלק של Unsloth בסרגל הזיכרון לכל מודל טעון ולשאר האפליקציה.",
-        vramDetail: "פירוט VRAM מפורט",
-        vramDetailDescription: "כאשר מנהל ההתקן של ה-GPU מדווח על זיכרון לכל תהליך, ה-VRAM של Unsloth מחולק לכל מודל טעון ולשאר: אימון, מטמון KV וסביבת הריצה של ה-GPU. כשהאפשרות כבויה הוא מוצג כחלק אחד של Unsloth.",
       },
       gpu: {
         title: "התקני GPU",

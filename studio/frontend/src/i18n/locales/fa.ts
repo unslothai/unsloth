@@ -3753,8 +3753,6 @@ export const fa = {
         unslothShareDescription: "حافظه را به سهم Unsloth، سهم برنامه‌های دیگر و بخش آزاد تقسیم می‌کند.",
         modelBreakdown: "تفکیک بر اساس مدل",
         modelBreakdownDescription: "سهم Unsloth در نوار حافظه را به هر مدل بارگذاری‌شده و بقیهٔ برنامه تقسیم می‌کند.",
-        vramDetail: "تفکیک دقیق VRAM",
-        vramDetailDescription: "اگر درایور GPU حافظهٔ هر فرایند را گزارش کند، VRAM مربوط به Unsloth به هر مدل بارگذاری‌شده و بقیه تقسیم می‌شود: آموزش، کش KV و محیط اجرای GPU. در حالت خاموش، به‌صورت یک بخش واحد Unsloth نمایش داده می‌شود.",
         autoOpen: "پایشگر شناور خودکار باز شود",
         autoOpenDescription: "وقتی ترافیک API می‌رسد، یک پنل کوچک باز می‌شود.",
         cpu: "CPU",

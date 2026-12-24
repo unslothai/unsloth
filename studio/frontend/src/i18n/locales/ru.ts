@@ -3612,8 +3612,6 @@ export const ru = {
         unslothShareDescription: "Делит память на занятую Unsloth, другими приложениями и свободную.",
         modelBreakdown: "Разбивка по моделям",
         modelBreakdownDescription: "Делит долю Unsloth на полосе памяти между загруженными моделями и остальной частью приложения.",
-        vramDetail: "Подробная разбивка VRAM",
-        vramDetailDescription: "Если драйвер GPU сообщает память по процессам, делит VRAM Unsloth между загруженными моделями и остальным: обучением, KV-кэшем и средой выполнения GPU. Если выключено, показывается одной долей Unsloth.",
       },
       gpu: {
         title: "Устройства GPU",

@@ -3803,8 +3803,6 @@ export const pl = {
         unslothShareDescription: "Podziel pamięć na to, czego używa Unsloth, czego używają inne aplikacje i co jest wolne.",
         modelBreakdown: "Podział według modelu",
         modelBreakdownDescription: "Podziel część paska pamięci należącą do Unsloth na każdy załadowany model i resztę aplikacji.",
-        vramDetail: "Szczegółowy podział VRAM",
-        vramDetailDescription: "Gdy sterownik GPU podaje pamięć dla każdego procesu, dzieli VRAM używany przez Unsloth na każdy załadowany model i resztę: trening, pamięć podręczną KV i środowisko uruchomieniowe GPU. Po wyłączeniu jest pokazywany jako jedna część Unsloth.",
         autoOpen: "Monitor pływający otwiera się automatycznie",
         autoOpenDescription: "Otwiera mały panel, gdy pojawia się ruch API.",
         cpu: "CPU",

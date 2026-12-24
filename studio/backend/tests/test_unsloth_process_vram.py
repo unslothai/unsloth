@@ -57,6 +57,8 @@ def test_nvidia_wddm_na_size_gives_no_figure(smi):
     # Windows WDDM lists the process but not its memory: no figure, not a zero.
     smi.answers["--query-compute-apps=gpu_uuid,pid,used_memory"] = _done(f"{UUID0}, 100, [N/A]\n")
     assert nvidia.get_process_vram_mib_by_uuid(OURS) is None
+    assert nvidia.get_process_vram_mib_by_uuid(OURS) is None
+    assert smi.calls.count("--query-compute-apps=gpu_uuid,pid,used_memory") == 1
 
 
 def test_nvidia_no_listed_process_of_ours_gives_no_figure(smi):

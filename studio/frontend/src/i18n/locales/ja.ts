@@ -3565,8 +3565,6 @@ export const ja = {
         unslothShareDescription: "メモリを Unsloth、他のアプリ、空きに分けて表示します。",
         modelBreakdown: "モデル別に表示",
         modelBreakdownDescription: "メモリバーの Unsloth 分を、読み込んだ各モデルとアプリのその他の分に分けて表示します。",
-        vramDetail: "VRAM の詳細な内訳",
-        vramDetailDescription: "GPU ドライバーがプロセスごとのメモリを報告する場合、Unsloth の VRAM を読み込んだ各モデルと残り (トレーニング、KV キャッシュ、GPU ランタイム) に分けて表示します。オフの場合は Unsloth としてまとめて表示します。",
       },
       gpu: {
         title: "GPU デバイス",

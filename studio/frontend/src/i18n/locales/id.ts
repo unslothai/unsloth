@@ -3768,8 +3768,6 @@ export const id = {
         unslothShareDescription: "Bagi memori menjadi yang dipakai Unsloth, yang dipakai aplikasi lain, dan yang kosong.",
         modelBreakdown: "Rinci per model",
         modelBreakdownDescription: "Bagi bagian Unsloth di bilah memori menjadi tiap model yang dimuat dan sisa aplikasi.",
-        vramDetail: "Rincian VRAM mendetail",
-        vramDetailDescription: "Jika driver GPU melaporkan memori per proses, bagi VRAM Unsloth menjadi tiap model yang dimuat dan sisanya: pelatihan, cache KV, dan runtime GPU. Jika nonaktif, ditampilkan sebagai satu bagian Unsloth.",
         autoOpen: "Pemantau mengambang terbuka otomatis",
         autoOpenDescription: "Membuka panel kecil saat ada lalu lintas API.",
         cpu: "CPU",

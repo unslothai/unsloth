@@ -3598,8 +3598,6 @@ export const ar = {
         unslothShareDescription: "تقسيم الذاكرة بين ما يستخدمه Unsloth وما تستخدمه التطبيقات الأخرى والمتاح.",
         modelBreakdown: "التفصيل حسب النموذج",
         modelBreakdownDescription: "تقسيم حصة Unsloth في شريط الذاكرة إلى كل نموذج محمّل وبقية التطبيق.",
-        vramDetail: "تفصيل ذاكرة VRAM",
-        vramDetailDescription: "عندما يبلّغ برنامج تشغيل GPU عن الذاكرة لكل عملية، تُقسَّم ذاكرة VRAM الخاصة بـ Unsloth إلى كل نموذج محمّل والباقي: التدريب وذاكرة KV المؤقتة وبيئة تشغيل GPU. عند الإيقاف تظهر كجزء واحد باسم Unsloth.",
       },
       gpu: {
         title: "أجهزة GPU",

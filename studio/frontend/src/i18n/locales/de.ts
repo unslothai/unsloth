@@ -3637,8 +3637,6 @@ export const de = {
         unslothShareDescription: "Teilt den Speicher in Unsloth, andere Apps und freien Speicher auf.",
         modelBreakdown: "Nach Modell aufschlüsseln",
         modelBreakdownDescription: "Teilt den Anteil von Unsloth im Speicherbalken in jedes geladene Modell und den Rest der App auf.",
-        vramDetail: "Detaillierte VRAM-Aufschlüsselung",
-        vramDetailDescription: "Wenn der GPU-Treiber den Speicher pro Prozess meldet, wird der VRAM von Unsloth in jedes geladene Modell und den Rest aufgeteilt: Training, KV-Cache und GPU-Laufzeit. Ausgeschaltet erscheint er als ein einziger Unsloth-Anteil.",
       },
       gpu: {
         title: "GPU-Geräte",

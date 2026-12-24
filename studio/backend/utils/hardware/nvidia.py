@@ -439,6 +439,7 @@ def get_process_vram_mib_by_uuid(pids: Collection[int]) -> Optional[dict[str, fl
             continue
         used = _parse_smi_value(parts[2])
         if used is None:
+            _process_query_failed_at = time.monotonic()
             return None
         totals[parts[0]] = totals.get(parts[0], 0.0) + used
     return totals or None

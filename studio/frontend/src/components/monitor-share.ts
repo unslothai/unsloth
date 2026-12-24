@@ -166,12 +166,10 @@ export interface MemorySegment {
 export function memorySegments(
   share: MemoryShare,
   breakdown: ModelBreakdown | null,
-  /** False on VRAM: the rest may be Unsloth's own KV cache or a training run, not other apps. */
+  /** False on VRAM unless measured per process: the rest may be Unsloth's own training run, not other apps. */
   restIsOtherApps = true,
-  /** Detailed VRAM: show the engine's rest as "Unsloth app" even with no model rows (training only). */
-  appOnly = false,
 ): MemorySegment[] {
-  const parts = breakdown && (breakdown.models.length > 0 || (appOnly && breakdown.app !== null))
+  const parts = breakdown && breakdown.models.length > 0
     ? [
         ...breakdown.models.map((model) => ({
           id: `model:${model.id}`,
@@ -219,8 +217,6 @@ export interface PoolSplitInput {
   vramTotalGb: number;
   /** VRAM the backend's process tree holds (driver per-process sizes); absent on WDDM, Apple, MIG. */
   vramUnslothGb?: number | null;
-  /** With vramUnslothGb: break the slice into models and the engine's rest, else one slice. */
-  vramDetail?: boolean;
 }
 
 export interface PoolSplit {
@@ -260,39 +256,31 @@ export function poolSplit(input: PoolSplitInput): PoolSplit {
           ? displayedVulkanMib(entry, cards) === null
           : typeof entry.residentOnGpu !== "boolean")),
   );
-  // Measured, the slice also holds training, unsized models and engine overhead (CUDA context,
-  // KV cache), so the rest really is other apps. A Vulkan llama-server is not a compute process,
-  // so the sized models stay the floor.
+  // nvidia-smi's compute list leaves out a Vulkan llama-server, so the sized models stay the floor.
   const measuredGb = Number.isFinite(input.vramUnslothGb) ? (input.vramUnslothGb as number) : null;
-  // With its cards unproven that floor is missing too, and the model would read as other apps.
-  const unplaced =
-    cards !== null &&
-    input.entries.some(
-      (entry) =>
-        entry.source === "chat" &&
-        entry.residentOnGpu !== false &&
-        displayedVulkanMib(entry, cards) === null,
-    );
+  const vulkanMib = cards
+    ? input.entries
+        .filter((entry) => entry.source === "chat" && entry.residentOnGpu !== false)
+        .map((entry) => displayedVulkanMib(entry, cards))
+    : [];
+  const vramModelsGb = sum(vramModels);
   const vramUnslothGb =
-    unplaced || (measuredGb === null && unsized)
+    vulkanMib.includes(null) || (measuredGb === null && unsized)
       ? null
-      : Math.max(measuredGb ?? 0, sum(vramModels));
+      : Math.max(measuredGb ?? 0, vramModelsGb);
+  // The rest is other apps only when the measurement covers every model.
+  const measuredAll =
+    measuredGb !== null && measuredGb >= vramModelsGb && vulkanMib.every((mib) => !mib);
   const vramShare =
     modelsInVram && vramUnslothGb !== null && input.vramUsedGb !== null
       ? memoryShare(input.vramUsedGb, input.vramTotalGb, vramUnslothGb)
       : null;
-  const vramBreakdown =
-    measuredGb !== null
-      ? input.vramDetail
-        ? modelBreakdown(vramUnslothGb, vramModels, true)
-        : null
-      : showBreakdown
-        ? { models: vramModels, app: null }
-        : null;
-  const vramAppOnly = measuredGb !== null && input.vramDetail === true;
+  const vramBreakdown = showBreakdown
+    ? modelBreakdown(measuredGb === null ? null : vramUnslothGb, vramModels, true)
+    : null;
   return {
     ram: ramShare && memorySegments(ramShare, ramBreakdown),
-    vram: vramShare && memorySegments(vramShare, vramBreakdown, measuredGb !== null, vramAppOnly),
+    vram: vramShare && memorySegments(vramShare, vramBreakdown, measuredAll),
     noModels: showBreakdown && input.entries.length === 0,
   };
 }
