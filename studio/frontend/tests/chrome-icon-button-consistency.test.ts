@@ -71,7 +71,7 @@ test("settings chrome hover shapes: round dialog close and cog", async () => {
     atDefaultUiScale(readSrc("components/app-sidebar.tsx")),
   ]);
 
-  const dialogMain = dialog.slice(dialog.indexOf("<main"));
+  const dialogMain = dialog.slice(dialog.indexOf("</aside>"));
   const dialogClose = buttonClasses(
     buttonAtMarker(
       dialogMain,

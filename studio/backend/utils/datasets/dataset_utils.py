@@ -18,6 +18,7 @@ from .format_detection import (
     _VIDEO_TEXT_KEYWORDS,
 )
 from .format_conversion import (
+    AmbiguousImageNameError,
     standardize_chat_format,
     convert_chatml_to_alpaca,
     convert_alpaca_to_chatml,
@@ -1136,6 +1137,19 @@ def format_and_template_dataset(
                         "requires_manual_mapping": False,
                         "warnings": warnings,
                         "errors": [],
+                    }
+                except AmbiguousImageNameError as e:
+                    # Auto-detection could train on another column and hide this.
+                    errors.append(str(e))
+                    return {
+                        "dataset": dataset,
+                        "detected_format": "user_mapped",
+                        "final_format": "vlm_conversion_failed",
+                        "is_vlm": True,
+                        "success": False,
+                        "requires_manual_mapping": True,
+                        "warnings": warnings,
+                        "errors": errors,
                     }
                 except Exception as e:
                     # User mapping failed; fall back to auto-detection (handles stale cached mappings).
