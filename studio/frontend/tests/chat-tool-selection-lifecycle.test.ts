@@ -740,6 +740,55 @@ test("enabling Search on a chat whose stored Research is clamped off clears the 
   assert.equal(runtime.threadScopedOverride("deepResearchEnabled"), false);
 });
 
+test("Search stays off after Research when Kimi is thinking", async (t) => {
+  const runtime = await boot(t);
+  const store = runtime.useChatRuntimeStore;
+  useExternalProvidersStore.getState().setProviders([{
+    id: "kimi",
+    providerType: "kimi",
+    name: "Kimi fixture",
+    baseUrl: "https://api.moonshot.ai/v1",
+    models: ["kimi-k2.5"],
+    createdAt: 0,
+    updatedAt: 0,
+  }]);
+  setProviderModelCapabilities("kimi", { "kimi-k2.5": { studio_tools: true } });
+  store.getState().setCheckpoint("external::kimi::kimi-k2.5", null);
+  store.setState({ supportsTools: true, supportsBuiltinWebSearch: true, reasoningEnabled: false });
+  store.getState().setToolsEnabled(true);
+  store.getState().setDeepResearchEnabled(true);
+  store.getState().setReasoningEnabled(true);
+  store.getState().setDeepResearchEnabled(false);
+  assert.equal(store.getState().reasoningEnabled, true);
+  assert.equal(store.getState().toolsEnabled, false);
+  assert.equal(store.getState().codeToolsEnabled, true);
+});
+
+test("Fetch switched on in Compare while Research is on stays on", async (t) => {
+  const runtime = await boot(t);
+  const store = runtime.useChatRuntimeStore;
+  const seen = () => [store.getState().webFetchToolsEnabled, store.getState().deepResearchEnabled];
+  store.setState({ supportsBuiltinWebFetch: true });
+  store.getState().setDeepResearchEnabled(true);
+  store.getState().setWebFetchToolsEnabled(true);
+  assert.deepEqual(seen(), [true, true]);
+  // Each pane's model load sets the pills it supports.
+  store.setState({ supportsTools: true, ...runtime.resolveToolsEnabledOnLoad(true), deepResearchEnabled: true });
+  assert.deepEqual(seen(), [true, true]);
+  store.getState().setDeepResearchEnabled(false);
+  store.getState().setDeepResearchEnabled(true);
+  assert.deepEqual(seen(), [true, true]);
+
+  store.getState().setWebFetchToolsEnabled(false);
+  store.getState().setDeepResearchEnabled(false);
+  assert.deepEqual(seen(), [false, false]);
+});
+
+test("a Research turn leaves Fetch out", () => {
+  const adapter = readFileSync(new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url), "utf8");
+  assert.match(adapter, /webFetchToolsEnabled &&\s*!deepResearchArmed &&\s*providerSupportsBuiltinWebFetch\(/);
+});
+
 test("Research follows the providers store when the browser mirror is empty", async (t) => {
   const runtime = await boot(t);
   const store = runtime.useChatRuntimeStore;

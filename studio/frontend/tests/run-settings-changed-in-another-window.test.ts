@@ -89,7 +89,7 @@ test("remote research revokes full access and conflicting tools without echoing"
   assert.equal(state.bypassPermissions, false);
   assert.equal(state.confirmToolCalls, true);
   assert.deepEqual([state.toolsEnabled, state.codeToolsEnabled, state.mcpEnabledForChat,
-    state.webFetchToolsEnabled], [false, false, false, false]);
+    state.webFetchToolsEnabled], [false, false, false, true]);
   assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), last);
   deliver(JSON.stringify({ key: CHAT_TOOLS_ENABLED_KEY, raw: "true" }));
   assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, false);

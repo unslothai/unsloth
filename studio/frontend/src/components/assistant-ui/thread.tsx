@@ -384,6 +384,7 @@ import {
   codeToolsOn,
   settleThreadScopedSettingsForCopy,
   useChatRuntimeStore,
+  withDeepResearchSpent,
 } from "@/features/chat/stores/chat-runtime-store";
 import {
   forkBoundaryAnchor,
@@ -4997,7 +4998,7 @@ const Composer: FC<{
       },
       temporary: incognitoAtQueueStart,
       consumeDeepResearch: () => {
-        runSettingsAtQueueStart.deepResearchEnabled = false;
+        Object.assign(runSettingsAtQueueStart, withDeepResearchSpent(runSettingsAtQueueStart));
       },
     };
   }, [aui, referenceThreadId]);

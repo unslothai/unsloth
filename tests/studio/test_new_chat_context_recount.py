@@ -110,7 +110,7 @@ def _store_reducers() -> str:
     )
     active = slice_between(text, "setActiveThreadId: (activeThreadId", "applyThreadScopedSettings:")
     usage = slice_between(text, "setContextUsage: (contextUsage) =>", "setThreadContextUsage:")
-    thread_usage = slice_between(text, "setThreadContextUsage: (threadId, usage) =>", "}));")
+    thread_usage = slice_between(text, "setThreadContextUsage: (threadId, usage) =>", "})));")
     return (
         "  "
         + checkpoint.strip()
