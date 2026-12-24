@@ -601,11 +601,10 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
         (dict(cp = 2, cp_backend = "ring", sm = 7), "cp backend", "cp_backend=ulysses"),
         (dict(cp = 2, cp_backend = "ring", windowed = True), "cp x attention", "cp_backend=ulysses"),
         (dict(cp = 2, torch = (2, 6)), "cp x torch", "upgrade torch"),
-        (dict(pp = 2, tp = 2, trainer = "grpo"), "pp x trainer", "pp alone or with DDP replicas"),
         (
             dict(pp = 2, dp = 2, fsdp2 = True, trainer = "dpo"),
             "pp x trainer",
-            "pp alone or with DDP replicas",
+            "pp alone, with tp or with DDP replicas",
         ),
         (dict(pp = 2, mode = "full"), "pp x mode", "use LoRA, or UNSLOTH_FSDP2=1"),
         (dict(tp = 2, vllm = True), "pp / tp x vLLM", "fast_inference = False"),
