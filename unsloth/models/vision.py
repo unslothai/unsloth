@@ -218,6 +218,7 @@ from ..kernels import (
     post_patch_loss_function,
 )
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
+from ..kernels.rocm_patch_conv import install_patch_conv_matmul
 from ..kernels.rope_embedding import register_split_model
 from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
@@ -7734,6 +7735,8 @@ class FastBaseModel:
         set_deepspeed_moe_leaf_modules(model)
         # Mamba fused kernels read x_proj / dt_proj / out_proj .weight raw, skipping adapters on them.
         patch_mamba_fused_lora(model)
+        # ROCm: MIOpen searches a solver for the vision patch convolution again at every new image size (up to a minute).
+        install_patch_conv_matmul(model)
         from ..import_fixes import fix_transformers_voxtral_realtime_inplace_audio_add
 
         fix_transformers_voxtral_realtime_inplace_audio_add()
