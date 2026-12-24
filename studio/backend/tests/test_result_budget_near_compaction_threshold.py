@@ -360,6 +360,54 @@ def test_a_long_loop_compacts_and_never_shows_a_placeholder(
     assert 1 <= rewrites == len(compactions) <= len(sent) // 2
 
 
+@pytest.mark.parametrize("headroom", [None, 0.0])
+@pytest.mark.parametrize("ctx", [8192, 65_536])
+def test_a_page_gets_its_share_where_the_next_fit_can_drop_more(monkeypatch, ctx, headroom):
+    # Half full with a few large results: dropping only one of them leaves less than a page.
+    payloads: list[dict] = []
+    backend = _make_backend(
+        monkeypatch,
+        [[_call(_PYTHON_TOOL, {"code": "1"}, "new"), _done()], [_sse({"content": "ok"}), _done()]],
+        payloads,
+    )
+    backend._effective_context_length = ctx
+    monkeypatch.setattr(backend, "count_chat_tokens", _count)
+    page = ctx * 35 // 100
+    budgets: list[int] = []
+
+    def execute(*_a, **kwargs):
+        budgets.append(kwargs["result_budget_tokens"])
+        return "fact " * (min(budgets[-1], page) * 4 // 5)
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    history = [{"role": "user", "content": "Report the fee"}]
+    for index in range(6):
+        call = {"name": _PYTHON_TOOL, "arguments": json.dumps({"code": f"p({index})"})}
+        history += [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": f"o{index}", "type": "function", "function": call}],
+            },
+            {"role": "tool", "tool_call_id": f"o{index}", "content": "line\n" * (ctx * 11 // 150)},
+        ]
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = history,
+            tools = [_tool(_PYTHON_TOOL)],
+            max_tool_iterations = 3,
+            max_tokens = ctx,
+            context_overflow = "truncate_oldest",
+            compaction_headroom_ratio = headroom,
+        )
+    )
+
+    assert budgets[0] >= page
+    sent = payloads[-1]["messages"]
+    assert _count(sent) <= ctx * 3 // 4
+    assert sent[-1]["content"].count("fact") == page * 4 // 5
+
+
 def test_compaction_off_keeps_arguments_past_three_quarters_of_the_window(monkeypatch):
     sent, _, compactions = _long_loop(monkeypatch, mode = "off", ctx = 65_536, rounds = 13)
 
