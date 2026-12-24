@@ -8376,7 +8376,7 @@ def load_minimax_h3_image_pipeline(
     make_room_for_load(
         (plan.dit_gb + plan.te_gb + plan.vae_gb) * 1e9 / 2**20,
         device,
-        (repo_id,),
+        (repo_id, te_repo),
         logger,
         check = check,
     )

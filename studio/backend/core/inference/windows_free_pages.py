@@ -15,6 +15,7 @@ takes and gives back the rest (0.3 s per GB, cached pages only)."""
 from __future__ import annotations
 
 import os
+import stat
 import sys
 import threading
 import time
@@ -30,6 +31,8 @@ _RESERVE_MIB = 8 * 1024
 _LOAD_FACTOR = 1.25
 _BLOCK_BYTES = 256 * _MIB
 _THREADS = 8
+# One load at a time: two would each take what is available.
+_ROOM_LOCK = threading.Lock()
 
 
 def enabled() -> bool:
@@ -119,7 +122,8 @@ def drop_from_file_cache(path: str) -> bool:
 
 def _take_and_give_back(mib: int, stopped: Callable[[], bool] = lambda: False) -> int:
     """Touches one byte per page of ``mib`` MiB and frees it; MiB taken. Free pages go first, then the file cache.
-    ``stopped`` is asked four times a second and ends it after the blocks being touched."""
+    ``stopped`` is asked four times a second and ends it after the blocks being touched, as does another program that
+    needs the reserve meanwhile."""
     import ctypes
     from ctypes import wintypes
 
@@ -131,6 +135,7 @@ def _take_and_give_back(mib: int, stopped: Callable[[], bool] = lambda: False) -
     k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD]
     blocks: list[int] = []
     touched: list[int] = []
+    running: list[threading.Thread] = []
     stop = threading.Event()
 
     def touch(part: list[int]) -> None:
@@ -149,18 +154,22 @@ def _take_and_give_back(mib: int, stopped: Callable[[], bool] = lambda: False) -
             if not address:
                 break
             blocks.append(address)
-        threads = [
-            threading.Thread(target = touch, args = (blocks[i::_THREADS],), daemon = True)
-            for i in range(_THREADS)
-        ]
-        for thread in threads:
+        for i in range(_THREADS):
+            thread = threading.Thread(target = touch, args = (blocks[i::_THREADS],), daemon = True)
             thread.start()
-        for thread in threads:
+            running.append(thread)
+        for thread in running:
             while thread.is_alive():
                 thread.join(0.25)
-                if not stop.is_set() and stopped():
+                if not stop.is_set() and (
+                    stopped() or min(_memory_status_mib()) < _RESERVE_MIB // 2
+                ):
                     stop.set()
     finally:
+        # A thread still touching a freed block would crash Studio.
+        stop.set()
+        for thread in running:
+            thread.join()
         for address in blocks:
             k32.VirtualFree(address, 0, 0x8000)
     return len(touched) * _BLOCK_BYTES // _MIB
@@ -174,8 +183,9 @@ def _repo_folder(repo: Any) -> str:
 
 
 def models_in_use() -> list[str]:
-    """Repo ids and files of the models Studio's other engines hold now: each llama-server, the Transformers chat
-    model, the native image engine and the image and video pipelines. Reads loaded modules only, starts nothing."""
+    """Repo ids and files of the models Studio holds or loads now: each llama-server, the Transformers chat model, the
+    native image engine and the image and video pipelines (a load names its mirror and hosted files here). Reads loaded
+    modules only, starts nothing."""
     found: list[Any] = []
 
     def ask(module: str, read: Callable[[Any], Iterable[Any]]) -> None:
@@ -191,10 +201,12 @@ def models_in_use() -> list[str]:
         def read(module: Any) -> Iterable[Any]:
             backend = getattr(module, attr)
             state = getattr(backend, "_state", None)
-            if state is None:
-                return ()
-            companions = getattr(backend, "loaded_repo_ids", tuple)()
-            return (getattr(state, "repo_id", None), getattr(state, "base_repo", None), *companions)
+            return (
+                getattr(state, "repo_id", None),
+                getattr(state, "base_repo", None),
+                *getattr(backend, "loading_repo_ids", tuple)(),
+                *getattr(backend, "loaded_repo_ids", tuple)(),
+            )
 
         return read
 
@@ -222,14 +234,21 @@ def cached_model_files(keep_repos: Iterable[Any]) -> list[str]:
         # a companion repo (Krea-2-Turbo-FP8 beside Krea-2-Turbo) belongs to the same load
         if not name.startswith("models--") or any(name.startswith(repo) for repo in keep):
             continue
-        try:
-            for entry in os.scandir(os.path.join(folder.path, "blobs")):
-                if entry.is_file():
-                    size = entry.stat().st_size
-                    if size >= _MIN_FILE_BYTES and not entry.name.endswith(".incomplete"):
-                        found.append((size, entry.path))
-        except OSError:
-            continue
+        # Without the right to make symlinks (the Windows default) the files are in snapshots, not in blobs.
+        for part in ("blobs", "snapshots"):
+            for root, _dirs, names in os.walk(os.path.join(folder.path, part)):
+                for file in names:
+                    path = os.path.join(root, file)
+                    try:
+                        info = os.lstat(path)
+                    except OSError:
+                        continue
+                    if (
+                        stat.S_ISREG(info.st_mode)
+                        and info.st_size >= _MIN_FILE_BYTES
+                        and not file.endswith(".incomplete")
+                    ):
+                        found.append((info.st_size, path))
     return [path for _size, path in sorted(found, reverse = True)]
 
 
@@ -243,12 +262,15 @@ def make_room(
     for nothing. Files of a model in use stay cached. Never raises."""
     if sys.platform != "win32" or not enabled() or not need_mib or int(need_mib) <= 0:
         return None
+    while not _ROOM_LOCK.acquire(timeout = 0.25):
+        if stopped():
+            return None
     try:
         before = free_pages_mib()
         if before is None:
             return None
-        available, commit = _memory_status_mib()
-        want = min(int(int(need_mib) * _LOAD_FACTOR), min(available, commit) - _RESERVE_MIB)
+        needed = int(int(need_mib) * _LOAD_FACTOR)
+        want = min(needed, min(_memory_status_mib()) - _RESERVE_MIB)
         if before >= want:
             return None
         started = time.perf_counter()
@@ -263,9 +285,12 @@ def make_room(
             if free >= want:
                 break
         if free < want and not stopped():
-            taken = _take_and_give_back(want, stopped)
-            reading = free_pages_mib()
-            free = free if reading is None else reading
+            # Read again: other programs may have grown while the files were dropped.
+            want = min(want, min(_memory_status_mib()) - _RESERVE_MIB)
+            if free < want:
+                taken = _take_and_give_back(want, stopped)
+                reading = free_pages_mib()
+                free = free if reading is None else reading
         done = {
             "want_mib": want,
             "free_before_mib": before,
@@ -290,6 +315,8 @@ def make_room(
         if logger is not None:
             logger.debug("diffusion.free_pages: skipped (%r)", exc)
         return None
+    finally:
+        _ROOM_LOCK.release()
 
 
 def make_room_for_load(

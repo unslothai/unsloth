@@ -8,6 +8,8 @@ from __future__ import annotations
 import inspect
 import os
 import sys
+import threading
+import time
 import types
 
 import pytest
@@ -163,6 +165,101 @@ def test_files_of_a_model_in_use_stay_cached(pc, monkeypatch):
     assert len(W.models_in_use()) == len(held)
 
 
+def test_the_loads_own_mirror_and_hosted_files_stay_cached(pc, monkeypatch):
+    """MiniMax-H3 is asked for by its upstream name and read from the mirror and the hosted INT8 repo."""
+    from core.inference import video
+
+    backend = video.VideoBackend()
+    backend._loading = types.SimpleNamespace(
+        repo_id = "MiniMaxAI/MiniMax-H3",
+        base_repo = "MiniMaxAI/MiniMax-H3",
+        asset_repos = ("hosted/encoder",),
+        error = None,
+    )
+    monkeypatch.setattr(video, "_backend", backend)
+    pc.add("unsloth/MiniMax-H3", "mirror", 40)
+    pc.add("hosted/encoder", "encoder", 30)
+    pc.add("other/model", "other", 20)
+    W.make_room(40_000, ("MiniMaxAI/MiniMax-H3",))
+    assert pc.dropped == ["other"]
+
+
+def test_files_of_a_cache_without_symlinks_are_found(pc, tmp_path):
+    pc.add("other/model", "blob", 40)
+    snapshot = tmp_path / "models--other--model" / "snapshots" / "1" / "transformer"
+    snapshot.mkdir(parents = True)
+    (snapshot / "copied").write_bytes(b"x" * 30)
+    (snapshot / "linked").symlink_to(tmp_path / "models--other--model" / "blobs" / "blob")
+    W.make_room(40_000, ())
+    assert pc.dropped == ["blob", "copied"]
+
+
+def test_what_other_programs_took_meanwhile_is_left_to_them(pc, monkeypatch):
+    pc.add("other/model", "a")
+    readings = iter([(100_000, 100_000), (30_000, 100_000)])
+    monkeypatch.setattr(W, "_memory_status_mib", lambda: next(readings))
+    W.make_room(40_000, ())
+    assert pc.taken == [30_000 - W._RESERVE_MIB]
+
+
+def test_a_second_load_waits_for_the_first_and_can_be_stopped(pc):
+    asked = []
+    with W._ROOM_LOCK:
+        assert W.make_room(40_000, (), None, lambda: asked.append(1) or len(asked) > 1) is None
+    assert len(asked) == 2 and not pc.taken
+    assert W.make_room(40_000, ())["taken_mib"] == 50_000 and not W._ROOM_LOCK.locked()
+
+
+@pytest.fixture
+def ram(monkeypatch):
+    """VirtualAlloc and VirtualFree over ctypes buffers."""
+    import ctypes
+
+    state = types.SimpleNamespace(held = {}, freed = [], alive = [], threads = [], refuse_after = None)
+
+    def alloc(_address, size, _kind, _protect):
+        buffer = (ctypes.c_ubyte * size)()
+        state.held[ctypes.addressof(buffer)] = buffer
+        return ctypes.addressof(buffer)
+
+    def free(address, _size, _kind):
+        state.alive.append(any(t.is_alive() for t in state.threads))
+        state.freed.append(state.held.pop(address))
+
+    real = threading.Thread
+
+    def refuse():
+        raise RuntimeError("can't start new thread")
+
+    def thread(target, args, daemon):
+        late = real(target = lambda: (time.sleep(0.2), target(*args)), daemon = daemon)
+        if len(state.threads) == state.refuse_after:
+            late.start = refuse
+        else:
+            state.threads.append(late)
+        return late
+
+    kernel32 = types.SimpleNamespace(VirtualAlloc = alloc, VirtualFree = free)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: kernel32, raising = False)
+    monkeypatch.setattr(W, "_BLOCK_BYTES", 1 << 20)
+    monkeypatch.setattr(W, "_memory_status_mib", lambda: (100_000, 100_000))
+    monkeypatch.setattr(W.threading, "Thread", thread)
+    return state
+
+
+def test_taken_memory_is_given_back(ram):
+    assert W._take_and_give_back(32) == 32
+    assert len(ram.freed) == 32 and not ram.held and not any(ram.alive)
+
+
+def test_memory_is_given_back_only_after_every_thread_ended(ram):
+    """No new thread to be had: the ones already touching the memory finish before it is freed."""
+    ram.refuse_after = 3
+    with pytest.raises(RuntimeError, match = "new thread"):
+        W._take_and_give_back(64)
+    assert len(ram.freed) == 64 and not ram.held and not any(ram.alive)
+
+
 def test_a_stopped_load_ends_the_step(pc, monkeypatch):
     from core.inference import host_pinning
 
@@ -195,7 +292,7 @@ def test_every_load_asks_before_it_reads_weights():
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "Windows")
-def test_on_windows(tmp_path):
+def test_on_windows(tmp_path, monkeypatch):
     before = W.free_pages_mib()
     assert before is not None and before >= 0
     available, commit = W._memory_status_mib()
@@ -205,6 +302,7 @@ def test_on_windows(tmp_path):
     path.write_bytes(data)
     assert W.drop_from_file_cache(str(path)) and path.read_bytes() == data
     assert not W.drop_from_file_cache(str(tmp_path / "missing"))
+    monkeypatch.setattr(W, "_RESERVE_MIB", 0)
     assert W._take_and_give_back(512) == 512
     calls = []
     assert W._take_and_give_back(8192, lambda: calls.append(1) or True) < 8192 and len(calls) == 1
