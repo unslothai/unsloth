@@ -4043,11 +4043,16 @@ def _base_weight_dtype(proj):
 
 
 def _has_packed_base(*projs):
-    # GPTQ / AWQ bases hold packed qweight and no dense .weight, so PEFT's own forward runs instead of the fused kernels.
+    # GPTQ / AWQ bases hold packed qweight and no dense .weight, and a checkpoint saved in LLM.int8 holds its codes there,
+    # so PEFT's own forward runs instead of the fused kernels.
+    bases = [getattr(p, "base_layer", p) for p in projs]
     return any(
-        _base_weight_dtype(p) is None
-        and not getattr(type(getattr(p, "base_layer", p)), "_unsloth_mxfp4_packed_linear", False)
-        for p in projs
+        type(base).__name__ == "Linear8bitLt"
+        or (
+            _base_weight_dtype(p) is None
+            and not getattr(type(base), "_unsloth_mxfp4_packed_linear", False)
+        )
+        for p, base in zip(projs, bases)
     )
 
 

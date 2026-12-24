@@ -18,7 +18,7 @@ import threading
 
 import torch
 
-__all__ = ["nf4_rows", "supported", "MAX_ROWS"]
+__all__ = ["applies", "nf4_linear", "nf4_rows", "supported", "MAX_ROWS"]
 
 SOURCE = r"""
 // out[M, N] = X[M, K] @ dequant(W).T (+ bias), one pass over the packed NF4 weight, on the matrix instructions of
@@ -482,3 +482,68 @@ def nf4_rows(
         )
     STATS["calls"] += 1
     return out
+
+
+def applies(X, quant_state):
+    """Whether nf4_linear takes X @ this weight, from sizes and types only."""
+    if (
+        _FAILED
+        or X.dtype not in (torch.bfloat16, torch.float16)
+        or not supported(X.device)
+        or type(quant_state) is list
+        or quant_state.quant_type != "nf4"
+        or quant_state.blocksize != 64
+        or len(quant_state.shape) != 2
+        or quant_state.absmax.device != X.device
+    ):
+        return False
+    K = int(quant_state.shape[1])
+    if quant_state.nested and quant_state.state2.blocksize != 256:
+        return False
+    return K % 64 == 0 and X.shape[-1] == K and 0 < X.numel() // K <= most_rows(X.device.index)
+
+
+def nf4_linear(
+    X,
+    W,
+    quant_state,
+    bias = None,
+):
+    """X [M, K] @ dequant(W).T from bitsandbytes' QuantState, or None: the caller dequantizes instead."""
+    nested = quant_state.nested
+    state2 = quant_state.state2 if nested else None
+    offset = quant_state.offset if nested else None
+    levels = quant_state.code
+    if levels is None or (nested and not isinstance(offset, torch.Tensor)):
+        return None
+    tensors = [
+        quant_state.absmax,
+        levels,
+        *((state2.code, state2.absmax, offset) if nested else ()),
+    ]
+    if any(t.device != X.device for t in tensors):
+        return None
+    try:
+        return nf4_rows(
+            X.contiguous(),
+            W,
+            quant_state.absmax,
+            state2.code if nested else None,
+            state2.absmax if nested else None,
+            offset,
+            levels,
+            int(quant_state.shape[0]),
+            bias,
+        )
+    except torch.OutOfMemoryError:
+        raise
+    except Exception as error:
+        _FAILED.append(error)
+        print(
+            f"Unsloth: the one pass 4-bit kernel for Radeon is off ({type(error).__name__}: {str(error)[:300]}); "
+            "4-bit layers decode the whole weight instead, which is slower for small batches."
+        )
+        return None
+
+
+_FAILED = []

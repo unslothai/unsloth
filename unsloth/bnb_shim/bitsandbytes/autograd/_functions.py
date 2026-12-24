@@ -157,9 +157,47 @@ def _unsloth_kernels():
     return _KERNELS[0]
 
 
+def _hip_kernels():
+    if not _HIP_KERNELS:
+        module = None
+        if torch.version.hip is not None and not F._Q.light():
+            try:
+                from unsloth.kernels import nf4_rows_hip as module
+            except Exception:
+                module = None
+        _HIP_KERNELS.append(module)
+    return _HIP_KERNELS[0]
+
+
+_HIP_KERNELS = []
+
+
+def _radeon_rows(A, B, quant_state, bias):
+    """Inference with 1 to 512 rows on a Radeon, in one pass over the packed weight; None where that does not apply."""
+    if torch.compiler.is_compiling() or not A.is_cuda or B.device != A.device:
+        return None
+    H = _hip_kernels()
+    if H is None or not H.applies(A, quant_state):
+        return None
+    U = _unsloth_kernels()
+    if U is None or U._shim_autocast_mismatch(A) or U._shim_rows_declined(A, B):
+        return None
+    N, K = (int(x) for x in quant_state.shape)
+    if B.numel() * B.element_size() * 2 != N * K or not (
+        B.is_contiguous() or B.t().is_contiguous()
+    ):
+        return None
+    result = H.nf4_linear(
+        A.reshape(-1, K), B, quant_state, None if bias is None else bias.to(A.dtype)
+    )
+    return None if result is None else result.reshape(*A.shape[:-1], N)
+
+
 def _decode_rows(A, B, quant_state, bias):
     """Inference with up to 16 rows on Unsloth's NF4 GEMV / small batch kernels, where bitsandbytes runs its
     gemv_4bit (1 row) or fused gemm_4bit; None = dequantize the whole weight."""
+    if torch.version.hip is not None:
+        return _radeon_rows(A, B, quant_state, bias)
     if (
         not A.is_cuda
         or A.dtype not in (torch.float16, torch.bfloat16)
