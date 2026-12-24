@@ -113,6 +113,13 @@ class TestEvaluate:
             hooks.evaluate("write_file", {"files": [{"path": "/x/SECRETS.env"}]}).action == "deny"
         )
 
+    def test_a_deeply_nested_argument_is_matched(self, rules, owner):
+        value = "protected@example.com"
+        for _ in range(3000):
+            value = {"to": [value]}
+        rules([{"tool": "mcp__mail__*", "pattern": "protected@", "action": "deny"}])
+        assert hooks.evaluate("mcp__mail__send", {"args": value}).action == "deny"
+
     def test_a_boolean_argument_is_matched(self, rules, owner):
         rules([{"tool": "terminal", "field": "use_host_gh_config", "pattern": "^true$"}])
         assert hooks.evaluate("terminal", {"use_host_gh_config": True}).action == "ask"
@@ -176,6 +183,8 @@ class TestEvaluate:
             ("git status <(rm x)", False),
             ("git status > ~/.bashrc", False),
             ("git status;(rm x)", False),
+            ("git status $HOME/src", True),
+            (r"git status ${p:=$'\x24\x28touch x\x29'} ${p@P}", False),
         ],
     )
     def test_allow_covers_every_command_in_the_line(self, rules, owner, command, allowed):

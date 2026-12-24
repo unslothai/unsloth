@@ -39,7 +39,8 @@ _RANK = {"allow": 0, "ask": 1, "deny": 2}
 _INERT_REDIRECT = re.compile(r"\s(?:[0-9]?>&[0-9]|[0-9&]?>{1,2}\s*/dev/null)(?=[\s;&|]|$)")
 _COMMAND_SEPARATOR = re.compile(r"[;&|\r\n]+")
 # Substitutions, subshells and file redirects run or write more than the words an allow pattern reads.
-_COMMAND_NESTING = re.compile(r"[`<>]|\$\(|(?:^|[\s;&|])[({]")
+# Any `$` that is not a plain $NAME counts: `${p@P}` runs a substitution built from escapes.
+_COMMAND_NESTING = re.compile(r"[`<>]|\$[^\w\s]|(?:^|[\s;&|])[({]")
 
 DENIED_MESSAGE = 'This tool call was blocked by the tool rule "{name}", so nothing ran.'
 UNANSWERABLE_MESSAGE = (
@@ -257,22 +258,22 @@ def _active_rules() -> Optional[tuple[_Rule, ...]]:
         return _cache
 
 
-def _strings(value: Any, depth: int = 0) -> Iterator[str]:
-    if depth > 12:
-        return
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, bool):
-        # As JSON writes it, for a pattern such as ^true$.
-        yield "true" if value else "false"
-    elif isinstance(value, (int, float)):
-        yield str(value)
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from _strings(item, depth + 1)
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            yield from _strings(item, depth + 1)
+def _strings(value: Any) -> Iterator[str]:
+    # A stack, not recursion: every level is matched, however deep the call nests it.
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, bool):
+            # As JSON writes it, for a pattern such as ^true$.
+            yield "true" if item else "false"
+        elif isinstance(item, (int, float)):
+            yield str(item)
+        elif isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
 
 
 def _tool_matches(rule: _Rule, name: str) -> bool:
