@@ -1778,8 +1778,14 @@ def h3_gguf_host_fit(
         from . import video_minimax_h3 as h3
         from .diffusion_engine_router import _install_accelerator_for
         from .gpu_residency import _cached_pick
-        from .sd_cpp_args import forces_cpu_backend, gpu_offload_maps_weights, offload_flags
+        from .sd_cpp_args import (
+            forces_cpu_backend,
+            gpu_offload_maps_weights,
+            metal_maps_weights,
+            offload_flags,
+        )
         from .sd_cpp_backend import (
+            _pin_moved,
             h3_gpu_build_expected,
             h3_install_accelerator,
             preferred_accelerator,
@@ -1844,15 +1850,23 @@ def h3_gguf_host_fit(
 
         offload = offload_flags("model" if mode == "low_vram" else "group", vae_on_cpu = False)
 
+        if target.backend == "mps":
+            kept = None if binary and _pin_moved(binary, accelerator) else binary
+            mappable = metal_maps_weights(kept, to_install = True)
+        else:
+            mappable = target.backend == "cuda" and gpu_offload_maps_weights(
+                binary, offload, to_install = True
+            )
+        amd = target.backend not in ("cuda", "mps")
+
         def judge(te_bytes: int, ram_bytes: int) -> Any:
             fit = h3.h3_native_memory_fit(
                 offload,
-                # AMD and Metal: only the RAM + swap total is judged. What a build pins there is known once installed.
-                accelerator = "cuda" if target.backend == "cuda" else "vulkan",
-                pinned_free_bytes = None if target.backend == "cuda" else 1 << 62,
-                pageable_offload = target.backend != "cuda",
-                mappable = target.backend == "cuda"
-                and gpu_offload_maps_weights(binary, offload, to_install = True),
+                # AMD: RAM + swap only; what a build pins is known once installed.
+                accelerator = {"cuda": "cuda", "mps": "metal"}.get(target.backend, "vulkan"),
+                pinned_free_bytes = 1 << 62 if amd else None,
+                pageable_offload = amd,
+                mappable = mappable,
                 memory_mode = mode,
                 dit_bytes = dit,
                 te_bytes = te_bytes,
@@ -3576,6 +3590,13 @@ def _h3_budgeted_launch_flags(
     if not explicit_vram_budget_enabled():
         return _h3_spare_user_reserve(runtime, out, read_free = True)
     probe = getattr(runtime, "vram_free_probe", None)
+    if getattr(getattr(runtime, "fit_inputs", None), "accelerator", None) == "metal":
+        # "-1" is Metal's working set, not free RAM: an offloaded render would copy layers until the Mac swaps.
+        probe = (
+            functools.partial(_h3_metal_unified_free_bytes, offloaded = True)
+            if "--offload-to-cpu" in out
+            else None
+        )
     try:
         free = probe() if probe is not None else None
     except Exception:  # noqa: BLE001 -- an unreadable card keeps sd.cpp's own reading
@@ -3882,6 +3903,8 @@ def _h3_one_shot_with_vram_retry(
                 "encoder on the CPU: %s",
                 str(exc)[:300],
             )
+            # Refuses when RAM cannot hold the encoder, now loaded instead of mapped.
+            _h3_launch_flags(runtime, list(render_flags), None)
             return _h3_one_shot_with_vram_retry(runtime, run, render_flags, cancel)
         if _h3_sage_refused(runtime, launch, str(exc)):
             return _h3_one_shot_with_vram_retry(runtime, run, render_flags, cancel)
@@ -4859,15 +4882,16 @@ def _h3_card_free_bytes(
 H3_NATIVE_METAL_RESIDENT_ENV = "UNSLOTH_H3_NATIVE_METAL_RESIDENT"
 
 
-def _h3_metal_unified_free_bytes(credit_bytes: int = 0) -> Optional[int]:
-    """What a resident sd.cpp render can hold on an Apple Silicon Mac running Metal: the host RAM available now (the
-    one unified pool, less sd.cpp's own host overhead), capped at Metal's recommended working set for one process.
-    None off Metal (paravirtual GPU, Intel Mac, another OS), with the kill switch, or when either reading fails."""
+def _h3_metal_unified_free_bytes(
+    credit_bytes: int = 0, *, offloaded: bool = False
+) -> Optional[int]:
+    """What a resident Metal render can hold: free unified RAM less sd.cpp's overhead, capped at Metal's working set;
+    None off Metal, when a reading fails, or with the kill switch unless ``offloaded``."""
     import sys
 
     if sys.platform != "darwin":
         return None
-    if os.environ.get(H3_NATIVE_METAL_RESIDENT_ENV, "").strip().lower() in (
+    if not offloaded and os.environ.get(H3_NATIVE_METAL_RESIDENT_ENV, "").strip().lower() in (
         "0",
         "false",
         "no",
@@ -11048,7 +11072,7 @@ class VideoBackend:
                 except OSError:
                     return 0
 
-            fit_accelerator = native_class
+            fit_accelerator = "metal" if native_device == "mps" else native_class
             check_gtt = fit_accelerator == "vulkan" and vulkan_device_is_amd(
                 native_listed_description
             )
@@ -11069,7 +11093,9 @@ class VideoBackend:
                 uma = check_gtt
                 and sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False) is True,
                 pageable_offload = check_gtt and vulkan_pageable_offload(binary),
-                mappable = fit_accelerator == "cuda"
+                mappable = sd_cpp_args_mod.metal_maps_weights(binary)
+                if fit_accelerator == "metal"
+                else fit_accelerator == "cuda"
                 and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
                 split = h3_split,
             )
@@ -12831,8 +12857,14 @@ class VideoBackend:
                 )
                 if fit and fit.refusal:
                     plan["incompatible_reason"] = fit.refusal
-                elif fit:
-                    plan["memory_notice"] = fit.notice
+                else:
+                    from .video_minimax_h3 import h3_mac_speed_notice
+                    notices = [
+                        fit.notice if fit else None,
+                        h3_mac_speed_notice() if plan["entries"] else None,
+                    ]
+                    if any(notices):
+                        plan["memory_notice"] = " ".join(n for n in notices if n)
             return plan
         base = repo_id if kind == "pipeline" else resolve_video_base_repo(fam, base_repo, repo_id)
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)
