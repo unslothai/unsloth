@@ -342,27 +342,36 @@ def test_a_layer_called_twice_keeps_both_gradients():
     )
 
 
-@pytest.mark.parametrize("config", [{}, {"lora_dropout": 0.25}, {"lora_bias": True}])
-def test_compiled(config):
-    _, layer = _model(size = 0.05, **config)
+@pytest.mark.parametrize("backend", ["aot_eager", "inductor"])
+@pytest.mark.parametrize("base_bias", [False, True])
+@pytest.mark.parametrize(
+    "config",
+    [{}, {"lora_dropout": 0.25}, {"lora_bias": True}, {"lora_dropout": 0.25, "lora_bias": True}],
+)
+def test_compiled(config, base_bias, backend):
+    _, layer = _model(size = 0.05, bias = base_bias, **config)
     layer.train()
     eager = _run(layer, _x())
-    compiled = _run_compiled(layer)
+    compiled = _run_compiled(layer, backend)
     # Before torch 2.11 the compiled layer runs PEFT's order, as without the mark.
-    assert torch.allclose(compiled[0], eager[0], rtol = 0.05, atol = 0.05)
-    if config.get("lora_dropout"):
-        return  # a compiled dropout draws another mask on the CPU
-    assert float((compiled[1] - eager[1]).norm() / eager[1].norm()) < 0.02
+    # A compiled dropout may draw another mask: the LoRA weights' gradients then differ by it, but never vanish.
+    dropout = "lora_dropout" in config
+    assert torch.allclose(compiled[0], eager[0], rtol = 0.05, atol = 0.15 if dropout else 0.05)
+    assert float((compiled[1] - eager[1]).norm() / eager[1].norm()) < (0.1 if dropout else 0.02)
+    assert compiled[2].keys() == eager[2].keys() and len(eager[2]) == 2 + ("lora_bias" in config)
     for name, grad in eager[2].items():
-        assert float((compiled[2][name] - grad).norm() / grad.norm()) < 0.02
+        assert float((compiled[2][name] - grad).norm() / grad.norm()) < (
+            0.9 if dropout else 0.02
+        ), name
 
 
-def _run_compiled(layer):
+def _run_compiled(layer, backend):
     for p in layer.parameters():
         p.grad = None
     x = _x().requires_grad_(True)
     torch.manual_seed(3)
-    y = torch.compile(layer, backend = "aot_eager")(x)
+    torch._dynamo.reset()
+    y = torch.compile(layer, backend = backend)(x)
     y.backward(torch.randn(y.shape, generator = torch.Generator().manual_seed(2)).to(y.dtype))
     grads = {n: p.grad for n, p in layer.named_parameters() if p.grad is not None}
     return y.detach(), x.grad, grads

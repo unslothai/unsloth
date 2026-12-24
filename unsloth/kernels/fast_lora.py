@@ -385,8 +385,14 @@ def _lora_first_ext(X, XA, W, W_quant, A, B, S, bias):
     if W_quant is not None:
         W = _dq.dequantize(W, W_quant, use_global_buffer = False, dtype = dtype, rows = XA.shape[0])
     X2d = X.reshape(-1, X.shape[-1])
-    # Traced: functional, as in matmul_lora. It follows an autocast, the in-place one keeps X's dtype.
-    out = torch.addmm(out, X2d, W.t()).to(dtype) if _is_compiling() else out.addmm_(X2d, W.t())
+    if _is_compiling():
+        # Functional, as in matmul_lora, and it follows an autocast. Never a no-op .to() on the output: torch 2.11
+        # then traces a backward that returns zeros for every gradient.
+        out = torch.addmm(out, X2d, W.t())
+        if out.dtype is not dtype:
+            out = out.to(dtype)
+    else:
+        out = out.addmm_(X2d, W.t())
     return out if X.dim() == 2 else out.view(*X.shape[:-1], out.shape[-1])
 
 
