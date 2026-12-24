@@ -4785,10 +4785,18 @@ _nvidia_gpu_count() {
     printf '%s' "$_ngc"
 }
 
+# /proc lists the host's NVIDIA cards even in a container given only the AMD devices.
+_nvidia_device_reachable() {
+    [ -e /dev/nvidiactl ] && return 0
+    [ -n "${_nvsmi:-}" ] && _run_bounded "$_nvsmi" -L 2>/dev/null \
+        | awk '/^GPU[[:space:]]+[0-9]+:/ { f = 1 } END { exit !f }' && return 0
+    _nvidia_library_inventory >/dev/null 2>&1
+}
+
 # NVIDIA card usable and the leading CUDA_VISIBLE_DEVICES token names one: an in-range ordinal,
 # or a GPU-/MIG- UUID prefix exactly one nvidia-smi device matches. Anything else stays HIP's.
 _nvidia_gpu_visible() {
-    _has_usable_nvidia_gpu || return 1
+    _has_usable_nvidia_gpu && _nvidia_device_reachable || return 1
     [ -n "${CUDA_VISIBLE_DEVICES+x}" ] || return 0
     _ngv_first=$(printf '%s' "${CUDA_VISIBLE_DEVICES%%,*}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
     case "$_ngv_first" in

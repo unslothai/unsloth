@@ -177,6 +177,7 @@ def _wheel_route_defs(*, arch_family: bool = True, rocminfo: str = _rocminfo_stu
         _shell_function("_amd_visible_masks_select_no_gpu"),
         _shell_function("_amd_generic_tag_carries_gfx"),
         _shell_function("_amd_mask_survivors"),
+        "_nvidia_device_reachable() { return ${_NV_UNREACHABLE:-0}; }",
         _shell_function("_nvidia_gpu_visible"),
         _shell_function("_amd_runtime_gfx_target"),
         _shell_function("_amd_gfx_is_shadowing_integrated"),
@@ -773,6 +774,7 @@ def _mixed_host(stack, monkeypatch, **over):
         pin_url = None,
         masks = {},
         nvidia_count = 1,
+        nvidia_reachable = True,
     )
     o.update(over)
     if o["display"] is None:
@@ -809,6 +811,7 @@ def _mixed_host(stack, monkeypatch, **over):
     monkeypatch.setattr(stack, "_TORCH_BACKEND", o["backend"])
     monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", lambda: o["nvidia"])
     monkeypatch.setattr(stack, "_nvidia_gpu_count", lambda: o["nvidia_count"])
+    monkeypatch.setattr(stack, "_nvidia_device_reachable", lambda: o["nvidia_reachable"])
     monkeypatch.setattr(stack, "_has_rocm_gpu", lambda: o["rocm_gpu"])
     monkeypatch.setattr(stack, "_kfd_gfx_targets", lambda *a, **k: list(o["kfd"]))
     monkeypatch.setattr(stack, "_is_wsl", lambda: o["wsl"])
@@ -2625,6 +2628,46 @@ def test_a_rerun_keeps_rocm_torch_already_installed_for_the_igpu(stack, previous
     assert _forced_target(env, _igpu_host(["gfx1036"])) == target
 
 
+def test_an_update_repairs_a_rocm_torch_that_cannot_import(stack, monkeypatch):
+    _mixed_host(stack, monkeypatch, archs = ["gfx1036"])
+    monkeypatch.setattr(stack, "_probe_torch_runtime", lambda: (True, False, None, "", ""))
+    monkeypatch.setattr(stack, "_installed_torch_version_label", lambda: "2.11.0+rocm7.1")
+    monkeypatch.setattr(stack, "_torch_hip_version_on_disk", lambda: "")
+    assert stack._forced_rocm_route_is_viable() is True
+
+
+def test_an_nvidia_card_with_no_device_node_does_not_refuse_the_igpu(stack, monkeypatch):
+    """A container given only the AMD devices still reads the host's /proc/driver/nvidia/gpus."""
+    _mixed_host(stack, monkeypatch, archs = ["gfx1036"], nvidia_reachable = False)
+    assert stack._forced_rocm_route_is_viable() is True
+    env = "export UNSLOTH_FORCE_ROCM_TORCH=1; _NV_UNREACHABLE=1;"
+    assert _forced_target(env, _igpu_host(["gfx1036"])) == "gfx1036"
+
+
+@pytest.mark.parametrize(
+    "node, listing, reachable", [(True, "", True), (False, "", False), (False, "GPU 0: x", True)]
+)
+def test_nvidia_reachability_needs_a_node_or_an_answering_driver(
+    stack, monkeypatch, node, listing, reachable
+):
+    monkeypatch.setattr(stack.os.path, "exists", lambda p: node)
+    monkeypatch.setattr(stack, "_nvidia_smi_listing", lambda: listing)
+    monkeypatch.setattr(stack, "_nvidia_library_inventory", lambda: None)
+    assert stack._nvidia_device_reachable() is reachable
+    script = "\n".join(
+        [
+            "_nvsmi=nvidia-smi",
+            f"_run_bounded() {{ echo '{listing}'; }}",
+            "_nvidia_library_inventory() { return 1; }",
+            _shell_function("_nvidia_device_reachable").replace(
+                "/dev/nvidiactl", "/dev/null" if node else "/nonexistent"
+            ),
+            "_nvidia_device_reachable && echo yes || echo no",
+        ]
+    )
+    assert _bash(script) == ("yes" if reachable else "no")
+
+
 def test_the_python_route_lets_the_igpu_through_when_the_mask_hides_nvidia(stack, monkeypatch):
     _mixed_host(
         stack, monkeypatch, archs = ["gfx1201", "gfx1036"], masks = {"CUDA_VISIBLE_DEVICES": "1"}
@@ -2653,6 +2696,7 @@ def test_the_shell_count_falls_back_to_the_driver_libraries(stack, cvd, visible)
             "_nvsmi=''",
             "_has_usable_nvidia_gpu() { return 0; }",
             "_nvidia_library_inventory() { echo '13.0 8.9'; }",
+            "_nvidia_device_reachable() { return 0; }",
             "_run_bounded() { return 1; }",
             "ls() { :; }",
             _shell_function("_nvidia_gpu_count"),
@@ -2704,6 +2748,7 @@ def test_a_cuda_mask_uuid_must_name_a_listed_nvidia_card(stack, monkeypatch, cvd
             "_nvsmi=nvidia-smi",
             "_has_usable_nvidia_gpu() { return 0; }",
             f"_run_bounded() {{ printf '%s' '{_SMI_L}'; }}",
+            "_nvidia_device_reachable() { return 0; }",
             _shell_function("_nvidia_gpu_count"),
             _shell_function("_nvidia_gpu_visible"),
             f"export CUDA_VISIBLE_DEVICES={cvd}",

@@ -3025,7 +3025,10 @@ _FORCE_IGPU_NOTED = False
 
 def _installed_torch_is_rocm() -> bool:
     _ran, _importable, _version, _hip, _ = _probe_torch_runtime()
-    return _ran and _importable and (bool(_hip) or "rocm" in (_version or "").lower())
+    if not (_ran and _importable):
+        # A ROCm torch that cannot import still needs the ROCm repair.
+        _version, _hip = _installed_torch_version_label(), _torch_hip_version_on_disk()
+    return bool(_hip) or "rocm" in (_version or "").lower()
 
 
 def _forced_rocm_route_is_viable() -> bool:
@@ -3249,10 +3252,18 @@ def _nvidia_gpu_count() -> "int | None":
     return None
 
 
+def _nvidia_device_reachable() -> bool:
+    """/proc lists the host's NVIDIA cards even in a container given only the AMD devices."""
+    if os.path.exists("/dev/nvidiactl") or _nvidia_smi_listing():
+        return True
+    _inv = _nvidia_library_inventory()
+    return _inv is not None and bool(_inv.devices)
+
+
 def _nvidia_gpu_visible() -> bool:
     """NVIDIA card usable and the leading CUDA_VISIBLE_DEVICES token names one: an in-range
     ordinal, or a GPU-/MIG- UUID prefix one listed NVIDIA device matches. Anything else stays HIP's."""
-    if not _has_usable_nvidia_gpu():
+    if not _has_usable_nvidia_gpu() or not _nvidia_device_reachable():
         return False
     if "CUDA_VISIBLE_DEVICES" not in os.environ:
         return True
