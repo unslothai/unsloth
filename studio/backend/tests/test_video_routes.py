@@ -2207,6 +2207,22 @@ def test_load_refuses_a_lora_of_another_family(client, monkeypatch, tmp_path):
 
 
 def test_load_refuses_loras_on_a_gguf_pick(client, monkeypatch, tmp_path):
+    _lora_catalog(monkeypatch, tmp_path, my_wan = "wan2.2-ti2v-5b")
+    backend = _real_family_validation(monkeypatch, "wan2.2-ti2v-5b")
+    resp = client.post(
+        "/api/inference/video/load",
+        json = {
+            "model_path": "unsloth/Wan2.2-TI2V-5B-GGUF",
+            "gguf_filename": "Wan2.2-TI2V-5B-Q4_K_M.gguf",
+            "loras": [{"id": "my_wan", "weight": 1}],
+        },
+    )
+    assert resp.status_code == 400
+    assert "GGUF" in resp.json()["detail"]
+    assert backend.last_load_kwargs == {}
+
+
+def test_load_forwards_loras_on_an_ltx_gguf_pick(client, monkeypatch, tmp_path):
     _lora_catalog(monkeypatch, tmp_path, my_ltx = "ltx-2")
     backend = _real_family_validation(monkeypatch, "ltx-2")
     resp = client.post(
@@ -2217,9 +2233,8 @@ def test_load_refuses_loras_on_a_gguf_pick(client, monkeypatch, tmp_path):
             "loras": [{"id": "my_ltx", "weight": 1}],
         },
     )
-    assert resp.status_code == 400
-    assert "GGUF" in resp.json()["detail"]
-    assert backend.last_load_kwargs == {}
+    assert resp.status_code == 200, resp.text
+    assert [(s.id, s.weight) for s in backend.last_load_kwargs["loras"]] == [("my_ltx", 1.0)]
 
 
 @pytest.mark.parametrize("lora_id", ["someone/wan-lora", "my_untagged"])
