@@ -6074,7 +6074,7 @@ def _windows_rocm_device_packs_need_dependency_pass() -> bool:
 _FUSED_SDPA_PROBE_MARKER = "UNSLOTH_FUSED_SDPA="
 
 
-def _rocm_fused_sdpa_works() -> "bool | None":
+def _rocm_fused_sdpa_works(gfx_arch: "str | None" = None) -> "bool | None":
     """Flash and efficient SDPA forward+backward on the GPU: output and q/k/v gradients checked
     against fp32 math. None when no answer (no GPU, timeout): only a run that reached the GPU and
     failed counts as False."""
@@ -6085,6 +6085,11 @@ def _rocm_fused_sdpa_works() -> "bool | None":
         from torch.nn.attention import SDPBackend, sdpa_kernel
         if not torch.cuda.is_available():
             sys.exit(0)
+        # Only this arch's kernels are installed, and an integrated GPU can be device 0.
+        for i in range(torch.cuda.device_count()):
+            if torch.cuda.get_device_properties(i).gcnArchName.split(':')[0] == sys.argv[1]:
+                torch.cuda.set_device(i)
+                break
         print('__MARKER__start', flush=True)
         g = torch.Generator(device='cuda').manual_seed(0)
         base = [torch.randn(1, 4, 256, 64, device='cuda', generator=g) for _ in range(3)]
@@ -6118,7 +6123,7 @@ def _rocm_fused_sdpa_works() -> "bool | None":
     ).replace("__MARKER__", _FUSED_SDPA_PROBE_MARKER)
     try:
         out = subprocess.run(
-            [sys.executable, "-c", code],
+            [sys.executable, "-c", code, _bare_gfx(gfx_arch)],
             stdout = subprocess.PIPE,
             stderr = subprocess.DEVNULL,
             text = True,
@@ -6144,7 +6149,7 @@ def _rocm_windows_opt_in_fused_sdpa_gate(gfx_arch: "str | None") -> bool:
     goes back. False only when the failing trio is still installed (the restore failed)."""
     if _installed_torch_local_tag() not in {s.tag for s in _ROCM_WINDOWS_OPT_IN_TORCH_SETS}:
         return True
-    works = _rocm_fused_sdpa_works()
+    works = _rocm_fused_sdpa_works(gfx_arch)
     if works:
         _safe_print(_dim("   fused attention runs on the GPU with the opted-in torch"))
         return True

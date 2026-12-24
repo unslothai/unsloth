@@ -172,13 +172,13 @@ class TestFusedAttentionGate:
         restore_ok = True,
     ):
         calls = []
-        host.mp.setattr(stack_mod, "_rocm_fused_sdpa_works", lambda: works)
+        host.mp.setattr(stack_mod, "_rocm_fused_sdpa_works", lambda gfx: works)
         host.mp.setattr(stack_mod, "pip_install_try", lambda *a, **k: calls.append(a) or restore_ok)
         return stack_mod._rocm_windows_opt_in_fused_sdpa_gate("gfx1201"), calls
 
     def test_the_default_trio_is_never_probed(self, host):
         host.tag = "rocm7.14.0"
-        host.mp.setattr(stack_mod, "_rocm_fused_sdpa_works", lambda: pytest.fail("probed"))
+        host.mp.setattr(stack_mod, "_rocm_fused_sdpa_works", lambda gfx: pytest.fail("probed"))
         assert stack_mod._rocm_windows_opt_in_fused_sdpa_gate("gfx1201")
 
     def test_working_fused_attention_keeps_the_opt_in(self, host, capsys):
@@ -268,6 +268,45 @@ class TestFusedAttentionProbe:
         assert "t.detach().clone().to(dtype).requires_grad_()" in seen["code"]
         # A backend with no kernel for the arch is not a broken one.
         assert "'No available kernel' not in str(e)" in seen["code"]
+
+    @pytest.mark.parametrize(
+        "gfx, selected", [("gfx1201", [1]), ("gfx1036", [0]), ("gfx1100", []), (None, [])]
+    )
+    def test_the_probe_runs_on_the_gpu_the_kernels_are_for(self, monkeypatch, gfx, selected):
+        """A Ryzen integrated GPU can be device 0, with no kernels installed for it."""
+        seen = {}
+
+        def capture(cmd, **k):
+            seen["code"], seen["argv"] = cmd[2], ["-c", *cmd[3:]]
+            return SimpleNamespace(stdout = "")
+
+        monkeypatch.setattr(stack_mod.subprocess, "run", capture)
+        stack_mod._rocm_fused_sdpa_works(gfx)
+
+        def stop(**k):
+            raise SystemExit
+
+        archs, chosen = ["gfx1036", "gfx1201:xnack-"], []
+        cuda = SimpleNamespace(
+            is_available = lambda: True,
+            device_count = lambda: len(archs),
+            get_device_properties = lambda i: SimpleNamespace(gcnArchName = archs[i]),
+            set_device = chosen.append,
+        )
+        torch = SimpleNamespace(cuda = cuda, Generator = stop)
+        functional = SimpleNamespace()
+        torch.nn = SimpleNamespace(functional = functional)
+        for name, module in (
+            ("torch", torch),
+            ("torch.nn", torch.nn),
+            ("torch.nn.functional", functional),
+            ("torch.nn.attention", SimpleNamespace(SDPBackend = None, sdpa_kernel = None)),
+        ):
+            monkeypatch.setitem(sys.modules, name, module)
+        monkeypatch.setattr(sys, "argv", seen["argv"])
+        with pytest.raises(SystemExit):
+            exec(compile(seen["code"], "<probe>", "exec"), {})
+        assert chosen == selected
 
     def test_a_timeout_is_no_answer(self, monkeypatch):
         def boom(*a, **k):
