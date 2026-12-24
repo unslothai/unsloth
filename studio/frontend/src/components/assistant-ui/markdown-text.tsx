@@ -1628,7 +1628,7 @@ function MarkdownTextRenderer({
   const highlightCode = useContext(CodeHighlightModeContext) === "all";
   const threadId = remoteId ?? activeThreadId ?? undefined;
   // Streamdown's memo comparator ignores rehypePlugins.
-  const sandboxScopeKey = JSON.stringify([threadId, projectId, ...(citations ? [citations.numbers] : [])]);
+  const sandboxScopeKey = JSON.stringify([threadId, projectId]) + (citations?.numbers.join() ?? "");
   const rehypePlugins = useMemo(
     () =>
       // Streamdown caches processors by plugin name and serialized options.

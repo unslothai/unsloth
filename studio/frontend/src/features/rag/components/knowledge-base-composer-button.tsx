@@ -7,6 +7,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { FileSearchIcon } from "@/lib/hugeicons-derived";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { FileGlyph } from "@/lib/file-icon";
+import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
@@ -21,6 +22,8 @@ import { useIsAccountOwner } from "@/features/auth";
 import { useRagToolDisabled } from "@/features/chat/hooks/use-rag-tool-disabled";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { pickedKbIds, ragSourceFor } from "@/features/chat/utils/rag-source";
+import { cn } from "@/lib/utils";
 
 import {
   listKnowledgeBases,
@@ -29,6 +32,68 @@ import {
 import type { KnowledgeBase } from "../types/rag";
 import { EmbeddingModelMenuChip, EmbeddingModelMenuList } from "./embedding-model-menu-picker";
 import { KnowledgeBaseDialog } from "./knowledge-base-dialog";
+
+/** The name picks this knowledge base alone; the box adds it to the ones picked, or takes it out. */
+function KnowledgeBaseMenuRow({
+  name,
+  picked,
+  several,
+  onPick,
+  onToggle,
+}: {
+  name: string;
+  picked: boolean;
+  /** With one knowledge base there is nothing to combine. */
+  several: boolean;
+  onPick: () => void;
+  onToggle: () => void;
+}) {
+  const tick = (
+    <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" />
+  );
+  const item = (
+    <DropdownMenuItem
+      onSelect={onPick}
+      className={cn(
+        "relative",
+        several && "pr-9",
+        picked && "text-primary font-medium",
+      )}
+    >
+      <span className="truncate">{name}</span>
+      {picked && !several ? tick : null}
+    </DropdownMenuItem>
+  );
+  if (!several) return item;
+  return (
+    <div className="menu-row-with-action relative">
+      {item}
+      <DropdownMenuPrimitive.CheckboxItem
+        checked={picked}
+        data-row-action={true}
+        aria-label={`Also search ${name}`}
+        title={picked ? "Stop searching this one" : "Search this one too"}
+        onSelect={(event) => {
+          // Stay open: several are picked one after another.
+          event.preventDefault();
+          onToggle();
+        }}
+        className="group/pick absolute top-1/2 right-1.5 m-0! flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md outline-hidden"
+      >
+        <span
+          className={cn(
+            "flex size-4 items-center justify-center rounded-[6px] border border-input transition-colors group-data-[highlighted]/pick:border-primary",
+            picked && "border-primary bg-primary text-primary-foreground",
+          )}
+        >
+          {picked ? (
+            <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-3.5!" />
+          ) : null}
+        </span>
+      </DropdownMenuPrimitive.CheckboxItem>
+    </div>
+  );
+}
 
 // Dims but stays interactive (so retrieval can be turned off) while the model cannot run it.
 export function KnowledgeBaseComposerButton({
@@ -90,16 +155,14 @@ export function KnowledgeBaseComposerButton({
   // Gate on kbsLoaded, not kbs.length: deleting the last KB empties the list and would leave a
   // ghost kb_id selected.
   useEffect(() => {
-    if (
-      kbsLoaded &&
-      ragSource.type === "kb" &&
-      !kbs.some((kb) => kb.id === ragSource.kbId)
-    ) {
-      setRagSource({ type: "thread" });
-    }
+    if (!kbsLoaded) return;
+    const picked = pickedKbIds(ragSource);
+    const left = picked.filter((id) => kbs.some((kb) => kb.id === id));
+    if (left.length < picked.length) setRagSource(ragSourceFor(left));
   }, [kbs, kbsLoaded, ragSource, setRagSource]);
 
   if (!ragEnabled) return null;
+  const picked = pickedKbIds(ragSource);
 
   return (
     <>
@@ -198,28 +261,24 @@ export function KnowledgeBaseComposerButton({
               ) : null}
             </DropdownMenuItem>
             {kbs.length > 0 ? <DropdownMenuSeparator /> : null}
-            {kbs.map((kb) => {
-              const selected =
-                ragSource.type === "kb" && ragSource.kbId === kb.id;
-              return (
-                <DropdownMenuItem
-                  key={kb.id}
-                  onSelect={() => setRagSource({ type: "kb", kbId: kb.id })}
-                  className={
-                    selected ? "relative text-primary font-medium" : "relative"
-                  }
-                >
-                  <span className="truncate">{kb.name}</span>
-                  {selected ? (
-                    <HugeiconsIcon
-                      icon={Tick02Icon}
-                      strokeWidth={2}
-                      className="ml-auto"
-                    />
-                  ) : null}
-                </DropdownMenuItem>
-              );
-            })}
+            {kbs.map((kb) => (
+              <KnowledgeBaseMenuRow
+                key={kb.id}
+                name={kb.name}
+                picked={picked.includes(kb.id)}
+                several={kbs.length > 1}
+                onPick={() => setRagSource(ragSourceFor([kb.id]))}
+                onToggle={() =>
+                  setRagSource(
+                    ragSourceFor(
+                      picked.includes(kb.id)
+                        ? picked.filter((id) => id !== kb.id)
+                        : [...picked, kb.id],
+                    ),
+                  )
+                }
+              />
+            ))}
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onSelect={() => {

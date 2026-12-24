@@ -41,7 +41,8 @@ export function RagDocumentTrigger({
     canShowFile(filename, "application/octet-stream");
   if (browser) {
     return cloneElement(children as ReactElement<{ onClick?: () => void }>, {
-      onClick: () => openRagDocumentInBrowser(documentId, filename, page, quote),
+      onClick: () =>
+        openRagDocumentInBrowser(documentId, filename, page, quote),
     });
   }
   if (isViewableSource(filename)) {

@@ -23,6 +23,7 @@ export function ProjectSourceChip({
       progress={doc.progress}
       stage={doc.stage}
       error={doc.error}
+      unreadPages={doc.unreadPages}
       onRemove={onRemove}
       onRetry={onRetry}
       openTrigger={

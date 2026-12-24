@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import codecs
 import functools
+import itertools
 import logging
 import os
 import re
@@ -15,6 +16,7 @@ import secrets
 import struct
 import sys
 import threading
+import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -919,6 +921,280 @@ def _pdf_form_field_lines(page) -> list[str]:
     return list(fields.values())
 
 
+# Chrome draws a right-to-left line from left to right. MuPDF then puts the letters of each word in reading
+# order but not the words (reverse_bidi_line in its stext-device.c; pymupdf/PyMuPDF#5296, no flag for it).
+_RTL_WORD = re.compile(
+    "[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\U00010800-\U00010fff\U0001e800-\U0001efff]+"
+)
+_BRACKETS = str.maketrans("()[]{}<>«»‹›", ")(][}{><»«›‹")
+# These patterns run on a line whose right-to-left letters are all written as alef.
+_ALEF = "\u05d0"
+_LTR_LETTER = rf"[^\W\d_{_ALEF}]"
+# After Arabic letters a sign or a dash is not part of a number (UAX #9, rules W2 and W4).
+_HEBREW_NUMBER = r"[-+\u2212±#$€£₪]?\d+(?:[-+\u2212±.,:/°′\u00a0\u066b\u066c]\d+)*[%٪‰°′″]*"
+_ARABIC_NUMBER = r"\d+(?:[.,:/\u00a0\u066b\u066c]\d+)*"
+# "B ,A" as drawn is the list "A, B" and not one phrase.
+_IN_PHRASE = rf"(?:(?!\s[,;\u060c]\S)[^{_ALEF}])*"
+# What keeps its order in a right-to-left line: a left-to-right phrase, or a number.
+_HEBREW_PIECES, _ARABIC_PIECES = (
+    re.compile(
+        rf"(?={_IN_PHRASE}{_LTR_LETTER})(?:{number}|{_LTR_LETTER})"
+        rf"(?:{_IN_PHRASE}(?:{number}|{_LTR_LETTER}))?|{number}|.",
+        re.DOTALL,
+    )
+    for number in (_HEBREW_NUMBER, _ARABIC_NUMBER)
+)
+_CLOSING = re.compile(r"[^\w\s()\[\]{}]*[)\]}]")
+# Right-to-left words in a left-to-right line; "A, B" as drawn is a list in that order.
+_RTL_WORDS = re.compile(rf"{_ALEF}(?:(?:(?![,;]\s|{_LTR_LETTER}).)*{_ALEF})?", re.DOTALL)
+
+
+@dataclass(slots = True)
+class _Glyph:
+    """The text of one or more drawn glyphs and where they stand along their line."""
+
+    text: str
+    left: float
+    right: float
+    size: float
+    added: bool = False  # a space MuPDF put into a gap
+
+    @property
+    def thin(self) -> bool:
+        return self.right - self.left < 0.01 * self.size
+
+    @property
+    def middle(self) -> float:
+        return (self.left + self.right) / 2
+
+    @property
+    def bidi(self) -> str:
+        if "\ufc5e" <= self.text[0] <= "\ufc63" or "\ufe70" <= self.text[0] <= "\ufe7f":
+            return "NSM"  # vowel marks with a code of their own, listed as letters
+        return unicodedata.bidirectional(self.text[0])
+
+    @property
+    def rtl(self) -> bool:
+        return self.bidi in ("R", "AL")
+
+
+def _stands_after(left: _Glyph, right: _Glyph) -> bool:
+    return right.left > left.right - 0.1 * right.size
+
+
+def _rtl_glyphs(line: dict) -> list[_Glyph]:
+    """A line in MuPDF's order, with its right-to-left letters joined to words and correctly spelled."""
+    dx, dy = line["dir"]
+    chars = []
+    for span in line["spans"]:
+        for char in span["chars"]:
+            x0, y0, x1, y1 = char["bbox"]
+            left, right = sorted((x0 * dx + y0 * dy, x1 * dx + y1 * dy))
+            added = bool(char.get("synthetic"))
+            chars.append(_Glyph(char["c"], left, right, span["size"] or 1, added))
+
+    def at_edge(char: _Glyph, after: _Glyph) -> bool:
+        return abs(char.left - after.right) < 0.02 * char.size
+
+    # Chrome's /ActualText swaps the names of a vowel mark's glyph and its letter's glyph.
+    named = any(char.bidi == "NSM" and not char.thin for char in chars)
+    # The other characters of a ligature (lam-alef) have no width and stand at its right edge; MuPDF
+    # turned them around as well. Nastaliq fonts have letters without a width, which stand anywhere.
+    ligatures = named or all(
+        at_edge(char, after)
+        for char, after in zip(chars, chars[1:])
+        if char.rtl and char.thin and after.bidi != "NSM"
+    )
+
+    glyphs: list[_Glyph] = []
+    strays: list[tuple[_Glyph, int]] = []
+
+    def attach(rest: list[_Glyph]) -> None:
+        for char in rest:
+            mark = char.bidi == "NSM"
+            if glyphs and glyphs[-1].rtl and (mark or at_edge(char, glyphs[-1])):
+                glyphs[-1].text += char.text
+            elif mark:
+                strays.append((char, len(glyphs)))
+            else:
+                glyphs.append(char)
+
+    thin: list[_Glyph] = []
+    index = 0
+    while index < len(chars):
+        char = chars[index]
+        index += 1
+        mark = char.bidi == "NSM"
+        if char.thin and (mark or char.rtl):
+            thin.append(char)
+            continue
+        start = len(thin)
+        if mark or (char.rtl and ligatures):
+            while start and at_edge(thin[start - 1], char):
+                start -= 1
+        if mark:
+            near = [c for c in thin[-1:] + chars[index : index + 1] if c.rtl and c.thin]
+            letter = min(near, key = lambda c: abs(c.left - char.middle), default = None)
+            if letter and thin and letter is thin[-1]:
+                thin.pop()
+                start = min(start, len(thin))
+            elif letter:
+                index += 1
+            char.text = (letter.text if letter else "") + char.text
+        else:
+            # A mark at this edge is on the letter before, except in a ligature with swapped names.
+            while not named and start < len(thin) and thin[start].bidi == "NSM":
+                start += 1
+        attach(thin[:start])
+        char.text += "".join(c.text for c in reversed(thin[start:]))
+        thin = []
+        glyphs.append(char)
+    attach(thin)
+    # A mark drawn before the first letter of a word was not turned around with it.
+    for mark, place in strays:
+        word = list(itertools.takewhile(lambda g: g.rtl, glyphs[place:]))
+        if word:
+            min(word, key = lambda g: abs(g.middle - mark.left)).text += mark.text
+    # MuPDF turns Arabic-Indic numbers around like letters, but they are read from left to right.
+    for number in re.finditer(_ARABIC_NUMBER, "".join(g.text[0] for g in glyphs)):
+        if glyphs[number.start()].left > glyphs[number.end() - 1].left:
+            glyphs[slice(*number.span())] = glyphs[slice(*number.span())][::-1]
+    words: list[_Glyph] = []
+    for glyph in glyphs:
+        last = words[-1] if words else None
+        if (
+            last
+            and last.rtl
+            and glyph.rtl
+            and not _stands_after(last, glyph)
+            and last.left - glyph.right < 0.15 * glyph.size
+        ):
+            last.text += glyph.text
+            last.left, last.right = min(last.left, glyph.left), max(last.right, glyph.right)
+        else:
+            words.append(glyph)
+    return words
+
+
+def _split_at_gaps(glyphs: list[_Glyph]) -> list[list[_Glyph]]:
+    """Glyphs that stand side by side, from left to right. MuPDF joins table cells into one line."""
+    runs: list[list[_Glyph]] = []
+    last = None
+    for glyph in sorted((g for g in glyphs if not g.added), key = lambda g: g.left + g.right):
+        gap = 0
+        if last and not last.text.isspace() and not glyph.text.isspace():
+            gap = (glyph.left - last.right) / glyph.size
+        if not last or gap > 0.8:
+            runs.append([])
+        elif gap > 0.15:
+            runs[-1].append(_Glyph(" ", last.right, glyph.left, glyph.size, True))
+        runs[-1].append(glyph)
+        last = glyph
+    order = {id(g): n for n, g in enumerate(glyphs)}
+    return sorted(runs, key = lambda run: min(order.get(id(g), len(order)) for g in run))
+
+
+def _drawn_from_left(glyphs: list[_Glyph]) -> bool:
+    """True when a right-to-left word is listed after the one on its left."""
+    last = None
+    for glyph in glyphs:
+        if glyph.rtl:
+            if last and _stands_after(last, glyph):
+                return True
+            last = glyph
+        elif glyph.text[0].isalpha():
+            last = None
+    return False
+
+
+def _read_run(run: list[_Glyph], rtl_line: bool, mirror: bool) -> str:
+    """Glyphs that stand from left to right, in the order they are read."""
+    line = "".join(_ALEF if g.rtl else g.text[0] for g in run)
+    pattern = _ARABIC_PIECES if any(g.bidi == "AL" for g in run) else _HEBREW_PIECES
+    spans = [(0, len(run))] if rtl_line else [m.span() for m in _RTL_WORDS.finditer(line)]
+    text = []
+    done = 0
+    for start, end in spans:
+        text += [g.text for g in run[done:start]]
+        pieces = []
+        while start < end:
+            stop = pattern.match(line, start, end).end()
+            # A bracket opened in a left-to-right phrase is closed in it (UAX #9, rule N0).
+            unclosed = sum((c in "([{") - (c in ")]}") for c in line[start:stop])
+            while stop - start > 1 and unclosed > 0 and (close := _CLOSING.match(line, stop, end)):
+                stop = close.end()
+                unclosed -= 1
+            piece = "".join(g.text for g in run[start:stop])
+            pieces.append(piece.translate(_BRACKETS) if mirror and len(piece) == 1 else piece)
+            start = stop
+        text += reversed(pieces)
+        done = end
+    return "".join(text + [g.text for g in run[done:]])
+
+
+def _rtl_reading_order(page, text: str) -> str:
+    """The page's ``text`` with its right-to-left lines in the order they are read."""
+    import fitz
+
+    if not _RTL_WORD.search(text):
+        return text
+    rows = text.split("\n")
+    blocks = page.get_text("rawdict", flags = fitz.TEXTFLAGS_TEXT)["blocks"]
+    lines = [line for block in blocks for line in block.get("lines", [])]
+    if len(rows) != len(lines) + 1:
+        return text
+    edges = []
+    split = {}
+    drawn = False
+    for number, line in enumerate(lines):
+        dx, dy = line["dir"]
+        if _RTL_WORD.search(rows[number]) and max(abs(dx), abs(dy)) > 0.99:
+            glyphs = _rtl_glyphs(line)
+            rows[number] = "".join(g.text for g in glyphs)
+            split[number] = _split_at_gaps(glyphs)
+            drawn = drawn or _drawn_from_left(glyphs)
+            edges += [(run[0].left, run[-1].right) for run in split[number]]
+        else:
+            x0, y0, x1, y1 = line["bbox"]
+            edges.append(sorted((x0 * dx + y0 * dy, x1 * dx + y1 * dy)))
+    if not drawn:
+        return "\n".join(rows)
+
+    def more_rtl(chars: str) -> bool:
+        rtl = sum(unicodedata.bidirectional(c) in ("R", "AL") for c in chars)
+        return 2 * rtl > sum(c.isalpha() for c in chars)
+
+    rtl_page = more_rtl(text)
+
+    def is_rtl_line(run: list[_Glyph]) -> bool:
+        mostly_rtl = more_rtl("".join(g.text for g in run))
+        if mostly_rtl and rtl_page:
+            return True
+        # The lines of a paragraph share the edge they start from.
+        left, right = run[0].left, run[-1].right
+        lean = sum(abs(e[1] - right) < 1 for e in edges) - sum(abs(e[0] - left) < 1 for e in edges)
+        if lean:
+            return lean > 0
+        indent = left - min(e[0] for e in edges)
+        return (rtl_page or mostly_rtl) and indent > max(e[1] for e in edges) - right
+
+    split = {number: [(run, is_rtl_line(run)) for run in runs] for number, runs in split.items()}
+
+    def read(mirror: bool) -> dict[int, str]:
+        return {
+            number: "\n".join(_read_run(run, rtl_line, mirror) for run, rtl_line in runs)
+            for number, runs in split.items()
+        }
+
+    # Some files name a bracket as it looks, which is the other one of its pair in right-to-left text.
+    read_rows = read(mirror = False)
+    brackets = "\n".join(read_rows.values())
+    away, facing = r"[)\]}][^()\[\]{}]*[(\[{]", r"[(\[{][^()\[\]{}]*[)\]}]"
+    if len(re.findall(away, brackets)) > len(re.findall(facing, brackets)):
+        read_rows = read(mirror = True)
+    return "\n".join(read_rows.get(number, row) for number, row in enumerate(rows))
+
+
 @mupdf_serialized
 def _pdf(
     source: str | bytes,
@@ -950,11 +1226,18 @@ def _pdf(
             md = _pdf_markdown(doc, page_numbers)
         for i, page_number in enumerate(page_numbers):
             page = doc[page_number]
-            plain = page.get_text("text") or ""
+            drawn = plain = page.get_text("text") or ""
+            try:
+                plain = _rtl_reading_order(page, drawn)
+            except Exception:  # noqa: BLE001 - never let word order break ingestion
+                logger.warning("right-to-left text of a PDF page keeps its order", exc_info = True)
             candidate = md[i] if md else ""
             # Prefer Markdown; use PyMuPDF text if Markdown is empty, mangles RTL/Indic, or loses most text.
+            # pymupdf4llm sorts a line's spans from left to right, whatever order they are read in.
             if (
                 candidate
+                and plain == drawn
+                and _RTL_WORD.findall(candidate) == _RTL_WORD.findall(plain)
                 and not _markdown_corrupted(candidate)
                 and not _markdown_incomplete(candidate, plain)
             ):

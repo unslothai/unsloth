@@ -369,6 +369,11 @@ def set_document_unread_pages(
     conn.commit()
 
 
+def unread_pages(document: dict | sqlite3.Row | None) -> list[int]:
+    saved = document["unread_pages"] if document is not None else None
+    return json.loads(saved)["pages"] if saved else []
+
+
 def paths_waiting_for_ocr(conn: sqlite3.Connection, folder_id: str) -> set[str]:
     """A linked folder's files whose scanned pages were skipped because nothing could read them yet."""
     rows = conn.execute(

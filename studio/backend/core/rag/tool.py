@@ -542,6 +542,8 @@ def explain_search(
 ) -> dict:
     """What chat's automatic search does with ``query``: passages best first, their scores, and the ones it
     would hand to the model."""
+    from core.inference.instruction_pin import is_thin_query
+
     scope = _resolve_scope(scope_kb_id, scope_thread_id, scope_project_id)
     if scope is None or not query.strip():
         return {"results": [], "bestMatch": None, "clearsCutoff": False}
@@ -560,8 +562,8 @@ def explain_search(
     with retrieval.query_vector_memo():
         chosen = used(min_dense_score)
         clears = bool(chosen)
-        # Chat never leaves a knowledge base the user picked unread.
-        if not chosen and scope_kb_id:
+        # Chat never leaves a picked knowledge base unread, except for small talk.
+        if not chosen and scope_kb_id and not is_thin_query(query):
             chosen = used(None)
         conn = rag_db.get_connection()
         try:

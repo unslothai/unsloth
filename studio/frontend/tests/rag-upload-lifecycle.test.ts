@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { terminalJobStatus } from "../src/features/rag/types/rag.ts";
+import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
+import { isLinkedFolderManaged, terminalJobStatus } from "../src/features/rag/types/rag.ts";
 import type {
   IndexJob,
   JobEvent,
@@ -47,6 +48,7 @@ function harness(
     failUploads?: number;
     failDeletes?: boolean;
     scope?: RagDocumentScope;
+    keepFailed?: boolean;
     api?: Record<string, unknown>;
   } = {},
 ) {
@@ -102,6 +104,7 @@ function harness(
     useRagDocuments: (
       scope: RagDocumentScope | null,
       lister: () => Promise<RagDocument[]>,
+      options?: { keepFailed?: boolean },
     ) => Hook;
   }>(
     new URL(
@@ -120,9 +123,11 @@ function harness(
         toast: {
           error: (message: string) => errors.push(message),
           info: (message: string) => infos.push(message),
+          warning: (message: string) => infos.push(message),
         },
       },
-      "../types/rag": { terminalJobStatus },
+      "../types/rag": { isLinkedFolderManaged, terminalJobStatus },
+      "./source-folder-copy": sourceFolderCopy,
       "../api/rag-availability": {
         useRagAvailabilityStore: {
           getState: () => ({ isUnavailable: () => false }),
@@ -163,7 +168,7 @@ function harness(
     },
     render() {
       cursor = 0;
-      const result = runHook(scope, lister);
+      const result = runHook(scope, lister, { keepFailed: options.keepFailed });
       for (const effect of effects.splice(0)) effect();
       return result;
     },
@@ -655,5 +660,122 @@ test("a knowledge base list that keeps failing after an upload stops holding the
   } finally {
     manager.dispose();
     chat.dispose();
+  }
+});
+
+const KB_SCOPE = { type: "kb", kbId: "kb" } as const;
+const kbApi = {
+  KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT: "kb-uploads",
+  knowledgeBaseUploadCount: () => 0,
+};
+const row = (doc: Partial<RagDocument>) => ({ filename: "scan.pdf", managed: false, ...doc }) as RagDocument;
+
+test("files that failed earlier are listed where files are managed, and only there", async () => {
+  const list = async () => [
+    row({ id: "bad", status: "failed", error: "No text could be extracted" }),
+    // Its linked folder reports it.
+    row({ id: "synced", status: "failed", linkedFolderId: "folder" }),
+    row({ id: "good", status: "completed" }),
+  ];
+  for (const keepFailed of [true, false]) {
+    const app = harness({ list, keepFailed, scope: KB_SCOPE, api: kbApi });
+    try {
+      app.render();
+      await flush();
+      const hook = app.render();
+      assert.deepEqual(
+        hook.documents.map((doc) => doc.id),
+        keepFailed ? ["bad", "good"] : ["good"],
+      );
+      assert.equal(hook.canRetry("bad"), keepFailed);
+      assert.equal(hook.canRetry("good"), false);
+    } finally {
+      app.dispose();
+    }
+  }
+});
+
+test("a file with unread pages is read again in place, and stays listed when that fails", async () => {
+  const old = row({ id: "old", status: "completed", numChunks: 4, unreadPages: [2] });
+  const second = deferred<IndexJob>();
+  const retried: string[] = [];
+  let listed = [old];
+  const app = harness({
+    keepFailed: true,
+    scope: KB_SCOPE,
+    list: async () => listed,
+    events: async function* () {},
+    getJob: async () => second.promise,
+    api: {
+      ...kbApi,
+      retryDocument: async (id: string) => {
+        retried.push(id);
+        listed = [row({ id: "new", status: "running" }), old];
+        return { documentId: "new", jobId: "job", filename: "scan.pdf" };
+      },
+    },
+  });
+  const ids = () => app.render().documents.map(({ id, status }) => [id, status]);
+  try {
+    app.render();
+    await flush();
+    assert.equal(app.render().canRetry("old"), true);
+    await app.render().retry("old");
+    await app.render().refresh({ quiet: true });
+    assert.deepEqual(retried, ["old"]);
+    assert.deepEqual(ids(), [["new", "running"]]);
+    listed = [row({ id: "new", status: "failed", error: "gone" }), old];
+    second.resolve({ id: "job", documentId: "new", status: "failed", error: "gone" });
+    await flush();
+    await flush();
+    assert.deepEqual(ids(), [
+      ["new", "failed"],
+      ["old", "completed"],
+    ]);
+  } finally {
+    app.dispose();
+  }
+});
+
+test("a refused second read puts the file back as it was and says why", async () => {
+  const app = harness({
+    keepFailed: true,
+    scope: KB_SCOPE,
+    list: async () => [row({ id: "bad", status: "failed", error: "No text could be extracted" })],
+    api: {
+      ...kbApi,
+      retryDocument: async () => {
+        throw new Error("The uploaded copy is gone. Upload the file again.");
+      },
+    },
+  });
+  try {
+    app.render();
+    await flush();
+    await app.render().retry("bad");
+    const [doc] = app.render().documents;
+    assert.equal(doc?.status, "failed");
+    assert.equal(doc?.error, "No text could be extracted");
+    assert.deepEqual(app.errors, ["Couldn't read scan.pdf again"]);
+  } finally {
+    app.dispose();
+  }
+});
+
+test("pages left out of an indexed file are named once it is ready", async () => {
+  const app = harness({
+    events: async function* () {
+      yield { type: "complete", num_chunks: 3, unread_pages: [1, 4] };
+    },
+  });
+  try {
+    const hook = app.render();
+    await flush();
+    await hook.upload([report()]);
+    await flush();
+    assert.deepEqual(app.render().documents[0]?.unreadPages, [1, 4]);
+    assert.deepEqual(app.infos, ["report.pdf: Pages 1 and 4 are only pictures and were not read"]);
+  } finally {
+    app.dispose();
   }
 });

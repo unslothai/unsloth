@@ -557,7 +557,11 @@ def _finish_document(
     _replace_old_document(conn, replaces, stored_path, document_id)
 
     _set_job(conn, job_id, status = "completed", stage = "done", progress = 1.0)
-    _emit(job_id, {"type": "complete", "num_chunks": len(chunks)})
+    row = conn.execute("SELECT unread_pages FROM documents WHERE id=?", (document_id,)).fetchone()
+    _emit(
+        job_id,
+        {"type": "complete", "num_chunks": len(chunks), "unread_pages": store.unread_pages(row)},
+    )
 
 
 def media_chunks(items: list, count) -> list[chunking.Chunk]:
@@ -939,7 +943,12 @@ def start_ingestion(
                     _jobs[account_key(job_id)] = queue.Queue()
                 _emit(
                     job_id,
-                    {"type": "complete", "num_chunks": doc.get("num_chunks") or 0, "deduped": True},
+                    {
+                        "type": "complete",
+                        "num_chunks": doc.get("num_chunks") or 0,
+                        "unread_pages": store.unread_pages(doc),
+                        "deduped": True,
+                    },
                 )
                 _emit(job_id, None)
                 return existing, job_id
@@ -1218,7 +1227,7 @@ def get_job_status(job_id: str) -> dict | None:
     conn = rag_db.get_connection()
     try:
         row = conn.execute(
-            "SELECT j.*, d.num_chunks AS num_chunks FROM ingestion_jobs j "
+            "SELECT j.*, d.num_chunks AS num_chunks, d.unread_pages FROM ingestion_jobs j "
             "LEFT JOIN documents d ON d.id = j.document_id WHERE j.id=?",
             (job_id,),
         ).fetchone()

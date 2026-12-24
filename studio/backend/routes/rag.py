@@ -242,7 +242,7 @@ def _doc_view(row: dict) -> dict:
         "filename": row["filename"],
         "status": row["status"],
         "error": row.get("error"),
-        "unreadPages": json.loads(row.get("unread_pages") or "{}").get("pages") or [],
+        "unreadPages": store.unread_pages(row),
         "numChunks": row.get("num_chunks") or 0,
         "kbId": row.get("kb_id"),
         "threadId": row.get("thread_id"),
@@ -467,6 +467,7 @@ def list_knowledge_bases(subject: str = Depends(get_current_subject)) -> dict:
                     "indexingCount": sum(
                         1 for doc in docs if doc.get("status") in ("pending", "running")
                     ),
+                    "failedCount": sum(1 for doc in docs if doc.get("status") == "failed"),
                 }
             )
         return {"knowledgeBases": out, **_availability(True)}
@@ -1100,7 +1101,7 @@ def job_status(job_id: str, subject: str = Depends(get_current_subject)) -> dict
         "stage": row.get("stage"),
         "progress": row.get("progress") or 0.0,
         "error": row.get("error"),
-        "unreadPages": json.loads(row.get("unread_pages") or "{}").get("pages") or [],
+        "unreadPages": store.unread_pages(row),
         "numChunks": row.get("num_chunks") or 0,
     }
 

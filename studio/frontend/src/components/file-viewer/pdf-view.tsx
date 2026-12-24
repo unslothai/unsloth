@@ -164,6 +164,8 @@ function PdfPage({
   const boxRef = useRef<HTMLDivElement>(null);
   const [marks, setMarks] = useState<MarkBox[]>([]);
   const [layerDrawn, setLayerDrawn] = useState(0);
+  // Stable: react-pdf draws the text layer again for a new callback.
+  const onLayerDrawn = useCallback(() => setLayerDrawn((n) => n + 1), []);
   useEffect(() => {
     const layer = quote && layerDrawn ? boxRef.current?.querySelector(".textLayer") : null;
     setMarks(layer && quote ? quoteBoxes(layer, quote) : []);
@@ -236,7 +238,7 @@ function PdfPage({
         customRenderer={PdfCanvas}
         renderAnnotationLayer={false}
         renderTextLayer={selectable === index}
-        onRenderTextLayerSuccess={() => setLayerDrawn((n) => n + 1)}
+        onRenderTextLayerSuccess={onLayerDrawn}
         loading={<div style={{ height }} />}
       />
       {marks.map((mark, i) => (

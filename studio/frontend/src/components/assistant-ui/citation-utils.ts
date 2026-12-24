@@ -155,17 +155,28 @@ export function citedPagesPerDocument(
 }
 
 /** An empty chunk would render as a blank card, so it is not a passage. */
-type MessageParts = readonly { type: string; toolName?: string; result?: unknown }[];
+type MessageParts = readonly {
+  type: string;
+  toolName?: string;
+  result?: unknown;
+}[];
 
 const parsedParts = new WeakMap<object, Citation[]>();
 
 /** The numbered passages the document searches of one reply returned. */
 export function numberedCitations(parts: MessageParts): Citation[] {
   return parts.flatMap((part) => {
-    if (part.type !== "tool-call" || part.toolName !== "search_knowledge_base" || part.result == null) return [];
+    if (
+      part.type !== "tool-call" ||
+      part.toolName !== "search_knowledge_base" ||
+      part.result == null
+    )
+      return [];
     let rows = parsedParts.get(part);
     if (!rows) {
-      rows = parseCitations(part.result).filter((citation) => citation.number != null);
+      rows = parseCitations(part.result).filter(
+        (citation) => citation.number != null,
+      );
       parsedParts.set(part, rows);
     }
     return rows;
@@ -193,7 +204,8 @@ export function orderedPassages(
   const passages: Passage[] = [];
   for (const [i, citation] of citations.entries()) {
     if (passages.length >= limit) break;
-    if (isPassage(citation)) passages.push({ citation, number: citation.number ?? i + 1 });
+    if (isPassage(citation))
+      passages.push({ citation, number: citation.number ?? i + 1 });
   }
   return passages;
 }

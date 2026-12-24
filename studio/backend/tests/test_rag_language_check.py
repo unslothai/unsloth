@@ -38,6 +38,11 @@ def test_other_languages_are_recognised(name):
     assert language.is_foreign(FOREIGN[name])
 
 
+def test_one_short_sentence_in_another_script_is_enough():
+    assert language.is_foreign("仓库从早上六点开始收货。")
+    assert not language.is_foreign("員工")
+
+
 @pytest.mark.parametrize("name", ENGLISH)
 def test_english_code_and_tables_are_not(name):
     assert not language.is_foreign(ENGLISH[name])

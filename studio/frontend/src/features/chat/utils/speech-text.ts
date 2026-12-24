@@ -53,7 +53,10 @@ function removeTtsEmojis(text: string): string {
 
 /** The words a markdown reply shows, for read-aloud: voices speak raw markup ("asterisk asterisk", #12547).
  *  `cited`: the passage numbers it may cite, for a reply the chat has not drawn yet. */
-export function markdownToSpeechText(markdown: string, cited?: readonly number[]): string {
+export function markdownToSpeechText(
+  markdown: string,
+  cited?: readonly number[],
+): string {
   const reply = withoutCitationMarkers(stripAudioPlayerTags(markdown), cited);
   let root: Root;
   try {

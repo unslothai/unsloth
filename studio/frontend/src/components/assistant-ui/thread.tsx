@@ -306,6 +306,7 @@ import {
   ingestResearchUpdate,
   useResearchRunStore,
 } from "@/features/chat/stores/research-run-store";
+import { pickedKbIds } from "@/features/chat/utils/rag-source";
 import { researchReplyOwnsRun } from "@/features/chat/utils/research-run-binding";
 import { persistChatModelSelection } from "@/features/chat/utils/chat-model-selection-persistence";
 import {
@@ -720,7 +721,7 @@ type PromptQueueTarget = {
   releaseModel: () => void;
   isIndexing: () => boolean;
   usesThreadDocuments: boolean;
-  knowledgeBaseId: string | null;
+  knowledgeBaseIds: string[];
   usesLocalModel: boolean;
   usesDeepResearch: boolean;
   /** whether a research run now holds this queue's thread. */
@@ -928,10 +929,12 @@ function appendQueuedPrompt(run: PromptQueueRun, item: PromptQueueItem) {
 const indexingDocument = (doc: { status: string }) =>
   doc.status === "pending" || doc.status === "running";
 
-function liveIndexingCoversKnowledgeBase(knowledgeBaseId: string | null) {
+function liveIndexingCoversKnowledgeBases(knowledgeBaseIds: string[]) {
   const { ragEnabled, ragSource } = useChatRuntimeStore.getState();
   return (
-    !ragEnabled || ragSource.type !== "kb" || ragSource.kbId === knowledgeBaseId
+    !ragEnabled ||
+    ragSource.type !== "kb" ||
+    pickedKbIds(ragSource).every((id) => knowledgeBaseIds.includes(id))
   );
 }
 
@@ -947,8 +950,7 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
         return true;
       }
     }
-    const kbId = item.target.knowledgeBaseId;
-    if (kbId) {
+    for (const kbId of item.target.knowledgeBaseIds) {
       if (knowledgeBaseUploadCount(kbId) > 0) {
         return true;
       }
@@ -4699,11 +4701,9 @@ const Composer: FC<{
     const usesThreadDocumentsAtQueueStart =
       chatStateAtQueueStart.ragEnabled &&
       chatStateAtQueueStart.ragSource.type === "thread";
-    const knowledgeBaseIdAtQueueStart =
-      chatStateAtQueueStart.ragEnabled &&
-      chatStateAtQueueStart.ragSource.type === "kb"
-        ? chatStateAtQueueStart.ragSource.kbId
-        : null;
+    const knowledgeBaseIdsAtQueueStart = chatStateAtQueueStart.ragEnabled
+      ? pickedKbIds(chatStateAtQueueStart.ragSource)
+      : [];
     let deferModelResolution =
       chatStateAtQueueStart.modelLoading &&
       parseExternalModelId(
@@ -4981,11 +4981,11 @@ const Composer: FC<{
       isIndexing: () =>
         promptQueueTargetMountedRef.current &&
         isTargetCurrentThread() &&
-        liveIndexingCoversKnowledgeBase(knowledgeBaseIdAtQueueStart) &&
+        liveIndexingCoversKnowledgeBases(knowledgeBaseIdsAtQueueStart) &&
         indexingActiveRef.current,
       getQueueProjectId: () => projectIdAtQueueStart,
       usesThreadDocuments: usesThreadDocumentsAtQueueStart,
-      knowledgeBaseId: knowledgeBaseIdAtQueueStart,
+      knowledgeBaseIds: knowledgeBaseIdsAtQueueStart,
       usesLocalModel:
         parseExternalModelId(runSettingsAtQueueStart.params.checkpoint) === null,
       usesDeepResearch: runSettingsAtQueueStart.deepResearchEnabled,

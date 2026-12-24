@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as ragSourceUtils from "../src/features/chat/utils/rag-source.ts";
 import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
 import * as sourceDropPolicy from "../src/features/rag/components/source-drop-policy.ts";
 import {
@@ -34,7 +35,7 @@ function harness(
     itemId?: string;
     storedIds?: string[];
     row?: AnnouncedRow;
-    ragSource?: { type: "thread" } | { type: "kb"; kbId: string };
+    ragSource?: ragSourceUtils.RagSource;
   } = {},
 ) {
   let initialized = options.initialized ?? false;
@@ -189,6 +190,7 @@ function harness(
           select: (s: { filesPanelCollapsed: boolean; setFilesPanelCollapsed: () => void }) => unknown,
         ) => select({ filesPanelCollapsed: false, setFilesPanelCollapsed: () => {} }),
       },
+      "@/features/chat/utils/rag-source": ragSourceUtils,
       "@/features/chat/hooks/use-rag-tool-disabled": {
         useRagToolDisabled: () => false,
       },
@@ -325,7 +327,7 @@ function harness(
     unmount() {
       cleanups.splice(0).forEach((cleanup) => cleanup());
     },
-    setRagSource(source: { type: "thread" } | { type: "kb"; kbId: string }) {
+    setRagSource(source: ragSourceUtils.RagSource) {
       state.ragSource = source;
     },
     get tree() {
@@ -603,6 +605,30 @@ test("the knowledge base panel opens that knowledge base without uploading anyth
   const dialog = kbDialog(app.tree)!;
   assert.equal(dialog.props.open, true);
   assert.deepEqual(dialog.props.focus, { kbId: "kb-1" });
+});
+
+test("with several knowledge bases picked, the dialog's list asks which one gets the files", async () => {
+  const app = harness({ ragSource: { type: "kb", kbId: "kb-1", moreKbIds: ["kb-2"] } });
+  app.render();
+  await flush();
+  app.render();
+  assert.equal(
+    findComponent(app.tree, "ChatFilesPanel")!.props.title,
+    "2 knowledge bases: Product docs",
+  );
+  (manageFiles(app.tree).props.onClick as () => void)();
+  app.render();
+  assert.deepEqual(kbDialog(app.tree)!.props.focus, { kbId: null });
+  app.drop();
+  await flush();
+  const [{ title, data }] = app.toasts;
+  assert.equal(title, 'Add "report.docx" to one of this chat\'s knowledge bases?');
+  data.action!.onClick();
+  app.render();
+  assert.deepEqual(kbDialog(app.tree)!.props.focus, {
+    kbId: null,
+    uploads: [{ kind: "native", token: "native-docx", name: "report.docx" }],
+  });
 });
 
 test("an open dialog keeps its place when deleting the active knowledge base moves the source", () => {

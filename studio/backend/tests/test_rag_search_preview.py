@@ -78,6 +78,11 @@ def test_a_tried_search_under_the_cutoff_still_shows_what_a_picked_base_sends(kb
     assert [r["used"] for r in found["results"]].count(True) == 1
 
 
+def test_small_talk_is_shown_as_using_nothing(kb):
+    found = _explain(kb("Speakers", **SPEAKERS), "ok thanks", min_score = 0.99)
+    assert found["results"] and not any(r["used"] for r in found["results"])
+
+
 def test_a_tried_search_needs_a_base_that_exists(kb):
     for ids, status in (({"kb_id": "gone"}, 404), ({}, 400)):
         with pytest.raises(HTTPException) as refused:

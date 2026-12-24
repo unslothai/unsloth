@@ -135,7 +135,7 @@ export function CitationRef({
       type="button"
       data-slot="citation-ref"
       aria-label={`Open passage ${number}: ${label}`}
-      className="mx-0.5 inline-flex select-none h-4 min-w-4 -translate-y-px cursor-pointer items-center justify-center rounded-full bg-muted px-1 align-middle text-ui-10 font-medium tabular-nums leading-none text-muted-foreground transition-colors hover:bg-primary/15 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className="ml-0.5 inline-flex select-none h-4 min-w-4 -translate-y-px cursor-pointer items-center justify-center rounded-full bg-muted px-1 align-middle text-ui-10 font-medium tabular-nums leading-none text-muted-foreground transition-colors hover:bg-primary/15 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
       {number}
     </button>

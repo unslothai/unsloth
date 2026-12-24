@@ -10,6 +10,7 @@ export interface KnowledgeBase {
   /** Both absent from servers older than the fields. */
   indexedCount?: number;
   indexingCount?: number;
+  failedCount?: number;
 }
 
 export type DocumentStatus = "pending" | "running" | "completed" | "failed";
@@ -19,6 +20,8 @@ export interface RagDocument {
   filename: string;
   status: DocumentStatus;
   error?: string | null;
+  /** Pages of a PDF with nothing but pictures that no model could read. */
+  unreadPages?: number[];
   numChunks?: number | null;
   kbId?: string | null;
   threadId?: string | null;
@@ -42,6 +45,26 @@ export interface DocumentUploadResult {
   documentId: string;
   jobId: string;
   filename: string;
+}
+
+/** One passage of a tried search, best first. */
+export interface TriedPassage {
+  chunkId: string;
+  documentId: string;
+  filename: string;
+  page: number | null;
+  text: string;
+  /** Closeness in meaning, 0 to 1; null for a passage only the keywords found. */
+  meaning: number | null;
+  keywords: boolean;
+  /** Chat would hand it to the model. */
+  used: boolean;
+}
+
+export interface TriedSearch {
+  results: TriedPassage[];
+  bestMatch: number | null;
+  clearsCutoff: boolean;
 }
 
 export type JobStatus =
@@ -70,6 +93,7 @@ export interface IndexJob {
   progress?: number | null;
   error?: string | null;
   numChunks?: number | null;
+  unreadPages?: number[];
 }
 
 export interface JobEvent {
@@ -78,6 +102,7 @@ export interface JobEvent {
   progress?: number | null;
   error?: string | null;
   num_chunks?: number | null;
+  unread_pages?: number[];
 }
 
 export type LinkedFolderScopeType = "knowledge_base" | "project";
