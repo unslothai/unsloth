@@ -971,7 +971,7 @@ try:
     patch_trl_row_tools()
     del patch_trl_row_tools
 except ImportError:
-    pass  # no trl
+    pass
 
 
 import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)

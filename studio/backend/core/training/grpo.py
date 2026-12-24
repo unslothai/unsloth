@@ -807,8 +807,7 @@ def _tool_keys_in_use(dataset, column: str) -> set:
 
 
 def tools_cell(example: dict) -> Optional[str]:
-    """The functions one row offers as JSON text, or None. Text, because Arrow would give each function the parameter
-    names of all the others."""
+    """JSON text, because Arrow would give each function the parameter names of all the others."""
     from utils.datasets.chat_templates import _row_tools
 
     tools = _row_tools(example["tools"])
@@ -816,7 +815,6 @@ def tools_cell(example: dict) -> Optional[str]:
 
 
 def row_tools_kwargs(row: dict) -> dict:
-    """The chat template argument for a mapped row's functions; empty without any."""
     return {"tools": json.loads(row["tools"])} if row.get("tools") else {}
 
 

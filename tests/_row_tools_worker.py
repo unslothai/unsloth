@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Run by test_row_tools.py: writes the prompts DPO, KTO, ORPO and GRPO train on for a dataset with a `tools` column."""
-
 import json
 import sys
 

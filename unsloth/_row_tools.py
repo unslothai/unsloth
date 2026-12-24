@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A dataset's `tools` column (the functions each row offers, a list or its JSON text) in the preference trainers and
-GRPO. TRL reads it for DPO and KTO from 1.x on; older TRL, ORPO, CPO and GRPO rendered the prompt without it."""
+"""The `tools` column in the preference trainers and GRPO: TRL reads it only for DPO and KTO, from 1.x on."""
 
 from __future__ import annotations
 
@@ -36,7 +35,6 @@ def _json(value):
 
 
 def row_tools(value):
-    """The function schemas in one `tools` cell, or None when it is empty or holds anything else."""
     tools = _json(value)
     if not isinstance(tools, list):
         return None
@@ -52,7 +50,6 @@ def _maybe_apply_chat_template(example, *args, **kwargs):
 
 
 def patch_trl_row_tools():
-    """Make TRL's maybe_apply_chat_template, which these trainers render a row with, show the row's own functions."""
     try:
         data_utils = importlib.import_module("trl.data_utils")
         original = data_utils.maybe_apply_chat_template
@@ -69,14 +66,12 @@ def patch_trl_row_tools():
 
 
 def grpo_batch_tools(inputs):
-    """[(prompt, functions)] of a GRPO batch, or None when no row offers any."""
     rows = [(row["prompt"], row_tools(row.get("tools"))) for row in inputs if isinstance(row, dict)]
     return rows if len(rows) == len(inputs) and any(tools for _, tools in rows) else None
 
 
 def grpo_chat_template(trainer, prompts):
-    """processing_class.apply_chat_template, rendering each prompt with its own row's functions when it has some. The
-    trainer's own `tools`, which it runs, win."""
+    """A chat template renderer giving each prompt its own row's functions; the trainer's own `tools`, if set, win."""
     render = trainer.processing_class.apply_chat_template
     batch = getattr(trainer, "_unsloth_batch_tools", None)
     if not batch or getattr(trainer, "tools", None):

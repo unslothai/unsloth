@@ -660,10 +660,8 @@ def fit_rows_with_tools(
     config: dict,
     max_prompt_length: Optional[int] = None,
 ):
-    """Leaves out the rows whose functions, prompt and answer together exceed the context length: TRL cuts such a row
-    without a message, from the list of functions or from the answer. Older TRL also cuts a DPO prompt and answer at
-    half the context each; those limits in `config` grow to what the kept rows need, unless the run sets
-    `max_prompt_length`. Rows without functions are left as they are. Returns (dataset, rows left out)."""
+    """Drops rows that overflow the context with their functions, as TRL would cut them silently. Older TRL halves
+    the context between prompt and answer, so `config`'s limits grow to fit, unless `max_prompt_length` is set."""
     limit = config["max_length"]
     longest = {"max_prompt_length": 0, "max_completion_length": 0}
     kept = []

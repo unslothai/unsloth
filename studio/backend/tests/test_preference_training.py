@@ -536,8 +536,6 @@ def test_unpaired_kto_and_grpo_rows_keep_their_tools():
 
 
 class _WordTokenizer:
-    """One token per word; the functions come first, as in a real chat template."""
-
     def apply_chat_template(
         self,
         conversation,
