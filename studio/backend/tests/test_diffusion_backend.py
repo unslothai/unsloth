@@ -12005,13 +12005,14 @@ def _loaded_backend_on_a_16g_card(
     monkeypatch,
     *,
     base_repo = "base/repo",
+    **load,
 ):
     """A loaded GGUF pipeline, then a 16 GB discrete-CUDA memory snapshot. Patched AFTER the load
     so the load itself still plans against the fixture's CPU target and is unaffected."""
     from core.inference import diffusion as dmod
     from core.inference.diffusion_memory import DeviceMemory
 
-    backend = _loaded_backend(tmp_path, base_repo = base_repo)
+    backend = _loaded_backend(tmp_path, base_repo = base_repo, **load)
     free, total = _ROCM_16G
     snapshot = lambda target, **kw: DeviceMemory("cuda", "cuda", "discrete_vram", free, total)
     monkeypatch.setattr(dmod, "settled_snapshot_device_memory", snapshot)
@@ -12332,11 +12333,11 @@ def test_generate_guard_leaves_a_large_batch_to_the_oom_backoff(
     assert len(out["images"]) == 8
 
 
-def _windows_16g(tmp_path, monkeypatch):
+def _windows_16g(tmp_path, monkeypatch, **load):
     """A 16 GB card on Windows, where the guard budgets a whole call; (backend, images per pipeline call)."""
     from core.inference import diffusion as dmod
 
-    backend = _loaded_backend_on_a_16g_card(tmp_path, monkeypatch)
+    backend = _loaded_backend_on_a_16g_card(tmp_path, monkeypatch, **load)
     monkeypatch.setattr(
         dmod, "_activation_guard_batch", lambda chunks: max((len(c) for c in chunks), default = 1)
     )
@@ -12385,6 +12386,127 @@ def test_windows_batch_runs_whole_when_the_user_allows_oversized(
         prompt = "a sloth", width = 1024, height = 1024, steps = 4, batch_size = 8, allow_oversized = True
     )
     assert calls == [8]
+
+
+def test_windows_reference_batch_is_priced_again_for_one_image(fake_runtime, tmp_path, monkeypatch):
+    import diffusers
+    from core.inference import diffusion as dmod
+
+    diffusers.Flux2KleinPipeline = _FakePipeline
+    diffusers.Flux2KleinInpaintPipeline = _FakeInpaintPipeline
+    diffusers.Flux2Transformer2DModel = _FakeTransformer
+    backend, calls = _windows_16g(tmp_path, monkeypatch, family_override = "flux.2-klein")
+    # The cached reference keys and values: four images of them alone overfill the card.
+    monkeypatch.setattr(
+        dmod, "reference_kv_cache_mib", lambda pipe, images, batch_size = 1: 4_000 * batch_size
+    )
+    priced = []
+    check = dmod.raise_on_image_activation_shortfall
+    monkeypatch.setattr(
+        dmod,
+        "raise_on_image_activation_shortfall",
+        lambda **kw: priced.append((kw["batch_size"], kw["persistent_mib"])) or check(**kw),
+    )
+    out = backend.generate(
+        prompt = "in this style",
+        width = 512,
+        height = 512,
+        steps = 4,
+        batch_size = 4,
+        seed = 5,
+        init_image = _tiny_png_b64(),
+    )
+    assert calls == [1] * 4 and out["seeds"] == [5, 6, 7, 8]
+    assert priced == [(1, 4_000)]
+
+
+def test_windows_leaves_a_batch_admitted_at_one_size_to_its_caller(
+    fake_runtime, tmp_path, monkeypatch
+):
+    from core.inference.diffusion_batched import no_oom_split
+
+    backend, calls = _windows_16g(tmp_path, monkeypatch)
+    with no_oom_split(), pytest.raises(ValueError, match = "1024x1024"):
+        backend.generate(prompt = "a sloth", width = 1024, height = 1024, steps = 4, batch_size = 8)
+    assert not calls
+
+
+def test_windows_split_batch_reports_progress_and_stops_between_images(
+    fake_runtime, tmp_path, monkeypatch
+):
+    backend, calls = _windows_16g(tmp_path, monkeypatch)
+    pipe_cls = type(backend._state.pipe)
+    render, totals = pipe_cls.__call__, []
+
+    def call(self, *args, **kwargs):
+        totals.append(backend._gen.total_steps)
+        if len(totals) == 2:
+            backend.cancel_generate()
+        return render(self, *args, **kwargs)
+
+    monkeypatch.setattr(pipe_cls, "__call__", call)
+    with pytest.raises(RuntimeError, match = "cancel"):
+        backend.generate(prompt = "a sloth", width = 1024, height = 1024, steps = 4, batch_size = 8)
+    assert totals == [32, 32] and len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "need, free, pinned_back, released",
+    [
+        (0, 14_000, True, []),
+        (1_000, 14_000, True, [1_000]),
+        (3_900, 14_000, False, []),  # about as much as is out already
+        (0, 4_100, False, []),  # the image would no longer fit beside them
+    ],
+)
+def test_one_image_gets_back_what_only_the_batch_needed_streamed(
+    monkeypatch, need, free, pinned_back, released
+):
+    from core.inference import diffusion as dmod
+    from core.inference.diffusion_memory import DeviceMemory
+
+    out, back = [], []
+    restore = lambda: back.append(1)  # noqa: E731
+    restore.released_mib = 4_000
+    monkeypatch.setattr(
+        dmod, "release_resident_groups", lambda pipe, mib, logger: out.append(mib) or "again"
+    )
+    solo = dict(
+        device_memory = DeviceMemory("cuda", "cuda", "discrete_vram", free, 16_305),
+        width = 512,
+        height = 512,
+        batch_size = 1,
+    )
+    owed, moved = dmod._place_for_one_image(types.SimpleNamespace(), restore, need, solo, None)
+    assert (moved, bool(back), out) == (pinned_back, pinned_back, released)
+    assert owed == ("again" if released else None if pinned_back else restore)
+
+
+def test_windows_split_batch_places_the_model_for_one_image(fake_runtime, tmp_path, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    backend, calls = _windows_16g(tmp_path, monkeypatch)
+    moves = []
+
+    def release(pipe, mib, logger, **kwargs):
+        moves.append(("out", mib))
+        restore = lambda: moves.append(("back", mib))  # noqa: E731
+        restore.released_mib = mib
+        return restore
+
+    monkeypatch.setattr(dmod, "release_resident_groups", release)
+    monkeypatch.setattr(
+        dmod,
+        "measured_request_extra_mib",
+        lambda pipe, *, batch_size, **kw: 500 * (batch_size - 1),
+    )
+    pipe_cls = type(backend._state.pipe)
+    render = pipe_cls.__call__
+    monkeypatch.setattr(
+        pipe_cls, "__call__", lambda self, *a, **k: moves.append("image") or render(self, *a, **k)
+    )
+    backend.generate(prompt = "a sloth", width = 1024, height = 1024, steps = 4, batch_size = 8)
+    assert moves == [("out", 3_500), ("back", 3_500), *["image"] * 8]
 
 
 def test_dense_quant_candidate_replan_prices_the_streamed_encoder_tier(
