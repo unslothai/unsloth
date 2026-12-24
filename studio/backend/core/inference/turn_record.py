@@ -74,7 +74,7 @@ _ITEMS = re.compile(r"[,、，]|\b(?:and|or|then)\b", re.IGNORECASE)
 _LABELLED = re.compile(
     r"^[ \t]*\|?([^:：=|\n]{1,60})[:：=|][ \t]*\S|^([^#\d\n][^\d\n]{0,80})\d", re.MULTILINE
 )
-_NUMBERED = re.compile(r"[^\W\d][-_./](\d{1,2})(?!\d)")
+_SHORT_NUMBER = re.compile(r"\d{1,2}")
 _EXIT = re.compile(r"\AExit code (-?\d+):")
 _CUT_NOTICE = re.compile(
     r"\n\n\.\.\. \((?:truncated to \d|tool result truncated to |\d+ chars total\. )"
@@ -546,8 +546,10 @@ def _items(request: str) -> list[frozenset]:
         parts = [part for part in _ITEMS.split(sentence) if _features(part)]
         if len(parts) > 2:
             parts[:1] = _without_lead_in(parts[0], parts[1:])
-        # "Read part-5.txt" does not ask for each line with a 5.
-        found += (_features(part) - set(_NUMBERED.findall(part)) for part in parts)
+        for part in map(_features, parts):
+            # "Read these 6 files" and "part-6.txt" do not ask for each line with a 6.
+            words = {f for f in part if type(f) is tuple or not _SHORT_NUMBER.fullmatch(f)}
+            found.append(frozenset(words) or part)
     return list(dict.fromkeys(item for item in found if item))
 
 
