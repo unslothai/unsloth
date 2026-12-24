@@ -66,7 +66,7 @@ def test_partial_is_written_only_inside_the_helper():
 
 
 def test_every_model_branch_calls_the_helper():
-    """The five original branches plus Inkling 2 and NemoChonk."""
+    """A floor, not an exact count, so a new model branch does not fail here."""
     calls = [
         node
         for node in ast.walk(_loader_tree())
@@ -74,4 +74,4 @@ def test_every_model_branch_calls_the_helper():
         and isinstance(node.func, ast.Name)
         and node.func.id == "_set_partial_compile_disable"
     ]
-    assert len(calls) == 7, f"expected the seven branches to call the helper, found {len(calls)}"
+    assert len(calls) >= 7, f"expected at least seven calls to the helper, found {len(calls)}"
