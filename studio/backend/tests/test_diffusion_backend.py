@@ -16149,6 +16149,7 @@ def test_a_named_precision_or_lora_that_was_not_staged_still_gets_its_weights(
     pick_hub, monkeypatch, asked
 ):
     # the size check before the download can be wrong; only plain Auto has the GGUF to go back to
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_GGUF_INT8", "0")  # else the stored GGUF takes the LoRA
     monkeypatch.setattr(
         DiffusionBackend, "_dense_quant_prefetch_needed", lambda self, *a, **k: False
     )
