@@ -324,7 +324,7 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "H5":
     case "H6": {
       const title = clean(named(node, { ...ctx, bold: true })).replace(/\n+/g, " ");
-      return title && `\n\n${"#".repeat(Number(tag[1]))} ${title}\n\n`;
+      return title ? `\n\n${"#".repeat(Number(tag[1]))} ${title}\n\n` : "\n\n";
     }
     case "BLOCKQUOTE":
       return `\n\n${clean(children(node, ctx))
