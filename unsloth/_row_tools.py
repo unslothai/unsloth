@@ -15,6 +15,7 @@ _ORIGINAL = {}
 
 
 def _without_nulls(value):
+    # Arrow gives every function the parameter names of all the others, as nulls.
     if isinstance(value, dict):
         return {k: _without_nulls(v) for k, v in value.items() if v is not None}
     if isinstance(value, (list, tuple)):
@@ -63,6 +64,7 @@ def patch_trl_row_tools():
 
 
 def _spoken(prompt):
+    # For a vision model TRL adds content blocks and images after the batch is read.
     if not isinstance(prompt, list):
         return prompt
     turns = []

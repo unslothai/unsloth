@@ -461,6 +461,7 @@ def _tokenize_rows(trainer, rows):
 
 
 def _generate_rows(trainer, state, groups, target, max_age):
+    """Stage 1: one real generate call over every unfinished row. Returns the rows that were aborted."""
     pending = [(group, row) for group in groups for row in group.rows if not row.done]
     prompt_ids, images, multimodal_fields = _tokenize_rows(trainer, [row for _, row in pending])
     if images is not None:
