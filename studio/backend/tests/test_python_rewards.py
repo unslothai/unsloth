@@ -4,6 +4,7 @@
 import gc
 import json
 import os
+import shutil
 import signal
 import sys
 import threading
@@ -991,6 +992,30 @@ def test_reward_workers_start_under_file_size_and_descriptor_limits():
     assert int(out[1]) <= python_rewards.REWARD_NOFILE
 
 
+@pytest.mark.skipif(os.name == "nt", reason = "rlimits are POSIX")
+@pytest.mark.parametrize(
+    "value, expected", [("4321", 4321), ("not-a-number", python_rewards.REWARD_NPROC)]
+)
+def test_reward_workers_honour_the_sandbox_process_cap_override(monkeypatch, value, expected):
+    import subprocess
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_NPROC", value)
+    resource = pytest.importorskip("resource")
+    hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import resource; print(resource.getrlimit(resource.RLIMIT_NPROC)[0])",
+        ],
+        preexec_fn = python_rewards._reward_worker_preexec,
+        capture_output = True,
+        text = True,
+        check = True,
+    )
+    assert int(out.stdout) == (expected if hard == resource.RLIM_INFINITY else min(expected, hard))
+
+
 def test_a_preview_prompt_has_the_turns_training_gives_the_reward(client):
     # Training hands rewards the formatted prompt: the row's own turns, the system prompt first.
     md = _python_md(
@@ -1066,10 +1091,13 @@ def test_closing_a_worker_kills_what_its_rewards_started(worker_factory):
         "import subprocess\n\n"
         "def reward(completions, **kw):\n"
         "    child = subprocess.Popen(['sleep', '300'])\n"
-        "    return [float(child.pid)]\n"
+        "    with open('child.pid', 'w') as f:\n"
+        "        f.write(str(child.pid))\n"
+        "    return [1.0]\n"
     )
     worker = worker_factory([_spec("spawner", code)])
-    pid = int(worker.score(["spawner"], [], [[{"content": "x"}]], {})["spawner"][0])
+    worker.score(["spawner"], [], [[{"content": "x"}]], {})
+    pid = int(Path(worker._workdir, "child.pid").read_text())
     os.kill(pid, 0)
     worker.close()
     deadline = time.monotonic() + 10
@@ -1646,11 +1674,30 @@ _ESCAPE = (
     "        time.sleep({linger})\n"
     "        os._exit(0)\n"
     "    pid = int(os.read(r, 32))\n"
-    "    with open('escaped.pid', 'w') as f:\n"
+    "    with open('escaped.tmp', 'w') as f:\n"
     "        f.write(str(pid))\n"
+    "    os.replace('escaped.tmp', 'escaped.pid')\n"
     "    time.sleep({wait})\n"
-    "    return [float(pid)]\n"
+    "    return [1.0]\n"
 )
+
+
+def _escaped_pid(worker, seconds = 15.0) -> int:
+    """The escapee's pid on the host. bubblewrap's rewards run in a pid namespace, where the
+    reward only knows its pid inside it."""
+    path = Path(worker._workdir, "escaped.pid")
+    deadline = time.monotonic() + seconds
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    pid = int(path.read_text())
+    if worker.isolation["backend"] != "bubblewrap":
+        return pid
+    for host_pid in python_rewards._worker_pids(worker._proc.pid):
+        status = Path(f"/proc/{host_pid}/status").read_text()
+        inner = next(line for line in status.splitlines() if line.startswith("NSpid:")).split()[1:]
+        if len(inner) > 1 and int(inner[-1]) == pid:
+            return host_pid
+    raise AssertionError(f"no process of the sandbox has pid {pid} inside it")
 
 
 def _gone_within(pid, seconds = 10.0):
@@ -1685,8 +1732,8 @@ _needs_os_sandbox = pytest.mark.skipif(
 def test_a_reward_that_leaves_its_session_does_not_outlive_close():
     worker = _os_sandboxed([_spec("escape", _ESCAPE.format(linger = 0, wait = 0))])
     try:
-        pid = int(worker.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
-        os.kill(pid, 0)
+        worker.score(["escape"], [], [[{"content": "x"}]], {})
+        pid = _escaped_pid(worker)
         assert os.getsid(pid) != os.getsid(worker._proc.pid)
     finally:
         worker.close()
@@ -1697,9 +1744,13 @@ def test_a_reward_that_leaves_its_session_does_not_outlive_close():
 def test_a_reward_that_leaves_its_session_does_not_outlive_a_batch_timeout():
     worker = _os_sandboxed([_spec("escape", _ESCAPE.format(linger = 0, wait = 60))], batch_timeout = 3.0)
     try:
+        found = []
+        finder = threading.Thread(target = lambda: found.append(_escaped_pid(worker)))
+        finder.start()
         with pytest.raises(PythonRewardError, match = "did not answer within 3 s"):
             worker.score(["escape"], [], [[{"content": "x"}]], {})
-        pid = int(Path(worker._workdir, "escaped.pid").read_text())
+        finder.join()
+        pid = found[0]
         # Killed by the timeout itself, before close().
         assert _gone_within(pid, 2.0), "a reward's setsid grandchild outlived the batch timeout"
     finally:
@@ -1714,8 +1765,9 @@ def test_a_reward_that_leaves_its_session_dies_with_an_orphaned_worker():
     orphan = _os_sandboxed([_spec("escape", escape)])
     other = _os_sandboxed([_spec("escape", escape)])
     try:
-        pid = int(orphan.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
-        kept = int(other.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
+        for worker in (orphan, other):
+            worker.score(["escape"], [], [[{"content": "x"}]], {})
+        pid, kept = _escaped_pid(orphan), _escaped_pid(other)
         orphan._closed.set()
         stale = time.time() - 62
         os.utime(os.path.join(orphan._workdir, "alive"), (stale, stale))
@@ -1732,7 +1784,8 @@ def test_a_slow_escape_seen_in_the_tree_is_killed_without_an_os_sandbox(worker_f
     if os.name == "nt":
         pytest.skip("no fork or setsid on Windows")
     worker = worker_factory([_spec("escape", _ESCAPE.format(linger = 1.0, wait = 1.5))])
-    pid = int(worker.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
+    worker.score(["escape"], [], [[{"content": "x"}]], {})
+    pid = _escaped_pid(worker)
     os.kill(pid, 0)
     worker.close()
     assert _gone_within(pid), "a reward's setsid grandchild outlived close()"
@@ -1866,7 +1919,16 @@ code = (
 )
 spec = {"name": "fresh", "kind": "python", "entry": "reward", "code": code}
 worker = python_rewards.RewardWorker([spec], mode = sys.argv[1]).start()
-print(json.dumps({"workdir": worker._workdir, "pid": worker._proc.pid}), flush = True)
+print(
+    json.dumps(
+        {
+            "workdir": worker._workdir,
+            "pid": worker._proc.pid,
+            "backend": worker.isolation["backend"],
+        }
+    ),
+    flush = True,
+)
 os._exit(0)
 """
 
@@ -1889,6 +1951,9 @@ def test_a_reward_keeping_the_heartbeat_fresh_does_not_outlive_its_host(mode):
         timeout = 120,
     )
     started = json.loads(out.stdout.strip().splitlines()[-1])
+    if started["backend"] == "bubblewrap":
+        # Killed with its host before it can remove its folder; the next worker sweeps that.
+        shutil.rmtree(started["workdir"])
     deadline = time.monotonic() + 15
     while os.path.exists(started["workdir"]) and time.monotonic() < deadline:
         time.sleep(0.2)
