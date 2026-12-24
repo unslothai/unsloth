@@ -1538,6 +1538,7 @@ def _run_command(
     clock = None,
     note = False,
 ):
+    """``output`` is text, or what makes it. With ``clock`` the command takes a minute."""
     controller.begin_batch()
     call_id = f"c{len(controller._history)}"
     decision = controller.prepare_call(_call("terminal", {"command": command}, call_id))

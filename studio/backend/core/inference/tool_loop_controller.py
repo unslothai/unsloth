@@ -218,6 +218,7 @@ class ToolCallDecision:
         return self.action == "execute"
 
     def run(self, execute, **kwargs) -> Any:
+        """Execute the call, noting how long it took and what it put out before any cut or note."""
         from .tools import _WHOLE_OUTPUT  # noqa: PLC0415 -- import cycle
 
         whole: list[int] = []
