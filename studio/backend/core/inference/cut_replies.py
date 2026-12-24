@@ -36,7 +36,6 @@ _THOUGHTS = re.compile(r"(?:\s*<think>.*?</think>)+", re.S)
 _QUOTE = '<|"|>'
 _IN_A_TAG = re.compile(r"<[a-z][\w:]*(?:[= ][^<>\n]*)?\Z")
 _VALUE = re.compile(r'"\w+"\s*:\s*\[?\s*"')
-_OPENS_IN = 400
 _JSON = re.compile(r"\[\s*\{|\{|(?<=\w)\(")
 _SIGNS = re.compile(r"\\.|[\"'()\[\]{}]", re.DOTALL)
 _ENDS = {"(": ")", "[": "]", "{": "}"}
@@ -110,22 +109,15 @@ def _own_words(text: str, shown: int) -> str:
     return text if own == raw else json.loads(own + '"')
 
 
-def _texts_in(said: str, begins: int, call: dict) -> Optional[list[tuple[int, str, Callable]]]:
-    """Where each text of the ``call``'s arguments stands in ``said``, and how the format spells it:
-    read from the call, so that no format has to be known. None where one is not found."""
-    found, at = [], begins
-    for text in filter(str.strip, _strings(_parsed(call["function"]["arguments"]))):
-        places = ((said.find(spell(text), at), text, spell) for spell in _SPELLED)
-        place = next((place for place in places if place[0] >= 0), None)
-        if place is None:
-            return None
-        start, _, spell = place
-        at = start + len(spell(text))
-        if text[0] in "[{" and spell is _SPELLED[0]:
-            # A list with bare quotes in it is read as text: what it opens with stays.
-            inside = max((sign.end() for sign in _VALUE.finditer(text, 0, _OPENS_IN)), default = 0)
-            start, text = start + inside, text[inside:]
-        found.append((start, text, spell))
+def _texts_begin(said: str, begins: int, calls: list[dict]) -> list[int]:
+    """Where the texts of the last call begin: read from the call, so that no format has to be known.
+    JSON with bare quotes is no call until it is whole."""
+    found, at = [value.end() for value in _VALUE.finditer(said, begins)], begins
+    for text in _strings(_parsed(calls[-1]["function"]["arguments"])) if calls else ():
+        spelled = next((s for s in (spell(text) for spell in _SPELLED) if s in said[at:]), "")
+        if spelled.strip():
+            found.append(said.index(spelled, at))
+            at = found[-1] + len(spelled)
     return found
 
 
@@ -433,38 +425,15 @@ class CutReplies:
         characters, and of a tool call also how it begins; None where the model cannot go on."""
         if len(said) > limit:
             begins = _last_call(said)
-            if begins is None:
-                said = _in_short(said, limit, self._outlined)
-            else:
-                said = self._call_in_short(said, limit, begins, calls)
-        return {"role": "assistant", "content": said} if said else None
-
-    def _call_in_short(
-        self, said: str, limit: int, begins: int, calls: list[dict]
-    ) -> Optional[str]:
-        """A cut reply with the texts of its last call in short, and all that stands around them."""
-        texts = _texts_in(said, begins, calls[-1]) if calls else None
-        if not texts:
-            return None
-        *others, (start, text, spell) = texts
-        ends = said[start + len(spell(text)) :]
-
-        def in_short(text: str, size: int, spell: Callable) -> str:
-            # Only a format that keeps line breaks shows an outline, see ``_own_words``.
-            short = _in_short(text, size, self._outlined and spell is _SPELLED[0])
-            over = len(spell(short)) - max(size, len(short))
-            return spell(_in_short(short, max(1, size - over), False) if over > 0 else short)
-
-        for part in (0, 4, 8, 16, 32):
-            opening, at = "", 0
-            for place, other, spelled in others:
-                whole = spelled(other)
-                opening += said[at:place]
-                opening += in_short(other, limit // part, spelled) if part else whole
-                at = place + len(whole)
-            opening += said[at:start]
-            for ahead in (0, begins):
-                room = limit - len(opening) + ahead - len(ends)
-                if 2 * room >= limit:
-                    return opening[ahead:] + in_short(text, room, spell) + ends
-        return None
+            ahead = start = 0
+            if begins is not None:
+                # The call has to be whole up to a text. A later one may begin too far down.
+                texts = _texts_begin(said, begins, calls)
+                start = max((at for at in texts if 2 * (at - begins) <= limit), default = None)
+                if start is None:
+                    return None
+                ahead = 0 if 2 * start <= limit else begins
+            said = said[ahead:start] + _in_short(
+                said[start:], limit - (start - ahead), self._outlined
+            )
+        return {"role": "assistant", "content": said}

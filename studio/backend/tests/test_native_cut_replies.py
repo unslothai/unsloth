@@ -21,6 +21,13 @@ _LINES = [f'<p class="row{n}">row {n} \u2600 "quoted" \\ done</p>' for n in rang
 _PAGE = "\n".join(["<!doctype html>", *_LINES, "</html>"])
 _THOUGHT = " ".join(f"idea{n}" for n in range(1600))
 _THINKS = f"<think>{_THOUGHT}</think>\n\n"
+# Few functions, each long enough for an outline of them all to be short.
+_LONG = "".join(
+    f"def step_{n}(value):\n"
+    + "".join(f"    value = value + {n} * {k}  # one more line\n" for k in range(26))
+    + "    return value\n\n\n"
+    for n in range(14)
+)
 _GO_ON = continue_after_length_message()
 _NOTES = "Ideas so far hold; the last ones are open."
 
@@ -281,6 +288,30 @@ def test_a_cut_call_runs_whole(monkeypatch, window, style, thought):
 
 
 @pytest.mark.parametrize(
+    "style, spelled, text",
+    [
+        ("json", lambda call: call.replace("\u2600", "\\u2600"), _PAGE),
+        ("json", lambda call: call.replace('\\"', '"'), _PAGE),
+        ("python", lambda call: call.replace('\\"', '"'), _PAGE),
+        ("invoke", str, _json([{"name": f"row {n}", "text": "word"} for n in range(500)])),
+    ],
+    ids = ["ascii", "bare quotes in JSON", "bare quotes in Python", "a list as text"],
+)
+def test_a_cut_call_runs_whole_however_its_text_is_spelled(monkeypatch, style, spelled, text):
+    writer = _Writer([spelled(_call(style, text)), "Finished."], 4096)
+    ran, shown = writer.run(monkeypatch)
+    assert ran == [{"content": text}] and shown[-1] == "Finished."
+
+
+@pytest.mark.parametrize("style", _WRITES)
+def test_only_a_format_that_keeps_line_breaks_shows_an_outline(monkeypatch, style):
+    """The copy of an outline is found by its lines."""
+    writer = _Writer([_call(style, _LONG), "Finished."], 4096)
+    writer.run(monkeypatch)
+    assert ("lines\u2026]" in writer.prompts[1][-1]["content"]) is (style in (*_TAGGED, "gemma"))
+
+
+@pytest.mark.parametrize(
     "rest", ["", '"}]\n</parameter>\n<parameter=path>\npage.h'], ids = ["in", "after"]
 )
 @pytest.mark.parametrize("quote", ['"', '\\"'], ids = ["bare quotes", "escaped"])
@@ -299,6 +330,17 @@ def test_a_call_goes_on_wherever_it_is_cut_and_however_it_is_escaped(quote, rest
     )
     shown = cut.message["content"]
     assert shown.startswith(opening) and shown.endswith(text[-1000:])
+    assert len(shown) <= len(text) // 2
+
+
+def test_a_call_with_many_texts_goes_on():
+    edits = [{"old_string": f"line {n} " * 60, "new_string": f"row {n} " * 60} for n in range(20)]
+    text = _WRITES["python"]("edit_file", {"path": "a.py", "edits": edits})[:-200].rstrip()
+    stats = {"truncated": True, "usage": {"prompt_tokens": 1000, "completion_tokens": 3096}}
+    cut = CutReplies(4096)
+    assert cut.goes_on(text, stats, calls_in = _calls_in, schemas = {})
+    shown = cut.message["content"]
+    assert shown.startswith(text[:200]) and shown.endswith(text[-1000:])
     assert len(shown) <= len(text) // 2
 
 
@@ -434,13 +476,6 @@ def test_a_call_that_begins_again_is_kept_and_the_run_goes_on(monkeypatch, style
     assert _count(stopped, [_TOOL, _TERMINAL]) <= 4096 * 3 // 4
 
 
-# Few functions, each long enough for an outline of them all to be short.
-_LONG = "".join(
-    f"def step_{n}(value):\n"
-    + "".join(f"    value = value + {n} * {k}  # one more line\n" for k in range(26))
-    + "    return value\n\n\n"
-    for n in range(14)
-)
 _FOLDED = "def step_7(value):  […28 lines…]\ndef step_8(value):  […28 lines…]\n"
 _ENDS = {"xml": "</parameter>\n</function>\n</tool_call>", "gemma": '<|"|>}<tool_call|>'}
 
@@ -518,7 +553,10 @@ def test_a_finished_text_is_closed_and_only_what_is_missing_asked_for(
     assert shown[-1] == "Finished."
 
 
-_PATCH = {"edits": [{"new": 'y = {3: "4', "old": "x = {1: [2"}], "path": "a.py"}
+_PATCH = {
+    "edits": [{"new": "", "old": "z"}, {"new": 'y = {3: "4', "old": "x = {1: [2"}],
+    "path": "a.py",
+}
 
 
 def _calls_in(text):
@@ -527,13 +565,13 @@ def _calls_in(text):
 
 
 @pytest.mark.parametrize("style", [style for style in _WRITES if style not in _TAGGED])
-@pytest.mark.parametrize("key, value", _PATCH["edits"][0].items())
+@pytest.mark.parametrize("key, value", _PATCH["edits"][1].items())
 def test_a_call_cut_inside_a_value_is_read(style, key, value):
     whole = _WRITES[style]("patch", _PATCH)
     begins = whole.index(value if style == "gemma" else json.dumps(value)[1:-1])
     for size in range(1, len(value)):
         [call] = _calls_in(_closed(whole[: begins + size]))
-        written = json.loads(call["function"]["arguments"])["edits"][0][key]
+        written = json.loads(call["function"]["arguments"])["edits"][1][key]
         assert call["function"]["name"] == "patch" and value.startswith(written)
         assert len(written) >= size - 1
 
