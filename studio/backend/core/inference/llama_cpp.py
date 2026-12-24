@@ -68694,7 +68694,7 @@ class LlamaCppBackend:
         last, cuts, cut_tokens = payload, 0, 0
 
         def _reopen(thought, said, usage):
-            nonlocal last, cuts, cut_tokens
+            nonlocal before, last, cuts, cut_tokens
             spent, notes = usage["completion_tokens"], 0
             left = cap - cut_tokens - spent if cap < window else None
             if (
@@ -68721,6 +68721,9 @@ class LlamaCppBackend:
             messages = self._with_room(messages, payload, fit, bool(said))
             if messages is None:
                 return None
+            if not said:
+                # What went stays away, or the next cut has to make the same room again.
+                before = messages[:-2]
             sent = {**payload, "messages": messages}
             for flag, value in (("continue_final_message", True), ("add_generation_prompt", False)):
                 sent.pop(flag, None)
