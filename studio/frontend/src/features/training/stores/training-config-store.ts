@@ -2245,7 +2245,6 @@ export function loadYamlTrainingConfig(
     trainingObjective !== "sft" &&
     useTrainingConfigStore.getState().trainingObjective !== trainingObjective;
   if (dropped) {
-    // The file's learning rate is the RL one, far too low for SFT.
     useTrainingConfigStore.setState({
       learningRate: sftLearningRate(useTrainingConfigStore.getState()),
     });

@@ -93,7 +93,6 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { RL_LIST_CLASS, RL_PANEL_CLASS } from "./rl-panel";
 
-// Same footprint as NewBadge, without the uppercase.
 const REWARD_TAG_CLASS = "h-4 px-1.5 text-ui-10 font-medium";
 import { RewardExplanationHint } from "./reward-explanation";
 
@@ -463,7 +462,6 @@ export function RewardsSection(): ReactElement {
   const answerColumn = Object.entries(mapping).find(
     ([, role]) => role === "answer",
   )?.[0];
-  // The column the first selected reward compares against, as the backend scores the raw row.
   const referenceColumn = tryItReferenceColumn(
     rewards.map((r) => byName.get(r.name)?.rule?.compare_to),
     answerColumn,

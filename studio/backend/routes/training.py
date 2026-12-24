@@ -4372,7 +4372,6 @@ async def stream_training_progress(
                     getattr(backend, "grad_norm_history", []),
                 )
             }
-            # Each replayed step carries its own RL numbers, not the latest ones.
             rl_by_step = {
                 entry["step"]: {k: v for k, v in entry.items() if k != "step"}
                 for entry in getattr(backend, "rl_metric_history", [])

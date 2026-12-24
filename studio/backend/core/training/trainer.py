@@ -417,7 +417,6 @@ def _string_column_has_image_paths(dataset, name: str) -> Optional[bool]:
             return None
         indices = getattr(dataset, "_indices", None)
         if indices is not None:
-            # A select() or shuffle() view: only its rows, not the whole backing table.
             column = column.take(indices.column(0))
         return bool(pc.any(pc.match_substring_regex(column, _IMAGE_PATH_PATTERN)).as_py())
     except Exception:  # noqa: BLE001 - not an Arrow-backed dataset
@@ -484,7 +483,6 @@ def _nested_column_has_images(dataset, name: str) -> Optional[bool]:
         return False
     from utils.datasets.format_detection import _holds_images, _is_image_value
 
-    # Raw Arrow rows, so nothing is decoded on the way.
     rows = dataset.select_columns([name]).with_format("arrow")
     for batch in rows.iter(batch_size = 1000):
         if any(

@@ -208,7 +208,6 @@ export function PromptFormatSection(): ReactElement {
         }
       >
         <div className="flex flex-col gap-3">
-          {/* The same control and hint line as the Objective picker in the Train setup. */}
           <div className="flex flex-col gap-1.5">
             <Tabs value={active} onValueChange={choose} className="contents">
               <SegmentedTabsList
