@@ -1,0 +1,115 @@
+{
+ "card": {
+  "capability": "8.9",
+  "driver": "cuda13020,nvrm595.71.05",
+  "mem_gib": 24,
+  "name": "NVIDIA GeForce RTX 4090",
+  "power_w": "450"
+ },
+ "format": 1,
+ "key": "NVIDIA GeForce RTX 4090|8.9|mem_gib=24|2.14.1+cu130|13.0|3.8.0|||sustained=large|paired=True|cutlass=auto|quick=True|fill_ties=True|today=(256, 128, 128, 8, 8, 3)+()+fix=True|9c9621df2de3f0f72149",
+ "key_code": "ec4c944e598dcdb84b6e",
+ "library": "1.0.2",
+ "race": {
+  "(18432, 3072, 'torch.float32', 'torch.float32', False)": {
+   "16384": 10,
+   "2048": 10,
+   "4096": 10,
+   "4224": 9,
+   "512": 11
+  },
+  "(27648, 3072, 'torch.float32', 'torch.float32', False)": {
+   "16384": 10,
+   "4096": 10,
+   "4608": 5,
+   "512": 3
+  },
+  "(28672, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": null,
+   "4096": 1,
+   "512": 3
+  },
+  "(3072, 12288, 'torch.float32', 'torch.float32', False)": {
+   "16384": null,
+   "4096": 8,
+   "4608": 11,
+   "512": 6
+  },
+  "(3072, 3072, 'torch.float32', 'torch.float32', False)": {
+   "16384": null,
+   "2048": 6,
+   "4096": 1,
+   "4224": 6,
+   "512": 6
+  },
+  "(3072, 7680, 'torch.float32', 'torch.float32', False)": {
+   "16384": null,
+   "2048": 3,
+   "4096": 8,
+   "512": 3
+  },
+  "(3072, 9216, 'torch.float32', 'torch.float32', False)": {
+   "16384": null,
+   "2048": 3,
+   "4096": 8,
+   "4224": 3,
+   "512": 3
+  },
+  "(5376, 14336, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": null,
+   "4096": 1,
+   "512": 1
+  },
+  "(5376, 5120, 'torch.float32', 'torch.bfloat16', True)": {
+   "16384": null,
+   "4096": 8,
+   "512": 10
+  },
+  "(5376, 7168, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": null,
+   "4096": 8,
+   "512": 1
+  },
+  "(7168, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": null,
+   "4096": 5,
+   "512": 1
+  },
+  "(9216, 3072, 'torch.float32', 'torch.float32', False)": {
+   "16384": null,
+   "4096": 12,
+   "512": 6
+  }
+ },
+ "race_code": "9b5ac5a50c6ba015be40",
+ "rows": {
+  "(18432, 3072, 'torch.float32', 'torch.float32', False)": [
+   4096,
+   4224,
+   2048
+  ],
+  "(27648, 3072, 'torch.float32', 'torch.float32', False)": [
+   4608
+  ],
+  "(3072, 12288, 'torch.float32', 'torch.float32', False)": [
+   4608
+  ],
+  "(3072, 3072, 'torch.float32', 'torch.float32', False)": [
+   4096,
+   4224,
+   2048
+  ],
+  "(3072, 7680, 'torch.float32', 'torch.float32', False)": [
+   2048
+  ],
+  "(3072, 9216, 'torch.float32', 'torch.float32', False)": [
+   4096,
+   4224,
+   2048
+  ]
+ },
+ "source": {
+  "library": "Raced with library 1.0.0 (key field c2859fc761dfdb11cd00); re-keyed to 1.0.2, whose sm_80 / sm_86 / sm_89 GEMM kernels are byte identical",
+  "note": "NVIDIA GeForce RTX 4090, torch 2.14.1, Triton 3.8.0, Studio ea60f680bc: every point raced from a fresh cache"
+ }
+}

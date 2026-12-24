@@ -409,6 +409,7 @@ def export(
     serving point lent its tile to and seeded shapes never ran here are left out)."""
     from . import diffusion_int8_cutlass as cut
     from .diffusion_int8_gemm import _inherit_cache_key, _rows_cache_key, _sources_digest
+    from utils.wheel_utils import I8GEMM_VERSION
 
     out = []
     for ckey, entry in table.items():
@@ -467,6 +468,7 @@ def export(
             # the race code alone (no library bytes): what ``stale_reasons`` checks on CPU
             "race_code": _sources_digest(None),
             "key_code": key_code(),
+            "library": I8GEMM_VERSION,
             "race": race,
             "rows": kept_rows,
         }
@@ -504,12 +506,15 @@ def key_code() -> str:
 
 
 def stale_reasons(doc: dict) -> list:
-    """Why a shipped table can no longer match this code (CPU only): its race code digest, its key code, or the Triton
-    tiles its key names for a listed arch. [] = current. A card's library bytes, torch and Triton are checked at run time
-    (``find``); the tests check the torch and Triton that new installs get."""
+    """Why a shipped table can no longer match this code (CPU only): its race code digest, its key code, the library
+    version Studio installs, or the Triton tiles its key names for a listed arch. [] = current. A card's library bytes,
+    torch and Triton are checked at run time (``find``); the tests check the torch and Triton that new installs get."""
     from . import diffusion_int8_gemm as g8
+    from utils.wheel_utils import I8GEMM_VERSION
 
     out = []
+    if doc.get("library") != I8GEMM_VERSION:
+        out.append(f"library {doc.get('library')} != {I8GEMM_VERSION}")
     if doc.get("race_code") != g8._sources_digest(None):
         out.append(f"race code {doc.get('race_code')} != {g8._sources_digest(None)}")
     if doc.get("key_code") != key_code():

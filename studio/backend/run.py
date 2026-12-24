@@ -111,6 +111,11 @@ except ValueError as exc:
     configured = os.environ.get("UNSLOTH_CPU_THREADS")
     raise SystemExit(f"Error: Invalid UNSLOTH_CPU_THREADS value {configured!r}: {exc}") from None
 
+# Run as a script, nothing has turned the loader's error boxes off yet; main.py does it only once it is imported.
+if __name__ == "__main__":
+    from utils.subprocess_compat import turn_windows_loader_error_boxes_off
+    turn_windows_loader_error_boxes_off()
+
 # Windows ROCm lacks a distributed backend, so torchao/xformers die on import; stubs go first.
 from core._torchao_stub import (
     alias_torchao_fqn_to_config,
