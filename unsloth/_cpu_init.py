@@ -386,6 +386,31 @@ def _restore_cpu_gguf_rope(model, args, kwargs, where):
         )
 
 
+@contextlib.contextmanager
+def _text_only_config_for_converter(model):
+    """The CPU export's converter runs read a text-only class (GLM-5.3-Flash, Muse Glimmer) as its published one."""
+    if getattr(getattr(model, "config", None), "model_type", None) not in (
+        "glm5_next_text",
+        "muse_glimmer_text",
+    ):
+        yield
+        return
+    from unsloth_zoo import llama_cpp
+
+    swapped, convert = _import_without_triton("save")._gguf_converter_text_only_config, None
+
+    @functools.wraps(llama_cpp.convert_to_gguf)
+    def with_swapped_config(model_name, input_folder, *args, **kwargs):
+        with swapped(input_folder):
+            return convert(model_name, input_folder, *args, **kwargs)
+
+    convert, llama_cpp.convert_to_gguf = llama_cpp.convert_to_gguf, with_swapped_config
+    try:
+        yield
+    finally:
+        llama_cpp.convert_to_gguf = convert
+
+
 def _attach_cpu_lora_gguf(model):
     merged_export = getattr(model, "save_pretrained_gguf", None)
     if merged_export is None or getattr(merged_export, "_unsloth_cpu_lora_gguf", False):
@@ -419,7 +444,10 @@ def _attach_cpu_lora_gguf(model):
             "_cpu_deepseek_v41_lora_gguf", "models", "deepseek_v41", "lora_gguf.py"
         ).refuse_merged_deepseek_v41_gguf(self)
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)
-        with _gguf_packed_module().gguf_source_tokenizer_for_export(self):
+        with (
+            _gguf_packed_module().gguf_source_tokenizer_for_export(self),
+            _text_only_config_for_converter(self),
+        ):
             return export(
                 save_directory, tokenizer, quantization_method = quantization_method, **kwargs
             )
@@ -664,9 +692,11 @@ def _cpu_model_config(name, adapter_base, where):
         return {}  # the load itself reports it
 
 
-def _register_cpu_glm5_next(config):
+def _register_cpu_text_only_class(config):
     if config.get("model_type") == "glm5_next_text":
         _import_without_triton("models.gguf_packed_archs").glm5_next_causal_lm()
+    elif config.get("model_type") == "muse_glimmer_text":
+        _import_without_triton("models.muse_glimmer").muse_glimmer_causal_lm()
 
 
 @contextlib.contextmanager
@@ -756,7 +786,7 @@ def _cpu_from_pretrained(
         config = _cpu_model_config(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
-        _register_cpu_glm5_next(config)
+        _register_cpu_text_only_class(config)
     tokenizer_hub = contextlib.nullcontext()
     if kwargs.get("gguf_file"):
         tokenizer_hub = _gguf_packed_module()._gguf_tokenizer_hub(
