@@ -60,10 +60,8 @@ class RowCaches(list):
 
 
 def _state(stack: Any) -> _State:
-    state = stack.__dict__.get(_STATE)
-    if state is None:
-        state = stack.__dict__[_STATE] = _State()
-    return state
+    # setdefault: a waiting request asks while another renders
+    return stack.__dict__.get(_STATE) or stack.__dict__.setdefault(_STATE, _State())
 
 
 def _qwen_stack(pipe: Any) -> Any:
@@ -107,11 +105,7 @@ def _extra_mib(card: list) -> int:
     )
 
 
-def _room_refusal(
-    pipe: Any,
-    stack: Any,
-    tokens: Optional[int],
-) -> Optional[str]:
+def _room_refusal(pipe: Any, stack: Any, tokens: Optional[int]) -> Optional[str]:
     """Why a card has no room, from the card's size less the weights on it, so a render in progress does not count."""
     import torch
 
@@ -135,7 +129,9 @@ def _room_refusal(
         if built is None:
             need += _extra_mib(stack.shards()[c])
         if room < need:
-            return f"{device} needs {need} MiB for a whole image beside its shards, {room} MiB there"
+            return (
+                f"{device} needs {need} MiB for a whole image beside its shards, {room} MiB there"
+            )
     return None
 
 
@@ -163,12 +159,7 @@ def pair_refusal(pipe: Any, tokens: Optional[int] = None) -> Optional[str]:
         return f"free memory unreadable ({type(exc).__name__})"
 
 
-def _whole_linear(
-    parts: list,
-    dim: int,
-    card: int,
-    device: Any,
-) -> Any:
+def _whole_linear(parts: list, dim: int, card: int, device: Any) -> Any:
     """The unsplit layer on ``device`` from both cards' shards of it, and card ``card``'s row shard as a view of it."""
     import torch
     from torch import nn
@@ -234,7 +225,11 @@ def _detach_views(stack: Any) -> None:
             for blk in card:
                 for _path, dim, lin in _linears(blk):
                     weight = _weight(lin)
-                    if dim or weight.untyped_storage().nbytes() == weight.numel() * weight.element_size():
+                    if (
+                        dim
+                        or weight.untyped_storage().nbytes()
+                        == weight.numel() * weight.element_size()
+                    ):
                         continue
                     if tp2._is_native(lin):
                         lin._buffers["weight_q"] = weight.detach().clone()
@@ -354,12 +349,7 @@ def pair_render(
         state.pairing = False
 
 
-def _plan_rows(
-    rotary_emb: Any,
-    segments: Any,
-    key_valid: Any,
-    prefix_len: int,
-) -> Optional[list]:
+def _plan_rows(rotary_emb: Any, segments: Any, key_valid: Any, prefix_len: int) -> Optional[list]:
     """Per row ``(kept positions or None, segments, prefix length)``: the row without its padded prompt positions."""
     if key_valid is None:
         return [(None, segments, prefix_len)] * 2
@@ -468,7 +458,11 @@ def run(
         first = render(0)
     finally:
         second["event"].wait()  # never leave the second card running behind a raised error
-    outs = (first, state.worker.wait(second))
+    try:
+        outs = (first, state.worker.wait(second))
+    finally:
+        # the error's traceback holds ``second``: the cycle would keep a whole block and the prefix K/V on the card
+        second.pop("error", None)
     home = hidden_states.device
     joined = []
     for (keep, _segs, _prefix), out in zip(rows, outs):

@@ -6,6 +6,7 @@ render; a single image keeps the tensor-parallel path. Tiny model, two CPU "card
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import sys
 import types
@@ -172,6 +173,44 @@ def test_a_failing_second_card_raises_and_the_next_render_works(monkeypatch):
     handle.remove()
     alone = _render(one, _inputs([texts[1]], lat[1:]))[0]
     torch.testing.assert_close(_pair(pipe, texts, lat)[1], alone, rtol = 1e-5, atol = 1e-5)
+
+
+def test_a_second_card_failure_and_an_unload_hold_no_whole_block(monkeypatch):
+    import gc
+    import weakref
+
+    from core.inference import diffusion_tp2_rows as rows
+
+    _one, two, pipe = _loads(False)
+    texts, lat = _texts(5, 9), _latents(2)
+    _pair(pipe, texts, lat)
+    state = rows._state(two.transformer_blocks[0])
+    thread = state.worker._thread
+    held = [weakref.ref(block) for block in state.blocks[1]]
+    handle = state.blocks[1][1].register_forward_pre_hook(
+        lambda *a: (_ for _ in ()).throw(torch.OutOfMemoryError("CUDA out of memory"))
+    )
+    gc.collect()
+    gc.disable()
+    try:
+        with contextlib.suppress(torch.OutOfMemoryError):
+            _pair(pipe, texts, lat)
+        handle.remove()
+        state.blocks = None
+        assert [ref() for ref in held] == [None] * len(held)  # freed without the cycle collector
+    finally:
+        gc.enable()
+    rows._drop(two.transformer_blocks[0])
+    thread.join(10)
+    assert not thread.is_alive()
+
+    _pair(pipe, texts, lat)
+    state = rows._state(two.transformer_blocks[0])
+    thread, held = state.worker._thread, weakref.ref(state.blocks[0][0].attn.to_q.weight)
+    del _one, two, pipe, state
+    gc.collect()
+    thread.join(10)
+    assert held() is None and not thread.is_alive()
 
 
 def test_room_counts_the_weights_on_each_card_not_a_render_in_progress(monkeypatch):
