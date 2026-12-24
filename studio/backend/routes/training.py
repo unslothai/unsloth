@@ -4012,16 +4012,6 @@ async def get_training_status(
         )
 
 
-def _encode_training_status(status) -> Response:
-    """The JSON FastAPI would send. Its own encoder walks every history value in Python on the event loop, which
-    for a long run stalled every other response, chat streams included, at each poll."""
-    if isinstance(status, TrainingStatus):
-        body = status.model_dump_json()
-    else:
-        body = to_json(status, inf_nan_mode = "null")
-    return Response(content = body, media_type = "application/json")
-
-
 # Named after the in-process function so the OpenAPI operation keeps its id and summary.
 @router.get("/status", name = "get_training_status")
 async def read_training_status(
@@ -4036,7 +4026,9 @@ async def read_training_status(
     an absolute path, which would hand back what the inventory took the trouble to hide.
     """
     status = await get_training_status(current_subject = current_subject, via_api_key = via_api_key)
-    return await asyncio.to_thread(_encode_training_status, status)
+    # FastAPI's own encoder walks every history value on the event loop, so each poll of a long run stalled chat streams.
+    body = await asyncio.to_thread(to_json, status, inf_nan_mode = "null")
+    return Response(body, media_type = "application/json")
 
 
 @router.get("/metrics", response_model = TrainingMetricsResponse)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 
 import fastapi.routing
 import httpx
@@ -108,8 +109,15 @@ def test_non_finite_numbers_stay_valid_json(monkeypatch, via_api_key):
 
 
 @pytest.mark.parametrize("via_api_key", [False, True])
-def test_history_is_not_encoded_on_the_event_loop(monkeypatch, via_api_key):
+def test_history_is_not_walked_on_the_event_loop(monkeypatch, via_api_key):
     _backend(monkeypatch)
+    redact, threads = rt.redact_host_paths, []
+
+    def spy(*args, **kwargs):
+        threads.append(threading.current_thread())
+        return redact(*args, **kwargs)
+
+    monkeypatch.setattr(rt, "redact_host_paths", spy)
 
     def on_the_loop(*args, **kwargs):
         raise AssertionError("FastAPI encoded the status on the event loop")
@@ -118,3 +126,4 @@ def test_history_is_not_encoded_on_the_event_loop(monkeypatch, via_api_key):
     response = _get(via_api_key)
     assert response.status_code == 200
     assert len(response.json()["metric_history"]["rl"]) == 2
+    assert len(threads) == 1 and threads[0] is not threading.current_thread()
