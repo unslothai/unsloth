@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Video loads short of host RAM: the denoiser, read every step, takes the pinnable RAM before the text encoder, read
+once per prompt (LTX-2.3 GGUF on a T4 with 31 GB of RAM)."""
+
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+import core.inference.diffusion_memory as dm
+
+from .test_video_encoder_exact_pin import _encoder, _plan_only
+
+_SWITCH = "UNSLOTH_VIDEO_LATE_DENOISER_PIN"
+_MIB = 1 << 20
+
+
+class _Dit(torch.nn.Module):
+    def __init__(self, blocks = 4):
+        super().__init__()
+        self.proj_in = torch.nn.Linear(8, 8)
+        # 4,500,000 bytes of bf16 weight each: 5 MiB with the page-rounded bias
+        self.blocks = torch.nn.ModuleList(torch.nn.Linear(1500, 1500) for _ in range(blocks))
+
+
+def _pipe():
+    pipe = types.SimpleNamespace()
+    pipe.transformer = _Dit().to(torch.bfloat16)
+    pipe.text_encoder = _encoder()
+    # the encoder is registered first, as in LTX2Pipeline
+    pipe.components = {"text_encoder": pipe.text_encoder, "transformer": pipe.transformer}
+    dm.request_background_pins(pipe)
+    dm.request_fast_pins(pipe)
+    return pipe
+
+
+@pytest.fixture
+def plan(monkeypatch):
+    monkeypatch.delenv(_SWITCH, raising = False)
+    monkeypatch.delenv(dm.LATE_DENOISER_PIN_ENV, raising = False)
+
+    def run(mib):
+        _plan_only(monkeypatch, mib)
+        deferred = []
+        monkeypatch.setattr(
+            dm, "_defer_pinning", lambda _p, m, *_a, **kw: deferred.append((m, kw)) or True
+        )
+        pipe = _pipe()
+        dm._apply_streaming_offload(pipe, "cuda", None)
+        names = {id(pipe.transformer): "dit", id(pipe.text_encoder): "te"}
+        return [(names[id(m)], kw) for m, kw in deferred]
+
+    return run
+
+
+def test_a_denoiser_too_big_to_pin_whole_pins_its_last_blocks_before_the_encoder(plan):
+    deferred = plan(10)  # neither the 18 MiB denoiser nor the 18 MiB encoder fits
+    assert [name for name, _ in deferred] == ["dit", "te"]
+    kwargs = deferred[0][1]
+    assert callable(kwargs["byte_cap"]) and kwargs["from_last"] is True
+
+
+def test_the_switch_restores_the_encoder_only_prefix(plan, monkeypatch):
+    monkeypatch.setenv(_SWITCH, "0")
+    assert [name for name, _ in plan(10)] == ["te"]
+
+
+def test_a_denoiser_that_fits_still_pins_whole(plan):
+    (dit, dit_kw), (te, _) = plan(20)
+    assert (dit, te) == ("dit", "te")
+    assert dit_kw.get("byte_cap") is None and not dit_kw.get("from_last")
+
+
+def _groups(count, mib = 4):
+    out = []
+    for _ in range(count):
+        w = torch.nn.Parameter(torch.zeros(mib * _MIB, dtype = torch.uint8), requires_grad = False)
+        out.append(types.SimpleNamespace(cpu_param_dict = {w: w.data}))
+    return out
+
+
+def _pinned(groups):
+    return [all(t.is_pinned() for t in g.cpu_param_dict.values()) for g in groups]
+
+
+def test_the_free_ram_goes_to_the_blocks_later_clips_stream(monkeypatch):
+    """Real pinners: 10 MiB free hold two of four 4 MiB blocks. ``_keep_groups_resident`` fills the card from the first
+    block, so the last two are pinned; the encoder gets nothing, whichever pinner reads the budget first."""
+    for env in (dm.GROUP_OFFLOAD_PIN_ENV, dm.PARTIAL_ENCODER_PIN_ENV):
+        monkeypatch.delenv(env, raising = False)
+    held = []
+
+    def pin_memory(self):
+        out = self.clone()
+        out._fake_pin = True
+        held.append(out.nbytes)
+        return out
+
+    monkeypatch.setattr(torch.Tensor, "is_pinned", lambda self: getattr(self, "_fake_pin", False))
+    monkeypatch.setattr(torch.Tensor, "pin_memory", pin_memory)
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: True)
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
+    monkeypatch.setattr(dm, "_fast_pin_supported", lambda *a, **k: False)
+    monkeypatch.setattr(dm, "_background_slab_pins", lambda: False)
+    monkeypatch.setattr(dm, "_PARTIAL_PIN_MIN_MIB", 1)
+    monkeypatch.setattr(dm, "trim_host_heap_after_load", lambda *a, **k: None)
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 10 - sum(held) // _MIB)
+    dit, te = torch.nn.Module(), torch.nn.Module()
+    groups = {id(dit): _groups(4), id(te): _groups(4)}
+    monkeypatch.setattr(dm, "_offload_groups", lambda module: list(groups[id(module)]))
+    pipe, cpu = types.SimpleNamespace(), torch.device("cpu")
+    assert dm._defer_late_denoiser_pin(pipe, dit, cpu, None, from_last = True)
+    dm._defer_pinning(pipe, te, cpu, None, byte_cap = dm._late_image_encoder_pin_cap(pipe, te, cpu))
+    denoiser, encoder = getattr(pipe, dm._PENDING_PINS_ATTR)
+    encoder.start()
+    assert encoder.join(30)
+    denoiser.start()
+    assert denoiser.join(30)
+    assert _pinned(groups[id(dit)]) == [False, False, True, True]
+    assert _pinned(groups[id(te)]) == [False] * 4
