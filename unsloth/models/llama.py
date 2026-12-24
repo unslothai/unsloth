@@ -194,7 +194,7 @@ from unsloth.models._attn_mask_compat import (
 )
 from transformers.cache_utils import DynamicCache, Cache
 from ..kernels import *
-from ..kernels.utils import has_mxfp4_base
+from ..kernels.utils import has_mxfp4_base, is_llm_int8_linear
 from ..kernels.rope_embedding import decode_rope_inplace
 from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference,
@@ -4043,11 +4043,16 @@ def _base_weight_dtype(proj):
 
 
 def _has_packed_base(*projs):
-    # GPTQ / AWQ bases hold packed qweight and no dense .weight, so PEFT's own forward runs instead of the fused kernels.
+    # GPTQ / AWQ bases hold packed qweight and no dense .weight, LLM.int8 bases int8 codes, so PEFT's own forward runs
+    # instead of the fused kernels.
+    bases = [getattr(p, "base_layer", p) for p in projs]
     return any(
-        _base_weight_dtype(p) is None
-        and not getattr(type(getattr(p, "base_layer", p)), "_unsloth_mxfp4_packed_linear", False)
-        for p in projs
+        is_llm_int8_linear(base)
+        or (
+            _base_weight_dtype(base) is None
+            and not getattr(type(base), "_unsloth_mxfp4_packed_linear", False)
+        )
+        for base in bases
     )
 
 
@@ -5671,6 +5676,11 @@ class FastLlamaModel:
             if _same_layered:
                 peft_config["layers_to_transform"] = layers_to_transform
                 peft_config["layers_pattern"] = layers_pattern
+            elif peft_config["layers_pattern"] and not layers_pattern:
+                # The first call may have added the pattern, possibly on an older PEFT.
+                from .vision import _outer_layer_stacks
+                if peft_config["layers_pattern"] == _outer_layer_stacks(model.get_base_model()):
+                    layers_pattern = peft_config["layers_pattern"]
             check_parameters = [
                 "r",
                 "lora_alpha",
@@ -6020,7 +6030,11 @@ class FastLlamaModel:
             if _total_layers is not None and _total_layers > 0:
                 _n = max(1, min(int(finetune_last_n_layers), _total_layers))
                 layers_to_transform = list(range(_total_layers - _n, _total_layers))
-        from .vision import _regex_targets_as_names, _target_parameters_in_layers
+        from .vision import (
+            _outer_layers_pattern,
+            _regex_targets_as_names,
+            _target_parameters_in_layers,
+        )
 
         _expanded = isinstance(final_modules, str) and layers_to_transform is not None
         final_modules = _regex_targets_as_names(
@@ -6032,6 +6046,8 @@ class FastLlamaModel:
         if _expanded:
             # The names pin the layers; PEFT < 0.20 would re-filter them (or its compacted suffixes) by the expert index.
             layers_to_transform = layers_pattern = None
+        else:
+            layers_pattern = _outer_layers_pattern(model, layers_to_transform, layers_pattern)
 
         from ._moe_lora_dropout import drop_blocked_expert_targets, lora_config_dropout
 

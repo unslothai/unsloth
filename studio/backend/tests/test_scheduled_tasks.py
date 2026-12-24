@@ -455,7 +455,7 @@ def test_a_task_defaults_to_no_mcp_servers_and_can_change_its_selection(client):
 def test_task_tools_defaults_and_fields_round_trip(client):
     task = create(client).json()
     assert (task["tools"], task["skills"], task["access"]) == ([], None, "sandboxed")
-    assert (task["sandboxLevel"], task["maxToolCalls"], task["maxRunMinutes"]) == ("high", 50, 30)
+    assert (task["sandboxLevel"], task["maxToolCalls"], task["maxRunMinutes"]) == ("high", 200, 30)
     chosen = {
         "tools": ["web_search", "code"],
         "skills": ["haiku-notes"],
@@ -4586,10 +4586,11 @@ def test_system_prompt_variables_with_nan_are_unreadable_as_in_chat():
     assert resolve("{{a}}", '{"a": "x", "b": NaN}', {"timezone": "UTC"}, 0) == "{{a}}"
 
 
-def test_a_run_without_a_chat_keeps_the_default_overflow(monkeypatch):
+def test_a_run_without_a_chat_makes_room_instead_of_failing(monkeypatch):
     producer = FakeProducer(completion("Done."))
     generate(monkeypatch, producer)
-    assert producer.payload.context_overflow is None
+    assert producer.payload.context_overflow == "truncate_oldest"
+    assert producer.payload.context_policy is None
 
 
 def test_a_failed_run_takes_back_only_its_own_messages(monkeypatch):

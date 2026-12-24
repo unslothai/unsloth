@@ -423,6 +423,7 @@ from .diffusion_vae_finite import install_finite_decode, prefers_fp32_decode
 from .diffusion_vae_upcast import pipeline_upcasts_keep_storage
 from .diffusion_vae_tiling import install as install_wide_vae_tiles
 from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
+from .windows_free_pages import make_room_for_load
 from .diffusion_gguf_exact import install_exact_dequant
 from . import diffusion_gguf_int8 as gguf_int8
 from .diffusion_gguf_lowbit import install_lowbit_iq
@@ -13005,6 +13006,13 @@ class DiffusionBackend:
                     ),
                     family = getattr(fam, "name", None),
                     logger = logger,
+                )
+                make_room_for_load(
+                    plan,
+                    target,
+                    (repo_id, base, fetch_base),
+                    logger,
+                    check = lambda: self._raise_if_load_cancelled(_load_token),
                 )
 
                 # Raw caller request, saved before the tri-state rewrite so status still shows a declined fp8 ask.

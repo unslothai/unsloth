@@ -58,6 +58,8 @@ def tiny_pipe():
     pipeline_cls = getattr(diffusers, "QwenImage21Pipeline", None)
     if pipeline_cls is None:
         pytest.skip("this diffusers has no QwenImage21Pipeline")
+    # Its processor loads Qwen3VLVideoProcessor, which needs torchvision.
+    pytest.importorskip("torchvision")
     from huggingface_hub import snapshot_download
 
     try:
