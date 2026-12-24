@@ -6858,7 +6858,8 @@ _QWEN4_SPILL_CTX_CAP = 65536
 _MOE_EDGE_CTX_ENV = "UNSLOTH_MOE_EDGE_CTX"
 _MOE_EDGE_MAX_CTX = int(_QWEN4_SPILL_CTX_CAP / _QWEN4_SPILL_CTX_GAIN)
 # Gemma-4-26B UD-Q3_K_XL on 16 GB: 171,776 tokens with 14,456 MiB free, 8,448 in one slot with 14,468, 122,368 with
-# 14,588. Its speed there is not timed, so only plans this short leave the card.
+# 14,588. On a T4 the long plan wrote 1.03x as fast in short chats and 0.85x after 4K tokens, and read 4K prompts 1.02x
+# as fast. No faster card is timed, so only plans this short leave it.
 _MOE_EDGE_GEMMA_MAX_CTX = 16384
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
@@ -15655,8 +15656,8 @@ _LLAMA_COMMON_LIB_GLOBS = (
 )
 _GGML_CUDA_LIB_GLOBS = _GGML_GPU_LIB_GLOBS["cuda"]
 _GEMMA4_ARCHS = frozenset({"gemma4"})
-# Timed on an RTX 3090, Gemma 4 excepted (_MOE_EDGE_GEMMA_MAX_CTX). Qwen4 has its own rule: a longer context read
-# prompts at 0.84x.
+# Timed on an RTX 3090 (Gemma 4 on a T4, _MOE_EDGE_GEMMA_MAX_CTX) and a Radeon AI PRO R9700: writing 0.74 to 0.87x, 4K
+# prompts 0.68 to 0.82x there. Qwen4 joins on ROCm only: on the RTX 3090 a longer context read prompts at 0.84x.
 _MOE_EDGE_ARCHS = frozenset({_QWEN35_MOE_ARCH}) | _INKLING2_ARCHS | _GEMMA4_ARCHS
 _GRAMMAR_ARCHS = frozenset({"gemma4", "qwen4exp"})
 _MUSE_GLIMMER_ARCHS = frozenset({"muse-glimmer"})
@@ -46597,6 +46598,8 @@ class LlamaCppBackend:
                             and self._kv_step_head_dims_ok()
                         )
 
+                    _moe_edge_gpu = self._mtp_draft_gpu_backend(binary)
+                    _moe_edge_qwen4 = _moe_edge_gpu == "rocm" and self._is_qwen4_model(model_path)
                     _moe_edge = bool(
                         _moe_switch(_MOE_EDGE_CTX_ENV) != "off"
                         and not (_moe_edge_plan and _moe_edge_plan.off)
@@ -46604,14 +46607,28 @@ class LlamaCppBackend:
                         and len(gpus) == 1
                         and (server_caps or {}).get("supports_moe_cache_auto")
                         and _moe_switch(_MOE_CACHE_ENV) != "off"
-                        and self._mtp_draft_gpu_backend(binary) == "cuda"
-                        and getattr(self, "_architecture", None) in _MOE_EDGE_ARCHS
-                        and self._moe_pins_for_cache(model_path)
+                        and (
+                            getattr(self, "_architecture", None) in _MOE_EDGE_ARCHS
+                            or _moe_edge_qwen4
+                        )
+                        # On ROCm the cache band gives these models the cache; a spill without it starts today's plan.
+                        and (
+                            _moe_edge_gpu == "rocm"
+                            or _moe_edge_gpu == "cuda"
+                            and self._moe_pins_for_cache(model_path)
+                        )
                         # A hybrid with its MTP head in the file drafts nothing once experts spill, not even n-grams.
-                        and not (self._nextn_predict_layers and self._ssm_inner_size is not None)
+                        and (
+                            _moe_edge_qwen4
+                            or not (self._nextn_predict_layers and self._ssm_inner_size is not None)
+                        )
                     )
                     if getattr(self, "_architecture", None) in _GEMMA4_ARCHS:
                         _moe_edge_max_ctx = _MOE_EDGE_GEMMA_MAX_CTX
+                    elif _moe_edge_qwen4:
+                        # Its plan of 65,536 tokens has the experts in RAM already. On an R9700 148,480 tokens in as many
+                        # slots wrote 1.14x and read 4K to 32K prompts 1.01 to 1.07x as fast.
+                        _moe_edge_max_ctx = _QWEN4_SPILL_CTX_CAP
 
                     def _qwen4_spill_reach(
                         resident_ctx: int,
@@ -51318,8 +51335,18 @@ class LlamaCppBackend:
                                 gpu_indices = gpu_indices,
                                 tensor_parallel = tensor_parallel,
                             )
+                            # 1536 does not divide the batch of 2048, so llama.cpp reads the prompt ungrouped. R9700, 148K
+                            # and 4 slots: 4K to 32K prompts 0.75 to 0.82x of the 64K plan at 1536, 1.01 to 1.07x at 1024.
+                            _skip_rocm = (
+                                self._architecture == "qwen4exp"
+                                and effective_ctx > _QWEN4_SPILL_CTX_CAP
+                                and len(_detected_gpus or ()) == 1
+                                and self._mtp_draft_gpu_backend(binary) == "rocm"
+                            )
                             for _ub in widths:
                                 if not _default_ub < _ub < _spill_n_ubatch:
+                                    continue
+                                if _skip_rocm and 2048 % _ub:
                                     continue
                                 if _skip_10gb and _ub == _QWEN4_10GB_UBATCH_SKIP:
                                     logger.info(
