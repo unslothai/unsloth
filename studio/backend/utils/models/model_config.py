@@ -2434,8 +2434,7 @@ def detect_mmproj_file(
     accept: Optional[Callable[[str], bool]] = None,
     scan_whole_root: bool = False,
 ) -> Optional[str]:
-    """Finds the mmproj GGUF; accept runs before projector metadata is read, so authorization comes first; allow_disjoint_search_root is trusted-cache only.
-    scan_whole_root also searches sibling subdirs of a search_root that holds the weights; pairing still filters them."""
+    """Finds the mmproj GGUF; accept runs before projector metadata is read, so authorization comes first; allow_disjoint_search_root is trusted-cache only; scan_whole_root adds subdirs of a search_root holding the weights."""
     p = Path(path)
     start_dir = p.parent if p.is_file() else p
     if not start_dir.is_dir():
@@ -3218,14 +3217,13 @@ def _hf_cached_local_mmproj(weight_path: str) -> Optional[str]:
 def _hf_snapshot_mmproj(
     weight_path: str, accept: Optional[Callable[[str], bool]] = None
 ) -> Optional[str]:
-    """A paired projector anywhere in *weight_path*'s HF snapshot. The repo-id load reuses one from a
-    sibling vendor folder (``a/mmproj.gguf`` for ``b/Q4_K_M/x.gguf``), so probes and path loads must too."""
+    """A paired projector anywhere in *weight_path*'s HF snapshot, as the repo-id load reuses."""
     for directory in Path(weight_path).parents:
         parent = directory.parent
         if parent.name.casefold() == "snapshots" and parent.parent.name.casefold().startswith(
             "models--"
         ):
-            # detect_mmproj_file compares the resolved blob, whose hash hides another family's name.
+            # detect_mmproj_file sees only the blob hash, which hides another family's name.
             return detect_mmproj_file(
                 weight_path,
                 search_root = str(directory),

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A repo that files quants per vendor (``unsloth/UD-Q4_K_XL/*.gguf``) and projectors per vendor
-(``other/mmproj-*.gguf``): the loader reuses whichever projector the snapshot holds, so the
-auto-switch vision probe must accept the same snapshot instead of refusing image input."""
+"""Probes and path loads find a projector in a sibling vendor folder, as the repo-id load does."""
 
 from __future__ import annotations
 
@@ -45,7 +43,6 @@ def _gguf(path: Path, fields: dict) -> Path:
 
 
 def _cached(snap: Path, name: str, fields: dict) -> Path:
-    """The HF cache layout: a named symlink to a blob whose own name says nothing."""
     blob = _gguf(snap.parent.parent / "blobs" / hashlib.sha256(name.encode()).hexdigest(), fields)
     link = snap / name
     link.parent.mkdir(parents = True, exist_ok = True)
@@ -75,7 +72,6 @@ def test_probe_sees_the_projector_the_loader_reuses(tmp_path):
         is_vision_model(str(snap), gguf_variant = "UD-Q4_K_XL", gguf_companion_roots = (str(snap),))
         is True
     )
-    # The auto-switch reload loads the snapshot path, so it must launch with the projector too.
     config = ModelConfig.from_identifier(str(snap), gguf_variant = "UD-Q4_K_XL")
     assert config.gguf_mmproj_file == str(projector.resolve())
     assert config.is_vision is True
@@ -111,7 +107,6 @@ def test_cached_symlinks_pair_by_their_snapshot_name(tmp_path):
     assert is_vision_model(str(snap), gguf_variant = "UD-Q4_K_XL") is True
     config = ModelConfig.from_identifier(str(snap), gguf_variant = "UD-Q4_K_XL")
     assert config.gguf_mmproj_file == str(projector.resolve())
-    # /v1/models describes the unloaded model by the same lookup.
     capabilities = unloaded_gguf_capabilities(str(weight), "org/repo", load_path = str(snap))
     assert capabilities["vision"] is True
 
