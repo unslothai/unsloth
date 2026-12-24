@@ -4,6 +4,7 @@
 /** JSON records stream individually so large exports never become one JS string. */
 
 import {
+  ChatThreadDeletedError,
   ChatThreadWriteError,
   listChatProjects,
   notifyChatHistoryUpdated,
@@ -13,10 +14,13 @@ import { restoreAttachmentOriginals } from "../attachment-originals";
 import type { MessageRecord, ParsedConversation, ThreadRecord } from "../types";
 import {
   deleteStoredChatThreads,
+  getStoredChatThread,
+  listStoredChatMessages,
   saveStoredChatThread,
   syncStoredChatMessages,
 } from "./chat-history-storage";
 import { writeBranchHead } from "./branch-head";
+import { isChatThreadDeleted } from "./chat-thread-tombstones";
 import { COMBINED_CSV_HEADER } from "./csv-export";
 import { parseCsv } from "./csv-parse";
 import {
@@ -43,6 +47,16 @@ import {
 } from "./studio-backup-import";
 import { parseConversationMarkdownDocument } from "./conversation-markdown-import";
 import { isChatImportName } from "./chat-import-names";
+import {
+  importedThreadId,
+  newImportedMessages,
+  withImportedIds,
+} from "./import-identity";
+import {
+  isLlamaCppChat,
+  llamaCppReader,
+  llamaCppToConversation,
+} from "./llamacpp-import";
 import { SOURCE_TIME, serviceExportToRecord } from "./service-export-import";
 
 const WHOLE_FILE_MAX_BYTES = 64 * 1024 * 1024;
@@ -70,6 +84,9 @@ export interface ImportOptions {
 export interface ImportResult {
   imported: number;
   failed: number;
+  /** Chats imported before: ones this file added messages to, and ones it had nothing new for. */
+  updated?: number;
+  unchanged?: number;
 }
 
 export { fileImportSource, type ImportSource };
@@ -724,6 +741,19 @@ export function recordToConversation(
   input: unknown,
   fallbackTitle: string,
 ): ParsedConversation | null {
+  const conversation = isLlamaCppChat(input)
+    ? llamaCppToConversation(input, fallbackTitle)
+    : parsedRecord(input, fallbackTitle);
+  const importId = importedThreadId(input);
+  return conversation && importId
+    ? { ...conversation, importId }
+    : conversation;
+}
+
+function parsedRecord(
+  input: unknown,
+  fallbackTitle: string,
+): ParsedConversation | null {
   const record = serviceExportToRecord(input) ?? input;
   if (isOpenWebUIRecord(record)) {
     return openWebUIRecordToConversation(record, fallbackTitle);
@@ -791,6 +821,7 @@ export function parseImportText(
 
   const results: ParsedConversation[] = [];
   const messageRecords: Record<string, unknown>[] = [];
+  const llamaCpp = llamaCppReader();
   let index = 0;
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -809,10 +840,13 @@ export function parseImportText(
       messageRecords.push(record);
       continue;
     }
-    const parsed = recordToConversation(record, `${basename} ${index}`);
+    const chat = llamaCpp.read(record);
+    if (chat === null) continue;
+    const parsed = recordToConversation(chat ?? record, `${basename} ${index}`);
     if (parsed) results.push(parsed);
   }
-  const messageConversation = messageJsonlConversationRecord(messageRecords);
+  const messageConversation =
+    messageJsonlConversationRecord(messageRecords) ?? llamaCpp.end();
   if (messageConversation) {
     const parsed = recordToConversation(messageConversation, basename);
     if (parsed) results.push(parsed);
@@ -859,6 +893,40 @@ async function writeConversation(
   if (conversation.branchHeadId) writeBranchHead(threadId, conversation.branchHeadId);
 }
 
+type Outcome = { kind: "imported" | "updated" | "unchanged"; threadId: string };
+
+async function importConversation(
+  conversation: ParsedConversation,
+  projectId: string | null | undefined,
+): Promise<Outcome> {
+  if (!conversation.importId) {
+    await writeConversation(conversation, projectId);
+    return { kind: "imported", threadId: conversation.threadId };
+  }
+  // Picking the file again asks for a chat deleted here, so it returns under the next free id.
+  for (let copy = 0; ; copy++) {
+    const threadId = `${conversation.importId}${copy ? `-${copy}` : ""}`;
+    if (isChatThreadDeleted(threadId)) continue;
+    const known = withImportedIds(conversation, threadId);
+    if (await getStoredChatThread(threadId)) {
+      const stored = await listStoredChatMessages(threadId);
+      const fresh = newImportedMessages(
+        known.messages,
+        new Set(stored.map(({ id }) => id)),
+      );
+      if (fresh.length === 0) return { kind: "unchanged", threadId };
+      await syncStoredChatMessages(threadId, fresh, { pruneMissing: false });
+      return { kind: "updated", threadId };
+    }
+    try {
+      await writeConversation(known, projectId);
+      return { kind: "imported", threadId };
+    } catch (error) {
+      if (!(error instanceof ChatThreadDeletedError)) throw error;
+    }
+  }
+}
+
 async function restoreBackupProjects(
   backup: Record<string, unknown>,
 ): Promise<Set<string>> {
@@ -879,6 +947,29 @@ async function restoreBackupProjects(
   return known;
 }
 
+async function ensureProject({
+  id,
+  name,
+}: { id: string; name: string }): Promise<string | undefined> {
+  try {
+    const known = await listChatProjects({ includeArchived: true });
+    if (!known.some((project) => project.id === id)) {
+      const now = Date.now();
+      await saveChatProject({
+        id,
+        name,
+        instructions: "",
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return id;
+  } catch {
+    return undefined; // Its chats still import, ungrouped.
+  }
+}
+
 export async function importConversationsFromSource(
   source: ImportSource,
   projectId?: string | null,
@@ -890,6 +981,32 @@ export async function importConversationsFromSource(
     failed: 0,
     bytesRead: 0,
     totalBytes: source.size,
+  };
+  const known = { updated: 0, unchanged: 0 };
+  const result = (): ImportResult => ({
+    imported: progress.imported,
+    failed: progress.failed,
+    ...(known.updated > 0 && { updated: known.updated }),
+    ...(known.unchanged > 0 && { unchanged: known.unchanged }),
+  });
+  const projects = new Map<string, Promise<string | undefined>>();
+  const projectOf = ({ project }: ParsedConversation) => {
+    if (!project || projectId !== undefined) return projectId;
+    const made = projects.get(project.id) ?? ensureProject(project);
+    projects.set(project.id, made);
+    return made;
+  };
+  const write = async (conversation: ParsedConversation) => {
+    const { kind, threadId } = await importConversation(
+      conversation,
+      await projectOf(conversation),
+    );
+    if (kind !== "imported") {
+      known[kind]++;
+      return;
+    }
+    progress.imported++;
+    saved({ threadId, thread: conversation.thread });
   };
   const report = () => options.onProgress?.({ ...progress });
   const saved = (conversation: { threadId: string; thread?: { pairId?: string } }) =>
@@ -905,7 +1022,7 @@ export async function importConversationsFromSource(
       (name) => isChatImportName(name) && !/\.zip$/i.test(name),
     )) {
       found = true;
-      const result = await importConversationsFromSource(
+      const part = await importConversationsFromSource(
         { name: entry.name, chunks: () => decodeTextChunks(entry.data) },
         projectId,
         {
@@ -914,8 +1031,10 @@ export async function importConversationsFromSource(
             options.onProgress?.({ ...progress, imported: progress.imported + imported, failed: progress.failed + failed }),
         },
       );
-      progress.imported += result.imported;
-      progress.failed += result.failed;
+      progress.imported += part.imported;
+      progress.failed += part.failed;
+      known.updated += part.updated ?? 0;
+      known.unchanged += part.unchanged ?? 0;
     }
     if (!found) {
       throw new Error(
@@ -923,7 +1042,7 @@ export async function importConversationsFromSource(
       );
     }
     report();
-    return { imported: progress.imported, failed: progress.failed };
+    return result();
   }
 
   if (/\.(?:csv|md|markdown)$/i.test(source.name)) {
@@ -945,6 +1064,7 @@ export async function importConversationsFromSource(
 
   const inFlight = new Set<Promise<void>>();
   const messageRecords: Record<string, unknown>[] = [];
+  const llamaCpp = llamaCppReader();
   let index = 0;
   let failure: unknown;
   let reportedBytes = 0;
@@ -967,6 +1087,8 @@ export async function importConversationsFromSource(
         messageRecords.push(record);
         continue;
       }
+      const chat = llamaCpp.read(record);
+      if (chat === null) continue;
       if (isStudioChatBackup(record)) await restoreAttachmentOriginals(record);
       const conversations = isStudioChatBackup(record)
         ? studioBackupToConversations(
@@ -976,15 +1098,11 @@ export async function importConversationsFromSource(
               ? await restoreBackupProjects(record).catch(() => new Set<string>())
               : undefined,
           )
-        : [recordToConversation(record, `${basename} ${index}`)];
+        : [recordToConversation(chat ?? record, `${basename} ${index}`)];
 
       for (const conversation of conversations) {
         if (!conversation) continue;
-        const task = writeConversation(conversation, projectId)
-          .then(() => {
-            progress.imported++;
-            saved(conversation);
-          })
+        const task = write(conversation)
           .catch(() => {
             progress.failed++;
           })
@@ -1001,15 +1119,14 @@ export async function importConversationsFromSource(
   }
 
   if (failure === undefined) {
-    const messageConversation = messageJsonlConversationRecord(messageRecords);
+    const messageConversation =
+      messageJsonlConversationRecord(messageRecords) ?? llamaCpp.end();
     const conversation = messageConversation
       ? recordToConversation(messageConversation, basename)
       : null;
     if (conversation) {
       try {
-        await writeConversation(conversation, projectId);
-        progress.imported++;
-        saved(conversation);
+        await write(conversation);
       } catch {
         progress.failed++;
       }
@@ -1018,7 +1135,7 @@ export async function importConversationsFromSource(
 
   await Promise.allSettled(inFlight);
   // Notify even on failure, or saved chats stay hidden and a retry duplicates them.
-  if (progress.imported > 0) notifyChatHistoryUpdated();
+  if (progress.imported + known.updated > 0) notifyChatHistoryUpdated();
   report();
 
   if (failure !== undefined) {
@@ -1029,7 +1146,7 @@ export async function importConversationsFromSource(
         : reason,
     );
   }
-  return { imported: progress.imported, failed: progress.failed };
+  return result();
 }
 
 export async function importConversationsFromFile(
