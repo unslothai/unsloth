@@ -145,11 +145,11 @@ def test_every_table_serves_the_builds_the_installers_give(monkeypatch, card, na
             f"no shipped table fits torch {torch_v} with Triton {TRITON_OF_TORCH[minor]}, which the installers give "
             f"now: a new install of {doc['card']['name']} races every INT8 weight shape itself"
         )
-        # this table, or one of the same card raced on that very build
+        # this table, or one of the same card raced on a newer build
         used = table[pre.provenance_key(ckey)]["table"]
         served = json.loads((SHIPPED_DIR / used).read_text(encoding = "utf-8"))
         assert seeded == len(served["race"]) and served["card"]["name"] == doc["card"]["name"]
-        assert used == name or served["key"] == pre.seed_key(ckey, doc["card"]["mem_gib"])
+        assert used == name or pre._build_order(served["key"]) > pre._build_order(doc["key"])
 
 
 def test_the_build_is_all_that_may_differ():
