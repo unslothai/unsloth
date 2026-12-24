@@ -911,7 +911,7 @@ def test_an_stt_model_transcribes_an_audio_file_from_the_chat_and_is_unloaded(
         f.write(b"12345")
     result = _call(world, {"model": "Org/ASR", "audio": "clip.wav"})
     assert result == "org/asr transcribed clip.wav:\nheard 5 bytes"
-    assert unloaded == [{"expected_model": "org/asr"}]
+    assert unloaded == [{"wait": False, "expected_model": "org/asr"}]
     assert world.calls == []
 
 
@@ -1225,7 +1225,7 @@ def test_stt_cleanup_leaves_a_model_another_transcription_loaded(world, monkeypa
 
     monkeypatch.setattr(inference, "_transcribe_audio_result", own)
     _call(world, {"model": "unsloth/whisper-tiny", "audio": "clip.wav"})
-    assert unloaded == [{"expected_model": "tiny"}]
+    assert unloaded == [{"wait": False, "expected_model": "tiny"}]
 
 
 def test_a_clip_still_rendering_at_the_deadline_is_reported_as_stopped(world, video, monkeypatch):
@@ -1649,7 +1649,7 @@ def test_a_native_stt_model_runs_and_unloads_on_its_own_engine(world, monkeypatc
         f.write(b"1")
     result = _call(world, {"model": "qwen3-asr-0.6b", "audio": "clip.wav"})
     assert result.endswith("ok") and used == ["mtmd"]
-    assert unloaded == [(["mtmd"], {"expected_model": "qwen3-asr-0.6b"})]
+    assert unloaded == [(["mtmd"], {"wait": False, "expected_model": "qwen3-asr-0.6b"})]
 
 
 def test_two_transcriptions_take_turns_through_cleanup(world, monkeypatch):
@@ -1731,3 +1731,46 @@ def test_leaving_the_chat_seat_keeps_models_loaded_beside_it(monkeypatch, in_pri
     monkeypatch.setattr(inference, "release_chat_gpu_claim", lambda: calls.append("claim"))
     asyncio.run(tool._leave_chat_seat("org/other-llm"))
     assert calls == (["primary", "claim"] if in_primary else [])
+
+
+def test_a_call_stopped_while_another_holds_the_backend_ends_at_once():
+    ran = []
+
+    async def run():
+        ran.append(1)
+        return "ran"
+
+    async def scenario():
+        lock = tool._call_lock("test-stop")
+        await lock.acquire()
+        abort = threading.Event()
+        end = time.monotonic() + 60
+        stopped = asyncio.ensure_future(tool._locked("test-stop", "image", end, abort, run))
+        queued = asyncio.ensure_future(
+            tool._locked("test-stop", "image", end, threading.Event(), run)
+        )
+        await asyncio.sleep(0.05)
+        abort.set()
+        assert await asyncio.wait_for(stopped, 5) == tool.ERR_STOPPED
+        # The owner keeps the lock, and the next call still gets its turn.
+        assert lock.locked() and ran == []
+        lock.release()
+        assert await asyncio.wait_for(queued, 5) == "ran"
+        assert not lock.locked()
+
+    asyncio.run(scenario())
+
+
+def test_a_call_that_waits_past_its_deadline_does_not_take_the_backend():
+    async def scenario():
+        lock = tool._call_lock("test-late")
+        await lock.acquire()
+        result = await tool._locked(
+            "test-late", "image", time.monotonic() + 0.05, threading.Event(), None
+        )
+        assert result == tool.ERR_BUSY.format(kind = "image")
+        lock.release()
+        await asyncio.sleep(0)
+        assert not lock.locked()
+
+    asyncio.run(scenario())

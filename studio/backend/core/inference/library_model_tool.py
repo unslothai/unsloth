@@ -555,16 +555,21 @@ async def _swap_and_render(
 
 async def _locked(owner: str, kind: str, deadline: float, abort, run):
     lock = _call_lock(owner)
+    # One waiter throughout, so polling for a stop does not lose this call's place.
+    waiter = asyncio.ensure_future(lock.acquire())
     try:
-        await asyncio.wait_for(lock.acquire(), max(0.0, deadline - time.monotonic()))
-    except asyncio.TimeoutError:
-        return ERR_BUSY.format(kind = kind)
-    try:
+        while not waiter.done() and not abort.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return ERR_BUSY.format(kind = kind)
+            await asyncio.wait({waiter}, timeout = min(_POLL_S, left))
         if abort.is_set():
             return ERR_STOPPED
         return await run()
     finally:
-        lock.release()
+        # False once it is done, so the lock is held.
+        if not waiter.cancel():
+            lock.release()
 
 
 async def _swap_and_render_as(
@@ -1085,7 +1090,10 @@ async def _transcribe(name: str, arguments: dict, workdir: str) -> str:
         after = await asyncio.to_thread(_resident_stt, serving)
         # Only the model this call named: another transcription may have loaded a different one since.
         if after and after != before and _same_stt(after, name):
-            await asyncio.to_thread(stt_registry.unload, [serving], expected_model = after)
+            # No wait: that would end another request's transcription once the drain times out.
+            await asyncio.to_thread(
+                stt_registry.unload, [serving], wait = False, expected_model = after
+            )
     return f"{name} transcribed {audio}:\n{str(result.get('text') or '').strip()}"
 
 
