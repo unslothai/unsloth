@@ -370,6 +370,8 @@ _offline_switch_users = 0
 
 
 class _OfflineSwitch:
+    """Replaces the hub's offline constant: this context's scope decides, then any forced window, then the constant."""
+
     def __init__(self, constant) -> None:
         self.constant = constant
 

@@ -4020,6 +4020,7 @@ def _hf_offline_if_unreachable():
     if hub_offline_scope():
         yield True
         return
+    # Presence, not value: HF_HUB_OFFLINE=0 is a stay-online override.
     forced, set_by_user = force_hf_offline_state()
     if set_by_user:
         yield False
