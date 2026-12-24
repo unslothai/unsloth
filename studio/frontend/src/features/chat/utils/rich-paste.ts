@@ -11,7 +11,11 @@ export interface PasteNode {
 
 // white-space: collapse (normal/nowrap), line (pre-line: newlines only), pre (pre/pre-wrap/break-spaces).
 // buttons: whose text is kept, a disclosure's (a FAQ question) outside a page's navigation, header and footer.
-type Ctx = { space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean; buttons: "disclosure" | "all" | "none" };
+// scoped: inside a SCOPE element, whose header and footer are its own, not the page's.
+type Ctx = {
+  space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean;
+  buttons: "disclosure" | "all" | "none"; scoped: boolean;
+};
 
 // Everything convert() can turn into Markdown, styled spans included.
 const STRUCTURE =
@@ -25,6 +29,7 @@ const BLOCK = new Set([
   "P", "DIV", "SECTION", "ARTICLE", "MAIN", "ASIDE",
   "FIGURE", "FIGCAPTION", "DL", "DT", "DD", "BODY", "HTML", "CAPTION",
 ]);
+const SCOPE = new Set(["ARTICLE", "ASIDE", "MAIN", "SECTION"]);
 const INDENT = "\u0001";
 const FENCE_OPEN = "\u0002";
 const FENCE_CLOSE = "\u0003";
@@ -303,7 +308,7 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "NAV":
     case "HEADER":
     case "FOOTER":
-      return `\n\n${children(node, { ...ctx, buttons: "none" })}\n\n`;
+      return `\n\n${children(node, tag !== "NAV" && ctx.scoped ? ctx : { ...ctx, buttons: "none" })}\n\n`;
     case "HR":
       return "\n\n---\n\n";
     case "A": {
@@ -365,7 +370,8 @@ function convert(node: PasteNode, parent: Ctx): string {
       return inner;
     }
     default:
-      return BLOCK.has(tag) ? `\n\n${children(node, ctx)}\n\n` : children(node, ctx);
+      if (!BLOCK.has(tag)) return children(node, ctx);
+      return `\n\n${children(node, SCOPE.has(tag) ? { ...ctx, scoped: true } : ctx)}\n\n`;
   }
 }
 
@@ -373,7 +379,7 @@ function convert(node: PasteNode, parent: Ctx): string {
 const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
 
 export function htmlNodeToMarkdown(root: PasteNode): string {
-  return clean(convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure" })).replace(
+  return clean(convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", scoped: false })).replace(
     FINAL,
     (mark, fenced?: string) =>
       fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : "",

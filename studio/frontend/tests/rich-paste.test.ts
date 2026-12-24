@@ -160,6 +160,18 @@ test("a button that opens a section keeps its words, and other buttons are dropp
   );
 });
 
+test("a section's own header keeps its question, and the page's header does not", () => {
+  const question = (name: string) => el("button", { "aria-expanded": "false" }, name);
+  const body = el(
+    "body",
+    el("header", el("section", el("header", question("Theme")))),
+    el("article", el("header", el("h2", question("How long is shipping?"))), el("p", "Two days.")),
+    el("main", el("section", el("header", question("Is it free?")), "Yes.", el("footer", el("nav", question("Share")), el("button", "Copy")))),
+    el("footer", question("English")),
+  );
+  assert.equal(htmlNodeToMarkdown(body), "## How long is shipping?\n\nTwo days.\n\nIs it free?\n\nYes.");
+});
+
 test("merged cells keep the other values under their own headers", () => {
   const body = el(
     "body",
