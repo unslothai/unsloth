@@ -341,6 +341,17 @@ def test_fp8_row_apply_keeps_the_checkpoint_dtypes():
     assert base.weight is packed
 
 
+def test_fp8_row_load_with_assign_reads_the_new_scale():
+    base, other = _fp8_row_linear(seed = 0), _fp8_row_linear(seed = 1)
+    other.weight_scale.data.mul_(3)
+    state = _attached(base)
+    base.register_load_state_dict_post_hook(int8_lora._nf4_requantize_after_load)
+    base.load_state_dict(other.state_dict(), assign = True)
+    assert state.quant_state.scale is base.weight_scale
+    dense = int8_lora._nf4_dense(base.weight, state.quant_state, base.weight.device)
+    assert torch.equal(dense, _fp8_dense(other))
+
+
 def test_merge_dequantize_detaches_an_fp8_row_base():
     from unsloth.models.loader_utils import _dequantize_routed_linear_
 

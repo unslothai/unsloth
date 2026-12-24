@@ -2207,6 +2207,10 @@ def _nf4_requantize_after_load(module, incompatible_keys):
         )
         _fp8.detach_fp8_lora_base(module)
         return
+    if _fp8_row_base(module) and module.weight_scale is not state.quant_state.scale:
+        # load_state_dict(assign = True) registered a new scale.
+        state.quant_state = _packed_quant_state(module)
+        state._key = None
     if weight.is_inference():
         # No version counter to catch an in-place copy under inference_mode(): re-quantize.
         state._key = None
