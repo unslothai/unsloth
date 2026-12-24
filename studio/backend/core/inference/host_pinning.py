@@ -62,15 +62,15 @@ def device_is_integrated(device: Any = None) -> bool:
     return device_integrated_status(device) is True
 
 
-def xpu_is_integrated(index: Optional[int] = None) -> bool:
-    """Whether XPU ``index`` (default: the current one) is a Core Ultra Arc iGPU, by PCI id. Never raises."""
+def xpu_is_integrated() -> bool:
+    """Whether the current XPU is a Core Ultra Arc iGPU, by PCI id. Never raises."""
     try:
         import torch
 
         xpu = getattr(torch, "xpu", None)
         if xpu is None or not xpu.is_available():
             return False
-        device_id = getattr(xpu.get_device_properties(index), "device_id", None)
+        device_id = getattr(xpu.get_device_properties(), "device_id", None)
         from utils.hardware.hardware import _INTEL_XPU_IGPU_PCI_IDS
 
         return isinstance(device_id, int) and device_id in _INTEL_XPU_IGPU_PCI_IDS

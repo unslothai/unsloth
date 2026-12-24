@@ -160,8 +160,6 @@ from utils.multi_model_settings import (
     DEFAULT_MULTI_MODEL_MODE,
     default_multi_model_mode,
     get_multi_model_mode,
-    peek_default_multi_model_mode,
-    peek_multi_model_mode,
     set_multi_model_mode,
 )
 from utils.model_memory_settings import (
@@ -734,8 +732,8 @@ class MultiModelResponse(BaseModel):
     default_mode: Literal["off", "fit", "always"] = DEFAULT_MULTI_MODEL_MODE
 
 
-def _multi_model_response(mode: str, *, detect: bool = True) -> MultiModelResponse:
-    default = default_multi_model_mode() if detect else peek_default_multi_model_mode()
+def _multi_model_response(mode: str, *, probe: bool = True) -> MultiModelResponse:
+    default = default_multi_model_mode(probe = probe)
     return MultiModelResponse(
         enabled = mode != "off",
         mode = mode,
@@ -1743,9 +1741,7 @@ def get_multi_model(
 ) -> MultiModelResponse:
     """``detect_gpus`` counts the GPUs a never-set mode depends on, which imports torch; without it that mode reads
     as Off until something else has counted them."""
-    return _multi_model_response(
-        get_multi_model_mode() if detect_gpus else peek_multi_model_mode(), detect = detect_gpus
-    )
+    return _multi_model_response(get_multi_model_mode(probe = detect_gpus), probe = detect_gpus)
 
 
 @_owner_settings_router.put("/multi-model", response_model = MultiModelResponse)

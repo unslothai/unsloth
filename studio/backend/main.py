@@ -3149,61 +3149,37 @@ def _get_cached_system_gpu_info(
 
 
 def _dedicated_inference_gpu_count(probe: bool = True) -> Optional[int]:
-    """Dedicated cards llama.cpp or torch can load on, APUs and iGPUs not counted: decides the Keep multiple models loaded default.
-    Without ``probe``, None until the inventory has been read."""
+    """Dedicated cards a chat or speech model can load on, for the Keep multiple models loaded default.
+    Without ``probe``, None until the inventory has been read. An uncertain card is not counted: too low keeps Off."""
     import logging
-    from collections import Counter
 
-    from core.inference.flux3_prompt_upsampler import _vulkan_row_vendor
-    from core.inference.host_pinning import xpu_is_integrated
-
-    # Any age: loads read this, and a stale count beats re-running nvidia-smi under the cache lock. Cold, it probes once.
+    # Any age: loads read this, and a stale count beats re-running nvidia-smi under the cache lock.
     cached = _system_gpu_cache
-    if cached is not None:
-        infos = cached[1]
-    elif not probe:
+    if cached is None and not probe:
         return None
-    else:
-        infos = _get_cached_system_gpu_info(logging.getLogger(__name__))
+    torch_info, llama_info = (
+        cached[1] if cached else _get_cached_system_gpu_info(logging.getLogger(__name__))
+    )
 
-    def vendors(info: dict) -> Counter:
-        backend = {"cuda": "nvidia", "rocm": "amd", "xpu": "intel"}.get(info.get("backend"))
-        found = Counter()
-        for dev in info.get("devices") or []:
-            # A Linux ROCm APU is unified_memory without shared_memory; an unread type may be an iGPU.
-            if (
+    def dedicated(info: dict, no_kernels: str) -> int:
+        # XPU rows do not say which device is integrated.
+        if info.get("backend") == "xpu":
+            return 0
+        return sum(
+            not (
                 dev.get("shared_memory")
                 or dev.get("unified_memory")
                 or dev.get("type_known") is False
-                # Listed, but neither runtime has kernels for it.
-                or (dev.get("no_torch_kernels") and dev.get("no_llama_kernels"))
-            ):
-                continue
-            # A CUDA list can also carry Vulkan rows.
-            own = None if dev.get("index_kind") == "vulkan" else backend
-            if own == "intel" and xpu_is_integrated(dev.get("visible_ordinal")):
-                continue
-            found[_vulkan_row_vendor(dev.get("name")) or own] += 1
-        found.pop("software", None)
-        return found
+                or dev.get(no_kernels)
+            )
+            for dev in info.get("devices") or []
+        )
 
-    # Either list can miss another vendor's card, so take each vendor's larger count. Never the sum:
-    # torch and Vulkan can name one card differently ("AMD Radeon Graphics", "AMD Radeon RX 7900 XTX").
-    torch_cards, llama_cards = map(vendors, infos)
-    by_vendor = torch_cards | llama_cards
-    by_vendor.pop(None, None)
-    # Vulkan cards whose PCI ids prove torch lists none of them, as when the two are masked to different cards.
-    elsewhere = vendors(
-        {
-            "devices": [
-                d for d in infos[1].get("devices") or [] if d.get("is_displayed_gpu") is False
-            ]
-        }
-    )
-    return max(
-        sum(cards.values())
-        for cards in (by_vendor, torch_cards, llama_cards, torch_cards + elsewhere)
-    )
+    count = dedicated(llama_info, "no_llama_kernels")
+    # A CUDA and a ROCm list never share a card. Any other pair can, so llama.cpp's list stands alone.
+    if {torch_info.get("backend"), llama_info.get("backend")} == {"cuda", "rocm"}:
+        count += dedicated(torch_info, "no_torch_kernels")
+    return count
 
 
 def _register_multi_model_gpu_count() -> None:

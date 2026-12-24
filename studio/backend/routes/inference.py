@@ -27027,10 +27027,10 @@ async def get_status(current_subject: str, model: Optional[str] = None):
         # Off Linux psutil finds lemond's children by reading every process: not on the loop.
         response.resident_mib, response.resident_on_gpu = await asyncio.to_thread(_npu_resident_mib)
     if isinstance(response, InferenceStatusResponse):
-        from utils.multi_model_settings import peek_multi_model_mode
+        from utils.multi_model_settings import get_multi_model_mode
 
         response.load_in_flight = _other_chat_load_in_flight()
-        response.multi_model_mode = await asyncio.to_thread(peek_multi_model_mode)
+        response.multi_model_mode = await asyncio.to_thread(get_multi_model_mode, probe = False)
         active = response.active_model
         response.serving = [active] if active else []
         served = [(response.model_identifier or active, response.gguf_variant)] if active else []

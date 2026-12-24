@@ -266,142 +266,49 @@ def test_the_gpu_count_skips_shared_memory_gpus(monkeypatch):
     assert mms._gpu_count_provider is _main._dedicated_inference_gpu_count
 
 
+def _inventory(backend, *devices):
+    return {"backend": backend, "devices": list(devices)}
+
+
+_CARD = {"name": "card"}
+_IGPU = {"name": "igpu", "shared_memory": True}
+
+
 @pytest.mark.parametrize(
-    ("gpu_info", "inference_gpu_info", "count"),
+    ("torch_info", "llama_info", "count"),
     [
-        # ROCm torch + CUDA-only llama.cpp: inference_gpu is the NVIDIA cards alone.
+        # A CUDA and a ROCm list are different cards, whichever side each is on.
+        (_inventory("rocm", _CARD), _inventory("cuda", _CARD), 2),
+        (_inventory("cuda", _CARD), _inventory("rocm", _CARD), 2),
+        (_inventory("rocm", _IGPU), _inventory("cuda", _CARD), 1),
+        (_inventory("rocm", {**_CARD, "no_torch_kernels": True}), _inventory("cuda", _CARD), 1),
+        # One backend on both sides is one list.
+        (_inventory("cuda", _CARD), _inventory("cuda", _CARD), 1),
+        (_inventory("cuda", _CARD, _CARD), _inventory("cuda", _CARD, _CARD), 2),
+        # Vulkan can list torch's card under another name, so only its own list counts.
         (
-            {"backend": "rocm", "devices": [{"name": "Radeon AI PRO R9700"}]},
-            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+            _inventory("rocm", {"name": "AMD Radeon Graphics"}),
+            _inventory("vulkan", {"name": "AMD Radeon RX 7900 XTX (RADV NAVI31)"}),
+            1,
+        ),
+        (_inventory("cuda", _CARD), _inventory("vulkan", _CARD, _CARD, _IGPU), 2),
+        # A CUDA + Vulkan llama.cpp lists the card only Vulkan reaches beside the CUDA one.
+        (
+            _inventory("cuda", _CARD),
+            _inventory("cuda", _CARD, {**_CARD, "index_kind": "vulkan"}),
             2,
         ),
-        # Vulkan llama.cpp already lists torch's card.
-        (
-            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
-            {"backend": "vulkan", "devices": [{"name": "RTX 5070"}, {"name": "R9700"}]},
-            2,
-        ),
-        # Same backend on both sides is one card, not two.
-        (
-            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
-            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
-            1,
-        ),
-        (
-            {"backend": "rocm", "devices": [{"name": "Radeon 8060S", "shared_memory": True}]},
-            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
-            1,
-        ),
-        # Vulkan sees only a different card than torch (no Vulkan driver for the NVIDIA one).
-        (
-            {"backend": "cuda", "devices": [{"name": "NVIDIA GeForce RTX 5070"}]},
-            {"backend": "vulkan", "devices": [{"name": "AMD Radeon AI PRO R9700 (RADV GFX1201)"}]},
-            2,
-        ),
-        # Vulkan's driver suffix still matches torch's name: one card.
-        (
-            {"backend": "rocm", "devices": [{"name": "AMD Radeon AI PRO R9700"}]},
-            {"backend": "vulkan", "devices": [{"name": "AMD Radeon AI PRO R9700 (RADV GFX1201)"}]},
-            1,
-        ),
-        # Two identical cards on both sides stay two.
-        (
-            {"backend": "cuda", "devices": [{"name": "RTX 5070"}, {"name": "RTX 5070"}]},
-            {"backend": "vulkan", "devices": [{"name": "RTX 5070"}, {"name": "RTX 5070"}]},
-            2,
-        ),
-        # One card torch and Vulkan name differently is still one card.
-        (
-            {"backend": "rocm", "devices": [{"name": "AMD Radeon Graphics"}]},
-            {"backend": "vulkan", "devices": [{"name": "AMD Radeon RX 7900 XTX (RADV NAVI31)"}]},
-            1,
-        ),
-        # Torch and Vulkan masked to different cards of one vendor, told apart by PCI id.
-        (
-            {"backend": "cuda", "devices": [{"name": "NVIDIA GeForce RTX 5070"}]},
-            {
-                "backend": "vulkan",
-                "devices": [{"name": "NVIDIA GeForce RTX 5070", "is_displayed_gpu": False}],
-            },
-            2,
-        ),
-        # Neither runtime has kernels for the second card.
-        (
-            *[
-                {
-                    "backend": "rocm",
-                    "devices": [
-                        {"name": "AMD Radeon RX 7900 XTX"},
-                        {
-                            "name": "AMD Radeon RX 580",
-                            "no_torch_kernels": True,
-                            "no_llama_kernels": True,
-                        },
-                    ],
-                }
-            ]
-            * 2,
-            1,
-        ),
-        # A Vulkan device of unread type may be the iGPU.
-        (
-            {"backend": "cuda", "devices": [{"name": "NVIDIA GeForce RTX 5070"}]},
-            {
-                "backend": "vulkan",
-                "devices": [
-                    {"name": "NVIDIA GeForce RTX 5070"},
-                    {"name": "AMD Radeon Graphics (RADV RAPHAEL)", "type_known": False},
-                ],
-            },
-            1,
-        ),
-        # A CUDA + Vulkan llama.cpp lists the card only Vulkan reaches in its CUDA inventory.
-        (
-            {"backend": "cuda", "devices": [{"name": "NVIDIA GeForce RTX 5070"}]},
-            {
-                "backend": "cuda",
-                "devices": [
-                    {"name": "NVIDIA GeForce RTX 5070"},
-                    {"name": "AMD Radeon RX 7900 XTX (RADV NAVI31)", "index_kind": "vulkan"},
-                ],
-            },
-            2,
-        ),
-        # Linux ROCm APU: unified_memory without shared_memory is still not a dedicated card.
-        (
-            {"backend": "rocm", "devices": [{"name": "Radeon 780M", "unified_memory": True}]},
-            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
-            1,
-        ),
+        # Cards that may be integrated, or that llama.cpp has no kernels for.
+        (_inventory("cuda", _CARD), _inventory("vulkan", _CARD, {**_CARD, "type_known": False}), 1),
+        (_inventory("rocm"), _inventory("rocm", _CARD, {**_CARD, "unified_memory": True}), 1),
+        (_inventory("rocm"), _inventory("rocm", _CARD, {**_CARD, "no_llama_kernels": True}), 1),
+        (_inventory("xpu", _CARD, _CARD), _inventory("xpu", _CARD, _CARD), 0),
     ],
 )
-def test_the_gpu_count_spans_both_vendors_once(monkeypatch, gpu_info, inference_gpu_info, count):
+def test_the_gpu_count_counts_each_dedicated_card_once(monkeypatch, torch_info, llama_info, count):
     import main as _main
-
-    monkeypatch.setattr(_main, "_system_gpu_cache", None)
-    monkeypatch.setattr(
-        _main, "_get_cached_system_gpu_info", lambda *_a, **_k: (gpu_info, inference_gpu_info)
-    )
+    monkeypatch.setattr(_main, "_system_gpu_cache", (0.0, (torch_info, llama_info)))
     assert _main._dedicated_inference_gpu_count() == count
-
-
-@pytest.mark.parametrize(("integrated", "count"), [(True, 1), (False, 2)])
-def test_the_gpu_count_skips_a_core_ultra_igpu_under_xpu_torch(monkeypatch, integrated, count):
-    import main as _main
-    from core.inference import host_pinning
-
-    asked = []
-    monkeypatch.setattr(
-        host_pinning, "xpu_is_integrated", lambda index = None: asked.append(index) or integrated
-    )
-    xpu = {"name": "Intel(R) Arc(TM) Graphics", "visible_ordinal": 0, "shared_memory": False}
-    infos = (
-        {"backend": "xpu", "devices": [xpu]},
-        {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
-    )
-    monkeypatch.setattr(_main, "_system_gpu_cache", (0.0, infos))
-    assert _main._dedicated_inference_gpu_count() == count
-    assert asked == [0]
 
 
 def _probe_stubs(monkeypatch, _main, calls):
@@ -488,13 +395,15 @@ def test_status_reads_never_count_the_gpus(store, monkeypatch):
     cold = settings_routes.get_multi_model("s")
     assert (cold.mode, cold.default_mode, counted["n"]) == ("off", "off", None)
     dbs[OWNER.account_id] = {"keep_multiple_models_loaded": True, "multi_model_mode": "always"}
-    assert mms.peek_multi_model_mode() == "always" and counted["n"] is None
+    assert mms.get_multi_model_mode(probe = False) == "always" and counted["n"] is None
     del dbs[OWNER.account_id]
     mms.invalidate_multi_model_cache()
     # The settings page asks for the count, and a load reads the mode directly.
     shown = settings_routes.get_multi_model("s", detect_gpus = True)
     assert (shown.mode, shown.default_mode) == ("fit", "fit")
-    assert settings_routes.get_multi_model("s").mode == mms.peek_multi_model_mode() == "fit"
+    assert (
+        settings_routes.get_multi_model("s").mode == mms.get_multi_model_mode(probe = False) == "fit"
+    )
 
 
 def test_the_chat_tools_refusal_names_the_unset_mode(store, gpus, monkeypatch):
