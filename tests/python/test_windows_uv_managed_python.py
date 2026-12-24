@@ -562,10 +562,11 @@ def test_the_choice(shell, tmp_path, kwargs, expected):
 
 # ── Resolution after uv: a failed native ARM64 build degrades to x64, anything else stops ──
 
-RESOLVE_SITE = _between(
+SMART_APP_CONTROL_SITE = _between(
     "    # uv's Python is unsigned: Smart App Control refuses it",
     "    # -- Create the venv;",
 )
+RESOLVE_SITE = "function Test-SmartAppControlOn { return $false }\n" + SMART_APP_CONTROL_SITE
 
 
 def _site(
@@ -587,7 +588,6 @@ function Resolve-UvManagedPython {{
     }}
     return $null
 }}
-function Test-SmartAppControlOn {{ return $false }}
 function Resolve-SignedManagedPython {{ param($Minor, $Patch, $Arch, [switch]$CacheOnly) return $null }}
 {_function("Test-Arm64PythonOptOut")}
 function Probe {{
@@ -776,7 +776,6 @@ function Resolve-UvManagedPython {{
     $script:PythonPolicyBlocked = ${str(blocked).lower()}
     if (${str(managed).lower()}) {{ return @{{ Full = '3.13.17'; Arch = $Arch; Source = 'managed' }} }}
 }}
-function Test-SmartAppControlOn {{ return $false }}
 function Resolve-SignedManagedPython {{
     param($Minor, $Patch, $Arch, [switch]$CacheOnly)
     if ([bool]$CacheOnly -ne (-not ${str(blocked).lower()})) {{ throw 'Downloads require policy evidence' }}
@@ -838,7 +837,7 @@ function Resolve-SignedManagedPython {{
 {_function('Test-SmartAppControlOn')}
 function Run {{
     $PythonVersion = '3.13'; $PythonPatchRequest = ''; $PythonRequestLabel = '3.13'; $PythonArch = 'x86_64'
-{RESOLVE_SITE}
+{SMART_APP_CONTROL_SITE}
     return $DetectedPython
 }}
 $r = Run
