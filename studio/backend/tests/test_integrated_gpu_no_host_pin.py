@@ -409,7 +409,12 @@ def test_stream_encode_host_buffers_are_pageable_on_an_integrated_gpu(monkeypatc
     import queue
 
     sess = types.SimpleNamespace(
-        _torch = fake._torch, _side = None, chunks = [], _thread = object(), _queue = queue.SimpleQueue()
+        _torch = fake._torch,
+        _side = None,
+        chunks = [],
+        _thread = object(),
+        _queue = queue.SimpleQueue(),
+        _start_encoder = lambda: True,
     )
     vse.StreamEncode._push_uint8(sess, _X())
     assert calls == ([] if integrated else ["empty"])
@@ -422,6 +427,56 @@ def test_the_h3_pin_gate_refuses_an_integrated_gpu_even_when_forced(monkeypatch,
     gpu(integrated)
     monkeypatch.setenv(dm.GROUP_OFFLOAD_PIN_ENV, "1")
     assert te.h3_te_pin_allowed(1 << 20) is (not integrated)
+
+
+@pytest.mark.parametrize("integrated", [True, False])
+def test_adaln_modulation_weights_stay_pageable_on_an_integrated_gpu(gpu, integrated):
+    from core.inference import diffusion_adaln_precompute as ap
+
+    gpu(integrated)
+    pin = ap._host_pinner([torch.nn.Linear(4, 4)])
+    assert (pin is ap._pageable) is integrated
+
+
+@pytest.mark.parametrize("integrated", [True, False])
+def test_the_edit_vae_park_copy_is_pageable_on_an_integrated_gpu(monkeypatch, gpu, integrated):
+    from core.inference import diffusion_vae_park as vp
+
+    gpu(integrated)
+    asked: list = []
+    real = torch.empty_strided
+
+    def empty_strided(*args, **kwargs):
+        asked.append(bool(kwargs.pop("pin_memory", False)))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "empty_strided", empty_strided)
+    src = torch.zeros(2, 3)
+    fake = types.SimpleNamespace(
+        device = torch.device("cuda", 0), size = src.size, stride = src.stride, dtype = src.dtype
+    )
+    vp._host_buffer(fake)
+    assert asked == [not integrated]
+
+
+@pytest.mark.parametrize("integrated", [True, False])
+def test_h3_slab_compaction_and_rebuild_do_not_pin_on_an_integrated_gpu(
+    monkeypatch, gpu, pins, integrated
+):
+    from core.inference import video_minimax_h3_residency as r
+
+    gpu(integrated)
+    group = types.SimpleNamespace(onload_device = torch.device("cuda", 0), cpu_param_dict = {})
+    report: dict = {}
+    assert r.compact_host_slabs([group], report = report) == 0 and report["deferred"] == 0
+    monkeypatch.setattr(r, "_registers_host", lambda: False)
+    monkeypatch.setattr(
+        torch.cuda, "current_stream", lambda *a: types.SimpleNamespace(synchronize = lambda: None)
+    )
+    group.modules = [torch.nn.Linear(4, 4)]
+    setattr(group, r._RELEASED_ATTR, 1)
+    assert r.rebuild_host_copy(group) == 1 and len(group.cpu_param_dict) == 2
+    assert bool(pins) is (not integrated)
 
 
 # Sites with no gate of their own, each reached only through one that asks host_pinning_allowed.
@@ -440,6 +495,10 @@ _REACHED_THROUGH_A_GATE = {
         "core/inference/diffusion_memory.py",
         "_GroupPinner._run",
     ): "_background_pin_enabled / use_stream",
+    (
+        "core/inference/diffusion_memory.py",
+        "_background_pin_one",
+    ): "_GroupPinner._run only (see test_the_group_pin_helper_is_reached_only_through_the_group_pinner)",
     (
         "core/inference/diffusion_offload_prefetch.py",
         "GroupPrefetcher._issue",
@@ -474,6 +533,54 @@ _REACHED_THROUGH_A_GATE = {
     ): "_H3BlockPinner._run only, built by defer_streamed_block_pins behind _background_pin_enabled / "
     "_fast_pin_supported / h3_te_pin_allowed (the admit too), all on the target device",
     ("core/inference/diffusion_lora_fuse.py", "fuse"): "_host_backup_pinned",
+    (
+        "core/inference/diffusion_adaln_precompute.py",
+        "_pin",
+    ): "_host_pinner returns it only after host_pinning_allowed(device); _same_kind only off _pageable",
+    (
+        "core/inference/diffusion_adaln_precompute.py",
+        "_group_host_copy",
+    ): "streamed groups only (use_stream)",
+    (
+        "core/inference/diffusion_int8_attention.py",
+        "_check_sinks",
+    ): "exempt: a few KiB of int32 counts read back without a stall",
+    (
+        "core/inference/diffusion_minimax_h3_image.py",
+        "HostParked._to_host",
+    ): "park_on_host callers pass pin=host_pinning_allowed(device)",
+    (
+        "core/inference/diffusion_minimax_h3_image.py",
+        "_pinned_bytes",
+    ): "exempt: one buffer the size of the largest encoder tensor; the direct copy hangs on gfx1151 too",
+    (
+        "core/inference/diffusion_tp2.py",
+        "HostSwap._bufs",
+    ): "pin_memory=self.pin, set in __init__ from host_pinning_allowed on both cards",
+    (
+        "core/inference/diffusion_transformer_quant.py",
+        "_upload_staged",
+    ): "_hop_each: staged = host_pinning_allowed(work)",
+    (
+        "core/inference/video_ltx2_vae_tiles.py",
+        "_to_host",
+    ): "_decode_bands only, behind _host_band_output's device_is_integrated(device)",
+    (
+        "core/training/diffusion_gc_budget.py",
+        "_to_host",
+    ): "StepReplay.record passes pin=host_pinning_allowed(self.device)",
+    (
+        "core/training/diffusion_te_stream.py",
+        "_Registered.__init__",
+    ): "TextEncoderStreamer pins only within pin_budget, 0 unless host_pinning_allowed(device)",
+    (
+        "core/inference/diffusion_memory.py",
+        "wsl2_pin_headroom",
+    ): "held only while weights pin (_GroupPinner, pinned_arena_for_group_offload), freed after; WSL2 has no iGPU CUDA",
+    (
+        "core/inference/diffusion_offload_prefetch.py",
+        "_pin_or_pageable",
+    ): "streamed groups only (use_stream)",
     ("core/inference/diffusion_preview.py", "_device_map"): "exempt: tiny, async preview",
     (
         "core/inference/diffusion_preview.py",
@@ -522,6 +629,24 @@ def test_every_pinning_site_asks_the_integrated_gpu_predicate_or_is_reached_thro
     assert not ungated, "pinning without asking host_pinning_allowed: " + ", ".join(ungated)
 
 
+def test_the_group_pin_helper_is_reached_only_through_the_group_pinner():
+    # _background_pin_one has no gate of its own: it must stay behind _GroupPinner._run.
+    tree = ast.parse((BACKEND / "core/inference/diffusion_memory.py").read_text(encoding = "utf-8"))
+    users = []
+
+    def visit(node, chain):
+        for child in ast.iter_child_nodes(node):
+            here = chain
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                here = chain + [child.name]
+            if isinstance(child, ast.Name) and child.id == "_background_pin_one":
+                users.append(".".join(here))
+            visit(child, here)
+
+    visit(tree, [])
+    assert users and set(users) == {"_GroupPinner._run"}, users
+
+
 def test_every_cuda_group_offload_stream_asks_the_predicate():
     # diffusers pins every streamed group's host copy, so use_stream is itself a pinning decision.
     loose = []
@@ -544,7 +669,6 @@ def test_every_cuda_group_offload_stream_asks_the_predicate():
 
 
 def test_the_h3_block_pin_helper_is_reached_only_through_the_gated_deferral():
-    # _pin_host_tensor has no gate of its own: its one caller is _H3BlockPinner, built only by the deferral.
     tree = ast.parse(
         (BACKEND / "core/inference/video_minimax_h3_residency.py").read_text(encoding = "utf-8")
     )
@@ -559,8 +683,20 @@ def test_the_h3_block_pin_helper_is_reached_only_through_the_gated_deferral():
             if f != name and any(isinstance(x, ast.Name) and x.id == name for x in ast.walk(node))
         )
 
-    assert users("_pin_host_tensor") == ["_h3_block_pinner_cls", "_run"]
+    assert users("_pin_host_tensor") == [
+        "_h3_block_pinner_cls",
+        "_host_copy_of",
+        "_repin_leaves_in",
+        "_run",
+        "compact_host_slabs",
+    ]
     assert users("_h3_block_pinner_cls") == ["defer_streamed_block_pins"]
+    assert users("_host_copy_of") == ["rebuild_host_copy"]
+    assert users("_repin_leaves_in") == ["compact_host_slabs"]
+    for gated in ("rebuild_host_copy", "compact_host_slabs"):
+        assert "host_pinning_allowed(getattr(g" in ast.unparse(funcs[gated]) or (
+            "host_pinning_allowed(getattr(group" in ast.unparse(funcs[gated])
+        )
     gate = ast.unparse(funcs["defer_streamed_block_pins"])
     for asked in (
         "_background_pin_enabled(device)",
@@ -697,6 +833,8 @@ def test_only_deviceless_sites_ask_the_predicate_without_a_device():
     allowed = {
         # probes and keys the current device by contract
         ("core/inference/diffusion_memory.py", "_offload_cost_measurements"),
+        # asked while planning, before the load has picked its device object
+        ("core/inference/diffusion_memory.py", "torchao_stream_staged"),
         # device == "cuda" (the current device) is checked first
         ("core/training/diffusion_dit_trainer.py", "_build_latent_cache"),
         ("core/training/diffusion_dit_trainer.py", "_load_warm_conditioning"),

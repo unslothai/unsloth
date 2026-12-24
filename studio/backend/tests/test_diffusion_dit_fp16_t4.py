@@ -18,6 +18,7 @@ import core.training.diffusion_train_common as dtc
 from core.training.diffusion_train_common import DiffusionLoraConfig
 
 _RUNTIME_AVAILABLE = speed.torch_compile_runtime_available
+_TRITON_NVIDIA = dtc._triton_has_nvidia_backend
 
 FP16_FAMILIES = ("flux.2-klein", "z-image", "wan2.2-ti2v-5b")
 BASES = {
@@ -39,6 +40,7 @@ def card(monkeypatch):
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a, **k: False)
     # The runner's own toolchain (Windows without Triton) must not decide the compile gate.
     monkeypatch.setattr(speed, "torch_compile_runtime_available", lambda: True)
+    monkeypatch.setattr(dtc, "_triton_has_nvidia_backend", lambda: True)
 
     def set_cap(cap):
         monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -1293,7 +1295,58 @@ def test_fp16_compile_stays_eager_on_windows_without_the_compile_toolchain(card,
     finally:
         _RUNTIME_AVAILABLE.cache_clear()
     monkeypatch.setattr(speed, "torch_compile_runtime_available", lambda: True)
+    monkeypatch.setattr(sys, "platform", "linux")
     assert dtc.dit_fp16_compile_ok("flux.2-klein")
+
+
+def _fake_triton(monkeypatch, *, jit, backends):
+    import sys
+    import types
+
+    import core._msvc_env as msvc
+
+    mod = types.ModuleType("triton")
+    if jit:
+        mod.jit = lambda fn = None, **k: fn
+    monkeypatch.setitem(sys.modules, "triton", mod)
+    if backends is None:
+        monkeypatch.setitem(sys.modules, "triton.backends", None)
+    else:
+        sub = types.ModuleType("triton.backends")
+        sub.backends = {name: object() for name in backends}
+        mod.backends = sub
+        monkeypatch.setitem(sys.modules, "triton.backends", sub)
+    monkeypatch.setattr(msvc, "crt_headers_reachable", lambda: True)
+
+
+@pytest.mark.parametrize(
+    "jit, backends, expected",
+    [
+        (False, ("nvidia",), False),
+        (True, ("amd",), False),
+        (True, (), False),
+        (True, ("nvidia",), True),
+        (True, ("nvidia", "amd"), True),
+        (True, None, True),
+    ],
+)
+def test_fp16_compile_on_windows_needs_a_usable_nvidia_triton(
+    card, monkeypatch, jit, backends, expected
+):
+    import sys
+
+    monkeypatch.delenv(dtc.DIT_FP16_COMPILE_ENV, raising = False)
+    monkeypatch.delenv("TORCHDYNAMO_DISABLE", raising = False)
+    card((7, 5))
+    monkeypatch.setattr(speed, "torch_compile_runtime_available", _RUNTIME_AVAILABLE)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(dtc, "_triton_has_nvidia_backend", _TRITON_NVIDIA)
+    _fake_triton(monkeypatch, jit = jit, backends = backends)
+    _RUNTIME_AVAILABLE.cache_clear()
+    try:
+        assert dtc.dit_fp16_compile_ok("flux.2-klein") is expected
+    finally:
+        _RUNTIME_AVAILABLE.cache_clear()
 
 
 def test_fp16_compile_honors_torchdynamo_disable(card, monkeypatch):

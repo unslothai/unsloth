@@ -50,6 +50,7 @@ class _History:
         self._conn = None
         self._dirs: Optional[list] = None
         self._pairs: Optional[list] = None
+        self._qat: Optional[list] = None
 
     def _fetch(self, sql: str) -> list:
         # A failed open or query is retried by the next run, as when each run opened its own connection.
@@ -67,6 +68,26 @@ class _History:
                 )
             ]
         return self._dirs
+
+    def qat_rows(self) -> list:
+        """(output_dir, qat_scheme, qat_distill) of every run trained with QAT, newest first."""
+        if self._qat is None:
+            rows = []
+            for row in self._fetch(
+                "SELECT output_dir, config_json FROM training_runs"
+                " WHERE output_dir IS NOT NULL AND config_json LIKE '%qat_scheme%'"
+                " ORDER BY started_at DESC"
+            ):
+                try:
+                    config = json.loads(row["config_json"] or "{}")
+                except Exception:
+                    continue
+                if isinstance(config, dict) and config.get("qat_scheme"):
+                    rows.append(
+                        (row["output_dir"], str(config["qat_scheme"]), config.get("qat_distill"))
+                    )
+            self._qat = rows
+        return self._qat
 
     def model_projects(self) -> list:
         """Distinct (model_name, project_name), in order of their newest run."""
@@ -140,6 +161,30 @@ def _lookup_base_model(checkpoint_dir: Path, history: _History) -> Optional[str]
         ):
             return model_name
     return None
+
+
+def _lookup_qat_run(checkpoint_dir: Path, history: _History) -> Optional[Tuple[str, object]]:
+    # A run's final save is its output_dir; an intermediate one is output_dir/checkpoint-N.
+    candidates = {os.path.realpath(checkpoint_dir)}
+    if _CHECKPOINT_STEP_RE.match(checkpoint_dir.name):
+        candidates.add(os.path.realpath(checkpoint_dir.parent))
+    for output_dir, qat_scheme, qat_distill in history.qat_rows():
+        if os.path.realpath(str(output_dir)) in candidates:
+            return qat_scheme, qat_distill
+    return None
+
+
+def qat_training_run(checkpoint_path: Optional[str]) -> Optional[Tuple[str, object]]:
+    """(qat_scheme, qat_distill) of the Studio QAT run that wrote this checkpoint, else None."""
+    if not checkpoint_path:
+        return None
+    history = _History()
+    try:
+        return _lookup_qat_run(Path(checkpoint_path), history)
+    except Exception:
+        return None
+    finally:
+        history.close()
 
 
 # trainer_state.json reaches MBs on long runs. Files changed within the settle window are not
@@ -408,6 +453,12 @@ def _scan_checkpoints(
                     gguf_base = gguf_run_base(meta_dir)
                     if gguf_base:
                         metadata["gguf_base"] = gguf_base
+                    try:
+                        qat_run = _lookup_qat_run(item, history)
+                    except Exception:
+                        qat_run = None
+                    if qat_run:
+                        metadata["qat_scheme"] = qat_run[0]
                 elif own_entry(config_file):
                     cfg = json.loads(config_file.read_text(encoding = "utf-8-sig"))
                     metadata["base_model"] = cfg.get("_name_or_path")

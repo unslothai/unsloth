@@ -108,9 +108,11 @@ def test_both_paths_open_the_same_stream(monkeypatch, tmp_path):
     opened: list = []
     real = ve.add_x264_stream
 
-    def spy(container, fps, width, height):
-        stream = real(container, fps, width, height)
-        opened.append((int(fps), int(width), int(height), dict(stream.codec_context.options or {})))
+    def spy(container, fps, width, height, **kwargs):
+        stream = real(container, fps, width, height, **kwargs)
+        opened.append(
+            (int(fps), int(width), int(height), kwargs, dict(stream.codec_context.options or {}))
+        )
         return stream
 
     monkeypatch.setattr(ve, "add_x264_stream", spy)

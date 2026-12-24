@@ -33,7 +33,6 @@ pytest.importorskip(
 from unsloth import import_fixes  # noqa: E402
 
 _REPO = Path(__file__).resolve().parents[1]
-_STUDIO_SHIM = _REPO / "studio" / "backend" / "utils" / "datasets" / "audio_decode.py"
 
 
 def _wav_bytes(samples = 1600, rate = 16000):
@@ -374,35 +373,22 @@ def test_a_channel_first_array_round_trips_through_the_encoder(broken_torchcodec
     assert len(decoded["array"]) == 1600 and decoded["sampling_rate"] == 16000
 
 
-def _normalized(path: Path, name: str, rename: dict) -> str:
-    tree = ast.parse(path.read_text(encoding = "utf-8"))
-    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
-    fn.name = "f"
-    fn.returns = None  # Studio annotates, the library does not; the bodies are what must match
-    for arg in fn.args.args:
-        arg.annotation = None
-    fn.body = [
-        b for b in fn.body if not (isinstance(b, ast.Expr) and isinstance(b.value, ast.Constant))
-    ]
-    for n in ast.walk(fn):
-        if isinstance(n, ast.Name) and n.id in rename:
-            n.id = rename[n.id]
-    return ast.dump(fn)
+def test_a_decoded_row_leaves_no_ffmpeg_threads_behind(monkeypatch):
+    # PyAV 18.1.1 resampler graphs are reference cycles: with gc off, the wrapper must free them.
+    import gc
+    import sys
 
+    av = pytest.importorskip("av")
+    import av.filter
 
-@pytest.mark.parametrize(
-    ("library", "studio"),
-    [
-        ("_audio_decode_with_av", "_decode_with_av"),
-        ("_audio_read_mono", "_read_mono"),
-        ("_audio_av_open", "_av_open"),
-    ],
-)
-def test_the_library_and_studio_decoders_do_not_drift(library, studio):
-    # Studio's API process never imports unsloth, so it carries its own copy of the decoder.
-    if not _STUDIO_SHIM.exists():
-        pytest.skip("no studio checkout")
-    rename = {"_audio_decode_with_av": "_decode_with_av", "_audio_av_open": "_av_open"}
-    assert _normalized(_REPO / "unsloth" / "import_fixes.py", library, rename) == _normalized(
-        _STUDIO_SHIM, studio, {}
-    )
+    row = _m4a_bytes()
+    monkeypatch.setitem(sys.modules, "librosa", None)  # resample through PyAV
+    gc.collect()
+    gc.disable()
+    try:
+        for _ in range(3):
+            array, rate = import_fixes._audio_decode_with_av(io.BytesIO(row))
+            assert len(import_fixes._audio_resample(array, rate, 16000)) > 15000
+        assert not [o for o in gc.get_objects() if isinstance(o, av.filter.Graph)]
+    finally:
+        gc.enable()

@@ -377,11 +377,14 @@ def _configure_rollout_logprobs(trainer):
         getattr(trainer, "vllm_generation", None), "llm", None
     )
     try:
+        import unsloth_zoo.rl_replacements as zoo_rl
+        needs_mask = getattr(zoo_rl, "grpo_rollouts_need_sampling_mask", None)
         trainer._unsloth_vllm_untruncated_logprobs = bool(
             set_vllm_untruncated_logprobs(
                 bool(getattr(trainer, "use_vllm", False))
                 and bool(getattr(trainer, "vllm_importance_sampling_correction", False))
-                and llm is not None,
+                and llm is not None
+                and not (needs_mask is not None and needs_mask(trainer)),
                 llm,
             )
         )

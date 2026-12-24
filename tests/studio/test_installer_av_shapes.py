@@ -33,7 +33,7 @@ AV_SHAPES_RECORD = r"""
   20260912 |
 | the same file uploaded elsewhere as unsloth_install2.ps1 | same single engine, same label |
 | tests/security/fixtures/malicious_wheel.whl, malicious_sdist.tar.gz | 2/65 and 2/60 (Tencent,
-  Rising), and the cause of Panda flagging the GitHub repo zip as Exploit/CVE-2014-6271. Both are now
+  Rising), and the cause of Panda flagging the GitHub repo zip as a Bash exploit. Both are now
   generated at test time rather than committed |
 
 Beyond the one engine verdict, VirusTotal runs 17 Sigma rules against install.ps1 (1 high, 11 medium,

@@ -90,11 +90,15 @@ def _kernel():
     return fused_linear_logprobs
 
 
-def _takes_tail(kernel):
+def _takes_kwarg(kernel, name):
     try:
-        return "return_score_tail" in inspect.signature(kernel).parameters
+        return name in inspect.signature(kernel).parameters
     except (TypeError, ValueError):
         return False
+
+
+def _takes_tail(kernel):
+    return _takes_kwarg(kernel, "return_score_tail")
 
 
 def _stable_tail(log_probs, mask):
@@ -198,29 +202,38 @@ def _fused_jsd_loss(
     ids = torch.where(candidate_mask, target_ids, torch.full_like(target_ids, -1))
     exact_tail = add_tail_bucket and _takes_tail(kernel)
     with torch.autocast(device_type = lm_head_weight.device.type, enabled = False):
+        # The entropy metric rides the score pass's vocabulary tiles (one projection fewer) when zoo offers it. A row
+        # without a valid candidate skips that pass, so such a batch (TRL drops empty supports) keeps the metric pass.
+        joined = (
+            os.environ.get("UNSLOTH_ASYNC_DISTILL_JOIN_ENTROPY", "1") != "0"
+            and _takes_kwarg(kernel, "return_score_entropy")
+            and bool(candidate_mask.any(-1).all())
+        )
+        score_kwargs = dict(kwargs, score_ids = ids)
         if exact_tail:
             # Through 1 - sum p a confident student's tail gradient cancels in fp32 (or is clamped to 0).
-            _, student_scores, student_tail = kernel(
-                hidden_valid,
-                lm_head_weight,
-                ids[:, 0],
-                score_ids = ids,
-                return_score_tail = True,
-                **kwargs,
-            )
+            score_kwargs["return_score_tail"] = True
+        if joined:
+            score_kwargs["return_score_entropy"] = True
+        stats = kernel(hidden_valid, lm_head_weight, ids[:, 0], **score_kwargs)
+        student_scores = stats[1]
+        if exact_tail:
+            student_tail = stats[2]
+        if joined:
+            per_token_entropy = stats[-1].detach()
         else:
-            _, student_scores = kernel(
-                hidden_valid, lm_head_weight, ids[:, 0], score_ids = ids, **kwargs
-            )
-        with torch.no_grad():
-            _, per_token_entropy = kernel(
-                hidden_valid.detach(),
-                lm_head_weight.detach(),
-                torch.zeros_like(ids[:, 0]),
-                return_entropy = True,
-                entropy_requires_grad = False,
-                **{**kwargs, "bias": lm_head_bias.detach() if lm_head_bias is not None else None},
-            )
+            with torch.no_grad():
+                _, per_token_entropy = kernel(
+                    hidden_valid.detach(),
+                    lm_head_weight.detach(),
+                    torch.zeros_like(ids[:, 0]),
+                    return_entropy = True,
+                    entropy_requires_grad = False,
+                    **{
+                        **kwargs,
+                        "bias": lm_head_bias.detach() if lm_head_bias is not None else None,
+                    },
+                )
 
     student_scores = student_scores.float()
     neg_inf = torch.full(

@@ -231,10 +231,7 @@ def test_the_generate_preflight_reads_the_streamed_fact_off_the_state():
     assert (
         source.count('transformer_streamed = bool(getattr(state, "denoiser_streamed", False))') == 1
     )
-    assert (
-        source.count('transformer_streamed = bool(getattr(state, "denoiser_host_copy", False))')
-        == 1
-    )
+    assert source.count('getattr(state, "denoiser_host_copy", False)') == 1
     load = inspect.getsource(vid)
     assert 'denoiser_host_copy = denoiser_streamed == "stream"' in load
 

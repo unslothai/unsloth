@@ -58,6 +58,8 @@ interface PlatformState {
   verdictStale: boolean;
   // Detection stays cold until a hardware-dependent page or operation requests it.
   detectionDeferred: boolean;
+  // deviceType came from the server; a deferred reply names it while fetched stays false.
+  deviceTypeReported: boolean;
   isChatOnly: () => boolean;
   // Train and /studio are off: chat-only, except a host that trains on the CPU backend.
   isTrainUnavailable: () => boolean;
@@ -97,6 +99,7 @@ export const usePlatformStore = create<PlatformState>()((_, get) => ({
   fetched: false,
   verdictStale: false,
   detectionDeferred: false,
+  deviceTypeReported: false,
   isChatOnly: () => get().chatOnly,
   isTrainUnavailable: () => get().chatOnly && !get().isCpuTrainingHost(),
   isCpuTrainingHost: () => {
@@ -136,7 +139,7 @@ function localPlatformFallback(force?: boolean): DeviceType {
   }
   const deviceType = detectLocalPlatform();
   const chatOnly = deviceType === "mac";
-  usePlatformStore.setState({ deviceType, chatOnly, fetched: false });
+  usePlatformStore.setState({ deviceType, chatOnly, fetched: false, deviceTypeReported: false });
   return deviceType;
 }
 
@@ -395,6 +398,7 @@ async function readHealth(
         fetched: (data.device_type !== undefined && !isDetectionDeferred(data)) || keepPlatform,
         verdictStale: previous.verdictStale && isProvisionalVerdict(data) && !isDetectionDeferred(data),
         detectionDeferred: isDetectionDeferred(data),
+        deviceTypeReported: data.device_type !== undefined || keepPlatform,
       });
       return deviceType;
     }

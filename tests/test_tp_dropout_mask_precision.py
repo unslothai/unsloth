@@ -108,3 +108,19 @@ def test_bf16_p025_example_rounds_in_accumulator_precision():
     mask = torch.ones(1, 64, dtype = torch.bool, device = "cuda")
     y = tpn._apply_mask(x, mask, 0.25)
     assert y.unique().tolist() == [1.3515625]
+
+
+def test_tp_mode_refuses_sdpa_dropout_through_a_wrapped_sdpa(monkeypatch):
+    original = F.scaled_dot_product_attention
+
+    def wrapped(*args, **kwargs):
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", wrapped)
+    state = SimpleNamespace(path = "model.layers.0.self_attn")
+    q = torch.randn(1, 2, 4, 8)
+    with tpn._dropout_mode_class()(state):
+        with pytest.raises(RuntimeError, match = "dropout_p > 0"):
+            F.scaled_dot_product_attention(q, q, q, dropout_p = 0.1)
+        out = F.scaled_dot_product_attention(q, q, q)
+    assert out.shape == q.shape

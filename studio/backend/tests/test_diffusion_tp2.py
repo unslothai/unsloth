@@ -199,6 +199,48 @@ def test_engage_for_plan(monkeypatch):
     assert tp2.engage_for_plan(pipe, plan) is plan
 
 
+def test_engage_keeps_the_plan_when_the_load_baked_loras(monkeypatch):
+    """A quantized single file merges its load-time adapters into the weights and drops the adapter layers: shards
+    copied from those weights would keep the adapters while the request path treats them as unbaked side branches
+    (deselecting one would leave it in the shards)."""
+    import dataclasses
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_multigpu as mg
+
+    @dataclasses.dataclass(frozen = True)
+    class Plan:
+        stream_transformer: bool = True
+        resident_transformer_mib: int = 100
+        secondary_ordinal: int = 1
+        secondary_components: tuple = ()
+        layer_split: object = "split"
+        fallback_plan: object = None
+        reasons: tuple = ("planned",)
+        offload_policy: str = "group"
+        stream_text_encoders: bool = False
+
+    plan = Plan()
+    monkeypatch.setenv(tp2.TP_ENV, "1")
+    monkeypatch.setattr(
+        mg, "current_selection", lambda: mg.MultiGpuSelection(primary = 0, secondaries = (1,))
+    )
+    monkeypatch.setattr(tp2, "refusal", lambda tr, devs: None)
+    monkeypatch.setattr(tp2, "_card_free_total_mib", lambda d: (15000, 15360))
+    seen = []
+    monkeypatch.setattr(
+        tp2,
+        "install",
+        lambda tr, devs, comm = None, logger = None, retire = True: seen.append(devs)
+        or {"devices": [str(d) for d in devs]},
+    )
+    baked = SimpleNamespace(transformer = _tiny(layers = 1), _unsloth_loras_baked = True)
+    assert tp2.engage_for_plan(baked, plan, loras = [("style", 0.8)]) is plan
+    assert seen == []
+    plain = SimpleNamespace(transformer = _tiny(layers = 1))
+    assert tp2.engage_for_plan(plain, plan) is not plan and len(seen) == 1
+
+
 def test_compiled_block_shard_runs_eager_on_its_own_weights():
     ref = _tiny(layers = 1)
     blk = ref.transformer_blocks[0]

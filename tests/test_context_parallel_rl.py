@@ -824,6 +824,26 @@ def _gather_worker(rank, world, init_file, queue):
                     1, rank * local, local
                 )
                 torch.testing.assert_close(new_grad, expect)
+        # A contiguous multi-row shard is sent as is and its gradient shard is returned as received.
+        seen = {}
+        rs, ag = cp._reduce_scatter, cp._all_gather_into
+
+        def _ag(out, inp, **kwargs):
+            seen["sent"] = inp.data_ptr()
+            return ag(out, inp, **kwargs)
+
+        def _rs(out, inp, **kwargs):
+            seen["shard"] = out.data_ptr()
+            return rs(out, inp, **kwargs)
+
+        cp._all_gather_into, cp._reduce_scatter = _ag, _rs
+        try:
+            leaf = torch.randn(3, 2, 5).requires_grad_(True)
+            cp._GatherSequence.apply(leaf, group, rank, world).sum().backward()
+        finally:
+            cp._all_gather_into, cp._reduce_scatter = ag, rs
+        assert seen["sent"] == leaf.data_ptr()
+        assert seen["shard"] == leaf.grad.data_ptr()
         # A backend without the single-tensor collectives (MPI) keeps the list path.
         dist_get_backend = dist.get_backend
         try:

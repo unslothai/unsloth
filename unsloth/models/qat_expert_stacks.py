@@ -99,14 +99,8 @@ def _qdq_2d_or_3d(w, quantizer):
                 return out
         w = w.contiguous()
         q = to_nvfp4_fused(w, scale) if to_nvfp4_fused is not None else None
-        if (
-            q is None
-            and w.dim() == 3
-            and _torchao_rejects_3d_scale()
-            and not torch.compiler.is_compiling()
-        ):
-            # torchao < 0.18 rejects a 3-D stack with an (E, 1, 1) scale: quantize per expert (eager only, the
-            # loop specializes the expert count under export).
+        if q is None and w.dim() == 3 and _torchao_rejects_3d_scale():
+            # torchao < 0.18 rejects a 3-D (E, 1, 1) scale; torch.compile traces this loop (expert count is static).
             return torch.stack(
                 [
                     NVFP4Tensor.to_nvfp4(
@@ -210,13 +204,14 @@ def expert_stack_weight_fake_quantizer(base_config):
 
 def _int4_export_values(w, group_size):
     # _qat_lora_merged._int4_export_numerics: torchao's integer codes, scale and zero point rounded to w.dtype.
-    grouped = w.to(torch.float32).view(w.shape[0], -1, group_size)
+    # No-grad path, in place on one scratch: copy = True so an FP32 master is never written.
+    grouped = w.to(torch.float32, copy = True).view(w.shape[0], -1, group_size)
     max_val = torch.amax(grouped, dim = -1, keepdim = True)
     min_val = torch.amin(grouped, dim = -1, keepdim = True)
     scale = torch.clamp(max_val - min_val, min = 1e-6) / 15
     zero_point = min_val + scale * 8
-    codes = torch.round((grouped - min_val) / scale).clamp(0, 15) - 8
-    out = codes * _round_to(scale, w.dtype) + _round_to(zero_point, w.dtype)
+    codes = grouped.sub_(min_val).div_(scale).round_().clamp_(0, 15).sub_(8)
+    out = codes.mul_(_round_to(scale, w.dtype)).add_(_round_to(zero_point, w.dtype))
     return out.view(w.shape).to(w.dtype)
 
 

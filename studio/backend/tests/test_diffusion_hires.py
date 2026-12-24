@@ -1349,7 +1349,7 @@ def _tiny_esrgan_state(seed = 0):
 def test_a_torchscript_drop_in_is_refused_before_its_code_runs(tmp_path, monkeypatch, suffix):
     torch = pytest.importorskip("torch")
     pytest.importorskip("spandrel")
-    if not hasattr(torch.jit, "script"):
+    if not hasattr(torch.jit, "save"):
         pytest.skip(reason = "torch 2.16 removed torch.jit.script and torch.jit.save")
     from typing import Tuple
 
@@ -1434,7 +1434,6 @@ def test_a_pickle_drop_in_needs_a_torch_that_refuses_torchscript(tmp_path, monke
     monkeypatch.setattr(ups, "CATALOG", (entry,))
     monkeypatch.setattr(ups, "_CATALOG_BY_ID", {entry.id: entry})
     monkeypatch.setattr(ups, "models_dir", lambda: tmp_path)
-    # torch < 2.6: weights_only = True still runs a TorchScript archive (CVE-2025-32434).
     monkeypatch.setattr(ups, "_weights_only_refuses_torchscript", lambda: False)
     img = Image.new("RGB", (32, 32))
 

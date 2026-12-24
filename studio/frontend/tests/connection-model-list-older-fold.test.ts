@@ -5,18 +5,16 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { type ViteDevServer, createServer } from "vite";
+import type { ViteDevServer } from "vite";
 import { readSrc } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 let vite: ViteDevServer;
 let ConnectionModelList: (props: Record<string, unknown>) => unknown;
 let fadeScrollEdges: (list: unknown) => (() => void) | undefined;
 
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true },
-  });
+  vite = await createSsrServer();
   const catalog = await vite.ssrLoadModule(
     "/src/features/chat/model-catalog.ts",
   );

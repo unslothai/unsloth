@@ -14,6 +14,7 @@ _CASES = [
     ("routes.rag", "/jobs/{job_id}/events", "job_events"),
     ("routes.rag", "/linked-folder-jobs/{job_id}/events", "folder_job_events"),
     ("routes.data_recipe.jobs", "/jobs/{job_id}/events", "job_events"),
+    ("routes.inference", "/chat/completions/resume/{stream_id}", "resume_chat_completions"),
 ]
 
 

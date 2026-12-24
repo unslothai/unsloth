@@ -307,15 +307,18 @@ def _batched_row_mod_block_forward(
         rowmod, self.norm1(hidden_states), scale_msa, shift_msa, adaln_indices, rows
     )
     attn_output = self.attn(norm_hidden_states, rotary_emb, attention_mask)
+    del norm_hidden_states
     hidden_states = batched_gated_residual(
         rowmod, residual, gate_msa, attn_output, adaln_indices, rows
     )
+    del attn_output
 
     residual = hidden_states
     norm_hidden_states = batched_modulate(
         rowmod, self.norm2(hidden_states), scale_mlp, shift_mlp, adaln_indices, rows
     )
     ff_output = self.ff(norm_hidden_states)
+    del norm_hidden_states
     hidden_states = batched_gated_residual(
         rowmod, residual, gate_mlp, ff_output, adaln_indices, rows
     )
