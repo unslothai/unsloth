@@ -435,15 +435,12 @@ def test_offloaded_weights_keep_the_ram_they_came_from(monkeypatch, group_offloa
 
 @pytest.mark.parametrize("packed", [False, True], ids = ["16-bit", "gguf"])
 def test_loras_change_between_pictures_of_offloaded_weights(monkeypatch, group_offload, packed):
-    import copy
-
     import torch
 
     peft = pytest.importorskip("peft")
     from core.inference import host_pinning
 
     monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device: True)
-    torch.manual_seed(0)
 
     class Dit(torch.nn.Module):
         def __init__(self):
@@ -469,10 +466,10 @@ def test_loras_change_between_pictures_of_offloaded_weights(monkeypatch, group_o
                 x = block(x)
             return x
 
+    torch.manual_seed(0)
     plain = Dit()
+    torch.manual_seed(0)
     streamed = Dit()
-    for a, b in zip(plain.blocks, streamed.blocks):
-        b.to_q.weight = copy.deepcopy(a.to_q.weight)
     group_offload.go.apply_group_offloading(
         streamed,
         onload_device = group_offload.cpu,
