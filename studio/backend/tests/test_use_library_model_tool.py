@@ -684,6 +684,40 @@ def test_an_llm_with_unload_false_runs_beside_the_chat_model(world, llm):
     assert world.chat == CHAT
 
 
+def test_a_loaded_model_that_goes_before_the_request_is_never_loaded_by_it(world, llm, monkeypatch):
+    """The request only borrows it; once it is gone, the call loads it as any other and cleans up."""
+    from routes.inference import LOADED_MODELS_ONLY_SCOPE_KEY
+
+    llm.loaded.add("org/other-llm")
+    complete, loaded_only = tool._complete_llm, []
+
+    async def goes(name, prompt, subject):
+        only = bool(tool._switch_request("ask").scope.get(LOADED_MODELS_ONLY_SCOPE_KEY))
+        loaded_only.append(only)
+        if only:
+            llm.loaded.discard(name)
+            return "Error: Model not found", False
+        return await complete(name, prompt, subject)
+
+    monkeypatch.setattr(tool, "_complete_llm", goes)
+    result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "false"})
+    assert loaded_only == [True, False]
+    assert llm.modes == ["always"] and llm.calls[-1] == ("unload", "org/other-llm")
+    assert "echo: hi" in result and world.chat == CHAT
+
+
+@pytest.mark.parametrize("quant", ["Q4_K_M", None])
+def test_a_model_named_with_its_quant_keeps_the_pin(world, llm, monkeypatch, quant):
+    from core.inference import local_model_resolver
+
+    monkeypatch.setattr(local_model_resolver, "local_gguf_pinned_variant", lambda name: quant)
+    result = _call(world, {"model": "org/other-llm:q4_k_m", "prompt": "hi"})
+    if quant:
+        assert ("ask", "org/other-llm:Q4_K_M") in llm.calls
+    else:
+        assert result.startswith("Error: no downloaded model matches 'org/other-llm:q4_k_m'")
+
+
 def test_an_llm_that_does_not_fit_is_refused_under_false(world, llm):
     llm.fits = False
     result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "false"})

@@ -585,7 +585,10 @@ async def _swap_and_render(
                 lambda: _decide_with(decision, prompt, arguments, swap),
             )
         row = await _catalog_row(name)
-        task, model = (getattr(row, "task", None), row.id) if row is not None else ("missing", name)
+        model = name if row is None else row.id
+        if row is None:
+            row, model = await _pinned_row(name)
+        task = "missing" if row is None else getattr(row, "task", None)
         if task == "missing":
             # audio.cpp voices and Whisper are listed apart from the catalog, as /v1/models does.
             tts, stt = await asyncio.to_thread(_speech_ids)
@@ -894,6 +897,15 @@ async def _catalog_row(name: str):
     return None
 
 
+async def _pinned_row(name: str):
+    """(row, id) for a ``repo:QUANT`` name /v1/models lists, when that quant is downloaded."""
+    from core.inference.local_model_resolver import local_gguf_pinned_variant
+
+    quant = await asyncio.to_thread(local_gguf_pinned_variant, name)
+    row = await _catalog_row(name.rpartition(":")[0]) if quant else None
+    return row, f"{row.id}:{quant}" if row is not None else name
+
+
 async def _downloaded_llms() -> tuple:
     """(kind, ids) groups the media index does not list."""
     from routes.inference import _cached_local_catalog
@@ -951,13 +963,19 @@ async def _unload_llm(name: str, subject: str) -> None:
 # Gets an entry when this call's own request starts a load, rather than using a model already there.
 _LOADS: contextvars.ContextVar = contextvars.ContextVar("library_model_loads", default = None)
 
+# Set while this call uses a model that was already loaded: its requests never load it back.
+_BORROWED: contextvars.ContextVar = contextvars.ContextVar("library_model_borrowed", default = False)
+
 
 def _switch_request(label: str):
-    """An in-process request that may load its model."""
+    """An in-process request that may load its model, unless the call only borrows a loaded one."""
     from core.scheduled_tasks.scheduler import _producer_request
     from routes.inference import allow_model_switch_for_request, require_for_model_switch
 
-    request = _producer_request(None, label, _abort_event(), "UTC", loaded_only = False)
+    borrowed = _BORROWED.get()
+    request = _producer_request(None, label, _abort_event(), "UTC", loaded_only = borrowed)
+    if borrowed:
+        return request
     allow_model_switch_for_request(request.scope)
     loads = _LOADS.get()
     if loads is not None:
@@ -1034,7 +1052,14 @@ async def _on_chat_seat(arguments: dict, name: str, swap: "_Swap", run) -> str:
         return ERR_UNLOAD_ARG
     mode = mode or await asyncio.to_thread(get_multi_model_mode)
     if _model_is_loaded(name):
-        return (await _own_task(run()))[0]
+        token = _BORROWED.set(True)
+        try:
+            text = (await _own_task(run()))[0]
+        finally:
+            _BORROWED.reset(token)
+        # Unloaded before the request reached it: this call loads it like any other.
+        if not text.startswith("Error") or _model_is_loaded(name):
+            return text
     if mode in ("always", "fit"):
         loads: list = []
         token = _LOADS.set(loads)
