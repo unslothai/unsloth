@@ -104,6 +104,38 @@ def test_thoughts_calls_and_results_stay():
     assert json.dumps(messages) == before
 
 
+def test_a_reply_before_calls_is_kept_where_the_template_shows_only_the_calls():
+    """mistral-7b-instruct-v0.3 drops the text of a turn with calls."""
+    template = _FAMILIES[_STRICT[2]]
+    messages = [
+        _user("Q1"),
+        _reply("A1"),
+        _reply("", tool_calls = _CALLS),
+        _RESULT,
+        _reply("A2"),
+        _reply("A3"),
+        _user("Q2"),
+    ]
+    sent = turns_the_template_takes(messages, template)
+    assert sent == [*messages[:2], _user(""), *messages[2:4], _reply("A2\n\nA3"), _user("Q2")]
+    prompt = _render(template, sent)
+    places = [prompt.index(text) for text in ("Q1", "A1", "look", "RESULT", "A2", "A3", "Q2")]
+    assert places == sorted(places)
+
+
+def test_an_empty_list_of_calls_is_not_a_missing_one():
+    template = _FAMILIES[_STRICT[2]]
+    taken = [_user("Q1"), _reply("", tool_calls = []), _reply("A1"), _user("Q2")]
+    _render(template, taken)
+    assert turns_the_template_takes(taken, template) is taken
+    refused = [_user("Q1"), _reply("A1", tool_calls = []), _reply("A2", tool_calls = []), _user("Q2")]
+    assert turns_the_template_takes(refused, template) == [
+        _user("Q1"),
+        _reply("A1\n\nA2"),
+        _user("Q2"),
+    ]
+
+
 def test_a_shape_the_template_takes_today_is_left_alone():
     """Ministral skips a turn with calls when it checks the order."""
     messages = [_user("Q1"), _reply("A1"), _reply("", tool_calls = _CALLS), _RESULT]

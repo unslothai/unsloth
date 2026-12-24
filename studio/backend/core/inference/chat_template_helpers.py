@@ -3182,15 +3182,19 @@ def coalesce_consecutive_user_turns(
     return out
 
 
-def _with_joined_replies(messages: list) -> list:
+def _with_joined_replies(messages: list, into_calls: bool = True) -> list:
     """Adjacent replies as one, and an empty question before a chat that opens with a reply. A reply whose
-    calls wait for their results stays."""
+    calls wait for their results stays. Without ``into_calls`` an empty question parts a reply from calls."""
     out: list = []
     for message in messages:
         assistant = message.get("role") == "assistant"
         last = out[-1] if out else {}
-        if assistant and last.get("role") == "assistant" and not last.get("tool_calls"):
+        in_a_row = assistant and last.get("role") == "assistant" and not last.get("tool_calls")
+        parted = in_a_row and not into_calls and last.get("content") and message.get("tool_calls")
+        if in_a_row and not parted:
             joined = {**last, **message}
+            if not joined.get("tool_calls"):
+                joined.pop("tool_calls", None)
             before, after = last.get("content"), message.get("content")
             joined["content"] = (
                 merge_user_content(before, after, join_text_seam = True)
@@ -3206,30 +3210,38 @@ def _with_joined_replies(messages: list) -> list:
                 joined.pop("name", None)
             out[-1] = joined
             continue
-        if assistant and all(m.get("role") in ("system", "developer") for m in out):
+        if parted or assistant and all(m.get("role") in ("system", "developer") for m in out):
             out.append({"role": "user", "content": ""})
         out.append(message)
     return out
 
 
 @functools.lru_cache(maxsize = 256)
-def _template_takes(template: str, turns: tuple) -> bool:
-    for content, arguments in (("x", {}), ("x", "{}"), ([{"type": "text", "text": "x"}], {})):
-        call = {"name": "probe", "arguments": arguments}
-        messages = [{"role": role, "content": content} for role, _calls in turns]
-        for message, (role, calls) in zip(messages, turns):
-            if calls:
-                message["tool_calls"] = [{"id": "probecall", "type": "function", "function": call}]
+def _template_takes(template: str, turns: tuple) -> Optional[bool]:
+    """None when ``template`` refuses the turns, else whether it shows the text beside every call."""
+    for parts, arguments in ((False, {}), (False, "{}"), (True, {})):
+        call = {
+            "id": "probecall",
+            "type": "function",
+            "function": {"name": "probe", "arguments": arguments},
+        }
+        messages = []
+        for i, (role, calls) in enumerate(turns):
+            text = f"turn {i}."
+            message = {"role": role, "content": [{"type": "text", "text": text}] if parts else text}
+            if calls is not None:
+                message["tool_calls"] = [call] * calls
             elif role == "tool":
                 message.update(tool_call_id = "probecall", name = "probe")
+            messages.append(message)
         try:
-            compile_runtime_chat_template(template, trim_blocks = True).render(
+            prompt = compile_runtime_chat_template(template, trim_blocks = True).render(
                 messages = messages, bos_token = "", eos_token = "", add_generation_prompt = True
             )
-            return True
         except Exception:
             continue
-    return False
+        return all(f"turn {i}." in prompt for i, (_role, calls) in enumerate(turns) if calls)
+    return None
 
 
 def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
@@ -3246,11 +3258,21 @@ def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
         return messages
 
     def takes(chat):
+        # An empty list of calls is not a missing one: some templates only test that it is there.
+        calls = (m.get("tool_calls") for m in chat)
         return _template_takes(
-            template, tuple((m.get("role"), bool(m.get("tool_calls"))) for m in chat)
+            template,
+            tuple(
+                (m.get("role"), None if c is None else int(bool(c))) for m, c in zip(chat, calls)
+            ),
         )
 
-    return joined if not takes(messages) and takes(joined) else messages
+    if takes(messages) is not None:
+        return messages
+    if takes(joined):
+        return joined
+    parted = _with_joined_replies(messages, into_calls = False)
+    return next((chat for chat in (parted, joined) if takes(chat) is not None), messages)
 
 
 def messages_with_attached_image(
