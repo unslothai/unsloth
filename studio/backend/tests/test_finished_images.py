@@ -495,23 +495,51 @@ def test_an_edit_keeps_one_request_so_its_input_images_are_encoded_once(monkeypa
     assert [p["batch_count"] for p in server.payloads] == [4]
 
 
-@pytest.mark.parametrize("change", ["offload", "card", "switch", "one image"])
+@pytest.mark.parametrize("change", ["offload", "budget", "card", "adapter", "switch", "one image"])
 def test_the_native_engine_keeps_one_request_where_a_split_costs_or_brings_nothing(
     monkeypatch, change
 ):
     import dataclasses
 
-    backend, server = _native_backend(monkeypatch)
+    (backend, server), more = _native_backend(monkeypatch), {}
     if change == "offload":
         backend._state = dataclasses.replace(backend._state, offload_flags = ("--offload-to-cpu",))
     elif change == "card":
         backend._state = dataclasses.replace(backend._state, device = "cuda")
+    elif change == "budget":
+        backend._state = dataclasses.replace(backend._state, vram_budget = "4")
+    elif change == "adapter":
+        from core.inference import diffusion_lora
+
+        monkeypatch.setattr(diffusion_lora, "supports_lora", lambda **_k: True)
+        monkeypatch.setattr(diffusion_lora, "resolve_specs", lambda *_a, **_k: ["an adapter"])
+        more["loras"] = [("an adapter", 1.0)]
     elif change == "switch":
         monkeypatch.setenv("UNSLOTH_SD_CPP_BATCH_ONE_BY_ONE", "0")
     count = 1 if change == "one image" else 4
     saved = []
     finished = fi.FinishedImages(_saver(saved), None)
-    result = _generate_native(backend, finished, batch_size = count)
+    result = _generate_native(backend, finished, batch_size = count, **more)
     finished.wait()
     assert not saved and len(result["images"]) == count
     assert [p["batch_count"] for p in server.payloads] == [count]
+
+
+def test_the_one_picture_program_hands_over_what_it_has(monkeypatch):
+    """Without sd-server, sd-cli runs once per picture on every device: each is there when its run ends."""
+    from test_sd_cpp_backend import _loaded_backend
+
+    backend, saved, saved_before = _loaded_backend(), [], []
+    finished = fi.FinishedImages(_saver(saved), None)
+    render = backend._engine.generate
+
+    def generate(*args, **kwargs):
+        finished.wait()
+        saved_before.append(len(saved))
+        return render(*args, **kwargs)
+
+    monkeypatch.setattr(backend._engine, "generate", generate)
+    result = _generate_native(backend, finished, batch_size = 3)
+    finished.wait()
+    assert saved_before == [0, 1, 2]
+    assert [seed for _, seed, _ in saved] == [7, 8] and result["seeds"] == [7, 8, 9]

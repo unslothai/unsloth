@@ -3598,9 +3598,9 @@ def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
 
 
 def _batch_one_by_one(state: Any) -> bool:
-    """Whether a batch may go out as one request per image. sd.cpp samples a batch one image after the other and decodes
-    them all at the end; a CPU or resident Metal server moves no weights between requests and keeps the encoded prompt,
-    so single requests give the same images in the same time, each as soon as it is done. 0 keeps one request."""
+    """Whether a batch may go to the server as one request per image. sd.cpp samples a batch one image after the other
+    and decodes them all at the end; a CPU or resident Metal server moves no weights between requests and keeps the
+    encoded prompt, so single requests give the same images in the same time, each as soon as it is done. 0 keeps one."""
     if os.environ.get("UNSLOTH_SD_CPP_BATCH_ONE_BY_ONE", "1").strip().lower() in (
         "0",
         "false",
@@ -3608,7 +3608,11 @@ def _batch_one_by_one(state: Any) -> bool:
         "off",
     ):
         return False
-    return state.device in ("cpu", "mps") and not without_device_backend_flags(state.offload_flags)
+    return (
+        state.device in ("cpu", "mps")
+        and state.vram_budget is None
+        and not without_device_backend_flags(state.offload_flags)
+    )
 
 
 def _estimate_eta(total_steps: int, step: int, first_step_at: float, now: float) -> Optional[float]:
@@ -5637,8 +5641,17 @@ class SdCppDiffusionBackend:
                 negative = _qwen_nfc_prompt(state, negative_prompt)
                 layers = _layer_count(state.family) or None
                 finished = finished_images.current()
-                # Each request encodes its input images again (MiniMax-H3-Image with noise from its seed): those stay one.
-                if layers or hires_plan is not None or ref_pngs or not _batch_one_by_one(state):
+                # Each request encodes its input images again (MiniMax-H3-Image with noise from its seed) and applies its
+                # adapters again: those batches stay one request. sd-cli runs once per image anyway.
+                if layers or (
+                    state.mode == "server"
+                    and (
+                        hires_plan is not None
+                        or ref_pngs
+                        or lora_resolved
+                        or not _batch_one_by_one(state)
+                    )
+                ):
                     finished = None
 
                 def hand_over(images: list, seeds: list[int]) -> None:
@@ -5680,6 +5693,7 @@ class SdCppDiffusionBackend:
                             cancel = cancel,
                             ref_pngs = ref_pngs,
                             layers = layers,
+                            on_images = hand_over if finished is not None else None,
                         )
                 except RuntimeError as exc:
                     # The mid-render hipBLAS death the video path records too; not a cancellation.
@@ -6328,6 +6342,7 @@ class SdCppDiffusionBackend:
         cancel: threading.Event,
         ref_pngs: Optional[list[bytes]] = None,
         layers: Optional[int] = None,
+        on_images: Optional[Callable[[list, list[int]], None]] = None,
     ) -> tuple[list, list[int]]:
         """One-shot sd-cli LoRA uses --lora-model-dir plus <lora:ALIAS:w> prompt tags that sd-cli
         parses out."""
@@ -6452,6 +6467,8 @@ class SdCppDiffusionBackend:
                     with Image.open(path) as im:
                         images.append(_native_output_image(state.family, im.copy()))
                     seeds.append(seed_i)
+                if on_images is not None and index + 1 < int(batch_size):
+                    on_images(images, seeds)
         return images, seeds
 
     def _on_log(self, line: str) -> None:

@@ -325,11 +325,14 @@ def split_size(kwargs: dict[str, Any]) -> int:
 class _Split:
     """One request's pictures, each its own part on whichever server is free: one Stop and one progress count."""
 
-    def __init__(self, total: int, account: Optional[str]) -> None:
+    def __init__(self, total: int, account: Optional[str], seed: int) -> None:
+        from core.inference import finished_images
         from core.inference.generation_ticket import GenerationTicket, TicketStopEvent
 
         self.total = total
         self.account = account
+        self.seed = seed
+        self.finished = finished_images.current()
         self.ticket = GenerationTicket()
         self.stop = TicketStopEvent(self.ticket)
         self.lock = threading.Lock()
@@ -366,10 +369,24 @@ class _Split:
             self.running.pop(part, None)
             if error is None:
                 self.results[part] = result
+                # In order: picture 3 waits for picture 2 on the other card. The request itself saves the last one.
+                done = next((i for i, r in enumerate(self.results) if r is None), self.total - 1)
+                if self.finished is not None and done:
+                    ready = self.merged(done)
+                    self.finished.offer(ready["images"], lambda: ready)
             elif self.error is None:
                 self.error = error
         if error is not None:
             self.ticket.stop()
+
+    def merged(self, count: int) -> dict[str, Any]:
+        """The first ``count`` parts as one server returns them."""
+        parts = self.results[:count]
+        out = dict(parts[0])
+        out["images"] = [image for r in parts for image in r["images"]]
+        out["seeds"] = [s for r in parts for s in r["seeds"]]
+        out["seed"] = self.seed
+        return out
 
     def progress(self) -> tuple[int, int, float]:
         """(steps done, steps in all, when the first one ran) over every part; it never goes back."""
@@ -490,7 +507,7 @@ class ReplicaPool:
             return self.run(kwargs)
         seed = kwargs.get("seed")
         seed = int.from_bytes(os.urandom(6), "big") & ((1 << 53) - 1) if seed is None else int(seed)
-        split = _Split(total, current_account_id())
+        split = _Split(total, current_account_id(), seed)
         bind_generation_cancel(split.stop)
         with self._cond:
             self._splits.append(split)
@@ -553,11 +570,7 @@ class ReplicaPool:
             raise split.error
         if stopped or any(r is None for r in split.results):
             raise RuntimeError(DIFFUSION_CANCELLED_MSG)
-        merged = dict(split.results[0])
-        merged["images"] = [image for r in split.results for image in r["images"]]
-        merged["seeds"] = [s for r in split.results for s in r["seeds"]]
-        merged["seed"] = seed
-        return merged
+        return split.merged(total)
 
     def split_progress(self) -> Optional[tuple[int, int, float]]:
         """``_Split.progress`` of the caller's oldest split request; None without one (never another account's)."""
