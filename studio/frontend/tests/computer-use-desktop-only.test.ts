@@ -7,12 +7,16 @@ import test from "node:test";
 import { en } from "../src/i18n/locales/en.ts";
 
 const tab = readFileSync(new URL("../src/features/settings/tabs/computer-use-tab.tsx", import.meta.url), "utf8");
+const DESKTOP_ONLY = "{!isTauri && !status?.available && !status?.reason ? (";
 
-test("browser Studio fills the empty Control section with a Desktop app only row", () => {
-	assert.match(tab, /\{!isTauri && !status\?\.available \? \(\s*<SettingsRow/);
-	const row = tab.slice(tab.indexOf("{!isTauri && !status?.available"), tab.indexOf(") : status ? ("));
+test("browser Studio shows the Desktop app only row only when the server gives no reason", () => {
+	assert.ok(tab.includes(DESKTOP_ONLY), "the Desktop-only row must not hide a reason the server gave");
+	const row = tab.slice(tab.indexOf(DESKTOP_ONLY), tab.indexOf(") : status ? ("));
 	assert.match(row, /description=\{t\("computerUse\.settings\.desktopOnlyDescription"\)\}/);
 	assert.match(row, /\{t\("settings\.keyboardShortcuts\.desktopOnly"\)\}/);
-	assert.match(tab, /\) : status \? \(\s*<SettingsRow[\s\S]*?description=\{status\.available \? bold/);
 	assert.ok(en.computerUse.settings.desktopOnlyDescription.includes("Unsloth Desktop app"));
+});
+
+test("a server's reason shows in the browser too, in the same row the Desktop app uses", () => {
+	assert.match(tab, /\) : status \? \(\s*<SettingsRow[\s\S]*?description=\{status\.available \? bold\([^)]*\)\) : status\.reason\}/);
 });

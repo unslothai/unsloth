@@ -149,6 +149,8 @@ def resolve(monkeypatch):
         _extract(
             LOADER_UTILS,
             (
+                "_plan_host_tables",
+                "_plan_with_fewest_slots",
                 "resolve_auto_block_swap",
                 "_sharded_data_parallel_launch",
                 "_single_card_device_map",
@@ -157,6 +159,7 @@ def resolve(monkeypatch):
                 "auto_offload_for_launch",
                 "_as_bytes",
                 "expert_lora_shortfall_note",
+                "expert_lora_rank_cap",
                 "_placement_report",
                 "_map_swapped_layers",
             ),

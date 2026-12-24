@@ -24,7 +24,7 @@ test("all max-output cap callers pass the selected connection override", () => {
   assert.match(
     runtime,
     // No optional chain: an unresolved provider must not clamp at all.
-    /if \(provider\) \{[\s\S]*?getExternalMaxOutputTokens\([\s\S]*?provider\.maxOutputTokens/,
+    /if \(\s*provider &&\s*!externalServedWindowPending\([\s\S]*?\)\s*\)\s*\{[\s\S]*?getExternalMaxOutputTokens\([\s\S]*?provider\.maxOutputTokens/,
   );
   assert.match(
     adapter,
@@ -50,7 +50,7 @@ test("the connection editor exposes a bounded optional cap and warning", () => {
   assert.match(dialog, /Max Tokens limit/);
   assert.match(
     dialog,
-    /Caps Max Tokens for this connection\. Blank uses the model's published output limit, or 32,768 when it has none\./,
+    /Caps Max Tokens for this provider\. Blank uses the model's published output limit, or 32,768 when it has none\./,
   );
   assert.match(
     dialog,

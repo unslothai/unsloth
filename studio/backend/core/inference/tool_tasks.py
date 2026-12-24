@@ -108,6 +108,7 @@ class ToolTask:
     exit_code: Optional[int] = None
     stopped_by: Optional[str] = None
     result: Optional[str] = None
+    output_notice: str = ""
     proc_cancel: threading.Event = field(default_factory = threading.Event)
     done: threading.Event = field(default_factory = threading.Event)
     handed_off: threading.Event = field(default_factory = threading.Event)
@@ -124,6 +125,7 @@ class ToolTask:
     _paced_chars: int = 0
     _pace_mark: float = 0.0
     forward: Optional[Callable[[str], None]] = None
+    on_handoff: Optional[Callable[[], None]] = None
     discard: bool = False
     # Of the whole source: `command` is a preview, so a long script would not match itself.
     source_digest: str = ""
@@ -249,6 +251,9 @@ class ToolTask:
             self.label = label
             self.backgrounded_at = time.time()
             self.forward = None
+        if self.on_handoff is not None:
+            # Before the reply moves on: a next call in this folder would share what changed so far.
+            self.on_handoff()
         self.handed_off.set()
         return True
 
@@ -571,7 +576,7 @@ def _handoff_statuses(task: ToolTask, label: str) -> list[str]:
         f"[{opening} Do not start it again.\n{progress}\n"
         f'- Wait for it to finish: {BACKGROUND_TASK_TOOL_NAME} with {{"task_id": "{label}", "action": "wait"}}\n'
         f'- Stop it: {BACKGROUND_TASK_TOOL_NAME} with {{"task_id": "{label}", "action": "stop"}}\n'
-        "If there is nothing else to do now, tell the user it is running in the background and end your reply.]",
+        "If the request needs its result, wait for it. If not, tell the user it is running in the background and end your reply.]",
         f"[{opening} Do not start it again.\n{progress}]",
         f"[In the background as task {label}. Do not start it again.\n{progress}]",
     ]
@@ -651,6 +656,8 @@ def status_text(
     heading: str = "Output",
 ) -> str:
     head = f"Task {task.label} ({task.kind}): {_first_line(task.command)}\n{_state_line(task)}"
+    if task.output_notice and not task.running():
+        head += "\n" + task.output_notice
     if task.note and not task.running():
         head += "\n" + _defuse(task.note)
     return head + "\n" + _tail_block(task, lines, 12000, heading = heading)
@@ -676,7 +683,8 @@ def _int_arg(value: Any, default: int, low: int, high: int) -> int:
         number = int(value)
     except (TypeError, ValueError):
         return default
-    return max(low, min(high, number))
+    # Some models write 0 for what they leave out.
+    return max(low, min(high, number)) if number else default
 
 
 _ACTIONS = {
@@ -708,11 +716,7 @@ def execute_background_task(
         return "Error: background tasks are only available in a saved chat."
     args = arguments if isinstance(arguments, dict) else {"task_id": arguments}
     ref = next(
-        (
-            args.get(key)
-            for key in ("task_id", "id", "task", "taskId")
-            if args.get(key) not in (None, "")
-        ),
+        (args.get(key) for key in ("task_id", "id", "task", "taskId") if args.get(key)),
         None,
     )
     action = _ACTIONS.get(str(args.get("action") or "status").strip().lower())
@@ -752,7 +756,7 @@ def execute_background_task(
     if action == "wait":
         limit = _MAX_WAIT_S if timeout is None else max(1, min(_MAX_WAIT_S, int(timeout)))
         wait_s = _int_arg(
-            args.get("wait_seconds", args.get("seconds")), min(_DEFAULT_WAIT_S, limit), 1, limit
+            args.get("wait_seconds") or args.get("seconds"), min(_DEFAULT_WAIT_S, limit), 1, limit
         )
         waited = _wait_for(task, wait_s, cancel_event, output_callback)
         if task.running():

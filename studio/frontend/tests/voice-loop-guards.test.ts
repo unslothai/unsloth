@@ -11,7 +11,7 @@ const engine = readSrc("features/chat/voice/voice-engine.tsx");
 test("voice mode takes the mic before the model-bound clip recorder", () => {
   const adapter = readSrc("features/chat/adapters/studio-dictation-adapter.tsx");
   const body = adapter.slice(adapter.indexOf("private createSession()"));
-  const voice = body.indexOf('this.chatId !== null && getVoiceMode() === "active"');
+  const voice = body.indexOf('this.voiceLoop && this.chatId !== null && getVoiceMode() === "active"');
   const clip = body.indexOf("micRecordsForModel(this.chatId)");
   assert.ok(voice > 0 && clip > 0 && voice < clip);
 });
@@ -242,7 +242,7 @@ test("a long utterance the interject model would ignore is queued instead", () =
 test("a research run keeps its own Stop while voice mode is on", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /\{voiceActive && !isResearchActive \? \(\s*<VoicePauseStopButton \/>/);
-  assert.match(thread, /\{isResearchActive \? \(\s*<Button[\s\S]{0,200}aria-label=\{researchStopping \? "Stopping research" : "Stop research"\}/);
+  assert.match(thread, /\{isResearchActive \? \(\s*<Button[\s\S]{0,200}aria-label=\{researchStopping \? t\("chatComposer\.stoppingResearch"\) : t\("chatComposer\.stopResearch"\)\}/);
   assert.match(thread, /\) : voiceActive \? null : \(\s*<AuiIf condition=\{\(\{ thread \}\) => thread\.isRunning\}>/);
 });
 
@@ -267,6 +267,18 @@ test("Compare's read-only threads never mount the voice orb", () => {
 test("the judge falls back to the local unfinished check, and parked speech waits for a loaded voice", () => {
   assert.match(loop, /const unfinished = r === null \? looksUnfinished\(text\) : r\.p < JUDGE_SEND_THRESHOLD;/);
   assert.match(engine, /if \(pendingForVoiceRef\.current\.length && !rt\.voiceSlotLoading && rt\.voiceSlotLoaded\) \{/);
+});
+
+test("the side chat never mounts a second voice loop, orb or Voice row, and keeps plain dictation", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.equal((thread.match(/= useVoiceRequested\(\) && !inSideChat;/g) ?? []).length, 2);
+  assert.doesNotMatch(thread, /= useVoiceRequested\(\);/);
+  assert.match(thread, /const voiceAvailable = voiceLoopSupported\(\) && !inSideChat;/);
+  assert.equal((thread.match(/voiceMode === "active"\) && !inSideChat;/g) ?? []).length, 2);
+  assert.doesNotMatch(thread, /voiceMode === "active"\);/);
+  assert.match(thread, /if \(!inSideChat\) noteTypedSend\(\);/);
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  assert.match(provider, /new StudioDictationAdapter\(\{ voiceLoop: !detached \}\)/);
 });
 
 test("the mic re-arms for every reply stream, and a deleted saved voice falls back to the model's own", () => {
@@ -296,7 +308,7 @@ test("a phrase still in VAD/STT holds the coalesced reply; an unmounted engine's
 
 test("opening and dismissing voice setup keeps typed Send/Stop and the running reply", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  assert.match(thread, /const voiceActive = useChatRuntimeStore\(\(s\) => s\.voiceMode === "active"\);/);
+  assert.match(thread, /const voiceActive = useChatRuntimeStore\(\(s\) => s\.voiceMode === "active"\) && !inSideChat;/);
   assert.match(thread, /\{voiceActive && !isResearchActive \? \(\s*<VoicePauseStopButton \/>/);
   const engine = readSrc("features/chat/voice/voice-engine.tsx");
   const off = engine.slice(engine.indexOf("const turnOff = useCallback("));

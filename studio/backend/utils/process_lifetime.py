@@ -8,8 +8,11 @@ from __future__ import annotations
 import os
 import signal
 import sys
+import contextlib
 import contextvars
 import functools
+import importlib
+import logging
 import threading
 import time
 from typing import Callable, Optional
@@ -384,6 +387,92 @@ if hasattr(os, "register_at_fork"):
         before = _suspend_native_caches,
         after_in_parent = _resume_native_caches_in_parent,
         after_in_child = _resume_native_caches_in_child,
+    )
+
+
+_FORK_WAIT_SECONDS = 60.0
+
+
+class _ForkGate:
+    """A fork must not overlap another thread's product: OpenBLAS stops its threads, and both hang."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._computing = 0
+        self._forks = 0
+        self._mine = threading.local()
+
+    @contextlib.contextmanager
+    def computing(self):
+        depth = getattr(self._mine, "depth", 0)
+        if not depth:
+            with self._changed:
+                # A waiting fork goes first, or a loop of small steps would never let it in.
+                self._changed.wait_for(lambda: not self._forks, _FORK_WAIT_SECONDS)
+                self._computing += 1
+        self._mine.depth = depth + 1
+        try:
+            yield
+        finally:
+            self._mine.depth = depth
+            if not depth:
+                with self._changed:
+                    self._computing -= 1
+                    self._changed.notify_all()
+
+    def let_waiting_in(self) -> None:
+        if not self._forks or not getattr(self._mine, "depth", 0):
+            return
+        with self._changed:
+            self._computing -= 1
+            self._changed.notify_all()
+            try:
+                self._changed.wait_for(lambda: not self._forks, _FORK_WAIT_SECONDS)
+            finally:
+                self._computing += 1
+
+    def before_fork(self) -> None:
+        with self._changed:
+            self._forks += 1
+            mine = 1 if getattr(self._mine, "depth", 0) else 0
+            free = self._changed.wait_for(lambda: self._computing <= mine, _FORK_WAIT_SECONDS)
+        if not free:
+            logging.getLogger(__name__).warning(
+                "Starting a process while a matrix product has been running for %.0f s.",
+                _FORK_WAIT_SECONDS,
+            )
+
+    def after_fork(self) -> None:
+        with self._changed:
+            self._forks = max(0, self._forks - 1)
+            self._changed.notify_all()
+
+
+_fork_gate = _ForkGate()
+
+
+def forks_wait():
+    return _fork_gate.computing()
+
+
+def let_waiting_forks_in() -> None:
+    _fork_gate.let_waiting_in()
+
+
+def _fresh_fork_gate() -> None:
+    global _fork_gate
+    _fork_gate = _ForkGate()
+
+
+if hasattr(os, "register_at_fork"):
+    # Before hooks run in reverse order: import these first so theirs run after our wait; filelock's makes os.fork raise otherwise.
+    importlib.import_module("concurrent.futures.thread")
+    with contextlib.suppress(Exception):
+        importlib.import_module("filelock")
+    os.register_at_fork(
+        before = lambda: _fork_gate.before_fork(),
+        after_in_parent = lambda: _fork_gate.after_fork(),
+        after_in_child = _fresh_fork_gate,
     )
 
 
@@ -1510,6 +1599,12 @@ def _identity_for_record(pid: int, attempts: int = 3) -> Optional[str]:
     return None
 
 
+# Context-scoped, so a caller sees only the children spawned on its own call path.
+child_adopted: contextvars.ContextVar[Optional[Callable[[int], None]]] = contextvars.ContextVar(
+    "child_adopted", default = None
+)
+
+
 def adopt_pid(
     pid: Optional[int],
     identity: "Optional[str]" = None,
@@ -1535,6 +1630,12 @@ def adopt_pid(
         if pgid is not None:
             _tracked_pgids[pid] = pgid
         _write_breadcrumb()
+    observer = child_adopted.get()
+    if observer is not None and not from_snapshot:
+        try:
+            observer(pid)
+        except Exception:
+            pass
     if _is_windows() and _win_job_handle:
         try:
             import ctypes

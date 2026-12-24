@@ -200,13 +200,14 @@ FRONTEND_SHIPPED_SIDEBAR_NAV = [
     ("video", False),
     ("audio", False),
     ("train", True),
-    ("recipes", False),
-    ("export", False),
     ("api", False),
     ("tasks", False),
     ("translate", False),
     ("characters", False),
+    ("recipes", False),
+    ("export", False),
     ("monitor", False),
+    ("assistants", False),
 ]
 
 
@@ -242,13 +243,14 @@ def test_customization_sidebar_nav_preserves_order_and_normalizes():
         ("images", True),
         ("audio", False),
         ("train", True),
-        ("recipes", False),
-        ("export", False),
         ("api", False),
         ("tasks", False),
         ("translate", False),
         ("characters", False),
+        ("recipes", False),
+        ("export", False),
         ("monitor", False),
+        ("assistants", False),
     ]
 
 
@@ -430,6 +432,13 @@ def test_valid_avatar_and_shape():
     assert p.profile.avatarShape == "rounded"
 
 
+def test_uncropped_avatar_shape():
+    p = PersonalizationPayload.model_validate({"profile": {"avatarShape": "none"}})
+    assert p.profile.avatarShape == "none"
+    with pytest.raises(ValidationError):
+        PersonalizationPayload.model_validate({"profile": {"avatarShape": "square"}})
+
+
 def test_bundled_avatar_url_allowed():
     p = PersonalizationPayload.model_validate(
         {"profile": {"avatarDataUrl": "/Sloth%20emojis/large%20sloth%20yay.png"}}
@@ -546,6 +555,7 @@ def test_personalization_route_roundtrip_real_shape(monkeypatch):
                     {"id": "translate", "pinned": False},
                     {"id": "characters", "pinned": False},
                     {"id": "monitor", "pinned": False},
+                    {"id": "assistants", "pinned": False},
                 ],
                 "sidebarNavAuto": [],
             },
@@ -563,7 +573,7 @@ def test_personalization_route_roundtrip_real_shape(monkeypatch):
     assert body["greetingSlothSaved"] is True
     assert body["greetingCustomSaved"] is True
     assert body["profile"] == payload["profile"]
-    assert body["appearance"] == payload["appearance"]
+    assert body["appearance"] == {**payload["appearance"], "restorePalette": None}
 
 
 def test_personalization_get_flags_legacy_fields(monkeypatch):
@@ -785,3 +795,26 @@ def test_unknown_greeting_choices_fall_back_to_defaults():
     )
     assert p.profile.greetingStyle == "text"
     assert p.profile.greetingIcon == "sloth"
+
+
+def test_holiday_restore_palette_syncs_with_the_account(monkeypatch):
+    store: dict = {}
+    client = _shared_setup_1(monkeypatch, store)
+
+    put = client.put(
+        "/api/settings/personalization",
+        json = {"version": 1, "appearance": {"palette": "evergreen", "restorePalette": "matcha"}},
+    )
+    assert put.status_code == 200
+
+    body = client.get("/api/settings/personalization").json()
+    assert body["appearance"]["palette"] == "evergreen"
+    assert body["appearance"]["restorePalette"] == "matcha"
+
+    client.put(
+        "/api/settings/personalization",
+        json = {"version": 1, "appearance": {"palette": "matcha", "restorePalette": None}},
+    )
+    body = client.get("/api/settings/personalization").json()
+    assert body["appearance"]["palette"] == "matcha"
+    assert body["appearance"]["restorePalette"] is None

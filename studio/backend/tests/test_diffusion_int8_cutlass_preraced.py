@@ -9,6 +9,7 @@ cache; a mismatch, a local verdict, a stored veto and the kill switch keep today
 
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import pathlib
@@ -20,6 +21,7 @@ from core.inference import diffusion_int8_cutlass as cut
 from core.inference import diffusion_int8_cutlass_defer as defer
 from core.inference import diffusion_int8_cutlass_preraced as pre
 from core.inference import diffusion_int8_gemm as g8
+from utils import wheel_utils
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_diffusion_int8_cutlass_defer import (  # noqa: F401 - the shared fixture resets the race state
@@ -419,12 +421,17 @@ def test_shipped_tables_match_this_race_code_and_tiles():
         assert pre.stale_reasons(doc) == [], f"{path.name}: re-export or drop it"
 
 
-@pytest.mark.parametrize("edit", ["race_code", "tiles", "key_code", "env"])
+@pytest.mark.parametrize("edit", ["race_code", "tiles", "key_code", "env", "library"])
 def test_the_staleness_guard_catches_an_edit(monkeypatch, edit):
     key = pre.seed_key(
         CKEY.replace("|8.6|", "|8.9|").replace("today=(64, 128)+()", "today=X+()"), 24
     )
-    doc = dict(_doc(key), race_code = g8._sources_digest(None), key_code = pre.key_code())
+    doc = dict(
+        _doc(key),
+        race_code = g8._sources_digest(None),
+        key_code = pre.key_code(),
+        library = wheel_utils.I8GEMM_VERSION,
+    )
     want = g8._ARCH_CONFIG[(8, 9)]
     doc["key"] = doc["key"].replace("today=X", f"today={want}")
     assert pre.stale_reasons(doc) == []
@@ -435,6 +442,8 @@ def test_the_staleness_guard_catches_an_edit(monkeypatch, edit):
         monkeypatch.setitem(g8._ARCH_CONFIG, (8, 9), (128, 64, 64, 4, 4, 2))
     elif edit == "key_code":
         monkeypatch.setattr(pre, "key_code", lambda: "edited")
+    elif edit == "library":
+        monkeypatch.setattr(wheel_utils, "I8GEMM_VERSION", "9.9.9")
     else:
         # an env switch on the checking host must not hide a tile edit
         monkeypatch.setenv(g8.INT8_GEMM_ENV, "0")
@@ -610,3 +619,76 @@ def test_each_shipped_table_seeds_the_card_it_was_raced_on(monkeypatch, card, na
     monkeypatch.setattr(g8, "_cut_cache_key", lambda index: ckey)
     assert pre.seed(0, image_load = True) == len(doc["race"])
     assert table[ckey] == doc["race"] and table[pre.provenance_key(ckey)]["table"] == name
+
+
+class _ShippedW:
+    """Zero-stride int8 weight of a shipped shape: a 27648 x 3072 shape costs no memory."""
+
+    def __init__(self, n, k, ws_dtype):
+        self.qdata = torch.zeros((), dtype = torch.int8).expand(n, k)
+        self.scale = torch.ones((), dtype = ws_dtype).expand(n, 1)
+
+
+@pytest.mark.parametrize("name", [p.name for p in sorted(SHIPPED_DIR.glob("*.json"))])
+def test_each_shipped_shape_serves_its_first_image_without_a_race(monkeypatch, card, name):
+    doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
+    c = doc["card"]
+    f = doc["key"].split("|")
+    ckey = "|".join(f[:2] + [f"power_w={c['power_w']}", f"driver={c['driver']}"] + f[3:])
+    monkeypatch.setattr(pre, "_DIR", SHIPPED_DIR)
+    monkeypatch.setattr(pre, "_mem_gib", lambda index: c["mem_gib"])
+    pre.tables.cache_clear()
+    table: dict = {}
+    tiles = tuple(
+        sorted(
+            {v for hit in doc["race"].values() for v in hit.values() if type(v) is int} | {1, 2, 8}
+        )
+    )
+    raced = _load(monkeypatch, table, stored = tiles)
+    monkeypatch.setattr(g8, "_cut_cache_key", lambda index: ckey)
+    monkeypatch.setattr(cut, "probed_tiles", lambda index: tiles)
+    recs, keys = [], {}
+    for skey in doc["race"]:
+        n, k, xs_name, ws_name, bias = ast.literal_eval(skey)
+        assert xs_name == "torch.float32"
+        ws_dtype = getattr(torch, ws_name.split(".")[1])
+        b = torch.zeros((), dtype = torch.bfloat16).expand(n) if bias else None
+        recs.append(
+            (type("M", (), {"bias": b})(), ("v2", None, None, _ShippedW(n, k, ws_dtype), True))
+        )
+        keys[skey] = g8._cut_key(n, k, torch.float32, ws_dtype, bias)
+        assert repr(keys[skey]) == skey
+    plan = _image_load(0, recs)
+    assert raced == [], f"{name}: raced {raced}"
+    assert defer.status()["state"] == "none" and not g8._CUT_DEFER_KEYS, g8._CUT_DEFER_KEYS
+    for skey, hit in doc["race"].items():
+        entry = plan[keys[skey]]
+        rows = doc["rows"].get(skey, [])
+        large = cut.large_points(rows or None)
+        for b in rows:
+            if b >= cut._HUGE_M:
+                continue
+            if b in large:
+                assert entry[b] == hit[str(b)], (name, skey, b)
+            else:
+                assert cut.decided_point(b, entry) is not None, (name, skey, b)
+        assert entry[min(cut._RACE_M)] == hit[str(min(cut._RACE_M))]
+
+
+_FLUX2_KLEIN_4B = ((27648, 3072), (3072, 12288), (3072, 7680))
+_SHARED = ((18432, 3072), (3072, 3072), (3072, 9216))
+
+
+@pytest.mark.parametrize(
+    "name", ["geforce_rtx_3090_24g_f51609535f.json", "geforce_rtx_4090_24g_0a8ba44476.json"]
+)
+def test_rtx_3090_4090_tables_cover_flux2_klein_4b_and_batch_4(name):
+    doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
+    race = {
+        ast.literal_eval(s)[:2]: {int(m): v for m, v in hit.items()}
+        for s, hit in doc["race"].items()
+    }
+    for nk in _FLUX2_KLEIN_4B + _SHARED:
+        assert pre._MARKERS[1] not in race[nk].values(), (name, nk)
+    for nk in _SHARED:
+        assert cut.decided_point(2048, race[nk]) == 2048, (name, nk)

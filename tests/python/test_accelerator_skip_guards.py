@@ -513,3 +513,56 @@ def test_the_cuda_gate_scanner_would_catch_a_regression():
         "    device = torch.device('cuda') if torch.cuda.is_available() else torch.device('xpu')\n"
     )
     assert offenders(head + generic) == []
+
+
+def _fails_on_a_missing_accelerator(tree: ast.AST):
+    """`if <accelerator probe>: pytest.fail(...)` anywhere in the module: the probe-guarded failure."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.If):
+            continue
+        asks = any(
+            isinstance(call, ast.Call)
+            and (
+                _dotted(call.func) in _SPOOFED_CALLS
+                or _dotted(call.func)[-1:] in {(p,) for p in _REAL_PROBES}
+            )
+            for call in ast.walk(node.test)
+        )
+        if not asks:
+            continue
+        for statement in node.body:
+            for call in ast.walk(statement):
+                if isinstance(call, ast.Call) and _dotted(call.func) == ("pytest", "fail"):
+                    yield call
+
+
+def test_no_test_fails_for_a_missing_accelerator():
+    # Repo tests (CPU) run `-m 'not server and not e2e'`, so gpu-marked tests are collected on CPU-only runners:
+    # a test that needs a device skips there, it does not fail.
+    offenders = []
+    for path in _python_test_files():
+        try:
+            tree = ast.parse(path.read_text(encoding = "utf-8"))
+        except SyntaxError:
+            continue
+        for call in _fails_on_a_missing_accelerator(tree):
+            offenders.append(f"{path.relative_to(_TESTS_ROOT)}:{call.lineno}")
+    assert not offenders, (
+        "these tests fail when no accelerator is present, so every CPU-only CI shard that collects them goes "
+        "red. Skip instead, on the recorded answer: `if not has_real_cuda(): pytest.skip(...)`:\n  "
+        + "\n  ".join(offenders)
+    )
+
+
+def test_the_missing_accelerator_failure_scanner_would_catch_a_regression():
+    """Not vacuous: both probe spellings trip it, a skip and an unrelated fail do not."""
+    spoofed = ast.parse(
+        "def test_x():\n    if not torch.cuda.is_available():\n        pytest.fail('cuda')\n"
+    )
+    real = ast.parse("def test_x():\n    if not has_real_cuda():\n        pytest.fail('cuda')\n")
+    skip = ast.parse("def test_x():\n    if not has_real_cuda():\n        pytest.skip('cuda')\n")
+    unrelated = ast.parse("def test_x(n):\n    if n > 2:\n        pytest.fail('n')\n")
+    assert len(list(_fails_on_a_missing_accelerator(spoofed))) == 1
+    assert len(list(_fails_on_a_missing_accelerator(real))) == 1
+    assert list(_fails_on_a_missing_accelerator(skip)) == []
+    assert list(_fails_on_a_missing_accelerator(unrelated)) == []

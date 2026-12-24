@@ -522,6 +522,25 @@ def test_prompt_length_policy_arms_the_moss_blocks():
     assert "L['x']" in dt._FAMILY_SOURCES["MOSSImageTransformer"]
 
 
+@pytest.mark.parametrize("offloaded", [False, True])
+def test_the_text_blocks_compile_only_when_every_step_runs_them(moss, offloaded):
+    import types
+
+    from core.inference import diffusion_speed as ds
+
+    model = moss.MOSSImageTransformer(**_TINY)
+    pipe = types.SimpleNamespace(transformer = model)
+    assert ds._compile_repeated_blocks(
+        pipe, None, offload_active = offloaded, denoiser_offloaded = offloaded
+    )
+    compiled = {
+        type(m).__name__ for m in model.modules() if getattr(m, "_compiled_call_impl", None)
+    }
+    assert compiled == ({"_Block", "_TextBlock"} if offloaded else {"_Block"})
+    assert model._repeated_blocks == ["_Block", "_TextBlock"]
+    assert "_repeated_blocks" not in vars(model)
+
+
 def test_in_tree_classes_resolve(moss):
     from core.inference.diffusion import _family_model_class
 

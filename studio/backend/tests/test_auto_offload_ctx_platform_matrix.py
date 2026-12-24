@@ -379,6 +379,9 @@ def test_the_rocm_arch_gate_drops_an_amd_host_onto_the_cpu_path(tmp_path, monkey
     monkeypatch.setattr(
         LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0)
     )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: HOST_RAM_MIB)
+    )
     for name in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
         monkeypatch.delenv(name, raising = False)
     backend, gguf = _backend(tmp_path, vulkan = False, memory = list(accelerator.memory))

@@ -136,11 +136,46 @@ def _muse_glimmer_config(layers):
     return MuseGlimmerConfig(text_config = text, vision_config = vision, **MEDIA_TOKENS)
 
 
+def _gemma3_config(layers):
+    from transformers import Gemma3Config
+
+    text = dict(
+        vocab_size = VOCAB,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = layers,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        query_pre_attn_scalar = 8,
+        layer_types = (["sliding_attention", "full_attention"] * layers)[:layers],
+        sliding_window = 4,
+        pad_token_id = 0,
+    )
+    vision = dict(
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        image_size = 16,
+        patch_size = 4,
+    )
+    return Gemma3Config(
+        text_config = text,
+        vision_config = vision,
+        mm_tokens_per_image = 4,
+        image_token_index = 120,
+        boi_token_index = 123,
+        eoi_token_index = 124,
+    )
+
+
 def config_for(arch, layers = 4):
     if arch.startswith("gemma4") and arch != "gemma4_unified":
         layers = 6 if arch == "gemma4_e2b" else layers
         return _gemma4_config(layers, arch == "gemma4_e2b", arch == "gemma4_moe", 1)
     return {
+        "gemma3": _gemma3_config,
         "qwen3_5": _qwen3_5_config,
         "gemma4_unified": _gemma4_unified_config,
         "muse_glimmer": _muse_glimmer_config,

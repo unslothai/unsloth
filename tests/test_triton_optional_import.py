@@ -177,3 +177,25 @@ def test_an_installed_triton_is_left_alone():
         pytest.skip("triton is not installed in this environment")
     assert probe.returncode == 0, combined[-4000:]
     assert "BOUND True None" in combined, combined[-4000:]
+
+
+def test_legacy_cli_prepares_cpu_device_map_without_triton():
+    result = _run(
+        f"""
+        import os, runpy, sys
+
+        sys.modules["triton"] = None
+        os.environ.update(UNSLOTH_FORCE_CPU="1", UNSLOTH_FORCE_GPU_PATH="1", UNSLOTH_CPU_BF16="0")
+        for key in ("UNSLOTH_DISABLE_CPU_FALLBACK", "UNSLOTH_ALLOW_CPU", "RANK", "LOCAL_RANK", "WORLD_SIZE"):
+            os.environ.pop(key, None)
+
+        import unsloth
+        assert unsloth.DEVICE_TYPE == "cpu"
+        cli = runpy.run_path({str(REPO_ROOT / "unsloth-cli.py")!r})
+        prepare = cli["_prepare_device_map"]
+        assert prepare(False) == (None, False)
+        os.environ.update(WORLD_SIZE="2", LOCAL_RANK="0")
+        assert prepare(False) == ({{"": "cpu:0"}}, True)
+        """
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -1501,6 +1501,29 @@ def _cp_gather_for_metrics(accelerator, size: int):
     return gather
 
 
+def _gather_cp_shard_scalars(accelerator, size: int) -> None:
+    # Pure CP only: row trimming drops shards' scalars; DP replicas need it to dedupe the last batch.
+    if getattr(accelerator, "num_processes", None) != size or getattr(
+        accelerator, "_unsloth_cp_shard_scalars", False
+    ):
+        return
+    gather_metrics = accelerator.gather_for_metrics
+
+    @functools.wraps(gather_metrics)
+    def gather_for_metrics(input_data, *args, **kwargs):
+        if (
+            isinstance(input_data, torch.Tensor)
+            and input_data.ndim == 0
+            and not args
+            and not kwargs
+        ):
+            return accelerator.gather(input_data)
+        return gather_metrics(input_data, *args, **kwargs)
+
+    accelerator.gather_for_metrics = gather_for_metrics
+    accelerator._unsloth_cp_shard_scalars = True
+
+
 def _is_fsdp2(accelerator, distributed_type: str) -> bool:
     plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
     return distributed_type == "FSDP" and getattr(plugin, "fsdp_version", 1) == 2
@@ -2494,6 +2517,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
             _bind_instance_methods(self, cp_methods)
         manager.attach_attention_hooks(self.model)
         _install_accelerator_state(self)
+        _gather_cp_shard_scalars(self.accelerator, size)
         # The ring calls the flash ops FA3 / FA4 override, so scope them to train() here too.
         from .utils.packing import _scope_flash_attention_impl
 
@@ -2592,6 +2616,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
 
     @functools.wraps(original_get_train_dataloader)
     def patched_get_train_dataloader(self, *args, **kwargs):
+        _share_rebalanced_batches(self)
         loader = original_get_train_dataloader(self, *args, **kwargs)
         return _seed_workers_by_data_rank(self, loader)
 
@@ -2715,10 +2740,15 @@ class _GatherSequence(torch.autograd.Function):
                 out.view(size * local, *rest), x.reshape(local, *rest).contiguous(), group = group
             )
             return out
-        buffer = x.new_empty((size * local, batch, *rest))
-        _all_gather_into(buffer, x.movedim(1, 0).contiguous(), group = group)
+        # Rank-major [N, B, L, *]: a contiguous batch-major shard goes out as is (no staging copy).
+        buffer = x.new_empty((size * batch, local, *rest))
+        _all_gather_into(buffer, x.contiguous(), group = group)
         # Out of place: an in-place copy into a returned fresh tensor zeroes compiled grads (torch 2.11).
-        return buffer.movedim(0, 1).contiguous()
+        return (
+            buffer.view(size, batch, local, *rest)
+            .transpose(0, 1)
+            .reshape(batch, size * local, *rest)
+        )
 
     @staticmethod
     def backward(ctx, grad):
@@ -2730,12 +2760,16 @@ class _GatherSequence(torch.autograd.Function):
             return grad.narrow(1, ctx.rank * ctx.local, ctx.local), None, None, None
         # Only this rank's slice of the sum is needed: a reduce-scatter sends half an all-reduce's bytes.
         batch, rest = grad.shape[0], grad.shape[2:]
-        source = grad.movedim(1, 0).clone(memory_format = torch.contiguous_format)
-        shard = grad.new_empty((ctx.local, batch, *rest))
-        _reduce_scatter(shard, source, group = ctx.group)
-        if batch == 1:
-            return shard.view(1, ctx.local, *rest), None, None, None
-        return shard.movedim(0, 1).contiguous(), None, None, None
+        size = grad.shape[1] // ctx.local
+        # [B, N * L, *] -> rank-major [N, B, L, *]; this rank's slice comes back batch-major already.
+        source = (
+            grad.reshape(batch, size, ctx.local, *rest)
+            .transpose(0, 1)
+            .clone(memory_format = torch.contiguous_format)
+        )
+        shard = grad.new_empty((batch, ctx.local, *rest))
+        _reduce_scatter(shard, source.view(size * batch, ctx.local, *rest), group = ctx.group)
+        return shard, None, None, None
 
 
 def gather_sequence(x, manager):
@@ -3239,12 +3273,22 @@ class _OnDevice:
     def __init__(self, tensor):
         self.tensor, self.on_accelerator = tensor.cpu(), tensor.device.type != "cpu"
         self.inference = tensor.is_inference()
+        attrs = getattr(tensor, "__dict__", None)
+        self.attrs = (
+            {k: v for k, v in attrs.items() if isinstance(v, (bool, int, float, str, type(None)))}
+            if attrs
+            else None
+        )
 
     def restore(self, device):
         # Peers copy the root's inference mode; a mismatch makes compiled forwards recompile.
         with torch.inference_mode(self.inference):
             tensor = self.tensor.to(device) if self.on_accelerator else self.tensor
-            return tensor.clone() if self.inference and not tensor.is_inference() else tensor
+            if self.inference and not tensor.is_inference():
+                tensor = tensor.clone()
+            if self.attrs:
+                tensor.__dict__.update(self.attrs)
+            return tensor
 
 
 def _broadcast_from_group_root(obj, manager, device):
@@ -3436,6 +3480,25 @@ def _check_same_batch(inputs, manager) -> None:
         )
 
 
+def _share_rebalanced_batches(trainer) -> None:
+    """Build batch_rebalance over data ranks (mesh axis 0); transformers' global-rank split would desync CP peers."""
+    manager = getattr(trainer, "_context_parallel_manager", None)
+    mesh = getattr(manager, "device_mesh", None)
+    # A root-mesh manager (parallel_env) takes the tensor parallel route, which already does this.
+    if (
+        mesh is None
+        or manager.size <= 1
+        or getattr(getattr(trainer, "args", None), "train_sampling_strategy", None)
+        != "batch_rebalance"
+        or trainer.__dict__.get("_unsloth_cp_rebalance_by_data_rank")
+    ):
+        return
+    from .models.tp_native import _tp_train_sampler
+
+    _tp_train_sampler(trainer, mesh.size(0), mesh.get_local_rank(0))
+    trainer.__dict__["_unsloth_cp_rebalance_by_data_rank"] = True
+
+
 def _seed_workers_by_data_rank(trainer, loader):
     """transformers seeds dataloader workers by process_index; cp peers share rows, so seed by dp rank."""
     manager = getattr(trainer, "_context_parallel_manager", None)
@@ -3443,6 +3506,13 @@ def _seed_workers_by_data_rank(trainer, loader):
     # A root-mesh manager (parallel_env): tensor parallel's prepare_data_loader seeds by dp rank already.
     if mesh is None or manager.size <= 1:
         return loader
+    if (
+        getattr(getattr(trainer, "args", None), "train_sampling_strategy", None)
+        == "batch_rebalance"
+    ):
+        # A BatchSamplerShard around the rebuilt sampler hides set_epoch, so every epoch would repeat epoch 0.
+        from .models.tp_native import _tp_forward_set_epoch
+        _tp_forward_set_epoch(loader)
     # accelerate's DataLoaderShard iterates its base_dataloader; skip_first_batches copies the shard's.
     for target in (loader, getattr(loader, "base_dataloader", None)):
         init_fn = getattr(target, "worker_init_fn", None)
@@ -3559,6 +3629,10 @@ def _check_rl_config(self, kind: str) -> None:
         )
 
 
+# Read by the compiled GRPO trainer (models/rl_replacements.py _unsloth_rollout_copies).
+_ROLLOUT_COPIES = "_unsloth_tp_rollout_copies"
+
+
 def patch_rl_trainer(trainer_cls, kind: str) -> None:
     """Context parallelism for DPOTrainer / GRPOTrainer training forwards (Ulysses backend)."""
     if trainer_cls.__dict__.get("__unsloth_context_parallel__"):
@@ -3593,6 +3667,7 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             "_get_per_token_logps_and_entropies",
             "_get_train_sampler",
             "get_train_dataloader",
+            "get_total_train_batch_size",
         )
     }
     # GRPO generates (and scores rewards) inside training_step, so it switches CP on only for the
@@ -3685,6 +3760,9 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             _bind_instance_methods(self, cp_methods)
         attach_rl_hooks(manager, self.model)
         if kind == "grpo_trainer":
+            # CP peers are contiguous ranks holding the same rollouts, so TRL's world gathers see each row
+            # size times: count it once and score it with the group root's rewards, as tensor parallel does.
+            self.accelerator.__dict__.setdefault(_ROLLOUT_COPIES, size)
             # Under CP every peer runs the same forwards, so GRPO keeps the padded path.
             unwrap = getattr(getattr(self, "accelerator", None), "unwrap_model", None)
             for module in (self.model, unwrap(self.model) if unwrap else self.model):
@@ -3753,8 +3831,17 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             share = None
         if share is not None:
             snapshot = _metrics_snapshot(self)
-            with _manager_scope(None):
-                result = originals["_generate"](self, prompts[share], *args, **kwargs)
+            # Each peer generates its own share, so the gathers inside _generate see every row once.
+            copies = self.accelerator.__dict__.get(_ROLLOUT_COPIES)
+            self.accelerator.__dict__[_ROLLOUT_COPIES] = 1
+            row_tools = getattr(self, "_unsloth_batch_tools", None)
+            self._unsloth_batch_tools = row_tools and row_tools[share]
+            try:
+                with _manager_scope(None):
+                    result = originals["_generate"](self, prompts[share], *args, **kwargs)
+            finally:
+                self.accelerator.__dict__[_ROLLOUT_COPIES] = copies
+                self._unsloth_batch_tools = row_tools
             sizes = [share.stop - share.start] * manager.size
             merged = _gather_generation_shares(result, manager, device, sizes)
             if _all_processes_agree(merged is not _UNMERGEABLE, device):
@@ -3778,7 +3865,16 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         if manager is None:
             return inputs
         # TRL shuffles the scored batch with the process RNG; peers must hold the same rows in the same order.
-        return _broadcast_from_group_root(inputs, manager, self.accelerator.device)
+        synced = _broadcast_from_group_root(inputs, manager, self.accelerator.device)
+        # Keep the synced dict in _buffered_inputs so in-place writes from compute_loss (e.g. stored
+        # old_per_token_logps across num_iterations > 1) persist for later iterations over this batch.
+        buffered = getattr(self, "_buffered_inputs", None)
+        if isinstance(buffered, list):
+            for idx, item in enumerate(buffered):
+                if item is inputs:
+                    buffered[idx] = synced
+                    break
+        return synced
 
     @functools.wraps(originals["_get_train_sampler"])
     def patched_train_sampler(self, *args, **kwargs):
@@ -3825,8 +3921,16 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         return originals["evaluation_loop"](self, *args, **kwargs)
 
     def patched_get_train_dataloader(self, *args, **kwargs):
+        if kind != "grpo_trainer":  # GRPO's RepeatSampler is resized by patched_train_sampler
+            _share_rebalanced_batches(self)
         loader = originals["get_train_dataloader"](self, *args, **kwargs)
         return _seed_workers_by_data_rank(self, loader)
+
+    def patched_get_total_train_batch_size(self, *args, **kwargs):
+        total = originals["get_total_train_batch_size"](self, *args, **kwargs)
+        manager = getattr(self, "_context_parallel_manager", None)
+        # CP peers share one batch, as for SFT: transformers counts every rank as data parallel.
+        return total // manager.size if manager is not None else total
 
     # Bound per CP-enabling trainer, as for SFT; trainers without CP keep the class's methods.
     cp_methods = {
@@ -3842,6 +3946,10 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         cp_methods["get_train_dataloader"] = functools.wraps(originals["get_train_dataloader"])(
             patched_get_train_dataloader
         )
+    if originals["get_total_train_batch_size"] is not None:
+        cp_methods["get_total_train_batch_size"] = functools.wraps(
+            originals["get_total_train_batch_size"]
+        )(patched_get_total_train_batch_size)
     if kind == "grpo_trainer":
         cp_methods["compute_loss"] = _scoped("compute_loss", sticky = True)
         for name in ("_get_per_token_logps", "_get_per_token_logps_and_entropies"):

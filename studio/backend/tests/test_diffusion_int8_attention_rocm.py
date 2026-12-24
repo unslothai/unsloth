@@ -115,7 +115,7 @@ def test_rocm_config_is_keyed_by_measured_gfx_arch(monkeypatch):
     assert I.device_config(0, 128) == I.ROCM_KERNEL_CONFIGS["gfx1151"][128]
     assert I.device_config(0, 64) == I.ROCM_KERNEL_CONFIGS["gfx1151"][64]
     assert I.device_config(0, 96) is None
-    for arch in ("gfx1100", "gfx1150", "gfx1200", "gfx942:sramecc+:xnack-", "gfx950", ""):
+    for arch in ("gfx1101", "gfx1150", "gfx942:sramecc+:xnack-", "gfx950", ""):
         _fake_rocm(monkeypatch, arch = arch)
         assert I.device_config(0, 128) is None, arch
     assert (11, 5) not in I.KERNEL_CONFIGS
@@ -130,17 +130,21 @@ def test_rocm_config_is_keyed_by_measured_gfx_arch(monkeypatch):
 
 def test_gfx1201_runs_the_short_gfx1151_kernel_at_head_dim_128_only(monkeypatch):
     """R9700 at the Qwen-Image-2.1 1024^2 joint length (4160 / 4301 tokens, 32 heads): the gfx1151 short config was
-    within 1% of the sweep's best, 2.68 ms per call vs 5.69 ms for AOTriton flash. No long variant (not measured
-    there) and no head dim 64 entry (no gfx1201 measurement)."""
+    within 1% of the sweep's best, 2.68 ms per call vs 5.69 ms for AOTriton flash. Long calls take 128-row tiles
+    (MiniMax-H3 video, 15431 rows). No head dim 64 entry (no gfx1201 measurement)."""
     _fake_rocm(monkeypatch, arch = "gfx1201")
     short = {
         k: v
         for k, v in I.ROCM_KERNEL_CONFIGS["gfx1151"][128].items()
         if k not in ("long_keys", "long", "long_vblk_heads")
     }
-    assert I.device_config(0, 128) == short
+    config = I.device_config(0, 128)
+    assert I.select_config(config, 4301) == short
+    assert I.select_config(config, 15431) == {**short, "bm": 128}
+    # measured with MiniMax-H3's 56 heads; other head counts keep the 64-row tile at every length
+    assert I._for_heads(config, 56) is config
+    assert I._for_heads(config, 32) == I._for_heads(config, 24) == short
     assert I.device_config(0, 64) is None
-    assert I.select_config(I.device_config(0, 128), 75000) == short
     assert I.ROCM_KERNEL_CONFIGS["gfx1151"][128]["long_keys"] == 8000
 
 
@@ -168,7 +172,7 @@ def test_install_on_rocm_engages_only_the_measured_arch(monkeypatch):
     assert I.install_int8_attention(dit, device = "cuda", dtype = torch.bfloat16, force = True) == 3
     assert [m.processor._unsloth_int8 for m in dit.blocks] == [True, True, True, False]
     assert {s[1] for s in seen} == {128, 64}
-    _fake_rocm(monkeypatch, arch = "gfx1100", found = {"ok": True, "min_tokens": 0})
+    _fake_rocm(monkeypatch, arch = "gfx1101", found = {"ok": True, "min_tokens": 0})
     assert (
         I.install_int8_attention(_fake_dit(), device = "cuda", dtype = torch.bfloat16, force = True) == 0
     )

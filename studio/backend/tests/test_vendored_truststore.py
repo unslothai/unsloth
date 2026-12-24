@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vendored truststore, laya, the diffusers MiniMax-H3-Image models and oMLX's Qwen4 runtime stay byte-identical to upstream except manifest-recorded patches."""
+"""Vendored truststore, laya, the diffusers MiniMax-H3-Image models, the diffusers Ideogram 4.6 pipeline and oMLX's Qwen4 runtime stay byte-identical to upstream except manifest-recorded patches."""
 
 from __future__ import annotations
 
@@ -19,7 +19,13 @@ _MANIFESTS = {
     for path in sorted(_VENDOR.glob("*_manifest.json"))
 }
 _MANIFEST = _MANIFESTS["truststore"]
-_PACKAGES = {"truststore", "laya", "diffusers_minimax_h3_image", "omlx_qwen4_exp"}
+_PACKAGES = {
+    "truststore",
+    "laya",
+    "diffusers_minimax_h3_image",
+    "diffusers_ideogram4_6",
+    "omlx_qwen4_exp",
+}
 
 _SIDECARS = {
     "LICENSE",

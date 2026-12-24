@@ -67,6 +67,16 @@ def _candidate(state: Any) -> bool:
     return video_batch.resident_compiled(state)
 
 
+def _sizes() -> tuple:
+    """The ``SIZES`` a batch may run at under the row cap (``video_batch.max_rows``); empty means no idle compile."""
+    try:
+        from .video_batch import max_rows
+        cap = int(max_rows())
+    except Exception:  # noqa: BLE001 -- no cap readable: every size
+        return tuple(SIZES)
+    return tuple(size for size in SIZES if int(size) <= cap)
+
+
 def ready_sizes(state: Any, key: Any) -> frozenset:
     found = shapes(state)
     if found is None or key is None:
@@ -108,7 +118,8 @@ def recording(
     key: Any,
     logger: Any = None,
 ):
-    if key is None or not _candidate(state):
+    # A row cap below every compiled size never batches: recording would only feed a wasted idle compile.
+    if key is None or not _sizes() or not _candidate(state):
         return contextlib.nullcontext()
     found = shapes(state, create = True)
     if found is None:
@@ -315,7 +326,7 @@ class BatchShapes:
                 self.compile_s[(key, int(size))] = None if seconds is None else round(seconds, 2)
             else:
                 self.failed[key] = error
-            if error is not None or int(size) == SIZES[-1]:
+            if error is not None or int(size) == (_sizes() or SIZES)[-1]:
                 self.calls.pop(key, None)
 
     def close(self) -> None:
@@ -394,9 +405,10 @@ def _make_idle_compile() -> Any:
             self.owner = owner
             self.key = key
             self.calls = list(calls)
-            self.sizes = tuple(SIZES)
+            self.sizes = _sizes()
             self.size_logger = logger
             self.idle = True
+            self._settled = False
             self._idle_grace_s = idle_seconds()
             # Non-empty so kick() starts the thread; each size replaces it.
             self.samples = list(calls)
@@ -420,6 +432,12 @@ def _make_idle_compile() -> Any:
                 finally:
                     self._parked = False
 
+        def compiling(self) -> bool:
+            # The base state reads "done" before the owner has this size's result (and between two sizes): a render
+            # would miss the job and a second one could start beside it.
+            thread = self._thread
+            return thread is not None and thread.is_alive() and not self._settled
+
         def yields(self) -> bool:
             # Every compiled LTX-2.5 block calls yield_point first: a render stops it between blocks without a freeze.
             from .diffusion_bg_compile import yield_enabled
@@ -431,6 +449,10 @@ def _make_idle_compile() -> Any:
             finally:
                 if self.state == "compiling":
                     self.state = "failed"
+                # The owner keeps the recorded calls a retry needs; this job's input clones go with it.
+                self.calls = []
+                self.samples = []
+                self._settled = True
                 if not self._closed.is_set():
                     # The next recorded shape (or this one's retry) waits for the idle grace on its own job.
                     try:

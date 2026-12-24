@@ -37,6 +37,8 @@ export function roleplayMetaOf(message: MessageLike | null | undefined): Rolepla
             speakerId: value.speakerId,
             speakerName: typeof value.speakerName === "string" ? value.speakerName : "",
             ...(typeof value.greeting === "number" ? { greeting: value.greeting } : {}),
+            ...(typeof value.model === "string" && value.model ? { model: value.model } : {}),
+            ...(value.modelFallback === true ? { modelFallback: true } : {}),
           }
         : null;
     default:

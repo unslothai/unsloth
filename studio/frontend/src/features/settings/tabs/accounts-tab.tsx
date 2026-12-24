@@ -69,6 +69,12 @@ import {
   useOwnPasswordPending,
 } from "../components/change-password-dialog";
 
+const SETUP_HINTS = {
+  pending: "settings.accounts.setupWaiting",
+  expired: "settings.accounts.setupExpired",
+  password_not_set: "settings.accounts.setupPasswordNotSet",
+} as const;
+
 export function AccountsTab() {
   const owner = useIsAccountOwner();
   return owner ? <OwnerAccountsTab /> : null;
@@ -208,6 +214,11 @@ function OwnerAccountsTab() {
   });
   function shownName(account: StudioAccount) {
     return (account.role === "owner" && ownDisplayName) || account.display_name || account.username;
+  }
+  function setupHint(account: StudioAccount) {
+    if (!account.is_active || account.role === "owner" || !account.setup_status)
+      return null;
+    return t(SETUP_HINTS[account.setup_status]);
   }
   function createdDate(account: StudioAccount) {
     // `new Date(null)` is the epoch, so check null created_at (possible after upgrade) explicitly.
@@ -363,6 +374,11 @@ function OwnerAccountsTab() {
                               {t("settings.accounts.modelAccessLimited")}
                             </p>
                           ) : null}
+                        {setupHint(account) && (
+                          <p className="text-xs text-amber-800 dark:text-amber-300">
+                            {setupHint(account)}
+                          </p>
+                        )}
                         <p className="text-xs text-muted-foreground sm:hidden">
                           {createdDate(account)}
                         </p>
@@ -378,23 +394,29 @@ function OwnerAccountsTab() {
                     <span
                       className={cn(
                         "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 text-ui-11 font-medium",
-                        account.is_active
-                          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                          : "bg-muted text-muted-foreground",
+                        !account.is_active
+                          ? "bg-muted text-muted-foreground"
+                          : setupHint(account)
+                            ? "bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                            : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
                       )}
                     >
                       <span
                         className={cn(
                           "size-1.5 rounded-full",
-                          account.is_active
-                            ? "bg-emerald-500"
-                            : "bg-muted-foreground/50",
+                          !account.is_active
+                            ? "bg-muted-foreground/50"
+                            : setupHint(account)
+                              ? "bg-amber-500"
+                              : "bg-emerald-500",
                         )}
                         aria-hidden="true"
                       />
-                      {account.is_active
-                        ? t("settings.accounts.active")
-                        : t("settings.accounts.inactive")}
+                      {!account.is_active
+                        ? t("settings.accounts.inactive")
+                        : setupHint(account)
+                          ? t("settings.accounts.setupPending")
+                          : t("settings.accounts.active")}
                     </span>
                   </td>
                   <td className="rounded-r-md py-3 pr-3 text-right">

@@ -16,10 +16,10 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import {
   CheckmarkCircle02Icon,
   PinIcon,
-  PinOffIcon,
   RemoveCircleIcon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
+import { PinSolidIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { PipelineType } from "@huggingface/hub";
 import { type ReactElement, useMemo, useState } from "react";
@@ -286,13 +286,12 @@ export function EmbeddingModelPicker({
                           aria-label={t(
                             pinned ? "settings.general.rag.unpin" : "settings.general.rag.pin",
                           )}
-                          // As on Recents: grey, unpin glyph once pinned. Hover only until then; always shown on touch.
                           className={`mr-1 ml-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${
                             pinned ? "" : "opacity-0 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100"
                           }`}
                         >
                           <HugeiconsIcon
-                            icon={pinned ? PinOffIcon : PinIcon}
+                            icon={pinned ? PinSolidIcon : PinIcon}
                             strokeWidth={1.75}
                             className="size-3.5"
                           />

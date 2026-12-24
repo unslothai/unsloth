@@ -34,6 +34,8 @@ MAX_COMMAND_LINE = 32767
 _CMD_NAMES = {"cmd", "cmd.exe"}
 _CMD_SWITCHES = {"/d", "/s"}
 _DRIVE_ROOT = re.compile(r"[A-Za-z]:\\\Z")
+# Backstop: wxc-exec does not report its own timeout, so Studio's limit must fire first.
+_CLOCK_MARGIN_S = 5
 
 
 def _studio_ui_policy() -> dict:
@@ -69,6 +71,13 @@ def dacl_fallback_enabled() -> bool:
         return dacl_fallback_setting()
     except Exception:  # noqa: BLE001 - outside the backend (installer, probe child) there is no setting
         return False
+
+
+def _appcontainer_local_appdata(workdir: str) -> str:
+    # Windows derives the child's TEMP/TMP as <this>\Packages\<id>\AC\Temp but creates the
+    # profile under the real LocalAppData, so any other root names a missing TEMP (#23646).
+    host = os.environ.get("LOCALAPPDATA")
+    return os.path.realpath(host) if host and os.path.isdir(host) else workdir
 
 
 def _reject_grants_over_dacl_journal(grants: list[str]) -> None:
@@ -620,8 +629,8 @@ def build_launch_request(
     # Downloads use the tool binaries on the isolated PATH, with no session-installed executables.
     if not rc_dir:
         workload_env = _with_session_packages(workload_env, workdir)
-    # MXC ProcessContainer validator requires LOCALAPPDATA; point it inside the session, not at the real profile
-    workload_env.setdefault("LOCALAPPDATA", workdir)
+    # Required by the MXC validator; the child sees Windows' rewrite to its package AC folder, not this value.
+    workload_env.setdefault("LOCALAPPDATA", _appcontainer_local_appdata(workdir))
     if rc_dir:
         wgetrc = os.path.join(rc_dir, "wgetrc")
         workload_env.update(
@@ -644,7 +653,7 @@ def build_launch_request(
             "env": [f"{key}={value}" for key, value in sorted(workload_env.items())],
             "timeout": 0
             if plan.timeout_seconds is None
-            else max(1, int(plan.timeout_seconds * 1000)),
+            else max(1, int((plan.timeout_seconds + _CLOCK_MARGIN_S) * 1000)),
         },
         "filesystem": {
             "readwritePaths": readwrite,

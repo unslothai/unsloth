@@ -10,6 +10,9 @@ import re
 import pytest
 
 torch = pytest.importorskip("torch")
+
+# torch 2.16 dropped the public torch.jit.trace.
+_jit_trace = getattr(torch.jit, "trace", None) or torch.jit._trace.trace
 F = torch.nn.functional
 f2 = pytest.importorskip("diffusers.models.transformers.transformer_flux2")
 q21 = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
@@ -18,6 +21,10 @@ try:
 except ImportError:
     f3 = None
 needs_f3 = pytest.mark.skipif(f3 is None, reason = "diffusers without FLUX.3")
+try:
+    from diffusers.models.transformers import transformer_z_image as zi
+except ImportError:
+    zi = None
 
 from core.inference import diffusion_mps_glue as G  # noqa: E402
 from core.inference.diffusion_autoopt import patches as ap  # noqa: E402
@@ -251,7 +258,7 @@ def test_metal_source_instantiates_every_kernel_the_host_calls():
 def test_audited_sources_match_the_installed_diffusers():
     for key in G._FINGERPRINTS:
         family, _, name = key.partition(".")
-        obj = {"flux2": f2, "q21": q21, "flux3": f3}[family]
+        obj = {"flux2": f2, "q21": q21, "flux3": f3, "zimage": zi}[family]
         if obj is None:
             continue
         for part in name.split("."):
@@ -606,6 +613,104 @@ def test_q21_weight_cast_is_cached(engaged):
         block.attn.norm_q.weight.add_(1)  # in-place change bumps _version: re-cast
     _run_q21(block, inputs)
     assert block.attn.norm_q.__dict__["_unsloth_mps_glue_w32"][1] is not first
+
+
+def test_q21_weight_cast_misses_a_recycled_address(engaged):
+    import gc
+    import weakref
+
+    block = _q21_block(torch.bfloat16)
+    inputs = _q21_inputs(torch.bfloat16)
+    G.install_for_pipe(_q21_pipe(), "mps", "default", None)
+    norm = block.attn.norm_q
+    slot = bytearray(norm.weight.numel() * 2)
+
+    def view():
+        return torch.frombuffer(slot, dtype = torch.bfloat16)
+
+    norm.weight.data = view()
+    with torch.no_grad():
+        norm.weight.fill_(1)
+    _run_q21(block, inputs)
+    ptr, version = norm.weight.data_ptr(), norm.weight._version
+    previous = weakref.ref(norm.weight.untyped_storage())
+    norm.weight.data = torch.zeros_like(norm.weight)
+    gc.collect()
+    assert previous() is None
+    norm.weight.data = view()  # new storage at the old address, same version
+    norm.weight.data.fill_(5)
+    assert (norm.weight.data_ptr(), norm.weight._version) == (ptr, version)
+    got = _run_q21(block, inputs)
+    norm.__dict__.pop("_unsloth_mps_glue_w32")
+    fresh = _run_q21(block, inputs)
+    assert G.STATS["qk_norm_rope"] == 6
+    for a, b in zip(got, fresh):
+        assert torch.equal(a, b)
+
+
+def _trace_inputs():
+    block = _q21_block(torch.bfloat16)
+    G.install_for_pipe(_q21_pipe(), "mps", "default", None)
+    return block, _q21_inputs(torch.bfloat16)
+
+
+def test_q21_declines_under_jit_trace(engaged):
+    block, (hs, modulation, freqs) = _trace_inputs()
+    block.requires_grad_(False)
+    with torch.no_grad():
+        block(hs, modulation, rotary_emb = freqs)
+        assert G.STATS["qk_norm_rope"] == 2
+        G.reset_stats()
+        # a raw shader write is invisible to the tracer: the traced graph must hold the stock ops
+        _jit_trace(lambda h, m: block(h, m, rotary_emb = freqs), (hs, modulation), check_trace = False)
+    assert G.STATS["qk_norm_rope"] == 0 and G.STATS["adaln"] == 0
+
+
+@pytest.mark.parametrize("how", ["fake", "function_mode", "dispatch_mode"])
+def test_active_declines_fake_tensors_and_modes(engaged, how):
+    from torch.overrides import TorchFunctionMode
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    _trace_inputs()
+    hs = torch.randn(2, 4, 64).to(torch.bfloat16)
+    with torch.no_grad():
+        assert G._active(hs) is True
+
+        class _F(TorchFunctionMode):
+            def __torch_function__(
+                self,
+                func,
+                types,
+                args = (),
+                kwargs = None,
+            ):
+                return func(*args, **(kwargs or {}))
+
+        class _D(TorchDispatchMode):
+            def __torch_dispatch__(
+                self,
+                func,
+                types,
+                args = (),
+                kwargs = None,
+            ):
+                return func(*args, **(kwargs or {}))
+
+        if how == "fake":
+            from torch._subclasses.fake_tensor import FakeTensorMode
+
+            mode = FakeTensorMode()
+            fake = mode.from_tensor(hs)
+            assert G._active(fake) is False
+            with mode:
+                assert G._active(fake) is False
+        elif how == "function_mode":
+            with _F():
+                assert G._active(hs) is False
+        else:
+            with _D():
+                assert G._active(hs) is False
+        assert G._active(hs) is True
 
 
 def test_launch_failure_latches_to_stock(engaged):
@@ -1054,6 +1159,74 @@ def test_flux3_engaged_matches_stock_in_fp32(engaged, batch, compact):
         torch.testing.assert_close(b, a, rtol = 1e-5, atol = 1e-5)
     assert G.STATS == {"adaln": 3, "rope": 0, "qk_norm_rope": 4, "fallback": 0}
     assert [c for c in engaged.calls if c[0] == "rope"] == [("rope", 0, 2)] * 4
+
+
+@needs_f3
+@pytest.mark.parametrize("kernel", ["ln_mod_f32", "rope_f32"])
+@pytest.mark.parametrize(
+    "exc",
+    [
+        torch.OutOfMemoryError("MPS backend out of memory"),
+        RuntimeError("MPS backend out of memory (MPS allocated: 30 GB)"),
+    ],
+    ids = ["torch_oom", "mps_oom_text"],
+)
+def test_flux3_launch_oom_propagates_without_latching(engaged, kernel, exc):
+    def oom(*a, **k):
+        raise exc
+
+    setattr(engaged, kernel, oom)
+    mode, single = _flux3_blocks(torch.float32)
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    with pytest.raises(type(exc)):
+        _run_flux3(mode, single, _flux3_inputs(torch.float32))
+    assert not G._FAILED[0] and G.STATS["fallback"] == 0
+
+
+def test_flux2_launch_oom_still_runs_stock_for_that_call(engaged):
+    def oom(*a, **k):
+        raise torch.OutOfMemoryError("MPS backend out of memory")
+
+    engaged.ln_mod_f32 = engaged.rope_f32 = oom
+    double, single = _flux2_blocks(torch.float32)
+    inputs = _flux2_inputs(torch.float32)
+    want = _run_flux2(double, single, inputs)
+    G.install_for_pipe(_flux2_pipe(), "mps", "default", None)
+    got = _run_flux2(double, single, inputs)
+    for x, y in zip(want, got):
+        assert torch.equal(x, y)
+    assert not G._FAILED[0] and G.STATS["fallback"] > 0
+
+
+@needs_f3
+def test_flux3_key_launch_failure_frees_the_fused_query(engaged, monkeypatch):
+    import weakref
+
+    real = engaged.rope_f32
+    seen = {"n": 0, "q": None}
+
+    def q_then_fail(x, ta, tb, w, out, *a, **k):
+        seen["n"] += 1
+        if seen["n"] == 2:
+            raise RuntimeError("command buffer error")
+        real(x, ta, tb, w, out, *a, **k)
+        seen["q"] = weakref.ref(out)
+
+    engaged.rope_f32 = q_then_fail
+    stock_dispatch = f3.dispatch_attention_fn
+    live = []
+
+    def dispatch(*a, **k):
+        live.append(seen["q"] is not None and seen["q"]() is not None)
+        return stock_dispatch(*a, **k)
+
+    monkeypatch.setattr(f3, "dispatch_attention_fn", dispatch)
+    mode, single = _flux3_blocks(torch.float32)
+    inputs = _flux3_inputs(torch.float32)
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    _run_flux3(mode, single, inputs)
+    assert seen["n"] == 2 and G._FAILED[0]
+    assert live and live[0] is False
 
 
 def _ref_glue_bf16(mode, single, inputs):

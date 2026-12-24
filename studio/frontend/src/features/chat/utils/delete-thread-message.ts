@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Internal assistant-ui import; keep this the only importer and re-test delete on upgrades. */
+/** Internal assistant-ui import, like lib/assistant-ui-message-wake.ts; re-test delete on upgrades. */
 import { MessageRepository } from "@assistant-ui/core/internal";
 import type {
   CompleteAttachment,
   ExportedMessageRepository,
   ThreadMessage,
 } from "@assistant-ui/react";
-import { listChatMessages } from "../api/chat-api";
+import { ChatMessagesMissingError, getChatMessage, listChatMessages } from "../api/chat-api";
 import type { MessageRecord } from "../types";
 import {
   ensureStoredChatThread,
+  isThreadIncognito,
   saveStoredChatMessage,
   syncStoredChatMessages,
 } from "./chat-history-storage";
@@ -94,22 +95,49 @@ export function exportedItemToRecord(
   };
 }
 
+const SINGLE_READS = 8;
+
 async function withStoredResearchMessages(
   remoteId: string,
   records: MessageRecord[],
+  all: ExportedMessageRepository["messages"],
 ): Promise<MessageRecord[]> {
-  if (!records.some((record) => hasResearchMetadata(record.metadata))) {
-    return records;
+  const sent = new Set(records.map(({ id }) => id));
+  const managed = new Set<string>();
+  for (const { message, parentId } of all) {
+    if (!hasResearchMetadata(message.metadata?.custom)) continue;
+    if (!sent.has(message.id) && !(parentId && sent.has(parentId))) continue;
+    managed.add(message.id);
+    if (parentId) managed.add(parentId);
   }
+  if (managed.size === 0) return records;
   await ensureStoredChatThread(remoteId);
+  const read = async (): Promise<MessageRecord[]> => {
+    if (records.length === all.length || managed.size > SINGLE_READS) return listChatMessages(remoteId);
+    const rows = await Promise.all([...managed].map((id) => getChatMessage(remoteId, id)));
+    return rows.filter((row) => row !== null);
+  };
   // Use the backend copy and surface read failures; an unreconciled payload is rejected wholesale.
-  const stored = await listChatMessages(remoteId).catch((error: unknown) => {
+  const stored = await read().catch((error: unknown) => {
     throw new Error(
       `Could not read the stored research messages for thread ${remoteId} before syncing`,
       { cause: error },
     );
   });
   return reconcileServerManagedMessages(records, stored);
+}
+
+/** Chat and parent each message was last saved under. Messages are replaced, never mutated, so a hit needs no upload. */
+const savedUnder = new WeakMap<ThreadMessage, string>();
+const saveWhole = new Set<string>();
+
+const place = (remoteId: string, parentId: string | null) => JSON.stringify([remoteId, parentId]);
+
+export function noteMessagesStored(
+  remoteId: string,
+  items: ExportedMessageRepository["messages"],
+): void {
+  for (const { message, parentId } of items) savedUnder.set(message, place(remoteId, parentId));
 }
 
 export async function syncExportedRepositoryToBackend(
@@ -132,21 +160,41 @@ export async function syncExportedRepositoryToBackend(
     );
     return;
   }
-  // syncStoredChatMessages ensures the row itself.
-  const records = exp.messages.map(({ message, parentId }) =>
-    exportedItemToRecord(remoteId, parentId, message),
-  );
-  await syncStoredChatMessages(
-    remoteId,
-    await withStoredResearchMessages(remoteId, records),
-    {
-      pruneMissing: options.pruneMissing,
-      deletedMessageIds: options.deletedMessageIds,
-      echo:
-        options.pruneMissing === true ||
-        (options.deletedMessageIds?.length ?? 0) > 0,
-    },
-  );
+  const deletes =
+    options.pruneMissing === true || (options.deletedMessageIds?.length ?? 0) > 0;
+  const save = async (items: ExportedMessageRepository["messages"]): Promise<void> => {
+    const records = items.map(({ message, parentId }) =>
+      exportedItemToRecord(remoteId, parentId, message),
+    );
+    const sent = new Set(items);
+    const reconciled = await withStoredResearchMessages(remoteId, records, exp.messages);
+    const written = !isThreadIncognito(remoteId);
+    await syncStoredChatMessages(
+      remoteId,
+      reconciled,
+      {
+        pruneMissing: options.pruneMissing,
+        deletedMessageIds: options.deletedMessageIds,
+        echo: deletes,
+        storedMessageIds: exp.messages
+          .filter((item) => !sent.has(item))
+          .map(({ message }) => message.id),
+      },
+    );
+    if (written) noteMessagesStored(remoteId, items);
+  };
+  if (deletes || saveWhole.has(remoteId)) return save(exp.messages);
+  try {
+    await save(
+      exp.messages.filter(
+        ({ message, parentId }) => savedUnder.get(message) !== place(remoteId, parentId),
+      ),
+    );
+  } catch (error) {
+    if (!(error instanceof ChatMessagesMissingError)) throw error;
+    saveWhole.add(remoteId);
+    await save(exp.messages);
+  }
 }
 
 type ThreadImportExport = {

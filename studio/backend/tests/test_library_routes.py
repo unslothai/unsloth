@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -913,6 +914,28 @@ def test_every_hidden_chat_copy_keeps_its_overlay(client, monkeypatch):
     assert (item["favorite"], item["name"]) == (True, "Mine")
 
 
+def test_a_chat_copy_changed_after_it_was_made_is_still_that_image(client, monkeypatch):
+    """Windows keeps a file's creation and last change apart, and tells one for its name, the other once it is open."""
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("Changed later")
+    times = os.stat(copy)
+    time.sleep(0.05)
+    os.utime(copy, ns = (times.st_atime_ns, times.st_mtime_ns))
+    with open(copy, "rb") as handle:
+        assert library._file_version(os.fstat(handle.fileno())) == library._file_version(
+            os.lstat(copy)
+        )
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    library_db.update_entry(
+        sandbox, favorite = True, name = "Mine", fingerprint = library.fingerprint(sandbox)
+    )
+    items = _items(client)[0]
+    assert sandbox not in items
+    assert (items[f"image:{image}"]["favorite"], items[f"image:{image}"]["name"]) == (True, "Mine")
+    assert _delete(client, f"image:{image}") == 200
+    assert not os.path.exists(copy)
+
+
 def test_refresh_during_unfavorite_preserves_the_write(client, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -1716,6 +1739,103 @@ def test_an_upload_is_copied_into_a_project_under_its_own_name(client, project, 
     with open(source, "rb") as handle:
         result = gallery_projects.copy_into_project(handle, "p1", "files", "x-1.txt")
     assert Path(result["path"]).read_text() == "x"
+
+
+@pytest.mark.parametrize("dir_fd", [True, False])
+def test_a_changed_note_is_added_beside_its_older_copy(client, project, monkeypatch, dir_fd):
+    from core.inference import gallery_projects
+
+    monkeypatch.setattr(gallery_projects, "_USE_DIR_FD", dir_fd and gallery_projects._USE_DIR_FD)
+    [note] = _upload(client, ("packing.md", b"tent\n", "text/markdown"))
+    add = lambda: _post(client, "items/project", id = note, projectId = "p1").json()  # noqa: E731
+    write = lambda text: client.put(  # noqa: E731
+        f"/api/library/uploads/{note.partition(':')[2]}/text", json = {"text": text}
+    )
+    in_project = lambda: {f.stem[-4:]: f.read_text() for f in (project / "files").iterdir()}  # noqa: E731
+    assert add() == {"already": False}
+    [first] = in_project()
+    assert write("tent\nstove\n").status_code == 200
+    assert add() == {"already": False}
+    assert in_project() == {first: "tent\n", " (2)": "tent\nstove\n"}
+    assert add() == {"already": True}
+    assert write("tent\nstore\n").status_code == 200
+    assert add() == {"already": False}
+    assert in_project()[" (3)"] == "tent\nstore\n"
+    assert write("tent\n").status_code == 200
+    assert add() == {"already": True} and len(in_project()) == 3
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason = "no FIFOs on this OS")
+@pytest.mark.parametrize("dir_fd", [True, False])
+@pytest.mark.parametrize("swap", ["link", "folder link", "fifo"])
+def test_a_project_copy_swapped_before_it_is_compared_is_not_read(
+    project, tmp_path, monkeypatch, dir_fd, swap
+):
+    import threading
+
+    from core.inference import gallery_projects
+
+    monkeypatch.setattr(gallery_projects, "_USE_DIR_FD", dir_fd and gallery_projects._USE_DIR_FD)
+    (tmp_path / "outside").mkdir()
+    (project / "files").mkdir()
+    source = _file(tmp_path / "x.txt", "x")
+    outside = _file(tmp_path / "outside" / "x.txt", "x")
+    copied = _file(project / "files" / "x.txt", "older")
+    helper = "_copy_with_dir_fd" if gallery_projects._USE_DIR_FD else "_copy_by_path"
+    copy = getattr(gallery_projects, helper)
+
+    def copy_then_swap(*args):
+        already = copy(*args)
+        if args[-1] != "x.txt":
+            return already
+        if swap == "folder link":
+            copied.parent.rename(project / "moved")
+            copied.parent.symlink_to(outside.parent, target_is_directory = True)
+            return already
+        copied.unlink()
+        copied.symlink_to(outside) if swap == "link" else os.mkfifo(copied)
+        return already
+
+    monkeypatch.setattr(gallery_projects, helper, copy_then_swap)
+    outcome = []
+
+    def add():
+        with open(source, "rb") as handle:
+            try:
+                outcome.append(
+                    gallery_projects.copy_into_project(
+                        handle, "p1", "files", "x.txt", new_versions = True
+                    )
+                )
+            except OSError:
+                outcome.append("refused")
+
+    worker = threading.Thread(target = add, daemon = True)
+    worker.start()
+    worker.join(5)
+    if swap == "folder link":
+        assert outcome == ["refused"]
+        assert [f.name for f in outside.parent.iterdir()] == ["x.txt"]
+    else:
+        beside = project / "files" / "x (2).txt"
+        assert outcome == [{"path": str(beside), "already": False}]
+        assert beside.read_text() == "x"
+
+
+def test_a_project_whose_folder_is_gone_is_named_when_adding_to_it(
+    client, project, tmp_path, monkeypatch
+):
+    import storage.studio_db as studio_db
+
+    record = {
+        **studio_db.ensure_chat_project_workspace("p1"),
+        "workingFolder": str(tmp_path / "gone"),
+    }
+    monkeypatch.setattr(studio_db, "ensure_chat_project_workspace", lambda _pid: record)
+    [note] = _upload(client, ("plan.md", b"# plan", "text/markdown"))
+    response = _post(client, "items/project", id = note, projectId = "p1")
+    assert response.status_code == 503 and "choose the folder again" in response.text
+    assert not list(project.iterdir())
 
 
 def test_a_chat_image_is_copied_out_of_its_message_into_a_project(client, project, monkeypatch):

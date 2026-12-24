@@ -10,16 +10,20 @@ from __future__ import annotations
 from core.training.account_jobs import account_hf_token, account_path, managed_account
 import logging
 import os
+import queue
 import re
+import sys
 import threading
 import weakref
+from concurrent.futures import Future
 from contextlib import contextmanager
-from contextvars import ContextVar
-from functools import lru_cache
+from contextvars import ContextVar, copy_context
+from functools import lru_cache, wraps
 from typing import Any, Callable
 
 from utils.cpu_threads import fit_threads_to_affinity, runtime_capped_openblas_loaded
 from utils.hardware.hardware import DeviceType, get_device
+from utils.process_lifetime import forks_wait, let_waiting_forks_in
 from utils.transformers_dtype import dtype_kwargs
 from utils.utils import hf_env_offline
 
@@ -37,6 +41,51 @@ _model = None
 _name: str | None = None
 # Table lookup: a GPU request with no GPU maps to cpu, not to a device string torch cannot open.
 _served_by = threading.local()
+
+# Loads and encodes share one long-lived thread. OpenMP gives every thread that runs a torch CPU op its own worker
+# pool, and Intel's 2026 runtime on Windows never frees the pool of a thread that exits (pytorch/pytorch#200416).
+# Daemon, so a download or a stuck encode cannot hold up interpreter exit.
+_torch_thread: threading.Thread | None = None
+_torch_thread_lock = threading.Lock()
+_torch_jobs: queue.SimpleQueue = queue.SimpleQueue()
+
+
+def _run_torch_job(jobs: queue.SimpleQueue) -> None:
+    # Own frame per job: locals kept across the blocking get would pin an unloaded model.
+    done, context, fn, args = jobs.get()
+    try:
+        done.set_result(context.run(fn, *args))
+    except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
+        done.set_exception(exc)
+    finally:
+        # The exception's traceback holds this frame, so the future would keep itself and the model alive.
+        del done
+
+
+def _torch_thread_main(jobs: queue.SimpleQueue) -> None:
+    while True:
+        _run_torch_job(jobs)
+
+
+def _on_torch_thread(fn: Callable, *args):
+    """``fn(*args)`` on the embedder's thread, in the caller's context. Never call it holding ``_lock``: a load
+    running there takes it."""
+    global _torch_thread, _torch_jobs
+    if threading.current_thread() is _torch_thread:
+        return fn(*args)
+    done: Future = Future()
+    with _torch_thread_lock:
+        if _torch_thread is None or not _torch_thread.is_alive():
+            _torch_jobs = queue.SimpleQueue()
+            _torch_thread = threading.Thread(
+                target = _torch_thread_main, args = (_torch_jobs,), daemon = True, name = "rag-embedder"
+            )
+            _torch_thread.start()
+        _torch_jobs.put((done, copy_context(), fn, args))
+    try:
+        return done.result()
+    finally:
+        del done  # Same cycle as in _run_torch_job, through this frame.
 
 
 # Unsloth device -> torch device string. Apple has no torch device -> CPU.
@@ -428,7 +477,7 @@ def _refuse_custom_module(
 
 
 def _gate_st_custom_modules() -> None:
-    """Backport sentence-transformers 6.0's trust gate (CVE-2026-68770): before 6.0 a cached
+    """Backport sentence-transformers 6.0's trust gate: before 6.0 a cached
     model's modules.json could import repo-hosted classes without trust_remote_code."""
     try:
         import inspect
@@ -530,18 +579,21 @@ def _gate_st_custom_modules() -> None:
 
 
 def _route_linears_through_onednn(model) -> int:
-    """Run a CPU model's fp32 Linear layers in oneDNN when torch's BLAS is Windows ROCm's OpenBLAS.
+    """Run a CPU model's fp32 Linear layers in oneDNN when torch's BLAS is the OpenBLAS of AMD's ROCm wheels.
 
-    That DLL does ~4 GFLOPS per core against MKL's ~130, so bge-small indexed ~7x slower on all cores
-    (#14313). oneDNN ships in the same wheel; the vectors match to ~2e-7, so the index stays valid.
-    Probed on the model's own first layer; any doubt keeps the stock path. Returns layers rerouted.
+    The Windows DLL does ~4 GFLOPS per core against MKL's ~130, so bge-small indexed ~7x slower on all
+    cores (#14313); the Linux library is slow too. oneDNN ships in the same wheel; the vectors match to
+    ~3e-7, so the index stays valid. Probed on the model's own first layer; any doubt keeps the stock
+    path. Returns layers rerouted.
     """
-    if not runtime_capped_openblas_loaded():
-        return 0
     try:
         import torch
 
         if not getattr(torch.version, "hip", None) or not torch.backends.mkldnn.is_available():
+            return 0
+        # On Linux only repo.amd.com's ROCm wheels lack MKL; PyTorch's and repo.radeon.com's bring it.
+        on_linux = sys.platform.startswith("linux") and not torch.backends.mkl.is_available()
+        if not on_linux and not runtime_capped_openblas_loaded():
             return 0
         linears = [
             m
@@ -575,13 +627,39 @@ def _route_linears_through_onednn(model) -> int:
     return len(linears)
 
 
+def _let_forks_wait(model) -> None:
+    """A fork waits for a layer, not the batch: forward is one product; each layer lets waiting forks in."""
+    forward = getattr(model, "forward", None)
+    if forward is None or getattr(getattr(model, "device", None), "type", "cpu") != "cpu":
+        return
+
+    @wraps(forward)
+    def gated(*args, **kwargs):
+        with forks_wait():
+            return forward(*args, **kwargs)
+
+    model.forward = gated
+    for module in model.modules() if hasattr(model, "modules") else ():
+        if type(module).__name__ == "ModuleList":
+            for layer in module:
+                layer.register_forward_pre_hook(lambda *_: let_waiting_forks_in())
+
+
 def _get(model_name: str | None = None):
     """Cached SentenceTransformer, (re)loading on a name change. Loaded in fp16 on an
     accelerator for a ~1.5x speedup at negligible accuracy loss, fp32 on CPU; see ``_load_dtype``
     for the models that cannot run in fp16."""
     account_path(model_name, reference = True)
-    global _model, _name
     name = model_name or config.effective_embedding_model()
+    with _lock:
+        if _model is not None and _name == name:
+            return _model
+    return _on_torch_thread(_load, name)
+
+
+def _load(name: str):
+    """``_get``'s slow path, on the embedder's thread. Rechecks: another caller may have loaded it first."""
+    global _model, _name
     # Capture offline state once so the gate and the load agree.
     try:
         from utils.embedding_model_settings import get_stored_download_pending
@@ -598,6 +676,12 @@ def _get(model_name: str | None = None):
             _install_torchao_stub_once()
             from sentence_transformers import SentenceTransformer
             from utils.hf_cache_settings import active_hf_hub_cache
+            from utils.torch_native_fallback import install as _keep_torch_bmm_working
+
+            _keep_torch_bmm_working()
+            from utils.transformers_backports import restore_torch_jit_script
+
+            restore_torch_jit_script()
 
             _gate_st_custom_modules()
             from utils.security import st_config_args
@@ -657,6 +741,7 @@ def _get(model_name: str | None = None):
                 finally:
                     _emit_load_reports(report)
             _route_linears_through_onednn(_model)
+            _let_forks_wait(_model)
             _name = name
             if download_pending:
                 # Retire only once the model is constructed: retiring earlier let a failed construction fall through
@@ -685,6 +770,22 @@ def _inference_ctx():
     return _inference_ctx_factory()()
 
 
+def _encode_with(model, texts: list[str], normalize: bool):
+    # Affinity narrowed in Task Manager mid-index must reach this thread's pool (#14313).
+    fit_threads_to_affinity()
+    os.environ["TOKENIZERS_PARALLELISM"] = "true"
+    try:
+        with _inference_ctx():
+            return model.encode(
+                texts,
+                normalize_embeddings = normalize,
+                convert_to_numpy = True,
+                show_progress_bar = False,
+            )
+    finally:
+        os.environ["TOKENIZERS_PARALLELISM"] = "false"
+
+
 def _st_encode(
     texts: list[str],
     *,
@@ -695,20 +796,7 @@ def _st_encode(
     under inference_mode when torch is present, with rayon enabled for the call."""
     with _compute_lock:
         # ST encode failed after load: switch to llama-server so later encodes share one vector space.
-        model = _get(model_name)
-        # Affinity narrowed in Task Manager mid-index must reach this thread's pool (#14313).
-        fit_threads_to_affinity()
-        os.environ["TOKENIZERS_PARALLELISM"] = "true"
-        try:
-            with _inference_ctx():
-                out = model.encode(
-                    texts,
-                    normalize_embeddings = normalize,
-                    convert_to_numpy = True,
-                    show_progress_bar = False,
-                )
-        finally:
-            os.environ["TOKENIZERS_PARALLELISM"] = "false"
+        out = _on_torch_thread(_encode_with, _get(model_name), texts, normalize)
     # fp16 weights yield fp16 output; store float32 for sqlite-vec + stable cosine.
     if hasattr(out, "astype"):
         out = out.astype("float32", copy = False)

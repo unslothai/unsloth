@@ -1355,6 +1355,9 @@ def _export_counter(checkpoint: Checkpoint):
     folder = _local_folder(checkpoint) / "tokenizer"
     mask = json.loads((folder / "tokenizer_config.json").read_text(encoding = "utf-8"))["mask_token"]
     tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
+    if not hasattr(tokenizer, "encode"):
+        # tokenizers 1.x encodes only through the compiled tokenizer.
+        tokenizer = tokenizer.compile()
 
     def count(text: str) -> int:
         return len(tokenizer.encode(text.replace(mask, " "), add_special_tokens = False).ids)
@@ -1565,7 +1568,9 @@ def _build_model(
 
     import torch
     from transformers import AutoConfig, AutoModel
+    from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
+    _keep_torch_bmm_working()
     if not encoder_dir or not os.path.exists(encoder_dir):
         return original(cfg, encoder_dir = encoder_dir)
     config = AutoConfig.from_pretrained(encoder_dir)

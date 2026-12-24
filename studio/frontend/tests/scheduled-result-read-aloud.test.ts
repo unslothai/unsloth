@@ -75,6 +75,9 @@ function player(store: ReturnType<typeof unseenStore>) {
         ),
       },
       "@/features/settings": { useVoiceSettingsStore: { getState: () => state.voice } },
+      "@/features/chat/adapters/dictation-progress": {
+        dictationRecording: () => false,
+      },
       "@/features/chat/voice/speech-routing": { threadAutoReads: () => false, speakAutomatically: (speak: () => void) => speak() },
       "@/features/scheduled-tasks": {
         useUnseenScheduledRuns: Object.assign(

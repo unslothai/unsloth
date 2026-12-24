@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from loggers import get_logger
+from utils.checkpoint_config import read_checkpoint_config
 
 logger = get_logger(__name__)
 
@@ -93,16 +94,12 @@ class MlxMemoryBreakdown:
 
 
 def _snapshot_config(model_dir: str) -> Optional[dict]:
-    path = os.path.join(model_dir, "config.json")
     try:
-        with open(path, "r", encoding = "utf-8") as handle:
-            config = json.load(handle)
+        config = read_checkpoint_config(model_dir)
     except Exception as exc:
-        logger.debug("MLX estimate could not read %s: %s", path, exc)
+        logger.debug("MLX estimate could not read the config of %s: %s", model_dir, exc)
         return None
-    if not isinstance(config, dict):
-        return None
-    return _as_the_loader_reads_it(config)
+    return None if config is None else _as_the_loader_reads_it(config)
 
 
 def _as_the_loader_reads_it(config: dict) -> dict:
@@ -350,8 +347,7 @@ def _safetensors_header(shard: str) -> dict:
 
 def mlx_saved_16bit_dtype(model_dir: str, *, vision: bool) -> Optional[str]:
     try:
-        with open(os.path.join(model_dir, "config.json"), encoding = "utf-8") as handle:
-            config = json.load(handle)
+        config = read_checkpoint_config(model_dir)
         text_config = config.get("text_config") or {}
         if any(
             section.get(key)
@@ -481,12 +477,13 @@ def _unread_vision_bytes(model_dir: str, config: dict) -> int:
         return 0
     try:
         model = _whole_model(config, _runtime_dtype())
+        tensors = _checkpoint_tensors(model_dir, config, None)
+        # Before detaching: a sanitize that drops vision tensors when the model has no tower would hide them.
+        if hasattr(model, "sanitize"):
+            tensors = model.sanitize(tensors)
         unread = _unread_vision(model)
         if not unread:
             return 0
-        tensors = _checkpoint_tensors(model_dir, config, None)
-        if hasattr(model, "sanitize"):
-            tensors = model.sanitize(tensors)
     except Exception as exc:
         logger.debug("MLX estimate keeps the vision weights of %s: %s", model_dir, exc)
         return 0
@@ -541,10 +538,21 @@ def _routes_to_diffusion(config: dict) -> bool:
 
 def _declines_to_chunk(model_class, model) -> bool:
     """Whether this model's runtime feeds the whole prompt to a single step."""
-    return bool(
-        getattr(model_class, "no_chunked_prefill", False)
-        or getattr(model, "no_chunked_prefill", False)
-    )
+    if getattr(model_class, "no_chunked_prefill", False) or getattr(
+        model, "no_chunked_prefill", False
+    ):
+        return True
+    if _DROPS_VISION.get():
+        return False
+    # mlx-vlm >= 0.8.5 Gemma 3 prefills image prompts whole; its chunked_prefill_policy returns False for them.
+    for host in (model, getattr(model, "language_model", None)):
+        policy = getattr(host, "chunked_prefill_policy", None)
+        try:
+            if callable(policy) and policy(prefill_kwargs = {"has_image_tokens": True}) is False:
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def _tower_needs_parent(arch) -> bool:

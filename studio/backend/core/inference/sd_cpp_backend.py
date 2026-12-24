@@ -49,7 +49,7 @@ from core.inference.diffusion_multigpu import (
     with_load_selection,
 )
 from core.inference.sd_cpp_multigpu import split_for_load
-from core.inference import sd_cpp_replicas
+from core.inference import finished_images, hub_replay, page_read_ahead, sd_cpp_replicas
 from core.inference.diffusion_families import (
     krea2_raw_checkpoint,
     krea2_sd_cpp_flow_shift,
@@ -64,7 +64,9 @@ from core.inference.diffusion_families import (
     family_pipeline_class,
     LoadIdentity,
     detect_family_for_pick,
+    format_load_lora_specs,
     load_identity,
+    load_lora_signature,
     family_sd_cpp_supported,
     mirror_repo,
     legacy_source_repo,
@@ -72,6 +74,7 @@ from core.inference.diffusion_families import (
     prefer_ungated_mirror,
     canonical_base,
     named_variant_base,
+    normalize_load_lora_specs,
     resolve_base_repo,
     resolve_local_gguf_child,
     sd_cpp_text_encoder_cached_alternatives,
@@ -106,6 +109,7 @@ from core.inference.sd_cpp_engine import (
     NATIVE_GENERATION_TIMEOUT_S,
     SdCppCancelled,
     SdCppEngine,
+    binary_accelerator,
     find_sd_cpp_binary,
     find_sd_server_binary,
     help_text_identifies_sd_cpp,
@@ -117,6 +121,7 @@ from core.inference.sd_cpp_engine import (
 )
 from core.inference.sd_cpp_server import SdCppLatentFormatError, SdCppServer
 from loggers import get_logger
+from utils import binary_scan
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
 from utils.card_names import (
@@ -134,7 +139,8 @@ logger = get_logger(__name__)
 _STEP_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
 
 # Serialises the one-time binary install so concurrent first-loads don't race.
-_install_lock = threading.Lock()
+# Reentrant: _usable_or_discard_managed also runs inside an install.
+_install_lock = threading.RLock()
 
 # Installs are writers, one-shot sd-cli runs readers: admission must be one decision.
 # Held only across the state change; readers never take _install_lock, so no lock cycle.
@@ -540,8 +546,33 @@ def classify_start_status(binary: str, returncode: int) -> Optional[tuple[str, s
     return None
 
 
+# A runnable verdict holds per binary version, bin-dir listing and env; the TTL bounds a host library
+# removed outside the bin dir. Unrunnable or flaky answers are never cached, so a repair is seen at once.
+_RUNNABLE_TTL_S = 300.0
+
+
 def _server_binary_runnable(binary: str) -> bool:
     """Probes runnability with the server's env before a multi-GB asset download; only OSError or exit 126/127/0xC0000135 means unrunnable."""
+    try:
+        bindir = os.stat(os.path.dirname(os.path.abspath(str(binary))) or ".")
+        extra = (
+            binary_scan.env_key(runtime_env(binary)),
+            (bindir.st_ino, bindir.st_mtime_ns, getattr(bindir, "st_ctime_ns", 0)),
+        )
+    except Exception:  # noqa: BLE001 - no cache key: probe live, as before
+        return _probe_server_binary_runnable(binary)[0]
+    return binary_scan.probe(
+        binary,
+        "sd_server_runnable",
+        lambda: _probe_server_binary_runnable(binary),
+        extra = extra,
+        ttl = _RUNNABLE_TTL_S,
+        keep = lambda verdict: verdict == (True, True),
+    )[0]
+
+
+def _probe_server_binary_runnable(binary: str) -> tuple[bool, bool]:
+    """(runnable, decisive): a flaky probe passes but is not evidence worth keeping."""
     import subprocess
 
     try:
@@ -556,9 +587,9 @@ def _server_binary_runnable(binary: str) -> bool:
     except OSError as exc:
         # cannot exec at all (wrong arch / no execute bit / missing loader)
         note_native_start_failure(NATIVE_FAILURE_EXEC, f"{os.path.basename(str(binary))}: {exc}")
-        return False
+        return False, True
     except Exception:  # noqa: BLE001 -- don't block on a flaky probe
-        return True
+        return True, False
     # Negative = signal death (e.g. SIGILL); Windows loader failures are large positive codes.
     failure = classify_start_status(binary, proc.returncode)
     if failure is not None:
@@ -567,12 +598,13 @@ def _server_binary_runnable(binary: str) -> bool:
         proc.returncode >= 0
         and proc.returncode not in (126, 127)
         and proc.returncode not in _WINDOWS_IMAGE_LOAD_FAILURE_STATUSES
-    )
+    ), True
 
 
 def _usable_or_discard_managed(binary: str) -> bool:
     """Removes an unrunnable binary only if the installer owns it; a user's own build is reported as-is."""
     if _server_binary_runnable(binary):
+        _forget_refused_build(binary)
         return True
     if not is_managed_binary(binary):
         logger.warning(
@@ -581,12 +613,26 @@ def _usable_or_discard_managed(binary: str) -> bool:
             binary,
         )
         return True  # not ours to replace; the router's own probe still refuses it
-    logger.warning("managed sd.cpp binary %s is not runnable; removing it so it reinstalls", binary)
+    if not _install_lock.acquire(blocking = False):
+        return False  # another load is installing: it may just have written this file and not recorded it yet
     try:
+        if refused_build_reason(_installed_accelerator_of(binary)):
+            # The same build again would not start either. Kept on disk, so a repaired PC runs it without a download.
+            logger.warning(
+                "sd.cpp binary %s still cannot start on this PC; not downloading it again", binary
+            )
+            return True
+        if _server_binary_runnable(binary):
+            return True  # an install replaced it since the check above
+        logger.warning(
+            "managed sd.cpp binary %s is not runnable; removing it so it reinstalls", binary
+        )
         Path(binary).unlink()
     except OSError as exc:
         logger.warning("could not remove the unusable managed binary %s: %s", binary, exc)
         return True  # cannot repair it; don't spin on a reinstall that will find it again
+    finally:
+        _install_lock.release()
     return False
 
 
@@ -596,15 +642,12 @@ _HELP_TEXT_CACHE_MAX = 8
 _help_text_cache_lock = threading.Lock()
 
 
-def _help_cache_key(binary: str) -> Optional[tuple[str, int, int]]:
+def _help_cache_key(binary: str) -> Optional[tuple]:
     # A bare name is resolved by the spawn through PATH, not by stat; only explicit paths are cached.
     if not os.path.dirname(binary):
         return None
-    try:
-        st = os.stat(binary)
-    except (OSError, ValueError):
-        return None
-    return (os.path.abspath(binary), int(st.st_size), int(st.st_mtime_ns))
+    # (realpath, dev, ino, size, mtime_ns, ctime_ns): a same-size, same-mtime replace re-probes.
+    return binary_scan.file_identity(binary)
 
 
 def _sd_cpp_probe_output(binary: str, *args: str) -> Optional[str]:
@@ -692,12 +735,45 @@ def _layer_split_supported(binary: Optional[str]) -> bool:
     return text is not None and "--max-vram" in text and _AUTO_FIT_ON_OFF.search(text) is not None
 
 
-def sd_cpp_supports_sage_attn(binary: Optional[str]) -> bool:
-    """fails closed because sd-cli rejects unknown flags (u13b9d92 predates --sage-attn)."""
+# How --help names the device classes that have SageAttention kernels ("use native CUDA SageAttention ...", later builds
+# "CUDA, HIP or Vulkan SageAttention ..."). A class it does not name refuses the model at start.
+_SAGE_HELP_NAMES = {"cuda": "CUDA", "rocm": "HIP", "vulkan": "Vulkan", "metal": "Metal"}
+_SAGE_HELP_ENTRY = re.compile(r"^\s*--sage-attn\b(.*(?:\n\s{8,}(?!-).*)*)", re.MULTILINE)
+SAGE_CUDA_MIN_CC = (8, 0)
+
+
+def sage_cuda_card_ok(accelerator: Optional[str], cuda_cc: "Optional[tuple[int, int]]") -> bool:
+    """False only for a CUDA card known to be older than RTX 30 (sm80)."""
+    return (
+        _accelerator_class_of(accelerator) != "cuda"
+        or cuda_cc is None
+        or tuple(cuda_cc) >= SAGE_CUDA_MIN_CC
+    )
+
+
+def sd_cpp_supports_sage_attn(binary: Optional[str], accelerator: Optional[str]) -> bool:
+    """Whether ``binary`` has ``--sage-attn`` kernels for this device class, which its own help names. Without the
+    option sd-cli rejects the whole command."""
     if not binary:
         return False
-    text = _sd_cpp_probe_output(binary, "--help")
-    return text is not None and "--sage-attn" in text
+    entry = _SAGE_HELP_ENTRY.search(_sd_cpp_probe_output(binary, "--help") or "")
+    name = _SAGE_HELP_NAMES.get(_accelerator_class_of(accelerator))
+    return bool(entry and name and re.search(rf"\b{name}\b", entry.group(1)))
+
+
+_LITERAL_LLM_PROMPT_HELP = "LLM text encoders read it as typed"
+LLM_PROMPT_WEIGHTS_ENV = "SD_LLM_PROMPT_WEIGHTS"
+_NEVER_WEIGHTED_FAMILIES = frozenset({"moss-image", "minimax-h3-image"})
+
+
+def sd_cpp_weights_prompt(family: Any, binary: Optional[str]) -> bool:
+    if getattr(family, "name", None) in _NEVER_WEIGHTED_FAMILIES:
+        return False
+    slots = {entry[2] for entry in getattr(family, "sd_cpp_text_encoders", ())}
+    if not slots & {"llm", "qwen2vl"} or os.environ.get(LLM_PROMPT_WEIGHTS_ENV) == "1":
+        return True
+    text = _sd_cpp_probe_output(binary, "--help") if binary else None
+    return text is None or _LITERAL_LLM_PROMPT_HELP not in text
 
 
 def sd_cpp_lists_accelerator_device(binary: Optional[str]) -> bool:
@@ -705,6 +781,22 @@ def sd_cpp_lists_accelerator_device(binary: Optional[str]) -> bool:
     if not binary:
         return False
     return accelerator_verdict_keeps_gpu(sd_cpp_accelerator_device_verdict(binary))
+
+
+def h3_gpu_build_expected(binary: Optional[str], accelerator: str) -> bool:
+    """Whether a MiniMax-H3 load can be expected to render on the GPU, before anything is installed: the installed
+    build lists one, or the pinned release ships ``accelerator`` for this host. Unknown is False."""
+    if binary is None:
+        import platform
+        return bool(
+            _installer_module().pinned_release_ships(
+                system = platform.system(), machine = platform.machine(), accelerator = accelerator
+            )
+        )
+    if _tree_installing:
+        return False
+    with _tree_reader(binary):
+        return sd_cpp_accelerator_device_verdict(binary) is True
 
 
 def accelerator_verdict_keeps_gpu(verdict: Optional[bool]) -> bool:
@@ -1347,7 +1439,7 @@ def _pin_moved(binary: str, accelerator: str) -> bool:
         want = mod._pinned_tag()
         if not want or (want, mod.accelerator_class(accelerator)) in _failed_pin_upgrades:
             return False
-        return bool(mod.install_is_stale(root))
+        return bool(mod.install_is_stale(root)) and not refused_build_reason(accelerator)
     except Exception:  # noqa: BLE001 -- cannot tell -> keep the existing binary
         return False
 
@@ -1360,6 +1452,169 @@ def _note_failed_pin_upgrade(accelerator: str) -> None:
             _failed_pin_upgrades.add((want, mod.accelerator_class(accelerator)))
     except Exception:  # noqa: BLE001
         pass
+
+
+# Builds that did not start here, per accelerator class, so no request downloads one again. Stored beside the
+# accelerator failures and cleared with them; those pick the next build, these also cover a class that has none.
+_REFUSED_BUILDS_KEY = "sd_cpp_refused_builds"
+# For a repair the fingerprint cannot see (an antivirus exclusion, a file replaced in place).
+_REFUSED_BUILD_RETRY_S = 7 * 24 * 3600.0
+_LIBRARY_FINGERPRINT_TTL_S = 5.0
+_library_fingerprint_memo: Optional[tuple[float, str]] = None
+
+
+def _library_fingerprint() -> str:
+    """The shared libraries an sd.cpp build can load on this PC: a new driver, PyTorch, CUDA / ROCm runtime or VC++
+    runtime changes it."""
+    global _library_fingerprint_memo
+    memo, now = _library_fingerprint_memo, time.monotonic()
+    if memo is None or now - memo[0] > _LIBRARY_FINGERPRINT_TTL_S:
+        memo = _library_fingerprint_memo = (now, _read_library_fingerprint())
+    return memo[1]
+
+
+def _read_library_fingerprint() -> str:
+    import hashlib
+    import platform
+
+    from core.inference import sd_cpp_engine
+
+    managed = managed_install_root()
+    dirs = list(_windows_dll_search_dirs()) if _on_windows() else []
+    if not dirs:
+        dirs = os.environ.get(sd_cpp_engine._lib_path_var(), "").split(os.pathsep)
+    dirs += sd_cpp_engine.host_cuda_runtime_dirs(
+        sd_cpp_engine._llama_server_binary() or str(managed / "sd-cli")
+    )
+    seen: set[tuple] = {("macos", platform.mac_ver()[0])}
+    for folder in {os.path.realpath(d) for d in dirs if d}:
+        # Never the engine's own folder: installing another build there is no repair of this one.
+        if Path(folder).is_relative_to(managed.resolve()):
+            continue
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    name = entry.name.lower()
+                    if name.endswith((".dll", ".dylib", ".so")) or ".so." in name:
+                        stat = entry.stat(
+                            follow_symlinks = False
+                        )  # a dangling link must not end the scan
+                        seen.add((name, stat.st_size, stat.st_mtime_ns))
+        except OSError:
+            continue
+    try:
+        # Linux: rewritten by ldconfig whenever a package or a driver installer adds or updates a library.
+        seen.add(("ld.so.cache", os.stat("/etc/ld.so.cache").st_mtime_ns))
+    except OSError:
+        pass
+    return hashlib.sha256(repr(sorted(seen, key = repr)).encode()).hexdigest()[:16]
+
+
+def _requested_build_fingerprint(accelerator: str) -> dict:
+    """The build an install of ``accelerator`` would fetch now, and the PC it would have to start on."""
+    mod = _installer_module()
+    return {
+        "bundle": f"{mod._repo()}@{mod._pinned_tag() or 'latest'}",
+        "cuda_major": _install_kwargs(accelerator).get("cuda_major"),
+        "libraries": _library_fingerprint(),
+        **_host_fingerprint(),
+    }
+
+
+def _stored_refused_builds() -> dict[str, dict]:
+    try:
+        from storage.studio_db import get_app_setting
+        from utils.account_context import OWNER, run_as
+        stored = run_as(OWNER, get_app_setting, _REFUSED_BUILDS_KEY, None)
+    except Exception:  # noqa: BLE001 -- unreadable: install as if nothing was recorded
+        return {}
+    if not isinstance(stored, dict):
+        return {}
+    return {k: v for k, v in stored.items() if isinstance(v, dict)}
+
+
+def _persist_refused_builds(records: dict[str, dict]) -> None:
+    try:
+        from storage.studio_db import upsert_app_settings
+        from utils.account_context import OWNER, run_as
+        run_as(OWNER, upsert_app_settings, {_REFUSED_BUILDS_KEY: records})
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not persist the refused sd.cpp builds: %s", exc)
+
+
+def _note_refused_build(
+    accelerator: str,
+    why: str,
+    binary: Optional[str] = None,
+) -> None:
+    """``binary``: the executable that did not start, None when the bundle was refused before it was installed."""
+    try:
+        records = _stored_refused_builds()
+        records[_accelerator_class_of(accelerator)] = {
+            "why": str(why)[:400],
+            "binary": os.path.basename(binary) if binary else None,
+            "at": time.time(),
+            "fingerprint": _requested_build_fingerprint(accelerator),
+        }
+        _persist_refused_builds(records)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not record the refused sd.cpp build: %s", exc)
+
+
+def _note_if_installed_build_is_dead(binary: Optional[str], accelerator: str) -> None:
+    """Right after an install: CUDA bundles are not started before it, and a crash without a loader message passes."""
+    if not binary or not is_managed_binary(binary) or _server_binary_runnable(binary):
+        return
+    failure = last_native_start_failure()
+    why = failure[1] if failure else f"{os.path.basename(binary)} did not start"
+    logger.warning("sd_cpp.installed_build_cannot_start: %s build: %s", accelerator, why)
+    _note_refused_build(accelerator, why, binary)
+
+
+def refused_build_reason(accelerator: Optional[str]) -> Optional[str]:
+    """Why an install of ``accelerator`` would only download a build that already did not start here, else None.
+    None again after an engine, driver, PyTorch or library change, or once the engine's folder is deleted."""
+    if not accelerator:
+        return None
+    try:
+        klass = _accelerator_class_of(accelerator)
+        record = _stored_refused_builds().get(klass)
+        if record is None:
+            return None
+        if not 0 <= time.time() - float(record.get("at") or 0) < _REFUSED_BUILD_RETRY_S:
+            return None
+        if not (managed_install_root() / _installer_module().OWNERSHIP_MARKER).is_file():
+            return None
+        if not _fingerprint_still_applies(
+            record.get("fingerprint"), _requested_build_fingerprint(klass)
+        ):
+            return None
+    except Exception as exc:  # noqa: BLE001 -- cannot tell: install, as before
+        logger.debug("could not check the refused sd.cpp builds: %s", exc)
+        return None
+    return (
+        f"the {klass} stable-diffusion.cpp build cannot start on this PC ({record.get('why')}); it is downloaded "
+        "again after an engine, driver, PyTorch or library update"
+    )
+
+
+def _forget_refused_build(binary: str) -> None:
+    """``binary`` starts: drop its record, unless that is about a newer build this one was kept over."""
+    if not _install_lock.acquire(blocking = False):
+        return  # an install may be writing a record; the next load drops this one
+    try:
+        records = _stored_refused_builds()
+        root = owning_managed_root(binary) if records else None
+        record = records.get(_installed_accelerator_of(binary) or "") if root else None
+        if record is None or record.get("binary") not in (None, os.path.basename(binary)):
+            return
+        if not _installer_module().install_is_stale(root):
+            del records[_installed_accelerator_of(binary)]
+            _persist_refused_builds(records)
+    except Exception as exc:  # noqa: BLE001 -- cannot tell: keep the record
+        logger.debug("could not check the refused sd.cpp builds: %s", exc)
+    finally:
+        _install_lock.release()
 
 
 def _needs_reinstall(binary: str, accelerator: str) -> bool:
@@ -1403,7 +1658,7 @@ def _cuda_cpu_rung_applies() -> bool:
         return False
 
 
-# The sonames the upstream ROCm archive imports and does not ship.
+# Not shipped by the upstream ROCm archive: the host supplies them, on 7.x and 10.x alike.
 _ROCM_RUNTIME_SONAMES: tuple[str, ...] = (
     "libamdhip64.so.7",
     "libhipblas.so.3",
@@ -1481,21 +1736,21 @@ def accelerator_fallback_reason(accelerator: Optional[str]) -> str:
     if os.name == "nt":
         # The loader cannot be asked ahead of time on Windows; a missing DLL is exit 0xC0000135 with no output.
         return (
-            "the ROCm build needs the AMD HIP SDK 7.x runtime DLLs (amdhip64_7.dll, hipblas.dll, rocblas.dll) on "
+            "the ROCm build needs the AMD HIP SDK 7.x or 10.x runtime DLLs (amdhip64_7.dll, hipblas.dll, rocblas.dll) on "
             "PATH or under HIP_PATH; without them Windows stops it before it prints anything (exit 0xC0000135), or "
             "the card's gfx target is missing from the prebuilt"
         )
     missing = rocm_runtime_missing_sonames()
     if missing is None:
         return (
-            "the ROCm build listed no GPU (whether the host ROCm 7 runtime loads could not be checked here, so "
+            "the ROCm build listed no GPU (whether the host ROCm 7.x or 10.x runtime loads could not be checked here, so "
             "either it is missing or the card's gfx target is not in the prebuilt)"
         )
     if missing:
         return (
-            "the ROCm build needs the host ROCm 7 runtime and the loader cannot find "
+            "the ROCm build needs the host ROCm 7.x or 10.x runtime and the loader cannot find "
             + ", ".join(missing)
-            + " (install ROCm 7.x userspace or add /opt/rocm/lib to the loader path)"
+            + " (install ROCm 7.x or 10.x userspace or add /opt/rocm/lib to the loader path)"
         )
     return (
         "the ROCm build listed no GPU (the ROCm runtime loads, so the card's gfx target may be missing from the "
@@ -1766,8 +2021,10 @@ def _fingerprint_still_applies(stored: Optional[dict], current: Optional[dict]) 
     """Whether a record written under ``stored`` still speaks for a host fingerprinted ``current``. Both sides must be known and DIFFER, else a flaky probe flips the host."""
     if not isinstance(stored, dict) or not isinstance(current, dict):
         return True
-    for key in ("bundle", "runtime", "gpus"):
+    for key in ("bundle", "runtime", "gpus", "cuda_major", "libraries"):
         was, now = stored.get(key), current.get(key)
+        if key == "libraries" and was and now is None:
+            now = _library_fingerprint()
         if was in (None, "", []) or now in (None, "", []):
             continue
         if was != now:
@@ -2111,6 +2368,7 @@ def clear_accelerator_runtime_failures() -> None:
     _rocm_missing_memo = None
     _accelerator_runtime_failures.clear()
     _persist_accelerator_runtime_failures({})
+    _persist_refused_builds({})
 
 
 # DECISIVE: the build has no code for this card. First two are #9278 verbatim.
@@ -2326,7 +2584,7 @@ def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None
             _windows_rocm_skip_logged = True
             logger.info(
                 "sd_cpp.windows_rocm_skipped: using the Vulkan stable-diffusion.cpp build; the ROCm "
-                "build needs the AMD HIP SDK 7.x runtime (%s), found on neither PATH nor HIP_PATH. "
+                "build needs the AMD HIP SDK 7.x or 10.x runtime (%s), found on neither PATH nor HIP_PATH. "
                 "Install it from %s to use the ROCm build (UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)",
                 ", ".join(windows_hip_runtime_missing_dlls() or _WINDOWS_ROCM_HOST_DLLS),
                 _hip_sdk_url(),
@@ -2518,7 +2776,7 @@ def _accelerator_changed(binary: str, accelerator: str) -> bool:
         want = mod.accelerator_class(accelerator)
         if want in _failed_accelerator_upgrades:
             return False
-        return _record_mismatch(mod, root, want)
+        return _record_mismatch(mod, root, want) and not refused_build_reason(want)
     except Exception:  # noqa: BLE001 -- cannot tell -> keep the existing binary
         return False
 
@@ -2561,37 +2819,15 @@ def _superseded_legacy_server(binary: Optional[str], accelerator: str) -> bool:
         return False
 
 
-_ARCH_MARKER_CACHE: dict[tuple[str, int, int, str], bool] = {}
 _SD_CPP_LIBS = ("stable-diffusion.dll", "libstable-diffusion.so", "libstable-diffusion.dylib")
 
 
 def _file_carries_marker(path: str, marker: str) -> Optional[bool]:
-    try:
-        st = os.stat(path)
-        key = (str(path), int(st.st_size), int(st.st_mtime_ns), marker)
-    except OSError:
-        return None
-    hit = _ARCH_MARKER_CACHE.get(key)
-    if hit is not None:
-        return hit
-    needle = marker.encode()
-    chunk = 8 << 20
-    found = False
-    try:
-        with open(path, "rb") as fh:
-            tail = b""
-            while True:
-                block = fh.read(chunk)
-                if not block:
-                    break
-                if needle in tail + block:
-                    found = True
-                    break
-                tail = block[-(len(needle) - 1) :] if len(needle) > 1 else b""
-    except OSError:
-        return None
-    _ARCH_MARKER_CACHE[key] = found
-    return found
+    """None when the file is missing or unreadable; one cached read answers every registered marker."""
+    from core.inference.sd_cpp_cudnn import SD_CPP_FILE_GLOBS
+
+    found = binary_scan.contains_each_or_none(path, [marker.encode()], family = SD_CPP_FILE_GLOBS)
+    return None if found is None else found[0]
 
 
 def binary_carries_marker(
@@ -2654,6 +2890,26 @@ def _family_reads_vision(fam: Any) -> bool:
 
 # Marker of builds keeping reference alpha (e112ab5) and no centre-crop (78557f8/e012065).
 _REFERENCE_FIDELITY_MARKER = "error: allocate memory for channel promotion"
+
+
+def _register_sd_cpp_markers() -> None:
+    """Every family arch / edit marker joins the first read of an sd.cpp binary or its library."""
+    from core.inference import diffusion_families
+    from core.inference.sd_cpp_cudnn import SD_CPP_FILE_GLOBS
+
+    markers = {_REFERENCE_FIDELITY_MARKER}
+    for fam in getattr(diffusion_families, "_FAMILIES", ()):
+        for attr in ("sd_cpp_arch_marker", "sd_cpp_edit_marker"):
+            value = getattr(fam, attr, None)
+            if isinstance(value, str) and value:
+                markers.add(value)
+    binary_scan.register(SD_CPP_FILE_GLOBS, *(m.encode() for m in sorted(markers)))
+
+
+try:
+    _register_sd_cpp_markers()
+except Exception:  # noqa: BLE001 - registration only batches reads; each query still answers alone
+    pass
 
 
 def _native_condition_images(
@@ -2866,11 +3122,18 @@ def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> 
     refused: list[str] = []
 
     def _note_refused(fingerprint: dict) -> None:
+        # A loader refusal: a library or driver update is the repair, so it lifts this record too.
+        fingerprint = {**fingerprint, "libraries": _library_fingerprint()}
         for klass in refused:
             note_accelerator_runtime_failure(klass, proven = True, fingerprint = fingerprint)
 
     while True:
+        known = refused_build_reason(current)
         try:
+            if known:
+                raise _installer_module().UnrunnableBuildError(
+                    known, accelerator = current, asset = "", tag = None
+                )
             path = _install(**_install_kwargs(current))
         except Exception as exc:  # noqa: BLE001
             if not _unrunnable_build(exc):
@@ -2880,6 +3143,8 @@ def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> 
             klass = _accelerator_class_of(current)
             tried.add(klass)
             refused.append(klass)
+            if not known:
+                _note_refused_build(klass, str(exc))
             nxt = fallback_accelerator_for(klass)
             logger.warning(
                 "sd_cpp.unrunnable_build: %s; %s",
@@ -2890,11 +3155,28 @@ def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> 
                 _note_refused(_pin_fingerprint())
                 raise
             current = nxt
-            continue
+            path = find_sd_cpp_binary()
+            if (
+                _installed_accelerator_of(path) != _accelerator_class_of(nxt)
+                or _pin_moved(path, nxt)
+                or not _server_binary_runnable(path)
+            ):
+                continue
+            # The retried build was refused again and the step below it is still installed: nothing to fetch.
         # Keyed on the installed build: a fallback may carry a tag other than the pin.
         if refused:
             _note_refused(_accelerator_fingerprint(path) if path else _pin_fingerprint())
         return path, current
+
+
+def _note_install_failure(exc: BaseException) -> None:
+    text = str(exc)
+    if not _unrunnable_build(exc):
+        note_native_start_failure(NATIVE_FAILURE_INSTALL, text)
+    elif any(f"0x{code:08X}" in text for code in _WINDOWS_IMAGE_LOAD_FAILURE_STATUSES):
+        note_native_start_failure(NATIVE_FAILURE_DLL, text)
+    else:
+        note_native_start_failure(NATIVE_FAILURE_EXEC, text)
 
 
 def _pin_fingerprint() -> dict:
@@ -2965,17 +3247,18 @@ def ensure_sd_cpp_binary(*, allow_install: bool = True, accelerator: str = "cpu"
                 )
                 return fallback  # something is running in there; retry on a later load
             try:
-                path, _used = _install_down_the_ladder(_install, accelerator)
+                path, used = _install_down_the_ladder(_install, accelerator)
                 logger.info("sd-cli installed at %s", path)
+                _note_if_installed_build_is_dead(str(path), used)
                 return str(path)
             except Exception as exc:  # noqa: BLE001 -- download/extract failure -> fall back
                 logger.warning("sd-cli auto-install failed: %s", exc)
-                note_native_start_failure(NATIVE_FAILURE_INSTALL, str(exc))
+                _note_install_failure(exc)
                 if _incomplete_tree_replacement(exc):
                     # Partial sweep may have removed the fallback; re-find via the usability gate, since a fresh POSIX copy lacks its exec bit until _make_executable runs.
                     refound = find_sd_cpp_binary()
                     return refound if refound and _usable_or_discard_managed(refound) else None
-                if fallback is not None:
+                if fallback is not None and not refused_build_reason(accelerator):
                     _note_failed_upgrade(accelerator)
                     _note_failed_pin_upgrade(accelerator)
                 return fallback
@@ -3023,17 +3306,20 @@ def ensure_sd_server_binary(
                 _path, accelerator = _install_down_the_ladder(_install, accelerator)
             except Exception as exc:  # noqa: BLE001 -- download/extract failure -> fall back
                 logger.warning("sd-server auto-install failed: %s", exc)
-                note_native_start_failure(NATIVE_FAILURE_INSTALL, str(exc))
+                _note_install_failure(exc)
                 # Also when only the CLI survives: the following ensure_sd_cpp_binary probe would re-download.
                 if _incomplete_tree_replacement(exc):
                     # The fallback may name a copy the partial sweep removed; a fresh extract skipped _make_executable.
                     refound = find_sd_server_binary()
                     return refound if refound and _usable_or_discard_managed(refound) else None
-                if fallback is not None or find_sd_cpp_binary() is not None:
+                if (
+                    fallback is not None or find_sd_cpp_binary() is not None
+                ) and not refused_build_reason(accelerator):
                     _note_failed_upgrade(accelerator)
                     _note_failed_pin_upgrade(accelerator)
                 return fallback
         installed = find_sd_server_binary()
+        _note_if_installed_build_is_dead(installed, accelerator)
         # Finder may return a legacy server for another accelerator; return None, not the fallback, so the freshly installed sd-cli runs.
         if installed and _needs_reinstall(installed, accelerator):
             return None
@@ -3095,6 +3381,7 @@ class _SdState:
     mode: str = "server"
     # Token kept so LoRA adapters selected at generate time can be fetched from the Hub.
     hf_token: Optional[str] = None
+    load_lora_specs: tuple[tuple[str, float], ...] = ()
     resolved: Optional[dict] = None
     # GGUF basename this load committed, since some variants pick their text encoder by filename.
     gguf_filename: Optional[str] = None
@@ -3114,6 +3401,8 @@ class _SdState:
     multi_gpu: Optional[dict[str, Any]] = None
     split_physical_gpu_id: Optional[int] = None
     vram_budget: Optional[str] = None
+    # Set at load from sd_cpp_weights_prompt, so status polls never spawn a --help.
+    weights_prompt: bool = True
 
     def spawn_env(self) -> Optional[dict[str, str]]:
         return dict(self.child_env) or None
@@ -3364,6 +3653,53 @@ def _offload_host_spare_mib(files: Any) -> Optional[int]:
         return None
 
 
+def _cpu_vae_conv_direct(binary: Optional[str]) -> bool:
+    """False when ``binary`` is too old to pick direct conv, or a speed profile turns it off for a VAE on the CPU."""
+    if not binary or not sd_cpp_args_mod.sd_cpp_supports_conv_direct_mode(binary):
+        return False
+    speed = sd_cpp_args_mod.native_speed_flags(
+        sd_cpp_args_mod.NATIVE_SPEED_DEFAULT, ("--vae-on-cpu",), binary_accelerator(binary), binary
+    )
+    return "off" not in speed
+
+
+_RAM_SETTLE_S = 2.0
+
+
+def _settled_host_spare_mib(files: Any, cancel_event: threading.Event) -> Optional[int]:
+    """Spare RAM, re-read up to ``_RAM_SETTLE_S`` while short: an evicted model's memory is still being returned."""
+    spare = _offload_host_spare_mib(files)
+    deadline = time.monotonic() + _RAM_SETTLE_S
+    while spare is not None and spare < 0 and time.monotonic() < deadline:
+        if cancel_event.wait(0.25):
+            break
+        spare = _offload_host_spare_mib(files)
+    return spare
+
+
+def _with_mmap_when_ram_short(
+    offload: Any,
+    files: Any,
+    binary: Optional[str],
+    device: Optional[str],
+    cancel_event: threading.Event,
+) -> tuple[str, ...]:
+    """Call once the old model is gone, so the RAM reading sees the memory it gave back."""
+    flags = tuple(offload or ())
+    if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
+        return flags
+    if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):
+        return flags
+    spare = _settled_host_spare_mib(files, cancel_event)
+    if spare is None or spare >= 0:
+        return flags
+    logger.info(
+        "sd_cpp.placement: free RAM is %s MiB short of the offloaded weights; mapping them from disk (--mmap)",
+        -spare,
+    )
+    return flags + ("--mmap",)
+
+
 def _cpu_vae_tile_size(
     files: Any,
     binary: Optional[str],
@@ -3374,8 +3710,11 @@ def _cpu_vae_tile_size(
     if not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
         return None
     spare = _offload_host_spare_mib(files)
+    # The "cpu" rows hold for a direct-conv decode: 1024 px takes 2818 MiB, and 6658 MiB with im2col (ROCm builds).
+    # Without it, and on a Mac, the "metal" rows.
+    where = "cpu" if sys.platform != "darwin" and _cpu_vae_conv_direct(binary) else "metal"
     size = sd_cpp_args_mod.cpu_vae_tile_size(
-        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "cpu", binary)
+        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, where, binary)
     )
     logger.info("sd_cpp.vae_tile: CPU VAE tile %s px (spare host RAM %s MiB)", size or 256, spare)
     return size
@@ -3481,9 +3820,9 @@ def _cpu_backend_offload(
     binary: Optional[str],
     family: Optional[str] = None,
 ) -> list[str]:
-    """``flags`` without the device pin, for a restart onto the CPU backend. A GPU VAE's tile was sized from the
-    card's free VRAM, so the decode there gets the CPU VAE flags and RAM-sized tile it had before that gate."""
-    flags = without_device_backend_flags(flags)
+    """``flags`` for a restart onto the CPU backend: no device pin, no --mmap (``mmap_flags`` decides that there).
+    A GPU VAE tile was sized from the card's free VRAM, so it is dropped and the VAE moves to the CPU."""
+    flags = [f for f in without_device_backend_flags(flags) if f != "--mmap"]
     if "--offload-to-cpu" not in flags or "--vae-on-cpu" in flags or "--vae-tile-size" not in flags:
         return flags
     out: list[str] = []
@@ -3548,6 +3887,34 @@ class _SdGen:
     pass_offset: int = 0
 
 
+def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
+    """sd.cpp samples a batch one image after another, each restarting its step count: one bar for the whole batch."""
+    # A 1-step pass prints only "1/1", so nothing marks the next image: track one image, as before.
+    if min(passes) > 1:
+        passes = passes * max(1, int(batch_size or 1))
+    return _SdGen(total_steps = sum(passes), passes = passes if len(passes) > 1 else ())
+
+
+def _batch_one_by_one(state: Any) -> bool:
+    """Whether a batch may go to the server as one request per image. sd.cpp samples a batch one image after the other
+    and decodes them all at the end; a CPU or resident Metal server moves no weights between requests and keeps the
+    encoded prompt, so single requests give the same images in the same time, each as soon as it is done. 0 keeps one."""
+    if os.environ.get("UNSLOTH_SD_CPP_BATCH_ONE_BY_ONE", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    if state.vram_budget is not None or without_device_backend_flags(state.offload_flags):
+        return False
+    # Short of memory, the engine reads what it dropped or could not place again for every request.
+    if getattr(state.server, "model_dropped", False):
+        return False
+    on_device = getattr(state.server, "weights_on_device", None)
+    return state.device == "cpu" or (state.device == "mps" and on_device is True)
+
+
 def _estimate_eta(total_steps: int, step: int, first_step_at: float, now: float) -> Optional[float]:
     steps_since_first = step - 1
     if not first_step_at or steps_since_first <= 0:
@@ -3588,6 +3955,28 @@ def _request_extra_sample_args(state: Any) -> Optional[str]:
     )
 
 
+def _vae_tile(
+    state: Any,
+    engine: Any,
+    width: int,
+    height: int,
+    has_refs: bool = False,
+) -> Optional["sd_cpp_args_mod.VaeTile"]:
+    """``vae_tile_for_picture`` for the engine that renders this picture. None after a move to the CPU backend, whose
+    server got a tile of its own. Not whole on a Mac, nor with references: the engine encodes them in the same tile,
+    and one of another shape than the picture would be cut."""
+    if getattr(state, "device", None) == "cpu":
+        return None
+    return sd_cpp_args_mod.vae_tile_for_picture(
+        getattr(state, "offload_flags", ()),
+        getattr(state.family, "name", None),
+        getattr(engine, "binary", None),
+        width,
+        height,
+        whole = not (has_refs or sys.platform == "darwin"),
+    )
+
+
 def _request_ref_image_args(state: Any, has_refs: bool) -> Optional[str]:
     return sd_cpp_args_mod.ref_image_args_for_family(
         getattr(getattr(state, "family", None), "name", None), has_refs
@@ -3624,6 +4013,19 @@ def _request_flow_shift(state: Any, width: int, height: int) -> Optional[float]:
 _EMBEDDED_GUIDANCE_FAMILIES = ("flux.1", "flux.1-kontext", "flux.2-dev")
 # diffusers computes cond + g * (cond - uncond): g is standard CFG minus 1, and any g > 0 enables guidance.
 _CFG_MINUS_ONE_FAMILIES = ("z-image", "krea-2")
+
+
+def _qwen_nfc_prompt(state: Any, text: Optional[str]) -> Optional[str]:
+    """sd.cpp's embedded tokenizer skips the NFC step; external tokenizer.json files apply their own."""
+    if not text or state.files.tokenizer or os.environ.get("UNSLOTH_SD_CPP_QWEN_NFC") == "0":
+        return text
+    encoders = getattr(state.family, "sd_cpp_text_encoders", None) or ()
+    # The file name too: MiniMax-H3's Qwen3-VL encoder lives in a repo not named after Qwen.
+    if not any("qwen" in f"{repo}/{file}".lower() for repo, file, _kind in encoders):
+        return text
+    import unicodedata
+
+    return unicodedata.normalize("NFC", text)
 
 
 def _map_guidance(
@@ -3790,8 +4192,6 @@ _UNREAD_LOADING_CARD = object()
 class SdCppDiffusionBackend:
     """Native sd.cpp backend with the diffusers ``DiffusionBackend`` method surface."""
 
-    # sd.cpp parses A1111 attention syntax ((word:1.2), [word]) in every prompt; it cannot be turned off.
-    parses_prompt_attention = True
     # Class-level defaults so an instance built with ``__new__`` answers before any load ran.
     _loading_cards = None
     _committed_loading_card: Optional[str] = None
@@ -3925,6 +4325,10 @@ class SdCppDiffusionBackend:
             self._resolved_accelerator(card), self._loading_family, card
         )
 
+    @property
+    def parses_prompt_attention(self) -> bool:
+        return getattr(getattr(self, "_state", None), "weights_prompt", True)
+
     def _resolve_engine(self) -> SdCppEngine:
         """The SdCppEngine, installing the binary on first use. Raises if unusable."""
         if self._engine is not None and self._engine.is_available():
@@ -4045,7 +4449,7 @@ class SdCppDiffusionBackend:
         transformer_cache_threshold: Optional[float] = None,
         # Accepted for interface parity; native is GGUF-only (router forces diffusers otherwise).
         model_kind: Optional[str] = None,
-        # Diffusers bakes LoRA at load; native applies it per generation, so this selection is ignored.
+        # Native applies LoRA per generation; kept as load_lora_specs so omitted loras on generate keeps them.
         loras: Optional[list[tuple[str, float]]] = None,
         gpu_ids: Optional[list[int]] = None,
         # The ordinal the ROUTE already ranked, so the preflight and the load agree on one card
@@ -4146,7 +4550,7 @@ class SdCppDiffusionBackend:
             )
 
         account_thread(
-            target = self._run_load,
+            target = hub_replay.carry(self._run_load),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,
@@ -4165,6 +4569,7 @@ class SdCppDiffusionBackend:
                 off_torch = off_torch,
                 _load_token = token,
                 _cancel_event = cancel_event,
+                loras = normalize_load_lora_specs(loras),
                 on_load_ready = on_load_ready,
                 **({"_gpu_ordinals": gpu_ordinals} if gpu_ordinals else {}),
             ),
@@ -4195,6 +4600,7 @@ class SdCppDiffusionBackend:
         off_torch: Any = None,
         _load_token: int,
         _cancel_event: Optional[threading.Event] = None,
+        loras: Optional[tuple[tuple[str, float], ...]] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> None:
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
@@ -4203,6 +4609,7 @@ class SdCppDiffusionBackend:
         started: Optional[SdCppServer] = None
         # Once, before anything asks: every resolution in this load must give the same answer.
         self._loading_card = selected_card_identity(gpu_ordinal)
+        page_read_ahead.load_started("images")
         try:
             # Resolve the binary up front so an install failure surfaces before the multi-GB pull.
             mode, server_binary, engine = self._resolve_backend()
@@ -4312,6 +4719,7 @@ class SdCppDiffusionBackend:
                 except Exception as exc:  # noqa: BLE001 -- bookkeeping never fails a load
                     logger.debug("sd_cpp.companion_link_record_failed: %s", exc)
 
+            page_read_ahead.note(paths.values())
             files = SdCppModelFiles(
                 diffusion_model = paths["diffusion_model"],
                 vae = paths.get("vae"),
@@ -4539,6 +4947,9 @@ class SdCppDiffusionBackend:
                     assert server is not None
                     # Clear started, not server (None on fallback); a started server stays published until _state takes it, or installs overwrite the live binary.
                     started_ok = False
+                    offload = _with_mmap_when_ram_short(
+                        offload, files, server_binary, device, cancel_event
+                    )
                     try:
                         server_offload = _offload_with_device_pin_impl(
                             offload, server_binary, _pin_ordinal(), *_split_arg()
@@ -4619,6 +5030,9 @@ class SdCppDiffusionBackend:
                     )
                 if mode == "oneshot":
                     _refuse_off_torch_build_mismatch(off_torch, getattr(engine, "binary", None))
+                    offload = _with_mmap_when_ram_short(
+                        offload, files, getattr(engine, "binary", None), device, cancel_event
+                    )
                 committed_offload_flags = tuple(
                     _offload_with_device_pin_impl(
                         offload,
@@ -4660,6 +5074,7 @@ class SdCppDiffusionBackend:
                     server = server,
                     mode = mode,
                     hf_token = hf_token,
+                    load_lora_specs = normalize_load_lora_specs(loras),
                     resolved = build_resolved_record(
                         {"family_override": _family_override_resolved(family_override, fam)}
                     ),
@@ -4698,6 +5113,10 @@ class SdCppDiffusionBackend:
                     off_torch_device = off_torch.label if off_torch is not None else None,
                     child_env = tuple(sorted((spawn_env or {}).items())),
                     gpu_explicit = gpu_explicit,
+                    weights_prompt = sd_cpp_weights_prompt(
+                        fam,
+                        server_binary if mode == "server" else getattr(engine, "binary", None),
+                    ),
                 )
                 superseded = False
                 orphan: Optional[SdCppServer] = None
@@ -4728,6 +5147,7 @@ class SdCppDiffusionBackend:
                     self._stop_reserved(orphan)
                 if superseded:
                     return
+                page_read_ahead.loaded("images")
                 logger.info(
                     "sd_cpp.loaded: repo=%s gguf=%s device=%s mode=%s speed=%s offload_flags=%s",
                     state.repo_id,
@@ -5318,6 +5738,7 @@ class SdCppDiffusionBackend:
         controlnet: Optional[tuple[str, str, str, float, float, float]] = None,
         # load_identity() of the caller's status() read; refuse rather than run a different load (#9448)
         expected_load: Optional[LoadIdentity] = None,
+        expected_load_loras: Optional[tuple] = None,
         # Interface parity only: the activation guard is diffusers-only.
         allow_oversized: bool = False,
         hires: Any = None,
@@ -5376,22 +5797,26 @@ class SdCppDiffusionBackend:
             )
 
         cancel = threading.Event()
-        from core.inference.generation_ticket import bind_generation_cancel
+        from core.inference.generation_ticket import (
+            bind_generation_cancel,
+            generation_lock,
+        )
 
         bind_generation_cancel(cancel)
         from hub.services.models.account_access import media_generation_slot
 
-        with self._generate_lock, media_generation_slot("diffusion"):
+        with generation_lock(self._generate_lock), media_generation_slot("diffusion"):
             with self._lock:
                 state = self._state
                 if state is None:
                     raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
                 # A resident server can exit while idle: drop stale state so clients reload instead.
-                if (
+                server_gone = (
                     state.mode == "server"
                     and state.server is not None
                     and not state.server.is_alive()
-                ):
+                )
+                if server_gone and not self._ended_for_job(state):
                     self._state = None
                     self._retire_replicas_locked()
                     raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
@@ -5399,12 +5824,18 @@ class SdCppDiffusionBackend:
                 loaded_id = load_identity(state.repo_id, state.base_repo, state.family.name)
                 if expected_load is not None and expected_load != loaded_id:
                     raise DiffusionModelReplacedError(expected_load, loaded_id)
+                if expected_load_loras is not None and tuple(
+                    expected_load_loras
+                ) != load_lora_signature(format_load_lora_specs(state.load_lora_specs)):
+                    raise DiffusionModelReplacedError(expected_load or loaded_id, loaded_id)
                 require_pinned_checkpoint(loaded_id, getattr(state, "gguf_filename", None))
                 self._active_generate_cancel = cancel
                 self._active_generate_account = current_account_id()
                 # Publish step 0 before slow setup so a reload probe does not read idle.
-                self._gen = _SdGen(total_steps = int(steps))
+                self._gen = _batch_gen((int(steps),), batch_size)
             try:
+                if server_gone:
+                    state = self._restart_after_stop(state, cancel)
                 ref_pngs: list[bytes] = []
                 edit_only = bool(getattr(state.family, "edit", False))
                 if edit_only and not conditioned:
@@ -5484,8 +5915,7 @@ class SdCppDiffusionBackend:
                         steps = int(steps),
                     )
                     # sd.cpp samples the base and Hires schedules separately, each reporting its own denominator.
-                    passes = (int(steps), int(hires_plan.refine_steps))
-                    self._gen = _SdGen(total_steps = sum(passes), passes = passes)
+                    self._gen = _batch_gen((int(steps), int(hires_plan.refine_steps)), batch_size)
                 if seed is None:
                     seed = int.from_bytes(os.urandom(6), "big") & ((1 << 53) - 1)
                 else:
@@ -5514,12 +5944,62 @@ class SdCppDiffusionBackend:
                         hf_token = state.hf_token,
                         cancel_event = cancel,
                     )
+
+                def result_for(images: list, seeds: list[int]) -> dict[str, Any]:
+                    return {
+                        "images": list(images),
+                        "seed": int(seed),
+                        "seeds": list(seeds),
+                        "negative_prompt": negative_prompt or None,
+                        "repo_id": state.display_repo_id or state.repo_id,
+                        # The repo id does not say which GGUF quant ran.
+                        "model_kind": "gguf",
+                        "gguf_filename": state.gguf_filename,
+                        # Offload is real (sd-cli flags), so record it; omitting it persisted null for every native image.
+                        "transformer_quant": None,
+                        "text_encoder_quant": None,
+                        "memory_mode": None,
+                        # Policy flags only: a --backend pin is a card choice, not offload.
+                        "offload_policy": (
+                            "active"
+                            if without_device_backend_flags(state.offload_flags)
+                            else "none"
+                        ),
+                        "speed_mode": state.native_speed,
+                        "cpu_offload": bool(without_device_backend_flags(state.offload_flags)),
+                        "workflow": workflow if conditioned else "txt2img",
+                        "reference_resolution": None,
+                        "localized_edit": getattr(localized_edit, "mode", None)
+                        if conditioned
+                        else None,
+                    }
+
+                text = _qwen_nfc_prompt(state, prompt)
+                negative = _qwen_nfc_prompt(state, negative_prompt)
+                layers = _layer_count(state.family) or None
+                finished = finished_images.current()
+                # Each request encodes its input images again (MiniMax-H3-Image with noise from its seed) and applies its
+                # adapters again: those batches stay one request. sd-cli runs once per image anyway.
+                if layers or (
+                    state.mode == "server"
+                    and (
+                        hires_plan is not None
+                        or ref_pngs
+                        or lora_resolved
+                        or not _batch_one_by_one(state)
+                    )
+                ):
+                    finished = None
+
+                def hand_over(images: list, seeds: list[int]) -> None:
+                    finished.offer(images, lambda: result_for(images, seeds))
+
                 try:
                     if state.mode == "server" and state.server is not None:
                         images, seeds = self._generate_server(
                             state,
-                            prompt = prompt,
-                            negative_prompt = negative_prompt,
+                            prompt = text,
+                            negative_prompt = negative,
                             width = width,
                             height = height,
                             steps = steps,
@@ -5530,14 +6010,15 @@ class SdCppDiffusionBackend:
                             lora_resolved = lora_resolved,
                             cancel = cancel,
                             ref_pngs = ref_pngs,
-                            layers = _layer_count(state.family) or None,
+                            layers = layers,
                             hires_plan = hires_plan,
+                            on_images = hand_over if finished is not None else None,
                         )
                     else:
                         images, seeds = self._generate_oneshot(
                             state,
-                            prompt = prompt,
-                            negative_prompt = negative_prompt,
+                            prompt = text,
+                            negative_prompt = negative,
                             width = width,
                             height = height,
                             steps = steps,
@@ -5548,7 +6029,8 @@ class SdCppDiffusionBackend:
                             lora_resolved = lora_resolved,
                             cancel = cancel,
                             ref_pngs = ref_pngs,
-                            layers = _layer_count(state.family) or None,
+                            layers = layers,
+                            on_images = hand_over if finished is not None else None,
                         )
                 except RuntimeError as exc:
                     # The mid-render hipBLAS death the video path records too; not a cancellation.
@@ -5571,31 +6053,7 @@ class SdCppDiffusionBackend:
                     if self._active_generate_cancel is cancel:
                         self._active_generate_cancel = None
                         self._active_generate_account = None
-                result = {
-                    "images": images,
-                    "seed": int(seed),
-                    "seeds": seeds,
-                    "negative_prompt": negative_prompt or None,
-                    "repo_id": state.display_repo_id or state.repo_id,
-                    # The repo id does not say which GGUF quant ran.
-                    "model_kind": "gguf",
-                    "gguf_filename": state.gguf_filename,
-                    # Offload is real (sd-cli flags), so record it; omitting it persisted null for every native image.
-                    "transformer_quant": None,
-                    "text_encoder_quant": None,
-                    "memory_mode": None,
-                    # Policy flags only: a --backend pin is a card choice, not offload.
-                    "offload_policy": (
-                        "active" if without_device_backend_flags(state.offload_flags) else "none"
-                    ),
-                    "speed_mode": state.native_speed,
-                    "cpu_offload": bool(without_device_backend_flags(state.offload_flags)),
-                    "workflow": workflow if conditioned else "txt2img",
-                    "reference_resolution": None,
-                    "localized_edit": getattr(localized_edit, "mode", None)
-                    if conditioned
-                    else None,
-                }
+                result = result_for(images, seeds)
                 if hires_plan is not None:
                     result["hires"] = diffusion_hires.result_block(hires_plan)
                 logger.info(
@@ -5631,7 +6089,7 @@ class SdCppDiffusionBackend:
     @holds_inference
     def _generate_on_replicas(self, pool: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
         # Held while queued too, as a render waiting on _generate_lock is on the one-server path.
-        return pool.run(kwargs)
+        return pool.run_batch(kwargs)
 
     def _start_replica(self, pool: Any, lane: Any, mmap: bool) -> "_SdCppReplicaLane":
         """Start one more sd-server for ``pool``'s load, masked to ``lane``'s card, and the lane backend driving it."""
@@ -5650,7 +6108,7 @@ class SdCppDiffusionBackend:
             native_speed = state.native_speed,
             threads = state.threads,
             env = env,
-            extra_args = ["--mmap"] if mmap else None,
+            extra_args = ["--mmap"] if mmap and "--mmap" not in state.offload_flags else None,
             **_family_start_kwargs(state.family),
         )
         lane_state = replace(
@@ -5682,8 +6140,10 @@ class SdCppDiffusionBackend:
         ref_pngs: Optional[list[bytes]] = None,
         layers: Optional[int] = None,
         hires_plan: Any = None,
+        on_images: Optional[Callable[[list, list[int]], None]] = None,
     ) -> tuple[list, list[int]]:
-        """Chunked at base+offset so per-image seeds reproduce; LoRA goes in the structured lora field, since the sdcpp API ignores lora tags in the prompt."""
+        """Chunked at base+offset so per-image seeds reproduce; LoRA goes in the structured lora field, since the sdcpp API ignores lora tags in the prompt.
+        ``on_images`` gets every finished image so far while more are left; the batch then goes out one image per request."""
         import io
         import os
         import shutil
@@ -5807,10 +6267,13 @@ class SdCppDiffusionBackend:
         try:
             lora_payload = _stage_loras(state.server)
             hires_payload = _stage_hires(state.server)
-            for offset in range(0, total, _MAX_SERVER_BATCH):
+            offset = 0
+            while offset < total:
                 if cancel.is_set():
                     raise SdCppCancelled("sd-server generation was cancelled.")
-                count = min(_MAX_SERVER_BATCH, total - offset)
+                # The first image may show that the engine drops the model for each decode: the rest is one request.
+                single = on_images is not None and not getattr(state.server, "model_dropped", False)
+                count = min(1 if single else _MAX_SERVER_BATCH, total - offset)
                 chunk_seed = (base_seed + offset) & ((1 << 63) - 1)
                 payload = build_img_gen_request(
                     prompt = prompt,
@@ -5839,7 +6302,10 @@ class SdCppDiffusionBackend:
                     hires = hires_payload,
                     extra_sample_args = _request_extra_sample_args(state),
                     ref_image_args = _request_ref_image_args(state, bool(ref_pngs)),
+                    vae_tile = _vae_tile(state, state.server, out_w, out_h, bool(ref_pngs)),
                 )
+                if "vae_tiling_params" in payload and self._cpu_backend_forced:
+                    del payload["vae_tiling_params"]
                 try:
                     rendered = _render(state.server, payload, max(deadline - time.monotonic(), 1.0))
                 except RuntimeError as first_exc:
@@ -5891,6 +6357,8 @@ class SdCppDiffusionBackend:
                                 multi_gpu = None,
                                 split_physical_gpu_id = None,
                             )
+                        if self._cpu_backend_forced:
+                            payload.pop("vae_tiling_params", None)
                         self._hand_over_replacement(state, server, old_server)
                         # The old server's stop removed its scratch dir, and the staged adapters with it.
                         if lora_payload is not None:
@@ -5925,6 +6393,9 @@ class SdCppDiffusionBackend:
                 seeds.extend(
                     (chunk_seed + i // max(1, per)) & ((1 << 63) - 1) for i in range(len(kept))
                 )
+                offset += count
+                if on_images is not None and offset < total:
+                    on_images(images, seeds)
         finally:
             for stage in lora_stages:
                 shutil.rmtree(stage, ignore_errors = True)
@@ -5949,7 +6420,14 @@ class SdCppDiffusionBackend:
             if self._replacing_server is old_server:
                 self._replacing_server = None
 
-    def _hand_over_replacement(self, state: _SdState, server: SdCppServer, old_server: Any) -> None:
+    def _hand_over_replacement(
+        self,
+        state: _SdState,
+        server: SdCppServer,
+        old_server: Any,
+        *,
+        same_placement: bool = False,
+    ) -> None:
         """Publish a restarted sd-server into ``_state`` in the same locked step that drops it from
         ``_pending_server``, so an unload always sees it in one of the two. Only while ``_state`` still holds the
         server being replaced: when an unload cleared it or a superseding load replaced it, stop the replacement
@@ -5963,8 +6441,9 @@ class SdCppDiffusionBackend:
             if published:
                 self._state = state
                 # The primary restarted (another backend, a VRAM budget, a lost device): replicas started from the
-                # old placement would repeat its failure, so they go.
-                self._retire_replicas_locked()
+                # old placement would repeat its failure, so they go. After a Stop nothing failed: they stay.
+                if not same_placement:
+                    self._retire_replicas_locked()
             else:
                 self._reserve_stop()
         if not published:
@@ -6042,6 +6521,55 @@ class SdCppDiffusionBackend:
             env = state.spawn_env(),
             extra_args = state.vram_budget_args(),
         )
+
+    def _ended_for_job(self, state: _SdState) -> bool:
+        """Studio ended this load's sd-server to stop a render: the load stays and the next request restarts it."""
+        return getattr(state.server, "ended_for_job", False) is True
+
+    def _restart_after_stop(self, state: _SdState, cancel: threading.Event) -> _SdState:
+        """Start this load's sd-server again as it last ran. A failed start drops the load, as a dead server does."""
+        if self._begin_replacement(state):
+            logger.info("sd-server was ended to stop a render; starting it again")
+            old_server = state.server
+            server = SdCppServer(old_server.binary)
+            with self._lock:
+                self._pending_server = server
+            extra_args = state.vram_budget_args()
+            if self._cpu_backend_forced:
+                offload = _cpu_backend_offload(
+                    state.offload_flags,
+                    state.files,
+                    old_server.binary,
+                    getattr(state.family, "name", None),
+                )
+                extra_args = list(CPU_BACKEND_FLAGS)
+            else:
+                # Free RAM may have changed since the load.
+                offload = _with_mmap_when_ram_short(
+                    state.offload_flags, state.files, old_server.binary, state.device, cancel
+                )
+                state = replace(state, offload_flags = offload)
+            started = self._start_replacement(
+                state,
+                server,
+                cancel,
+                vae_format = state.vae_format,
+                offload = offload,
+                native_speed = state.native_speed,
+                threads = state.threads,
+                env = state.spawn_env(),
+                extra_args = extra_args,
+            )
+            if started is not None:
+                state = replace(state, server = started)
+                self._hand_over_replacement(state, started, old_server, same_placement = True)
+                return state
+            logger.warning("sd-server could not start again; clearing loaded state")
+        with self._lock:
+            if self._state is not None and self._state.server is state.server:
+                self._state = None
+                self._retire_replicas_locked()
+        raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
 
     def _restart_server_with_vram_headroom(
         self, state: _SdState, error_text: str, cancel: threading.Event
@@ -6216,6 +6744,7 @@ class SdCppDiffusionBackend:
         cancel: threading.Event,
         ref_pngs: Optional[list[bytes]] = None,
         layers: Optional[int] = None,
+        on_images: Optional[Callable[[list, list[int]], None]] = None,
     ) -> tuple[list, list[int]]:
         """One-shot sd-cli LoRA uses --lora-model-dir plus <lora:ALIAS:w> prompt tags that sd-cli
         parses out."""
@@ -6305,7 +6834,11 @@ class SdCppDiffusionBackend:
                         state.files,
                         params,
                         output_path = out_path,
-                        offload = list(state.offload_flags) or None,
+                        offload = sd_cpp_args_mod.with_vae_tile(
+                            state.offload_flags,
+                            _vae_tile(state, engine, int(width), int(height), bool(ref_pngs)),
+                        )
+                        or None,
                         native_speed = state.native_speed,
                         threads = state.threads,
                         extra_args = extra_args or None,
@@ -6340,11 +6873,16 @@ class SdCppDiffusionBackend:
                     with Image.open(path) as im:
                         images.append(_native_output_image(state.family, im.copy()))
                     seeds.append(seed_i)
+                if on_images is not None and index + 1 < int(batch_size):
+                    on_images(images, seeds)
         return images, seeds
 
     def _on_log(self, line: str) -> None:
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
+            return
+        # A log line counts other things ("[V] conditioning cache stored (1/4)"): at 4 steps that read as step 1.
+        if line.startswith("["):
             return
         for a, b in _STEP_RE.findall(line):
             a, b = int(a), int(b)
@@ -6372,6 +6910,17 @@ class SdCppDiffusionBackend:
             gen.eta_seconds = _estimate_eta(gen.total_steps, gen.step, gen.first_step_at, now)
 
     def generate_progress(self) -> dict[str, Any]:
+        pool = getattr(self, "_replicas", None)
+        split = pool.split_progress() if pool is not None else None
+        if split is not None and split[1] > 0:
+            step, steps, since = split
+            return {
+                "active": True,
+                "step": step,
+                "total_steps": steps,
+                "fraction": min(step / steps, 1.0),
+                "eta_seconds": _estimate_eta(steps, step, since, time.time()),
+            }
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
             # A render on a card replica when the primary is idle.
@@ -6384,8 +6933,9 @@ class SdCppDiffusionBackend:
                 None,
             )
         if gen is None or gen.total_steps <= 0:
+            pool = getattr(self, "_replicas", None)
             return {
-                "active": False,
+                "active": bool(pool is not None and pool.has_waiting()),
                 "step": 0,
                 "total_steps": 0,
                 "fraction": 0.0,
@@ -6436,11 +6986,16 @@ class SdCppDiffusionBackend:
         pool = getattr(self, "_replicas", None)
         return pool.lane_backends() if pool is not None else []
 
+    def stop_waiting_work(self, account: Optional[str] = None) -> bool:
+        pool = getattr(self, "_replicas", None)
+        return bool(pool is not None and pool.cancel_waiting(account))
+
     def cancel_generate(self, expected_account: Optional[str] = None) -> bool:
         """Native runner polls this event and kills the sd-cli process tree, so stop lands within
-        one poll. Card replicas' renders for the same account stop too."""
+        one poll."""
+        waiting = self.stop_waiting_work(expected_account)
         replicas = [b.cancel_generate(expected_account) for b in self._replica_backends()]
-        return self._cancel_own_generate(expected_account) or any(replicas)
+        return self._cancel_own_generate(expected_account) or any(replicas) or waiting
 
     def _cancel_own_generate(self, expected_account: Optional[str] = None) -> bool:
         with self._lock:
@@ -6472,11 +7027,12 @@ class SdCppDiffusionBackend:
                 from .gpu_arbiter import DIFFUSION, GpuBusyForAnotherAccountError
                 from hub.services.models.account_access import require_resident_control
 
+                pool = getattr(self, "_replicas", None)
                 if any(
                     b._active_generate_cancel is not None
                     and b._active_generate_account != expected_account
                     for b in (self, *self._replica_backends())
-                ):
+                ) or (pool is not None and pool.has_foreign_waiting(expected_account)):
                     raise GpuBusyForAnotherAccountError(DIFFUSION, 1)
                 require_resident_control(
                     DIFFUSION, self._state.repo_id if self._state is not None else None
@@ -6570,6 +7126,7 @@ class SdCppDiffusionBackend:
             and state.server is not None
             and state.server is not self._replacing_server
             and not state.server.is_alive()
+            and not self._ended_for_job(state)
         ):
             with self._lock:
                 # Re-checked under the lock: a generation stopping it for a replacement marks it first.
@@ -6679,6 +7236,7 @@ class SdCppDiffusionBackend:
             "engine": "sd_cpp",
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
+            "load_lora_specs": format_load_lora_specs(state.load_lora_specs),
             "supports_controlnet": False,
             "supports_negative_prompt": state.family.name not in _EMBEDDED_GUIDANCE_FAMILIES,
             "negative_prompt_min_guidance": _negative_prompt_guidance_threshold(state.family),
@@ -6688,6 +7246,7 @@ class SdCppDiffusionBackend:
             "prompt_hint": state.family.prompt_hint,
             # "server" = resident sd-server (load once); "oneshot" = legacy per-image sd-cli.
             "native_mode": state.mode,
+            "parses_prompt_attention": self.parses_prompt_attention,
             # txt2img always; reference and edit only where this build and its loaded assets run them.
             "workflows": workflows,
             "conditioning": conditioning,
@@ -6716,6 +7275,9 @@ class _SdCppReplicaLane(SdCppDiffusionBackend):
     def __init__(self, state: _SdState) -> None:
         super().__init__()
         self._state = state
+
+    def _ended_for_job(self, state: _SdState) -> bool:
+        return False
 
     def _restart_server_on_cpu_backend(self, *_args: Any, **_kwargs: Any) -> Optional[SdCppServer]:
         return None
@@ -6788,6 +7350,9 @@ def generation_in_flight() -> bool:
     backend = _sd_cpp_backend
     if backend is None:
         return False
-    return backend._gen is not None or any(
-        getattr(b, "_gen", None) is not None for b in backend._replica_backends()
+    pool = getattr(backend, "_replicas", None)
+    return (
+        backend._gen is not None
+        or any(getattr(b, "_gen", None) is not None for b in backend._replica_backends())
+        or bool(pool is not None and pool.has_waiting())
     )
