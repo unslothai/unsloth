@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 / Krea-2 (Qwen3-VL) and Qwen-Image / Qwen-Image-Layered / HunyuanImage-2.1 (Qwen2.5-VL) load their text
-encoder without its unread vision tower (dense, int8 ConvRot and fp8 files alike), with bit-identical text embeddings
-and renders; families that run the tower keep it."""
 
 from __future__ import annotations
 
@@ -395,7 +392,6 @@ def _pipe_kwargs(family, mode):
 
 @pytest.fixture
 def reads(monkeypatch):
-    """Every tensor name a pre-cast or transformers safetensors load reads from its file."""
     import safetensors
     import transformers.modeling_utils as mu
 
@@ -478,7 +474,6 @@ def test_a_family_that_runs_the_tower_still_reads_it(tmp_path, monkeypatch):
     shutil.rmtree(tmp_path, ignore_errors = True)
 
 
-# ── Qwen2.5-VL text-only families (Qwen-Image, Qwen-Image-Layered, HunyuanImage-2.1) ─────────
 QWEN25_VOCAB = 320
 
 
@@ -606,7 +601,6 @@ def test_qwen25_vl_precast_skips_tower_while_qwen_image_edit_keeps_it(
     edit_te = _pipe_kwargs("qwen-image-edit", mode)["text_encoder"]
     assert [n for n in reads if tv.is_vision_tower_key(n)] and _vision_params(edit_te)
 
-    # Kill switch keeps the tower on the text-only family and matches hidden states bit-for-bit.
     reads.clear()
     monkeypatch.setenv(tv.DROP_VISION_ENV, "0")
     full = _pipe_kwargs(family, mode)["text_encoder"]
@@ -662,7 +656,6 @@ def _tiny_qwen_tokenizer(dst):
 def test_diffusion_backend_qwen_image_loads_and_renders_without_reading_vision_tower(
     tmp_path, reads, monkeypatch
 ):
-    """Real DiffusionBackend.load_pipeline + generate entrypoint on a local Qwen-Image repo."""
     diffusers = pytest.importorskip("diffusers")
 
     from core.inference import diffusion as diff_mod

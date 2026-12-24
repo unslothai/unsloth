@@ -16344,7 +16344,7 @@ class DiffusionBackend:
                             "compiled; eager torchao quant is ~30x slower than GGUF here",
                             transformer_quant_engaged,
                         )
-                    # Before the cast and placement, so an unused vision tower or head is never cast or moved.
+                    # Before the cast and placement, so the unused tower is never cast or moved.
                     drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
                     from .diffusion_text_encoder_trim import trim_text_encoder
 

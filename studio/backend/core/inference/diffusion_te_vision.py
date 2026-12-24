@@ -3,14 +3,7 @@
 
 """Leave an unread vision tower out of a text encoder.
 
-FLUX.3 and Krea-2 encode their prompt through Qwen3-VL's language model only, and Qwen-Image, Qwen-Image-Layered
-and HunyuanImage-2.1 encode theirs through Qwen2.5-VL's language model only: none of their pipelines (text-to-image,
-img2img, inpaint, ControlNet, FLUX.3 reference or Layered decomposition) ever hands the encoder ``pixel_values``,
-since images enter through the VAE. Qwen3-VL-4B's vision tower is ~0.42 B bf16 parameters (0.83 GB, 315 tensors)
-and Qwen2.5-VL-7B's is ~0.68 B bf16 parameters (1.35 GB / 1,290 MiB, 390 tensors, in the dense and the shared
-Qwen-Image int8 ConvRot files alike), which every load otherwise reads, holds in host RAM and places or streams with
-the encoder. ``vision_tower_skipped`` builds the encoder with an empty stand-in for the tower so its checkpoint
-tensors are never read; ``drop_vision_tower`` frees a tower that was already built.
+Families in ``TEXT_ONLY_VISION_FAMILIES`` never give their text encoder ``pixel_values`` (images enter through the VAE).
 
 Families whose edit modes run the tower (Qwen-Image edit, Qwen-Image-2.1, MiniMax-H3 reference) are not listed and
 keep it. ``UNSLOTH_DIFFUSION_TE_DROP_VISION=0`` keeps it everywhere.
@@ -101,14 +94,12 @@ def drop_vision_tower(text_encoder: Any) -> bool:
 
 
 def drop_pipeline_vision_tower(pipe: Any, family: Optional[str]) -> bool:
-    """Drop ``pipe.text_encoder``'s vision tower when ``family`` never runs it."""
     if pipe is None or not family_drops_vision_tower(family):
         return False
     return drop_vision_tower(getattr(pipe, "text_encoder", None))
 
 
 def vision_dropped(module: Any) -> bool:
-    """Whether ``drop_vision_tower`` cleared ``module``'s vision tower."""
     if module is None:
         return False
     return bool(
@@ -162,7 +153,7 @@ def _vision_classes() -> list:
     for mod_name, attr in _VISION_SPECS:
         try:
             mod = importlib.import_module(mod_name)
-        except Exception:  # noqa: BLE001 - model absent in this transformers: nothing to skip
+        except Exception:  # noqa: BLE001
             continue
         cls = getattr(mod, attr, None)
         if isinstance(cls, type):
@@ -171,10 +162,7 @@ def _vision_classes() -> list:
 
 
 def _install() -> bool:
-    """Route the vision tower classes' ``_from_config`` (4.57 builds Qwen3-VL's and Qwen2.5-VL's towers through it;
-    5.x builds Qwen3-VL's through ``AutoModel.from_config`` and Qwen2.5-VL's directly, both calling ``_from_config``)
-    to the stand-in while this thread is inside the scope. Installed once; outside a scope it is the inherited
-    classmethod."""
+    """Patch the tower classes' ``_from_config``: transformers 4.57 and 5.x both build the towers through it."""
     classes = _vision_classes()
     if not classes:
         return False
@@ -228,9 +216,7 @@ _FILTER = _UnusedVisualKeysFilter()
 
 @contextmanager
 def vision_tower_skipped(enabled: bool = True) -> Iterator[None]:
-    """Inside, a Qwen3-VL or Qwen2.5-VL ``from_pretrained`` builds no vision tower and reads none of its tensors;
-    call ``drop_vision_tower`` on the result to clear the stand-in. Per thread, so a concurrent load of a family that
-    runs the tower is unaffected."""
+    """Inside, Qwen3-VL/Qwen2.5-VL ``from_pretrained`` builds an empty tower; thread-local, so other threads are unaffected."""
     if not enabled or not _install():
         yield
         return
