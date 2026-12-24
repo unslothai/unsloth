@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import ast
 import io
 from pathlib import Path
 from types import SimpleNamespace
@@ -220,6 +221,55 @@ def test_llama_3_2_vision_keeps_its_picture_beside_tools_and_calls(calls, marker
     text = tokenizer.apply_chat_template(converted["messages"], tokenize = False)
     assert text.count("<|image|>") == 1 and "'type'" not in text
     assert text.count('"name": "zoom"') == calls
+    assert text.count('"Rust."') == calls and '"type": "text"' not in text
+
+
+def test_llama_3_2_vision_reads_a_tool_turn_without_a_call_as_text():
+    tokenizer = _llama_3_2_vision()
+    row = {"image": _image(), "messages": [*_messages(), {"role": "tool", "content": "Rust."}]}
+
+    (converted,) = _run([row], tokenizer = tokenizer)["dataset"]
+
+    text = tokenizer.apply_chat_template(converted["messages"], tokenize = False)
+    assert '"Rust."' in text and '"type": "text"' not in text
+
+
+@pytest.mark.parametrize("first", ["<image>What is wrong?", "What is wrong?"])
+@pytest.mark.parametrize("as_list", [True, False], ids = ["list", "single"])
+def test_rows_that_place_the_picture_with_the_models_own_token(as_list, first):
+    cell = (lambda color = RED: [_image(color)]) if as_list else _image
+    token = "<|vision_start|><|image_pad|><|vision_end|>"
+    rows = [
+        {"image": cell(), "messages": _messages(first)},
+        {"image": cell(BLUE), "messages": _messages(f"{token}Why?")},
+        {"image": cell(), "messages": _messages(f"{token}{token}Which?")},
+    ]
+    tokenizer = SimpleNamespace(chat_template = "x", image_token = "<|image_pad|>")
+
+    plain, own = _run(rows, tokenizer = tokenizer)["dataset"]
+
+    assert "images" not in plain and plain["messages"][0]["content"][0]["type"] == "image"
+    assert own["messages"][0]["content"] == [{"type": "text", "text": f"{token}Why?"}]
+    assert [image.getpixel((0, 0)) for image in own["images"]] == [BLUE]
+
+
+def test_mlx_training_gets_the_tool_calls():
+    import core.training.worker as worker
+
+    from .test_mlx_dataset_format_failure import _format_block
+
+    row = _tool_row(_zoom("call00001"), marker = "")
+    body = ast.Module(body = _format_block("is_vlm").body, type_ignores = [])
+    scope = dict(vars(worker), config = {}, hf_dataset = None, model_name = "vlm", tokenizer = None)
+    scope.update(custom_format_mapping = None, mlx_max_train_rows_seed = 1, vision_image_size = None)
+    scope.update(dataset = [row], eval_dataset = [row], _fmt_progress = None, _send = lambda *a, **k: None)
+    scope.update(format_and_template_dataset = format_and_template_dataset)
+    exec(compile(body, "<mlx>", "exec"), scope)
+
+    for rows in (scope["dataset"], scope["eval_dataset"]):
+        assert rows[0]["messages"][1]["tool_calls"] == [_zoom("call00001")]
+        assert rows[0]["messages"][2]["tool_call_id"] == "call00001"
+        assert rows[0]["images"].getpixel((0, 0)) == RED
 
 
 def test_ministral_3_gets_tool_results_as_text():

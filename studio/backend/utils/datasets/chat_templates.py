@@ -637,6 +637,18 @@ def takes_system_beside_image(tokenizer):
     return _renders(("system", False), ("user", False), ("assistant", False))
 
 
+def _prints_parts(text, turns):
+    """Whether the template wrote a content part as an object, in Python or JSON form, instead of its text."""
+    if "'type': 'image'" in text:
+        return True
+    parts = [part for turn in turns if isinstance(turn["content"], list) for part in turn["content"]]
+    return any(
+        str(part) in text or json.dumps(part, ensure_ascii = False) in text
+        for part in parts
+        if part.get("type") == "text"
+    )
+
+
 def accepted_tool_turns(tokenizer, messages, tools = None):
     """Image chat turns and tools in the first form the template renders, None when it refuses them all.
     Llama 3.2 Vision raises on two calls in one turn and, given tools, prints the image instead of placing it."""
@@ -651,7 +663,7 @@ def accepted_tool_turns(tokenizer, messages, tools = None):
                     text = tokenizer.apply_chat_template(shown, tokenize = False, tools = schemas)
                 except Exception:
                     continue
-                if "'type': 'image'" not in text and "'type': 'text'" not in text:
+                if not _prints_parts(text, shown):
                     return shown, schemas
     return None
 

@@ -1481,6 +1481,8 @@ def convert_sharegpt_with_images_to_vlm_format(
     from .chat_templates import _row_tools, accepted_tool_turns
 
     account = current_account()
+    own_tokens = [getattr(tokenizer, name, None) for name in ("image_token", "boi_token")]
+    own_tokens = [str(token) for token in own_tokens if token and str(token) != "<image>"]
     _ROLE_MAP = {
         "human": "user",
         "user": "user",
@@ -1570,7 +1572,17 @@ def convert_sharegpt_with_images_to_vlm_format(
 
             new_messages.append({"role": role, "content": content, **_kept_turn_fields(msg)})
 
-        if not marker_count:
+        # The text may already place the picture with the model's own token.
+        placed = max(
+            (
+                sum(text.count(token) for text in texts if isinstance(text, str))
+                for token in own_tokens
+            ),
+            default = 0,
+        )
+        if not marker_count and placed not in (0, len(pil_images)):
+            raise ValueError(f"The row has {len(pil_images)} images but its text places {placed}")
+        if not marker_count and not placed:
             roles = [turn["role"] for turn in _rename_turns(new_messages)]
             if "user" not in roles:
                 raise ValueError("The chat has no user turn to put the image in")
@@ -1580,10 +1592,16 @@ def convert_sharegpt_with_images_to_vlm_format(
 
         messages = _with_system_column(new_messages, sample.get(system_column))
         tools = _row_tools(sample.get("tools"))
-        if tokenizer is not None and (tools or any(len(turn) > 2 for turn in messages)):
+        if tokenizer is not None and (
+            tools or any(len(turn) > 2 or turn["role"] == "tool" for turn in messages)
+        ):
             plain = [{key: turn[key] for key in ("role", "content")} for turn in messages]
             messages, tools = accepted_tool_turns(tokenizer, messages, tools) or (plain, None)
-        return {"messages": messages, **({"tools": tools} if tools else {})}
+        return {
+            "messages": messages,
+            **({"tools": tools} if tools else {}),
+            **({"images": pil_images} if placed and not marker_count else {}),
+        }
 
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
     converted_list = []
