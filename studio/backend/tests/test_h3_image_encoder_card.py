@@ -46,6 +46,13 @@ TE_GB = h3i.H3_IMAGE_TE_INT8_GB
 CUDA = types.SimpleNamespace(type = "cuda", index = 0)
 
 
+class _CardScope(contextlib.nullcontext):
+    """A class, as the real one: on a machine with a card torch asks ``isinstance(x, torch.cuda.device)``."""
+
+    def __init__(self, _device):
+        super().__init__()
+
+
 def _probe(
     ordinal,
     free,
@@ -161,7 +168,7 @@ def _load(
         "_encoder_card",
         lambda self: torch.device("cpu") if self._unsloth_h3_plan.te_card is not None else None,
     )
-    monkeypatch.setattr(torch.cuda, "device", lambda d: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "device", _CardScope)
     # the free RAM of the machine that runs the tests decides nothing here
     monkeypatch.setattr(h3i, "_host_available_gb", lambda: 64.0)
     pipe = h3i.load_minimax_h3_image_pipeline(str(rel), device = "cpu", text_encoder_quant = "int8")
