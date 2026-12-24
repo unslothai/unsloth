@@ -445,7 +445,35 @@ def _fit_context(messages, **kwargs):
                 return fitted, truncation
     except Exception:  # noqa: BLE001 -- a policy failure must never break a chat
         logger.warning("Checkpoint fit failed; falling back to the rolling window", exc_info = True)
+    if turn_record is not None:
+        fitted = _fit_without_reset(
+            messages,
+            turn_record,
+            source = checkpoint_source,
+            searchable = can_reset and recall_offered and not _archive_write_failed(),
+            **kwargs,
+        )
+        if fitted is not None:
+            return fitted
     return _fit_rolling_remembered(messages, kwargs)
+
+
+def _fit_without_reset(
+    messages, turn_record, *, context_length, max_tokens, count_tokens, **kwargs
+):
+    from core.inference.turn_record import fit_without_reset
+    known = ("protected_message_ids", "sticky_dropped", "headroom_ratio", "on_evict", "force")
+    return fit_without_reset(
+        messages,
+        turn_record,
+        context_length = context_length,
+        max_tokens = max_tokens,
+        count_tokens = count_tokens,
+        estimate_message = kwargs["estimate_message"],
+        source = kwargs.get("source"),
+        searchable = bool(kwargs.get("searchable")),
+        **{name: kwargs[name] for name in known if kwargs.get(name) is not None},
+    )
 
 
 def _fit_rolling_remembered(messages, kwargs):
@@ -71146,19 +71174,39 @@ class LlamaCppBackend:
                     _rescue_ceiling: list = [None]
                     _reset_price = []
 
-                    def _after_reset(
-                        probe,
-                        room = None,
-                        any_tool = False,
-                    ):
+                    def _next_fit_drops() -> bool:
+                        """The next fit cannot reset, so it drops the oldest results and notes them."""
+                        return (
+                            not _iteration_can_reset
+                            or not _request_uses_checkpoint(context_policy)
+                            or _archive_is_degraded()
+                        )
+
+                    def _drop_preview(pending, headroom):
+                        return _fit_without_reset(
+                            pending,
+                            _turn_record.preview(),
+                            source = _request_branch,
+                            context_length = self._effective_context_length,
+                            max_tokens = _iteration_max_tokens,
+                            count_tokens = lambda fitted: _fit_count_tokens(
+                                fitted, safe_tools, _reasoning_kw
+                            ),
+                            protected_message_ids = _rolling_anchor_ids,
+                            estimate_message = self._estimate_countable_message,
+                            headroom_ratio = headroom,
+                            force = True,
+                        )
+
+                    def _after_next_fit(probe, any_tool = False):
                         if not (
                             _preflight_succeeded
-                            and _request_uses_checkpoint(context_policy)
-                            and not forced_name
                             and not batch_mcp_images
-                            and not deferred_noop_msgs
-                            and not _over_cap
                             and not has_unpriced_media(conversation)
+                            and (
+                                not (forced_name or deferred_noop_msgs or _over_cap)
+                                or _next_fit_drops()
+                            )
                             and (
                                 any_tool
                                 or decision.tool_name
@@ -71182,27 +71230,25 @@ class LlamaCppBackend:
                                     pending = compact_executed_call_arguments(
                                         pending, decision.tool_call_id
                                     )
-                                if not _iteration_can_reset or _archive_is_degraded():
-                                    if (
-                                        not thread_id
-                                        or room is None
-                                        or (
-                                            decision.tool_name != "search_conversation"
-                                            and room >= _MIN_USEFUL_RESULT_TOKENS
+                                if _next_fit_drops():
+                                    fitted = _drop_preview(pending, compaction_headroom_ratio)
+                                    if fitted is not None:
+                                        price = (fitted[1] or {}).get("prompt_tokens_after")
+                                    else:
+                                        kept, dropped = truncate_oldest_messages(
+                                            pending,
+                                            0.0,
+                                            protected_message_ids = _rolling_anchor_ids.union(
+                                                map(id, _recovery_turn(pending))
+                                            ),
+                                            estimate_message = self._estimate_countable_message,
                                         )
-                                    ):
-                                        return None
-                                    kept, dropped = truncate_oldest_messages(
-                                        pending,
-                                        0.0,
-                                        protected_message_ids = _rolling_anchor_ids,
-                                        estimate_message = self._estimate_countable_message,
-                                    )
-                                    _reset_price.append(
-                                        _fit_count_tokens(kept, safe_tools, _reasoning_kw)
-                                        if dropped
-                                        else None
-                                    )
+                                        price = (
+                                            _fit_count_tokens(kept, safe_tools, _reasoning_kw)
+                                            if dropped
+                                            else None
+                                        )
+                                    _reset_price.append(price)
                                     return _reset_price[0]
                                 _, preview = fit_checkpoint_context(
                                     pending,
@@ -71230,39 +71276,6 @@ class LlamaCppBackend:
                                 logger.debug("Tool result checkpoint preview failed", exc_info = True)
                                 _reset_price.append(None)
                         return _reset_price[0]
-
-                    _fit_price = []
-
-                    def _after_next_fit(probe):
-                        """Prompt tokens the next compaction can get down to for any tool, else None."""
-                        if context_overflow != "truncate_oldest" or not _preflight_succeeded:
-                            return None
-                        if (
-                            _request_uses_checkpoint(context_policy)
-                            and _iteration_can_reset
-                            and not _archive_is_degraded()
-                        ):
-                            return _after_reset(probe, any_tool = True)
-                        if batch_mcp_images or has_unpriced_media(conversation):
-                            return None
-                        if not _fit_price:
-                            from core.inference.context_window import truncate_oldest_messages
-                            try:
-                                kept, dropped = truncate_oldest_messages(
-                                    [*conversation, probe],
-                                    0.0,
-                                    protected_message_ids = _rolling_anchor_ids,
-                                    estimate_message = self._estimate_countable_message,
-                                )
-                                _fit_price.append(
-                                    _fit_count_tokens(kept, safe_tools, _reasoning_kw)
-                                    if dropped
-                                    else None
-                                )
-                            except Exception:
-                                logger.debug("next fit preview failed", exc_info = True)
-                                _fit_price.append(None)
-                        return _fit_price[0]
 
                     if self._effective_context_length:
                         # This iteration's cap, like every other sizing decision in it.
@@ -71313,7 +71326,7 @@ class LlamaCppBackend:
                                     break
                                 if _attempt == 0:
                                     # The compaction due before the next request makes the room (#25533).
-                                    _price = _after_next_fit(_probe_message)
+                                    _price = _after_next_fit(_probe_message, any_tool = True)
                                     if (
                                         _price is not None
                                         and tool_result_budget(
@@ -71325,7 +71338,6 @@ class LlamaCppBackend:
                                     ):
                                         break
                                     _reset_price.clear()
-                                    _fit_price.clear()
                                     # Compact history first, then re-price against the real tokenizer instead of trusting the saving.
                                     _compacted, _n = compact_newest_tool_arguments(
                                         conversation,
@@ -71400,7 +71412,7 @@ class LlamaCppBackend:
                                             _after_tokens,
                                         )
                                         break
-                                _price = _after_reset(_probe_message)
+                                _price = _after_next_fit(_probe_message)
                                 if _price is not None and turn_is_servable(
                                     self._effective_context_length, _iteration_max_tokens, _price
                                 ):
@@ -71676,17 +71688,37 @@ class LlamaCppBackend:
                                     # A reset prices any useful room further down, and its health probe is slow.
                                     if _result_budget < _share and (
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
-                                        or not _request_uses_checkpoint(context_policy)
-                                        or not _iteration_can_reset
-                                        or _archive_is_degraded()
+                                        or _next_fit_drops()
                                     ):
-                                        _price = _after_next_fit(_size_probe)
+                                        _price = _after_next_fit(_size_probe, any_tool = True)
                                         _kept = 0
                                         if _price is not None:
                                             _price = min(_spent, _price)
                                             _kept = _room(_iteration_max_tokens, _price)
                                             if _result_budget < _MIN_USEFUL_RESULT_TOKENS:
                                                 _spent = _price  # recall below reads it too
+                                            _page = (
+                                                _share
+                                                if _window_room < _MIN_USEFUL_RESULT_TOKENS
+                                                else min(_window_room, _share)
+                                            )
+                                            if _kept < _page and _next_fit_drops():
+                                                # The next fit drops more for a larger result: half the prompt leaves a page.
+                                                try:
+                                                    _fitted = _drop_preview(
+                                                        [*conversation, _size_probe], 0.5
+                                                    )
+                                                except Exception:
+                                                    logger.debug(
+                                                        "page preview failed", exc_info = True
+                                                    )
+                                                    _fitted = None
+                                                if _fitted and _fitted[1]:
+                                                    _paged = _room(
+                                                        _iteration_max_tokens,
+                                                        _fitted[1]["prompt_tokens_after"],
+                                                    )
+                                                    _kept = max(_kept, min(_page, _paged))
                                         _fit_frees_room = _kept >= _MIN_USEFUL_RESULT_TOKENS
                                         _crossing = min(_window_room, max(_kept, _window_room // 2))
                                         if _crossing < _MIN_USEFUL_RESULT_TOKENS:
@@ -71759,7 +71791,7 @@ class LlamaCppBackend:
                                 if _result_budget < int(
                                     self._effective_context_length * _PAGE_CONTEXT_SHARE
                                 ):
-                                    _price = _after_reset(_size_probe, _result_budget)
+                                    _price = _after_next_fit(_size_probe)
                                     if _price is not None:
                                         _spent = min(_spent, _price)
                                         _result_budget = max(

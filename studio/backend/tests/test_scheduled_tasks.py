@@ -4586,10 +4586,11 @@ def test_system_prompt_variables_with_nan_are_unreadable_as_in_chat():
     assert resolve("{{a}}", '{"a": "x", "b": NaN}', {"timezone": "UTC"}, 0) == "{{a}}"
 
 
-def test_a_run_without_a_chat_keeps_the_default_overflow(monkeypatch):
+def test_a_run_without_a_chat_makes_room_instead_of_failing(monkeypatch):
     producer = FakeProducer(completion("Done."))
     generate(monkeypatch, producer)
-    assert producer.payload.context_overflow is None
+    assert producer.payload.context_overflow == "truncate_oldest"
+    assert producer.payload.context_policy is None
 
 
 def test_a_failed_run_takes_back_only_its_own_messages(monkeypatch):

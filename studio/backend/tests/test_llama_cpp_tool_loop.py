@@ -4181,7 +4181,56 @@ def test_a_rolling_request_still_recalls_once(monkeypatch):
 
     assert sum(event.get("type") == "context_truncated" for event in events) >= 2
     assert len(recalls) == 1 and _recalled_in(payloads[-1]) == ["PASSAGE-1"]
-    assert not any(_records_in(payload["messages"]) for payload in payloads)
+    assert not any(event.get("checkpoint_started") for event in events)
+    assert len(_records_in(payloads[-1]["messages"])) == 1
+
+
+@pytest.mark.parametrize("context_policy", [None, "rolling"])
+def test_a_long_run_with_no_saved_chat_makes_room_and_keeps_what_it_read(
+    monkeypatch, context_policy
+):
+    """Nothing here may reset (a temporary chat, a scheduled task), so the next fit drops the oldest results."""
+    pages = iter(["Harbour fee: 412 euros\n\n" + "R" * 5000])
+    budgets: list[int] = []
+    payloads: list[dict] = []
+    streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
+    backend = _make_backend(monkeypatch, streams, payloads)
+
+    def count(candidate, *_args, **_kwargs):
+        return sum(20 + len(str(message.get("content") or "")) // 4 for message in candidate)
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+
+    def execute(
+        _name,
+        _arguments,
+        *,
+        result_budget_tokens = None,
+        **_kwargs,
+    ):
+        if result_budget_tokens is not None:
+            budgets.append(result_budget_tokens)
+        body = next(pages, "R" * 5000)
+        return body if result_budget_tokens is None else body[: result_budget_tokens * 4]
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "read every page and report the harbour fee"}],
+        [_web_search_tool()],
+        max_tool_iterations = 12,
+        max_tokens = 400,
+        context_overflow = "truncate_oldest",
+        context_policy = context_policy,
+    )
+
+    assert budgets and min(budgets) > 500
+    [record] = _records_in(payloads[-1]["messages"])
+    assert "Harbour fee: 412 euros" in record and "search_conversation" not in record
+    limit = llama_cpp.prompt_budget(backend._effective_context_length, 400)
+    assert max(count(payload["messages"]) for payload in payloads) <= limit
+    fits = [event for event in events if event.get("type") == "context_truncated"]
+    assert fits and not any(event.get("checkpoint_started") for event in fits)
 
 
 def _fee_first():
@@ -6798,6 +6847,7 @@ def test_the_exact_recall_budget_is_recomputed_after_an_intervening_tool(monkeyp
         return "x" * 12000
 
     monkeypatch.setattr("core.inference.tools.execute_tool", execute_tool)
+    monkeypatch.setattr(llama_cpp, "_fit_without_reset", lambda *_args, **_kwargs: None)
 
     list(
         backend.generate_chat_completion_with_tools(
