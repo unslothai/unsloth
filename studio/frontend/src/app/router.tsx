@@ -27,6 +27,7 @@ import { Route as assistantsRoute } from "./routes/assistants";
 import { Route as charactersRoute } from "./routes/characters";
 import { Route as characterRoute } from "./routes/characters.$characterId";
 import { Route as characterEditRoute } from "./routes/characters.$characterId.edit";
+import { Route as assistantSettingsRoute } from "./routes/characters.$characterId.settings";
 import { Route as changePasswordRoute } from "./routes/change-password";
 import { Route as settingsRoute } from "./routes/settings";
 import { Route as studioRoute } from "./routes/studio";
@@ -47,6 +48,7 @@ const routeTree = rootRoute.addChildren([
   assistantsRoute,
   characterRoute,
   characterEditRoute,
+  assistantSettingsRoute,
   exportRoute,
   imagesRoute,
   videoRoute,

@@ -115,6 +115,36 @@ def test_lmstudio_reads_the_selected_version_and_tool_steps(monkeypatch, tmp_pat
     assert _chat(lmstudio.SOURCE, "17")[0]["title"] == "France"
 
 
+def test_lmstudio_preserves_multiple_image_attachment_order(monkeypatch, tmp_path):
+    import base64
+
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_LMSTUDIO_HOME")
+    user_files = home / "user-files"
+    user_files.mkdir(parents = True)
+    pngs = [b"\x89PNG\r\n\x1a\n" + label for label in (b"FIRST", b"SECOND", b"THIRD")]
+    for idx, data in enumerate(pngs, 1):
+        (user_files / f"img{idx}.png").write_bytes(data)
+
+    content = [
+        {"type": "text", "text": "Compare these"},
+        {"type": "file", "fileType": "image", "fileIdentifier": "img1.png"},
+        {"type": "file", "fileType": "image", "fileIdentifier": "img2.png"},
+        {"type": "file", "fileType": "image", "identifier": "img3.png"},
+    ]
+    messages = [_pick({"role": "user", "content": content}), _pick(_say("assistant", "Done."))]
+    _json(
+        home / "conversations" / "19.conversation.json",
+        {"name": "Images", "createdAt": 1757985544936, "messages": messages},
+    )
+    run_import(lmstudio.SOURCE)
+    user_row = _chat(lmstudio.SOURCE, "19")[1][0]
+    expected_images = [
+        {"type": "image", "image": f"data:image/png;base64,{base64.b64encode(data).decode()}"}
+        for data in pngs
+    ]
+    assert user_row["content"] == [*expected_images, {"type": "text", "text": "Compare these"}]
+
+
 def test_lmstudio_reimport_picks_up_a_switched_answer(monkeypatch, tmp_path):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_LMSTUDIO_HOME")
     path = home / "conversations" / "18.conversation.json"

@@ -496,6 +496,10 @@ _REACHED_THROUGH_A_GATE = {
         "_GroupPinner._run",
     ): "_background_pin_enabled / use_stream",
     (
+        "core/inference/diffusion_memory.py",
+        "_background_pin_one",
+    ): "_GroupPinner._run only (see test_the_group_pin_helper_is_reached_only_through_the_group_pinner)",
+    (
         "core/inference/diffusion_offload_prefetch.py",
         "GroupPrefetcher._issue",
     ): "streamed groups only (use_stream)",
@@ -546,6 +550,10 @@ _REACHED_THROUGH_A_GATE = {
         "HostParked._to_host",
     ): "park_on_host callers pass pin=host_pinning_allowed(device)",
     (
+        "core/inference/diffusion_minimax_h3_image.py",
+        "_pinned_bytes",
+    ): "exempt: one buffer the size of the largest encoder tensor; the direct copy hangs on gfx1151 too",
+    (
         "core/inference/diffusion_tp2.py",
         "HostSwap._bufs",
     ): "pin_memory=self.pin, set in __init__ from host_pinning_allowed on both cards",
@@ -565,6 +573,14 @@ _REACHED_THROUGH_A_GATE = {
         "core/training/diffusion_te_stream.py",
         "_Registered.__init__",
     ): "TextEncoderStreamer pins only within pin_budget, 0 unless host_pinning_allowed(device)",
+    (
+        "core/inference/diffusion_memory.py",
+        "wsl2_pin_headroom",
+    ): "held only while weights pin (_GroupPinner, pinned_arena_for_group_offload), freed after; WSL2 has no iGPU CUDA",
+    (
+        "core/inference/diffusion_offload_prefetch.py",
+        "_pin_or_pageable",
+    ): "streamed groups only (use_stream)",
     ("core/inference/diffusion_preview.py", "_device_map"): "exempt: tiny, async preview",
     (
         "core/inference/diffusion_preview.py",
@@ -611,6 +627,24 @@ def test_every_pinning_site_asks_the_integrated_gpu_predicate_or_is_reached_thro
             continue
         ungated.append(f"{rel}:{line} {qualname}")
     assert not ungated, "pinning without asking host_pinning_allowed: " + ", ".join(ungated)
+
+
+def test_the_group_pin_helper_is_reached_only_through_the_group_pinner():
+    # _background_pin_one has no gate of its own: it must stay behind _GroupPinner._run.
+    tree = ast.parse((BACKEND / "core/inference/diffusion_memory.py").read_text(encoding = "utf-8"))
+    users = []
+
+    def visit(node, chain):
+        for child in ast.iter_child_nodes(node):
+            here = chain
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                here = chain + [child.name]
+            if isinstance(child, ast.Name) and child.id == "_background_pin_one":
+                users.append(".".join(here))
+            visit(child, here)
+
+    visit(tree, [])
+    assert users and set(users) == {"_GroupPinner._run"}, users
 
 
 def test_every_cuda_group_offload_stream_asks_the_predicate():
@@ -799,6 +833,8 @@ def test_only_deviceless_sites_ask_the_predicate_without_a_device():
     allowed = {
         # probes and keys the current device by contract
         ("core/inference/diffusion_memory.py", "_offload_cost_measurements"),
+        # asked while planning, before the load has picked its device object
+        ("core/inference/diffusion_memory.py", "torchao_stream_staged"),
         # device == "cuda" (the current device) is checked first
         ("core/training/diffusion_dit_trainer.py", "_build_latent_cache"),
         ("core/training/diffusion_dit_trainer.py", "_load_warm_conditioning"),

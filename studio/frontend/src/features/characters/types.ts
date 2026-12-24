@@ -54,6 +54,9 @@ export interface CharacterVoice {
   studioVoiceId?: string;
   systemVoiceURI?: string;
   providerVoice?: string;
+  providerId?: string;
+  providerModel?: string;
+  providerInstructions?: string;
   rate?: number;
   pitch?: number;
 }
@@ -63,12 +66,19 @@ export interface AssistantSettings {
   starters: string[];
   temperature?: number;
   topP?: number;
+  topK?: number;
+  minP?: number;
+  repetitionPenalty?: number;
+  presencePenalty?: number;
   webSearch?: boolean;
+  webFetch?: boolean;
+  deepResearch?: boolean;
   codeTools?: boolean;
   knowledgeBaseId?: string;
   contextMessages?: number;
   replyLanguage?: string;
   mcpTools?: boolean;
+  mcpServers?: string[];
   thinking?: boolean;
   thinkingEffort?: ThinkingLevel;
   preferredModel?: string;

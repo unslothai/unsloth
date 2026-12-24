@@ -11,6 +11,7 @@
 
 from transformers import AutoTokenizer
 from transformers.convert_slow_tokenizer import convert_slow_tokenizer
+from .tokenizers_compat import backend_from_str, encoding_view, has_rust_backend
 from transformers import PreTrainedTokenizerFast
 from transformers import __version__ as transformers_version
 import re
@@ -33,7 +34,7 @@ import psutil
 from unsloth_zoo.tokenizer_utils import (
     mean_of_trained_tokens,
     add_new_tokens,
-    fix_untrained_tokens,
+    fix_untrained_tokens as _fix_untrained_tokens,
 )
 from unsloth_zoo.training_utils import (
     fix_zero_training_loss,
@@ -172,6 +173,16 @@ def _as_id_set(ids):
     return {i for i in ids if isinstance(i, int)}
 
 
+def fix_untrained_tokens(model, *args, **kwargs):
+    from .models.fsdp2_load import has_sharded_vocab
+    if has_sharded_vocab(model):
+        logger.warning(
+            "Unsloth: Skipping the untrained token fix: each rank holds only its rows of the embedding / lm_head."
+        )
+        return
+    return _fix_untrained_tokens(model, *args, **kwargs)
+
+
 def zero_pad_embedding_rows(model, tokenizer):
     """Zero the tokenizer's pad row, except for an EOS id (stopping), an id the tokenizer adds to every
     input (#4984, harrier pools it) or an lm_head-tied embedding (pad logit 0 beats Gemma's negatives)."""
@@ -188,17 +199,19 @@ def zero_pad_embedding_rows(model, tokenizer):
     if getattr(lm_head, "_unsloth_packed_lm_head", False):
         lm_head = None
     lm_head_weight = getattr(lm_head, "weight", None)
+    from .models.fsdp2_load import local_row
+
     with torch.no_grad():
         for module in model.modules():
             if (
                 type(module) is torch.nn.Embedding
                 and module.padding_idx == pad_token_id
-                and pad_token_id < module.weight.shape[0]
+                and (row := local_row(module.weight, pad_token_id)) is not None
                 and (
                     lm_head_weight is None or module.weight.data_ptr() != lm_head_weight.data_ptr()
                 )
             ):
-                module.weight[pad_token_id] = 0
+                module.weight[row] = 0
 
 
 def _strip_bos_from_chat_template_text(chat_template, gap = ""):
@@ -306,6 +319,7 @@ _V5_REBUILT_PRETOKENIZER_CLASSES = frozenset(("CohereTokenizer", "Qwen2Tokenizer
 def _backend_roundtrip(backend, text):
     # One leading space still counts: ByteLevel(add_prefix_space = True) adds it by design.
     try:
+        backend = encoding_view(backend)
         ids = backend.encode(text, add_special_tokens = False).ids
         return backend.decode(ids, skip_special_tokens = False) in (text, " " + text), ids
     except Exception:
@@ -408,9 +422,9 @@ def _repair_one_tokenizer_backend(
     except Exception:
         return False
     try:
-        if backend.get_vocab(with_added_tokens = False) != reference.get_vocab(
-            with_added_tokens = False
-        ):
+        if encoding_view(backend).get_vocab(with_added_tokens = False) != encoding_view(
+            reference
+        ).get_vocab(with_added_tokens = False):
             return False
     except Exception:
         return False
@@ -659,7 +673,7 @@ def try_fix_tokenizer(tokenizer, prepend = True):
             good_text = f'"{token}":{token_id},'
             tokenizer_string = tokenizer_string.replace(bad_text, good_text, 1)
 
-    fixed_tokenizer = converted_tokenizer.from_str(tokenizer_string)
+    fixed_tokenizer = backend_from_str(converted_tokenizer, tokenizer_string)
     return fixed_tokenizer
 
 
@@ -675,8 +689,7 @@ def get_sorted_dict(dictionary):
 
 
 def convert_to_fast_tokenizer(slow_tokenizer, temporary_location = "_unsloth_sentencepiece_temp"):
-    is_fast = getattr(slow_tokenizer, "is_fast", False)
-    if is_fast:
+    if has_rust_backend(slow_tokenizer):
         return slow_tokenizer
 
     try:
@@ -1260,8 +1273,10 @@ def _sync_pad_token_id(model, tokenizer):
     pad_id = getattr(inner, "pad_token_id", None)
     if type(pad_id) is not int or pad_id < 0:
         return model
+    from .models.fsdp2_load import table_rows
+
     try:
-        rows = model.get_input_embeddings().weight.shape[0]
+        rows = table_rows(model.get_input_embeddings().weight)
     except Exception:
         return model
     if pad_id >= rows:
@@ -1946,7 +1961,9 @@ def check_tokenizer(
     if tokenizer.__repr__().split("(", 1)[0] in IGNORED_TOKENIZER_CHECKING:
         return tokenizer
 
-    max_embedding_size = model.model.embed_tokens.weight.shape[0]
+    from .models.fsdp2_load import table_rows
+
+    max_embedding_size = table_rows(model.model.embed_tokens.weight)
     added_tokens_fast = tokenizer.added_tokens_decoder
     added_tokens_fast = {index: str(value) for index, value in added_tokens_fast.items()}
     sorted_keys = sorted(added_tokens_fast)
@@ -1975,7 +1992,7 @@ def check_tokenizer(
                 )
 
                 if can_be_removed:
-                    if getattr(tokenizer, "is_fast", False):
+                    if has_rust_backend(tokenizer):
                         # Fast tokenizers read added tokens from the Rust backend, so drop them there.
                         import json
 
@@ -1983,7 +2000,9 @@ def check_tokenizer(
                         state["added_tokens"] = [
                             x for x in state["added_tokens"] if x["content"] not in bad_tokens
                         ]
-                        tokenizer._tokenizer = tokenizer._tokenizer.from_str(json.dumps(state))
+                        tokenizer._tokenizer = backend_from_str(
+                            tokenizer._tokenizer, json.dumps(state)
+                        )
                     else:
                         for bad_token in bad_tokens:
                             remove_id = tokenizer._added_tokens_encoder[bad_token]

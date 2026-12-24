@@ -344,6 +344,13 @@ def _swap(value, merged, used):
 def _gate(fn):
     if getattr(fn, _MARK, False):
         return fn
+    # transformers 5.27 + kernels 0.19: the global is a kernels `Func` module whose per-mixer copies
+    # unpickle as `type(<module global>)()`, so gate its forward in place instead of replacing it.
+    module = fn if isinstance(fn, torch.nn.Module) else None
+    if module is not None:
+        if getattr(module.__dict__.get("forward"), _MARK, False):
+            return module
+        fn = module.forward
 
     @functools.wraps(fn)
     def gated(*args, **kwargs):
@@ -361,6 +368,9 @@ def _gate(fn):
         return out
 
     setattr(gated, _MARK, True)
+    if module is not None:
+        module.forward = gated
+        return module
     return gated
 
 

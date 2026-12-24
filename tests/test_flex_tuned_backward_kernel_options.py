@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""sm80 flex backward: tuned bwd_* kernel_options at 128 < head_dim <= 256."""
+"""sm80 and ROCm flex backward: tuned bwd_* kernel_options at 128 < head_dim <= 256."""
 
 import pytest
 
 import unsloth  # noqa: F401  (must precede transformers)
 import unsloth.models._utils as u
+
+
+@pytest.fixture(autouse = True)
+def _cuda_build(monkeypatch):
+    import torch
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
 
 
 @pytest.mark.parametrize("head_dim", [129, 192, 256])
@@ -29,8 +35,10 @@ def test_tuned_backward_options_need_a_measured_device():
     assert u._flex_tuned_bwd_kernel_options(256, False) is None
 
 
-def test_tuned_backward_tiles_divide_the_default_sparse_block():
-    o = u._FLEX_TUNED_BWD_KERNEL_OPTIONS
+@pytest.mark.parametrize(
+    "o", [u._FLEX_TUNED_BWD_KERNEL_OPTIONS, u._FLEX_ROCM_BWD_KERNEL_OPTIONS], ids = ["cuda", "rocm"]
+)
+def test_tuned_backward_tiles_divide_the_default_sparse_block(o):
     for k in ("bwd_BLOCK_M1", "bwd_BLOCK_N1", "bwd_BLOCK_M2", "bwd_BLOCK_N2"):
         assert 128 % o[k] == 0
     assert o["bwd_BLOCK_N1"] % o["bwd_BLOCK_M1"] == 0
@@ -55,8 +63,9 @@ def test_env_kill_switch(monkeypatch, value, expected):
         (None, "2.14.0", [(9, 0)], "1", True),  # forced on any CUDA device
         (None, "2.9.1", [(8, 0)], "", False),  # no bwd_ keys before 2.10
         (None, "2.9.1", [(8, 0)], "1", False),
-        ("7.2.0", "2.14.0", [(8, 0)], "", False),  # ROCm never
-        ("7.2.0", "2.14.0", [(8, 0)], "1", False),
+        ("7.13.0", "2.11.0+rocm7.13.0", [(11, 5)], "", True),  # every ROCm card
+        ("7.13.0", "2.11.0+rocm7.13.0", [(11, 5)], "0", False),
+        ("7.2.0", "2.9.1", [(11, 5)], "", False),
     ],
 )
 def test_device_gate(monkeypatch, hip, torch_version, caps, env, expected):
@@ -94,6 +103,30 @@ def test_wrapper_passes_tuned_backward_options(monkeypatch):
     for key_, val in u._FLEX_TUNED_BWD_KERNEL_OPTIONS.items():
         assert seen[key_] == val
     assert seen["FORCE_USE_FLEX_ATTENTION"] is True
+
+
+def test_rocm_backward_takes_the_small_tiles(monkeypatch):
+    # The default 64 x 64 tile gave NaN gradients and an illegal memory access on gfx1151.
+    import torch
+
+    monkeypatch.setattr(torch.version, "hip", "7.13.99004", raising = False)
+    monkeypatch.setattr(torch, "__version__", "2.11.0+rocm7.13.0")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = 0: (11, 5))
+    monkeypatch.delenv(u._FLEX_TUNED_BWD_ENV_VAR, raising = False)
+    seen = []
+    wrapped = u._wrap_flex_attention_forward(
+        lambda module, q, k, v, *args, **kwargs: seen.append(kwargs.get("kernel_options") or {})
+    )
+    module = torch.nn.Module()
+    module.is_causal = True
+    q, k, v = (torch.randn(1, 2, 8, 256) for _ in range(3))
+    for backward in (True, False):
+        monkeypatch.setattr(u, "_flex_call_needs_backward", lambda *a, _needed = backward: _needed)
+        wrapped(module, q, k, v, object())
+    assert seen[0] == {**u._FLEX_ROCM_BWD_KERNEL_OPTIONS, "FORCE_USE_FLEX_ATTENTION": True}
+    assert not any(key.startswith("bwd_") for key in seen[1])
 
 
 def _wrapped_call(monkeypatch, mask, **kwargs):
@@ -195,17 +228,14 @@ def test_tuned_backward_compiles_for_small_blocks_and_partial_caller_tiles(monke
         torch.randn(1, 2, S, 256, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
         for _ in range(3)
     )
-    if case == "block16":
-        # torch 2.10's Inductor cannot compile 16-wide sparse blocks at all (2.14 shrinks its tiles).
-        try:
-            flex(q, k, v, block_mask = mask).float().sum().backward()
-        except Exception as error:
-            pytest.skip(
-                f"this torch cannot compile 16-wide sparse blocks without Unsloth: {type(error).__name__}"
-            )
-        q.grad = k.grad = v.grad = None
-        torch._dynamo.reset()
     extra = {"kernel_options": {"bwd_BLOCK_M1": 64}} if case == "caller_m1_64" else {}
+    # Fails without our options too: 16-wide blocks on torch 2.10, default tiles on ~100 KB shared memory (sm86 / sm89).
+    try:
+        flex(q, k, v, block_mask = mask, **extra).float().sum().backward()
+    except Exception as error:
+        pytest.skip(f"does not compile without the wrapper either: {type(error).__name__}")
+    q.grad = k.grad = v.grad = None
+    torch._dynamo.reset()
     out = wrapped(M(), q, k, v, mask, **extra)
     out.float().sum().backward()
     assert q.grad is not None and torch.isfinite(q.grad).all()

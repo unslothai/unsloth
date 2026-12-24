@@ -699,10 +699,24 @@ def test_tp_trains_like_one_process(tp_results, name):
         assert tp_results[0][name]["regions"] == 6
 
 
+def _tp_refusal(arch):
+    if arch == "codegen":
+        import inspect
+
+        from transformers.models.codegen import modeling_codegen
+
+        # transformers >= 5.25 splits the fused qkv_proj with self.embed_dim // self.mp_num, a global width
+        # read that is refused before the fused projection layout is looked at.
+        if "self.embed_dim" in inspect.getsource(modeling_codegen.CodeGenAttention.forward):
+            return "reshapes with self.embed_dim, the global width"
+    return TP_REFUSE[arch]
+
+
 @pytest.mark.parametrize("arch", sorted(TP_REFUSE))
 def test_tp_refuses_before_mutation(tp_results, arch):
+    want = _tp_refusal(arch)
     for res in tp_results:
-        assert res[arch]["error"] and TP_REFUSE[arch] in res[arch]["error"], res[arch]
+        assert res[arch]["error"] and want in res[arch]["error"], res[arch]
         assert res[arch]["unchanged"], arch
 
 

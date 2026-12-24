@@ -1174,7 +1174,8 @@ def test_chat_no_arg_chats_with_picked_trained_model(monkeypatch):
             pass
 
     resolved = []
-    monkeypatch.setattr(chatmod, "_pick_model", lambda console: "outputs/run-42")
+    monkeypatch.setattr(chatmod, "studio_chat_status", lambda: None)
+    monkeypatch.setattr(chatmod, "_pick_model", lambda console, status: "outputs/run-42")
     monkeypatch.setattr(
         chatmod,
         "resolve_model_config",

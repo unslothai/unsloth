@@ -18,6 +18,7 @@ export const state = {
   confirmCalls: [] as { action: string; effect: string; model?: string }[],
   unloads: [] as UnloadPayload[],
   queueStops: [] as string[][],
+  newChatModel: "",
 };
 
 export function resetStub({
@@ -39,6 +40,7 @@ export function resetStub({
   state.confirmCalls = [];
   state.unloads = [];
   state.queueStops = [];
+  state.newChatModel = "";
 }
 
 export async function getInferenceStatus() {
@@ -104,6 +106,11 @@ export function requestScopedLocalPromptQueueStop(threadIds: string[]) {
 export const useChatRuntimeStore = {
   getState: () => ({ params: { checkpoint: null }, clearCheckpoint() {} }),
 };
+export function trackNewChatModelEject() {
+  return (ejected: readonly string[]) => {
+    if (ejected.includes(state.newChatModel)) state.newChatModel = "";
+  };
+}
 
 export async function getDiffusionStatus() {
   return state.media;

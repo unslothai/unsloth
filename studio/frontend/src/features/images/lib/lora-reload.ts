@@ -26,6 +26,10 @@ export function isLoraReloadRefusal(
   return status === 400 && (refusalHeader ?? "").trim().toLowerCase() === LORA_RELOAD_REFUSAL;
 }
 
+export function isLoraEngineRefusal(message: string): boolean {
+  return /\bengine cannot apply LoRAs to\b/.test(message);
+}
+
 export interface LoraBakeStatus {
   loaded?: boolean;
   family?: string | null;

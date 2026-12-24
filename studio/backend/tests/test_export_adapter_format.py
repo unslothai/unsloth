@@ -538,6 +538,19 @@ def test_gguf_converter_honors_scripts_dir(monkeypatch, tmp_path):
     assert [c[0][1] for c in calls] == [str(pinned / "convert_lora_to_gguf.py")]
 
 
+def test_gguf_converter_patches_granite_layer_types_first(monkeypatch, tmp_path):
+    import sys
+
+    backend, adapter, calls = _converter_harness(monkeypatch, tmp_path, True)
+    patched = []
+    sys.modules["unsloth_zoo.llama_cpp"]._patch_granite_layer_types = lambda folder: patched.append(
+        (folder, len(calls))
+    )
+    backend._convert_peft_dir_to_gguf(adapter, "q8_0", None)
+    assert patched == [(str(tmp_path / "home" / "llama.cpp"), 0)]
+    assert len(calls) == 1
+
+
 def test_gguf_converter_uses_loaded_snapshot(monkeypatch, tmp_path):
     backend, adapter, calls = _converter_harness(monkeypatch, tmp_path, True)
     snap = tmp_path / "snapshot"
@@ -684,6 +697,58 @@ def test_gguf_converter_skips_prerelease_when_mapping_upstream_tag(monkeypatch):
         },
     )
     assert llama_cpp_source._matching_fork_tag("b9000") == "b9000-mix-rel"
+
+
+def test_gguf_converter_takes_the_newest_release_of_a_build_by_date(monkeypatch):
+    from utils import llama_cpp_source
+
+    def release(tag, published_at):
+        return {
+            "tag_name": tag,
+            "draft": False,
+            "prerelease": False,
+            "published_at": published_at,
+        }
+
+    urls = _fake_github(
+        monkeypatch,
+        {
+            "&page=1": [
+                *(release(f"b{13300 - i}-mix-x", "2026-12-20T00:00:00Z") for i in range(99)),
+                release("b13171-mix-ed41b12", "2026-12-19T03:07:07Z"),
+            ],
+            "&page=2": [
+                release("b13171-mix-036ab38", "2026-12-19T10:21:24Z"),
+                release("b13171-mix-8dc11a8", "2026-12-18T12:33:00Z"),
+                release("b13146-mix-b2e591c", "2026-12-11T11:24:58Z"),
+            ],
+        },
+    )
+    assert llama_cpp_source._matching_fork_tag("b13171") == "b13171-mix-036ab38"
+    assert len(urls) == 2
+
+
+def test_gguf_converter_keeps_the_found_release_when_the_next_page_fails(monkeypatch):
+    from utils import llama_cpp_source
+
+    def fetch(first_page):
+        def fetch_json(url):
+            if url.endswith("&page=1"):
+                return first_page
+            raise OSError("HTTP Error 403: rate limit exceeded")
+
+        return fetch_json
+
+    others = [{"tag_name": f"b{13300 - i}-mix-x"} for i in range(99)]
+    found = {"tag_name": "b13171-mix-036ab38", "published_at": "2026-12-19T10:21:24Z"}
+    monkeypatch.setattr(llama_cpp_source, "_fetch_json", fetch([*others, found]))
+    assert llama_cpp_source._matching_fork_tag("b13171") == "b13171-mix-036ab38"
+
+    monkeypatch.setattr(
+        llama_cpp_source, "_fetch_json", fetch([*others, {"tag_name": "b13180-mix-x"}])
+    )
+    with pytest.raises(OSError):
+        llama_cpp_source._matching_fork_tag("b13171")
 
 
 def test_gguf_converter_offline_without_revision_reuses_newest_fork_tree(monkeypatch, tmp_path):

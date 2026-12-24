@@ -324,6 +324,94 @@ def test_a_failed_launch_clears_the_pending_device_error(monkeypatch):
     assert cleared == [1] and fr._FAILED[0]
 
 
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError("HIP error: hipErrorOutOfMemory"),
+        RuntimeError("hipErrorOutOfMemory"),
+        RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory"),
+    ],
+    ids = ["hip_error_bare", "bare", "triton_code_2"],
+)
+def test_hip_allocation_refusal_propagates_clears_the_error_and_keeps_fusion(monkeypatch, exc):
+    from core.inference import host_pinning
+
+    cleared = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: cleared.append(1))
+    calls = []
+
+    def refusing_launch(x, cos, sin):
+        calls.append(1)
+        raise exc
+
+    monkeypatch.setattr(fr, "_kernel", lambda: refusing_launch)
+    monkeypatch.setattr(fr, "_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    assert fr.install_for_pipe(_Flux3Like(), "cuda")
+    x = torch.randn(1, 6, 2, 8)
+    freqs = _freqs(6, 8)
+    # stock would allocate more: the caller's memory recovery owns the retry
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            fmod.apply_rotary_emb(x, freqs, sequence_dim = 1)
+    assert not fr._FAILED[0] and len(calls) == 2
+    assert cleared == [1, 1], "the retry would raise the refusal still pending on the device"
+
+
+def test_hip_refusal_in_module_load_reloads_the_shared_kernel(monkeypatch):
+    import types
+    from unittest import mock
+
+    from core.inference import diffusion_flux2_rope, host_pinning
+    from core.inference.triton_closure_globals import _kernels_in
+
+    tc = pytest.importorskip("triton.compiler.compiler")
+    real_launch = diffusion_flux2_rope._kernel()
+    if real_launch is None:
+        pytest.skip(
+            "Triton not installed: no FLUX.2 _rope_fwd kernel to put a half-loaded CompiledKernel in"
+        )
+    rope = [k for k in _kernels_in(real_launch, set()) if k.fn.__name__ == "_rope_fwd"]
+    assert len(rope) == 1
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: None)
+    # a real CompiledKernel whose first module load is refused: Triton assigns the launcher before load_binary
+    err = RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory")
+    kernel = object.__new__(tc.CompiledKernel)
+    kernel._run = kernel.module = kernel.function = None
+    kernel.metadata = types.SimpleNamespace(shared = 0, tmem_size = None, num_warps = 1, warp_size = 32)
+    kernel.metadata_group, kernel.hash = {}, "hash"
+    kernel.src, kernel.name, kernel.kernel = None, "fake", b""
+    loader = mock.Mock(side_effect = [err, (1, 2, 0, 0, 1024)])
+    driver = types.SimpleNamespace(
+        get_current_device = lambda: 0,
+        launcher_cls = lambda *a: lambda function: function,
+        utils = types.SimpleNamespace(load_binary = loader, unload_module = lambda m: None),
+        get_current_target = lambda: types.SimpleNamespace(warp_size = 32),
+    )
+    monkeypatch.setattr(tc, "driver", types.SimpleNamespace(active = driver))
+    monkeypatch.setattr(tc, "max_shared_mem", lambda *_: 65536, raising = False)
+    monkeypatch.setattr(rope[0], "device_caches", {0: ({"key": kernel}, None, None, None, None)})
+
+    def launch(x, cos, sin):
+        if kernel.run(kernel.function) is None:
+            raise RuntimeError("Triton Error [HIP]: invalid device function")
+        _ = real_launch  # the shared FLUX.2 kernel this launcher drives
+        return x.clone()
+
+    monkeypatch.setattr(fr, "_kernel", lambda: launch)
+    monkeypatch.setattr(fr, "_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    assert fr.install_for_pipe(_Flux3Like(), "cuda")
+    x = torch.randn(1, 6, 2, 8)
+    freqs = _freqs(6, 8)
+    with pytest.raises(RuntimeError, match = "out of memory"):
+        fmod.apply_rotary_emb(x, freqs, sequence_dim = 1)
+    # the retry loads the module again rather than launching the cached launcher with function=None
+    assert torch.equal(fmod.apply_rotary_emb(x, freqs, sequence_dim = 1), x)
+    assert loader.call_count == 2 and not fr._FAILED[0]
+    kernel.module = None
+
+
 @needs_cuda
 @pytest.mark.parametrize(
     "shape,x_dtype,freq_dtype",

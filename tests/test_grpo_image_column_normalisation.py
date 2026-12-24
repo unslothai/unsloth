@@ -309,12 +309,10 @@ def test_an_all_empty_image_column_is_demoted_to_a_text_batch():
     assert calls == []
 
 
-def test_a_none_cell_is_left_to_fail_exactly_as_it_does_on_main():
-    """The guard mirrors TRL's own `all(img_list == [])`, which never fires for a None entry.
-    Diverging from TRL's extraction here is a bigger change than the bug is worth."""
-    images, calls = _run_legacy_placeholders([None, None])
-    assert images == [None, None], images
-    assert calls == [0, 0]
+def test_a_none_cell_is_a_row_without_images():
+    a = _Img("a")
+    assert _run_legacy_placeholders([None, a]) == ([[], [a]], [0, 1])
+    assert _run_legacy_placeholders([None, None]) == (None, [])
 
 
 class _VllmTrainer:

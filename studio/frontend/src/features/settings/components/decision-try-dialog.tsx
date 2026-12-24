@@ -37,8 +37,8 @@ import {
   ScoreCriteria,
   SectionLabel,
 } from "@/components/decision/decision-parts";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
 import {
   Alert02Icon,
@@ -185,16 +185,11 @@ function CopyText({
   text: string;
 }): ReactElement {
   const t = useT();
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback(1800);
   return (
     <button
       type="button"
-      onClick={async () => {
-        if (await copyToClipboard(text)) {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1800);
-        }
-      }}
+      onClick={() => void copy(text)}
       className="shrink-0 rounded font-sans text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
       {copied ? t("settings.apiKeys.copied") : label}

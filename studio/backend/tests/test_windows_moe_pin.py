@@ -415,3 +415,97 @@ def test_the_windows_rule_is_never_flagged(monkeypatch, tmp_path):
     assert _past_share_flag(
         monkeypatch, tmp_path, ["ggml-base.dll", "ggml-cuda.dll"], "win32", need_gib = 18
     ) == (True, False)
+
+
+_WIN_ROCM = ["ggml-base.dll", "ggml-cpu.dll", "ggml-hip.dll"]
+_WIN_CUDA = ["ggml-base.dll", "ggml-cpu.dll", "ggml-cuda.dll"]
+_WIN_VULKAN = ["ggml-base.dll", "ggml-cpu.dll", "ggml-vulkan.dll"]
+
+
+def _windows_build(
+    monkeypatch,
+    tmp_path,
+    libs,
+    *,
+    torch_rocm = False,
+    unified = (),
+):
+    _linux_build(monkeypatch, tmp_path, libs, torch_rocm = torch_rocm, unified = unified)
+    monkeypatch.setattr(lc, "sys", types.SimpleNamespace(platform = "win32"))
+    monkeypatch.setattr(LlamaCppBackend, "_binary_revision", staticmethod(lambda b: None))
+    monkeypatch.setattr(LlamaCppBackend, "_SYSMEM_FALLBACK_RISK", {})
+
+
+@pytest.mark.parametrize(
+    "libs, torch_rocm, rocm_pins, cuda_pins",
+    [
+        (_WIN_ROCM, False, True, False),
+        (_WIN_CUDA, False, False, True),
+        (_WIN_CUDA, True, False, True),
+        (_WIN_VULKAN, False, False, False),
+        (_WIN_VULKAN, True, False, False),
+        (["ggml-base.dll", "ggml-cpu.dll"], False, False, False),
+        (["ggml-base.dll", "ggml-cpu.dll"], True, False, False),
+        ([], False, True, False),
+    ],
+)
+def test_windows_rocm_the_build_decides(
+    monkeypatch, tmp_path, libs, torch_rocm, rocm_pins, cuda_pins
+):
+    _windows_build(monkeypatch, tmp_path, libs, torch_rocm = torch_rocm)
+    import utils.llama_cpp_path_settings as path_settings
+
+    monkeypatch.setattr(path_settings, "host_gpu_vendors", lambda *a, **k: {"amd"})
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 512
+    assert b._rocm_moe_pin_ignores_share([(0, 16304)]) is rocm_pins
+    assert b._win_moe_pin_ignores_share() is cuda_pins
+    assert b._moe_pin_ignores_share([(0, 16304)]) is (rocm_pins or cuda_pins)
+
+
+def test_windows_rocm_apu_dense_and_switch_keep_the_share_cap(monkeypatch, tmp_path):
+    _windows_build(monkeypatch, tmp_path, _WIN_ROCM, unified = {0})
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 512
+    assert not b._moe_pin_ignores_share([(0, 16304)])
+    assert b._moe_pin_ignores_share([(1, 16304)])
+    b._n_experts = 0
+    assert not b._moe_pin_ignores_share([(1, 16384)])
+    b._n_experts = 512
+    monkeypatch.setenv("UNSLOTH_ROCM_MOE_PIN", "0")
+    assert not b._moe_pin_ignores_share([(1, 16304)])
+
+
+@pytest.mark.parametrize(
+    "total_mib, avail_mib, need_mib, env, expected_pin, expected_past_share",
+    [
+        # #24172: 47.9 GiB Windows host, 40 GiB available, 21 GiB host side (>40% = 19.16 GiB).
+        (49049, 40960, 21504, None, True, True),
+        # Within 40% share cap stays unflagged.
+        (49049, 40960, 14336, None, True, False),
+        # Leaves below 15% + 4 GiB ROCm margin -> falls back to 40% share cap, which refuses 30 GiB.
+        (49049, 40960, 30720, None, False, False),
+        # Kill switch restores the 40% cap on Windows ROCm.
+        (49049, 40960, 21504, "off", False, False),
+    ],
+)
+def test_windows_rocm_48gb_load_mode_and_cache_cap(
+    monkeypatch, tmp_path, total_mib, avail_mib, need_mib, env, expected_pin, expected_past_share
+):
+    _windows_build(monkeypatch, tmp_path, _WIN_ROCM)
+    if env is not None:
+        monkeypatch.setenv("UNSLOTH_ROCM_MOE_PIN", env)
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 512
+    b._rocm_pin_past_share = False
+    kept = _guarded(b, monkeypatch, avail_mib = avail_mib, total_mib = total_mib, need_mib = need_mib)
+    assert kept is expected_pin
+    assert b._rocm_pin_past_share is expected_past_share
+    keep_free = int(total_mib * lc._WIN_MOE_PIN_FREE_FRAC) + lc._ROCM_MOE_PIN_LOAD_MARGIN_MIB
+    got_cap = _cache_cap(
+        b, monkeypatch, avail_mib = avail_mib, total_mib = total_mib, host_mib = 21504, planned_mib = None
+    )
+    expected_cap = (
+        None if env == "off" else avail_mib - keep_free - 21504 - lc._LLAMA_SERVER_HOST_MIB
+    )
+    assert got_cap == expected_cap

@@ -55,6 +55,13 @@ def test_generate_in_a_published_loads_tail_waits_and_runs(client, monkeypatch):
     assert len(calls) == 1 and calls[0] > 3
 
 
+def test_a_load_that_ends_between_the_two_reads_is_not_refused(client, monkeypatch):
+    calls = _arm(monkeypatch, tail = False, polls_until_ready = 2)
+    resp = client.post("/api/inference/images/generate", json = {"prompt": "p"})
+    assert resp.status_code == 200, resp.text
+    assert len(calls) == 1
+
+
 def test_generate_before_the_pipeline_is_published_is_still_refused(client, monkeypatch):
     calls = _arm(monkeypatch, tail = False, polls_until_ready = 10**6)
     resp = client.post("/api/inference/images/generate", json = {"prompt": "p"})

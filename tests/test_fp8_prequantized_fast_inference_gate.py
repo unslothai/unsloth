@@ -79,6 +79,16 @@ def test_prequantized_fp8_checkpoint_detection(tmp_path, quant, expected):
     assert loader_utils._fp8_checkpoint_is_prequantized(repo) is expected
 
 
+@pytest.mark.parametrize("algo, expected", [("FP8", True), ("NVFP4", False)])
+def test_format_declared_only_in_hf_quant_config(tmp_path, algo, expected):
+    repo = _repo(tmp_path, "repo", None)
+    block = {"quant_algo": algo, "kv_cache_quant_algo": "FP8", "exclude_modules": ["lm_head"]}
+    (tmp_path / "repo" / "hf_quant_config.json").write_text(
+        json.dumps({"producer": {"name": "modelopt", "version": "0.27.0"}, "quantization": block})
+    )
+    assert loader_utils._fp8_checkpoint_is_prequantized(repo) is expected
+
+
 def test_unreadable_config_is_not_prequantized(tmp_path):
     assert loader_utils._fp8_checkpoint_is_prequantized(str(tmp_path / "missing")) is False
 

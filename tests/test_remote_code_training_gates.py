@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Padding-free off for fixed-signature forwards, and text training via the wrapped language model."""
 
+import inspect
 import os
 
 import pytest
@@ -142,9 +143,18 @@ def test_wrapper_refuses_gradient_checkpointing_on_its_own():
     """Read transformers' own method past unsloth_zoo's wrapper of gradient_checkpointing_enable."""
     model = _Wrapper(_Cfg())
     assert model.supports_gradient_checkpointing is False
-    enable = PreTrainedModel.gradient_checkpointing_enable
-    enable = getattr(enable, "_unsloth_original", enable)
-    with pytest.raises(ValueError, match = "does not support gradient checkpointing"):
+    # Transformers >= 5.23 routes both public names through _activation_checkpointing_enable, where
+    # Unsloth's wrappers sit; unwrap whichever entry point they patched.
+    name = next(
+        (
+            n
+            for n in ("_activation_checkpointing_enable", "activation_checkpointing_enable")
+            if hasattr(PreTrainedModel, n)
+        ),
+        "gradient_checkpointing_enable",
+    )
+    enable = inspect.unwrap(getattr(PreTrainedModel, name))
+    with pytest.raises(ValueError, match = "does not support (gradient|activation) checkpointing"):
         enable(model)
 
 

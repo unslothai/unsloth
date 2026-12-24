@@ -315,7 +315,7 @@ def _triton_windows_x64_spec() -> str:
         return "triton-windows>=3.7,<3.8"
     if (major, minor) == (2, 14):
         return "triton-windows>=3.8,<3.9"
-    if (major, minor) == (2, 15):
+    if (major, minor) in ((2, 15), (2, 16)):
         return "triton-windows>=3.9,<3.10"
     return "triton-windows<3.7"
 

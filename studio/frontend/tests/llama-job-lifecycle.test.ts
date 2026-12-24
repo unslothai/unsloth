@@ -252,11 +252,11 @@ test("the card names its components in install order", () => {
   assert.equal(updateComponentsLabel(["whisper.cpp"]), "whisper.cpp");
   assert.equal(
     updateComponentsLabel(["llama.cpp", "audio.cpp"]),
-    "llama.cpp and audio.cpp",
+    "Unsloth optimized llama.cpp and audio.cpp",
   );
   assert.equal(
     updateComponentsLabel(["llama.cpp", "whisper.cpp", "audio.cpp"]),
-    "llama.cpp, whisper.cpp and audio.cpp",
+    "Unsloth optimized llama.cpp, whisper.cpp and audio.cpp",
   );
 });
 

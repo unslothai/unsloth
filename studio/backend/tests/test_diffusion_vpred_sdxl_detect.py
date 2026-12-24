@@ -420,7 +420,7 @@ def test_a_cache_only_prefetch_never_touches_the_hub(hub_cache, monkeypatch):
     assert detect_family_for_pick(NOOB, NOOB_FILE) is None
 
 
-def test_the_load_route_passes_user_initiated_to_the_prefetch():
+def test_the_load_route_passes_download_permission_to_the_prefetch():
     import ast
 
     source = (Path(__file__).resolve().parents[1] / "routes" / "inference.py").read_text(
@@ -442,7 +442,7 @@ def test_the_load_route_passes_user_initiated_to_the_prefetch():
     passed = [a.id for a in calls[0].args if isinstance(a, ast.Name)] + [
         k.value.id for k in calls[0].keywords if isinstance(k.value, ast.Name)
     ]
-    assert "user_initiated" in passed
+    assert "allow_network" in passed
 
 
 FLUX1_DEV_KEYS = [
