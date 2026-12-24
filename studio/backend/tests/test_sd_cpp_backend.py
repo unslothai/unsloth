@@ -858,11 +858,11 @@ def test_status_loaded_shape():
 
 
 def test_status_names_why_a_native_family_has_no_lora():
-    st = _loaded_backend(fam_name = "qwen-image").status()
+    st = _loaded_backend(fam_name = "qwen-image-layered").status()
     assert st["supports_lora"] is False
     assert (
         st["lora_unavailable_reason"]
-        == "The native sd.cpp engine cannot apply LoRAs to qwen-image."
+        == "The native sd.cpp engine cannot apply LoRAs to qwen-image-layered."
     )
 
 

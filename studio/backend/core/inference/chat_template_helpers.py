@@ -10,6 +10,7 @@ import functools
 import hashlib
 import inspect
 import json
+import operator
 import logging
 import re
 import string
@@ -3181,6 +3182,99 @@ def coalesce_consecutive_user_turns(
     return out
 
 
+def _with_joined_replies(messages: list, into_calls: bool = True) -> list:
+    """Adjacent replies as one, and an empty question before a chat that opens with a reply. A reply whose
+    calls wait for their results stays. Without ``into_calls`` an empty question parts a reply from calls."""
+    out: list = []
+    for message in messages:
+        assistant = message.get("role") == "assistant"
+        last = out[-1] if out else {}
+        in_a_row = assistant and last.get("role") == "assistant" and not last.get("tool_calls")
+        parted = in_a_row and not into_calls and last.get("content") and message.get("tool_calls")
+        if in_a_row and not parted:
+            joined = {**last, **message}
+            if not joined.get("tool_calls"):
+                joined.pop("tool_calls", None)
+            before, after = last.get("content"), message.get("content")
+            joined["content"] = (
+                merge_user_content(before, after, join_text_seam = True)
+                if before and after
+                else before or after or ""
+            )
+            thoughts = [
+                m["reasoning_content"] for m in (last, message) if m.get("reasoning_content")
+            ]
+            if thoughts:
+                joined["reasoning_content"] = "\n\n".join(thoughts)
+            if last.get("name") != message.get("name"):
+                joined.pop("name", None)
+            out[-1] = joined
+            continue
+        if parted or assistant and all(m.get("role") in ("system", "developer") for m in out):
+            out.append({"role": "user", "content": ""})
+        out.append(message)
+    return out
+
+
+@functools.lru_cache(maxsize = 256)
+def _template_takes(template: str, turns: tuple) -> Optional[bool]:
+    """None when ``template`` refuses the turns, else whether it shows the text beside every call."""
+    for parts, arguments in ((False, {}), (False, "{}"), (True, {})):
+        call = {
+            "id": "probecall",
+            "type": "function",
+            "function": {"name": "probe", "arguments": arguments},
+        }
+        messages = []
+        for i, (role, calls) in enumerate(turns):
+            text = f"turn {i}."
+            message = {"role": role, "content": [{"type": "text", "text": text}] if parts else text}
+            if calls is not None:
+                message["tool_calls"] = [call] * calls
+            elif role == "tool":
+                message.update(tool_call_id = "probecall", name = "probe")
+            messages.append(message)
+        try:
+            prompt = compile_runtime_chat_template(template, trim_blocks = True).render(
+                messages = messages, bos_token = "", eos_token = "", add_generation_prompt = True
+            )
+        except Exception:
+            continue
+        return all(f"turn {i}." in prompt for i, (_role, calls) in enumerate(turns) if calls)
+    return None
+
+
+def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
+    """The turns as ``template`` wants them. Replies in a row and a reply at the start, as in an imported
+    chat, change only where it refuses them, so no other prompt does."""
+    from core.inference.mcp_images import prepare_image_turn_boundaries
+    from utils.current_date_prompt_settings import date_as_own_turns
+
+    messages = date_as_own_turns(prepare_image_turn_boundaries(messages, template), template)
+    if not isinstance(template, str) or not all(isinstance(m, dict) for m in messages):
+        return messages
+    joined = _with_joined_replies(messages)
+    if len(joined) == len(messages) and all(map(operator.is_, joined, messages)):
+        return messages
+
+    def takes(chat):
+        # An empty list of calls is not a missing one: some templates only test that it is there.
+        calls = (m.get("tool_calls") for m in chat)
+        return _template_takes(
+            template,
+            tuple(
+                (m.get("role"), None if c is None else int(bool(c))) for m, c in zip(chat, calls)
+            ),
+        )
+
+    if takes(messages) is not None:
+        return messages
+    if takes(joined):
+        return joined
+    parted = _with_joined_replies(messages, into_calls = False)
+    return next((chat for chat in (parted, joined) if takes(chat) is not None), messages)
+
+
 def messages_with_attached_image(
     messages: list,
     system_prompt: str = "",
@@ -3362,12 +3456,8 @@ def render_prompt_with_boundary(
     tools: Optional[list] = None,
 ) -> str:
     """Processors lacking the kwarg get a manual splice, using the already-swept partial from messages."""
-    from core.inference.mcp_images import prepare_image_turn_boundaries
-    from utils.current_date_prompt_settings import date_as_own_turns
-
     for template in _selected_chat_template_strings(processor, tools):
-        messages = prepare_image_turn_boundaries(messages, template)
-        messages = date_as_own_turns(messages, template)
+        messages = turns_the_template_takes(messages, template)
     extra = {"tools": tools} if tools else {}
     partial = trailing_assistant_text(messages) if continue_final_message else None
     if not partial:
@@ -3441,12 +3531,8 @@ def apply_chat_template_for_generation(
 ) -> str:
     """Richest kwargs first, one group dropped per TypeError; continue_final_message resumes partial turn.
     A template that cannot take part lists is retried on flattened content, media as the markers."""
-    from core.inference.mcp_images import prepare_image_turn_boundaries
-    from utils.current_date_prompt_settings import date_as_own_turns
-
     for template in _selected_chat_template_strings(tokenizer, tools):
-        messages = prepare_image_turn_boundaries(messages, template)
-        messages = date_as_own_turns(messages, template)
+        messages = turns_the_template_takes(messages, template)
     messages, tools, _markup = neutralize_for_render(tokenizer, messages, tools)
     reasoning_kwargs: dict = {}
     if enable_thinking is not None:

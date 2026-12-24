@@ -8917,6 +8917,7 @@ def test_only_tools_that_return_pages_take_room_from_a_long_document(
         ("auto_compact", True),
         ("no_searches", True),
         ("no_searches", False),
+        ("too_long", False),
         ("long_history", False),
     ],
 )
@@ -8933,7 +8934,9 @@ def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resum
     )
     monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_kw: "result " * 3500)
     # A resumed request keeps more room for the reply.
-    items = {"whole": 3900, "auto_compact": 1900}.get(room, 5300 if resumed else 6500)
+    items = {"whole": 3900, "auto_compact": 1900, "too_long": 11_000}.get(
+        room, 5300 if resumed else 6500
+    )
     searches = {"whole": 2, "no_searches": 0}.get(room, 1)
     if room == "no_searches":
         items += 2200
