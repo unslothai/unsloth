@@ -24,14 +24,17 @@ from .test_diffusion_routes import client  # noqa: E402, F401
 
 MIB = 1024**2
 # Metal's recommended working set per RAM size, MiB.
-WORKING_SET = {8: 5461, 16: 10922, 18: 12288, 24: 16384, 32: 21845, 48: 36864}
+WORKING_SET = {8: 5461, 16: 10922, 18: 12288, 24: 16384, 32: 21845, 36: 27648, 48: 36864}
 # Repo, file, MiB on the Hub.
 KLEIN = ("unsloth/flux-3-image-klein-GGUF", "flux-3-image-klein-Q4_K_M.gguf", 3497)
 KLEIN_Q2 = (KLEIN[0], "flux-3-image-klein-UD-Q2_K_XL.gguf", 2498)
 QWEN21 = ("unsloth/Qwen-Image-2.1-GGUF", "qwen-image-2.1-Q4_K_M.gguf", 4005)
+QWEN21_Q3 = (QWEN21[0], "qwen-image-2.1-Q3_K_M.gguf", 3022)
+QWEN_Q5 = ("unsloth/Qwen-Image-2512-GGUF", "qwen-image-2512-Q5_0.gguf", 13734)
+FLUX_Q2 = ("unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q2_K.gguf", 3837)
 QWEN = ("unsloth/Qwen-Image-2512-GGUF", "qwen-image-2512-Q4_K_M.gguf", 12683)
-# The INT8 text encoder and the VAE PyTorch loads beside them, MiB on the Hub.
-COMPANIONS = {KLEIN[0]: (5004, 321), QWEN21[0]: (8917, 644)}
+# The INT8 text encoder and the VAE PyTorch loads beside them, MiB in memory.
+COMPANIONS = {KLEIN[0]: (5004, 160), QWEN21[0]: (8917, 644), QWEN[0]: (8559, 242)}
 
 
 def _target(backend = "mps"):
@@ -61,7 +64,7 @@ def mac(monkeypatch):
 
     def use(
         gb,
-        sizes = (KLEIN, KLEIN_Q2, QWEN21, QWEN),
+        sizes = (KLEIN, KLEIN_Q2, QWEN21, QWEN21_Q3, QWEN, QWEN_Q5, FLUX_Q2),
         backend = "mps",
         free = None,
     ):
@@ -73,9 +76,6 @@ def mac(monkeypatch):
         monkeypatch.setattr(dm, "_system_memory_mib", lambda: (total, room))
         monkeypatch.setattr(dm, "_metal_working_set_mib", lambda: (WORKING_SET[gb], 0))
         hub = {(repo, name): mib * MIB for repo, name, mib in sizes}
-        monkeypatch.setattr(
-            diffusion_module, "_hub_file_size", lambda repo, name, _t: hub.get((repo, name), 0)
-        )
         monkeypatch.setattr(r, "native_binary_installed", lambda **_: True)
         monkeypatch.setattr(r, "ensure_sd_server_binary", lambda **_: "/x/sd-server")
         monkeypatch.setattr(r, "ensure_sd_cpp_binary", lambda **_: None)
@@ -88,6 +88,7 @@ def mac(monkeypatch):
             return
         monkeypatch.setattr(route, "resolve_diffusion_device_target", answer)
         monkeypatch.setattr(route, "_GGUF_BYTES", {})
+        monkeypatch.setattr(route, "_hub_bytes", lambda repo, name, _t: hub.get((repo, name), 0))
         monkeypatch.setattr("core.inference.gpu_residency._cached_pick", lambda *_a: None)
 
     return use
@@ -109,6 +110,10 @@ def _outgrows(pick, **kwargs):
         (24, QWEN21, True),
         (32, QWEN21, False),
         (48, QWEN21, False),
+        # They fit PyTorch with 4 GiB in use, by a few hundred MiB.
+        (24, QWEN21_Q3, False),
+        (24, FLUX_Q2, False),
+        (36, QWEN_Q5, False),
         # The native engine would read the image model from the disk in every step.
         (8, KLEIN, False),
         (8, KLEIN_Q2, False),
@@ -123,8 +128,20 @@ def test_the_rule_per_mac(mac, gb, pick, native):
     assert _outgrows(pick) is native
 
 
-@pytest.mark.parametrize("gb, pick", [(16, KLEIN), (18, KLEIN), (16, QWEN21), (24, QWEN21)])
-def test_the_pytorch_load_refuses_what_moves_with_4_gib_in_use(mac, monkeypatch, gb, pick):
+@pytest.mark.parametrize(
+    "gb, pick, refused",
+    [
+        (16, KLEIN, True),
+        (18, KLEIN, True),
+        (16, QWEN21, True),
+        (24, QWEN21, True),
+        (24, QWEN21_Q3, False),
+        (36, QWEN_Q5, False),
+    ],
+)
+def test_only_what_the_pytorch_load_refuses_with_4_gib_in_use_moves(
+    mac, monkeypatch, gb, pick, refused
+):
     """The load's own two calls (``_plan_memory``, ``_resident_sized_plan``) with the published file sizes."""
     mac(gb, free = (gb - 4) * 1024)
     repo, name, mib = pick
@@ -149,8 +166,28 @@ def test_the_pytorch_load_refuses_what_moves_with_4_gib_in_use(mac, monkeypatch,
         text_encoder_quant = "int8",
     )
     plan = backend._resident_sized_plan(plan, fam, fam.base_repo, _target(), "gguf")
+    assert _outgrows(pick) is refused
+    if not refused:
+        dm.raise_on_unified_memory_shortfall(plan, family = fam.name)
+        return
     with pytest.raises(dm.UnifiedMemoryShortfallError, match = "of memory for its weights"):
         dm.raise_on_unified_memory_shortfall(plan, family = fam.name)
+
+
+def test_every_family_with_a_hosted_int8_encoder_has_its_exact_size():
+    from core.inference import diffusion_families as families
+    from core.inference.diffusion_precision import resolve_te_quant_request
+    from core.inference.diffusion_te_prequant import te_prequant_sources_for_base
+    from core.inference.mac_native_route import _HOSTED_COMPANIONS_MIB
+
+    hosted = set()
+    for fam in families._FAMILIES:
+        if not families.family_sd_cpp_supported(fam) or fam.native_transformer_files_only:
+            continue
+        mode, _auto = resolve_te_quant_request(None, fam.te_quant_auto)
+        if te_prequant_sources_for_base(fam, fam.base_repo, te_quant_mode = mode, target = _target()):
+            hosted.add(fam.name)
+    assert hosted == set(_HOSTED_COMPANIONS_MIB)
 
 
 def _body(pick, **more):
@@ -282,3 +319,24 @@ def test_every_engine_choice_that_knows_the_file_passes_the_answer():
             names = {getattr(call.func, "id", None), *(getattr(a, "id", None) for a in call.args)}
             if names & {"predict_engine", "select_and_activate_engine"}:
                 assert "outgrows_mac" in ast.unparse(call), f"{rel}:{call.lineno}"
+
+
+def test_a_stalled_hub_keeps_pytorch_and_never_holds_the_load(mac, monkeypatch):
+    import httpx
+    import huggingface_hub
+    from core.inference import hub_reachability as hub
+    from core.inference import mac_native_route as route
+
+    ask = route._hub_bytes
+    mac(16)
+    monkeypatch.setattr(route, "_hub_bytes", ask)
+    monkeypatch.setattr(hub, "_UNREACHABLE", {})
+    asked = []
+
+    def stalled(_self, _repo, **kwargs):
+        asked.append(kwargs["timeout"])
+        raise httpx.ReadTimeout("stalled")
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "model_info", stalled)
+    assert [_outgrows(KLEIN), _outgrows(KLEIN)] == [False, False]
+    assert asked == [hub.METADATA_TIMEOUT_SECONDS]

@@ -30,8 +30,29 @@ MAC_NATIVE_WHEN_SHORT_ENV = "UNSLOTH_DIFFUSION_MAC_NATIVE_WHEN_SHORT"
 _ENGINE_COMPUTE_MIB = 2048
 _ENGINE_GPU_MARGIN_MIB = 512
 
+# Hosted INT8 encoder file + VAE at bf16, as the load counts them; the rounded-up family table would move picks that fit.
+_HOSTED_COMPANIONS_MIB = {
+    "flux.2-dev": 23491,
+    "flux.3-klein": 5164,
+    "flux.3-klein-base": 5164,
+    "krea-2": 5246,
+    "qwen-image": 8801,
+    "qwen-image-2.1": 9560,
+    "qwen-image-edit": 8801,
+}
+_TABLE_ROUNDING_MIB = 64
+
 # Hub sizes already read, so the plan and the load of one pick answer alike.
 _GGUF_BYTES: dict[tuple[str, str], int] = {}
+
+
+def _hub_bytes(repo_id: str, name: str, hf_token: Optional[str]) -> int:
+    from huggingface_hub import HfApi
+    from core.inference.hub_reachability import model_info
+
+    # Bounded: a stalled Hub must not hold the load.
+    info = model_info(HfApi(), repo_id, files_metadata = True, token = hf_token)
+    return next((int(f.size or 0) for f in info.siblings or () if f.rfilename == name), 0)
 
 
 def _gguf_bytes(repo_id: str, name: str, hf_token: Optional[str], allow_network: bool) -> int:
@@ -43,8 +64,7 @@ def _gguf_bytes(repo_id: str, name: str, hf_token: Optional[str], allow_network:
     path = _cached_pick(repo_id, name)
     size = Path(path).stat().st_size if path is not None else 0
     if not size and allow_network and not Path(repo_id).expanduser().exists():
-        from core.inference.diffusion import _hub_file_size
-        size = _hub_file_size(repo_id, name, hf_token)
+        size = _hub_bytes(repo_id, name, hf_token)
     if size:
         _GGUF_BYTES[key] = int(size)
     return int(size)
@@ -60,19 +80,19 @@ def _outgrows(fam: DiffusionFamily, base: str, gguf_bytes: int, target: Any) -> 
         unified_memory_shortfall,
     )
     from core.inference.diffusion_precision import resolve_te_quant_request
-    from core.inference.diffusion_te_prequant import (
-        te_int8_convrot_budget_scale,
-        te_prequant_sources_for_base,
-    )
+    from core.inference.diffusion_te_prequant import te_prequant_sources_for_base
 
     table = family_bf16_components_gb(fam, base)
     memory = mac_memory_at_best(target)
     if table is None or memory is None:
         return False
     mode, _auto = resolve_te_quant_request(None, getattr(fam, "te_quant_auto", None))
-    hosted = te_prequant_sources_for_base(fam, base, te_quant_mode = mode, target = target)
-    encoder_gb = table[1] * (te_int8_convrot_budget_scale(fam) if hosted else 1.0)
-    companions = int((encoder_gb + sum(table[2:])) * 1000**3 / 1024**2)
+    if te_prequant_sources_for_base(fam, base, te_quant_mode = mode, target = target):
+        companions = _HOSTED_COMPANIONS_MIB.get(fam.name)
+        if companions is None:
+            return False
+    else:
+        companions = int(sum(table[1:]) * 1000**3 / 1024**2) - _TABLE_ROUNDING_MIB
     plan = plan_diffusion_memory(
         target = target,
         device_memory = memory,

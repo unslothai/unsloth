@@ -1109,7 +1109,8 @@ def select_and_activate_engine(
         lora_guard(choice)
         if outgrows_mac and not mps_enabled and not prefer_native:
             logger.info(
-                "%s is too large for PyTorch on this Mac; using the native engine", gguf_filename
+                "%s is too large for PyTorch on this Mac; using the native engine (Engine: Diffusers keeps PyTorch)",
+                gguf_filename,
             )
         return _activate(ENGINE_SD_CPP, None)
 
