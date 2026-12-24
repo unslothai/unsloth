@@ -1859,7 +1859,6 @@ def _machine(
     ],
 )
 def test_the_driver_builds_gpu_code_on_several_threads(monkeypatch, cpus, quota, expected):
-    """One thread, NVIDIA's default, left the driver's cache incomplete: starts 2 and 3 were 8 to 15 s slower."""
     _machine(monkeypatch, cpus, quota)
 
     _load_storage_roots()._setup_cache_env()
@@ -1922,7 +1921,6 @@ def test_a_failed_cpu_count_does_not_stop_the_start(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("entry", ["run.py", "main.py"])
 def test_both_start_paths_seed_the_caches_before_torch(entry):
-    """The driver reads the variable when CUDA starts, so the call must come before the first torch import."""
     source = (Path(_BACKEND_DIR) / entry).read_text(encoding = "utf-8")
     call = "        setup_cache_env()" if entry == "run.py" else "    _setup_cache_env()"
     before = source[: source.index(call)]

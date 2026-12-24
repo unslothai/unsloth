@@ -1159,7 +1159,6 @@ def _setup_cache_env() -> None:
             if key in _TOOLCHAIN_PATH_KEYS and not _usable_dir(value):
                 logger.debug("leaving %s unset: %s is not a usable directory", key, value)
                 os.environ.pop(key, None)
-    # Beside CUDA_CACHE_PATH: how fast the driver fills that folder.
     try:
         from utils.cpu_threads import seed_cuda_build_threads
         seed_cuda_build_threads()
