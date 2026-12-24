@@ -110,8 +110,10 @@ def _compiler_refused():
 def _go_around_refused_helper():
     """Triton stays on when Windows refuses only the library Triton compiles here."""
     if sys.platform == "win32" and _DRIVER["ready"] is None:
+        # In a Studio process its own copy was first, and the libraries load through that one.
+        studio = sys.modules.get("_unsloth_windows_refused_libraries")
         try:
-            start_driver(_windows_refused_libraries)
+            start_driver(studio or _windows_refused_libraries)
         except Exception:
             pass  # _driver_ready asks again and reports it
 

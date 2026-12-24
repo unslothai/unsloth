@@ -538,3 +538,44 @@ def test_a_refused_kernel_library_lets_the_render_go_on_without_compile(tmp_path
         )
     )
     assert got == {"refused": True, "other": False}
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not (shutil.which("gcc") or shutil.which("clang")),
+    reason = "compiles Triton's helper with the host's compiler",
+)
+def test_studio_itself_goes_on_without_a_refused_helper(tmp_path):
+    """From Studio's own startup call to the kernel launch: only the refusal is made up."""
+    pytest.importorskip("triton")
+    got = _run(
+        """
+        import importlib.util, time
+        from importlib.machinery import ExtensionFileLoader
+        import triton
+        import triton.backends.nvidia.driver as nv
+        from triton.backends import backends
+        real, asked = ExtensionFileLoader.create_module, []
+        def create_module(self, spec):
+            if spec.name == "cuda_utils":
+                asked.append(spec.origin)
+                raise ImportError("DLL load failed while importing cuda_utils: An Application Control policy has blocked this file.")
+            return real(self, spec)
+        ExtensionFileLoader.create_module = create_module
+        from utils.subprocess_compat import survive_refused_windows_libraries
+        platform, sys.platform = sys.platform, "win32"
+        survive_refused_windows_libraries()
+        sys.platform = platform
+        for name, backend in backends.items():
+            backend.driver.is_active = staticmethod(lambda name = name: name == "nvidia")
+        nv.library_dirs = lambda: []
+        torch.cuda.device_count = lambda: 0
+        from core import _triton_guard as guard
+        start = time.monotonic()
+        on = guard.ensure_triton_builds()
+        from triton.runtime import driver
+        out(on = on, asked = len(asked) > 0, quick = time.monotonic() - start < 20, records = records,
+            python = type(driver.active.utils.launch).__name__)
+        """,
+        {"TRITON_CACHE_DIR": str(tmp_path), "PYTHONPATH": str(_BACKEND.parents[1])},
+    )
+    assert got == {"on": True, "asked": True, "quick": True, "records": [], "python": "function"}

@@ -163,6 +163,9 @@ def survive_refused_windows_libraries() -> None:
                 )
                 module = importlib.util.module_from_spec(file_spec)
                 file_spec.loader.exec_module(module)
+                sys.modules[file_spec.name] = (
+                    module  # core/_triton_guard.py asks it what was refused
+                )
                 module.install()
                 return
     except Exception:  # noqa: BLE001 -- best effort; the process still starts
