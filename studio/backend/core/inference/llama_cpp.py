@@ -70665,6 +70665,22 @@ class LlamaCppBackend:
                             or _archive_is_degraded()
                         )
 
+                    def _drop_preview(pending, headroom):
+                        return _fit_without_reset(
+                            pending,
+                            _turn_record.preview(),
+                            source = _request_branch,
+                            context_length = self._effective_context_length,
+                            max_tokens = _iteration_max_tokens,
+                            count_tokens = lambda fitted: _fit_count_tokens(
+                                fitted, safe_tools, _reasoning_kw
+                            ),
+                            protected_message_ids = _rolling_anchor_ids,
+                            estimate_message = self._estimate_countable_message,
+                            headroom_ratio = headroom,
+                            force = True,
+                        )
+
                     def _after_next_fit(probe, any_tool = False):
                         if not (
                             _preflight_succeeded
@@ -70698,20 +70714,7 @@ class LlamaCppBackend:
                                         pending, decision.tool_call_id
                                     )
                                 if _next_fit_drops():
-                                    fitted = _fit_without_reset(
-                                        pending,
-                                        _turn_record.preview(),
-                                        source = _request_branch,
-                                        context_length = self._effective_context_length,
-                                        max_tokens = _iteration_max_tokens,
-                                        count_tokens = lambda fitted: _fit_count_tokens(
-                                            fitted, safe_tools, _reasoning_kw
-                                        ),
-                                        protected_message_ids = _rolling_anchor_ids,
-                                        estimate_message = self._estimate_countable_message,
-                                        headroom_ratio = compaction_headroom_ratio,
-                                        force = True,
-                                    )
+                                    fitted = _drop_preview(pending, compaction_headroom_ratio)
                                     if fitted is not None:
                                         price = (fitted[1] or {}).get("prompt_tokens_after")
                                     else:
@@ -71179,6 +71182,28 @@ class LlamaCppBackend:
                                             _kept = _room(_iteration_max_tokens, _price)
                                             if _result_budget < _MIN_USEFUL_RESULT_TOKENS:
                                                 _spent = _price  # recall below reads it too
+                                            _page = (
+                                                _share
+                                                if _window_room < _MIN_USEFUL_RESULT_TOKENS
+                                                else min(_window_room, _share)
+                                            )
+                                            if _kept < _page and _next_fit_drops():
+                                                # The next fit drops more for a larger result: half the prompt leaves a page.
+                                                try:
+                                                    _fitted = _drop_preview(
+                                                        [*conversation, _size_probe], 0.5
+                                                    )
+                                                except Exception:
+                                                    logger.debug(
+                                                        "page preview failed", exc_info = True
+                                                    )
+                                                    _fitted = None
+                                                if _fitted and _fitted[1]:
+                                                    _paged = _room(
+                                                        _iteration_max_tokens,
+                                                        _fitted[1]["prompt_tokens_after"],
+                                                    )
+                                                    _kept = max(_kept, min(_page, _paged))
                                         _fit_frees_room = _kept >= _MIN_USEFUL_RESULT_TOKENS
                                         _crossing = min(_window_room, max(_kept, _window_room // 2))
                                         if _crossing < _MIN_USEFUL_RESULT_TOKENS:
