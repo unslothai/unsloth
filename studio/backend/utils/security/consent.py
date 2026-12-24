@@ -62,7 +62,7 @@ class RemoteCodeDecision:
     approvable: bool = True  # False for a hard block (user cannot override)
     block_cause: Optional[str] = None
     code_sources: list = field(default_factory = list)
-    # What was scanned, one RemoteCodeFiles per repo; for science_packages, never sent to the frontend.
+    # For science_packages; never sent to the frontend.
     code_files: list = field(default_factory = list, repr = False)
 
     def blocked_message(self, subject: str = "Model") -> str:

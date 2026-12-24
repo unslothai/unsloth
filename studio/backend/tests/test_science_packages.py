@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows has no SciPy, scikit-learn, Numba or librosa until code in a chat imports one."""
-
 from __future__ import annotations
 
 import inspect
@@ -117,7 +115,6 @@ def test_a_failed_install_lets_the_code_run_and_waits_before_the_next_try(monkey
 
 @pytest.mark.parametrize("why", ["hidden here", "no constraints file"])
 def test_an_install_that_changes_nothing_is_not_repeated(monkeypatch, why):
-    """Smart App Control was on when Studio started and is off now, or the disk is full."""
     from core.inference import diffusion_nvfp4_install
 
     monkeypatch.setattr(

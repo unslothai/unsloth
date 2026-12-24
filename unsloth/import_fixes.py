@@ -10813,7 +10813,7 @@ def _torchcodec_load_failure(exc):
 
 
 def _smart_app_control_is_on():
-    """Reads one registry value. The same as in studio/backend/utils/code_integrity.py."""
+    """Keep identical to studio/backend/utils/code_integrity.py."""
     if sys.platform != "win32":
         return False
     try:
@@ -10826,8 +10826,8 @@ def _smart_app_control_is_on():
 
 
 def _torchcodec_would_only_be_refused():
-    """Smart App Control on and no FFmpeg: torchcodec cannot load, and each library it tries can show the user a
-    Windows notification. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
+    """Torchcodec would only be refused, with a Windows notification.
+    Keep identical to studio/backend/utils/datasets/audio_decode.py."""
     if sys.platform != "win32" or "torchcodec" in sys.modules:
         return False
     return _smart_app_control_is_on() and not _ffmpeg_on_loader_path()
@@ -11088,12 +11088,13 @@ def _audio_read_mono(source, stream_index = None):
 
 @functools.lru_cache(maxsize = 8)
 def _audio_resample_filter(rate, target):
-    """torchaudio's sinc_interp_kaiser filter (BSD-2-Clause, https://github.com/pytorch/audio) with the settings nearest to soxr's of those tried. Windows on ARM has no torchaudio."""
+    """torchaudio's sinc_interp_kaiser filter (BSD-2-Clause, https://github.com/pytorch/audio)
+    with the settings nearest to soxr's of those tried. Windows on ARM has no torchaudio."""
     import torch
 
     reach, cutoff = 128, min(rate, target) * 0.97
     width = math.ceil(reach * rate / cutoff)
-    if target * (2 * width + rate) > 20_000_000:  # rates like 44099 Hz: a filter of gigabytes
+    if target * (2 * width + rate) > 20_000_000:
         return None, 0
     at = torch.arange(-width, width + rate, dtype = torch.float64)[None] / rate
     at = at - torch.arange(target, dtype = torch.float64)[:, None] / target
@@ -11104,7 +11105,8 @@ def _audio_resample_filter(rate, target):
 
 
 def _audio_resample(array, rate, target):
-    """soxr, called as librosa.resample calls it, so with the same numbers. Without it, or where Smart App Control could refuse its library, a filter in plain torch (Windows), then PyAV. None needs Numba, SciPy or scikit-learn. Kept identical to studio/backend/utils/datasets/audio_decode.py; a test holds the two together."""
+    """As librosa.resample calls soxr; needs no Numba, SciPy or scikit-learn.
+    Kept identical to studio/backend/utils/datasets/audio_decode.py; a test holds the two together."""
     import numpy as np
 
     if not np.isfinite(array).all():
@@ -11117,7 +11119,7 @@ def _audio_resample(array, rate, target):
         try:
             import soxr
             out = soxr.resample(array, rate, target, quality = "soxr_hq")
-        except Exception:  # noqa: BLE001  one built for another NumPy raises ValueError or AttributeError at import
+        except Exception:  # noqa: BLE001  a soxr built for another NumPy fails at import
             pass
     # Only on Windows: elsewhere torch can hang in a forked `map(num_proc = ...)` worker.
     if out is None and sys.platform == "win32":
@@ -11145,7 +11147,7 @@ def _audio_resample(array, rate, target):
         resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = target)
         chunks = [chunk.to_ndarray().reshape(-1) for chunk in resampler.resample(frame)]
         chunks += [chunk.to_ndarray().reshape(-1) for chunk in resampler.resample(None)]
-        out = np.concatenate(chunks) if chunks else array[:0]  # a few samples only: none comes out
+        out = np.concatenate(chunks) if chunks else array[:0]
     out = np.pad(out[:length], (0, max(0, length - len(out))))
     return np.asarray(out, dtype = array.dtype)
 

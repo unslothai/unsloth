@@ -124,14 +124,13 @@ def test_resampling_works_without_soxr(monkeypatch, without, rate, target):
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
 @pytest.mark.parametrize("soxr", ["absent", "broken"])
 def test_without_soxr_other_systems_resample_through_pyav(monkeypatch, tmp_path, platform, soxr):
-    """torch hangs in a worker forked after its first parallel region."""
     import sys
 
     pytest.importorskip("av")
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setattr(import_fixes, "_audio_resample_filter", lambda *a: pytest.fail("torch"))
     monkeypatch.setitem(sys.modules, "soxr", None)
-    if soxr == "broken":  # built for another NumPy
+    if soxr == "broken":
         (tmp_path / "soxr.py").write_text("raise AttributeError('_ARRAY_API')\n", encoding = "utf-8")
         monkeypatch.delitem(sys.modules, "soxr")
         monkeypatch.syspath_prepend(str(tmp_path))
@@ -607,7 +606,7 @@ def test_a_decoded_row_leaves_no_ffmpeg_threads_behind(monkeypatch):
     import av.filter
 
     row = _m4a_bytes()
-    monkeypatch.setitem(sys.modules, "soxr", None)  # resample through PyAV
+    monkeypatch.setitem(sys.modules, "soxr", None)
     monkeypatch.setitem(sys.modules, "torch", None)
     gc.collect()
     gc.disable()

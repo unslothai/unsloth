@@ -92,7 +92,6 @@ def test_windows_gets_no_scipy_scikit_learn_or_numba():
     alone = {"pyloudnorm", "openai-whisper", "pystoi", "torch-stoi"}
     assert not with_dependencies & (alone | {"scipy", "scikit-learn", "numba", "librosa"})
     assert alone <= _names("extras-no-deps.txt", "win32")
-    # Their other dependencies, which nothing else on Windows names.
     assert {"soxr", "tiktoken", "inflect"} <= _names("extras.txt", "win32")
 
 

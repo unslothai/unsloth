@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows: Smart App Control refuses files of SciPy, scikit-learn and Numba, so Studio does not install them there.
-The few packages that import them get these stand-ins, with the same numbers. Nothing else sees them: transformers and
-others still find the three packages missing and use their own way around. Stdlib only; Studio loads it by path."""
+"""Windows stand-ins for SciPy, scikit-learn and Numba, which Smart App Control can refuse. Only the packages in
+_USERS see them. Stdlib only: Studio loads this file by path."""
 
 import builtins
 import copy
@@ -14,17 +13,17 @@ import types
 
 # module ("pkg." = everything in it) -> what it may import from here when the real package cannot be imported.
 _USERS = {
-    "audiotools.core.loudness": ("scipy",),  # OuteTTS
-    "data_designer.lazy_heavy_imports": ("scipy",),  # Data Recipes: random columns
-    "diffusers": ("scipy",),  # its LMS scheduler
+    "audiotools.core.loudness": ("scipy",),
+    "data_designer.lazy_heavy_imports": ("scipy",),
+    "diffusers": ("scipy",),
     "diffusers.schedulers": ("scipy",),
-    "diffusers.schedulers.": ("scipy",),  # Chroma: beta sigmas
-    "peft.tuners.lora.config": ("scipy",),  # LoftQ
+    "diffusers.schedulers.": ("scipy",),
+    "peft.tuners.lora.config": ("scipy",),
     "peft.utils.loftq_utils": ("scipy",),
-    "pyloudnorm.iirfilter": ("scipy",),  # OuteTTS
+    "pyloudnorm.iirfilter": ("scipy",),
     "pystoi.utils": ("scipy",),
     "sentence_transformers.": ("scipy", "sklearn"),
-    "whisper.timing": ("numba",),  # OuteTTS: word timings
+    "whisper.timing": ("numba",),
 }
 _PIP_NAMES = {"sklearn": "scikit-learn"}
 
@@ -52,7 +51,7 @@ class _StandIn(types.ModuleType):
 
 @functools.lru_cache(maxsize = 4096)
 def _beta_quantile(q, a, b):
-    import mpmath  # always there: torch needs sympy, sympy needs mpmath
+    import mpmath
 
     if not 0.0 < q < 1.0:
         return q if q in (0.0, 1.0) else float("nan")
@@ -81,14 +80,12 @@ def _normal_quantile(q):
 
 
 class _Distribution:
-    """`scipy.stats.norm(loc = 1).rvs(size, random_state)`: SciPy draws from the same NumPy generator."""
-
     def __init__(self, draw):
         self._draw = draw
 
     def __call__(self, **values):
         frozen = _Distribution(functools.partial(self._draw, **values))
-        frozen._draw(_generator(0), 1)  # wrong values raise here, as in SciPy
+        frozen._draw(_generator(0), 1)
         return frozen
 
     def rvs(
@@ -146,7 +143,6 @@ def _lfilter(b, a, x):
 # COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 # OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 def _dtw_cpu(x):
-    """Without a compiler: a whole anti-diagonal at a time instead of cell by cell."""
     import numpy as np
 
     rows, columns = x.shape
@@ -223,7 +219,7 @@ def _import_for(packages):
 
 
 class _WithScipy:
-    """`diffusers.utils` for the modules that ask it whether SciPy is there, and import nothing when it is not."""
+    """diffusers.utils, reporting SciPy as there: the stand-ins count as SciPy."""
 
     def __init__(self, module):
         self._module = module
@@ -271,7 +267,7 @@ def _finish(name, module):
         module.dtw_cpu = _dtw_cpu
     elif name == "peft.tuners.lora.config":
         module.__dict__["__builtins__"]["__import__"] = _import_for_peft
-        if hasattr(module, "importlib"):  # newer PEFT imports it once, at the top
+        if hasattr(module, "importlib"):
             module.importlib = _import_for_peft("importlib")
     elif name == "data_designer.lazy_heavy_imports":
         module.scipy = _import_for(("scipy",))("scipy")
@@ -339,8 +335,8 @@ class _Finder:
 
 
 def leave_installed_ones_out():
-    """For Studio's processes with Smart App Control on. An older install still has the real packages: loading a
-    refused file shows a Windows notification, so they count as not installed. Not for a user's own script."""
+    """Studio's processes with Smart App Control on: an older install's refused packages count as absent.
+    Not for a user's own script."""
     for name in ("scipy", "sklearn", "numba", "librosa"):
         sys.modules.setdefault(name, None)
 

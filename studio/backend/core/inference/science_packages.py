@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows Studio is installed without SciPy, scikit-learn, Numba and librosa (requirements/extras.txt). Code a model
-writes in a chat often uses them, and so does the code some Hub models bring, so the first such code adds them to
-Studio's own environment. With Smart App Control on they stay out, also when an older install still has them: it
-refuses their files, with a notification for each."""
-
 from __future__ import annotations
 
 import ast
@@ -40,7 +35,7 @@ def _imported(code: str) -> set[str]:
     try:
         tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
-        pass  # a shell command, or code that is not finished
+        pass
     else:  # so that a text which only mentions an import does not count
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -72,7 +67,6 @@ def _install(names: list[str]) -> None:
             installed_distributions,
         )
 
-        # Every package already here keeps its version: this only adds.
         constraints = _write_constraints(installed_distributions())
         uv = _uv()
         command = [
@@ -98,7 +92,7 @@ def _install(names: list[str]) -> None:
             **windows_hidden_subprocess_kwargs(),
         )
         problem = redact_log_text(done.stdout or "")[-600:]
-    except Exception as exc:  # noqa: BLE001 -- the code then says itself what is missing
+    except Exception as exc:  # noqa: BLE001
         problem = f"{type(exc).__name__}: {exc}"
     finally:
         importlib.invalidate_caches()
@@ -126,8 +120,7 @@ def _missing(names: set[str]) -> list[str]:
 
 
 def _scripts(command: str, workdir: str) -> list[str]:
-    """Only those in the chat's folder: Studio itself opens them, and Windows signs in to the server that a path like
-    ``\\\\server\\share\\x.py`` names."""
+    """Only the chat's folder: a UNC path would make Windows sign in to a server."""
     folder = os.path.join(os.path.normpath(workdir), "")
     paths = (os.path.normpath(os.path.join(folder, name)) for name in _SCRIPT.findall(command))
     return [path for path in paths if os.path.normcase(path).startswith(os.path.normcase(folder))]
@@ -138,8 +131,7 @@ def add_what_code_imports(
     workdir: str | None = None,
     cancel_event = None,
 ) -> str | None:
-    """``code`` is Python, or with ``workdir`` a shell command whose .py files are read too. Waits for the install.
-    Returns why the code must not run, or None."""
+    """Returns why the code must not run, or None. Waits for any install, unless cancelled."""
     if sys.platform != "win32":
         return None
     names = _imported(code)
@@ -180,8 +172,8 @@ def _add(names: set[str], cancel_event = None) -> None:
 
 
 def _loads(source: str) -> tuple[set[str], set[str]]:
-    """(packages, modules beside it) a file cannot load without, as transformers' get_imports reads it: not what a
-    ``try`` or an ``if is_x_available()`` guards."""
+    """(packages, modules beside it) a file cannot load without, as transformers' get_imports reads it: not what a try
+    or is_*_available() guards."""
     packages, beside = set(), set()
     try:
         todo: list[ast.AST] = [ast.parse(source)]
@@ -219,7 +211,6 @@ def _loads(source: str) -> tuple[set[str], set[str]]:
 
 
 def _model_cannot_load_without(files) -> set[str]:
-    """From the files auto_map names on; the rest of a repo (examples, conversion scripts) never runs."""
     sources = {name.replace("\\", "/"): source for name, source in files.items()}
     names, seen = set(), set()
     todo = [name for name in getattr(files, "entries", ()) if name in sources]
@@ -240,8 +231,8 @@ def _model_cannot_load_without(files) -> set[str]:
 
 
 def add_what_model_code_imports(decision) -> str | None:
-    """For the code a Hub model brings, once the user's approval let it through (``decision.blocked`` is False) and
-    before transformers imports it. Returns why the model cannot load, or None."""
+    """Runs once the user approved the model's code, before transformers imports it.
+    Returns why it cannot load, or None."""
     if sys.platform != "win32" or decision.blocked or not decision.code_files:
         return None
     if smart_app_control_is_on():

@@ -140,12 +140,13 @@ def _read_mono(source: Any, stream_index: Optional[int] = None) -> "tuple[Any, i
 
 @functools.lru_cache(maxsize = 8)
 def _resample_filter(rate, target):
-    """torchaudio's sinc_interp_kaiser filter (BSD-2-Clause, https://github.com/pytorch/audio) with the settings nearest to soxr's of those tried. Windows on ARM has no torchaudio."""
+    """torchaudio's sinc_interp_kaiser filter (BSD-2-Clause, https://github.com/pytorch/audio)
+    with the settings nearest to soxr's of those tried. Windows on ARM has no torchaudio."""
     import torch
 
     reach, cutoff = 128, min(rate, target) * 0.97
     width = math.ceil(reach * rate / cutoff)
-    if target * (2 * width + rate) > 20_000_000:  # rates like 44099 Hz: a filter of gigabytes
+    if target * (2 * width + rate) > 20_000_000:
         return None, 0
     at = torch.arange(-width, width + rate, dtype = torch.float64)[None] / rate
     at = at - torch.arange(target, dtype = torch.float64)[:, None] / target
@@ -156,7 +157,8 @@ def _resample_filter(rate, target):
 
 
 def _resample(array, rate: int, target: int):
-    """soxr, called as librosa.resample calls it, so with the same numbers. Without it, or where Smart App Control could refuse its library, a filter in plain torch (Windows), then PyAV. None needs Numba, SciPy or scikit-learn. Kept identical to unsloth/import_fixes.py; a test holds the two together."""
+    """As librosa.resample calls soxr; needs no Numba, SciPy or scikit-learn.
+    Kept identical to unsloth/import_fixes.py; a test holds the two together."""
     import numpy as np
 
     if not np.isfinite(array).all():
@@ -169,7 +171,7 @@ def _resample(array, rate: int, target: int):
         try:
             import soxr
             out = soxr.resample(array, rate, target, quality = "soxr_hq")
-        except Exception:  # noqa: BLE001  one built for another NumPy raises ValueError or AttributeError at import
+        except Exception:  # noqa: BLE001  a soxr built for another NumPy fails at import
             pass
     # Only on Windows: elsewhere torch can hang in a forked `map(num_proc = ...)` worker.
     if out is None and sys.platform == "win32":
@@ -197,7 +199,7 @@ def _resample(array, rate: int, target: int):
         resampler = AudioResampler(av, format = "flt", layout = "mono", rate = target)
         chunks = [chunk.to_ndarray().reshape(-1) for chunk in resampler.resample(frame)]
         chunks += [chunk.to_ndarray().reshape(-1) for chunk in resampler.resample(None)]
-        out = np.concatenate(chunks) if chunks else array[:0]  # a few samples only: none comes out
+        out = np.concatenate(chunks) if chunks else array[:0]
     out = np.pad(out[:length], (0, max(0, length - len(out))))
     return np.asarray(out, dtype = array.dtype)
 
@@ -332,7 +334,8 @@ def ensure_audio_decoding() -> bool:
     if _installed:
         return True
     try:
-        # A resampler too: every trainer path casts to a target rate, so a decoder that cannot resample would raise from inside `datasets` exactly where this returns False.
+        # Resampling too: trainers cast to a target rate, and a decoder that cannot resample
+        # would otherwise raise inside `datasets`.
         import numpy as np
         import soundfile  # noqa: F401
         _resample(np.zeros(16, dtype = np.float32), 8000, 16000)

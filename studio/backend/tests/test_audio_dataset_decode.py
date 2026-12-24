@@ -14,7 +14,6 @@ from utils.datasets import audio_decode
 
 np = pytest.importorskip("numpy")
 sf = pytest.importorskip("soundfile")
-# The shim resamples through soxr, torch or PyAV; without all three ensure_audio_decoding() returns False.
 if not any(importlib.util.find_spec(name) for name in ("soxr", "torch", "av")):
     pytest.skip("no resampler", allow_module_level = True)
 datasets = pytest.importorskip("datasets")
