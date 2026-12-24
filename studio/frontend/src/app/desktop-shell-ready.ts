@@ -4,7 +4,6 @@
 import { isTauri } from "@/lib/api-base";
 import { useSyncExternalStore } from "react";
 
-// Read by the root, which sits above the wrapper that knows.
 function createFlag(value: boolean) {
   const listeners = new Set<() => void>();
   return {
@@ -21,7 +20,6 @@ function createFlag(value: boolean) {
   };
 }
 
-// Always true on the web.
 const shellReady = createFlag(!isTauri);
 const updatePopupOpen = createFlag(false);
 
