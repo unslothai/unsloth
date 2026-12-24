@@ -353,6 +353,23 @@ def test_short_prompt_skips_flex(monkeypatch, prompt_len, expected):
     assert model.config._attn_implementation == "flex_attention"
 
 
+@pytest.mark.parametrize("read", [{"prefill_chunk_size": 6}, {"prompt_lookup_num_tokens": 3}])
+@pytest.mark.parametrize("limit, short", [(39, False), (4096, True)])
+def test_a_prompt_read_in_parts_counts_whole(monkeypatch, read, limit, short):
+    monkeypatch.setattr(vision, "_SHORT_PROMPT", limit, raising = False)
+    model = _tiny_gemma3()
+    model.generate = types.MethodType(vision.unsloth_base_fast_generate, model)
+    model._old_generate = types.MethodType(type(model).generate, model)
+    kw = _generate_kwargs()
+    kw = dict(kw, **read, **{k: v[:1] for k, v in kw.items() if isinstance(v, torch.Tensor)})
+    if not short:
+        _skip_without_flex_prefill(model, kw)
+    seen = _record_paths(model, model.model.layers[0])
+    model.generate(**kw)
+    parts = {path for path, q_len, _ in seen if q_len > 1}
+    assert parts == {"eager" if short else "flex_attention"}
+
+
 @pytest.mark.parametrize("cache", ["static", "dynamic"])
 def test_real_generate_with_a_short_prompt_past_the_window(monkeypatch, cache):
     monkeypatch.setattr(vision, "_SHORT_PROMPT", 4096, raising = False)
