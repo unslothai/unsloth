@@ -121,6 +121,8 @@ def _run(tmp, name, path, case, **extra):
     ]
     try:
         codes = [p.wait(600) for p in procs]
+    except subprocess.TimeoutExpired:
+        codes = [p.poll() for p in procs]  # the logs below say which stage stopped
     finally:
         text = []
         for p, log in zip(procs, logs):
