@@ -5733,6 +5733,14 @@ def _flex_split_hook():
     ALL_ATTENTION_FUNCTIONS["flex_attention"] = flex_attention_forward
 
 
+def _close_abandoned_contexts():
+    try:
+        from ._dynamo_abandoned_contexts import close_abandoned_contexts
+    except ImportError:  # this file loaded on its own
+        return
+    close_abandoned_contexts()
+
+
 def _nf4_in_blocks():
     """bitsandbytes NF4 Linear4bit inside a block: Unsloth's Triton dequantize + F.linear (bit-exact
     to bitsandbytes' dequantize; kernels/bnb_override.py), on every GPU. Outside blocks the
@@ -5905,6 +5913,18 @@ def _layer_kind(layer):
         getattr(attn, "is_sliding", None),
         getattr(attn, "sliding_window", None),
         getattr(attn, "head_dim", None),
+        # A layer with an extra part (Qwen4's n-gram layer) compiles another graph, which may fail alone.
+        tuple(
+            name
+            for name, module in layer.__dict__.get("_modules", {}).items()
+            if module is not None
+        ),
+    )
+
+
+def _flex_can_leave(layer):
+    return getattr(layer, "linear_attn", None) is None or any(
+        getattr(layer, name, None) is not None for name in ("self_attn", "cross_attn", "attention")
     )
 
 
@@ -6038,6 +6058,19 @@ def _skip_down_eligible(layer, original):
         return _fast_lora().block_skip_down_eligible(layer, original)
     except Exception:
         return False
+
+
+_FORWARD_THREADS = [0]
+
+
+def _keep_forward_thread_count():
+    """Dynamo guards on torch.get_num_threads(). Autograd's CUDA thread starts with the count any thread set last, and
+    the pin-memory thread of a DataLoader with workers sets 1: each layer's recompute then compiled graphs of its own."""
+    threads = torch.get_num_threads()
+    if torch._C._current_graph_task_id() == -1:
+        _FORWARD_THREADS[0] = threads
+    elif _FORWARD_THREADS[0] not in (0, threads):
+        torch.set_num_threads(_FORWARD_THREADS[0])
 
 
 def _replays(layer):
@@ -6293,6 +6326,7 @@ def _wrap(
         skip_down = False,
         trial = False,
     ):
+        _keep_forward_thread_count()
         kwargs, shared = _shared_kv_scratch(self, kwargs)
         flag = _kv_flag_of_one_graph(self, shared, kwargs)
         if skip_down:
@@ -6706,7 +6740,7 @@ def _wrap(
                     traceback.print_exc()
                 if python_wrapper_fallback(e):
                     continue
-                mode = _SPLIT if mode == _FULL else _OFF
+                mode = _SPLIT if mode == _FULL and _flex_can_leave(self) else _OFF
                 self.__dict__["_unsloth_block_mode"] = mode
                 kind = _layer_kind(self)
                 state["start"][kind] = max(
@@ -7427,6 +7461,7 @@ def patch_block_compile(model):
         ):
             _rebind_hooked_instances(model, cls, before)
     _flex_split_hook()
+    _close_abandoned_contexts()
     _sdpa_alignment_without_guard()
     _gemma4_router_hook()
     _stable_parametrized_classes()

@@ -319,6 +319,8 @@ from .diffusion_memory import (
     start_background_pins,
     stop_background_pins,
     refine_balanced_plan_for_components,
+    OVERSIZED_GENERATE_SETTING_LABEL,
+    offload_after_failed_render,
     refine_memory_plan_for_components,
     stream_two_tower_plan,
     refine_plan_from_loaded_weights,
@@ -4117,6 +4119,39 @@ def _guard_condition_pixels(
     if area and has_source:
         return int((1 + extra) * area * weight)
     return int(extra * EDIT_EXTRA_IMAGE_AREA * weight)
+
+
+def _whole_denoiser_mib(state: Any) -> int:
+    """Size of the denoiser a whole-module offload brings to the card for the steps, 0 for every other placement. The
+    activation guard runs while it is still in RAM and counts its room as free."""
+    if getattr(state, "offload_policy", OFFLOAD_NONE) != OFFLOAD_MODEL:
+        return 0
+    try:
+        from itertools import chain
+
+        from .diffusion_prequant import tensor_payload_bytes
+
+        denoiser = state.pipe.transformer
+        # not _module_storage_bytes: it counts torchao INT8 weights at their logical bf16 size, twice what they hold
+        return (
+            sum(tensor_payload_bytes(t) for t in chain(denoiser.parameters(), denoiser.buffers()))
+            >> 20
+        )
+    except Exception:  # noqa: BLE001 - unknown size: the guard prices the request as for any other placement
+        return 0
+
+
+def _pictures_beside_denoiser_message(
+    pictures: int, denoiser_mib: int, need_mib: int, free_mib: int
+) -> str:
+    return (
+        f"An edit with {pictures} input images needs about {(denoiser_mib + need_mib) / 1024:.1f} GB on this GPU, because "
+        f"the main part of the model ({denoiser_mib / 1024:.1f} GB) stays on it as a whole, but only about "
+        f"{free_mib / 1024:.1f} GB is free. Set Memory to Low VRAM under Advanced and press Reapply to use {pictures} "
+        "input images, or use fewer. To try anyway, turn on "
+        f"'{OVERSIZED_GENERATE_SETTING_LABEL}' under Advanced on the Images page "
+        "(API callers of /api/inference/images/generate can send allow_oversized)."
+    )
 
 
 def _area_reference_extra_mib(pipe: Any, extra_mib: int, verdict: Any, device: Any) -> int:
@@ -21657,6 +21692,9 @@ class DiffusionBackend:
                     guard_quadratic = _quadratic_attention(
                         guard_target, getattr(state, "attention_backend", None), pipe
                     )
+                    if guard_quadratic and edit_takes_extra_images(fam):
+                        # the measured price of a picture holds only where attention memory grows linearly
+                        guard_condition_pixels = len(ref_extra) * EDIT_EXTRA_IMAGE_AREA
                     guard_cfg, extra_mib = split_aware_request_extra(
                         state.pipe,
                         guard_cfg,
@@ -21769,6 +21807,29 @@ class DiffusionBackend:
                             conditioned_denoise_mib = guard_flux3_denoise,
                             logger = logger,
                         )
+
+                    pictures_refusal = None
+                    whole_mib = (
+                        _whole_denoiser_mib(state)
+                        if ref_extra and edit_takes_extra_images(fam)
+                        else 0
+                    )
+                    if whole_mib:
+                        probe = {k: v for k, v in _guard_kwargs().items() if k != "logger"}
+                        fits = image_activation_verdict(**probe)
+                        need_mib = int(fits.tiled_needed_mib or fits.needed_mib or 0)
+                        free_mib = probe["device_memory"].free_mib
+                        if free_mib is not None and whole_mib + need_mib > int(free_mib):
+                            # The measured price does not fit beside the denoiser: the guard below decides by the flat
+                            # one, which lets a second picture through and stops a third (measured at 12 GB).
+                            guard_condition_pixels = len(ref_extra) * EDIT_EXTRA_IMAGE_AREA
+                            if (
+                                fits.action != ACTIVATION_REFUSE
+                                and state.memory_mode != MEMORY_MODE_LOW_VRAM
+                            ):
+                                pictures_refusal = _pictures_beside_denoiser_message(
+                                    1 + len(ref_extra), whole_mib, need_mib, int(free_mib)
+                                )
 
                     if extra_mib > 0 and guard_reference_pixels > 0:
                         reference_need = load_covered_reference_need_mib(
@@ -21894,7 +21955,12 @@ class DiffusionBackend:
                     guard_kwargs = _release_graphs_for_guard(
                         state, guard_kwargs, _guard_kwargs, logger
                     )
-                    verdict = raise_on_image_activation_shortfall(**guard_kwargs)
+                    try:
+                        verdict = raise_on_image_activation_shortfall(**guard_kwargs)
+                    except ImageActivationShortfallError:
+                        if pictures_refusal is None:
+                            raise
+                        raise ImageActivationShortfallError(pictures_refusal) from None
                     if _hires_pass is not None and _hires_pass.preflight is not None:
                         _hires_pass.preflight(guard_kwargs)
                     _guard_layer_cards(
@@ -22529,6 +22595,11 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
+                            # state.pipe owns the hooks: a workflow pipe's own cleanup (a stop's too) moves nothing
+                            if pipe is not state.pipe or not isinstance(exc, StopRequested):
+                                offload_after_failed_render(
+                                    state.pipe, state.offload_policy, logger
+                                )
                             oom = is_oom_error(exc)
                             graphs_held = oom and cuda_graph.holds_any_graph(state.cuda_graphs)
                             if oom:
