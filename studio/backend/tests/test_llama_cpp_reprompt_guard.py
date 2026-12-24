@@ -427,6 +427,7 @@ CODES = "\n\n1. 39bee1\n2. 80cdf5\n3. f06b27\n4. b0c0c6\n5. 462fba\n6. b66b03"
         ("Now I have all six codes. Let me list them in order:" + CODES, False),
         ("I will now compile the final output as requested: one line per file." + CODES, False),
         ("I will now present the final list.\n\nThe six codes are:" + CODES, False),
+        ("I will now process the results and provide the six codes, one per line." + CODES, False),
         # Nothing given yet, or more work announced under it.
         ("Let me list them in order:", True),
         ("I will now present the final list.", True),

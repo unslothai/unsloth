@@ -273,7 +273,7 @@ _STANDING_PROMISE = re.compile(
 # "Let me list the six codes in order:" with the list under it is an answer, not work left to do.
 _ANNOUNCED_ANSWER = re.compile(
     r"(?i)\b(?:let me|i['’]ll|i\s+will|i['’]m\s+going\s+to|i\s+am\s+going\s+to)\s+"
-    r"(?:(?:now|then|just|simply|finally|also)\s+)*"
+    r"(?:(?:now|then|just|simply|finally|also)\s+)*(?:process\b[^.!?\n]*?\b(?:and|to)\s+)?"
     r"(?:compile|present|provide|report|give|state|say|summari[sz]e|recap|answer|write\s+(?:down|out|them)"
     # Listing files is what `ls` does.
     r"|list(?![^.:!?\n]*\b(?:files|director(?:y|ies)|folders?)\b))\b"
