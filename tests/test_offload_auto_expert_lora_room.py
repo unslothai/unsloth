@@ -179,17 +179,20 @@ def test_flat_bitsandbytes_stacks_count_like_dense_ones(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "change", ["attention only", "plan covered them", "switched off", "float32 asked", "no bf16"]
+    "change",
+    ["attention only", "plan covered them", "switched off", "float32 asked", "no bf16", "two GPUs"],
 )
 def test_who_keeps_todays_path(monkeypatch, change):
-    m = _model(
-        monkeypatch, free_gib = 20, note = change != "plan covered them", bf16 = change != "no bf16"
+    m = _model(  # so little memory that the new path refuses
+        monkeypatch, free_gib = 1, note = change != "plan covered them", bf16 = change != "no bf16"
     )
+    if change == "two GPUs":
+        monkeypatch.setattr(U, "_layer_devices", lambda layers: ["cuda:0", "cuda:1"])
     config = _config(target_parameters = None) if change == "attention only" else _config()
     if change == "switched off":
         monkeypatch.setenv("UNSLOTH_OFFLOAD_EXPERT_LORA_ROOM", "0")
     assert not _room(m, config, torch.float32 if change == "float32 asked" else None)
-    assert not m._unsloth_block_swap.extended
+    assert not m._unsloth_block_swap.extended and not hasattr(m, "_unsloth_expert_lora_room")
 
 
 def test_a_rank_that_cannot_fit_is_refused_with_the_one_that_does(monkeypatch):
@@ -201,6 +204,9 @@ def test_a_rank_that_cannot_fit_is_refused_with_the_one_that_does(monkeypatch):
     assert not m._unsloth_block_swap.extended and not any(
         "lora_" in n for n, _ in m.named_parameters()
     )
+    assert not hasattr(
+        m, "_unsloth_expert_lora_room"
+    )  # the trainer still checks what is trained instead
     rank = int(str(info.value).split("r = ")[1].split(" ")[0])
     assert 0 < rank < 16
     U.make_room_for_expert_lora(m, _config(r = rank))

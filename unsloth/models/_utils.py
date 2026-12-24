@@ -16358,6 +16358,12 @@ def _expert_lora_params(model, lora_config):
 LORA_CALL = contextvars.ContextVar("unsloth_lora_call", default = None)
 
 
+def expert_lora_room_enabled():
+    """bfloat16 GPUs only: with float32 adapters the load already found that no layer count fits."""
+    value = os.environ.get("UNSLOTH_OFFLOAD_EXPERT_LORA_ROOM", "1").strip().lower()
+    return value not in ("0", "false", "no", "off") and torch.cuda.is_bf16_supported()
+
+
 def _expert_lora_may_be_bf16(model):
     """Where the trainer switches crowding expert adapters to bfloat16 (loader._auto_lora_dtype), or the caller asked."""
     asked = (LORA_CALL.get() or {}).get("dtype")
@@ -16367,20 +16373,19 @@ def _expert_lora_may_be_bf16(model):
             return False
     from .loader import _auto_bf16_lora_state
 
-    return bool(_auto_bf16_lora_state(model)[0]) and torch.cuda.is_bf16_supported()
+    return bool(_auto_bf16_lora_state(model)[0])
 
 
 def make_room_for_expert_lora(model, lora_config):
     """offload_layers = "auto" planned without expert-stack adapters because none of its counts fit them in float32.
-    get_peft_model now knows the adapters: move the layers they need to host RAM before PEFT creates them. Counted in
-    bfloat16 where the trainer steps them so, which it then does whatever share of the card they take. Raises when no
-    count fits, naming the largest rank that does; adapters without the expert stacks keep the load's plan."""
+    get_peft_model now knows the adapters: move the layers they need to host RAM before PEFT creates them, counted in
+    bfloat16, which the trainer then steps them in. Raises when no count fits, naming a rank that should. Adapters off
+    the expert stacks, float32 adapters and several GPUs keep the load's plan."""
     if (
         not _load_plan_left_out_expert_lora(model)
-        or os.environ.get("UNSLOTH_OFFLOAD_EXPERT_LORA_ROOM", "1").strip().lower()
-        in ("0", "false", "no", "off")
         or getattr(model, "_unsloth_offload_layers_auto_ddp", False)
         or not torch.cuda.is_available()
+        or not expert_lora_room_enabled()
         or estimate_training_reserve_bytes is None
         or training_step_bytes is None
     ):
@@ -16389,14 +16394,16 @@ def make_room_for_expert_lora(model, lora_config):
 
     if is_distributed():
         return
-    experts = _expert_lora_params(model, lora_config)
-    if not experts:
-        return
-    bf16 = _expert_lora_may_be_bf16(model)
-    # Per adapter weight under adamw_8bit: the weight, its gradient, two 8-bit moments. bfloat16's 6 bytes also hold the
-    # float32 weights PEFT creates and the trainer's cast of them, neither with gradients yet.
-    per = 2 + 2 + 2 if bf16 else 4 + 4 + 2
     layers = find_decoder_layers(model)
+    devices = _layer_devices(layers)
+    if len(devices) != 1:
+        return
+    experts = _expert_lora_params(model, lora_config)
+    if not experts or not _expert_lora_may_be_bf16(model):
+        return
+    # Per adapter weight under adamw_8bit: the bfloat16 weight, its gradient, two 8-bit moments. These bytes also hold
+    # the float32 weights PEFT creates and the trainer's cast of them, neither with gradients yet.
+    per = 2 + 2 + 2
     dense = 0
     if lora_param_count is not None:
         with block_swap_shaped(model):
@@ -16409,15 +16416,17 @@ def make_room_for_expert_lora(model, lora_config):
     reserve, step = (
         bytes_for(f, experts) for f in (estimate_training_reserve_bytes, training_step_bytes)
     )
-    devices = _layer_devices(layers)
+
+    def planned():
+        call = LORA_CALL.get()
+        if call is not None:
+            call["planned_bf16"] = True
+        # Tokens of the step planned here, for the trainer's own check.
+        model._unsloth_expert_lora_room = seq_len
+
     free = _offload_free_bytes(model, devices)
-    call = LORA_CALL.get()
-    if bf16 and call is not None:
-        call["planned_bf16"] = True
-    model._unsloth_expert_lora_room = (
-        seq_len  # tokens of the step planned here, for the trainer's own check
-    )
-    if not free or min(free.values()) >= reserve:
+    if min(free.values()) >= reserve:
+        planned()
         return
     if _offload_embedding_for_room(model):
         free = _offload_free_bytes(model, devices)
@@ -16452,11 +16461,11 @@ def make_room_for_expert_lora(model, lora_config):
         from ._qat_lora_merged_experts import place_masters_for_offload
 
         place_masters_for_offload(model)
+    planned()
     print(
         f"Unsloth: offload_layers = 'auto' keeps {before + len(picks)} of {len(layers)} decoder layers in host RAM "
-        f"({before} before) to train LoRA rank {lora_config.r} on the expert stacks"
-        + (". Unsloth's trainer switches the adapters to bfloat16 to save memory." if bf16 else ".")
-        + " Without them (target_modules of the attention only) fewer layers leave the GPU, so steps are faster."
+        f"({before} before) to train LoRA rank {lora_config.r} on the expert stacks. Unsloth's trainer keeps the adapters "
+        "in bfloat16 to save memory. Without them (target_modules of the attention only) fewer layers leave the GPU, so steps are faster."
         + (
             f' If training runs out of memory, optim = "adamw_4bit_unsloth" needs about {lean / 2**30:.1f} GiB less '
             "than adamw_8bit."
