@@ -7178,11 +7178,10 @@ def disable_block_compile(model):
     """Run every wrapped block of `model` eager, as UNSLOTH_BLOCK_COMPILE=0 at load would. Returns how many."""
     count = 0
     for module in model.modules():
-        if getattr(type(module).forward, _MARK, False) and (
-            module.__dict__.get("_unsloth_block_mode") != _OFF
-        ):
+        if getattr(type(module).forward, _MARK, False):
+            count += module.__dict__.get("_unsloth_block_mode") != _OFF
             module.__dict__["_unsloth_block_mode"] = _OFF
-            count += 1
+            module.__dict__["_unsloth_block_disabled"] = True
     return count
 
 

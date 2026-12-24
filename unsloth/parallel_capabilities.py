@@ -1155,10 +1155,8 @@ _MOE_PP_BLOCK_COMPILE = {
         "[1f1b|gpipe]"
     ),
 }
-# Two stages with the defaults of FastLanguageModel: LoRA (experts included or attention only) or 4-bit QLoRA, router
-# aux loss on or off, checkpointing on ("unsloth" offloading too), against one process. Eager: with checkpointing, block
-# compile failed on two RTX 3090. Its trial run calls the router again (the aux loss counts it twice), and a 4-bit
-# recompute returned float32 where the forward saved bf16.
+# Two stages with checkpointing, eager only: block compile's trial run calls the router again (the aux loss counts it
+# twice), and a 4-bit recompute returned float32 where the forward saved bf16.
 _MOE_PP2 = "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_moe_trainer_matches_one_process"
 _MOE_PP2_CASES = {"lora": "lora_attention", "lora+experts": "lora_experts", "qlora": "qlora"}
 _MOE_PP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
@@ -2218,8 +2216,9 @@ def _compile_mode(model):
         if cls in seen:
             continue
         if getattr(cls.forward, "_unsloth_block_compiled", False):
-            if m.__dict__.get("_unsloth_block_mode") == 0:
-                continue  # this instance runs eager (_block_compile._OFF); another one may not
+            # Not _unsloth_block_mode: context parallel, ROCm and SSM layers set it too and still count as "block".
+            if m.__dict__.get("_unsloth_block_disabled"):
+                continue
             return "block"
         seen.add(cls)
     return "eager"

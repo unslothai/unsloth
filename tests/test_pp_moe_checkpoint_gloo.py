@@ -376,3 +376,27 @@ def test_block_compile_the_user_asked_for_keeps_the_refusal(monkeypatch):
     assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is False
     with pytest.raises(NotImplementedError, match = "compile='block'"):
         caps.check(caps.query_from(_Layout(), object, model, None))
+
+
+def test_layers_another_layout_keeps_eager_still_count_as_block_compiled():
+    from unsloth.models import _block_compile
+
+    caps, _ = _query()
+    model = _compiled_model("qwen3_moe")
+    for layer in model.layers:
+        layer.__dict__["_unsloth_block_mode"] = _block_compile._OFF
+    assert caps._compile_mode(model) == "block"
+    _block_compile.disable_block_compile(model)
+    assert caps._compile_mode(model) == "eager"
+
+
+def test_settling_the_defaults_leaves_every_other_layout_alone(monkeypatch):
+    caps, _ = _query()
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
+    for kw in ({}, {"dp": 2}, {"dp": 2, "fsdp2": True}, {"cp": 2, "cp_backend": "ulysses"}):
+        layout = type("Layout", (_Layout,), {"pp": 1, "schedule": None, **kw})()
+        model = _compiled_model("qwen3_moe")
+        assert caps.settle_pipeline_moe_defaults(layout, object, model, None) is False
+        assert caps._compile_mode(model) == "block"
+        assert not any("_unsloth_block_mode" in m.__dict__ for m in model.modules())
