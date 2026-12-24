@@ -262,23 +262,41 @@ def test_the_callers_own_optimizer_decides_the_cast(own, cast):
     assert not hasattr(model.weight, "_unsloth_auto_bf16_lora")
 
 
-def test_an_overridden_create_optimizer_keeps_float32():
-    pytest.importorskip("torch")
+@pytest.mark.parametrize(
+    "name",
+    [
+        "create_optimizer",
+        "get_optimizer_cls_and_kwargs",
+        "create_scheduler",
+        "create_optimizer_and_scheduler",
+    ],
+)
+@pytest.mark.parametrize("prebuilt", [False, True])
+def test_an_overridden_factory_keeps_float32(name, prebuilt):
+    torch = pytest.importorskip("torch")
+    from types import SimpleNamespace
+
     from transformers import Trainer
 
     from unsloth.models import ep_native
     from unsloth.optimizers.auto_fit import install_auto_fit_optimizer
     from unsloth.trainer import UnslothTrainer
 
-    class Own(Trainer):
-        def create_optimizer(self, *args, **kwargs):
-            return super().create_optimizer(*args, **kwargs)
-
-    for cls, own in ((Trainer, False), (UnslothTrainer, False), (Own, True)):
+    own = type("Own", (Trainer,), {name: lambda self, *args, **kwargs: None})
+    for cls, dtype in (
+        (Trainer, torch.bfloat16),
+        (UnslothTrainer, torch.bfloat16),
+        (own, torch.float32),
+    ):
         trainer = object.__new__(cls)
-        assert ep_native._callers_method(trainer, "create_optimizer") is own
-        assert not ep_native._callers_method(trainer, "get_optimizer_cls_and_kwargs")
+        trainer.model = torch.nn.Linear(2, 2)
+        trainer.model.weight._unsloth_auto_bf16_lora = True
+        trainer.args = SimpleNamespace(optim = "adamw_torch", optim_args = None)
+        trainer.optimizer = trainer.lr_scheduler = trainer.optimizer_cls_and_kwargs = None
+        if prebuilt:
+            trainer.optimizer = torch.optim.AdamW(trainer.model.parameters())
         install_auto_fit_optimizer(
             trainer
         )  # Unsloth's own wrapper does not hide or fake an override
-        assert ep_native._callers_method(trainer, "create_optimizer") is own
+        ep_native._cast_auto_bf16_adapters(trainer)
+        assert trainer.model.weight.dtype == dtype, (cls, name)

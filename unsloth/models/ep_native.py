@@ -2304,8 +2304,17 @@ def _ddp_reduces_any(model):
     return any(p.requires_grad and n not in ignored for n, p in model.named_parameters())
 
 
+# The rounding is installed by Trainer.create_scheduler, on the optimizer the others build.
+_OPTIMIZER_FACTORIES = (
+    "create_optimizer",
+    "get_optimizer_cls_and_kwargs",
+    "create_scheduler",
+    "create_optimizer_and_scheduler",
+)
+
+
 def _callers_method(trainer, name):
-    """True when the caller overrides trainer.<name>: the optimizer it builds is unknown before DDP wraps."""
+    """True when the caller overrides trainer.<name>: whether its optimizer rounds is unknown before DDP wraps."""
     method = getattr(trainer, name, None)
     if method is None:
         return False
@@ -2327,17 +2336,16 @@ def _cast_auto_bf16_adapters(trainer):
     args = getattr(trainer, "args", None)
     optim = str(getattr(getattr(args, "optim", None), "value", getattr(args, "optim", "")))
     rounds = optim in _BF16_ROUNDING_OPTIMS
-    # The caller's own optimizer wins over args.optim.
-    prebuilt = getattr(trainer, "optimizer", None)
+    prebuilt = getattr(trainer, "optimizer", None)  # wins over args.optim
     if prebuilt is not None:
         rounds = _kind(_innermost_optimizer(prebuilt)) is not None
-    elif getattr(trainer, "optimizer_cls_and_kwargs", None) is not None or any(
-        _callers_method(trainer, name)
-        for name in ("create_optimizer", "get_optimizer_cls_and_kwargs")
+    if (
+        getattr(trainer, "optimizer_cls_and_kwargs", None) is not None
+        or getattr(trainer, "lr_scheduler", None) is not None
+        or _turned_off_in_optim_args(args)
+        or any(_callers_method(trainer, name) for name in _OPTIMIZER_FACTORIES)
     ):
         rounds = False
-    if getattr(trainer, "lr_scheduler", None) is not None or _turned_off_in_optim_args(args):
-        rounds = False  # the rounding is installed only when the Trainer builds the scheduler
     for p in trainer.model.parameters():
         if p.__dict__.pop("_unsloth_auto_bf16_lora", False) and rounds and p.dtype == torch.float32:
             p.data = p.data.to(torch.bfloat16)
