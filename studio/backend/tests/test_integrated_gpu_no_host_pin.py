@@ -835,6 +835,8 @@ def test_only_deviceless_sites_ask_the_predicate_without_a_device():
         ("core/inference/diffusion_memory.py", "_offload_cost_measurements"),
         # asked while planning, before the load has picked its device object
         ("core/inference/diffusion_memory.py", "torchao_stream_staged"),
+        # runs on the loading thread, which _device_target already pinned to the load's card
+        ("core/inference/video.py", "_video_offload_vram_floor_mib"),
         # device == "cuda" (the current device) is checked first
         ("core/training/diffusion_dit_trainer.py", "_build_latent_cache"),
         ("core/training/diffusion_dit_trainer.py", "_load_warm_conditioning"),

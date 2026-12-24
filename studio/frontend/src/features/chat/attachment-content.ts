@@ -2077,7 +2077,168 @@ function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unk
   return { upright: joinDashes(upright), flat: joinDashes(flat) };
 }
 
-type PdfTextItem = { str: string; x: number; y: number; width: number; height: number; dir: string; hasEOL: boolean; forward: boolean };
+type PdfTextItem = { str: string; font: string; x: number; y: number; width: number; height: number; dir: string; hasEOL: boolean; forward: boolean };
+
+// The letters and vowel marks of right-to-left scripts.
+const RTL_TEXT = /(?=[\p{L}\p{M}])[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/gu;
+const LETTER = /\p{L}/gu;
+// The characters that right-to-left text leaves in place beside digits: bidi classes ES, CS and ET.
+const NUMBER = /[-+\u2212±∓#\p{Sc}]?\p{N}+(?:[-+\u2212⁺⁻₊₋±.,:/\u2044°′″\u00a0\u066b\u066c]+\p{N}+)*[%٪‰‱°′″‴\p{Sc}]*/u;
+const WHOLE_NUMBER = new RegExp(`^${NUMBER.source}$`, "u");
+const NUMBER_OR_CHAR = new RegExp(`${NUMBER.source}|[^]`, "gu");
+const MIRRORED = "()[]{}<>«»‹›≤≥≦≧⩽⩾≪≫";
+
+type PdfPiece = PdfTextItem & { kind: "rtl" | "ltr" | "number" | "mark" | "other" };
+
+function pdfPiece(item: PdfTextItem): PdfPiece {
+  const has = (pattern: RegExp) => item.str.search(pattern) >= 0;
+  const kind = has(/^\s*[\p{M}\0]+\s*$/u) ? "mark" : has(RTL_TEXT) ? "rtl" : has(LETTER) ? "ltr" : has(NUMBER) ? "number" : "other";
+  return { ...item, kind, hasEOL: false };
+}
+
+/** Whether `next` is drawn after `piece`, on its line and to its right, within `reach` times the type's height. */
+function drawnAfter(piece: PdfPiece, next: PdfPiece, reach: number): boolean {
+  const em = Math.max(piece.height, next.height);
+  const gap = next.x - piece.x - piece.width;
+  const rise = Math.abs(next.y - piece.y);
+  if (!next.forward || gap > em * reach) return false;
+  // A vowel mark has no width: it hangs over its letter, which is drawn after it.
+  return piece.width && next.width ? next.x > piece.x && rise < em * 0.7 : gap > -em && rise < em;
+}
+
+/** Pieces that stand from left to right, in the order a right-to-left line is read. A left-to-right phrase and a
+ *  number in it keep their own order. `turn`: a bracket is listed as it looks, which faces the other way. */
+function rightToLeft(pieces: PdfPiece[], turn: boolean): PdfPiece[] {
+  const is = (index: number, ...kinds: PdfPiece["kind"][]) => index < pieces.length && kinds.includes(pieces[index]!.kind);
+  const words: PdfPiece[][] = [];
+  // Where the next right-to-left piece stands, and whether a left-to-right word comes before it.
+  let stop = 0;
+  let phrase = false;
+  // In the font of its digits, a sign in a piece of its own is one that right-to-left order has moved.
+  const isSign = (sign: number, digits: number, signs: RegExp) =>
+    Math.max(sign, digits) < stop &&
+    signs.test(pieces[sign]!.str) &&
+    WHOLE_NUMBER.test(pieces[digits]!.str) &&
+    pieces[sign]!.font !== pieces[digits]!.font;
+  for (let start = 0, end = 0; start < pieces.length; start = end) {
+    if (start >= stop) {
+      phrase = false;
+      for (stop = start; is(stop, "ltr", "number", "other"); stop++) phrase ||= is(stop, "ltr");
+    }
+    const piece = pieces[start]!;
+    end = start + 1;
+    if (phrase && !is(start, "other")) for (end = stop; is(end - 1, "other"); ) end--;
+    else {
+      const first = isSign(start, end, /^[\u2212±∓#\p{Sc}]$/u) ? end : start;
+      if (is(first, "number")) {
+        // One number can be drawn in several pieces.
+        for (let next = (end = first + 1); next < stop; end = ++next) {
+          if (/^[.,:/\u2044\u066b\u066c]$/.test(pieces[next]!.str) || isSign(next, next - 1, /^[\u2212⁺⁻₊₋°′″]$/)) next++;
+          if (!is(next, "number")) break;
+        }
+        if (isSign(end, end - 1, /^[%٪‰‱°′″‴\p{Sc}]$/u)) end++;
+      }
+    }
+    if (end === start + 1 && (is(start, "other") || (is(start, "number") && piece.dir === "ltr"))) {
+      const parts = piece.str.match(NUMBER_OR_CHAR) ?? [];
+      const str = parts.map((part) => (turn && MIRRORED[MIRRORED.indexOf(part) ^ 1]) || part).reverse().join("");
+      words.push([{ ...piece, str }]);
+    } else words.push(pieces.slice(start, end));
+  }
+  return words.reverse().flat();
+}
+
+/** Chrome, InDesign and others draw a right-to-left line from left to right, piece by piece. pdf.js turns the
+ *  letters inside each piece around but lists the pieces as they are drawn. */
+function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
+  const all = page.map(({ str }) => str).join("");
+  const letters = all.match(RTL_TEXT)?.length ?? 0;
+  if (!letters) return page;
+  const rtlPage = letters * 2 > (all.match(LETTER)?.length ?? 0);
+  // Justified words can stand as far apart as the columns of a table, which a line without right-to-left words gives away.
+  // Words further apart than that are no row: a page number and a date in two corners.
+  const lines: PdfPiece[][] = [[]];
+  for (const item of page) {
+    if (item.str.trim()) lines.at(-1)!.push(pdfPiece(item));
+    if (item.hasEOL) lines.push([]);
+  }
+  const isColumn = (word: PdfPiece, next?: PdfPiece) => next && !drawnAfter(word, next, 0.75) && drawnAfter(word, next, 12);
+  const table = lines.some((line) => line.every(({ kind }) => kind !== "rtl") && line.some((word, i) => isColumn(word, line[i + 1])));
+  const reach = rtlPage && !table ? 4 : 0.75;
+  // Runs drawn from left to right, each from its first word to its last, and between them the gaps and line ends.
+  const runs: PdfPiece[][] = [];
+  // Cells of a left-to-right row: a number at the right end of one is the next cell, not the start of its text.
+  const cells = new Set<PdfPiece[]>();
+  let last: PdfPiece | undefined;
+  let before: PdfPiece | undefined;
+  let gap: PdfPiece[] = [];
+  for (const item of page) {
+    const piece = pdfPiece(item);
+    if (item.str.trim()) {
+      if (!rtlPage && last) {
+        // Right-to-left text has the space before its comma as drawn, so this comma parts two items of a list.
+        if (last.kind === "other" && /[,;]\s+$/.test([last, ...gap].map(({ str }) => str).join(""))) last.kind = "ltr";
+        // Words drawn from right to left: the last one is not beside what stands past the one before it.
+        if (before && last.x + last.width < before.x + last.height * 0.1 && before.x < piece.x) last = undefined;
+      }
+      const run = last && drawnAfter(last, piece, reach) ? runs.at(-1)! : [];
+      if (!run.length) {
+        before = last;
+        if (!rtlPage && last?.kind === "ltr") cells.add(run);
+      }
+      const mark = run.at(-1);
+      if (!run.length) runs.push(gap, run);
+      else if (mark?.kind !== "mark" || piece.kind === "mark") run.push(...gap);
+      // A gap between a mark and its letter is a space only if the mark is listed with one. It comes before both.
+      else if (mark.str !== mark.str.trim()) run.splice(-1, 1, ...gap, { ...mark, str: mark.str.trim() });
+      run.push(piece);
+      gap = [];
+      if (piece.kind !== "mark" || !last || last.kind === "mark") last = piece;
+    } else gap.push(piece);
+    if (item.hasEOL) {
+      gap.push({ ...piece, str: "", hasEOL: true });
+      last = before = undefined;
+    }
+  }
+  runs.push(gap);
+  const edges = runs.flatMap((run) => (run[0]?.str.trim() ? [[run[0].x, run.at(-1)!.x + run.at(-1)!.width] as const] : []));
+  const left = Math.min(...edges.map(([start]) => start));
+  const right = Math.max(...edges.map(([, end]) => end));
+  // A left-to-right line on a right-to-left page has mostly left-to-right letters and starts where others start.
+  const isLtrLine = (run: PdfPiece[]) => {
+    const line = run.map(({ str }) => str).join("");
+    if ((line.match(RTL_TEXT)?.length ?? 0) * 2 >= (line.match(LETTER)?.length ?? 0)) return false;
+    const start = run[0]!.x;
+    const end = run.at(-1)!.x + run.at(-1)!.width;
+    const starts = edges.filter(([x]) => Math.abs(x - start) < 1).length;
+    const ends = edges.filter(([, x]) => Math.abs(x - end) < 1).length;
+    return starts === ends ? start - left + run[0]!.height < right - end : starts > ends;
+  };
+  const read = (turn: boolean) =>
+    runs.flatMap((run) => {
+      const whole = (!cells.has(run) && run.every((piece) => piece.kind !== "ltr")) || (rtlPage && !isLtrLine(run));
+      const pieces: PdfPiece[] = [];
+      for (let start = 0, end = 0; start < run.length; start = end) {
+        end = whole ? run.length : start + 1;
+        for (let i = end; run[start]!.kind === "rtl" && i < run.length && run[i]!.kind !== "ltr"; i++) {
+          if (run[i]!.kind === "rtl") end = i + 1;
+        }
+        const part = run.slice(start, end);
+        const words = part.filter(({ str, kind }) => str.trim() && kind !== "mark");
+        const turned = words.length > 1 && words.some(({ kind }) => kind === "rtl");
+        pieces.push(...(turned ? rightToLeft(part, turn) : part));
+      }
+      return pieces;
+    });
+  // Some files list a bracket as it looks on the page, others as it was typed. It faces the words it holds.
+  const facing = (pieces: PdfPiece[]) =>
+    pieces
+      .map(({ str, hasEOL }) => str + (hasEOL ? "\n" : ""))
+      .join("")
+      .match(/(?<![\p{L}\p{N}])[([{<«‹]\S|\S[)\]}>»›](?![\p{L}\p{N}])/gu)?.length ?? 0;
+  const [plain, turned] = [read(false), read(true)];
+  return facing(plain) > facing(turned) ? plain : turned;
+}
 
 /** A printed line as a row of a ruled table: each piece of its text in the cell whose four rules enclose it.
  *  Null unless every piece sits in such a cell and the cells share one rule above and one below. */
@@ -2227,11 +2388,11 @@ export async function extractPdfAttachmentText(
     const items = await Promise.all(Array.from({ length: pdf.numPages }, async (_, index) => {
       const page = await pdf.getPage(index + 1);
       const content = await page.getTextContent();
-      return content.items.flatMap((item): PdfTextItem[] => {
+      return pdfReadingOrder(content.items.flatMap((item): PdfTextItem[] => {
         if (!("str" in item)) return [];
-        const { str, width, height, dir, hasEOL, transform } = item;
-        return [{ str, width, height, dir, hasEOL, x: transform[4]!, y: transform[5]!, forward: transform[0]! > 0 }];
-      });
+        const { str, fontName: font, width, height, dir, hasEOL, transform } = item;
+        return [{ str, font, width, height, dir, hasEOL, x: transform[4]!, y: transform[5]!, forward: transform[0]! > 0 }];
+      }));
     }));
     const text = items.map((page) =>
       page.map(({ str, hasEOL }) => str + (hasEOL ? "\n" : "")).join(""),
@@ -2381,9 +2542,9 @@ export async function extractOfficeAttachmentText(
   const parts: string[] = [];
   if (label === "PPTX") {
     const deck = readPptx(bytes, { images: false, notes: true, keepHidden: true });
-    for (const [index, slide] of deck.slides.entries()) {
+    for (const slide of deck.slides) {
       if (budget.cut) break;
-      const lines = [budget.take(`Slide ${index + 1}`)];
+      const lines = [budget.take(`Slide ${slide.number}`)];
       for (const box of slide.boxes) {
         for (const p of box.paragraphs ?? []) lines.push(budget.take(p.text));
         if (box.caption) lines.push(budget.take(box.caption));

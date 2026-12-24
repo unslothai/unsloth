@@ -4,22 +4,32 @@
 import { isTauri } from "@/lib/api-base";
 import { useSyncExternalStore } from "react";
 
-// Always true on the web; read by the root, which sits above the wrapper that knows.
-let ready = !isTauri;
-const listeners = new Set<() => void>();
-
-export function setDesktopShellReady(value: boolean): void {
-  if (ready === value) return;
-  ready = value;
-  listeners.forEach((listener) => listener());
-}
-
-export function useDesktopShellReady(): boolean {
-  return useSyncExternalStore(
-    (listener) => {
+function createFlag(value: boolean) {
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set: (next: boolean) => {
+      if (value === next) return;
+      value = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    () => ready,
-  );
+  };
+}
+
+const shellReady = createFlag(!isTauri);
+const updatePopupOpen = createFlag(false);
+
+export const setDesktopShellReady = shellReady.set;
+export const setUpdatePopupOpen = updatePopupOpen.set;
+
+export function useDesktopShellReady(): boolean {
+  return useSyncExternalStore(shellReady.subscribe, shellReady.get);
+}
+
+export function useUpdatePopupOpen(): boolean {
+  return useSyncExternalStore(updatePopupOpen.subscribe, updatePopupOpen.get);
 }

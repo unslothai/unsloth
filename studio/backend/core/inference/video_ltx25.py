@@ -2291,6 +2291,14 @@ def _worker_start_mib(config: dict) -> int:
     return _WORKER_START_MIB + int(gb * 1e9 / (1 << 20))
 
 
+def encoder_host_copy_mib(config: Optional[dict]) -> int:
+    """RAM the worker takes by the end of its first encode: its start-up plus its own copy of the mapped weights."""
+    config = config or {}
+    scale = 1.0 if str(config.get("dtype") or "bfloat16") in ("bfloat16", "float16") else 2.0
+    gb = LTX25_TE_INT8_GB if config.get("te_quant") else LTX25_TE_BF16_GB * scale
+    return max(_worker_start_mib(config), _WORKER_START_MIB + int(gb * 1e9 / (1 << 20)))
+
+
 def wait_encoder_while_pinning(
     client: Any,
     pipe: Any,

@@ -62,10 +62,8 @@ except Exception:
 def _unwrap(config):
     """The config behind a forwarding proxy (zoo's Gemma 4 _Gemma4KVSharedSafeProxy keeps it in `_real`)."""
     for _ in range(4):
-        try:
-            real = object.__getattribute__(config, "_real")
-        except Exception:
-            return config
+        # Not object.__getattribute__: torch.compile cannot trace it on the proxy, and the masks are built in a compiled call.
+        real = getattr(config, "_real", None)
         if real is None or real is config:
             return config
         config = real

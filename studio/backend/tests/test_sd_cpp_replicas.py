@@ -626,6 +626,26 @@ def test_a_primary_restart_takes_the_replicas_down(monkeypatch, tmp_path):
     rig.wait(lambda: rig.servers[1].stopped and b._stopping_servers == 0)
 
 
+def test_a_restart_after_stop_keeps_the_second_card_and_its_picture(monkeypatch, tmp_path):
+    b, rig = _auto_load(monkeypatch, tmp_path)
+    first, second = _two_renders(b, rig)
+    primary, pool = rig.servers[0], b._replicas
+    # What SdCppServer does when a Stop outlasts the grace period.
+    primary.ended_for_job = True
+    primary.alive = False
+    assert b._cancel_own_generate()
+    first.join(5)
+    assert first.error is not None and b.status()["loaded"] is True
+    third = _start(b, "c")
+    rig.wait(lambda: len(rig.entered) == 3)
+    assert len(rig.servers) == 3 and rig.entered[2][0] is rig.servers[2] is b._state.server
+    assert second.is_alive() and not rig.servers[1].stopped
+    rig.gate.release(2)
+    second.join(5), third.join(5)
+    assert second.error is None and third.error is None
+    assert b._replicas is pool and b.status()["replicas"]["servers"] == 2
+
+
 def test_replicas_priced_together_never_share_one_reading_of_the_host(monkeypatch, tmp_path):
     # Three cards, room for one more server process: the second replica is refused, not priced against the same RAM.
     rig = _Rig()

@@ -220,7 +220,7 @@ function HeadingRow({
         aria-label={t("settings.chat.menu.removeHeading")}
         title={t("settings.chat.menu.removeHeading")}
         onClick={() => removeHeading(id)}
-        className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/heading:opacity-100 group-focus-within/heading:opacity-100"
+        className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/heading:opacity-100 pointer-coarse:opacity-100 group-focus-within/heading:opacity-100"
       >
         <HugeiconsIcon
           icon={Cancel01Icon}
