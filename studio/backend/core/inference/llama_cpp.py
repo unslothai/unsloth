@@ -4005,32 +4005,37 @@ _GGUF_MARKUP_FIRST_BYTES = frozenset(b"<[")
 
 @contextlib.contextmanager
 def _hf_offline_if_unreachable():
-    """Refcounted so one guard exit cannot re-enable the Hub mid-request. Forces offline only when unreachable; no-op if the user set the env var."""
     try:
-        from utils.utils import force_hf_offline, force_hf_offline_state, hf_env_offline
+        from utils.utils import (
+            force_hf_offline,
+            force_hf_offline_state,
+            hf_user_offline,
+            hub_offline_scope,
+            hub_scope,
+        )
     except Exception:
         yield False
         return
 
-    ours, hf_hub_env_present = force_hf_offline_state()
-    # Membership keeps HF_HUB_OFFLINE=0 as a stay-online override. Read it under the refcount so a concurrent guard cannot look user-owned.
-    if hf_hub_env_present and not ours:
+    if hub_offline_scope():
+        yield True
+        return
+    # Presence, not value: HF_HUB_OFFLINE=0 is a stay-online override.
+    forced, set_by_user = force_hf_offline_state()
+    if set_by_user:
         yield False
         return
     # The hub ignores TRANSFORMERS_OFFLINE, so honour it here without probing.
-    if not ours and hf_env_offline():
-        with force_hf_offline():
+    user_offline = hf_user_offline()
+    if user_offline or _hf_unreachable():
+        if not user_offline and not forced:
+            logger.warning("Hugging Face endpoint unreachable; using local HF cache for this load.")
+        # Forced for the whole process too: threads that do not copy this context must not retry.
+        with force_hf_offline(), hub_scope(True):
             yield True
         return
-    # Already forced by an in-flight guard: reuse that verdict and hold a reference.
-    if not ours and not _hf_unreachable():
+    with hub_scope(False):
         yield False
-        return
-
-    if not ours:
-        logger.warning("Hugging Face endpoint unreachable; using local HF cache for this load.")
-    with force_hf_offline():
-        yield True
 
 
 def _hf_offline_if_unreachable_for(model_name):
