@@ -317,7 +317,6 @@ export function RlChartsGrid({
       {cards.map((spec, i) => (
         <div
           key={spec.id}
-          // An odd last card spans the row rather than leaving half of it empty.
           className={cn(
             "min-w-0",
             cards.length % 2 === 1 && i === cards.length - 1 && "lg:col-span-2",

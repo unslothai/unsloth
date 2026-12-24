@@ -174,9 +174,7 @@ export interface TrainingRuntimeState {
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
-  /** rl_method runs. */
   rlHistory: RlMetricPoint[];
-  /** `objective` runs. */
   trlMetricHistory: TrlMetricPoint[];
   resetGeneration: number;
   stopRequested: boolean;

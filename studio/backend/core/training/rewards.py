@@ -115,7 +115,6 @@ class _NoAliasLoader(yaml.SafeLoader):
 
 def _number(value: Any, field: str) -> float:
     try:
-        # An integer past the float range raises instead of reading as infinite.
         numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
         finite = numeric and math.isfinite(value)
     except OverflowError:
@@ -130,7 +129,6 @@ def _validate_extract(extract: Any) -> Optional[dict]:
         return None
     if not isinstance(extract, dict):
         raise RewardError("extract must be a mapping.")
-    # Two steps (or a misspelled one) would score a different text than the rule says.
     if len(extract) != 1 or not ("between" in extract or "regex" in extract):
         raise RewardError("extract takes exactly one of 'between' or 'regex'.")
     if "between" in extract:
@@ -670,7 +668,6 @@ def make_reward_func(spec: dict) -> Callable[..., list[float]]:
     return reward
 
 
-# Try it's sample when there is no dataset row yet.
 _SAMPLE_ROW = {"prompt": "What is 48 + 24?", "answer": "72"}
 
 

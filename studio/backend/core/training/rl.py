@@ -325,7 +325,6 @@ def format_rl_dataset(
     if not columns:
         raise ValueError(f"{objective.upper()} training needs a dataset with known columns.")
     roles = resolve_role_columns(columns, objective, mapping)
-    # Rewards read their compare_to column by name, so keep it even when it also fills a role.
     extra = [c for c in keep_columns if c in columns and c not in _RL_OUTPUT_COLUMNS[objective]]
     used = set(roles.values())
     extra += [c for c in _TRL_ROW_COLUMNS if c in columns and c not in used and c not in extra]
@@ -394,7 +393,6 @@ def format_rl_dataset(
                 shared += 1
             if shared == min(len(chosen), len(rejected)):
                 shared -= 1
-            # Branches repeating the mapped prompt are full conversations, even if assistant-first.
             repeats_prompt = 0 < len(mapped) <= shared and _drop_none_values(
                 chosen[: len(mapped)]
             ) == _drop_none_values(mapped)
@@ -568,7 +566,6 @@ def render_grpo_prompts(
         )
         messages = _without_padded_arguments(_without_nulls(prompt), row_tools)
         tool_kwargs = {"tools": row_tools} if row_tools else {}
-        # The row's own kwargs win over the run's thinking switch, as for preference rows.
         template_kwargs = {**kwargs, **_row_template_kwargs(row)}
         variants = _template_variants(tokenizer, [messages], **tool_kwargs, **template_kwargs)
         out = {
@@ -1100,7 +1097,6 @@ def build_rl_trainer(
         if (
             device_batch * world * accumulation
         ) % num_generations and device_batch < num_generations:
-            # As Unsloth's GRPOConfig does: a step trains whole prompt groups, as the notebooks do.
             device_batch = grpo_base["per_device_train_batch_size"] = num_generations
             if on_warning is not None:
                 on_warning(

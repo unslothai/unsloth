@@ -206,7 +206,6 @@ export function applyOutlierCap(values: number[], mode: OutlierMode): number[] {
   return values.map((value) => Math.min(value, cap));
 }
 
-/** Training Loss's EMA over one series; rows without the key stay undefined. */
 export function smoothSeries(
   rows: Record<string, number>[],
   key: string,
@@ -250,7 +249,6 @@ export function ema(
   });
 }
 
-/** A tooltip row for a chart series: the rounded value and the series label from the chart config. */
 export function seriesTooltipRow(
   value: unknown,
   name: unknown,

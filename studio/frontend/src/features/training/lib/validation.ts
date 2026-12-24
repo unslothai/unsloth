@@ -176,7 +176,6 @@ function validateDatasetSelection(
       };
     }
   } else if (config.datasetSource === "s3") {
-    // The backend can't read RL column roles from S3 data yet.
     if (trainsRl(config)) {
       return { ok: false, errorKey: "rl.dataset.s3Unsupported" };
     }
@@ -327,7 +326,6 @@ export function validateTrainingConfig(
     if (config.grpoRewards.length > MAX_GRPO_REWARDS) {
       return { ok: false, errorKey: "rl.rewards.tooMany" };
     }
-    // Matches the backend's max_length on rl_system_prompt.
     if (config.grpoSystemPrompt.length > RL_SYSTEM_PROMPT_MAX_CHARS) {
       return { ok: false, errorKey: "rl.prompt.systemPromptTooLong" };
     }
