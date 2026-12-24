@@ -320,7 +320,6 @@ from .diffusion_memory import (
     stop_background_pins,
     refine_balanced_plan_for_components,
     OVERSIZED_GENERATE_SETTING_LABEL,
-    _module_storage_bytes,
     refine_memory_plan_for_components,
     stream_two_tower_plan,
     refine_plan_from_loaded_weights,
@@ -4122,7 +4121,16 @@ def _whole_denoiser_mib(state: Any) -> int:
     if getattr(state, "offload_policy", OFFLOAD_NONE) != OFFLOAD_MODEL:
         return 0
     try:
-        return _module_storage_bytes(state.pipe.transformer, set()) >> 20
+        from itertools import chain
+
+        from .diffusion_prequant import tensor_payload_bytes
+
+        denoiser = state.pipe.transformer
+        # not _module_storage_bytes: it counts torchao INT8 weights at their logical bf16 size, twice what they hold
+        return (
+            sum(tensor_payload_bytes(t) for t in chain(denoiser.parameters(), denoiser.buffers()))
+            >> 20
+        )
     except Exception:  # noqa: BLE001 - unknown size: the guard prices the request as for any other placement
         return 0
 
@@ -21633,6 +21641,9 @@ class DiffusionBackend:
                     guard_quadratic = _quadratic_attention(
                         guard_target, getattr(state, "attention_backend", None), pipe
                     )
+                    if guard_quadratic and edit_takes_extra_images(fam):
+                        # the measured price of a picture holds only where attention memory grows linearly
+                        guard_condition_pixels = len(ref_extra) * EDIT_EXTRA_IMAGE_AREA
                     guard_cfg, extra_mib = split_aware_request_extra(
                         state.pipe,
                         guard_cfg,
@@ -21746,26 +21757,27 @@ class DiffusionBackend:
                             logger = logger,
                         )
 
+                    pictures_refusal = None
                     whole_mib = (
                         _whole_denoiser_mib(state)
                         if ref_extra and edit_takes_extra_images(fam)
                         else 0
                     )
                     if whole_mib:
-                        guard_kwargs = {k: v for k, v in _guard_kwargs().items() if k != "logger"}
-                        fits = image_activation_verdict(**guard_kwargs)
+                        probe = {k: v for k, v in _guard_kwargs().items() if k != "logger"}
+                        fits = image_activation_verdict(**probe)
                         need_mib = int(fits.tiled_needed_mib or fits.needed_mib or 0)
-                        free_mib = guard_kwargs["device_memory"].free_mib
+                        free_mib = probe["device_memory"].free_mib
                         if free_mib is not None and whole_mib + need_mib > int(free_mib):
-                            # The measured price does not fit beside the denoiser: decide by the flat one, which lets
-                            # a second picture through and stops a third (measured at 12 GB: two fit, three do not).
+                            # The measured price does not fit beside the denoiser: the guard below decides by the flat
+                            # one, which lets a second picture through and stops a third (measured at 12 GB).
                             guard_condition_pixels = len(ref_extra) * EDIT_EXTRA_IMAGE_AREA
-                            guard_kwargs["condition_pixels"] = guard_condition_pixels
-                            if image_activation_verdict(**guard_kwargs).action == ACTIVATION_REFUSE:
-                                raise ImageActivationShortfallError(
-                                    _pictures_beside_denoiser_message(
-                                        1 + len(ref_extra), whole_mib, need_mib, int(free_mib)
-                                    )
+                            if (
+                                fits.action != ACTIVATION_REFUSE
+                                and state.memory_mode != MEMORY_MODE_LOW_VRAM
+                            ):
+                                pictures_refusal = _pictures_beside_denoiser_message(
+                                    1 + len(ref_extra), whole_mib, need_mib, int(free_mib)
                                 )
 
                     if extra_mib > 0 and guard_reference_pixels > 0:
@@ -21892,7 +21904,12 @@ class DiffusionBackend:
                     guard_kwargs = _release_graphs_for_guard(
                         state, guard_kwargs, _guard_kwargs, logger
                     )
-                    verdict = raise_on_image_activation_shortfall(**guard_kwargs)
+                    try:
+                        verdict = raise_on_image_activation_shortfall(**guard_kwargs)
+                    except ImageActivationShortfallError:
+                        if pictures_refusal is None:
+                            raise
+                        raise ImageActivationShortfallError(pictures_refusal) from None
                     if _hires_pass is not None and _hires_pass.preflight is not None:
                         _hires_pass.preflight(guard_kwargs)
                     _guard_layer_cards(

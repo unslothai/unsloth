@@ -103,15 +103,47 @@ def test_a_single_picture_edit_is_priced_as_before():
 DENOISER = 8_348  # MiB of the Q4_K_M denoiser as loaded
 
 
+class _Tensor:
+    def __init__(self, mib):
+        self.mib = mib
+
+    def numel(self):
+        return self.mib << 20
+
+    def element_size(self):
+        return 1
+
+
+class _Int8(_Tensor):
+    """A torchao INT8 weight: its logical size is that of bf16, twice what it holds."""
+
+    def __init__(self, mib):
+        super().__init__(2 * mib)
+        self.data = _Tensor(mib)
+
+    def __tensor_flatten__(self):
+        return ["data"], None
+
+
+class _Denoiser:
+    def __init__(self, weight):
+        self.weight = weight
+
+    def parameters(self):
+        return iter([self.weight])
+
+    def buffers(self):
+        return iter(())
+
+
 @pytest.fixture
-def whole_on_card(on_card, monkeypatch):
+def whole_on_card(on_card):
     """The placement a 12 GB card gets: the denoiser comes to the card as a whole, still in RAM when the check runs."""
 
     def place(total, policy = "model"):
         backend = on_card(total)
         object.__setattr__(backend._state, "offload_policy", policy)
-        backend._state.pipe.transformer = object()
-        monkeypatch.setattr(diff, "_module_storage_bytes", lambda module, seen: DENOISER << 20)
+        backend._state.pipe.transformer = _Denoiser(_Tensor(DENOISER))
         return backend
 
     return place
@@ -143,3 +175,46 @@ def test_a_card_with_room_beside_the_denoiser_takes_three(whole_on_card):
 @pytest.mark.parametrize("policy", ["group", "streaming"])
 def test_a_streamed_denoiser_needs_no_such_room(whole_on_card, policy):
     assert len(_edit(whole_on_card(CARDS["12 GB"], policy), 3)["images"]) == 1
+
+
+def test_room_that_frees_up_before_the_check_still_counts(whole_on_card, monkeypatch):
+    # Idle CUDA graphs are released right before the check: a request that then fits must not be refused earlier.
+    backend = whole_on_card(CARDS["12 GB"])
+
+    def release(state, guard_kwargs, rebuild, logger):
+        return {
+            **guard_kwargs,
+            "device_memory": DeviceMemory("cuda", "cuda", "discrete_vram", 30_000, 32_000),
+        }
+
+    monkeypatch.setattr(diff, "_release_graphs_for_guard", release)
+    assert len(_edit(backend, 3)["images"]) == 1
+
+
+@pytest.mark.parametrize("total, runs", [(CARDS["12 GB"], False), (CARDS["16 GB"], True)])
+def test_an_int8_denoiser_counts_with_what_it_holds(whole_on_card, total, runs):
+    backend = whole_on_card(total)
+    backend._state.pipe.transformer = _Denoiser(_Int8(DENOISER))
+    assert diff._whole_denoiser_mib(backend._state) == DENOISER
+    if runs:
+        assert len(_edit(backend, 3)["images"]) == 1
+    else:
+        with pytest.raises(dm.ImageActivationShortfallError, match = r"\(8\.2 GB\)"):
+            _edit(backend, 3)
+
+
+def test_low_vram_is_not_offered_where_it_would_not_help(whole_on_card):
+    backend = whole_on_card(CARDS["12 GB"])
+    big = _png((3072, 3072))
+    with pytest.raises(dm.ImageActivationShortfallError, match = "with its input images"):
+        backend.generate(prompt = "x", steps = 4, seed = 1, init_image = big, reference_images = [big, big])
+    object.__setattr__(backend._state, "memory_mode", "low_vram")
+    with pytest.raises(dm.ImageActivationShortfallError, match = "with its input images"):
+        _edit(backend, 3)
+
+
+def test_math_attention_keeps_the_flat_price(on_card, monkeypatch):
+    # Its score matrix grows with the square of the tokens, so the measured price does not hold there.
+    monkeypatch.setattr(diff, "_quadratic_attention", lambda *args: True)
+    with pytest.raises(dm.ImageActivationShortfallError, match = "with its input images"):
+        _edit(on_card(CARDS["16 GB"]), 3)
