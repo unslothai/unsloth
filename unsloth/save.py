@@ -4137,7 +4137,11 @@ def create_ollama_modelfile(tokenizer, base_model_name, model_location):
     ollama_modelfile = getattr(tokenizer, "_ollama_modelfile", None)
     if not ollama_modelfile or ollama_modelfile in OLLAMA_TEMPLATES.values():
         ollama_template_name = MODEL_TO_OLLAMA_TEMPLATE_MAPPER.get(base_model_name)
-        ollama_modelfile = OLLAMA_TEMPLATES.get(ollama_template_name) or ollama_modelfile
+        mapped = OLLAMA_TEMPLATES.get(ollama_template_name)
+        if isinstance(getattr(tokenizer, "chat_template", None), str):
+            from .chat_templates import _choose_ollama_modelfile
+            mapped = _choose_ollama_modelfile(tokenizer, mapped)
+        ollama_modelfile = mapped or ollama_modelfile
     if not ollama_modelfile:
         print(
             f"Unsloth: No Ollama template mapping found for model '{base_model_name}'. Skipping Ollama Modelfile"

@@ -144,3 +144,26 @@ def turn_windows_loader_error_boxes_off() -> None:
         # What the last holder restores.
         _ERROR_MODE.before |= _SEM_FAILCRITICALERRORS
         kernel32.SetErrorMode(kernel32.GetErrorMode() | _SEM_FAILCRITICALERRORS)
+
+
+def survive_refused_windows_libraries() -> None:
+    """Before the first native import. Loads the refused-library module by path: importing unsloth loads torch."""
+    if sys.platform != "win32":
+        return
+    try:
+        import importlib.util
+        import os
+
+        spec = importlib.util.find_spec("unsloth")
+        for folder in list(getattr(spec, "submodule_search_locations", None) or ()):
+            path = os.path.join(folder, "_windows_refused_libraries.py")
+            if os.path.isfile(path):
+                file_spec = importlib.util.spec_from_file_location(
+                    "_unsloth_windows_refused_libraries", path
+                )
+                module = importlib.util.module_from_spec(file_spec)
+                file_spec.loader.exec_module(module)
+                module.install()
+                return
+    except Exception:  # noqa: BLE001 -- best effort; the process still starts
+        return
