@@ -325,6 +325,23 @@ def test_a_whole_page_that_comes_back_cut_can_be_read_for_other_words():
     assert read("call_e", "opening hours").action == "execute"
 
 
+def test_a_whole_page_clipped_to_fit_the_prompt_can_be_read_for_other_words():
+    from routes.inference import _clip_text, _shorten_tool_result
+    text = "All of the page. " * 100
+    for clipped, action in (
+        (text, "duplicate"),
+        (_clip_text(text, 400), "execute"),
+        (_shorten_tool_result(text), "execute"),
+    ):
+        controller = ToolLoopController(tools = [_tool("web_search")])
+        page = {"url": "https://example.com/page", "query": "opening hours"}
+        first = controller.prepare_call(_call("web_search", page, "call_a"))
+        shown = controller.record_result(first, text).model_message()
+        controller.messages_to_send([{**shown, "content": clipped}])
+        again = _call("web_search", {**page, "query": "ticket prices"}, "call_b")
+        assert controller.prepare_call(again).action == action
+
+
 def test_reading_on_from_the_same_place_is_a_duplicate_whatever_is_looked_for():
     controller = ToolLoopController(tools = [_tool("web_search")])
     page = {"url": "https://example.com/page", "start": 4000}

@@ -1621,6 +1621,11 @@ class ToolLoopController:
         missing = {key for key in self._results if not self._result_in(key, messages)}
         self._unsent = {key for key in missing if self._reran.get(key, 0) < self._progress()}
         self._rerun_grant.clear()
+        self._whole_pages = {
+            address: key
+            for address, key in self._whole_pages.items()
+            if not self._clipped_in(key, messages)
+        }
         stale = {
             note: removed
             for note, (keys, removed) in self._duplicate_notes.items()
@@ -1650,6 +1655,16 @@ class ToolLoopController:
                 self._reworded[id(source)] = (source, message)
             reworded.append(message)
         return reworded
+
+    def _clipped_in(self, key: str, messages: Sequence[Mapping[str, Any]]) -> bool:
+        shown = self._results[key]
+        return any(
+            message.get("role") == "tool"
+            and message.get("tool_call_id") == shown.get("tool_call_id")
+            and message.get("content") != shown["content"]
+            and _CLIPPED_MARKER in str(message.get("content"))
+            for message in messages
+        )
 
     def _result_in(self, key: str, messages: Sequence[Mapping[str, Any]]) -> bool:
         shown = self._results[key]
