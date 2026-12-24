@@ -1,3 +1,19 @@
+# Unsloth Zoo - Utilities for Unsloth
+# Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published
+# by the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 """A small random NemoChonk checkpoint in the released layout, and a second implementation of the model in float64
 that reads it one token at a time and shares no code with unsloth/models/nemochonk."""
 
@@ -13,26 +29,37 @@ PARAMS = json.loads(
 )
 
 
-def params(dim=64, experts=8, topk=3, pattern="M-M*EME*E", idx_topk=12, heads=2):
+def params(
+    dim = 64,
+    experts = 8,
+    topk = 3,
+    pattern = "M-M*EME*E",
+    idx_topk = 12,
+    heads = 2,
+):
     p = json.loads(json.dumps(PARAMS))
     p.update(
-        dim=dim,
-        n_layers=len(pattern),
-        head_dim=32,
-        hidden_dim=96,
-        n_heads=4,
-        hybrid_layer_pattern=pattern,
-        vocab_size=p["vocab_size"],
+        dim = dim,
+        n_layers = len(pattern),
+        head_dim = 32,
+        hidden_dim = 96,
+        n_heads = 4,
+        hybrid_layer_pattern = pattern,
+        vocab_size = p["vocab_size"],
     )
-    p["dsa"].update(topk=idx_topk, sharing=",".join("full" if c == "*" else "off" for c in pattern))
+    p["dsa"].update(topk = idx_topk, sharing = ",".join("full" if c == "*" else "off" for c in pattern))
     p["moe"].update(
-        num_experts=experts, num_experts_per_tok=topk, expert_hidden_dim=128, expert_latent_dim=32
+        num_experts = experts, num_experts_per_tok = topk, expert_hidden_dim = 128, expert_latent_dim = 32
     )
-    p["gdp"].update(n_qk_heads=heads, n_v_heads=heads)
+    p["gdp"].update(n_qk_heads = heads, n_v_heads = heads)
     return p
 
 
-def make(out, p, seed=0):
+def make(
+    out,
+    p,
+    seed = 0,
+):
     torch.manual_seed(seed)
     B = torch.bfloat16
     t = {}
@@ -42,7 +69,12 @@ def make(out, p, seed=0):
     dk, dv = g["qk_head_dim"], g["v_head_dim"]
     m = p["moe"]
 
-    def W(n, o, i, s=1.0):
+    def W(
+        n,
+        o,
+        i,
+        s = 1.0,
+    ):
         t[n] = (torch.randn(o, i) * s / i**0.5).to(B)
 
     def V(n, x):
@@ -121,18 +153,18 @@ def make(out, p, seed=0):
             for e in range(E):
                 for w, o, i in (("w1", I, Z), ("w2", Z, I)):
                     t[L + f"experts.{e}.{w}.weight"] = torch.randint(
-                        0, 256, (o, i // 2), dtype=torch.uint8
+                        0, 256, (o, i // 2), dtype = torch.uint8
                     )
                     t[L + f"experts.{e}.{w}.weight_scale"] = torch.randint(
-                        121, 124, (o, i // 32), dtype=torch.uint8
+                        121, 124, (o, i // 32), dtype = torch.uint8
                     )
-    os.makedirs(out, exist_ok=True)
-    json.dump(p, open(out + "/params.json", "w"), indent=1)
+    os.makedirs(out, exist_ok = True)
+    json.dump(p, open(out + "/params.json", "w"), indent = 1)
     save_file({k: v.contiguous() for k, v in t.items()}, out + "/consolidated.safetensors")
 
 
 F4 = [0, 0.5, 1, 1.5, 2, 3, 4, 6]
-F4 = torch.tensor(F4 + [-x for x in F4], dtype=torch.float64)
+F4 = torch.tensor(F4 + [-x for x in F4], dtype = torch.float64)
 
 
 def mx(w, s):
@@ -140,7 +172,11 @@ def mx(w, s):
     return F4[n] * torch.exp2(s.double() - 127).repeat_interleave(32, 1)
 
 
-def run(path, ids, grid=True):
+def run(
+    path,
+    ids,
+    grid = True,
+):
     p = json.load(open(path + "/params.json"))
     T = load_file(path + "/consolidated.safetensors")
 
@@ -157,8 +193,8 @@ def run(path, ids, grid=True):
     clamp = p["squared_relu_tanh_clamp_scale"]
     rms = lambda x, g: g * x / torch.sqrt((x * x).mean() + eps)
     ln = lambda x, a, b, e: a * (x - x.mean()) / torch.sqrt(((x - x.mean()) ** 2).mean() + e) + b
-    act = lambda x: torch.clamp(clamp * torch.tanh(x / clamp), min=0) ** 2
-    unit = lambda x: x / torch.sqrt((x * x).sum(-1, keepdim=True) + 1e-6)
+    act = lambda x: torch.clamp(clamp * torch.tanh(x / clamp), min = 0) ** 2
+    unit = lambda x: x / torch.sqrt((x * x).sum(-1, keepdim = True) + 1e-6)
     pat = p["hybrid_layer_pattern"]
     g = p["gdp"]
     h, r, dk, dv = g["n_qk_heads"], g["num_householder"], g["qk_head_dim"], g["v_head_dim"]
@@ -198,7 +234,7 @@ def run(path, ids, grid=True):
                     s,
                     {
                         "win": [[torch.zeros_like(a) for a in raw]] * 3,
-                        "M": torch.zeros(h, dv, dk, dtype=torch.float64),
+                        "M": torch.zeros(h, dv, dk, dtype = torch.float64),
                     },
                 )
                 win = z["win"] + [raw]
@@ -224,7 +260,7 @@ def run(path, ids, grid=True):
                     o.append(M @ q[a] / math.sqrt(dk))
                 gate = torch.nn.functional.silu(w(A + "wo_gate.weight") @ x)
                 o = torch.stack([o[a] * gate[a * dv : (a + 1) * dv] for a in range(h)])
-                o = (o / torch.sqrt((o * o).mean(-1, keepdim=True) + eps)).flatten() * w(
+                o = (o / torch.sqrt((o * o).mean(-1, keepdim = True) + eps)).flatten() * w(
                     A + "o_norm.weight"
                 )
                 u = w(A + "wo.weight") @ o
@@ -260,7 +296,7 @@ def run(path, ids, grid=True):
                         )
                         for j in range(n)
                     ]
-                    pick = sorted(range(n), key=lambda j: -sc_[j])[: D["topk"]]
+                    pick = sorted(range(n), key = lambda j: -sc_[j])[: D["topk"]]
                 K, Vv = (
                     torch.stack([z["k"][j] for j in pick]),
                     torch.stack([z["v"][j] for j in pick]),
@@ -283,7 +319,7 @@ def run(path, ids, grid=True):
                     pr = sg(w(C + "gate.weight") @ sc)
                     top = sorted(
                         range(m["num_experts"]),
-                        key=lambda j: -float(pr[j] + w(C + "router_biases")[j]),
+                        key = lambda j: -float(pr[j] + w(C + "router_biases")[j]),
                     )[: m["num_experts_per_tok"]]
                     tot = sum(pr[j] for j in top)
                     l = w(C + "routed_expert_down_proj.weight") @ sc

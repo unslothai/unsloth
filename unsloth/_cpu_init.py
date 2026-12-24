@@ -673,7 +673,6 @@ def _cpu_from_pretrained(
     requested_name = kwargs.get("model_name", args[0] if args else None)
     if requested_name is not None and not kwargs.get("gguf_file"):
         from .models.nemochonk import resolve_nemochonk
-
         resolved_name = resolve_nemochonk(
             requested_name, token = kwargs.get("token"), revision = kwargs.get("revision")
         )

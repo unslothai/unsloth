@@ -13,7 +13,7 @@
 
 """Chat template of the released tokenizer (v15), as our GGUF files carry it."""
 
-CHAT_TEMPLATE = r'''{#- Mirrors mistral_common (tokenizer v15) InstructTokenizerV15 + InstructRequestNormalizerV15 -#}
+CHAT_TEMPLATE = r"""{#- Mirrors mistral_common (tokenizer v15) InstructTokenizerV15 + InstructRequestNormalizerV15 -#}
 {%- macro content(message, state, strip=false) -%}
     {%- set state.sep = '\n\n' if state.text else '' -%}
     {%- if message.content is string and message.content -%}
@@ -200,4 +200,4 @@ CHAT_TEMPLATE = r'''{#- Mirrors mistral_common (tokenizer v15) InstructTokenizer
         {{- raise_exception('Unsupported role: ' + message.role) -}}
     {%- endif -%}
 {%- endfor -%}
-'''
+"""

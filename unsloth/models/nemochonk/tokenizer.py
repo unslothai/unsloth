@@ -33,7 +33,11 @@ def _tekken_vocab(data):
     return specials, ranks
 
 
-def write_tokenizer(tekken_file, output, chat_template = None):
+def write_tokenizer(
+    tekken_file,
+    output,
+    chat_template = None,
+):
     from tokenizers import Regex, Tokenizer, decoders, pre_tokenizers, processors
     from tokenizers.models import BPE
     from transformers import PreTrainedTokenizerFast
@@ -44,7 +48,9 @@ def write_tokenizer(tekken_file, output, chat_template = None):
     # GPT-2's printable stand-in of every byte.
     printable = [*range(33, 127), *range(161, 173), *range(174, 256)]
     letters = {b: chr(b) for b in printable}
-    letters.update({b: chr(256 + i) for i, b in enumerate(b for b in range(256) if b not in letters)})
+    letters.update(
+        {b: chr(256 + i) for i, b in enumerate(b for b in range(256) if b not in letters)}
+    )
     text = {token: "".join(letters[b] for b in token) for token in ranks}
     vocab = {token: i for i, token in enumerate(specials)}
     for token, rank in ranks.items():
@@ -65,7 +71,9 @@ def write_tokenizer(tekken_file, output, chat_template = None):
     )
     tokenizer.pre_tokenizer = pre_tokenizers.Sequence(
         [
-            pre_tokenizers.Split(Regex(data["config"]["pattern"]), behavior = "isolated", invert = False),
+            pre_tokenizers.Split(
+                Regex(data["config"]["pattern"]), behavior = "isolated", invert = False
+            ),
             pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False),
         ]
     )
