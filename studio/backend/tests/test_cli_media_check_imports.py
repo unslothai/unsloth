@@ -72,3 +72,13 @@ def test_text_that_ends_in_a_video_file_name_is_not_a_clip(row, video_columns):
     detected = detect_multimodal_dataset(dataset)
     assert detected["multimodal_columns"] == video_columns
     assert _media_columns_hold_media(dataset, detected) == (bool(video_columns), False)
+
+
+def test_a_spaced_path_in_a_text_column_is_a_clip_when_the_file_exists(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "training clips").mkdir()
+    (tmp_path / "training clips" / "a.mp4").write_bytes(b"clip")
+    row = {"input": "training clips/a.mp4", "question": "Who?", "answer": "A cat"}
+    assert detect_multimodal_dataset(Dataset.from_list([row]))["multimodal_columns"] == ["input"]
+    row["input"] = "Convert it to movie.mp4"
+    assert detect_multimodal_dataset(Dataset.from_list([row]))["multimodal_columns"] == []
