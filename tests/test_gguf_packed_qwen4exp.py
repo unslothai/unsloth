@@ -1162,3 +1162,59 @@ def test_adapter_reloads_from_its_folder_alone(fixture, tmp_path):
     assert line is not None, fresh.stdout[-1500:] + fresh.stderr[-3000:]
     resaved = json.loads(line[8:])
     assert [resaved["gguf_file"], resaved["gguf_packed"]] == probe["record"]
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_lora_merges_into_a_copy_of_the_gguf(fixture, tmp_path, monkeypatch, wide):
+    """Only adapted tensors change, `ssm_out` included (its columns are permuted); `wide` keeps them in 16 bit."""
+    tmp, paths, config, model, state, tensors, kv = fixture
+    import peft
+
+    from unsloth.models import gguf_requant as rq
+    from unsloth.models import gguf_stream_merge as sm
+
+    monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9 if wide else 0)
+    torch.manual_seed(3)
+    lora = peft.LoraConfig(
+        r = 4,
+        lora_alpha = 8,
+        target_modules = [
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "in_proj_qkv",
+            "out_proj",
+            "down_proj",
+        ],
+        init_lora_weights = False,
+    )
+    paths = _write_split(tmp_path, {**kv, "general.file_type": ("u32", 24)}, tensors, "iq1_s")
+    packed = _gguf_load(paths)
+    trained = peft.get_peft_model(packed, lora).eval()
+    permuted = [
+        name
+        for name, layer in sm._lora_layers(trained)
+        if layer.get_base_layer().input_permutation is not None
+    ]
+    assert permuted and all(name.endswith("linear_attn.out_proj") for name in permuted)
+    plan, reason = sm.plan_stream_merge(trained, None, "iq1_s")
+    assert plan is not None, reason
+    out = tmp_path / "merged" / "merged.gguf"
+    out.parent.mkdir()
+    sm.write_stream_merged_gguf(plan, out)
+    merged = dict(_gguf_load([str(out)]).named_modules())
+    for name, layer in sm._lora_layers(trained):
+        base = layer.get_base_layer()
+        want = base.dequantize_weight(torch.float32) + sm._lora_delta(
+            layer, list(layer.active_adapters), "cpu"
+        )
+        if wide:
+            got = merged[name].weight
+            assert torch.equal(got.float(), want.half().float().to(got.dtype).float()), name
+            continue
+        columns = base.input_permutation
+        want = want if columns is None else want[:, columns]
+        assert merged[name].ggml_type == base.ggml_type
+        assert torch.equal(merged[name].weight_packed, rq.quantize_rows(want, base.ggml_type)), name
+        assert not torch.equal(merged[name].weight_packed, base.weight_packed), name
