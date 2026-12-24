@@ -10570,18 +10570,17 @@ def test_plan_is_unchanged_when_no_text_encoder_quant_is_requested(fake_runtime,
         if fam.modular_workflow:
             continue
         calls.clear()
-        # "none": a family with te_quant_auto takes its hosted encoder on an unset request, which
+        # "none": te_quant_auto families and LTX-2.5 take a confirmed hosted encoder on an unset request, which
         # test_default_load_budgets_the_hosted_encoder_its_family_defaults_to covers.
         VideoBackend().load_pipeline(
             fam.base_repo,
             model_kind = "pipeline",
-            text_encoder_quant = "none" if fam.te_quant_auto else None,
+            text_encoder_quant = "none" if fam.te_quant_auto or fam.name == "ltx-2.5" else None,
         )
         # LTX-2.5's encoder runs in a second process; its CUDA context is priced on top of the table.
         from core.inference.video_ltx25 import LTX25_WORKER_RESIDENT_GB
 
         extra_gb = LTX25_WORKER_RESIDENT_GB if fam.name == "ltx-2.5" else 0.0
-        # LTX-2.5's unset request keeps its bf16 encoder (int8 is opt-in), so it is priced at the table too.
         components = list(fam.bf16_components_gb)
         assert calls[0]["model_dense_mib"] == int(
             (sum(components) + extra_gb) * _MIB_PER_GB
