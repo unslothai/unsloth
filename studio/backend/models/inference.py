@@ -7142,6 +7142,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "Whether the loaded pick is a GGUF of a family the native sd.cpp engine can run "
         "(the binary itself is checked when a load asks for it).",
     )
+    gguf_diffusers_allowed: Optional[bool] = Field(
+        None,
+        description = "False on a CPU-only host, where a GGUF of this family runs on the native sd.cpp "
+        "engine only. Null unless native_engine_eligible.",
+    )
     lora_via_native: bool = Field(
         False,
         description = "LoRA is unavailable on the current engine for this GGUF, but reloading it on the "
