@@ -11,10 +11,13 @@ import torch
 
 from . import utils as K
 
-__all__ = ["install_generic_nf4_decode", "GENERIC_NF4_DECODE_STATS"]
+__all__ = ["install_generic_nf4_decode", "install_lora_decode", "GENERIC_NF4_DECODE_STATS"]
 
-GENERIC_NF4_DECODE_STATS = {"own": 0}
+GENERIC_NF4_DECODE_STATS = {"own": 0, "lora": 0}
 _DTYPES = (torch.float16, torch.bfloat16)
+_PLAIN_EAGER = [
+    None
+]  # unsloth_zoo's check for a raw launch: no tracing, subclass, functorch or dispatch mode
 
 
 # GeForce GPUs by compute capability: (rows, least weight elements) from which our kernel wins clearly end to end.
@@ -83,8 +86,77 @@ def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
     return out.squeeze(1) if flat else out
 
 
-def _holds_nf4(module, least_elements = 0):
+def _with_lora(layer, x):
+    """One token per row through PEFT's 4-bit LoRA layer in one launch, or None: PEFT's forward runs."""
+    if x.dim() != 3 or x.shape[1] != 1 or K._nf4_lora_linear is None or not x.is_cuda:
+        return None
+    if not x.shape[0] <= K._nf4_lora_most_rows(x.device.index) or x.dtype not in _DTYPES:
+        return None
+    adapters = layer.active_adapters
+    if len(adapters) != 1 or layer.disable_adapters or layer.merged:
+        return None
+    adapter, base = adapters[0], layer.base_layer
+    if adapter not in layer.lora_A or adapter in layer.lora_variant or type(x) is not torch.Tensor:
+        return None
+    weight = base._parameters.get("weight")
+    quant_state = getattr(weight, "quant_state", None)
+    lora_A, lora_B, bias = layer.lora_A[adapter], layer.lora_B[adapter], base.bias
+    dropout = layer.lora_dropout[adapter]
+    if (
+        getattr(quant_state, "quant_type", None) != "nf4"
+        or base.compute_dtype is not x.dtype
+        or lora_A.bias is not None
+        or lora_B.bias is not None
+        or (dropout.training and type(dropout) is not torch.nn.Identity)
+        or (
+            torch.is_grad_enabled()
+            and (x.requires_grad or lora_A.weight.requires_grad or lora_B.weight.requires_grad)
+        )
+        or not _PLAIN_EAGER[0](x)
+    ):
+        return None
+    A, B = K._fast_lora_weights(lora_A.weight, lora_B.weight, x.dtype)
+    out = K._nf4_lora_linear(x, weight, quant_state, A, B, layer.scaling[adapter], bias)
+    if out is not None:
+        GENERIC_NF4_DECODE_STATS["lora"] += 1
+    return out
+
+
+def install_lora_decode():
+    """PEFT's 4-bit LoRA layer (as unsloth_zoo last left it) asks _with_lora first."""
+    if K._nf4_lora_linear is None or os.environ.get("UNSLOTH_GENERIC_NF4_DECODE", "1") == "0":
+        return False
+    try:
+        from peft.tuners.lora.bnb import Linear4bit
+        from unsloth_zoo.temporary_patches.bitsandbytes import _plain_eager
+    except (ImportError, AttributeError):
+        return False
+    _PLAIN_EAGER[0] = _plain_eager
+    forward = Linear4bit.forward
+    if getattr(forward, "_unsloth_lora_decode", False):
+        return True
+
+    @functools.wraps(forward)
+    def one_launch_or_peft(self, x, *args, **kwargs):
+        if not torch.compiler.is_compiling() and not args and not kwargs:
+            out = _with_lora(self, x)
+            if out is not None:
+                return out
+        return forward(self, x, *args, **kwargs)
+
+    one_launch_or_peft._unsloth_lora_decode = True
+    Linear4bit.forward = one_launch_or_peft
+    return True
+
+
+def _holds_nf4(
+    module,
+    least_elements = 0,
+    lora = False,
+):
     for child in module._modules.values():
+        if lora and "base_layer" not in getattr(child, "_modules", ()):
+            continue
         base = child._modules.get("base_layer", child) if child is not None else None
         # The Parameter itself: `.weight` of a packed GGUF or MXFP4 layer decodes the whole matrix.
         weight = base._parameters.get("weight") if base is not None else None
@@ -110,6 +182,9 @@ def _compiled_forward_steps_aside(args, kwargs):
         return False
     if x.dtype not in _DTYPES or not (x.dim() == 2 or (x.dim() == 3 and x.shape[1] == 1)):
         return False
+    if K._nf4_lora_linear is not None and x.dim() == 3:
+        if x.shape[0] <= K._nf4_lora_most_rows(x.device.index) and _holds_nf4(module, lora = True):
+            return True
     least_rows, least_elements = _own_from(x.device)
     if not least_rows <= x.shape[0] <= K._gemv_rows_cap(x.device):
         return False

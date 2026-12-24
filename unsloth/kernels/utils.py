@@ -844,9 +844,23 @@ if (
     except Exception:
         pass
 _nf4_lora_linear = None
+
+
+def _nf4_lora_most_rows(index):
+    return 16
+
+
 if _is_rocm_torch(torch):
     try:
         from .nf4_lora_rows_hip import nf4_lora_linear as _nf4_lora_linear
+    except Exception:
+        pass
+elif torch.version.cuda is not None:
+    try:
+        from .nf4_lora_rows_cuda import (
+            most_rows as _nf4_lora_most_rows,
+            nf4_lora_linear as _nf4_lora_linear,
+        )
     except Exception:
         pass
 _INT8_DECODE = False
@@ -2563,15 +2577,15 @@ def fast_linear_forward(
         and lora_A is not None
         and lora_B is not None
         and temp_lora is None
-        and bsz <= 16
         and not _is_compiling()
+        and bsz <= (_nf4_lora_most_rows(X.device.index) if X.is_cuda else 0)
         and _dequant_cache._is_bnb_nf4(W_quant)
         and not (
             torch.is_grad_enabled()
             and (X.requires_grad or lora_A.requires_grad or lora_B.requires_grad)
         )
     ):
-        # Radeon: 4-bit base + LoRA in one launch; a launch costs more than the arithmetic of a few rows.
+        # 4-bit base + LoRA in one launch; a launch costs more than the arithmetic of a few rows.
         A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
         fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
         if fused is not None:

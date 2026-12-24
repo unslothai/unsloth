@@ -1,0 +1,166 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+"""4-bit base + LoRA in one launch on NVIDIA (unsloth/kernels/nf4_lora_rows_cuda.py): the kernel builds for every card
+generation (needs only NVRTC), what it computes against float32 (needs a card), which PEFT layers take it."""
+
+from types import SimpleNamespace
+
+import pytest
+import torch
+from real_accelerator import has_real_cuda
+
+from unsloth.kernels import (
+    cuda_runtime as C,
+    nf4_generic_decode as D,
+    nf4_lora_rows_cuda as L,
+    utils as U,
+)
+
+GPU = has_real_cuda() and torch.version.cuda is not None
+needs_gpu = pytest.mark.skipif(not GPU, reason = "needs an NVIDIA GPU")
+
+
+def _nvrtc():
+    try:
+        return C.library("nvrtc")
+    except OSError:
+        return None
+
+
+@pytest.mark.parametrize("capability, bf16", [(75, 0), (80, 1), (86, 1), (89, 0), (120, 1)])
+@pytest.mark.parametrize("rank_tiles", [0, 1, 4])
+def test_the_kernel_builds(capability, bf16, rank_tiles):
+    if torch.version.cuda is None or _nvrtc() is None:
+        pytest.skip("this torch brings no NVRTC")
+    wn, split, ahead = L._config(1536, 1536, capability)
+    defines = dict(BF16 = bf16, WN = wn, SPLIT = split, AHEAD = ahead, RT = rank_tiles)
+    assert len(C._compile(C.MATRIX_OPS + L._BODY, C.options_for(capability, defines))) > 1000
+
+
+def _weight(N, K, nested, dtype):
+    from bitsandbytes.nn import Params4bit
+
+    g = torch.Generator().manual_seed(N + K)
+    w = Params4bit(
+        torch.randn(N, K, generator = g) * 0.02,
+        requires_grad = False,
+        quant_type = "nf4",
+        compress_statistics = nested,
+    ).cuda()
+    w.quant_state.dtype = dtype
+    return w
+
+
+def _float32(w):
+    q, packed = w.quant_state, w.data.reshape(-1)
+    codes = torch.stack((packed >> 4, packed & 15), 1).reshape(-1).long()
+    scale = q.absmax.reshape(-1)
+    if q.nested:
+        scale = q.state2.code[scale.long()] * q.state2.absmax.repeat_interleave(256)[: len(scale)]
+        scale = scale + q.offset
+    return (q.code[codes].reshape(-1, 64) * scale.reshape(-1, 1)).reshape(q.shape)
+
+
+def _dtypes():
+    if not GPU:
+        return [torch.float16]
+    return [torch.float16] + [torch.bfloat16] * (C.arch(0) >= 80)
+
+
+@pytest.fixture
+def everywhere(monkeypatch):
+    monkeypatch.setattr(L, "_ENV", "all")
+    monkeypatch.setattr(L, "_TAKES", {})
+    before = dict(L.STATS)
+    yield lambda: {k: L.STATS[k] - before[k] for k in before}
+
+
+@needs_gpu
+@pytest.mark.parametrize("dtype", _dtypes())
+@pytest.mark.parametrize("nested", [True, False])
+@pytest.mark.parametrize("N, K", [(2048, 1536), (250, 1536), (1536, 6144), (96, 128)])
+@pytest.mark.parametrize("rows", [1, 2, 5, 8])
+def test_the_result_is_float32_rounded_once(everywhere, dtype, nested, N, K, rows):
+    w = _weight(N, K, nested, dtype)
+    g = torch.Generator("cuda").manual_seed(0)
+    X, A = (torch.randn(n, K, generator = g, device = "cuda").to(dtype) for n in (rows, 20))
+    B, bias = (torch.randn(*s, generator = g, device = "cuda").to(dtype) for s in ((N, 20), (N,)))
+    base = X.float() @ _float32(w).t()
+    for size in (1.0, 2e-4):  # a small LoRA must not be lost in the rounding of the base
+        lora = (X.float() @ A.float().t()) @ B.float().t()
+        scale = size * (base.norm() / lora.norm()).item()
+        out = L.nf4_lora_linear(X[:, None], w, w.quant_state, A, B, scale)
+        assert out.shape == (rows, 1, N) and out.dtype is dtype
+        exact = base + scale * lora
+        once = (exact.to(dtype).float() - exact).norm()
+        assert (out[:, 0].float() - exact).norm() < 1.1 * once
+        kept = ((out[:, 0].float() - base) * lora).sum() / (scale * lora.square().sum())
+        assert abs(kept.item() - 1) < 0.2
+    with_bias = L.nf4_lora_linear(X[:, None], w, w.quant_state, A, B, scale, bias)[:, 0].float()
+    exact = exact + bias.float()
+    assert (with_bias - exact).norm() < 1.1 * (exact.to(dtype).float() - exact).norm()
+    assert everywhere() == {"calls": 3, "refused": 0}
+
+
+@needs_gpu
+def test_rows_that_lie_apart_and_an_output_buffer(everywhere):
+    w = _weight(256, 128, True, torch.float16)
+    wide = torch.randn(4, 1, 300, device = "cuda", dtype = torch.float16)
+    A, B = (torch.randn(*s, device = "cuda", dtype = torch.float16) for s in ((16, 128), (256, 16)))
+    want = L.nf4_lora_linear(wide[..., :128].contiguous(), w, w.quant_state, A, B, 0.5)
+    buffer = torch.full((4, 1, 400), 7.0, device = "cuda", dtype = torch.float16)
+    out = buffer[..., :256]
+    assert L.nf4_lora_linear(wide[..., :128], w, w.quant_state, A, B, 0.5, None, out) is out
+    assert torch.equal(out, want) and (buffer[..., 256:] == 7).all()
+    off = wide[..., 3:131]  # neither the start nor the row stride is aligned
+    assert torch.equal(
+        L.nf4_lora_linear(off, w, w.quant_state, A, B, 0.5),
+        L.nf4_lora_linear(off.contiguous(), w, w.quant_state, A, B, 0.5),
+    )
+    A.mul_(2)  # an optimizer step in place reaches the kept launch
+    assert not torch.equal(L.nf4_lora_linear(wide[..., :128], w, w.quant_state, A, B, 0.5), want)
+    assert everywhere()["refused"] == 0
+    assert L.nf4_lora_linear(wide[..., :128], w, w.quant_state, A, B, 0) is None
+    assert everywhere()["refused"] == 1
+
+
+@needs_gpu
+def test_a_peft_layer_takes_it_for_one_token_steps(everywhere, monkeypatch):
+    import bitsandbytes as bnb, peft
+
+    dtype = _dtypes()[-1]
+    base = bnb.nn.Linear4bit(128, 256, bias = False, compute_dtype = dtype, quant_type = "nf4")
+    model = torch.nn.Sequential(base).cuda()
+    model.is_loaded_in_4bit = True
+    model = peft.get_peft_model(model, peft.LoraConfig(r = 8, target_modules = ["0"]))
+    layer = model.base_model.model[0]
+    torch.nn.init.normal_(layer.lora_B["default"].weight)
+    monkeypatch.setattr(type(layer), "forward", type(layer).forward)
+    x = torch.randn(4, 1, 128, device = "cuda", dtype = dtype)
+    with torch.no_grad():
+        want = layer(x)
+        assert D.install_lora_decode() and D.install_lora_decode()
+        got = layer(x)
+        assert everywhere() == {"calls": 1, "refused": 0}
+        assert torch.allclose(got.float(), want.float(), rtol = 0.02, atol = 0.02)
+        layer(x.expand(4, 3, 128))  # a prompt
+        with model.disable_adapter():
+            layer(x)
+    layer(x)  # needs gradients for LoRA
+    assert everywhere() == {"calls": 1, "refused": 0}
+
+
+def test_other_cards_and_the_switch_leave_it_off(monkeypatch):
+    monkeypatch.setattr(L, "_TAKES", {})
+    monkeypatch.setattr(L.C, "arch", lambda index: 80 if index else 75)
+    monkeypatch.setattr(L.torch.version, "cuda", "13.0")
+    monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
+    assert (L.most_rows(0), L.most_rows(1)) == (L.MAX_ROWS, 0)
+    monkeypatch.setattr(L, "_TAKES", {})
+    monkeypatch.setattr(L, "_ENV", "0")
+    assert L.most_rows(0) == 0
+
+
+def test_an_x_on_the_cpu_is_left_alone():
+    state = SimpleNamespace(quant_type = "nf4", shape = (64, 64))
+    assert L.nf4_lora_linear(torch.zeros(1, 1, 64), None, state, None, None, 1.0) is None

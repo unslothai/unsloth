@@ -7936,6 +7936,9 @@ class FastBaseModel:
         from ..kernels.dequant_cache import clear_dequant_cache
 
         clear_dequant_cache()
+        from ..kernels.nf4_generic_decode import install_lora_decode
+
+        install_lora_decode()
 
         def _for_inference(m):
             if hasattr(m, "gradient_checkpointing"):
