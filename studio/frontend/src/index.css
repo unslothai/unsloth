@@ -8733,13 +8733,11 @@ html[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] [data-slot="chat
 html.dark[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-panel"] {
   box-shadow: inset 1px 0 0 rgb(255 255 255 / .08);
 }
-/* WebKitGTK < 2.54 keeps this column's own glass below the caption: the strip's fill and no edge line, so the corner reads as one sheet.
-   The column runs to the window top like elsewhere and is masked to below the caption, so its blur reads the same pixels as the caption's.
-   Not the popover Run settings becomes beside the side panel: it floats below the caption with its own glass. */
+/* WebKitGTK < 2.54 keeps this column's own glass. It runs to the window top and is masked to below the caption, so both
+   blur the same pixels where they meet. Not the popover beside the side panel, which floats off the strip. */
 html.tauri.render-linux.webkit-legacy-compositor[data-glass][data-sidebar-glass-frame][data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"]:not([data-run-settings-dock] > *) {
   mask: linear-gradient(transparent var(--studio-custom-titlebar-height, 0px), black var(--studio-custom-titlebar-height, 0px));
   background-color: color-mix(in srgb, var(--glass-sidebar-fill) min(96%, calc(max(var(--glass-tint), var(--glass-pane-floor)) * var(--glass-opacity, 1))), transparent);
-  /* The strip's sheen is fixed too, so it runs on into this column. */
   background-attachment: fixed;
   box-shadow: none;
 }

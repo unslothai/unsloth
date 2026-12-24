@@ -51,8 +51,7 @@ function oneSidebarLens(found: HTMLElement[]): HTMLElement[] {
   return found.filter((h) => !drop.has(h) && !(stripLens && h.matches(STRIP_PANEL) && !h.matches(POPOVER_PANEL)));
 }
 
-// Legacy WebKitGTK draws the strip as three lenses (caption, sidebar, docked Run settings). Scaled about one origin,
-// the strip's, their copies line up where they meet, so the three read as one sheet.
+// Legacy WebKitGTK draws the strip as three lenses: scaled about one origin, their copies line up where they meet.
 const LEGACY_STRIP_HOSTS = `${FRAME}, ${FRAME_SIDEBAR}, html[data-sidebar-glass-frame] aside[data-slot="chat-settings-panel"]:not(${POPOVER_PANEL})`;
 type Box = { left: number; top: number; width: number; height: number };
 function legacyStripBox(host: HTMLElement): Box | null {
