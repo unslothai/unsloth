@@ -187,6 +187,14 @@
       "reason": "Imports the SageAttention build the kernels package would load: the constant kernels-community/sage-attention repo at a version tag, a build directory picked from this torch, every file checked against the build's sha256 digests, and builds that declare Python dependencies refused."
     },
     {
+      "file": "studio/backend/core/inference/diffusion_te_vision.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "4885bc5b2c6e8403",
+      "count": 1,
+      "reason": "Iterates the fixed _VISION_SPECS tuple of transformers modules."
+    },
+    {
       "file": "studio/backend/core/inference/diffusion_torchao_patches.py",
       "rule": "dynamic-import",
       "sink": "import_module",
