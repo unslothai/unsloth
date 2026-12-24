@@ -11,6 +11,7 @@ import contextvars
 import json
 import threading
 import time
+import uuid
 from typing import Any, Optional
 
 from loggers import get_logger
@@ -216,8 +217,8 @@ class _Swap:
         self.owner = DIFFUSION
         self.kind = "image"
         self.loaded_media = False
-        self.name = ""
-        self.pick = None
+        # Names this call's media load, so the put back never unloads another request's.
+        self.load_token = f"library-model-{uuid.uuid4().hex}"
         self.chat_identity = None
         self.chat_launch = None
         # A model picked in the UI is exempt from the idle unload, also after the put back.
@@ -233,37 +234,6 @@ _CALL_LOCKS: dict = {}
 
 def _call_lock(owner: str) -> asyncio.Lock:
     return _CALL_LOCKS.setdefault((owner, asyncio.get_running_loop()), asyncio.Lock())
-
-
-async def _ours_resident(swap: "_Swap") -> bool:
-    """False when a refused switch left the prior model, or another request switched in a newer one."""
-    from core.inference.media_model_index import satisfied_by
-    from core.inference.media_switch_backends import backend_for
-
-    if swap.pick is None:
-        return False
-    backend = backend_for(swap.owner)
-    # Loading first: a load that finishes in between is then seen as resident.
-    if await _ours_loading(swap, backend):
-        return True
-    return satisfied_by(await asyncio.to_thread(backend.status), swap.name, swap.pick)
-
-
-async def _ours_loading(swap: "_Swap", backend) -> bool:
-    """A Stop or deadline can leave this call's load running; unloading then cancels it."""
-    from core.inference.gpu_arbiter import DIFFUSION
-    from core.inference.media_auto_switch import _retired_copy_as_base
-
-    loading = {
-        str(repo).strip().lower() for repo in await asyncio.to_thread(backend.loading_repo_ids)
-    }
-    if not loading:
-        return False
-    picks = [swap.pick]
-    if swap.owner == DIFFUSION:
-        picks.append(await asyncio.to_thread(_retired_copy_as_base, swap.pick))
-    ours = {name.strip().lower() for pick in picks for name in (pick.model_id, pick.model_path)}
-    return bool(loading & (ours | {swap.name.strip().lower()}))
 
 
 def _switch_lock(owner: str):
@@ -315,6 +285,7 @@ async def _load_media(
     deadline: float,
     abort,
     before_load = None,
+    load_token = None,
 ) -> None:
     from fastapi import HTTPException
 
@@ -327,6 +298,7 @@ async def _load_media(
             current_subject = subject,
             openai_errors = True,
             before_load = before_load,
+            load_token = load_token,
         )
     except HTTPException as exc:
         # The switch answers within ~90 s and leaves a slow load running: wait the rest out here.
@@ -335,13 +307,17 @@ async def _load_media(
         await _await_loaded(owner, name, pick, deadline, abort)
 
 
-async def _unload_media(owner: str, subject: str) -> None:
+async def _unload_media(owner: str, subject: str, load_token: str) -> None:
+    """Unloads or cancels only that load; a no-op once another load replaced it."""
     from core.inference.gpu_arbiter import VIDEO
+    from models.inference import MediaUnloadRequest
+
     if owner == VIDEO:
         from routes.video import unload_video_model as unload
     else:
         from routes.inference import unload_diffusion_model as unload
-    await unload(None, current_subject = subject, via_api_key = False)
+    request = MediaUnloadRequest(expected_load_id = load_token)
+    await unload(request, current_subject = subject, via_api_key = False)
 
 
 async def _restore_chat(swap: _Swap, subject: str) -> Optional[str]:
@@ -595,9 +571,10 @@ async def _swap_and_render_as(
             if mode == "always" and swap.chat_identity is not None and not keeps_chat:
                 return ERR_KEEP_NO_FIT.format(model = pick.model_id, kind = swap.kind)
             swap.loaded_media = True
-            swap.name, swap.pick = name, pick
             try:
-                await _load_media(swap.owner, name, pick, subject, deadline, abort, before_load)
+                await _load_media(
+                    swap.owner, name, pick, subject, deadline, abort, before_load, swap.load_token
+                )
             finally:
                 swap.chat_unloaded = swap.chat_identity is not None and loaded_identity() is None
         if abort.is_set():
@@ -610,7 +587,7 @@ async def _swap_and_render_as(
         if swap.kind == "video":
             from core.inference.generate_video_tool import STILL_RENDERING_MSG
 
-            clip = await _render_video(arguments, prompt, abort, deadline, workdir)
+            clip = await _render_video(arguments, prompt, name, abort, deadline, workdir)
             if clip == STILL_RENDERING_MSG and swap.loaded_media:
                 # Not on the Video page later: the put back unloads the model under it.
                 return ERR_CLIP_LATE
@@ -661,7 +638,7 @@ async def _render_image(arguments, prompt, name, pick, ticket, abort):
         return ERR_STOPPED if abort.is_set() else _http_error(exc)
 
 
-async def _render_video(arguments, prompt, abort, deadline, workdir) -> str:
+async def _render_video(arguments, prompt, name, abort, deadline, workdir) -> str:
     from core.inference.generate_video_tool import run_generate_video
 
     fields = {
@@ -680,15 +657,15 @@ async def _render_video(arguments, prompt, abort, deadline, workdir) -> str:
         cancel_event = abort,
         timeout = budget,
         create_timeout = budget,
+        resident_model = name,
     )
 
 
 async def _put_back(swap: _Swap, subject: str) -> str:
     if swap.loaded_media:
         await _setup_settled(swap.owner, _RESTORE_WAIT_S)
-    if swap.loaded_media and await _ours_resident(swap):
         try:
-            await _unload_media(swap.owner, subject)
+            await _unload_media(swap.owner, subject, swap.load_token)
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "use_library_model: %s model unload failed: %s", swap.kind, exc, exc_info = True
@@ -741,7 +718,9 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     if isinstance(result, str) and not (
         isinstance(result, _Clip) and not result.startswith("Error")
     ):
-        return result + (" " + note if note else "")
+        # Above the file envelope, which has to stay last to be read.
+        body, sep, files = result.partition("\n__FILES__")
+        return body + (" " + note if note else "") + sep + files
     if swap.chat_unloaded:
         back = "" if note else " and loaded back"
         note = f"The chat model was unloaded for this {swap.kind}{back}. {note}".strip()

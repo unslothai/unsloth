@@ -8062,6 +8062,8 @@ class AudioGalleryListResponse(BaseModel):
 
 
 class VideoJobCreateRequest(BaseModel):
+    # Set by a chat tool: ``model`` has to be the resident one, never switched to.
+    _resident_only: bool = PrivateAttr(default = False)
     prompt: str = Field(..., min_length = 1)
     model: Optional[str] = None
     seconds: Optional[str] = Field(

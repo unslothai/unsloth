@@ -104,10 +104,12 @@ def run_generate_video(
     cancel_event = None,
     timeout: Optional[float] = None,
     create_timeout: Optional[float] = None,
+    resident_model: Optional[str] = None,
 ) -> str:
     """Render one clip; always returns the tool result text, never raises.
 
-    ``create_timeout`` lets a caller that unloads the model afterwards wait the create out.
+    ``create_timeout`` lets a caller that unloads the model afterwards wait the create out;
+    ``resident_model`` refuses the clip once another model is loaded.
     """
     try:
         return _run(
@@ -116,6 +118,7 @@ def run_generate_video(
             cancel_event,
             timeout,
             create_timeout,
+            resident_model,
         )
     except Exception as exc:  # noqa: BLE001 - a tool result, never a crashed tool loop
         logger.warning("generate_video failed: %s", exc, exc_info = True)
@@ -128,6 +131,7 @@ def _run(
     cancel_event,
     timeout: Optional[float],
     create_timeout: Optional[float] = None,
+    resident_model: Optional[str] = None,
 ) -> str:
     from fastapi import HTTPException
 
@@ -157,6 +161,9 @@ def _run(
     if arguments.get("seed") is not None and _seed_supported():
         fields["seed"] = arguments["seed"]
     body = VideoJobCreateRequest(**fields)
+    if resident_model:
+        body.model = resident_model
+        body._resident_only = True
 
     cap = _DEFAULT_TIMEOUT_S if timeout is None or timeout >= 9999 else float(timeout)
     deadline = time.monotonic() + cap

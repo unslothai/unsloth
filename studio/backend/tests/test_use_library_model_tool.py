@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import time
 from types import SimpleNamespace
@@ -107,12 +108,13 @@ def world(monkeypatch, server_loop, tmp_path):
         deadline,
         abort,
         before_load = None,
+        load_token = None,
     ):
         state.calls.append(("load", name, subject))
         state.chat = None if not state.fits_beside else state.chat
         state.backend.resident = True
 
-    async def unload_image(owner, subject):
+    async def unload_image(owner, subject, load_token):
         state.calls.append(("unload",))
         state.backend.resident = False
 
@@ -336,6 +338,7 @@ def modes(world, monkeypatch):
         deadline,
         abort,
         before_load = None,
+        load_token = None,
     ):
         seen.append(multi_model_settings.get_multi_model_mode())
         await load(owner, name, pick, subject, deadline, abort, before_load)
@@ -451,15 +454,11 @@ def test_wait_reports_a_load_that_stopped(monkeypatch):
         asyncio.run(tool._await_loaded(DIFFUSION, "org/image-model", PICK, 1e18, threading.Event()))
 
 
-async def _still_ours(swap):
-    return True
-
-
 def test_put_back_waits_for_the_setup_before_restoring(monkeypatch):
     _preflight_world(monkeypatch)
     calls = []
 
-    async def unload_image(owner, subject):
+    async def unload_image(owner, subject, load_token):
         calls.append("unload")
 
     async def restore_chat(swap, subject):
@@ -467,7 +466,6 @@ def test_put_back_waits_for_the_setup_before_restoring(monkeypatch):
 
     monkeypatch.setattr(tool, "_unload_media", unload_image)
     monkeypatch.setattr(tool, "_restore_chat", restore_chat)
-    monkeypatch.setattr(tool, "_ours_resident", _still_ours)
 
     async def scenario():
         lock = tool._switch_lock(DIFFUSION)
@@ -490,7 +488,7 @@ def test_a_slow_switch_is_waited_out(monkeypatch):
 
     seen = {}
 
-    async def switch(name, *, owner, current_subject, openai_errors, before_load):
+    async def switch(name, *, owner, current_subject, openai_errors, before_load, load_token):
         raise slow_switch("image", openai_errors)
 
     async def wait(owner, name, pick, deadline, abort):
@@ -520,6 +518,7 @@ def test_always_refusal_names_the_argument_only_when_it_set_always(
         deadline,
         abort,
         before_load = None,
+        load_token = None,
     ):
         exc = refuse(
             "This model needs about 22.9 GB. Keep multiple models loaded is set to Always.",
@@ -569,6 +568,7 @@ def test_a_refused_switch_leaves_the_resident_image_model_loaded(world, monkeypa
         deadline,
         abort,
         before_load = None,
+        load_token = None,
     ):
         raise refuse("no room", status_code = 409, openai_errors = True, code = "multi_model_always")
 
@@ -577,7 +577,6 @@ def test_a_refused_switch_leaves_the_resident_image_model_loaded(world, monkeypa
         world, {"model": "org/image-model", "prompt": "a fox", "unload_chat_model": "false"}
     )
     assert "does not fit beside" in result
-    assert ("unload",) not in world.calls
 
 
 VPICK = media_model_index.MediaModelPick("org/video-model", "/models/org/video-model")
@@ -608,9 +607,9 @@ def video(world, monkeypatch):
         state.owners.append(("load", owner))
         await load(owner, *args)
 
-    async def unload_media(owner, subject):
+    async def unload_media(owner, subject, load_token):
         state.owners.append(("unload", owner))
-        await unload(owner, subject)
+        await unload(owner, subject, load_token)
 
     def render(
         arguments,
@@ -619,7 +618,9 @@ def video(world, monkeypatch):
         cancel_event = None,
         timeout = None,
         create_timeout = None,
+        resident_model = None,
     ):
+        state.resident_model = resident_model
         state.render = arguments
         state.create_timeout = (timeout, create_timeout)
         return (
@@ -640,6 +641,7 @@ def test_a_video_model_swaps_in_on_the_video_backend(world, video):
     )
     assert video.owners == [("load", VIDEO), ("unload", VIDEO)]
     assert video.render == {"prompt": "waves at dusk", "seconds": 5, "seed": 3}
+    assert video.resident_model == "org/video-model"
     timeout, create_timeout = video.create_timeout
     assert create_timeout == timeout and create_timeout > 60
     text, files = result.split("\n__FILES__")
@@ -670,49 +672,13 @@ def test_the_listing_shows_image_and_video_models(world, video):
     )
 
 
-def test_another_gguf_of_the_same_repo_is_not_taken_for_the_prior_model(world, monkeypatch):
-    class Repo:
-        def __init__(self):
-            self.file = "model-Q8_0.gguf"
-            self.resident = True
-
-        def status(self):
-            return {"loaded": True, "repo_id": "org/image-model", "gguf_filename": self.file}
-
-        def loading_repo_ids(self):
-            return []
-
-    world.backend = Repo()
-    world.fits_beside = True
-    monkeypatch.setattr(
-        media_model_index,
-        "satisfied_by",
-        lambda status, name, pick: status.get("gguf_filename") == "model-Q4_K_M.gguf",
-    )
-
-    async def load_other_file(
-        owner,
-        name,
-        pick,
-        subject,
-        deadline,
-        abort,
-        before_load = None,
-    ):
-        world.backend.file = "model-Q4_K_M.gguf"
-
-    monkeypatch.setattr(tool, "_load_media", load_other_file)
-    _call(world, {"model": "org/image-model", "prompt": "a fox"})
-    assert ("unload",) in world.calls
-
-
 def test_put_back_waits_for_another_render_on_the_backend(monkeypatch):
     backend = _preflight_world(monkeypatch)
     state = {"active": True}
     backend.generate_progress = lambda: {"active": state["active"]}
     calls = []
 
-    async def unload_media(owner, subject):
+    async def unload_media(owner, subject, load_token):
         calls.append("unload")
 
     async def restore_chat(swap, subject):
@@ -720,7 +686,6 @@ def test_put_back_waits_for_another_render_on_the_backend(monkeypatch):
 
     monkeypatch.setattr(tool, "_unload_media", unload_media)
     monkeypatch.setattr(tool, "_restore_chat", restore_chat)
-    monkeypatch.setattr(tool, "_ours_resident", _still_ours)
 
     async def scenario():
         swap = tool._Swap()
@@ -1260,34 +1225,6 @@ def test_stt_cleanup_leaves_a_model_another_transcription_loaded(world, monkeypa
     assert unloaded == [{"expected_model": "tiny"}]
 
 
-def test_the_put_back_leaves_a_newer_image_model_another_request_switched_in(world, monkeypatch):
-    class Newer:
-        def status(self):
-            return {"loaded": True, "repo_id": "org/newer-model"}
-
-        def loading_repo_ids(self):
-            return []
-
-    monkeypatch.setattr(
-        media_model_index,
-        "satisfied_by",
-        lambda status, name, pick: status.get("repo_id") == "org/image-model",
-    )
-    render = tool._render_image
-
-    async def render_then_switched(*args, **kwargs):
-        out = await render(*args, **kwargs)
-        world.backend = Newer()
-        return out
-
-    monkeypatch.setattr(tool, "_render_image", render_then_switched)
-    result = _call(
-        world, {"model": "org/image-model", "prompt": "a fox", "unload_chat_model": "true"}
-    )
-    assert result.startswith("Generated a")
-    assert ("unload",) not in world.calls
-
-
 def test_a_clip_still_rendering_at_the_deadline_is_reported_as_stopped(world, video, monkeypatch):
     from core.inference import generate_video_tool
 
@@ -1335,6 +1272,7 @@ def test_a_switch_that_did_not_load_the_model_renders_nothing(world, monkeypatch
         deadline,
         abort,
         before_load = None,
+        load_token = None,
     ):
         # Switch model by request was turned off after the tool was offered: the switch is a no-op.
         world.calls.append(("load", name, subject))
@@ -1539,6 +1477,7 @@ def test_an_image_load_checks_again_under_the_switch_gates(world, monkeypatch):
         deadline,
         abort,
         before_load = None,
+        load_token = None,
     ):
         active["n"] = 2
         await before_load()
@@ -1569,20 +1508,70 @@ def test_the_render_is_pinned_to_the_model_that_was_checked(world, monkeypatch):
     assert pinned == [inference._resident_load(STATUS)]
 
 
-@pytest.mark.parametrize("loading, unloads", [("org/image-model", True), ("org/newer", False)])
-def test_put_back_cancels_only_this_calls_unfinished_load(monkeypatch, loading, unloads):
-    backend = _preflight_world(monkeypatch)
-    backend.loading_repo_ids = lambda: (loading,)
-    calls = []
+@pytest.mark.parametrize("owner, slot", [(DIFFUSION, "diffusion"), (VIDEO, "video")])
+@pytest.mark.parametrize("replaced", [False, True])
+def test_the_put_back_unloads_only_the_load_this_call_started(monkeypatch, owner, slot, replaced):
+    from core.inference import diffusion_engine_router, media_load_ids, video as video_module
 
-    async def unload_media(owner, subject):
-        calls.append("unload")
+    class Engine:
+        _load_token = 0
+        _state = None
+        unloaded = 0
 
-    monkeypatch.setattr(tool, "_unload_media", unload_media)
-    swap = tool._Swap()
-    swap.loaded_media, swap.name, swap.pick = True, "org/image-model", PICK
-    assert asyncio.run(tool._put_back(swap, "alice")) == ""
-    assert calls == (["unload"] if unloads else [])
+        def loading_repo_ids(self):
+            return ()
+
+        def status(self):
+            return {"loaded": self._state is not None, "repo_id": "org/image-model"}
+
+        @property
+        def is_loaded(self):
+            return self._state is not None
+
+        def unload(
+            self,
+            only_if = None,
+            **_,
+        ):
+            if only_if is not None and not only_if():
+                return None
+            self.unloaded += 1
+            self._state = None
+            return self.status()
+
+        def load(self, token):
+            prior = media_load_ids.admitting(slot, self, token)
+            self._load_token += 1
+            media_load_ids.admitted(slot, self, token, prior)
+            self._state = SimpleNamespace()
+
+    engine = Engine()
+    monkeypatch.setattr(diffusion_engine_router, "get_active_diffusion_engine", lambda: engine)
+    monkeypatch.setattr(video_module, "get_video_backend", lambda: engine)
+    media_load_ids._reset_for_tests()
+    try:
+        engine.load("mine")
+        if replaced:
+            engine.load("another request")
+        with contextlib.suppress(ValueError):  # the fake is no real status for the response model
+            asyncio.run(tool._unload_media(owner, "alice", "mine"))
+        assert engine.unloaded == (0 if replaced else 1)
+    finally:
+        media_load_ids._reset_for_tests()
+
+
+def test_a_failed_put_back_after_speech_keeps_the_file_envelope_readable(world, llm, monkeypatch):
+    import json
+
+    async def speaks(name, prompt, subject):
+        return 'Error-free clip.\n__FILES__:[{"name": "a.wav", "size": 1}]', False
+
+    monkeypatch.setattr(tool, "_complete_llm", speaks)
+    world.restore_failure = "it did not come back up"
+    result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"})
+    text, files = result.split("\n__FILES__:")
+    assert json.loads(files) == [{"name": "a.wav", "size": 1}]
+    assert tool.ERR_RESTORE.format(detail = "it did not come back up") in text
 
 
 def test_two_transcriptions_take_turns_through_cleanup(world, monkeypatch):

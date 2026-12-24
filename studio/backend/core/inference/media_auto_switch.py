@@ -239,6 +239,7 @@ async def _start_load(
     pick: MediaModelPick,
     current_subject: str,
     hf_token: Optional[str] = None,
+    load_token: Optional[str] = None,
 ) -> None:
     """Run the load its own route would run, as an API load rather than a user one."""
     partition = expected_partition(pick)
@@ -263,6 +264,7 @@ async def _start_load(
             family_override = seeded_family_override(pick.model_path, seeded_repo)
         await load_diffusion_model_gated(
             DiffusionLoadRequest(
+                load_token = load_token,
                 model_path = model_path,
                 display_repo_id = pick.model_id,
                 gguf_filename = pick.gguf_filename,
@@ -278,6 +280,7 @@ async def _start_load(
         from routes.video import load_video_model_gated
         await load_video_model_gated(
             VideoLoadRequest(
+                load_token = load_token,
                 model_path = pick.model_path,
                 display_repo_id = pick.model_id,
                 gguf_filename = pick.gguf_filename,
@@ -304,6 +307,7 @@ async def _gated_start_load(
     hf_token: Optional[str],
     takes_the_gpu: bool,
     before_load: Optional[Callable[[], Awaitable[None]]] = None,
+    load_token: Optional[str] = None,
 ) -> bool:
     """Chat gate first, then media gates in fixed order; the load must not be interruptible"""
     from fastapi import HTTPException
@@ -373,7 +377,15 @@ async def _gated_start_load(
             if before_load is not None:
                 await before_load()
             # Own task with a cap: a first-run native install can hold the gates for minutes
-            setup = asyncio.ensure_future(_start_load(owner, pick, current_subject, hf_token))
+            setup = asyncio.ensure_future(
+                _start_load(
+                    owner,
+                    pick,
+                    current_subject,
+                    hf_token,
+                    **({"load_token": load_token} if load_token else {}),
+                )
+            )
             media_locality._PLANNED_ORDINAL.reset(planned)  # the task copied the context
             setup.add_done_callback(_consume_detached_error)
             with contextlib.suppress(asyncio.TimeoutError):
@@ -418,9 +430,11 @@ async def maybe_auto_switch_media_model(
     hf_token: Optional[str] = None,
     before_switch: Optional[Callable[[MediaModelPick], None]] = None,
     before_load: Optional[Callable[[], Awaitable[None]]] = None,
+    load_token: Optional[str] = None,
 ) -> None:
     """No-op unless the setting is on; then refuses a name resolving to no downloaded model.
-    ``before_load`` runs under the load's gates, and raising there refuses it with nothing evicted."""
+    ``before_load`` runs under the load's gates, and raising there refuses it with nothing evicted.
+    ``load_token`` names the load this call starts, for an unload of that load only."""
     from utils.openai_auto_switch_settings import get_media_auto_switch_enabled
 
     if not isinstance(requested_model, str) or not requested_model.strip():
@@ -538,6 +552,7 @@ async def maybe_auto_switch_media_model(
                     hf_token = hf_token,
                     takes_the_gpu = takes_the_gpu,
                     before_load = before_load,
+                    load_token = load_token,
                 )
             )
             setup.add_done_callback(_consume_detached_error)

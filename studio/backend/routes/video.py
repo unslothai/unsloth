@@ -2799,11 +2799,13 @@ async def _start_openai_video(
         audio_checked[0] = True
 
     pin_requested_model = bool(
-        isinstance(body.model, str) and body.model.strip() and get_media_auto_switch_enabled()
+        isinstance(body.model, str)
+        and body.model.strip()
+        and (body._resident_only or get_media_auto_switch_enabled())
     )
     try:
         await maybe_auto_switch_media_model(
-            body.model,
+            None if body._resident_only else body.model,
             owner = VIDEO,
             current_subject = current_subject,
             openai_errors = True,
@@ -3544,6 +3546,7 @@ def _queued_job_display(
     named = isinstance(body.model, str) and bool(body.model.strip())
     resident_renders = (
         not named
+        or body._resident_only
         or not get_media_auto_switch_enabled()
         or resident_answers_media_request(status, body.model, owner = VIDEO)
     )

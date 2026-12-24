@@ -395,3 +395,22 @@ def test_a_create_timeout_waits_a_slow_create_out(tmp_path, backend, keepwarm, m
     monkeypatch.setattr(tool, "_CREATE_TIMEOUT_S", 0.1)
     result = _run(tmp_path, {"prompt": "slow create"}, timeout = 30, create_timeout = 30)
     assert result.startswith("Generated a video")
+
+
+@pytest.mark.parametrize("resident", [True, False])
+def test_a_clip_for_one_model_is_refused_once_another_is_loaded(
+    tmp_path, backend, keepwarm, monkeypatch, resident
+):
+    from core.inference import media_auto_switch
+
+    asked = []
+
+    def answers(status, name, *, owner):
+        asked.append(name)
+        return resident
+
+    monkeypatch.setattr(media_auto_switch, "resident_answers_media_request", answers)
+    text = _run(tmp_path, {"prompt": "x"}, resident_model = "org/picked")
+    assert asked == ["org/picked"]
+    assert text.startswith("Generated a video (") is resident
+    assert resident or "model changed" in text.lower()
