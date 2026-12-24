@@ -58,7 +58,7 @@ import {
   llamaCppReader,
   llamaCppToConversation,
 } from "./llamacpp-import";
-import { SOURCE_TIME, serviceExportToRecord } from "./service-export-import";
+import { SOURCE_ID, SOURCE_TIME, serviceExportToRecord } from "./service-export-import";
 
 const WHOLE_FILE_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -175,6 +175,7 @@ function oaiMessagesToRecords(
   oaiMsgs: unknown[],
   threadId: string,
   baseTs: number,
+  sourceIds?: Map<string, string>,
 ): MessageRecord[] {
   // Waiting results under id:, name:, bare: (named, no id) and anon keys; cursors keep lookups linear.
   type Stashed = { result: unknown; used?: boolean };
@@ -225,6 +226,7 @@ function oaiMessagesToRecords(
   let idx = 0;
   // Stored messages sort by createdAt, so timestamps must strictly increase.
   let previousTs = 0;
+  const sourceParts = new Map<string, number>();
 
   for (const m of oaiMsgs) {
     if (m === null || typeof m !== "object") continue;
@@ -348,6 +350,13 @@ function oaiMessagesToRecords(
       createdAt: ts,
       ...(ts !== sourceTs && { metadata: { createdAtEstimated: true } }),
     });
+    const sourceId = (msg as { [SOURCE_ID]?: string })[SOURCE_ID];
+    if (sourceId) {
+      // One Claude answer becomes several messages when it calls tools.
+      const part = sourceParts.get(sourceId) ?? 0;
+      sourceParts.set(sourceId, part + 1);
+      sourceIds?.set(id, part ? `${sourceId}-${part}` : sourceId);
+    }
     prevId = id;
     idx++;
   }
@@ -451,8 +460,14 @@ function messagesListToRecords(
   list: unknown[],
   threadId: string,
   baseTs: number,
+  sourceIds?: Map<string, string>,
 ): MessageRecord[] {
-  return oaiMessagesToRecords(list.map(sharegptTurnToOpenAI), threadId, baseTs);
+  return oaiMessagesToRecords(
+    list.map(sharegptTurnToOpenAI),
+    threadId,
+    baseTs,
+    sourceIds,
+  );
 }
 
 function markdownToRecords(
@@ -771,9 +786,15 @@ function parsedRecord(
     ? Date.now()
     : Math.round(createdAt < 1e12 ? createdAt * 1000 : createdAt);
 
+  const sourceIds = new Map<string, string>();
   let messages: MessageRecord[] = [];
   if (Array.isArray(obj.messages) && obj.messages.length > 0) {
-    messages = messagesListToRecords(obj.messages, threadId, baseTs);
+    messages = messagesListToRecords(
+      obj.messages,
+      threadId,
+      baseTs,
+      sourceIds,
+    );
   }
   if (
     messages.length === 0 &&
@@ -791,6 +812,7 @@ function parsedRecord(
 
   if (messages.length === 0) return null;
   return {
+    sourceIds,
     title,
     threadId,
     messages,

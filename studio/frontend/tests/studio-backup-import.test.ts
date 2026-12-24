@@ -210,6 +210,7 @@ const EXPORTS: Record<string, (steps: Step[]) => unknown> = {
           id,
           parent,
           message: {
+            id,
             author: { role },
             recipient: "all",
             create_time: at,
@@ -294,7 +295,7 @@ for (const app of ["llama.cpp", "Open WebUI"]) {
 test("an edited first ChatGPT prompt comes in beside the branch it replaced", async () => {
   const { module, threads, messages } = harness();
   const read = (id: string) => {
-    const step = { id, parent: null, role: "user", text: id, at: id === "old" ? 1_760_000_000 : 1_760_000_060 };
+    const step = { id, parent: null, role: "user", text: id, at: 1_760_000_000 };
     return module.importConversationsFromSource(sourceOf("conversations.json", [EXPORTS.ChatGPT([step])]));
   };
   await read("old");

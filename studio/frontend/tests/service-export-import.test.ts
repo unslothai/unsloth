@@ -33,6 +33,9 @@ const importedTimes = (record: unknown) => {
   ]);
 };
 
+/** Without the symbol-keyed ids and times. */
+const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
+
 const node = (id: string, parent: string | null, message: unknown) => ({
   id,
   parent,
@@ -84,7 +87,7 @@ test("a ChatGPT export keeps the branch the user last saw, with its tool calls",
   assert.ok(record);
   assert.equal(record.title, "Plot it");
   assert.equal(record.created_at, 1_760_000_000_500);
-  assert.deepEqual(record.messages, [
+  assert.deepEqual(plain(record.messages), [
     { role: "user", content: "Plot x squared" },
     {
       role: "assistant",
@@ -229,7 +232,7 @@ test("a Claude export reads thinking, tools, attachments and the latest branch",
   assert.ok(record);
   assert.equal(record.title, "Search it");
   assert.equal(record.created_at, Date.parse("2026-08-01T10:00:00Z"));
-  assert.deepEqual(record.messages, [
+  assert.deepEqual(plain(record.messages), [
     { role: "user", content: "Summarize\n\nnotes.txt:\n\nLine one" },
     {
       role: "assistant",
