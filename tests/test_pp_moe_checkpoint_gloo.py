@@ -6,7 +6,6 @@
 process. CPU gloo, fp32, tiny random checkpoints."""
 
 import os
-import socket
 import subprocess
 import sys
 
@@ -186,13 +185,11 @@ def _train(
         TOKENIZERS_PARALLELISM = "false",
     )
     if stages > 1:
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        from tests._rendezvous_port import free_port
         env.update(
             UNSLOTH_PARALLEL = f"pp={stages}",
             MASTER_ADDR = "127.0.0.1",
-            MASTER_PORT = str(port),
+            MASTER_PORT = str(free_port()),
             WORLD_SIZE = str(stages),
             LOCAL_WORLD_SIZE = str(stages),
         )
