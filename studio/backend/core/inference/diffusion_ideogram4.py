@@ -615,7 +615,7 @@ def _round_position_table(model: Any, table: Any = None) -> Any:
     """Hold Ideogram 4's rotary table as Ideogram's own loader does: rounded to bf16, whatever the compute dtype.
 
     Image positions start at 65536, so the rounding turns the phases by up to 85 rad, and the checkpoint expects it.
-    With the table rounded to fp16 (a T4), images came out as garbled text or the refusal card."""
+    With the exact table, or one rounded to fp16 (a T4), images can come out as garbled text or the refusal card."""
     import torch
 
     rotary = getattr(model, "rotary_emb", None)
@@ -691,7 +691,10 @@ def load_ideogram4_transformer(
             "torch_dtype": dtype,
             **_hub_kwargs(token, local_files_only),
         }
-        return model_class.from_pretrained(repo_id, **model_kwargs)
+        model = model_class.from_pretrained(repo_id, **model_kwargs)
+        # Ideogram 4.6 shares this layout but expects the exact table.
+        is_ideogram4 = model_class is diffusers.Ideogram4Transformer2DModel
+        return _round_position_table(model) if is_ideogram4 else model
 
     check_cancelled()
     config.pop("quantization_config", None)

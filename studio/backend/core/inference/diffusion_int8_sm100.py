@@ -55,7 +55,8 @@ def mode() -> str:
 
 
 def family_ok(transformer: Any) -> bool:
-    return mode() == "force" or type(transformer).__name__ in FAMILIES
+    name = transformer if isinstance(transformer, str) else type(transformer).__name__
+    return mode() == "force" or name in FAMILIES
 
 
 def arch_ok(capability: Optional[tuple]) -> bool:
