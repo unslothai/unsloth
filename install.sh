@@ -3090,6 +3090,8 @@ _maybe_reroute_strixhalo_to_2404() {
     [ "${UNSLOTH_ROCM_WSL_AUTO:-0}" = "1" ] && _rr_exports="$_rr_exports; export UNSLOTH_ROCM_WSL_AUTO=1"
     [ -n "${UNSLOTH_TORCH_INDEX_URL:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_TORCH_INDEX_URL=$(_rr_q "$UNSLOTH_TORCH_INDEX_URL")"
     [ -n "${UNSLOTH_TORCH_INDEX_FAMILY:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_TORCH_INDEX_FAMILY=$(_rr_q "$UNSLOTH_TORCH_INDEX_FAMILY")"
+    [ -n "${UNSLOTH_ROCM_TORCH:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_ROCM_TORCH=$(_rr_q "$UNSLOTH_ROCM_TORCH")"
+    [ -n "${UNSLOTH_AMD_WHL_NEXT_MIRROR:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_AMD_WHL_NEXT_MIRROR=$(_rr_q "$UNSLOTH_AMD_WHL_NEXT_MIRROR")"
     [ -n "${UNSLOTH_MIRROR_FALLBACK:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_MIRROR_FALLBACK=$(_rr_q "$UNSLOTH_MIRROR_FALLBACK")"
     [ "$_SKIP_AUTOSTART" = true ] && _rr_exports="$_rr_exports; export UNSLOTH_SKIP_AUTOSTART=1"
     if [ "$_INSTALL_SYSTEMD" = true ]; then

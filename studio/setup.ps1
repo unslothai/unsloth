@@ -2597,6 +2597,16 @@ function Test-VenvTorchIsRocm {
     } catch { return $false }
 }
 
+function Get-VenvTorchRocmVersion {
+    param([string]$VenvPath)
+    if (-not $VenvPath) { return "" }
+    try {
+        $verPy = Join-Path $VenvPath "Lib/site-packages/torch/version.py"
+        $m = [regex]::Match((Get-Content -LiteralPath $verPy -Raw -ErrorAction Stop), "__version__\s*=\s*'([^']*\+(?:rocm|gfx)[^']*)'")
+        return $m.Groups[1].Value
+    } catch { return "" }
+}
+
 # A wedged display driver can hang import torch; read the CUDA family off disk instead.
 function Get-VenvTorchCudaTag {
     param([string]$VenvPath)
@@ -6873,6 +6883,8 @@ if ((Test-Path -LiteralPath $VenvDir -PathType Container) -and -not $NoTorchMode
             $installedTorchTag = "rocm"
             substep "PyTorch did not respond but this venv holds a ROCm build -- keeping it." "Yellow"
             substep "If training fails, reboot and update the AMD Adrenalin / HIP SDK driver." "Yellow"
+            # Get-RocmWindowsTorchSet keeps an opted-in trio by this version, which the failed probe did not print.
+            $torchVer = Get-VenvTorchRocmVersion -VenvPath $VenvDir
         } elseif (Test-VenvTorchIsCuda -VenvPath $VenvDir) {
             # Keep the CUDA FAMILY, or the no-wipe escape below sees nothing to preserve.
             $installedTorchTag = Get-VenvTorchCudaTag -VenvPath $VenvDir
@@ -8420,7 +8432,7 @@ if (-not $TorchIndexPinned -and ($HasROCm -or $ROCmGfxArch) -and $CuTag -eq "cpu
     $RocmTorchSet = Get-RocmWindowsTorchSet -Requested $env:UNSLOTH_ROCM_TORCH -InstalledTorchVersion $(if (Test-Path variable:torchVer) { $torchVer } else { "" }) `
         -DefaultIndexBase $MultiArchIndexBase -WhlNextMirror $env:UNSLOTH_AMD_WHL_NEXT_MIRROR
     $MultiArchIndexBase = $RocmTorchSet.IndexBase
-$MultiArchIndexUrl = $RocmTorchSet.IndexUrl
+    $MultiArchIndexUrl = $RocmTorchSet.IndexUrl
     $MultiArchTag = $RocmTorchSet.Tag
     $MultiArchTorchVersion = $RocmTorchSet.Torch
     $MultiArchTorchvisionVersion = $RocmTorchSet.Vision

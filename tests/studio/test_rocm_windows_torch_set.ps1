@@ -62,5 +62,23 @@ Check "the default index URL joins before a query too" ($s.IndexUrl -eq "https:/
 $s = Get-RocmWindowsTorchSet -Requested "rocm10.1" -InstalledTorchVersion "" -DefaultIndexBase "https://m.example/amd" -WhlNextMirror ""
 Check "a multi-arch mirror alone leaves the 10.1 trio on AMD's index" ($s.IndexUrl -eq "https://stable.repo.amd.com/rocm/whl-next/")
 
+# `import torch` timed out or failed: the installed trio is read from version.py, so an update keeps the opt-in.
+$setupText = Get-Content -LiteralPath (Join-Path (Join-Path $root "studio") "setup.ps1") -Raw -Encoding UTF8
+Invoke-Expression ([regex]::Match($setupText, '(?s)function Get-VenvTorchRocmVersion \{.*?\n\}').Value)
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString("N"))
+try {
+    $torchDir = Join-Path $tmp "Lib/site-packages/torch"
+    New-Item -ItemType Directory -Force -Path $torchDir | Out-Null
+    foreach ($t in @(@("2.14.0+rocm10.1.0", $rocm101), @("2.11.0+rocm7.14.0", $default))) {
+        Set-Content -LiteralPath (Join-Path $torchDir "version.py") -Value "__all__ = ['__version__', 'debug']", "__version__ = '$($t[0])'", "debug = False"
+        $s = Get-RocmWindowsTorchSet -Requested "" -InstalledTorchVersion (Get-VenvTorchRocmVersion -VenvPath $tmp) -DefaultIndexBase $base -WhlNextMirror ""
+        Check "a silent $($t[0]) keeps its trio" ((Trio $s) -eq $t[1])
+    }
+} finally {
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+$block = [regex]::Match($setupText, '(?s)elseif \(Test-VenvTorchIsRocm -VenvPath \$VenvDir\) \{.*?\n        \} else').Value
+Check "setup.ps1 reads the version from disk when the probe fails" ($block -match '\$torchVer = Get-VenvTorchRocmVersion -VenvPath \$VenvDir')
+
 if ($failures) { Write-Host "$failures failed" -ForegroundColor Red; exit 1 }
 Write-Host "all passed"

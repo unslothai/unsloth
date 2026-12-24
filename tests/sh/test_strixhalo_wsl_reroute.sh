@@ -302,6 +302,13 @@ _out=$(run_func "$_d" UNSLOTH_SYSTEMD_HOST=0.0.0.0)
 assert_absent   "no systemd opt-in -> nothing forwarded"          "$_out" "SYSTEMD"
 rm -rf "$_d"
 
+# 27c) The ROCm torch switch and its mirror are forwarded, or the target installs the default torch.
+_d=$(make_fixture 1 strix 0 26.04 1)
+_out=$(run_func "$_d" UNSLOTH_ROCM_TORCH=rocm10.1 UNSLOTH_AMD_WHL_NEXT_MIRROR=https://m.example/next)
+assert_contains "UNSLOTH_ROCM_TORCH forwarded to reroute"         "$_out" "export UNSLOTH_ROCM_TORCH='rocm10.1'"
+assert_contains "whl-next mirror forwarded to reroute"            "$_out" "export UNSLOTH_AMD_WHL_NEXT_MIRROR='https://m.example/next'"
+rm -rf "$_d"
+
 # 28) Non-tauri mode: a child exit 2 is just a failure -> CPU fallback, not propagated.
 _d=$(make_fixture 1 strix 0 26.04 1)
 _rc=0
