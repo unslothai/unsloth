@@ -597,6 +597,22 @@ def step_graph_bakes_eager_w8a8(pipe: Any) -> bool:
         return False
 
 
+def _pad_rocm_weights(pipe: Any, family: Any, logger: Any) -> int:
+    try:
+        from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
+        return sum(
+            rocm_weight_pitch.install(
+                getattr(pipe, name, None),
+                logger,
+                family = family if isinstance(family, str) else getattr(family, "name", None),
+            )
+            for name in ("transformer", "transformer_2", "unet")
+        )
+    except Exception as exc:  # noqa: BLE001 - contiguous weights stay
+        _warn(logger, "rocm weight pitch", exc)
+        return 0
+
+
 def apply_speed_optims(
     pipe: Any,
     target: Any,
@@ -674,6 +690,8 @@ def apply_speed_optims(
     # TF32 (max) and cudnn.benchmark (any non-off CUDA load) are process-global; the caller restores them so a later
     # `off` load never inherits them.
     if mode == SPEED_OFF:
+        if getattr(target, "backend", None) == "rocm" and keep_rocm_tables:
+            applied["rocm_weight_pitch"] = _pad_rocm_weights(pipe, family, logger)
         # Bit-identical, so "off" keeps it: torchao's eager int8 Linear is ~3x a bf16 one on sm_120.
         if _install_eager_int8_gemm(
             pipe, logger, offload_active = offload_active, denoiser_offloaded = denoiser_offloaded
@@ -704,18 +722,7 @@ def apply_speed_optims(
             )
         except Exception as exc:  # noqa: BLE001 - optimisation only, MIOpen stays
             _warn(logger, "rocm triton conv3d", exc)
-        try:
-            from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
-            applied["rocm_weight_pitch"] = sum(
-                rocm_weight_pitch.install(
-                    getattr(pipe, name, None),
-                    logger,
-                    family = family if isinstance(family, str) else getattr(family, "name", None),
-                )
-                for name in ("transformer", "transformer_2", "unet")
-            )
-        except Exception as exc:  # noqa: BLE001 - contiguous weights stay
-            _warn(logger, "rocm weight pitch", exc)
+        applied["rocm_weight_pitch"] = _pad_rocm_weights(pipe, family, logger)
     applied["vae_single_frame"] = _vae_single_frame(pipe, logger)
     # Lossless: a channels-last VAE speeds up its convs with no numeric change.
     applied["channels_last"] = _vae_channels_last(

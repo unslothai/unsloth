@@ -20,6 +20,7 @@ from torch import nn  # noqa: E402
 from core.inference import diffusion as dmod  # noqa: E402
 from core.inference import diffusion_rocm_miopen_db as md  # noqa: E402
 from core.inference import diffusion_rocm_tunableop as rt  # noqa: E402
+from core.inference import diffusion_rocm_weight_pitch as wp  # noqa: E402
 from core.inference import diffusion_speed as ds  # noqa: E402
 from core.inference.diffusion import DiffusionBackend  # noqa: E402
 from core.inference.diffusion_device import DiffusionDeviceTarget  # noqa: E402
@@ -191,6 +192,7 @@ def rocm_win_gfx1151(monkeypatch, tmp_path):
     monkeypatch.setattr(md, "is_rocm_torch", lambda _t: True)
     monkeypatch.setattr(rt, "_arch", lambda device = None: "gfx1151")
     monkeypatch.setattr(md, "_arch", lambda device = None: "gfx1151")
+    monkeypatch.setattr(wp, "_arch", lambda device = None: "gfx1151")
     monkeypatch.setattr(rt, "_device_count", lambda _t: 1)
     monkeypatch.setattr(md, "_device_count", lambda _t: 1)
     monkeypatch.setattr(rt, "_prime", lambda _t: None)
@@ -347,6 +349,10 @@ def test_deferred_rocm_auto_load_keeps_startup_miopen_db_warms_windows_conv_and_
     assert rocm_win_gfx1151.fake_tunable.tuning is False
     assert ("read", str(rocm_win_gfx1151.table_path)) in rocm_win_gfx1151.fake_tunable.calls
 
+    # The weights are padded at the first render, not at the third.
+    denoiser = backend._state.pipe.transformer
+    assert denoiser.__dict__.get(wp._HOOK_ATTR), "padding is not armed at the load"
+
     # Renders 1 & 2 stay eager with the tables active; render 3 engages the deferred compile profile.
     backend.generate(prompt = "img1", steps = 4)
     backend.generate(prompt = "img2", steps = 4)
@@ -386,6 +392,7 @@ def test_explicit_speed_off_load_still_uninstalls_both_rocm_tables(rocm_win_gfx1
     assert rocm_win_gfx1151.warm == []
     assert rt.is_active() is False
     assert rocm_win_gfx1151.fake_tunable.enabled is False
+    assert wp._HOOK_ATTR not in backend._state.pipe.transformer.__dict__
     backend.unload()
 
 
@@ -405,6 +412,7 @@ def test_rocm_auto_eager_kill_switch_restores_deferred_off_uninstall(rocm_win_gf
     assert md.is_active() is False
     assert rocm_win_gfx1151.warm == []
     assert rt.is_active() is False
+    assert wp._HOOK_ATTR not in backend._state.pipe.transformer.__dict__
     backend.unload()
 
 
