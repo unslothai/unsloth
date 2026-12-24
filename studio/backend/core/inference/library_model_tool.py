@@ -614,9 +614,12 @@ async def _swap_and_render(
 
         music = await asyncio.to_thread(_music_model, name)
         if music is not None:
-            return await on_seat(
-                music, lambda: _compose_music(music, prompt, arguments, subject, workdir)
-            )
+            # Checked first, or a request the model cannot serve would cost the chat model its place.
+            try:
+                body = await asyncio.to_thread(_music_request, music, prompt, arguments)
+            except _Refused as exc:
+                return str(exc)
+            return await on_seat(music, lambda: _compose_music(body, subject, workdir))
         decision = await asyncio.to_thread(_decision_model, name)
         if decision is not None:
             return await _locked(
@@ -1313,10 +1316,37 @@ async def _decide_with(name: str, prompt: str, arguments: dict, swap: "_Swap") -
     return text
 
 
-async def _compose_music(
-    name: str, prompt: str, arguments: dict, subject: str, workdir: str
-) -> tuple[str, bool]:
-    """(result, refused): one track from music model ``name``, copied into the chat's sandbox."""
+def _music_request(name: str, prompt: str, arguments: dict):
+    """The run for music model ``name``, held to the same rules the music route applies once it is loaded."""
+    from core.inference.audio_cpp_models import downloaded_models
+    from core.inference.audio_cpp_music import music_rules
+    from models.inference import AudioRunRequest
+    from routes.inference import _audio_model_label, _audio_music_body_problem
+
+    model = next(m for m in downloaded_models("music") if m.id == name)
+    # "sfx" for a model that only makes sound effects.
+    song = model.music.mode("song")
+    lyrics = str(arguments.get("lyrics") or "")
+    fields = {"workflow": "music", "model": name, "text": prompt, "mode": "song" if song else "sfx"}
+    try:
+        if arguments.get("seconds") is not None:
+            fields["duration_s"] = float(arguments["seconds"])
+        if song:
+            # With no lyrics a song is instrumental, unless the model always sings.
+            fields["instrumental"] = not lyrics and song.instrumental != "never"
+            if lyrics:
+                fields["lyrics"] = lyrics
+        body = AudioRunRequest(**fields)
+    except (TypeError, ValueError) as exc:
+        raise _Refused(f"Error: invalid use_library_model arguments: {exc}") from None
+    problem = _audio_music_body_problem(body, music_rules(model), _audio_model_label(name))
+    if problem:
+        raise _Refused("Error: " + problem)
+    return body
+
+
+async def _compose_music(body, subject: str, workdir: str) -> tuple[str, bool]:
+    """(result, refused): the track ``body`` asks for, copied into the chat's sandbox."""
     import os
     import shutil
 
@@ -1325,23 +1355,12 @@ async def _compose_music(
     from core.inference import audio_gallery
     from core.inference.gpu_arbiter import MULTI_MODEL_REFUSAL_MARKERS
     from core.inference.llama_keepwarm import end_in_process_request
-    from models.inference import AudioRunRequest
     from routes.inference import _run_music_workflow
 
     request = _switch_request("library-model-music")
-    lyrics = str(arguments.get("lyrics") or "")
-    mode = await asyncio.to_thread(_music_mode, name)
-    fields = {"workflow": "music", "model": name, "text": prompt, "mode": mode}
-    if arguments.get("seconds") is not None:
-        fields["duration_s"] = float(arguments["seconds"])
-    if mode == "song":
-        # With no lyrics a song is instrumental.
-        fields["instrumental"] = not lyrics
-        if lyrics:
-            fields["lyrics"] = lyrics
     response = None
     try:
-        response = await _run_music_workflow(AudioRunRequest(**fields), request, subject)
+        response = await _run_music_workflow(body, request, subject)
     except HTTPException as exc:
         detail = _detail(exc)
         if any(marker in detail for marker in MULTI_MODEL_REFUSAL_MARKERS):
@@ -1358,7 +1377,7 @@ async def _compose_music(
     file = f"generated-music-{str(clips[0])[:8]}{os.path.splitext(str(source))[1] or '.wav'}"
     shutil.copyfile(str(source), os.path.join(root, file))
     saved = {"name": file, "size": os.path.getsize(os.path.join(root, file))}
-    return f"Made a track with {name} and saved it as {file}." + "\n__FILES__:" + json.dumps(
+    return f"Made a track with {body.model} and saved it as {file}." + "\n__FILES__:" + json.dumps(
         [saved]
     ), False
 
@@ -1383,14 +1402,6 @@ def _music_model(name: str) -> Optional[str]:
     except Exception:  # noqa: BLE001
         return None
     return None
-
-
-def _music_mode(name: str) -> str:
-    """ "song", or "sfx" for a model that only makes sound effects."""
-    from core.inference.audio_cpp_models import downloaded_models
-
-    spec = next((m.music for m in downloaded_models("music") if m.id == name), None)
-    return "sfx" if spec and not spec.mode("song") and spec.mode("sfx") else "song"
 
 
 def _decision_ids() -> list[str]:

@@ -947,13 +947,43 @@ def test_an_stt_model_refuses_a_path_outside_the_chat(world, monkeypatch):
     assert result == "Error: no audio file named '../../etc/passwd' in this chat."
 
 
+def _music_downloaded(monkeypatch, family):
+    from core.inference import audio_cpp_models
+
+    model = SimpleNamespace(
+        id = "org/music", task = "music", music = audio_cpp_models.MUSIC_SPECS[family]
+    )
+    monkeypatch.setattr(audio_cpp_models, "downloaded_models", lambda task = None: [model])
+    monkeypatch.setattr(tool, "_music_model", lambda name: name if name == model.id else None)
+
+
+@pytest.mark.parametrize(
+    "extra, error",
+    [
+        ({}, "Error: music needs lyrics."),
+        ({"lyrics": "la la", "seconds": "long"}, "Error: invalid use_library_model arguments"),
+    ],
+)
+def test_a_music_request_the_model_cannot_serve_never_unloads_the_chat_model(
+    world, monkeypatch, extra, error
+):
+    evicted = []
+    _music_downloaded(monkeypatch, "heartmula")
+    monkeypatch.setattr(tool, "_evict_chat_model", lambda: evicted.append(1))
+    result = _call(
+        world, {"model": "org/music", "prompt": "lofi", "unload_chat_model": "true", **extra}
+    )
+    assert result.startswith(error)
+    assert evicted == [] and world.chat == CHAT
+
+
 def test_a_music_model_uses_the_chat_seat_and_returns_its_track(world, monkeypatch):
     from core.scheduled_tasks import scheduler
 
     made = []
 
-    async def compose(name, prompt, arguments, subject, workdir):
-        made.append((name, prompt, arguments.get("seconds")))
+    async def compose(body, subject, workdir):
+        made.append((body.model, body.text, body.duration_s))
         return (
             'Made a track with org/music and saved it as t.wav.\n__FILES__:[{"name": "t.wav", "size": 1}]',
             False,
@@ -966,9 +996,7 @@ def test_a_music_model_uses_the_chat_seat_and_returns_its_track(world, monkeypat
         made.append(("evict",))
         world.chat = None
 
-    monkeypatch.setattr(
-        tool, "_music_model", lambda name: "org/music" if name == "org/music" else None
-    )
+    _music_downloaded(monkeypatch, "ace_step")
     monkeypatch.setattr(tool, "_compose_music", compose)
     monkeypatch.setattr(tool, "_unload_llm", unload)
     monkeypatch.setattr(tool, "_evict_chat_model", evict)
@@ -1064,30 +1092,6 @@ def test_music_models_are_named_by_their_own_id_not_the_umbrella_repo(monkeypatc
     assert tool._music_ids() == [m.id for m in models]
     assert tool._music_model(f"{umbrella}/ace-step1.5-gguf") == models[1].id
     assert tool._music_model(umbrella) is None
-
-
-def test_a_music_run_asks_for_a_song_and_is_instrumental_without_lyrics(monkeypatch, tmp_path):
-    seen = []
-
-    async def run(req, request, subject):
-        seen.append(req)
-        return SimpleNamespace(clips = [])
-
-    monkeypatch.setattr(inference, "_run_music_workflow", run)
-    for lyrics in (None, "la la"):
-        asyncio.run(
-            tool._compose_music(
-                "org/music",
-                "lofi",
-                {"seconds": 10, "lyrics": lyrics},
-                "owner",
-                str(tmp_path),
-            )
-        )
-    assert [(r.mode, r.instrumental, r.lyrics) for r in seen] == [
-        ("song", True, None),
-        ("song", False, "la la"),
-    ]
 
 
 def test_questions_without_a_model_use_the_decision_model_from_settings(world, monkeypatch):
@@ -1710,25 +1714,20 @@ def test_a_call_that_waits_past_its_deadline_does_not_take_the_backend():
 
 
 @pytest.mark.parametrize(
-    "family, expected",
-    [("controlfoley", ("sfx", False, None)), ("heartmula", ("song", False, "la la"))],
+    "family, lyrics, expected",
+    [
+        ("controlfoley", "la la", ("sfx", False, None)),
+        ("heartmula", "la la", ("song", False, "la la")),
+        ("ace_step", "la la", ("song", False, "la la")),
+        ("ace_step", None, ("song", True, None)),
+        ("stable_audio", None, ("song", True, None)),
+    ],
 )
-def test_a_music_run_uses_a_mode_the_model_has(monkeypatch, tmp_path, family, expected):
-    from core.inference import audio_cpp_models
-
-    seen = []
-
-    async def run(req, request, subject):
-        seen.append(req)
-        return SimpleNamespace(clips = [])
-
-    model = SimpleNamespace(id = "org/audio", music = audio_cpp_models.MUSIC_SPECS[family])
-    monkeypatch.setattr(audio_cpp_models, "downloaded_models", lambda task = None: [model])
-    monkeypatch.setattr(inference, "_run_music_workflow", run)
-    asyncio.run(
-        tool._compose_music("org/audio", "rain", {"lyrics": "la la"}, "owner", str(tmp_path))
-    )
-    assert [(r.mode, r.instrumental, r.lyrics) for r in seen] == [expected]
+def test_a_music_run_uses_a_mode_the_model_has(monkeypatch, family, lyrics, expected):
+    _music_downloaded(monkeypatch, family)
+    body = tool._music_request("org/music", "rain", {"lyrics": lyrics, "seconds": 10})
+    assert (body.mode, body.instrumental, body.lyrics) == expected
+    assert body.duration_s == 10
 
 
 def test_a_chat_model_that_cannot_be_loaded_back_is_not_swapped_out(world, llm, monkeypatch):
