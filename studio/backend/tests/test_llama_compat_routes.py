@@ -1119,13 +1119,12 @@ def _management(
     async def _tunnel_safe_json(coro, *, label):
         return await coro
 
-    async def _gpu_ids_resolve(gpu_ids, kind):
-        return True
+    from routes.inference import _with_saved_settings
 
     double.load_model_gated = _load_gated
     double._unload_model_impl = _unload_impl
     double._tunnel_safe_json = _tunnel_safe_json
-    double._override_gpu_ids_still_resolve = _gpu_ids_resolve
+    double._with_saved_settings = _with_saved_settings
     return mod, calls
 
 
@@ -1159,6 +1158,41 @@ def test_management_load_resolves_a_listed_id_through_studios_load(_no_local_ggu
         # A quant this machine does not have is refused, never fetched.
         assert c.post("/models/load/", json = {"model": QWEN.lower() + ":Q8_0"}).status_code == 404
     assert calls == [("load", QWEN, None, None)]
+
+
+def test_management_load_refuses_a_speech_to_text_model_before_llama_server(
+    monkeypatch, tmp_path, _no_local_gguf
+):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_audio_cpp_models import _gguf_bytes, _put, _snapshot
+    from core.inference import audio_cpp_files
+    from core.inference import audio_cpp_models as acm
+
+    asr = "someone/AudioCPP-Voxtral-GGUF"
+    monkeypatch.setattr(acm, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(audio_cpp_files, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(acm, "runtime_spec", lambda family: None)
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda family: None)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(acm, "_known_audio_cpp_ids", set())
+    acm.forget()
+    gguf = _put(
+        _snapshot(tmp_path, asr), "voxtral-q8_0.gguf", _gguf_bytes(family = "voxtral_realtime")
+    )
+    monkeypatch.setattr(
+        _no_local_gguf, "resolve_local_gguf", lambda *a, **k: (str(gguf), "Q8_0", asr)
+    )
+    row = {"id": asr, "object": "model", "loaded": False}
+    mod, calls = _management(catalog = CATALOG + [row])
+    try:
+        with _client(mod) as c:
+            r = c.post("/models/load", json = {"model": asr})
+    finally:
+        acm.forget()
+    assert r.status_code == 400
+    assert "speech-to-text" in r.json()["detail"]
+    assert "/v1/audio/transcriptions" in r.json()["detail"]
+    assert calls == []
 
 
 def test_management_load_keeps_a_colon_in_an_exact_row_id(_no_local_gguf):
@@ -1221,6 +1255,52 @@ def test_management_load_applies_saved_launch_settings(monkeypatch, _no_local_gg
         assert c.post("/models/load", json = {"model": QWEN}).status_code == 200
     assert asked == [("/models/qwen.gguf", QWEN, None)]
     assert seen == [(2, "q8_0", 20)]
+
+
+SNAPSHOT = "/hf/models--unsloth--Qwen3.8-27B-GGUF/snapshots/abc"
+
+
+@pytest.mark.parametrize(
+    "row_key,expected",
+    [
+        (f"{SNAPSHOT}:UD-Q4_K_XL", f"{SNAPSHOT}:UD-Q4_K_XL"),
+        (f"{QWEN}:UD-Q4_K_XL", f"{QWEN}:UD-Q4_K_XL"),
+        (None, QWEN),
+    ],
+)
+def test_management_load_keeps_the_matched_saved_row_key(
+    monkeypatch, _no_local_gguf, row_key, expected
+):
+    """Replay and the managed path check re-read the row by this key, as after a Studio load."""
+    import utils.openai_auto_switch_settings as overrides
+
+    # The path also resolves under another root's alias; the listed alias still keys the lookup.
+    resolved = {
+        QWEN: (SNAPSHOT, "UD-Q4_K_XL", QWEN),
+        f"{SNAPSHOT}:UD-Q4_K_XL": (SNAPSHOT, "UD-Q4_K_XL", "Qwen3.8-27B-GGUF"),
+    }
+    monkeypatch.setattr(
+        _no_local_gguf, "resolve_local_gguf", lambda requested, **k: resolved.get(requested)
+    )
+    row = {"kv_cache_dtype": "q8_0"} if row_key else {}
+    asked = []
+    monkeypatch.setattr(
+        overrides, "resolve_override_for_load", lambda *a: asked.append(a) or (row_key, row)
+    )
+    mod, _ = _management()
+    seen = []
+    double = mod._inference()
+    original = double.load_model_gated
+
+    async def _capture(request, *args, **kwargs):
+        seen.append((request._override_alias_id, request._advertised_id, request.cache_type_kv))
+        return await original(request, *args, **kwargs)
+
+    double.load_model_gated = _capture
+    with _client(mod) as c:
+        assert c.post("/models/load", json = {"model": QWEN}).status_code == 200
+    assert asked == [(SNAPSHOT, QWEN, "UD-Q4_K_XL")]
+    assert seen == [(expected, QWEN, "q8_0" if row_key else None)]
 
 
 def test_management_unload_maps_the_advertised_alias_to_the_resident(_no_local_gguf):

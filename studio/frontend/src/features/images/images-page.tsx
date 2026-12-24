@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useIsAccountOwner } from "@/features/auth";
+import {
+  dismissLoadFailureToasts,
+  LOAD_FAILURE_TOAST_DURATION,
+  trackLoadFailureToast,
+} from "@/lib/load-failure-toasts";
+import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import { isRetiredCopySnapshot, readImageModel, retiredSnapshotAsLoaded, rememberImageModel, matchesRememberedModel, componentFilesMatch, componentFieldsOwnerAfterLoad, componentFilesForModel, forgetStaleImageComponents, forgetStaleResidentComponents, recalledComponentFiles, reconcileRememberedComponents, rememberLoadedImageComponents, recoveredComponentFields, seedImageComponents, rememberPendingImageLoad, clearPendingImageLoad, finishedLoadTarget, type ImageComponentFiles, type ImageModelKey, type RememberedImageModel } from "./image-model-recall";
 import { componentFileFields, splitComponentFileList } from "./component-files";
@@ -39,6 +46,7 @@ import {
   UndoIcon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon } from "@/lib/folder-icons";
+import { ReloadIcon } from "@/lib/reload-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Shuffle } from "lucide-react";
 import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
@@ -109,6 +117,7 @@ import {
   IMAGE_CATALOG,
   catalogToModelOptions,
   curatedArtifactTakesDenseQuant,
+  downloadRepoIdFor,
   loadSpecFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
@@ -117,7 +126,19 @@ import {
   useNvfp4Diffusion,
   useNvfp4DiffusionKnown,
 } from "@/hooks/use-host-class";
-import { nvfp4SelectionFallback, withNvfp4Option } from "@/lib/nvfp4-options";
+import { reseedAction } from "@/lib/failed-load-reseed";
+import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
+import { recipeModelReloadNote, recipeModelToReload } from "@/lib/recipe-precision";
+import { ggufQuantLabel } from "@/features/model-picker";
+import {
+  activePrecisionDenials,
+  deniedSelectionFallback,
+  gpuSelectionKey,
+  type PlannedPrecision,
+  precisionResidentKey,
+  withPrecisionDenials,
+} from "@/lib/precision-denials";
+import { nvfp4SelectionFallback, type SelectOption, withNvfp4Option } from "@/lib/nvfp4-options";
 import type {
   ExternalModelOption,
   ModelOption,
@@ -151,6 +172,7 @@ import {
   newRecordProbeBaseline,
   nextSelectedId,
   pinnedOrder,
+  recoveredGalleryItems,
   removeGalleryItem,
   restorePinOrder,
   serializeById,
@@ -173,6 +195,7 @@ import {
   WORKFLOW_EXAMPLE_PROMPTS,
   WORKFLOW_TABS,
   recipeWorkflowLabel,
+  recipeWorkflowTab,
   type WorkflowId,
 } from "./workflows";
 import {
@@ -217,17 +240,34 @@ import {
   PRECISION_REFUSAL_TITLE,
   denseTextEncoderBuildLabel,
   denseTransformerBuildLabel,
+  engineWeightsPrompt,
   isNativeEngineStatus,
+  engagedAttentionBackend,
   formatResolvedValue,
   isDenseQuantKind,
+  loadedTransformerPrecisionLabel,
   isPrecisionRefusal,
   denoiserPlacement,
   memoryRecipeValue,
   resolvedBadge,
   resolvedSeedKey,
+  resolvedRequestSelectValue,
   resolvedSelectValue,
 } from "@/lib/resolved-precision";
-import { diffusionPipelineLoadTarget, diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
+import {
+  ATTENTION_SELECT_HINT,
+  INT8_ATTENTION_HINT,
+  INT8_ATTENTION_LABEL,
+  INT8_ATTENTION_OPTIONS,
+  int8AttentionSelection,
+  type Int8AttentionChoice,
+} from "@/lib/int8-attention";
+import {
+  diffusionPipelineLoadTarget,
+  canChooseImageEncoder,
+  diffusionStagingEntries,
+  stagedDownloadLabel,
+} from "@/lib/diffusion-pipeline-load-target";
 import {
   routedImageFilename,
   routedGgufLabel,
@@ -277,6 +317,7 @@ import {
   familyPresetsWithin,
   inputImageWord,
   matchSizeChoosable,
+  matchSizeOmitted,
   maxAdditionalImages,
   raiseToEditResolution,
   type ReferenceRaise,
@@ -310,6 +351,7 @@ import {
 
 import {
   type ControlNetSpecInput,
+  type ChatImageSwapSetting,
   type DiffusionControlNetInfo,
   type DiffusionGenerateProgress,
   type DiffusionGenerateRequest,
@@ -325,8 +367,10 @@ import {
   GenerateResponseLostError,
   cancelDiffusionGeneration,
   cancelDiffusionQueueJob,
+  chatImageSwapSetting,
   clearDiffusionQueue,
   deleteGalleryImage,
+  endSequenceWithPage,
   enqueueDiffusionImage,
   fetchGalleryBlob,
   fetchGalleryResponse,
@@ -348,7 +392,10 @@ import {
   unloadDiffusionModel,
 } from "./api";
 import { GenerationQueuePanel } from "./generation-queue-panel";
+import { useImageDownloadConsent } from "./image-download-consent";
 import { collectGalleryWindow } from "./lib/gallery-window";
+import { promptBoundaryIds } from "./lib/prompt-boundaries";
+import { createFinishedImageWatch, createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
 import { useImageQueue } from "./use-image-queue";
 import {
@@ -401,7 +448,18 @@ import {
   shouldOfferGenerateAnyway,
   shouldRunQueuedOversizedRetry,
 } from "./lib/memory-refusal";
+import { LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason } from "./lib/lora-reload";
+import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
+import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
 import { HELD_BY_OTHER_ACCOUNT_NOTICE, heldByOtherAccount, ownDiffusionStatus } from "./lib/resident-owner";
+import {
+  JSON_CAPTION_GUIDE_URL,
+  JSON_CAPTION_HINT,
+  JSON_CAPTION_INVALID_HINT,
+  JSON_CAPTION_UNFILLED_HINT,
+  jsonCaptionNote,
+  jsonCaptionTemplate,
+} from "./lib/json-caption";
 import {
   AUTOMATIC_SCHEDULE,
   DEFAULT_SAMPLER,
@@ -425,7 +483,15 @@ import {
 } from "./lib/shift-choice";
 import { listDiffusionEmbeddings } from "./embeddings-api";
 import { addGalleryImageToProject, listDiffusionControlNets, moveGalleryImage } from "./images-page-api";
-import { EmbeddingsField, ShiftField } from "./shift-embeddings-controls";
+import { EmbeddingsField, FastCfgField, ShiftField } from "./shift-embeddings-controls";
+import {
+  FAST_CFG_STORAGE_KEY,
+  fastCfgAvailable,
+  fastCfgEndFromRecipe,
+  fastCfgLabel,
+  fastCfgNotApplied,
+  fastCfgRequestFields,
+} from "./lib/fast-cfg";
 import { HiresControls, UpscaleModelField } from "./hires-controls";
 import {
   HIRES_OFF,
@@ -456,9 +522,21 @@ import {
   withEnhanceChoice,
 } from "./lib/prompt-enhance";
 import { EnhancedPromptRecipeRow, EnhancePromptControls } from "./prompt-enhance-panel";
+import { recipeTimeLabel } from "./lib/recipe-time";
+import {
+  LORA_FUSE_CONTROL_HINT,
+  LORA_FUSE_CONTROL_LABEL,
+  LORA_FUSE_OPTIONS,
+  loraFuseLabel,
+  loraFuseSelection,
+  type LoraFuseChoice,
+} from "./lib/lora-fuse";
+import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-placement";
 import {
   ENGINE_HINT,
-  ENGINE_OPTIONS,
+  ENGINE_HINT_CPU_ONLY,
+  engineOptionsFor,
+  hostEngineChoice,
   type EngineChoice,
   engineModelKey,
   engineRequestField,
@@ -492,6 +570,7 @@ import {
   varyBlockedReason,
 } from "./lib/sd-controls";
 import { useNavigate, useSearch } from "@tanstack/react-router";
+import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
 import { useStagedDownload, type StagedDownloadEntry } from "@/features/hub/download-manager";
 import { DiffusionTrainPanel } from "./train/diffusion-train-panel";
 import {
@@ -750,10 +829,10 @@ const SETTLE_MAX_FAILS = 5;
 async function settleLostGeneration(
   isCurrent: () => boolean,
   baseline: NewRecordProbeBaseline,
+  sawActive: boolean,
 ): Promise<void> {
   const start = Date.now();
   let fails = 0;
-  let sawActive = false;
   while (Date.now() - start < SETTLE_MAX_MS) {
     await new Promise((r) => setTimeout(r, SETTLE_POLL_MS));
     if (!isCurrent()) return;
@@ -1032,7 +1111,7 @@ function AdvancedSelect({
   desc?: string;
   value: string;
   onValueChange: (v: string) => void;
-  options: Array<[string, string]>;
+  options: ReadonlyArray<SelectOption>;
 }) {
   return (
     <div className="flex flex-col gap-1">
@@ -1047,9 +1126,19 @@ function AdvancedSelect({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {options.map(([v, l]) => (
-              <SelectItem key={v} value={v} className="text-xs">
-                {l}
+            {options.map(([v, l, disabledReason]) => (
+              <SelectItem key={v} value={v} className="text-xs" disabled={!!disabledReason}>
+                {disabledReason ? (
+                  // Disabled items take no pointer events, so the reason is shown inline rather than as a tooltip.
+                  <span className="flex flex-col items-start gap-0.5">
+                    <span>{l}</span>
+                    <span className="max-w-[calc(16rem*var(--ui-space-scale,1))] whitespace-normal text-ui-10 leading-snug text-muted-foreground">
+                      {disabledReason}
+                    </span>
+                  </span>
+                ) : (
+                  l
+                )}
               </SelectItem>
             ))}
           </SelectContent>
@@ -1476,12 +1565,20 @@ function RecipePopover({
           {image.generation_seconds != null ? (
             <RecipeRow
               label="Time"
-              value={`${image.generation_seconds.toFixed(image.generation_seconds < 1 ? 2 : 1)} s${(image.generation_count ?? 1) > 1 ? ` (batch of ${image.generation_count})` : ""}`}
-              title="Elapsed time until images are ready to save; may include waiting and processing"
+              value={recipeTimeLabel(image)}
+              wrap={!!image.warmup_render}
+              title={
+                image.warmup_render
+                  ? "First render after the model loaded: this time includes one-time warm-up (torch.compile, kernel tuning and CUDA graph capture when enabled). Later renders show the steady-state time."
+                  : "Elapsed time until images are ready to save; may include waiting and processing"
+              }
             />
           ) : null}
           {!viaConnection && <RecipeRow label="Steps" value={String(image.steps)} />}
           {!viaConnection && <RecipeRow label="Guidance" value={String(image.guidance)} />}
+          {fastCfgLabel(image.cfg_interval_end) ? (
+            <RecipeRow label="Fast CFG" value={fastCfgLabel(image.cfg_interval_end) ?? ""} />
+          ) : null}
           {samplerRecipeLabel(image.sampler, image.schedule_type) ? (
             <RecipeRow
               label="Sampler"
@@ -1535,6 +1632,8 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
   if (!status?.loaded) return null;
   const offload = status.offload_policy ?? "none";
   const placement = offload === "group" ? denoiserPlacement(status.denoiser_offload) : null;
+  const loraFuse = loraFuseLabel(status.lora_fuse);
+  const multiGpu = multiGpuPlacementRow(status.multi_gpu);
   return (
     <div className="flex flex-col gap-1 rounded-lg border border-border/60 px-2.5 py-2 text-ui-11">
       <div className="flex items-center gap-1 pb-0.5 text-xs font-medium text-muted-foreground">
@@ -1586,11 +1685,25 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
           badge={<InfoHint>{placement.detail}</InfoHint>}
         />
       ) : null}
+      {multiGpu ? (
+        <BuildRow
+          label="Multi-GPU"
+          value={multiGpu.label}
+          badge={<InfoHint>{multiGpu.detail}</InfoHint>}
+        />
+      ) : null}
+      {loraFuse ? (
+        <BuildRow
+          label="LoRA"
+          value={loraFuse.label}
+          badge={<InfoHint>{loraFuse.detail}</InfoHint>}
+        />
+      ) : null}
       <BuildRow
         label="Attention"
         value={
-          status.attention_backend
-            ? formatResolvedValue("attention_backend", status.attention_backend)
+          engagedAttentionBackend(status)
+            ? formatResolvedValue("attention_backend", engagedAttentionBackend(status))
             // sd.cpp reports no attention backend, so "Native SDPA" would be wrong there.
             :
               isNativeEngineStatus(status)
@@ -1607,14 +1720,18 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
 function reportLoadFailure(failure: unknown, fallback: string): void {
   const text = failureMessage(failure).trim();
   if (isMultiModelRefusal(null, refusalHeadersOf(failure), text)) {
-    toast.error(MULTI_MODEL_REFUSAL_TITLE, { description: text || fallback, action: modelMemorySettingsAction() });
+    trackLoadFailureToast(toast.error(MULTI_MODEL_REFUSAL_TITLE, {
+      description: text || fallback,
+      action: modelMemorySettingsAction(),
+      duration: LOAD_FAILURE_TOAST_DURATION,
+    }));
     return;
   }
   if (text && isPrecisionRefusal(text)) {
-    toast.error(PRECISION_REFUSAL_TITLE, { description: text });
+    trackLoadFailureToast(toast.error(PRECISION_REFUSAL_TITLE, { description: text, duration: LOAD_FAILURE_TOAST_DURATION }));
     return;
   }
-  toast.error(text || fallback);
+  trackLoadFailureToast(modelErrorToast(text || fallback, { duration: LOAD_FAILURE_TOAST_DURATION }));
 }
 
 type Busy = "loading" | "unloading" | "generating" | null;
@@ -1641,7 +1758,12 @@ type LoadAdvanced = Pick<
   | "speed_mode"
   | "transformer_quant"
   | "text_encoder_quant"
+  | "require_cached_text_encoder"
+  | "planned_te_bf16_auto"
+  | "local_files_only"
   | "attention_backend"
+  | "int8_attention"
+  | "lora_fuse"
   | "memory_mode"
   | "transformer_cache"
   | "family_override"
@@ -1700,6 +1822,7 @@ const GalleryStripTile = memo(function GalleryStripTile({
   favorite,
   dragging,
   cueEdge,
+  promptBoundary,
   actions,
 }: {
   image: GalleryImage;
@@ -1710,6 +1833,7 @@ const GalleryStripTile = memo(function GalleryStripTile({
   favorite: boolean;
   dragging: boolean;
   cueEdge: StripDropCue["edge"] | null;
+  promptBoundary: boolean;
   actions: StripTileActionsBox;
 }) {
   const id = image.id;
@@ -1730,6 +1854,9 @@ const GalleryStripTile = memo(function GalleryStripTile({
       }}
       className={cn("group relative size-16 shrink-0", dragging && "opacity-40")}
     >
+      {promptBoundary && (
+        <span data-prompt-boundary aria-hidden="true" className="pointer-events-none absolute -left-1 top-2 bottom-2 w-px bg-border" />
+      )}
       {cueEdge && <StripDropLine edge={cueEdge} />}
       <button
         type="button"
@@ -1794,7 +1921,8 @@ export function ImagesPage({
   const initialReadySent = useRef(false);
   const imageInfoStamp = useLibrarySettingsStore((state) => state.imageInfoStamp);
   const [rememberedModel, setRememberedModel] = useState(readImageModel);
-  const pendingRecalledGeneration = useRef<{ model: RememberedImageModel; load: number; workflow: WorkflowId; allowOversized?: boolean } | null>(null);
+  // `load: "next"` waits for a staged load to start (planning / companion downloads bump no sequence) and binds to it then.
+  const pendingRecalledGeneration = useRef<{ model: RememberedImageModel; load: number | "next"; workflow: WorkflowId; allowOversized?: boolean } | null>(null);
   const { isMobile, pinned } = useSidebar();
   const hostClass = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
@@ -1960,6 +2088,15 @@ export function ImagesPage({
   );
   // Trimmed like the request payload, whose duplicate-id check this mirrors.
   const takenLoraIds = useMemo(() => new Set(loras.map((l) => l.id.trim())), [loras]);
+  // Read at pick time without re-creating the pick callbacks on every LoRA edit.
+  const lorasRef = useRef(loras);
+  const sortedLorasRef = useRef(sortedLoras);
+  useEffect(() => {
+    lorasRef.current = loras;
+    sortedLorasRef.current = sortedLoras;
+  }, [loras, sortedLoras]);
+  // A pick that kept a selected distilled LoRA's recipe, with the model recipe to restore if the load drops that LoRA.
+  const heldLoraRecipe = useRef<{ preset: StepRecipe; model: StepRecipe } | null>(null);
   const [focusLoraRow, setFocusLoraRow] = useState<number | null>(null);
   // Page mode: "create" is the generation workspace, "train" the LoRA training workspace.
   const pageMode = useImageWorkflowStore((s) => s.pageMode);
@@ -1995,6 +2132,16 @@ export function ImagesPage({
   );
   const [livePreviewOff, setLivePreviewOff] = usePersistedToggle("unsloth_images_live_preview_off");
   const livePreview = !livePreviewOff;
+  const [fastCfgOn, setFastCfgOn] = usePersistedToggle(FAST_CFG_STORAGE_KEY);
+  // A restored recipe's own stop, sent until the switch is touched (null: the preset).
+  const [fastCfgEnd, setFastCfgEnd] = useState<number | null>(null);
+  const changeFastCfg = useCallback(
+    (next: boolean) => {
+      setFastCfgOn(next);
+      setFastCfgEnd(null);
+    },
+    [setFastCfgOn],
+  );
   const oversizedOnce = useRef(false);
   // The compare grid run handleGenerate is to send instead of the form's runs (compare/).
   const compareOnce = useRef<CompareRun | null>(null);
@@ -2012,6 +2159,7 @@ export function ImagesPage({
   const lastLoadAttempt = useRef<{ overrideSent: boolean; retry: () => void } | null>(null);
   // Synced after render (handleLoadRef is written during render).
   const retryLoadRef = useRef<((repoId: string, opts: ImageLoadOptions, pinned?: LoadAdvanced) => Promise<boolean>) | null>(null);
+  const replanReloadRef = useRef<((repoId: string, opts: ImageLoadOptions, snapshot: LoadAdvanced) => Promise<boolean>) | null>(null);
   const { offer: offerLoadAnyway, dismiss: dismissLoadAnyway, dialog: loadAnywayDialog } = useLoadAnywayPrompt();
   // Queued: "Generate anyway" is clickable before the refused run releases busy.
   const [oversizedRetryQueued, setOversizedRetryQueued] = useState(false);
@@ -2021,6 +2169,12 @@ export function ImagesPage({
   const [engineChoice, setEngineChoice] = useState<EngineChoice>("auto");
   // The loaded build the Engine select was last seeded from; cleared by a failed load to force a reseed.
   const [engineSeed, setEngineSeed] = useState("");
+  // Bumped once a failed load's status re-read lands: the resident record did not move, so without it Precision and
+  // the other Advanced selects would keep showing the refused pick while Generate runs the resident build.
+  const [failedLoadReseed, setFailedLoadReseed] = useState(0);
+  const handledFailedLoadReseed = useRef(0);
+  // The last picked model's per-scheme refusals from its download plan, for the Precision select before it loads.
+  const [plannedPrecisionOptions, setPlannedPrecisionOptions] = useState<PlannedPrecision>(null);
   const [transformerQuant, setTransformerQuant] = useState<
     "none" | "auto" | "int8" | "fp8" | "nvfp4" | "mxfp8"
   >("auto");
@@ -2030,6 +2184,8 @@ export function ImagesPage({
   const [attentionBackend, setAttentionBackend] = useState<"auto" | "native" | "cudnn" | "flash3" | "sage">(
     "auto",
   );
+  const [int8Attention, setInt8Attention] = useState<Int8AttentionChoice>("auto");
+  const [loraFuse, setLoraFuse] = useState<LoraFuseChoice>("auto");
   useEffect(() => {
     setTransformerQuant((v) => nvfp4SelectionFallback(v, nvfp4DiffusionKnown, nvfp4Diffusion));
     setTextEncoderQuant((v) => nvfp4SelectionFallback(v, nvfp4DiffusionKnown, nvfp4Diffusion));
@@ -2104,6 +2260,34 @@ export function ImagesPage({
   // Background tabs clamp setInterval, so returning fires one immediate poll.
   const genVisibilityListener = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<DiffusionStatus | null>(null);
+  const isOwner = useIsAccountOwner();
+  const [swapSetting, setSwapSetting] = useState<ChatImageSwapSetting | null>(null);
+  const [savingSwap, setSavingSwap] = useState(false);
+  useEffect(() => {
+    if (!isOwner || !advancedOpen) return;
+    const request = new AbortController();
+    setSwapSetting(null);
+    void chatImageSwapSetting(undefined, request.signal)
+      .then((value) => {
+        if (!request.signal.aborted) setSwapSetting(value);
+      })
+      .catch((error) => {
+        if (!request.signal.aborted) {
+          toast.error("Could not load chat image swapping", { description: String(error) });
+        }
+      });
+    return () => request.abort();
+  }, [advancedOpen, isOwner]);
+  async function toggleChatImageSwap(on: boolean) {
+    setSavingSwap(true);
+    try {
+      setSwapSetting(await chatImageSwapSetting(on));
+    } catch (error) {
+      toast.error("Could not save chat image swapping", { description: String(error) });
+    } finally {
+      setSavingSwap(false);
+    }
+  }
   const residentReconciledFor = useRef<DiffusionStatus | null>(null);
   const reconcileResidentComponents = useCallback(
     (loaded: DiffusionStatus) => {
@@ -2137,6 +2321,7 @@ export function ImagesPage({
   const [selectorOpen, setSelectorOpen] = useState(false);
   const [aspectOpen, setAspectOpen] = useState(false);
   const [images, setImages] = useState<GalleryImage[]>(() => galleryCache.images);
+  const promptBoundaries = useMemo(() => promptBoundaryIds(images), [images]);
   const [hasMore, setHasMore] = useState(() => galleryCache.hasMore);
   const [selectedId, setSelectedId] = useState<string | null>(() => galleryCache.selectedId);
   // A pick made during a run takes the stage from the live preview and is not replaced by finished runs.
@@ -2217,9 +2402,13 @@ export function ImagesPage({
   const lastLoadSig = useRef<string | null>(null);
   // `{ prev }` distinguishes "revert to null" from "nothing pending"; also carries the recipe.
   const quantRevert = useRef<PickRevert | null>(null);
+  // Mirrors quantRevert != null (busy is not set while a pick plans or downloads); keeps Generate off.
+  const [pickInFlight, setPickInFlight] = useState(false);
   // Staging does not set `busy`, so a second pick can overwrite quantRevert meanwhile.
   const stagedQuantRevert = useRef<PickRevert | null>(null);
   const pickSeq = useRef(0);
+  const { requestConsent, consentDialog } = useImageDownloadConsent();
+  const pendingConsent = useRef<AbortController | null>(null);
   // handleLoad overwrites lastLoad.current at load start.
   const lastLoadRevert = useRef<{ prev: typeof lastLoad.current } | null>(null);
   const pendingDeploy = useRef<{ loraId: string; family: string; families: string[] } | null>(
@@ -2321,16 +2510,20 @@ export function ImagesPage({
       const recommended = defaultsFor(recipeKey);
       pickDefaults.current = recommended;
       setPendingModelDefaults(recommended);
-      setSteps(recommended.steps);
-      setGuidance(recommended.guidance);
+      // A still-selected step-distilled LoRA (Lightning) keeps its own steps / CFG, as the video page does.
+      const preset = loraPresetRecipe(lorasRef.current, sortedLorasRef.current);
+      heldLoraRecipe.current = preset ? { preset, model: recommended } : null;
+      const applied = pickRecipe(recommended, lorasRef.current, sortedLorasRef.current);
+      setSteps(applied.steps);
+      setGuidance(applied.guidance);
       const nativeSize = defaultSizeFor(recipeKey);
       if (nativeSize) {
         setWidth(nativeSize.width);
         setHeight(nativeSize.height);
       }
       if (revert) {
-        revert.appliedSteps = recommended.steps;
-        revert.appliedGuidance = recommended.guidance;
+        revert.appliedSteps = applied.steps;
+        revert.appliedGuidance = applied.guidance;
       }
     },
     [claimImageRecipe, familyOverride, imageFormClaimId, modelSelectionAction],
@@ -2357,6 +2550,7 @@ export function ImagesPage({
   const loadTrackingRestored = useRef(false);
 
   const dropResidentState = useCallback(() => {
+    pendingConsent.current?.abort();
     pickGuard.cancel();
     pickToast.dismissAll();
     // Clearing the timer stops the next tick, not requests already awaiting a response.
@@ -2374,6 +2568,7 @@ export function ImagesPage({
     if (quantRevert.current) {
       revertPick(quantRevert.current);
       quantRevert.current = null;
+      setPickInFlight(quantRevert.current !== null);
     }
   }, [dismissLoadToast, pickGuard, pickToast, revertPick]);
 
@@ -2387,7 +2582,10 @@ export function ImagesPage({
   // Refresh the LoRA picker when the loaded family changes, since a LoRA is family-specific.
   // Not on first load or unload (a restore can precede the load), so track it in a ref.
   const loraCapable = Boolean(!external && status?.loaded && status?.supports_lora);
+  // An INT8 / FP8 build that did not bake this selection: Generate reloads with it first instead of a refused run.
+  const loraReload = loraCapable ? loraReloadReason(status, loras) : null;
   const loraOffNote = external ? null : loraUnavailableNote(status);
+  const jsonNote = external || !status?.loaded ? null : jsonCaptionNote(status.family, prompt);
   const prevLoraFamilyRef = useRef<string | null | undefined>(undefined);
   const bakedLorasOnLoad = useRef(false);
   useEffect(() => {
@@ -2399,8 +2597,15 @@ export function ImagesPage({
     }
     const fam = status?.family ?? null;
     const prev = prevLoraFamilyRef.current;
+    const held = heldLoraRecipe.current;
+    heldLoraRecipe.current = null;
     if (prev != null && prev !== fam) {
       setLoras([]);
+      // The LoRA whose recipe the pick kept is gone: an untouched form takes the model's recipe.
+      if (held) {
+        setSteps((cur) => (cur === held.preset.steps ? held.model.steps : cur));
+        setGuidance((cur) => (cur === held.preset.guidance ? held.model.guidance : cur));
+      }
     }
     prevLoraFamilyRef.current = fam;
     const deploy = pendingDeploy.current;
@@ -2447,7 +2652,7 @@ export function ImagesPage({
     setLoras([]);
     toast.info("LoRA selection cleared", {
       description:
-        "This quantized load bakes adapters in at load time. Pick them, then load again.",
+        "This quantized build takes LoRAs only when it loads. Pick them again and Generate reloads the model with them.",
     });
   }, [loraCapable, residentBuildKey, status?.resolved, loras]);
 
@@ -2467,6 +2672,8 @@ export function ImagesPage({
   const effectiveGuidance = guidanceFixed
     ? (status?.generation_defaults?.guidance ?? DEFAULT_GEN.guidance)
     : guidance;
+  const fastCfgShown = fastCfgAvailable(status, effectiveGuidance, Boolean(external));
+  const cfgIntervalSupported = !external && status?.loaded === true && status.supports_cfg_interval === true;
   // The guidance a negative prompt needs: 0 with no model loaded or on an older backend, the old rule.
   const negativeMinGuidance =
     status?.loaded && status.negative_prompt_min_guidance !== undefined
@@ -2789,6 +2996,8 @@ export function ImagesPage({
     })();
   }, [selected, ensureSrc]);
 
+  const pendingGallery = useRef<ReturnType<typeof createGalleryIdleRefresh<GalleryImage>> | null>(null);
+
   // Drop an image from the strip. `discardBlob` is for a real delete: the bytes are gone, so
   // the object URL is revoked and any in-flight fetch discards. An archived image keeps both.
   const dropFromStrip = useCallback((id: string, discardBlob: boolean) => {
@@ -2835,6 +3044,7 @@ export function ImagesPage({
         toast.error(err instanceof Error ? err.message : "Failed to delete image");
         return;
       }
+      pendingGallery.current?.remove(id);
       dropFromStrip(id, true);
       pendingShelfMutations.current -= 1;
     },
@@ -2873,7 +3083,7 @@ export function ImagesPage({
     [ensureThumb],
   );
 
-  const refreshLoadedGallery = useCallback(() => {
+  const refreshLoadedGallery = useCallback((select?: string) => {
     const ticket = (refreshSeq.current += 1);
     // Bumped FIRST so in-flight reads are discarded.
     stripEpoch.current += 1;
@@ -2884,7 +3094,11 @@ export function ImagesPage({
         if (attempt > 0) await serializeById("image-pin", async () => {});
         const epoch = stripEpoch.current;
         const fresh = () => stripEpoch.current === epoch && refreshSeq.current === ticket;
-        if (await resyncWindow(galleryCache.images.length, fresh)) return;
+        if (await resyncWindow(galleryCache.images.length, fresh)) {
+          const loaded = galleryCache.images.some((image) => image.id === select);
+          if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);
+          return;
+        }
       }
     })().catch(() => void loadGallery());
   }, [loadGallery, resyncWindow]);
@@ -2996,7 +3210,9 @@ export function ImagesPage({
       stripEpoch.current += 1;
       pendingShelfMutations.current += 1;
       try {
-        await setGalleryImageFlags(id, { archived: true });
+        const archived = await setGalleryImageFlags(id, { archived: true });
+        // A concurrent refresh may already have removed the record from the strip.
+        pendingGallery.current?.remove(id, archived);
       } catch (err) {
         pendingShelfMutations.current -= 1;
         toast.error(err instanceof Error ? err.message : "Failed to archive image");
@@ -3022,7 +3238,15 @@ export function ImagesPage({
   );
 
   // `via`: "import" names what was not applied in its own toast; "vary" restores silently for the Vary run.
-  const restoreSettings = useCallback((image: GalleryImage, exactCaption = false, via: "restore" | "import" | "vary" = "restore") => {
+  const restoreSettings = useCallback((image: GalleryImage, exactCaption = false, via: "restore" | "import" | "vary" = "restore"): boolean => {
+    // An unsupported tab would fall back to Create and pair these settings with Create's draft.
+    const reopened = recipeWorkflowTab(image.workflow);
+    if (!isWorkflowEnabled(reopened, supported)) {
+      toast.warning(`This image was made with ${recipeWorkflowLabel(image.workflow)}, which the loaded model cannot run`, {
+        description: "Load a model that supports it, then restore its settings again.",
+      });
+      return false;
+    }
     const viaConnection = image.model_kind === "connection";
     // Negative prompt only applies when guidance>0 (the base pass's, or Hires CFG's for the refine pass); do not
     // restore a hidden value.
@@ -3044,6 +3268,12 @@ export function ImagesPage({
     // Restore from the BASE batch seed, not this image's derived seed, or a replay with batch_size
     // advances it again.
     if (!viaConnection) setSeed(String(image.batch_seed ?? image.seed));
+    if (via === "restore" && !viaConnection) {
+      const precision = clipPrecisionSelection(image.transformer_quant, image.model_kind);
+      if (precision) setTransformerQuant(precision);
+      const encoderPrecision = clipTextEncoderPrecisionSelection(image.text_encoder_quant, image.model_kind);
+      if (encoderPrecision) setTextEncoderQuant(encoderPrecision);
+    }
     // A Hires fix image records its output size; the Width / Height controls take the base pass.
     const base = hiresBaseSize(image) ?? xyGridCellSize(image) ?? { width: image.width, height: image.height };
     const restored = restorableSize(base.width, base.height, image.workflow, sizeLimits);
@@ -3053,6 +3283,9 @@ export function ImagesPage({
     setHeight(restored.height);
     setBatchSize(image.batch_size ?? 1);
     setShiftValue(shiftFromRecipe(image));
+    const restoredFastCfgEnd = fastCfgEndFromRecipe(image);
+    setFastCfgOn(restoredFastCfgEnd !== null);
+    setFastCfgEnd(restoredFastCfgEnd);
     const m = matchAspect(restored.width, restored.height);
     setAspect(m.key);
     setPortrait(m.portrait);
@@ -3078,11 +3311,6 @@ export function ImagesPage({
     if (maskOptions.maskBlur !== undefined) setMaskBlur(maskOptions.maskBlur);
     if (maskOptions.onlyMasked !== undefined) setInpaintOnlyMasked(maskOptions.onlyMasked);
     if (maskOptions.padding !== undefined) setInpaintPadding(maskOptions.padding);
-    // Conditioning images are not persisted, so every upload is cleared. Edit and Reference reopen
-    // their own workflow, so Generate stays blocked until the inputs are supplied again instead of
-    // replaying as text-to-image; the others return to Create.
-    const reopened: WorkflowId =
-      image.workflow === "edit" ? "edit" : image.workflow === "reference" ? "reference" : "create";
     setWorkflow(reopened);
     // An enhanced run restores the user's prompt with Enhance prompt on, or (exactCaption) the caption it ran with
     // the toggle off. Records without an outcome leave the toggle alone.
@@ -3109,16 +3337,16 @@ export function ImagesPage({
         : undefined;
     const conditioned =
       restoreInputsNote(image) ?? CONDITIONED_WORKFLOW_INPUTS[image.workflow ?? ""];
-    if (via === "vary") return;
+    if (via === "vary") return true;
     if (conditioned) {
       toast.success(`Settings restored. Add ${conditioned} again to reproduce this image.`, rescaled);
     } else {
       toast.success("Settings restored to inputs", rescaled);
     }
-    // sd.cpp has no off switch for (word:1.2) syntax, so a literal-prompt run would replay weighted.
+    // sd.cpp has no per-request off switch for (word:1.2), so a literal prompt can't be replayed here.
     const literal =
       via === "restore"
-        ? literalPromptNotApplied(image, Boolean(status?.loaded && isNativeEngineStatus(status)), sdCaps)
+        ? literalPromptNotApplied(image, engineWeightsPrompt(status), sdCaps)
         : null;
     // Generate omits (or clamps) the SD controls this load lacks, so name them rather than claim a full restore.
     const notApplied = [
@@ -3126,13 +3354,19 @@ export function ImagesPage({
       ...(via === "restore" && status?.loaded ? sdControlsNotRestored(image, sdCaps) : []),
       // Restored into the hidden control, which Generate omits: say so, as an import does.
       ...(via === "restore" ? detailerNotApplied(detail.enabled, detailerReady) : []),
+      ...(via === "restore" ? fastCfgNotApplied(image.cfg_interval_end, cfgIntervalSupported) : []),
     ];
     if (notApplied.length > 0) {
       toast.warning("Some settings in this image were not applied", {
         description: `Not applied: ${notApplied.join(", ")}. This model or build does not support them.`,
       });
     }
-  }, [changeSamplerChoice, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setWorkflow, sizeLimits, status, detailerReady]);
+    const reloadModel = via === "restore" ? recipeModelToReload(image, status, ggufQuantLabel) : null;
+    if (reloadModel) {
+      toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
+    }
+    return true;
+  }, [changeSamplerChoice, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3205,13 +3439,12 @@ export function ImagesPage({
           : recipe;
       const settings = recipeSettings(merged, { width, height, steps, guidance });
       const localized = settings.localized_edit;
-      restoreSettings(
+      const restoredOk = restoreSettings(
         {
           ...settings,
           id: "",
           url: "",
           seed: settings.seed ?? 0,
-          batch_index: 0,
           created_at: 0,
           localized_edit:
             localized === "annotate" || localized === "paint" || localized === "mask" ? localized : null,
@@ -3219,6 +3452,7 @@ export function ImagesPage({
         false,
         "import",
       );
+      if (!restoredOk) return false;
       if (settings.seed === null && settings.model_kind !== "connection") setSeed("");
       // A variation seed this model or workflow cannot apply is named below, not left armed (the backend refuses it).
       if (!variationApplies(merged, sdCaps))
@@ -3249,13 +3483,15 @@ export function ImagesPage({
         ...importNotApplied(
           recipe,
           status?.loaded ? status.family : null,
-          Boolean(status?.loaded && isNativeEngineStatus(status)),
+          engineWeightsPrompt(status),
           sdCaps,
+          Boolean(status?.loaded && isNativeEngineStatus(status)),
         ),
         ...tagged.unmatched.map((name) => `LoRA ${name} (not installed)`),
         ...lorasOverLimit(merged).map((id) => `LoRA ${id} (over the ${MAX_LORAS} adapter limit)`),
         ...tagged.notes,
         ...shiftNotApplied(recipe, shiftControl),
+        ...fastCfgNotApplied(recipe.cfg_interval_end, cfgIntervalSupported),
         ...hiresNotApplied(hiresFromRecipe(settings), status?.loaded ? status.hires : null),
         ...unknownRecipeKeys(recipe),
       ];
@@ -3322,7 +3558,7 @@ export function ImagesPage({
       }
       return true;
     },
-    [restoreSettings, width, height, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, detailerReady],
+    [restoreSettings, width, height, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
   );
   const importSettingsFromFile = useCallback(
     async (file: File | Uint8Array) => {
@@ -3463,6 +3699,7 @@ export function ImagesPage({
     isMounted.current = true;
     return () => {
       isMounted.current = false;
+      pendingConsent.current?.abort();
     };
   }, []);
 
@@ -3569,7 +3806,14 @@ export function ImagesPage({
         }
         const evicted = pendingEvicted.current;
         pendingEvicted.current = [];
+        dismissLoadFailureToasts();
         toast.success("Model loaded", evictedToastOptions(evicted));
+        if (loaded.load_notice) {
+          toast.warning("Damaged model file", {
+            description: loaded.load_notice,
+            duration: 15000,
+          });
+        }
         const started = lastLoad.current;
         const finished = finishedLoadTarget(started, loaded);
         // An incomplete retired-copy snapshot loaded as the base it copies: Reapply and the recall name that base now.
@@ -3595,6 +3839,7 @@ export function ImagesPage({
         // Load succeeded: the optimistic quant is now the real one, so drop the pending revert.
         quantRevert.current?.commitRecipeClaim?.();
         quantRevert.current = null;
+        setPickInFlight(quantRevert.current !== null);
         setPendingModelDefaults(null);
         lastLoadRevert.current = null;
         return;
@@ -3610,6 +3855,7 @@ export function ImagesPage({
         if (quantRevert.current) {
           revertPick(quantRevert.current);
           quantRevert.current = null;
+          setPickInFlight(quantRevert.current !== null);
         }
         if (lastLoadRevert.current) {
           lastLoad.current = lastLoadRevert.current.prev;
@@ -3619,8 +3865,9 @@ export function ImagesPage({
         // And for the Engine select: a worker that failed before publishing leaves the resident provenance, so the
         // seed would not move and the next Reapply would replay the failed pick.
         setEngineSeed("");
-        // A failed load may have freed a previously-loaded model, so resync to the real backend state.
-        void refreshStatus();
+        // A failed load may have freed a previously-loaded model, so resync to the real backend state, then snap the
+        // Advanced selects to what that state says is loaded.
+        void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
         return;
       }
       if (p.phase === null) {
@@ -3634,6 +3881,7 @@ export function ImagesPage({
         if (quantRevert.current) {
           revertPick(quantRevert.current);
           quantRevert.current = null;
+          setPickInFlight(quantRevert.current !== null);
         }
         if (lastLoadRevert.current) {
           lastLoad.current = lastLoadRevert.current.prev;
@@ -3671,11 +3919,13 @@ export function ImagesPage({
     if (genVisibilityListener.current)
       document.removeEventListener("visibilitychange", genVisibilityListener.current);
     let pollInFlight = false;
+    const watchFinished = createFinishedImageWatch(() => refreshLoadedGallery());
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
       try {
         const p = await getGenerateProgress();
+        if (isMounted.current) watchFinished(p.finished);
         if (p.active) runTarget.current = p.target ?? undefined;
         if (!p.active) {
           if (genPollTimer.current) clearInterval(genPollTimer.current);
@@ -3894,19 +4144,20 @@ export function ImagesPage({
     setEngineChoice(loadedEngine);
   }
   const engineForced = status?.engine_forced ?? null;
-  const engineSelection = useRef({ key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced });
+  const engineStatus = status;
+  const engineSelection = useRef({ key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced, status: engineStatus });
   useEffect(() => {
-    engineSelection.current = { key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced };
-  }, [loadedEngineKey, engineChoice, engineChoices, engineForced]);
+    engineSelection.current = { key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced, status: engineStatus };
+  }, [loadedEngineKey, engineChoice, engineChoices, engineForced, engineStatus]);
   // A load's engine: an explicit one it was handed, else the Engine select for the loaded checkpoint, else
   // the choice that checkpoint last loaded with. GGUF only; Auto omits the field.
   const engineFor = useCallback(
     (repoId: string, opts: ImageLoadOptions, advanced: LoadAdvanced) => {
       if (!sendsEngine(opts.kind, opts.filename)) return undefined;
-      if (advanced.engine) return engineRequestField(advanced.engine);
-      const { key, choice, stored } = engineSelection.current;
+      const { key, choice, stored, status: hostStatus } = engineSelection.current;
+      if (advanced.engine) return engineRequestField(hostEngineChoice(advanced.engine, hostStatus));
       const target = engineModelKey(repoId, opts.filename);
-      return engineRequestField(target && target === key ? choice : stored[target]);
+      return engineRequestField(hostEngineChoice(target && target === key ? choice : stored[target], hostStatus));
     },
     [],
   );
@@ -3915,10 +4166,42 @@ export function ImagesPage({
   // engaged and Precision never advertises a scheme the model is not running. Keyed on the
   // LOAD-TIME half of the record: the backend rewrites the speed/attention/cache entries at
   // GENERATION time, and the whole record threw away a Precision picked but not yet loaded.
+  // Schemes the loaded (else last planned) family or card refuses: disabled in Precision with the reason, and a held
+  // one falls back to Auto rather than being refused at load.
+  // A plan's denials die with the resident it was made beside: a load landing, an eject or an eviction drops them.
+  const residentPrecisionKey = precisionResidentKey(status);
+  useEffect(() => {
+    setPlannedPrecisionOptions(null);
+  }, [residentPrecisionKey]);
+  // And with a failed load, which abandons the pick it planned (the selects snap back to the resident build).
+  useEffect(() => {
+    if (failedLoadReseed > 0) setPlannedPrecisionOptions(null);
+  }, [failedLoadReseed]);
+  const precisionDenials = activePrecisionDenials(
+    status,
+    plannedPrecisionOptions,
+    selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
+  );
+  useEffect(() => {
+    setTransformerQuant((v) => deniedSelectionFallback(v, precisionDenials));
+  }, [precisionDenials, transformerQuant]);
+
   const resolvedKey = status?.loaded ? resolvedSeedKey(status.resolved) : null;
   useEffect(() => {
     const record = status?.loaded ? status.resolved : null;
-    if (!record) return;
+    const afterFailedLoad = failedLoadReseed !== handledFailedLoadReseed.current;
+    handledFailedLoadReseed.current = failedLoadReseed;
+    const action = reseedAction(status, record != null, afterFailedLoad);
+    if (action === "auto") {
+      setTransformerQuant("auto");
+      setTextEncoderQuant("auto");
+      setMemoryMode("auto");
+      setAttentionBackend("auto");
+      setInt8Attention("auto");
+      setLoraFuse("auto");
+      return;
+    }
+    if (action !== "record" || !record) return;
     const family = resolvedFamilyOverrideSelection(record.family_override);
     if (family) setFamilyOverride(family);
     const quant = resolvedSelectValue(record.transformer_quant, (v) =>
@@ -3939,24 +4222,30 @@ export function ImagesPage({
       (["auto", "fast", "balanced", "low_vram"] as const).find((o) => o === v) ?? null,
     );
     if (memory) setMemoryMode(memory);
-    const attention = resolvedSelectValue(record.attention_backend, (v) =>
+    const attention = resolvedRequestSelectValue(record.attention_backend, (v) =>
       (["auto", "native", "cudnn", "flash3", "sage"] as const).find(
         (o) => o === v || `_native_${o}` === v,
       ) ?? null,
     );
     if (attention) setAttentionBackend(attention);
+    const int8 = int8AttentionSelection(record.int8_attention);
+    if (int8) setInt8Attention(int8);
+    const fuse = loraFuseSelection(record.lora_fuse);
+    if (fuse) setLoraFuse(fuse);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- resolvedKey stands for the record
-  }, [resolvedKey]);
+  }, [resolvedKey, failedLoadReseed]);
 
   const bakedLorasFor = useCallback(
     (repoId: string, preserveSelection = false): LoraSpecInput[] => {
       const sameTarget = repoId === (lastLoad.current?.repoId ?? status?.repo_id ?? null);
       if (!sameTarget && !preserveSelection) return [];
+      // The engine refuses an adapter on a family it cannot adapt, so a kept selection could not be cleared.
+      if (sameTarget && status?.loaded && status.engine === "sd_cpp" && !status.supports_lora) return [];
       return loras
         .map((l) => ({ id: l.id.trim(), weight: l.weight }))
         .filter((l) => l.id && l.weight > 0);
     },
-    [loras, status?.repo_id],
+    [loras, status?.repo_id, status?.loaded, status?.engine, status?.supports_lora],
   );
 
   const currentLoadAdvanced = useCallback(
@@ -3968,6 +4257,10 @@ export function ImagesPage({
         transformer_quant: transformerQuant === "auto" ? undefined : transformerQuant,
         text_encoder_quant: textEncoderQuant === "auto" ? undefined : textEncoderQuant,
         attention_backend: attentionBackend === "auto" ? undefined : attentionBackend,
+        // Always sent: the backend reads "auto" as no per-load override.
+        int8_attention: int8Attention,
+        // Only an explicit choice: auto leaves the env switch in charge, as on an older backend.
+        lora_fuse: loraFuse === "auto" ? undefined : loraFuse,
         memory_mode: memoryMode === "auto" ? undefined : memoryMode,
         transformer_cache: transformerCache === "auto" ? undefined : transformerCache,
         family_override: familyOverrideRequired ? explicitFamily(familyOverride) : undefined,
@@ -3991,6 +4284,8 @@ export function ImagesPage({
       transformerQuant,
       textEncoderQuant,
       attentionBackend,
+      int8Attention,
+      loraFuse,
       memoryMode,
       transformerCache,
       familyOverride,
@@ -4001,6 +4296,18 @@ export function ImagesPage({
     ],
   );
 
+  // With the picker hidden, a restored selection the engine refuses would block every retry.
+  const dropRefusedLoras = useCallback(
+    (err: unknown) => {
+      if (loraCapable || !(err instanceof Error) || !isLoraEngineRefusal(err.message)) return;
+      setLoras([]);
+      toast.info("LoRA selection cleared", {
+        description: "Load the model or press Generate again to continue without LoRAs.",
+      });
+    },
+    [loraCapable],
+  );
+
   const handleLoad = useCallback(
     async (
       repoId: string,
@@ -4008,13 +4315,29 @@ export function ImagesPage({
       // A staged download plans its files at pick time, so the load must use those values.
       pinned?: LoadAdvanced,
       pickToastId?: string,
+      reload = false,
     ): Promise<boolean> => {
+      if (reload && pinned) {
+        // Baking a LoRA can require dense weights even with both precisions on Auto; a new component file needs fetching.
+        if (pinned.loras?.length || pinned.text_encoder_quant || pinned.transformer_quant ||
+          pinned.text_encoder_file?.length || pinned.vae_file ||
+          status?.resolved?.text_encoder_quant?.source === "explicit" ||
+          status?.resolved?.transformer_quant?.source === "explicit") {
+          const pending = pendingRecalledGeneration.current;
+          if (pending) pending.load = "next";
+          const started = await replanReloadRef.current?.(repoId, opts, pinned) ?? false;
+          if (!started && pendingRecalledGeneration.current === pending) pendingRecalledGeneration.current = null;
+          return started;
+        }
+        pinned = { ...pinned, local_files_only: true };
+      }
       setExternalModelId(null);
       // Cancel any prior poll loop so two cannot run at once.
       if (pollTimer.current) clearTimeout(pollTimer.current);
       // Read BEFORE the start request: a Cancel's unload can reach the backend first and stop nothing.
       const startSeq = cancelSeq.current;
       const startLoad = ++loadSeq.current;
+      if (pendingRecalledGeneration.current?.load === "next") pendingRecalledGeneration.current.load = startLoad;
       // An older pick's Load anyway prompt would retry a model this load supersedes.
       dismissLoadAnyway();
       // Published now and settled in the finally below, so a cancel waits for the WHOLE path.
@@ -4090,7 +4413,12 @@ export function ImagesPage({
             ? advanced.transformer_quant
             : undefined,
           text_encoder_quant: advanced.text_encoder_quant,
+          require_cached_text_encoder: advanced.require_cached_text_encoder,
+          planned_te_bf16_auto: advanced.planned_te_bf16_auto,
+          local_files_only: advanced.local_files_only,
           attention_backend: advanced.attention_backend,
+          int8_attention: advanced.int8_attention,
+          lora_fuse: advanced.lora_fuse,
           memory_mode: advanced.memory_mode,
           transformer_cache: advanced.transformer_cache,
           family_override: advanced.family_override,
@@ -4113,8 +4441,9 @@ export function ImagesPage({
         setEngineSeed("");
         dismissLoadToast();
         if (!offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
+        dropRefusedLoras(err);
         setBusy(null);
-        void refreshStatus();
+        void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
         return settle(false);
       } finally {
         savePoll.stop();
@@ -4139,7 +4468,7 @@ export function ImagesPage({
       void pollLoadProgress();
       return settle(true);
     },
-    [pollLoadProgress, refreshStatus, dismissLoadToast, currentLoadAdvanced, loadToast, pickToast, engineFor, offerLoadAnywayFor, dismissLoadAnyway],
+    [pollLoadProgress, refreshStatus, dismissLoadToast, currentLoadAdvanced, loadToast, pickToast, engineFor, offerLoadAnywayFor, dismissLoadAnyway, dropRefusedLoras, status],
   );
 
   const handleInitChange = useCallback((dataUrl: string | null) => {
@@ -4262,6 +4591,7 @@ export function ImagesPage({
         if (quantRevert.current && quantRevert.current === owned) {
           revertPick(quantRevert.current);
           quantRevert.current = null;
+          setPickInFlight(quantRevert.current !== null);
         }
         if (stagedQuantRevert.current === owned) stagedQuantRevert.current = null;
       });
@@ -4305,13 +4635,17 @@ export function ImagesPage({
         return;
       }
       pendingLoadEntries.current = null;
+      if (pendingRecalledGeneration.current?.load === "next") pendingRecalledGeneration.current = null;
       pickToast.dismiss(pendingStagedLoad.current?.toastId);
       pendingStagedLoad.current = null;
       stagedLoadDeferred.current = false;
+      // The canceled pick planned the Precision denials; the resident build's status describes the next load again.
+      setPlannedPrecisionOptions(null);
       // Staging starts no load, so the optimistic label must be reverted here, for this job's pick only.
       if (quantRevert.current && quantRevert.current === stagedQuantRevert.current) {
         revertPick(quantRevert.current);
         quantRevert.current = null;
+        setPickInFlight(quantRevert.current !== null);
       }
       stagedQuantRevert.current = null;
       startQueuedDownload();
@@ -4424,6 +4758,7 @@ export function ImagesPage({
       downloadSnapshot?: LoadAdvanced,
       // A reload of the resident model loads whatever the picker's Load / Download only action says.
       forceLoad = false,
+      reloadSnapshot?: LoadAdvanced,
     ): Promise<boolean> => {
       const downloadOnly =
         downloadSnapshot !== undefined || (!forceLoad && modelSelectionAction === "download");
@@ -4440,6 +4775,16 @@ export function ImagesPage({
       // stage(), so the queue keeps the older job and its onReady loads the abandoned model.
       // Only load intents have an owner; a download-only pick holds no token and answers true.
       const owns = () => token === undefined || downloadOnly || pickGuard.holds(token);
+      // Hidden mid-plan (pickGuard.release) and still the newest pick: nothing else settles it, so take it back.
+      const dropReleasedPick = (owned: PickRevert | null) => {
+        if (downloadOnly || downloadSnapshot || pick !== pickSeq.current) return;
+        if (!pickReleasedWhileNewest(pickGuard, token)) return;
+        if (owned && quantRevert.current === owned) {
+          revertPick(owned);
+          quantRevert.current = null;
+          setPickInFlight(quantRevert.current !== null);
+        }
+      };
       // A download-only pick must not retire a staged load, or that model never loads.
       if (!downloadSnapshot && !downloadOnly) {
         pendingStagedLoad.current = null;
@@ -4447,9 +4792,12 @@ export function ImagesPage({
         stagedLoadDeferred.current = false;
         stagedQuantRevert.current = null;
         pickToast.dismissAll();
-        if (!owns()) return true;
+        if (!owns()) {
+          dropReleasedPick(quantRevert.current);
+          return true;
+        }
       }
-      const picked = downloadSnapshot || downloadOnly ? null : pickComponentFiles({ repoId, ...opts });
+      const picked = reloadSnapshot || downloadSnapshot || downloadOnly ? null : pickComponentFiles({ repoId, ...opts });
       const withPicked = (a: LoadAdvanced): LoadAdvanced =>
         picked
           ? {
@@ -4459,41 +4807,116 @@ export function ImagesPage({
             }
           : a;
       // ONE snapshot for the plan and the load it fires: the download runs for minutes without setting `busy`.
-      let advanced = downloadSnapshot ?? withPicked(currentLoadAdvanced(repoId, familyOverrideRequired));
+      let advanced = reloadSnapshot ?? downloadSnapshot ?? withPicked(currentLoadAdvanced(repoId, familyOverrideRequired));
       // Only the backend knows if a retired FLUX.3 copy is complete: plan it so an incomplete one stages its base.
       const retiredSnapshot = isRetiredCopySnapshot({ repoId, displayRepoId: opts.displayRepoId });
       if (retiredSnapshot) source = "hub";
+      const localPipeline = source === "local" && opts.kind === "pipeline" && !downloadOnly;
       // The retry's override rides the same snapshot, so its plan and its load both carry it.
       if (oversizedRetry) advanced = { ...advanced, allow_oversized_load: true };
       // Resolve the engine into the snapshot, so the plan and the load it fires cannot read different selects.
       if (!advanced.engine && sendsEngine(opts.kind, opts.filename)) {
         advanced = { ...advanced, engine: engineFor(repoId, opts, advanced) ?? "auto" };
       }
-      if (source !== "hub" && !downloadOnly) return handleLoadRef.current(repoId, opts, advanced);
-      const pickToastId = downloadOnly ? undefined : pickToast.show(opts.displayRepoId ?? repoId);
+      if (source !== "hub" && !downloadOnly) {
+        // Even a self-contained local pipeline can have a new Hub adapter.
+        if (source !== "local" || (localPipeline && !advanced.loras?.length)) {
+          return handleLoadRef.current(repoId, opts, reloadSnapshot ? { ...advanced, local_files_only: true } : advanced);
+        }
+      }
+      // Label with the repo actually fetched (a vendor id's unsloth mirror), not the picked id.
+      const showPickToast = () => pickToast.show(downloadRepoIdFor(opts.displayRepoId ?? repoId, IMAGE_CATALOG));
+      let pickToastId = downloadOnly ? undefined : showPickToast();
       // Read before the await: a pick made meanwhile replaces quantRevert. Download-only owns no slot.
       const ownRevert = downloadSnapshot || downloadOnly ? null : quantRevert.current;
       // Acted on outside the try: a throwing refusal would otherwise fall through to the load.
       let incompatible: string | null = null;
       let incompatibleCode: string | null = null;
-      try {
+      const controller = downloadOnly ? null : new AbortController();
+      if (controller) {
+        pendingConsent.current?.abort();
+        pendingConsent.current = controller;
+      }
+      const superseded = () => !downloadOnly && (controller?.signal.aborted || pick !== pickSeq.current || !owns());
+      const planFor = async (advanced: LoadAdvanced) => {
         const plan = await withSettledVramBudget(() =>
           retiredSnapshot
             ? requestDownloadPlan(repoId, opts, advanced, opts.displayRepoId)
-            : requestDownloadPlan(opts.displayRepoId ?? repoId, opts, advanced),
+            : requestDownloadPlan(localPipeline ? repoId : opts.displayRepoId ?? repoId, opts, advanced),
         );
+        // A pinned snapshot needs only its companions. A retired snapshot needs every returned file.
+        const entries = retiredSnapshot
+          ? diffusionStagingEntries(plan.entries, repoId, { filename: opts.filename })
+          : diffusionStagingEntries(plan.entries, repoId, opts);
+        return { plan, entries };
+      };
+      let planned = false;
+      try {
+        let { plan, entries } = await planFor(advanced);
+        planned = true;
+        if (controller && !superseded() && !plan.incompatible_reason) {
+          const hasCompanions = entries.some((entry) => !entry.checkpoint);
+          if (plan.plan_failed && entries.length > 0) {
+            pickToast.dismiss(pickToastId);
+            setPlannedPrecisionOptions(null);
+            toast.error("Some required files could not be checked. Try selecting the model again.");
+            return false;
+          }
+          // A pinned pipeline plans by logical id but loads a local folder with its own encoder.
+          const pinnedPipeline = localPipeline || (opts.kind === "pipeline" && opts.displayRepoId && !retiredSnapshot);
+          const canUpgrade = !pinnedPipeline && canChooseImageEncoder(plan)
+            && (!advanced.text_encoder_quant || advanced.text_encoder_quant === "auto")
+            && !advanced.text_encoder_file?.length && advanced.engine !== "sd_cpp";
+          if (plan.planned_te_bf16_auto && !plan.plan_failed && !pinnedPipeline) {
+            advanced = { ...advanced, planned_te_bf16_auto: true, local_files_only: true };
+          }
+          if (canUpgrade || hasCompanions || (reloadSnapshot && entries.length > 0)) {
+            pickToast.dismiss(pickToastId);
+            pickToastId = undefined;
+            const choice = await requestConsent({
+              model: opts.displayRepoId ?? repoId,
+              plan,
+              entries,
+              signal: controller.signal,
+              getUpgrade: canUpgrade ? () => planFor({ ...advanced, text_encoder_quant: "int8" }) : undefined,
+            });
+            if (!choice && !superseded()) {
+              setPlannedPrecisionOptions(null);
+              return false;
+            }
+            if (choice) {
+              ({ plan, entries } = choice);
+              // Once the approved files are staged, the load must not fetch anything else.
+              advanced = { ...advanced, local_files_only: true };
+              if (canUpgrade) {
+                advanced = choice.upgrade
+                  ? { ...advanced, text_encoder_quant: "int8", require_cached_text_encoder: "int8" }
+                  : { ...advanced, require_cached_text_encoder: "fp8" };
+              }
+            }
+          }
+        }
         // Only load intents are superseded; accepted downloads keep their own plans.
-        if (!downloadOnly && (pick !== pickSeq.current || !owns())) {
+        if (superseded()) {
           pickToast.dismiss(pickToastId);
+          dropReleasedPick(ownRevert);
           return true;
+        }
+        if (!downloadOnly) {
+          setPlannedPrecisionOptions({
+            gpu: gpuSelectionKey(advanced.gpu_ids),
+            options: plan.precision_options ?? null,
+            repos: [repoId, opts.displayRepoId],
+          });
         }
         if (downloadOnly && plan.plan_failed) {
           throw new Error("Required asset metadata is incomplete. Retry when it is available.");
         }
         incompatible = plan.incompatible_reason ?? null;
         incompatibleCode = plan.incompatible_code ?? null;
-        if (!incompatible && plan.entries.length > 0) {
+        if (!incompatible && entries.length > 0) {
           if (!downloadOnly) {
+            pickToastId ??= showPickToast();
             pendingStagedLoad.current = {
               repoId,
               opts,
@@ -4502,16 +4925,6 @@ export function ImagesPage({
               toastId: pickToastId,
             };
             stagedQuantRevert.current = ownRevert;
-          }
-          // Every entry of a retired snapshot's plan is to fetch: the snapshot's own files are not in it.
-          const entries = retiredSnapshot
-            ? diffusionStagingEntries(plan.entries, repoId, { filename: opts.filename })
-            : diffusionStagingEntries(plan.entries, repoId, opts);
-          if (entries.length === 0) {
-            pickToast.dismiss(pickToastId);
-            if (downloadOnly) return true;
-            pendingStagedLoad.current = null;
-            return handleLoadRef.current(repoId, opts, advanced);
           }
           if (downloadOnly) {
             // Same files queued twice would download twice and the second start could come back "busy".
@@ -4524,22 +4937,30 @@ export function ImagesPage({
           } else {
             pendingLoadEntries.current = entries;
             const pending = pendingStagedLoad.current;
+            // Keep companion downloads tied to the pick even when hosted in a different repo.
+            const downloadName = stagedDownloadLabel(entries, opts.displayRepoId ?? repoId);
             if (downloadOnlyPlans.current.length === 0 && pending) {
               stagedPlan.current = { token: pending.token };
-              pickToast.setPhase(pickToastId, "downloading", stage(entries));
+              pickToast.setPhase(pickToastId, "downloading", stage(entries), downloadName);
             } else {
-              pickToast.setPhase(pickToastId, "queued");
+              pickToast.setPhase(pickToastId, "queued", undefined, downloadName);
             }
           }
           return true;
         }
       } catch (error) {
+        if (superseded()) {
+          pickToast.dismiss(pickToastId);
+          dropReleasedPick(ownRevert);
+          return true;
+        }
         // Not a plan failure: the fallback load below would run on the budget the user replaced.
         if (error instanceof VramBudgetSaveError) {
           pickToast.dismiss(pickToastId);
           if (ownRevert && quantRevert.current === ownRevert) {
             revertPick(ownRevert);
             quantRevert.current = null;
+            setPickInFlight(quantRevert.current !== null);
           }
           toast.error(error.message);
           return true;
@@ -4548,13 +4969,18 @@ export function ImagesPage({
           toast.error("Could not plan the download", {
             description: error instanceof Error ? error.message : "Try selecting the model again.",
           });
+          dropRefusedLoras(error);
           return true;
         }
-      }
-      // Re-checked: a plan rejected after a newer pick would otherwise reach the fallback load.
-      if (!downloadOnly && (pick !== pickSeq.current || !owns())) {
-        pickToast.dismiss(pickToastId);
-        return true;
+        // A dialog or staging error must never fall through to an unapproved inline download.
+        if (planned) {
+          pickToast.dismiss(pickToastId);
+          setPlannedPrecisionOptions(null);
+          toast.error("Some required files could not be checked. Try selecting the model again.");
+          return false;
+        }
+      } finally {
+        if (pendingConsent.current === controller) pendingConsent.current = null;
       }
       if (incompatible) {
         pickToast.dismiss(pickToastId);
@@ -4564,7 +4990,7 @@ export function ImagesPage({
           offerLoadAnyway(incompatible, retryWhileCurrent(() => pick === pickSeq.current, () => {
             oversizedLoadOnce.current = true;
             try {
-              void loadOrStageRef.current(repoId, opts, retrySource, undefined, familyOverrideRequired, undefined, true);
+              void loadOrStageRef.current(repoId, opts, retrySource, undefined, familyOverrideRequired, undefined, true, reloadSnapshot);
             } finally {
               oversizedLoadOnce.current = false;
             }
@@ -4578,13 +5004,17 @@ export function ImagesPage({
         toast.info("No downloads were planned for this selection");
         return true;
       }
+      // No approved transfer: load cached files only, even if the Hub is reachable again.
+      advanced = { ...advanced, local_files_only: true };
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
-    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway],
+    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
     loadOrStageRef.current = loadOrStage;
+    replanReloadRef.current = (repoId, opts, snapshot) =>
+      loadOrStage(repoId, opts, reloadSource(repoId), undefined, true, undefined, true, snapshot);
   }, [loadOrStage]);
 
   const resolveDownloadFootprint = useCallback(
@@ -4660,6 +5090,7 @@ export function ImagesPage({
         onResolved: (filename) => {
           if (downloadOnly) return;
           quantRevert.current = revert;
+          setPickInFlight(quantRevert.current !== null);
           setQuant(quantHint ?? filename);
           applyImageModelDefaults(repoId, effectiveFamilyOverride, false, filename);
         },
@@ -4667,6 +5098,7 @@ export function ImagesPage({
           if (!downloadOnly && quantRevert.current === revert) {
             revertPick(revert);
             quantRevert.current = null;
+            setPickInFlight(quantRevert.current !== null);
           }
         },
         load: (filename) =>
@@ -4678,7 +5110,10 @@ export function ImagesPage({
 
   // Both pages stay mounted, so a hidden page must not load after the user switched.
   useEffect(() => {
-    if (!active) pickGuard.release();
+    if (!active) {
+      pickGuard.release();
+      pendingConsent.current?.abort();
+    }
   }, [active, pickGuard]);
 
   // Not `strict: false`: that resolves the ROOT match, and /hub uses the same param.
@@ -4701,6 +5136,12 @@ export function ImagesPage({
     const key = `${wanted}|${routeSearch?.quant ?? ""}|${routeSearch?.ggufQuant ?? ""}`;
     if (handledRouteModel.current === key) return;
     handledRouteModel.current = key;
+    if (modelLinkedFromOutside(wanted)) {
+      const linked = { model: wanted, quant: routeSearch?.quant, ggufQuant: routeSearch?.ggufQuant };
+      void navigateSelf({ to: "/images", search: {}, replace: true });
+      confirmLinkedModel(wanted, () => void navigateSelf({ to: "/images", search: linked, replace: true }));
+      return;
+    }
     // A Download only arrival owns nothing and must leave a staging load its claim.
     const downloadOnlyPick = modelSelectionAction === "download";
     const token = downloadOnlyPick ? undefined : pickGuard.claim();
@@ -4729,6 +5170,7 @@ export function ImagesPage({
       : (quantRevert.current ?? { prev: quant, steps, guidance });
     if (revert) {
       quantRevert.current = revert;
+      setPickInFlight(quantRevert.current !== null);
       setQuant(pick.opts.kind === "pipeline" ? null : (pick.opts.filename ?? null));
       applyImageModelDefaults(
         wanted,
@@ -4741,6 +5183,7 @@ export function ImagesPage({
       if (!started && revert && token !== undefined && pickGuard.holds(token) && quantRevert.current === revert) {
         revertPick(revert);
         quantRevert.current = null;
+        setPickInFlight(quantRevert.current !== null);
       }
     });
   }, [
@@ -4789,24 +5232,68 @@ export function ImagesPage({
     });
   }, [routedItem, navigateSelf, loadGallery, loadMore, pickImage]);
 
-  // Reload the current model with the current advanced options.
-  const handleReapply = useCallback(() => {
+  // `keepLoras` carries the selection even when this page did not load the resident model.
+  const reapplyLoad = useCallback((keepLoras: boolean): boolean => {
     // Against the current status: another client may have replaced the model this page last loaded.
     const l = reapplyTarget(lastLoad.current, status);
-    if (!l) return;
+    if (!l) return false;
     const opts = { kind: l.kind, filename: l.filename, displayRepoId: l.displayRepoId, baseRepo: l.baseRepo };
     // An engine change reads the other engine's companion files: plan and stage them first.
     if (reapplyChangesEngine(engineChoice, status)) {
-      void loadOrStage(l.repoId, opts, reloadSource(l.repoId), undefined, true, undefined, true);
-      return;
+      void loadOrStage(l.repoId, opts, reloadSource(l.repoId), undefined, true, undefined, true).then((started) => {
+        // A stage that never loads must not leave a Generate waiting for some later load.
+        if (!started && pendingRecalledGeneration.current?.load === "next") pendingRecalledGeneration.current = null;
+      });
+      return true;
     }
     const files = pickComponentFiles({ repoId: l.repoId, kind: l.kind, filename: l.filename });
     void handleLoad(l.repoId, opts, {
-      ...currentLoadAdvanced(l.repoId),
+      ...currentLoadAdvanced(l.repoId, true, keepLoras),
       text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
       vae_file: files.vaeFile || undefined,
-    });
+    }, undefined, true);
+    return true;
   }, [currentLoadAdvanced, engineChoice, handleLoad, loadOrStage, pickComponentFiles, status]);
+  const handleReapply = useCallback(() => {
+    reapplyLoad(false);
+  }, [reapplyLoad]);
+
+  // INT8 / FP8 builds take LoRAs only at load: reload via the Reapply path, then generate.
+  const reloadWithLoras = useCallback(
+    (thenGenerate: boolean) => {
+      if (busy !== null || !status?.loaded || !status.repo_id) return;
+      const kind = status.model_kind;
+      const resumable =
+        kind === "pipeline" || ((kind === "gguf" || kind === "single_file") && Boolean(status.gguf_filename));
+      if (thenGenerate && resumable) {
+        const model = withEngagedFamily(
+          lastLoad.current && matchesRememberedModel(lastLoad.current, status)
+            ? lastLoad.current
+            : { repoId: status.repo_id, kind, filename: status.gguf_filename ?? undefined },
+          status,
+        );
+        pendingRecalledGeneration.current = {
+          model,
+          load: "next",
+          workflow,
+          allowOversized: oversizedOnce.current,
+        };
+      }
+      if (!reapplyLoad(true)) {
+        pendingRecalledGeneration.current = null;
+        toast.error(LORA_RELOAD_TITLE, { description: "Load the model again with the LoRAs selected." });
+        return;
+      }
+      toast.info("Reloading the model with your LoRAs", {
+        id: "images-lora-reload",
+        description:
+          thenGenerate && resumable
+            ? "Quantized builds take LoRAs only when they load. Generate runs once the model is ready."
+            : "Quantized builds take LoRAs only when they load.",
+      });
+    },
+    [busy, status, workflow, reapplyLoad],
+  );
 
   // The LoRA note's action: the same GGUF pick, on the native engine. A resident model the page did not load
   // reloads from its status, which names the checkpoint.
@@ -4833,6 +5320,7 @@ export function ImagesPage({
     if (quantRevert.current) {
       revertPick(quantRevert.current);
       quantRevert.current = null;
+      setPickInFlight(quantRevert.current !== null);
     }
   }, [revertPick]);
 
@@ -4842,11 +5330,13 @@ export function ImagesPage({
       const downloadOnlyPick = modelSelectionAction === "download";
       // The backend 409s a second load; download-only picks submit none, so allow them.
       if (busy !== null && !downloadOnlyPick) return;
+      if (!downloadOnlyPick || meta.source === "external") pendingConsent.current?.abort();
       if (meta.source === "external") {
         if (busy !== null) return;
         if (quantRevert.current && quantRevert.current === stagedQuantRevert.current) {
           revertPick(quantRevert.current);
           quantRevert.current = null;
+          setPickInFlight(quantRevert.current !== null);
         }
         pickGuard.cancel();
         pickToast.dismissAll();
@@ -4873,6 +5363,7 @@ export function ImagesPage({
           : (quantRevert.current ?? { prev: quant, steps, guidance });
         if (revert) {
           quantRevert.current = revert;
+          setPickInFlight(quantRevert.current !== null);
           setQuant(null);
           applyImageModelDefaults(id, nextFamilyOverride);
         }
@@ -4885,6 +5376,7 @@ export function ImagesPage({
             if (!started && revert && stillOwnsPick()) {
               revertPick(revert);
               quantRevert.current = null;
+              setPickInFlight(quantRevert.current !== null);
             }
           });
         return;
@@ -4895,6 +5387,7 @@ export function ImagesPage({
           : (quantRevert.current ?? { prev: quant, steps, guidance });
         if (revert) {
           quantRevert.current = revert;
+          setPickInFlight(quantRevert.current !== null);
           setQuant(meta.ggufVariant);
           applyImageModelDefaults(id, nextFamilyOverride, false, meta.ggufFilename);
         }
@@ -4907,6 +5400,7 @@ export function ImagesPage({
           if (!started && revert && stillOwnsPick()) {
             revertPick(revert);
             quantRevert.current = null;
+            setPickInFlight(quantRevert.current !== null);
           }
         });
         return;
@@ -4931,6 +5425,7 @@ export function ImagesPage({
           : (quantRevert.current ?? { prev: quant, steps, guidance });
         if (revert) {
           quantRevert.current = revert;
+          setPickInFlight(quantRevert.current !== null);
           setQuant(filename);
           applyImageModelDefaults(id, nextFamilyOverride, false, filename);
         }
@@ -4938,6 +5433,7 @@ export function ImagesPage({
           if (!started && revert && stillOwnsPick()) {
             revertPick(revert);
             quantRevert.current = null;
+            setPickInFlight(quantRevert.current !== null);
           }
         });
         return;
@@ -4953,13 +5449,15 @@ export function ImagesPage({
           : (quantRevert.current ?? { prev: quant, steps, guidance });
         if (revert) {
           quantRevert.current = revert;
+          setPickInFlight(quantRevert.current !== null);
           setQuant(filename);
-          applyImageModelDefaults(id, nextFamilyOverride);
+          applyImageModelDefaults(id, nextFamilyOverride, false, filename);
         }
         void loadOrStage(dir, { kind: "single_file", filename }, meta.source, token).then((started) => {
           if (!started && revert && stillOwnsPick()) {
             revertPick(revert);
             quantRevert.current = null;
+            setPickInFlight(quantRevert.current !== null);
           }
         });
         return;
@@ -4986,6 +5484,7 @@ export function ImagesPage({
         : (quantRevert.current ?? { prev: quant, steps, guidance });
       if (revert) {
         quantRevert.current = revert;
+        setPickInFlight(quantRevert.current !== null);
         setQuant(null);
         applyImageModelDefaults(id, nextFamilyOverride);
       }
@@ -4993,6 +5492,7 @@ export function ImagesPage({
         if (!started && revert && stillOwnsPick()) {
           revertPick(revert);
           quantRevert.current = null;
+          setPickInFlight(quantRevert.current !== null);
         }
       });
     },
@@ -5044,6 +5544,7 @@ export function ImagesPage({
       setPageMode("create");
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
       quantRevert.current = revert;
+      setPickInFlight(quantRevert.current !== null);
       setQuant(null);
       applyImageModelDefaults(args.baseRepo, "auto", true);
       // Sent with the load: an int8 / fp8 build takes adapters only at load time and refuses one picked after.
@@ -5060,6 +5561,7 @@ export function ImagesPage({
           if (quantRevert.current === revert) {
             revertPick(revert);
             quantRevert.current = null;
+            setPickInFlight(quantRevert.current !== null);
           }
         }
       });
@@ -5433,6 +5935,19 @@ export function ImagesPage({
 
   // toQueue: the runs go to the server queue instead of running here.
   const handleGenerate = useCallback(async (toQueue = false) => {
+    // A model switch in flight replaces the resident model; the backend refuses the run meanwhile (409).
+    if (!external && quantRevert.current) {
+      toast.info("Finish switching models first", { description: "Generate turns back on once the new model has loaded." });
+      return;
+    }
+    // Compare, Vary and Queue land here too: none of them can run a selection the build did not bake.
+    if (!external && loraReload) {
+      toast.error(LORA_RELOAD_TITLE, {
+        description: loraReload,
+        action: { label: LORA_RELOAD_ACTION, onClick: () => reloadWithLoras(false) },
+      });
+      return;
+    }
     const allowOversizedSent = allowOversizedField(allowOversized, oversizedOnce.current) === true;
     oversizedOnce.current = false;
     const vary = sdCaps?.variation_seed ? varyOnce.current : null;
@@ -5546,6 +6061,7 @@ export function ImagesPage({
       return;
     }
     let baseSeed: number;
+    const seedPicked = Boolean(vary) || Boolean(seed.trim() && !external);
     if (vary) {
       baseSeed = vary.seed;
     } else if (seed.trim() && !external) {
@@ -5575,6 +6091,7 @@ export function ImagesPage({
     const sent = unifiedEditRun ? editSize : fitSize(width, height, sizeLimits);
     const w = sent.width;
     const h = sent.height;
+    const omitSize = unifiedEditRun && editSizing === "source" && matchSizeOmitted(loadedFamily);
     if (!unifiedEditRun || editSizing === "custom") {
       if (w !== width) setWidth(w);
       if (h !== height) setHeight(h);
@@ -5601,11 +6118,12 @@ export function ImagesPage({
         prompt: prompt.trim(),
         // Only send a negative prompt when guidance uses it, so the recipe does not record one the model ignored.
         negative_prompt: negativeEngaged ? negativePrompt.trim() || undefined : undefined,
-        width: w,
-        height: h,
+        width: omitSize ? undefined : w,
+        height: omitSize ? undefined : h,
         steps,
         guidance: effectiveGuidance,
         seed: runBaseSeed,
+        seed_is_random: seedPicked || compare ? undefined : true,
         batch_size: batchSize,
         // Transform/Inpaint/Extend send the source image (and mask) with a strength; the backend
         // derives output size from the image.
@@ -5629,6 +6147,7 @@ export function ImagesPage({
           !controlnetEngaged,
         ),
         ...shiftRequestFields(shiftControl, shiftValue),
+        ...fastCfgRequestFields(fastCfgShown, fastCfgOn, fastCfgEnd),
         ...enhancePromptRequestField(upsamplerCapability, enhanceOn),
         ...condFields,
         ...detailerRequestField(detailerOn, detailerReady, detailerOptions),
@@ -5683,11 +6202,18 @@ export function ImagesPage({
     // Poll the backend's per-step progress across the whole run. A named poll body also serves the
     // visibilitychange listener, so a throttled tab catches up when visible.
     let pollInFlight = false;
+    // As the response does at the end: the first image of the batch is the one on the stage.
+    const watchFinished = createFinishedImageWatch(refreshLoadedGallery);
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
       try {
+        const pending = pendingGallery.current;
         const p = await getGenerateProgress();
+        // A slow poll can outlive its POST or land during the next run.
+        if (!isMounted.current || pending !== pendingGallery.current) return;
+        pending?.poll(p.active);
+        watchFinished(p.finished);
         setGenStep((prev) => {
           if (!p.active) return null;
           if (prev && sameGenerateProgress(prev, p)) return prev;
@@ -5708,9 +6234,11 @@ export function ImagesPage({
     genPollTimer.current = setInterval(() => void pollGenerateOnce(), 300);
     // Captured BEFORE the first POST: settleLostGeneration needs a record outside it as proof.
     const knownIds = new Set(galleryCache.images.map((image) => image.id));
+    // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
+    const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    const endSequence = !external && runTotal > 1 ? endSequenceWithPage(sequenceId) : null;
+    let runsLeft = runTotal;
     try {
-      // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
-      const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
       for (let i = 0; i < runTotal; i++) {
         // Stop issuing more GPU generations once the page unmounted or Stop was pressed: the backend
         // cancel only reaches the denoise in flight, so a count > 1 request would run on.
@@ -5721,7 +6249,8 @@ export function ImagesPage({
           })
         )
           break;
-        // Frozen BEFORE the POST so both halves of the probe describe the same moment.
+        // Include pages loaded during earlier runs before freezing this POST's baseline.
+        galleryCache.images.forEach((image) => knownIds.add(image.id));
         const probeBaseline = newRecordProbeBaseline(
           galleryCache.images,
           galleryCache.hasMore,
@@ -5731,20 +6260,21 @@ export function ImagesPage({
         // would regenerate batch-mates.
         const runBaseSeed = varying ? baseSeed : baseSeed + i * batchSize;
         let res: DiffusionGenerateResponse;
+        const pending = createGalleryIdleRefresh<GalleryImage>(refreshLoadedGallery);
+        pendingGallery.current = pending;
         try {
           res = await generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
         } catch (err) {
           // The tunnel caps the response near 100s; retrying would duplicate the work.
           if (!(err instanceof GenerateResponseLostError)) throw err;
-          await settleLostGeneration(() => isMounted.current, probeBaseline);
+          runsLeft -= 1;
+          await settleLostGeneration(() => isMounted.current, probeBaseline, pending.sawActive);
           if (!isMounted.current) break;
           await loadGallery();
           // A compare cell takes its record from what the gallery gained (matched by seed in compare/).
-          const gained = galleryCache.images.filter((image) => !knownIds.has(image.id));
+          const gained = recoveredGalleryItems(probeBaseline, [...galleryCache.images, ...pending.archived()]);
           compare?.onImages(i, gained);
-          // loadGallery refreshes the module cache synchronously, so this run's records are folded in
-          // before the next run.
-          galleryCache.images.forEach((image) => knownIds.add(image.id));
+          gained.forEach((image) => knownIds.add(image.id));
           // No records came back: Reuse last seed takes the sent seed, unless a later queued run already set one.
           const gainedAt = Math.max(0, ...gained.map((image) => image.created_at));
           if (!external && gainedAt >= sessionSeedAt.current) {
@@ -5753,14 +6283,19 @@ export function ImagesPage({
           }
           setGenDone(i + 1);
           continue;
+        } finally {
+          // Archive and delete requests can finish while a lost response is settling.
+          pendingGallery.current = null;
         }
+        runsLeft -= 1;
         if (!isMounted.current) break;
         // Sorted, not prepended: new images are unpinned and go after the pinned group.
         stripEpoch.current += 1;
         // Deduplicated: a resync may already have fetched the record.
-        setImages((prev) => mergeGenerated(prev, res.images));
+        const visibleImages = pending.remaining(res.images);
+        setImages((prev) => mergeGenerated(prev, visibleImages));
         res.images.forEach((image) => knownIds.add(image.id));
-        if (res.images[0] && !pickedDuringRunRef.current) setSelectedId(res.images[0].id);
+        if (visibleImages[0] && !pickedDuringRunRef.current) setSelectedId(visibleImages[0].id);
         const runSeed = lastSeedOf(res.images);
         const runAt = Math.max(0, ...res.images.map((image) => image.created_at));
         // A late reply never replaces the seed of a queued run that finished after it.
@@ -5773,7 +6308,7 @@ export function ImagesPage({
           const notice = enhancementNotice(res.images[0]?.prompt_enhancement);
           if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
         }
-        res.images.forEach((image) => void ensureSrc(image));
+        visibleImages.forEach((image) => void ensureSrc(image));
         const detailFailed = detailerErrors(res.images);
         if (detailFailed.length > 0) {
           toast.warning("The Detailer did not run on this image", {
@@ -5781,10 +6316,12 @@ export function ImagesPage({
             description: detailFailed.join("; "),
           });
         }
-        compare?.onImages(i, res.images);
+        compare?.onImages(i, pending.available(res.images));
         setGenDone(i + 1);
       }
     } catch (err) {
+      // A stopped or failed batch keeps the images it had finished.
+      if (batchSize > 1 && isMounted.current) refreshLoadedGallery();
       const msg = err instanceof Error ? err.message : "Image generation failed";
       // Only a Stop the backend confirmed explains an error away.
       const report = shouldReportGenerateError({
@@ -5797,6 +6334,12 @@ export function ImagesPage({
         toast.error(MEMORY_REFUSAL_TITLE, {
           description: `${msg} To run the grid anyway, turn on "${ALLOW_OVERSIZED_LABEL}" and generate it again.`,
           duration: 20_000,
+        });
+      } else if (report && err instanceof LoraReloadRefusalError) {
+        toast.error(LORA_RELOAD_TITLE, {
+          description: msg,
+          duration: 20_000,
+          action: { label: LORA_RELOAD_ACTION, onClick: () => reloadWithLoras(false) },
         });
       } else if (offerAnyway) {
         toast.error(MEMORY_REFUSAL_TITLE, {
@@ -5811,8 +6354,9 @@ export function ImagesPage({
           },
         });
       } else if (report)
-        toast.error(msg, { action: generationFailureLogsAction(msg) });
+        modelErrorToast(msg, { action: generationFailureLogsAction(msg) });
     } finally {
+      endSequence?.(runsLeft === 0);
       if (genPollTimer.current) clearInterval(genPollTimer.current);
       genPollTimer.current = null;
       if (genVisibilityListener.current) {
@@ -5827,7 +6371,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [external, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions]);
+  }, [external, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
 
   // Latch FIRST, so a multi-run request stops even if the POST races the finishing run.
   const handleCancelGenerate = useCallback(async () => {
@@ -5908,6 +6452,17 @@ export function ImagesPage({
   );
   const compareAvailable = !external && Boolean(status?.loaded) && workflow === "create";
   const canQueue = !external && Boolean(status?.loaded);
+  const generateButton = generateGate({
+    busy,
+    presetsHydrated: imagePresets.hydrated,
+    loaded: Boolean(status?.loaded),
+    canRecallModel: Boolean(rememberedModel),
+    external: Boolean(external),
+    switching: pickInFlight,
+    loraReload,
+    queueWaiting,
+    canQueue,
+  });
   const compareSdControls = sdCaps;
   const compareContext = useMemo<CompareContext>(
     () => ({
@@ -5920,6 +6475,7 @@ export function ImagesPage({
       samplers: samplerOptions,
       samplerChoice,
       shift: shiftControl,
+      cfgInterval: cfgIntervalSupported,
       loraCapable,
       loras: loras
         .filter((l) => l.id.trim())
@@ -5936,13 +6492,17 @@ export function ImagesPage({
     }),
     // samplerChoice is rebuilt every render; its two fields are what matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [prompt, negativePrompt, negativeCapable, negativeMinGuidance, guidanceFixed, effectiveGuidance, samplerOptions, samplerChoice.sampler, samplerChoice.scheduleType, shiftControl, loraCapable, loras, availableLoras, compareSdControls, controlnetEngaged, hires, hiresCapability, workflow, detailerOn, detailerReady, detailerOptions],
+    [prompt, negativePrompt, negativeCapable, negativeMinGuidance, guidanceFixed, effectiveGuidance, samplerOptions, samplerChoice.sampler, samplerChoice.scheduleType, shiftControl, cfgIntervalSupported, loraCapable, loras, availableLoras, compareSdControls, controlnetEngaged, hires, hiresCapability, workflow, detailerOn, detailerReady, detailerOptions],
   );
 
   const handleGenerateWithRecall = useCallback(async () => {
     if (busy !== null || !imagePresets.hydrated) return;
     if (external) {
       await handleGenerate();
+      return;
+    }
+    if (status?.loaded && loraReload) {
+      reloadWithLoras(true);
       return;
     }
     if (status?.loaded) {
@@ -5997,6 +6557,8 @@ export function ImagesPage({
         text_encoder_file: recalled.textEncoderFiles,
         vae_file: recalled.vaeFile,
       },
+      undefined,
+      true,
     );
     if (!started) pendingRecalledGeneration.current = null;
   }, [
@@ -6006,7 +6568,9 @@ export function ImagesPage({
     handleGenerate,
     handleLoad,
     imagePresets.hydrated,
+    loraReload,
     prompt,
+    reloadWithLoras,
     rememberedModel,
     status,
     workflow,
@@ -6045,10 +6609,11 @@ export function ImagesPage({
   useEffect(() => {
     const pending = pendingRecalledGeneration.current;
     if (!pending) return;
-    if (!active || pending.load !== loadSeq.current) {
+    if (!active || (pending.load !== "next" && pending.load !== loadSeq.current)) {
       pendingRecalledGeneration.current = null;
       return;
     }
+    if (pending.load === "next") return;
     if (busy !== null || !status?.loaded) return;
     pendingRecalledGeneration.current = null;
     const tab = WORKFLOW_TABS.find(
@@ -6115,14 +6680,16 @@ export function ImagesPage({
         <AdvancedSelect
           label="Engine"
           hint={
-            status?.engine_forced
-              ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
-              : ENGINE_HINT
+            status?.gguf_diffusers_allowed === false
+              ? ENGINE_HINT_CPU_ONLY
+              : status?.engine_forced
+                ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
+                : ENGINE_HINT
           }
           badge={<ResolvedBadge status={status} controlKey="engine" />}
-          value={engineChoice}
+          value={hostEngineChoice(engineChoice, status) ?? "auto"}
           onValueChange={(v) => setEngineChoice(v as EngineChoice)}
-          options={ENGINE_OPTIONS}
+          options={engineOptionsFor(status)}
         />
       )}
       <AdvancedSelect
@@ -6144,23 +6711,26 @@ export function ImagesPage({
           && !isNativeEngineStatus(status)) ? (
         <AdvancedSelect
           label="Precision"
-          hint="How the model computes. Auto picks the fastest precision the hardware supports (INT8 on every capable GPU, then FP8 where the card has it) and quantises the transformer onto low-precision tensor cores. A GGUF pick reaches it by loading the FULL base model instead of the GGUF, and falls back to the GGUF as-is when the device, VRAM or disk can't take it; an official pipeline is already dense and is quantised in place, falling back to plain BF16. Off runs the checkpoint as-is."
+          hint="How the model computes. Auto picks per model and GPU: usually INT8 (or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps BF16 for models where quantising was measured as no faster or visibly different, so Auto is not always the fastest choice. The loaded build reports what Auto picked. A GGUF pick reaches it by loading the FULL base model instead of the GGUF, and falls back to the GGUF as-is when the device, VRAM or disk can't take it; an official pipeline is already dense and is quantised in place, falling back to plain BF16. Off runs the checkpoint as-is."
           badge={<ResolvedBadge status={status} controlKey="transformer_quant" />}
           value={transformerQuant}
           onValueChange={(v) => setTransformerQuant(v as typeof transformerQuant)}
           options={[
-            ["auto", "Auto (fastest for GPU)"],
+            ["auto", "Auto (per model and GPU)"],
             ["none", "Off (run the checkpoint as-is)"],
             // Mac and CPU-only hosts cannot run the dense tensor-core path these schemes need.
             ...(hostOffersDensePrecision(hostClass)
-              ? withNvfp4Option(
-                  [
-                    ["fp8", "FP8"],
-                    ["int8", "INT8"],
-                    ["nvfp4", "NVFP4 (Blackwell)"],
-                    ["mxfp8", "MXFP8 (Blackwell)"],
-                  ] as [string, string][],
-                  nvfp4Diffusion,
+              ? withPrecisionDenials(
+                  withNvfp4Option(
+                    [
+                      ["fp8", "FP8"],
+                      ["int8", "INT8"],
+                      ["nvfp4", "NVFP4 (Blackwell)"],
+                      ["mxfp8", "MXFP8 (Blackwell)"],
+                    ] as SelectOption[],
+                    nvfp4Diffusion,
+                  ),
+                  precisionDenials,
                 )
               : []),
           ]}
@@ -6177,7 +6747,7 @@ export function ImagesPage({
       )}
       <AdvancedSelect
         label="Text encoder precision"
-        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default lets the model choose, which on Qwen-Image 2.1 means its hosted FP8 encoder (8.75 GB rather than 16.3); pick Dense (bf16) to pin the released encoder. FP8 (storage) is the safe pick and the only one that works with CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Diffusion ? " NVFP4 is the smallest." : ""} The loaded build below reports what was applied.`}
+        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default selects an encoder based on the model and available hardware. This may require additional files. Choose Dense (bf16) to use the original encoder. FP8 (storage) supports CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Diffusion ? " NVFP4 is the smallest." : ""} The loaded build below reports what was applied.`}
         badge={<ResolvedBadge status={status} controlKey="text_encoder_quant" />}
         value={textEncoderQuant}
         onValueChange={(v) => setTextEncoderQuant(v as typeof textEncoderQuant)}
@@ -6190,7 +6760,7 @@ export function ImagesPage({
             ["fp8_dynamic", "FP8 (compute)"],
             ["int8", "INT8"],
             ["nvfp4", "NVFP4"],
-          ] as [string, string][],
+          ] as SelectOption[],
           nvfp4Diffusion,
         )}
       />
@@ -6211,7 +6781,7 @@ export function ImagesPage({
       />
       <AdvancedSelect
         label="Attention"
-        hint="Attention kernel. Auto upgrades to cuDNN fused attention on NVIDIA when a speed profile is active. sage is INT8 attention (SageAttention 2; without a local install Unsloth fetches the Hugging Face kernels-hub build, which runs on Ampere, Ada and Hopper GPUs, and any other GPU keeps the default): fast (10-40%) but can black-frame some families (Qwen, Wan), so it never engages automatically."
+        hint={ATTENTION_SELECT_HINT}
         badge={<ResolvedBadge status={status} controlKey="attention_backend" />}
         value={attentionBackend}
         onValueChange={(v) => setAttentionBackend(v as typeof attentionBackend)}
@@ -6222,6 +6792,14 @@ export function ImagesPage({
           ["flash3", "FlashAttention 3"],
           ["sage", "SageAttention (INT8)"],
         ]}
+      />
+      <AdvancedSelect
+        label={INT8_ATTENTION_LABEL}
+        hint={INT8_ATTENTION_HINT}
+        badge={<ResolvedBadge status={status} controlKey="int8_attention" />}
+        value={int8Attention}
+        onValueChange={(v) => setInt8Attention(v as Int8AttentionChoice)}
+        options={INT8_ATTENTION_OPTIONS}
       />
       {!external && imageGpuDevices.length > 0 && (
         <VramBudgetControl image modelLoading={busy === "loading"} />
@@ -6242,7 +6820,7 @@ export function ImagesPage({
       {gpuChoices.length > 0 && (
         <AdvancedSelect
           label="GPU"
-          hint="Which card this model loads on. Auto uses whichever device torch is pointing at, which on a mixed box is not necessarily the largest. An image model is never split across cards, so this is one choice, not a pool."
+          hint={`Which card this model loads on. Auto starts on whichever device torch is pointing at, which on a mixed box is not necessarily the largest, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one image is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
           value={selectedGpu}
           onValueChange={setSelectedGpu}
           options={[
@@ -6278,6 +6856,22 @@ export function ImagesPage({
         </span>
         <Switch checked={cpuOffload} onCheckedChange={setCpuOffload} />
       </div>
+      {isOwner && swapSetting && (
+        <div className="flex items-center justify-between">
+          <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+            Swap models for chat images
+            <InfoHint>{swapSetting.managed_by_env
+              ? "Configured by UNSLOTH_CHAT_IMAGE_SWAP."
+              : "Let chat load an image generator when you ask for an image, then resume with the same chat model."}</InfoHint>
+          </span>
+          <Switch
+            aria-label="Swap models for chat images"
+            checked={swapSetting.enabled}
+            disabled={savingSwap || swapSetting.managed_by_env}
+            onCheckedChange={toggleChatImageSwap}
+          />
+        </div>
+      )}
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
           {ALLOW_OVERSIZED_LABEL}
@@ -6421,6 +7015,9 @@ export function ImagesPage({
                 externalModels={externalModels}
                 value={(external && externalModelId) || selectorModelId}
                 loadedModelIdOverride={selectorModelId}
+                loadedPrecisionOverride={
+                  !external && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null
+                }
                 activeGgufVariant={quant}
                 onValueChange={handleModelSelect}
                 resolveDownloadFootprint={resolveDownloadFootprint}
@@ -7055,6 +7652,38 @@ export function ImagesPage({
                 }}
               />
             </Field>
+            {jsonNote && (
+              <div
+                data-testid="json-caption-note"
+                className="space-y-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground"
+              >
+                <p>
+                  {jsonNote === "invalid"
+                    ? JSON_CAPTION_INVALID_HINT
+                    : jsonNote === "unfilled"
+                      ? JSON_CAPTION_UNFILLED_HINT
+                      : JSON_CAPTION_HINT}{" "}
+                  <a
+                    href={JSON_CAPTION_GUIDE_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline underline-offset-2 hover:text-foreground"
+                  >
+                    Prompting guide
+                  </a>
+                </p>
+                {jsonNote === "plain" && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="text-xs"
+                    onClick={() => setPrompt((p) => jsonCaptionTemplate(p))}
+                  >
+                    Use JSON template
+                  </Button>
+                )}
+              </div>
+            )}
             {upsamplerCapability.supported && (
               <EnhancePromptControls
                 enabled={enhanceOn}
@@ -7187,6 +7816,12 @@ export function ImagesPage({
                         onAdd={(spec, focusRow) => {
                           setFocusLoraRow(focusRow ? loras.length : null);
                           setLoras((prev) => [...prev, spec]);
+                          // A step-distilled adapter runs its own recipe (e.g. 8 steps at CFG 1).
+                          const preset = loraPresetRecipe([spec], sortedLoras);
+                          if (preset) {
+                            setSteps(preset.steps);
+                            setGuidance(preset.guidance);
+                          }
                         }}
                       />
                     )}
@@ -7201,6 +7836,16 @@ export function ImagesPage({
                       Folders
                     </Button>
                   </div>
+                </div>
+                <div className="mt-2">
+                  <AdvancedSelect
+                    label={LORA_FUSE_CONTROL_LABEL}
+                    hint={LORA_FUSE_CONTROL_HINT}
+                    badge={<ResolvedBadge status={status} controlKey="lora_fuse" />}
+                    value={loraFuse}
+                    onValueChange={(v) => setLoraFuse(v as LoraFuseChoice)}
+                    options={LORA_FUSE_OPTIONS}
+                  />
                 </div>
                 <OnDeviceFoldersDialog
                   open={loraFoldersOpen}
@@ -7359,6 +8004,7 @@ export function ImagesPage({
               </Field>
             )}
             <ShiftField control={shiftControl} value={shiftValue} onChange={setShiftValue} />
+            <FastCfgField available={fastCfgShown} enabled={fastCfgOn} onChange={changeFastCfg} />
             {hiresVisible(hiresCapability, workflow) ? (
               <HiresControls capability={hiresCapability} choice={hires} onChange={setHires} width={width} height={height} />
             ) : !external && workflow === "create" && status?.hires_unavailable_reason ? (
@@ -7456,6 +8102,11 @@ export function ImagesPage({
                 {HELD_BY_OTHER_ACCOUNT_NOTICE}
               </p>
             )}
+            {generateButton.notice && (
+              <p role="status" data-testid="images-generate-notice" className="w-full text-center text-ui-11 leading-snug text-muted-foreground">
+                {generateButton.notice}
+              </p>
+            )}
             {busy === "generating" ? (
               /* Replaces Generate while a run is in flight. Every workflow funnels through the same
                  handler, so one control stops all of them. */
@@ -7479,10 +8130,10 @@ export function ImagesPage({
                 <Button variant="primary"
                   className="relative z-10 h-11 px-8 text-ui-14 bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
                   // Jobs still waiting: a new one lines up behind them instead of jumping the queue.
-                  onClick={queueWaiting && canQueue ? handleQueue : handleGenerateWithRecall}
-                  disabled={busy !== null || !imagePresets.hydrated || (!status?.loaded && !rememberedModel && !external)}
+                  onClick={generateButton.action === "queue" ? handleQueue : handleGenerateWithRecall}
+                  disabled={generateButton.disabled}
                 >
-                  {queueWaiting && canQueue ? "Queue" : "Generate"}
+                  {generateButton.label}
                 </Button>
                 {canVary && (
                   <Tooltip>
@@ -7703,7 +8354,7 @@ export function ImagesPage({
                         title="Full-resolution download failed. Retry downloading."
                         onClick={() => void ensureSrc(selected)}
                       >
-                        <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
+                        <HugeiconsIcon icon={ReloadIcon} className="size-4" />
                         Retry download
                       </Button>
                     </>
@@ -7795,6 +8446,7 @@ export function ImagesPage({
                   favorite={isFavorite(`image:${image.id}`)}
                   dragging={stripReorder.draggingId === image.id}
                   cueEdge={stripReorder.cue?.id === image.id ? stripReorder.cue.edge : null}
+                  promptBoundary={promptBoundaries.has(image.id)}
                   actions={stripTileActions}
                 />
               ))}
@@ -7809,6 +8461,7 @@ export function ImagesPage({
 
       </div>
       )}
+      {active && consentDialog}
       {loadAnywayDialog}
     </div>
   );

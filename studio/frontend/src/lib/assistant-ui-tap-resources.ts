@@ -26,7 +26,7 @@ import {
   createResourceFiber,
   renderResourceFiber,
   unmountResourceFiber,
-} from "../../node_modules/@assistant-ui/tap/dist/core/ResourceFiber.js";
+} from "./assistant-ui-tap-fiber.ts";
 import { withContextProvider as upstreamWithContextProvider } from "../../node_modules/@assistant-ui/tap/dist/core/context.js";
 import { getCurrentResourceFiber } from "../../node_modules/@assistant-ui/tap/dist/core/helpers/execution-context.js";
 
@@ -180,9 +180,7 @@ export function tapResources(getElements: () => Element[], getElementsDeps?: rea
         continue;
       }
       if (next === null) {
-        // Reused, but tap's dev strict mode runs this fiber's effects, cleans them up (unmounting
-        // every child) and runs them again on first mount: remount from the last commit, as upstream
-        // re-commits its kept result.
+        // Dev strict mode reruns effects and unmounts children: remount from the last commit.
         if (!slot.fiber.isMounted && slot.committed !== null) commitResourceFiber(slot.fiber, slot.committed);
         continue;
       }

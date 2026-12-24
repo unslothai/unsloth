@@ -745,14 +745,11 @@ async def _complete_llm(name: str, prompt: str, subject: str, *, beside: bool) -
     from models.inference import ChatCompletionRequest
     from routes.inference import (
         allow_model_switch_for_request,
-        load_alongside_for_request,
         produce_openai_chat_completions,
     )
 
     request = _producer_request(None, "library-model-ask", _abort_event(), "UTC", loaded_only = False)
     allow_model_switch_for_request(request.scope)
-    if beside:
-        load_alongside_for_request(request.scope)
     payload = ChatCompletionRequest.model_validate(
         {"model": name, "messages": [{"role": "user", "content": prompt}], "stream": False}
     )
@@ -876,15 +873,12 @@ async def _speak_tts(
         _generate_tts_wav,
         _persist_tts_clip,
         allow_model_switch_for_request,
-        load_alongside_for_request,
     )
 
     request = _producer_request(
         None, "library-model-speak", _abort_event(), "UTC", loaded_only = False
     )
     allow_model_switch_for_request(request.scope)
-    if beside:
-        load_alongside_for_request(request.scope)
     payload = ChatCompletionRequest(
         messages = [{"role": "user", "content": text}], max_tokens = AUDIO_GENERATION_MAX_TOKENS
     )
@@ -1038,15 +1032,12 @@ async def _compose_music(
     from routes.inference import (
         _run_music_workflow,
         allow_model_switch_for_request,
-        load_alongside_for_request,
     )
 
     request = _producer_request(
         None, "library-model-music", _abort_event(), "UTC", loaded_only = False
     )
     allow_model_switch_for_request(request.scope)
-    if beside:
-        load_alongside_for_request(request.scope)
     lyrics = str(arguments.get("lyrics") or "")
     # The music workflow needs a mode; with no lyrics a song is instrumental.
     fields = {"workflow": "music", "model": name, "text": prompt, "mode": "song"}

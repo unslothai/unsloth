@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Query-chunked VAE attention on ROCm/MPS, where no fused SDPA takes head dim 384/512; exact. On ROCm a bf16 VAE's
-math SDPA keeps bf16 (what ``allow_fp16_bf16_reduction_math_sdp`` runs, computed per call without that process-wide
-flag) instead of upcasting q / k / v and the score matrix to fp32 (UNSLOTH_VAE_ATTN_HALF_MATH=0 keeps the fp32
-upcast). fp16 always upcasts: the FLUX.1 / Z-Image VAE's mid-block scores reach 1e6 to 5e7, past fp16's 65504."""
+"""Exact query-chunked VAE attention on ROCm/MPS (no fused SDPA is right at head dim 384/512); fp16
+upcasts (scores reach 5e7 past 65504); ROCm bf16 stays bf16 unless UNSLOTH_VAE_ATTN_HALF_MATH=0."""
 
 from __future__ import annotations
 
@@ -12,6 +10,8 @@ import math
 import os
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
+from .._rocm_wide_head_sdpa import linux_wide_heads_untrusted
 
 VAE_ATTN_CHUNK_ENV = "UNSLOTH_VAE_ATTN_CHUNKED"
 VAE_ATTN_CHUNK_MB_ENV = "UNSLOTH_VAE_ATTN_CHUNK_MB"
@@ -55,7 +55,11 @@ def fp32_math_sdpa(
     v: Any,
     scale: Optional[float] = None,
 ) -> Any:
-    """Math SDPA in fp32 (what ROCm's math kernel upcasts a half call to), returned in ``q``'s dtype."""
+    """Half inputs upcast to fp32, returned in q's dtype; fp32 and fp64 keep their precision."""
+    import torch
+
+    if q.dtype not in (torch.float16, torch.bfloat16):
+        return half_math_sdpa(q, k, v, scale)
     return half_math_sdpa(q.float(), k.float(), v.float(), scale).to(q.dtype)
 
 
@@ -72,8 +76,7 @@ def _autocast_dtype(device_type: str) -> Any:
 
 
 def _half_math_call(q: Any) -> bool:
-    # bf16 only: bf16 has fp32's range, fp16 overflows real VAE scores to inf and softmax turns the rows NaN (ROCm
-    # cards without native bf16, gfx103x and older, run the VAE in fp16).
+    # bf16 only: fp16 VAE scores overflow to inf (NaN softmax); gfx103x and older run fp16.
     import torch
     return (
         getattr(getattr(q, "device", None), "type", None) == "cuda"
@@ -92,11 +95,12 @@ def score_budget_bytes(default_mb: int = DEFAULT_SCORE_BUDGET_MB) -> int:
     return max(1, mb) * 2**20
 
 
-# Widest head the Windows ROCm fused SDPA kernels compute correctly. AMD's Windows torch 2.11.0+rocm7.14.0 on gfx1151
+# Widest head AMD's fused SDPA kernels compute correctly on Windows and on gfx11. Windows torch 2.11.0+rocm7.14.0 on gfx1151
 # accepts head dim 512 (the VAE's single-head mid-block) in flash and efficient attention and returns garbage: relative
 # error 19-38 against math in fp32 and bf16, NaN through the default dispatch, with or without the AOTriton experimental
 # switch; 128 and 256 match math. That wrecked every Windows AMD VAE encode / decode (renders and training latents).
-WINDOWS_ROCM_FUSED_MAX_HEAD_DIM = 256
+# Linux wheels such as 2.11.0+rocm10.0.0 take them on gfx11 too (#25195, _rocm_wide_head_sdpa).
+ROCM_FUSED_MAX_HEAD_DIM = 256
 
 
 def windows_rocm(torch: Any = None) -> bool:
@@ -112,16 +116,45 @@ def windows_rocm(torch: Any = None) -> bool:
     return is_rocm_torch(torch)
 
 
-def _windows_rocm_untrusted_head(q: Any, torch: Any) -> bool:
+def _rocm_untrusted_head(q: Any, torch: Any) -> bool:
     shape = getattr(q, "shape", None) or ()
-    return (
-        len(shape) > 0 and int(shape[-1]) > WINDOWS_ROCM_FUSED_MAX_HEAD_DIM and windows_rocm(torch)
-    )
+    if len(shape) == 0 or int(shape[-1]) <= ROCM_FUSED_MAX_HEAD_DIM:
+        return False
+    return windows_rocm(torch) or linux_wide_heads_untrusted(getattr(q, "device", None))
+
+
+def rocm_wide_heads_untrusted(device: Any = None) -> bool:
+    """Whether ``device`` (default: the current card) computes heads over ROCM_FUSED_MAX_HEAD_DIM wrong."""
+    return windows_rocm() or linux_wide_heads_untrusted(device)
+
+
+def _attention_head_dim(module: Any) -> Optional[int]:
+    # diffusers Attention; the single-head blocks (Wan, Qwen-Image, HunyuanImage) carry no ``heads``: unknown.
+    heads, inner = getattr(module, "heads", None), getattr(module, "inner_dim", None)
+    try:
+        return int(inner) // int(heads) if heads and inner else None
+    except (TypeError, ValueError):
+        return None
+
+
+def vae_has_untrusted_head(vae: Any) -> bool:
+    """True if a head is wider than ROCM_FUSED_MAX_HEAD_DIM; uninspectable is True."""
+    named = getattr(vae, "named_modules", None)
+    if not callable(named):
+        return True
+    try:
+        for _, module in named():
+            if _is_attention_module(module):
+                head = _attention_head_dim(module)
+                if head is None or head > ROCM_FUSED_MAX_HEAD_DIM:
+                    return True
+    except Exception:  # noqa: BLE001
+        return True
+    return False
 
 
 def fused_sdpa_available(q: Any, k: Any, v: Any) -> bool:
-    """Whether a fused SDPA kernel (CUDA, or MPS prefill) takes this call; other devices or query errors count as yes.
-    A Windows ROCm head wider than 256 counts as no: the kernels that take it there compute it wrong."""
+    """True on CUDA or MPS prefill; heads over 256 no where ROCm computes them wrong; other devices/errors yes."""
     import torch
 
     device_type = getattr(getattr(q, "device", None), "type", None)
@@ -130,7 +163,7 @@ def fused_sdpa_available(q: Any, k: Any, v: Any) -> bool:
         return mps_prefill_attention(q, k, v)
     if device_type != "cuda":
         return True
-    if _windows_rocm_untrusted_head(q, torch):
+    if _rocm_untrusted_head(q, torch):
         return False
     cb = torch.backends.cuda
     try:
@@ -237,22 +270,20 @@ def _mode_class() -> Any:
                 if call is not None:
                     q, k, v, scale = call
                     if not fused_sdpa_available(q, k, v):
+                        # Gate on the dtype autocast gives SDPA inputs (fp16 scores overflow).
+                        cast = _autocast_dtype(q.device.type)
+                        if cast is not None:
+                            q, k, v = (t.to(cast) for t in (q, k, v))
                         if _half_math_call(q):
                             self.half += 1
-                            cast = _autocast_dtype(q.device.type)
-                            if cast is not None:
-                                q, k, v = (t.to(cast) for t in (q, k, v))
                             with torch.autocast(q.device.type, enabled = False):
                                 if _score_bytes(q, k) > self.budget:
                                     self.chunked += 1
                                     return chunked_sdpa(half_math_sdpa, q, k, v, self.budget, scale)
                                 return half_math_sdpa(q, k, v, scale)
-                        if _windows_rocm_untrusted_head(q, torch):
+                        if _rocm_untrusted_head(q, torch):
                             # fp32, or half with UNSLOTH_VAE_ATTN_HALF_MATH=0: the default dispatch would still pick the
                             # fused kernels that miscompute this head, so run the math (fp32, as ROCm's math kernel does).
-                            cast = _autocast_dtype(q.device.type)
-                            if cast is not None:
-                                q, k, v = (t.to(cast) for t in (q, k, v))
                             with torch.autocast(q.device.type, enabled = False):
                                 if _score_bytes(q, k) > self.budget:
                                     self.chunked += 1
@@ -283,12 +314,10 @@ def _is_attention_module(module: Any) -> bool:
 
 
 def _patch(module: Any, default_mb: int) -> None:
-    import torch
-
     inner = module.forward
 
     def forward(*args: Any, **kwargs: Any) -> Any:
-        if chunking_disabled() or torch.compiler.is_compiling():
+        if chunking_disabled() or _thread_compiling():
             return inner(*args, **kwargs)
         with chunked_attention_mode(score_budget_bytes(default_mb)):
             return inner(*args, **kwargs)

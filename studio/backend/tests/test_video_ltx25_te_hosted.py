@@ -438,6 +438,74 @@ def test_hosted_path_resolves_a_copy_under_the_other_cache_root(tmp_path, monkey
     assert Path(worker._hosted_path(spec, common)) == mine
 
 
+def test_hosted_encoder_keeps_the_servers_fallback_cache_after_spawn(tmp_path, monkeypatch):
+    import huggingface_hub.constants as hub_constants
+    from core.inference.video import VideoBackend
+    from core.inference.video_families import detect_video_family
+    from utils import hf_cache_settings
+
+    original, active = tmp_path / "old", tmp_path / "new"
+    active.mkdir()
+    repo, name = v25.LTX25_TE_HOSTED_REPO, v25.LTX25_TE_HOSTED_FILE
+    staged = _hf_cache_entry(original, repo, name, b"staged")
+    monkeypatch.setattr(hub_constants, "HF_HUB_CACHE", str(original))
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(active))
+    monkeypatch.setattr("core.inference.video.hub_cache_dir", lambda: str(active))
+    monkeypatch.delenv(v25.LTX25_TE_QUANT_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_PREQUANT_MIRROR", raising = False)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    sources = VideoBackend._te_prequant_sources(detect_video_family(BASE), None, base = BASE)
+    assert VideoBackend()._fetch_te_prequant(sources, None, local_files_only = True) == (
+        "text_encoder",
+    )
+
+    scheme = v25.ltx25_resolve_te_request(None, BASE)
+    assert scheme == "int8"
+    monkeypatch.setattr(v25, "ensure_text_encoder_sidecar", lambda: str(tmp_path))
+    monkeypatch.setattr(v25.Ltx25TextEncoderClient, "start", lambda self: None)
+    client = v25.start_text_encoder(
+        repo = str(tmp_path / "pack"),
+        base_repo = BASE,
+        te_quant = scheme,
+        hf_token = None,
+        cache_dir = str(active),
+        local_files_only = True,
+        device = "cpu",
+        dtype = "bfloat16",
+        resident = False,
+    )
+    monkeypatch.setattr(hub_constants, "HF_HUB_CACHE", str(active))
+    spec = client.config["te_prequant"]
+    common = {"cache_dir": str(active), "local_files_only": True, "revision": "f" * 40}
+    import os
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if k != "HUGGINGFACE_HUB_CACHE"}
+    env.update(HF_HUB_CACHE = str(active), HF_HUB_OFFLINE = "1")
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import json, sys\n"
+            "from core.inference.video_ltx25_te_worker import _hosted_path\n"
+            "print(_hosted_path(json.loads(sys.argv[1]), json.loads(sys.argv[2])))",
+            json.dumps(spec),
+            json.dumps(common),
+        ],
+        cwd = str(Path(worker.__file__).resolve().parents[2]),
+        env = env,
+        capture_output = True,
+        text = True,
+        timeout = 120,
+    )
+    assert child.returncode == 0, child.stderr[-2000:]
+    assert Path(child.stdout.strip().splitlines()[-1]) == staged
+    assert Path(worker._hosted_path(spec, common)) == staged
+    current = _hf_cache_entry(active, repo, name, b"live")
+    assert Path(worker._hosted_path(spec, common)) == current
+    assert common == {"cache_dir": str(active), "local_files_only": True, "revision": "f" * 40}
+
+
 def test_hosted_path_ignores_the_base_revision(tmp_path, monkeypatch):
     # ``common`` carries the BASE repo's planned commit; the hosted file lives in unsloth/LTX-2.5-FP8, where that
     # commit does not exist, so it must be read at the hosted repo's own ref.
@@ -497,3 +565,83 @@ def test_builder_builds_on_the_cpu_when_the_card_is_absent(tmp_path, monkeypatch
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     builder.build("unused", tmp_path / "hosted.safetensors", base = BASE, device = "cuda:0")
     assert seen["device"] == "cpu" and seen["resident"] is False
+
+
+def _offline_tokenizer_transformers(monkeypatch, folder: Path) -> list:
+    """Fake transformers 5.13: a Hub id with local_files_only raises even on a warm cache; a local folder loads."""
+    _fake_transformers(monkeypatch, folder)
+    calls = []
+
+    def _from_pretrained(
+        path,
+        subfolder = None,
+        local_files_only = False,
+        **_kw,
+    ):
+        calls.append((str(path), subfolder, local_files_only))
+        if Path(path).is_dir():
+            return SimpleNamespace(source = str(path))
+        if local_files_only:
+            raise OSError(
+                "We couldn't connect to 'https://huggingface.co' to load the files, and couldn't find them in the "
+                "cached files."
+            )
+        return SimpleNamespace(source = f"{path}/{subfolder}")
+
+    sys.modules["transformers"].AutoTokenizer = SimpleNamespace(from_pretrained = _from_pretrained)
+    return calls
+
+
+def test_offline_load_reads_the_tokenizer_from_the_warm_cache(tmp_path, monkeypatch):
+    _write_tiny_encoder(tmp_path / "hub")
+    calls = _offline_tokenizer_transformers(monkeypatch, tmp_path / "hub")
+    cache = tmp_path / "hf_cache"
+    for name in ("tokenizer_config.json", "tokenizer.json", "chat_template.jinja"):
+        target = (
+            cache
+            / "models--Lightricks--LTX-2.5-Diffusers"
+            / "snapshots"
+            / ("0" * 40)
+            / "tokenizer"
+            / name
+        )
+        target.parent.mkdir(parents = True, exist_ok = True)
+        target.write_text("{}")
+    (cache / "models--Lightricks--LTX-2.5-Diffusers" / "refs").mkdir()
+    (cache / "models--Lightricks--LTX-2.5-Diffusers" / "refs" / "main").write_text("0" * 40)
+    config = {
+        "repo": BASE,
+        "hub_repo": str(tmp_path / "hub"),
+        "cache_dir": str(cache),
+        "device": "cpu",
+        "dtype": "bfloat16",
+        "te_quant": None,
+        "local_files_only": True,
+    }
+    tok, _model = worker._load(config)
+    assert tok.source == str(target.parent)
+    assert calls == [(str(target.parent), None, False)]
+
+
+@pytest.mark.parametrize("local_files_only", [True, False])
+def test_tokenizer_keeps_the_hub_call_when_nothing_is_cached_or_online(
+    tmp_path, monkeypatch, local_files_only
+):
+    _write_tiny_encoder(tmp_path / "hub")
+    calls = _offline_tokenizer_transformers(monkeypatch, tmp_path / "hub")
+    config = {
+        "repo": BASE,
+        "hub_repo": str(tmp_path / "hub"),
+        "cache_dir": str(tmp_path / "empty_cache"),
+        "device": "cpu",
+        "dtype": "bfloat16",
+        "te_quant": None,
+        "local_files_only": local_files_only,
+    }
+    if local_files_only:
+        with pytest.raises(OSError, match = "couldn't find them in the cached files"):
+            worker._load(config)
+    else:
+        tok, _model = worker._load(config)
+        assert tok.source == f"{BASE}/tokenizer"
+    assert calls == [(BASE, "tokenizer", local_files_only)]

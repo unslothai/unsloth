@@ -6,7 +6,10 @@ import {
   type GgufVariantSizes,
   classifyVariantFitOnCard,
 } from "../../../../lib/gguf-fit.ts";
-import { recommendedQuantForDevice } from "./model-catalog.ts";
+import {
+  hostImageQuantPick,
+  recommendedQuantForDevice,
+} from "./model-catalog.ts";
 import {
   type GgufVariantPresentationGroup,
   groupGgufVariantsForPicker,
@@ -28,17 +31,26 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     anyBudget,
     budgetKnown,
     cardGb,
+    hostQuantLadder = false,
+    repoId = null,
+    tablesStream = false,
   }: {
     fitOf: (sizeBytes: number) => GgufFitClass;
     anyBudget: boolean;
     budgetKnown: boolean;
     cardGb: number;
+    /** Image GGUFs on a CPU-only host or a Mac: start from the accuracy-first ladder (`hostImageQuantPick`). */
+    hostQuantLadder?: boolean;
+    repoId?: string | null;
+    tablesStream?: boolean;
   },
 ): Map<string, string> {
   const preferredByGroup = preferredGgufVariantByGroup(groups, defaultVariant);
   const recommended = new Map<string, string>();
   for (const group of groups) {
-    const preferred = preferredByGroup.get(group.key) ?? null;
+    const ladderPick =
+      hostQuantLadder && anyBudget ? hostImageQuantPick(group.variants, fitOf, repoId) : null;
+    const preferred = ladderPick ?? preferredByGroup.get(group.key) ?? null;
     const pick =
       !anyBudget && !budgetKnown
         ? preferred
@@ -47,6 +59,7 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
             fitOf,
             preferred,
             cardGb,
+            tablesStream,
           ) ?? preferred);
     if (pick) {
       recommended.set(group.key, pick.quant);
@@ -98,6 +111,9 @@ export function pickerOrderedGgufVariants<T extends OrderableVariant>(
     anyBudget: boolean;
     budgetKnown: boolean;
     cardGb: number;
+    hostQuantLadder?: boolean;
+    repoId?: string | null;
+    tablesStream?: boolean;
   },
 ): { ordered: T[]; recommended: ReadonlySet<string> } {
   const groups = groupGgufVariantsForPicker(variants);

@@ -13,6 +13,9 @@ import urllib.request
 
 import pytest
 
+from tests.version_compat import _matrix_cache
+from tests.version_compat._fetch import NETWORK_ERRORS, read_url
+
 
 # Derived from PyPI: a hand-kept list silently stops covering new minors.
 _VLLM_MIN_VERSION = (0, 9, 0)
@@ -62,9 +65,10 @@ _VLLM_TAGS_FALLBACK = [
 def _stable_release_tags() -> list[str]:
     """Stable releases only: all-numeric, no rc/dev/post or yanked; hotfixes may have four components."""
     try:
-        with urllib.request.urlopen("https://pypi.org/pypi/vllm/json", timeout = 20) as r:
-            releases = json.loads(r.read().decode("utf-8"))["releases"]
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
+        releases = json.loads(read_url("https://pypi.org/pypi/vllm/json", 20).decode("utf-8"))[
+            "releases"
+        ]
+    except (*NETWORK_ERRORS, ValueError, KeyError):
         return list(_VLLM_TAGS_FALLBACK)
 
     versions = []
@@ -81,7 +85,10 @@ def _stable_release_tags() -> list[str]:
     return ["v" + ".".join(str(p) for p in parts) for parts in sorted(versions)]
 
 
-VLLM_TAGS = _stable_release_tags() + ["main"]
+# One list for every xdist worker: see tests/version_compat/_matrix_cache.py.
+_MATRIX_CACHE_ENV = "PYTEST_VLLM_MATRIX_FILE"
+
+VLLM_TAGS = _matrix_cache.resolve(_MATRIX_CACHE_ENV, _stable_release_tags) + ["main"]
 
 
 @functools.lru_cache(maxsize = None)
@@ -112,9 +119,9 @@ def _plugin_ref() -> str | None:
     """Never main: an unreleased fix would hide a broken published plugin; None is a skip, not a verdict."""
     version = None
     try:
-        with urllib.request.urlopen("https://pypi.org/pypi/vllm-bnb-plugin/json", timeout = 20) as r:
-            version = json.loads(r.read().decode("utf-8"))["info"]["version"]
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
+        body = read_url("https://pypi.org/pypi/vllm-bnb-plugin/json", 20)
+        version = json.loads(body.decode("utf-8"))["info"]["version"]
+    except (*NETWORK_ERRORS, ValueError, KeyError):
         pass
     for ref in (f"v{version}" if version else None, VLLM_BNB_PLUGIN_FALLBACK_REF):
         if ref and _ref_resolves(VLLM_BNB_PLUGIN_REPO, ref):
@@ -141,7 +148,7 @@ def _api_status(path: str) -> int | None:
             return r.status
     except urllib.error.HTTPError as e:
         return e.code if e.code == 404 else None
-    except (urllib.error.URLError, TimeoutError):
+    except NETWORK_ERRORS:
         return None
 
 
@@ -154,13 +161,12 @@ def _fetch_text(repo: str, ref: str, path: str) -> str | None:
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(req, timeout = 15) as r:
-            return r.read().decode("utf-8", errors = "replace")
+        return read_url(req, 15).decode("utf-8", errors = "replace")
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None
         pytest.skip(f"GitHub fetch failed ({e.code}) for {url}")
-    except (urllib.error.URLError, TimeoutError) as e:
+    except NETWORK_ERRORS as e:
         pytest.skip(f"GitHub fetch failed ({e}) for {url}")
 
 

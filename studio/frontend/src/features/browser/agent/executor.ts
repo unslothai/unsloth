@@ -13,7 +13,7 @@ import { unwrapRedirect } from "../address";
 import { captureHiddenPage, screenshotPage } from "../capture";
 import { useBrowserHistoryStore } from "../history-store";
 import { hasNativeView, keepInBackground, nativeAction, releaseBackground, whenViewOpen } from "../native-view";
-import { isLoopbackUrl } from "../address";
+import { isPrivateLanUrl, localOriginOf } from "../address";
 import { callNative, localOriginGranted, useNativeBrowser } from "../native-support";
 import { requestFrameAgent, sendFrameCommand } from "../page-frame";
 import { browserPanelAvailable } from "../panel-availability";
@@ -62,6 +62,11 @@ export type BrowserAction = {
   newText?: string;
   replaceAll?: boolean;
   content?: string;
+  /** open_file (browser_agent._workspace_file_request). */
+  name?: string;
+  path?: string;
+  contentType?: string;
+  data?: string;
   /** How long the server waits for this answer. */
   timeoutS?: number;
   policy: SitePolicy;
@@ -82,7 +87,7 @@ export type ActionContext = {
 
 type Run = ActionContext & { session: Session; inFile?: boolean };
 
-type Result = { ok: boolean; error?: string; url?: string; title?: string; file?: string; text?: string; note?: string; image?: string };
+type Result = { ok: boolean; approved_lan_origin?: string; error?: string; url?: string; title?: string; file?: string; text?: string; note?: string; image?: string };
 
 const LOAD_TIMEOUT_MS = 30_000;
 const SETTLE_QUIET_MS = 350;
@@ -105,6 +110,8 @@ const whole = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
 // browser_agent._MAX_FILE_EDIT_CHARS
 const MAX_EDIT_CHARS = 500_000;
+// browser_agent._MAX_WORKSPACE_FILE_BYTES, as base64
+const MAX_WORKSPACE_DATA_CHARS = Math.ceil((2 * 1024 * 1024) / 3) * 4;
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === "string").slice(0, 100) : [];
 
@@ -141,6 +148,10 @@ export function parseBrowserAction(value: unknown): BrowserAction | null {
     newText: str(raw.new_text, MAX_EDIT_CHARS),
     replaceAll: raw.replace_all === true,
     content: str(raw.content, MAX_EDIT_CHARS),
+    name: str(raw.name, 512),
+    path: str(raw.path, 4096),
+    contentType: str(raw.content_type, 256),
+    data: str(raw.data, MAX_WORKSPACE_DATA_CHARS),
     timeoutS: typeof raw.timeout_s === "number" && raw.timeout_s > 0 ? Math.min(raw.timeout_s, 3600) : undefined,
     policy: { allowedDomains: strings(raw.allowed_domains), blockedDomains: strings(raw.blocked_domains) },
   };
@@ -276,6 +287,14 @@ export function runBrowserAction(action: BrowserAction, actionContext: ActionCon
     }
     if (expired && !result.ok) result = { ok: false, error: EXPIRED };
     if (agentChat(chat).stoppedRun === context.runKey) result = { ok: false, error: STOPPED };
+    if (result.ok && result.url && isPrivateLanUrl(result.url)) {
+      const tab = agentTab(context);
+      if (tab && localOriginGranted(tab.id, result.url)) {
+        result.approved_lan_origin = new URL(result.url).origin;
+      } else {
+        result = { ok: false, error: "This private network site has no approval in this tab." };
+      }
+    }
     await postResult(action, result);
   });
   session.queue = next.catch(() => undefined);
@@ -303,6 +322,7 @@ async function postResult(action: BrowserAction, result: Result): Promise<void> 
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const FOCUS_SETTLE_MS = 120;
 
 const findTab = (tabId: string) => useBrowserStore.getState().tabs.find((candidate) => candidate.id === tabId);
 
@@ -355,6 +375,9 @@ const AGENT_ERRORS = [
   /^r\d{1,9} is a radio button; select another option in its group instead\.$/,
   /^r\d{1,9} is a (checkbox|radio|switch); value must be "true", "false" or its own label\. Pick the ref of the option to choose\.$/,
   /^that key does nothing in this field; click or type instead\.$/,
+  /^Enter did not send the form: its submit button is disabled; snapshot to see what it still needs\.$/,
+  /^Enter does not send a form with several fields and no submit button; click the control that sends it\.$/,
+  /^the form did not send: a field is empty or invalid; snapshot to see which\.$/,
   /^r\d{1,9} has no such option; snapshot it to see its options\.$/,
   /^r\d{1,9} is not a dropdown or checkbox; click it, then click the option\.$/,
   /^r\d{1,9} is no longer on the page; call browser_snapshot for fresh refs\.$/,
@@ -657,7 +680,7 @@ function moveRun(context: Run, tabId: string): void {
 async function open(url: string, context: Run): Promise<BrowserTab | null> {
   const store = useBrowserStore.getState();
   const agent = agentTab(context);
-  const existing = isLoopbackUrl(url)
+  const existing = localOriginOf(url)
     ? agent && localOriginGranted(agent.id, url) ? agent : grantedLocalTab(url, context.session.chat)
     : agent && !onGrantedOrigin(agent) && currentEntry(agent).kind !== "file" ? agent : undefined;
   if (existing) {
@@ -681,6 +704,8 @@ function stepOf(action: BrowserAction): AgentStep {
   switch (action.op) {
     case "navigate":
       return { kind: "open", detail: hostOfUrl(action.url ?? "") };
+    case "open_file":
+      return { kind: "open", detail: action.name ?? "" };
     case "back":
     case "forward":
     case "reload":
@@ -724,6 +749,7 @@ function permissions(context: Pick<Run, "fullAccess" | "inFile">) {
     : stored;
   if (!context.fullAccess) return saved;
   const allow = (rule: SiteRule): SiteRule => ({
+    ...rule,
     browsing: rule.browsing === "block" ? "block" : "allow",
     actions: "allow",
     downloads: rule.downloads === "block" ? "block" : "allow",
@@ -800,6 +826,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   patchAgentChat(chat, { working: true, runKey: context.runKey, step: stepOf(action) });
 
   if (action.op === "navigate") return navigateTo(action.url ?? "", action, context);
+  if (action.op === "open_file") return openWorkspaceFile(action, context);
 
   if (action.op === "history") return readHistory(action, context);
   if (action.op === "evaluate" && useBrowserAgentStore.getState().scriptAccess === "never") {
@@ -1051,9 +1078,21 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     }
     note = clicked.note;
   } else if (action.op === "type") {
-    const typed = await pageCall(ready, { op: "type", ref, text: action.text ?? "", submit: action.submit === true });
+    // Slate and Draft.js move their caret on focus; typing before that lands at the old caret.
+    const focused = await pageCall(ready, { op: "focus", ref });
+    if (!focused.ok) return { ok: false, error: focused.error };
+    await sleep(FOCUS_SETTLE_MS);
+    if (signal?.aborted) return { ok: false, error: STOPPED };
+    const typed = await pageCall(ready, { op: "type", ref, text: action.text ?? "" });
     if (!typed.ok) return { ok: false, error: typed.error };
     note = typed.note;
+    // A call of its own, so Enter lands after the page's updates for the typing, as a real one does.
+    if (action.submit === true) {
+      if (signal?.aborted) return { ok: false, error: STOPPED };
+      const pressed = await pageCall(ready, { op: "press", key: "Enter", ref });
+      if (!pressed.ok) return { ok: false, error: pressed.error };
+      note = pressed.note;
+    }
   } else if (action.op === "select") {
     const chosen = await pageCall(ready, { op: "select", ref, value: action.value ?? "" });
     if (!chosen.ok) return { ok: false, error: chosen.error };
@@ -1074,12 +1113,13 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
 
 async function navigateTo(address: string, action: BrowserAction, context: Run): Promise<Result> {
   const url = redirectEnd(address);
-  if (isLoopbackUrl(url) && !grantedLocalTab(url, context.session.chat)) {
+  if (localOriginOf(url) && !grantedLocalTab(url, context.session.chat)) {
     const { host } = new URL(url);
+    const location = isPrivateLanUrl(url) ? "on the user's private network" : "on the user's computer";
     return {
       ok: false,
       error: useNativeBrowser.getState().enabled
-        ? `${host} is on the user's computer, and the browser panel opens a local address only in the tab where the user types it in this chat's address bar. Ask the user to open it there first.`
+        ? `${host} is ${location}, and the browser panel opens a local address only in the tab where the user types it in this chat's address bar. Ask the user to open it there first.`
         : `${host} is a local address, and the browser only opens public sites.`,
     };
   }
@@ -1178,7 +1218,9 @@ async function listTabs(action: BrowserAction, context: Run): Promise<Result> {
             ? `Web page on ${hostOfUrl(tabUrl(tab)) || "this computer"}`
             : entry.kind === "internal"
               ? `The browser's ${entry.page} page`
-              : "New tab";
+              : entry.kind === "surface"
+                ? `Unsloth's ${entry.surface} view`
+                : "New tab";
       const marks = [tab.id === agentId ? "the agent's tab" : "", tab.id === frontId ? "in front" : ""].filter(Boolean);
       return `${index + 1}. ${what}${marks.length ? ` (${marks.join(", ")})` : ""}`;
     }),
@@ -1277,6 +1319,43 @@ async function observeFile(tab: BrowserTab, entry: FileEntry, context: Run, note
   if (op.op === "snapshot" || op.op === "find") context.session.pageLinks = new Set();
   const source = op.op === "snapshot" ? "This is a file's preview; browser_read_file and browser_edit_file work on its source." : "";
   return { ok: true, file: entry.name, text: answer.text, note: [note, answer.note, source].filter(Boolean).join(" ") || undefined };
+}
+
+async function sameBytes(blob: Blob | undefined, bytes: Uint8Array): Promise<boolean> {
+  if (!blob || blob.size !== bytes.length) return false;
+  const shown = new Uint8Array(await blob.arrayBuffer());
+  return shown.every((byte, index) => byte === bytes[index]);
+}
+
+/** A workspace file the server sent, shown as a file tab in the same sandboxed preview as a chat page. */
+async function openWorkspaceFile(action: BrowserAction, context: Run): Promise<Result> {
+  const { name, data } = action;
+  if (!name || data === undefined) return { ok: false, error: "the file did not arrive; open it again." };
+  // openFile adds the tab to the chat on screen, which must be the run's.
+  if (!chatOnScreen(context)) return { ok: false, error: OFF_SCREEN };
+  let bytes: Uint8Array<ArrayBuffer>;
+  try {
+    bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+  } catch {
+    return { ok: false, error: "the file did not arrive whole; open it again." };
+  }
+  const contentType = action.contentType || "text/plain";
+  const key = `workspace:${action.sessionId}:${action.path ?? name}`;
+  useBrowserStore.getState().openFile({ blob: new Blob([bytes], { type: contentType }), name, contentType, key });
+  const opened = () => useBrowserStore.getState().tabs.find((tab) => tab.chat === context.session.chat && tab.openKey === `file:${key}`);
+  // Reopening a changed file swaps its bytes in a beat later, so wait for these bytes, not the old ones.
+  const started = Date.now();
+  let tab = opened();
+  while (tab && Date.now() - started < 2_000) {
+    const entry = currentEntry(tab);
+    if (entry.kind === "file" && (await sameBytes(browserFile(entry.fileId), bytes))) break;
+    await sleep(100);
+    tab = opened();
+  }
+  if (!tab) return { ok: false, error: "the browser panel could not open the file." };
+  moveRun(context, tab.id);
+  showTab(tab, context);
+  return observe(findTab(tab.id) ?? tab, context, `Opened ${action.path ?? name} from the workspace.`);
 }
 
 function openFromFile(url: string, action: BrowserAction, context: Run): Promise<Result> {

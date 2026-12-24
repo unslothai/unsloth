@@ -2,6 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { usePlatformStore } from "@/config/env";
+import {
+  FULL_FINETUNING_PRECISIONS,
+  LORA_BASE_PRECISIONS,
+  QAT_SCHEMES,
+  type FullFinetuningPrecision,
+  type LoraBasePrecision,
+  type QatScheme,
+} from "@/types/training";
 import type { BackendModelConfig } from "../api/models-api";
 import type { TrainingConfigState } from "../types/config";
 import type { ModelDefaultsPatch } from "./model-defaults-edit-policy";
@@ -137,6 +145,8 @@ export function mapBackendModelConfigToTrainingPatch(
 
   const saveSteps = toNumber(training?.save_steps);
   if (saveSteps !== undefined) patch.saveSteps = saveSteps;
+  const saveTotalLimit = toNumber(training?.save_total_limit);
+  if (saveTotalLimit !== undefined) patch.saveTotalLimit = saveTotalLimit;
 
   const evalSteps = toNumber(training?.eval_steps);
   if (evalSteps !== undefined) patch.evalSteps = evalSteps;
@@ -171,6 +181,51 @@ export function mapBackendModelConfigToTrainingPatch(
     const depth = toNumber(training?.prefetch_depth);
     if (depth !== undefined && depth >= 1) patch.prefetchDepth = Math.min(8, Math.floor(depth));
   }
+
+  const ggufInt8Base = String(training?.gguf_int8_base ?? "").trim().toLowerCase();
+  if (ggufInt8Base === "auto" || ggufInt8Base === "on" || ggufInt8Base === "off") {
+    patch.ggufInt8Base = ggufInt8Base;
+  }
+
+  const loraBasePrecision = String(training?.lora_base_precision ?? "").trim().toLowerCase();
+  if ((LORA_BASE_PRECISIONS as readonly string[]).includes(loraBasePrecision)) {
+    patch.loraBasePrecision = loraBasePrecision as LoraBasePrecision;
+  }
+  if (Object.hasOwn(training ?? {}, "qat_scheme")) {
+    const qatScheme = String(training?.qat_scheme ?? "none").trim().toLowerCase();
+    if ((QAT_SCHEMES as readonly string[]).includes(qatScheme)) {
+      patch.qatScheme = qatScheme as QatScheme;
+    }
+  }
+  if (Object.hasOwn(training ?? {}, "qat_distill")) {
+    const qatDistill = training?.qat_distill == null ? 0 : toNumber(training.qat_distill);
+    if (qatDistill !== undefined && qatDistill >= 0 && qatDistill <= 1) {
+      patch.qatDistill = qatDistill;
+    }
+  }
+  const fullFinetuningPrecision = String(training?.full_finetuning_precision ?? "")
+    .trim()
+    .toLowerCase();
+  if ((FULL_FINETUNING_PRECISIONS as readonly string[]).includes(fullFinetuningPrecision)) {
+    patch.fullFinetuningPrecision = fullFinetuningPrecision as FullFinetuningPrecision;
+  }
+  if (
+    (patch.loraBasePrecision && patch.loraBasePrecision !== "default") ||
+    (patch.fullFinetuningPrecision && patch.fullFinetuningPrecision !== "default")
+  ) {
+    patch.qatScheme = "none";
+  } else if (patch.qatScheme && patch.qatScheme !== "none") {
+    patch.loraBasePrecision = "default";
+    patch.fullFinetuningPrecision = "default";
+  }
+  const offloadExpertLoraLowerRank = toBoolean(training?.offload_expert_lora_lower_rank);
+  if (offloadExpertLoraLowerRank !== undefined) {
+    patch.offloadExpertLoraLowerRank = offloadExpertLoraLowerRank;
+  }
+  const offloadOptimizerState = toBoolean(training?.offload_optimizer_state);
+  if (offloadOptimizerState !== undefined) patch.offloadOptimizerState = offloadOptimizerState;
+  const asyncCheckpoint = toBoolean(training?.async_checkpoint);
+  if (asyncCheckpoint !== undefined) patch.asyncCheckpoint = asyncCheckpoint;
 
   // Only patch when the config carries the key; model-switch reset lives in setSelectedModel.
   if (Object.hasOwn(training ?? {}, "vision_image_size")) {
@@ -221,7 +276,19 @@ export function mapBackendModelConfigToTrainingPatch(
   if (lora?.use_loftq === true) patch.loraVariant = "loftq";
   else if (lora?.use_rslora === true) patch.loraVariant = "rslora";
   else if (lora?.use_dora === true) patch.loraVariant = "dora";
+  else if (lora?.use_pissa === true) patch.loraVariant = "pissa";
   else if (lora) patch.loraVariant = "lora";
+
+  // Preserve explicit null (LoRA+ off) versus an absent or invalid value.
+  if (Object.hasOwn(lora ?? {}, "loraplus_lr_ratio")) {
+    const raw = lora?.loraplus_lr_ratio;
+    if (raw === null) {
+      patch.loraPlusRatio = null;
+    } else {
+      const loraPlusRatio = toNumber(raw);
+      if (loraPlusRatio !== undefined) patch.loraPlusRatio = loraPlusRatio;
+    }
+  }
 
   const finetuneVisionLayers = toBoolean(lora?.finetune_vision_layers);
   if (finetuneVisionLayers !== undefined) {

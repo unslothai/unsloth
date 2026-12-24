@@ -8,6 +8,7 @@ import stat
 import os
 import sys
 import tarfile
+import urllib.error
 import zipfile
 from pathlib import Path
 
@@ -1129,7 +1130,7 @@ FORK_REPO = "acme-fork/llama.cpp"
 @pytest.fixture(autouse = True)
 def _offline_published_tree_lookup(monkeypatch):
     """Block the published-tree lookup network; clear its module-level cache, which outlives monkeypatch."""
-    M._PUBLISHED_GGML_TREE_CACHE.clear()
+    M._PUBLISHED_LLAMA_MANIFEST_CACHE.clear()
 
     def unreachable(url):
         raise OSError(f"offline test tried to fetch {url}")
@@ -1137,7 +1138,7 @@ def _offline_published_tree_lookup(monkeypatch):
     monkeypatch.setattr(M, "_download_host_json_once", unreachable)
     monkeypatch.setattr(M.llama, "default_managed_llama_dir", lambda: Path("/nonexistent-llama"))
     yield
-    M._PUBLISHED_GGML_TREE_CACHE.clear()
+    M._PUBLISHED_LLAMA_MANIFEST_CACHE.clear()
 
 
 # The autouse fixture replaces _download_host_json_once; keep the real one captured at import.
@@ -1852,6 +1853,28 @@ def test_slim_install_wires_links_and_marker(tmp_path, monkeypatch):
     assert marker["linked_runtime_directories"] == []
 
 
+@pytest.mark.parametrize("custom_root", [True, False])
+def test_an_install_shares_the_owner_marker_of_the_llama_beside_it(
+    tmp_path, monkeypatch, custom_root
+):
+    host = _cuda_host()
+    archive, sha256 = _build_slim_bundle(tmp_path, host)
+    monkeypatch.setattr(M, "detect_host", lambda: host)
+    monkeypatch.setattr(
+        M, "download_file", lambda url, destination: destination.write_bytes(archive.read_bytes())
+    )
+    _slim_install_env(monkeypatch, tmp_path, host, sha256 = sha256)
+    llama_dir = tmp_path / "llama.cpp"
+    llama_dir.mkdir(exist_ok = True)
+    if custom_root:
+        (llama_dir / ".unsloth-studio-owned").touch()
+
+    install_dir = tmp_path / "whisper.cpp"
+    for force in (False, True):
+        assert M.install_prebuilt(install_dir, backend = "cuda", force = force) == M.EXIT_SUCCESS
+        assert (install_dir / ".unsloth-studio-owned").is_file() is custom_root
+
+
 def test_slim_rocm_install_pairs_a_runtime_without_a_hipblaslt_catalog(tmp_path, monkeypatch):
     host = _host("linux", "x64", has_rocm = True, rocm_gfx = "gfx1030")
     archive, sha256 = _build_slim_bundle(tmp_path, host)
@@ -2018,6 +2041,32 @@ def test_whisper_tag_selects_matching_published_upstream(monkeypatch):
     assert payload["prebuilt_available"] is True
     assert payload["release_tag"] == pinned.release_tag
     assert payload["upstream_tag"] == "v1.9.0"
+
+
+@pytest.mark.parametrize("status, fetched", [(None, 3), (404, 20)])
+def test_a_dead_connection_ends_the_release_search_early(monkeypatch, status, fetched):
+    asked = []
+
+    def manifest(url):
+        asked.append(url)
+        if status is None:
+            raise urllib.error.URLError("connection refused")
+        raise urllib.error.HTTPError(url, status, "missing", None, None)
+
+    monkeypatch.setattr(
+        M, "_published_release_tags", lambda repo: [f"v1.9.0-unsloth.{n}" for n in range(20)]
+    )
+    monkeypatch.setattr(M, "_download_host_json", manifest)
+    with pytest.raises(M.PrebuiltFallback) as info:
+        M._release_plan_for_host(
+            _host("linux", "x64"),
+            published_repo = "unslothai/whisper.cpp",
+            published_release_tag = None,
+            whisper_tag = "v1.9.0",
+            requested_backend = "cpu",
+        )
+    assert len(asked) == fetched
+    assert ("internet connection" in str(info.value)) == (status is None)
 
 
 def test_macos_walks_back_to_newest_compatible_release(monkeypatch):
@@ -3071,3 +3120,63 @@ def test_a_llama_runtime_from_another_repo_keeps_the_walk(monkeypatch, llama_rep
     with pytest.raises(M.LlamaPairingGapError):
         _plan_on_macos()
     assert listed == ["unslothai/whisper.cpp"]
+
+
+SAME_BUILD_REMIX_TAG = "b10069-mix-1111111"
+
+
+def _serve_llama_manifests(monkeypatch, generated_at: dict[str, str | None]) -> list[str]:
+    """Serve each llama.cpp release manifest with its generated_at_utc; record every fetch."""
+    fetched: list[str] = []
+
+    def fake(url):
+        fetched.append(url)
+        for tag, stamp in generated_at.items():
+            if f"/{tag}/" in url:
+                return {"upstream_tag": "b10069", **({"generated_at_utc": stamp} if stamp else {})}
+        raise OSError(f"no manifest for {url}")
+
+    monkeypatch.setattr(M, "_download_host_json_once", fake)
+    return fetched
+
+
+def test_macos_does_not_walk_back_when_llama_is_a_newer_remix_of_the_same_build(monkeypatch):
+    """No older whisper.cpp release can pair with a newer re-mix of the build the newest one needs."""
+    listed = _macos_pairing_gap(monkeypatch, SAME_BUILD_REMIX_TAG)
+    fetched = _serve_llama_manifests(
+        monkeypatch,
+        {SLIM_LLAMA_TAG: "2026-12-09T03:16:40Z", SAME_BUILD_REMIX_TAG: "2026-12-09T06:35:50Z"},
+    )
+    with pytest.raises(M.LlamaPairingGapError, match = SLIM_LLAMA_TAG):
+        _plan_on_macos()
+    assert listed == []
+    # One manifest per llama.cpp tag compared, never a re-fetch.
+    assert len(fetched) == 2 and len(set(fetched)) == 2
+
+
+@pytest.mark.parametrize(
+    "generated_at",
+    [
+        # The installed mix is the older one: an older whisper.cpp release may name it exactly.
+        {SLIM_LLAMA_TAG: "2026-12-09T06:35:50Z", SAME_BUILD_REMIX_TAG: "2026-12-09T03:16:40Z"},
+        # Order unknown (manifest unreachable or without a timestamp): keep the walk.
+        {SLIM_LLAMA_TAG: "2026-12-09T03:16:40Z"},
+        {SLIM_LLAMA_TAG: None, SAME_BUILD_REMIX_TAG: "2026-12-09T06:35:50Z"},
+        {SLIM_LLAMA_TAG: "not a time", SAME_BUILD_REMIX_TAG: "2026-12-09T06:35:50Z"},
+    ],
+)
+def test_macos_still_walks_back_for_a_same_build_mix_not_known_to_be_newer(
+    monkeypatch, generated_at
+):
+    listed = _macos_pairing_gap(monkeypatch, SAME_BUILD_REMIX_TAG)
+    _serve_llama_manifests(monkeypatch, generated_at)
+    with pytest.raises(PrebuiltFallback):
+        _plan_on_macos()
+    assert listed == ["unslothai/whisper.cpp"]
+
+
+def test_the_ggml_tree_and_the_build_time_share_one_manifest_fetch(monkeypatch):
+    fetched = _serve_llama_manifests(monkeypatch, {SLIM_LLAMA_TAG: "2026-12-09T03:16:40Z"})
+    assert M.published_llama_ggml_tree(SLIM_LLAMA_TAG) is None
+    assert M._published_llama_generated_at(SLIM_LLAMA_TAG) is not None
+    assert len(fetched) == 1

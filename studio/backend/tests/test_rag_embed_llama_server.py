@@ -20,6 +20,12 @@ from core.rag import config, embeddings
 from core.rag import embed_llama_server as mod
 from core.rag.embed_llama_server import LlamaServerBackend
 
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._symlinks import skip_without_symlinks
+except ImportError:
+    from _symlinks import skip_without_symlinks
+
 
 def _shared_setup_1(monkeypatch):
     import utils.embedding_model_settings as ems
@@ -449,6 +455,31 @@ def test_spawn_fails_loud_on_early_exit(monkeypatch):
         b._spawn()
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "PR_SET_PDEATHSIG is Linux-only")
+def test_server_outlives_the_ingestion_thread_that_started_it(monkeypatch, tmp_path):
+    binary = tmp_path / "llama-server"
+    binary.write_text("#!/bin/sh\nexec sleep 60\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("UNSLOTH_LLAMA_SERVER_API_KEY", "0")
+    monkeypatch.setattr(config, "EMBED_DEVICE", "cpu")
+    monkeypatch.setattr(config, "EMBED_PORT", 0)
+    monkeypatch.setattr(LlamaServerBackend, "_resolve_binary", lambda self: str(binary))
+    monkeypatch.setattr(
+        LlamaServerBackend, "_resolve_model_path", lambda self, model_name = None: "/m/bge.gguf"
+    )
+    monkeypatch.setattr(LlamaServerBackend, "_find_free_port", staticmethod(lambda: 54321))
+    b = LlamaServerBackend()
+    monkeypatch.setattr(b, "_wait_for_health", lambda *a, **k: True)
+    t = threading.Thread(target = b._spawn)
+    t.start()
+    t.join()
+    try:
+        time.sleep(1.0)
+        assert b._process.poll() is None, f"server exited with {b._process.returncode}"
+    finally:
+        b._kill_process()
+
+
 def test_spawn_auto_falls_back_to_cpu_on_gpu_failure(monkeypatch):
     monkeypatch.setattr(config, "EMBED_DEVICE", "auto")
     monkeypatch.setattr(LlamaServerBackend, "_gpu_available", staticmethod(lambda: True))
@@ -827,11 +858,11 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
 
         def fake_run(cmd, **kwargs):
             seen.update(kwargs)
-            return types.SimpleNamespace(stdout = "--embedding", stderr = "")
+            return types.SimpleNamespace(stdout = "--embedding", stderr = "", returncode = 0)
 
         monkeypatch.setattr(mod.sys, "platform", "linux")
         monkeypatch.setattr(mod.subprocess, "run", fake_run)
-        mod.LlamaServerBackend._help_text.cache_clear()
+        __import__("utils.binary_scan", fromlist = ["clear"]).clear()
         mod.LlamaServerBackend._help_text("/opt/mine/llama-server")
         assert seen.get("env") is None
 
@@ -842,11 +873,11 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
 
         def fake_run(cmd, **kwargs):
             seen.update(kwargs)
-            return types.SimpleNamespace(stdout = "--embedding", stderr = "")
+            return types.SimpleNamespace(stdout = "--embedding", stderr = "", returncode = 0)
 
         monkeypatch.setattr(mod.sys, "platform", "darwin")
         monkeypatch.setattr(mod.subprocess, "run", fake_run)
-        mod.LlamaServerBackend._help_text.cache_clear()
+        __import__("utils.binary_scan", fromlist = ["clear"]).clear()
         mod.LlamaServerBackend._help_text(str(binary))
         assert seen.get("env") is not None
 
@@ -862,7 +893,7 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
         monkeypatch.setattr(
             mod.LlamaServerBackend,
             "_add_linux_cuda_libs",
-            staticmethod(lambda env, d: seen.setdefault("dir", d)),
+            staticmethod(lambda env, d, *_: seen.setdefault("dir", d)),
         )
         mod.LlamaServerBackend()._build_env(str(wrapper), use_gpu = True)
         assert seen["dir"] == str(wrapper.parent)
@@ -993,6 +1024,7 @@ def _seed_cache(
     snapshot = repo_dir / "snapshots" / revision
     blobs = repo_dir / "blobs"
     blobs.mkdir(parents = True, exist_ok = True)
+    skip_without_symlinks(blobs)
     for name in filenames:
         blob = blobs / name.replace("/", "_")
         blob.write_text("gguf")
@@ -1056,6 +1088,34 @@ def test_cached_gguf_skips_mmproj_and_honours_the_variant(monkeypatch, tmp_path)
     _use_cache_root(monkeypatch, tmp_path / "hub")
     monkeypatch.setattr(config, "EMBED_GGUF_VARIANT", "F16")
     assert LlamaServerBackend._resolve_cached_gguf(repo).endswith("bge-small-en-v1.5-F16.gguf")
+
+
+def test_float16_unsafe_models_pick_q8_0_unless_the_variant_is_pinned(monkeypatch, tmp_path):
+    """Without the Q8_0 rule, the F16 GGUF would win the shorter-name tiebreak."""
+    monkeypatch.delenv("RAG_EMBED_GGUF_VARIANT", raising = False)
+    monkeypatch.setattr(config, "EMBED_GGUF_VARIANT", "F16")
+    repo = "unsloth/embeddinggemma-2-GGUF"
+    names = [
+        "embeddinggemma-2-F16.gguf",
+        "embeddinggemma-2-BF16.gguf",
+        "embeddinggemma-2-Q8_0.gguf",
+        "mmproj-BF16.gguf",
+    ]
+    assert LlamaServerBackend._pick_complete_gguf(names, repo_id = repo) == (
+        "embeddinggemma-2-Q8_0.gguf",
+        ["embeddinggemma-2-Q8_0.gguf"],
+    )
+    assert LlamaServerBackend._pick_gguf(
+        ["bge-F16.gguf", "bge-Q8_0.gguf"], repo_id = "o/bge-GGUF"
+    ) == ("bge-F16.gguf")
+    _seed_cache(tmp_path / "hub", repo, ["embeddinggemma-2-F16.gguf"])
+    _use_cache_root(monkeypatch, tmp_path / "hub")
+    assert LlamaServerBackend._resolve_cached_gguf(repo) is None
+    assert LlamaServerBackend._resolve_cached_gguf(repo, require_variant = False).endswith(
+        "embeddinggemma-2-F16.gguf"
+    )
+    monkeypatch.setenv("RAG_EMBED_GGUF_VARIANT", "F16")
+    assert LlamaServerBackend._pick_gguf(names, repo_id = repo) == "embeddinggemma-2-F16.gguf"
 
 
 def test_the_pick_is_stable_whatever_order_the_names_arrive_in(monkeypatch):
@@ -2144,3 +2204,37 @@ def test_spawn_uses_a_per_spawn_key_that_requests_send(monkeypatch, tmp_path):
     assert keys == [b._api_key] and b._auth_headers() == {"Authorization": f"Bearer {b._api_key}"}
     # llama-server read it at startup; nothing is left on disk.
     assert not list(tmp_path.glob("llama_api_key_*"))
+
+
+def test_a_sycl_build_counts_as_a_gpu_for_auto_embedding(monkeypatch):
+    import utils.hardware as uh
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    monkeypatch.setattr(uh, "is_apple_silicon", lambda: False)
+    monkeypatch.setattr(LlamaCppBackend, "_get_gpu_free_memory", staticmethod(lambda **_kw: []))
+    monkeypatch.setattr(LlamaCppBackend, "_is_sycl_only_backend", staticmethod(lambda *_a: True))
+    assert LlamaServerBackend._gpu_available() is True
+    monkeypatch.setattr(LlamaCppBackend, "_is_sycl_only_backend", staticmethod(lambda *_a: False))
+    assert LlamaServerBackend._gpu_available() is False
+
+
+@pytest.mark.skipif(sys.platform in ("win32", "darwin"), reason = "LD_LIBRARY_PATH is Linux-only")
+def test_build_env_gives_a_sycl_build_the_venv_oneapi_runtime(monkeypatch, tmp_path):
+    venv_lib = tmp_path / "venv" / "lib"
+    venv_lib.mkdir(parents = True)
+    (venv_lib / "libsycl.so.8").write_bytes(b"")
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv"))
+    monkeypatch.setattr(LlamaServerBackend, "_arch_gated_gpu_ids", staticmethod(lambda _b: []))
+    bin_dir = tmp_path / "build" / "bin"
+    bin_dir.mkdir(parents = True)
+    binary = bin_dir / "llama-server"
+    binary.write_text("#!/bin/sh\n")
+    root = tmp_path / "llama-server"
+    root.symlink_to(binary)
+
+    env = LlamaServerBackend()._build_env(str(root), use_gpu = True)
+    assert str(venv_lib) not in env["LD_LIBRARY_PATH"].split(":")
+
+    (bin_dir / "libggml-sycl.so").write_bytes(b"")
+    env = LlamaServerBackend()._build_env(str(root), use_gpu = True)
+    assert str(venv_lib) in env["LD_LIBRARY_PATH"].split(":")

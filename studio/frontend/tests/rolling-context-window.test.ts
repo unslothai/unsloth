@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import {
   type ContextTruncation,
   compactionBoundary,
@@ -29,7 +30,7 @@ test("local chat opts into the rolling context policy", () => {
   assert.match(adapter, /runtime\.loadedIsGguf/);
   assert.match(adapter, /autoCompactEnabled/);
   assert.match(adapter, /ggufCompactionRequestFields\(/);
-  assert.match(adapter, /This conversation was compacted/);
+  assert.match(adapter, /compactionNoticeKind\(chunk\.context_truncated\)/);
 });
 
 test("the transport preserves standard chunks with context metadata", () => {
@@ -201,7 +202,7 @@ test("the compaction notice renders from persisted metadata, not from a message"
   assert.match(DERIVED, /\.custom\.contextTruncation/);
   assert.match(THREAD, /<CompactionDivider truncation=\{truncation\} \/>/);
   assert.match(THREAD, /compactionToolCallDividers\(thread\.messages\)/);
-  assert.match(THREAD, /ToolGroup: ToolGroupThenCompaction,/);
+  assert.match(THREAD, /ToolGroup: settledRound\(ToolGroupThenCompaction\),/);
   assert.match(COMPACTION_DIVIDER, /Context compacted/);
 });
 
@@ -253,7 +254,8 @@ test("the context meter counts exactly the compaction notices the thread renders
   assert.match(CHAT_PAGE, /compactionCount=\{compactionCount\}/);
   // A chat that never compacted keeps the tooltip it had.
   assert.match(CONTEXT_USAGE_BAR, /\(input\.compactionCount \?\? 0\) > 0 && \(/);
-  assert.match(CONTEXT_USAGE_BAR, />Compactions</);
+  assert.match(CONTEXT_USAGE_BAR, /\{t\("chatExtras\.contextUsage\.compactions"\)\}/);
+  assert.equal(enText("chatExtras.contextUsage.compactions"), "Compactions");
 });
 
 /** The source of one function, by brace matching from its declaration. */

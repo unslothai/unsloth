@@ -35,7 +35,7 @@ def _load_functions(*names):
     )
     tree = ast.parse(open(path, encoding = "utf-8").read())
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
-    namespace = {"torch": torch}
+    namespace = {"torch": torch, "os": os}
     exec(compile(ast.Module(body = nodes, type_ignores = []), path, "exec"), namespace)
     namespace.setdefault("_tag_compressed_tensors_modules", lambda model: None)
     namespace.setdefault("_route_compressed_tensors_nvfp4_to_unsloth", lambda model: False)
@@ -49,6 +49,7 @@ _NS = _load_functions(
     "_compressed_tensors_format",
     "_decompress_compressed_tensors_model",
     "_remove_same_device_compressed_tensors_offload",
+    "_note_fp8_decompressed_for_lora",
 )
 _prepare_compressed_tensors_model = _NS["_prepare_compressed_tensors_model"]
 
@@ -72,7 +73,7 @@ class _Compressor:
         lin.quantization_status = None
 
 
-def _model(fails = False):
+def _model(fails = False, fmt = "pack-quantized"):
     model = torch.nn.Module()
     model.lin = torch.nn.Linear(8, 4, bias = False)
     del model.lin.weight
@@ -83,7 +84,7 @@ def _model(fails = False):
     model.lin.weight_shape = torch.nn.Parameter(torch.tensor([4, 8]), requires_grad = False)
     model.lin.quantization_status = _Status()
     model.config = types.SimpleNamespace(
-        quantization_config = {"quant_method": "compressed-tensors", "format": "pack-quantized"},
+        quantization_config = {"quant_method": "compressed-tensors", "format": fmt},
         _name_or_path = "tiny-compressed",
     )
     model.hf_quantizer = types.SimpleNamespace(compressor = _Compressor(fails))
@@ -125,3 +126,27 @@ def test_non_compressed_tensors_models_are_left_alone():
     model.config = types.SimpleNamespace(quantization_config = {"quant_method": "bitsandbytes"})
     assert _NS["_prepare_compressed_tensors_full_finetuning"](model) == 0
     assert "idx" in dict(model.named_parameters())
+
+
+@pytest.mark.parametrize(
+    "fmt, env, says",
+    [
+        ("float-quantized", None, "Set UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1"),
+        ("float-quantized", "1", "is set, but not every quantized layer"),
+        ("pack-quantized", None, None),
+    ],
+)
+def test_lora_on_a_decompressed_fp8_checkpoint_says_so(capsys, monkeypatch, fmt, env, says):
+    if env is None:
+        monkeypatch.delenv("UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS", env)
+    model = _model(fmt = fmt)
+    _NS["_route_compressed_tensors_fp8_to_unsloth"] = lambda model: False
+    try:
+        _prepare_compressed_tensors_model(model, full_finetuning = False)
+    finally:
+        _NS["_route_compressed_tensors_fp8_to_unsloth"] = lambda model: True
+    out = capsys.readouterr().out
+    assert (says in out) if says else "FP8" not in out
+    assert model.lin.weight.dtype == torch.bfloat16

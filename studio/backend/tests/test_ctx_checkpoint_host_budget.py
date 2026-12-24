@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 
 from core.inference.llama_cpp import (
@@ -19,6 +22,12 @@ from core.inference.llama_server_args import (
     ctx_checkpoints_within_host_budget,
     effective_ctx_checkpoints,
 )
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+import _fit_calls  # noqa: E402
 
 GIB = 1024**3
 MIB = 1024**2
@@ -435,30 +444,39 @@ class TestCheckpointsNeverReachAVramFigure:
         assert "_kv_bytes(effective_ctx, _effective_ctx_checkpoints)" in source
         assert "- _kv_bytes(effective_ctx, 0)," in source
 
-    def test_the_windows_tuning_is_not_handed_a_second_count(self):
+    def test_the_windows_tuning_leaves_the_count_to_the_cap(self):
+        """Zeroing it made a hybrid model re-read the whole prompt every turn."""
         import inspect
 
         source = inspect.getsource(LlamaCppBackend.load_model)
-        emit = source.index("str(_auto_ctx_checkpoints)")
-        tuning = source.index(
-            '_cache_flags_emitted.extend([str(server_caps["ctx_checkpoints_flag"]), "0"])'
-        )
-        assert emit > tuning, "the automatic cap must be emitted after the Windows tuning"
-        assert "_flag_name(str(token)) in _CTX_CHECKPOINTS_FLAGS" in source
+        assert '[str(server_caps["ctx_checkpoints_flag"]), "0"]' not in source
 
     def test_the_fit_does_not_charge_a_recurrent_snapshot(self):
         import inspect
 
         source = inspect.getsource(LlamaCppBackend.load_model)
         assert "0 if self._rollback_state_bytes(1) > 0 else _requested_ctx_checkpoints" in source
-        # Host-memory budgets only: Metal unified memory and the CPU-only host RAM fit.
-        assert source.count("ctx_checkpoints = _fit_ctx_checkpoints,") == 2
-        # +1: the drafter probe's one-slot fit (#8872)
-        # Per subset (incl. the drafter's slot search): a discrete-tier subset pays none.
-        # The context ceiling (best_cap) prices per subset too.
+        # Host-memory budgets charge the host count; every other fit prices its own subset, and a
+        # discrete-tier subset pays none.
+        calls = _fit_calls.load_model_calls()
+        assert _fit_calls.HOST_FITS < {fit.owner for fit in calls.fits}
+        assert _fit_calls.mispriced_checkpoints(calls) == []
         assert source.count("ctx_checkpoints = _placement_ctx_checkpoints,") == 2
-        assert source.count("ctx_checkpoints = _subset_ckpts(") == 4
         assert source.count("_kv_bytes(effective_ctx, _effective_ctx_checkpoints)") == 1
+
+    @pytest.mark.parametrize(
+        "count, caller, bad",
+        [
+            ("ctx_checkpoints = _subset_ckpts(s)", "", False),
+            ("ctx_checkpoints = ckpts", "probe(_subset_ckpts(s))", False),
+            ("ctx_checkpoints = ckpts", "probe(_fit_ctx_checkpoints)", True),
+            ("ctx_checkpoints = _fit_ctx_checkpoints", "", True),
+            ("n_parallel = 1", "", True),
+        ],
+    )
+    def test_the_fit_check_sees_a_wrong_count(self, count, caller, bad):
+        source = f"def probe(ckpts):\n    self._fit_context_to_vram(1, {count})\n{caller}\n"
+        assert bool(_fit_calls.mispriced_checkpoints(_fit_calls.scan(source))) is bad
 
     def test_the_fit_is_unmoved_by_the_new_term(self):
         b = _backend()
@@ -568,7 +586,9 @@ class TestTheBudgetIsWhatThisProcessMayCharge:
         ) == backend._bounded_ctx_checkpoints(4, _caps())
 
     def test_every_budget_site_reads_the_capacity(self):
+        import ast
         import inspect
+        import textwrap
 
         from routes import inference as inference_routes
         from routes import models as models_routes
@@ -580,30 +600,29 @@ class TestTheBudgetIsWhatThisProcessMayCharge:
             inspect.getsource(LlamaCppBackend._bounded_ctx_checkpoints),
         ):
             assert "_host_memory_capacity_mib" in source
-            assert "_total_system_memory_mib" not in source
+            tree = ast.parse(textwrap.dedent(source))
+            # Not budgets: the Mac message's RAM and the integrated-GPU rule.
+            for call in ast.walk(tree):
+                if isinstance(call, ast.Call) and ast.unparse(call.func) in (
+                    "self._metal_too_large_message",
+                    "_igpu_own_memory_mib",
+                ):
+                    call.args = []
+            assert "_total_system_memory_mib" not in ast.unparse(tree)
 
 
 class TestTheCapSurvivesAWindowsDeviceRetry:
     """The retry re-decides the Windows cache tuning; the automatic cap must follow it."""
 
-    def test_a_stated_cap_would_swallow_the_windows_zero(self):
-        """Why the retry strips the pair first: the skip means 'the user typed one'."""
+    def test_the_retry_tuning_never_touches_the_count(self):
         caps = {"supports_cache_ram": True, "ctx_checkpoints_flag": "--ctx-checkpoints"}
-        with_cap = ["llama-server", "-m", "x.gguf", "--ctx-checkpoints", "8"]
-        assert LlamaCppBackend._retry_cache_tuning_flags(
-            with_cap, cache_ram = None, ctx_checkpoints = None, server_caps = caps
-        ) == ["--cache-ram", "0"]
-        stripped = LlamaCppBackend._without_flag_pairs(with_cap, ["--ctx-checkpoints", "8"])
-        assert LlamaCppBackend._retry_cache_tuning_flags(
-            stripped, cache_ram = None, ctx_checkpoints = None, server_caps = caps
-        ) == ["--cache-ram", "0", "--ctx-checkpoints", "0"]
-
-    def test_a_typed_count_still_outranks_the_retry(self):
-        caps = {"supports_cache_ram": True, "ctx_checkpoints_flag": "--ctx-checkpoints"}
-        typed = ["llama-server", "--ctx-checkpoints", "64"]
-        assert LlamaCppBackend._retry_cache_tuning_flags(
-            typed, cache_ram = None, ctx_checkpoints = None, server_caps = caps
-        ) == ["--cache-ram", "0"]
+        for cmd in (
+            ["llama-server", "-m", "x.gguf"],
+            ["llama-server", "-m", "x.gguf", "--ctx-checkpoints", "8"],
+        ):
+            assert LlamaCppBackend._retry_cache_tuning_flags(
+                cmd, cache_ram = None, server_caps = caps
+            ) == ["--cache-ram", "0"]
 
     def test_the_retry_strips_the_cap_then_re_emits_it(self):
         import inspect
@@ -804,32 +823,6 @@ class TestAnInheritedEnvCountIsTheOperatorsSetting:
             effective_ctx_checkpoints_for_caps(_caps(), ["--ctx-checkpoints", "0"], None, **budget)
             == 0
         )
-
-    def test_the_windows_tuning_does_not_zero_an_inherited_count(self):
-        """The tuning stands down for the field; the variable is the same instruction."""
-        import inspect
-
-        source = inspect.getsource(LlamaCppBackend.load_model)
-        assert "_ctx_checkpoints_owned = (" in source
-        assert "else _env_ctx_checkpoints_override()" in source
-        assert "if _ctx_checkpoints_owned is not None:" in source
-        assert "ctx_checkpoints = _ctx_checkpoints_owned," in source
-        owned = source.index("_ctx_checkpoints_owned = (")
-        zero = source.index(
-            '_cache_flags_emitted.extend([str(server_caps["ctx_checkpoints_flag"]), "0"])'
-        )
-        assert owned < zero, "decide ownership before the tuning would zero it"
-
-    def test_the_retry_tuning_also_respects_an_inherited_count(self):
-        """_retry_cache_tuning_flags reads the same combined value as the launch."""
-        caps = {"supports_cache_ram": True, "ctx_checkpoints_flag": "--ctx-checkpoints"}
-        cmd = ["llama-server", "-m", "x.gguf"]
-        assert LlamaCppBackend._retry_cache_tuning_flags(
-            cmd, cache_ram = None, ctx_checkpoints = None, server_caps = caps
-        ) == ["--cache-ram", "0", "--ctx-checkpoints", "0"]
-        assert LlamaCppBackend._retry_cache_tuning_flags(
-            cmd, cache_ram = None, ctx_checkpoints = 256, server_caps = caps
-        ) == ["--cache-ram", "0"]
 
     def test_an_explicit_env_map_is_used_over_the_process_environment(self, monkeypatch):
         self._host(monkeypatch)

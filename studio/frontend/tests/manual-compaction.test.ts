@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { getThreadState, LocalThreadRuntimeCore } from "@assistant-ui/core/internal";
 import {
   liveThreadRunning,
@@ -26,6 +26,7 @@ import {
   appendCompactionMarker,
   type CompactionMarker,
   compactionAnchorToolCallId,
+  compactionNoticeKind,
   type ContextTruncation,
 } from "../src/features/chat/utils/context-truncation.ts";
 import {
@@ -118,10 +119,7 @@ test("a compaction inside a tool loop is drawn after the call it followed", () =
   ];
 
   assert.equal(compactionDividerRows(messages).size, 0);
-  assert.deepEqual(compactionToolCallDividers(messages).get("a1"), {
-    afterToolCallId: "call-2",
-    truncation: midLoop,
-  });
+  assert.deepEqual(compactionToolCallDividers(messages).get("a1")?.get("call-2"), [midLoop]);
   assert.equal(compactionDividerCount(messages), 1);
 });
 
@@ -149,10 +147,7 @@ test("a request that compacted before replying keeps its divider above the promp
   ];
 
   assert.deepEqual([...compactionDividerRows(messages)], [["u2", atStart]]);
-  assert.deepEqual(
-    [...compactionToolCallDividers(messages)].map(([id, m]) => [id, m.afterToolCallId, m.truncation]),
-    [["a2", "call-9", inLoop]],
-  );
+  assert.deepEqual(compactionToolCallDividers(messages).get("a2")?.get("call-9"), [inLoop]);
   assert.equal(compactionDividerCount(messages), 2);
 });
 
@@ -199,7 +194,7 @@ test("the composer reads /compact before any send path, and only for GGUF or MLX
   );
   assert.match(
     adapter,
-    /autoCompactTokens: externalProvider\.autoCompactTokens,\n\s+compactNow,\n\s+\}\),/,
+    /autoCompactPercentForModel\(externalProvider, externalModelId\),\s*runtime\.autoCompactPercent,\s*\),\n\s+compactNow,\n\s+\}\),/,
   );
   assert.match(adapter, /takeThreadCompactionRequest\(resolvedThreadId\) &&/);
   assert.match(adapter, /compactNow,\n\s+\}\),/);
@@ -208,7 +203,7 @@ test("the composer reads /compact before any send path, and only for GGUF or MLX
     adapter,
     /marker\.truncation\.manual === true &&\s+marker\.truncation\.checkpoint_started === true/,
   );
-  assert.match(adapter, /compactNow &&\n\s+!compactionMarkers\?\.some\(/);
+  assert.match(adapter, /compactNow &&\n\s+!droppedHistoryWarned &&\n\s+!compactionMarkers\?\.some\(/);
   assert.match(adapter, /"This chat was not compacted"/);
 });
 
@@ -222,10 +217,11 @@ test("a fit that recalled anchors before the recall it already emitted", () => {
   assert.equal(compactionAnchorToolCallId([], fit(4)), null);
 });
 
-test("a reply that reset on many tool rounds draws only its last reset", () => {
+test("a reply keeps each checkpoint at its tool during streaming and after reload", () => {
   const reset = (dropped: number) =>
     fit(0, { dropped_messages: dropped, checkpoint_started: true });
   const first = reset(4);
+  const second = reset(3);
   const last = reset(2);
   const messages = [
     { id: "u1", role: "user" },
@@ -238,7 +234,7 @@ test("a reply that reset on many tool rounds draws only its last reset", () => {
           contextTruncation: last,
           compactionMarkers: [
             { afterToolCallId: "c1", truncation: first },
-            { afterToolCallId: "c2", truncation: reset(3) },
+            { afterToolCallId: "c2", truncation: second },
             { afterToolCallId: "c3", truncation: last },
           ],
         },
@@ -246,11 +242,43 @@ test("a reply that reset on many tool rounds draws only its last reset", () => {
     },
   ];
 
-  assert.deepEqual(
-    [...compactionToolCallDividers(messages)].map(([id, m]) => [id, m.afterToolCallId, m.truncation]),
-    [["a1", "c3", last]],
+  const { parts, ...saved } = messages[1];
+  const restored = [messages[0], { ...saved, content: parts }];
+  assert.equal(
+    compactionToolCallDividers(messages).get("a1"),
+    compactionToolCallDividers([...messages]).get("a1"),
   );
-  assert.equal(compactionDividerCount(messages), 1);
+  const missing = [messages[0], { ...saved, parts: parts?.slice(1) }];
+  assert.equal(compactionDividerRows(missing).get("u1"), first);
+  assert.equal(compactionToolCallDividers(missing).get("a1")?.has("c1"), false);
+  for (const thread of [messages, restored]) {
+    const dividers = compactionToolCallDividers(thread);
+    assert.deepEqual(dividers.get("a1"), new Map([
+      ["c1", [first]], ["c2", [second]], ["c3", [last]],
+    ]));
+    assert.equal(compactionToolCallDividers(thread), dividers);
+    assert.equal(compactionDividerCount(thread), 3);
+  }
+});
+
+test("two checkpoints at one call retain their order and a replay adds nothing", () => {
+  const first = fit(4);
+  const second = fit(4, { checkpoint_started: true });
+  const messages = [{
+    id: "a1",
+    role: "assistant",
+    parts: [toolCall("c1")],
+    metadata: {
+      custom: {
+        contextTruncation: second,
+        compactionMarkers: [first, fit(4), second].map((truncation) => ({
+          afterToolCallId: "c1", truncation,
+        })),
+      },
+    },
+  }];
+  assert.deepEqual(compactionToolCallDividers(messages).get("a1")?.get("c1"), [first, second]);
+  assert.equal(compactionDividerCount(messages), 2);
 });
 
 test("two replies reusing a tool call id keep their own dividers", () => {
@@ -277,8 +305,8 @@ test("two replies reusing a tool call id keep their own dividers", () => {
   ];
 
   const dividers = compactionToolCallDividers(messages);
-  assert.equal(dividers.get("a1")?.truncation, first);
-  assert.equal(dividers.get("a2")?.truncation, second);
+  assert.equal(dividers.get("a1")?.get("tool_call_0")?.[0], first);
+  assert.equal(dividers.get("a2")?.get("tool_call_0")?.[0], second);
   assert.equal(compactionDividerCount(messages), 2);
 });
 
@@ -351,7 +379,8 @@ test("the compact button queues the same one-shot request for the selected chat"
     const menu = compactMenu(id);
     menu.click();
     menu.click();
-    assert.deepEqual(menu.notices, ["chatMenu.compactQueued", "chatMenu.compactQueued"]);
+    // The queued rule in the thread confirms it, so the menu raises no toast.
+    assert.deepEqual(menu.notices, []);
     assert.equal(takeThreadCompactionRequest("another-chat"), false);
     assert.equal(takeThreadCompactionRequest(id), true);
     assert.equal(takeThreadCompactionRequest(id), false);
@@ -382,7 +411,7 @@ test("the compact button works on a cloud model, which needs neither tools nor a
   menu.runtime.supportsTools = false;
   menu.unsupported();
   menu.click();
-  assert.deepEqual(menu.notices, ["chatMenu.compactQueued"]);
+  assert.deepEqual(menu.notices, []);
   assert.equal(takeThreadCompactionRequest("cloud-chat"), true);
 });
 
@@ -398,7 +427,7 @@ test("the compact button requires tool capability for both local backends", () =
     menu.runtime.supportsTools = true;
     menu.click();
     assert.equal(takeThreadCompactionRequest(menu.menu.item.id), true);
-    assert.deepEqual(menu.notices, ["chatMenu.compactUnsupported", "chatMenu.compactQueued"]);
+    assert.deepEqual(menu.notices, ["chatMenu.compactUnsupported"]);
   }
 });
 
@@ -409,7 +438,7 @@ test("the compact button queues for a tool-capable NPU model", () => {
   menu.runtime.params.checkpoint = "lemonade:qwen3-0.6b-FLM";
   menu.click();
   assert.equal(takeThreadCompactionRequest("npu-chat"), true);
-  assert.deepEqual(menu.notices, ["chatMenu.compactQueued"]);
+  assert.deepEqual(menu.notices, []);
   assert.match(
     readSrc("components/assistant-ui/thread.tsx"),
     /\}\) \|\| isNpuModelId\(runtime\.params\.checkpoint\)/,
@@ -456,7 +485,7 @@ test("the compact button waits for its accepted send's preflight to release", ()
       menu.click();
       assert.equal(takeThreadCompactionRequest(id), true);
       assert.equal(takeThreadCompactionRequest(siblingId), false);
-      assert.deepEqual(menu.notices, ["chatMenu.compactQueued"]);
+      assert.deepEqual(menu.notices, []);
     } finally {
       releasePreStreamRunReservation(token);
       releasePreStreamRunReservation(sibling);
@@ -579,4 +608,42 @@ test("the compact menu item binds its action, icon and busy state", () => {
   assert.equal(disabled({ item: { type: "single" } }, true), true);
   assert.equal(disabled({ item: { type: "compare" } }, false), true);
   assert.equal(expression(item.openingElement, "icon"), "CollapseIcon");
+});
+
+test("a queued compaction reads as queued, can be cancelled, and is announced", () => {
+  const divider = readSrc("components/assistant-ui/compaction-divider.tsx");
+  // Never the finished label before the request has run, on either backend.
+  assert.match(divider, /label=\{cloud \? "Summarizes on next message" : "Compacts on next message"\}/);
+  assert.match(divider, /data-compaction-pending=\{pending \? "true" : undefined\}/);
+  assert.match(divider, /border-dashed/);
+  // Plain text: the finished marker keeps the hover details, the queued one opens nothing.
+  assert.match(divider, /\{pending \? \(\s*<span\s+data-slot="compaction-divider-label"/);
+  assert.doesNotMatch(divider, /Your next message (is sent|starts)/);
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /onCancel=\{\(\) => useCompactRequestStore\.getState\(\)\.clear\(threadId\)\}/);
+  // Brought into view only when a request arrives, not on every mount or thread switch.
+  assert.match(thread, /<span role="status" className="sr-only">/);
+  // Anchored on whatever message ends the shown branch, a prompt whose reply failed included,
+  // and hidden while a run is live so it never claims a request the run already took.
+  assert.match(thread, /\(\{ thread, message \}\) => message\.isLast && !thread\.isRunning,/);
+  assert.doesNotMatch(thread, /message\.isLast && message\.role === "assistant",\s*\);\s*const cloud/);
+  assert.match(thread, /\{requested && idle\n/);
+  assert.match(thread, /!previous\.requested\[threadId\] &&\s*!aui\.thread\(\)\.getState\(\)\.isRunning/);
+  assert.match(thread, /<PendingCompactionStatus threadId=\{threadId\} \/>/);
+});
+
+test("a /compact whose summary failed raises the dropped warning, not a second no-op notice", () => {
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  // The explicit request is told even after the once-per-thread warning was spent.
+  assert.match(
+    adapter,
+    /\(compactNow \|\| !rollingContextNoticeThreads\.has\(resolvedThreadId\)\) &&\s*!droppedHistoryWarned/,
+  );
+  assert.match(adapter, /droppedHistoryWarned = true;\s*toast\.warning\(COMPACTION_NOTICE_LABEL\[noticeKind\]/);
+  assert.match(adapter, /compactNow &&\s*!droppedHistoryWarned &&\s*!compactionMarkers\?\.some\(/);
+  // The failed summary is a dropped kind, and it never carries the manual checkpoint the no-op check reads.
+  assert.equal(
+    compactionNoticeKind({ dropped_messages: 4, fits: true, summary_failed: true }),
+    "dropped-after-failed-summary",
+  );
 });

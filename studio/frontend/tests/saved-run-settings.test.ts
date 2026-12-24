@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import {
   installLocalStorageFake,
@@ -221,6 +222,29 @@ test("new settings are named after the model and numbered past taken names", () 
   assert.equal(
     saved.newRunSettingsName(saved.listSavedRunSettings(other), "SmolLM"),
     "SmolLM custom settings 2",
+  );
+});
+
+test("an NPU model's settings are named after its picker name, not the lemonade id", () => {
+  const page = readFileSync(
+    new URL(
+      "../src/features/model-picker/components/model-config-page.tsx",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(
+    page,
+    /const npuName = useNpuDisplayName\(targetIsNpu \? target\.id : null\);[\s\S]*?const modelName =\s+npuName \?\? \(targetIsNpu \? configId\.replace\(\/\^lemonade:\/, ""\) : modelDisplayName\(configId\)\);/,
+  );
+  // Remembered settings wait for the NPU list, so the adopted set is not named after the id.
+  assert.match(
+    page,
+    /const npuNamePending = targetIsNpu && !npuCatalogListed;\s+useEffect\(\(\) => \{\s+if \(storedRecord\.remembered && persistedSet === undefined && !npuNamePending\) \{\s+adoptRememberedRunSettings\(/,
+  );
+  assert.equal(
+    saved.newRunSettingsName([], "Qwen3-VL-4B-Instruct-NPU2"),
+    "Qwen3-VL-4B-Instruct-NPU2 custom settings",
   );
 });
 
@@ -521,7 +545,8 @@ test("while a set is pinned, picking or loading another uses it once", () => {
     page,
     /const setAlwaysLoad = [\s\S]*?const name = selectedSet \?\? customName;[\s\S]*?setPinnedRunSettings\(configId, target\.ggufVariant, name\)[\s\S]*?if \(selectedSet === null \|\| setUnsaved\) \{\s*if \(!handleSave\(name, message, name\)\)[\s\S]*?pickSet\(selectedSet, selectedSet\);/,
   );
-  assert.match(page, /Always load with these settings/);
+  assert.match(page, /t\("modelConfigPage\.alwaysLoad\.full"\)/);
+  assert.equal(enText("modelConfigPage.alwaysLoad.full"), "Always load with these settings");
   assert.match(
     page,
     /<Checkbox\s+id=\{alwaysLoadId\}[\s\S]{0,1600}<\/label>\s*<p\s+id=\{saveStatusId\}[\s\S]{0,500}\{saveStatus\}\s*<\/p>\s*<\/div>/,

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextvars
+import os
 import threading
 from contextlib import contextmanager
 from typing import Iterator, Optional
@@ -66,3 +67,26 @@ def generation_ticket(ticket: GenerationTicket) -> Iterator[GenerationTicket]:
         yield ticket
     finally:
         _ticket.reset(token)
+
+
+@contextmanager
+def generation_lock(lock: threading.Lock) -> Iterator[None]:
+    ticket = _ticket.get()
+    if ticket is None or os.environ.get("UNSLOTH_IMAGE_INTERRUPTIBLE_LOCK", "1") == "0":
+        with lock:
+            yield
+        return
+
+    def check_stop() -> None:
+        if ticket.cancelled():
+            from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+            raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+
+    while not lock.acquire(timeout = 0.1):
+        check_stop()
+    try:
+        # Stop can also arrive as the holder releases the lock or before the worker starts.
+        check_stop()
+        yield
+    finally:
+        lock.release()

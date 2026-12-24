@@ -13,8 +13,8 @@ from unsloth.kernels import utils as KU
 pytestmark = pytest.mark.skipif(
     not hasattr(torch.library, "custom_op"), reason = "needs torch.library.custom_op"
 )
-# Compiled code uses the op only when torch.export's flag tells strict export apart (torch 2.7+).
-_OP_COMPILED = hasattr(torch.compiler, "_is_exporting_flag")
+# Compiled code uses the op only when torch tells strict export apart (torch 2.7+).
+_OP_COMPILED = hasattr(torch.compiler, "is_exporting")
 
 
 def _mk(
@@ -317,13 +317,19 @@ def test_compiled_lora_forward_and_backward_have_no_graph_break():
 
 def test_exporting_reads_the_export_flag_not_the_folded_query(monkeypatch):
     # torch 2.10 / 2.11 Dynamo folds is_exporting() to True in every compiled region, so plain compiles
-    # would lose the op; the flag torch.export sets is exact. Without the flag, assume export.
+    # would lose the op; the flag torch.export sets is exact.
     if hasattr(torch.compiler, "_is_exporting_flag"):
         monkeypatch.setattr(torch.compiler, "_is_exporting_flag", False)
         assert KU._exporting() is False
         monkeypatch.setattr(torch.compiler, "_is_exporting_flag", True)
         assert KU._exporting() is True
         monkeypatch.delattr(torch.compiler, "_is_exporting_flag")
+    # torch 2.16: no flag, is_exporting() is exact. torch 2.6: neither.
+    monkeypatch.setattr(torch.compiler, "is_exporting", lambda: False, raising = False)
+    assert KU._exporting() is False
+    monkeypatch.setattr(torch.compiler, "is_exporting", lambda: True)
+    assert KU._exporting() is True
+    monkeypatch.delattr(torch.compiler, "is_exporting")
     assert KU._exporting() is True
 
 

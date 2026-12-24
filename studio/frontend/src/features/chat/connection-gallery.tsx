@@ -1,20 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
+  compactSearchTerms,
+} from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { PlusSignIcon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useMemo, useState } from "react";
 import { SettingsSection } from "@/features/settings/components/settings-section";
 import { ApiProviderLogo } from "./api-provider-logo";
+import { ClaudeExperimentalBadge } from "./claude-agent-status";
 import type { ProviderRegistryEntry } from "./api/providers-api";
 import {
+  CLAUDE_AGENT_PROVIDER_TYPE,
   CUSTOM_PROVIDER_DISPLAY_NAME,
   CUSTOM_PROVIDER_PRESETS,
   LEGACY_CUSTOM_PROVIDER_TYPE,
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
   connectionPickerValue,
   isCloudPresetProviderType,
   isDecisionConnection,
@@ -22,12 +31,15 @@ import {
 
 const POPULAR_PROVIDER_TYPES = [
   "openai_codex",
+  "github_copilot",
   "openai",
   "anthropic",
   "gemini",
   "openrouter",
   "deepseek",
 ];
+
+const LEADING_PRESET_PROVIDER_TYPES = new Set([REMOTE_UNSLOTH_PROVIDER_TYPE]);
 
 // Niche or setup-heavy providers, folded away until asked for or searched.
 const EVEN_MORE_PROVIDER_TYPES = new Set([
@@ -48,11 +60,6 @@ export interface ConnectionGalleryGroup {
   id: "popular" | "local" | "more" | "even-more";
   label: string;
   items: ConnectionGalleryItem[];
-}
-
-/** Punctuation-insensitive, so "llamacpp" finds llama.cpp and "open ai" finds OpenAI. */
-function searchKey(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, "");
 }
 
 export function buildConnectionGallery(
@@ -77,13 +84,19 @@ export function buildConnectionGallery(
       name: preset.displayName as string,
     }),
   );
-  // Custom sits with the popular ones: most self-hosted setups end up on it.
-  popular.push({
-    providerType: LEGACY_CUSTOM_PROVIDER_TYPE,
-    name: CUSTOM_PROVIDER_DISPLAY_NAME,
-  });
+  popular.push(
+    ...presets.filter((item) =>
+      LEADING_PRESET_PROVIDER_TYPES.has(item.providerType),
+    ),
+    {
+      providerType: LEGACY_CUSTOM_PROVIDER_TYPE,
+      name: CUSTOM_PROVIDER_DISPLAY_NAME,
+    },
+  );
   const local = presets.filter(
-    (item) => !isCloudPresetProviderType(item.providerType),
+    (item) =>
+      !isCloudPresetProviderType(item.providerType) &&
+      !LEADING_PRESET_PROVIDER_TYPES.has(item.providerType),
   );
   const chat = registry.filter(
     (entry) =>
@@ -99,11 +112,12 @@ export function buildConnectionGallery(
     ...presets.filter((item) => isCloudPresetProviderType(item.providerType)),
     ...decision.map(fromRegistry),
   ];
-  const needle = searchKey(query);
+  const terms = compactSearchTerms(query);
   const matches = (item: ConnectionGalleryItem) =>
-    !needle ||
-    searchKey(item.name).includes(needle) ||
-    searchKey(item.providerType).includes(needle);
+    compactHaystackHasTerms(
+      compactSearchHaystack(item.name, item.providerType),
+      terms,
+    );
   const folded = (item: ConnectionGalleryItem) =>
     EVEN_MORE_PROVIDER_TYPES.has(item.providerType);
   const groups: ConnectionGalleryGroup[] = [
@@ -142,8 +156,9 @@ export function ConnectionGallery({
   );
   return (
     <SettingsSection
-      title="Add a connection"
+      title="Connect"
       action={
+        <div className="flex items-center gap-2">
         <div className="relative w-80 max-sm:w-44">
           <HugeiconsIcon
             icon={Search01Icon}
@@ -157,6 +172,18 @@ export function ConnectionGallery({
             aria-label="Search providers"
             className="h-control pl-9"
           />
+        </div>
+        <Button
+          type="button"
+          variant="dark"
+          onClick={() => onPick(LEGACY_CUSTOM_PROVIDER_TYPE)}
+          aria-label="Add custom provider"
+          title="Add custom provider"
+          className="h-control shrink-0 gap-1.5 rounded-full"
+        >
+          <HugeiconsIcon icon={PlusSignIcon} className="size-4" strokeWidth={2} />
+          Add
+        </Button>
         </div>
       }
     >
@@ -223,10 +250,13 @@ export function ConnectionGallery({
                               }
                             />
                           </span>
-                          <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="flex min-w-0 flex-1 items-center gap-2">
                             <span className="truncate text-sm font-medium text-foreground">
                               {item.name}
                             </span>
+                            {item.providerType === CLAUDE_AGENT_PROVIDER_TYPE ? (
+                              <ClaudeExperimentalBadge />
+                            ) : null}
                           </span>
                           <span
                             className={cn(

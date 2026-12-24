@@ -49,6 +49,14 @@ def cell_text(value):
     return str(value)
 
 
+_SYSTEM_COLUMNS = ("system", "system_prompt", "system_instruction")
+
+
+def system_cells(examples, rows):
+    """The first system-prompt column present, else a None per row."""
+    return next((examples[name] for name in _SYSTEM_COLUMNS if name in examples), [None] * rows)
+
+
 _SHAREGPT_ROLES = {"human": "user", "gpt": "assistant"}
 
 
@@ -60,6 +68,18 @@ def content_text(content):
             if isinstance(part, dict) and part.get("type") == "text" and part.get("text")
         )
     return cell_text(content)
+
+
+def only_text_parts(content):
+    return (
+        isinstance(content, list)
+        and bool(content)
+        and all(isinstance(part, dict) and part.get("type") == "text" for part in content)
+    )
+
+
+def _turn_text(content):
+    return content_text(content) if only_text_parts(content) else cell_text(content)
 
 
 def _message(turn):
@@ -132,7 +152,7 @@ def cell_turns(
         return [
             message
             if message["content"] is None and message.get("tool_calls")
-            else {**message, "content": cell_text(message["content"])}
+            else {**message, "content": _turn_text(message["content"])}
             for message in messages
         ]
     return [{"role": role, "content": cell_text(value)}]

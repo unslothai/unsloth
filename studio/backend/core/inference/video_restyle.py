@@ -11,6 +11,7 @@ import io
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -21,7 +22,12 @@ from typing import Any, Callable, Optional
 from core.inference.sd_cpp_args import SdCppModelFiles
 from loggers import get_logger
 
+from .video_color import sdr_image, tagged_rgb_kwargs
+from .video_frames import default_video_track, square_pixels
+
 logger = get_logger(__name__)
+
+_DEFAULT_TRACK_ENV = "UNSLOTH_COSMOS3_DEFAULT_VIDEO_TRACK"
 
 MODEL_ID = "nvidia/Cosmos3-Nano-Sim-Transfer"
 WIDTH = 832
@@ -97,20 +103,40 @@ def fit_frame(
     image: Any,
     width: int = WIDTH,
     height: int = HEIGHT,
+    *,
+    upload: bool = False,
+    background: Any = None,
 ) -> Any:
     """Scale to cover ``width`` x ``height`` and centre-crop, so the clip is never stretched."""
     from PIL import Image
 
-    image = image.convert("RGB")
+    if upload and os.environ.get("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", "1") != "0":
+        from .image_orientation import exif_upright
+        from .mcp_images import flattened_rgb
+
+        image.load()  # PNG can carry EXIF after the pixel data.
+        image = flattened_rgb(exif_upright(image), background)
+    else:
+        image = image.convert("RGB")
     if image.size == (width, height):
         return image
     # Resample only the centred source box: scaling the whole frame first can allocate far past the output.
     scale = max(width / image.width, height / image.height)
-    box_w, box_h = width / scale, height / scale
+    # min: rounding can put the box a hair outside the frame (720x576, 1440x1080), which Pillow refuses.
+    box_w, box_h = min(image.width, width / scale), min(image.height, height / scale)
     left, top = (image.width - box_w) / 2, (image.height - box_h) / 2
     return image.resize(
         (width, height), Image.Resampling.BICUBIC, box = (left, top, left + box_w, top + box_h)
     )
+
+
+def _open_upload(data: bytes) -> Any:
+    import av
+
+    from utils.media_playlist import refuse_playlist
+
+    refuse_playlist(data)
+    return av.open(io.BytesIO(data), container_options = _NO_PROTOCOLS)
 
 
 def frames_from_video(
@@ -119,47 +145,50 @@ def frames_from_video(
     fps: int = FPS,
 ) -> list[Any]:
     """Frames at ``fps`` by presentation time (held when the source is slower), up to ``limit``."""
-    import av
     from PIL import Image
 
+    from .video_cosmos3_timing import frame_interval
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
 
     out: list[Any] = []
     try:
-        with av.open(io.BytesIO(data), options = _NO_PROTOCOLS) as container:
+        with _open_upload(data) as container:
             if not container.streams.video:
                 raise RestyleError("The file has no video track.")
-            stream = container.streams.video[0]
+            stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]
             rate = float(stream.average_rate or stream.guessed_rate or fps)
             first: Optional[float] = None
-            last = 0.0
+            last_end = 0.0
             prev = None
             fitted = None
 
             def keep() -> Any:
-                # Fit only frames that are kept (a 120 fps source drops 3 in 4), and as they are kept:
-                # 121 full-size 4K frames would hold about 3 GB.
+                # Fit only kept frames (120 fps keeps 1 in 4): all 121 would hold about 3 GB.
                 nonlocal fitted
                 if fitted is None:
                     theta = display_rotation_degrees(prev, stream)
-                    fitted = fit_frame(apply_display_rotation(prev.to_image(), theta, Image))
+                    image = prev.to_image(**tagged_rgb_kwargs(prev))
+                    fitted = fit_frame(
+                        apply_display_rotation(square_pixels(image, stream), theta, Image)
+                    )
+                    fitted = sdr_image(fitted, stream)
                 return fitted
 
             for index, frame in enumerate(container.decode(stream)):
                 t = frame.time if frame.time is not None else index / rate
                 if first is None:
                     first = t
-                t -= first
+                t, duration = frame_interval(frame, t - first, rate)
                 while prev is not None and len(out) < limit and t > len(out) / fps + 1e-6:
                     out.append(keep())
                 if len(out) >= limit:
                     break
-                prev, fitted, last = frame, None, t
+                prev, fitted, last_end = frame, None, t + duration
             # The final frame is held for its own interval too, so a slow source keeps its last scene.
             while (
                 prev is not None
                 and len(out) < limit
-                and (not out or last + 1 / rate > len(out) / fps + 1e-6)
+                and (not out or last_end > len(out) / fps + 1e-6)
             ):
                 out.append(keep())
     except RestyleError:
@@ -175,12 +204,11 @@ def frames_from_video(
 
 
 def video_seconds(data: bytes) -> Optional[float]:
-    import av
     try:
-        with av.open(io.BytesIO(data), options = _NO_PROTOCOLS) as container:
+        with _open_upload(data) as container:
             if container.duration:
                 return container.duration / 1_000_000
-            stream = container.streams.video[0]
+            stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]
             if stream.duration and stream.time_base:
                 return float(stream.duration * stream.time_base)
     except Exception:  # noqa: BLE001
@@ -192,17 +220,32 @@ def frames_from_images(items: list[tuple[str, bytes]], limit: int = MAX_FRAMES) 
     """A folder of frames, in file-name order like sd-cli's ``--control-video``."""
     from PIL import Image
 
+    from .mcp_images import flatten_background
+
     named = sorted(
         ((name, data) for name, data in items if name.lower().endswith(IMAGE_SUFFIXES)),
         key = lambda item: item[0],
     )
-    out = []
+    out, background, blank = [], None, []
+    normalize = os.environ.get("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", "1") != "0"
     for name, data in named[:limit]:
         try:
             with Image.open(io.BytesIO(data)) as image:
-                out.append(fit_frame(image))
+                # One backdrop per clip: a per-frame pick flips white/black as the subject's tone drifts.
+                if background is None and normalize:
+                    picked = flatten_background(image)
+                    if (
+                        picked is False
+                    ):  # A fade-in's empty frame must not pick for the visible ones.
+                        blank.append(len(out))
+                    else:
+                        background = picked
+                out.append(fit_frame(image, upload = True, background = background))
         except Exception as exc:  # noqa: BLE001
             raise RestyleError(f"Could not read frame {Path(name).name}: {exc}") from exc
+    if background is not None:
+        for i in blank:
+            out[i] = Image.new("RGB", out[i].size, background)
     return out
 
 
@@ -311,31 +354,41 @@ def preview(frames: list[Any], source_seconds: Optional[float] = None) -> dict[s
 
 # The progress line ``parse_progress`` reads; only an sd.cpp build with the Cosmos3 port prints it.
 _COSMOS3_MARKER = b"cosmos3: latent frame"
-_MARKER_CACHE: dict[tuple[str, int, int], bool] = {}
+# The embedded Metal kernel of builds whose ggml-metal runs IM2COL_3D, the Wan2.2 VAE's conv3d path.
+_METAL_IM2COL_3D_MARKER = b"kernel_im2col_3d"
 
 
-def _file_has_marker(path: Path) -> bool:
-    import mmap
-    try:
-        stat = path.stat()
-        key = (str(path), stat.st_mtime_ns, stat.st_size)
-        if key not in _MARKER_CACHE:
-            with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as m:
-                _MARKER_CACHE[key] = m.find(_COSMOS3_MARKER) >= 0
-        return _MARKER_CACHE[key]
-    except (OSError, ValueError):
-        return False
+def _file_has_marker(path: Path, marker: bytes) -> bool:
+    from utils import binary_scan
+    return binary_scan.contains(path, marker)
 
 
-def binary_supports_cosmos3(binary: str) -> bool:
-    """The sd-server binary, or a stable-diffusion library next to it, carries the Cosmos3 port."""
+def _binary_has_marker(binary: str, marker: bytes) -> bool:
+    """The sd-server binary, or a stable-diffusion library next to it, carries ``marker``."""
     path = Path(binary)
     candidates = [
         path,
         *sorted(path.parent.glob("*stable-diffusion*")),
         *sorted(path.parent.glob("libsd*")),
     ]
-    return any(c.is_file() and _file_has_marker(c) for c in candidates)
+    return any(c.is_file() and _file_has_marker(c, marker) for c in candidates)
+
+
+def binary_supports_cosmos3(binary: str) -> bool:
+    return _binary_has_marker(binary, _COSMOS3_MARKER)
+
+
+def server_args(binary: Optional[str], platform: Optional[str] = None) -> list[str]:
+    """sd-server flags. Metal without IM2COL_3D runs Wan2.2 VAE conv3d on ggml-metal's naive kernel
+    (~4.5x slower than Accelerate), so the VAE goes to CPU; paravirtual GPUs already do."""
+    platform = sys.platform if platform is None else platform
+    if platform != "darwin":
+        return []
+    from core.inference.sd_cpp_args import metal_is_paravirtual
+
+    if metal_is_paravirtual() or (binary and _binary_has_marker(binary, _METAL_IM2COL_3D_MARKER)):
+        return []
+    return ["--backend", "vae=cpu"]
 
 
 def env_overrides_weights(env: Optional[dict[str, str]] = None) -> bool:
@@ -582,9 +635,8 @@ class RestyleRunner:
         return held
 
     def _finish(self, **fields: Any) -> None:
-        # The server is detached in the same step that ends the job: a restyle that claims the runner
-        # next can never reuse a server this worker is about to stop. Not kept resident either: an idle
-        # ~30 GB server would sit outside every other loader's VRAM accounting (stop() counts in holds_gpu).
+        # Detach in the same step that ends the job, so none reuses it; idle it would sit outside
+        # holds_gpu.
         with self._lock:
             server = self._detach_locked()
             self._update(active = False, **fields)
@@ -641,9 +693,8 @@ class RestyleRunner:
             )
 
     def unload_if_idle(self, owner: Optional[str] = None) -> bool:
-        """Detach the server under the same lock ``start`` claims, so a restyle can't begin in between.
-        A reservation counts as busy: that request is about to reuse the server. With ``owner``, only
-        a server whose last job was ``owner``'s is detached (RestyleBusy otherwise)."""
+        """Detach under the lock start claims; a reservation is busy, and a foreign owner gets
+        RestyleBusy."""
         with self._lock:
             if self._state.get("active") or self._reservation is not None:
                 return False
@@ -702,7 +753,7 @@ class RestyleRunner:
         try:
             if self._cancel.is_set():
                 server.stop()
-            server.start(files)
+            server.start(files, extra_args = server_args(getattr(server, "binary", None)))
         finally:
             self._loading = None
         self._server, self._server_files = server, files
@@ -750,7 +801,27 @@ class RestyleRunner:
                 elif _DECODE_RE.search(line):
                     self._update(phase = "decode", eta_seconds = None)
 
-            avi = server.vid_gen(payload, on_step = on_line, cancel_event = self._cancel)
+            try:
+                avi = server.vid_gen(payload, on_step = on_line, cancel_event = self._cancel)
+            except RuntimeError as exc:
+                from core.inference.sd_cpp_args import metal_te_cpu_rung
+
+                # The text encoder on Metal hit an op ggml-metal cannot run: once more with it on the CPU.
+                if (
+                    self._cancel.is_set()
+                    or server.is_alive()
+                    or not metal_te_cpu_rung((), str(exc))
+                ):
+                    raise
+                logger.warning(
+                    "restyle: sd-server aborted on an op Metal cannot run; restarting it with the text "
+                    "encoder on the CPU: %s",
+                    str(exc)[:300],
+                )
+                first.clear()
+                server = self._ensure_server(job["files"])
+                self._update(phase = "generate")
+                avi = server.vid_gen(payload, on_step = on_line, cancel_event = self._cancel)
             lease.close()
             self._update(phase = "export", eta_seconds = None)
             raw = workdir / "output.avi"

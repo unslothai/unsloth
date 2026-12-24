@@ -28,6 +28,12 @@ from core.inference.sd_cpp_backend import (
 )
 from core.inference.sd_cpp_engine import SdCppCancelled
 
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
+
 
 def _shared_setup_1(b, fake, monkeypatch):
     monkeypatch.setattr(b, "_resolve_engine", lambda: fake)
@@ -212,6 +218,7 @@ class _FakeServer:
         native_speed = None,
         threads = None,
         extra_args = None,
+        metal_vae_conv_direct = False,
         env = None,
     ):
         self.env = env
@@ -881,6 +888,88 @@ def test_generate_qwen_passes_sampling_args():
     assert "--flow-shift" in (kw.get("extra_args") or [])
 
 
+# Edit-only families need an input image to generate: see test_native_qwen_nfc_edit_families.
+QWEN_TOKENIZER_FAMILIES = [
+    "qwen-image",
+    "qwen-image-2.1",
+    "flux.2-klein",
+    "flux.3-klein",
+    "flux.3-klein-base",
+    "krea-2",
+    "z-image",
+    "minimax-h3-image",
+]
+
+
+@pytest.mark.parametrize("family", QWEN_TOKENIZER_FAMILIES)
+def test_native_qwen_nfc_oneshot(monkeypatch, family):
+    monkeypatch.delenv("UNSLOTH_SD_CPP_QWEN_NFC", raising = False)
+    engine = _FakeEngine()
+    backend = _loaded_backend(family, engine = engine)
+    prompt = "(cafe\u0301:1.2) ①"
+    negative = "ne\u0301on"
+    result = backend.generate(prompt = prompt, negative_prompt = negative, guidance = 3, seed = 7)
+    params = engine.calls[-1][1]
+    assert params.prompt == "(café:1.2) ①"
+    assert params.negative_prompt == "néon"
+    assert result["negative_prompt"] == negative
+
+
+def test_native_qwen_nfc_server_and_override(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_SD_CPP_QWEN_NFC", raising = False)
+    backend = SdCppDiffusionBackend()
+    servers = []
+    _run_server_load(monkeypatch, backend, servers)
+    prompt = "\u1109\u1165\u110b\u116e\u11af"
+    backend.generate(prompt = prompt, seed = 7)
+    assert servers[0].payloads[-1]["prompt"] == "서울"
+    monkeypatch.setenv("UNSLOTH_SD_CPP_QWEN_NFC", "0")
+    backend.generate(prompt = prompt, seed = 7)
+    assert servers[0].payloads[-1]["prompt"] == prompt
+
+
+@pytest.mark.parametrize(
+    "family,external",
+    [("flux.1", False), ("flux.2-dev", False), ("z-image", True)],
+)
+def test_native_qwen_nfc_leaves_other_encoders_alone(family, external):
+    from dataclasses import replace
+
+    engine = _FakeEngine()
+    backend = _loaded_backend(family, engine = engine)
+    if external:
+        files = replace(backend._state.files, tokenizer = "/m/tokenizer.json")
+        backend._state = replace(backend._state, files = files)
+    prompt = "cafe\u0301"
+    backend.generate(prompt = prompt, seed = 7)
+    assert engine.calls[-1][1].prompt == prompt
+
+
+@pytest.mark.parametrize("family", ["qwen-image-edit", "qwen-image-layered"])
+def test_native_qwen_nfc_edit_families(family):
+    state = _loaded_backend(family)._state
+    assert bk._qwen_nfc_prompt(state, "cafe\u0301") == "café"
+    assert bk._qwen_nfc_prompt(state, "café") == "café"
+
+
+@pytest.mark.parametrize("family", QWEN_TOKENIZER_FAMILIES)
+def test_native_qwen_nfc_keeps_composed_prompts_byte_identical(family):
+    import unicodedata
+
+    engine = _FakeEngine()
+    backend = _loaded_backend(family, engine = engine)
+    prompts = [
+        "A poster for a blue train",
+        "(café:1.2) in Montréal, [soft] BREAK night",
+        "Tiệm bánh mì ở Hà Nội, 서울의 밤, さくらとりんご, ① ﬁ",
+        "emoji 🚂 and C:\\Temp \\(literal\\)",
+    ]
+    for prompt in prompts:
+        assert unicodedata.is_normalized("NFC", prompt)
+        backend.generate(prompt = prompt, seed = 7)
+        assert engine.calls[-1][1].prompt.encode() == prompt.encode()
+
+
 def test_generate_refuses_a_snapshot_naming_another_model():
     eng = _FakeEngine()
     b = _loaded_backend(engine = eng)
@@ -1469,6 +1558,7 @@ def _run_server_load(
     family_override = None,
     gpu_ordinal = None,
     asset_paths = None,
+    **load_kw,
 ):
     fam = detect_family(fam_name)
     monkeypatch.setattr(bk, "find_sd_server_binary", lambda: "/x/sd-server")
@@ -1503,6 +1593,7 @@ def _run_server_load(
         hf_token = None,
         _load_token = 1,
         gpu_ordinal = gpu_ordinal,
+        **load_kw,
     )
 
 
@@ -1541,6 +1632,108 @@ def test_cpu_torch_on_the_vulkan_build_offloads_by_default(monkeypatch, accelera
     else:
         assert b._state.device == "cpu"
         assert b._state.offload_flags == ()
+
+
+def _mint_host(
+    monkeypatch,
+    tmp_path,
+    *,
+    ram_mib,
+    card_free_mib,
+    card = "AMD Radeon RX 9060 XT (RADV GFX1200)",
+):
+    # Linux Mint, RX 9060 XT 16 GB, 15 GB RAM, CPU torch, Vulkan sd.cpp: MiniMax-H3-Image Q4_K_M as cached there.
+    import core.inference.diffusion_small_host as small_host
+    import core.inference.video_minimax_h3 as h3
+
+    paths = {}
+    for name, mib in (("diffusion_model", 12132), ("llm", 17375), ("vae", 2229)):
+        f = tmp_path / f"{name}.bin"
+        with open(f, "wb") as fh:
+            extend_sparse(fh, mib << 20)
+        paths[name] = str(f)
+    monkeypatch.setattr(bk, "_installed_accelerator_of", lambda binary: "vulkan")
+    monkeypatch.setattr(bk, "sd_cpp_listed_device", lambda *_a, **_k: ("vulkan", card))
+    monkeypatch.setattr(small_host, "host_ram_mib", lambda: (max(15 * 1024, ram_mib), ram_mib))
+    monkeypatch.setattr(
+        h3,
+        "amdgpu_vram_reading",
+        lambda *_a, **_k: (None, None)
+        if card_free_mib is None
+        else (card_free_mib << 20, 16_304 << 20),
+    )
+    return paths
+
+
+@pytest.mark.parametrize(
+    "ram_mib,card_free_mib,card,load_kw,offloads",
+    [
+        # RAM cannot hold the 31.0 GiB offload, the 16 GB card holds the 11.8 GiB DiT: auto-fit places the rest.
+        (12 * 1024, 15_800, "AMD Radeon RX 9060 XT (RADV GFX1200)", {}, False),
+        # Room in RAM: streaming stays the default for an unmeasured card (#13666).
+        (60 * 1024, 15_800, "AMD Radeon RX 9060 XT (RADV GFX1200)", {}, True),
+        # Even the DiT does not fit the card (just under it with the reserve, or an 8 GB card), or it cannot be read.
+        (12 * 1024, 13_600, "AMD Radeon RX 9060 XT (RADV GFX1200)", {}, True),
+        (12 * 1024, 7_800, "AMD Radeon RX 7600 (RADV NAVI33)", {}, True),
+        (12 * 1024, None, "AMD Radeon RX 9060 XT (RADV GFX1200)", {}, True),
+        # sysfs only answers for amdgpu, so another vendor's Vulkan device keeps the offload.
+        (12 * 1024, 15_800, "Intel(R) Arc(tm) A770 Graphics (DG2)", {}, True),
+        # An explicit offload ask is never overridden.
+        (12 * 1024, 15_800, "AMD Radeon RX 9060 XT (RADV GFX1200)", {"cpu_offload": True}, True),
+        (
+            12 * 1024,
+            15_800,
+            "AMD Radeon RX 9060 XT (RADV GFX1200)",
+            {"memory_mode": "low_vram"},
+            True,
+        ),
+    ],
+)
+def test_cpu_torch_vulkan_offload_respects_host_ram(
+    monkeypatch, tmp_path, ram_mib, card_free_mib, card, load_kw, offloads
+):
+    paths = _mint_host(
+        monkeypatch, tmp_path, ram_mib = ram_mib, card_free_mib = card_free_mib, card = card
+    )
+    b = SdCppDiffusionBackend()
+    _run_server_load(monkeypatch, b, [], device = "cpu", asset_paths = paths, **load_kw)
+    assert b._state.device == "vulkan"
+    assert ("--offload-to-cpu" in b._state.offload_flags) is offloads
+    assert b.status()["cpu_offload"] is offloads
+
+
+@pytest.mark.parametrize("fraction,offloads", [(1.0, False), (0.95, True), (0.7, True)])
+def test_cpu_torch_offload_drop_keeps_the_vram_budget_reserve(
+    monkeypatch, tmp_path, fraction, offloads
+):
+    # sd.cpp's auto-fit takes no VRAM cap, so any lowered VRAM Budget keeps the offload.
+    import core.inference.diffusion_memory as dm
+
+    paths = _mint_host(monkeypatch, tmp_path, ram_mib = 12 * 1024, card_free_mib = 15_800)
+    monkeypatch.setattr(dm, "_vram_budget_fraction", lambda: fraction)
+    b = SdCppDiffusionBackend()
+    _run_server_load(monkeypatch, b, [], device = "cpu", asset_paths = paths)
+    assert ("--offload-to-cpu" in b._state.offload_flags) is offloads
+
+
+@pytest.mark.parametrize("gpu_ordinal,offloads", [(None, False), (0, False), (1, True)])
+def test_cpu_torch_cuda_offload_probes_the_pinned_card(
+    monkeypatch, tmp_path, gpu_ordinal, offloads
+):
+    # Card 0 holds the DiT, card 1 does not: the probe reads the card the load pins, not always card 0.
+    import core.inference.diffusion_device as dd
+
+    paths = _mint_host(monkeypatch, tmp_path, ram_mib = 12 * 1024, card_free_mib = None)
+    monkeypatch.setattr(bk, "_installed_accelerator_of", lambda binary: "cuda")
+    monkeypatch.setattr(
+        bk, "sd_cpp_listed_device", lambda *_a, **_k: ("cuda", "NVIDIA GeForce RTX 4080")
+    )
+    free = {0: 15_800, 1: 7_800}
+    monkeypatch.setattr(dd, "smi_free_total_mib", lambda ordinal: (free.get(ordinal), 16_376))
+    b = SdCppDiffusionBackend()
+    _run_server_load(monkeypatch, b, [], device = "cpu", asset_paths = paths, gpu_ordinal = gpu_ordinal)
+    assert b._state.device == "cuda"
+    assert ("--offload-to-cpu" in b._state.offload_flags) is offloads
 
 
 @pytest.mark.parametrize("lands", [True, False])
@@ -1599,6 +1792,20 @@ def test_server_load_spawns_once_and_status_reports_mode(monkeypatch):
     assert b.status()["native_mode"] == "server"
 
 
+@pytest.mark.parametrize(
+    "help_text,weights",
+    [("LLM text encoders read it as typed", False), ("the prompt to render", True), (None, True)],
+)
+def test_status_never_runs_the_binary_for_prompt_weighting(monkeypatch, help_text, weights):
+    # Failed --help results are not cached; asking on every status poll would respawn the binary.
+    b = SdCppDiffusionBackend()
+    monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_args: help_text)
+    _run_server_load(monkeypatch, b, [])
+    monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_args: pytest.fail("probed"))
+    assert b.status()["parses_prompt_attention"] is weights
+    assert b.parses_prompt_attention is weights
+
+
 def test_server_status_preserves_explicit_family_provenance(monkeypatch):
     b = SdCppDiffusionBackend()
     servers: list = []
@@ -1631,6 +1838,53 @@ def test_server_generate_uses_one_request_for_whole_batch(monkeypatch):
     assert b._gen is None
 
 
+def test_server_batch_progress_counts_every_image_in_one_bar(monkeypatch):
+    # sd-server samples a batch serially and prints 1..steps for each image (#24588).
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers)
+    server = servers[0]
+    real = server.img_gen
+    seen: list = []
+
+    def img_gen(
+        payload,
+        *,
+        on_step = None,
+        **kw,
+    ):
+        steps = payload["sample_params"]["sample_steps"]
+        for _ in range(payload["batch_count"]):
+            for k in range(1, steps + 1):
+                on_step(f"|====| {k}/{steps} - 1.0s/it")
+                p = b.generate_progress()
+                seen.append((p["step"], p["total_steps"]))
+        return real(payload, on_step = on_step, **kw)
+
+    server.img_gen = img_gen
+    b.generate(prompt = "a fox", width = 256, height = 256, steps = 4, seed = 7, batch_size = 3)
+    assert seen == [(k, 12) for k in range(1, 13)]
+
+
+def test_batch_gen_keeps_a_single_render_unchanged():
+    assert bk._batch_gen((8,), 1) == bk._SdGen(total_steps = 8)
+    hires2 = bk._batch_gen((20, 14), 2)
+    assert hires2.total_steps == 68 and hires2.passes == (20, 14, 20, 14)
+    b = SdCppDiffusionBackend()
+    b._gen = hires2
+    for _ in range(2):
+        for n in (20, 14):
+            for k in range(1, n + 1):
+                b._on_log(f"|=| {k}/{n} - 1.0s/it")
+    assert b._gen.step == 68
+    one_step = bk._batch_gen((1,), 3)
+    assert one_step == bk._SdGen(total_steps = 1)
+    b._gen = one_step
+    for _ in range(3):
+        b._on_log("|=| 1/1 - 1.0s/it")
+        assert b.generate_progress()["fraction"] == 1.0
+
+
 _GGML_ABORT = (
     "sd-server connection lost during img_gen poll (process exited, code -6)\n"
     "Last output:\n"
@@ -1640,8 +1894,14 @@ _GGML_ABORT = (
 )
 
 
+def _off_a_physical_mac(monkeypatch):
+    import core.inference.sd_cpp_args as sd_cpp_args
+    monkeypatch.setattr(sd_cpp_args, "metal_te_on_gpu", lambda: False)
+
+
 def test_server_generation_restarts_on_the_cpu_backend_after_a_ggml_abort(monkeypatch):
     # ggml aborts on an unimplemented op with no CPU fallback, so the load restarts on --backend cpu.
+    _off_a_physical_mac(monkeypatch)
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers, device = "mps")
@@ -1658,6 +1918,7 @@ def test_server_generation_restarts_on_the_cpu_backend_after_a_ggml_abort(monkey
 
 
 def test_cpu_backend_restart_happens_once_per_load(monkeypatch):
+    _off_a_physical_mac(monkeypatch)
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers, device = "mps")
@@ -1669,6 +1930,82 @@ def test_cpu_backend_restart_happens_once_per_load(monkeypatch):
     with pytest.raises(RuntimeError, match = "unsupported op"):
         b.generate(prompt = "x", steps = 4, seed = 1)
     assert len(servers) == 2
+
+
+def _on_physical_mac(monkeypatch):
+    import core.inference.sd_cpp_args as sd_cpp_args
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(sd_cpp_args, "metal_is_paravirtual", lambda: False)
+    monkeypatch.setattr(sd_cpp_args, "apple_silicon_machine", lambda: True)
+    monkeypatch.setattr(sd_cpp_args, "_metal_te_cpu_latched", False, raising = False)
+    monkeypatch.setattr("sys.platform", "darwin")
+    # The fake server takes no Metal VAE kwarg; that default is not what these tests check.
+    monkeypatch.setattr(bk, "_family_metal_vae_conv_direct", lambda _fam: False)
+    return sd_cpp_args
+
+
+def test_a_mac_abort_first_moves_only_the_text_encoder_to_the_cpu(monkeypatch):
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers, device = "mps")
+    sd_cpp_args = _on_physical_mac(monkeypatch)
+    assert sd_cpp_args.metal_text_encoder_flags() == []
+    servers[0].img_gen_error = RuntimeError(_GGML_ABORT)
+
+    out = b.generate(prompt = "a fox", width = 256, height = 256, steps = 4, seed = 3)
+
+    assert len(out["images"]) == 1
+    assert len(servers) == 2 and servers[0].stopped is True
+    assert not servers[1].started.get("extra_args")
+    assert b._cpu_backend_forced is False
+    assert sd_cpp_args.metal_text_encoder_flags() == ["--clip-on-cpu"]
+
+    servers[1].img_gen_error = RuntimeError(_GGML_ABORT)
+    b.generate(prompt = "a fox", width = 256, height = 256, steps = 4, seed = 3)
+    assert len(servers) == 3
+    assert servers[2].started["extra_args"] == ["--backend", "cpu"]
+    assert b._cpu_backend_forced is True
+
+
+@pytest.mark.parametrize("device, runs, latched", [("mps", 2, True), ("cpu", 1, False)])
+def test_a_oneshot_abort_moves_the_encoder_only_off_metal(monkeypatch, device, runs, latched):
+    import dataclasses
+
+    eng = _FakeEngine(fail = RuntimeError(_GGML_ABORT))
+    b = _loaded_backend(engine = eng)
+    b._state = dataclasses.replace(b._state, device = device)
+    sd_cpp_args = _on_physical_mac(monkeypatch)
+    with pytest.raises(RuntimeError, match = "unsupported op"):
+        b.generate(prompt = "x", steps = 4, seed = 1)
+    assert len(eng.calls) == runs
+    assert sd_cpp_args._metal_te_cpu_latched is latched
+
+
+def test_the_text_encoder_restart_keeps_a_vram_budget_the_load_already_needed(monkeypatch):
+    from dataclasses import replace
+
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers, device = "mps")
+    _on_physical_mac(monkeypatch)
+    b._state = replace(b._state, vram_budget = "6")
+    servers[0].img_gen_error = RuntimeError(_GGML_ABORT)
+    b.generate(prompt = "a fox", width = 256, height = 256, steps = 4, seed = 3)
+    assert len(servers) == 2
+    assert servers[1].started["extra_args"] == ["--max-vram", "6"]
+
+
+def test_a_mac_abort_with_the_encoder_switched_off_goes_straight_to_the_cpu_backend(monkeypatch):
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers, device = "mps")
+    _on_physical_mac(monkeypatch)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "0")
+    servers[0].img_gen_error = RuntimeError(_GGML_ABORT)
+    b.generate(prompt = "a fox", width = 256, height = 256, steps = 4, seed = 3)
+    assert len(servers) == 2
+    assert servers[1].started["extra_args"] == ["--backend", "cpu"]
 
 
 def test_server_death_without_the_abort_signature_is_not_retried(monkeypatch):
@@ -3806,3 +4143,85 @@ def test_an_unresolved_pin_judges_every_visible_card(monkeypatch, resolved, expe
     _run_server_load(monkeypatch, b, servers, device = "cuda", gpu_ordinal = 1)
     assert servers[-1].env == expected
     assert dict(b._state.child_env) == (expected or {})
+
+
+@pytest.mark.parametrize(
+    "smi_rows,mask,offloads",
+    [
+        (["16376, 576, [N/A]"], None, False),
+        (["16376, 576, Disabled"], None, False),
+        (["16376, 576, [N/A]", "16376, 576, [N/A]"], None, True),
+        (["16376, 576, Enabled"], None, True),
+        (["16376, 576, [N/A]"], "0", True),
+    ],
+)
+def test_cpu_torch_cuda_offload_reads_a_sole_card_from_nvidia_smi(
+    monkeypatch, tmp_path, smi_rows, mask, offloads
+):
+    # A CPU torch lists no CUDA devices, so the torch-ordered probe reads nothing; nvidia-smi answers for a sole card.
+    import core.inference.diffusion_device as dd
+
+    paths = _mint_host(monkeypatch, tmp_path, ram_mib = 12 * 1024, card_free_mib = None)
+    monkeypatch.setattr(bk, "_installed_accelerator_of", lambda binary: "cuda")
+    monkeypatch.setattr(
+        bk, "sd_cpp_listed_device", lambda *_a, **_k: ("cuda", "NVIDIA GeForce RTX 4080")
+    )
+    monkeypatch.setattr(dd, "smi_free_total_mib", lambda ordinal: (None, None))
+    bindir = tmp_path / "smi-bin"
+    bindir.mkdir()
+    if os.name == "nt":  # Windows cannot run a shell script
+        smi = bindir / "nvidia-smi.bat"
+        smi.write_text("@echo off\n" + "".join(f"echo {r}\n" for r in smi_rows), encoding = "utf-8")
+    else:
+        smi = bindir / "nvidia-smi"
+        smi.write_text(
+            "#!/bin/sh\nprintf '%s\\n' " + " ".join(repr(r) for r in smi_rows) + "\n",
+            encoding = "utf-8",
+        )
+        smi.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+    if mask is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    else:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+    b = SdCppDiffusionBackend()
+    _run_server_load(monkeypatch, b, [], device = "cpu", asset_paths = paths)
+    assert ("--offload-to-cpu" in b._state.offload_flags) is offloads
+
+
+def test_stopped_ticket_leaves_native_wait_before_the_holder_finishes(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    monkeypatch.setenv("UNSLOTH_IMAGE_INTERRUPTIBLE_LOCK", "1")
+    backend = SdCppDiffusionBackend()
+    servers = []
+    _run_server_load(monkeypatch, backend, servers)
+    bound = threading.Event()
+
+    class WaitingTicket(GenerationTicket):
+        def bind(self, event):
+            super().bind(event)
+            bound.set()
+
+    ticket = WaitingTicket()
+
+    def waiting_request():
+        with generation_ticket(ticket):
+            backend.generate(prompt = "stopped", steps = 8, seed = 123)
+
+    with ThreadPoolExecutor(max_workers = 1) as workers, backend._generate_lock:
+        backend._gen = holder = bk._batch_gen((8,), 3)
+        waiting = workers.submit(waiting_request)
+        assert bound.wait(5)
+        assert ticket.stop()
+        with pytest.raises(RuntimeError) as exc:
+            waiting.result(timeout = 3)
+        assert str(exc.value) == DIFFUSION_CANCELLED_MSG
+        assert backend._generate_lock.locked()
+        assert not servers[0].payloads
+        assert backend._gen is holder and holder.total_steps == 24
+    assert backend.generate(prompt = "retry", steps = 8, seed = 123)["seeds"] == [123]
+    assert len(servers[0].payloads) == 1

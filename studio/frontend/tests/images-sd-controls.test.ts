@@ -147,6 +147,31 @@ test("recipe restore and rows", () => {
   );
 });
 
+test("an imported later batch image replays its batch's variation seed, as gallery restore does", async () => {
+  const { recipeSettings } = await import("../src/features/images/lib/image-metadata.ts");
+  const record = {
+    prompt: "a lighthouse",
+    seed: 42,
+    batch_seed: 42,
+    batch_index: 2,
+    batch_size: 4,
+    variation_seed: 1002,
+    variation_strength: 0.3,
+  };
+  const imported = recipeSettings(record, { width: 1024, height: 1024, steps: 30, guidance: 5 });
+  assert.equal(sdControlsFromRecipe(imported).variationSeed, "1000");
+  assert.equal(sdControlsFromRecipe(imported).variationSeed, sdControlsFromRecipe(record).variationSeed);
+  assert.equal(recipeSettings({ ...record, batch_index: 9 }, { width: 1024, height: 1024, steps: 30, guidance: 5 }).batch_index, 3);
+  const defaults = { width: 1024, height: 1024, steps: 30, guidance: 5 };
+  assert.equal(sdControlsFromRecipe(recipeSettings({ ...record, batch_index: undefined }, defaults)).variationSeed, "1002");
+  assert.equal(sdControlsFromRecipe(recipeSettings({ ...record, batch_index: 0, variation_seed: 0 }, defaults)).variationSeed, "0");
+  const src = readSrc("features/images/images-page.tsx");
+  const start = src.indexOf("const applyImportedRecipe = useCallback(");
+  const end = src.indexOf('"import",', start);
+  assert.ok(start >= 0 && end > start);
+  assert.doesNotMatch(src.slice(start, end), /batch_index:/);
+});
+
 test("the page gates the controls and Vary on the status capability", () => {
   const src = readSrc("features/images/images-page.tsx");
   assert.match(
@@ -241,7 +266,7 @@ test("pasted A1111 Clip skip, CFG Rescale and Variation seed restore into the SD
   assert.deepEqual(importNotApplied(weighted, "sdxl", false, SDXL), []);
   const src = readSrc("features/images/images-page.tsx");
   assert.match(src, /if \(!variationApplies\(merged, sdCaps\)\)/);
-  assert.match(src, /isNativeEngineStatus\(status\)\),\n\s+sdCaps,/);
+  assert.match(src, /engineWeightsPrompt\(status\),\n\s+sdCaps,/);
   // importNotApplied already names the controls a model lacks; the page must not add them again.
   assert.doesNotMatch(src, /notApplied\.unshift\(`CLIP skip|notApplied\.unshift\(`CFG rescale|notApplied\.unshift\("variation seed"\)/);
 });
@@ -261,7 +286,7 @@ test("Vary runs the selected image's recipe, not the current form", async () => 
   assert.match(src, /if \(!varyQueued \|\| busy !== null\) return;\n\s+setVaryQueued\(false\);\n\s+void handleGenerate\(\);/);
   assert.match(src, /canVaryImage\(selected, status\?\.display_repo_id \?\? status\?\.repo_id \?\? null\)/);
   // The Vary restore is silent, and the import path reports what was not applied itself.
-  assert.match(src, /if \(via === "vary"\) return;/);
+  assert.match(src, /if \(via === "vary"\) return true;/);
   assert.match(src, /false,\n\s+"import",\n\s+\);/);
 });
 
@@ -270,7 +295,7 @@ test("a literal-prompt recipe restored onto sd.cpp names prompt weighting off as
     "../src/features/images/lib/image-metadata.ts"
   );
   const literal = { prompt: "a (fox:1.5)", prompt_weighting: false };
-  const note = "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax)";
+  const note = "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax for this model)";
   assert.equal(literalPromptNotApplied(literal, true, null), note);
   // Diffusers SDXL turns weighting off; diffusers without the control never parsed the syntax anyway.
   assert.equal(literalPromptNotApplied(literal, false, SDXL), null);
@@ -281,7 +306,7 @@ test("a literal-prompt recipe restored onto sd.cpp names prompt weighting off as
   const src = readSrc("features/images/images-page.tsx");
   assert.match(
     src,
-    /via === "restore"\n\s+\? literalPromptNotApplied\(image, Boolean\(status\?\.loaded && isNativeEngineStatus\(status\)\), sdCaps\)/,
+    /via === "restore"\n\s+\? literalPromptNotApplied\(image, engineWeightsPrompt\(status\), sdCaps\)/,
   );
 });
 
@@ -408,8 +433,28 @@ test("pasted A1111 Emphasis: None restores prompt weighting off, and sd.cpp name
   assert.deepEqual(importNotApplied(r, "sdxl", false, SDXL), []);
   assert.deepEqual(importNotApplied(r, "sdxl", false, null), []);
   assert.deepEqual(importNotApplied(r, "sdxl", true, null), [
-    "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax)",
+    "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax for this model)",
   ]);
+});
+
+test("sd.cpp weights the prompt only where its status says so, and older backends say nothing", async () => {
+  const { importNotApplied, literalPromptNotApplied } = await import("../src/features/images/lib/image-metadata.ts");
+  const { engineWeightsPrompt } = await import("../src/lib/resolved-precision.ts");
+  const native = { loaded: true, engine: "sd_cpp" };
+  assert.equal(engineWeightsPrompt(native), true);
+  assert.equal(engineWeightsPrompt({ ...native, parses_prompt_attention: null }), true);
+  assert.equal(engineWeightsPrompt({ ...native, parses_prompt_attention: true }), true);
+  assert.equal(engineWeightsPrompt({ ...native, parses_prompt_attention: false }), false);
+  assert.equal(engineWeightsPrompt({ ...native, loaded: false }), false);
+  assert.equal(engineWeightsPrompt({ loaded: true, engine: "diffusers" }), false);
+  assert.equal(engineWeightsPrompt(null), false);
+  assert.equal(literalPromptNotApplied({ prompt_weighting: false }, false, null), null);
+  const r = { prompt: "a (fox:1.5), \\(x\\)", prompt_emphasis: ["(fox:1.5)"], prompt_escaped_brackets: ["\\("] };
+  assert.deepEqual(importNotApplied(r, "z-image", false, null, true), [
+    "prompt emphasis ((fox:1.5)) is passed as plain text",
+  ]);
+  assert.equal(importNotApplied(r, "z-image", false, null).length, 2);
+  assert.deepEqual(importNotApplied(r, "flux.1", true, null, true), []);
 });
 
 test("a gallery restore names the SD controls the current load drops or clamps", async () => {

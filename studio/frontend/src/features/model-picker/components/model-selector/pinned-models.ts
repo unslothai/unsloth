@@ -3,6 +3,7 @@
 
 import { create } from "zustand";
 
+import { looksLikeLocalPath } from "../../../../lib/local-path.ts";
 import { mirrorPins, onPinsRestored } from "../../../../lib/pins-mirror.ts";
 
 const KEY = "unsloth_pinned_models";
@@ -22,6 +23,44 @@ export function makePinRank(
 ): (key: string) => number {
   const pinIndex = new Map(pinned.map((key, index) => [key, index]));
   return (key) => pinIndex.get(key) ?? Number.MAX_SAFE_INTEGER;
+}
+
+// Hub ids match case-insensitively; a local path keeps its case (distinct dirs on case-sensitive filesystems).
+function foldPinId(id: string, local: boolean): string {
+  return local ? id.trim() : id.trim().toLowerCase();
+}
+
+export function pinCoversId(pinned: readonly string[], id: string): boolean {
+  const local = looksLikeLocalPath(id);
+  const base = foldPinId(id, local);
+  return pinned.some((key) => {
+    const k = foldPinId(key, local);
+    return k === base || k.startsWith(`${base}::`);
+  });
+}
+
+/** Ranks a repo by its own pin, the one a drag moves, else by the first pin that covers it. */
+export function makeRepoPinRank(
+  pinned: readonly string[],
+): (repoId: string) => number {
+  const own = makePinRank(pinned);
+  const covering = [new Map<string, number>(), new Map<string, number>()];
+  pinned.forEach((key, index) => {
+    for (const local of [false, true]) {
+      const map = covering[Number(local)];
+      const k = foldPinId(key, local);
+      for (let at = k.indexOf("::"); at >= 0; at = k.indexOf("::", at + 1)) {
+        if (!map.has(k.slice(0, at))) map.set(k.slice(0, at), index);
+      }
+      if (!map.has(k)) map.set(k, index);
+    }
+  });
+  return (repoId) => {
+    const rank = own(repoId);
+    if (rank < Number.MAX_SAFE_INTEGER) return rank;
+    const local = looksLikeLocalPath(repoId);
+    return covering[Number(local)].get(foldPinId(repoId, local)) ?? Number.MAX_SAFE_INTEGER;
+  };
 }
 
 /** Key to `movePinned` onto so `fromKey` lands on `edge` of `targetKey`, or null if nothing moves. */
@@ -93,6 +132,7 @@ interface PinnedModelsState {
   togglePinned: (repoId: string, quant?: string) => void;
   /** Also drops per-quant pins, which would otherwise outlive the row and be impossible to unpin. */
   unpinRepo: (repoId: string) => void;
+  toggleRepoPinned: (repoId: string) => void;
   replacePinned: (fromKey: string, toKey: string) => void;
   /** Both keys must be pinned. Persisted immediately outside a drag, else held until endPinnedDrag. */
   movePinned: (fromKey: string, toKey: string) => void;
@@ -101,7 +141,7 @@ interface PinnedModelsState {
   endPinnedDrag: (commit: boolean) => void;
 }
 
-export const usePinnedModelsStore = create<PinnedModelsState>((set) => ({
+export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
   pinned: readPinned(),
   togglePinned: (repoId, quant) =>
     set((state) => {
@@ -122,6 +162,15 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set) => ({
       writePinned(next);
       return { pinned: next };
     }),
+  toggleRepoPinned: (repoId) => {
+    const { pinned } = get();
+    if (!pinCoversId(pinned, repoId)) return get().togglePinned(repoId);
+    // A local path keeps its letter case; a Hub id clears every pin it was counted by.
+    if (looksLikeLocalPath(repoId)) return get().unpinRepo(repoId);
+    const next = pinned.filter((key) => !pinCoversId([key], repoId));
+    writePinned(next);
+    set({ pinned: next });
+  },
   replacePinned: (fromKey, toKey) =>
     set((state) => {
       if (!state.pinned.includes(fromKey) || fromKey === toKey) return state;

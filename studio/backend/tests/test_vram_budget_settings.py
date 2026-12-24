@@ -5,9 +5,18 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 
 import utils.vram_budget_settings as vb
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+import _fit_calls  # noqa: E402
 
 
 def _shared_setup_1():
@@ -304,6 +313,33 @@ class TestRouteContract:
         assert rs._vram_budget_reload_required(0.85)
         assert not rs._vram_budget_reload_required(0.97)
 
+    @pytest.mark.parametrize(
+        "platform, cuda, reserve, want",
+        [
+            ("win32", True, None, 2048),
+            ("win32", True, "3000", 3000),
+            # The loader keeps llama.cpp's own 1024 for every model there, so MoE is no special case.
+            ("win32", True, "0", None),
+            ("win32", False, None, None),
+            ("linux", True, None, None),
+        ],
+    )
+    def test_the_response_names_the_margin_a_windows_moe_load_keeps(
+        self, monkeypatch, platform, cuda, reserve, want
+    ):
+        import core.inference.llama_cpp as lc
+
+        rs = self._settings_module()
+        monkeypatch.delenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", raising = False)
+        if reserve is not None:
+            monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", reserve)
+        monkeypatch.setattr(rs.sys, "platform", platform)
+        monkeypatch.setattr(
+            lc.LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda binary = None: cuda)
+        )
+        monkeypatch.setattr(rs, "_vram_budget_reload_required", lambda _fraction: False)
+        assert rs._vram_budget_response().moe_reserve_mib == want
+
     def test_reload_not_required_when_no_load_is_in_flight(self, monkeypatch):
         rs = self._settings_module()
 
@@ -499,10 +535,16 @@ class TestFloorReserve:
         assert lc._vram_usable_mib(12_000, None, 1.0, pooled = True) == pytest.approx(12_000)
 
     def test_every_pooled_caller_says_so(self):
-        # Seven call sites pass an absolute pool budget (incl. the drafter probe, #8872, and the
-        # CPU-only host RAM fit); each must be marked, or they double-pay.
-        compact = _shared_setup_1()
-        assert compact.count("budget_frac=1.0,pooled=True,total_mib=None,") == 7
+        # Every fit load_model runs passes an absolute pool budget; an unmarked one double-pays.
+        fits = _fit_calls.load_model_calls().fits
+        assert fits and _fit_calls.unpooled(fits) == []
+
+    def test_an_unmarked_pooled_caller_is_caught(self):
+        fits = _fit_calls.scan(
+            "self._fit_context_to_vram(1, budget_frac = 1.0, pooled = True, total_mib = None)\n"
+            "self._fit_context_to_vram(1, budget_frac = 1.0, total_mib = None)\n"
+        ).fits
+        assert _fit_calls.unpooled(fits) == fits[1:]
 
 
 class TestRetriesAndDedup:

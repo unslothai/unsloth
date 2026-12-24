@@ -21,7 +21,6 @@ from core.inference.safetensors_agentic import (
 from core.inference.tool_call_parser import (
     BUDGET_EXHAUSTED_NUDGE,
     NUDGE_TOOL_CALLS_STATUS,
-    RAG_MAX_SEARCHES_PER_TURN,
     has_tool_signal,
     parse_tool_calls_from_text,
     strip_tool_markup,
@@ -2798,42 +2797,6 @@ class TestLoopBehaviour:
             for event in events
         )
 
-    def test_kb_search_capped_per_turn(self):
-        n = RAG_MAX_SEARCHES_PER_TURN
-        queries = [f"paraphrase {i}" for i in range(n + 1)]
-        turns = [
-            [
-                '<tool_call>{"name":"search_knowledge_base",'
-                f'"arguments":{{"query":"{q}"}}}}</tool_call>'
-            ]
-            for q in queries
-        ] + [["final answer"]]
-        turn_iter = iter(turns)
-
-        def _gen(_messages):
-            try:
-                chunks = next(turn_iter)
-            except StopIteration:
-                return
-            acc = ""
-            for c in chunks:
-                acc += c
-                yield acc
-
-        exec_fn = FakeExecuteTool([f"chunk-{i}" for i in range(n)])
-        loop = run_safetensors_tool_loop(
-            single_turn = _gen,
-            messages = [{"role": "user", "content": "hi"}],
-            tools = [{"type": "function", "function": {"name": "search_knowledge_base"}}],
-            execute_tool = exec_fn,
-        )
-        events = _collect_events(loop)
-        assert len(exec_fn.calls) == n
-        assert all(c[0] == "search_knowledge_base" for c in exec_fn.calls)
-        tool_end_events = [e for e in events if e["type"] == "tool_end"]
-        assert len(tool_end_events) == n + 1
-        assert "do not search again" in tool_end_events[n]["result"].lower()
-
     def test_image_sentinel_stripped_from_model_feed(self):
         loop, exec_fn = _make_loop(
             turns = [
@@ -3016,6 +2979,27 @@ class TestLoopRePrompt:
             ],
             exec_results = ["result"],
             nudge_tool_calls = True,
+        )
+
+        _shared_setup_4(exec_fn, loop)
+
+    @pytest.mark.parametrize(
+        "turn, prefilled",
+        [
+            ("<think>Let me check the docs. Is this option supported?</think>", False),
+            ("Let me check the docs. Is this option supported?", True),
+        ],
+    )
+    def test_reasoning_only_intent_ending_in_a_question_still_reprompts(self, turn, prefilled):
+        loop, exec_fn = _make_loop(
+            turns = [
+                [turn],
+                ['<tool_call>{"name":"web_search","arguments":{"query":"cats"}}</tool_call>'],
+                ["Here is the answer."],
+            ],
+            exec_results = ["result"],
+            nudge_tool_calls = True,
+            reasoning_prefilled = prefilled,
         )
 
         _shared_setup_4(exec_fn, loop)
@@ -3416,6 +3400,149 @@ class TestGGUFSafetensorsHealingParity:
         ):
             assert not shared_re.search(plain), f"wrongly fired on {plain!r}"
             assert not shared_fn(plain), f"helper wrongly fired on {plain!r}"
+
+    def test_a_turn_closing_on_a_question_to_the_user_is_not_a_plan(self):
+        from core.inference.tool_call_parser import (
+            INTENT_SIGNAL as shared_re,
+            is_short_intent_without_action as shared_fn,
+        )
+        for asking in (
+            "I'll add the labels to every stack. Want me to go ahead?",
+            "I'll add the labels to every stack.\n\nGreen light? \U0001f6a6",
+            "Let me know the domains and I'll wire them up. Shall I proceed?",
+            "I will restart the container next. OK to continue?**",
+            "I'll update the compose file. _Should I?_",
+            "I'll edit it now, ok？",
+            "I'll edit the stacks. Proceed?   \n",
+            "Let me search for that. What's the best query to use?",
+            "I'll search the docs next. Want me to go ahead?",
+            "I'll add the labels to every stack. Let me know if you'd like me to go ahead.",
+            "I'll add the labels to every stack. Please confirm before I make any changes.",
+            "I'll add the labels to every stack. Should I go ahead? Just say the word.",
+            "I'll add the labels to every stack. Want me to apply these? (yes/no)",
+            "I'll add the labels. Nothing has been changed yet. Reply yes to apply.",
+            "If you approve, I'll apply the changes.",
+            "Before I delete anything, I'll wait for your go-ahead.",
+            "I'll write notes.txt with python. Just say the word and I'll proceed.",
+            "I'll update the stacks once you give me the go-ahead.",
+            "I'll apply the edits. Confirm and I'll proceed.",
+            'I\'ll apply the edits. Reply "yes" to apply them.',
+            "I'll apply the edits. Reply with `go ahead` and I'll start.",
+            "I'll apply the edits. Just reply yes and I'll start.",
+            "I'll apply the patch once you say yes.",
+            "I'll need your approval before I delete anything.",
+            "I'll proceed after your confirmation.",
+            "I'll apply the edits. Let me know and I'll apply them.",
+            "I'll apply the edits. Let me know which ones you want and I'll apply them.",
+            "I'll apply the edits. Tell me which to keep, then I'll update the file.",
+            "I'll apply the edits. If you'd like, I'll apply them now.",
+            "I'll apply the edits. If these look good to you, I'll apply them.",
+            "I'll apply the edits. If that sounds good, I'll start.",
+            "I'll apply the edits. If that's okay with you, I'll start.",
+            "I'll apply the edits. Approve them and I'll proceed.",
+            "I'll apply the edits. I'll stand by.",
+            "I'll apply the edits. I'm holding off.",
+            "I'll apply the edits. If you're happy with this, I'll make them.",
+            "I'll apply the edits if you'd like.",
+            "I'll apply the edits. I'll wait for your reply.",
+            "I'll apply the edits. I'll wait to hear from you.",
+            "I'll apply the edits. Want me to? I'll wait.",
+            "I'll apply the edits. I'll hold off until you confirm.",
+            "I'll apply the edits. I'll stand by for your instructions.",
+            "I'll apply the edits once you reply.",
+            "I'll apply the edits once you've had a look.",
+            "I'll apply the edits. Approve and I'll proceed.",
+            "I'll apply the edits. Give me the go-ahead and I'll start.",
+            "I'll apply the edits. Okay, let me know and I'll apply them.",
+            "I'll apply the edits. Just tell me which ones and I'll start.",
+            "I'll apply the edits once you've reviewed them.",
+            "I'll apply the edits. Once you pick which ones to keep, I'll update the file.",
+            "I'll apply the edits. If you'd like me to, I'll start now.",
+            "I'll apply the edits. I'll wait to hear back.",
+            "I'll apply the edits. Want me to apply them? If so, I'll start.",
+            "I'll apply the edits. Should I? If yes, I'll proceed.",
+            "I'll apply the edits. I won't touch anything until you confirm.",
+            "I'll apply the edits. I'll hold off until you reply.",
+            "I'll apply the edits. Does that look good? If so, I'll apply them.",
+            "I'll apply the edits. Ready to proceed? If so, I'll apply them.",
+            "I'll apply the edits. Is that okay with you? If so, I'll write it.",
+            "I'll apply the edits. Sound good? If so, I'll apply them.",
+            "I'll apply the edits. Do these changes look right? If so, I'll apply them.",
+            "I'll apply the edits. I will wait.",
+            "I'll apply the edits. I'm waiting.",
+            "I've drafted the edits — let me know and I'll apply them.",
+            "I'll apply the edits - let me know and I'll apply them.",
+        ):
+            assert shared_re.search(asking), f"precondition: no intent in {asking!r}"
+            assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
+            assert shared_fn(asking, shown = False), f"missed a stall in reasoning: {asking!r}"
+
+        for plan in (
+            "Should I search? I'll search the web now.",
+            "What does the doc say? Let me check.",
+            "Ready? Let me run the numbers.",
+            'Let me search for "how do I fix docker port binding?"',
+            "I'll look up `why does nginx return 502?`",
+            "I'll run the query (SELECT * FROM t WHERE x = ?)",
+            "Let me search for: how do I fix docker port binding?",
+            "I'll look up what the latest Python version is?",
+            "I'll search the web for that now. Let me know if you need anything else.",
+            "I'll search the web for that now. Let me know if you want more detail afterwards.",
+            "I'll search the docs. Let me know if you'd like a summary too.",
+            "I'll search the web for that now. Let me know if you'd like a ready-to-use example too.",
+            "Let me search for that. One moment.",
+            'I\'ll search the web for "please confirm your email address" now.',
+            "I'll grep the logs for `say the word` next.",
+            "I'll check the docs and answer yes or no.",
+            "I'll check when you confirmed the payment.",
+            "I'll check your permission to access the repository.",
+            "Now that I have your approval, I'll run the command now.",
+            "Thanks for your confirmation, I'll run the command now.",
+            "I'll search for 'please confirm you're not a robot' now.",
+            'I\'ll write "Continue? Press Enter" to prompt.txt.',
+            'I\'ll search for "Authentication failed. Please confirm your account" now.',
+            "I'll search the web for 'please confirm your email address' now.",
+            "I'll check your permission settings first.",
+            "I'll search for the latest release to confirm the version.",
+            "Should I go ahead? Let me check the logs first.",
+            "If you give me a moment, I'll search the web for the answer.",
+            "Here's my plan: 1. Search the docs. 2. Confirm the version.",
+            'I\'ll write "Continue?" to prompt.txt.',
+            'I\'ll add a "Continue?" prompt to the script.',
+            "I'll wait for the server to start, then check the logs.",
+            "I'll wait a moment and check the status again.",
+            "I'll run the tests. If it works, I'll deploy it.",
+            "I'll run the script. If that works, I'll move on to the next file.",
+            "I'll check whether the file exists; if so, I'll read it with Python.",
+            "I'll check if it exists. If so, I'll read it.",
+            "Does the file exist? If so, I'll read it.",
+            "I'll hold off on deleting anything and inspect the directory first.",
+            "I'll stand by the server while it boots, then check the logs.",
+            "I'll wait for your build to finish, then check the logs.",
+            "I'll run the tests; the results will tell me what to fix, and I'll apply the patch.",
+            "I'll read the logs. They will let me know what failed, and then I'll fix it.",
+            "I'll inspect the code path that runs when you pick a file.",
+            "I'll search the docs now. If you'd like a summary afterwards, I'll provide one too.",
+            "I'll query the API and wait to hear back from the server before reporting the result.",
+            "I'll check the build. If that looks good, I'll deploy the app.",
+            "I'll check the build result. If that is okay, I'll deploy the app.",
+            "Here's my plan: 1. Open the pending request. 2. Approve it.",
+            "I'll check the latest exchange rate. Please stand by.",
+            "I'll search the docs. Let me know if you'd like a summary too and I'll provide one.",
+            "I'll send the request to the API and wait to hear back.",
+            "I'll run the tests, and I'll also add a coverage report if you'd like.",
+            "I'll run the tests; if you'd like, I'll also add a coverage report.",
+            "I'll run the tests. If you'd like, I'll also add a coverage report.",
+            'I\'ll update the button label to:\n"Approve"',
+            "I'll rename the action to:\n`approve`",
+            "I'll run it. Did it compile? If so, I'll deploy.",
+            "I'll search the docs. Is the API key set? If yes, I'll call it.",
+            "I'll start the server and I'm waiting for it to boot, then I'll check.",
+            "I'll run the build - it will let me know and I'll fix errors.",
+            "I'll check the server. Is it ready? If so, I'll run the integration tests.",
+            "I'll run it. Is the output okay? If so, I'll deploy.",
+        ):
+            assert shared_fn(plan), f"missed the plan in {plan!r}"
 
     def test_max_reprompts_equal_on_both_backends(self):
         from core.inference.llama_cpp import _MAX_REPROMPTS as gguf_cap
@@ -5614,3 +5741,503 @@ def test_a_forced_tool_search_is_released_once_discovery_runs(monkeypatch):
     _collect_events(loop)
     assert [name for name, _ in exec_fn.calls] == ["mcp_tool_search"]
     assert exec_fn.offered == [["mcp_tool_search"], ["web_search", "mcp_tool_search"]]
+
+
+@pytest.mark.parametrize("tool_choice, injected", [(None, True), ("none", False)])
+def test_mcp_matches_arrive_as_a_search_after_the_message(tool_choice, injected):
+    from core.inference.tools import build_synthetic_search_exchange
+
+    exchange = build_synthetic_search_exchange(
+        tool_name = "mcp_tool_search",
+        call_prefix = "mcp_auto_",
+        status_label = "Finding MCP tools",
+        query = "move my page",
+        text = "Loaded 1 MCP tool.",
+        sources = None,
+    )
+    seen = []
+
+    def single_turn(messages, **_kwargs):
+        seen.append([dict(m) for m in messages])
+        yield "done"
+
+    events = _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "move it"}],
+            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            execute_tool = FakeExecuteTool([]),
+            tool_choice = tool_choice,
+            mcp_match_exchange = {**exchange, "names": []},
+        )
+    )
+    roles = [m["role"] for m in seen[0]]
+    if injected:
+        assert roles[-3:] == ["user", "assistant", "tool"]
+        assert seen[0][-1]["content"] == "Loaded 1 MCP tool."
+        assert any(
+            e.get("type") == "tool_end" and e["tool_name"] == "mcp_tool_search" for e in events
+        )
+    else:
+        assert roles[-1] == "user"
+
+
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize(
+    "t1, shown",
+    [
+        ("<think>I will search.</think>", ""),
+        ("<think>I will search.</think>Let me search.", "Let me search."),
+    ],
+)
+def test_split_reasoning_content_moves_think_blocks_into_reasoning_field(split, t1, shown):
+    t2 = "<think>A</think>x<think>B</think>"
+    seen, turns = [], iter([t1, f"{t2}<function=web_search></function>", "Done."])
+
+    def single_turn(messages, **_):
+        seen.append([dict(m) for m in messages])
+        yield next(turns)
+
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "q"}],
+            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            execute_tool = FakeExecuteTool(["ok"]),
+            nudge_tool_calls = True,
+            split_reasoning_content = split,
+        )
+    )
+    reprompt, tool_turn = [m for m in seen[2] if m["role"] == "assistant"]
+    # Unsplit, the re-prompt turn keeps the classifier's text: the visible plan, else the bare thought.
+    assert reprompt["content"] == (shown if split else (shown or t1))
+    assert reprompt.get("reasoning_content") == ("I will search." if split else None)
+    assert tool_turn["content"] == ("x" if split else t2)
+    assert tool_turn.get("reasoning_content") == ("A\nB" if split else None)
+
+
+def test_split_reasoning_content_keeps_the_intent_text_of_a_prefilled_reprompt():
+    # The prompt opened the thought, so the raw turn has no <think> to split on.
+    seen, turns = [], iter(["Plan.</think>Let me search.", "Done."])
+
+    def single_turn(messages, **_):
+        seen.append([dict(m) for m in messages])
+        yield next(turns)
+
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "q"}],
+            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            execute_tool = FakeExecuteTool(["ok"]),
+            nudge_tool_calls = True,
+            reasoning_prefilled = True,
+            split_reasoning_content = True,
+        )
+    )
+    (reprompt,) = [m for m in seen[1] if m["role"] == "assistant"]
+    assert reprompt["content"] == "Let me search."
+
+
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize(
+    "call",
+    [
+        '<|content_invoke_tool_json|>{"name":"web_search","args":{"q":"<function=s> <|end_message|>"}}<|end_message|>',
+        "<|message_model|>web_search<|content_invoke_tool_json|>{'name':'web_search','args':{'q':'s'}}<|end_message|>",
+    ],
+)
+def test_split_reasoning_content_replays_a_native_call_only_as_tool_calls(split, call):
+    # The prose opener before the call must not hide it from the cut.
+    text = 'x <|content_invoke_tool_json|> "'
+    seen, turns = [], iter([f"<think>A</think>{text}{call}y", "Done."])
+
+    def single_turn(messages, **_):
+        seen.append([dict(m) for m in messages])
+        yield next(turns)
+
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "q"}],
+            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            execute_tool = FakeExecuteTool(["ok"]),
+            split_reasoning_content = split,
+        )
+    )
+    (tool_turn,) = [m for m in seen[1] if m["role"] == "assistant"]
+    assert tool_turn["tool_calls"][0]["function"]["name"] == "web_search"
+    assert (
+        (tool_turn["content"] == f"{text}y")
+        if split
+        else ("<|content_invoke_tool_json|>{" in tool_turn["content"])
+    )
+
+
+def test_split_reasoning_content_survives_a_native_call_with_a_non_string_name():
+    turns = iter(
+        [
+            '<function name="web_search"></function><|content_invoke_tool_json|>{"name":1,"args":{}}<|end_message|>',
+            "Done.",
+        ]
+    )
+    execute = FakeExecuteTool(["ok"])
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda messages, **_: iter([next(turns)]),
+            messages = [{"role": "user", "content": "q"}],
+            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            execute_tool = execute,
+            split_reasoning_content = True,
+        )
+    )
+    assert [name for name, *_ in execute.calls] == ["web_search"]
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_a_resumed_turn_keeps_a_call_made_after_a_no_op(split):
+    # A resumed partial is stored as a merged copy; a call attached after a no-op's append must reach it.
+    names = ("missing_tool", "web_search")
+    calls = "".join(
+        f'<|content_invoke_tool_json|>{{"name":"{name}","args":{{"q":"{i}"}}}}<|end_message|>'
+        for i, name in enumerate(names)
+    )
+    seen, turns = [], iter([f" sunny.{calls}", "Done."])
+
+    def single_turn(messages, **_):
+        seen.append([dict(m) for m in messages])
+        yield next(turns)
+
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [
+                {"role": "user", "content": "q"},
+                {"role": "assistant", "content": "Paris is"},
+            ],
+            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            execute_tool = FakeExecuteTool(["ok"]),
+            continue_final_message = True,
+            split_reasoning_content = split,
+        )
+    )
+    resumed = [m for m in seen[1] if m["role"] == "assistant"][0]
+    assert [c["function"]["name"] for c in resumed.get("tool_calls", [])] == ["web_search"]
+
+
+def test_split_reasoning_content_leaves_the_shown_final_turn_alone():
+    call = '<|content_invoke_tool_json|>{"name":"web_search","args":{"q":"%s"}}<|end_message|>'
+
+    def shown(split):
+        turns = iter([call % "a", f"Before{call % 'b'}After"])
+        events = _collect_events(
+            run_safetensors_tool_loop(
+                single_turn = lambda messages, **_: iter([next(turns)]),
+                messages = [{"role": "user", "content": "q"}],
+                tools = [{"type": "function", "function": {"name": "web_search"}}],
+                execute_tool = FakeExecuteTool(["ok"]),
+                max_tool_iterations = 1,
+                split_reasoning_content = split,
+            )
+        )
+        return [e["text"] for e in events if e.get("type") == "content"]
+
+    # The route streams deltas, so a final snapshot shorter than the streamed one would leave the call shown.
+    assert shown(True) == shown(False)
+
+
+def test_a_python_call_runs_with_the_analysis_its_classification_made():
+    """Auto mode screens the code once: each run gets the handoff its own approval check filled."""
+    from core.inference import tools as tools_mod
+
+    seen: list = []
+
+    def _execute(
+        name,
+        arguments,
+        *,
+        python_analyses = None,
+        **_kwargs,
+    ):
+        seen.append((name, arguments.get("code"), python_analyses))
+        return "OK"
+
+    turn_iter = iter(
+        [
+            [
+                "<function=python><parameter=code>print(1)</parameter></function>"
+                "<function=python><parameter=code>print(2)</parameter></function>"
+            ],
+            ["Done."],
+        ]
+    )
+
+    def _gen(_messages):
+        yield next(turn_iter)[0]
+
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = _gen,
+            messages = [{"role": "user", "content": "run"}],
+            tools = [{"type": "function", "function": {"name": "python"}}],
+            execute_tool = _execute,
+            confirm_tool_calls = True,
+            permission_mode = "auto",
+            session_id = "sess",
+            max_tool_iterations = 3,
+        )
+    )
+
+    assert [code for _name, code, _a in seen] == ["print(1)", "print(2)"]
+    first, second = (analyses for _name, _code, analyses in seen)
+    assert isinstance(first, tools_mod.PythonCallAnalyses) and first is not second
+    assert list(first._by_source) == ["print(1)"] and list(second._by_source) == ["print(2)"]
+
+
+def test_repeat_whose_result_the_fit_dropped_runs_again_once():
+    turns = iter([['call:web_search{query:"cats"}']] * 3 + [["Done."]])
+    sent = []
+
+    def gen(messages, **_kw):
+        sent.append(messages)
+        yield from (c for c in next(turns, []))
+
+    def drop_tool_results(conversation, _tools, _branch):
+        return {"messages": [m for m in conversation if m.get("role") != "tool"]}
+
+    exec_fn = FakeExecuteTool(["RESULT"] * 3)
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = gen,
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            execute_tool = exec_fn,
+            max_tool_iterations = 5,
+            context_fitter = drop_tool_results,
+        )
+    )
+    assert exec_fn.calls == [("web_search", {"query": "cats"})] * 2
+    notes = [str(m.get("content")) for m in sent[-1] if "was not executed" in str(m.get("content"))]
+    assert notes and all("dropped to save space" in n for n in notes)
+
+
+@pytest.mark.parametrize("called", ["web_search", "mcp__srv__look"])
+def test_a_caller_tool_neither_runs_in_a_forced_turn_nor_loads_skills(monkeypatch, called):
+    import core.inference.skill_mentions as skills
+    import core.inference.tools as tools_mod
+    from core.inference.safetensors_agentic import _active_tool_names
+
+    offered = []
+    monkeypatch.setattr(
+        skills,
+        "load_mentioned_skills",
+        lambda _c, tools, **_k: offered.append(_active_tool_names(tools)) or iter(()),
+    )
+    monkeypatch.setattr(
+        tools_mod, "_cached_mcp_catalog", lambda: [{"function": {"name": "mcp__srv__look"}}]
+    )
+    turns = iter([['<tool_call>{"name": "%s", "arguments": {}}</tool_call>' % called], ["Done."]])
+    exec_fn = FakeExecuteTool(["RESULT"])
+    events = _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter(next(turns, [])),
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [
+                {"type": "function", "function": {"name": n}}
+                for n in ("python", "mcp_tool_search", "web_search", "read_skill", "mcp__srv__look")
+            ],
+            execute_tool = exec_fn,
+            client_tool_names = frozenset({"web_search", "read_skill", "mcp__srv__look"}),
+            tool_choice = {"type": "function", "function": {"name": "python"}},
+        )
+    )
+    assert exec_fn.calls == [] and offered == [["python", "mcp_tool_search"]]
+    assert not [e for e in events if e["type"] == "client_tool_calls"]
+
+
+# A forced tool the template drops forces nothing (lookup); one it renders does (web_search).
+@pytest.mark.parametrize("clients", [True, False])
+@pytest.mark.parametrize(
+    "pages, turns_left, forced, raised",
+    [(1, 5, None, True), (2, 5, None, False), (1, 1, None, False)]
+    + [(1, 5, "lookup", True), (1, 5, "web_search", False)],
+)
+def test_a_lone_page_read_takes_the_room_a_checkpoint_reset_would_free(
+    pages, turns_left, forced, raised, clients
+):
+    from core.inference.context_window import tool_result_budget
+
+    read = (
+        '<tool_call>{{"name":"web_search","arguments":{{"url":"https://h{}.test/p"}}}}</tool_call>'
+    )
+    turns = iter([["".join(read.format(i) for i in range(pages))], ["Done."]])
+    budgets, previewed = [], []
+
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter(next(turns, [])),
+            messages = [{"role": "user", "content": "old turn " * 5_000}],
+            tools = [{"type": "function", "function": {"name": n}} for n in ("web_search", "lookup")],
+            renderable_tools = [{"type": "function", "function": {"name": "web_search"}}],
+            client_tool_names = frozenset({"lookup"} if clients else ()),
+            tool_choice = forced and {"type": "function", "function": {"name": forced}},
+            execute_tool = lambda *_a, **k: budgets.append(k.get("result_budget_tokens")) or "page",
+            context_length = 8_192,
+            max_tokens = 1_024,
+            reset_preview = lambda prompt, tools: previewed.append(prompt[-1]) or 100,
+            max_tool_iterations = turns_left,
+        )
+    )
+    # Only the batch's last read sees no call still to come, as on llama-server.
+    assert (budgets[0] == tool_result_budget(8_192, 1_024, 100)) is raised
+    assert [p["role"] for p in previewed] == ["tool"] * (turns_left > 1 and forced != "web_search")
+
+
+@pytest.mark.parametrize(
+    "choice, rag, forced",
+    [
+        ("auto", False, [None, None]),
+        ({"type": "function", "function": {"name": "web_search"}}, False, [["web_search"], None]),
+        ({"type": "function", "function": {"name": "dropped"}}, False, [None, None]),
+        ("required", False, [["python", "web_search"], None]),
+        ("required", True, [None, None]),
+    ],
+)
+def test_a_forced_turn_asks_the_decoder_for_a_call_until_one_runs(monkeypatch, choice, rag, forced):
+    rag_hit = {"events": [], "messages": []} if rag else None
+    monkeypatch.setattr("core.inference.tools.build_rag_autoinject", lambda *_a, **_k: rag_hit)
+    seen = []
+    turns = iter([['<tool_call>{"name": "web_search", "arguments": {"query": "x"}}</tool_call>']])
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **kw: seen.append(kw.get("forced_tools"))
+            or next(turns, ["Done."]),
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [{"type": "function", "function": {"name": n}} for n in ("python", "web_search")],
+            execute_tool = FakeExecuteTool(["RESULT"]),
+            tool_choice = choice,
+            disable_parallel_tool_use = True,
+            rag_scope = {"thread_id": "t1"},
+        )
+    )
+    assert seen == [names and {"names": names, "parallel": False} for names in forced]
+
+
+@pytest.mark.parametrize(
+    "name", ["roll_die", "mcp__dice__roll"], ids = ["plain_name", "mcp_style_name"]
+)
+def test_two_identical_client_calls_are_two_calls(name):
+    reply = f'<tool_call>{{"name": "{name}", "arguments": {{}}}}</tool_call>' * 2
+    events = _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter([reply]),
+            messages = [{"role": "user", "content": "roll two dice"}],
+            tools = [{"type": "function", "function": {"name": n}} for n in ("web_search", name)],
+            execute_tool = FakeExecuteTool(["RESULT"]),
+            client_tool_names = {name},
+        )
+    )
+    (calls,) = [
+        e["tool_calls"]
+        for e in events
+        if isinstance(e, dict) and e.get("type") == "client_tool_calls"
+    ]
+    assert [c["function"]["name"] for c in calls] == [name] * 2
+    assert len({c["id"] for c in calls}) == 2
+
+
+_FLIP_XML = (
+    "<tool_call>\n<function=flip>\n<parameter=invert>\nfalse\n</parameter>\n"
+    "<parameter=n>\n3\n</parameter>\n<parameter=x>\n1e3\n</parameter>\n</function>\n</tool_call>"
+)
+
+
+@pytest.mark.parametrize(
+    "reply, expected, heal",
+    [
+        (_FLIP_XML, {"invert": False, "n": 3, "x": "1e3"}, True),
+        (_FLIP_XML, {"invert": "false", "n": "3", "x": "1e3"}, False),
+        # GLM's parser types values already; a schema the coercion cannot read keeps them.
+        (
+            "<tool_call>flip<arg_key>n</arg_key><arg_value>3</arg_value>"
+            "<arg_key>level</arg_key><arg_value>2</arg_value></tool_call>",
+            {"n": 3, "level": 2},
+            True,
+        ),
+        (
+            '<tool_call>{"name": "flip", "arguments": {"x": "\\ud800"}}</tool_call>',
+            {"x": "\ud800"},
+            True,
+        ),
+    ],
+    ids = ["qwen_xml", "qwen_xml_heal_off", "glm", "lone_surrogate"],
+)
+def test_a_client_call_in_xml_comes_back_typed_to_the_callers_schema(reply, expected, heal):
+    props = {
+        "invert": {"type": "boolean"},
+        "n": {"type": "integer"},
+        "x": {"type": "string"},
+        "level": {"enum": [1, 2, 3]},
+    }
+    flip = {"type": "function", "function": {"name": "flip", "parameters": {"properties": props}}}
+    events = _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter([reply]),
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [{"type": "function", "function": {"name": "web_search"}}, flip],
+            execute_tool = FakeExecuteTool(["RESULT"]),
+            client_tool_names = {"flip"},
+            auto_heal_tool_calls = heal,
+        )
+    )
+    (calls,) = [e["tool_calls"] for e in events if e.get("type") == "client_tool_calls"]
+    assert calls[0]["function"]["arguments"] == json.dumps(expected)
+    calls[0]["function"]["arguments"].encode("utf-8")
+
+
+@pytest.mark.parametrize("client", [True, False])
+def test_a_client_tool_named_background_task_does_not_run_studio_calls_in_the_background(client):
+    seen = []
+
+    def execute(
+        name,
+        arguments,
+        *,
+        background_tasks = False,
+        **_kwargs,
+    ):
+        seen.append(background_tasks)
+        return "RESULT"
+
+    call = '<tool_call>{"name": "python", "arguments": {"code": "1"}}</tool_call>'
+    turns = iter([[call], ["Done."]])
+    names = ("python", "background_task")
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter(next(turns, [])),
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [{"type": "function", "function": {"name": n}} for n in names],
+            execute_tool = execute,
+            client_tool_names = {"background_task"} if client else frozenset(),
+        )
+    )
+    assert seen == [not client]
+
+
+# Eight repeats fill the per-turn cap, so kept repeats would crowd out the search.
+def test_repeats_of_a_client_tool_the_turn_does_not_offer_are_collapsed():
+    lookup = '<tool_call>{"name": "lookup", "arguments": {}}</tool_call>'
+    search = '<tool_call>{"name": "web_search", "arguments": {"query": "q"}}</tool_call>'
+    turns = iter([[lookup * 8 + search], ["Done."]])
+    execute = FakeExecuteTool(["RESULT"])
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter(next(turns, [])),
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [{"type": "function", "function": {"name": n}} for n in ("web_search", "lookup")],
+            execute_tool = execute,
+            client_tool_names = {"lookup"},
+            tool_choice = {"type": "function", "function": {"name": "web_search"}},
+        )
+    )
+    assert [name for name, _ in execute.calls] == ["web_search"]

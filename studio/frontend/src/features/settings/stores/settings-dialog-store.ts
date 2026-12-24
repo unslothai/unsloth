@@ -11,11 +11,17 @@ export const SETTINGS_TABS = [
   "appearance",
   "resources",
   "chat",
+  "characters",
+  "assistants",
+  "personalization",
   "sandbox",
   "voice",
   "connections",
+  "connectors",
   "library",
+  "knowledge",
   "data",
+  "import-export",
   "api-keys",
   "remote-lan",
   "agents",
@@ -40,7 +46,9 @@ export type SettingsScrollTarget =
   | "appearance-sidebar-nav"
   | "appearance-profile-menu"
   | "chat-composer"
+  | "chat-menu"
   | "chat-memory"
+  | "connections-remote-tools"
   | "browser-html-network"
   | "general-hub"
   | "general-rag-embedding"
@@ -48,6 +56,7 @@ export type SettingsScrollTarget =
   | "general-permissions"
   | "library-storage"
   | "remote-lan-keyless"
+  | "remote-lan-cors"
   | "resources-caches"
   | "resources-engines"
   | "resources-model-memory"
@@ -120,7 +129,7 @@ interface SettingsDialogState {
   openDialog: (tab?: SettingsTab, options?: OpenDialogOptions) => void;
   openArchivedChats: () => void;
   openArchivedMedia: (shelf: Exclude<ArchivedShelf, "chats">) => void;
-  openConnectionSettings: (providerId: string) => void;
+  openConnectionSettings: (providerId: string, scrollTarget?: SettingsScrollTarget) => void;
   openAudioApi: (request: AudioApiRequest) => void;
   consumeAudioApiRequest: () => void;
   consumeArchivedChatsRequest: () => void;
@@ -189,7 +198,9 @@ function loadInitialTab(): SettingsTab {
 /** A navigation elsewhere abandons the scroll target. */
 const SCROLL_TARGET_TAB: Record<SettingsScrollTarget, SettingsTab> = {
   "chat-composer": "chat",
-  "chat-memory": "chat",
+  "chat-menu": "chat",
+  "chat-memory": "personalization",
+  "connections-remote-tools": "connections",
   "about-updates": "about",
   "agents-mcp": "agents",
   "api-keys-audio-api": "api-keys",
@@ -206,6 +217,7 @@ const SCROLL_TARGET_TAB: Record<SettingsScrollTarget, SettingsTab> = {
   "general-permissions": "sandbox",
   "library-storage": "library",
   "remote-lan-keyless": "remote-lan",
+  "remote-lan-cors": "remote-lan",
   "resources-caches": "resources",
   "resources-engines": "resources",
   "resources-model-memory": "resources",
@@ -220,6 +232,10 @@ export function resolveScrollRequest(
 ): { tab: SettingsTab | undefined; target: SettingsScrollTarget | undefined } {
   if (target === "general-permissions" || target === "sandbox-permissions") {
     return { tab: "sandbox", target: "sandbox-permissions" };
+  }
+  // Memory moved from Chat to Personalization.
+  if (target === "chat-memory") {
+    return { tab: "personalization", target };
   }
   return { tab, target };
 }
@@ -241,7 +257,8 @@ function requestsFor(state: SettingsDialogState, tab: SettingsTab) {
     connectionRequested:
       tab === "connections" ? state.connectionRequested : null,
     audioApiRequested: tab === "api-keys" ? state.audioApiRequested : null,
-    memoryScopeRequested: tab === "chat" ? state.memoryScopeRequested : null,
+    memoryScopeRequested:
+      tab === "personalization" ? state.memoryScopeRequested : null,
   };
 }
 
@@ -285,7 +302,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
         // A caller that names a target replaces whatever was still pending.
         scrollTarget: target ?? pending.scrollTarget,
         memoryScopeRequested:
-          next === "chat"
+          next === "personalization"
             ? options?.memoryScope ?? pending.memoryScopeRequested
             : null,
         archivedRequested: pending.archivedRequested,
@@ -322,11 +339,11 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       audioApiRequested: null,
       ...focusForOpen(state),
     })),
-  openConnectionSettings: (providerId) =>
+  openConnectionSettings: (providerId, scrollTarget) =>
     set((state) => ({
       open: true,
       activeTab: "connections",
-      scrollTarget: null,
+      scrollTarget: scrollTarget ?? null,
       memoryScopeRequested: null,
       archivedRequested: null,
       logFamilyRequested: null,

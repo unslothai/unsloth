@@ -13,7 +13,9 @@ import time
 import uuid
 import weakref
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+from utils.process_lifetime import pid_is_running
 
 RELEASE_ENV = "UNSLOTH_DIFFUSION_RELEASE_TEXT_ENCODER"
 # 0: snapshot every released tensor, as before, instead of reloading the ones the encoder's own files hold byte for byte.
@@ -137,13 +139,7 @@ def _snapshot_root() -> Path:
 
 
 def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except Exception:  # noqa: BLE001 - permission errors mean the process exists
-        return True
-    return True
+    return pid == 1 or pid_is_running(pid)
 
 
 def _sweep_stale(root: Path) -> None:
@@ -182,9 +178,11 @@ class TextEncoderReleaser:
         encoders: list[tuple[str, Any]],
         *,
         logger: Any = None,
+        should_release: Optional[Callable[[int], tuple[bool, str]]] = None,
     ) -> None:
         self._encoders = encoders
         self._logger = logger
+        self._should_release = should_release
         self._lock = threading.RLock()
         self._released = False
         self._snapshot: Optional[Path] = None
@@ -196,6 +194,7 @@ class TextEncoderReleaser:
         self._from_source: dict[str, tuple[int, str]] = {}
         # key -> (owner module, leaf name, is_parameter)
         self._slots: dict[str, tuple[Any, str, bool]] = {}
+        self._aliases: dict[str, list[tuple[Any, str]]] = {}
         self._released_bytes = 0
         self._bytes: dict[str, int] = {}
         self._hooks: list[Any] = []
@@ -221,11 +220,29 @@ class TextEncoderReleaser:
                     seen.add(id(buf))
                     if buf.numel() * buf.element_size() >= _MIN_RELEASE_BYTES:
                         self._slots[f"{attr}.{module_name}.{leaf}"] = (module, leaf, False)
+        holders: dict[int, list[tuple[Any, str]]] = {}
+        for _, encoder in self._encoders:
+            for module in encoder.modules():
+                for table in (module._parameters, module._buffers):
+                    for leaf, tensor in table.items():
+                        if tensor is not None:
+                            holders.setdefault(id(tensor), []).append((module, leaf))
+        self._aliases = {key: holders[id(self._tensor(key))] for key in self._slots}
+
+    def _swap(self, key: str, value: Any) -> None:
+        owner, leaf, is_param = self._slots[key]
+        if is_param:
+            owner._parameters[leaf].data = value
+            return
+        # Replace, never `.data =`: a view-backed buffer would keep its `_base` allocation alive.
+        for module, name in self._aliases[key]:
+            module._buffers[name] = value
 
     def _install_hooks(self) -> None:
-        owners = {id(owner): owner for owner, _, _ in self._slots.values()}
-        for _, encoder in self._encoders:
-            owners.setdefault(id(encoder), encoder)
+        owners = {id(encoder): encoder for _, encoder in self._encoders}
+        for holders in self._aliases.values():
+            for module, _ in holders:
+                owners.setdefault(id(module), module)
 
         def _pre_hook(module: Any, args: Any) -> None:
             if self._released:
@@ -264,6 +281,13 @@ class TextEncoderReleaser:
             ]
             if not keys:
                 continue
+            # Index only the name suffixes a key can ask for, at most _MAX_CANDIDATES each: the file's names come from
+            # the checkpoint's publisher, and every suffix of a name with many dots is quadratic in its length.
+            wanted: set[str] = set()
+            for key in keys:
+                parts = [p for p in key[len(attr) + 1 :].split(".") if p]
+                wanted.update(".".join(parts[i:]) for i in range(len(parts)))
+            longest = max(map(len, wanted), default = 0)
             by_suffix: dict[str, list[tuple[int, str]]] = {}
             for path in _source_files(encoder):
                 try:
@@ -274,9 +298,21 @@ class TextEncoderReleaser:
                 self._source_handles.append(handle)
                 index = len(self._source_handles) - 1
                 for name in names:
-                    parts = name.split(".")
-                    for i in range(len(parts)):
-                        by_suffix.setdefault(".".join(parts[i:]), []).append((index, name))
+                    # Suffixes from the shortest up, stopping past the longest wanted one: bounded per name.
+                    end = len(name)
+                    start = end
+                    while start > 0 and end - start <= longest:
+                        dot = name.rfind(".", 0, start - 1) if start < end else name.rfind(".")
+                        start = dot + 1
+                        suffix = name[start:]
+                        if len(suffix) > longest:
+                            break
+                        if suffix in wanted:
+                            hits = by_suffix.setdefault(suffix, [])
+                            if len(hits) < _MAX_CANDIDATES:
+                                hits.append((index, name))
+                        if dot < 0:
+                            break
             if not by_suffix:
                 continue
             for key in keys:
@@ -288,16 +324,23 @@ class TextEncoderReleaser:
                     if candidates:
                         break
                 tensor = self._tensor(key).detach()
+                # diffusion_te_fp32 holds bf16 weights as fp16 and converts them again after a reload.
+                held = tensor.dtype == torch.float16 and hasattr(
+                    self._slots[key][0], "_unsloth_te_fp16_state"
+                )
+                dtypes = (tensor.dtype, torch.bfloat16) if held else (tensor.dtype,)
                 for index, name in candidates[:_MAX_CANDIDATES]:
                     handle = self._source_handles[index]
                     try:
                         meta = handle.get_slice(name)
-                        if _safetensors_dtype(meta.get_dtype()) != tensor.dtype or tuple(
+                        if _safetensors_dtype(meta.get_dtype()) not in dtypes or tuple(
                             meta.get_shape()
                         ) != tuple(tensor.shape):
                             continue
                         with torch.no_grad():
-                            if _same_bytes(handle.get_tensor(name), tensor.to("cpu")):
+                            if _same_bytes(
+                                handle.get_tensor(name).to(tensor.dtype), tensor.to("cpu")
+                            ):
                                 self._from_source[key] = (index, name)
                                 break
                     except Exception:  # noqa: BLE001 - unreadable: snapshot this tensor instead
@@ -375,6 +418,14 @@ class TextEncoderReleaser:
         with self._lock:
             if self._released or not self._slots:
                 return 0
+            why = ""
+            if self._should_release is not None:
+                try:
+                    wanted, why = self._should_release(self.releasable_bytes)
+                except Exception:  # noqa: BLE001 - optional predicate
+                    return 0
+                if not wanted:
+                    return 0
             started = time.monotonic()
             try:
                 for _, encoder in self._encoders:
@@ -386,6 +437,7 @@ class TextEncoderReleaser:
                 if not self._prepared:
                     self._prepare()
             except Exception as exc:  # noqa: BLE001 - releasing is an optimisation: stay resident
+                self._finalizer()
                 self._note("warning", "diffusion.text_encoder_release: kept resident: %s", exc)
                 self._slots = {}
                 self._from_source = {}
@@ -393,15 +445,11 @@ class TextEncoderReleaser:
                 return 0
             released = 0
             with torch.no_grad():
-                for key, (owner, leaf, is_param) in self._slots.items():
+                for key in self._slots:
                     tensor = self._tensor(key)
                     self._bytes[key] = tensor.numel() * tensor.element_size()
                     released += self._bytes[key]
-                    empty = torch.empty(0, dtype = tensor.dtype, device = tensor.device)
-                    if is_param:
-                        owner._parameters[leaf].data = empty
-                    else:
-                        owner._buffers[leaf] = empty
+                    self._swap(key, torch.empty(0, dtype = tensor.dtype, device = tensor.device))
             self._released = True
             self._released_bytes = released
             self.releases += 1
@@ -409,6 +457,8 @@ class TextEncoderReleaser:
             from_source = sum(
                 self._tensor_bytes(key) for key in self._from_source if key in self._slots
             )
+            if why:
+                self._note("info", "diffusion.text_encoder_release: %s", why)
             self._note(
                 "info",
                 "diffusion.text_encoder_release: released %.2f GB of text-encoder weights for the denoise (%.2f s; "
@@ -431,23 +481,12 @@ class TextEncoderReleaser:
             started = time.monotonic()
             with torch.no_grad():
                 for key, (index, name) in self._from_source.items():
-                    owner, leaf, is_param = self._slots[key]
-                    current = (owner._parameters if is_param else owner._buffers)[leaf]
-                    restored = self._source_handles[index].get_tensor(name).to(current.device)
-                    if is_param:
-                        owner._parameters[leaf].data = restored
-                    else:
-                        owner._buffers[leaf] = restored
+                    device = self._tensor(key).device
+                    self._swap(key, self._source_handles[index].get_tensor(name).to(device))
                 for shard in self._shards:
                     with safe_open(str(shard), framework = "pt", device = "cpu") as handle:
                         for key in handle.keys():
-                            owner, leaf, is_param = self._slots[key]
-                            current = (owner._parameters if is_param else owner._buffers)[leaf]
-                            restored = handle.get_tensor(key).to(current.device)
-                            if is_param:
-                                owner._parameters[leaf].data = restored
-                            else:
-                                owner._buffers[leaf] = restored
+                            self._swap(key, handle.get_tensor(key).to(self._tensor(key).device))
             self._released = False
             self.reloads += 1
             self._note(
@@ -491,6 +530,25 @@ def _empty_device_cache() -> None:
             pass
 
 
+def _gguf_dense_cache_predicate(
+    pipe: Any, plan: Any
+) -> Optional[Callable[[int], tuple[bool, str]]]:
+    if release_override() is not None:
+        return None
+    if getattr(getattr(plan, "device_memory", None), "memory_kind", None) != "unified_memory":
+        return None
+    transformer = getattr(pipe, "transformer", None)
+    if transformer is None:
+        return None
+    from . import diffusion_gguf_dense_cache
+
+    if not diffusion_gguf_dense_cache.has_installed_cache(transformer):
+        return None
+    return lambda nbytes, model = transformer: diffusion_gguf_dense_cache.needs_extra_bytes(
+        model, nbytes
+    )
+
+
 def maybe_install(
     pipe: Any,
     plan: Any,
@@ -500,8 +558,12 @@ def maybe_install(
     """A releaser for ``pipe`` when ``plan`` calls for one (see ``release_wanted``), else None. Never raises."""
     try:
         wanted, reason = release_wanted(plan)
+        should_release: Optional[Callable[[int], tuple[bool, str]]] = None
         if not wanted:
-            return None
+            should_release = _gguf_dense_cache_predicate(pipe, plan)
+            if should_release is None:
+                return None
+            reason = "armed for unified-memory GGUF dense cache headroom"
         encoders = [
             (attr, getattr(pipe, attr))
             for attr in TEXT_ENCODER_ATTRS
@@ -509,13 +571,14 @@ def maybe_install(
         ]
         if not encoders:
             return None
-        releaser = TextEncoderReleaser(encoders, logger = logger)
+        releaser = TextEncoderReleaser(encoders, logger = logger, should_release = should_release)
         if not releaser._slots:
             releaser.close()
             return None
         if logger is not None:
             logger.info(
-                "diffusion.text_encoder_release: on for %s (%.2f GB): %s",
+                "diffusion.text_encoder_release: %s for %s (%.2f GB): %s",
+                "on" if wanted else "armed",
                 ", ".join(a for a, _ in encoders),
                 releaser.releasable_bytes / 1e9,
                 reason,
