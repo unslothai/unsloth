@@ -40,8 +40,14 @@ def test_pp2_moe_default_run_matches_one_gpu(family, case, tmp_path):
             if compiles:
                 assert res["compiled"] == "block", res["compiled"]
                 [blocks] = res["blocks"].values()
-                assert blocks["compiled"] == 2 and not blocks["fallback"], blocks
-                assert not blocks["recompile_limit"] + blocks["compile_error"], blocks
+                [alone] = one["blocks"].values()
+                if alone[
+                    "fallback"
+                ]:  # a layer that does not compile on one GPU either trains without it on both
+                    assert blocks["fallback"] == 2, (alone, blocks)
+                else:
+                    assert blocks["compiled"] == 2 and not blocks["fallback"], blocks
+                    assert not blocks["recompile_limit"] + blocks["compile_error"], blocks
             assert (res["packed"] > 0) == bool(four)
             assert res["loss"] == pytest.approx(one["loss"], abs = 5e-3)
         for step, want in one["grads"].items():
