@@ -94,6 +94,15 @@ test("a button that is all a heading or a table cell says keeps its words", () =
   );
 });
 
+test("a table cell of several buttons is a toolbar, and an icon button beside a heading's is not counted", () => {
+  const body = el(
+    "table",
+    el("tr", el("th", el("button", "File"), el("button", el("svg", "sort"))), el("th")),
+    el("tr", el("td", "a.txt"), el("td", el("button", "Copy"), el("button", "Delete"))),
+  );
+  assert.equal(htmlNodeToMarkdown(body), "| File |  |\n| --- | --- |\n| a.txt |  |");
+});
+
 test("a button that opens a section keeps its words, and other buttons are dropped", () => {
   const expander = (name: string, more: Record<string, string> = {}) => el("button", { "aria-expanded": "false", ...more }, name);
   const body = el(

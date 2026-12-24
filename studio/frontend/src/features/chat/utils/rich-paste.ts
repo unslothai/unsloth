@@ -48,11 +48,17 @@ function children(node: PasteNode, ctx: Ctx): string {
     .join("");
 }
 
-// A heading or cell with no words but its button's is named by it; next to other words a button is only a control.
+// A heading or cell with no words but its one button's is named by it; several, or one next to other words, are controls.
 function named(node: PasteNode, ctx: Ctx): string {
   if (ctx.buttons !== "disclosure") return children(node, ctx);
+  const all: Ctx = { ...ctx, buttons: "all" };
+  const says = (words: string) => /[\p{L}\p{N}]/u.test(words);
+  const buttons = (at: PasteNode): number =>
+    at.nodeName.toUpperCase() === "BUTTON"
+      ? Number(says(convert(at, all)))
+      : elements(at).reduce((count, child) => count + buttons(child), 0);
   const inner = children(node, { ...ctx, buttons: "none" });
-  return /[\p{L}\p{N}]/u.test(inner) ? inner : children(node, { ...ctx, buttons: "all" });
+  return says(inner) || buttons(node) > 1 ? inner : children(node, all);
 }
 
 const FENCED = new RegExp(`${FENCE_OPEN}[\\s\\S]*?${FENCE_CLOSE}`, "g");
