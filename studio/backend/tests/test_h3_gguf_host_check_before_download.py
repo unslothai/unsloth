@@ -22,6 +22,8 @@ from .test_video_routes import (  # noqa: F401 -- fixtures
 )
 from utils import host_memory
 
+from ._sparse_file import extend_sparse
+
 GIB = 1024**3
 REPO = "unsloth/MiniMax-H3-GGUF"
 Q3 = "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"
@@ -191,7 +193,7 @@ def test_the_hub_is_asked_once_and_never_for_cached_or_offline_files(host, monke
     def cached(repo, name):
         path = tmp_path / name.replace("/", "_")
         with open(path, "wb") as f:
-            f.truncate(FILES[name])  # sparse
+            extend_sparse(f, FILES[name])
         return str(path)
 
     monkeypatch.setattr(gpu_residency, "_cached_pick", cached)

@@ -28,6 +28,8 @@ from core.inference.sd_cpp_args import (
 )
 from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB
 
+from ._sparse_file import extend_sparse
+
 VAE_MIB = 320
 MEASURED = (
     "flux.2-klein",
@@ -147,7 +149,7 @@ def test_env_switches_still_win():
 def _files(tmp_path, vae_mib: int = VAE_MIB) -> SimpleNamespace:
     path = tmp_path / "vae.safetensors"
     with open(path, "wb") as f:
-        f.truncate(vae_mib << 20)
+        extend_sparse(f, vae_mib << 20)
     return SimpleNamespace(diffusion_model = None, vae = str(path))
 
 
@@ -238,7 +240,7 @@ class _HoldingServer:
 def _sized(tmp_path, name, mib):
     p = tmp_path / name
     with open(p, "wb") as f:
-        f.truncate(mib << 20)
+        extend_sparse(f, mib << 20)
     return str(p)
 
 
