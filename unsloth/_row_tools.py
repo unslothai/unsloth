@@ -65,8 +65,25 @@ def patch_trl_row_tools():
                 module.maybe_apply_chat_template = _maybe_apply_chat_template
 
 
+def _spoken(prompt):
+    # For a vision model TRL turns the text of a turn into content blocks and adds the images after the batch is read.
+    if not isinstance(prompt, list):
+        return prompt
+    turns = []
+    for turn in prompt:
+        content = turn.get("content")
+        if isinstance(content, list):
+            content = "".join(part.get("text") or "" for part in content if isinstance(part, dict))
+        turns.append((turn.get("role"), content or ""))
+    return turns
+
+
 def grpo_batch_tools(inputs):
-    rows = [(row["prompt"], row_tools(row.get("tools"))) for row in inputs if isinstance(row, dict)]
+    rows = [
+        (_spoken(row["prompt"]), row_tools(row.get("tools")))
+        for row in inputs
+        if isinstance(row, dict)
+    ]
     return rows if len(rows) == len(inputs) and any(tools for _, tools in rows) else None
 
 
@@ -77,7 +94,7 @@ def grpo_chat_template(trainer, prompts):
     if not batch or getattr(trainer, "tools", None):
         return render
     menus = []
-    for index, prompt in enumerate(prompts):
+    for index, prompt in enumerate(map(_spoken, prompts)):
         if index < len(batch) and batch[index][0] == prompt:
             menus.append(batch[index][1])
         else:

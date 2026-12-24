@@ -71,3 +71,31 @@ def test_row_tools_reads_lists_and_json_and_ignores_the_rest():
     for empty in (None, [], "", "[]", "not json", "{}", 3, ["x"]):
         assert row_tools(empty) is None
     assert grpo_batch_tools([{"prompt": "a", "tools": []}, {"prompt": "b"}]) is None
+
+
+@pytest.mark.parametrize("images", [None, ["image"]])
+def test_grpo_tools_reach_the_content_blocks_of_a_vision_prompt(images):
+    from types import SimpleNamespace
+
+    from unsloth._row_tools import grpo_batch_tools, grpo_chat_template
+
+    shown = []
+
+    def render(conversation, tools = None):
+        shown.append(tools)
+        return {"input_ids": [[0]] * len(conversation)}
+
+    rows = [
+        {"prompt": [{"role": "user", "content": "How warm is it?"}], "tools": tools}
+        for tools in (_tools("a"), _tools("b"), None)
+    ]
+    text = {"type": "text", "text": "How warm is it?"}
+    blocks = [{"type": "image", "image": image} for image in images or ()] + [text]
+    prompts = [[{"role": "user", "content": blocks}] for _ in rows]
+    trainer = SimpleNamespace(
+        processing_class = SimpleNamespace(apply_chat_template = render),
+        _unsloth_batch_tools = grpo_batch_tools(rows),
+    )
+    out = grpo_chat_template(trainer, prompts)(conversation = prompts, tools = None)
+    assert shown == [_tools("a"), _tools("b"), None]
+    assert out == {"input_ids": [[0]] * 3}
