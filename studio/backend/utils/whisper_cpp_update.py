@@ -561,7 +561,7 @@ def _heal(model: Optional[str]) -> None:
         phase = _first_install_plan({"phase": None}, force_refresh = False)["phase"]
         if phase is None:
             return
-        if model is None and _only_transformers_has_a_model():
+        if _transformers_download_active() or (model is None and _only_transformers_has_a_model()):
             # The next dictation names the model to fetch; do not make it wait out the retry time.
             _heal_not_before = 0.0
             return
@@ -577,6 +577,12 @@ def _heal(model: Optional[str]) -> None:
             _heal_not_before = 0.0
             return
         try:
+            # Again: a model fetched for Transformers since the first look would read as not downloaded.
+            if _transformers_download_active() or (
+                _only_transformers_has_a_model() if model is None else _lacks_model(model)
+            ):
+                _heal_not_before = 0.0
+                return
             result = run_first_install_phase(phase, lambda *args, **kwargs: None)
         finally:
             llama_cpp_update._operation_lock.release()
@@ -594,6 +600,16 @@ def _lacks_whisper_cpp_file(model_id: str) -> bool:
         stt_sidecar.is_model_downloaded(model_id)
         and stt_ggml_sidecar._cached_model_path(model_id) is None
     )
+
+
+def _lacks_model(model: str) -> bool:
+    from core.inference.stt_ggml_sidecar import resolve_ggml_model_id
+    return _lacks_whisper_cpp_file(resolve_ggml_model_id(model))
+
+
+def _transformers_download_active() -> bool:
+    from core.inference import stt_sidecar
+    return bool(stt_sidecar.download_status().get("downloading"))
 
 
 def _only_transformers_has_a_model() -> bool:

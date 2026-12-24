@@ -27,6 +27,7 @@ def host(monkeypatch, tmp_path):
         transformers_files: set[str] = set()
         ggml_files: set[str] = set()
         download_works = True
+        transformers_downloading = False
 
         def run(self, model = None) -> bool:
             started = wupd.heal_missing_install(model)
@@ -63,6 +64,9 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setattr(wupd, "_resolve_prebuilt_for_host", resolve)
     monkeypatch.setattr(wupd, "run_first_install_phase", install)
     monkeypatch.setattr(transformers, "is_model_downloaded", lambda m: m in h.transformers_files)
+    monkeypatch.setattr(
+        transformers, "download_status", lambda: {"downloading": h.transformers_downloading}
+    )
     monkeypatch.setattr(ggml, "_cached_model_path", lambda m: m if m in h.ggml_files else None)
     monkeypatch.setattr(ggml, "start_model_download", download)
     monkeypatch.setattr(ggml, "download_status", lambda: {"downloading": False})
@@ -99,6 +103,39 @@ def test_a_failed_model_download_keeps_transformers(host):
     host.transformers_files, host.download_works = {"small"}, False
     host.run("small")
     assert host.steps == ["resolve", "download small"]
+
+
+@pytest.mark.parametrize("model", [None, "small"])
+def test_a_running_transformers_download_is_not_stranded(host, model):
+    host.transformers_downloading = True
+    host.run(model)
+    assert host.steps == []
+    host.transformers_downloading, host.transformers_files = False, {"small"}
+    host.run()
+    assert host.steps == []
+    host.run("small")
+    assert host.steps == ["resolve", "download small", "install"]
+
+
+@pytest.mark.parametrize("model", [None, "small"])
+@pytest.mark.parametrize("finished", [True, False])
+def test_a_transformers_download_during_the_lookup_is_not_stranded(
+    host, monkeypatch, model, finished
+):
+    acquire = upd._operation_lock.acquire
+
+    class Lock:
+        def acquire(self, blocking = True):
+            host.transformers_downloading = not finished
+            host.transformers_files = {"small"} if finished else set()
+            return acquire(blocking = blocking)
+
+        locked, release = upd._operation_lock.locked, upd._operation_lock.release
+
+    monkeypatch.setattr(upd, "_operation_lock", Lock())
+    host.run(model)
+    assert host.steps == ["resolve"]
+    assert wupd._heal_not_before == 0.0
 
 
 def test_a_running_update_is_left_alone(host):
