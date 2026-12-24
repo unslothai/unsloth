@@ -6235,8 +6235,10 @@ _APPLE_AUTO_CTX = 65536
 _CPU_AUTO_RAM_SHARE = 0.5
 # Page cache RAM beside a CPU plan's peak: Qwen3.8-27B with less than its file left ran at 0.1 tokens/s, not 1.7.
 _CPU_FILE_CACHE_MARGIN_MIB = 512
-# Such a plan gives up serving slots before its context falls below this.
-_CPU_AUTO_MIN_CTX = 32768
+# Such a plan gives up serving slots only below this context: chats that share a slot read their prompts again.
+_CPU_AUTO_SLOT_CUT_CTX = 16384
+# A checkpoint count the user chose costs no context below this.
+_CPU_CHOSEN_CKPT_MIN_CTX = 32768
 
 
 def _blind_plan_ctx_cap_enabled() -> bool:
@@ -49794,7 +49796,7 @@ class LlamaCppBackend:
                         ):
                             _cpu_slots_before = _cpu_slots = n_parallel
                             for _s in _reasoning_floor_slot_steps(n_parallel):
-                                if _cpu_ctx >= min(effective_ctx, _CPU_AUTO_MIN_CTX):
+                                if _cpu_ctx >= min(effective_ctx, _CPU_AUTO_SLOT_CUT_CTX):
                                     break
                                 _set_floor_slots(_s)
                                 _cpu_ctx_cut = _cpu_ctx_with_checkpoints()
@@ -49812,7 +49814,9 @@ class LlamaCppBackend:
                                     _host_ram_slots_asked,
                                 )
                         # A chosen count may never fill: it costs no context below the floor.
-                        _cpu_ctx_floor = _FIT_MIN_CTX if _auto_ckpt_count() else _CPU_AUTO_MIN_CTX
+                        _cpu_ctx_floor = (
+                            _FIT_MIN_CTX if _auto_ckpt_count() else _CPU_CHOSEN_CKPT_MIN_CTX
+                        )
                         effective_ctx = max(_cpu_ctx, min(effective_ctx, _cpu_ctx_floor))
 
                     # Spilled experts take the larger micro-batch before micro-batch terms are priced; manual --fit off and GPU-only -ot stay put (unpriced OOM risk).

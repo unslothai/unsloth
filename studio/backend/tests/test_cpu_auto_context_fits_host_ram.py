@@ -756,14 +756,14 @@ def test_a_cpu_plan_counts_the_checkpoints_of_every_slot(
 @pytest.mark.parametrize(
     ("available_mib", "from_default", "slots", "ctx_kept"),
     [
-        (12 * 1024, True, "4", True),
-        (10_000, True, "2", True),
-        (9_800, True, "1", True),
+        (9_000, True, "4", True),
+        (8_000, True, "2", True),
+        (7_500, True, "1", True),
         (6_000, True, "1", False),
-        (10_000, False, "4", False),
+        (8_000, False, "4", False),
     ],
 )
-def test_a_cpu_plan_gives_up_slots_before_its_context_falls_below_32768(
+def test_a_cpu_plan_gives_up_slots_before_its_context_falls_below_16384(
     tmp_path,
     monkeypatch,
     cache_ram_build,
@@ -784,7 +784,7 @@ def test_a_cpu_plan_gives_up_slots_before_its_context_falls_below_32768(
         kv_unified = True,
     )
     assert _flag(backend._blind_test_last_cmd, "--parallel") == slots
-    assert (ctx >= 32768) is ctx_kept
+    assert (ctx >= 16384) is ctx_kept
     assert backend._slots_cut_for_host_ram is (slots != "4")
 
 
@@ -827,5 +827,5 @@ def test_slots_beside_another_models_prompt_cache(
         n_parallel_from_default = True,
         kv_unified = True,
     )
-    assert ctx < 32768
+    assert ctx < 16384
     assert _flag(backend._blind_test_last_cmd, "--parallel") == slots
