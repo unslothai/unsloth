@@ -396,6 +396,9 @@ def render_chat_pdf(
 
 
 def main() -> int:
+    output = sys.stdout.buffer
+    # PyMuPDF prints its warnings on stdout, in front of the PDF.
+    sys.stdout = sys.stderr
     request = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     try:
         pdf = render_chat_pdf(
@@ -404,8 +407,8 @@ def main() -> int:
     except ChatPdfTooLong as error:
         print(error, file = sys.stderr)
         return TOO_LONG_EXIT_CODE
-    sys.stdout.buffer.write(pdf)
-    sys.stdout.buffer.flush()
+    output.write(pdf)
+    output.flush()
     return 0
 
 
