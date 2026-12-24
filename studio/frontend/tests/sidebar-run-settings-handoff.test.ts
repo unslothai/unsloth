@@ -43,7 +43,7 @@ test("a loaded and a failed model keep the settings keys and load path the sideb
   );
   assert.match(
     page,
-    /const keyed = settingsKeyedPick\(id, meta\);[\s\S]*?onRun: handleLoadFailedModel,\s*initialConfig: failedLoadInitialConfig\(id, meta\.ggufVariant\),/,
+    /const keyed = settingsKeyedPick\(id, meta\);[\s\S]*?onRun: handleLoadFailedModel,[\s\S]*?initialConfig: editingRunSettings\s*\? failedLoadInitialConfig\(id, meta\.ggufVariant\)\s*: null,[\s\S]*?\}, \[failedModelLoad, handleLoadFailedModel, editingRunSettings\]\);/,
   );
 });
 

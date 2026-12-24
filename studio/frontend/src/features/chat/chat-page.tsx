@@ -5090,10 +5090,13 @@ export function ChatPage({
     return {
       target: modelConfigTarget(keyed.id, keyed.meta, displayName),
       onRun: handleLoadFailedModel,
-      initialConfig: failedLoadInitialConfig(id, meta.ggufVariant),
+      // Read again on each opening: the saved settings can be changed or cleared in between.
+      initialConfig: editingRunSettings
+        ? failedLoadInitialConfig(id, meta.ggufVariant)
+        : null,
       isDiffusion: meta.isDiffusion,
     };
-  }, [failedModelLoad, handleLoadFailedModel]);
+  }, [failedModelLoad, handleLoadFailedModel, editingRunSettings]);
   const runSettings =
     view.mode === "compare" || modelLoading
       ? null
