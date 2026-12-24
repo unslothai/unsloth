@@ -34,7 +34,7 @@ from trl import SFTConfig, SFTTrainer
 path, out, four, aux = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 targets = sys.argv[5].split(",")
 gpu = torch.cuda.is_available()  # test_pp_moe_defaults_nccl.py: what a user gets without choosing anything
-gc = {} if gpu else {"use_gradient_checkpointing": True}
+gc = {} if gpu else {"use_gradient_checkpointing": os.environ.get("TEST_NO_GC") != "1"}
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ["TEST_REPO"]))
 if four and not gpu:
     # A one-process CPU load applies these after the load, so the experts would stay 16-bit there.
@@ -54,15 +54,15 @@ if os.environ.get("TEST_BLOCK_COMPILE") == "1" and not gpu:
     from unsloth.models import _block_compile as bc
     real, available = torch.compile, torch.cuda.is_available
     built = []
-    def refuses(graph, inputs):  # the layer up to its experts compiles and runs, the rest does not
+    def refuses(graph, inputs):  # the layer up to its router compiles and runs, the rest does not
         built.append(1)
-        if len(built) % 2 == 0:
+        if len(built) % int(os.environ["TEST_COMPILE_FAILS"]) == 0:
             raise RuntimeError("no kernel for this layer")
         return graph
     def aot_eager(fn, **kwargs):
         kwargs.pop("options", None)
-        broken = os.environ.get("TEST_COMPILE_FAILS") == "1"
-        return real(fn, **{**kwargs, "backend": refuses if broken else "aot_eager"})
+        fails = bool(os.environ.get("TEST_COMPILE_FAILS"))
+        return real(fn, **{**kwargs, "backend": refuses if fails else "aot_eager"})
     torch.cuda.is_available, torch.compile = (lambda: True), aot_eager
     try:
         assert bc.patch_block_compile(model)
@@ -82,6 +82,7 @@ rows = [dict(prompt = words(i, 4 + i % 5) + " ", completion = words(i + 50, 5 + 
 args = SFTConfig(
     output_dir = out + "_run", per_device_train_batch_size = 4, gradient_accumulation_steps = 1, max_steps = 4,
     num_train_epochs = 1, learning_rate = 2e-3, lr_scheduler_type = "constant", warmup_steps = 0, logging_steps = 1,
+    gradient_checkpointing = bool(gc.get("use_gradient_checkpointing", True)),
     optim = "adamw_torch", adam_epsilon = 1e-5, weight_decay = 0.0, seed = 3407, max_length = 128, report_to = "none",
     save_strategy = "no", fp16 = False, bf16 = False,
     **({"router_aux_loss_coef": 0.5 if aux else 0.0} if "router_aux_loss_coef" in SFTConfig.__dataclass_fields__ else {}),
@@ -378,22 +379,26 @@ def _query(**kw):
     return caps, caps.Query(**{**base, **kw})
 
 
-def test_pp2_layers_that_do_not_compile_train_eagerly(tmp_path):
-    """The failed attempt has recorded its router logits by then: they must not count as another router's."""
+@pytest.mark.parametrize("stages, failing_graph", [(1, 3), (2, 2)])
+def test_layers_that_do_not_compile_train_eagerly(stages, failing_graph, tmp_path):
+    """The failed attempt has recorded its router logits by then: they must not count as another router's (one process
+    trains without checkpointing, so without the trial call that hides them)."""
     trl = pytest.importorskip("trl")
     if tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 13):
         pytest.skip("block compile over pipeline stages needs torch 2.13")
     aux = "router_aux_loss_coef" in getattr(trl.SFTConfig, "__dataclass_fields__", {})
     path = str(tmp_path / "model")
     _checkpoint("mixtral", path)
-    [one] = _train(str(tmp_path), "one", 1, path, CASES["lora_attention"], aux)
-    extra = {"TEST_BLOCK_COMPILE": "1", "TEST_COMPILE_FAILS": "1"}
-    two = _train(str(tmp_path), "two", 2, path, CASES["lora_attention"], aux, **extra)
-    for res in two:
+    case, extra = CASES["lora_attention"], {"TEST_NO_GC": "1"} if stages == 1 else {}
+    [want] = _train(str(tmp_path), "want", 1, path, case, aux, **extra)
+    extra.update(TEST_BLOCK_COMPILE = "1", TEST_COMPILE_FAILS = str(failing_graph))
+    got = _train(str(tmp_path), "got", stages, path, case, aux, **extra)
+    for res in got:
         [blocks] = res["blocks"].values()
         assert blocks["fallback"], blocks
-        assert res["loss"] == pytest.approx(one["loss"], abs = 1e-5)
-    _close({**two[0]["weights"], **two[1]["weights"]}, one["weights"], 2e-5)
+        assert res["memory"] == ("none" if stages == 1 else "gc"), res["memory"]
+        assert res["loss"] == pytest.approx(want["loss"], abs = 1e-5)
+    _close({n: w for res in got for n, w in res["weights"].items()}, want["weights"], 2e-5)
 
 
 @pytest.mark.parametrize("mode", ["lora", "qlora"])
