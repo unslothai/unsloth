@@ -442,6 +442,14 @@ interface SourceDocument {
 interface SourcedTurn {
   documents: SourceDocument[];
   earlier?: SourcedTurn;
+  known?: KnownSources;
+}
+
+/** Every source up to a turn. */
+interface KnownSources {
+  numbers: Map<string, number>;
+  urls: Map<number, string>;
+  highest: number;
 }
 
 function sourceDocuments(message: Dict): SourceDocument[] {
@@ -475,19 +483,22 @@ function ownUrls(documents: SourceDocument[]): Map<number, string> {
 }
 
 // Open WebUI's getCarriedSources: an answer can cite a source only an earlier turn holds.
-function carriedUrls(turn: SourcedTurn | undefined): Map<number, string> {
-  const turns: SourcedTurn[] = [];
-  for (let at = turn; at; at = at.earlier) turns.push(at);
-  const numbers = new Map<string, number>();
-  const urls = new Map<number, string>();
-  let highest = 0;
-  for (const { id, url, saved } of turns.reverse().flatMap((at) => at.documents)) {
-    const number = saved ?? numbers.get(id) ?? highest + 1;
-    highest = Math.max(highest, number);
-    numbers.set(id, number);
-    urls.set(number, url);
+function carriedUrls(turn: SourcedTurn | undefined): Map<number, string> | undefined {
+  if (!turn) return undefined;
+  const added: SourcedTurn[] = [];
+  let at: SourcedTurn | undefined = turn;
+  for (; at && !at.known; at = at.earlier) added.push(at);
+  const known = at?.known ?? { numbers: new Map(), urls: new Map(), highest: 0 };
+  // Moved, not copied, so a long chat is read once; another branch starts over.
+  if (at) at.known = undefined;
+  for (const { id, url, saved } of added.reverse().flatMap(({ documents }) => documents)) {
+    const number = saved ?? known.numbers.get(id) ?? known.highest + 1;
+    known.highest = Math.max(known.highest, number);
+    known.numbers.set(id, number);
+    known.urls.set(number, url);
   }
-  return urls;
+  turn.known = known;
+  return known.urls;
 }
 
 function linkSources(parts: unknown[], { documents, earlier }: SourcedTurn): void {
@@ -496,7 +507,7 @@ function linkSources(parts: unknown[], { documents, earlier }: SourcedTurn): voi
   if ((own.size === 0 && !earlier) || texts.length === 0) return;
   let carried: Map<number, string> | undefined;
   const urlOf = (number: number) =>
-    own.get(number) ?? (carried ??= carriedUrls(earlier)).get(number);
+    own.get(number) ?? (carried ??= carriedUrls(earlier))?.get(number);
   const written = new Set(
     JSON.stringify(texts).match(/https?:\/\/[^\s"'<>()[\]\\]+/g),
   );

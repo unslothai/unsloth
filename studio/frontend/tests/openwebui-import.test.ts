@@ -1311,6 +1311,7 @@ test("a later answer links the sources only an earlier turn holds", () => {
           sources: [file, { ...webSource("https://d.example/4"), citation_ids: [4] }],
         }),
         turn("a2b", "u2", "No [4]."),
+        turn("a2c", "u2", "No [2] or [4]."),
       ],
       "a3",
     ),
@@ -1327,6 +1328,7 @@ test("a later answer links the sources only an earlier turn holds", () => {
       "And today?",
       "Open [1][[2]](<https://b.example/2>)[[4]](<https://d.example/4>).",
       "No [4].",
+      "No [[2]](<https://b.example/2>) or [4].",
     ].sort(),
   );
 });
