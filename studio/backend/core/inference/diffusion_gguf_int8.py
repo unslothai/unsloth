@@ -64,7 +64,7 @@ def takes(fam: Any, target: Any, gguf_filename: Optional[str], base_repo: Option
         and getattr(target, "dtype", None) == torch.bfloat16
         and not getattr(fam, "single_file_is_pipeline", False)
         and family in FAMILIES
-        and named_variant_base(fam, base_repo, gguf_filename) not in NOT_COMPARED
+        and not any(named_variant_base(fam, n) in NOT_COMPARED for n in (base_repo, gguf_filename))
         # unrotated INT8 costs accuracy, so only the families with a rotated table
         and int8_convrot_enabled(family)
         and convrot_spec_for_scheme(TQ_INT8, family)[0]

@@ -67,6 +67,8 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
         ("flux.2-klein", None, "flux-2-klein-9b-Q4_K_M.gguf", False),
         ("flux.2-klein", "/models/FLUX.2-klein-base-4B", "m-Q4_K_M.gguf", False),
         ("flux.2-klein", "black-forest-labs/FLUX.2-klein-base-9B", "m-Q4_K_M.gguf", False),
+        # either name is enough, whatever the other one says
+        ("flux.2-klein", "x/FLUX.2-klein-base-4B-ft", "flux-2-klein-4b-Q4_K_M.gguf", False),
         ("qwen-image-2.1", "Qwen/Qwen-Image-2.1", "m-Q4_K_M.gguf", True),
         ("qwen-image-2.1", "Qwen/Qwen-Image-2.1-Turbo", "m-Q4_K_M.gguf", True),
     ],
