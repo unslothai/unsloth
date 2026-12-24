@@ -50,6 +50,7 @@ import {
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { rowReachPx } from "@/components/assistant-ui/distant-rows";
 import { LibraryAttachmentTargetContext } from "@/features/library";
+import { voiceRef } from "@/features/chat/voice/voice-models";
 import { createVoiceSlotOwner } from "@/features/chat/voice/voice-slot-owner";
 import { unloadVadModel } from "@/features/chat/voice/vad-client";
 import { usePlatformStore } from "@/config/env";
@@ -3470,16 +3471,22 @@ export function ChatPage({
   const voiceSlotLoading = useChatRuntimeStore((s) => s.voiceSlotLoading);
   const voiceSlotLoaded = useChatRuntimeStore((s) => s.voiceSlotLoaded);
   const selectedSttModelId = useChatRuntimeStore((s) => s.selectedSttModelId);
+  const selectedSttVariant = useChatRuntimeStore((s) => s.selectedSttVariant);
   const selectedVadModelId = useChatRuntimeStore((s) => s.selectedVadModelId);
   const setSelectedVadModelId = useChatRuntimeStore((s) => s.setSelectedVadModelId);
   const vadSlotLoaded = useChatRuntimeStore((s) => s.vadSlotLoaded);
   const setSelectedSttModelId = useChatRuntimeStore(
     (s) => s.setSelectedSttModelId,
   );
+  const selectedVoiceVariant = useChatRuntimeStore((s) => s.selectedVoiceVariant);
+  const pickedVoice = voiceRef(selectedVoiceModelId, selectedVoiceVariant);
   const [voiceSlot] = useState(() =>
     createVoiceSlotOwner({
       api: loadVoiceMode,
-      pickedVoice: () => useChatRuntimeStore.getState().selectedVoiceModelId,
+      pickedVoice: () => {
+        const s = useChatRuntimeStore.getState();
+        return voiceRef(s.selectedVoiceModelId, s.selectedVoiceVariant);
+      },
       pickVoice: (id) => useChatRuntimeStore.getState().setSelectedVoiceModelId(id),
       hasChatModel: () => Boolean(useChatRuntimeStore.getState().params.checkpoint),
       voiceOff: () => useChatRuntimeStore.getState().voiceMode !== "active",
@@ -3503,11 +3510,11 @@ export function ChatPage({
   const hasChatCheckpoint = useChatRuntimeStore((s) => Boolean(s.params.checkpoint));
   useEffect(() => {
     if (voiceMode !== "active" || !hasChatCheckpoint) return;
-    if (voiceSlot.loadedId !== selectedVoiceModelId) {
+    if (voiceSlot.loadedId !== pickedVoice) {
       useChatRuntimeStore.getState().setVoiceSlotLoaded(false);
     }
     void voiceSlot.ensureAfterPending();
-  }, [voiceMode, selectedVoiceModelId, hasChatCheckpoint, voiceSlot]);
+  }, [voiceMode, pickedVoice, hasChatCheckpoint, voiceSlot]);
 
   const prevVoiceModeRef = useRef(voiceMode);
   useEffect(() => {
@@ -5979,8 +5986,10 @@ export function ChatPage({
                   onVadModelChange={setSelectedVadModelId}
                   vadLoaded={vadSlotLoaded}
                   sttModelId={selectedSttModelId}
+                  sttVariant={selectedSttVariant}
                   onSttModelChange={setSelectedSttModelId}
                   ttsModelId={selectedVoiceModelId}
+                  ttsVariant={selectedVoiceVariant}
                   onTtsModelChange={setSelectedVoiceModelId}
                   ttsLoading={voiceSlotLoading}
                   ttsLoaded={voiceSlotLoaded}

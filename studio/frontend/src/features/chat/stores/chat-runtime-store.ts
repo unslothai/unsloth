@@ -256,6 +256,8 @@ export type SandboxLevel = "high" | "low";
 export const CHAT_WEB_FETCH_TOOLS_ENABLED_KEY =
   "unsloth_chat_web_fetch_tools_enabled";
 const CHAT_VOICE_MODEL_ID_KEY = "unsloth_chat_voice_model_id";
+const CHAT_VOICE_VARIANT_KEY = "unsloth_chat_voice_variant";
+const CHAT_STT_VARIANT_KEY = "unsloth_chat_stt_variant";
 const CHAT_VOICE_SAVED_ID_KEY = "unsloth_chat_voice_saved_id";
 const CHAT_VOICE_SPEAKER_KEY = "unsloth_chat_voice_speaker";
 const CHAT_STT_MODEL_ID_KEY = "unsloth_chat_stt_model_id";
@@ -3573,9 +3575,12 @@ type ChatRuntimeStore = {
   activeNativePathExpiresAtMs: number | null;
   voiceMode: VoiceMode;
   selectedVoiceModelId: string;
+  selectedVoiceVariant: string;
   selectedVoiceId: string;
   selectedVoiceSpeaker: string;
   selectedSttModelId: string;
+  selectedSttVariant: string;
+  /** "id" or "id:variant", as the detector routes take it. */
   selectedVadModelId: string;
   vadSlotLoaded: boolean;
   sttSlotLoaded: boolean;
@@ -3598,10 +3603,10 @@ type ChatRuntimeStore = {
   setLoadingModelPick: (pick: LoadingModelPick | null) => void;
   clearLoadingModelPick: (expected: LoadingModelPick) => void;
   setVoiceMode: (mode: VoiceMode) => void;
-  setSelectedVoiceModelId: (id: string) => void;
+  setSelectedVoiceModelId: (id: string, variant?: string) => void;
   setSelectedVoiceId: (id: string) => void;
   setSelectedVoiceSpeaker: (speaker: string) => void;
-  setSelectedSttModelId: (id: string) => void;
+  setSelectedSttModelId: (id: string, variant?: string) => void;
   setSelectedVadModelId: (id: string) => void;
   setVadSlotLoaded: (loaded: boolean) => void;
   setVoiceInputsLoading: (loading: boolean) => void;
@@ -5769,9 +5774,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   loadingModelPick: null,
   voiceMode: "off" as const,
   selectedVoiceModelId: migrateVoiceTtsModel(loadString(CHAT_VOICE_MODEL_ID_KEY, "")),
+  selectedVoiceVariant: loadString(CHAT_VOICE_VARIANT_KEY, ""),
   selectedVoiceId: loadString(CHAT_VOICE_SAVED_ID_KEY, ""),
   selectedVoiceSpeaker: loadString(CHAT_VOICE_SPEAKER_KEY, ""),
   selectedSttModelId: loadString(CHAT_STT_MODEL_ID_KEY, "") || VOICE_DEFAULT_STT_MODEL,
+  selectedSttVariant: loadString(CHAT_STT_VARIANT_KEY, ""),
   selectedVadModelId: loadString(CHAT_VAD_MODEL_ID_KEY, "") || VOICE_DEFAULT_VAD_MODEL,
   vadSlotLoaded: false,
   sttSlotLoaded: false,
@@ -5993,12 +6000,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setVoiceOrbCollapsed: (voiceOrbCollapsed) => set({ voiceOrbCollapsed }),
   setEnsureVoiceSlotLoaded: (ensureVoiceSlotLoaded) => set({ ensureVoiceSlotLoaded }),
   // A built-in speaker belongs to one model's list, so a new TTS model drops it.
-  setSelectedVoiceModelId: (selectedVoiceModelId) =>
+  setSelectedVoiceModelId: (selectedVoiceModelId, selectedVoiceVariant = "") =>
     set((s) => {
       saveString(CHAT_VOICE_MODEL_ID_KEY, selectedVoiceModelId);
-      if (selectedVoiceModelId === s.selectedVoiceModelId) return { selectedVoiceModelId };
+      saveString(CHAT_VOICE_VARIANT_KEY, selectedVoiceVariant);
+      if (selectedVoiceModelId === s.selectedVoiceModelId) return { selectedVoiceModelId, selectedVoiceVariant };
       saveString(CHAT_VOICE_SPEAKER_KEY, "");
-      return { selectedVoiceModelId, selectedVoiceSpeaker: "" };
+      return { selectedVoiceModelId, selectedVoiceVariant, selectedVoiceSpeaker: "" };
     }),
   setSelectedVoiceId: (selectedVoiceId) =>
     set(() => {
@@ -6010,10 +6018,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       saveString(CHAT_VOICE_SPEAKER_KEY, selectedVoiceSpeaker);
       return { selectedVoiceSpeaker };
     }),
-  setSelectedSttModelId: (selectedSttModelId) =>
+  setSelectedSttModelId: (selectedSttModelId, selectedSttVariant = "") =>
     set(() => {
       saveString(CHAT_STT_MODEL_ID_KEY, selectedSttModelId);
-      return { selectedSttModelId, sttSlotLoaded: false };
+      saveString(CHAT_STT_VARIANT_KEY, selectedSttVariant);
+      return { selectedSttModelId, selectedSttVariant, sttSlotLoaded: false };
     }),
   setSelectedVadModelId: (selectedVadModelId) =>
     set(() => {

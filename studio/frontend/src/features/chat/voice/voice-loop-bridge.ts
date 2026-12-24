@@ -161,6 +161,18 @@ export function noteTypedSend(): void {
   voiceTypedSend?.();
 }
 
+// Per chat, the text its run resumes: the reply repeats it before any new token.
+const continuedTexts = new Map<string, string>();
+export function noteContinuedText(threadId: string | null | undefined, text: string): void {
+  if (!threadId) return;
+  if (text) continuedTexts.set(threadId, text);
+  else continuedTexts.delete(threadId);
+}
+
+export function getContinuedText(threadId: string | null | undefined): string {
+  return (threadId && continuedTexts.get(threadId)) || "";
+}
+
 export function registerVoiceBargeIn(fn: (() => void) | null): void {
   voiceBargeIn = fn;
 }

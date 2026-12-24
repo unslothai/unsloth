@@ -11,9 +11,10 @@ const engine = readFileSync(
 );
 
 test("a run that ends with no answer text closes the playback stream it opened", () => {
-  const end = engine.slice(engine.indexOf("const streamBegun = streamBegunRef.current;"));
-  const start = end.indexOf("if (!text) {");
-  const branch = end.slice(start, end.indexOf("const endMsgs", start));
+  const close = engine.slice(engine.indexOf("const closeReply = () => {"));
   // Left open, the player polls forever: isSpeaking stays true and queued turns never send.
-  assert.match(branch, /if \(streamBegun\) endStreamRef\.current\(""\);\s*else resumeListen\(\);/);
+  assert.match(
+    close.slice(0, 1200),
+    /if \(streamBegun\) endStreamRef\.current\([^\n]*\);\s*else if \(text\) speakRef\.current\(text\);\s*else resumeListen\(\);/,
+  );
 });

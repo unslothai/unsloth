@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { splitVoiceRef } from "./voice-models.ts";
+
 type VoiceSlotApi = {
   loadVoice(id: string): Promise<void>;
   unloadVoice(id: string): Promise<void>;
@@ -67,7 +69,11 @@ export function createVoiceSlotOwner(deps: VoiceSlotOwnerDeps): VoiceSlotOwner {
       try {
         const { loadVoice, unloadVoice, voiceServing, servedVoice } =
           await deps.api();
-        if (await voiceServing(id)) {
+        const pick = splitVoiceRef(id);
+        // The status names no file, so only this owner's own load vouches for a picked one.
+        const otherFile =
+          loaded !== id && (pick.variant !== "" || (loaded !== null && splitVoiceRef(loaded).id === pick.id));
+        if (!otherFile && (await voiceServing(id))) {
           if (stale()) return false;
           if (owned && loaded && loaded !== id) {
             const previous = loaded;
@@ -84,7 +90,7 @@ export function createVoiceSlotOwner(deps: VoiceSlotOwnerDeps): VoiceSlotOwner {
         // A voice already serving becomes the pick instead of a second voice loading beside it.
         const served =
           loaded === null && deps.pickVoice ? await servedVoice?.() : null;
-        if (served) {
+        if (served && served !== pick.id) {
           if (stale()) return false;
           loaded = served;
           owned = false;

@@ -212,8 +212,9 @@ test("echo left in the preroll after the reply is not a turn on its own", () => 
 });
 
 test("the delayed stream close yields to a run that started inside the beat", () => {
-  assert.match(engine, /streamBegunRef\.current = true;\s*streamGenRef\.current\+\+;/);
-  assert.match(engine, /const gen = streamGenRef\.current;\s*setTimeout\(\(\) => \{[\s\S]{0,200}if \(gen !== streamGenRef\.current \|\| voiceModeRef\.current !== "active"\) return;/);
+  assert.match(engine, /runFlickerRef\.current = false;\s*cancelReplySettle\(\);\s*if \(voiceModeRef\.current === "active"\) \{/);
+  // Voice off, a thread switch and Stop drop it too.
+  assert.equal((engine.match(/\bdropSettlingReply\(\);/g) ?? []).length, 3);
 });
 
 test("a recording that crossed a voice off stays dropped after voice comes back", () => {
@@ -291,7 +292,7 @@ test("the mic re-arms for every reply stream, and a deleted saved voice falls ba
 
 test("a thread switch drops the old chat's pending transcript and its claim on the box", () => {
   // Part C: clearHeldTurn bumps heldEpoch (the reveal and judge check it); the box claim goes on switch/off only.
-  assert.match(loop, /export function clearHeldTurn\(\): void \{\s*heldEpoch \+= 1;/);
+  assert.match(loop, /export function clearHeldTurn\(\): void \{\s*dropCarried\(\);\s*heldEpoch \+= 1;/);
   assert.match(loop, /export function forgetVoiceBox\(\): void \{\s*voiceBoxText = "";/);
   for (const name of ["const turnOff = useCallback(", "const threadReset = useCallback("]) {
     const body = engine.slice(engine.indexOf(name));
@@ -301,9 +302,9 @@ test("a thread switch drops the old chat's pending transcript and its claim on t
 
 test("a phrase still in VAD/STT holds the coalesced reply; an unmounted engine's mic retries and held phrase go stale", () => {
   const engine = readSrc("features/chat/voice/voice-engine.tsx");
-  assert.match(loop, /teardown\(\);\s*utterancesPending \+= 1;\s*try \{\s*await finalizeHeard\(\);\s*\} finally \{\s*utterancesPending -= 1;/);
+  assert.match(loop, /handOver\(\);\s*utterancesPending \+= 1;\s*try \{\s*await finalizeHeard\(\);\s*\} finally \{\s*utterancesPending -= 1;/);
   assert.match(engine, /if \(\(rt\.voiceHearing \|\| rt\.voiceTranscribing \|\| voiceUtterancePending\(\)\) && Date\.now\(\)/);
-  assert.match(engine, /return \(\) => \{\s*rearmSeqRef\.current \+= 1;\s*(?:\/\/[^\n]*\n\s*)?clearHeldTurn\(\);\s*forgetVoiceBox\(\);\s*if \(voiceCoalesceTimerRef\.current\) clearTimeout/);
+  assert.match(engine, /return \(\) => \{\s*rearmSeqRef\.current \+= 1;\s*cancelReplySettle\(\);\s*(?:\/\/[^\n]*\n\s*)?clearHeldTurn\(\);\s*forgetVoiceBox\(\);\s*if \(voiceCoalesceTimerRef\.current\) clearTimeout/);
 });
 
 test("opening and dismissing voice setup keeps typed Send/Stop and the running reply", () => {
@@ -427,4 +428,22 @@ test("signing out ends voice; a held continuation keeps the coalesced reply wait
 test("leaving the Chat route turns voice mode off", () => {
   const engine = readSrc("features/chat/voice/voice-engine.tsx");
   assert.match(engine, /const chatActive = useChatActive\(\);\s*useEffect\(\(\) => \{\s*if \(!chatActive && voiceModeRef\.current !== "off"\) toggle\(\);/);
+});
+
+test("the voice buttons never submit the composer they sit in", () => {
+  const buttons = engine.slice(engine.indexOf("export const VoiceMuteButton")).split("<TooltipIconButton").slice(1);
+  assert.equal(buttons.length, 3);
+  for (const button of buttons) assert.match(button.slice(0, button.indexOf("onClick")), /type="button"/);
+});
+
+test("a first voice send stamps the chat it was sent from before it waits for attachments", () => {
+  const first = engine.slice(engine.indexOf("if (thread.getState().messages.length === 0) {"));
+  const claim = first.indexOf("claimThreadCreation([item.id, item.remoteId]");
+  assert.ok(claim >= 0 && claim < first.indexOf("composer.send()"));
+  assert.match(first, /projectId: projectScopeRef\.current,\s*incognito: chat\.incognito,/);
+});
+
+test("the detector picker passes on the file that was picked", () => {
+  assert.match(readSrc("components/assistant-ui/vad-model-selector.tsx"), /onValueChange\(id, meta\.ggufVariant\);/);
+  assert.match(readSrc("components/assistant-ui/voice-panel.tsx"), /onVadModelChange\(voiceRef\(id, variant\)\)/);
 });

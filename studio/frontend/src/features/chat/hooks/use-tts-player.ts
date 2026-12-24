@@ -51,6 +51,8 @@ interface Stream {
   reqId: number;
   sentences: string[];
   next: number;
+  /** Sentences queued before a continued reply's own. */
+  base: number;
   final: boolean;
 }
 
@@ -66,6 +68,8 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   isPlaying: boolean;
   speak(text: string): void;
   beginStream(): void;
+  /** Reopens the stream for the rest of a continued reply; one that already ended starts anew. */
+  continueStream(): void;
   feedText(text: string): void;
   endStream(finalText: string): void;
   sayAside(text: string, opts?: AsideOptions): void;
@@ -309,23 +313,23 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
             }
           }
         } else if (st.final) {
-          break;
+          // Checked until the speaker drained: a continued reply can still reopen the stream.
+          const ctx = getVoicePlayContext();
+          if (ledger.size > 0 && !(ctx && ctx.currentTime > playHeadRef.current + 0.5)) {
+            await sleep(50);
+            continue;
+          }
+          // onended fires before the speaker drains (Bluetooth holds ~100s of ms); re-arming the mic then moves the route.
+          const latencyMs =
+            ((ctx?.outputLatency ?? 0) + (ctx?.baseLatency ?? 0)) * 1000;
+          voiceTrace("tts.streamDone", { latencyMs: Math.round(latencyMs) });
+          await sleep(Math.max(250, latencyMs + 150));
+          if (!live()) return;
+          if (st.final && st.next >= st.sentences.length) break;
         } else {
           await sleep(40);
         }
       }
-      const ctx = getVoicePlayContext();
-      while (live() && ledger.size > 0) {
-        if (ctx && ctx.currentTime > playHeadRef.current + 0.5) break;
-        await sleep(50);
-      }
-      if (!live()) return;
-      // onended fires before the speaker drains (Bluetooth holds ~100s of ms); re-arming the mic then moves the route.
-      const latencyMs =
-        ((ctx?.outputLatency ?? 0) + (ctx?.baseLatency ?? 0)) * 1000;
-      voiceTrace("tts.streamDone", { latencyMs: Math.round(latencyMs) });
-      await sleep(Math.max(250, latencyMs + 150));
-      if (!live()) return;
       streamRef.current = null;
       setIsSpeaking(false);
       setIsPlaying(false);
@@ -338,17 +342,27 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     stop();
     const reqId = reqRef.current;
     abortRef.current = new AbortController();
-    streamRef.current = { reqId, sentences: [], next: 0, final: false };
+    streamRef.current = { reqId, sentences: [], next: 0, base: 0, final: false };
     setIsSpeaking(true);
     void run(reqId);
   }, [stop, run]);
+
+  const continueStream = useCallback(() => {
+    const st = streamRef.current;
+    if (!st || st.reqId !== reqRef.current) {
+      beginStream();
+      return;
+    }
+    st.base = st.sentences.length;
+    st.final = false;
+  }, [beginStream]);
 
   const feedText = useCallback((text: string) => {
     const st = streamRef.current;
     if (!st || st.reqId !== reqRef.current) return;
     const { complete } = splitStreaming(text);
-    while (st.sentences.length < complete.length) {
-      st.sentences.push(complete[st.sentences.length] ?? "");
+    for (let i = st.sentences.length - st.base; i < complete.length; i++) {
+      st.sentences.push(complete[i] ?? "");
     }
   }, []);
 
@@ -444,8 +458,8 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     const st = streamRef.current;
     if (!st || st.reqId !== reqRef.current) return;
     const all = splitIntoSentences(speakableReply(finalText));
-    while (st.sentences.length < all.length) {
-      st.sentences.push(all[st.sentences.length] ?? "");
+    for (let i = st.sentences.length - st.base; i < all.length; i++) {
+      st.sentences.push(all[i] ?? "");
     }
     st.final = true;
     voiceTrace("tts.streamEnd", { sentences: st.sentences.length, tail: finalText.slice(-60) });
@@ -504,6 +518,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     isPlaying,
     speak,
     beginStream,
+    continueStream,
     feedText,
     endStream,
     sayAside,

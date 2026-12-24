@@ -87,7 +87,6 @@ export const AutoReadAloud: FC = () => {
     if (state.messages.length === 0) return;
     const decision = decideAutoRead(state.messages);
     if (decision.kind === "wait") return;
-    // Voice mode speaks its own turns: leave the request pending so it reads once voice is off.
     if (voiceActive) return;
     if (!useUnseenScheduledRuns.getState().takeReadAloud(remoteId)) return;
     const { ttsEnabled, autoReadAloud } = useVoiceSettingsStore.getState();

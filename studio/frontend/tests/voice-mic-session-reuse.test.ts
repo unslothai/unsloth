@@ -10,6 +10,7 @@ import * as heldEdit from "../src/features/chat/voice/held-edit.ts";
 import * as layaOutcomes from "../src/features/chat/voice/laya-outcomes.ts";
 import * as micHealth from "../src/features/chat/voice/mic-health.ts";
 import * as turnComplete from "../src/features/chat/voice/turn-complete.ts";
+import * as voiceModels from "../src/features/chat/voice/voice-models.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Bridge = typeof import("../src/features/chat/voice/voice-loop-bridge.ts");
@@ -39,6 +40,10 @@ class FakeStream {
 const processors: { onaudioprocess: ((event: unknown) => void) | null }[] = [];
 
 class FakeAudioContext {
+  static opened = 0;
+  constructor() {
+    FakeAudioContext.opened += 1;
+  }
   sampleRate = 16000;
   destination = {};
   resume() {
@@ -65,9 +70,13 @@ function world(
     micDeviceId?: string;
     missing?: string;
     sttLoad?: () => Promise<void>;
+    sttMissing?: boolean;
     turnWarm?: () => Promise<void>;
+    transcribe?: () => Promise<string>;
   } = {},
 ) {
+  const sttPrompts: string[] = [];
+  class NotDownloaded extends Error {}
   const mic: { exact: string | null }[] = [];
   const streams: FakeStream[] = [];
   const loads = { stt: 0, vad: 0, turn: 0 };
@@ -169,18 +178,22 @@ function world(
         vadUnavailable: () => false,
       },
       "@/features/chat/voice/voice-loop-bridge": bridge,
-      "@/features/settings/stores/stt-download-prompt-store": { requestSttDownload: () => {} },
+      "@/features/chat/voice/voice-models": voiceModels,
+      "@/features/settings/stores/stt-download-prompt-store": {
+        requestSttDownload: (model: string) => sttPrompts.push(model),
+      },
       "@/features/settings/stores/voice-settings-store": {
         useVoiceSettingsStore: { getState: () => settings, subscribe: () => () => {} },
       },
       "@/lib/toast": { toast: { error: () => {} } },
-      "./stt-errors": { SttModelNotDownloadedError: class extends Error {} },
+      "./stt-errors": { SttModelNotDownloadedError: NotDownloaded },
       "./studio-model-dictation-adapter": {
         loadSttModel: () => {
           loads.stt += 1;
+          if (options.sttMissing) return Promise.reject(new NotDownloaded("missing"));
           return options.sttLoad?.() ?? Promise.resolve();
         },
-        transcribeAudioBlob: () => Promise.resolve(""),
+        transcribeAudioBlob: options.transcribe ?? (() => Promise.resolve("")),
       },
       "./studio-web-speech-dictation-adapter": {
         isMissingDeviceError: (error: { name?: string }) =>
@@ -188,7 +201,7 @@ function world(
       },
     },
   );
-  return { adapter, bridge, mic, streams, loads, settings, runtime, traces };
+  return { adapter, bridge, mic, streams, loads, settings, runtime, traces, sttPrompts };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -352,4 +365,87 @@ test("the shared track's mute and unmute are traced with whether a reply was pla
   w.bridge.registerVoicePlayback(null);
   session.cancel();
   w.bridge.setLoopMode("off");
+});
+
+test("a missing speech-to-text model is asked for when listening starts, once per session", async () => {
+  const w = world({ sttMissing: true });
+  const listenOnce = async () => {
+    const session = new w.adapter.StudioVoiceLoopAdapter().listen();
+    await settle();
+    await settle();
+    session.cancel();
+  };
+  w.bridge.setLoopMode("active");
+  for (let i = 0; i < 3; i++) await listenOnce();
+  assert.deepEqual(w.sttPrompts, ["whisper"]);
+  w.bridge.setLoopMode("off");
+  w.bridge.setLoopMode("active");
+  await listenOnce();
+  assert.deepEqual(w.sttPrompts, ["whisper", "whisper"]);
+});
+
+const hear = (level: number, n: number) => {
+  const data = new Float32Array(4096).fill(level);
+  for (let i = 0; i < n; i++) {
+    processors.at(-1)?.onaudioprocess?.({ inputBuffer: { getChannelData: () => data } });
+  }
+};
+
+test("words said while the last clip is transcribed open the next session", async () => {
+  const answers: ((text: string) => void)[] = [];
+  const w = world({ transcribe: () => new Promise((resolve) => answers.push(resolve)) });
+  w.bridge.setLoopMode("active");
+  const first = new w.adapter.StudioVoiceLoopAdapter().listen();
+  await settle();
+  await settle();
+  const opened = FakeAudioContext.opened;
+  hear(0.2, 3);
+  const stopped = first.stop();
+  await settle();
+  hear(0.2, 3);
+  answers[0]("The first half.");
+  await stopped;
+  await settle();
+
+  const second = new w.adapter.StudioVoiceLoopAdapter().listen();
+  let started = 0;
+  second.onSpeechStart(() => (started += 1));
+  await settle();
+  assert.equal(started, 1);
+  assert.equal(FakeAudioContext.opened, opened);
+  const said: string[] = [];
+  second.onSpeechEnd((result) => said.push(result.transcript));
+  const done = second.stop();
+  await settle();
+  answers[1]("The second half.");
+  await done;
+  assert.deepEqual(said, ["The second half."]);
+  w.bridge.setLoopMode("off");
+});
+
+test("words said before a thread switch, over the reply or on a muted mic never reach the next session", async () => {
+  for (const cut of ["switch", "reply", "muted"]) {
+    const w = world({ transcribe: () => Promise.resolve("The first half.") });
+    w.bridge.setLoopMode("active");
+    const first = new w.adapter.StudioVoiceLoopAdapter().listen();
+    await settle();
+    await settle();
+    hear(0.2, 3);
+    const stopped = first.stop();
+    if (cut === "reply") w.bridge.registerVoicePlayback(() => true);
+    if (cut === "muted") w.adapter.setMicMuted(true);
+    hear(0.2, 3);
+    w.adapter.setMicMuted(false);
+    w.bridge.registerVoicePlayback(() => false);
+    if (cut === "switch") w.adapter.clearHeldTurn();
+    await stopped;
+    await settle();
+    const second = new w.adapter.StudioVoiceLoopAdapter().listen();
+    let started = 0;
+    second.onSpeechStart(() => (started += 1));
+    await settle();
+    assert.equal(started, 0, cut);
+    second.cancel();
+    w.bridge.setLoopMode("off");
+  }
 });

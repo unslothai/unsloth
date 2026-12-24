@@ -13,6 +13,7 @@ import {
   useVoiceDecision,
   type VoiceLoadState,
 } from "@/features/chat/voice/voice-decide-model";
+import { splitVoiceRef, voiceRef } from "@/features/chat/voice/voice-models";
 import { voicePillIconClass } from "@/features/chat/voice/voice-pill-tone";
 import { DotTag } from "@/features/hub";
 // Deep import: through the eager model-picker index it would land in the startup bundle.
@@ -43,12 +44,14 @@ const PICKER_ROLES = new Set<Role>(["listen", "transcribe", "decide", "speak"]);
 
 export interface VoicePanelProps {
   vadModelId: string;
-  onVadModelChange: (id: string) => void;
+  onVadModelChange: (ref: string) => void;
   vadLoaded: boolean;
   sttModelId: string;
-  onSttModelChange: (id: string) => void;
+  sttVariant: string;
+  onSttModelChange: (id: string, variant?: string) => void;
   ttsModelId: string;
-  onTtsModelChange: (id: string) => void;
+  ttsVariant: string;
+  onTtsModelChange: (id: string, variant?: string) => void;
   ttsLoading: boolean;
   ttsLoaded: boolean;
   disabled?: boolean;
@@ -130,8 +133,10 @@ export const VoicePanel: FC<VoicePanelProps> = ({
   onVadModelChange,
   vadLoaded,
   sttModelId,
+  sttVariant,
   onSttModelChange,
   ttsModelId,
+  ttsVariant,
   onTtsModelChange,
   ttsLoading,
   ttsLoaded,
@@ -143,6 +148,7 @@ export const VoicePanel: FC<VoicePanelProps> = ({
   const rowRefs = useRef<Partial<Record<Role, HTMLButtonElement | null>>>({});
   const decision = useVoiceDecision(open);
   const preset = useVoicePreset(ttsModelId, ttsLoaded);
+  const pickedDetector = splitVoiceRef(vadModelId);
   const sttState = useSttState(sttModelId, open);
 
   const ttsState: VoiceLoadState = ttsLoading
@@ -168,7 +174,7 @@ export const VoicePanel: FC<VoicePanelProps> = ({
     }
   > = {
     listen: {
-      name: shortName(vadModelId),
+      name: shortName(pickedDetector.id),
       state: vadLoaded ? "loaded" : "not_loaded",
       enabled: true,
     },
@@ -237,8 +243,9 @@ export const VoicePanel: FC<VoicePanelProps> = ({
       case "listen":
         return (
           <VadModelSelector
-            value={vadModelId}
-            onValueChange={onVadModelChange}
+            value={pickedDetector.id}
+            ggufVariant={pickedDetector.variant}
+            onValueChange={(id, variant = "") => onVadModelChange(voiceRef(id, variant))}
             loaded={vadLoaded}
             onClose={back}
           />
@@ -247,6 +254,7 @@ export const VoicePanel: FC<VoicePanelProps> = ({
         return (
           <SttModelSelector
             value={sttModelId}
+            ggufVariant={sttVariant}
             onValueChange={onSttModelChange}
             ready={sttState === "loaded"}
             onClose={back}
@@ -256,6 +264,7 @@ export const VoicePanel: FC<VoicePanelProps> = ({
         return (
           <VoiceModelSelector
             value={ttsModelId}
+            ggufVariant={ttsVariant}
             onValueChange={onTtsModelChange}
             loaded={ttsLoaded}
             onClose={back}

@@ -67,6 +67,13 @@ def resolve_vad_model(
     try:
         require_runnable(found, "vad")
     except AudioCppModelError as exc:
+        # A cached row omits files not downloaded yet: report those as fetchable.
+        if not network and variant:
+            row = resolve(base, None, hf_token, network = False)
+            if row is not None and row.task == "vad" and row.unsupported is None:
+                raise VadModelNotDownloadedError(
+                    f"VAD model '{base}' ({variant}) is not downloaded yet."
+                ) from exc
         raise VadError(str(exc)) from exc
     return found
 
@@ -172,7 +179,13 @@ class AudioCppVadSidecar:
     def load(self, model: Optional[str]) -> str:
         entry = resolve_vad_model(model, network = False)
         with self._lock:
-            if self._model is not None and self._model.id == entry.id and self._server_alive():
+            resident = self._model
+            if (
+                resident is not None
+                and resident.id == entry.id
+                and resident.variant.key == entry.variant.key
+                and self._server_alive()
+            ):
                 return entry.id
             self._loading = entry.id
             try:

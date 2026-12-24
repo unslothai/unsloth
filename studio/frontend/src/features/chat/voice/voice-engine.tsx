@@ -26,8 +26,11 @@ import {
 } from "@/features/chat/adapters/studio-voice-loop-adapter";
 import { getActiveChatGenerationRuns } from "@/features/chat/api/chat-generation-api";
 import { splitStreaming, useTtsPlayer } from "@/features/chat/hooks/use-tts-player";
+import { useChatProjectScope } from "@/features/chat/chat-project-scope";
 import { useChatActive } from "@/features/chat/runtime-provider";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { stripAudioPlayerTags } from "@/features/chat/utils/audio-player-tag";
+import { claimThreadCreation } from "@/features/chat/utils/chat-thread-creation-claim";
 import { stopChatThread } from "@/features/chat/utils/stop-chat-thread";
 import {
   REPEAT_WINDOW_MS,
@@ -39,6 +42,7 @@ import {
 } from "@/features/chat/voice/laya-outcomes";
 import { ORB_IDLE_GRADIENT, orbConfig } from "@/features/chat/voice/orb-config";
 import { armDictationWhenFree } from "./arm-dictation";
+import { latestReplySettled, replyAfter } from "@/features/chat/voice/latest-reply";
 import { deriveOrbState } from "@/features/chat/voice/orb-state";
 import {
   ASIDE_MIN_GAP_MS,
@@ -64,6 +68,7 @@ import {
 import { clearVoiceDecisions } from "@/features/chat/voice/voice-decisions";
 import {
   describeToolCall,
+  getContinuedText,
   getVoiceMode,
   registerToolCallDescriber,
   registerVoiceBargeAbort,
@@ -137,6 +142,8 @@ const VOICE_RUN_SETTLE_MAX_MS = 6000;
 const VOICE_RUN_SETTLE_POLL_MS = 150;
 // Clip swaps at sentence boundaries stay under this, so only a real synth stall turns the orb lilac.
 const SYNTH_GAP_MS = 350;
+const REPLY_SETTLE_POLL_MS = 50;
+const REPLY_SETTLE_MAX_MS = 2000;
 
 export { VoiceOrb };
 export { VoicePanel } from "@/components/assistant-ui/voice-panel";
@@ -160,6 +167,9 @@ export const VoiceEngine: FC = () => {
   const orbDwellRef = useRef<OrbDwell | null>(null);
   const auiRef = useRef(aui);
   auiRef.current = aui;
+  const projectScope = useChatProjectScope();
+  const projectScopeRef = useRef(projectScope);
+  projectScopeRef.current = projectScope;
 
   // The store, not useAuiState: it survives the composer remount on first send.
   const isThreadRunning = useChatRuntimeStore((s) =>
@@ -254,6 +264,7 @@ export const VoiceEngine: FC = () => {
     isPlaying,
     speak,
     beginStream,
+    continueStream,
     feedText,
     endStream,
     sayAside,
@@ -280,6 +291,10 @@ export const VoiceEngine: FC = () => {
   }, []);
   const beginStreamRef = useRef(beginStream);
   beginStreamRef.current = beginStream;
+  const continueStreamRef = useRef(continueStream);
+  continueStreamRef.current = continueStream;
+  // Read out by an earlier stream: this one speaks only what the reply adds to it.
+  const spokenBeforeRef = useRef("");
   const feedTextRef = useRef(feedText);
   feedTextRef.current = feedText;
   const endStreamRef = useRef(endStream);
@@ -287,9 +302,19 @@ export const VoiceEngine: FC = () => {
   const speakRef = useRef(speak);
   speakRef.current = speak;
   const streamBegunRef = useRef(false);
-  const streamGenRef = useRef(0);
   const [streamSeq, setStreamSeq] = useState(0);
   const streamPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const replySettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelReplySettle = useCallback(() => {
+    if (replySettleTimerRef.current) clearTimeout(replySettleTimerRef.current);
+    replySettleTimerRef.current = null;
+  }, []);
+  // The turn was dropped while its reply was settling: the chat now shown is not the one to read.
+  const dropSettlingReply = useCallback(() => {
+    if (!replySettleTimerRef.current) return;
+    cancelReplySettle();
+    prevRunningAcrossMounts = false;
+  }, [cancelReplySettle]);
   const lastFallbackAtRef = useRef(0);
   // The filler model answered (say or quiet). A quiet vote is the answer, so the
   // quiet fallback only bridges a turn the model never answered at all.
@@ -384,10 +409,15 @@ export const VoiceEngine: FC = () => {
       for (const part of msg.content as Array<{ type: string; text?: string }>) {
         if (part.type === "text" && part.text) text += part.text;
       }
-      return text;
+      return stripAudioPlayerTags(text);
     }
     return "";
   }, []);
+  // Empty until this turn's reply is in, so the one before it is never spoken again.
+  const currentReplyText = useCallback(
+    (): string => (auiRef.current.thread().getState().messages.at(-1)?.role === "assistant" ? latestAssistantText() : ""),
+    [latestAssistantText],
+  );
 
   const commitUtterance = useCallback((said: string) => {
     const composer = auiRef.current.composer();
@@ -435,6 +465,16 @@ export const VoiceEngine: FC = () => {
       // send() takes the box, not `text`: parked turns were never in it (the re-arm
       // clears it), so an empty box here sent nothing at all.
       composer.setText(text);
+      // Stamp before send() awaits attachments; see utils/chat-thread-creation-claim.ts.
+      const item = auiRef.current.threadListItem().getState();
+      const chat = useChatRuntimeStore.getState();
+      claimThreadCreation([item.id, item.remoteId], {
+        projectId: projectScopeRef.current,
+        incognito: chat.incognito,
+        modelId: chat.params.checkpoint ?? "",
+        modelGgufVariant: chat.activeGgufVariant,
+        createdAt: Date.now(),
+      });
       composer.send();
       composer.setText("");
       setTimeout(() => deferredClear(1), DEFERRED_CLEAR_MS);
@@ -1006,18 +1046,27 @@ export const VoiceEngine: FC = () => {
       const msgs = auiRef.current.thread().getState().messages;
       const tail = msgs.length ? msgs[msgs.length - 1] : null;
       const spoken = spokenReplyRef.current;
-      if (spoken && tail?.role === "assistant" && tail.id === spoken.id && latestAssistantText() === spoken.text) {
+      const continued = stripAudioPlayerTags(getContinuedText(useChatRuntimeStore.getState().activeThreadId));
+      const continues = continued !== "" && spoken?.text.trimEnd() === continued.trimEnd();
+      if (spoken && !continues && tail?.role === "assistant" && tail.id === spoken.id && latestAssistantText() === spoken.text) {
         voiceTrace("engine.runFlicker", { id: tail.id });
         runFlickerRef.current = true;
         return;
       }
       runFlickerRef.current = false;
+      cancelReplySettle();
       if (voiceModeRef.current === "active") {
         const composer = auiRef.current.composer();
         if (composer.getState().dictation) composer.stopDictation();
-        beginStreamRef.current();
+        if (continued) {
+          // The run may start before the last one's tail was handed over.
+          endStreamRef.current(replyAfter(continued, spokenBeforeRef.current));
+          continueStreamRef.current();
+        } else {
+          beginStreamRef.current();
+        }
+        spokenBeforeRef.current = continued;
         streamBegunRef.current = true;
-        streamGenRef.current++;
         _voicedThreadId = useChatRuntimeStore.getState().activeThreadId;
         runStartedAtRef.current = Date.now();
         spokenThisTurnRef.current = false;
@@ -1041,7 +1090,7 @@ export const VoiceEngine: FC = () => {
         const FALLBACK_REPEAT_GAP_MS = 8000;
         streamPollRef.current = setInterval(() => {
           const f = fillerRef.current;
-          const text = latestAssistantText();
+          const text = replyAfter(currentReplyText(), spokenBeforeRef.current);
           if (!f || f.queued) feedTextRef.current(text);
           const now = Date.now();
           const toolKinds = latestAssistantToolKinds();
@@ -1101,12 +1150,12 @@ export const VoiceEngine: FC = () => {
       return;
     }
     if (!prevRunningAcrossMounts) return;
-    prevRunningAcrossMounts = false;
     if (_voicedThreadId && !useChatRuntimeStore.getState().runningByThreadId[_voicedThreadId]) {
       _voicedThreadId = null;
     }
     if (runFlickerRef.current) {
       runFlickerRef.current = false;
+      prevRunningAcrossMounts = false;
       const spoken = spokenReplyRef.current;
       const now = latestAssistantText();
       if (!spoken || now === spoken.text) return;
@@ -1135,40 +1184,41 @@ export const VoiceEngine: FC = () => {
       reportLayaOutcome(fillerAtEnd.logId, outcome);
     }
     clearFiller();
-    if (voiceModeRef.current !== "active") return;
-    // No isSpeaking guard: beginStream supersedes, and skipping would dead-end the loop.
-
-    const text = latestAssistantText();
-    if (!text) {
+    const noteSpoken = (): string => {
+      const text = currentReplyText();
+      const id = auiRef.current.thread().getState().messages.at(-1)?.id;
+      if (text) spokenReplyRef.current = id ? { id, text } : null;
+      return text;
+    };
+    if (voiceModeRef.current === "active") noteSpoken();
+    const deadline = Date.now() + REPLY_SETTLE_MAX_MS;
+    // A run starting meanwhile cancels this: it owns the stream.
+    const closeReply = () => {
+      replySettleTimerRef.current = null;
+      const settled = latestReplySettled(auiRef.current.thread().getState().messages);
+      if (voiceModeRef.current === "active" && !settled && Date.now() < deadline) {
+        replySettleTimerRef.current = setTimeout(closeReply, REPLY_SETTLE_POLL_MS);
+        return;
+      }
+      prevRunningAcrossMounts = false;
+      if (voiceModeRef.current !== "active") return;
+      // No isSpeaking guard: beginStream supersedes, and skipping would dead-end the loop.
+      const text = noteSpoken();
       // A run with no answer text still closes its stream, or listening never resumes.
-      if (streamBegun) endStreamRef.current("");
+      if (streamBegun) endStreamRef.current(replyAfter(text, spokenBeforeRef.current));
+      else if (text) speakRef.current(text);
       else resumeListen();
-      return;
-    }
-    const endMsgs = auiRef.current.thread().getState().messages;
-    const endTail = endMsgs.length ? endMsgs[endMsgs.length - 1] : null;
-    spokenReplyRef.current = endTail?.role === "assistant" ? { id: endTail.id, text } : null;
-    // Read again after a beat: the last token can land after isRunning flipped.
-    if (streamBegun) {
-      const gen = streamGenRef.current;
-      setTimeout(() => {
-        // A Regenerate or Continue inside the beat owns the stream now: closing it would speak this reply again.
-        if (gen !== streamGenRef.current || voiceModeRef.current !== "active") return;
-        const final = latestAssistantText();
-        const said = final.length >= text.length ? final : text;
-        if (spokenReplyRef.current) spokenReplyRef.current = { ...spokenReplyRef.current, text: said };
-        endStreamRef.current(said);
-      }, 150);
-    } else {
-      speakRef.current(text);
-    }
+    };
+    closeReply();
   }, [
     isThreadRunning,
     resumeListen,
     latestAssistantText,
+    currentReplyText,
     latestAssistantIsReasoning,
     latestAssistantToolKinds,
     clearFiller,
+    cancelReplySettle,
   ]);
 
   useEffect(() => {
@@ -1194,6 +1244,7 @@ export const VoiceEngine: FC = () => {
       clearTimeout(voiceCoalesceTimerRef.current);
       voiceCoalesceTimerRef.current = null;
     }
+    dropSettlingReply();
     clearHeldTurn();
     forgetVoiceBox();
     clearPendingVoiceNotes();
@@ -1221,7 +1272,7 @@ export const VoiceEngine: FC = () => {
     }
     const composer = auiRef.current.composer();
     if (composer.getState().dictation) composer.stopDictation();
-  }, [stop, clearFiller, holdPlayback]);
+  }, [stop, clearFiller, holdPlayback, dropSettlingReply]);
 
   const toggle = useCallback(() => {
     if (voiceModeRef.current !== "off") {
@@ -1263,6 +1314,7 @@ export const VoiceEngine: FC = () => {
       streamPollRef.current = null;
     }
     streamBegunRef.current = false;
+    dropSettlingReply();
     clearHeldTurn();
     forgetVoiceBox();
     clearPendingVoiceNotes();
@@ -1275,7 +1327,7 @@ export const VoiceEngine: FC = () => {
     const composer = auiRef.current.composer();
     if (composer.getState().dictation) composer.stopDictation();
     if (voiceModeRef.current === "active") resumeListen();
-  }, [stop, resumeListen, clearFiller, settleInterject]);
+  }, [stop, resumeListen, clearFiller, settleInterject, dropSettlingReply]);
 
   useEffect(() => {
     registerVoiceThreadReset(threadReset);
@@ -1300,13 +1352,14 @@ export const VoiceEngine: FC = () => {
   useEffect(() => {
     return () => {
       rearmSeqRef.current += 1;
+      cancelReplySettle();
       // A project landing swaps the composer without a thread switch: a held phrase must not submit there.
       clearHeldTurn();
       forgetVoiceBox();
       if (voiceCoalesceTimerRef.current) clearTimeout(voiceCoalesceTimerRef.current);
       if (streamPollRef.current) clearInterval(streamPollRef.current);
     };
-  }, []);
+  }, [cancelReplySettle]);
 
   useEffect(() => {
     registerVoiceTypedSend(() => {
@@ -1337,6 +1390,7 @@ export const VoiceEngine: FC = () => {
         clearTimeout(voiceCoalesceTimerRef.current);
         voiceCoalesceTimerRef.current = null;
       }
+      dropSettlingReply();
       clearHeldTurn();
       clearPendingVoiceNotes();
       earlyInterjectRef.current?.reset();
@@ -1358,7 +1412,7 @@ export const VoiceEngine: FC = () => {
       resumeListen();
     });
     return () => registerVoiceStopSpeaking(null);
-  }, [stop, resumeListen, clearFiller, holdPlayback]);
+  }, [stop, resumeListen, clearFiller, holdPlayback, dropSettlingReply]);
 
   useEffect(() => {
     registerVoicePauseToggle(() => {
@@ -1471,6 +1525,7 @@ export const VoiceMuteButton: FC = () => {
       tooltip={label}
       aria-label={label}
       aria-pressed={muted}
+      type="button"
       variant="ghost"
       className={cn("size-8 rounded-full", muted ? "text-destructive" : "text-foreground")}
       onClick={() => setVoiceMuted(!muted)}
@@ -1552,6 +1607,7 @@ export const VoiceControlButton: FC = () => {
       <TooltipIconButton
         tooltip={t("voiceControls.backToChat")}
         aria-label={t("voiceControls.backToChat")}
+        type="button"
         variant="ghost"
         className="size-8 rounded-full text-foreground"
         onClick={() => setVoiceOrbCollapsed(true)}
@@ -1570,6 +1626,7 @@ export const VoiceControlButton: FC = () => {
     <TooltipIconButton
       tooltip={isTauri ? t("voiceControls.holdToFloat", { action: tooltip }) : tooltip}
       aria-label={tooltip}
+      type="button"
       variant="ghost"
       className="size-8 rounded-full"
       {...hold.handlers}

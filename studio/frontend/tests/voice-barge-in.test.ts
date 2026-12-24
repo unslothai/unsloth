@@ -11,6 +11,7 @@ import * as heldEdit from "../src/features/chat/voice/held-edit.ts";
 import * as layaOutcomes from "../src/features/chat/voice/laya-outcomes.ts";
 import * as micHealth from "../src/features/chat/voice/mic-health.ts";
 import * as turnComplete from "../src/features/chat/voice/turn-complete.ts";
+import * as voiceModels from "../src/features/chat/voice/voice-models.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Bridge = typeof import("../src/features/chat/voice/voice-loop-bridge.ts");
@@ -109,6 +110,7 @@ function world() {
         vadUnavailable: () => false,
       },
       "@/features/chat/voice/voice-loop-bridge": bridge,
+      "@/features/chat/voice/voice-models": voiceModels,
       "@/features/settings/stores/stt-download-prompt-store": { requestSttDownload: () => {} },
       "@/features/settings/stores/voice-settings-store": {
         useVoiceSettingsStore: {
