@@ -8800,6 +8800,9 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         # Before anything is sharded: a prebuilt Muon (or args.optim naming one) would orthogonalize shards.
         from ..parallel_capabilities import _optimizer_name, refuse_shard_unaware_optimizer
 
+        if tp_env_set:
+            from .tp_native import tp_refuse_swapped_layers
+            tp_refuse_swapped_layers(model)
         optimizer = _prebuilt_optimizer(trainer, init, args, kwargs)
         if optimizer is None:
             optimizer = _optimizer_name(

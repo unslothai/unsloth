@@ -1799,7 +1799,7 @@ CELLS = (
             None,
             None,
             None,
-            note = "models/tp_native.py has no block swap check and no run shards swapped layers yet"
+            note = "models/tp_native.py refuses swapped layers (tp_refuse_offload_layers)"
             + _NO_BLOCK_SWAP,
         ),
         Cell(
