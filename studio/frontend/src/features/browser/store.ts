@@ -834,7 +834,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const existing = openKey ? chatTabs(get()).find((tab) => tab.openKey === openKey) : undefined;
       if (openKey && existing) {
         focusExisting(openKey);
-        if (page) get().setFileView(existing.id, { pageTarget: { page, quote } });
+        if (page) get().setFileView(existing.id, { pageTarget: quote ? { page, quote } : { page } });
         // refresh changed files in order per tab so the last reopen wins; one that failed doesn't skip the next.
         const previous = (refreshes.get(existing.id) ?? Promise.resolve()).catch(() => undefined);
         queuedFiles.add(fileId);
@@ -879,7 +879,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       }
       const tab = createTab(entry, openKey);
       openTab(tab);
-      if (page) get().setFileView(tab.id, { pageTarget: { page, quote } });
+      if (page) get().setFileView(tab.id, { pageTarget: quote ? { page, quote } : { page } });
     },
     editFile: (tabId, blob) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
