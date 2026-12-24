@@ -213,3 +213,68 @@ test("a temporary chat is created with its settings, and stays temporary to retr
     [...OWN, 55],
   );
 });
+
+const switchFrom = provider.indexOf("function ThreadNewChatSwitch({");
+const switchSource = stripTypeScriptTypes(provider.slice(switchFrom, provider.indexOf("\n}\n", switchFrom) + 2));
+
+function newChatSwitch(store: unknown, activeNonce: string | null) {
+  const threads = { isLoading: false, mainThreadId: "local" };
+  const scope = {
+    useAui: () => ({
+      composer: () => ({ clearAttachments: async () => undefined }),
+      threads: () => ({ switchToNewThread: async () => undefined }),
+    }),
+    useAuiState: (select: (state: object) => unknown) => select({ threads }),
+    useChatRuntimeStore: store,
+    useEffect: (effect: () => void) => effect(),
+    requestTemporaryPromptQueueStop: () => {},
+    isChatThreadDeleted: () => false,
+    takeCarriedDraft: () => false,
+    openTemporaryCharacterChat: async () => {},
+    refreshContextUsage: async () => {},
+  };
+  const Switch = new Function(...Object.keys(scope), `${switchSource}\nreturn ThreadNewChatSwitch;`)(
+    ...Object.values(scope),
+  ) as (props: object) => null;
+  const newThreadSwitchStateRef = {
+    current: {
+      activeNonce, hasSwitched: true, attempt: 1, draftAttempt: 1,
+      pendingSavedThreadIds: [], nonceThread: null, landedAttempt: 1,
+    },
+  };
+  return (nonce: string) => Switch({ nonce, paused: false, newThreadSwitchStateRef });
+}
+
+for (const from of ["n1", null]) {
+  test(`New Chat from an edited temporary draft at ${from ? "/chat?new=" : "/chat"} starts the next one on the defaults`, async () => {
+    const chat = await open(`temporary-new-chat-${from}`);
+    const store = Object.assign(() => undefined, { getState: chat.state });
+    const show = newChatSwitch(store, from);
+    chat.edit();
+    if (from) {
+      show(from);
+      chat.state().setActiveThreadId(null);
+      chat.state().setIncognito(true);
+      show(from);
+      await settle();
+      assert.deepEqual(chat.shown(), OWN, "a re-render or a visit to another page is not a new draft");
+    }
+    chat.state().setActiveThreadId(null);
+    chat.state().setIncognito(true);
+    show("n2");
+    assert.deepEqual(chat.shown(), DEFAULTS);
+    chat.send("t9");
+    await settle();
+    assert.deepEqual(chat.shown(), DEFAULTS);
+    assert.ok(!sent().includes(PRIVATE));
+  });
+}
+
+test("New Chat from a normal unsent chat keeps what was set, since that is now the default", async () => {
+  const chat = await open("normal-new-chat");
+  chat.newChat();
+  const show = newChatSwitch(Object.assign(() => undefined, { getState: chat.state }), "n1");
+  chat.edit();
+  show("n2");
+  assert.deepEqual(chat.shown(), OWN);
+});

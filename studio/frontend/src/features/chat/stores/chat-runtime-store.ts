@@ -5599,6 +5599,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   resetDraftChatSettings: () => {
     // Flush first: the pending write reads the live value this clears.
     flushThreadScopedSettingsWrite();
+    if (ownsUnsentTemporaryChat()) {
+      forgetUnsentTemporaryChat();
+      get().applyThreadScopedSettings(null, null);
+    }
     set(clearDraftChatSettings);
   },
   mcpEnabledForChat: loadBool(CHAT_MCP_ENABLED_KEY, false),
