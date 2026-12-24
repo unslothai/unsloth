@@ -2082,7 +2082,7 @@ type PdfTextItem = { str: string; x: number; y: number; width: number; height: n
 // The letters and vowel marks of right-to-left scripts.
 const RTL_TEXT = /(?=[\p{L}\p{M}])[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/gu;
 const LETTER = /\p{L}/gu;
-const NUMBER = /[-+#$€£₪]?\p{N}+(?:[-+.,:/°′\u00a0\u066b\u066c]+\p{N}+)*[%٪‰°′″]*/u;
+const NUMBER = /[-+\u2212±#$€£₪]?\p{N}+(?:[-+\u2212±.,:/°′\u00a0\u066b\u066c]+\p{N}+)*[%٪‰°′″]*/u;
 const NUMBER_OR_CHAR = new RegExp(`${NUMBER.source}|[^]`, "gu");
 const BRACKETS = "()[]{}<>«»‹›";
 
@@ -2166,9 +2166,22 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
     }
   }
   runs.push(gap);
+  const edges = runs.flatMap((run) => (run[0]?.str.trim() ? [[run[0].x, run.at(-1)!.x + run.at(-1)!.width] as const] : []));
+  const left = Math.min(...edges.map(([start]) => start));
+  const right = Math.max(...edges.map(([, end]) => end));
+  // A left-to-right line on a right-to-left page has mostly left-to-right letters and starts where others start.
+  const isLtrLine = (run: PdfPiece[]) => {
+    const line = run.map(({ str }) => str).join("");
+    if ((line.match(RTL_TEXT)?.length ?? 0) * 2 >= (line.match(LETTER)?.length ?? 0)) return false;
+    const start = run[0]!.x;
+    const end = run.at(-1)!.x + run.at(-1)!.width;
+    const starts = edges.filter(([x]) => Math.abs(x - start) < 1).length;
+    const ends = edges.filter(([, x]) => Math.abs(x - end) < 1).length;
+    return starts === ends ? start - left + run[0]!.height < right - end : starts > ends;
+  };
   const read = (turn: boolean) =>
     runs.flatMap((run) => {
-      const whole = rtlPage || run.every((piece) => piece.kind !== "ltr");
+      const whole = run.every((piece) => piece.kind !== "ltr") || (rtlPage && !isLtrLine(run));
       const pieces: PdfPiece[] = [];
       for (let start = 0, end = 0; start < run.length; start = end) {
         end = whole ? run.length : start + 1;

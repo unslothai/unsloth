@@ -456,6 +456,29 @@ test("right-to-left words in a left-to-right line are put in order where they st
   assert.equal(await readLine(line), "See אב 12 הו here (or there)");
 });
 
+test("a number keeps its minus or plus-minus sign in a right-to-left line", async () => {
+  const signs = HELVETICA[1]!.replace(" >>", " /Encoding << /Type /Encoding /Differences [43 /plusminus 45 /minus] >> >>");
+  const line: Word[] = [[40, "FE"], [58, "5-3", "F2"], [80, "DC"], [98, "+3", "F2"], [116, "BA"], [134, "-12", "F2"], [158, "BA"]];
+  assert.equal(await readLine(line, signs), "אב \u221212 אב ±3 גד 5\u22123 הו");
+});
+
+test("on a right-to-left page a mostly English line is read from the side it is aligned to", async () => {
+  // Hebrew lines end at x=400, English ones start at x=40.
+  const hebrew = (y: number, length: number): Placed => [400 - length * 6, y, "ABCDEF".repeat(10).slice(0, length)];
+  const placed: Placed[] = [
+    hebrew(380, 60),
+    hebrew(360, 50),
+    [40, 340, "See", "F2"],
+    [66, 340, "BA"],
+    [84, 340, "here", "F2"],
+    [310, 320, "Visual Studio", "F2"],
+    [376, 320, "DCBA"],
+    hebrew(300, 55),
+  ];
+  const lines = (await read(pdf(placed, "", { font: [HEBREW, HELVETICA[0]!] }))).split("\n");
+  assert.deepEqual(lines.slice(2, 4), ["See אב here", "אבגד Visual Studio"]);
+});
+
 test("a ruled table in a file with a NUL character outside it reads as the plain line join", async () => {
   // The row marker is a NUL, so one of the file's own would misplace the rows.
   const placed: Placed[] = [[90, 330, "QuarterlyG sales"], ...grid(RULES, FIRST)];
