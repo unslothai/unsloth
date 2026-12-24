@@ -314,7 +314,7 @@ def seed(
     image_load: bool = True,
     video_load: bool = False,
 ) -> int:
-    """Seed card ``index``'s race cache from an exactly matching shipped table, once per process and cache key;
+    """Seed card ``index``'s race cache from a matching shipped table (``find``), once per process and cache key;
     returns how many weight shapes it seeded. ``image_load``: a load that arms the whole-step check after its first
     image; ``video_load``: a video backend load (``in_video_load``), which races at load and runs no such check (any
     other load only applies the kill switch). Never raises."""
@@ -533,7 +533,7 @@ def confirm(
         shapes = {repr(key): (key, pair) for key, pair in shapes.items() if repr(key) in left}
         if not shapes:
             return 0
-        dropped: dict = {}
+        results: dict = {}
         count, failed = 0, None
         for skey, (key, dtypes) in shapes.items():
             seeded = {m: v for m, v in prov["race"][skey].items() if m in left[skey]}
@@ -542,11 +542,19 @@ def confirm(
             try:
                 lost, timed = _slower(index, key, dtypes, points)
             except Exception as exc:  # noqa: BLE001 - this shape races, as without a table
-                lost, timed, failed = set(points), set(points), exc
+                # the text alone: a kept traceback holds the operands on the card
+                lost, timed, failed = set(points), set(points), str(exc) or type(exc).__name__
             count += len(timed)
-            if lost:
-                dropped[skey] = lost
-            left[skey] = [m for m in points if m not in timed]
+            results[skey] = (lost, {m for m in left[skey] if m in points and m not in timed})
+        # read again: whatever else was stored while the kernels were timed stays
+        table = g8._cut_cache_read()
+        prov = table.get(provenance_key(ckey))
+        left = prov.get("unchecked") if isinstance(prov, dict) else None
+        if not isinstance(left, dict):
+            return 0
+        dropped = {skey: lost for skey, (lost, _wait) in results.items() if lost}
+        for skey, (_lost, wait) in results.items():
+            left[skey] = [m for m in left.get(skey) or () if m in wait]
             if not left[skey]:
                 left.pop(skey)
         if not left:

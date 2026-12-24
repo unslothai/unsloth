@@ -277,6 +277,46 @@ def test_a_check_that_fails_races_as_without_a_table(monkeypatch, card, timed):
     assert {(64, 4224, False), (64, 16384, False)} <= set(raced)
 
 
+def test_what_is_stored_while_the_check_runs_stays(monkeypatch, card, timed):
+    _ship(card, _doc(OTHER_BUILD))
+    table: dict = {}
+    raced = _load(monkeypatch, table)
+
+    def keeps(m, tile, today):
+        # as another load does: read, change, write
+        now = g8._cut_cache_read()
+        now[CKEY + "|step=x"] = {"sigs": {"s": {"keep": False}}}
+        now[CKEY][SKEY]["4224"] = 1
+        g8._cut_cache_write(now)
+        return m != 4224
+
+    monkeypatch.setattr(pre, "_keeps", keeps)
+    _video_load(0, [_rec()])
+    assert table[CKEY + "|step=x"] == {"sigs": {"s": {"keep": False}}}
+    assert table[CKEY][SKEY]["4224"] == 1 and raced == []
+
+
+def test_a_failed_check_lets_go_of_its_operands(monkeypatch, card, timed):
+    import weakref
+
+    _ship(card, _doc(OTHER_BUILD, race = {SKEY: dict(SEED_HIT), SKEY2: dict(SEED_HIT)}))
+    _load(monkeypatch, {})
+    held, alive = [], []
+
+    class Operand:
+        pass
+
+    def slower(index, key, dtypes, points):
+        alive.append([r() is not None for r in held])
+        operand = Operand()
+        held.append(weakref.ref(operand))
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(pre, "_slower", slower)
+    _video_load(0, [_rec(), _rec(n = 96)])
+    assert alive == [[], [False]]
+
+
 def test_a_point_without_room_waits_for_the_next_load(monkeypatch, card, timed):
     _ship(card, _doc(OTHER_BUILD))
     table: dict = {}
