@@ -52,9 +52,16 @@ export function clipboardAdvertisesFiles(clipboardData: DataTransfer): boolean {
   );
 }
 
-export function clipboardHasPlainText(clipboardData: DataTransfer): boolean {
+export function clipboardHasTextOrUri(clipboardData: DataTransfer): boolean {
   try {
-    return clipboardData.getData("text/plain").length > 0;
+    if (clipboardData.getData("text/plain").length > 0) {
+      return true;
+    }
+    // WebKitGTK can advertise a URI list but hide its file: URLs from the page.
+    return clipboardTypes(clipboardData).some(
+      (type) =>
+        type.includes("uri-list") && clipboardData.getData(type).length > 0,
+    );
   } catch {
     return true;
   }

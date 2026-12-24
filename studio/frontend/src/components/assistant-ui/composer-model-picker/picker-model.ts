@@ -560,12 +560,16 @@ export function pickerDropOffset(
   return Math.max(PICKER_EDGE - triggerBottom, Math.min(PICKER_GAP, fits));
 }
 
-/** Mirrors --composer-picker-w in index.css. */
+/** Mirrors --composer-picker-w in index.css, or the Settings width override. */
 export function pickerWidth(
   viewportWidth: number,
   scale: number,
   zoomOut = 1,
+  fixed: number | null = null,
 ): number {
+  if (fixed !== null) {
+    return Math.min(fixed * zoomOut, viewportWidth - 32);
+  }
   return Math.min(
     520 * scale * zoomOut,
     Math.max(360 * scale, viewportWidth * 0.3),
@@ -695,10 +699,16 @@ export function canUpdateGgufVariant(
   variant: { update_available?: boolean } | undefined,
   isGguf = true,
 ): boolean {
-  if (!isGguf || variant?.update_available !== true) {
+  if (variant?.update_available !== true) {
     return false;
   }
-  return row.kind === "gguf" || (row.kind === "hub" && row.format === "gguf");
+  if ((row.kind === "cached" || row.kind === "hub") && row.format === "mlx") {
+    return true;
+  }
+  return (
+    isGguf &&
+    (row.kind === "gguf" || (row.kind === "hub" && row.format === "gguf"))
+  );
 }
 
 export function quantUpdateCachePath(
@@ -708,4 +718,13 @@ export function quantUpdateCachePath(
   return (
     variant.cache_ref || variant.cache_path || repo?.cache_path || undefined
   );
+}
+
+/** A local effort model has no Off stop: its lowest one is "none". */
+export function isThinkingOffLevel(level: string): boolean {
+  return level === OFF_LEVEL || level === "none";
+}
+
+export function mayThinkWithTools(checkpoint: string): boolean {
+  return /inkling-2-mini/i.test(checkpoint);
 }

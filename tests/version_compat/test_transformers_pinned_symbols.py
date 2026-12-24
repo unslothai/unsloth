@@ -8,19 +8,19 @@ import json
 import os
 import re
 import tempfile
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
 
 from tests.version_compat._fetch import (
+    NETWORK_ERRORS,
     fetch_text,
     first_match,
     function_params,
     has_def,
     is_bound,
+    read_url,
 )
 
 
@@ -147,12 +147,9 @@ def _resolved_tags() -> list[str]:
 def _release_tags() -> list[str]:
     """Reads versions from PyPI rather than a pinned list; yanked and rc/dev/post builds are skipped."""
     try:
-        with urllib.request.urlopen(
-            "https://pypi.org/pypi/transformers/json",
-            timeout = 20,
-        ) as response:
-            releases = json.loads(response.read().decode("utf-8"))["releases"]
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
+        body = read_url("https://pypi.org/pypi/transformers/json", 20)
+        releases = json.loads(body.decode("utf-8"))["releases"]
+    except (*NETWORK_ERRORS, ValueError, KeyError):
         return _with_always(_TAGS_FALLBACK)
 
     latest_by_minor: dict[tuple[int, int], tuple[int, ...]] = {}

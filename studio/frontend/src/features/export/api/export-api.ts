@@ -57,6 +57,8 @@ export interface ModelCheckpoints {
     non_uniform?: boolean | null;
   } | null;
   gguf_base?: GgufRunBase | null;
+  /** QAT scheme of the Studio LoRA run (e.g. "int4"); null when it did not train with QAT. */
+  qat_scheme?: string | null;
 }
 
 export interface CheckpointListResponse {

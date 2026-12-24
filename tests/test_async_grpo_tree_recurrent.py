@@ -34,6 +34,7 @@ import inspect
 import os
 import sys
 import types
+import weakref
 import warnings
 
 import pytest
@@ -65,8 +66,15 @@ def _empty_sampling_mask(n):
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
 NAMES = (
+    "_tree_global_names",
     "_tree_gdn_callers",
     "_tree_gdn_plan",
+    "record_tree_namespace_patch",
+    "_tree_repatch_hook",
+    "_keep_tree_patched",
+    "_stock_patch_tree",
+    "_wraps_tree_wrapper",
+    "release_tree_namespace_patches",
     "_patch_tree_recurrent_namespace",
     "_unsloth_patch_tree_recurrent",
 )
@@ -112,7 +120,14 @@ def _new_api_module():
 
 def _load():
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
-    ns = {"types": types, "torch": torch, "importlib": importlib, "logger": _Logger()}
+    ns = {
+        "types": types,
+        "torch": torch,
+        "importlib": importlib,
+        "sys": sys,
+        "weakref": weakref,
+        "logger": _Logger(),
+    }
     for node in ast.parse(src).body:
         is_constant = isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id.startswith(("_TREE_", "_ASYNC_GRPO_TREE_"))
@@ -788,3 +803,79 @@ def test_async_grpo_trainer_init_accepts_a_lora_hybrid(family, monkeypatch, tmp_
     marker = "_unsloth_tree_recurrent" if new_api else "_unsloth_tree_gdn"
     for name in spec["names"]:
         assert getattr(space[name], marker, False), name
+
+
+def test_release_lets_trl_patch_the_stock_modeling_again(monkeypatch):
+    ns = _load()
+    modeling = types.ModuleType("unsloth_test_stock_modeling")
+    trl = types.ModuleType("unsloth_test_fake_trl")
+    trl._PATCHED = set()
+    monkeypatch.setitem(sys.modules, modeling.__name__, modeling)
+    monkeypatch.setitem(sys.modules, trl.__name__, trl)
+
+    def select_compression_indices(x):
+        return x
+
+    modeling.select_compression_indices = select_compression_indices
+
+    class Model:
+        def forward(self):
+            pass
+
+    Model.forward.__module__ = modeling.__name__
+
+    def patch_tree_ops(model, layer_type):
+        space = sys.modules[type(model).forward.__module__]
+        if (space, layer_type) in trl._PATCHED:
+            return True
+        op = space.select_compression_indices
+        space.select_compression_indices = lambda *a, **k: op(*a, **k)
+        trl._PATCHED.add((space, layer_type))
+        return True
+
+    patch_tree_ops.__module__ = trl.__name__
+    assert ns["_stock_patch_tree"](patch_tree_ops, Model(), "indexed_attention")
+    assert modeling.select_compression_indices is not select_compression_indices
+    assert ns["release_tree_namespace_patches"]() == 1
+    assert modeling.select_compression_indices is select_compression_indices
+    assert ns["_stock_patch_tree"](patch_tree_ops, Model(), "indexed_attention")
+    assert modeling.select_compression_indices is not select_compression_indices
+
+
+def test_an_initialized_trainer_reinstalls_after_a_release(monkeypatch):
+    ns = _load()
+    modeling = types.ModuleType("unsloth_test_stock_modeling_hook")
+    trl = types.ModuleType("unsloth_test_fake_trl_hook")
+    trl._PATCHED = set()
+    monkeypatch.setitem(sys.modules, modeling.__name__, modeling)
+    monkeypatch.setitem(sys.modules, trl.__name__, trl)
+
+    def select_compression_indices(x):
+        return x
+
+    modeling.select_compression_indices = select_compression_indices
+
+    class Model(torch.nn.Module):
+        def forward(self, x):
+            return x
+
+    Model.forward.__module__ = modeling.__name__
+
+    def patch_tree_ops(model, layer_type):
+        space = sys.modules[type(model).forward.__module__]
+        if (space, layer_type) in trl._PATCHED:
+            return True
+        op = space.select_compression_indices
+        space.select_compression_indices = lambda *a, **k: op(*a, **k)
+        trl._PATCHED.add((space, layer_type))
+        return True
+
+    patch_tree_ops.__module__ = trl.__name__
+    model = Model()
+    assert ns["_unsloth_patch_tree_recurrent"](patch_tree_ops)(model, "indexed_attention")
+    model(torch.zeros(1))
+    assert modeling.select_compression_indices is not select_compression_indices
+    ns["release_tree_namespace_patches"]()
+    assert modeling.select_compression_indices is select_compression_indices
+    model(torch.zeros(1))
+    assert modeling.select_compression_indices is not select_compression_indices

@@ -114,6 +114,18 @@ _MOSS_IMAGE_SOURCES: tuple[str, ...] = (
     *_hooked_args(r"\[0\]"),
     *_hooked_args(r"\[1\]\[[01]\]"),
 )
+# Ideogram 4.6 packs [left pad][text][reference latents][image] to the longest prompt + references of the batch
+# (pipeline_ideogram4_6 encode_prompt: cond_len), not to max_sequence_length, so the block inputs follow the prompt.
+_IDEOGRAM46_SOURCES: tuple[str, ...] = (
+    "L['hidden_states']",
+    "L['attention_mask']",
+    "L['image_rotary_emb'][0]",
+    "L['image_rotary_emb'][1]",
+    r".*\['(hidden_states|attention_mask)'\]$",
+    r".*\['image_rotary_emb'\]\[[01]\]$",
+    *_hooked_args(r"\[[01]\]"),
+    *_hooked_args(r"\[2\]\[[01]\]"),
+)
 # Policy per denoiser class (test_diffusion_prompt_length_policy checks coverage): a tuple lists
 # prompt-length dynamo sources; FIXED_LENGTH pads to max_sequence_length (no new shapes).
 FIXED_LENGTH = "fixed"
@@ -133,6 +145,7 @@ PROMPT_LENGTH_POLICY: dict[str, Any] = {
     "HunyuanImageTransformer2DModel": FIXED_LENGTH,
     "HiDreamImageTransformer2DModel": FIXED_LENGTH,  # T5 / Llama padded to max_sequence_length 128
     "Ideogram4Transformer2DModel": FIXED_LENGTH,  # token ids left-padded into max_sequence_length 2048
+    "Ideogram46Transformer2DModel": _IDEOGRAM46_SOURCES,
     "UNet2DConditionModel": FIXED_LENGTH,  # CLIP padded to 77
     "MiniMaxH3Transformer3DModel": _MINIMAX_H3_SOURCES,
     # The same block stack and packed sequence without the audio rows: the prompt sets the packed length.

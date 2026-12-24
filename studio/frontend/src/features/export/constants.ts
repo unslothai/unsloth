@@ -60,9 +60,10 @@ export const QUANT_OPTIONS: {
 
 /**
  * Merged-export backends: "plain" (16-bit), "compressed" (compressed-tensors, NVIDIA only),
- * "torchao" (portable FP8/INT8). `needsNvidia` entries are hidden elsewhere.
+ * "torchao" (portable FP8/INT8), "qat" (torchao in a QAT run's trained scheme, shown only for
+ * such runs). `needsNvidia` entries are hidden elsewhere.
  */
-export type MergedBackend = "plain" | "compressed" | "torchao";
+export type MergedBackend = "plain" | "compressed" | "torchao" | "qat";
 
 export type MergedFormatOption = {
   value: string;
@@ -193,6 +194,16 @@ export const MERGED_FORMATS: MergedFormatOption[] = [
     needsNvidia: true,
     needsCalibration: true,
     hint: "NVIDIA FP4 (W4A4) for vLLM. Calibrates on data.",
+  },
+  {
+    value: "qat",
+    label: "Trained QAT scheme",
+    bits: 4,
+    backend: "qat",
+    group: "QAT",
+    common: true,
+    needsNvidia: false,
+    hint: "Quantized with torchao in the scheme this run trained with (QAT), so it keeps the accuracy QAT trained for. Saved to a folder ending in -torchao.",
   },
 ];
 
@@ -344,6 +355,8 @@ export const METHOD_LABELS: Record<TrainingMethod, string> = {
   lora: "LoRA",
   full: "Full Fine-tune",
   cpt: "Continued Pretraining",
+  grpo: "GRPO",
+  preference: "Preference (DPO / ORPO / KTO)",
 };
 
 export const GUIDE_STEPS = [

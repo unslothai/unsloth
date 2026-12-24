@@ -244,6 +244,7 @@ def _case_parity(
     schedule = "gpipe",
     mask = True,
     steps = 2,
+    unsloth_gc = False,
     **build_kw,
 ):
     from torch.distributed.device_mesh import init_device_mesh
@@ -262,6 +263,7 @@ def _case_parity(
             if _group(n) in ("router", "lora_router", "lora_attention")
         )
     model = build(**build_kw)
+    recomputed = _install_unsloth_non_reentrant_checkpoint(model) if unsloth_gc else None
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"]
     pp = ppn.apply_pipeline_parallel(model, mesh, n_microbatches = n_mb, schedule = schedule)
     params = pp.parameters()
@@ -288,7 +290,42 @@ def _case_parity(
         losses.append(float(loss))
         auxes.append(float(pp.last_aux_loss) if pp.last_aux_loss is not None else None)
     out.update(losses = losses, aux = auxes, diffs = diffs, missing = missing, stage = (pp.start, pp.end))
+    if recomputed is not None:
+        # Layer forwards on this stage: twice per micro-batch when checkpointing recomputes them.
+        out["layer_calls"] = recomputed[0]
     return out
+
+
+def _install_unsloth_non_reentrant_checkpoint(model):
+    """The checkpointing a MoE load with the router aux loss on leaves (vision.py post_patch_model): torch's
+    checkpoint replaced process-wide by Unsloth's non_reentrant_checkpoint wrapper, bound bare on every
+    checkpointed layer (_bind_torch_checkpoint_funcs). Returns a counter of decoder layer forwards."""
+    import torch.utils.checkpoint as torch_checkpoint
+    import transformers.modeling_utils as hf_modeling_utils
+
+    nrc = _load("non_reentrant_checkpoint")
+    original = getattr(
+        torch_checkpoint.checkpoint, "_unsloth_original", torch_checkpoint.checkpoint
+    )
+    wrapper = nrc.non_reentrant_checkpoint(original)
+    torch_checkpoint.checkpoint = wrapper
+    hf_modeling_utils.checkpoint = wrapper
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    calls = [0]
+
+    def count(module, args):
+        calls[0] += 1
+
+    layers = 0
+    for module in model.modules():
+        if getattr(module, "gradient_checkpointing", False) is True:
+            module._gradient_checkpointing_func = wrapper
+            # On its attention, which runs inside the checkpointed region: transformers >= 5.23 checkpoints the
+            # layer's forward, not its __call__, so the recompute no longer fires the layer's own hooks.
+            getattr(module, "self_attn", module).register_forward_pre_hook(count)
+            layers += 1
+    assert layers > 0
+    return calls
 
 
 def _case_refusals(rank, world, tmp):
@@ -312,6 +349,9 @@ def _case_refusals(rank, world, tmp):
 
         config = AutoConfig.from_pretrained(DEEPSEEK_V3)
         config.num_hidden_layers = 2
+        out["deepseek_v3_router_logits_off"] = (
+            getattr(config, "output_router_logits", None) is False
+        )
         ppn.apply_pipeline_parallel(AutoModelForCausalLM.from_config(config), mesh)
 
     catch("deepseek_v3", deepseek)
@@ -498,6 +538,41 @@ CELLS = {
 }
 
 
+# Unsloth's non-reentrant checkpoint wrapper, which a MoE load with the aux loss on installs: the aux loss keeps its
+# gradient, so the split must take it (it refused it as reentrant checkpointing before).
+UNSLOTH_GC_CELLS = {
+    "mixtral_lora_coef1_1f1b_unsloth_gc": dict(
+        family = "mixtral", coef = 1.0, lora = True, schedule = "1f1b", unsloth_gc = True
+    ),
+    "qwen3_moe_full_coef1_gpipe_unsloth_gc": dict(coef = 1.0, unsloth_gc = True),
+}
+
+
+@pytest.mark.parametrize("cell", sorted(UNSLOTH_GC_CELLS))
+def test_pp2_moe_aux_with_unsloth_non_reentrant_checkpoint(cell):
+    kwargs = UNSLOTH_GC_CELLS[cell]
+    results = _spawn("parity", 2, **kwargs)
+    ref = results[0]["ref"]
+    for res in results:
+        assert res["losses"] == pytest.approx(ref["losses"], rel = 1e-5, abs = 1e-6), (
+            res["losses"],
+            ref,
+        )
+        assert res["aux"] == pytest.approx(ref["aux"], rel = 1e-5, abs = 1e-6), (res["aux"], ref)
+        assert min(ref["aux"]) > 0
+        assert not res["missing"], res["missing"]
+        for group, (diff, scale, count) in res["diffs"].items():
+            assert diff <= 1e-6 + 1e-4 * scale, (cell, res["stage"], group, diff, scale)
+        # 2 layers per stage, 2 micro-batches, 2 steps: 8 training forwards (plus the schedule's shape probe, at
+        # most one per layer), at least 16 with the recompute.
+        assert res["layer_calls"] >= 16, res["layer_calls"]
+    groups = set(results[0]["diffs"]) | set(results[1]["diffs"])
+    want = {"router", "experts", "attention"}
+    want = {"lora_" + g for g in want} if kwargs.get("lora") else want | {"other"}
+    assert want <= groups, groups
+    print(cell, {r["stage"]: r["diffs"] for r in results})
+
+
 @pytest.mark.parametrize("cell", sorted(CELLS))
 def test_pp2_moe_aux_matches_gradient_accumulation(cell):
     kwargs = CELLS[cell]
@@ -528,7 +603,14 @@ def test_pp2_moe_aux_matches_gradient_accumulation(cell):
 
 def test_pp2_moe_refusals_for_unproven_cases():
     out = _spawn("refusals", 2)[0]
-    for key in ("phimoe", "deepseek_v3", "formula"):
+    moe_refused = ["phimoe", "formula"]
+    if out["deepseek_v3_router_logits_off"]:
+        # transformers >= 5.19 gives DeepseekV3Config output_router_logits = False: its router aux loss is off,
+        # so the MoE check lets it through and its multi-head latent attention is what is refused.
+        assert "multi-head latent attention" in (out["deepseek_v3"] or ""), out["deepseek_v3"]
+    else:
+        moe_refused.append("deepseek_v3")
+    for key in moe_refused:
         assert "mixture-of-experts" in (out[key] or ""), (key, out[key])
         assert "Qwen3MoeForCausalLM" in out[key], (key, out[key])
     for key in ("interleaved1f1b", "loopedbfs", "zbvzerobubble"):
@@ -552,6 +634,55 @@ def test_router_statistics_sum_over_stages_to_transformers_loss():
         assert torch.allclose(want, got, rtol = 1e-6, atol = 1e-7)
         for a, b in zip(want_grads, got_grads):
             assert torch.allclose(a, b, rtol = 1e-5, atol = 1e-8)
+
+
+def test_unsloth_non_reentrant_checkpoint_counts_as_non_reentrant():
+    """non_reentrant_checkpointing_only over Unsloth's non_reentrant_checkpoint wrapper: bound bare (load time) or
+    in a partial (a later gradient_checkpointing_enable), installed globally or not; reentrant stays refused."""
+    import functools
+
+    import torch.utils.checkpoint as torch_checkpoint
+    import transformers.modeling_utils as hf_modeling_utils
+
+    pps = _load("pp_schedules")
+    nrc = _load("non_reentrant_checkpoint")
+    saved = (torch_checkpoint.checkpoint, hf_modeling_utils.checkpoint)
+    original = getattr(saved[0], "_unsloth_original", saved[0])
+    wrapper = nrc.non_reentrant_checkpoint(original)
+    stranger = nrc.non_reentrant_checkpoint(lambda function, *a, **k: function(*a, **k))
+
+    def layers(model, func):
+        for m in model.modules():
+            if getattr(m, "gradient_checkpointing", False) is True:
+                m._gradient_checkpointing_func = func
+
+    model = build(aux = True)
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    try:
+        torch_checkpoint.checkpoint = hf_modeling_utils.checkpoint = original
+        for func, want in (
+            (wrapper, True),
+            (functools.partial(wrapper, use_reentrant = True), True),  # the wrapper forces False
+            (functools.partial(original, use_reentrant = False), True),
+            (functools.partial(original, use_reentrant = True), False),
+            (original, False),
+            (stranger, False),
+        ):
+            for global_checkpoint in (original, wrapper):
+                torch_checkpoint.checkpoint = global_checkpoint
+                layers(model, func)
+                assert pps.non_reentrant_checkpointing_only(model) is want, (
+                    func,
+                    global_checkpoint,
+                )
+        torch_checkpoint.checkpoint = wrapper
+        layers(model, wrapper)
+        ppn._refuse_aux_with_reentrant_checkpointing(model, model.config)
+        # Another checkpoint replacement (unsloth_zoo's smart checkpointing) is still refused.
+        torch_checkpoint.checkpoint = stranger
+        assert pps.non_reentrant_checkpointing_only(model) is False
+    finally:
+        torch_checkpoint.checkpoint, hf_modeling_utils.checkpoint = saved
 
 
 @pytest.mark.parametrize(

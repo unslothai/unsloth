@@ -351,6 +351,13 @@ def get_connection(*, check_same_thread: bool = True) -> sqlite3.Connection:
         except sqlite3.OperationalError as exc:
             if "duplicate column" not in str(exc).lower():
                 raise
+    if "connection_models" not in api_key_columns:
+        # Owner keys only. Never copy grants to managed accounts or replacement keys.
+        try:
+            conn.execute("ALTER TABLE api_keys ADD COLUMN connection_models TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS app_secrets (
@@ -1982,6 +1989,13 @@ def clear_desktop_secret() -> None:
 API_KEY_PREFIX = "sk-unsloth-"
 API_KEY_ACCESS_FULL = "full"
 API_KEY_ACCESS_INFERENCE = "inference"
+# Inference only, plus "Switch model by request" between downloaded models. Older builds read it as inference only.
+API_KEY_ACCESS_INFERENCE_SWITCH = "inference_switch"
+API_KEY_ACCESS_LEVELS = (
+    API_KEY_ACCESS_FULL,
+    API_KEY_ACCESS_INFERENCE,
+    API_KEY_ACCESS_INFERENCE_SWITCH,
+)
 
 # Name sets authority: Deep Research keys reach the saved connection, data-recipe keys only local /v1.
 DEEP_RESEARCH_WORKFLOW_KEY_NAME = "deep-research workflow"
@@ -2006,7 +2020,7 @@ def create_api_key(
     access: Optional[str] = None,
 ) -> Tuple[str, dict]:
     """``expect_gen`` fences the insert so a password reset cannot mint a key that outlives it."""
-    if access not in (None, API_KEY_ACCESS_FULL, API_KEY_ACCESS_INFERENCE):
+    if access is not None and access not in API_KEY_ACCESS_LEVELS:
         raise ValueError(f"unknown API key access {access!r}")
     access = None if access == API_KEY_ACCESS_FULL else access
     raw_key = API_KEY_PREFIX + secrets.token_hex(16)
@@ -2087,6 +2101,63 @@ def list_api_keys(
         conn.close()
 
 
+# Only active, ordinary owner keys are eligible. Desktop agents and internal
+# workflows already have their own credential policies.
+_CONNECTION_KEYS = """
+    SELECT id, name, key_prefix, connection_models, expires_at FROM api_keys
+    WHERE username = ? AND account_id IS NULL AND is_active = 1
+      AND is_internal = 0 AND purpose IS NULL
+"""
+
+
+def _connection_key(row: sqlite3.Row) -> Optional[dict]:
+    if row["expires_at"] and datetime.fromisoformat(row["expires_at"]) <= datetime.now(
+        timezone.utc
+    ):
+        return None
+    try:
+        models = json.loads(row["connection_models"] or "[]")
+    except ValueError:
+        models = []
+    if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
+        models = []
+    return dict(id = row["id"], name = row["name"], key_prefix = row["key_prefix"], models = models)
+
+
+def connection_api_keys(username: str, key_id: Optional[int] = None) -> list[dict]:
+    with contextlib.closing(get_connection()) as conn:
+        rows = (
+            conn.execute(_CONNECTION_KEYS + " ORDER BY id DESC", (username,))
+            if key_id is None
+            else conn.execute(_CONNECTION_KEYS + " AND id = ?", (username, key_id))
+        )
+        return [key for row in rows if (key := _connection_key(row)) is not None]
+
+
+def set_connection_model_access(
+    username: str, generation: Optional[str], key_id: int, model: str, enabled: bool
+) -> bool:
+    """Change just one grant so concurrent edits to other models survive."""
+    with contextlib.closing(get_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if generation is not None and _current_generation(conn, username) != generation:
+            raise CredentialRotated("The credential used to change model access was revoked.")
+        row = conn.execute(_CONNECTION_KEYS + " AND id = ?", (username, key_id)).fetchone()
+        key = _connection_key(row) if row else None
+        if key is None:
+            return False
+        models = set(key["models"])
+        if enabled:
+            models.add(model)
+        else:
+            models.discard(model)
+        conn.execute(
+            "UPDATE api_keys SET connection_models = ? WHERE id = ?",
+            (json.dumps(sorted(models)) if models else None, key_id),
+        )
+        return True
+
+
 def _managed_account_id(conn: sqlite3.Connection, username: str) -> Optional[str]:
     row = conn.execute(
         "SELECT account_id, role FROM auth_user WHERE username = ?", (username,)
@@ -2131,6 +2202,78 @@ def revoke_api_key(
         conn.close()
 
 
+def desktop_key_proof(key_id: int, raw_key: str) -> str:
+    message = f"claude-desktop:{key_id}:{raw_key}".encode()
+    return hmac.new(get_or_create_identity_secret(), message, hashlib.sha256).hexdigest()
+
+
+def revoke_matching_api_key(
+    key_id: int,
+    raw_key: str,
+    proof: Optional[str] = None,
+) -> bool:
+    """A desktop profile is shared across installations. Row IDs alone are local to one DB."""
+    candidates = _hash_candidates(_pbkdf2_api_key(raw_key))
+    conn = get_connection()
+    try:
+        cursor = conn.execute(
+            f"UPDATE api_keys SET is_active = 0 WHERE id = ? AND is_internal = 0 "
+            f"AND key_hash {_FENCED_HASH_SQL}",
+            (key_id, *candidates),
+        )
+        if cursor.rowcount:
+            _revoke_key_copy(conn, key_id)
+        missing = (
+            not cursor.rowcount
+            and conn.execute("SELECT 1 FROM api_keys WHERE id = ?", (key_id,)).fetchone() is None
+        )
+        conn.commit()
+        if missing and isinstance(proof, str):
+            return hmac.compare_digest(proof.encode(), desktop_key_proof(key_id, raw_key).encode())
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def desktop_key_active(key_id: int, created_at: Optional[str]) -> bool:
+    conn = get_connection()
+    try:
+        return (
+            conn.execute(
+                "SELECT 1 FROM api_keys WHERE id = ? AND created_at = ? AND is_active = 1",
+                (key_id, created_at),
+            ).fetchone()
+            is not None
+        )
+    finally:
+        conn.close()
+
+
+def revoke_desktop_key(
+    key_id: int,
+    created_at: Optional[str],
+    proof: Optional[str] = None,
+) -> bool:
+    """For a key Claude Desktop sealed in its profile: the creation time ties the row to this DB,
+    and its proof does so once a password reset has deleted the row."""
+    conn = get_connection()
+    try:
+        cursor = conn.execute(
+            "UPDATE api_keys SET is_active = 0 WHERE id = ? AND created_at = ? AND is_internal = 0",
+            (key_id, created_at),
+        )
+        if cursor.rowcount:
+            _revoke_key_copy(conn, key_id)
+        conn.commit()
+        if not cursor.rowcount and created_at and isinstance(proof, str):
+            return hmac.compare_digest(
+                proof.encode(), desktop_key_proof(key_id, created_at).encode()
+            )
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
 def update_api_key(
     username: str,
     key_id: int,
@@ -2142,7 +2285,7 @@ def update_api_key(
     """Update an active user key and its account copy without rotating its credential."""
     updates = {}
     if access is not None:
-        if access not in (API_KEY_ACCESS_FULL, API_KEY_ACCESS_INFERENCE):
+        if access not in API_KEY_ACCESS_LEVELS:
             raise ValueError(f"unknown API key access {access!r}")
         updates["access"] = None if access == API_KEY_ACCESS_FULL else access
     if name is not None:
@@ -2338,6 +2481,7 @@ def validate_api_key_account(raw_key: str, *, touch: bool = True) -> Optional[Tu
             "key_access": API_KEY_ACCESS_FULL
             if row["access"] in (None, API_KEY_ACCESS_FULL)
             else API_KEY_ACCESS_INFERENCE,
+            "key_model_switch": row["access"] == API_KEY_ACCESS_INFERENCE_SWITCH,
             "key_id": row["id"],
         }
         return record, secret

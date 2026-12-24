@@ -22,6 +22,7 @@ from typing import List
 from unsloth_zoo.utils import Version
 
 from .indexing import long_indexing
+from ..fake_tensors import is_cpp_fake_tensor
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from unsloth_zoo.log import logger
 from unsloth_zoo.temporary_patches.common import torch_compile
@@ -2452,7 +2453,7 @@ def _scaled_mm_fp16_bias(x, weight):
     if bias is None:
         with torch.inference_mode(False), torch.no_grad():
             bias = torch.zeros(n, dtype = torch.float16, device = device)
-        if type(bias) is torch.Tensor:  # never cache a fake tensor
+        if type(bias) is torch.Tensor and not is_cpp_fake_tensor(bias):  # never cache a fake tensor
             if len(_SCALED_MM_FP16_ZERO_BIAS_CACHE) >= _SCALED_MM_FP16_ZERO_BIAS_CACHE_MAX:
                 _SCALED_MM_FP16_ZERO_BIAS_CACHE.clear()
             _SCALED_MM_FP16_ZERO_BIAS_CACHE[key] = bias
@@ -2472,7 +2473,8 @@ def _fp8_unit_scale(device):
     capturing = device.type == "cuda" and torch.cuda.is_current_stream_capturing()
     with torch.inference_mode(False), torch.no_grad():
         one = torch.ones((), dtype = torch.float32, device = device)
-    if type(one) is torch.Tensor and not capturing:  # never cache a fake or graph-pool tensor
+    # Never cache a fake or graph-pool tensor.
+    if type(one) is torch.Tensor and not is_cpp_fake_tensor(one) and not capturing:
         if device.type == "cuda":
             torch.cuda.synchronize(device)  # filled before any stream reads it
         _FP8_UNIT_SCALE_CACHE[device] = one
@@ -3226,7 +3228,9 @@ def resolve_fp8_block_quant_linear():
         fp8_fbgemm_block_linear if has_fbgemm else fp8_torch_block_quant_forward
     )
     if FP8Linear is not None and getattr(FP8Linear.forward, "_unsloth_fp8_unresolved", False):
-        FP8Linear.forward = module_forward_patch(fp8_block_quant_linear, "weight_scale_inv")
+        FP8Linear.forward = module_forward_patch(
+            fp8_block_quant_linear, "weight_scale_inv", _fp8_per_row_linear
+        )
     return fp8_block_quant_linear
 
 
@@ -3292,7 +3296,27 @@ _FP8_WEIGHT_DTYPES = tuple(
 )
 
 
-def module_forward_patch(forward_function, scale_attr = "weight_scale"):
+def _is_per_row_scale(weight, weight_scale):
+    """A (out_features, 1) scale is per-row; a block grid has ceil(out / block) rows, equal to out only if out == 1."""
+    return (
+        weight.dim() == 2
+        and weight_scale.dim() == 2
+        and weight_scale.shape[1] == 1
+        and weight.shape[0] > 1
+        and weight_scale.shape[0] == weight.shape[0]
+    )
+
+
+def _fp8_per_row_linear(X, weight, weight_scale):
+    # Looked up per call, so the rowwise route stays the module global.
+    return fbgemm_fp8_linear(X, weight, weight_scale)
+
+
+def module_forward_patch(
+    forward_function,
+    scale_attr = "weight_scale",
+    per_row_function = None,
+):
     def patched_forward(self, X):
         weight = self.weight
         if weight.dtype not in _FP8_WEIGHT_DTYPES:
@@ -3312,7 +3336,10 @@ def module_forward_patch(forward_function, scale_attr = "weight_scale"):
         ):
             # On the scale too: a weight view made under torch.compile loses the weight's tag.
             weight.block_size = weight_scale.block_size = list(module_block_size)
-        out = forward_function(X, weight, weight_scale)
+        if per_row_function is not None and _is_per_row_scale(weight, weight_scale):
+            out = per_row_function(X, weight, weight_scale)
+        else:
+            out = forward_function(X, weight, weight_scale)
         # The kernels take no bias, so a biased Linear (Qwen2-style q/k/v) adds it here; fbgemm keeps it fp32.
         bias = self._parameters.get("bias")
         return out if bias is None else out + bias.to(out.dtype)
@@ -3324,7 +3351,9 @@ def module_forward_patch(forward_function, scale_attr = "weight_scale"):
 if FbgemmFp8Linear is not None:
     FbgemmFp8Linear.forward = module_forward_patch(fbgemm_fp8_linear, "weight_scale")
 if FP8Linear is not None:
-    FP8Linear.forward = module_forward_patch(fp8_block_quant_linear, "weight_scale_inv")
+    FP8Linear.forward = module_forward_patch(
+        fp8_block_quant_linear, "weight_scale_inv", _fp8_per_row_linear
+    )
     if fp8_block_quant_linear is _fp8_block_quant_linear_unresolved:
         FP8Linear.forward._unsloth_fp8_unresolved = True
 

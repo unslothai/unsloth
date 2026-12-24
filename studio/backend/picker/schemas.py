@@ -40,3 +40,4 @@ class ValidateChatTemplateResponse(BaseModel):
 class ModelTemplateResponse(BaseModel):
     model_name: str
     chat_template: Optional[str] = None
+    supports_reasoning: Optional[bool] = None

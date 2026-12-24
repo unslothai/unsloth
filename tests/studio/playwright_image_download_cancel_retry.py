@@ -115,6 +115,17 @@ def _assert_a_queued_select_does_not_steal_focus(page) -> None:
     )
 
 
+def _confirm_download(page) -> None:
+    """A load pick asks before downloading; download-only picks were already a download choice."""
+    if DOWNLOAD_ONLY:
+        return
+    dialog = page.get_by_role("dialog")
+    # This mock sends no checkpoint flags, so the dialog keeps the cautious heading.
+    expect(dialog).to_contain_text(re.compile(r"Download (required|model) files\?"))
+    dialog.get_by_role("button", name = re.compile(r"^Download")).click()
+    expect(dialog).to_have_count(0)
+
+
 def _open_quant(page, *, navigate: bool) -> None:
     if navigate:
         page.goto(f"{BASE_URL}/images", wait_until = "domcontentloaded")
@@ -452,6 +463,7 @@ def main() -> None:
             print(f"PASS expected before-state; evidence: {ART_DIR.resolve()}")
             return
 
+        _confirm_download(page)
         expected_initial_starts = (
             [COMPANION_REPO] if CHECKPOINT_CACHED else [REPO_ID, COMPANION_REPO]
         )
@@ -473,11 +485,10 @@ def main() -> None:
         if not CHECKPOINT_CACHED:
             assert "Model file" in panel_text
         assert page.get_by_text("Downloading model requirements", exact = False).count() == 0
-        # The pick toast names the repo the download manager is fetching (#15335, #18970): the picked repo
-        # when it downloads itself, else (its checkpoint already cached) the companion, the only download.
-        toast_repo = COMPANION_REPO if CHECKPOINT_CACHED else REPO_ID
+        # The picked repo when it downloads itself; with its checkpoint cached, the files it still needs.
+        toast_name = f"required files for {REPO_ID}" if CHECKPOINT_CACHED else REPO_ID
         pick_toast = page.locator("[data-sonner-toast]").filter(
-            has_text = f"Downloading {toast_repo}…"
+            has_text = f"Downloading {toast_name}…"
         )
         if DOWNLOAD_ONLY:
             # Download-only opens no pick toast, under either name.
@@ -485,7 +496,7 @@ def main() -> None:
                 toast = page.locator("[data-sonner-toast]").filter(has_text = f"Downloading {repo}…")
                 assert toast.count() == 0, repo
         else:
-            expect(pick_toast).to_contain_text("of 8.2 GB" if CHECKPOINT_CACHED else "of 11 GB")
+            expect(pick_toast).to_contain_text("of 8.2 GB" if CHECKPOINT_CACHED else "of 10.8 GB")
         assert page.get_by_text("Loading to GPU…", exact = True).count() == 0
         assert state["load_calls"] == 0, "missing companion bypassed staging"
         page.screenshot(path = str(ART_DIR / "image-companion-download.png"), full_page = True)
@@ -501,6 +512,7 @@ def main() -> None:
         assert state["load_calls"] == 0, "cancelled staging unexpectedly loaded the model"
 
         _open_quant(page, navigate = False)
+        _confirm_download(page)
         if DOWNLOAD_ONLY:
             page.locator(".hub-download-panel li").filter(has_text = COMPANION_REPO).get_by_text(
                 "Downloaded", exact = True

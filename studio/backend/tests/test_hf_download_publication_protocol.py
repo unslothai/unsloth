@@ -4,7 +4,6 @@
 """Exhaustive schedules use the production decisions, with transfers as explicit fake steps."""
 
 import hashlib
-import itertools
 import json
 import os
 import subprocess
@@ -105,88 +104,67 @@ def test_cached_a_finishes_before_later_b_does_not_disown_b(tmp_path):
         hub.close()
 
 
-def _schedules(workers, canonical_starts):
-    """All linear extensions of start < transfer-done < verify-result < finish; for three workers,
-    canonical starts remove only worker-label symmetry."""
-
-    def visit(phases, history):
-        if all(phase == 4 for phase in phases):
-            yield history
-            return
-        first_unstarted = next((i for i, phase in enumerate(phases) if not phase), None)
-        for worker, phase in enumerate(phases):
-            if phase == 4 or (canonical_starts and phase == 0 and worker != first_unstarted):
-                continue
-            updated = list(phases)
-            updated[worker] += 1
-            yield from visit(updated, (*history, (worker, phase)))
-
-    return tuple(visit([0] * workers, ()))
+_COMMITS, _OUTCOMES = (_OLD, _NEW), ("ok", "fail", "cancel", "killed")
 
 
 @pytest.mark.parametrize("workers,orderings", [(2, 70), (3, 5775)])
 @pytest.mark.parametrize("previous", [None, _OLD, _NEW])
 def test_every_publication_interleaving(workers, orderings, previous):
+    """Every linear extension of start < transfer-done < verify-result < finish, under every commit and outcome.
+    Schedules reaching one reducer state merge (reducers are pure); canonical starts drop only worker symmetry."""
     from hub.workers import hf_download as w
 
-    schedules = _schedules(workers, canonical_starts = workers == 3)
-    assert len(schedules) == orderings
-    checked = 0
-    # Only the final step may change a ref; killed attempts leave via the production pruning
-    # reducer.
-    for assignments in itertools.product(
-        itertools.product((_OLD, _NEW), ("ok", "fail", "cancel", "killed")), repeat = workers
-    ):
-        for schedule in schedules:
-            state = w._MainRefState(published_commit = previous)
-            started, succeeded, sequences, transferred, verified, finished = (
-                [],
-                set(),
-                {},
-                set(),
-                {},
-                set(),
-            )
-            ref = previous
-            for worker, phase in schedule:
-                commit, outcome = assignments[worker]
-                if phase == 0:
-                    started.append(worker)
-                    state, sequences[worker] = w._start_main_ref(state, commit, str(worker))
-                elif phase == 1:
-                    transferred.add(worker)  # fake transfer: no ref side effects
-                elif phase == 2:
-                    assert worker in transferred
-                    verified[worker] = outcome == "ok"
-                else:
-                    finished.add(worker)
-                    ok = verified[worker]
-                    before = ref
-                    if outcome == "killed":
-                        state = w._prune_main_ref_attempts(
+    canonical_starts = workers == 3
+    # Per worker: (phase, commit, outcome, sequence).
+    begin = (((0, None, None, None),) * workers, (), w._MainRefState(published_commit = previous))
+    layer = {begin: [1, ()]}
+    for _step in range(4 * workers):
+        following = {}
+        for (states, started, state), (paths, history) in layer.items():
+            first_unstarted = next((i for i, s in enumerate(states) if not s[0]), None)
+            for worker, (phase, commit, outcome, sequence) in enumerate(states):
+                if phase == 4 or (canonical_starts and phase == 0 and worker != first_unstarted):
+                    continue
+                for choice in {0: _COMMITS, 2: _OUTCOMES}.get(phase, (None,)):
+                    after, order = state, started
+                    now = (phase + 1, commit, outcome, sequence)
+                    where = (*history, (worker, phase, choice))
+                    if phase == 0:
+                        after, sequence_now = w._start_main_ref(state, choice, str(worker))
+                        now, order = (1, choice, None, sequence_now), (*started, worker)
+                    elif phase == 1:
+                        pass
+                    elif phase == 2:
+                        now = (3, commit, choice, sequence)
+                    elif outcome == "killed":
+                        after = w._prune_main_ref_attempts(
                             state, lambda owner: owner != str(worker)
                         )
                     else:
-                        state = w._finish_main_ref(state, sequences[worker], ok)
-                    if ok:
-                        succeeded.add(worker)
-                        ref = state.published_commit
-                    else:
-                        assert ref == before  # failure/cancel cannot hide a peer
-                # Oracle: newest verified success among starts, not the reducer's sequence.
-                winner = next((i for i in reversed(started) if i in succeeded), None)
-                expected = previous if winner is None else assignments[winner][0]
-                assert ref == expected, (assignments, schedule, worker, phase)
-                assert state.published_commit == expected
-                assert dict(state.attempts) == {
-                    sequences[i]: assignments[i][0] for i in started if i not in finished
-                }
-                assert dict(state.owners) == {
-                    sequences[i]: str(i) for i in started if i not in finished
-                }
-            assert not state.attempts
-            assert not state.owners
-            checked += 1
+                        after = w._finish_main_ref(state, sequence, outcome == "ok")
+                    peers = (*states[:worker], now, *states[worker + 1 :])
+                    if phase != 3 or outcome != "ok":
+                        assert after.published_commit == state.published_commit, where
+                    # Oracle: newest verified success among starts, not the reducer's sequence.
+                    winner = next(
+                        (i for i in reversed(order) if peers[i][0] == 4 and peers[i][2] == "ok"),
+                        None,
+                    )
+                    expected = previous if winner is None else peers[winner][1]
+                    assert after.published_commit == expected, where
+                    running = [i for i in order if peers[i][0] < 4]
+                    assert dict(after.attempts) == {
+                        peers[i][3]: peers[i][1] for i in running
+                    }, where
+                    assert dict(after.owners) == {peers[i][3]: str(i) for i in running}, where
+                    seen = following.setdefault((peers, order, after), [0, where])
+                    seen[0] += paths
+        layer = following
+    checked = 0
+    for (states, _started, state), (paths, history) in layer.items():
+        assert not state.attempts, history
+        assert not state.owners, history
+        checked += paths
     assert checked == orderings * 8**workers
     print(f"{workers} workers, initial={previous}: {checked:,} schedules checked")
 
