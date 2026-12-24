@@ -3027,14 +3027,14 @@ def _fp8_block_skips(auto_model, config, trust_remote_code):
     """Modules to leave in 16 bit under load_in_fp8 = "block", or None: torchao scales blocks of 128 x 128 and refuses a
     weight of another width (the vision MLPs of Qwen VL models, Qwen3.8-Flash-Next's hyper connections). A list replaces
     Transformers' own skips (lm_head), so it holds them too."""
-    from accelerate import init_empty_weights
+    from ._meta_init import init_empty_weights_no_alloc
 
     try:
         from transformers.quantizers.base import get_keys_to_not_convert
     except ImportError:  # Transformers 4
         from transformers.integrations import get_keys_to_not_convert
 
-    with init_empty_weights():
+    with init_empty_weights_no_alloc():
         model = auto_model.from_config(config, trust_remote_code = trust_remote_code)
     odd = [
         name
