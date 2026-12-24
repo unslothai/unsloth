@@ -21,7 +21,6 @@ RRF_K = int(os.environ.get("RAG_RRF_K", "60"))
 # Whole-document context: a file under this budget is injected in full instead of top-K retrieval.
 THREAD_WHOLE_DOC = os.environ.get("RAG_THREAD_WHOLE_DOC", "1") == "1"
 WHOLE_DOC_MAX_TOKENS = int(os.environ.get("RAG_WHOLE_DOC_MAX_TOKENS", "6000"))
-# Unless that limit was set by hand, a longer file still goes in whole when the loaded model counts it as fitting.
 WHOLE_DOC_FILLS_CONTEXT = "RAG_WHOLE_DOC_MAX_TOKENS" not in os.environ
 
 # Off: evicted turns are dropped, no recall reserve taken. Applies once the window evicts (opt-in: context_overflow truncate_oldest).

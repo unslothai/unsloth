@@ -67217,7 +67217,6 @@ class LlamaCppBackend:
         )
 
         def _document_room(messages, count_tokens) -> int:
-            """Prompt tokens left for an attachment beside the reply, one tool result and the user's auto-compact point."""
             window = self._effective_context_length or 0
             limit = min(
                 prompt_budget(window, None),
@@ -67231,7 +67230,6 @@ class LlamaCppBackend:
                 limit -= int(window * _PAGE_CONTEXT_SHARE)
             if limit <= 0:
                 return limit
-            # A history far over the limit is told by its newest part, as in the fit.
             overflow = _counted_overflow(
                 messages, limit, count_tokens, self._estimate_countable_message
             )
@@ -67985,7 +67983,6 @@ class LlamaCppBackend:
                                     for message in conversation
                                     if id(message) not in old_ids
                                 ]
-                                # A document the fit took out leaves its passages when it cannot go back whole.
                                 lost_document = bool(_auto and _auto.get("whole_document"))
                                 for passages_only in (False, True)[: 1 + lost_document]:
                                     refreshed = build_rag_autoinject(
@@ -68065,7 +68062,6 @@ class LlamaCppBackend:
                                         break
                                 else:
                                     if holder is not None:
-                                        # The file this turn points to is gone and nothing took its place.
                                         conversation, _auto = base, None
                         except Exception:
                             logger.debug(

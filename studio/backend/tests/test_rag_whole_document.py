@@ -1137,7 +1137,6 @@ def test_build_rag_autoinject_context_budget_falls_back(rag_conn, monkeypatch):
 
 def _prompt_room(context = 32_768):
     def room(messages):
-        # Real tokenizers charge a CSV about one token per 1.86 characters.
         spent = sum(len(m["content"]) + len(str(m.get("tool_calls", ""))) for m in messages)
         return context - context // 4 - int(spent / 1.86)
 
@@ -1154,7 +1153,6 @@ def _add_orders(
         for i in range(rows)
     ]
     texts = ["\n".join(lines[i : i + 14]) for i in range(0, rows, 14)]
-    # The embedder's own count, which runs low on a sheet.
     tokens = [int(len(text) / 2.5) for text in texts]
     _add_doc(conn, store.thread_scope("t1"), doc_id, "orders.csv", doc_id, texts, tokens = tokens)
     return lines
@@ -1205,7 +1203,6 @@ def test_later_turns_point_to_the_long_file_already_in_the_chat(rag_conn, monkey
         assert (built["document_holder"] is chat[2]) if turn else built["document_holder"] is None
         if turn:
             assert _injected_text(built) == inf_tools._DOCUMENT_ABOVE_NOTE
-        # The card still lists the file, so citations resolve on every turn.
         assert lines[-1] in built["events"][2]["result"]
         chat += [*built["messages"], {"role": "assistant", "content": "word " * 120}]
     assert sum(lines[-1] in m["content"] for m in chat) == 1

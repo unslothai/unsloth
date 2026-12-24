@@ -8468,7 +8468,7 @@ def test_a_long_document_is_sent_once_and_keeps_the_cached_prompt(rag_conn, monk
 
     (first,) = turn([{"role": "user", "content": "How many orders are there?"}])
     if later == "evicted":
-        # As /compact does: the turn holding the file goes although the chat fitted.
+
         def compacted(messages, *, count_tokens, **_kw):
             kept = messages[len(first) + 1 :]
             return kept, {
@@ -8695,7 +8695,6 @@ def test_a_long_chat_is_not_counted_whole_to_place_a_document(rag_conn, monkeypa
         monkeypatch.setattr(config, "WHOLE_DOC_FILLS_CONTEXT", fills_context)
         _run_tool_loop(
             backend,
-            # Its own opening, so neither run reuses the cut the other one left in memory.
             [
                 {"role": "user", "content": f"{fills_context:d}"},
                 {"role": "assistant", "content": "ok"},

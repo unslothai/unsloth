@@ -17283,7 +17283,6 @@ _DOCUMENT_ABOVE_NOTE = (
 
 
 def _document_holder(conversation: list[dict], document: str) -> dict | None:
-    """The newest earlier result that already holds the whole document."""
     return next(
         (
             msg
@@ -17669,7 +17668,6 @@ def _build_rag_autoinject(
         _opt_int(rag_scope.get("context_length") or rag_scope.get("max_context_tokens")) or 0
     )
 
-    # Priced by the GGUF when possible, doubled otherwise, so dense ASCII is not undercharged.
     def price(text) -> float:
         return _text_token_cost(text, ctx_tokens)
 
@@ -17721,7 +17719,6 @@ def _build_rag_autoinject(
                     scope_thread_id = thread_id, max_tokens = _rag_config.WHOLE_DOC_MAX_TOKENS
                 )
             ):
-                # Loaded only when it could fit beside the question alone; priced beside the history below.
                 document = whole_document_context(
                     scope_thread_id = thread_id,
                     max_tokens = prompt_room([{"role": "user", "content": query}]),
@@ -17736,7 +17733,7 @@ def _build_rag_autoinject(
                         exchange = _document_exchange(query, shown(text), None)["messages"]
                         try:
                             return free - prompt_room([*conversation, *exchange])
-                        except Exception:  # noqa: BLE001 - a prompt that cannot be counted is not known to fit
+                        except Exception:  # noqa: BLE001
                             return float("inf")
 
                     room = free - 512
