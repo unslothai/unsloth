@@ -113,7 +113,7 @@ def _is_plain_lora(layer, adapters):
     )
 
 
-def _peft_rounding_keeps_lora(layer, weight, adapters):
+def _peft_rounding_keeps_lora(layer, weight, adapters, safe_merge):
     from .gguf_stream_merge import _float32_math, _lora_delta
     from .lora_rounding import nearest_keeps_16bit, sample_rows
 
@@ -125,7 +125,11 @@ def _peft_rounding_keeps_lora(layer, weight, adapters):
     rows = torch.arange(0, weight.shape[0], max(1, weight.shape[0] // 256))
     with torch.no_grad(), _float32_math(weight.device):
         delta = _lora_delta(layer, adapters, weight.device, rows.to(weight.device))
-    return nearest_keeps_16bit(before, before + delta, weight.dtype)
+        # PEFT rounds the delta itself first.
+        delta = delta.to(layer.lora_B[adapters[0]].weight.dtype)
+        if safe_merge:
+            delta = delta.to(weight.dtype)
+    return nearest_keeps_16bit(before, before + delta.float(), weight.dtype)
 
 
 def _plain_weight(base):
@@ -188,7 +192,8 @@ def patch_peft_lora_merge() -> bool:
         weight = _plain_weight(base) if key is not None else None
         if weight is not None and not densified and weight.dtype in _HALF:
             wanted = kwargs.get("adapter_names", args[1] if len(args) > 1 else None)
-            if _peft_rounding_keeps_lora(self, weight.data, wanted):
+            safe_merge = kwargs.get("safe_merge", args[0] if args else False)
+            if _peft_rounding_keeps_lora(self, weight.data, wanted, safe_merge):
                 weight = None
         if weight is not None:
             if not densified:

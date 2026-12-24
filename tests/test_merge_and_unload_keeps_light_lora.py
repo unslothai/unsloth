@@ -115,6 +115,25 @@ def test_two_light_loras_that_only_survive_together_are_kept(monkeypatch):
     assert (merged.float() - 1).mean().item() == pytest.approx(0.9 * 2.0**-7, rel = 0.15)
 
 
+@pytest.mark.parametrize("safe_merge", [False, True])
+def test_a_lora_is_not_lost_by_rounding_its_delta_first(monkeypatch, safe_merge):
+    """PEFT rounds the delta of a 16-bit adapter, and any delta under safe_merge, before it adds it."""
+    from peft import LoraConfig, get_peft_model
+
+    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    layer = nn.Linear(512, 64, bias = False, dtype = torch.bfloat16)
+    nn.init.ones_(layer.weight)
+    config = LoraConfig(r = 2, lora_alpha = 2, target_modules = ["q_proj"])
+    model = get_peft_model(_Tiny(layer), config, autocast_adapter_dtype = safe_merge)
+    wrapped = model.base_model.model.q_proj
+    with torch.no_grad():
+        wrapped.lora_A["default"].weight.fill_(1.0)
+        wrapped.lora_B["default"].weight.copy_(torch.tensor([2.0**-8, 2.0**-20]))
+    assert (wrapped.lora_B["default"].weight.dtype == torch.float32) == safe_merge
+    merged = model.merge_and_unload(safe_merge = safe_merge).q_proj.weight
+    assert (merged.float() - 1).mean().item() > 0.85 * 2.0**-8
+
+
 _CPU_PROBE = r"""
 import json
 import torch
