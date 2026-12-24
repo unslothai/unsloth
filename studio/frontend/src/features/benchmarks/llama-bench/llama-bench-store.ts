@@ -35,6 +35,8 @@ interface LlamaBenchState {
   job: LlamaBenchJob | null;
   starting: boolean;
   error: string | null;
+  /** The last finished run whose outcome this browser has shown, so each is reported once. */
+  reportedId: string | null;
   runs: SavedLlamaBenchRun[];
   shownId: string | null;
   setConfig: (patch: Partial<LlamaBenchConfig>) => void;
@@ -60,6 +62,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
       job: null,
       starting: false,
       error: null,
+      reportedId: null,
       runs: [],
       shownId: null,
       setConfig: (patch) => set({ config: { ...get().config, ...patch } }),
@@ -67,28 +70,22 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
         const status = await getLlamaBenchStatus().catch(() => null);
         // A failed read says nothing about the run, so the last known state stays.
         if (!status) return;
-        const watched = get().job;
-        const ended =
-          watched?.status === "running" && status.job?.status !== "running";
+        const job = status.job;
         set({
           available: status.available,
           loaded: status.model,
           restores: status.restores,
-          job: status.job,
+          job,
         });
-        if (!ended) return;
-        if (status.job?.id === watched.id)
-          set({
-            error:
-              [
-                status.job.status === "error"
-                  ? (status.job.error ?? "llama-bench failed")
-                  : null,
-                status.job.notice,
-              ]
-                .filter(Boolean)
-                .join(" ") || null,
-          });
+        // Also a run that ended while this page was closed.
+        if (!job || job.status === "running" || job.id === get().reportedId)
+          return;
+        const failed =
+          job.status === "error" ? (job.error ?? "llama-bench failed") : null;
+        set({
+          reportedId: job.id,
+          error: [failed, job.notice].filter(Boolean).join(" ") || null,
+        });
         await get().loadRuns();
       },
       loadRuns: async () => {
@@ -123,7 +120,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
     }),
     {
       name: "unsloth_llama_bench",
-      partialize: (s) => ({ config: s.config }),
+      partialize: (s) => ({ config: s.config, reportedId: s.reportedId }),
     },
   ),
 );

@@ -385,7 +385,8 @@ def test_llama_bench_is_tracked_as_a_child_until_it_exits(bench):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "SIGTERM can't be ignored there")
-def test_a_stop_that_terminate_does_not_end_is_killed(bench, tmp_path, monkeypatch):
+@pytest.mark.parametrize("during_spawn", [False, True])
+def test_a_stop_that_terminate_does_not_end_is_killed(bench, tmp_path, monkeypatch, during_spawn):
     client, _, _ = bench
     stubborn = tmp_path / "stubborn.py"
     stubborn.write_text(
@@ -397,12 +398,23 @@ def test_a_stop_that_terminate_does_not_end_is_killed(bench, tmp_path, monkeypat
     )
     monkeypatch.setattr(llama_bench, "_command", lambda *_: [sys.executable, str(stubborn)])
     monkeypatch.setattr(llama_bench, "KILL_AFTER_SECONDS", 0.5)
+    if during_spawn:
+        spawn = llama_bench._spawn
+
+        def stopped_meanwhile(cmd, env):
+            client.delete("/api/benchmarks/llama-bench/run")
+            proc = spawn(cmd, env)
+            time.sleep(0.5)  # until it ignores SIGTERM
+            return proc
+
+        monkeypatch.setattr(llama_bench, "_spawn", stopped_meanwhile)
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
     for _ in range(200):
         if client.get("/api/benchmarks/llama-bench/run").json()["job"]["log"]:
             break
         time.sleep(0.05)
-    client.delete("/api/benchmarks/llama-bench/run")
+    if not during_spawn:
+        client.delete("/api/benchmarks/llama-bench/run")
     assert _wait(client)["status"] == "cancelled"
 
 

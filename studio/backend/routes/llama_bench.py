@@ -299,7 +299,7 @@ def _run(job: _Job, cmd: list[str], placement: dict[str, Optional[str]], chat, h
                 env[name] = value
         job.proc = _spawn(cmd, env)
         if job.cancelled:
-            job.proc.terminate()
+            _stop(job.proc)
 
         def read_stderr(stream) -> None:
             for line in stream:
@@ -522,6 +522,11 @@ def current(
     return {"job": _public(job, via_api_key)}
 
 
+def _stop(proc: subprocess.Popen) -> None:
+    proc.terminate()
+    threading.Thread(target = _kill_if_stuck, args = (proc,), daemon = True).start()
+
+
 def _kill_if_stuck(proc: subprocess.Popen) -> None:
     try:
         proc.wait(timeout = KILL_AFTER_SECONDS)
@@ -539,6 +544,5 @@ def cancel(
     if job is not None and job.status == "running":
         job.cancelled = True
         if job.proc is not None and job.proc.poll() is None:
-            job.proc.terminate()
-            threading.Thread(target = _kill_if_stuck, args = (job.proc,), daemon = True).start()
+            _stop(job.proc)
     return {"job": _public(job.snapshot() if job else None, via_api_key)}

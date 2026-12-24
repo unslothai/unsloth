@@ -69,6 +69,15 @@ test("a run sends the pick, and its end reports the error and the notice", async
   assert.equal(calls.lists, 1);
 });
 
+test("a run that ended while the page was closed is still reported, once", async () => {
+  const ended = { ...RUNNING, status: "error", error: "Out of memory.", notice: "Load it again." };
+  const { state, calls } = world({ job: ended });
+  await state().refresh();
+  assert.equal(state().error, "Out of memory. Load it again.");
+  await state().refresh();
+  assert.equal(calls.lists, 1);
+});
+
 test("a failed read keeps following the run", async () => {
   const server: Parameters<typeof world>[0] = { job: RUNNING };
   const { state } = world(server);
