@@ -203,7 +203,13 @@ class _RerankServer(LlamaServerBackend):
             raise RuntimeError("the reranker returned a score that is not a number")
         return ordered
 
-    def rank(self, query: str, texts: list[str], deadline: float) -> list[float]:
+    def rank(
+        self,
+        query: str,
+        texts: list[str],
+        deadline: float,
+        share: float,
+    ) -> list[float]:
         with self._operation():
             if not self._serve_lock.acquire(timeout = max(0.0, deadline - time.monotonic())):
                 raise _Busy
@@ -211,7 +217,7 @@ class _RerankServer(LlamaServerBackend):
             try:
                 self._ensure_ready()
                 self._watch_idle()
-                return self._rank_active(query, texts, deadline)
+                return self._rank_active(query, texts, deadline, share)
             except httpx.TimeoutException:
                 if cold:
                     # The load took the time; the next question finds the server ready.
@@ -224,11 +230,17 @@ class _RerankServer(LlamaServerBackend):
                 self._last_used = time.monotonic()
                 self._serve_lock.release()
 
-    def _rank_active(self, query: str, texts: list[str], deadline: float) -> list[float]:
+    def _rank_active(
+        self,
+        query: str,
+        texts: list[str],
+        deadline: float,
+        share: float,
+    ) -> list[float]:
         # A follow-up question comes last in the query.
         query = self._clip(query, _QUERY_TOKENS, deadline, keep_end = True)
         texts = [self._clip(text, _TEXT_TOKENS, deadline) for text in texts]
-        stop = min(deadline, time.monotonic() + _SCORING_BUDGET_S)
+        stop = min(deadline, time.monotonic() + share * _SCORING_BUDGET_S)
         scores: list[float] = []
         size = _SLOTS
         while len(scores) < len(texts):
@@ -318,12 +330,12 @@ def _get_server() -> _RerankServer | None:
         return _server
 
 
-def _rank(query: str, texts: list[str], deadline: float) -> list[float] | None:
+def _rank(query: str, texts: list[str], deadline: float, share: float) -> list[float] | None:
     global _paused_until
     server = None
     try:
         server = _get_server()
-        return server.rank(query, texts, deadline) if server is not None else None
+        return server.rank(query, texts, deadline, share) if server is not None else None
     except _Busy:
         logger.info("reranker busy; keeping the search order")
     except Exception as e:  # noqa: BLE001 - search has an order of its own
@@ -338,9 +350,10 @@ def _rank(query: str, texts: list[str], deadline: float) -> list[float] | None:
     return None
 
 
-def rerank(query: str, texts: list[str]) -> list[float] | None:
+def rerank(query: str, texts: list[str], *, share: float = 1.0) -> list[float] | None:
     """One relevance score per text, in order, or None to keep the search order. Pass texts best first: on
-    a slow machine only the first ones are scored and the rest rank below them. Never raises."""
+    a slow machine only the first ones are scored and the rest rank below them. ``share`` is this call's part
+    of the time one question may take. Never raises."""
     if not texts:
         return []
     try:
@@ -354,7 +367,7 @@ def rerank(query: str, texts: list[str]) -> list[float] | None:
         result: list[list[float] | None] = []
         # On its own thread, so a slow first load finishes for the next question while this one goes on.
         worker = account_thread(
-            target = lambda: result.append(_rank(query, texts, deadline)),
+            target = lambda: result.append(_rank(query, texts, deadline, share)),
             daemon = True,
             name = "rerank",
         )

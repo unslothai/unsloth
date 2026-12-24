@@ -110,7 +110,7 @@ def test_the_reranker_orders_what_chat_is_given(kb, monkeypatch):
     kb_id = kb("Speakers", **SPEAKERS)
     asked = []
 
-    def rerank(query, texts):
+    def rerank(query, texts, *, share):
         asked.append(query)
         return [float("price" in text) + float("harbor" in text) for text in texts]
 
@@ -127,14 +127,46 @@ def test_the_reranker_orders_what_chat_is_given(kb, monkeypatch):
         == "d.md"
     )
     tool.search_for_autoinject(query = "and its battery?", context = ["falcon?"], **search)
-    assert asked[-1] == "falcon?\nand its battery?"
+    assert asked[-2:] == ["and its battery?", "falcon?\nand its battery?"]
 
     asked.clear()
     assert tool.search_for_autoinject(query = "hello there", min_dense_score = 0.9, **search) is None
     assert asked == []
 
-    monkeypatch.setattr(reranker, "rerank", lambda query, texts: None)
+    monkeypatch.setattr(reranker, "rerank", lambda query, texts, *, share: None)
     assert names(tool.search_for_autoinject(query = "falcon battery", **search))[0] == "a.md"
+
+
+def test_the_reranker_reads_a_follow_up_with_and_without_what_came_before(kb, monkeypatch):
+    kb_id = kb("Speakers", **SPEAKERS)
+    monkeypatch.setattr(reranker, "enabled", lambda: True)
+
+    # Like the real one, which lets a name in the earlier question outvote the one just asked about.
+    def rerank(query, texts, *, share):
+        assert share == 0.5
+        first = "falcon" if "falcon" in query else "harbor"
+        return [2.0 * (first in text) + ("price" in query and "price" in text) for text in texts]
+
+    monkeypatch.setattr(reranker, "rerank", rerank)
+    monkeypatch.setattr(tool.retrieval, "retrieve_documents", _all_hits)
+
+    def best(query):
+        found = tool.search_for_autoinject(
+            query = query, context = ["falcon battery"], scope_kb_id = kb_id, min_dense_score = None
+        )
+        return found[1][0]["filename"]
+
+    assert best("harbor price") == "d.md"
+
+    monkeypatch.setattr(
+        reranker, "rerank", lambda q, texts, *, share: [1.0 * ("falcon" in q and "falcon" in t) for t in texts]
+    )
+    assert best("the price?").startswith(("a", "b"))
+
+
+def _all_hits(conn, scope, query, **_options):
+    ids = [row["id"] for row in conn.execute("SELECT id FROM chunks ORDER BY id DESC")]
+    return [tool.retrieval.Hit(chunk_id, 0.0, dense_score = 0.5) for chunk_id in ids]
 
 
 def _index(kb_id, path):

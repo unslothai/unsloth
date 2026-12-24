@@ -377,6 +377,7 @@ def _cover_documents(conn, documents, candidates, ranked, limit):
 
 # Enough to hold the right passage nearly always, few enough to score in about a second on a GPU.
 _RERANKED_PASSAGES = 20
+_RERANK_CONTEXT_WEIGHT = 0.3
 
 
 def _reranked(
@@ -390,11 +391,17 @@ def _reranked(
         return hits
     head, tail = hits[:_RERANKED_PASSAGES], hits[_RERANKED_PASSAGES:]
     rows = store_rows(conn, head)
-    # A follow-up alone does not say what it is about.
-    asked = "\n".join([*reversed(context), query])
-    scores = reranker.rerank(asked, [_row_value(rows.get(h.chunk_id), "text") or "" for h in head])
-    if scores is None:
+    texts = [_row_value(rows.get(h.chunk_id), "text") or "" for h in head]
+    # A follow-up alone does not say what it is about, while the earlier questions alone would outvote a
+    # new subject, so it is scored both ways.
+    asked = [query, "\n".join([*reversed(context), query])] if context else [query]
+    passes = [reranker.rerank(q, texts, share = 1 / len(asked)) for q in asked]
+    if None in passes:
         return hits
+    scores = [
+        sum(weight * s for weight, s in zip((1.0, _RERANK_CONTEXT_WEIGHT), each))
+        for each in zip(*map(retrieval.spread, passes))
+    ]
     order = sorted(range(len(head)), key = lambda i: scores[i], reverse = True)
     return [head[i] for i in order] + tail
 

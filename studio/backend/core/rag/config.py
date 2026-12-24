@@ -21,6 +21,8 @@ RRF_K = int(os.environ.get("RAG_RRF_K", "60"))
 DENSE_WEIGHT = float(os.environ.get("RAG_DENSE_WEIGHT", "0.7"))
 # How far each earlier question pulls a follow-up's search; more than this drags a new topic back to the old one.
 CONTEXT_WEIGHT = float(os.environ.get("RAG_CONTEXT_WEIGHT", "0.15"))
+# Its words may pull harder than its meaning: a product or person's name is what the follow-up leaves out.
+CONTEXT_WORD_WEIGHT = float(os.environ.get("RAG_CONTEXT_WORD_WEIGHT", "0.3"))
 
 # Whole-document context: a file under this budget is injected in full instead of top-K retrieval.
 THREAD_WHOLE_DOC = os.environ.get("RAG_THREAD_WHOLE_DOC", "1") == "1"

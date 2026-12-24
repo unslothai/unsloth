@@ -163,11 +163,14 @@ def _rrf(
     return filter_min_score(out, min_score)[:top_k]
 
 
+def spread(scores: Sequence[float]) -> list[float]:
+    """Each score as its place between the worst (0) and the best (1)."""
+    low, high = min(scores, default = 0.0), max(scores, default = 0.0)
+    return [(s - low) / (high - low) if high > low else 1.0 for s in scores]
+
+
 def _spread(hits: list[Hit], key: str) -> dict[str, float]:
-    """Each hit's score as its place between the leg's worst (0) and best (1)."""
-    scores = {h.chunk_id: float(getattr(h, key)) for h in hits}
-    low, high = min(scores.values(), default = 0.0), max(scores.values(), default = 0.0)
-    return {cid: (s - low) / (high - low) if high > low else 1.0 for cid, s in scores.items()}
+    return dict(zip([h.chunk_id for h in hits], spread([float(getattr(h, key)) for h in hits])))
 
 
 def _weighted(
@@ -198,13 +201,13 @@ def _weighted(
 
 
 def _with_context(conn, scope, lexical: list[Hit], context: Sequence[str], k: int) -> list[Hit]:
-    """The lexical leg with each earlier question's matches added at ``CONTEXT_WEIGHT``."""
+    """The lexical leg with each earlier question's matches added at ``CONTEXT_WORD_WEIGHT``."""
     scores = {h.chunk_id: h.lexical_score or 0.0 for h in lexical}
     for earlier in context:
         for h in retrieve_lexical(
             conn, scope, earlier, k, match_query = store.content_match_query(earlier)
         ):
-            scores[h.chunk_id] = scores.get(h.chunk_id, 0.0) + config.CONTEXT_WEIGHT * (
+            scores[h.chunk_id] = scores.get(h.chunk_id, 0.0) + config.CONTEXT_WORD_WEIGHT * (
                 h.lexical_score or 0.0
             )
     ranked = sorted(scores.items(), key = lambda kv: kv[1], reverse = True)
