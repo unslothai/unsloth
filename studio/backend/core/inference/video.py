@@ -3897,6 +3897,8 @@ def _h3_one_shot_with_vram_retry(
                 "encoder on the CPU: %s",
                 str(exc)[:300],
             )
+            # The encoder is loaded now, not mapped: refuse rather than swap.
+            _h3_launch_flags(runtime, list(render_flags), None)
             return _h3_one_shot_with_vram_retry(runtime, run, render_flags, cancel)
         if _h3_sage_refused(runtime, launch, str(exc)):
             return _h3_one_shot_with_vram_retry(runtime, run, render_flags, cancel)

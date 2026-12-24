@@ -2420,14 +2420,18 @@ def h3_native_memory_fit(
         return H3NativeFit(flags)
     if "--offload-to-cpu" not in flags:
         return H3NativeFit(flags)
+    from .sd_cpp_args import metal_text_encoder_flags
+
     mode = memory_mode or "auto"
     vae_on_cpu = "--vae-on-cpu" in flags
-    te_given = "--clip-on-cpu" in flags
+    metal = (accelerator or "").strip().lower() == "metal"
+    # A Mac launch adds this flag itself (kill switch, or the encoder aborted on Metal).
+    te_forced = metal and "--clip-on-cpu" in metal_text_encoder_flags()
+    te_given = te_forced or "--clip-on-cpu" in flags
     total = dit_bytes + te_bytes + vae_bytes
     overhead = H3_NATIVE_HOST_OVERHEAD_BYTES
     swap = max(int(host_swap_bytes or 0), 0)
     vulkan_gtt = (accelerator or "").strip().lower() == "vulkan" and pinned_free_bytes is not None
-    metal = (accelerator or "").strip().lower() == "metal"
     mapped_need = H3_NATIVE_METAL_MIN_RAM_BYTES if metal else overhead
     budget = int(pinned_free_bytes) - H3_NATIVE_PINNED_MARGIN_BYTES if vulkan_gtt else None
     spill = max(int(device_spill_bytes or 0), 0) if vulkan_gtt else 0
@@ -2567,14 +2571,19 @@ def h3_native_memory_fit(
     problem = host_problem(True)
     from_disk_hint = (
         " Or set Memory mode to Auto, which reads the weights from disk as needed."
-        if te_given and mappable and not vulkan_gtt and mapped_need <= (host_ram_bytes or 0)
+        if te_given
+        and not te_forced
+        and mappable
+        and not vulkan_gtt
+        and mapped_need <= (host_ram_bytes or 0)
         else ""
     )
     if metal and mappable and not from_disk_hint:
+        need = mapped_need + (te_bytes if te_forced else 0)
         return H3NativeFit(
             flags,
             refusal = (
-                f"MiniMax-H3 GGUF needs about {_gib(mapped_need)} of free memory on a Mac even when it reads its "
+                f"MiniMax-H3 GGUF needs about {_gib(need)} of free memory on a Mac even when it reads its "
                 f"weights from disk, and {ram} is available. Close other applications and try again."
             ),
         )

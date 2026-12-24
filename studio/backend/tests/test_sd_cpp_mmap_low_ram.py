@@ -294,6 +294,54 @@ def test_h3_on_a_mac_below_the_floor_is_refused():
     assert swapping == h3.H3NativeFit(LOW_VRAM)  # as before: the encoder it loads can swap
 
 
+@pytest.mark.parametrize("mode", ["auto", "balanced"])
+def test_h3_on_a_mac_counts_an_encoder_the_launch_puts_on_the_cpu(monkeypatch, mode):
+    monkeypatch.setattr(sd_cpp_args, "metal_text_encoder_flags", lambda: ["--clip-on-cpu"])
+    fit = _fit(AUTO, mode, 17, accelerator = "metal")
+    assert "needs about 27.0 GiB" in fit.refusal and "Set Memory mode" not in fit.refusal
+    roomy = _fit(AUTO, mode, 28, accelerator = "metal")
+    assert roomy.refusal is None and roomy.flags == AUTO
+
+
+def test_h3_on_a_mac_the_cpu_encoder_retry_is_fitted_again(monkeypatch):
+    inputs = h3.H3NativeFitInputs(
+        base_flags = AUTO,
+        accelerator = "metal",
+        check_gtt = False,
+        gtt_pci_slot = None,
+        device_name = None,
+        mappable = True,
+        **Q4,
+    )
+    runtime = types.SimpleNamespace(fit_inputs = inputs)
+    latched = []
+    monkeypatch.setattr(
+        sd_cpp_args, "metal_te_cpu_rung", lambda *a: not latched and not latched.append(1)
+    )
+    monkeypatch.setattr(
+        sd_cpp_args, "metal_text_encoder_flags", lambda: ["--clip-on-cpu"] if latched else []
+    )
+    monkeypatch.setattr(v, "_h3_metal_unified_free_bytes", lambda credit = 0: 14 * GIB)
+    runs = []
+
+    def run(flags):
+        runs.append(flags)
+        if len(runs) == 1:
+            raise RuntimeError("unsupported op")
+        return "clip"
+
+    def render(ram):
+        latched.clear()
+        runs.clear()
+        monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (ram * GIB, 0))
+        return v._h3_one_shot_with_vram_retry(runtime, run, AUTO, threading.Event())
+
+    with pytest.raises(h3.H3NativeMemoryRefusal, match = "27.0 GiB"):
+        render(17)
+    assert len(runs) == 1
+    assert render(40) == "clip" and len(runs) == 2
+
+
 def test_h3_mac_launch_budget_follows_free_ram(monkeypatch):
     """ "-1" is Metal's working set less 1 GiB, whatever else the Mac holds; a resident render keeps it."""
     inputs = h3.H3NativeFitInputs(
