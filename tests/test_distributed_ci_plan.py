@@ -326,16 +326,38 @@ def test_a_constant_of_another_module(repo, files, changed, new):
         ("", "    size = 1", "    size = setup()"),
         ("", "def nobody(x)", "def nobody(x = int('invalid'))"),
         ("", "def save(self)", "def save(self, x = setup())"),
+        ("", "class Model:", "class Unused(int('invalid')):\n    pass\n\nclass Model:"),
         ("", "def nobody(x)", "def nobody(x: trl.Gone)"),
         ("try:\n    import q\nexcept ImportError:\n    q = 1\n", "except ImportError", "except KeyError"),
         ("if path:\n    Q = 9\nelse:\n    pass\n", "    Q = 9\nelse:\n    pass", "    pass\nelse:\n    Q = 9"),
         ("setup()\nprint(1)\n", "setup()\nprint(1)", "print(1)\nsetup()"),
     ],
-    ids = ["module", "library", "call", "decorator", "class body", "default", "method default", "annotation", "except", "else", "order"],
+    ids = ["module", "library", "call", "decorator", "class body", "default", "method default", "base", "annotation", "except", "else", "order"],
 )  # fmt: skip
 def test_what_can_fail_or_act_where_the_module_loads(repo, extra, old, new):
     _commit(repo, {"unsloth/a.py": A + extra})
     assert _change(repo, old, new) == {ONE, TWO, THREE}
+
+
+@pytest.mark.parametrize(
+    "gone, by",
+    [
+        ("def nobody(x):\n    return x\n", "from .a import nobody"),
+        ("def nobody(x):\n    return x\n", "from .star import nobody"),
+        ('TABLE = {}\nTABLE["x"] = 1\n', "from .a import TABLE as T"),
+        ("def nobody(x):\n    return x\n", "from . import a\nUSED = a.nobody"),
+        (None, "from . import a"),
+    ],
+    ids = ["function", "through a star import", "constant", "attribute", "module"],
+)
+def test_a_name_that_is_gone_where_a_module_loads(repo, gone, by):
+    start = BASE["unsloth/__init__.py"] if gone else ""
+    _commit(
+        repo, {"unsloth/__init__.py": f"{start}{by}\n", "unsloth/star.py": "from .a import *\n"}
+    )
+    _, data = _record(repo)
+    _commit(repo, {"unsloth/a.py": A.replace(gone, "") if gone else None})
+    assert _select(repo, data) == {ONE, TWO, THREE}
 
 
 def test_a_new_function_that_takes_the_place_of_an_import(repo):

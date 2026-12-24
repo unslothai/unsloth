@@ -163,7 +163,8 @@ def units(source: str, layout = None) -> dict:
                     walk(d, parts, names, name + ".")
             for d in _signature(x, lazy) if x is not n else ():
                 walk(d, parts, names, name + ".")
-        for x in (*n.keywords, *_without_docstring(n.body)):
+        bases = (b for b in n.bases if not _of_torch(b))
+        for x in (*bases, *n.keywords, *_without_docstring(n.body)):
             if not isinstance(x, (*FUNCTION, ast.ClassDef)) and not _pure(x):
                 walk(x, parts, names, name + ".")
         if parts:
@@ -282,7 +283,7 @@ def _signature(n, lazy: bool) -> list:
 
 
 def _of_torch(annotation) -> bool:
-    """torch.Tensor and the like, which every supported version has."""
+    """Whether an annotation or a base takes only torch.Tensor and the like, which every supported version has."""
     known = ("torch.Tensor", "torch.dtype", "torch.device", "torch.nn.Module", "nn.Module")
     outer = [x for x in ast.walk(annotation) if isinstance(x, ast.Attribute)]
     inner = {id(x.value) for x in outer}
@@ -466,6 +467,12 @@ class Record:
         return found
 
 
+def _bound(units: dict) -> set:
+    """The names a module has."""
+    names = {name for unit in units.values() for name in unit[2]}
+    return names | {key[2:] for key in units if key[0] in "fc" and "." not in key}
+
+
 def _module(path: str) -> str:
     """The name an import has for a file."""
     return Path(path).parent.name if path.endswith("/__init__.py") else Path(path).stem
@@ -507,6 +514,7 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
         origins = [n[1:].split(".")[0] for n in unit[1] if n[0] == "!"] if unit else []
         return bool(origins) and not {"", "unsloth"} & set(origins)
 
+    gone = set()  # (path, name it no longer has)
     names = collections.defaultdict(set)  # changed name -> the files that define it
     for path, before, after in changed:
         if path.startswith(EVERYTHING) or path in _requirements():
@@ -519,6 +527,9 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
         elif path.startswith("unsloth/") and path.endswith(".py"):
             tests |= record.source.get(f"{path}:*", set())
             old, new = git.units(before), git.units(after)
+            for name in _bound(old) - _bound(new) | ({_module(path)} if after is None else set()):
+                gone.add((path, name))
+                names[name].add(path)
             for k in old.keys() | new.keys():
                 one, two = old.get(k), new.get(k)
                 if one and two and one[0] == two[0]:
@@ -544,6 +555,7 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
         for key, unit in git.units(blob).items()
         if record.units.get(path, {}).get(key) != unit[0]
     }
+    needing = []
     done, defined, climbed = set(), collections.defaultdict(set), set()
     users = collections.defaultdict(list)  # name -> the units that use it
     if newer:
@@ -556,6 +568,7 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
         """Queues every unit that uses a changed name, in its own file or in one that names that module."""
         package = any(path.endswith("/__init__.py") for path in paths)
         stems = {_module(path) for path in paths}
+        lost = any((path, name) in gone for path in paths)
         imported = all("i:" + name in git.units(tree.get(path)) for path in paths)
 
         def taken(unit):
@@ -572,7 +585,11 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
             for key, unit in git.units(blob).items():
                 if name in unit[1] and key[2:] != name or key == "i:" + name and path not in paths:
                     queue.append((path, key, unit, unit))
+                    if lost and key[0] in "isc":
+                        needing.append(path)
                 elif key == "i:*" and path not in paths and taken(unit):
+                    if lost and name not in _bound(git.units(blob)):
+                        gone.add((path, name))
                     names[name].add(path)  # from .module import *: the name is this file's too
 
     def climb(path, name):
@@ -595,6 +612,8 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
                         todo.append((user, key[2:]))
 
     while queue or names:
+        while needing:  # modules that fail to load without a name that is gone
+            tests |= loads(needing.pop())
         if not queue:
             name, paths = names.popitem()
             paths = paths - defined[name]
