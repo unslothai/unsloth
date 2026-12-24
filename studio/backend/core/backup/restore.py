@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Restore in two steps: stage() checks a backup and unpacks it beside the data, and
-apply_pending_restore() swaps it in at the next start, before any database is open.
-
-The marker file names every move before the first one is made, and each move is a rename inside the
-studio root, so a start after a crash can tell what is left to do from what is where.
-"""
+"""stage() unpacks a checked backup beside the data; apply_pending_restore() swaps it in at the next
+start. The marker names every move before the first, so a start after a crash can finish or undo it."""
 
 from __future__ import annotations
 

@@ -61,7 +61,7 @@ def _set_progress(fraction: float) -> None:
 def _acquire_file_lock():
     from filelock import FileLock, Timeout
 
-    # Two Unsloth servers can share one studio root. Released from another thread than this one.
+    # Two servers can share one studio root. Released from another thread than this one.
     lock = FileLock(str(studio_root() / _LOCK_NAME), timeout = 0, thread_local = False)
     try:
         lock.acquire()
