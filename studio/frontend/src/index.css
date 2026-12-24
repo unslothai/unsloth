@@ -8548,7 +8548,7 @@ html.tauri.render-linux.webkit-legacy-compositor[data-glass][data-chat-wallpaper
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
-html.tauri.render-linux.webkit-legacy-compositor[data-glass][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame] > [data-slot="sidebar-inner"] > :not(.glass-lens, .pointer-events-none) {
+html.tauri.render-linux.webkit-legacy-compositor[data-glass][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame] > [data-slot="sidebar-inner"] > :not(.glass-lens, .pointer-events-none, [data-modal-lock-region] *) {
   pointer-events: auto;
 }
 /* The holiday trim sits on the column's right edge, not in the masked bleed. */

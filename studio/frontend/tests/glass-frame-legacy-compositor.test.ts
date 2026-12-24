@@ -87,8 +87,8 @@ test("under it the sidebar and Run settings blur past the caption's edge and mas
   assert.equal(own.get("mask"), "linear-gradient(black 0 0) left top / calc(100% - var(--studio-legacy-glass-bleed)) 100% no-repeat");
   // The masked bleed lies over the conversation, so it passes clicks through; the lens stays inert.
   assert.equal(own.get("pointer-events"), "none");
-  // Fireside's glow covers the lower sidebar and opts out itself.
-  assert.equal(decls(`${SIDEBAR} > :not(.glass-lens, .pointer-events-none)`).get("pointer-events"), "auto");
+  // Fireside's glow covers the lower sidebar and opts out itself; an open modal menu keeps the sidebar locked.
+  assert.equal(decls(`${SIDEBAR} > :not(.glass-lens, .pointer-events-none, [data-modal-lock-region] *)`).get("pointer-events"), "auto");
   const fireside = readSrc("features/holiday/holiday-fireside.tsx");
   assert.match(fireside, /className="holiday-fireside pointer-events-none /);
   // The holiday trim is anchored to the box's right edge, which the bleed moved.
