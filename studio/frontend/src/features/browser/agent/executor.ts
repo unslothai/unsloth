@@ -1218,7 +1218,9 @@ async function listTabs(action: BrowserAction, context: Run): Promise<Result> {
             ? `Web page on ${hostOfUrl(tabUrl(tab)) || "this computer"}`
             : entry.kind === "internal"
               ? `The browser's ${entry.page} page`
-              : "New tab";
+              : entry.kind === "surface"
+                ? `Unsloth's ${entry.surface} view`
+                : "New tab";
       const marks = [tab.id === agentId ? "the agent's tab" : "", tab.id === frontId ? "in front" : ""].filter(Boolean);
       return `${index + 1}. ${what}${marks.length ? ` (${marks.join(", ")})` : ""}`;
     }),

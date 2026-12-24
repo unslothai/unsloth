@@ -71,6 +71,25 @@ $unreadable = (@(
 $script:Cleans.Clear()
 Check "repairs cached archives uv cannot read" (Repair-UvDamagedWheels -Output $unreadable -Cleaned @{})
 Check "cleans exactly alpha-pkg" ($script:Cleans.Count -eq 1 -and $script:Cleans[0] -eq 'cache clean alpha-pkg')
+$entryPoint = (@(
+        'error: Failed to install: rocm_sdk_core-7.13.0-py3-none-linux_x86_64.whl (rocm-sdk-core==7.13.0)',
+        '  cause: The wheel is invalid: Invalid entry point name in [console_scripts]: "amdclang++"'
+    ) -join "`r`n")
+Check "an invalid entry point is not a damaged cache entry" (-not (Repair-UvDamagedWheels -Output $entryPoint -Cleaned @{}))
+
+$script:Calls = 0
+$script:UvExe = {
+    $script:Calls++
+    'error: Failed to install: rocm_sdk_core-7.13.0-py3-none-linux_x86_64.whl (rocm-sdk-core==7.13.0)'
+    '  cause: The wheel is invalid: Invalid entry point name in [console_scripts]: "amdclang++"'
+    $global:LASTEXITCODE = 2
+}
+$env:UNSLOTH_INSTALL_RETRIES = '3'
+$script:Substeps.Clear()
+$code = Invoke-InstallCommandRetry -Label "install PyTorch" { & $script:UvExe pip install x }
+Check "an invalid entry point is not retried (exit $code after $script:Calls call(s))" ($code -eq 2 -and $script:Calls -eq 1)
+Check "an invalid entry point is not cache-cleaned" (@($script:Substeps | Where-Object { $_ -like 'clearing damaged uv cache entries*' }).Count -eq 0)
+Check "the hint names uv 0.13.x" (@($script:Substeps | Where-Object { $_ -like '*uv 0.13.x*' }).Count -eq 1)
 
 Write-Host "=== real uv, damaged cache archive ==="
 $script:UvExe = 'uv'

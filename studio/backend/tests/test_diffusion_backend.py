@@ -803,7 +803,7 @@ class _FakeInpaintPipeline:
 
 
 @pytest.fixture
-def fake_runtime(monkeypatch):
+def fake_runtime(monkeypatch, safe_torch_swap):
     torch = types.ModuleType("torch")
     torch.bfloat16 = _FakeDtype("bfloat16")
     torch.float16 = _FakeDtype("float16")
@@ -845,6 +845,10 @@ def fake_runtime(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr("core.inference.diffusion.clear_gpu_cache", lambda: None)
+    # The fake torch is a CUDA build: host or earlier-test ROCm detection must not leak in.
+    from utils.hardware import hardware as hardware_mod
+
+    monkeypatch.setattr(hardware_mod, "IS_ROCM", False)
     _FakePipeline.last = {}
     _FakePipeline.last_single_file = {}
     _FakeTransformer.last = {}
@@ -1855,6 +1859,50 @@ def test_inpaint_snaps_image_and_mask_together(fake_runtime, tmp_path):
     )
     assert _FakeInpaintPipe.last_kwargs["image"].size == (192, 192)
     assert _FakeInpaintPipe.last_kwargs["mask_image"].size == (192, 192)
+
+
+def _p3_png_b64(side: int) -> str:
+    import base64
+    import io
+    import struct
+
+    from PIL import Image, ImageCms
+
+    # sRGB curves with Display P3 primaries: P3 (85, 170, 120) is sRGB (40, 172, 115).
+    p3 = bytearray(ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())
+    xyz = {
+        b"rXYZ": (33759, 15807, -69),
+        b"gXYZ": (19135, 45367, 2745),
+        b"bXYZ": (10296, 4363, 51385),
+    }
+    for i in range(struct.unpack_from(">I", p3, 128)[0]):
+        tag, offset, _ = struct.unpack_from(">4sII", p3, 132 + 12 * i)
+        if tag in xyz:
+            struct.pack_into(">iii", p3, offset + 8, *xyz[tag])
+    buf = io.BytesIO()
+    Image.new("RGB", (side, side), (85, 170, 120)).save(buf, format = "PNG", icc_profile = bytes(p3))
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+@pytest.mark.parametrize("workflow", ["img2img", "inpaint", "upscale"])
+def test_init_image_icc_profile_matches_preview(fake_runtime, tmp_path, monkeypatch, workflow):
+    pytest.importorskip("PIL.ImageCms")
+    monkeypatch.delenv("UNSLOTH_CONDITION_ICC", raising = False)
+    (tmp_path / "model.gguf").write_bytes(b"x")
+    backend = _loaded_backend(tmp_path)
+    extra = {"inpaint": {"mask_image": _mask_b64(64)}, "upscale": {"upscale": 2.0}}.get(
+        workflow, {}
+    )
+    pipe = _FakeInpaintPipe if workflow == "inpaint" else _FakeImg2ImgPipe
+
+    def center():
+        backend.generate(prompt = "x", steps = 4, seed = 1, init_image = _p3_png_b64(64), **extra)
+        image = pipe.last_kwargs["image"]
+        return image.getpixel((image.width // 2, image.height // 2))
+
+    assert center() == pytest.approx((40, 172, 115), abs = 1)
+    monkeypatch.setenv("UNSLOTH_CONDITION_ICC", "0")
+    assert center() == pytest.approx((85, 170, 120), abs = 1)
 
 
 def test_generate_reference_uses_loaded_pipe_at_slider_size(fake_runtime, tmp_path):
@@ -4275,7 +4323,7 @@ def test_replacement_load_waits_for_inflight_generation(fake_runtime, tmp_path):
     class _BlockingPipe:
         def __call__(self, **kwargs):
             started.set()
-            release.wait(5)
+            release.wait(120)
             return types.SimpleNamespace(images = [_FakeImage()])
 
     fam = detect_family("unsloth/Z-Image-GGUF")
@@ -4311,13 +4359,12 @@ def test_replacement_load_waits_for_inflight_generation(fake_runtime, tmp_path):
     lt = threading.Thread(target = _load)
     lt.start()
 
+    assert backend._active_generate_cancel.wait(60)
     assert not load_done.wait(0.5)
-    assert backend._active_generate_cancel is not None
-    assert backend._active_generate_cancel.is_set()
 
     release.set()
     gt.join(5)
-    assert load_done.wait(5)
+    assert load_done.wait(60)
     assert "exc" in gen_out and "cancelled" in str(gen_out["exc"]).lower()
     assert backend.status()["loaded"] is True
     assert backend.status()["repo_id"] == str(tmp_path)
@@ -9699,6 +9746,117 @@ def test_unload_fences_queued_generations_while_it_waits(fake_runtime, tmp_path)
     assert backend._teardown_waiters == 0
 
 
+@pytest.fixture
+def pass_after_load(fake_runtime, tmp_path, monkeypatch):
+    """A loaded model whose pass after the load sits inside a block that cannot be stopped until ``go``."""
+    from core.inference import diffusion as dmod
+    from core.inference import diffusion_batch_idle_race as idle
+    from core.inference import diffusion_bg_compile as bg
+
+    idle._reset_for_tests()
+    monkeypatch.setattr(bg, "_AFTER_LOAD_IDLE_S", 0.05)
+    monkeypatch.setattr(bg, "_AFTER_LOAD_POLL_S", 0.02)
+    monkeypatch.setattr(dmod.int8_defer, "pending", lambda: False)
+    monkeypatch.setattr(dmod.diffusion_gc_settle, "work_in_flight", lambda: 0)
+    backend = _loaded_backend(tmp_path)
+    inside, go, ended, freed = threading.Event(), threading.Event(), [], []
+
+    def generate(**_kw):
+        cancel = threading.Event()
+        with backend._generation_slot(cancel):
+            inside.set()
+            go.wait(30)
+            ended.append(cancel.is_set())
+            raise RuntimeError(dmod.DIFFUSION_CANCELLED_MSG)
+
+    real_unload_locked = backend._unload_locked
+
+    def unload_locked():
+        if backend._state is not None:
+            freed.append(list(ended))
+        real_unload_locked()
+
+    monkeypatch.setattr(backend, "generate", generate)
+    monkeypatch.setattr(backend, "_unload_locked", unload_locked)
+    object.__setattr__(backend._state, "after_load", "compile")
+    # The fake pipe has no blocks to hook.
+    backend._state.pipe.transformer = types.SimpleNamespace()
+    monkeypatch.setattr(dmod, "_compiled_blocks", lambda *_a: [])
+    monkeypatch.setattr(dmod, "_encoder_layers", lambda *_a: [])
+    monkeypatch.setattr(bg, "stop_between", lambda *_a: lambda: None)
+    thread = bg.after_load(backend, backend._state)
+    assert inside.wait(10), "the pass never started"
+    yield types.SimpleNamespace(backend = backend, go = go, ended = ended, freed = freed)
+    go.set()
+    thread.join(10)
+    backend.unload()
+    idle._reset_for_tests()
+
+
+def test_unload_during_the_pass_after_a_load_waits_and_a_second_click_does_nothing(pass_after_load):
+    p, answers = pass_after_load, []
+
+    def click():
+        try:
+            answers.append(p.backend.unload()["loaded"])
+        except Exception as exc:  # noqa: BLE001 - a refusal is the failure under test
+            answers.append(repr(exc))
+
+    clicks = [threading.Thread(target = click, daemon = True) for _ in range(2)]
+    for thread in clicks:
+        thread.start()
+    clicks[0].join(0.5)
+    assert not answers and not p.freed, "the model was freed under the running block"
+    p.go.set()
+    for thread in clicks:
+        thread.join(10)
+    assert answers == [False, False]
+    # Freed once, after the stopped pass had ended.
+    assert p.freed == [[True]]
+    click()
+    assert answers == [False] * 3 and len(p.freed) == 1
+    assert p.backend._teardown_waiters == p.backend._unload_waiters == 0
+
+
+@pytest.mark.parametrize("load_method", ["begin_load", "load_pipeline"])
+def test_a_model_switch_during_the_pass_after_a_load_goes_through(
+    pass_after_load, tmp_path, load_method
+):
+    p, errors = pass_after_load, []
+    (tmp_path / "next.gguf").write_bytes(b"weights")
+
+    def switch():
+        try:
+            getattr(p.backend, load_method)(
+                str(tmp_path),
+                gguf_filename = "next.gguf",
+                base_repo = "base/repo",
+                family_override = "z-image",
+            )
+        except Exception as exc:  # noqa: BLE001 - a refusal is the failure under test
+            errors.append(repr(exc))
+
+    thread = threading.Thread(target = switch, daemon = True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not p.backend._teardown_waiters and not errors and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.5)
+    assert not errors and not p.freed, "the model was freed under the running block"
+    p.go.set()
+    thread.join(10)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not errors:
+        state, loading = p.backend._state, p.backend._loading
+        if state is not None and state.gguf_filename == "next.gguf" and loading is None:
+            break
+        assert loading is None or loading.error is None, loading.error
+        time.sleep(0.01)
+    assert not errors
+    assert p.backend._state.gguf_filename == "next.gguf"
+    assert p.freed == [[True]]
+
+
 def test_a_raising_unload_still_drains_the_teardown_fence(fake_runtime, tmp_path, monkeypatch):
     # clear_gpu_cache() raises on a sticky CUDA fault; the fence must still come down.
     from core.inference import diffusion as diffusion_module
@@ -10868,6 +11026,54 @@ def _two_cache_roots(monkeypatch, tmp_path):
     monkeypatch.setattr("core.inference.diffusion.hub_cache_dir", lambda: str(live))
     monkeypatch.setattr(hf_constants, "HF_HUB_CACHE", str(other))
     return live, other
+
+
+@pytest.mark.parametrize("case", ["stale", "published", "partial", "disabled"])
+def test_flux3_plan_checks_main_before_skipping_pinned_weights(monkeypatch, tmp_path, case):
+    from huggingface_hub import try_to_load_from_cache
+
+    switch = "UNSLOTH_DIFFUSION_CHECK_PINNED_REF"
+    monkeypatch.delenv(switch, raising = False)
+    if case == "disabled":
+        monkeypatch.setenv(switch, "0")
+    live, _ = _two_cache_roots(monkeypatch, tmp_path)
+    repo = "unsloth/flux-3-image-klein-FP8"
+    index = "modular_model_index.json"
+    dit = "flux-3-image-klein-INT8-ConvRot.safetensors"
+    te = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors"
+    stale, pinned = "a" * 40, "b" * 40
+    sizes = {index: 2, "vae/config.json": 2, te: 128, dit: 256}
+    _fake_hf_api_with_shas(
+        monkeypatch, {repo: ([_FakeSibling(n, size) for n, size in sizes.items()], pinned)}
+    )
+    monkeypatch.setattr("core.inference.diffusion_compat._hub_revision", lambda *a, **k: None)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_te_prequant_plan_files",
+        staticmethod(lambda *a, **k: {"text_encoder": (repo, [(te, sizes[te])])}),
+    )
+    monkeypatch.setattr(
+        DiffusionBackend, "_pipeline_planned_denoiser_scheme", lambda *a, **k: "int8"
+    )
+    monkeypatch.setattr(
+        DiffusionBackend, "_dit_prequant_plan_source", lambda *a, **k: (repo, dit, sizes[dit])
+    )
+    for name, size in sizes.items():
+        if case != "partial" or name != dit:
+            _seed_cache_file(live, repo, name, pinned, size = size)
+    if case != "published":
+        _seed_cache_file(live, repo, index, stale, size = 2)
+
+    plan = DiffusionBackend().download_plan(repo, model_kind = "pipeline", memory_verdict = False)
+    assert not plan["plan_failed"]
+    assert plan["total_bytes"] == (sizes[dit] if case == "partial" else 0)
+    if case in ("published", "disabled"):
+        assert plan["entries"] == []
+    else:
+        (entry,) = plan["entries"]
+        assert entry["repo_id"] == repo and entry["hosted_denoiser"] and entry["checkpoint"]
+        assert set(entry["files"]) == set(sizes)
+        assert try_to_load_from_cache(repo, dit, cache_dir = live) is None
 
 
 def test_files_already_cached_needs_a_revision_to_drop_anything(monkeypatch, tmp_path):

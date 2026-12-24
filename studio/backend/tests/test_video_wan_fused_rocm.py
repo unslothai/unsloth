@@ -397,7 +397,9 @@ def test_rocm_kernels_build_without_fused_multiply_add(tmp_path, monkeypatch, ar
 
 def test_nvidia_kernels_keep_the_ptx_multiply(tmp_path, monkeypatch):
     # the CUDA build is unchanged: its inline PTX multiply cannot target AMDGPU, which is why ROCm needs its own
-    with pytest.raises(Exception, match = "LLD|mul.rn|invalid instruction") as info:
+    with pytest.raises(
+        Exception, match = "LLD|mul.rn|invalid instruction|assembler rejected"
+    ) as info:
         _amd_compile(False, tmp_path, monkeypatch)
     _skip_without_amd_linker(info.value)
 

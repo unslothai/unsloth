@@ -356,12 +356,29 @@ class TestTheDowngradesRePlanTheAttention:
                     ):
                         continue
                     checked += 1
-                    following = [
-                        getattr(getattr(later, "targets", [None])[0], "id", None)
-                        for later in block[index + 1 : index + 4]
-                        if isinstance(later, ast.Assign)
-                    ]
-                    assert "planned_flash_attn" in following, (
+                    # Same block, any later statement: bookkeeping such as the
+                    # drop reason or the extras strip may sit between the two,
+                    # but nothing in between may read the stale plan.
+                    replanned = False
+                    for later in block[index + 1 :]:
+                        if (
+                            isinstance(later, ast.Assign)
+                            and getattr(later.targets[0], "id", None) == "planned_flash_attn"
+                            and isinstance(later.value, ast.Call)
+                            and getattr(later.value.func, "id", None) == "_replanned_flash_attn"
+                        ):
+                            replanned = True
+                            break
+                        assert not any(
+                            isinstance(name, ast.Name)
+                            and name.id == "planned_flash_attn"
+                            and isinstance(name.ctx, ast.Load)
+                            for name in ast.walk(later)
+                        ), (
+                            f"line {later.lineno} reads the stale plan after the "
+                            f"tensor downgrade at line {statement.lineno}"
+                        )
+                    assert replanned, (
                         "a tensor downgrade at line "
                         f"{statement.lineno} does not re-plan the attention"
                     )

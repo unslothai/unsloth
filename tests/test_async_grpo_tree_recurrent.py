@@ -66,6 +66,7 @@ def _empty_sampling_mask(n):
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
 NAMES = (
+    "_tree_global_names",
     "_tree_gdn_callers",
     "_tree_gdn_plan",
     "record_tree_namespace_patch",

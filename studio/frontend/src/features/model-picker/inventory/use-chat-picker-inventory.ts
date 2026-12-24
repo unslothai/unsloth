@@ -72,6 +72,7 @@ function toCachedModelRepo(row: CachedInventoryRow, opaqueKind?: FamilyOverrideA
     partial_resumable: row.partialResumable,
     task: row.task ?? null,
     audio_type: row.audioType ?? null,
+    audio_workflows: row.audioWorkflows ?? null,
     tags: row.tags,
     library_name: row.libraryName,
     // Single-file checkpoints fail as pipelines; undefined would read as "full pipeline".
@@ -92,6 +93,8 @@ function toLocalModelInfo(row: LocalInventoryRow, opaqueKind?: FamilyOverrideArt
     updated_at: epochMillisecondsToSeconds(row.updatedAt),
     task: row.task ?? null,
     audio_type: row.audioType ?? null,
+    audio_workflows: row.audioWorkflows ?? null,
+    partial: row.partial,
   };
 }
 

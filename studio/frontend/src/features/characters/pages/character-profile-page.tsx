@@ -207,6 +207,7 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
               <CharacterActionsMenu
                 character={character}
                 align="start"
+                onTemporaryChat={() => void openChat([character.id], { temporary: true })}
                 onDuplicated={(copy) => void navigate({ to: "/characters/$characterId", params: { characterId: copy.id } })}
                 onDeleted={() => void navigate({ to: character.assistant ? "/assistants" : "/characters" })}
                 trigger={

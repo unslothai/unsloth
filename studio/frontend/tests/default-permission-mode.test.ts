@@ -6,6 +6,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 const browser = installLocalStorageFake();
 browser.store.set("unsloth_chat_settings_imported_to_studio_db", "true");
@@ -30,6 +31,7 @@ const CHAT = "chat-open-in-settings";
 
 async function load(name: string) {
   const module = (await import(`${STORE}?scenario=${name}`)) as Runtime;
+  runtimes.push(module);
   return Object.assign(() => module.useChatRuntimeStore.getState(), { module });
 }
 
@@ -46,9 +48,12 @@ function open(
   );
 }
 
-async function settle(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 900));
-}
+const runtimes: Runtime[] = [];
+// A chat's settings are written through an import, which no timer covers.
+const elapse = mockElapsedTime(() =>
+  Promise.all(runtimes.map((runtime) => runtime.awaitStartedThreadScopedSettingsWrites())),
+);
+const settle = () => elapse(900);
 
 test("a level picked in Settings with a chat open becomes the default for new chats and restarts", async () => {
   threadRows.reset();

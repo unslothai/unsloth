@@ -156,7 +156,8 @@ def test_codes_match_an_fp64_reference():
     codes = torch.stack((p & 15, p >> 4), -1).reshape(N, K).long()
     val = e2m1[codes & 7] * (1.0 - 2.0 * ((codes >> 3) & 1).double())
     g = base.weight_scale.double() / base.weight_global_scale.double().reshape(-1)[0]
-    w64 = (val * g.repeat_interleave(16, 1)).to(torch.bfloat16).double()
+    # Through float32 like the kernels: torch 2.16 rounds float64 to bfloat16 in one step, which differs near ties.
+    w64 = (val * g.repeat_interleave(16, 1)).float().to(torch.bfloat16).double()
     h = torch.ones((1, 1), dtype = torch.float64)
     while h.shape[0] < int8_lora.GROUP:
         h = torch.cat((torch.cat((h, h), 1), torch.cat((h, -h), 1)), 0)

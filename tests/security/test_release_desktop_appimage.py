@@ -279,13 +279,20 @@ def test_release_preseeds_every_tauri_appimage_tool_with_a_digest():
     assert "for plugin in linuxdeploy-plugin-gtk.sh linuxdeploy-plugin-gstreamer.sh" in tool_script
 
 
-def _compile_fixture_elf(path: Path, *, origin_runpath: bool) -> None:
+def _compile_fixture_elf(
+    path: Path,
+    *,
+    origin_runpath: bool,
+    exports: bool = True,
+) -> None:
     args = ["cc", "-x", "c", "-", "-o", path]
+    if exports:
+        args.insert(-2, "-rdynamic")
     if origin_runpath:
         args.insert(-2, "-Wl,-rpath,$ORIGIN/../lib")
     subprocess.run(
         args,
-        input = "int main(void) { return 0; }\n",
+        input = "int gdk_monitor_get_refresh_rate(void) { return 0; }\nint main(void) { return 0; }\n",
         check = True,
         text = True,
         capture_output = True,
@@ -1070,7 +1077,6 @@ def test_apprun_host_mode_drops_a_bundled_parents_font_policy(tmp_path, policy):
 
 _PROBE_REASON_CODES = (
     ("reason: version ", "old-webkit"),
-    ("reason: probe exit 3,", "no-tray-library"),
     ("reason: probe exit 4,", "no-audio-sink"),
     ("reason: probe exit ", "probe-failed"),
     ("reason: unrecognized probe output", "probe-output"),
@@ -1082,10 +1088,7 @@ _PROBE_REASON_CODES = (
     [
         ({"FAKE_PROBE_OUTPUT": "webkit=2.52.6\\n"}, "reason: version 2.52.6 < 2.54"),
         ({"FAKE_PROBE_OUTPUT": "webkit=1.99.0\\n"}, "reason: version 1.99.0 < 2.54"),
-        (
-            {"FAKE_PROBE_EXIT": "3"},
-            "reason: probe exit 3, no tray library (libayatana-appindicator)",
-        ),
+        ({"FAKE_PROBE_EXIT": "3"}, "reason: probe exit 3"),
         (
             {"FAKE_PROBE_EXIT": "4"},
             "reason: probe exit 4, no GStreamer autoaudiosink (gst-plugins-good)",
@@ -1416,6 +1419,12 @@ def test_finalizer_adds_an_identical_host_copy_and_stays_idempotent(tmp_path):
     result = subprocess.run([finalizer, appdir], check = False, capture_output = True, text = True)
     assert result.returncode != 0
     assert "usr/bin/lib" in result.stderr
+
+    (appdir / "usr/bin/lib").rmdir()
+    _compile_fixture_elf(binary, origin_runpath = False, exports = False)
+    result = subprocess.run([finalizer, appdir], check = False, capture_output = True, text = True)
+    assert result.returncode != 0
+    assert "gdk_monitor_get_refresh_rate" in result.stderr
 
 
 @pytest.mark.skipif(shutil.which("patchelf") is None, reason = "the finalizer needs patchelf")

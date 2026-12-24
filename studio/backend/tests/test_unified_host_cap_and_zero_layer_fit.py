@@ -31,6 +31,10 @@ def _env(monkeypatch):
     for k in ("UNSLOTH_UNIFIED_FIT_MARGIN_MIB", "UNSLOTH_UNIFIED_RAM_CAP"):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setattr(LlamaCppBackend, "_INTEGRATED_CUDA_IDS", {})
+    # A 128 GB host: the carve-out credit reads total RAM, which must not follow the test machine.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 128 * 1024)
+    )
 
 
 def _plan(tmp_path, monkeypatch, box, host_mib):
@@ -266,3 +270,50 @@ def test_vulkan_shared_rows_never_take_the_carve_out(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     assert backend._unified_host_available_mib() == 28 * 1024
     assert backend._unified_host_available_mib(rocm_apu = True) == 96 * 1024
+
+
+# A 128 GB Strix Halo with 96 GB set aside for the GPU in the BIOS: the OS sees about 32 GB, and
+# ggml-vulkan's free reading for an iGPU sums every heap, so it carries the carve-out too.
+CARVE_OUT_POOL = 110_000
+OS_RAM = 32 * 1024
+OS_AVAIL = 22 * 1024
+
+
+def test_the_unseen_pool_is_the_reading_above_total_ram(monkeypatch):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    assert LlamaCppBackend._igpu_unseen_pool_mib(CARVE_OUT_POOL, OS_RAM) == CARVE_OUT_POOL - OS_RAM
+    assert LlamaCppBackend._igpu_unseen_pool_mib(HEAP, 128 * 1024) == 0
+    monkeypatch.setattr(LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: None))
+    assert LlamaCppBackend._igpu_unseen_pool_mib(CARVE_OUT_POOL) == 0
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert LlamaCppBackend._igpu_unseen_pool_mib(CARVE_OUT_POOL, OS_RAM) == 0
+
+
+def test_the_ram_cap_adds_the_unseen_pool():
+    unseen = CARVE_OUT_POOL - OS_RAM
+    assert lc._unified_ram_cap_mib(True, OS_AVAIL, env = {}, unseen_mib = unseen) == (
+        OS_AVAIL - 2560 + unseen
+    )
+    off = {"UNSLOTH_UNIFIED_RAM_CAP": "0"}
+    assert lc._unified_ram_cap_mib(True, OS_AVAIL, env = off, unseen_mib = unseen) is None
+
+
+def test_a_vulkan_bios_carve_out_is_not_capped_by_os_ram(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    monkeypatch.setattr(LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: OS_RAM))
+    monkeypatch.setattr(lc, "_kv_host_fallback_available", lambda _binary, env = None: True)
+    box = dict(m.GFX1151, memory = [(0, CARVE_OUT_POOL, 0)], ram_gib = OS_AVAIL / 1024)
+    cmd, fit_target = _plan(tmp_path, monkeypatch, box, OS_AVAIL)
+    margin = lc._unified_fit_margin_mib(CARVE_OUT_POOL, env = {})
+    assert fit_target == pytest.approx(margin + OS_RAM - (OS_AVAIL - 2560), abs = 1)
+    assert cmd[cmd.index("-c") + 1] == "1048576"
+
+
+def test_integrated_cuda_above_total_ram_stays_capped_by_the_host(tmp_path, monkeypatch):
+    # A Windows N1X driver reads 112 GB free on a 64 GB host: no carve-out, so no credit.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 64 * 1024)
+    )
+    box = dict(m.SPARK, memory = [(0, 112_000, 0)], ram_gib = 64)
+    _cmd, fit_target = _plan(tmp_path, monkeypatch, box, 40_000)
+    assert 112_000 - fit_target <= 40_000 - 2048

@@ -156,6 +156,8 @@ def _exit_packed_scope(*_args, **_kwargs):
 
 
 _TAG = "_unsloth_packed_rows"
+# Set by _block_compile.bucket_training_inputs on a row it padded: the real token count.
+ROUTER_REAL_KEY = "_unsloth_router_real_tokens"
 
 
 def _tag_router_logits(inner, module, args, output):
@@ -198,6 +200,7 @@ def _record_packed_rows(inner, module, args, kwargs):
     # One without packed_seq_lengths keeps what an outer one recorded; the always-call post hooks clear it.
     lengths = kwargs.get("packed_seq_lengths")
     mask = kwargs.pop("_unsloth_router_mask", None)
+    real = kwargs.pop(ROUTER_REAL_KEY, None)
     if mask is None and (not torch.is_tensor(lengths) or lengths.dim() != 1 or not lengths.numel()):
         return None
     # The outermost module seeing the lengths decides: inner ones may see rows PEFT prompt tuning prepended.
@@ -235,7 +238,8 @@ def _record_packed_rows(inner, module, args, kwargs):
     if ids.shape[0] != 1:
         return None
     total = int(ids.shape[1])
-    real = _packed_real_tokens(lengths)
+    if not isinstance(real, int) or isinstance(real, bool):
+        real = _packed_real_tokens(lengths)
     if 0 < real < total:
         _PACKED_ROWS.value = (real, total)
         _PACKED_ROWS.owner = inner

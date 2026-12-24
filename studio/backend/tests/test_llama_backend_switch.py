@@ -289,7 +289,7 @@ def test_a_switch_names_the_backend_and_keeps_the_installed_release(monkeypatch,
     assert seen["cmd"][seen["cmd"].index("--llama-backend") + 1] == "vulkan"
     assert seen["cmd"][seen["cmd"].index("--published-release-tag") + 1] == "b9596-mix-abc"
     assert seen["env"]["UNSLOTH_LLAMA_CPP_BACKEND"] == "vulkan"
-    assert job["message"] == "llama.cpp is now running on vulkan."
+    assert job["message"] == "Unsloth optimized llama.cpp is now running on vulkan."
 
 
 @pytest.mark.parametrize(
@@ -319,7 +319,10 @@ def test_a_backend_with_no_build_here_is_reported_by_name(monkeypatch, tmp_path)
     job = _await_job()
 
     assert job["state"] == "error"
-    assert "Could not install a rocm llama.cpp build on this machine" in job["error"]
+    assert (
+        "Could not install the rocm Unsloth optimized llama.cpp build on this machine"
+        in job["error"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -357,7 +360,10 @@ def test_update_failure_names_the_environment_pinned_backend(
     job = _await_job()
 
     assert job["state"] == "error"
-    assert f"Could not install a {expected} llama.cpp build on this machine" in job["error"]
+    assert (
+        f"Could not install the {expected} Unsloth optimized llama.cpp build on this machine"
+        in job["error"]
+    )
 
 
 def test_an_automatic_update_does_not_blame_a_backend_nobody_requested(monkeypatch, tmp_path):
@@ -386,7 +392,7 @@ def test_an_automatic_update_does_not_blame_a_backend_nobody_requested(monkeypat
     job = _await_job()
 
     assert job["state"] == "error"
-    assert "Could not install a llama.cpp build on this machine" in job["error"]
+    assert "Could not install the Unsloth optimized llama.cpp build on this machine" in job["error"]
     assert "requested" not in job["error"]
 
 
@@ -595,8 +601,12 @@ def test_a_switch_and_an_update_cannot_run_at_once(monkeypatch, tmp_path):
         update = upd.start_update()
         assert switch["reason"] == "already_running"
         assert update["reason"] == "already_running"
-        assert switch["message"] == "Another llama.cpp install is already running."
-        assert update["message"] == "Another llama.cpp install is already running."
+        assert (
+            switch["message"] == "Another Unsloth optimized llama.cpp install is already running."
+        )
+        assert (
+            update["message"] == "Another Unsloth optimized llama.cpp install is already running."
+        )
     finally:
         upd._reset_job_for_tests()
 
@@ -677,6 +687,39 @@ def test_status_reports_the_install_and_the_options(monkeypatch, tmp_path):
     assert by_backend["auto"]["download_size_bytes"] == 1234
     assert by_backend["rocm"]["available"] is False
     assert "sycl" not in by_backend
+
+
+@pytest.mark.parametrize("inside", [False, True], ids = ["beside", "mounted"])
+def test_status_reports_no_download_for_a_build_a_switch_kept(monkeypatch, tmp_path, inside):
+    install_dir = _install(monkeypatch, tmp_path)
+    parked = (install_dir if inside else tmp_path) / ".backend-cache" / "llama.cpp.cpu"
+    parked.mkdir(parents = True)
+    (parked / MARKER).write_text(
+        json.dumps({"asset": "app-linux-x64-cpu.tar.gz", "release_tag": "b9596-mix-abc"})
+    )
+    assets = {"app-linux-x64-cpu.tar.gz": 10, "app-linux-x64-vulkan.tar.gz": 20}
+    monkeypatch.setattr(
+        upd,
+        "_resolve_backends_for_host",
+        lambda install_dir, **kwargs: {
+            "backends": [
+                {
+                    "backend": backend,
+                    "available": True,
+                    "resolved_backend": backend,
+                    "release_tag": "b9596-mix-abc",
+                    "asset": f"app-linux-x64-{backend}.tar.gz",
+                }
+                for backend in ("cpu", "vulkan")
+            ]
+        },
+    )
+    monkeypatch.setattr(upd, "latest_release_assets", lambda repo, force_refresh = False: assets)
+
+    by_backend = {option["backend"]: option for option in upd.get_backend_status()["options"]}
+
+    assert by_backend["cpu"]["download_size_bytes"] is None
+    assert by_backend["vulkan"]["download_size_bytes"] == 20
 
 
 def test_status_skips_the_resolver_when_update_checks_disabled(monkeypatch, tmp_path):

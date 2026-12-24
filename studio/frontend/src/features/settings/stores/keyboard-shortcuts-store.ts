@@ -13,7 +13,6 @@ import {
   isShortcutId,
   matchesBinding,
   parseBinding,
-  // Explicit extension: imported directly by the node test runner.
 } from "../lib/keyboard-shortcuts.ts";
 
 export const KEYBOARD_SHORTCUTS_STORAGE_KEY = "unsloth_keyboard_shortcuts";
@@ -163,18 +162,25 @@ export function resolveAllBindings(
   ) as Record<ShortcutId, Record<ShortcutSlot, string | null>>;
 }
 
-/** Registry order decides a contested chord, not mount order; an action's two slots are one claim. */
+const ownersBySnapshot = new WeakMap<ShortcutOverrides, Map<string, ShortcutId>>();
+
 export function shortcutOwningBinding(
   overrides: ShortcutOverrides,
   value: string | null,
 ): ShortcutId | null {
   if (!value) return null;
-  for (const d of SHORTCUT_DEFS) {
-    for (const slot of SHORTCUT_SLOTS) {
-      if (resolveBinding(overrides, d.id, slot) === value) return d.id;
+  let owners = ownersBySnapshot.get(overrides);
+  if (!owners) {
+    owners = new Map();
+    for (const { id } of SHORTCUT_DEFS) {
+      for (const slot of SHORTCUT_SLOTS) {
+        const chord = resolveBinding(overrides, id, slot);
+        if (chord && !owners.has(chord)) owners.set(chord, id);
+      }
     }
+    ownersBySnapshot.set(overrides, owners);
   }
-  return null;
+  return owners.get(value) ?? null;
 }
 
 /** The tab flags clashes rather than refusing the edit. */

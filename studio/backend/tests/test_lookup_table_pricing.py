@@ -17,6 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -290,6 +292,48 @@ class TestHeaderScan:
         if second:
             _write(tmp_path / "m-00002-of-00002.gguf", _header("", [_DSV41_PLE]))
         assert glt.local_lookup_table_bytes(first) == want
+
+    def test_a_non_lazy_architecture_reads_only_its_first_key(self, tmp_path, monkeypatch):
+        path = _write(
+            tmp_path / "llama.gguf",
+            _header("llama", [(f"blk.{i}.w", [4096, 4096], F16) for i in range(4000)]),
+        )
+        assert os.path.getsize(path) > 64 << 10
+        reads = []
+        real_open = open
+
+        def spy_open(
+            file,
+            mode = "r",
+            *args,
+            **kwargs,
+        ):
+            handle = real_open(file, mode, *args, **kwargs)
+            if str(file) == path:
+                read = handle.read
+                handle.read = lambda n = -1: reads.append(n) or read(n)
+            return handle
+
+        monkeypatch.setattr("builtins.open", spy_open)
+        assert glt.local_lookup_info(path) == ("llama", 0)
+        assert reads and max(reads) <= 64 << 10, reads
+
+    def test_the_lookup_scan_answers_as_a_full_header_read(self, tmp_path):
+        fixtures = [
+            _dsv41(tmp_path),
+            _flash_next(tmp_path),
+            _gemma(tmp_path),
+            _gemma(tmp_path, "gemma4"),
+            _write(tmp_path / "s-00001-of-00002.gguf", _header("deepseek41", [_DSV41_EMBD])),
+            _write(tmp_path / "s-00002-of-00002.gguf", _header("", [_DSV41_PLE])),
+            _write(tmp_path / "plain.gguf", _header("qwen3", [_DSV41_EMBD])),
+        ]
+        for path in fixtures:
+            for mode in ("auto", "on"):
+                names = glt.shard_names(path)
+                full = glt._scan_shards(glt.header_of_local, names, mode, max_shards = None)
+                glt._LOCAL_CACHE.clear()
+                assert glt.local_lookup_info(path, mode) == full, (path, mode)
 
     def test_a_missing_shard_or_garbage_is_zero(self, tmp_path):
         assert glt.local_lookup_table_bytes(_write(tmp_path / "junk.gguf", b"not a gguf")) == 0
@@ -1305,7 +1349,7 @@ class TestHubDiscovery:
         path = tmp_path / "dsv41-last.gguf"
         with open(path, "wb") as f:
             f.write(header)
-            f.truncate(size)
+            extend_sparse(f, size)
         assert glt.local_lookup_info(str(path)) == ("deepseek41", DSV41_TABLE)
         got = glt.remote_lookup_info(
             "o/unknown-type",

@@ -241,7 +241,7 @@ class GRPOSettings(BaseModel):
         None,
         max_length = 256,
         description = "Dataset column holding the reference answer for exact_match / numeric_match. Unset picks "
-        "answer / solution / final_answer / target / output / label",
+        "answer / solution / final_answer / target / output / label, then ground_truth, also inside reward_model",
     )
     system_prompt: Optional[str] = Field(
         None, max_length = 8000, description = "System message put before every prompt"
@@ -287,6 +287,11 @@ class GRPOSettings(BaseModel):
         allow_inf_nan = False,
         description = "Share of GPU memory vLLM reserves when use_vllm is on; unset keeps Unsloth's default",
     )
+    kl_cap: Optional[Literal["clamp", "linear", "none"]] = Field(
+        None,
+        description = "How the k3 KL penalty is capped (UNSLOTH_GRPO_KL_CAP): clamp caps it, linear continues it "
+        "past the cap by its tangent, none keeps TRL's. Unset keeps the environment's or Unsloth's default (clamp)",
+    )
     rewards: List[GRPORewardSpec] = Field(
         ..., min_length = 1, max_length = 8, description = "Built-in rewards, summed with their weights"
     )
@@ -295,6 +300,11 @@ class GRPOSettings(BaseModel):
     @classmethod
     def _blank_is_unset(cls, value: Any) -> Any:
         return value.strip() or None if isinstance(value, str) else value
+
+    @field_validator("kl_cap", mode = "before")
+    @classmethod
+    def _kl_cap_lower(cls, value: Any) -> Any:
+        return value.strip().lower() or None if isinstance(value, str) else value
 
     @field_validator("num_generations", "max_completion_length", "max_prompt_length", mode = "before")
     @classmethod
@@ -1027,6 +1037,34 @@ class TrainingStartRequest(BaseModel):
             "On an A100 / A10 / RTX 30xx (sm80 / sm86), keep the routed experts of a block-FP8 MoE checkpoint in "
             "FP8 for LoRA instead of dequantizing them to 16-bit (UNSLOTH_FP8_EXPERTS_KEEP_SM80). Saves memory but "
             "is slower per step; Unsloth ignores it on other GPUs and loads. Off by default"
+        ),
+    )
+    block_cuda_graphs: Literal["auto", "on", "off"] = Field(
+        "auto",
+        description = (
+            "CUDA graphs for compiled decoder blocks during training (UNSLOTH_BLOCK_CUDAGRAPHS). 'auto' "
+            "leaves it to Unsloth (graphs turn on per run where they were measured faster), 'on' forces "
+            "them, 'off' keeps compiled blocks without graphs"
+        ),
+    )
+    label_smoothing_factor: Optional[float] = Field(
+        None,
+        ge = 0,
+        lt = 1,
+        allow_inf_nan = False,
+        description = (
+            "Label smoothing epsilon for the supervised loss (TrainingArguments.label_smoothing_factor). "
+            "Unsloth applies it through its fused cross entropy. Unset or 0 is off"
+        ),
+    )
+    neftune_noise_alpha: Optional[float] = Field(
+        None,
+        ge = 0,
+        le = 100,
+        allow_inf_nan = False,
+        description = (
+            "NEFTune: scale of the uniform noise added to input embeddings while training "
+            "(TrainingArguments.neftune_noise_alpha; 5 is the paper's usual value). Unset or 0 is off"
         ),
     )
     use_rslora: bool = Field(False, description = "Use RSLoRA")

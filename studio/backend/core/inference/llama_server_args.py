@@ -207,6 +207,84 @@ _OPTIONAL_SECOND_VALUE_FLAGS: frozenset[str] = frozenset(
     {"--lora-scaled", "--control-vector-scaled"}
 )
 
+_SCALED_ADAPTER_FLAGS: frozenset[str] = frozenset({"--lora-scaled", "--control-vector-scaled"})
+_DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:")
+# As std::stof reads it: leading spaces skipped, anything after the number ignored ("0.5f").
+_SCALE_RE = re.compile(r"^\s*[-+]?\.?\d")
+
+
+def _drive_free_adapter_item(item: str, cwd_drive: str) -> tuple[str, Optional[str]]:
+    """FNAME[:SCALE] with a same-drive letter dropped, plus the path when it sits on another drive."""
+    path, sep, scale = item.rpartition(":")
+    if not sep or not _SCALE_RE.match(scale):
+        path, sep, scale = item, "", ""
+    if not _DRIVE_LETTER_RE.match(path):
+        return item, None
+    if path[:2].upper() != cwd_drive.upper():
+        # Without a scale every build refuses the value, so the drive is not what to blame.
+        return item, path if sep else None
+    # A leading "\\" would name a UNC share, so keep one separator.
+    rest = path[2:]
+    if rest[:1] in ("\\", "/"):
+        rest = rest[0] + rest.lstrip("\\/")
+    return rest + sep + scale, None
+
+
+def drive_lettered_scaled_item(item: str) -> Optional[str]:
+    """The file of a drive-lettered FNAME:SCALE item, which builds splitting at the last ':' load."""
+    path, sep, scale = item.rpartition(":")
+    if not sep or not _SCALE_RE.match(scale) or not _DRIVE_LETTER_RE.match(path):
+        return None
+    return path
+
+
+def drive_free_scaled_adapter_argv(
+    argv: list[str], cwd: Optional[str] = None
+) -> tuple[list[str], list[str]]:
+    """Older llama.cpp builds split scaled adapter items on every ':', refusing a drive letter
+    (#22638): drop it for files on the child's drive. Returns the argv and paths on other drives."""
+    import ntpath
+
+    cwd_drive = ntpath.splitdrive(cwd or os.getcwd())[0]
+    if not _DRIVE_LETTER_RE.match(cwd_drive) or len(cwd_drive) != 2:
+        cwd_drive = ""
+    out = list(argv)
+    elsewhere: list[str] = []
+
+    def _rewrite(value: str) -> str:
+        items = []
+        for item in value.split(","):
+            fixed, stranded = _drive_free_adapter_item(item, cwd_drive) if item else (item, None)
+            items.append(fixed)
+            if stranded is not None:
+                elsewhere.append(stranded)
+        return ",".join(items)
+
+    i = 0
+    while i < len(out):
+        token = str(out[i])
+        if _flag_name(token) in _SCALED_ADAPTER_FLAGS:
+            flag, eq, inline = token.partition("=")
+            if eq:
+                out[i] = f"{flag}={_rewrite(inline)}"
+            elif i + 1 < len(out):
+                out[i + 1] = _rewrite(str(out[i + 1]))
+                i += 1
+        i += 1
+    return out, elsewhere
+
+
+def scaled_adapter_drive_refused(flag: Optional[str], args: Optional[Iterable[str]]) -> bool:
+    """Whether a refused scaled flag comes down to a file on another drive, every item scaled."""
+    if sys.platform != "win32" or flag not in _SCALED_ADAPTER_FLAGS:
+        return False
+    values = [value for name, value in owner_only_path_args(args) if name == flag]
+    items = [item.rpartition(":") for value in values for item in value.split(",")]
+    if not all(path and sep and _SCALE_RE.match(scale) for path, sep, scale in items):
+        return False
+    return any(drive_free_scaled_adapter_argv([flag, value])[1] for value in values)
+
+
 # Shape bounds, not security (the denylist is); fail here naming the limit rather than at execve.
 MAX_EXTRA_ARG_TOKENS = 256
 MAX_EXTRA_ARGS_BYTES = 32 * 1024

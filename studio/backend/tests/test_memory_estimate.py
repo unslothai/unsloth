@@ -14,6 +14,12 @@ from pathlib import Path
 
 import pytest
 
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -2757,7 +2763,13 @@ class TestSpeculativeModeTerms:
         return _write_gguf(
             tmp_path,
             "deepseek2",
-            {**_GQA_FIELDS, "attention.kv_lora_rank": 512},
+            # Both MLA head lengths, as a real MLA GGUF carries: since #24377 a rank alone is plain K/V.
+            {
+                **_GQA_FIELDS,
+                "attention.kv_lora_rank": 512,
+                "attention.key_length_mla": 192,
+                "attention.value_length_mla": 128,
+            },
             name = "mla.gguf",
         )
 
@@ -3809,14 +3821,15 @@ class TestTheContextFloorFollowsThePlacementPath:
 class TestTheResolutionTriesOfflineFirst:
     """A repo already on disk must be priced offline, so resolution tries forced-offline first."""
 
-    def test_the_first_attempt_runs_under_forced_offline(self, tmp_path, monkeypatch):
+    def test_the_first_attempt_reads_only_the_cache(self, tmp_path, monkeypatch):
         gguf = _write_gguf(tmp_path, "qwen3", _GQA_FIELDS)
         seen = []
 
         import contextlib
 
         @contextlib.contextmanager
-        def _forced():
+        def _scope(offline):
+            assert offline
             seen.append("offline")
             yield True
 
@@ -3824,7 +3837,7 @@ class TestTheResolutionTriesOfflineFirst:
         monkeypatch.setitem(
             __import__("sys").modules,
             "utils.utils",
-            SimpleNamespace(force_hf_offline = _forced),
+            SimpleNamespace(hub_scope = _scope),
         )
         cfg = SimpleNamespace(identifier = "org/cached", gguf_file = gguf, is_gguf = True)
         monkeypatch.setattr(ri.ModelConfig, "from_identifier", staticmethod(lambda **kw: cfg))
@@ -3850,14 +3863,15 @@ class TestTheResolutionTriesOfflineFirst:
         import contextlib
 
         @contextlib.contextmanager
-        def _forced():
+        def _scope(offline):
+            assert offline
             yield True
 
         monkeypatch.setattr(ri, "_estimate_target_is_on_this_disk", lambda ident: True)
         monkeypatch.setitem(
             __import__("sys").modules,
             "utils.utils",
-            SimpleNamespace(force_hf_offline = _forced),
+            SimpleNamespace(hub_scope = _scope),
         )
         monkeypatch.setattr(ri.ModelConfig, "from_identifier", staticmethod(_from_identifier))
         ri._estimate_config_cache.clear()
@@ -5031,7 +5045,7 @@ def _snapshot_or_headers(repo, tmp_path):
         header = shard["header"].encode()
         with open(tmp_path / name, "wb") as f:
             f.write(struct.pack("<Q", len(header)) + header)
-            f.truncate(shard["size"])
+            extend_sparse(f, shard["size"])
     return str(tmp_path)
 
 

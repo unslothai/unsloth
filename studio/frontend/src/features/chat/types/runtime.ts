@@ -112,6 +112,8 @@ export interface ChatModelSummary {
   hasAudioInput?: boolean;
   hasVideoInput?: boolean;
   speaks?: boolean;
+  /** MLX: hears several clips in its chat. */
+  chatAudio?: boolean;
 }
 
 export interface ChatLoraSummary {

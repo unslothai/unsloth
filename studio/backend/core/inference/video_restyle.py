@@ -22,7 +22,8 @@ from typing import Any, Callable, Optional
 from core.inference.sd_cpp_args import SdCppModelFiles
 from loggers import get_logger
 
-from .video_frames import default_video_track
+from .video_color import sdr_image, tagged_rgb_kwargs
+from .video_frames import default_video_track, square_pixels
 
 logger = get_logger(__name__)
 
@@ -121,11 +122,21 @@ def fit_frame(
         return image
     # Resample only the centred source box: scaling the whole frame first can allocate far past the output.
     scale = max(width / image.width, height / image.height)
-    box_w, box_h = width / scale, height / scale
+    # min: rounding can put the box a hair outside the frame (720x576, 1440x1080), which Pillow refuses.
+    box_w, box_h = min(image.width, width / scale), min(image.height, height / scale)
     left, top = (image.width - box_w) / 2, (image.height - box_h) / 2
     return image.resize(
         (width, height), Image.Resampling.BICUBIC, box = (left, top, left + box_w, top + box_h)
     )
+
+
+def _open_upload(data: bytes) -> Any:
+    import av
+
+    from utils.media_playlist import refuse_playlist
+
+    refuse_playlist(data)
+    return av.open(io.BytesIO(data), container_options = _NO_PROTOCOLS)
 
 
 def frames_from_video(
@@ -134,7 +145,6 @@ def frames_from_video(
     fps: int = FPS,
 ) -> list[Any]:
     """Frames at ``fps`` by presentation time (held when the source is slower), up to ``limit``."""
-    import av
     from PIL import Image
 
     from .video_cosmos3_timing import frame_interval
@@ -142,7 +152,7 @@ def frames_from_video(
 
     out: list[Any] = []
     try:
-        with av.open(io.BytesIO(data), options = _NO_PROTOCOLS) as container:
+        with _open_upload(data) as container:
             if not container.streams.video:
                 raise RestyleError("The file has no video track.")
             stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]
@@ -157,7 +167,11 @@ def frames_from_video(
                 nonlocal fitted
                 if fitted is None:
                     theta = display_rotation_degrees(prev, stream)
-                    fitted = fit_frame(apply_display_rotation(prev.to_image(), theta, Image))
+                    image = prev.to_image(**tagged_rgb_kwargs(prev))
+                    fitted = fit_frame(
+                        apply_display_rotation(square_pixels(image, stream), theta, Image)
+                    )
+                    fitted = sdr_image(fitted, stream)
                 return fitted
 
             for index, frame in enumerate(container.decode(stream)):
@@ -190,9 +204,8 @@ def frames_from_video(
 
 
 def video_seconds(data: bytes) -> Optional[float]:
-    import av
     try:
-        with av.open(io.BytesIO(data), options = _NO_PROTOCOLS) as container:
+        with _open_upload(data) as container:
             if container.duration:
                 return container.duration / 1_000_000
             stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]
@@ -343,20 +356,11 @@ def preview(frames: list[Any], source_seconds: Optional[float] = None) -> dict[s
 _COSMOS3_MARKER = b"cosmos3: latent frame"
 # The embedded Metal kernel of builds whose ggml-metal runs IM2COL_3D, the Wan2.2 VAE's conv3d path.
 _METAL_IM2COL_3D_MARKER = b"kernel_im2col_3d"
-_MARKER_CACHE: dict[tuple[str, int, int, bytes], bool] = {}
 
 
 def _file_has_marker(path: Path, marker: bytes) -> bool:
-    import mmap
-    try:
-        stat = path.stat()
-        key = (str(path), stat.st_mtime_ns, stat.st_size, marker)
-        if key not in _MARKER_CACHE:
-            with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as m:
-                _MARKER_CACHE[key] = m.find(marker) >= 0
-        return _MARKER_CACHE[key]
-    except (OSError, ValueError):
-        return False
+    from utils import binary_scan
+    return binary_scan.contains(path, marker)
 
 
 def _binary_has_marker(binary: str, marker: bytes) -> bool:

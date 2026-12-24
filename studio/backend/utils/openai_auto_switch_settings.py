@@ -1000,11 +1000,31 @@ def resolve_override_for_load(
         override = get_model_override(weights)
         if override:
             return resolve_model_override_key(weights) or weights, override
+    stale = other_revision_override_key(load_id, variant)
+    if stale:
+        return stale, get_model_overrides()[stale]
     if not is_owner_context():
         return run_as(
             OWNER, resolve_override_for_load, load_id, alias_id, variant, folder_fallback = False
         )
     return None, {}
+
+
+def other_revision_override_key(load_id: str, variant: Optional[str]) -> Optional[str]:
+    """The one stored row naming this cached quant under another spelling, such as an older snapshot path: a new revision must not drop the saved context and load at the native window."""
+    if not variant:
+        return None
+    identity = _cached_repo_override_identity(f"{load_id}:{variant}")
+    if identity is None:
+        return None
+    matches = [
+        key
+        for key, value in get_model_overrides().items()
+        if isinstance(key, str)
+        and isinstance(value, dict)
+        and _cached_repo_override_identity(key) == identity
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def folder_quant_fallback_key(load_id: str, variant: Optional[str]) -> Optional[str]:

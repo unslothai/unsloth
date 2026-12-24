@@ -68,9 +68,9 @@ def check_page(browser, session, action, followed):
 
         page.route("**/api/browser/fetch", fetched_page)
         page.goto(f"{BASE}/chat", wait_until = "domcontentloaded")
-        page.get_by_role("button", name = "New tab", exact = True).click()
+        page.get_by_role("button", name = "Open side panel", exact = True).click()
         panel = page.get_by_role("region", name = "Browser", exact = True)
-        address = panel.get_by_role("textbox", name = "Search or enter a URL")
+        address = panel.get_by_role("combobox", name = "Search or enter a URL")
         address.fill(FIRST)
         address.press("Enter")
         shell = panel.locator('iframe[src*="/api/browser/frame"]')

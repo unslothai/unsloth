@@ -23,10 +23,11 @@ from _node_harness import (
 PROVIDER = source_path("studio/frontend/src/features/chat/runtime-provider.tsx")
 STORE = source_path("studio/frontend/src/features/chat/stores/chat-runtime-store.ts")
 QUEUE = source_path("studio/frontend/src/features/chat/utils/prompt-queue-boundary.ts")
+DRAFT_PICK = source_path("studio/frontend/src/features/chat/utils/draft-project-pick.ts")
 
 TEMP = WORKDIR / "temp" / "project_chat_view_switch"
 
-SOURCES = (PROVIDER, STORE, QUEUE)
+SOURCES = (PROVIDER, STORE, QUEUE, DRAFT_PICK)
 
 BOUND_NAMES = {
     "aui",
@@ -42,6 +43,7 @@ BOUND_NAMES = {
     "nonce",
     "onSwitchFailed",
     "paused",
+    "projectId",
     "runActive",
     "syncActiveThreadId",
     "threadId",
@@ -202,8 +204,15 @@ function set(updater: any): void {
 }
 
 const actions: any = {
-  // Called by the New Chat switch between two drafts; the real one also flushes settings.
-  resetDraftCodexFastMode: () => set({ codexFastMode: false }),
+  // Called by the New Chat switch between two drafts. Mirrors the real action's unconditional
+  // reset (clearDraftChatSettings); the real one also flushes thread-scoped settings and
+  // restores the draft's MCP pills, which this harness does not model.
+  resetDraftChatSettings: () =>
+    set((current: any) => ({
+      codexFastMode: false,
+      mcpChatServerIds: undefined,
+      mcpChatEpoch: (current.mcpChatEpoch ?? 0) + 1,
+    })),
   __SET_ACTIVE_THREAD_ID__
 };
 
@@ -374,11 +383,13 @@ const newThreadSwitchStateRef: any = { current: __REF_INITIAL_VALUE__ };
 // `landedAttempt` are deliberately NOT among them: both are bookkeeping for the reattach
 // correction, their values are whatever thread and attempt a given test happens to be on,
 // and folding them into twenty unrelated pins would add churn rather than coverage. Each
-// has its own accessor, and its own tests.
+// has its own accessor, and its own tests. `draftAttempt` is left out too: it only decides whether
+// attached files stay, which test_new_chat_context_recount.py checks.
 export function switchState(): any {
   const {
     nonceThread: _ignored,
     landedAttempt: _alsoIgnored,
+    draftAttempt: _ignoredToo,
     ...pinned
   } = newThreadSwitchStateRef.current;
   return pinned;
@@ -445,6 +456,7 @@ __AUTO_SWITCH_EFFECTS__
 
 function renderThreadNewChatSwitch(props: any): void {
   const nonce: string = props.newThreadNonce;
+  const projectId = props.projectId;
   const paused = Boolean(props.backgrounded);
   const isLoading = props.isLoading ?? false;
   // Read through useChatRuntimeStore selectors, so a re-render sees the store as it stands.
@@ -460,6 +472,7 @@ function renderThreadNewChatSwitch(props: any): void {
     mainThreadId,
     newThreadSwitchStateRef,
     nonce,
+    projectId,
     paused,
     checkpoint,
     loadedContextLength,
@@ -564,7 +577,7 @@ def _harness_source() -> str:
             _rendered_effects(_effects(_new_chat_source(), "ThreadNewChatSwitch")),
         )
     )
-    return prelude + _prompt_queue_boundary_body() + render
+    return prelude + _prompt_queue_boundary_body() + read(DRAFT_PICK) + render
 
 
 # A rejected switchToNewThread() is uncaught on the immediate path and would abort node.

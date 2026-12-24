@@ -79,6 +79,7 @@ export interface LoadModelRequest {
 
   force_reload?: boolean;
   alongside?: boolean;
+  use_saved_settings?: boolean;
   /** Set only after the user confirms: the load replaces the shared llama-server. */
   force_cancel_active?: boolean;
   nativePathLease?: string | null;
@@ -271,6 +272,7 @@ export interface LoadModelResponse {
   has_audio_input?: boolean;
   has_video_input?: boolean;
   speaks?: boolean;
+  chat_audio?: boolean;
   inference?: {
     temperature?: number;
     top_p?: number;
@@ -334,9 +336,11 @@ export interface LoadModelResponse {
   overflow_layers?: number | null;
   gpu_weights_mib?: number | null;
   host_weights_mib?: number | null;
+  disk_table_mib?: number | null;
   expert_cache_mib?: number | null;
   offload_overridden?: boolean | null;
   gpu_backend_unavailable?: boolean | null;
+  gpu_backend_error?: string | null;
   cpu_fallback_reason?: CpuFallbackReason | null;
   mmproj_fallback_reason?: MmprojFallbackReason | null;
   n_cpu_moe?: number;
@@ -432,6 +436,7 @@ export interface InferenceStatusResponse {
   has_video_input?: boolean;
   /** Answers a spoken question in its own voice when asked for modalities ["text", "audio"]. */
   speaks?: boolean;
+  chat_audio?: boolean;
   loading: string[];
   loaded: string[];
   serving?: string[];
@@ -507,10 +512,12 @@ export interface InferenceStatusResponse {
   overflow_layers?: number | null;
   gpu_weights_mib?: number | null;
   host_weights_mib?: number | null;
+  disk_table_mib?: number | null;
   /** --moe-cache-mib auto: every routed expert in RAM, this many MiB cached on the GPU. */
   expert_cache_mib?: number | null;
   offload_overridden?: boolean | null;
   gpu_backend_unavailable?: boolean | null;
+  gpu_backend_error?: string | null;
   cpu_fallback_reason?: CpuFallbackReason | null;
   mmproj_fallback_reason?: MmprojFallbackReason | null;
   n_cpu_moe?: number;
@@ -695,6 +702,7 @@ export interface OpenAIChatMessage {
 
 export interface OpenAIChatCompletionsRequest {
   model: string;
+  unsloth_background?: boolean;
   messages: OpenAIChatMessage[];
   stream: boolean;
   /** Reasoning-class OpenAI models reject these; caller may omit. */
@@ -711,6 +719,7 @@ export interface OpenAIChatCompletionsRequest {
   image_base64?: string;
   audio_base64?: string;
   extra_audio_base64?: string[];
+  modalities?: ("text" | "audio")[];
   video_base64?: string;
   use_adapter?: boolean | string | null;
   enable_thinking?: boolean | null;
@@ -822,6 +831,7 @@ export interface OpenAIChatChunk {
   };
   timings?: Record<string, number>;
   quote_cut?: boolean;
+  reasoning_checkpoint?: boolean;
   context_truncated?: {
     dropped_messages: number;
     prompt_tokens_before?: number;

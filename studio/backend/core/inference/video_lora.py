@@ -127,6 +127,74 @@ _LTX2_CONNECTOR_RENAMES = {
 LTX2_CONNECTORS = "connectors."
 
 
+# Module names hold underscores too, so each kohya layout is matched whole.
+_LTX2_ATTN = r"attn[12]|audio_attn[12]|audio_to_video_attn|video_to_audio_attn"
+_LTX2_ADALN = (
+    r"(?:audio_)?(?:prompt_)?adaln_single|av_ca_(?:video_scale_shift|audio_scale_shift|a2v_gate|v2a_gate)_adaln_single"
+    r"|(?:audio_)?time_embed|(?:audio_)?prompt_adaln"
+    r"|av_cross_attn_(?:video_scale_shift|audio_scale_shift|video_a2v_gate|audio_v2a_gate)"
+)
+_LTX2_CONNECTOR_BLOCKS = r"(video|audio)_embeddings_connector_transformer_1d_blocks_(\d+)"
+_LTX2_KOHYA_MODULES = tuple(
+    (re.compile(pattern), dotted)
+    for pattern, dotted in (
+        (
+            rf"transformer_blocks_(\d+)_({_LTX2_ATTN})_(to_q|to_k|to_v|to_gate_logits)",
+            r"transformer_blocks.\1.\2.\3",
+        ),
+        (
+            rf"transformer_blocks_(\d+)_({_LTX2_ATTN})_to_out_0",
+            r"transformer_blocks.\1.\2.to_out.0",
+        ),
+        (
+            r"transformer_blocks_(\d+)_(ff|audio_ff)_net_0_proj",
+            r"transformer_blocks.\1.\2.net.0.proj",
+        ),
+        (r"transformer_blocks_(\d+)_(ff|audio_ff)_net_2", r"transformer_blocks.\1.\2.net.2"),
+        (
+            rf"{_LTX2_CONNECTOR_BLOCKS}_attn1_(to_q|to_k|to_v|to_gate_logits)",
+            r"\1_embeddings_connector.transformer_1d_blocks.\2.attn1.\3",
+        ),
+        (
+            rf"{_LTX2_CONNECTOR_BLOCKS}_attn1_to_out_0",
+            r"\1_embeddings_connector.transformer_1d_blocks.\2.attn1.to_out.0",
+        ),
+        (
+            rf"{_LTX2_CONNECTOR_BLOCKS}_ff_net_0_proj",
+            r"\1_embeddings_connector.transformer_1d_blocks.\2.ff.net.0.proj",
+        ),
+        (
+            rf"{_LTX2_CONNECTOR_BLOCKS}_ff_net_2",
+            r"\1_embeddings_connector.transformer_1d_blocks.\2.ff.net.2",
+        ),
+        (
+            r"text_embedding_projection_((?:video_|audio_)?aggregate_embed)",
+            r"text_embedding_projection.\1",
+        ),
+        (rf"({_LTX2_ADALN})_linear", r"\1.linear"),
+        (
+            rf"({_LTX2_ADALN})_emb_timestep_embedder_linear_([12])",
+            r"\1.emb.timestep_embedder.linear_\2",
+        ),
+        (r"((?:audio_)?caption_projection)_linear_([12])", r"\1.linear_\2"),
+        (
+            r"(audio_patchify_proj|patchify_proj|audio_proj_in|proj_in|audio_proj_out|proj_out)",
+            r"\1",
+        ),
+    )
+)
+
+
+def ltx2_kohya_module(module: str) -> Optional[str]:
+    if not module.startswith("lora_unet_"):
+        return None
+    flat = module[len("lora_unet_") :]
+    for pattern, dotted in _LTX2_KOHYA_MODULES:
+        if pattern.fullmatch(flat):
+            return pattern.sub(dotted, flat)
+    return None
+
+
 def ltx2_lora_keys_enabled(family: Optional[str]) -> bool:
     """LTX-2 / LTX-2.5 map the original module names and bake text connector LoRAs into ``pipe.connectors``;
     ``UNSLOTH_VIDEO_LTX2_LORA_KEYS=0`` keeps the denoiser-only diffusers names."""
@@ -143,7 +211,8 @@ def ltx2_lora_keys_enabled(family: Optional[str]) -> bool:
 
 def ltx2_module_name(module: str) -> str:
     """The diffusers name of an LTX-2 LoRA module: ``connectors.<path>`` for the text connectors, else the denoiser
-    path. Diffusers names (Studio-trained adapters) come back unchanged."""
+    path."""
+    module = ltx2_kohya_module(module) or module
     if module.startswith(LTX2_CONNECTORS):
         return module
     for old, new in _LTX2_CONNECTOR_RENAMES.items():
@@ -779,6 +848,19 @@ def _checked_params(module: Any, deltas: dict, label: str) -> dict:
     return params
 
 
+BAKE_FRESH_HOST_ENV = "UNSLOTH_VIDEO_LORA_BAKE_FRESH_HOST"
+
+
+def bake_fresh_host_weights_enabled() -> bool:
+    import os
+    return (os.environ.get(BAKE_FRESH_HOST_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 def bake_into_module_(
     module: Any,
     files: Iterable[tuple[str, float]],
@@ -793,6 +875,8 @@ def bake_into_module_(
     or non-float layer raises ValueError with nothing merged (no silent partial bake). ``connectors``: the LTX-2
     ``pipe.connectors``, which takes the ``connectors.`` deltas (without it they are refused as missing layers)."""
     import torch
+
+    from .lora_rounding import round_merged
 
     # 16-bit factors as stored (the merge casts per layer): an fp32 copy of a multi-GB distilled LoRA would
     # double its host footprint.
@@ -814,6 +898,7 @@ def bake_into_module_(
         ]
     # Every target is checked before any weight changes.
     checked = [(mod, part, _checked_params(mod, part, lab)) for mod, lab, part in targets]
+    fresh = bake_fresh_host_weights_enabled()
     with torch.no_grad():
         for mod, part, params in checked:
             for m, terms in part.items():
@@ -822,7 +907,14 @@ def bake_into_module_(
                 w = param.data.to(dev, torch.float32)
                 for a, b, scale in terms:
                     w.addmm_(b.to(dev, torch.float32), a.to(dev, torch.float32), alpha = float(scale))
-                param.data.copy_(w.to(param.dtype))
+                if fresh and param.device.type == "cpu":
+                    # Writing into the checkpoint mmap makes every page copy-on-write anonymous memory (OOM on 53 GB hosts).
+                    merged = torch.empty_like(param.data)
+                    merged.copy_(round_merged(w, param.data, param.dtype, m))
+                    param.data = merged
+                    del merged
+                else:
+                    param.data.copy_(round_merged(w, param.data, param.dtype, m))
                 del w
             if part:
                 # Read by every cache writer keyed on the base's shards: a merged build must never be served as the base.

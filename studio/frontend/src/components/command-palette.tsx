@@ -58,7 +58,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Command as CommandPrimitive } from "cmdk";
-import { type ComponentProps, Suspense, lazy, useEffect, useState } from "react";
+import { type ComponentProps, Suspense, lazy, memo, useEffect, useState } from "react";
 import { scheduleAfterModalClose } from "./command-palette-helpers";
 
 const CommandPaletteSpotlight = lazy(() =>
@@ -243,10 +243,7 @@ function WorkspaceItem({
 
 function PaletteContent() {
   const t = useT();
-  const navigate = useNavigate();
   const close = useCommandPaletteStore((s) => s.close);
-  const isOwner = useIsAccountOwner();
-  const { isDark, toggleTheme, anchorRef } = useAnimatedThemeToggle();
   const [query, setQuery] = useState("");
   // Content stays mounted through the exit animation, so a quick reopen would keep the old filter.
   const isOpen = useCommandPaletteStore((s) => s.isOpen);
@@ -258,6 +255,51 @@ function PaletteContent() {
     if (isOpen && !hasOpened) setHasOpened(true);
   }
   const hasQuery = query.trim().length > 0;
+  return (
+    <Command className="rounded-3xl p-0" filter={paletteFilter}>
+      <div className="flex items-center gap-3 border-b border-border/40 py-3 pr-4 pl-6">
+        <CommandPrimitive.Input
+          placeholder={t("shell.commandPalette.placeholder")}
+          value={query}
+          onValueChange={setQuery}
+          className="h-9 flex-1 bg-transparent text-ui-16 outline-none placeholder:text-muted-foreground"
+        />
+        {/* cmdk runs the selected row on an Enter from anywhere inside it, so keep this one on the button. */}
+        <button
+          type="button"
+          onClick={close}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.stopPropagation();
+          }}
+          className="flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          aria-label={t("common.close")}
+        >
+          <HugeiconsIcon
+            icon={Cancel01Icon}
+            strokeWidth={1.75}
+            className="size-[calc(18px*var(--ui-space-scale,1))]"
+          />
+        </button>
+      </div>
+      <PaletteResults hasQuery={hasQuery} isOpen={isOpen} hasOpened={hasOpened} />
+    </Command>
+  );
+}
+
+const PaletteResults = memo(function PaletteResults({
+  hasQuery,
+  isOpen,
+  hasOpened,
+}: {
+  hasQuery: boolean;
+  isOpen: boolean;
+  hasOpened: boolean;
+}) {
+  const t = useT();
+  const navigate = useNavigate();
+  const close = useCommandPaletteStore((s) => s.close);
+  const isOwner = useIsAccountOwner();
+  const { isDark, toggleTheme, anchorRef } = useAnimatedThemeToggle();
   const newChatAvailable = useShortcutAvailable("newChat", false);
   const newChatLabel = useShortcutLabel("newChat");
   const newTempChatAvailable = useShortcutAvailable("newTemporaryChat", false);
@@ -292,31 +334,6 @@ function PaletteContent() {
     });
 
   return (
-    <Command className="rounded-3xl p-0" filter={paletteFilter}>
-      <div className="flex items-center gap-3 border-b border-border/40 py-3 pr-4 pl-6">
-        <CommandPrimitive.Input
-          placeholder={t("shell.commandPalette.placeholder")}
-          value={query}
-          onValueChange={setQuery}
-          className="h-9 flex-1 bg-transparent text-ui-16 outline-none placeholder:text-muted-foreground"
-        />
-        {/* cmdk runs the selected row on an Enter from anywhere inside it, so keep this one on the button. */}
-        <button
-          type="button"
-          onClick={close}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") e.stopPropagation();
-          }}
-          className="flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          aria-label={t("common.close")}
-        >
-          <HugeiconsIcon
-            icon={Cancel01Icon}
-            strokeWidth={1.75}
-            className="size-[calc(18px*var(--ui-space-scale,1))]"
-          />
-        </button>
-      </div>
       <CommandList className="cmd-native-scrollbar hover-scrollbar h-[calc(420px*var(--ui-space-scale,1))] max-h-[60dvh] px-2 py-1.5">
         <CommandEmpty className="py-6 text-center text-xs text-muted-foreground">
           {t("shell.commandPalette.noResults")}
@@ -518,6 +535,5 @@ function PaletteContent() {
           </>
         )}
       </CommandList>
-    </Command>
   );
-}
+});
