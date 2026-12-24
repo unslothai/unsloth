@@ -1337,14 +1337,14 @@ def test_the_windows_reward_job_carries_the_memory_limit(monkeypatch):
     monkeypatch.setattr(python_rewards, "_reward_as_bytes", 8 * 1024**3)
     assert python_rewards._windows_job(object()) is job
     # Per process and for the job as a whole, so a reward's children can't add up past it.
-    flags = python_rewards._JOB_OBJECT_LIMIT_PROCESS_MEMORY | 0x200
+    flags = python_rewards._JOB_OBJECT_LIMIT_PROCESS_MEMORY | 0x200 | 0x2000
     assert kernel32.calls == [(77, 9, flags, 8 * 1024**3, 8 * 1024**3)]
 
 
-def test_no_memory_limit_set_means_no_windows_job_limit():
+def test_without_a_memory_limit_the_windows_job_still_dies_with_its_owner():
     kernel32 = _RecordingKernel()
-    assert python_rewards._limit_job_memory(kernel32, 77, None) is False
-    assert kernel32.calls == []
+    assert python_rewards._limit_job(kernel32, 77, None) is True
+    assert kernel32.calls == [(77, 9, 0x2000, 0, 0)]
 
 
 class _SelfJobKernel(_RecordingKernel):
@@ -1369,7 +1369,7 @@ def test_the_reward_worker_puts_itself_in_a_capped_job():
 
     kernel32 = _SelfJobKernel()
     assert worker_main._cap_own_memory(8 * 1024**3, kernel32 = kernel32) is True
-    flags = worker_main._JOB_OBJECT_LIMIT_PROCESS_MEMORY | worker_main._JOB_OBJECT_LIMIT_JOB_MEMORY
+    flags = 0x100 | 0x200 | 0x2000
     assert kernel32.calls == [(55, 9, flags, 8 * 1024**3, 8 * 1024**3)]
     assert kernel32.assigned == (55, -1)
     assert worker_main._cap_own_memory(None, kernel32 = _SelfJobKernel()) is False
@@ -1900,6 +1900,74 @@ def test_a_reward_that_leaves_its_session_dies_with_an_orphaned_worker():
         os.kill(kept, 0)
     finally:
         other.close()
+
+
+# Detached while the reward loads, before the host first looks at the worker's tree.
+_ESCAPE_AT_IMPORT = (
+    _ESCAPE.format(linger = 0, wait = 0).replace("def reward(", "def escape(")
+    + "escape([])\n"
+    + "def reward(completions, **kw):\n    time.sleep(60)\n"
+)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "child subreapers are Linux")
+@pytest.mark.parametrize("account", ["owner", "managed"])
+@pytest.mark.parametrize("end", ["close", "timeout", "host death"])
+def test_a_detached_process_does_not_outlive_a_worker_without_a_pid_namespace(
+    request, tmp_path, monkeypatch, end, account
+):
+    from core.inference.tool_confinement import ToolConfinementUnavailable
+
+    if account == "managed":
+        monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+        request.getfixturevalue("as_managed_account")
+        try:
+            assert python_rewards._account_confinement() is not None
+        except ToolConfinementUnavailable as exc:
+            pytest.skip(str(exc))
+    mode = "auto" if account == "managed" else "full"
+    worker = RewardWorker([_spec("t", _ESCAPE_AT_IMPORT)], mode = mode, batch_timeout = 1.0).start()
+    try:
+        pid = _escaped_pid(worker)
+        os.kill(pid, 0)
+        if end == "close":
+            worker.close()
+        elif end == "timeout":
+            with pytest.raises(PythonRewardError, match = "did not answer"):
+                worker.score(["t"], ["p"], ["c"], {})
+        else:
+            worker._closed.set()  # stops the heartbeat, as a dead host would
+            stale = time.time() - 62
+            os.utime(os.path.join(worker._workdir, "alive"), (stale, stale))
+            worker._proc.wait(timeout = 15)
+        assert _gone_within(pid, 2.0), "a detached process outlived its worker"
+    finally:
+        worker.close()
+
+
+def test_a_reward_can_define_a_dataclass_with_postponed_annotations(worker_factory):
+    code = (
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n"
+        "@dataclass\n"
+        "class Rubric:\n"
+        "    points: int = 2\n"
+        "def reward(completions, **kw):\n"
+        "    return [Rubric().points] * len(completions)\n"
+    )
+    worker = worker_factory([_spec("t", code)])
+    assert worker.score(["t"], ["p"], ["c"], {}) == {"t": [2.0]}
+
+
+def test_a_rules_column_keeps_its_type_for_a_python_reward():
+    from datasets import Dataset
+
+    rows = Dataset.from_list([{"question": "q", "answer": 72.0, "level": 3}])
+    rule = {"kind": "rule", "rule": {"compare_to": "level"}}
+    for specs in ([{"kind": "python"}], [{"kind": "python"}, rule]):
+        keep = rl.reward_keep_columns(specs)
+        row = rl.format_rl_dataset(rows, "grpo", None, keep)[0][0]
+        assert (row["level"], row["answer"]) == (3, "72")
 
 
 def test_a_slow_escape_seen_in_the_tree_is_killed_without_an_os_sandbox(worker_factory):

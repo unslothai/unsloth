@@ -540,7 +540,9 @@ def format_rl_dataset(
     drop = [c for c in columns if c not in extra]
     out = dataset.map(convert, remove_columns = drop, **parallel)
     if objective == "grpo":
-        out = _reference_columns_as_text(out, {"answer", *keep_columns})
+        # A Python reward reads the other columns with their own types; score_rule converts its own.
+        names = {"answer"} if "*" in keep_columns else {"answer", *keep_columns}
+        out = _reference_columns_as_text(out, names)
     return out, roles
 
 

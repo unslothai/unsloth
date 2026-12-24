@@ -36,6 +36,12 @@ try:
 except ImportError:  # Windows
     _resource = None
 
+_libc = None
+if sys.platform.startswith("linux"):
+    import ctypes
+    _libc = ctypes.CDLL(None)
+_PR_SET_CHILD_SUBREAPER = 36
+
 logger = logging.getLogger(__name__)
 
 READY_TIMEOUT_SECONDS = 120.0
@@ -208,7 +214,7 @@ def _kill_tree(proc) -> None:
 
 
 _JOB_OBJECT_LIMIT_PROCESS_MEMORY = _worker_io._JOB_OBJECT_LIMIT_PROCESS_MEMORY
-_limit_job_memory = _worker_io._limit_job_memory
+_limit_job = _worker_io._limit_job
 
 
 def _windows_job(proc):
@@ -236,10 +242,11 @@ def _windows_job(proc):
                     wintypes.DWORD,
                 ]
                 setter.restype = wintypes.BOOL
-            if _reward_as_bytes and not _limit_job_memory(kernel32, job._handle, _reward_as_bytes):
-                logger.warning("Python rewards: could not set the memory limit on Windows.")
+            limited = _limit_job(kernel32, job._handle, _reward_as_bytes)
         except Exception:  # noqa: BLE001 - the job still cleans up children
-            logger.warning("Python rewards: could not set the memory limit on Windows.")
+            limited = False
+        if not limited:
+            logger.warning("Python rewards: could not set the job limits on Windows.")
     return job
 
 
@@ -288,6 +295,9 @@ def _reward_nproc() -> int:
 
 def _reward_worker_preexec() -> None:
     os.setsid()
+    if _libc is not None:
+        # A process a reward detaches (setsid, then fork) is reparented to the worker, not to init.
+        _libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
     if _resource is None:
         return
     limits = [
@@ -719,9 +729,30 @@ class RewardWorker:
         proc,
         job = None,
     ) -> None:
+        self._kill_descendants(proc)
         _kill_tree(proc)
         _kill_group(proc, job)
         self._kill_escaped(proc)
+
+    def _kill_descendants(self, proc) -> None:
+        """Linux: everything below the worker, which is their subreaper only while it lives. It
+        is stopped first, so it starts nothing new."""
+        if _libc is None or os.name == "nt" or proc is None or proc.poll() is not None:
+            return
+        try:
+            os.kill(proc.pid, signal.SIGSTOP)
+        except OSError:
+            return
+        for _ in range(50):
+            pids = [pid for pid in self._escaped(proc) if pid != proc.pid]
+            if not pids:
+                return
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            time.sleep(0.02)
 
     def _kill_escaped(self, proc) -> None:
         """Every process the rewards started that left the worker's group and tree."""
@@ -886,8 +917,9 @@ class RewardWorker:
         proc, self._proc = self._proc, None
         job, self._job = self._job, None
         if proc is not None and self._workdir:
-            if os.name == "nt" and job is None:
-                # No job: taskkill /T only reaches a reward's children while the worker lives.
+            if _libc is not None or (os.name == "nt" and job is None):
+                # A reward's children are only reachable through the worker while it lives.
+                self._kill_descendants(proc)
                 _kill_tree(proc)
             else:
                 try:
