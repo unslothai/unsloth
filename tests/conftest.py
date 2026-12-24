@@ -275,6 +275,9 @@ def _fresh_new_mapper_cache():
 def _fresh_bitsandbytes_overrides():
     """Reset bitsandbytes' process-wide overrides if it is already loaded; never imports it."""
     optimizer = sys.modules.get("bitsandbytes.optim.optimizer")
+    # unsloth_zoo's stub (Apple Silicon) answers every attribute with an object that raises when called.
+    if getattr(optimizer, "IS_UNSLOTH_STUB", False):
+        return
     manager = getattr(getattr(optimizer, "GlobalOptimManager", None), "_instance", None)
     if manager is not None:
         manager.initialize()
