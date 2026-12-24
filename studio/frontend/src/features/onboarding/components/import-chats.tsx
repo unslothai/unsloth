@@ -17,6 +17,7 @@ import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion } from "motion/react";
+import { LIGHT_CARD } from "../lib/card";
 import type { ChatImport } from "../use-chat-import";
 
 const MAX_CIRCLES = 4;
@@ -100,7 +101,10 @@ export function ImportChats({ state }: { state: ChatImport }) {
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.3 }}
-      className="mx-auto mt-8 flex max-w-[calc(30rem*var(--ui-space-scale,1))] items-center gap-3 rounded-2xl px-4 py-4 bg-white shadow-[0_2px_8px_-2px_rgba(0,0,0,0.07),0_4px_22px_rgba(0,0,0,0.04)] dark:bg-white/10 dark:shadow-[var(--composer-shadow)]"
+      className={cn(
+        "mx-auto mt-8 flex max-w-[calc(30rem*var(--ui-space-scale,1))] items-center gap-3 rounded-2xl px-4 py-4 dark:bg-white/10 dark:shadow-[var(--composer-shadow)]",
+        LIGHT_CARD,
+      )}
     >
       {choosable ? (
         <DropdownMenu>

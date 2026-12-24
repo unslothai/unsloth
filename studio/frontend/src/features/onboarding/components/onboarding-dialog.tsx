@@ -250,7 +250,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
           e.preventDefault();
           primaryRef.current?.focus();
         }}
-        className="flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] min-h-[min(calc(41.5rem*var(--ui-space-scale,1)),calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[calc(45rem*var(--ui-space-scale,1))] sm:rounded-[2rem]"
+        className="flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] min-h-[min(calc(41.5rem*var(--ui-space-scale,1)),calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))] flex-col gap-0 overflow-hidden not-dark:bg-white p-0 sm:max-w-[calc(45rem*var(--ui-space-scale,1))] sm:rounded-[2rem]"
       >
         <DialogTitle className="sr-only">
           {t("onboarding.dialogTitle")}
