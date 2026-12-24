@@ -18,7 +18,17 @@ GGUF_INT8_ENV = "UNSLOTH_DIFFUSION_GGUF_INT8"
 # Q5_K 0.037 -> 0.039, Q6_K 0.019 -> 0.022.
 MAX_GGUF_BITS = 4
 # Compared with bf16 on 8 prompts: at most 0.015 LPIPS behind the stored GGUF. Add a family only after that.
-FAMILIES = frozenset({"flux.3-klein", "z-image"})
+FAMILIES = frozenset(
+    {"flux.3-klein", "flux.3-klein-base", "flux.2-klein", "qwen-image-2.1", "z-image"}
+)
+# Members of these families whose pictures were not compared.
+NOT_COMPARED = frozenset(
+    {
+        "black-forest-labs/FLUX.2-klein-9B",
+        "black-forest-labs/FLUX.2-klein-base-9B",
+        "black-forest-labs/FLUX.2-klein-base-4B",
+    }
+)
 STORED_FOR_LORA_REASON = "a LoRA is on, so the GGUF file runs as stored"
 FIRST_START_REASON = (
     "the first load with this card, driver and PyTorch runs the GGUF file as stored. Studio checks its INT8 kernels "
@@ -43,7 +53,7 @@ def narrow_enough(gguf_filename: Optional[str]) -> bool:
 def takes(fam: Any, target: Any, gguf_filename: Optional[str], base_repo: Optional[str]) -> bool:
     import torch
 
-    from .diffusion_families import family_prequant_repo
+    from .diffusion_families import named_variant_base
     from .diffusion_transformer_quant import TQ_INT8, convrot_spec_for_scheme, int8_convrot_enabled
 
     family = getattr(fam, "name", None)
@@ -54,8 +64,7 @@ def takes(fam: Any, target: Any, gguf_filename: Optional[str], base_repo: Option
         and getattr(target, "dtype", None) == torch.bfloat16
         and not getattr(fam, "single_file_is_pipeline", False)
         and family in FAMILIES
-        # Z-Image: only Turbo; the undistilled base was not compared
-        and family_prequant_repo(fam, TQ_INT8, base_repo) is not None
+        and not any(named_variant_base(fam, n) in NOT_COMPARED for n in (base_repo, gguf_filename))
         # unrotated INT8 costs accuracy, so only the families with a rotated table
         and int8_convrot_enabled(family)
         and convrot_spec_for_scheme(TQ_INT8, family)[0]

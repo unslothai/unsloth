@@ -53,7 +53,11 @@ _FF_MARK = "_unsloth_i8_gemm_swiglu_prev"
 # fp16 input runs the sm75 prebuilt kernel
 _F16 = "_unsloth_i8_gemm_f16"
 _OP16_NAME = "int8_mm_dequant_f16"
-_SWIGLU_FF_CLASSES = ("QwenImage21SwiGLUFeedForward",)
+# class -> its (gate, value, down) Linears
+_SWIGLU_FF_CLASSES = {
+    "QwenImage21SwiGLUFeedForward": ("gate_layer", "proj", "out"),
+    "Krea2SwiGLU": ("gate", "up", "down"),
+}
 _NO_PREV = object()
 _LOCK = threading.Lock()
 _OP_HANDLE: Any = None
@@ -4853,6 +4857,20 @@ def _swiglu_ff_forward(self: Any, hidden_states: Any) -> Any:
     return y
 
 
+def _krea2_ff_forward(self: Any, hidden_states: Any) -> Any:
+    from torch.nn.functional import silu
+
+    pair = shared_rotq_linears(hidden_states, (self.gate, self.up))
+    if pair is None:
+        gate, value = self.gate(hidden_states), self.up(hidden_states)
+    else:
+        gate, value = pair
+    y = _swiglu_down(self.down, gate, value)
+    if y is None:
+        return self.down(silu(gate) * value)
+    return y
+
+
 def _swiglu_on(index: int) -> bool:
     from .diffusion_convrot_quant import _SWIGLU_DEVICE, rotquant_swiglu_enabled
     return rotquant_swiglu_enabled() and bool(_SWIGLU_DEVICE.get(index))
@@ -4861,9 +4879,15 @@ def _swiglu_on(index: int) -> bool:
 def _swiglu_ff_eligible(module: Any) -> bool:
     from torch import nn
 
-    if type(module).__name__ not in _SWIGLU_FF_CLASSES or "forward" in module.__dict__:
+    names = _SWIGLU_FF_CLASSES.get(type(module).__name__)
+    if names is None or "forward" in module.__dict__:
         return False
-    parts = [getattr(module, n, None) for n in ("gate_layer", "proj", "out")]
+    krea2 = names[0] == "gate"
+    if krea2:
+        from .diffusion_krea2_prefix_kv import cuda_shared_swiglu_ok
+        if not cuda_shared_swiglu_ok(type(module)):
+            return False
+    parts = [getattr(module, n, None) for n in names]
     if any(p is None for p in parts):
         return False
     # a baked LoRA's PEFT layers by their swapped base Linears: the forward adds the adapters (shared_rotq_linears) and
@@ -4874,9 +4898,10 @@ def _swiglu_ff_eligible(module: Any) -> bool:
     bases = [sp[0] for sp in splits]
     if any(_REC not in b.__dict__ for b in bases):
         return False
-    act = getattr(module, "activation_fn", None)
-    if type(act) is not nn.SiLU or "forward" in act.__dict__:
-        return False
+    if not krea2:
+        act = getattr(module, "activation_fn", None)
+        if type(act) is not nn.SiLU or "forward" in act.__dict__:
+            return False
     # only a rotated down projection on the fused rotation kernel gains (its input is the product)
     return bool(bases[2].__dict__[_REC][2])
 
@@ -4894,11 +4919,13 @@ def _install_swiglu_ff(
             continue
         if not _swiglu_ff_eligible(module):
             continue
-        card = _weight_card(module.out)
+        names = _SWIGLU_FF_CLASSES.get(type(module).__name__, ("gate_layer", "proj", "out"))
+        card = _weight_card(getattr(module, names[2]))
         if card != index and not (streamed and card is None):
             continue
         module.__dict__[_FF_MARK] = True
-        module.forward = types.MethodType(_swiglu_ff_forward, module)
+        forward = _krea2_ff_forward if names[0] == "gate" else _swiglu_ff_forward
+        module.forward = types.MethodType(forward, module)
         count += 1
     return count
 
@@ -5024,6 +5051,7 @@ ROTQ_WITHOUT_GEMM_CLASSES = frozenset(
         "Flux2Transformer2DModel",
         "QwenImage21Transformer2DModel",
         "MiniMaxH3Transformer3DModel",
+        "Krea2Transformer2DModel",
     }
 )
 
@@ -5853,7 +5881,7 @@ def uninstall(transformer: Any = None) -> None:
         for module in transformer.modules():
             if module.__dict__.pop(_FF_MARK, None) is not None:
                 fwd = module.__dict__.get("forward")
-                if getattr(fwd, "__func__", None) is _swiglu_ff_forward:
+                if getattr(fwd, "__func__", None) in (_swiglu_ff_forward, _krea2_ff_forward):
                     module.__dict__.pop("forward", None)
             module.__dict__.pop(_F16, None)
             module.__dict__.pop(_EXACT, None)

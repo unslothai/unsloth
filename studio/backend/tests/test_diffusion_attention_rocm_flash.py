@@ -488,6 +488,28 @@ def _apply_env(monkeypatch):
     monkeypatch.setattr(att, "_install_rocm_flash_dispatch_guard", lambda: True, raising = False)
 
 
+@pytest.mark.parametrize("settles, requested", [(True, None), (False, None), (True, "flash")])
+def test_flash_is_timed_unless_int8_settles_an_auto_load(monkeypatch, settles, requested):
+    from core.inference import diffusion_int8_attention_dispatch as dispatch
+
+    _rocm(monkeypatch)
+    _apply_env(monkeypatch)
+    timed = []
+    monkeypatch.setattr(att, "_rocm_flash_block_admitted", lambda *a, **k: timed.append(1) or True)
+    monkeypatch.setattr(dispatch, "settles_without_flash", lambda *a, **k: settles)
+    pipe, set_to = _pipe_with_attention()
+    engaged = att.apply_attention_backend(
+        pipe, att.ROCM_FLASH_CANDIDATE, target = _target(), requested = requested
+    )
+    skipped = settles and requested is None
+    assert (engaged, len(timed)) == ((None, 0) if skipped else ("flash", 1))
+    monkeypatch.setattr(att, "_rocm_flash_geometry_admitted", lambda *a, **k: True)
+    engaged = att.apply_attention_backend(
+        pipe, att.ROCM_FLASH_CANDIDATE, target = _target(), requested = requested
+    )
+    assert engaged == "flash"
+
+
 @pytest.mark.parametrize(
     "flash_ms, rel, engaged",
     [(70.0, 1e-3, "flash"), (78.0, 1e-3, None), (90.0, 1e-3, None), (60.0, 0.5, None)],
