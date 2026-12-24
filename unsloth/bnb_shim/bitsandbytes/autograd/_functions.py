@@ -219,8 +219,21 @@ def _room_to_keep(W):
     return left >= size
 
 
+@torch._dynamo.assume_constant_result
+def _compiled_route(index):
+    """How torch.compile runs the 4-bit layers of this GPU. "one step": the kernel of _nf4_matmul is fast here. "keep":
+    decoded once, the weights stay until the backward. "twice": they do not, where the GPU has no room for them."""
+    kernels = _radeon_kernels() if torch.version.hip is not None else None
+    if kernels is not None and kernels.most_rows(index) > 0:
+        return "one step"
+    free, total = torch.cuda.mem_get_info(index)
+    held = torch.cuda.memory_allocated(index)
+    free += torch.cuda.memory_reserved(index) - held
+    # A model holds about 4 times its packed size in 16 bit.
+    return "keep" if free - 4 * held > total // 2 else "twice"
+
+
 def _one_step(A, quant_state):
-    """Traced on a GPU: _nf4_matmul takes this layer."""
     return (
         torch.compiler.is_compiling()
         and A.device.type == "cuda"
@@ -228,7 +241,12 @@ def _one_step(A, quant_state):
         and quant_state.quant_type == "nf4"
         and quant_state.code is not None
         and (not quant_state.nested or isinstance(quant_state.offset, torch.Tensor))
+        and _compiled_route(A.device.index) == "one step"
     )
+
+
+def _decode_twice(A):
+    return A.device.type != "cuda" or _compiled_route(A.device.index) == "twice"
 
 
 def _operands(quant_state):
@@ -440,6 +458,7 @@ def matmul_4bit(
                 and out is None
                 and torch.compiler.is_compiling()
                 and not _one_step(A, quant_state)
+                and _decode_twice(A)
             ):
                 return _traced_linear(
                     A,

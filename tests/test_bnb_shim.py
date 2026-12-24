@@ -889,6 +889,28 @@ def test_torch_compile_does_not_keep_the_decoded_weights(route):
     assert out == [True, 0, True, True, decoded]
 
 
+def test_a_compiled_gpu_model_keeps_its_decoded_weights_while_there_is_room():
+    out = run(
+        """
+        assert shim.install()
+        import torch
+        from bitsandbytes.autograd import _functions as M
+        free, held = [0], [0]
+        torch.cuda.mem_get_info = lambda index: (free[0], 100)
+        torch.cuda.memory_reserved = torch.cuda.memory_allocated = lambda index: held[0]
+        got = []
+        for free[0], held[0] in ((95, 5), (71, 5), (69, 5), (60, 20)):
+            got.append(M._compiled_route(0))
+        class Kernel:
+            most_rows = staticmethod(lambda index: 512)
+        torch.version.hip, M._radeon_kernels = "7.2", lambda: Kernel
+        got.append(M._compiled_route(0))
+        print("OUT " + json.dumps(got))
+        """
+    )
+    assert out == ["keep", "keep", "twice", "twice", "one step"]
+
+
 @pytest.mark.parametrize("route", ["room", "no room", "kernel"])
 def test_the_compiled_4bit_step_returns_the_layout_it_announces(route):
     """torch.compile refuses a tensor of another shape or stride at run time."""
