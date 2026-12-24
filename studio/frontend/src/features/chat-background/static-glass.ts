@@ -11,6 +11,7 @@
 
 import { visibleInterval } from "../../lib/visible-interval.ts";
 import { GLASS_MOVING_ATTR, STATIC_GLASS_ATTR, resumeStandingGlass } from "./glass-motion.ts";
+import { softwareCompositing } from "./software-compositing.ts";
 
 export { STATIC_GLASS_ATTR };
 const HOST = '[data-slot="sidebar-inner"]';
@@ -278,8 +279,8 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
   };
 
   const sync = () => {
-    // Scaled windows need live blur because Chromium samples the edge differently.
-    const t = window.devicePixelRatio === 1 ? findTarget() : null;
+    // In a scaled window only Chromium's software compositor samples the backdrop's edges by another rule.
+    const t = window.devicePixelRatio === 1 || !softwareCompositing() ? findTarget() : null;
     const host = t?.host;
     if (engaged && engaged.host !== host) disengage();
     if (!t || !host?.parentElement || blocked(t, wallpaper)) {
