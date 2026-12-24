@@ -1275,6 +1275,14 @@
       "reason": "Loads studio/install_manifest.py from this checkout or install, not a download."
     },
     {
+      "file": "unsloth_cli/_studio_package.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "389adfd9f2911a0a",
+      "count": 1,
+      "reason": "use_own_studio_package() loads Studio's own studio/__init__.py from a fixed path next to this package (Path(__file__).parents[1]); no user, network or checkpoint input chooses the file."
+    },
+    {
       "file": "unsloth_cli/commands/eval.py",
       "rule": "unsafe-deserialize",
       "sink": "yaml.load",

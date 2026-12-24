@@ -126,6 +126,7 @@ from trl import SFTTrainer, SFTConfig
 from .resume import SessionEta
 from .grpo import (
     GRPOConfigError,
+    check_answers,
     build_prompt_dataset,
     drop_overlong_prompts,
     build_reward_functions,
@@ -142,6 +143,7 @@ from .preference import (
     preference_config_kwargs,
     preference_metrics_from_logs,
     skipped_rows,
+    text_tokenizer,
     tool_call_rendering,
     total_preference_steps,
 )
@@ -807,12 +809,13 @@ class UnslothTrainer:
     def _remember_model_source(self, load_name, revision, local_files_only) -> None:
         self._model_source = (load_name, revision, bool(local_files_only))
 
-    def _load_gguf_tokenizer(self) -> None:
+    def _load_gguf_tokenizer(self, hf_token = None) -> None:
         """Tokenizer: the folder's own, else the GGUF's metadata (the rule Unsloth's loader applies)."""
-        from unsloth._gguf_load import load_gguf_tokenizer_if_missing
+        from unsloth._gguf_load import cache_original_tokenizer, load_gguf_tokenizer_if_missing
         from transformers import AutoTokenizer
 
         folder, name = os.path.split(self.gguf_file)
+        cache_original_tokenizer(self.gguf_file, hf_token)
         self._audio_type, self._audio_type_known = None, True
         self.is_audio = self.is_audio_vlm = self.is_vlm = False
         self._model_accepts_audio_input = False
@@ -947,7 +950,7 @@ class UnslothTrainer:
         self.max_seq_length = max_seq_length
         self.trust_remote_code = trust_remote_code
         if self.gguf_file:
-            self._load_gguf_tokenizer()
+            self._load_gguf_tokenizer(hf_token)
             return
         lookup_name = _metadata_lookup_name(
             model_name,
@@ -1937,6 +1940,14 @@ class UnslothTrainer:
                         return False
 
             device_map = get_device_map(gpu_ids)
+            if (
+                device_map == "sequential"
+                and not self._offload_layers
+                and torch.cuda.is_available()
+                and torch.cuda.device_count() == 1
+            ):
+                # Same placement on one card, but a named "sequential" stops Core keeping Gemma 3n / 4 E's per-layer table in host RAM when the card is full.
+                device_map = "unsloth"
             logger.info(
                 f"Using device_map='{device_map}' ({get_visible_gpu_count()} GPU(s) visible)"
             )
@@ -6032,9 +6043,14 @@ class UnslothTrainer:
                 system_prompt = grpo.get("system_prompt"),
                 rewards = grpo.get("rewards") or [],
             )
+            missing = check_answers(
+                dataset, mapped, prompt_col, answer_col, grpo.get("rewards") or []
+            )
         except GRPOConfigError as exc:
             self._update_progress(error = str(exc))
             return None
+        if missing:
+            self._record_warning(missing)
         if self.should_stop:
             return None
         skipped = len(dataset) - len(mapped)
@@ -6045,7 +6061,7 @@ class UnslothTrainer:
         eval_mapped = None
         if eval_dataset is not None:
             try:
-                eval_mapped, _, _ = build_prompt_dataset(
+                eval_mapped, _, eval_answer_col = build_prompt_dataset(
                     eval_dataset,
                     prompt_column = prompt_col,
                     # answer_col == prompt_col means the answer is the last assistant turn, not a column.
@@ -6058,6 +6074,17 @@ class UnslothTrainer:
                     self._record_warning(
                         f"Skipped {skipped:,} of {len(eval_dataset):,} eval rows: the prompt is empty."
                     )
+                # Such rows only lower the eval score, so an eval split warns and stays.
+                missing = check_answers(
+                    eval_dataset,
+                    eval_mapped,
+                    prompt_col,
+                    eval_answer_col,
+                    grpo.get("rewards") or [],
+                    most = 1,
+                )
+                if missing:
+                    self._record_warning(f"Eval dataset: {missing}")
             except GRPOConfigError as exc:
                 self._record_warning(
                     f"The eval dataset cannot be used for GRPO, so this run has no evaluation: {exc}"
@@ -6365,17 +6392,23 @@ class UnslothTrainer:
             self._apply_muon_ddp_optim_args(config_args)
             logger.info(f"{label} configuration: {config_args}\n")
 
+            # TRL's KTO tokenizes with positional text, which a vision model's processor reads as images.
+            tokenizer = text_tokenizer(self.tokenizer) if method == "kto" else self.tokenizer
             trainer_kwargs = {
                 "model": self.model,
                 "args": build_training_args(config_cls, **config_args),
                 "train_dataset": train_dataset,
-                "processing_class": self.tokenizer,
+                "processing_class": tokenizer,
             }
             if method in ("dpo", "kto"):
                 # None = the LoRA base with the adapter disabled is the reference.
                 trainer_kwargs["ref_model"] = None
-            with tool_call_rendering(self.tokenizer, train_dataset):
+            with tool_call_rendering(tokenizer, train_dataset):
                 self.trainer = trainer_cls(**trainer_kwargs)
+            if tokenizer is not self.tokenizer:
+                self.trainer.processing_class = (
+                    self.tokenizer
+                )  # checkpoints keep the processor files
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 

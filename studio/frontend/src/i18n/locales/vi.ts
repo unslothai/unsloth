@@ -1244,6 +1244,9 @@ export const vi = {
     unifiedTightFit: "Sát giới hạn",
     unifiedTightFitHint:
       "Có thể được nạp với ngữ cảnh ngắn hơn hoặc chạy chậm hơn trên máy tính này.",
+    unifiedTooLarge: "Quá lớn đối với máy tính này",
+    unifiedTooLargeHint:
+      "Cần nhiều bộ nhớ hơn mức máy tính này có. Một phần sẽ được đọc từ SSD nên câu trả lời sẽ chậm. Hãy chọn phiên bản nhỏ hơn.",
     residentToRun: "để chạy",
     residentToRunHint: "Bộ nhớ GPU mà bước kiểm tra tải yêu cầu khi chạy",
     onDevice: "Trên thiết bị",
@@ -9459,6 +9462,7 @@ export const vi = {
       codexFastHint: "Chế độ nhanh tiêu tốn nhiều hạn mức của gói đăng ký hơn",
       fastMode: "Chế độ nhanh",
       effort: "Mức nỗ lực",
+      inklingTools: "Khi bật công cụ, Inkling 2 vẫn có thể suy nghĩ trong thời gian ngắn.",
     },
     toasts: {
       notAudioModel: "{model} chưa phải là mô hình âm thanh mà Unsloth có thể chạy. Trang Âm thanh liệt kê các dòng mô hình được hỗ trợ.",

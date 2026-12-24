@@ -5442,9 +5442,6 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         if is_preference
         else None
     )
-    if is_preference:
-        # Not planned for paired forwards yet; the route refuses it, this keeps a stale config safe.
-        config["offload_layers"] = 0
     if is_grpo:
         # Layer offload is not planned for generation, and vLLM must be loaded with the model.
         config["offload_layers"] = 0

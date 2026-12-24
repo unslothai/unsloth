@@ -920,14 +920,17 @@ from core.inference.tools import (
 )
 
 
-def test_truncate_notice_is_neutral_and_mentions_workdir():
-    out = _truncate("y" * 50, limit = 10)
-    assert out.startswith("y" * 10)
-    assert "truncated" in out and "50 chars total" in out
-    assert "persist in the working directory" in out
-    # Must not claim the user saw the output: non-streaming callers use this too.
-    assert "the user was shown the full output" not in out
-    assert "shown" not in out
+def test_truncate_notice_is_neutral_and_mentions_workdir(tmp_path):
+    without = _truncate("y" * 50, limit = 10)
+    within = _truncate("y" * 50, limit = 10, workdir = str(tmp_path), scope = None)
+    for out in (without, within):
+        assert out.startswith("y" * 10)
+        assert "truncated" in out and "50 chars total" in out
+        # Must not claim the user saw the output: non-streaming callers use this too.
+        assert "the user was shown the full output" not in out
+        assert "shown" not in out
+    assert "persist in the working directory" in within
+    assert "persist" not in without and "Ask for less at a time" in without
     assert _truncate("short", limit = 10) == "short"
 
 
@@ -939,7 +942,7 @@ def test_truncated_result_identical_and_notice_neutral_with_streaming():
     assert streamed == baseline
     assert "truncated" in baseline
     assert "the user was shown the full output" not in baseline
-    assert "persist in the working directory" in baseline
+    assert "Ask for less at a time" in baseline
 
 
 def test_drain_retains_bounded_head_and_tail_of_runaway_output(monkeypatch):

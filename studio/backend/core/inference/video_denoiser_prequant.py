@@ -172,8 +172,7 @@ def denoiser_prequant_pipe_kwargs(
                 gc.collect()
                 if logger is not None:
                     logger.info(
-                        "video.denoiser_prequant: no usable %s checkpoint for %s %s, so the "
-                        "dense denoiser(s) are loaded and quantised at runtime instead",
+                        "video.denoiser_prequant: the %s checkpoint for %s %s was not loaded",
                         scheme,
                         getattr(fam, "name", None),
                         component,

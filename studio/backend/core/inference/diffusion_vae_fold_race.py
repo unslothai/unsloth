@@ -5,8 +5,8 @@
 
 from __future__ import annotations
 
+import functools
 import os
-import statistics
 import sys
 import threading
 import time
@@ -16,14 +16,18 @@ from typing import Any, Optional
 RACE_ENV = "UNSLOTH_VAE_UPSAMPLE_FOLD_RACE"
 RACE_PIXELS = 1024
 _MARGIN = 0.03
-_ROUNDS, _REPS, _WARM = 4, 2, 2
 # measured 1.0-1.3x RMS on B200 bf16
 _FLOOR_RMS = 1.5
 _FLOOR_MAX = 2.0
 # fp32 reference of a full 1024 px map would cost GiBs
 _CHECK_SIDE = 64
 _FREE_SLACK = 1.5
-_SOURCES = ("diffusion_vae_fold_race.py", "diffusion_vae_strips.py", "diffusion_vae_fused.py")
+_SOURCES = (
+    "diffusion_vae_fold_race.py",
+    "diffusion_vae_strips.py",
+    "diffusion_vae_fused.py",
+    "diffusion_race_timing.py",
+)
 
 _LOCK = threading.Lock()
 # report only: "card|store key" -> verdict applied at a load; decode reads the verdict bound to the conv itself
@@ -248,25 +252,12 @@ def _accuracy(conv: Any, two_x: Any, fold: Any, device: Any, dtype: Any, side: i
 
 
 def _time_ms(torch: Any, fns: dict, x: Any) -> dict:
-    """Median ms per arm, ABBA rounds on the current stream (no device-wide sync)."""
-    stream = torch.cuda.current_stream()
-    for _ in range(_WARM):
-        for f in fns.values():
-            f(x)
-    stream.synchronize()
-    names = list(fns)
-    got: dict = {nm: [] for nm in names}
-    for r in range(_ROUNDS):
-        for nm in names if r % 2 == 0 else names[::-1]:
-            e0 = torch.cuda.Event(enable_timing = True)
-            e1 = torch.cuda.Event(enable_timing = True)
-            e0.record(stream)
-            for _ in range(_REPS):
-                fns[nm](x)
-            e1.record(stream)
-            e1.synchronize()
-            got[nm].append(e0.elapsed_time(e1) / _REPS)
-    return {nm: statistics.median(v) for nm, v in got.items()}
+    """Best ms per arm on the current stream (no device-wide sync), from working clocks: an idle card starts low."""
+    from .diffusion_race_timing import time_arms
+    return time_arms(
+        {nm: functools.partial(f, x) for nm, f in fns.items()},
+        stream = torch.cuda.current_stream(),
+    )
 
 
 def _need_bytes(cin: int, cout: int, side: int, dtype: Any) -> int:
@@ -340,6 +331,8 @@ def _race_one(
     x = _input(c.in_channels, side, device, dtype, 11)
     ms = _time_ms(torch, {"2x": two_x, "fold": fold}, x)
     del x
+    if not getattr(ms, "steady", True):  # another load on the card: raced again after a later load
+        return {"skip": "timings disagree"}
     rec["ms"] = {k: round(v, 4) for k, v in ms.items()}
     rec["fold"] = decide(today, acc, ms)
     return rec
