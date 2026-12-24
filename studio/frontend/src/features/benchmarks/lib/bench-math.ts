@@ -510,8 +510,20 @@ export function describeFallback(code: string): string {
 // Flags a row owns through a load field. The backend appends extras after its managed flags, so
 // chat's pass-through copies would last-wins over the row; each group is dropped when the row sets
 // that field. Arity matches llama_server_args (value flags take the next token unless `=`-joined).
-const OFFLOAD_VALUE_FLAGS = ["-ngl", "--gpu-layers", "--n-gpu-layers", "-ncmoe", "--n-cpu-moe", "-fit", "--fit"];
-const OFFLOAD_BOOL_FLAGS = ["-cmoe", "--cpu-moe"];
+const OFFLOAD_VALUE_FLAGS = [
+  "-ngl",
+  "--gpu-layers",
+  "--n-gpu-layers",
+  "-ncmoe",
+  "--n-cpu-moe",
+  "-ncffn",
+  "--n-cpu-ffn",
+  "-ot",
+  "--override-tensor",
+  "-fit",
+  "--fit",
+];
+const OFFLOAD_BOOL_FLAGS = ["-cmoe", "--cpu-moe", "-nkvo", "--no-kv-offload"];
 const SPEC_DEPTH_FLAGS = ["--draft-max", "--draft-min", "--spec-draft-n-max", "--spec-draft-n-min"];
 // The loader treats --spec-type / --spec-default as owning the mode and skips the row's own.
 const SPEC_MODE_VALUE_FLAGS = ["--spec-type"];

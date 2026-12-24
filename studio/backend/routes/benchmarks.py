@@ -13,7 +13,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
-from hub.utils.host_paths import host_paths_visible, redact_host_paths
+from hub.utils.host_paths import (
+    host_paths_visible,
+    redact_host_paths,
+    redact_inventory_error_detail,
+)
 from routes.llama_bench import router as llama_bench_router
 from storage.benchmark_runs_db import delete_run, get_run, list_runs, upsert_run
 from utils.keyless_api_access import normalize_request_path
@@ -37,7 +41,7 @@ _loads_queued: list[tuple[str, object]] = []
 
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     """Hide the local GGUF path in `model` and `config.tuneModel` from API-key callers, as inference
-    status does. The redactor keys on field names it knows, so map them through those and back."""
+    status does, and any path in chat's extra arguments (`base`) or a failed row's reason. The redactor keys on field names it knows, so map them through those and back."""
     if host_paths_visible(via_api_key):
         return run
     config = run.get("config")
@@ -50,6 +54,8 @@ def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     out["model"] = ids["active_model"]
     if isinstance(config, dict) and "tuneModel" in config:
         out["config"] = {**config, "tuneModel": ids["model_name"]}
+    for key in ("base", "outcomes"):
+        out[key] = redact_inventory_error_detail(run.get(key), via_api_key = via_api_key)
     return out
 
 

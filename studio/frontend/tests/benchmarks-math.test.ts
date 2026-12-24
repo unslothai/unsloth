@@ -383,6 +383,8 @@ test("offload rows drop chat's --fit with its value and --cpu-moe alone", () => 
   assert.deepEqual(strip(["-fit=on", "--jinja"]), ["--jinja"]);
   assert.deepEqual(strip(["--cpu-moe", "-t", "8"]), ["-t", "8"]);
   assert.deepEqual(strip(["-cmoe", "--jinja"]), ["--jinja"]);
+  assert.deepEqual(strip(["--n-cpu-ffn", "4", "-ot", "exps=CPU", "-t", "8"]), ["-t", "8"]);
+  assert.deepEqual(strip(["--override-tensor=exps=CPU", "-nkvo", "--jinja"]), ["--jinja"]);
 });
 
 test("offload rows are skipped on a virtualised Mac GPU, where every load runs on the CPU", () => {

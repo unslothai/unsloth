@@ -82,6 +82,26 @@ def test_round_trip_keeps_every_measurement_column():
     assert saved["meta"]["gpu"] == "AMD Radeon AI PRO R9700"
 
 
+def test_paths_in_saved_settings_and_reasons_are_hidden_from_api_keys():
+    args = "--chat-template-file /home/owner/private/t.jinja"
+    reason = "failed to open /home/owner/private/m.gguf"
+    db.upsert_run(
+        {
+            **_run(),
+            "base": [{"field": "llama_extra_args", "label": "Extra", "value": args}],
+            "outcomes": [{"label": "Speculation off", "state": "failed", "reason": reason}],
+        }
+    )
+    client = _client()
+    assert client.get("/api/benchmarks/runs/run-1").json()["base"][0]["value"] == args
+    client.app.dependency_overrides[authenticated_via_api_key] = lambda: True
+    listed = client.get("/api/benchmarks/runs").json()["runs"][0]
+    for run in (client.get("/api/benchmarks/runs/run-1").json(), listed):
+        assert "private" not in str(run)
+        assert run["base"][0]["value"].startswith("--chat-template-file")
+        assert run["outcomes"][0]["label"] == "Speculation off"
+
+
 def test_saving_again_replaces_results_instead_of_appending():
     db.upsert_run(_run())
     db.upsert_run(
