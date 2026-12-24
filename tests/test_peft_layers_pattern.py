@@ -197,15 +197,12 @@ def test_layer_filter_is_not_read_as_the_expert_index(monkeypatch, path, request
 
 @pytest.mark.parametrize("stored_pattern", [None, ["layers"]])
 def test_same_layer_request_matches_the_stored_expert_adapter(monkeypatch, stored_pattern):
-    """None: an adapter from before the pattern was added, or made on a newer PEFT."""
+    """None: made before the pattern was added or on PEFT >= 0.20. "layers": made on PEFT < 0.20, maybe reloaded on a newer one."""
     from peft import LoraConfig
-    from unsloth.models.vision import _outer_layers_pattern
 
     monkeypatch.setenv("UNSLOTH_USE_NEW_MODEL", "0")
     monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "0")
     model = _tiny_llama_with_experts()
-    if stored_pattern and _outer_layers_pattern(model, [1]) != stored_pattern:
-        pytest.skip("this PEFT needs no pattern")
     config = LoraConfig(
         r = 4,
         lora_alpha = 16,

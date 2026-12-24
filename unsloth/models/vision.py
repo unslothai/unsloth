@@ -3930,6 +3930,15 @@ def _in_layers(
     return index in layers_to_transform
 
 
+def _outer_layer_stacks(model):
+    """Names of the outer numbered stacks (["layers"]), or None if no numbered stack sits inside another."""
+    names = [name.split(".") for name, _ in model.named_modules()]
+    numbered = [(name, [i for i in range(2, len(name) - 1) if name[i].isdigit()]) for name in names]
+    if not any(len(at) > 1 for _, at in numbered):
+        return None
+    return sorted({name[at[0] - 1] for name, at in numbered if at})
+
+
 def _outer_layers_pattern(
     model,
     layers_to_transform,
@@ -3947,11 +3956,7 @@ def _outer_layers_pattern(
     probe = LoraConfig(target_modules = ["proj"], layers_to_transform = [1])
     if check_target_module_exists(probe, "model.layers.1.experts.0.proj"):
         return layers_pattern
-    names = [name.split(".") for name, _ in model.named_modules()]
-    numbered = [(name, [i for i in range(2, len(name) - 1) if name[i].isdigit()]) for name in names]
-    if not any(len(at) > 1 for _, at in numbered):
-        return layers_pattern
-    return sorted({name[at[0] - 1] for name, at in numbered if at})
+    return _outer_layer_stacks(model) or layers_pattern
 
 
 def _regex_targets_as_names(
