@@ -3405,6 +3405,43 @@ def _offload_host_spare_mib(files: Any) -> Optional[int]:
         return None
 
 
+_RAM_SETTLE_S = 2.0
+
+
+def _settled_host_spare_mib(files: Any, cancel_event: threading.Event) -> Optional[int]:
+    """Spare RAM, re-read up to ``_RAM_SETTLE_S`` while short: an evicted model's memory is still being returned."""
+    spare = _offload_host_spare_mib(files)
+    deadline = time.monotonic() + _RAM_SETTLE_S
+    while spare is not None and spare < 0 and time.monotonic() < deadline:
+        if cancel_event.wait(0.25):
+            break
+        spare = _offload_host_spare_mib(files)
+    return spare
+
+
+def _with_mmap_when_ram_short(
+    offload: Any,
+    files: Any,
+    binary: Optional[str],
+    device: Optional[str],
+    cancel_event: threading.Event,
+) -> tuple[str, ...]:
+    """Call once the old model is gone, so the RAM reading sees the memory it gave back."""
+    flags = tuple(offload or ())
+    if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
+        return flags
+    if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):
+        return flags
+    spare = _settled_host_spare_mib(files, cancel_event)
+    if spare is None or spare >= 0:
+        return flags
+    logger.info(
+        "sd_cpp.placement: free RAM is %s MiB short of the offloaded weights; mapping them from disk (--mmap)",
+        -spare,
+    )
+    return flags + ("--mmap",)
+
+
 def _cpu_vae_tile_size(
     files: Any,
     binary: Optional[str],
@@ -3522,9 +3559,9 @@ def _cpu_backend_offload(
     binary: Optional[str],
     family: Optional[str] = None,
 ) -> list[str]:
-    """``flags`` without the device pin, for a restart onto the CPU backend. A GPU VAE's tile was sized from the
-    card's free VRAM, so the decode there gets the CPU VAE flags and RAM-sized tile it had before that gate."""
-    flags = without_device_backend_flags(flags)
+    """``flags`` for a restart onto the CPU backend: no device pin, no --mmap (``mmap_flags`` decides that there).
+    A GPU VAE tile was sized from the card's free VRAM, so it is dropped and the VAE moves to the CPU."""
+    flags = [f for f in without_device_backend_flags(flags) if f != "--mmap"]
     if "--offload-to-cpu" not in flags or "--vae-on-cpu" in flags or "--vae-tile-size" not in flags:
         return flags
     out: list[str] = []
@@ -4605,6 +4642,9 @@ class SdCppDiffusionBackend:
                     assert server is not None
                     # Clear started, not server (None on fallback); a started server stays published until _state takes it, or installs overwrite the live binary.
                     started_ok = False
+                    offload = _with_mmap_when_ram_short(
+                        offload, files, server_binary, device, cancel_event
+                    )
                     try:
                         server_offload = _offload_with_device_pin_impl(
                             offload, server_binary, _pin_ordinal(), *_split_arg()
@@ -4685,6 +4725,9 @@ class SdCppDiffusionBackend:
                     )
                 if mode == "oneshot":
                     _refuse_off_torch_build_mismatch(off_torch, getattr(engine, "binary", None))
+                    offload = _with_mmap_when_ram_short(
+                        offload, files, getattr(engine, "binary", None), device, cancel_event
+                    )
                 committed_offload_flags = tuple(
                     _offload_with_device_pin_impl(
                         offload,
@@ -5727,7 +5770,7 @@ class SdCppDiffusionBackend:
             native_speed = state.native_speed,
             threads = state.threads,
             env = env,
-            extra_args = ["--mmap"] if mmap else None,
+            extra_args = ["--mmap"] if mmap and "--mmap" not in state.offload_flags else None,
             **_family_start_kwargs(state.family),
         )
         lane_state = replace(

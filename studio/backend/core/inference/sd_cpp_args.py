@@ -814,15 +814,39 @@ def _cpu_mmap_repack_in_help(binary: str, size: int, mtime_ns: int) -> bool:
     return text is not None and CPU_MMAP_REPACK_HELP in text
 
 
+def gpu_offload_maps_weights(
+    binary: Optional[str],
+    offload: Sequence[str] = (),
+    *,
+    to_install: bool = False,
+) -> bool:
+    """Whether the build maps offloaded weights from disk; no binary plus ``to_install`` answers for the install.
+    Modules that ``offload`` runs on the CPU need a build whose --mmap keeps their repack."""
+    import sys
+
+    if sys.platform == "darwin":
+        return False
+    if os.environ.get(SD_CPP_MMAP_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if not binary:
+        return to_install
+    if not sd_cpp_supports_flag(binary, "--mmap"):
+        return False
+    on_cpu = "--clip-on-cpu" in offload or "--vae-on-cpu" in offload
+    return not on_cpu or sd_cpp_mmap_keeps_cpu_repack(binary)
+
+
 def mmap_flags(
     binary: Optional[str],
     extra_args: Optional[Sequence[str]] = None,
     backend_args: Optional[Sequence[str]] = None,
 ) -> list[str]:
     """``--mmap`` on macOS Metal-mmap builds and on CPU renders whose --mmap still repacks CPU weights (keeps
-    unrepacked weights file-backed: ~4.6 GB vs 13.3 GB anonymous, pixel-identical). GPU renders are left alone."""
+    unrepacked weights file-backed: ~4.6 GB vs 13.3 GB anonymous, pixel-identical)."""
     import sys
 
+    if "--mmap" in (backend_args or ()):
+        return []
     if sys.platform == "darwin":
         return mac_mmap_flags(binary, extra_args)
     if "--mmap" in (extra_args or ()):
