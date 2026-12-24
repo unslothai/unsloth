@@ -321,7 +321,7 @@ def test_h3_on_a_mac_the_cpu_encoder_retry_is_fitted_again(monkeypatch):
     monkeypatch.setattr(
         sd_cpp_args, "metal_text_encoder_flags", lambda: ["--clip-on-cpu"] if latched else []
     )
-    monkeypatch.setattr(v, "_h3_metal_unified_free_bytes", lambda credit = 0: 14 * GIB)
+    monkeypatch.setattr(v, "_h3_metal_unified_free_bytes", lambda *a, **k: 14 * GIB)
     runs = []
 
     def run(flags):
@@ -354,14 +354,14 @@ def test_h3_mac_launch_budget_follows_free_ram(monkeypatch):
         **Q4,
     )
     runtime = types.SimpleNamespace(fit_inputs = inputs, vram_free_probe = lambda: None)
-    monkeypatch.setattr(v, "_h3_metal_unified_free_bytes", lambda credit = 0: 14 * GIB)
+    monkeypatch.setattr(v, "_h3_metal_unified_free_bytes", lambda *a, **k: 14 * GIB)
     monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (17 * GIB, 0))
     render = v._h3_launch_flags(runtime, list(AUTO), "auto")
     assert render == list(AUTO)
     out = v._h3_budgeted_launch_flags(runtime, render)
     assert float(out[out.index("--max-vram") + 1]) == 12.0
     # Plenty of RAM: the budget still holds the largest module whole, so nothing is cut.
-    monkeypatch.setattr(v, "_h3_metal_unified_free_bytes", lambda credit = 0: 48 * GIB)
+    monkeypatch.setattr(v, "_h3_metal_unified_free_bytes", lambda *a, **k: 48 * GIB)
     out = v._h3_budgeted_launch_flags(runtime, render)
     assert float(out[out.index("--max-vram") + 1]) == 46.0
     resident = ["--diffusion-fa", "--max-vram", "-1"]

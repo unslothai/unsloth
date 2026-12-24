@@ -3590,7 +3590,11 @@ def _h3_budgeted_launch_flags(
     probe = getattr(runtime, "vram_free_probe", None)
     if getattr(getattr(runtime, "fit_inputs", None), "accelerator", None) == "metal":
         # "-1" reads Metal's working set, not free RAM: an offloaded render would copy layers until the Mac swaps.
-        probe = _h3_metal_unified_free_bytes if "--offload-to-cpu" in out else None
+        probe = (
+            functools.partial(_h3_metal_unified_free_bytes, offloaded = True)
+            if "--offload-to-cpu" in out
+            else None
+        )
     try:
         free = probe() if probe is not None else None
     except Exception:  # noqa: BLE001 -- an unreadable card keeps sd.cpp's own reading
@@ -4843,15 +4847,18 @@ def _h3_card_free_bytes(
 H3_NATIVE_METAL_RESIDENT_ENV = "UNSLOTH_H3_NATIVE_METAL_RESIDENT"
 
 
-def _h3_metal_unified_free_bytes(credit_bytes: int = 0) -> Optional[int]:
+def _h3_metal_unified_free_bytes(
+    credit_bytes: int = 0, *, offloaded: bool = False
+) -> Optional[int]:
     """What a resident sd.cpp render can hold on an Apple Silicon Mac running Metal: the host RAM available now (the
     one unified pool, less sd.cpp's own host overhead), capped at Metal's recommended working set for one process.
-    None off Metal (paravirtual GPU, Intel Mac, another OS), with the kill switch, or when either reading fails."""
+    None off Metal (paravirtual GPU, Intel Mac, another OS), when either reading fails, or with the resident kill
+    switch unless ``offloaded``."""
     import sys
 
     if sys.platform != "darwin":
         return None
-    if os.environ.get(H3_NATIVE_METAL_RESIDENT_ENV, "").strip().lower() in (
+    if not offloaded and os.environ.get(H3_NATIVE_METAL_RESIDENT_ENV, "").strip().lower() in (
         "0",
         "false",
         "no",
