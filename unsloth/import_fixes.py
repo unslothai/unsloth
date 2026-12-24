@@ -11222,6 +11222,53 @@ def patch_datasets_audio_decoding_without_torchcodec():
     return True
 
 
+def _check_torchcodec_quietly():
+    patch_torchcodec_audio_decoder()
+    import warnings
+    with warnings.catch_warnings():
+        # Few Macs have FFmpeg, and audio decodes without it: nothing to act on.
+        warnings.filterwarnings(
+            "ignore", message = ".*cannot load its FFmpeg libraries.*decode through soundfile"
+        )
+        disable_torchcodec_if_broken()
+
+
+class _DatasetsAudioLoader(_Pt2PackageLoader):
+    def exec_module(self, module):
+        self._loader.exec_module(module)
+        try:
+            _check_torchcodec_quietly()
+        except Exception:
+            pass  # must not break `import datasets`
+
+
+class _DatasetsAudioFinder(importlib.abc.MetaPathFinder):
+    def find_spec(
+        self,
+        fullname,
+        path = None,
+        target = None,
+    ):
+        if fullname != "datasets":
+            return None
+        for finder in sys.meta_path:
+            find_spec = None if finder is self else getattr(finder, "find_spec", None)
+            spec = None if find_spec is None else find_spec(fullname, path, target)
+            if spec is not None:
+                if hasattr(spec.loader, "exec_module"):
+                    spec.loader = _DatasetsAudioLoader(spec.loader)
+                return spec
+        return None
+
+
+def check_torchcodec_after_datasets_import():
+    """`import unsloth` on a Mac does not load `datasets`; doing so only for this would cost it 0.8 s."""
+    if "datasets" in sys.modules:
+        _check_torchcodec_quietly()
+    elif not any(type(finder).__name__ == "_DatasetsAudioFinder" for finder in sys.meta_path):
+        sys.meta_path.insert(0, _DatasetsAudioFinder())
+
+
 def _torchaudio_build_matches_torch():
     try:
         torch_version = getattr(sys.modules.get("torch"), "__version__", None) or importlib_version(

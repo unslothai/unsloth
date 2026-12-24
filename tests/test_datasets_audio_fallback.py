@@ -554,7 +554,7 @@ def test_a_mac_without_ffmpeg_decodes_audio_and_says_nothing(
         for node in ast.parse(source).body
         if isinstance(node, ast.If) and ast.unparse(node.test) == "_IS_MLX"
     ][:1]
-    [fix] = [n for n in mlx_branch.body if "disable_torchcodec_if_broken" in ast.unparse(n)]
+    [fix] = [n for n in mlx_branch.body if "check_torchcodec_after" in ast.unparse(n)]
     with warnings.catch_warnings(record = True) as caught:
         warnings.simplefilter("always")
         exec(ast.unparse(fix), {"__name__": "unsloth", "__package__": "unsloth"})
@@ -563,3 +563,30 @@ def test_a_mac_without_ffmpeg_decodes_audio_and_says_nothing(
     decoded = row.cast_column("audio", Audio(sampling_rate = 16000))[0]["audio"]
     assert len(decoded["array"]) == 1600 and sys.modules["torchcodec"] is None
     assert not [str(w.message) for w in caught if "torchcodec" in str(w.message)]
+
+
+def test_a_mac_checks_torchcodec_only_once_datasets_is_loaded(monkeypatch, tmp_path):
+    # `import unsloth` does not load datasets on a Mac, and loading it only for this check took 0.8 s.
+    import importlib.util
+    import sys
+
+    (tmp_path / "datasets").mkdir()
+    (tmp_path / "datasets" / "__init__.py").write_text("ready = True\n", encoding = "utf-8")
+    seen = []
+    monkeypatch.setattr(
+        import_fixes,
+        "_check_torchcodec_quietly",
+        lambda: seen.append(getattr(sys.modules["datasets"], "ready", False)) or 1 / 0,
+    )
+    for name in [n for n in sys.modules if n == "datasets" or n.startswith("datasets.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
+    import_fixes.check_torchcodec_after_datasets_import()
+    import_fixes.check_torchcodec_after_datasets_import()
+    assert sum(type(f).__name__ == "_DatasetsAudioFinder" for f in sys.meta_path) == 1
+    assert "datasets" not in sys.modules and importlib.util.find_spec("datasets") and not seen
+    import datasets as fresh
+
+    assert fresh.ready and seen == [True]
+    del sys.modules["datasets"]
