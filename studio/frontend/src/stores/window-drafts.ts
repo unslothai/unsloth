@@ -30,7 +30,20 @@ export function useWindowDraft<T extends object>(key: string): T | null {
   return useWindowDraftsStore((drafts) => (drafts[key] as T | undefined) ?? null);
 }
 
-// Only what differs from `saved` is kept, so an untouched field follows a change made elsewhere.
+const isGroup = (value: unknown): value is object =>
+  value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const changedIn = <V>(saved: V, value: V): V =>
+  isGroup(saved) && isGroup(value)
+    ? (Object.fromEntries(
+        Object.entries(value).filter(([key, each]) => !same(each, saved[key as keyof V])),
+      ) as V)
+    : value;
+const onto = <V>(saved: V, change: V): V =>
+  isGroup(saved) && isGroup(change) ? { ...saved, ...change } : change;
+
+// Only what differs from `saved` is kept, also inside a group of settings, so an untouched field
+// follows a change made elsewhere.
 // A null key is a closed window.
 export function useWindowForm<T extends object>(key: string | null, saved: () => T) {
   const open = () => ({
@@ -49,16 +62,19 @@ export function useWindowForm<T extends object>(key: string | null, saved: () =>
   function set<K extends keyof T>(name: K, next: SetStateAction<T[K]>): void {
     if (key === null) return;
     const changes: Partial<T> = { ...readWindowDraft<Partial<T>>(key) };
-    const current = { ...form.saved, ...changes }[name];
+    const current = name in changes ? onto(form.saved[name], changes[name] as T[K]) : form.saved[name];
     const value =
       typeof next === "function" ? (next as (current: T[K]) => T[K])(current) : next;
-    if (JSON.stringify(value) === JSON.stringify(form.saved[name])) delete changes[name];
-    else changes[name] = value;
+    if (same(value, form.saved[name])) delete changes[name];
+    else changes[name] = changedIn(form.saved[name], value);
     setWindowDraft(key, Object.keys(changes).length > 0 ? changes : null);
     setForm({ ...form, changes });
   }
 
-  const values: T = { ...form.saved, ...form.changes };
+  const values: T = { ...form.saved };
+  for (const name of Object.keys(form.changes) as (keyof T)[]) {
+    values[name] = onto(form.saved[name], (form.changes as Partial<T>)[name] as T[keyof T]);
+  }
   return {
     field: <K extends keyof T>(name: K) =>
       [values[name], (next: SetStateAction<T[K]>) => set(name, next)] as const,

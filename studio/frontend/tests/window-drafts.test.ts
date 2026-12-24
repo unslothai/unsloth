@@ -342,6 +342,14 @@ test("a kept task edit saves only what was typed, not what changed elsewhere sin
   view = await show("7");
   await view.save();
   assert.deepEqual(writes, [{ id: "7", prompt: "typed" }]);
+
+  view = await show("7");
+  view.find("Switch").find((e) => /-web-search$/.test(e.props.id ?? ""))!.props.onCheckedChange(true);
+  await view.esc();
+  world.tasks[7] = { ...TASK, maxRunMinutes: 5 };
+  view = await show("7");
+  await view.save();
+  assert.deepEqual(writes[1], { id: "7", tools: ["web_search"] });
 });
 
 test("a persona whose portrait failed is not created a second time", async () => {
