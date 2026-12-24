@@ -187,7 +187,7 @@ function SectionHeading({ children }: { children: ReactNode }) {
 
 function LoadingGrid() {
   return (
-    <div className="mt-6 grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5">
+    <div className="mt-6 grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 4xl:grid-cols-[repeat(auto-fill,minmax(calc(225px*var(--ui-space-scale,1)),1fr))]">
       {Array.from({ length: 10 }, (_, index) => (
         <Skeleton key={index} className="aspect-square rounded-2xl" />
       ))}
@@ -1063,7 +1063,7 @@ function LibraryView({
       <main
         ref={dropRef}
         {...dragHandlers}
-        className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10"
+        className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] 4xl:page-wide page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10"
       >
         <input
           ref={fileInput}

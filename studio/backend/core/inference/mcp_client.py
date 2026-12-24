@@ -3163,6 +3163,8 @@ def cache_tools(server_id: str, tools: list[dict]) -> None:
 def save_tools(server: dict, tools: Optional[list[dict]]) -> None:
     from storage import mcp_servers_db
 
+    if tools is not None and server.get("sign_in_unchecked"):
+        mcp_servers_db.update_server(server["id"], {"sign_in_unchecked": None})
     if not is_stdio(server["url"]) or server.get("builtin_id"):
         return
     if not getattr(tools, "complete", True):

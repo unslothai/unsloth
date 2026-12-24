@@ -688,15 +688,19 @@ def _race_wins(
             stored = I8.persisted().get(card, stored_key)
         except Exception:  # noqa: BLE001
             stored = None
+    from .diffusion_race_timing import contradict, expired, keep_until, noisy_win, settle
+
+    if isinstance(stored, dict) and not expired(stored.get("until")):
+        stored = stored.get("won")
     if isinstance(stored, bool):
         _LONG_VERDICTS[key] = stored
         return stored
-    from .diffusion_race_timing import settle
 
     def beats(ms: dict) -> bool:
         return ms["int8"] < I8.RACE_MARGIN * ms["incumbent"]
 
     won = timed = settled = False
+    until = None
     # OOM is retried once; a second OOM is a loss for this call only: not cached or persisted.
     for _ in range(2):
         q = k = v = None
@@ -708,8 +712,15 @@ def _race_wins(
                     "incumbent": lambda: incumbent(q, k, v),
                     "int8": lambda: I8.int8_attention(q, k, v),
                 }
-                ms = settle(lambda first: I8._race_ms(fns, burst = first), beats)
+                ms = settle(
+                    lambda first: I8._race_ms(fns, burst = first),
+                    beats,
+                    clash = lambda tries: contradict(tries, "int8", "incumbent", I8.RACE_MARGIN),
+                )
             won, timed, settled = beats(ms), True, ms.settled
+            sure = None if settled else noisy_win(ms.tries, "int8", "incumbent", I8.RACE_MARGIN)
+            if sure is not None:
+                won, settled, until = sure, True, keep_until()
         except torch.OutOfMemoryError:
             won = False
         finally:
@@ -722,7 +733,9 @@ def _race_wins(
     _LONG_VERDICTS[key] = won
     if impl is not None and settled:
         try:
-            I8.persisted().put(card, stored_key, won)
+            I8.persisted().put(
+                card, stored_key, won if until is None else {"won": won, "until": until}
+            )
         except Exception:  # noqa: BLE001
             pass
     return won
@@ -1143,7 +1156,7 @@ def _install(
         for (card, heads, head_dim, name), found in report.items():
             logger.info(
                 "diffusion.int8_attention: cuda:%d heads=%d head_dim=%d vs %s: impl=%s ok=%s cos=%s ms=%s "
-                "min_tokens=%s%s%s",
+                "min_tokens=%s%s%s%s",
                 card,
                 heads,
                 head_dim,
@@ -1161,6 +1174,7 @@ def _install(
                     else ""
                 ),
                 " (forced)" if forced else "",
+                I8.race_note(found),
             )
         if routed:
             logger.info(

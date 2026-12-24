@@ -576,7 +576,7 @@ def _handoff_statuses(task: ToolTask, label: str) -> list[str]:
         f"[{opening} Do not start it again.\n{progress}\n"
         f'- Wait for it to finish: {BACKGROUND_TASK_TOOL_NAME} with {{"task_id": "{label}", "action": "wait"}}\n'
         f'- Stop it: {BACKGROUND_TASK_TOOL_NAME} with {{"task_id": "{label}", "action": "stop"}}\n'
-        "If there is nothing else to do now, tell the user it is running in the background and end your reply.]",
+        "If the request needs its result, wait for it. If not, tell the user it is running in the background and end your reply.]",
         f"[{opening} Do not start it again.\n{progress}]",
         f"[In the background as task {label}. Do not start it again.\n{progress}]",
     ]
