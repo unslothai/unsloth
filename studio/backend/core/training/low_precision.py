@@ -336,3 +336,10 @@ def lora_precision_support(start: bool = True) -> Optional[dict[str, dict[str, A
             _probe_thread = threading.Thread(target = _work, name = "lora-precision-probe", daemon = True)
             _probe_thread.start()
     return _probe_result
+
+
+def wait_for_lora_precision_support(timeout_s: float = 30.0) -> None:
+    """Block until Core has answered, starting the probe if nothing has asked yet; an unknown verdict stays unknown
+    after ``timeout_s`` and Core's own load-time check decides."""
+    if lora_precision_support() is None and _probe_thread is not None:
+        _probe_thread.join(timeout_s)
