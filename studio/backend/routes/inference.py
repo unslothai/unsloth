@@ -62393,7 +62393,9 @@ async def enqueue_diffusion_image(
     in meanwhile fails the job instead of reloading."""
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_families import DIFFUSION_NOT_LOADED_MSG
+    from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.image_queue import QueueFull
+    from core.inference.media_keepwarm import admission_gate
 
     if request.provider_id:
         raise HTTPException(
@@ -62404,19 +62406,23 @@ async def enqueue_diffusion_image(
         raise HTTPException(
             status_code = 400, detail = "An XY grid generates directly; it cannot be queued."
         )
-    status = await asyncio.to_thread(get_active_diffusion_engine().status)
-    if account_access.managed_account():
-        await asyncio.to_thread(account_access.require_media_generation_access, status, "diffusion")
-        await asyncio.to_thread(account_access.require_media_adapters, request)
-    load = _resident_load(status)
-    if load is None:
-        raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
-    _note_image_account()
-    queue = _get_image_queue()
-    try:
-        job = queue.enqueue(current_account(), request, load)
-    except QueueFull as exc:
-        raise HTTPException(status_code = 409, detail = str(exc))
+    # Gated like a direct generate: a job must not be pinned to a model a chat's swap is about to unload.
+    async with admission_gate(DIFFUSION):
+        status = await asyncio.to_thread(get_active_diffusion_engine().status)
+        if account_access.managed_account():
+            await asyncio.to_thread(
+                account_access.require_media_generation_access, status, "diffusion"
+            )
+            await asyncio.to_thread(account_access.require_media_adapters, request)
+        load = _resident_load(status)
+        if load is None:
+            raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
+        _note_image_account()
+        queue = _get_image_queue()
+        try:
+            job = queue.enqueue(current_account(), request, load)
+        except QueueFull as exc:
+            raise HTTPException(status_code = 409, detail = str(exc))
     return _image_queue_job(queue, job)
 
 

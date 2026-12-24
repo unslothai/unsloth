@@ -1281,6 +1281,52 @@ def test_a_swap_that_would_cut_a_chat_off_or_lose_a_kept_model_is_refused(
     assert world.calls == []
 
 
+@pytest.mark.parametrize("ends", [True, False])
+def test_a_request_let_in_but_not_generating_yet_holds_off_the_swap(world, llm, monkeypatch, ends):
+    """A chat still fetching its remote image has no generation entry, only its in-flight count."""
+    from core.inference import llama_keepwarm
+    from core.inference.chat_media_swap import ERR_BUSY
+    from state.active_generations import ActiveGeneration
+
+    own = threading.Event()
+    # The calling chat's own request and the other one.
+    monkeypatch.setattr(llama_keepwarm, "_inflight", 2)
+    monkeypatch.setattr(llama_keepwarm, "_pending", 3)
+    monkeypatch.setattr(tool, "_POLL_S", 0.02)
+    monkeypatch.setattr(tool, "_ADMITTED_WAIT_S", 5.0 if ends else 0.1)
+    timer = threading.Timer(0.3, lambda: setattr(llama_keepwarm, "_inflight", 1))
+    arguments = {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"}
+    if ends:
+        timer.start()
+    with ActiveGeneration(own):
+        started = time.monotonic()
+        result = _call(world, arguments, cancel_event = own)
+    if ends:
+        assert time.monotonic() - started >= 0.3
+        assert llm.calls and result != ERR_BUSY
+    else:
+        assert result == ERR_BUSY and llm.calls == []
+    assert world.chat == CHAT
+
+
+@pytest.mark.parametrize("external, counted", [(False, 1), (True, 0)])
+def test_the_calling_chat_is_not_counted_as_another_request(monkeypatch, external, counted):
+    from core.inference import llama_keepwarm
+    from state.active_generations import ActiveGeneration
+
+    own = threading.Event()
+
+    async def admitted():
+        tool._OWN_CHAT.set(own)
+        return tool._admitted_requests()
+
+    with ActiveGeneration(own, external = external):
+        monkeypatch.setattr(llama_keepwarm, "_inflight", counted)
+        assert asyncio.run(admitted()) == 0
+        monkeypatch.setattr(llama_keepwarm, "_inflight", counted + 1)
+        assert asyncio.run(admitted()) == 1
+
+
 def test_a_crashed_llm_run_leaves_the_seat_to_the_chat_model(world, llm, monkeypatch):
     async def crashes(name, prompt, subject):
         llm.loaded.add(name)

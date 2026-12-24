@@ -75,6 +75,8 @@ _MAX_WAIT_S = 1800.0
 _RESTORE_WAIT_S = 300.0
 # How long to wait for a model load or request that is just starting before calling the server busy.
 _HOLD_WAIT_S = 30.0
+# For a request let in before the hold that has not started generating, such as one fetching an image.
+_ADMITTED_WAIT_S = 5.0
 _LOAD_POLL_S = 1.0
 _STOP_GRACE_S = 60.0
 _POLL_S = 0.25
@@ -273,7 +275,14 @@ async def _snapshot_chat(subject: str):
     from core.inference.chat_media_swap import StudioChat, SwapUnavailable
     from routes.inference import _chat_model_resident
 
-    if _other_chats():
+    end = time.monotonic() + _ADMITTED_WAIT_S
+    while not (busy := _other_chats()) and _admitted_requests():
+        if _abort_event().is_set():
+            raise _Refused(ERR_STOPPED)
+        if busy := time.monotonic() >= end:
+            break
+        await asyncio.sleep(_POLL_S)
+    if busy:
         raise _Refused(ERR_CHAT_BUSY)
     if model_slots.slots:
         raise _Refused(ERR_KEPT_MODELS)
@@ -471,6 +480,20 @@ def _other_chats() -> int:
     if own is not None:
         return active_generations.count(None, {own})
     return max(0, active_generations.count(None) - 1)
+
+
+def _admitted_requests() -> int:
+    """Requests already past the lifecycle gate, besides the calling chat's. They register as a generation only
+    once they start, and a chat on an external provider is not among them."""
+    from core.inference.llama_keepwarm import other_inference_request_count
+    from state import active_generations
+
+    own = _OWN_CHAT.get()
+    local = active_generations.count(None, include_external = False)
+    others = active_generations.count(None, {own}, include_external = False) if own else 0
+    return other_inference_request_count(
+        current_request_counted = local > others, include_pending = False
+    )
 
 
 def _answers_this_chat(name: str) -> bool:
