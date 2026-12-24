@@ -105,6 +105,19 @@ export function clampReasoningEffortToLevels(
   return effortLevels[0] ?? "low";
 }
 
+/** Effort-only templates have no off level, so a chat that saved "thinking off" with another model still thinks:
+ *  send the level the picker shows, or llama-server falls back to the launch line's. */
+export function reasoningIsOn(state: {
+  reasoningEnabled: boolean;
+  reasoningStyle: string;
+  supportsReasoningOff: boolean;
+}): boolean {
+  return (
+    state.reasoningEnabled ||
+    (state.reasoningStyle === "reasoning_effort" && !state.supportsReasoningOff)
+  );
+}
+
 /** Only the reasoning_effort style sends a level; others send on/off. */
 export function externalReasoningTakesEffort(
   caps: ExternalReasoningCapabilities,

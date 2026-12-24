@@ -322,6 +322,7 @@ import {
 } from "../hooks/use-chat-model-runtime";
 import {
   clampReasoningEffortToLevels,
+  reasoningIsOn,
   externalMaxOutputTokensNeedsConnectionCap,
   externalStopWindow,
   externalRequestMaxTokens,
@@ -2597,7 +2598,7 @@ export function buildLocalTokenCountReasoning(
           ? { enable_thinking: true, reasoning_effort: localReasoningEffort }
           : { enable_thinking: false }
         : reasoningStyle === "reasoning_effort"
-          ? reasoningEnabled
+          ? reasoningIsOn(state)
             ? { reasoning_effort: localReasoningEffort }
             : {}
           : { enable_thinking: reasoningEnabled }
@@ -5036,7 +5037,7 @@ async function deepResearchRunSettings(
   }
   const reasoningRequested =
     runtime.reasoningAlwaysOn ||
-    (runtime.reasoningEnabled && runtime.reasoningEffort !== "none");
+    (reasoningIsOn(runtime) && runtime.reasoningEffort !== "none");
   const inferenceRequest = buildResearchInferenceRequest({
     checkpoint: pinnedCheckpoint(
       servedCheckpoint(
@@ -7200,7 +7201,7 @@ export function createOpenAIStreamAdapter(
             ? { enable_thinking: true, reasoning_effort: localReasoningEffort }
             : { enable_thinking: false }
           : reasoningStyle === "reasoning_effort"
-            ? reasoningEnabled
+            ? reasoningIsOn(runtime)
               ? { reasoning_effort: localReasoningEffort }
               : {}
             : { thinking: { type: reasoningEnabled ? "enabled" : "disabled" } }
