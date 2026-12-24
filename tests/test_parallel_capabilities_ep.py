@@ -93,12 +93,13 @@ def test_ep_with_its_expert_parallel_vllm_engine_passes():
 
 @pytest.mark.parametrize(
     "axis",
-    [dict(tp = 2), dict(pp = 2), dict(fsdp2 = True), dict(cp = 2, cp_backend = "ulysses", fsdp2 = True)],
-    ids = ["tp", "pp", "fsdp2", "cp_fsdp2"],
+    [dict(tp = 2), dict(pp = 2), dict(cp = 2, cp_backend = "ulysses", fsdp2 = True)],
+    ids = ["tp", "pp", "cp_fsdp2"],
 )
-def test_ep_with_another_model_axis_or_fsdp2_is_refused(axis):
+def test_ep_with_another_model_axis_is_refused(axis):
     message = _refusal(_ep_query(**axis))
-    assert message.startswith("Unsloth: ep x tp / pp / fsdp2: "), message
+    axis_name = "ep x cp x fsdp2" if axis.get("fsdp2") else "ep x tp / pp"
+    assert message.startswith(f"Unsloth: {axis_name}: "), message
     assert "ep 2" in message, message
 
 
@@ -622,3 +623,10 @@ def test_async_vllm_trainers_count_as_vllm_under_ep_and_tp(name):
         _ep_layout(), None, _meta("qwen3_moe"), types.SimpleNamespace(packing = False)
     )
     assert not plain.vllm
+
+
+def test_ep_with_fsdp2_has_a_supported_cell():
+    query = _ep_query(fsdp2 = True, expert_lora = True, mode = "lora")
+    status, cell = caps.cell_status(query)
+    assert status == "supported" and "ep_fsdp2" in cell.name, (status, cell)
+    caps.check(query)

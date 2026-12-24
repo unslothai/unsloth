@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+"""UNSLOTH_PARALLEL="ep=N,fsdp=1" (gloo, 2 and 4 CPU ranks): each rank keeps its own routed experts and native FSDP2
+shards everything else. Losses, gradients and the saved adapter match one process; the checkpoint resumes on the same
+layout, on expert parallel alone, on FSDP2 alone and on one process."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+_PROBE = r"""
+import json, os, sys
+from pathlib import Path
+
+out, root, name, accumulate, resume = Path(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
+import unsloth
+from unsloth import FastModel
+assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(root)), unsloth.__file__
+import torch
+import torch.distributed as dist
+import trl
+from datasets import Dataset
+from transformers import AutoTokenizer, TrainerCallback
+
+rank = int(os.environ.get("RANK", "0"))
+model, tok = FastModel.from_pretrained(
+    str(out / "fixture"), max_seq_length = 64, dtype = torch.float32, load_in_4bit = False,
+    use_gradient_checkpointing = False, local_files_only = True,
+)
+model = FastModel.get_peft_model(
+    model, r = 4, lora_alpha = 8, lora_dropout = 0, random_state = 0, use_gradient_checkpointing = False,
+    target_modules = ["q_proj", "v_proj"], target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+)
+kinds, seen = {}, {}
+
+
+class Look(TrainerCallback):
+    def on_pre_optimizer_step(self, args, state, control, **kwargs):
+        if state.global_step == args.max_steps - 1:
+            for n, p in model.named_parameters():
+                if p.requires_grad:
+                    where = "experts" if ".experts." in n else "rest"
+                    kinds.setdefault(where, set()).add(type(p).__name__ + ("/own" if hasattr(p, "_unsloth_ep") else ""))
+                    seen[n] = list(p.shape)
+
+
+rows = [dict(input_ids = [1] + [(7 * i + (3 + i % 5) * j) % 120 + 4 for j in range(11)]) for i in range(48)]
+trainer = trl.SFTTrainer(
+    model = model, processing_class = tok, train_dataset = Dataset.from_list(rows), callbacks = [Look()],
+    args = trl.SFTConfig(
+        output_dir = str(out / name), use_cpu = True, bf16 = False, fp16 = False, optim = "adamw_torch", max_steps = 4,
+        per_device_train_batch_size = 2, gradient_accumulation_steps = accumulate, max_length = 64,
+        dataset_num_proc = 1, learning_rate = 1e-2, report_to = "none", logging_steps = 1, disable_tqdm = True,
+        save_strategy = "no" if resume != "-" else "steps", save_steps = 2, gradient_checkpointing = False, seed = 425,
+    ),
+)
+trainer.train(resume_from_checkpoint = None if resume == "-" else resume)
+trainer.save_model(str(out / f"{name}_adapter"))
+if rank == 0:
+    logs = [h for h in trainer.state.log_history if "loss" in h]
+    (out / f"{name}.json").write_text(json.dumps(dict(
+        loss = [float(h["loss"]) for h in logs], norm = [float(h["grad_norm"]) for h in logs],
+        kinds = {k: sorted(v) for k, v in kinds.items()}, shapes = seen,
+    )))
+"""
+
+
+@pytest.fixture(scope = "module")
+def work(tmp_path_factory):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("trl")
+    tokenizers = pytest.importorskip("tokenizers")
+    import transformers
+
+    out = tmp_path_factory.mktemp("ep_x_fsdp2")
+    torch.manual_seed(190)
+    config = transformers.Qwen3MoeConfig(
+        vocab_size = 128,
+        hidden_size = 32,
+        intermediate_size = 64,
+        moe_intermediate_size = 24,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 16,
+        num_experts = 4,
+        num_experts_per_tok = 2,
+        decoder_sparse_step = 1,
+        mlp_only_layers = [],
+        pad_token_id = 0,
+        bos_token_id = 1,
+        eos_token_id = 2,
+        tie_word_embeddings = False,
+    )
+    transformers.Qwen3MoeForCausalLM(config).save_pretrained(out / "fixture")
+    words = {f"t{i}": i for i in range(128)}
+    tokenizer = tokenizers.Tokenizer(tokenizers.models.WordLevel(words, unk_token = "t3"))
+    tokenizer.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
+    transformers.PreTrainedTokenizerFast(
+        tokenizer_object = tokenizer,
+        unk_token = "t3",
+        pad_token = "t0",
+        eos_token = "t2",
+        bos_token = "t1",
+        model_input_names = ["input_ids", "attention_mask"],
+    ).save_pretrained(out / "fixture")
+    (out / "probe.py").write_text(_PROBE)
+    return out
+
+
+def _run(
+    out,
+    name,
+    world,
+    layout = None,
+    accumulate = 1,
+    resume = "-",
+):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
+    env.update(
+        CUDA_VISIBLE_DEVICES = "",
+        PYTHONPATH = os.pathsep.join([str(_ROOT), env.get("PYTHONPATH", "")]),
+        UNSLOTH_DISABLE_STATISTICS = "1",
+        HF_HUB_OFFLINE = "1",
+        OMP_NUM_THREADS = "1",
+        UNSLOTH_CPU_THREADS = "1",
+        UNSLOTH_COMPILE_LOCATION = str(out / f"cc_{name}"),
+    )
+    if layout:
+        env["UNSLOTH_PARALLEL"] = layout
+    if world > 1:
+        env.update(
+            WORLD_SIZE = str(world),
+            LOCAL_WORLD_SIZE = str(world),
+            MASTER_ADDR = "127.0.0.1",
+            MASTER_PORT = str(port),
+        )
+    procs, logs = [], []
+    for rank in range(world):
+        logs.append(open(out / f"{name}.{rank}.log", "w+"))
+        procs.append(
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "probe.py",
+                    str(out),
+                    str(_ROOT),
+                    name,
+                    str(accumulate),
+                    str(resume),
+                ],
+                env = dict(env, RANK = str(rank), LOCAL_RANK = str(rank)) if world > 1 else env,
+                stdout = logs[-1],
+                stderr = subprocess.STDOUT,
+                cwd = out,
+            )
+        )
+    try:
+        codes = [p.wait(timeout = 900) for p in procs]
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+        text = ""
+        for log in logs:
+            log.seek(0)
+            text += log.read()[-4000:]
+            log.close()
+    assert not any(codes), text
+    return json.loads((out / f"{name}.json").read_text())
+
+
+def _same_adapter(
+    out,
+    a,
+    b,
+    tolerance = 1e-4,
+):
+    from safetensors.torch import load_file
+
+    x, y = (load_file(out / f"{n}_adapter" / "adapter_model.safetensors") for n in (a, b))
+    assert x.keys() == y.keys() and x
+    for key in x:
+        assert x[key].shape == y[key].shape, key
+        assert float((x[key] - y[key]).abs().max()) < tolerance, key
+
+
+@pytest.fixture(scope = "module")
+def one(work):
+    return _run(work, "one2", 1, accumulate = 2)
+
+
+@pytest.fixture(scope = "module")
+def both(work):
+    return _run(work, "both", 2, "ep=2,fsdp=1")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+def test_matches_one_process(work, one, both):
+    assert both["kinds"] == {"experts": ["Parameter/own"], "rest": ["DTensor"]}
+    # The experts are split, the rest keeps its full (DTensor) shape.
+    halves = [n for n in both["shapes"] if both["shapes"][n] != one["shapes"][n]]
+    assert halves and all(".experts." in n for n in halves)
+    assert both["loss"] == pytest.approx(one["loss"], abs = 2e-4)
+    assert both["norm"] == pytest.approx(one["norm"], rel = 1e-3)
+    _same_adapter(work, "one2", "both")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+@pytest.mark.parametrize(
+    "name, world, layout, accumulate",
+    [
+        ("same", 2, "ep=2,fsdp=1", 1),
+        ("ep_alone", 2, "ep=2", 1),
+        ("fsdp_alone", 2, "fsdp=1", 1),
+        ("one_process", 1, None, 2),
+    ],
+)
+def test_checkpoint_resumes_on_other_layouts(work, one, both, name, world, layout, accumulate):
+    resumed = _run(work, name, world, layout, accumulate, resume = work / "both" / "checkpoint-2")
+    assert resumed["loss"][-2:] == pytest.approx(one["loss"][-2:], abs = 2e-4)
+    _same_adapter(work, "one2", name)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+def test_replica_groups(work):
+    reference = _run(work, "one4", 1, accumulate = 4)
+    replicas = _run(work, "replicas", 4, "ep=2,fsdp=1")
+    assert replicas["kinds"] == {"experts": ["Parameter/own"], "rest": ["DTensor"]}
+    assert replicas["loss"] == pytest.approx(reference["loss"], abs = 2e-4)
+    _same_adapter(work, "one4", "replicas")
+
+
+def test_own_quantized_experts_keep_their_scales():
+    """Each rank's 4-bit expert stack has its own scales: sharding them over the ranks mixed them up."""
+    torch = pytest.importorskip("torch")
+    from unsloth.models import fsdp2_qlora
+
+    mine, shared = torch.nn.Parameter(torch.zeros(4)), torch.nn.Parameter(torch.zeros(4))
+    mine._unsloth_ep = ("4bit", 4, 2)
+    assert fsdp2_qlora._own_experts(mine) and not fsdp2_qlora._own_experts(shared)
+
+
+@pytest.mark.parametrize("other", ["tp=2", "pp=2"])
+def test_other_layouts_stay_refused(other):
+    from unsloth import parallel_env
+    with pytest.raises((ValueError, NotImplementedError), match = "ep"):
+        parallel_env.translate(
+            parallel_env.parse_parallel_spec(f"ep=2,{other}"), {"WORLD_SIZE": "4"}
+        )

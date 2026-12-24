@@ -2866,7 +2866,11 @@ def _sync_trainable_from_first_rank(
     params = [
         p
         for p in model.parameters()
-        if p.requires_grad and p.device.type != "meta" and _floating(p)
+        if p.requires_grad
+        and p.device.type != "meta"
+        and _floating(p)
+        and getattr(p, "_unsloth_ep", None)
+        is None  # expert parallel: another rank holds other experts
     ]
     if not params or dist.get_world_size() == 1:
         return 0
@@ -3056,6 +3060,26 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 f"(fully_shard(ignored_params), torch 2.7+); this is torch {torch.__version__}."
             )
         config = dataclasses.replace(config, shard_frozen = False)
+    own_experts = _expert_parallel_params(model)
+    if own_experts:
+        if not _supports_ignored_params(fully_shard):
+            raise RuntimeError(
+                "Unsloth: expert parallel x native FSDP2 keeps every rank's own experts out of FSDP2 "
+                f"(fully_shard(ignored_params), torch 2.7+); this is torch {torch.__version__}."
+            )
+        if config.mesh is not None:
+            raise RuntimeError(
+                "Unsloth: expert parallel x native FSDP2 shards the rest of the model over every rank; a mesh of "
+                "your own is not supported there."
+            )
+        if config.cpu_offload:
+            raise RuntimeError(
+                "Unsloth: native FSDP2 cpu_offload is not supported under expert parallel yet: the experts stay on "
+                "the GPU. Unset UNSLOTH_FSDP2_CPU_OFFLOAD, or drop ep."
+            )
+        config = dataclasses.replace(
+            config, ignored_params = set(config.ignored_params or ()) | own_experts
+        )
     if (
         config.shard_frozen is None
         and _supports_ignored_params(fully_shard)
@@ -5584,7 +5608,8 @@ def _embedding_load_state(root, optimizer, state):
     live_split = any(g.get("optim_bits") == 32 for g in optimizer.param_groups)
     # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains.
     same_split = any(g.get("optim_bits") == 32 for g in saved) == live_split
-    if same_split and len(saved) == len(optimizer.param_groups):
+    dropped = _dropped_empty_group(saved, optimizer.param_groups)
+    if same_split and len(saved) == len(optimizer.param_groups) and not dropped:
         return state
     from .portable_resume import _check_merged_groups
 
@@ -5638,8 +5663,11 @@ def _marks_32(groups):
 
 
 def _dropped_empty_group(saved, live):
-    # AdamW4bit's embedding_bits = 32 drops the Trainer's empty groups even when no embedding trains (LoRA).
-    return len(saved) < len(live) and any(not g["params"] for g in live)
+    # AdamW4bit's embedding_bits = 32 drops the Trainer's empty groups even when no embedding trains (LoRA), and so
+    # does a run that splits its groups by tensor kind (expert parallel with FSDP2, saved by parameter name).
+    return any(not g["params"] for g in live) and (
+        len(saved) < len(live) or all(g.get("params") for g in saved)
+    )
 
 
 def _regroup_positional_embeddings(trainer, inner, state, numels):
@@ -8579,6 +8607,13 @@ def _expert_parallel_requested(model):
     return False
 
 
+def _expert_parallel_params(model):
+    """The routed experts apply_expert_parallel left on this rank (tagged tensors, or whole per-expert modules)."""
+    if not _is_unsloth_expert_parallel(model):
+        return set()
+    return {p for p in model.parameters() if getattr(p, "_unsloth_ep", None) is not None}
+
+
 def _is_unsloth_expert_parallel(model):
     """apply_expert_parallel keeps its ep mesh under `_unsloth_ep` on every wrapper level. The same walk as
     _utils._is_unsloth_expert_parallel, kept here because this module also runs without `unsloth` imported
@@ -8608,12 +8643,9 @@ def _refuse_tensor_parallel_model(
     if not isinstance(model, nn.Module) or getattr(model, _NATIVE_FLAG, False):
         return False
     if _is_unsloth_expert_parallel(model):
-        # Each rank holds its own expert slices: FSDP2 would sync rank 0's values into them before sharding.
-        raise RuntimeError(
-            "Unsloth: native FSDP2 does not compose with Unsloth expert parallelism (apply_expert_parallel / "
-            'UNSLOTH_PARALLEL="ep=N"): every rank holds different expert slices. Unset UNSLOTH_FSDP2 for '
-            "expert parallel, or drop ep for FSDP2."
-        )
+        # Each rank holds its own expert slices: shard_model leaves them out (_expert_parallel_params) and shards
+        # the rest over every rank.
+        return False
     tp_size = getattr(model, "tp_size", None)
     try:
         tp_size = int(tp_size) if tp_size is not None else None

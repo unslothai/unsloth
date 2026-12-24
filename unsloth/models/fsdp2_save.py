@@ -2080,6 +2080,8 @@ def reduce_unsharded_trainable_grads(model):
     for name, param in model.named_parameters():
         if id(param) in seen or not param.requires_grad:
             continue
+        if getattr(param, "_unsloth_ep", None) is not None:
+            continue  # expert parallel: this rank's own experts, averaged by ep_native
         if isinstance(param, DTensor):
             if managed is False:
                 managed = _fsdp_managed_param_ids(model)

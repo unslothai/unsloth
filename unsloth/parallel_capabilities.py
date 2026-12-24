@@ -404,12 +404,19 @@ RULES = (
     ),
     # Repeats parallel_env.parse_parallel_spec and ep_native.apply_expert_parallel, for the variables set alone.
     Rule(
-        "ep x tp / pp / fsdp2",
-        "expert parallel with tensor / pipeline parallel or native FSDP2",
-        lambda q: q.ep > 1 and (q.tp > 1 or q.pp > 1 or q.fsdp2),
-        "expert parallel shards the experts over data / context parallel ranks that each hold the rest of the "
-        "model whole (models/ep_native.py refuses the composition)",
-        "ep alone or with cp, or drop ep (tp / pp / UNSLOTH_FSDP2=1)",
+        "ep x tp / pp",
+        "expert parallel with tensor / pipeline parallel",
+        lambda q: q.ep > 1 and (q.tp > 1 or q.pp > 1),
+        "expert parallel shards the experts over data / context parallel ranks that each run the whole rest of the "
+        "model (models/ep_native.py refuses the composition)",
+        "ep alone, with cp or with UNSLOTH_FSDP2=1 (fsdp=1), or drop ep (tp / pp)",
+    ),
+    Rule(
+        "ep x cp x fsdp2",
+        "expert parallel with context parallel and native FSDP2 together",
+        lambda q: q.ep > 1 and q.cp > 1 and q.fsdp2,
+        "no run compares the three together with one process yet",
+        "ep with cp, or ep with fsdp=1",
     ),
     Rule(
         "ep x model",
@@ -1067,6 +1074,15 @@ _MOE_MODES = {
     },
     "tp": {"tp": (2, 4, 8), "ep": _ONE},
     "ep": {"ep": (2, 4, 8), "dp": (2, 4, 8), "fsdp2": (False,), "cp": _ONE, "tp": _ONE, "pp": _ONE},
+    # Each rank's own experts stay out of FSDP2, which shards the rest of the model over the same ranks.
+    "ep_fsdp2": {
+        "ep": (2, 4, 8),
+        "dp": (2, 4, 8),
+        "fsdp2": (True,),
+        "cp": _ONE,
+        "tp": _ONE,
+        "pp": _ONE,
+    },
     # Experts are token-local: a cp shard's tokens dispatch like a data parallel row's (ep over the dp x cp ranks).
     "ep_cp": {
         "ep": (2, 4, 8),
@@ -1383,6 +1399,11 @@ _MOE_EVIDENCE = {
         + ("eager: no compiled region",)
         for family in ("qwen3_moe", "olmoe", "glm4_moe", "gpt_oss", "llama4", "qwen3_vl_moe")
     },
+    ("qwen3_moe", "lora+experts", False, "ep_fsdp2"): (
+        "tests/test_ep_x_fsdp2_gloo.py::test_matches_one_process",
+    )
+    * 2
+    + ("eager: no compiled region",),
     ("gpt_oss", "qlora", False, "ep"): (
         "tests/test_ep_expert_lists_gloo.py::test_ep_gpt_oss_linear_lists_match_one_process"
         " + 2x T4 gpt-oss-20b bnb-4bit ep2 vs one T4",
@@ -1433,6 +1454,13 @@ def _moe_note(family, precision, aux, mode):
         if family in _EP_BLOCKED_FAMILIES:
             return f"refused by the ep x model rule (models/tp_native.py: {_EP_BLOCKED_FAMILIES[family]})"
         return "expert parallel x Ulysses context parallel runs; no gloo parity run covers this cell yet"
+    if mode == "ep_fsdp2":
+        blocker = _family_ep_blocker(family, precision == "qlora")
+        if blocker:
+            return f"refused by the ep x model rule (models/tp_native.py: {blocker})"
+        return (
+            "expert parallel with FSDP2 for the rest runs; no gloo parity run covers this cell yet"
+        )
     if mode == "ep":
         blocker = _family_ep_blocker(family, precision == "qlora")
         if blocker:
