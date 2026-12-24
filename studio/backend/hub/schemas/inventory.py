@@ -458,7 +458,6 @@ class CachedModelRepo(CachedRepoBase):
     # sd.cpp companion mirror is never picked but keeps a row, as tens of GB must be seen and deleted.
     companion: bool = False
     companion_prefetch: bool = False
-    # Installed models that load files from this shared-assets row.
     shared_by: List[str] = Field(default_factory = list)
     # Only flag keeping unrecognised pipelines out of chat; declared or response_model drops it.
     diffusers: bool = False

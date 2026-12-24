@@ -613,7 +613,6 @@ export const InventoryRow = memo(function InventoryRow({
   selected: boolean;
   isDataset: boolean;
   dimmed: boolean;
-  /** Sits under the model that uses these shared assets. */
   nested?: boolean;
   deviceType: string | null;
   compact?: boolean;
