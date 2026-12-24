@@ -244,6 +244,15 @@ def test_what_stood_before_the_call_stays_with_it(monkeypatch, go, name):
     assert [json.loads(_json(call)) for call in turn["tool_calls"]] == [json.loads(_RAW)]
 
 
+def test_a_call_in_a_reply_the_user_continues_goes_on_behind_its_text(go):
+    begun = {"role": "assistant", "content": "The page needs rows."}
+    streams = [*_pieces("terminal", _RAW, [4000]), _ANSWER]
+    payloads, _, ran = go(streams, messages = [_QUESTION, begun], continue_final_message = True)
+    assert _open_text(payloads[1]).startswith("The page needs rows.\n\n<tool_call>")
+    assert [message["role"] for message in payloads[1]["messages"]] == ["user", "assistant"]
+    assert ran == [json.loads(_RAW)]
+
+
 def test_the_calls_around_it_run_once_with_it(go):
     first, second = (
         [line.replace('"index": 0', '"index": 1') for line in lines]
@@ -366,6 +375,9 @@ def test_a_long_value_that_is_finished_does_not_end_the_call(name):
     raw = json.dumps({"edits": [{"new_string": _module("first", 60), "old_string": "def step_1"}]})
     kept, shown = _opened(raw[:-4], name)
     assert kept == raw[:-4] and shown.endswith("def step_1") and "return value + 59" in shown
+    # Signs the format spells with two characters: what is shown still fits.
+    _, shown = _opened('{"edits": [{"new_string": "' + 'a \\"b\\"\\n' * 2000, name)
+    assert len(shown) > 2000
 
 
 @pytest.mark.parametrize(
@@ -494,6 +506,9 @@ def test_functions_without_a_body_are_not_taken_for_code(ends):
     # What stood in the call before it was cut is the model's own.
     text = raw + whole + heads
     assert cut_calls.before_the_outline(text + ends, len(text)) == text + ends
+    calls = [{"function": {"arguments": written}} for written in (raw, raw + whole + heads + ends)]
+    assert cut_calls.without_the_copy(calls, len(raw))[0] == 1
+    assert [call["function"]["arguments"] for call in calls] == [raw, raw + whole]
 
 
 # A call that writes its text again
@@ -564,7 +579,10 @@ def test_a_call_that_goes_round_in_a_circle_keeps_one_round(tmp_path, go):
             "code": '<div class="row">\n  <p>a</p>\n</div>\n<section class="b">\n  <p>c</p>\n</section>\n'
             * 30
         },
-        {"code": "with open(name) as f:\n    f.read()\nfor row in rows:\n    pass\n" * 40},
+        {
+            "code": "with open(a) as f:\n    f.read()\nfor row in f:\n    pass\nif rows:\n    pass\n"
+            * 20
+        },
         {"code": "a sentence of a long text\n" * 90},
         {"code": ""},
         {"path": "a", "edits": [{"old_string": _module("first"), "new_string": _module("second")}]},
@@ -740,12 +758,13 @@ def test_written_is_the_long_value_or_the_arguments_as_they_stand():
 
 
 def test_calls_before_the_cut_one_keep_their_arguments():
+    make = json.dumps({"command": "make " * 200})
     calls = [
         {"id": name, "function": {"name": "terminal", "arguments": raw}}
-        for name, raw in (("a", '{"command":"make"}'), ("b", '{"command":"make te'))
+        for name, raw in (("a", make), ("b", '{"command":"make te'))
     ]
     turn = cut_calls.cut_turn(calls, save = lambda _text: (None, True), room_chars = 0)
-    assert json.loads(_json(turn.calls[0])) == {"command": "make"}
+    assert json.loads(_json(turn.calls[0])) == json.loads(make)
     assert [result["tool_call_id"] for result in turn.results] == ["a", "b"]
     assert all(_NOT_RUN in result["content"] for result in turn.results)
     assert "make te" in turn.results[1]["content"]
