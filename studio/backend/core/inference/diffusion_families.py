@@ -3881,6 +3881,8 @@ def _gguf_header_tensors(header: bytes) -> Optional[list]:
         import numpy as np
         from gguf import GGUFReader
 
+        from utils.gguf_dims import drop_padded_dims
+
         class _HeaderOnlyGGUFReader(GGUFReader):  # type: ignore[misc, valid-type]
             """``GGUFReader`` over a file that holds only the header."""
 
@@ -3898,7 +3900,8 @@ def _gguf_header_tensors(header: bytes) -> Optional[list]:
 
             def _build_tensors(self, start_offs, fields):
                 # Belt and braces over the refusing _get: data_offset marks where the table ends, so a table past the prefix gives no shape; header-only files lack padding
-                self.tensors = [_HeaderTensor(field.name, field.parts[3]) for field in fields]
+                shapes = drop_padded_dims([field.parts[3] for field in fields])
+                self.tensors = [_HeaderTensor(f.name, shape) for f, shape in zip(fields, shapes)]
 
         # GGUFReader memory-maps a path, so the prefix must land on disk.
         fd, tmp_path = tempfile.mkstemp(suffix = ".gguf-header")

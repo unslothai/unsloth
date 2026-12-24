@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import ast
 import json
 import os
 import subprocess
@@ -176,5 +177,23 @@ def test_the_package_list_is_read_once(run, tmp_path):
     ],
 )
 def test_every_first_import_installs_it(source, call):
-    body = (BACKEND / source).read_text(encoding = "utf-8").split(call, 1)[1][:600]
-    assert "install_lean_media_imports()" in body
+    """In the block that ``call`` opens, or after it in its own block, and before anything heavy is imported."""
+    text = (BACKEND / source).read_text(encoding = "utf-8")
+    before, _, _ = text.partition(call)
+    line = before.count("\n") + 1
+    steps = None
+    for node in ast.walk(ast.parse(text)):
+        for block in (getattr(node, name, None) for name in ("body", "orelse", "finalbody")):
+            for at, step in enumerate(block if isinstance(block, list) else ()):
+                if step.lineno == line:
+                    steps = getattr(step, "body", None) or block[at + 1 :]
+    assert steps, f"{call!r} is not in {source}"
+    for step in steps:
+        if ast.unparse(step) == "install_lean_media_imports()":
+            return
+        for node in ast.walk(step):
+            names = [node.module or ""] if isinstance(node, ast.ImportFrom) else []
+            names += [alias.name for alias in node.names] if isinstance(node, ast.Import) else []
+            heavy = {name.split(".")[0] for name in names} & {"torch", "transformers", "diffusers"}
+            assert not heavy, f"{source} imports {heavy} before install_lean_media_imports()"
+    raise AssertionError(f"{source} never calls install_lean_media_imports() after {call!r}")
