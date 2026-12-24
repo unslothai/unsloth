@@ -44,8 +44,8 @@ export function queueReading(clip: MoreClip, jobs: readonly VideoQueueJob[]): Cl
   };
 }
 
-export function progressReading(clip: MoreClip, progress: VideoGenerateProgress | null): ClipReading {
-  const own = progress !== null && (progress.video_id ?? progress.video?.id) === clip.videoId;
+export function progressReading(clip: MoreClip, progress: VideoGenerateProgress): ClipReading {
+  const own = (progress.video_id ?? progress.video?.id) === clip.videoId;
   if (own && progress.phase === "completed") return { kind: "completed", progress };
   if (own && progress.phase === "failed") return { kind: "failed", error: progress.error ?? null };
   if (own) {

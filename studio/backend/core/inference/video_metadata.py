@@ -265,9 +265,15 @@ def _container_tags(src: BinaryIO) -> dict[str, str]:
     # The format is fixed and no protocol is open to it, so the file can only be read as what it says it is.
     options = {"protocol_whitelist": "none", "analyzeduration": "1", "probesize": "65536"}
     # Without a mode PyAV takes an upload's temporary file ("w+b") for one to write.
-    with av.open(
-        src, "r", format = container, container_options = options, metadata_errors = "ignore"
-    ) as clip:
+    given = {"mode": "r", "format": container, "container_options": options}
+    try:
+        opened = av.open(src, metadata_errors = "ignore", **given)
+    except TypeError as exc:
+        # PyAV 19 dropped the argument.
+        if "metadata_errors" not in str(exc):
+            raise
+        opened = av.open(src, **given)
+    with opened as clip:
         return {
             str(k).lower(): str(v) for k, v in clip.metadata.items() if len(str(v)) <= _TAGS_MAX
         }

@@ -60,9 +60,13 @@ export function useMoreClips({
       try {
         const jobs = await getVideoQueue();
         for (const clip of held.current) {
-          const reading =
-            queueReading(clip, jobs) ??
-            progressReading(clip, await getVideoGenerateProgress(clip.videoId).catch(() => null));
+          let reading = queueReading(clip, jobs);
+          if (!reading) {
+            const progress = await getVideoGenerateProgress(clip.videoId).catch(() => null);
+            // A failed request says nothing about the clip, which may be paid for.
+            if (!progress) continue;
+            reading = progressReading(clip, progress);
+          }
           // Taken onto the stage or cancelled while this was in flight.
           if (stopped || !held.current.some((c) => c.videoId === clip.videoId)) continue;
           if (reading.kind === "keep") {

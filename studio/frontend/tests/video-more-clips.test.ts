@@ -38,11 +38,11 @@ test("a clip out of the queue is read by its own progress, never another clip's"
 test("a clip found nowhere is dropped only after several polls", () => {
   let clip = newClip("a", null);
   for (let i = 0; i < 4; i++) {
-    const reading = progressReading(clip, null);
+    const reading = progressReading(clip, progress({}));
     assert.equal(reading.kind, "keep");
     if (reading.kind === "keep") clip = reading.clip;
   }
-  assert.deepEqual(progressReading(clip, null), { kind: "gone" });
+  assert.deepEqual(progressReading(clip, progress({})), { kind: "gone" });
 });
 
 test("each run takes the next seed and wraps instead of passing the largest one", () => {
