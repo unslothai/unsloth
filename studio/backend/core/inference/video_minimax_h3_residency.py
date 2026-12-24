@@ -45,6 +45,7 @@ def h3_phase_need_gb(
     height: int,
     num_frames: int,
     *,
+    reference_volume: float = 0.0,
     te_streamed_gb: float,
     fragmentation: bool = True,
     top_gb: float = 0.0,
@@ -61,6 +62,11 @@ def h3_phase_need_gb(
     activations = per * volume
     slack = H3_FRAGMENTATION_FRACTION if fragmentation else 0.0
     denoise = H3_STREAM_WINDOW_GB + top_gb + activations * (1.0 + slack)
+    if reference_volume > 0:
+        # Rows of the denoiser's sequence too (h3_reference_mpixel_frames); the decode does not carry them. The refusal
+        # floor asks only for their bare activations, so a clip that may just fit still runs.
+        carried = per * float(reference_volume) * (1.0 + slack)
+        denoise += carried if fragmentation else max(0.0, carried - H3_PHASE_OVERHEAD_GB)
     from .video_minimax_h3_sol_vae import sol_decode_need_gb
 
     # 0.0 unless UNSLOTH_H3_SOL_VAE=1: Sol's weights + one whole-clip decode peak

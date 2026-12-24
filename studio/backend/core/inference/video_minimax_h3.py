@@ -95,6 +95,7 @@ def estimate_h3_diffusers_vram_gb(
     height: int,
     num_frames: int,
     *,
+    reference_volume: float = 0.0,
     text_encoder_gb: Optional[float] = None,
     transformer_gb: Optional[float] = None,
     transformer_pinned: bool = False,
@@ -115,6 +116,7 @@ def estimate_h3_diffusers_vram_gb(
                 width,
                 height,
                 num_frames,
+                reference_volume = reference_volume,
                 te_streamed_gb = H3_TE_STREAMED_GB,
                 fragmentation = False,
                 top_gb = H3_TOP_LEVEL_GB,
@@ -2031,6 +2033,50 @@ def h3_diffusers_references(references: MiniMaxH3References) -> list:
             MiniMaxH3AudioReference(audio = waveform_tensor(waveform), sample_rate = sample_rate)
         )
     return built
+
+
+# "0" plans a reference clip's VRAM as if it had no references, as before.
+H3_REFERENCE_PRICE_ENV = "UNSLOTH_H3_REFERENCE_VRAM_PRICE"
+# Qwen3-VL's pixel limit per picture, in 32 px cells (video_minimax_h3_sampling).
+_H3_VISION_MAX_CELLS = 12_845_056 // H3_CANVAS_MULTIPLE**2
+
+
+def h3_reference_rows(references: Any, num_frames: int) -> int:
+    """Rows ``references`` add to the denoiser's packed sequence: their latents, the text rows Qwen3-VL makes of the
+    same pictures (one block per second of video), and their sound. Labels and timestamps are left out."""
+    rows = 0
+    for image in references.images:
+        cells = (image.size[0] // H3_CANVAS_MULTIPLE) * (image.size[1] // H3_CANVAS_MULTIPLE)
+        rows += cells + min(cells, _H3_VISION_MAX_CELLS)
+    for frames, _audio, _rate in references.videos:
+        count = min(len(frames), int(num_frames))
+        if count < 5:
+            continue
+        # 17 frames make 5 latent frames, the first 5 make 2; the conditioner sees 2 frames per second, in pairs.
+        latents = (count - 5) // 17 * 5 + 2
+        blocks = math.ceil(math.ceil(count / (H3_FPS / 2)) / 2)
+        width, height = frames[0].size
+        cells = (width // H3_CANVAS_MULTIPLE) * (height // H3_CANVAS_MULTIPLE)
+        rows += cells * (latents + blocks)
+    for waveform, rate in [(a, r) for _f, a, r in references.videos] + list(references.audios):
+        if waveform is not None and rate:
+            samples = waveform.shape[0] * H3_AUDIO_SAMPLE_RATE / float(rate)
+            rows += H3_AUDIO_CHANNELS * math.ceil(samples / H3_AUDIO_HOP)
+    return rows
+
+
+def h3_reference_mpixel_frames(references: Any, num_frames: int) -> float:
+    """``references`` as generated million pixel-frames, the unit the denoise is priced in; every packed row costs the
+    denoiser the same memory. 0.0 without references."""
+    if not references or os.environ.get(H3_REFERENCE_PRICE_ENV, "").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return 0.0
+    rows_per_mpixel_frame = 1e6 / H3_CANVAS_MULTIPLE**2 * 5 / 17
+    return h3_reference_rows(references, num_frames) / rows_per_mpixel_frame
 
 
 def h3_conditioning_mode(
