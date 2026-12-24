@@ -78,7 +78,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path report | Out-Null
           $files = @(Get-ChildItem $env:DIR -Filter *.exe | ForEach-Object FullName)
-          .github/scripts/Test-InstallerLaunch.ps1 -Path $files -Report report/verdict.json -SmartAppControl:$${{ matrix.sac }}
+          $more = @{}
+          if ($${{ matrix.sac }}) { $more = @{ SmartAppControl = $true; Recheck = 3; Install = ($files | Where-Object { $_ -like '*Windows-ARM64.exe' }) } }
+          .github/scripts/Test-InstallerLaunch.ps1 -Path $files -Report report/verdict.json @more
           $code = $LASTEXITCODE
           if (Test-Path report/verdict.json) { $env:TAG | Set-Content report/tag.txt }
           exit $code
@@ -111,6 +113,9 @@ jobs:
               tag = (f.parent / "tag.txt").read_text(encoding="utf-8-sig").strip()
               for r in json.loads(f.read_text(encoding="utf-8-sig")):
                   key = (r["guard"], r["file"])
+                  # "Allowed" while Smart App Control refused nothing at all says nothing.
+                  if not r["proven"] and not r["refused"]:
+                      continue
                   if key not in rows or r["refused"]:
                       rows[key] = r
           out = [f"## {tag or 'Not checked'}", ""]
