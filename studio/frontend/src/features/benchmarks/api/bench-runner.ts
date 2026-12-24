@@ -32,6 +32,8 @@ import {
   chatBaseLoad,
   chatSampling,
   chatSettings,
+  getChatModelStatus,
+  loadedModelKey,
 } from "./chat-base";
 import {
   type BenchConfig,
@@ -430,7 +432,7 @@ export async function runBenchmark(
   events: RunnerEvents,
   signal: AbortSignal,
 ): Promise<BenchRun> {
-  let status = await getInferenceStatus(signal);
+  let status = await getChatModelStatus(signal);
   // First: on a cold load of /benchmarks the store still holds its defaults.
   await adoptLoadedModel(status);
   const original = status;
@@ -505,7 +507,7 @@ export async function runBenchmark(
         signal,
         events.leaseHolder,
       );
-      status = await getInferenceStatus(signal);
+      status = await getInferenceStatus(signal, loadedModelKey(config.tuneModel, config.tuneVariant));
     }
     if (!status.active_model)
       throw new BenchSetupError(
@@ -521,6 +523,7 @@ export async function runBenchmark(
       original.active_model === status.active_model &&
       (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
     const base = chatBaseLoad(status, sameModel);
+    const benched = loadedModelKey(base.model_path, base.gguf_variant);
     const sampling = chatSampling(useChatRuntimeStore.getState());
     config = { ...config, temperature: sampling.temperature };
     run = {
@@ -541,7 +544,10 @@ export async function runBenchmark(
     const wantsDrafter = config.variants.some((v) => drafterKind(v.load.speculative_type) !== null);
     const caps =
       config.variants.some((v) => v.load.spec_draft_cache_type) || wantsDrafter
-        ? await getJson(`/api/benchmarks/capabilities${wantsDrafter ? "?drafters=true" : ""}`, signal)
+        ? await getJson(
+            `/api/benchmarks/capabilities${wantsDrafter ? `?drafters=true&model=${encodeURIComponent(benched)}` : ""}`,
+            signal,
+          )
         : null;
     const draftCacheType = caps?.draft_cache_type ?? null;
     const noDrafter = new Map<string, string>();
@@ -583,7 +589,7 @@ export async function runBenchmark(
       let modelId: string;
       try {
         const loaded = await withLimit(LOAD_LIMIT_MS, signal, "Loading", (s) =>
-          benchLoad(variantLoad(base, withPin(variant, pin)), s, events.leaseHolder),
+          benchLoad(variantLoad(base, withPin(variant, pin), variant.load.speculative_type === undefined), s, events.leaseHolder),
         );
         modelId = loaded.model;
       } catch (err) {
@@ -603,7 +609,7 @@ export async function runBenchmark(
         continue;
       }
       const loadMs = performance.now() - loadStarted;
-      const served = await getInferenceStatus(signal);
+      const served = await getInferenceStatus(signal, benched);
       // Checked against the pinned row: a held KV or slot count the server couldn't keep skips it.
       const mismatch = servedMismatch(withPin(variant, pin), {
         ...served,
@@ -750,14 +756,22 @@ export async function runBenchmark(
             repResults.push(result);
           }
         }
-        // A slots sweep is judged on throughput across streams, its one-slot row included: a decode
-        // rate leaves out the prompt, so it would set a floor the other rows can't reach.
+        // Rows of a slots sweep, one slot included, compare on tokens over wall time. The fixed floor
+        // takes decode speed, so a slow prompt alone never reads as a spill.
         const rates =
           config.sweep === "parallel"
-            ? [repRate(repResults, true) ?? 0]
-            : repResults.map((r) => r.tps ?? r.clientTps ?? 0);
-        for (const rate of rates) {
-          if (!rowFailure && spilled(rate, warmup, relativeFloor ? fastest : 0)) {
+            ? [
+                {
+                  rate: repRate(repResults, true) ?? 0,
+                  decode: (repRate(repResults, false) ?? 0) * streams,
+                },
+              ]
+            : repResults.map((r) => {
+                const rate = r.tps ?? r.clientTps ?? 0;
+                return { rate, decode: rate };
+              });
+        for (const { rate, decode } of rates) {
+          if (!rowFailure && spilled(rate, warmup, relativeFloor ? fastest : 0, decode)) {
             rowFailure = `ran at ${rate.toFixed(1)} tok/s, far below the other rows, which means it spilled out of VRAM. Stopped to keep the machine responsive`;
             rowFailureLimited = true;
             rowFloorStop = true;

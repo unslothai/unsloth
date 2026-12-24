@@ -238,12 +238,14 @@ def _drafter_offered(backend, kind: str) -> Optional[bool]:
 
 @router.get("/capabilities")
 def capabilities(
-    drafters: bool = Query(default = False), current_subject: str = Depends(get_current_subject)
+    drafters: bool = Query(default = False),
+    model: Optional[str] = Query(default = None, max_length = 4096),
+    current_subject: str = Depends(get_current_subject),
 ):
     """What the installed llama-server takes that a load's status can't show. The draft KV dtype
     is dropped silently on builds without its flags, so a draft-cache row would chart the default.
-    With `drafters`, whether DSpark and DFlash can run on the loaded model, so a row that can't
-    is skipped without loading a server first."""
+    With `drafters`, whether DSpark and DFlash can run on `model` (the primary one by default) as
+    loaded, so a row that can't is skipped without loading a server first."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     try:
@@ -258,9 +260,13 @@ def capabilities(
     )
     out: dict[str, Any] = {"draft_cache_type": draft_cache}
     if drafters:
-        from routes.inference import get_llama_cpp_backend
+        from core.inference import model_slots
+        from routes.inference import _loaded_satisfies, get_llama_cpp_backend
 
-        backend = get_llama_cpp_backend()
+        slot = None
+        if model and (kept := model_slots.visible()):
+            slot = model_slots.serving_slot(model, kept, _loaded_satisfies)
+        backend = model_slots.in_slot(slot, get_llama_cpp_backend)
         offered: dict[str, Any] = {}
         for kind in ("dspark", "dflash"):
             if caps.get("found") and not caps.get(f"supports_{kind}"):

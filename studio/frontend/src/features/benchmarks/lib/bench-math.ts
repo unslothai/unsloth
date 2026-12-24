@@ -553,7 +553,8 @@ export function describeFallback(code: string): string {
 // sets that field. Arity matches llama_server_args.
 const OFFLOAD_VALUE_FLAGS = ["-ngl", "--gpu-layers", "--n-gpu-layers", "-ncmoe", "--n-cpu-moe", "-fit", "--fit"];
 const OFFLOAD_BOOL_FLAGS = ["-cmoe", "--cpu-moe"];
-const SPEC_DEPTH_FLAGS = ["--draft-max", "--draft-min", "--spec-draft-n-max", "--spec-draft-n-min"];
+const SPEC_DEPTH_FLAGS = ["--draft-max", "--spec-draft-n-max"];
+const SPEC_MIN_DEPTH_FLAGS = ["--draft-min", "--spec-draft-n-min"];
 // The loader treats --spec-type / --spec-default as owning the mode and skips the row's own.
 const SPEC_MODE_VALUE_FLAGS = ["--spec-type"];
 const SPEC_MODE_BOOL_FLAGS = ["--spec-default"];
@@ -591,9 +592,11 @@ function stripFlags(
   return out;
 }
 
+/** `specHeld`: the speculative mode is one the sweep holds, so chat's own draft minimum stays. */
 export function variantLoad<T extends LoadPayload>(
   base: T,
   variant: Variant,
+  specHeld = false,
 ): T {
   const { llama_extra_args: extra, ...rest } = variant.load;
   const load = variant.load;
@@ -606,6 +609,7 @@ export function variantLoad<T extends LoadPayload>(
       [
         ...SPEC_MODE_VALUE_FLAGS,
         ...SPEC_DEPTH_FLAGS,
+        ...(specHeld ? [] : SPEC_MIN_DEPTH_FLAGS),
         ...(NO_MODEL_DRAFTER.has(familyOf(load)) ? DRAFT_SOURCE_FLAGS : []),
       ],
       SPEC_MODE_BOOL_FLAGS,
@@ -1282,10 +1286,11 @@ export function completionTokens(timings: Record<string, unknown>, usageTokens: 
 const FLOOR_TPS = 2;
 const FLOOR_FRACTION = 0.2;
 
-/** Whether a measured rate means the row spilled out of VRAM; `fastest` 0 skips the relative floor. */
-export function spilled(rate: number, warmup: boolean, fastest: number): boolean {
+/** Whether a measured rate means the row spilled out of VRAM; `fastest` 0 skips the relative floor.
+ *  `decode` is the speed without the prompt, when `rate` counts it. */
+export function spilled(rate: number, warmup: boolean, fastest: number, decode = rate): boolean {
   if (!(rate > 0)) return false;
-  return rate < FLOOR_TPS || (!warmup && fastest > 0 && rate < fastest * FLOOR_FRACTION);
+  return (decode > 0 && decode < FLOOR_TPS) || (!warmup && fastest > 0 && rate < fastest * FLOOR_FRACTION);
 }
 
 /** One rep's rate, counted as the row is: every stream's tokens over the slowest stream's wall

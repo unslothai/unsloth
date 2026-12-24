@@ -1103,5 +1103,16 @@ test("a parallel row's spill check reads its throughput across streams, not one 
   // The absolute floor and the warm-up exemption still hold.
   assert.equal(spilled(1.5, true, 0), true);
   assert.equal(spilled(15, true, 100), false);
+  // A 10 s prompt before 200 tok/s of decoding is slow, not spilled.
+  assert.equal(spilled(1.6, true, 0, 200), false);
+  assert.equal(spilled(1.6, true, 0, 1.9), true);
   assert.equal(spilled(0, false, 100), false);
+});
+
+test("a held speculative mode keeps chat's draft minimum, a row's own mode drops it", () => {
+  const base: LoadPayload = { model_path: "m.gguf", llama_extra_args: ["--spec-draft-n-min", "2", "--spec-draft-n-max", "5"] };
+  const pin = { speculative_type: "mtp", spec_draft_n_max: 5 };
+  const kv = withPin({ label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } }, pin);
+  assert.deepEqual(variantLoad(base, kv, true).llama_extra_args, ["--spec-draft-n-min", "2"]);
+  assert.deepEqual(variantLoad(base, MTP3).llama_extra_args, []);
 });
