@@ -581,7 +581,7 @@ def test_a_ui_video_mapping_keeps_the_detected_question():
 
 def test_a_clip_with_a_spaced_name_keeps_its_question():
     clips = ["my holiday.mp4", "training clips/a.mp4"]
-    ds = Dataset.from_dict({"sample": clips, "question": [QUESTION] * 2, "answer": ANSWERS})
+    ds = Dataset.from_dict({"clip": clips, "question": [QUESTION] * 2, "answer": ANSWERS})
     for row, clip in zip(_format(ds), clips):
         assert row["messages"][0]["content"] == [
             {"type": "video", "video": clip},

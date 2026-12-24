@@ -63,7 +63,8 @@ def test_cli_media_check_takes_video_datasets_down_the_vision_path(column, value
         ({"instruction": "Name it", "output": "Save the result as movie.mp4"}, []),
         ({"video": "clips/a.mp4", "text": "He opens movie.mp4"}, ["video"]),
         ({"clip": "my holiday.mp4", "text": "hi"}, ["clip"]),
-        ({"sample": "training clips/a.mp4", "text": "hi"}, ["sample"]),
+        ({"instruction": "Hi", "output": "Hello", "system_prompt": "Save it as movie.mp4"}, []),
+        ({"problem": "Name it", "solution": "Save it to out/movie.mp4"}, []),
         ({"input": "/data/my holiday.mp4", "text": "hi"}, ["input"]),
     ],
 )
@@ -74,7 +75,7 @@ def test_text_that_ends_in_a_video_file_name_is_not_a_clip(row, video_columns):
     assert _media_columns_hold_media(dataset, detected) == (bool(video_columns), False)
 
 
-def test_a_spaced_path_in_a_text_column_is_a_clip_when_the_file_exists(tmp_path, monkeypatch):
+def test_a_spaced_path_in_any_column_is_a_clip_when_the_file_exists(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "training clips").mkdir()
     (tmp_path / "training clips" / "a.mp4").write_bytes(b"clip")
