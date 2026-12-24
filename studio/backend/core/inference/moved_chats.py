@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
+import itertools
 import os
 import threading
 import time
@@ -39,6 +40,7 @@ class MovedFiles:
     own_folder: bool = False
     _dest: str = ""
     _made: list[str] = field(default_factory = list)
+    _placed: set[str] = field(default_factory = set)
     _replaced: dict[str, str] = field(default_factory = dict)
     _rows: list[tuple] = field(default_factory = list)
     _seen: dict[str, Optional[str]] = field(default_factory = dict)
@@ -157,7 +159,7 @@ def _copy_files(
     seen: Optional[dict] = None,
 ) -> MovedFiles:
     """With *seen*, only what changed in the old folder since: the rest may be older than the copy."""
-    from core.inference import tools
+    from core.inference import file_history, tools
     from storage.studio_db import ProjectWorkspaceUnavailableError, get_chat_project
 
     source, target = (tools.project_session_id(p) if p else thread_id for p in (old, new))
@@ -173,31 +175,36 @@ def _copy_files(
         files = {
             rel: file for rel, file in files.items() if not seen or stamps[rel] != seen.get(rel)
         }
-        if not files and not stays:
+        left = _history("moved_files", thread_id, target)
+        if not files and not stays and (seen is not None or not left):
             return MovedFiles()
         own_folder = bool(new and (get_chat_project(new) or {}).get("workingFolder"))
         moved = MovedFiles(kept = stays, own_folder = own_folder, _seen = stamps)
         try:
             dest = os.path.realpath(tools.get_sandbox_workdir(target))
         except ProjectWorkspaceUnavailableError:
-            if not own_folder:
+            if not own_folder and (files or stays):
                 raise
             moved.kept += sorted(files)
             return moved
         if dest == root:
             return MovedFiles()
         moved._dest = dest
-        left = _history("moved_files", thread_id, target)
         room = MAX_BYTES
         # Registered as a call, so a tool call running meanwhile does not offer the copies as its own files.
         token = tools._call_started(dest)
         try:
-            for rel, (name, size, ours) in sorted(files.items(), key = lambda f: (f[1][1], f[0])):
+            for rel, (name, size, ours) in sorted(
+                files.items(), key = lambda f: ("//" in f[1][0], f[1][1], f[0])
+            ):
                 hidden = rel.startswith(tools._ATTACHMENTS_DIR + "/")
                 if (own_folder and not hidden) or size > room:
                     moved.kept.append(rel)
                     continue
                 try:
+                    # The next turn has changed its copy: that one keeps the name, and this is another file.
+                    if seen is not None and _changed_there(moved._dest, root, rel, name, left):
+                        name = _another(rel)
                     placed, digest, placed_ours = _copy_file(moved, root, rel, name, left)
                 except (OSError, LookupError) as exc:
                     if getattr(exc, "errno", None) not in _ONE_FILE:
@@ -207,13 +214,20 @@ def _copy_files(
                         moved.kept.append(rel)
                     continue
                 room -= size
-                if placed != name:
+                if placed != _path_of(name):
                     moved.renamed[rel] = placed
                 # Without a digest the file is this chat's to take along, never to replace.
                 moved._rows += [
                     (source, rel, digest if ours else "", name),
                     (target, placed, digest if placed_ours else "", name),
                 ]
+            moved._rows += [
+                (source, rel, file_history.KEPT, files[rel][0])
+                for rel in moved.kept
+                if rel in files
+            ]
+            if seen is None:
+                moved._rows += _no_longer_ours(moved, files, left, target)
             if own_folder and moved._rows:
                 tools._git_ignore_dir(os.path.join(dest, tools._ATTACHMENTS_DIR))
         finally:
@@ -221,25 +235,83 @@ def _copy_files(
         return moved
 
 
+def _place(name: str, left: dict) -> Optional[str]:
+    return next((rel for rel, (_, known) in left.items() if known == name), None)
+
+
+def _changed_there(dest: str, root: str, rel: str, name: str, left: dict) -> bool:
+    from core.inference import tools
+
+    place = _place(name, left)
+    there = tools._file_digest(os.path.join(dest, *place.split("/"))) if place else None
+    return there not in (None, left.get(place, ("",))[0]) and there != tools._file_digest(
+        os.path.join(root, *rel.split("/"))
+    )
+
+
+def _no_longer_ours(moved: MovedFiles, files: dict, left: dict, target: str) -> list[tuple]:
+    """What the chat left in the folder earlier, where someone else's version or a newer one that could not
+    be copied has taken its place."""
+    from core.inference import file_history, tools
+
+    placed = {name for session, _, _, name in moved._rows if session == target}
+    kept = {files[rel][0] for rel in moved.kept if rel in files}
+    return [
+        (target, rel, "", None)
+        for rel, (digest, name) in left.items()
+        if name is not None
+        and digest != file_history.KEPT
+        and name not in placed
+        and rel not in moved._placed
+        and (
+            name in kept
+            or not digest
+            or tools._file_digest(os.path.join(moved._dest, *rel.split("/"))) != digest
+        )
+    ]
+
+
+def _another(rel: str) -> str:
+    """The name of a file whose path is already the name of another one of the chat."""
+    return f"{rel}//{uuid.uuid4().hex}"
+
+
+def _path_of(name: str) -> str:
+    return name.split("//")[0]
+
+
+def _numbered(name: str) -> Iterator[str]:
+    stem, ext = os.path.splitext(name)
+    yield name
+    for number in range(2, 1000):
+        yield f"{stem} ({number}){ext}"
+    raise FileExistsError(errno.EEXIST, "every name is taken", name)
+
+
 def _chat_files(
     thread_id: str, root: str, project_id: Optional[str]
 ) -> "tuple[dict[str, tuple[str, int, bool]], list[str]]":
-    """This chat's files in *root*, rel -> (name to give it, size, made by this chat), and what stays."""
+    """This chat's files in *root*, rel -> (its one name in every folder, size, made by this chat), and what
+    stays."""
     from core.inference import compaction_transcript, tools
     from storage.studio_db import project_shares_attachment
 
     session = tools.project_session_id(project_id) if project_id else thread_id
     brought = _history("moved_files", thread_id, session)
-    created = _history("created_by", thread_id, root)
+    owned = _history("owned_by", thread_id, root, session)
+    names = {
+        rel: name
+        for rel, (_, name) in brought.items()
+        if name is not None and (not project_id or owned.get(rel) is False)
+    }
     if project_id:
-        names = {rel: rel for rel, unsure in created.items() if not unsure}
-        names.update((rel, name) for rel, (_, name) in brought.items())
-        stays = [r for r in created.keys() - names.keys() if os.path.isfile(os.path.join(root, r))]
+        found = [rel for rel, unsure in owned.items() if not unsure]
+        stays = [r for r in owned.keys() - set(found) if os.path.isfile(os.path.join(root, r))]
     else:
         walked, complete = tools._history_walk(root)
         if not complete:
             return {}, sorted(entry for entry in os.listdir(root) if not entry.startswith("."))
-        names = {rel: rel for rel in (*created, *walked, *brought)}
+        found = [*owned, *walked, *brought]
         # Named, not copied: dependencies, which tools install again, and a clone's history.
         stays = [
             entry.name
@@ -256,16 +328,19 @@ def _chat_files(
                 for entry in os.listdir(os.path.join(root, folder)):
                     attached[f"{folder}/{entry}"] = sha256
                     if f"{folder}/{entry}" not in names.values():
-                        names.setdefault(f"{folder}/{entry}", f"{folder}/{entry}")
+                        found.append(f"{folder}/{entry}")
+    for rel in found:
+        if rel not in names:
+            names[rel] = _another(rel) if rel in names.values() or rel in brought else rel
     names.pop(compaction_transcript.file_name(thread_id), None)
     files = {}
     for rel, name in names.items():
         path = os.path.join(root, *rel.split("/"))
         # The next turn puts an untouched attachment there from its original.
         if os.path.isfile(path) and not tools._is_attachment_copy(root, *os.path.split(path)):
-            if project_id and rel in brought:
+            if project_id and brought.get(rel, ("", None))[1] is not None:
                 ours = bool(brought[rel][0])
-            elif not project_id or rel in created:
+            elif not project_id or rel in owned:
                 ours = True
             else:
                 ours = not project_shares_attachment(project_id, thread_id, attached[rel])
@@ -291,18 +366,24 @@ def _copy_file(
     from core import library
     from core.inference import tools
 
-    stem, ext = os.path.splitext(name)
     digest = None
+    place = _place(name, left)
+    if place and not os.path.lexists(os.path.join(moved._dest, *place.split("/"))):
+        place = None
     with library._open_regular(os.path.join(root, *rel.split("/"))) as source:
-        for number in range(1, 1000):
-            placed = name if number == 1 else f"{stem} ({number}){ext}"
+        for placed in itertools.chain([place] if place else [], _numbered(_path_of(name))):
+            if placed in moved._placed:
+                continue
             path = os.path.join(moved._dest, *placed.split("/"))
-            ours = left.get(placed, ("",))[0]
+            ours, known = left.get(placed, ("", None))
             older = False
             if os.path.lexists(path):
+                if known not in (None, name):
+                    continue
                 digest = digest or _digest(source)
                 there = tools._file_digest(path)
                 if there == digest:
+                    moved._placed.add(placed)
                     return placed, digest, bool(ours)
                 older = there is not None and there == ours
                 if not older:
@@ -320,8 +401,8 @@ def _copy_file(
             else:
                 moved._made.append(placed)
             _keep_mode_and_time(source, path)
+            moved._placed.add(placed)
             return placed, copied.hexdigest(), True
-    raise FileExistsError(errno.EEXIST, "every name is taken", name)
 
 
 def _chunks(source: BinaryIO, digest) -> Iterator[bytes]:

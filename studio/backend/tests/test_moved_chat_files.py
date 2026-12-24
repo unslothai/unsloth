@@ -5,6 +5,7 @@
 
 import errno
 import os
+import random
 import sqlite3
 import threading
 import time
@@ -381,9 +382,13 @@ def test_a_long_chat_still_takes_the_files_it_made_first(app, monkeypatch, cap):
     kept = store._db.execute("SELECT rel_path FROM file_versions").fetchall()
     assert ("first.md",) not in kept
     assert not app.move("c1", None).get("movedFiles")
-    assert sorted(p.name for p in app.folder("c1").glob("*.md")) == ["first.md", "log.md"]
+    assert sorted(p.name for p in app.folder("c1").glob("*.md")) == [
+        "first.md",
+        "log.md",
+        "shared.md",
+    ]
     app.client.request("DELETE", "/api/chat/threads", json = {"ids": ["c1"]})
-    assert not store.created_by("c1", app.folder("project-p1"))
+    assert not store.owned_by("c1", app.folder("project-p1"), "project-p1")
 
 
 def test_a_project_whose_drive_is_gone_does_not_trap_its_chats(app):
@@ -521,6 +526,205 @@ def test_an_attachment_another_chat_edited_is_not_replaced(app, when):
     renamed = app.move("c1", "p1")["movedFiles"]["renamed"]
     assert renamed == {path: path.replace("costs.csv", "costs (2).csv")}
     assert "rent,1\n" in (app.folder("project-p1") / path).read_text()
+
+
+@pytest.mark.parametrize("size", [1, 50])
+def test_a_place_another_chat_took_over_is_not_carried_along(app, size):
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "one\n")
+    app.move("c1", "p1")
+    app.move("c1", None)
+    app.chat("c2", "p1")
+    app.edit("c2", "a.md", "theirs " * size, old = "one")
+    app.edit("c1", "a.md", "two", old = "one")
+    assert app.move("c1", "p1")["movedFiles"]["renamed"] == {"a.md": "a (2).md"}
+    app.edit("c1", "a (2).md", "three", old = "two")
+    assert not app.move("c1", None).get("movedFiles")
+    assert {p.name: p.read_text() for p in app.folder("c1").glob("*.md")} == {"a.md": "three\n"}
+    app.move("c1", "p1")
+    assert {p.name for p in app.folder("project-p1").glob("*.md")} == {"a.md", "a (2).md"}
+    assert "theirs" in (app.folder("project-p1") / "a.md").read_text()
+
+
+def test_a_file_too_large_to_move_is_not_replaced_by_a_new_one_of_its_name(app, monkeypatch):
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "one\n")
+    app.move("c1", "p1")
+    app.move("c1", None)
+    app.move("c1", "p1")
+    app.edit("c1", "a.md", "large " * 20, old = "one")
+    (app.folder("c1") / "a.md").unlink()
+    monkeypatch.setattr(moved_chats, "MAX_BYTES", 50)
+    assert app.move("c1", None)["movedFiles"]["kept"] == ["a.md"]
+    app.edit("c1", "a.md", "new\n")
+    assert app.move("c1", "p1")["movedFiles"]["renamed"] == {"a.md": "a (2).md"}
+    monkeypatch.setattr(moved_chats, "MAX_BYTES", 5000)
+    app.move("c1", None)
+    texts = sorted(p.read_text()[:5] for p in app.folder("c1").glob("*.md"))
+    assert texts == ["large", "new\n"]
+
+
+def test_a_late_file_does_not_take_the_place_of_what_the_next_turn_wrote(app, monkeypatch):
+    from state import active_generations
+
+    monkeypatch.setattr(moved_chats, "_POLL_S", 0.01)
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "partial\n")
+    with active_generations.ActiveGeneration(threading.Event(), thread_id = "c1"):
+        app.move("c1", "p1")
+        app.edit("c1", "a.md", "next turn", old = "partial")
+        (app.folder("c1") / "a.md").write_text("finished\n")
+    wait_for_late_copies()
+    app.project("p2")
+    app.move("c1", "p2")
+    texts = {p.name: p.read_text() for p in app.folder("project-p2").glob("*.md")}
+    assert texts == {"a.md": "next turn\n", "a (2).md": "finished\n"}
+
+
+class Model:
+    """What two chats should find after any order of moves, edits, copies and deletions of the same names."""
+
+    NAMES = ("a.md", "b.md", "a (2).md")
+
+    def __init__(self, app, seed):
+        self.app, self.random, self.log = app, random.Random(seed), []
+        self.chats = ("c1", "c2")
+        self.older = {}  # text -> every text it was made from
+        self.deleted = {chat: set() for chat in self.chats}
+        self.at = dict.fromkeys(self.chats)
+        self.held = {chat: set() for chat in self.chats}  # paths of its own files where it works
+        self.maybe = {chat: set() for chat in self.chats}  # left there earlier, and untouched since
+        self.left = {}  # (chat, folder) -> what it held there when it left
+        self.stayed = {}  # (chat, folder) -> what was too large to leave it
+        app.project("p1")
+        app.project("p2")
+        for chat in self.chats:
+            app.chat(chat)
+
+    def folder(self, chat, place):
+        return self.app.folder(f"project-{place}" if place else chat)
+
+    def files(self, folder):
+        return {p.name: p.read_text() for p in folder.glob("*.md")}
+
+    def step(self):
+        chat = self.random.choice(self.chats)
+        action = self.random.choices(("write", "delete", "move", "refused"), (5, 1, 4, 1))[0]
+        self.log.append((chat, action))
+        getattr(self, action)(chat)
+
+    def call(self, chat, change):
+        self.app.turns += 1
+        folder = str(self.folder(chat, self.at[chat]))
+        store = file_history.store()
+        token = store.begin(chat, folder, f"t{self.app.turns}", tools._history_walk(folder)[0])
+        change()
+        store.end(token, tools._history_walk(folder)[0])
+
+    def here(self, chat):
+        return [
+            c for c in self.chats if c == chat or (self.at[chat] and self.at[c] == self.at[chat])
+        ]
+
+    def write(self, chat):
+        folder = self.folder(chat, self.at[chat])
+        files = self.files(folder)
+        name = self.random.choice([*self.NAMES, *files])
+        self.app.turns += 1
+        text = f"{self.app.turns} " + "x" * self.random.choice((0, 5, 40))
+        if name in files:
+            self.older[text] = self.older[files[name]] | {files[name]}
+        else:
+            if self.older and self.random.random() < 0.2:
+                text = self.random.choice(sorted(self.older))
+            self.older[text] = self.older.get(text, set()) | self.deleted[chat]
+            for other in self.here(chat):
+                self.held[other].discard(name)
+                self.maybe[other].discard(name)
+            self.held[chat].add(name)
+        self.log.append((name, text))
+        self.call(chat, lambda: (folder / name).write_text(text))
+
+    def delete(self, chat):
+        folder = self.folder(chat, self.at[chat])
+        files = self.files(folder)
+        if not files:
+            return
+        name = self.random.choice(sorted(files))
+        self.log.append(name)
+        for other in self.chats:
+            self.stayed.get((other, self.at[chat]), set()).discard(name)
+        for other in self.here(chat):
+            if name in self.held[other] | self.maybe[other]:
+                self.deleted[other] |= {files[name]} | self.older[files[name]]
+            self.held[other].discard(name)
+            self.maybe[other].discard(name)
+        self.call(chat, (folder / name).unlink)
+
+    def refused(self, chat):
+        to = self.random.choice([p for p in (None, "p1", "p2") if p != self.at[chat]])
+        folders = [self.folder(c, p) for c in self.chats for p in (None, "p1", "p2")]
+        before = [self.files(folder) for folder in folders]
+        body = {"projectId": to, "expectedTitle": "another title"}
+        assert self.app.client.patch(f"/api/chat/threads/{chat}", json = body).status_code == 409
+        assert [self.files(folder) for folder in folders] == before
+
+    def move(self, chat):
+        at, to = (
+            self.at[chat],
+            self.random.choice([p for p in (None, "p1", "p2") if p != self.at[chat]]),
+        )
+        old, new = self.folder(chat, at), self.folder(chat, to)
+        source, before = self.files(old), self.files(new)
+        moved = self.app.move(chat, to).get("movedFiles") or {"kept": [], "renamed": {}}
+        after, renamed, kept = self.files(new), moved["renamed"], set(moved["kept"])
+        self.log.append((at, to, source, before, moved, after))
+        assert self.files(old) == source
+        carried = self.held[chat] if at else set(source)
+        size = sum(len(source[name]) for name in carried | (self.maybe[chat] & source.keys()))
+        assert not kept or (kept <= source.keys() and size > moved_chats.MAX_BYTES)
+        places = {}
+        for name in sorted(carried - kept):
+            same = {place for place, text in after.items() if text == source[name]}
+            place = renamed.get(name) or next(iter(sorted(same, key = lambda p: p != name)), None)
+            assert place in same, f"{name} is not where the chat was told"
+            places[name] = place
+        assert len(set(renamed.values())) == len(renamed)
+        for name, text in before.items():
+            older = self.older[after[name]] | self.deleted[chat]
+            assert after[name] == text or text in older, f"{name} was replaced"
+        allowed = {source[name] for name in carried | (self.maybe[chat] & source.keys())}
+        for name in after.keys() - before.keys():
+            assert after[name] in allowed, f"{name} is not this chat's"
+        self.left[chat, at] = {n: source[n] for n in carried | (self.maybe[chat] & source.keys())}
+        self.stayed.setdefault((chat, at), set()).update(kept)
+        stayed = self.stayed.get((chat, to), set())
+        self.at[chat], self.held[chat] = to, set(places.values()) if to else set(after)
+        earlier = self.left.get((chat, to), {})
+        self.maybe[chat] = {
+            name
+            for name, text in after.items()
+            if to
+            and name not in self.held[chat]
+            and (earlier.get(name) == text or text in allowed or name in stayed)
+        }
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_two_chats_moving_and_editing_the_same_names(app, monkeypatch, seed):
+    if seed % 4 == 1:
+        monkeypatch.setattr(file_history, "CHAT_CAP_CHECKPOINTS", 3)
+    if seed % 4 == 2:
+        monkeypatch.setattr(moved_chats, "MAX_BYTES", 60)
+    model = Model(app, seed)
+    try:
+        for _ in range(25):
+            model.step()
+    except AssertionError as exc:
+        raise AssertionError("\n".join(map(str, [exc, *model.log]))) from exc
 
 
 def test_rewind_after_a_move_leaves_the_projects_other_files_alone(app):

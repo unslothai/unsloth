@@ -45,6 +45,9 @@ FRESH_NS = 2_000_000_000
 # Studio's own trees inside a chat folder: content addressed copies, the scratch dir, spilled output.
 _SKIP_PREFIXES = (".unsloth_attachments/", "unsloth-tmp/", ".unsloth_tool_output/")
 
+# Stands for the digest of a file a move could not copy: it is only there, so no copy may replace it.
+KEPT = "?"
+
 # (thread_id, user_message_id) of the turn being served, set once per chat request.
 _TURN: ContextVar = ContextVar("unsloth_file_history_turn", default = None)
 
@@ -69,12 +72,13 @@ CREATE INDEX IF NOT EXISTS ws_blob ON workdir_state(blob);
 CREATE TABLE IF NOT EXISTS workdirs(workdir TEXT PRIMARY KEY, baseline_at REAL);
 CREATE TABLE IF NOT EXISTS chat_workdirs(chat_id TEXT NOT NULL, workdir TEXT NOT NULL,
   PRIMARY KEY(chat_id, workdir));
-CREATE TABLE IF NOT EXISTS moved_files(
+CREATE TABLE IF NOT EXISTS chat_files(
   chat_id TEXT NOT NULL, session_id TEXT NOT NULL, rel_path TEXT NOT NULL, digest TEXT NOT NULL,
-  name TEXT NOT NULL, PRIMARY KEY(chat_id, session_id, rel_path));
-CREATE TABLE IF NOT EXISTS trimmed_files(
-  chat_id TEXT NOT NULL, workdir TEXT NOT NULL, rel_path TEXT NOT NULL, before_kind TEXT NOT NULL,
-  ambiguous INTEGER NOT NULL, PRIMARY KEY(chat_id, workdir, rel_path));
+  name TEXT, checkpoint_id INTEGER NOT NULL, PRIMARY KEY(chat_id, session_id, rel_path));
+CREATE TABLE IF NOT EXISTS trimmed_changes(
+  workdir TEXT NOT NULL, rel_path TEXT NOT NULL, chat_id TEXT NOT NULL, after_kind TEXT NOT NULL,
+  kind TEXT NOT NULL, ambiguous INTEGER NOT NULL, checkpoint_id INTEGER NOT NULL,
+  PRIMARY KEY(workdir, rel_path, chat_id, after_kind));
 """
 
 
@@ -511,31 +515,60 @@ class FileHistory:
                 self._trim_chat(token.chat_id)
             return checkpoint
 
-    def created_by(self, chat_id, workdir) -> dict:
-        """Files that appeared in ``workdir`` during this chat's calls -> whether someone else may have made them."""
-        first: dict = {}
+    def owned_by(self, chat_id, workdir, session_id) -> dict:
+        """Files in ``workdir`` this chat made or brought, and nobody has made anew since -> whether someone
+        else may have made them."""
         workdir = os.path.realpath(workdir)
+        since, owner, gone = {}, {}, {}
         with self._lock:
-            for rel, before, unsure, _id in self._db.execute(
-                "SELECT rel_path, before_kind, ambiguous, 0 AS id FROM trimmed_files"
-                " WHERE chat_id=? AND workdir=? UNION ALL"
-                " SELECT fv.rel_path, fv.before_kind, c.ambiguous, c.id FROM file_versions fv"
-                " JOIN checkpoints c ON c.id=fv.checkpoint_id"
-                " WHERE c.chat_id=? AND c.workdir=? AND c.kind='tool' ORDER BY id",
-                (chat_id, workdir, chat_id, workdir),
+            for rel, name, checkpoint in self._db.execute(
+                "SELECT rel_path, name, checkpoint_id FROM chat_files WHERE chat_id=? AND session_id=?",
+                (chat_id, session_id),
             ):
-                first.setdefault(rel, (before, bool(unsure)))
-        return {rel: unsure for rel, (before, unsure) in first.items() if before == "absent"}
+                since[rel] = checkpoint
+                owner[rel] = None if name is None else False
+            versions = self._db.execute(
+                "SELECT rel_path, after_kind, chat_id, kind, ambiguous, checkpoint_id AS id"
+                " FROM trimmed_changes WHERE workdir=? UNION ALL"
+                " SELECT fv.rel_path, fv.after_kind, c.chat_id, c.kind, c.ambiguous, c.id"
+                " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+                " WHERE c.workdir=? AND 'absent' IN (fv.before_kind, fv.after_kind) ORDER BY id",
+                (workdir, workdir),
+            ).fetchall()
+        for rel, after, chat, kind, ambiguous, checkpoint in versions:
+            if checkpoint <= since.get(rel, 0):
+                continue
+            if after == "absent":
+                gone[rel], owner[rel] = owner.get(rel), None
+            elif kind == "rewind":
+                owner[rel] = gone.pop(rel, owner.get(rel))
+            # A copy a move put there shows up later, as made by nobody.
+            elif rel in gone or owner.get(rel) is None:
+                gone.pop(rel, None)
+                owner[rel] = bool(ambiguous) if (chat, kind) == (chat_id, "tool") else None
+        return {rel: unsure for rel, unsure in owner.items() if unsure is not None}
 
     def note_moved(self, chat_id, rows) -> None:
+        """(session, path, digest, name) of each file. A name has one path per session: the path it had
+        before, and one noted without a name, is no longer this chat's. A file kept there is, as another one."""
         with self._lock:
-            self._transaction(
-                None,
-                lambda: self._db.executemany(
-                    "INSERT OR REPLACE INTO moved_files VALUES(?,?,?,?,?)",
-                    [(chat_id, *row) for row in rows],
-                ),
-            )
+
+            def body():
+                last = self._db.execute(
+                    "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name='checkpoints'"
+                ).fetchone()[0]
+                for session, rel, digest, name in rows:
+                    self._db.execute(
+                        "UPDATE chat_files SET name=CASE digest WHEN ? THEN ? END, checkpoint_id=?"
+                        " WHERE chat_id=? AND session_id=? AND name=? AND rel_path<>?",
+                        (KEPT, f"{name}//{uuid.uuid4().hex}", last, chat_id, session, name, rel),
+                    )
+                    self._db.execute(
+                        "INSERT OR REPLACE INTO chat_files VALUES(?,?,?,?,?,?)",
+                        (chat_id, session, rel, digest, name, last),
+                    )
+
+            self._transaction(None, body)
 
     def moved_files(self, chat_id, session_id) -> dict:
         """rel -> (digest, name): what this chat last left there, and what it calls the file."""
@@ -543,7 +576,7 @@ class FileHistory:
             return {
                 rel: (digest, name)
                 for rel, digest, name in self._db.execute(
-                    "SELECT rel_path, digest, name FROM moved_files WHERE chat_id=? AND session_id=?",
+                    "SELECT rel_path, digest, name FROM chat_files WHERE chat_id=? AND session_id=?",
                     (chat_id, session_id),
                 )
             }
@@ -818,12 +851,13 @@ class FileHistory:
                 self.gc()
 
     def _drop_checkpoint(self, checkpoint) -> None:
-        # A move still needs to know which files the chat created.
+        # A move still needs to know who last made or removed each file.
         self._db.execute(
-            "INSERT OR IGNORE INTO trimmed_files"
-            " SELECT c.chat_id, c.workdir, fv.rel_path, fv.before_kind, c.ambiguous FROM file_versions fv"
-            " JOIN checkpoints c ON c.id=fv.checkpoint_id"
-            " WHERE c.id=? AND c.kind='tool' AND c.chat_id IS NOT NULL",
+            "INSERT OR REPLACE INTO trimmed_changes"
+            " SELECT c.workdir, fv.rel_path, COALESCE(c.chat_id, ''),"
+            " CASE fv.after_kind WHEN 'absent' THEN 'absent' ELSE 'blob' END, c.kind, c.ambiguous, c.id"
+            " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+            " WHERE c.id=? AND 'absent' IN (fv.before_kind, fv.after_kind)",
             (checkpoint,),
         )
         self._db.execute("DELETE FROM checkpoints WHERE id=?", (checkpoint,))
@@ -840,8 +874,8 @@ class FileHistory:
             ]
             self._db.execute("DELETE FROM checkpoints WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM chat_workdirs WHERE chat_id=?", (chat_id,))
-            self._db.execute("DELETE FROM moved_files WHERE chat_id=?", (chat_id,))
-            self._db.execute("DELETE FROM trimmed_files WHERE chat_id=?", (chat_id,))
+            self._db.execute("DELETE FROM chat_files WHERE chat_id=?", (chat_id,))
+            self._db.execute("DELETE FROM trimmed_changes WHERE chat_id=?", (chat_id,))
             # A folder no other chat uses keeps no stored images either.
             for workdir in workdirs:
                 if (
@@ -860,6 +894,7 @@ class FileHistory:
         self._db.execute("DELETE FROM checkpoints WHERE workdir=?", (workdir,))
         self._db.execute("DELETE FROM workdir_state WHERE workdir=?", (workdir,))
         self._db.execute("DELETE FROM workdirs WHERE workdir=?", (workdir,))
+        self._db.execute("DELETE FROM trimmed_changes WHERE workdir=?", (workdir,))
         self._state.pop(workdir, None)
 
     def gc(self) -> int:
