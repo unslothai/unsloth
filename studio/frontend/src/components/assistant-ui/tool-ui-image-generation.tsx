@@ -668,7 +668,6 @@ export const VideoGenerationToolUI = memo(
 ) as unknown as ToolCallMessagePartComponent;
 VideoGenerationToolUI.displayName = "VideoGenerationToolUI";
 
-/** `use_library_model`: renders an image or a clip, so the result's file picks the card. */
 // The image or video card for a render; any other kind (an answer, speech, a track) is a plain tool card.
 const LibraryModelToolUIImpl: ToolCallMessagePartComponent = (props) => {
   const media = sandboxMediaResult(props.result);

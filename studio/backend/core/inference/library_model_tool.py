@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chat tool: load a downloaded image or video model, render one image or clip, then put the chat model back.
-
-The whole swap runs inside one tool call, so the chat turn waiting on it resumes on the restored
-model. Offered only while "Switch model by request" for images is on."""
+"""Chat tool: run any downloaded model for one call, then put the chat model back, all inside that call."""
 
 from __future__ import annotations
 
@@ -219,7 +216,6 @@ class _Swap:
         self.owner = DIFFUSION
         self.kind = "image"
         self.loaded_media = False
-        # What this call loaded, so the put back unloads only that.
         self.name = ""
         self.pick = None
         self.chat_identity = None
@@ -227,7 +223,6 @@ class _Swap:
         # A model picked in the UI is exempt from the idle unload, also after the put back.
         self.chat_user_loaded = False
         self.chat_unloaded = False
-        # Set when putting things back failed, appended to the tool result.
         self.note = ""
 
 
@@ -241,8 +236,7 @@ def _call_lock(owner: str) -> asyncio.Lock:
 
 
 async def _ours_resident(swap: "_Swap") -> bool:
-    """This call's pick is still the resident model: a refused switch left the prior one, and another
-    request may have switched in a newer one since."""
+    """False when a refused switch left the prior model, or another request switched in a newer one."""
     from core.inference.media_model_index import satisfied_by
     from core.inference.media_switch_backends import backend_for
 
@@ -319,7 +313,7 @@ async def _unload_media(owner: str, subject: str) -> None:
 
 
 async def _restore_chat(swap: _Swap, subject: str) -> Optional[str]:
-    """Load the chat model this call evicted back, as the scheduled-task swap does. None on success."""
+    """None on success, else why the evicted chat model is not back."""
     from fastapi import HTTPException
 
     from core.inference.chat_media_swap import ChatSnapshot, StudioChat
@@ -344,7 +338,6 @@ async def _restore_chat(swap: _Swap, subject: str) -> Optional[str]:
 
 
 def _remember_chat(swap: _Swap) -> None:
-    """Read before anything loads, so the put back restores this model with its launch settings."""
     from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
     from routes.inference import get_llama_cpp_backend
 
@@ -711,7 +704,6 @@ def run_use_library_model(
     cancel_event = None,
     timeout: Optional[float] = None,
 ) -> str:
-    """Swap in an image or video model, render one image or clip into ``workdir``, swap back; always a string."""
     try:
         return _run(
             arguments if isinstance(arguments, dict) else {}, workdir, cancel_event, timeout
@@ -889,7 +881,6 @@ async def _on_chat_seat(arguments: dict, name: str, swap: "_Swap", run) -> str:
             if _model_is_loaded(name):
                 await asyncio.to_thread(_evict_chat_model)
     finally:
-        # Shielded: a stop must never leave the chat without its model.
         swap.note = await asyncio.shield(_put_back(swap, subject))
     if text.startswith("Error"):
         return text
