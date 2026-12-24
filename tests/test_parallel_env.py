@@ -894,7 +894,7 @@ def test_an_older_torch_refusal_offers_eager_only_where_eager_runs(mode, eager_r
     "query, axis",
     [
         (dict(cp = 2, cp_backend = "ulysses", attention = "flex_sparse"), "cp x attention"),
-        (dict(tp = 2, mode = "nvfp4"), "tp / pp x precision"),
+        (dict(pp = 2, mode = "nvfp4"), "pp x precision"),
         (dict(pp = 2, pp_schedule = "interleaved"), "pp x schedule"),
     ],
 )
@@ -2210,3 +2210,13 @@ def test_portable_size_vote_uses_no_float64_tensor(clean_env):
     model.bias.requires_grad_(False)
     assert portable_resume.portable_size_decision(model) == (True, None)
     assert seen == [torch.int64]
+
+
+def test_full_finetuning_on_tensor_parallel_fsdp2_replicas_is_refused_by_the_table():
+    from unsloth import parallel_capabilities as caps
+
+    layout = dict(tp = 2, dp = 2, mode = "full")
+    with pytest.raises(NotImplementedError, match = r"^Unsloth: tp x mode: .*UNSLOTH_FSDP2=0"):
+        caps.check(_q(fsdp2 = True, **layout))
+    caps.check(_q(fsdp2 = False, **layout))
+    caps.check(_q(fsdp2 = True, **{**layout, "mode": "lora"}))

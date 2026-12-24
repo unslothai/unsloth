@@ -230,7 +230,17 @@ def _full_params4bit(weight, base, group, device, keep):
         absmax = _gather_cat(
             state.absmax.float().view(out_local, in_local // blocksize), dim, group, tp
         )
-    if kv:
+    head_rows = getattr(weight, "_unsloth_tp_head_rows", None)
+    if head_rows is not None:  # a head held by several ranks: any copy
+        rows = torch.cat(head_rows).to(codes.device)
+
+        def whole(t):
+            return t.new_empty((sum(parts),) + tuple(t.shape[1:])).index_copy_(0, rows, t)
+
+        codes = whole(codes)
+        absmax = None if absmax is None else whole(absmax)
+        tp = 1
+    elif kv:
         # Replicated key / value heads: tp / num_key_value_heads consecutive ranks hold the same head's rows.
         step = tp // (sum(parts) // out_local)
         codes = torch.cat(codes.split(out_local)[::step])

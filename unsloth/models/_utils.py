@@ -9262,6 +9262,12 @@ def _unsloth_tp_skip_ref_adapter(model, trainer = "DPOTrainer"):
     local parameters, so the copy is exact."""
     if not (_is_unsloth_tensor_parallel(model) or _unsloth_env_size("UNSLOTH_TP_SIZE") > 1):
         return _unsloth_fresh_adapter_is_reference(model, trainer)
+    if any("lora_magnitude_vector" in name for name, _ in model.named_parameters()):
+        # Whatever the adapter holds: apply_tensor_parallel refuses DoRA right after this.
+        raise ValueError(
+            f"Unsloth: tensor parallelism does not support DoRA ({trainer}, use_dora = True). Use plain LoRA "
+            "(use_dora = False), or train DoRA with DDP or FSDP2 (unset UNSLOTH_TP_SIZE, or tp in UNSLOTH_PARALLEL)."
+        )
     nonzero = _unsloth_adapter_departures(model)
     if nonzero:
         raise ValueError(

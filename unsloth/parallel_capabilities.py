@@ -95,6 +95,7 @@ class Query:
         False  # the load balancing loss is on (output_router_logits, or TRL's default coef)
     )
     expert_lora: bool = False  # LoRA on the routed experts (PEFT target_parameters / ParamWrapper)
+    dora: bool = False  # DoRA (use_dora = True) on a decoder layer
     ep_stacks: bool = (
         True  # ep slices fused expert stacks (False: per-expert lists, whole tensors per rank)
     )
@@ -290,11 +291,11 @@ RULES = (
         "attention sdpa / flash, or drop cp",
     ),
     Rule(
-        "tp / pp x precision",
-        "tensor / pipeline parallel with FP8 / NVFP4 / MXFP8 training",
-        lambda q: (q.tp > 1 or q.pp > 1) and q.mode in ("fp8", "nvfp4", "mxfp8"),
-        "the low precision linear layers are not sharded by tensor parallel or split by pipeline parallel",
-        "UNSLOTH_FSDP2=1 (dp) for FP8 / NVFP4, or 16-bit LoRA with tp / pp",
+        "pp x precision",
+        "pipeline parallel with FP8 / NVFP4 / MXFP8 training",
+        lambda q: q.pp > 1 and q.mode in ("fp8", "nvfp4", "mxfp8"),
+        "the low precision linear layers are not split by pipeline parallel",
+        "UNSLOTH_FSDP2=1 (dp) or tp for FP8 / NVFP4, or 16-bit LoRA with pp",
     ),
     Rule(
         "MoE x pp / cp",
@@ -347,6 +348,20 @@ RULES = (
         "block swap keeps decoder layers in host RAM behind empty placeholders, which nothing can cut into "
         "shards, stages or experts",
         "set UNSLOTH_PARALLEL before from_pretrained: offload_layers then swaps what the layout leaves on each GPU",
+    ),
+    Rule(
+        "tp x mode",
+        "tensor parallel full finetuning with FSDP2 replicas",
+        lambda q: q.tp > 1 and q.dp > 1 and q.fsdp2 and q.mode == "full",
+        "the whole model cannot be gathered from FSDP2 pieces of tensor parallel shards when it is saved",
+        "tp alone or with DDP replicas (UNSLOTH_FSDP2=0), LoRA, or UNSLOTH_FSDP2=1 (dp) without tp",
+    ),
+    Rule(
+        "tp x adapter",
+        "tensor parallel with DoRA adapters (use_dora = True)",
+        lambda q: q.tp > 1 and q.dora,
+        "DoRA scales by the norm of whole weight rows, and each GPU holds only a part of the o_proj / down_proj rows",
+        "plain LoRA (use_dora = False), or DDP / UNSLOTH_FSDP2=1 without tp for DoRA",
     ),
     Rule(
         "tp x model",
@@ -2647,6 +2662,16 @@ def _expert_lora(model) -> bool:
         return False
 
 
+def _dora(model, peft_config = None) -> bool:
+    """DoRA on a decoder layer, attached or in a config not attached yet (SFTTrainer(peft_config = ...))."""
+    if getattr(peft_config, "use_dora", False):
+        return True
+    names = getattr(model, "named_parameters", None)
+    return names is not None and any(
+        ".lora_magnitude_vector." in name and ".layers." in f".{name}" for name, _ in names()
+    )
+
+
 def _pending_expert_lora(model, peft_config) -> bool:
     """A LoraConfig not attached yet (SFTTrainer(peft_config = ...)) that will put adapters on the experts."""
     if peft_config is None or model is None or isinstance(model, str):
@@ -2787,6 +2812,7 @@ def query_from(
         moe = moe,
         router_aux_loss = router_aux_loss,
         expert_lora = _expert_lora(model) or _pending_expert_lora(model, peft_config),
+        dora = _dora(model, peft_config),
         moe_backend = __import__("os").environ.get("UNSLOTH_MOE_BACKEND", "").strip().lower(),
         optim = _optimizer_name(args, optimizer),
         tiled = _tiled(model),

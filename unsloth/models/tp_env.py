@@ -123,8 +123,6 @@ _REFUSED_LOAD_FLAGS = (
     ("fast_inference", "vLLM (fast_inference = True)"),
     ("load_in_8bit", "8-bit weights (load_in_8bit = True; load in 4-bit or 16-bit)"),
     ("load_in_fp8", "fp8 weights (load_in_fp8)"),
-    # Refused again at Trainer init ("tp / pp x precision"); here before any shard is read.
-    ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
 )
 # Expert parallel (UNSLOTH_EP_SIZE): 8-bit weights and fp8 training have no ep cell in the capability registry.
 _REFUSED_EP_LOAD_FLAGS = (
@@ -132,6 +130,8 @@ _REFUSED_EP_LOAD_FLAGS = (
     ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
 )
 _REFUSED_PIPELINE_LOAD_FLAGS = (
+    # Refused again at Trainer init ("pp x precision"); here before any shard is read.
+    ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
     ("full_finetuning", "full finetuning (full_finetuning = True; use UNSLOTH_FSDP2=1 instead)"),
     ("qat_scheme", "QAT (qat_scheme)"),
 )
@@ -265,14 +265,6 @@ def tensor_parallel_env_load(fn):
             layout.pp > 1
         ):  # tensor parallel alone trains these; pipeline parallel v1 trains LoRA adapters
             refused += [what_ for key, what_ in _REFUSED_PIPELINE_LOAD_FLAGS if values.get(key)]
-        if layout.tp > 1 and _gguf_packed_asked(values):
-            # Before the load: tensor parallel shards dense weights only (apply_tensor_parallel refuses them too).
-            refused.append(
-                "packed GGUF weights (gguf_packed = True; load the gguf_file without gguf_packed to dequantize it "
-                "to 16-bit for tensor parallel"
-                + (", or set UNSLOTH_TP_SIZE=1 and keep UNSLOTH_PP_SIZE" if layout.pp > 1 else "")
-                + ")"
-            )
         if refused:
             raise NotImplementedError(
                 f"Unsloth: {layout.env_vars} ({what}) does not support "
@@ -334,6 +326,7 @@ def tensor_parallel_env_load(fn):
                 return _check_pipeline_model(out, layout) if layout.pp > 1 else out
             from .tp_native import (
                 HFDistributedKwargsError,
+                _load_gguf_slices,
                 _sharded_from_pretrained,
                 _tp_load_quantizing,
             )
@@ -348,6 +341,7 @@ def tensor_parallel_env_load(fn):
                     {
                         "mesh": mesh,
                         "plan": None,
+                        "gguf_chunks": _load_gguf_slices,
                         "prequantized_only": four_bit,
                         "quantize_on_load": _tp_load_quantizing,
                         "quantize_on_load_auto": True,
@@ -443,12 +437,23 @@ def _model_of(out):
     return out if isinstance(out, torch.nn.Module) else None
 
 
+def _enable_shard_kernels(model):
+    """The fp8 / int8 LoRA base a load asked for, and the int8 codes of packed GGUF blocks, on each rank's shards."""
+    from .float8_training import _fp8_lora_request, enable_fp8_lora
+    from .tp_native import _is_gguf_linear
+
+    if _fp8_lora_request(model) is not None or any(_is_gguf_linear(m) for m in model.modules()):
+        enable_fp8_lora(model)
+
+
 def _apply(model, layout):
     from .tp_native import apply_tensor_parallel, is_tensor_parallel
     if is_tensor_parallel(model):
         return model
     try:
-        return apply_tensor_parallel(model, layout.tp_mesh)
+        out = apply_tensor_parallel(model, layout.tp_mesh)
+        _enable_shard_kernels(model)
+        return out
     except (ValueError, RuntimeError, NotImplementedError) as exc:
         _reraise_with_hint(exc)
 

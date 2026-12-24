@@ -165,3 +165,27 @@ def test_fp8_with_one_scale_per_tensor_is_no_further_from_16_bit(base, mode):
     for rank, res in enumerate(two):
         assert _distance(res, exact) <= 1.15 * alone, (rank, _distance(res, exact), alone)
         assert res["losses"] == pytest.approx(one["losses"], rel = 1e-2)
+
+
+@pytest.mark.parametrize("base", ["gguf_q8", "mxfp4", "fp8_lora_row"])
+@pytest.mark.parametrize("layout", ["dp=2,cp=2", "dp=2,tp=2"])
+def test_low_precision_bases_with_data_parallel_match_one_process(base, layout):
+    """Two replicas of a split model on four ranks, each replica on its half of the rows."""
+    kw = dict(arch = "llama_wide", base = base, fp32 = True)
+    if base == "fp8_lora_row":
+        kw["dtype"] = "bfloat16"
+        (exact,) = _spawn("train", 1, bs = 4, **{**kw, "base": None})
+    (one,) = _spawn("train", 1, bs = 4, **kw)
+    cp = 2 if "cp" in layout else 1
+    four = _spawn("train", 4, {"UNSLOTH_PARALLEL": layout} if cp == 1 else None, bs = 2, cp = cp, **kw)
+    for rank, res in enumerate(four):
+        assert "error" not in res, (rank, res.get("error"), res.get("trace"))
+        assert res["base_calls"]["layers"] == one["base_calls"]["layers"] == 14
+        assert res["cp_group"] == ([rank // 2 * 2, rank // 2 * 2 + 1] if cp > 1 else None)
+        assert res["is_tp"] == (cp == 1)
+        if (
+            base == "fp8_lora_row"
+        ):  # a tensor parallel row shard scales its part of a token by that part's maximum
+            assert 1e-3 < _distance(res, exact) <= 1.15 * _distance(one, exact), rank
+        else:
+            _close(res, one, state_atol = 1e-5, what = (base, layout, rank))

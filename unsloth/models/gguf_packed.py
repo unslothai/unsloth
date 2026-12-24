@@ -1304,8 +1304,22 @@ def _gguf_int8_fused_bases(model):
             proj = getattr(module, name, None)
             base = getattr(proj, "base_layer", None)
             if base is not None:
-                ids.add(id(base))
+                ids.update((id(base), id(_tp_shard(base))))
     return ids
+
+
+def _tp_shard(base):
+    """Under tensor parallel, the Linear over this rank's blocks (tp_native._shard_gguf), else `base` itself."""
+    held = base.__dict__.get("_unsloth_tp_local_base")
+    return base if held is None else held[0]
+
+
+def _modules_and_shards(model):
+    for module in model.modules():
+        yield module
+        held = module.__dict__.get("_unsloth_tp_local_base")
+        if held is not None:
+            yield held[0]
 
 
 # With int8 codes on the GPU, the int8 GEMMs (fused LoRA kernels or forward) never read the packed GGUF blocks, so
@@ -1543,7 +1557,7 @@ def _gguf_int8_roots(model):
 def holds_gguf_int8_codes(model):
     """Whether a layer holds int8 codes (an out-of-memory generate() frees them and retries)."""
     return model is not None and any(
-        "_unsloth_gguf_int8_codes" in m.__dict__ for m in model.modules()
+        "_unsloth_gguf_int8_codes" in m.__dict__ for m in _modules_and_shards(model)
     )
 
 
@@ -1582,7 +1596,7 @@ def drop_gguf_int8_codes(model, force = False):
         return
     modules = [
         module
-        for module in model.modules()
+        for module in _modules_and_shards(model)
         if (
             "_unsloth_gguf_int8_ok" in module.__dict__
             or "_unsloth_gguf_int8_codes" in module.__dict__
@@ -1719,6 +1733,10 @@ def prepare_gguf_int8(model):
     if not enabled or (auto and any(_GGUF_INT8_LEFT in root.__dict__ for root in roots)):
         drop_gguf_int8_codes(model)
         return 0
+    from .float8_training import _tensor_parallel_pending, _tensor_parallel_shards
+
+    if _tensor_parallel_pending() and not _tensor_parallel_shards(model):
+        return 0  # each rank prepares its own blocks once tensor parallel has cut them
     try:
         from .float8_training import _block_swapped_modules
         swapped = _block_swapped_modules(model)
@@ -1734,6 +1752,7 @@ def prepare_gguf_int8(model):
         base = module._modules.get("base_layer")
         if not isinstance(base, UnslothGGUFLinear):
             continue
+        base = _tp_shard(base)
         decided = base.__dict__.get("_unsloth_gguf_int8_ok")
         if decided is False and "_unsloth_gguf_packed_home" in base.__dict__:
             # A restore that ran out of memory when the layer was turned off: its blocks come back first.
@@ -6587,17 +6606,25 @@ def _gguf_packed_head():
 _FSDP2_PRELOAD = "_unsloth_fsdp2_preload"
 
 
+# What tp_native._load_gguf_slices leaves on the slice of a weight it read for this tensor parallel rank.
+_TP_SLICE_MARKS = ("_unsloth_tp_preloaded", "_unsloth_tp_full_shape", "_unsloth_tp_preload_ranks")
+
+
 def _packed_linear_of(weight, ggml_type, in_features, out_features, **kwargs):
     """UnslothGGUFLinear over the blocks; a sharded row chunk stays the chunk (the module keeps the whole shape)."""
     chunk = getattr(weight, _FSDP2_PRELOAD, None)
-    if chunk is None:
+    tp_slice = {k: v for k, v in weight.__dict__.items() if k in _TP_SLICE_MARKS}
+    if chunk is None and not tp_slice:
         return UnslothGGUFLinear.from_packed(
             weight.data, ggml_type, in_features, out_features, **kwargs
         )
-    whole = torch.empty(tuple(chunk["shape"]), dtype = weight.dtype, device = "meta")
+    shape = tp_slice["_unsloth_tp_full_shape"] if chunk is None else chunk["shape"]
+    whole = torch.empty(tuple(shape), dtype = weight.dtype, device = "meta")
     module = UnslothGGUFLinear.from_packed(whole, ggml_type, in_features, out_features, **kwargs)
     packed = nn.Parameter(weight.data, requires_grad = False)
-    setattr(packed, _FSDP2_PRELOAD, chunk)
+    if chunk is not None:
+        setattr(packed, _FSDP2_PRELOAD, chunk)
+    packed.__dict__.update(tp_slice)
     module.weight_packed = packed
     _set_type_tag(module)
     return module
