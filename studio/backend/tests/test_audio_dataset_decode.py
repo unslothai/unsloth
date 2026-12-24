@@ -313,6 +313,8 @@ def test_smart_app_control_is_not_asked_about_a_codec_that_cannot_work(
     monkeypatch.setitem(sys.modules, "winreg", winreg)
     monkeypatch.setattr(audio_decode, "_ffmpeg_on_path", lambda: ffmpeg)
     monkeypatch.setattr(config, "TORCHCODEC_AVAILABLE", True)
+    with contextlib.suppress(ImportError):
+        import torch  # noqa: F401  its first import would look for Windows' libraries below
     with monkeypatch.context() as windows:
         windows.setattr(sys, "platform", "win32")
         assert audio_decode.ensure_audio_decoding() is True

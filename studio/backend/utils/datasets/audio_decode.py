@@ -156,7 +156,7 @@ def _resample_filter(rate, target):
 
 
 def _resample(array, rate: int, target: int):
-    """soxr, called as librosa.resample calls it, so with the same numbers. Without it, or where Smart App Control could refuse its library, a filter in plain torch, then PyAV. None needs Numba, SciPy or scikit-learn. Kept identical to unsloth/import_fixes.py; a test holds the two together."""
+    """soxr, called as librosa.resample calls it, so with the same numbers. Without it, or where Smart App Control could refuse its library, a filter in plain torch (Windows), then PyAV. None needs Numba, SciPy or scikit-learn. Kept identical to unsloth/import_fixes.py; a test holds the two together."""
     import numpy as np
 
     if not np.isfinite(array).all():
@@ -169,9 +169,10 @@ def _resample(array, rate: int, target: int):
         try:
             import soxr
             out = soxr.resample(array, rate, target, quality = "soxr_hq")
-        except (ImportError, OSError):
+        except Exception:  # noqa: BLE001  one built for another NumPy raises ValueError or AttributeError at import
             pass
-    if out is None:
+    # Only on Windows: elsewhere torch can hang in a forked `map(num_proc = ...)` worker.
+    if out is None and sys.platform == "win32":
         try:
             import torch
 
