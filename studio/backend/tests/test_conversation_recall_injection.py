@@ -1337,6 +1337,26 @@ def test_tool_recall_anchors_the_synthetic_exchange(archived, monkeypatch):
     assert [id(message) for message in out["anchored"]] == [id(m) for m in out["conversation"][-2:]]
 
 
+@pytest.mark.parametrize("prefix", ["conv_recall_", "rag_auto_"])
+def test_an_automatic_search_does_not_repeat_a_long_request(prefix):
+    def shown(query):
+        built = tools_mod.build_synthetic_search_exchange(
+            tool_name = "search_conversation",
+            call_prefix = prefix,
+            status_label = "Searching",
+            query = query,
+            text = "found",
+            sources = [],
+        )
+        sent = json.loads(built["messages"][0]["tool_calls"][0]["function"]["arguments"])["query"]
+        assert built["events"][1]["arguments"] == {"query": sent}
+        return sent
+
+    pasted = "Compare these two contracts. " + "The tenant pays on the first day. " * 200
+    assert len(shown(pasted)) < 210 and pasted.startswith(shown(pasted).removesuffix("..."))
+    assert shown("what did I say about the budget?") == "what did I say about the budget?"
+
+
 @pytest.mark.parametrize("style", ["tool", "inline"])
 def test_a_recalled_page_read_does_not_say_where_to_read_on(archived, monkeypatch, style):
     page = "Winner: Amber Birch" + tools_mod._PAGE_READ_ON_NOTICE.format(30244, 10728)

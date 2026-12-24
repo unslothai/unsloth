@@ -482,6 +482,7 @@ def _producer_request(
     tz: str,
     loaded_only: bool = True,
 ) -> Request:
+    from core.inference.tool_time_zone import CHOSEN_ZONE_SCOPE_KEY
     from utils.current_date_prompt_settings import CURRENT_DATE_TIMEZONE_HEADER
     from utils.keyless_api_access import KEYLESS_ADMISSION_STATE_KEY
     from routes.inference import (
@@ -507,6 +508,7 @@ def _producer_request(
         "client": ("127.0.0.1", 0),
         "server": ("127.0.0.1", 0),
         "app": app,
+        CHOSEN_ZONE_SCOPE_KEY: True,
         "state": {
             "generation_cancel_event": cancel_event,
             "api_monitor_via_api_key": False,
@@ -926,7 +928,7 @@ def _tool_fields(task: dict, run: dict) -> dict:
         # Studio's search, not a provider's hosted one, as Chat sends it.
         "run_tools_locally": True,
         "nudge_tool_calls": False,
-        "max_tool_calls_per_message": int(task.get("maxToolCalls") or 50),
+        "max_tool_calls_per_message": int(task.get("maxToolCalls") or 200),
     }
     if task.get("access") == "full" and tools & {"code", "computer"}:
         fields.update({"permission_mode": "full", "bypass_permissions": True})

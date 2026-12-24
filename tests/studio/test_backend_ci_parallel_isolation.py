@@ -96,8 +96,27 @@ def _commands_in(job_name: str, backend: bool | None = None) -> list[str]:
     return commands
 
 
+# Jobs that run some of another job's test files with that job's steps, picked by .github/scripts/distributed_ci_plan.py.
+PLANNED = {
+    "affected-cpu-tests": "distributed-cpu-tests",
+    "affected-cp-floor-pins": "cp-floor-pins",
+    "affected-core-repo-tests": "core-repo-tests",
+    "record-core-repo-tests": "core-repo-tests",
+}
+
+
 def _pytest_commands() -> list[str]:
-    return [command for job_name in _jobs() for command in _commands_in(job_name)]
+    return [
+        command
+        for job_name in _jobs()
+        if job_name not in PLANNED
+        for command in _commands_in(job_name)
+    ]
+
+
+def test_a_planned_job_has_the_steps_checked_here():
+    for planned, full in PLANNED.items():
+        assert _jobs()[planned]["steps"] == _jobs()[full]["steps"], planned
 
 
 def _collects(command: str, path: str) -> bool:
