@@ -1075,7 +1075,6 @@ def test_the_page_server_holds_every_request_a_page_opens_at_once():
 
 
 def _quiet_after(per_sample):
-    """Samples wait_quiet took on a page that runs `per_sample` ms of script in each, then none."""
     clock = {"n": 0}
 
     def wait(ms):
@@ -1087,14 +1086,14 @@ def _quiet_after(per_sample):
 
 
 def test_a_page_is_measured_only_after_its_startup_work():
-    # Script ms per 250 ms after load, read on main (solid+palette-gingerbread): it starts after a pause.
+    # Script ms per 250 ms after load, read on main for solid+palette-gingerbread.
     startup = [2, 4, 5, 134, 158, 33, 80, 33, 15, 0, 0, 5, 2, 5, 25, 3]
     quiet, taken = _quiet_after(startup)
     assert quiet and taken == 7 + am.QUIET_SAMPLES
 
 
 def test_a_page_that_never_rests_is_measured_at_the_limit():
-    # A decoration's steady few ms per sample is rest; endless work is not, and must not hang the gate.
+    # A decoration's steady few ms per sample counts as rest; endless work does not.
     assert _quiet_after([8] * 100) == (True, am.QUIET_SAMPLES)
     assert _quiet_after([200] * 1000) == (False, am.QUIET_LIMIT_MS // am.QUIET_SAMPLE_MS)
 

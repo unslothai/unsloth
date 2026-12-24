@@ -107,9 +107,7 @@ _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
 KNOWN_DEFAULT = ",".join(f"{m}:api_monitor=2.5" for m in _GLASS_MODES)
 KNOWN = os.environ.get("LONG_THREAD_AREAS_KNOWN", KNOWN_DEFAULT)
 
-# For seconds after a load the app warms up what it may need next, with pauses. A recheck runs the failing
-# area first on a fresh page, so without this wait that work is billed to the area.
-# Quiet: QUIET_SAMPLES readings in a row with less than QUIET_SCRIPT_MS of page script each.
+# Without this wait, a recheck's fresh-page warm-up is billed to the failing area.
 QUIET_SAMPLE_MS, QUIET_SAMPLES, QUIET_SCRIPT_MS = 250, 6, 40.0
 QUIET_LIMIT_MS = 20_000
 
@@ -1189,7 +1187,6 @@ ROOT_STATE = """() => { const r = document.documentElement; const out = {};
 
 
 def wait_quiet(script_ms, wait) -> bool:
-    """Wait for the page's own work to end; False if it is still busy at QUIET_LIMIT_MS."""
     last, calm = script_ms(), 0
     for _ in range(QUIET_LIMIT_MS // QUIET_SAMPLE_MS):
         wait(QUIET_SAMPLE_MS)
