@@ -49,33 +49,52 @@ class MovedFiles:
 
     def undo(self) -> None:
         from core.inference import file_history
-        for rel, digest in self._made.items():
-            edited = not self._still(rel, digest)
+        for rel in dict.fromkeys([*self._made, *self._replaced]):
+            with contextlib.suppress(OSError):
+                if rel in self._made and (mark := self._unedited(rel, self._made[rel])):
+                    # Out of the way first: an edit made since comes along, and goes back.
+                    aside = _beside(rel)
+                    file_history.rename_beside(self._dest, rel, aside)
+                    self._drop(aside, mark, rel)
             with contextlib.suppress(OSError):
                 if rel in self._replaced:
-                    spare = self._replaced[rel][0]
-                    file_history.rename_beside(
-                        self._dest, spare, self._free(rel) if edited else rel
-                    )
-                elif not edited:
-                    file_history._safe_unlink(self._dest, rel)
+                    self.put_back(self._replaced[rel][0], rel)
 
     def finish(self) -> None:
-        from core.inference import file_history
         for rel, (spare, digest) in self._replaced.items():
             with contextlib.suppress(OSError):
-                if self._still(spare, digest):
-                    file_history._safe_unlink(self._dest, spare)
-                else:
-                    file_history.rename_beside(self._dest, spare, self._free(rel))
+                self._drop(spare, self._unedited(spare, digest), rel)
 
-    def _still(self, rel: str, digest: str) -> bool:
+    def put_back(self, spare: str, rel: str) -> None:
+        """Under the next free name when something has taken *rel*."""
+        from core.inference import file_history, tools
+        for name in _numbered(rel):
+            dir_fd, leaf, _path = file_history._open_parent(self._dest, name, create_dirs = False)
+            try:
+                tools._link_in(
+                    os.path.join(os.path.dirname(leaf), os.path.basename(spare)), leaf, dir_fd
+                )
+                return
+            except FileExistsError:
+                continue
+            finally:
+                if dir_fd is not None:
+                    os.close(dir_fd)
+
+    def _unedited(self, rel: str, digest: str) -> Optional[tuple]:
+        """The file's mark while it holds the text this move knows."""
         from core.inference import tools
-        return tools._file_digest(os.path.join(self._dest, *rel.split("/"))) == digest
 
-    def _free(self, rel: str) -> str:
-        paths = ((name, os.path.join(self._dest, *name.split("/"))) for name in _numbered(rel))
-        return next(name for name, path in paths if not os.path.lexists(path))
+        path = os.path.join(self._dest, *rel.split("/"))
+        mark = _mark(path)
+        return mark if tools._file_digest(path) == digest and _mark(path) == mark else None
+
+    def _drop(self, spare: str, mark: Optional[tuple], rel: str) -> None:
+        from core.inference import file_history
+        if mark and _mark(os.path.join(self._dest, *spare.split("/"))) == mark:
+            file_history._safe_unlink(self._dest, spare)
+        else:
+            self.put_back(spare, rel)
 
 
 @dataclass(eq = False)
@@ -126,7 +145,7 @@ def files_follow(thread_id: str, project_id: Optional[str]) -> Iterator[Optional
                 daemon = True,
             ).start()
         else:
-            _copy_late_files(thread_id, chat)
+            _copy_late_files(thread_id, chat, replied = False)
 
 
 def _busy(thread_id: str) -> bool:
@@ -148,7 +167,11 @@ def _wait_for_late_files(thread_id: str, chat: _Chat) -> None:
                 return _copy_late_files(thread_id, chat)
 
 
-def _copy_late_files(thread_id: str, chat: _Chat) -> None:
+def _copy_late_files(
+    thread_id: str,
+    chat: _Chat,
+    replied: bool = True,
+) -> None:
     from storage.studio_db import get_chat_thread
     folders, chat.late = chat.late, []
     for old, seen in folders:
@@ -156,7 +179,7 @@ def _copy_late_files(thread_id: str, chat: _Chat) -> None:
             thread = get_chat_thread(thread_id)
             new = (thread or {}).get("projectId") or None
             if thread is not None and new != old:
-                moved = _copy_files(thread_id, old, new, seen)
+                moved = _copy_files(thread_id, old, new, seen, replied)
                 moved.finish()
                 _history("note_moved", thread_id, moved._rows, moved._source, moved._since)
         except Exception:
@@ -177,8 +200,10 @@ def _copy_files(
     old: Optional[str],
     new: Optional[str],
     seen: Optional[dict] = None,
+    replied: bool = False,
 ) -> MovedFiles:
-    """With *seen*, only what changed in the old folder since: the rest may be older than the copy."""
+    """With *seen*, only what changed in the old folder since: the rest may be older than the copy.
+    With *replied*, a reply ran on there, and the changes count as the chat's own."""
     from core.inference import file_history, tools
     from storage.studio_db import ProjectWorkspaceUnavailableError, get_chat_project
 
@@ -240,7 +265,7 @@ def _copy_files(
                         root,
                         rel,
                         name,
-                        own if seen is None else None,
+                        None if replied else own,
                         left,
                         places.get(name),
                     )
@@ -438,31 +463,54 @@ def _copy_file(
                 older = there is not None and there == ours and (own is None or digest in own)
                 if not older:
                     continue
+            spare = _beside(placed)
             try:
                 copied = hashlib.sha256()
-                spare = f".tmp-{uuid.uuid4().hex[:12]}"
+                chunks = _chunks(source, copied)
+                if older:
+                    chunks = _unless_edited(path, stamp, chunks, own, copied)
                 replaced = tools._install_upload(
-                    moved._dest,
-                    placed,
-                    _unless_edited(path, stamp if older else None, _chunks(source, copied)),
-                    older,
-                    spare,
+                    moved._dest, placed, chunks, older, os.path.basename(spare)
                 )
-            except tools.SandboxUploadExists:
-                continue
+            except BaseException as exc:
+                taken = isinstance(exc, tools.SandboxUploadExists)
+                if older and os.path.lexists(os.path.join(moved._dest, *spare.split("/"))):
+                    if taken:
+                        moved._replaced[placed] = (spare, ours)
+                    else:
+                        with contextlib.suppress(OSError):
+                            moved.put_back(spare, placed)
+                if taken:
+                    continue
+                raise
             moved._made[placed] = copied.hexdigest()
             if replaced:
-                moved._replaced[placed] = ("/".join([*placed.split("/")[:-1], spare]), ours)
+                moved._replaced[placed] = (spare, ours)
             _keep_mode_and_time(source, path)
             moved._placed.add(placed)
             return placed, copied.hexdigest(), True
 
 
-def _unless_edited(path: str, stamp: Optional[str], chunks: Iterator[bytes]) -> Iterator[bytes]:
+def _beside(rel: str) -> str:
+    return "/".join([*rel.split("/")[:-1], f".tmp-{uuid.uuid4().hex[:12]}"])
+
+
+def _mark(path: str) -> Optional[tuple]:
+    """What an edit changes and a rename does not."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _unless_edited(
+    path: str, stamp: Optional[str], chunks: Iterator[bytes], own: Optional[set], copied
+) -> Iterator[bytes]:
     from core.inference import tools
     yield from chunks
-    # The last step before the file is replaced: another chat may have edited it during the copy.
-    if stamp and tools._spill_stamp(path) != stamp:
+    # The last step before the file is replaced: someone else may have edited either file during the copy.
+    if tools._spill_stamp(path) != stamp or (own is not None and copied.hexdigest() not in own):
         raise tools.SandboxUploadExists(path)
 
 

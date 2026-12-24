@@ -25173,6 +25173,23 @@ def save_sandbox_upload(
     return {"name": name, "path": os.path.join(workdir, name), "replaced": replaced}
 
 
+def _link_in(source: str, name: str, dir_fd: "int | None") -> None:
+    """Gives the file its name, never over one a tool put there: FileExistsError."""
+    at = {} if dir_fd is None else {"dir_fd": dir_fd}
+    pair = {} if dir_fd is None else {"src_dir_fd": dir_fd, "dst_dir_fd": dir_fd}
+    try:
+        os.link(source, name, **pair, **_LINK_NOFOLLOW)
+    except (FileExistsError, FileNotFoundError):
+        raise
+    except OSError:
+        # A volume without hard links: claim the name exclusively, then rename onto the claim.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        os.close(os.open(name, flags, 0o600, **at))
+        os.replace(source, name, **pair)
+    else:
+        _quiet_unlink(source, dir_fd = dir_fd)
+
+
 def _install_upload(
     workdir: str,
     name: str,
@@ -25210,33 +25227,19 @@ def _install_upload(
             existed = False
         if existed and not overwrite:
             raise SandboxUploadExists(name)
-        if not existed:
-            try:
-                # link, not rename: it fails when a tool took the name since the check.
-                os.link(tmp, dest, **pair, **_LINK_NOFOLLOW)
-                return False
-            except FileExistsError:
-                if not overwrite:
-                    raise SandboxUploadExists(name) from None
-            except OSError:
-                # A volume without hard links: claim the name exclusively, then rename onto the claim.
+        try:
+            if existed and keep_as:
+                # Out of the way first: what takes the name from here on is another file.
+                os.replace(dest, os.path.join(os.path.dirname(dest), keep_as), **pair)
+                overwrite = False
+            if not (existed and overwrite):
                 try:
-                    os.close(os.open(dest, flags, 0o600, **at))
+                    _link_in(tmp, dest, dir_fd)
+                    return existed
                 except FileExistsError:
                     if not overwrite:
                         raise SandboxUploadExists(name) from None
-        try:
-            # Without hard links the name can hold the empty file that claimed it: nothing to keep.
-            keep = keep_as if existed else None
-            if keep:
-                spare = os.path.join(os.path.dirname(dest), keep)
-                os.replace(dest, spare, **pair)
-            try:
-                os.replace(tmp, dest, **pair)
-            except OSError:
-                if keep:
-                    os.replace(spare, dest, **pair)
-                raise
+            os.replace(tmp, dest, **pair)
         except (IsADirectoryError, NotADirectoryError, PermissionError) as exc:
             # A folder holds the name (Windows reports that as access denied).
             raise SandboxUploadExists(name) from exc

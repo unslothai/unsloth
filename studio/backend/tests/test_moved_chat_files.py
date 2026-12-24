@@ -523,6 +523,67 @@ def test_an_edit_another_chat_makes_during_a_move_is_kept(app, monkeypatch, when
     assert {p.name: p.read_text() for p in folder.iterdir()} == expected
 
 
+@pytest.mark.parametrize("when", ["between the renames", "after the undo's check", "in the backup"])
+def test_an_edit_between_two_steps_of_a_move_is_kept(app, monkeypatch, when):
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "one\n")
+    app.move("c1", "p1")
+    app.move("c1", None)
+    app.edit("c1", "a.md", "two", old = "one")
+    folder = app.folder("project-p1")
+    page, new = folder / "a.md", folder / "theirs"
+    replace, file_digest = os.replace, tools._file_digest
+
+    def replaced(old, name, **at):
+        replace(old, name, **at)
+        if ".tmp-" in str(name) and when == "between the renames":
+            page.write_text("theirs\n")
+
+    def hashed(path, *args):
+        digest = file_digest(path, *args)
+        if ".tmp-" in path and when == "in the backup":
+            Path(path).write_text("theirs\n")
+        elif path == str(page) and when == "after the undo's check" and list(folder.glob(".tmp-*")):
+            new.write_text("theirs\n")
+            replace(new, page)
+        return digest
+
+    monkeypatch.setattr(os, "replace", replaced)
+    monkeypatch.setattr(tools, "_file_digest", hashed)
+    body, status, expected = {"projectId": "p1"}, 200, {"theirs\n", "two\n"}
+    if when == "after the undo's check":
+        body["expectedTitle"], status, expected = "another title", 409, {"theirs\n", "one\n"}
+    assert app.client.patch("/api/chat/threads/c1", json = body).status_code == status
+    assert {p.read_text() for p in folder.iterdir()} == expected
+    assert not list(folder.glob(".tmp-*"))
+
+
+@pytest.mark.parametrize("when", ["before the copy", "after the copy"])
+def test_what_another_chat_writes_in_the_project_replaces_nothing_of_the_leaving_chat(
+    app, monkeypatch, when
+):
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "one\n")
+    app.move("c1", "p1")
+    app.edit("c1", "a.md", "two", old = "one")
+    chunks, edited = moved_chats._chunks, []
+
+    def read(source, digest):
+        yield from chunks(source, digest)
+        # The first pass only compares the two files, the second one copies.
+        edited.append(None)
+        if len(edited) == (1 if when == "before the copy" else 2):
+            (app.folder("project-p1") / "a.md").write_text("theirs\n")
+
+    monkeypatch.setattr(moved_chats, "_chunks", read)
+    app.move("c1", None)
+    mine = "one\n" if when == "before the copy" else "two\n"
+    texts = {p.name: p.read_text() for p in app.folder("c1").glob("*.md")}
+    assert texts == {"a.md": mine, "a (2).md": "theirs\n"}
+
+
 @pytest.mark.parametrize("ends", ["during the copy", "after the move"])
 def test_a_reply_that_starts_during_the_copy_brings_its_files(app, monkeypatch, ends):
     from state import active_generations
