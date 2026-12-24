@@ -5,6 +5,7 @@ import { create } from "zustand";
 import { adoptCurrentDraft } from "../utils/composer-draft.ts";
 import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
+import { forcePending, readPending } from "../../settings/lib/client-prefs-pending.ts";
 import { isTauri } from "../../../lib/api-base.ts";
 import {
   type ComposerSendShortcut,
@@ -20,6 +21,7 @@ import {
   DEFAULT_TOOL_VISIBILITY,
   type DisplayVisibility,
   migrateVisibility,
+  THINKING_DEFAULT_VERSION,
 } from "../utils/display-visibility.ts";
 import {
   DEFAULT_GENERATION_STATS_UPDATES,
@@ -56,6 +58,8 @@ export interface ChatPreferencesState {
   setShowInlineEditResponse: (value: boolean) => void;
   thinkingVisibility: DisplayVisibility;
   setThinkingVisibility: (value: DisplayVisibility) => void;
+  /** Synced with thinkingVisibility: which default it was saved under. */
+  thinkingDefault: number;
   toolVisibility: DisplayVisibility;
   setToolVisibility: (value: DisplayVisibility) => void;
   foldToolActivityIntoThinking: boolean;
@@ -140,6 +144,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       thinkingVisibility: DEFAULT_THINKING_VISIBILITY,
       setThinkingVisibility: (thinkingVisibility) =>
         set({ thinkingVisibility }),
+      thinkingDefault: THINKING_DEFAULT_VERSION,
       toolVisibility: DEFAULT_TOOL_VISIBILITY,
       setToolVisibility: (toolVisibility) => set({ toolVisibility }),
       foldToolActivityIntoThinking: false,
@@ -172,12 +177,21 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
     }),
     {
       name: "unsloth_chat_preferences",
-      // v0 stored the old off default for everyone, so it cannot tell a choice from the default.
-      version: 1,
-      migrate: (persisted, version) =>
-        version < 1 && persisted && typeof persisted === "object"
-          ? { ...persisted, showInlineEditResponse: true }
-          : persisted,
+      // Each record stores every default, so an old default cannot be told from a choice.
+      version: 2,
+      migrate: (persisted, version) => {
+        if (!persisted || typeof persisted !== "object") return persisted;
+        const next: Record<string, unknown> = { ...persisted };
+        if (version < 1) next.showInlineEditResponse = true;
+        // v1 opened thinking while it streamed by default.
+        if (version < 2) {
+          if (next.thinkingVisibility === "auto") delete next.thinkingVisibility;
+          if (next.collapseThinkingByDefault === false) {
+            delete next.collapseThinkingByDefault;
+          }
+        }
+        return next;
+      },
       merge: (persisted, current) => {
         const saved = persisted as Partial<ChatPreferencesState> | undefined;
         // Records written before the three-state settings carry two booleans instead.
@@ -206,6 +220,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
             legacy?.collapseThinkingByDefault,
             DEFAULT_THINKING_VISIBILITY,
           ),
+          thinkingDefault: THINKING_DEFAULT_VERSION,
           toolVisibility: migrateVisibility(
             saved?.toolVisibility,
             legacy?.collapseToolActivityByDefault,
@@ -233,6 +248,22 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
     },
   ),
 );
+
+/** After an account record loads: "auto" saved while it was the default takes the new one. */
+export function upgradeSyncedThinking(remote: unknown): void {
+  const saved = remote as { thinkingVisibility?: unknown; thinkingDefault?: unknown };
+  const pending = readPending().chat;
+  if (
+    saved.thinkingVisibility !== "auto" ||
+    typeof saved.thinkingDefault === "number" ||
+    pending === true ||
+    (pending && pending.includes("thinkingVisibility"))
+  )
+    return;
+  forcePending("chat", ["thinkingVisibility", "thinkingDefault"], () =>
+    useChatPreferencesStore.setState({ thinkingVisibility: DEFAULT_THINKING_VISIBILITY }),
+  );
+}
 
 syncAcrossWindows(useChatPreferencesStore);
 // Here, not in the setter: another window's switch arrives as a rehydrate, which skips setters.

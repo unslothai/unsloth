@@ -490,6 +490,46 @@ test("an edit sends only the fields it changed, so an open device keeps another'
   assert.deepEqual(puts, [{ chat: { sendShortcut: "mod-enter" } }]);
 });
 
+const thinkingAfterSync = async (chat: Record<string, unknown>) => {
+  account = { ...empty, saved: true, chat };
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  return useChatPreferencesStore.getState().thinkingVisibility;
+};
+
+test("an account copy of the old thinking default moves to collapsed and syncs back", async () => {
+  freshBrowser();
+  assert.equal(await thinkingAfterSync({ thinkingVisibility: "auto" }), "collapsed");
+  assert.deepEqual(puts, [{ chat: { thinkingVisibility: "collapsed", thinkingDefault: 1 } }]);
+  freshBrowser();
+  assert.equal(await thinkingAfterSync({ thinkingVisibility: "expanded" }), "expanded");
+  assert.deepEqual(puts, []);
+});
+
+test("picking Expand while running after the default changed is kept on every device", async () => {
+  freshBrowser();
+  account = { ...empty, saved: true, chat: { thinkingVisibility: "collapsed", thinkingDefault: 1 } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  useChatPreferencesStore.getState().setThinkingVisibility("auto");
+  await settle();
+  stop();
+  const picked = { thinkingVisibility: "auto", thinkingDefault: 1 };
+  assert.deepEqual(puts, [{ chat: picked }]);
+  freshBrowser();
+  assert.equal(await thinkingAfterSync(picked), "auto");
+  assert.deepEqual(puts, []);
+});
+
+test("Expand while running picked but not yet sent wins over the account's old default", async () => {
+  freshBrowser();
+  useChatPreferencesStore.getState().setThinkingVisibility("auto");
+  markPending(["chat"], ["thinkingVisibility", "thinkingDefault"]);
+  assert.equal(await thinkingAfterSync({ thinkingVisibility: "auto" }), "auto");
+  assert.deepEqual(puts, [{ chat: { thinkingVisibility: "auto", thinkingDefault: 1 } }]);
+});
+
 test("a field edit not yet sent survives a reload as that field alone", async () => {
   freshBrowser();
   useChatPreferencesStore.getState().setSendShortcut("mod-enter");

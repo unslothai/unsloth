@@ -7,7 +7,9 @@ export const DISPLAY_VISIBILITIES = ["collapsed", "auto", "expanded"] as const;
 
 export type DisplayVisibility = (typeof DISPLAY_VISIBILITIES)[number];
 
-export const DEFAULT_THINKING_VISIBILITY: DisplayVisibility = "auto";
+export const DEFAULT_THINKING_VISIBILITY: DisplayVisibility = "collapsed";
+/** Synced with the setting; a record without it was saved while "auto" was the default. */
+export const THINKING_DEFAULT_VERSION = 1;
 export const DEFAULT_TOOL_VISIBILITY: DisplayVisibility = "collapsed";
 
 function isDisplayVisibility(value: unknown): value is DisplayVisibility {

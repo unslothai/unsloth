@@ -5859,6 +5859,8 @@ class ChatPrefsPayload(BaseModel):
     showGenerationDetails: Optional[bool] = None
     showInlineEditResponse: Optional[bool] = None
     thinkingVisibility: Optional[_DisplayVisibility] = None
+    # Which default thinkingVisibility was saved under; a client upgrades a record without it.
+    thinkingDefault: Optional[int] = Field(None, ge = 1, le = 1000)
     toolVisibility: Optional[_DisplayVisibility] = None
     foldToolActivityIntoThinking: Optional[bool] = None
     pastedTextMinChars: Optional[Literal[0, 2000, 4000, 8000, 16000]] = None
