@@ -58,7 +58,7 @@ def test_a_narrow_run_uses_one_shard(monkeypatch, capsys):
         assert plan.main(["pull_request", shard]) == 0
         out = capsys.readouterr().out
         assert ("skip=true" in out) == (shard != plan.SHARD), shard
-        assert ("tests=" in out and "zoo=true" in out) == (shard == plan.SHARD), shard
+        assert ("tests=" in out) == (shard == plan.SHARD), shard
 
 
 def test_a_failure_runs_every_shard(monkeypatch, capsys):
@@ -192,7 +192,7 @@ def test_every_step_follows_the_plan():
             ):
                 skipped[shard].append(name)
     assert all(
-        set(left) <= {"Backend tests that read what this pull request changes", after[-2]}
+        set(left) <= {"Backend tests that read what this pull request changes", after[-1]}
         for left in skipped.values()
     ), skipped
 
@@ -202,7 +202,14 @@ def test_the_narrow_step_runs_the_commands_of_the_full_run():
     ignored = re.findall(r"--ignore=(\S+)", parallel)
     serial = _shell_words(STEPS["Backend tests that cannot share a worker"]["run"])
     files = plan.serial_files()
-    assert files and set(files) | set(plan.NOWHERE) == set(ignored)
+    cross = yaml.safe_load(
+        plan.WORKFLOW.with_name("studio-cross-tests-ci.yml").read_text(encoding = "utf-8")
+    )["jobs"]["studio-cross-tests"]["steps"]
+    (cross,) = [
+        s["run"] for s in cross if s.get("name") == "Backend tests that read unsloth or the CLI"
+    ]
+    elsewhere = {*re.findall(r"tests/\S+\.py", cross), "tests/test_studio_api.py"}
+    assert files and plan.run_elsewhere() == elsewhere == set(ignored) - set(files)
     narrow = _shell_words(STEPS["Backend tests that read what this pull request changes"]["run"])
     parallel = re.sub(r" --ignore=\S+", "", parallel).replace("${{ matrix.selection }}", "$TESTS")
     serial = serial.replace(" ".join(files), "$SERIAL")
@@ -211,14 +218,14 @@ def test_the_narrow_step_runs_the_commands_of_the_full_run():
         out = plan.plan(plan.SHARD, found)
         tests, apart = out["tests"].split(), out["serial"].split()
         assert not set(tests) & set(ignored) and set(apart) <= set(files)
-        assert {*tests, *apart} == set(plan.readers(found)) - set(plan.NOWHERE)
+        assert {*tests, *apart} == set(plan.readers(found)) - elsewhere
 
 
-def test_an_area_starts_the_workflow_and_main_runs_every_night():
-    for event in ("pull_request", "push"):
-        assert {"studio/**", "unsloth/**", "tests/**"} <= set(DOCUMENT[True][event]["paths"])
+def test_an_area_starts_the_workflow_on_main_and_every_night():
+    # A pull request starts it only for the files the shards read (tests/studio/test_ci_path_gates.py).
+    assert {"studio/**", "unsloth/**", "tests/**"} <= set(DOCUMENT[True]["push"]["paths"])
+    assert ".github/scripts/backend_ci_plan.py" in DOCUMENT[True]["pull_request"]["paths"]
     assert DOCUMENT[True]["schedule"] and "github.event_name" in DOCUMENT["concurrency"]["group"]
-    # Not the unsloth_zoo steps: their tests import unsloth, so any unsloth/ change runs them.
     checked = [
         name for name, step in STEPS.items() if "UNSLOTH_BACKEND_READS" in step.get("env", {})
     ]

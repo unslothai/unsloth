@@ -632,8 +632,8 @@ def _race_wins(
     device: Any, dtype: Any, heads: int, head_dim: int, incumbent: Any, name: str, tokens: int
 ) -> bool:
     """Whether the kernel beats the incumbent by more than ``RACE_MARGIN`` at ``tokens`` tokens on this card. Timed
-    like the card race (interleaved, median); cached per card, dtype, geometry, incumbent, size and serving implementation; an out-of-memory
-    probe is retried once, then counts as a loss for this call only (not cached, not persisted)."""
+    like the card race, and stored only once settled (``diffusion_race_timing``); cached per card, dtype, geometry,
+    incumbent, size and serving implementation; an out-of-memory probe is retried once, then counts as a loss for this call only (not cached, not persisted)."""
     import torch
 
     from . import diffusion_int8_attention as I8
@@ -658,7 +658,12 @@ def _race_wins(
     if isinstance(stored, bool):
         _LONG_VERDICTS[key] = stored
         return stored
-    won = timed = False
+    from .diffusion_race_timing import settle
+
+    def beats(ms: dict) -> bool:
+        return ms["int8"] < I8.RACE_MARGIN * ms["incumbent"]
+
+    won = timed = settled = False
     # OOM is retried once; a second OOM is a loss for this call only: not cached or persisted.
     for _ in range(2):
         q = k = v = None
@@ -666,14 +671,12 @@ def _race_wins(
             # The timing events record on the current device's stream, so a secondary card must be current here.
             with torch.no_grad(), torch.cuda.device(device):
                 q, k, v = I8.probe_inputs(device, dtype, tokens, heads, head_dim, seed = tokens)
-                ms = I8._median_ms(
-                    {
-                        "incumbent": lambda: incumbent(q, k, v),
-                        "int8": lambda: I8.int8_attention(q, k, v),
-                    }
-                )
-            won = ms["int8"] < I8.RACE_MARGIN * ms["incumbent"]
-            timed = True
+                fns = {
+                    "incumbent": lambda: incumbent(q, k, v),
+                    "int8": lambda: I8.int8_attention(q, k, v),
+                }
+                ms = settle(lambda first: I8._race_ms(fns, burst = first), beats)
+            won, timed, settled = beats(ms), True, ms.settled
         except torch.OutOfMemoryError:
             won = False
         finally:
@@ -684,7 +687,7 @@ def _race_wins(
     if not timed:
         return won
     _LONG_VERDICTS[key] = won
-    if impl is not None:
+    if impl is not None and settled:
         try:
             I8.persisted().put(card, stored_key, won)
         except Exception:  # noqa: BLE001
