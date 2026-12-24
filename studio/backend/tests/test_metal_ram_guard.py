@@ -244,3 +244,25 @@ def test_only_measured_expert_types_are_kept_unpacked_when_ram_is_ample(
     # Larger than RAM: the copies must go whatever the type.
     cmd, _ = _mac(tmp_path, monkeypatch, Q8_K_XL)
     assert "--no-repack" in cmd, cmd
+
+
+@pytest.mark.parametrize(
+    "experts, launch, want",
+    [
+        ({39}, {"n_parallel": 4, "n_parallel_from_default": True}, True),
+        ({39}, {"n_parallel": 1}, True),
+        ({39}, {"n_parallel": 4}, False),
+        ({39}, {"extra_args": ["-np", "2"]}, False),
+        (set(), {"n_parallel": 4}, True),  # no experts: two chats write only 5 % slower
+    ],
+)
+def test_mxfp4_experts_stay_repacked_when_the_user_asked_for_several_slots(
+    tmp_path, monkeypatch, experts, launch, want
+):
+    import core.inference.llama_cpp as L
+
+    monkeypatch.setattr(L, "_gguf_weight_types", lambda _path: (frozenset(experts), frozenset()))
+    cmd, _ = _mac(tmp_path, monkeypatch, IQ3_XXS, limit_gib = 192, **launch)
+    assert ("--no-repack" in cmd) is want, cmd
+    cmd, _ = _mac(tmp_path, monkeypatch, Q8_K_XL, **launch)
+    assert "--no-repack" in cmd, cmd

@@ -15561,11 +15561,12 @@ def _repacked_weight_bytes(
     return sum(size for t, size in rows if t in types), sum(size for _type, size in rows)
 
 
-def _metal_reads_faster_unpacked(model_path: str) -> bool:
+def _metal_reads_faster_unpacked(model_path: str, chosen_slots: int = 1) -> bool:
     """Whether a Mac's CPU weights are better not repacked even if the copies fit in RAM.
 
     llama.cpp hands prompt batches to Metal only for weights in host memory, which repacked ones are not.
-    Q4_K to Q6_K experts read faster too, but two chats at once write slower, so they stay repacked."""
+    Q4_K to Q6_K experts read faster too, but two chats at once write a third slower, so they stay repacked.
+    MXFP4 experts lose 15 % there, so they do when the user asked for several slots."""
     if _moe_switch("UNSLOTH_METAL_SPILL_NO_REPACK") == "off":
         return False
     try:
@@ -15573,7 +15574,7 @@ def _metal_reads_faster_unpacked(model_path: str) -> bool:
     except Exception as e:  # noqa: BLE001 -- an unreadable header leaves the launch as it was
         logger.debug("Expert types unreadable: %s", e)
         return False
-    return not experts or experts & _REPACK_TYPES_ARM == {_GGML_TYPE_MXFP4}
+    return not experts or (chosen_slots <= 1 and experts & _REPACK_TYPES_ARM == {_GGML_TYPE_MXFP4})
 
 
 def _igpu_own_memory_mib(gpu_free_mib: int, total_ram_mib: Optional[int]) -> int:
@@ -48700,7 +48701,11 @@ class LlamaCppBackend:
                                     extra_args, os.environ, self.n_layers
                                 )
                             )
-                            and _metal_reads_faster_unpacked(model_path)
+                            and _metal_reads_faster_unpacked(
+                                model_path,
+                                _extra_args_n_parallel(extra_args, os.environ)
+                                or (1 if intent.n_parallel_from_default else intent.n_parallel),
+                            )
                         )
 
                         # The resident raise below needs an enumerated GPU, which Metal is not. The context is
