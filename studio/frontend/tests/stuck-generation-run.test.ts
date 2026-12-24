@@ -152,6 +152,7 @@ test("a failed active-run read is reported as unknown, not as an empty list", as
     "thread-1",
     () => Promise.reject(new Error("offline")),
     () => Promise.resolve([{ id: "assistant-1" }]),
+    () => {},
   );
   assert.deepEqual(failed.activeRuns, []);
   assert.equal(
@@ -162,8 +163,9 @@ test("a failed active-run read is reported as unknown, not as an empty list", as
 
   const loaded = await loadGenerationOverlaySnapshot(
     "thread-1",
-    () => Promise.resolve([{ id: "run-1" }]),
+    () => Promise.resolve([{ id: "run-1", assistantMessageId: "assistant-1" }]),
     () => Promise.resolve([{ id: "assistant-1" }]),
+    () => {},
   );
   assert.equal(loaded.activeRunsLoaded, true);
 });

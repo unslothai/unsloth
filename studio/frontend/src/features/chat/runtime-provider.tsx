@@ -2981,6 +2981,7 @@ function useStudioRuntimeAdapters(
             remoteId,
             getActiveChatGenerationRuns,
             listStoredChatMessages,
+            (id) => forgetThreadReads([id]),
           );
           msgs = snapshot.messages;
           activeGenerationRuns = snapshot.activeRuns;

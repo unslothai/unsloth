@@ -165,10 +165,14 @@ export function createRecoveryPublishSchedule(
   };
 }
 
-export async function loadGenerationOverlaySnapshot<TMessage, TRun>(
+export async function loadGenerationOverlaySnapshot<
+  TMessage extends { id: string },
+  TRun extends { assistantMessageId: string },
+>(
   threadId: string,
   listActiveRuns: (id: string) => Promise<TRun[]>,
   listMessages: (id: string) => Promise<TMessage[]>,
+  forgetSharedRead: (id: string) => void,
 ): Promise<{
   messages: TMessage[];
   activeRuns: TRun[];
@@ -181,7 +185,13 @@ export async function loadGenerationOverlaySnapshot<TMessage, TRun>(
     activeRunsLoaded = false;
     return [];
   });
-  const messages = await listMessages(threadId);
+  let messages = await listMessages(threadId);
+  // A shared message read can predate the runs read, so it can miss a new run's reply.
+  const ids = new Set(messages.map(({ id }) => id));
+  if (activeRuns.some((run) => !ids.has(run.assistantMessageId))) {
+    forgetSharedRead(threadId);
+    messages = await listMessages(threadId);
+  }
   return { messages, activeRuns, activeRunsLoaded };
 }
 
