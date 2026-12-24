@@ -50,6 +50,11 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+from .import_fixes import separate_avx2_compile_cache
+
+separate_avx2_compile_cache()
+del separate_avx2_compile_cache
+
 from .import_fixes import fix_compressed_tensors_kv_cache_in_training
 
 fix_compressed_tensors_kv_cache_in_training()
