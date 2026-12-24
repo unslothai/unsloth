@@ -25,7 +25,6 @@ PUSH_UPSTREAM = {
 
 @pytest.fixture
 def rules(monkeypatch):
-    """Rules as if saved; set them with ``rules(list)``."""
     stored = []
     monkeypatch.setattr(hooks, "get_tool_hooks", lambda: hooks.normalize_rules(stored))
     hooks.invalidate()

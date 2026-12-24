@@ -66847,7 +66847,6 @@ class LlamaCppBackend:
             held_without_card,
         )
 
-        # Model-scoped tool rules match on the loaded model's id.
         hook_model = getattr(self, "_model_identifier", None)
 
         permission_mode, bypass_permissions = normalize_tool_permissions(

@@ -374,8 +374,7 @@ _GEMINI3_PRO = re.compile(r"^gemini-(?:[3-9]|\d{2,})(?:\.\d+)?-pro")
 def _without_server_calls(
     messages: list[dict[str, Any]], call_ids: set[str]
 ) -> list[dict[str, Any]]:
-    """``messages`` without the unanswered hosted calls ``call_ids``. Anthropic rejects an assistant
-    message that ends in thinking, so thinking left at the end goes too, and an emptied message with it."""
+    """Drops the thinking left at the end too: Anthropic rejects an assistant message that ends in it."""
     kept = []
     for message in messages:
         content = message["content"]

@@ -5338,8 +5338,7 @@ def _ungated_hosted_tools(payload, model: str, names: list[str] | None) -> list[
 
 
 def _hosted_tool_kwargs(payload, model: str, names: list[str] | None) -> dict:
-    """The hosted tools one provider request may use. Read again for each request, so a rule saved while an
-    approval card was open applies to the next one."""
+    """Read for every provider request: a rule can be saved while an approval card is open."""
     kwargs = {"enabled_tools": _ungated_hosted_tools(payload, model, names)}
     # A paused hosted call in the history is declared again whatever enabled_tools says.
     withheld = HOSTED_TOOL_NAMES - set(

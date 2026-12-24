@@ -39,8 +39,7 @@ _RANK = {"allow": 0, "ask": 1, "deny": 2}
 # Redirects that write no file, dropped before an allow pattern reads a terminal command.
 _INERT_REDIRECT = re.compile(r"\s(?:[0-9]?>&[0-9]|[0-9&]?>{1,2}\s*/dev/null)(?=[\s;&|]|$)")
 _COMMAND_SEPARATOR = re.compile(r"[;&|\r\n]+")
-# Substitutions, subshells, function bodies and redirects do more than the words an allow pattern reads.
-# Quoted ones ask too. Any `$` but a plain $NAME counts: `${p@P}` runs a substitution built from escapes.
+# These run more than the words an allow pattern reads; any `$` but $NAME counts, as `${p@P}` runs a substitution.
 _COMMAND_NESTING = re.compile(r"[`<>(){}]|\$[^\w\s]")
 
 DENIED_MESSAGE = 'This tool call was blocked by the tool rule "{name}", so nothing ran.'
@@ -105,7 +104,6 @@ def cardless_run(
 
 
 def set_card_channel(available: bool) -> None:
-    """Called by the chat routes once they know whether the client renders approval cards."""
     _card_channel.set(bool(available))
 
 
@@ -143,7 +141,6 @@ def _compile_pattern(pattern: str) -> Any:
 
 
 def normalize_rules(value: Any) -> list[dict[str, Any]]:
-    """Validates a rule list from the settings page; raises ValueError with a message for the user."""
     if not isinstance(value, list):
         raise ValueError("Tool rules must be a list.")
     if len(value) > MAX_RULES:
@@ -203,7 +200,6 @@ def get_tool_hooks() -> list[dict[str, Any]]:
     try:
         return normalize_rules(value)
     except ValueError:
-        # A hand-edited store: keep the rules that still read, drop the rest.
         kept = []
         for item in value:
             try:
@@ -273,7 +269,6 @@ def _strings(value: Any) -> Iterator[str]:
         if isinstance(item, str):
             yield item
         elif isinstance(item, bool):
-            # As JSON writes it, for a pattern such as ^true$.
             yield "true" if item else "false"
         elif isinstance(item, (int, float)):
             yield str(item)
@@ -369,7 +364,6 @@ def evaluate(
     session_id: Optional[str] = None,
     thread_id: Optional[str] = None,
 ) -> Optional[HookVerdict]:
-    """The strongest matching rule's verdict, or None when no rule matches."""
     if not isinstance(name, str) or not name:
         return None
     rules = _active_rules()
@@ -465,8 +459,7 @@ def may_gate(name: str) -> bool:
 def held_without_card(
     name: str, *, model: Optional[str], session_id: Optional[str], thread_id: Optional[str]
 ) -> bool:
-    """Whether an ask or deny rule could cover ``name`` where Unsloth cannot stop the single call: the
-    automatic document search and the tools a provider runs itself. Patterns are ignored, there are no arguments."""
+    """``may_gate`` in one chat, for calls Unsloth cannot stop: automatic document search, provider-run tools."""
     rules = _active_rules()
     return rules is None or any(
         rule.action != "allow"
@@ -495,6 +488,5 @@ def asking_rule(
     session_id: Optional[str] = None,
     thread_id: Optional[str] = None,
 ) -> Optional[str]:
-    """The name of the ask rule behind an approval card; the client never answers that card from memory."""
     verdict = evaluate(name, arguments, model = model, session_id = session_id, thread_id = thread_id)
     return verdict.rule_name if verdict is not None and verdict.action == "ask" else None
