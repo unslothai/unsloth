@@ -227,7 +227,10 @@ class _Swap:
 
         self.owner = DIFFUSION
         self.kind = "image"
+        # This call's media load started; False when the switch refused before it.
         self.loaded_media = False
+        # The put back has begun, so a switch still in its setup must not start the load.
+        self.closed = False
         # Names this call's media load, so the put back never unloads another request's.
         self.load_token = f"library-model-{uuid.uuid4().hex}"
         self.chat_identity = None
@@ -417,6 +420,20 @@ def _seat_taken() -> bool:
     from routes.inference import _loaded_slot_ident
 
     return model_slots.in_slot(None, lambda: loaded_identity() or _loaded_slot_ident()) is not None
+
+
+def _media_queued_for_eviction(owner: str, mode: Optional[str]) -> bool:
+    """Queued jobs need the resident model this load replaces. The switch's drain sees only started ones."""
+    from core.inference.gpu_arbiter import VIDEO
+    from core.inference.media_switch_backends import load_takes_the_gpu
+    from routes.inference import queued_image_count
+    from routes.video import queued_video_count
+
+    same, other = queued_image_count, queued_video_count
+    if owner == VIDEO:
+        same, other = other, same
+    # Always refuses a load that needs the other backend's memory, and a CPU load takes none.
+    return bool(same() or (mode != "always" and other() and load_takes_the_gpu()))
 
 
 def _any_media_job() -> bool:
@@ -684,6 +701,7 @@ async def _swap_and_render_as(
 ):
     from fastapi import HTTPException
 
+    from core.inference.chat_media_swap import ERR_MEDIA_BUSY
     from core.inference.ensure_model import media_load_keeps_chat
     from core.inference.llama_keepwarm import loaded_identity
     from core.inference.media_model_index import satisfied_by
@@ -703,24 +721,30 @@ async def _swap_and_render_as(
         if refusal is not None:
             return refusal
 
-    async def before_load() -> None:
-        """Again under the switch's gates: another chat, or a stop, can have come while it waited."""
-        if abort.is_set():
-            raise HTTPException(status_code = 409, detail = ERR_STOPPED.removeprefix("Error: "))
+    async def load_refusal() -> Optional[str]:
+        if await asyncio.to_thread(_media_queued_for_eviction, swap.owner, mode):
+            return ERR_MEDIA_BUSY
         if mode == "always" or await asyncio.to_thread(media_load_keeps_chat, swap.owner):
-            return
+            return None
         _remember_chat(swap)
         refusal = _unload_refusal()
         if refusal is None and swap.chat_identity is None and await _non_gguf_chat():
             refusal = ERR_NON_GGUF_CHAT
+        return refusal
+
+    async def before_load() -> None:
+        """Again under the switch's gates: another chat, a queued job or a stop can have come while it waited."""
+        refusal = await load_refusal()
+        if abort.is_set() or swap.closed:
+            refusal = ERR_STOPPED
         if refusal is not None:
             raise HTTPException(status_code = 409, detail = refusal.removeprefix("Error: "))
+        swap.loaded_media = True
 
     try:
         if not resident:
             if mode == "always" and swap.chat_identity is not None and not keeps_chat:
                 return ERR_KEEP_NO_FIT.format(model = pick.model_id, kind = swap.kind)
-            swap.loaded_media = True
             try:
                 await _load_media(
                     swap.owner, name, pick, subject, deadline, abort, before_load, swap.load_token
@@ -752,6 +776,7 @@ async def _swap_and_render_as(
             return ERR_KEEP_NO_FIT.format(model = pick.model_id, kind = swap.kind)
         return "Error: " + _detail(exc)
     finally:
+        swap.closed = True
         # Shielded: a stop must never leave the chat without its model.
         swap.note = await asyncio.shield(_put_back(swap, subject))
 

@@ -111,6 +111,8 @@ def world(monkeypatch, server_loop, tmp_path):
         before_load = None,
         load_token = None,
     ):
+        if before_load is not None:
+            await before_load()
         state.calls.append(("load", name, subject))
         state.chat = None if not state.fits_beside else state.chat
         state.backend.resident = True
@@ -1503,6 +1505,76 @@ def test_an_image_load_checks_again_under_the_switch_gates(world, monkeypatch):
     )
     assert result == ERR_BUSY
     assert world.chat == CHAT and "load" not in [c[0] for c in world.calls]
+
+
+@pytest.mark.parametrize(
+    "model, busy, unload, on_gpu, refused",
+    [
+        ("org/image-model", "video", "true", True, True),
+        ("org/image-model", "image", "true", True, True),
+        ("org/video-model", "image", "true", True, True),
+        ("org/video-model", "video", "false", True, True),
+        ("org/image-model", "video", "false", True, False),
+        ("org/image-model", "video", "true", False, False),
+    ],
+)
+def test_a_media_load_never_replaces_the_model_a_queued_job_waits_for(
+    world, video, monkeypatch, model, busy, unload, on_gpu, refused
+):
+    from core.inference.chat_media_swap import ERR_MEDIA_BUSY
+    from routes import video as video_routes
+
+    queued = {"image": 0, "video": 0}
+    monkeypatch.setattr(inference, "queued_image_count", lambda: queued["image"])
+    monkeypatch.setattr(video_routes, "queued_video_count", lambda: queued["video"])
+    monkeypatch.setattr(media_switch_backends, "load_takes_the_gpu", lambda: on_gpu)
+    world.fits_beside = unload == "false"
+    load = tool._load_media
+
+    async def queued_meanwhile(*args):
+        queued[busy] = 1
+        try:
+            await load(*args)
+        finally:
+            queued[busy] = 0
+
+    monkeypatch.setattr(tool, "_load_media", queued_meanwhile)
+    result = _call(world, {"model": model, "prompt": "a fox", "unload_chat_model": unload})
+    assert (result == ERR_MEDIA_BUSY) is refused
+    assert ("load" in [c[0] for c in world.calls]) is not refused
+    assert world.chat == CHAT
+
+
+def test_a_refused_switch_does_not_wait_for_another_render(world, monkeypatch):
+    from core.inference.media_switch_errors import busy
+
+    async def refused(*args):
+        world.backend.generate_progress = lambda: {"active": True}
+        raise busy("image", True)
+
+    async def release(swap, subject):
+        raise AssertionError("waited for a render this call has nothing to do with")
+
+    monkeypatch.setattr(tool, "_load_media", refused)
+    monkeypatch.setattr(tool, "_release_media", release)
+    result = _call(world, {"model": "org/image-model", "prompt": "a fox"})
+    assert result.startswith("Error: ") and world.chat == CHAT
+
+
+def test_a_switch_that_outlives_the_call_starts_no_load(world, monkeypatch):
+    from fastapi import HTTPException
+
+    late = {}
+
+    async def gives_up(owner, name, pick, subject, deadline, abort, before_load, load_token):
+        late["before_load"] = before_load
+        raise HTTPException(status_code = 503, detail = "busy")
+
+    monkeypatch.setattr(tool, "_load_media", gives_up)
+    assert _call(world, {"model": "org/image-model", "prompt": "a fox"}) == "Error: busy"
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(late["before_load"]())
+    assert refused.value.status_code == 409
 
 
 def test_the_render_is_pinned_to_the_model_that_was_checked(world, monkeypatch):
