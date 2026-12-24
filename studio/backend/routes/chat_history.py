@@ -2915,6 +2915,8 @@ async def clear_history(
 
     def _clear_rows() -> tuple[list[str], list[str], list[str], bool, Optional[set]]:
         """One threadpool call for clear and snapshot, so no await lets new-chat images get reaped; narrows the race, does not close it."""
+        # The clear keeps the agent's conversations, so nothing below may stop or empty them either.
+        thread_ids[:] = [item for item in thread_ids if not thread_system_project(item)]
         if payload is None:
             cleared, cleared_runs, cleared_chat_runs = clear_chat_history(
                 include_chat_generation_runs = True

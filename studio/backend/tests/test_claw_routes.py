@@ -367,6 +367,17 @@ def test_the_chat_routes_leave_the_agents_project_alone(api, client):
         scheduled_tasks._existing_chat(thread)
 
 
+@pytest.mark.parametrize("named", [False, True])
+def test_clearing_all_chats_keeps_the_agents_conversation(api, client, named):
+    thread = api("POST", "start", {})["thread_id"]
+    assert _own_chat(client).status_code == 200
+    body = {"ids": ["mine", thread], "operationId": "clear-1"} if named else None
+    cleared = client.request("DELETE", "/api/chat", json = body).json()
+    assert cleared["deletedThreadIds"] == ["mine"] and studio_db.get_chat_thread("mine") is None
+    assert studio_db.get_chat_thread(thread) is not None
+    assert client.patch(f"/api/chat/threads/{thread}", json = {"title": "New"}).status_code == 200
+
+
 def test_delete_leaves_nothing_of_the_agent(api, client, monkeypatch):
     monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: ())
     started = api("POST", "start", {})
