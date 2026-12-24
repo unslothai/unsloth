@@ -1333,6 +1333,11 @@ class TrainingStartRequest(BaseModel):
             {_normalized_reward_name(r.name) for r in self.grpo_rewards}
         ) != len(self.grpo_rewards):
             raise ValueError("Each GRPO reward can only be selected once.")
+        if "learning_rate" not in self.model_fields_set:
+            from core.training.rl import DEFAULT_LEARNING_RATES
+
+            # The SFT default 2e-4 is far too high for these losses.
+            self.learning_rate = DEFAULT_LEARNING_RATES[objective]
         return self
 
     @model_validator(mode = "after")
