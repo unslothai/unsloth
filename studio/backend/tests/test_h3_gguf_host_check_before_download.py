@@ -4,7 +4,6 @@
 """MiniMax-H3 GGUF on a host short of RAM: the download plan and the load say so before anything is evicted, installed
 or fetched, and every load the loader itself could accept still goes on."""
 
-import os
 import platform as host_platform
 import types
 
@@ -23,6 +22,8 @@ from .test_video_routes import (  # noqa: F401 -- fixtures
     client,
 )
 from utils import host_memory
+
+from ._sparse_file import extend_sparse
 
 GIB = 1024**3
 REPO = "unsloth/MiniMax-H3-GGUF"
@@ -192,14 +193,11 @@ def test_the_hub_is_asked_once_and_never_for_cached_or_offline_files(host, monke
     # Offline, or a load nobody asked for: an uncached file has no size, so nothing is refused.
     assert v.h3_gguf_host_shortfall(REPO, Q3, local_files_only = True) is None
 
-    # Not real files: Windows gives a truncated one all its bytes.
-    sizes, getsize = {}, os.path.getsize
-    monkeypatch.setattr(os.path, "getsize", lambda path: sizes.get(path) or getsize(path))
-
     def cached(repo, name):
-        path = str(tmp_path / name.replace("/", "_"))
-        sizes[path] = FILES[name]
-        return path
+        path = tmp_path / name.replace("/", "_")
+        with open(path, "wb") as f:
+            extend_sparse(f, FILES[name])
+        return str(path)
 
     monkeypatch.setattr(gpu_residency, "_cached_pick", cached)
     assert v.h3_gguf_host_shortfall(REPO, Q3) and v.h3_gguf_host_shortfall(REPO, Q2) is None

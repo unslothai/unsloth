@@ -843,7 +843,10 @@ def assert_video_precision_available(
                 if _h3_unified_pool_holds_whole_set(fam, target, **request):
                     shortfall = _h3_preload_host_shortfall(target, whole_set_resident = True)
                 elif released_gb := _h3_load_released_gb(fam, target, **request):
-                    shortfall = _h3_preload_host_shortfall(target, released_gb = released_gb)
+                    from .gpu_residency import outgoing_server_host_bytes
+                    shortfall = _h3_preload_host_shortfall(
+                        target, released_gb = released_gb, outgoing_bytes = outgoing_server_host_bytes()
+                    )
         if shortfall is not None:
             logger.error("video.h3_host_ram: refusing load: %s", shortfall)
             raise RuntimeError(shortfall)
@@ -6729,7 +6732,11 @@ def _auto_offline_keeps_cached_seed(
         return False
 
 
-def _auto_dense_load_exceeds_host_ram(fam: Any, scheme: Optional[str]) -> bool:
+def _auto_dense_load_exceeds_host_ram(
+    fam: Any,
+    scheme: Optional[str],
+    reclaimable_host_mib: int = 0,
+) -> bool:
     """An AUTO load whose dense bf16 pipeline would not fit host RAM keeps the hosted int8 ``scheme`` checkpoint.
 
     Only families whose hosted int8 file replaces the dense shards (``native_offload_from_hosted_int8``: Wan2.2-T2V-A14B
@@ -6748,6 +6755,8 @@ def _auto_dense_load_exceeds_host_ram(fam: Any, scheme: Optional[str]) -> bool:
             return False
         dense_mib = int(sum(float(x) for x in sizes) * 1000.0**3 / 2**20)
         total, available = small_host.host_ram_mib()
+        if available is not None:
+            available += reclaimable_host_mib
         engaged, why = decide(
             dense_mib, available_mib = available, reserve_mib = small_host.host_reserve_mib(total)
         )
@@ -6912,7 +6921,13 @@ def video_fp8_stream_enabled() -> bool:
     return raw not in ("0", "false", "no", "off")
 
 
-def _video_torchao_seed_placement(fam: Any, scheme: Optional[str], target: Any, plan: Any) -> Any:
+def _video_torchao_seed_placement(
+    fam: Any,
+    scheme: Optional[str],
+    target: Any,
+    plan: Any,
+    reclaimable_host_mib: int = 0,
+) -> Any:
     """The streaming placement a hosted torchao ``scheme`` denoiser takes under an offloaded ``plan``, else None.
 
     The rule the image path's seeded and single-file fp8 loads follow (``torchao_offload_plan``): group or
@@ -6942,13 +6957,14 @@ def _video_torchao_seed_placement(fam: Any, scheme: Optional[str], target: Any, 
             != scheme
         ):
             return None
-        placed = torchao_offload_plan(plan, scheme)
+        placed = torchao_offload_plan(plan, scheme, reclaimable_host_mib = reclaimable_host_mib)
         if placed is not None and getattr(placed, "offload_policy", None) == OFFLOAD_MODEL:
             # Whole-module hooks move a Float8Tensor by storage swap, which it does not survive: stream instead.
             from .diffusion_memory import _torchao_stream_pinnable, torchao_scheme_streams
             placed = (
                 torchao_streaming_plan(placed)
-                if torchao_scheme_streams(scheme) and _torchao_stream_pinnable(placed)
+                if torchao_scheme_streams(scheme)
+                and _torchao_stream_pinnable(placed, reclaimable_host_mib)
                 else None
             )
     except Exception:  # noqa: BLE001 -- an unanswerable probe keeps today's decline
@@ -7195,6 +7211,7 @@ def _video_fp16_card_hosted_pick(
     transformer_quant: Optional[str],
     target: Any,
     speed_mode: Optional[str] = None,
+    reclaimable_host_mib: int = 0,
 ) -> Optional[str]:
     """``int8`` when this load on an fp16-only card reads the hosted int8 pair (``_video_fp16_card_hosted_int8``): an
     explicit int8 pick, or unset / AUTO when the dense load would not fit host RAM (Speed "off" keeps it dense). Else
@@ -7207,7 +7224,9 @@ def _video_fp16_card_hosted_pick(
         )
         if requested == TQ_INT8:
             return TQ_INT8
-        if requested == TQ_AUTO and _auto_dense_load_exceeds_host_ram(fam, TQ_INT8):
+        if requested == TQ_AUTO and _auto_dense_load_exceeds_host_ram(
+            fam, TQ_INT8, reclaimable_host_mib
+        ):
             return TQ_INT8
         return None
     except Exception:  # noqa: BLE001
@@ -11389,6 +11408,18 @@ class VideoBackend:
         )
         return held + (_evictable_before_video_load_mib(target) if before_eviction else 0)
 
+    def _outgoing_host_mib(self, before_eviction: bool) -> int:
+        """``_outgoing_device_mib`` for host RAM."""
+        from .diffusion_memory import pipeline_host_mib
+        from .gpu_residency import outgoing_host_mib, server_host_mib
+
+        pipe = getattr(self._state, "pipe", None)
+        return (
+            pipeline_host_mib(pipe)
+            + server_host_mib(("video",))
+            + (outgoing_host_mib(pipe, owner = "video") if before_eviction else 0)
+        )
+
     def _ltx25_te_bf16_auto(
         self,
         fam: Any,
@@ -11569,7 +11600,10 @@ class VideoBackend:
                     # The loader promotes fp16 to float32 here, so read the dtype the load will.
                     return None
                 # fp16-only card (T4): int8 reads the hosted pair as float16 native Linears, not the dense experts.
-                hosted = _video_fp16_card_hosted_pick(fam, transformer_quant, target, speed_mode)
+                reclaimable_host = self._outgoing_host_mib(before_eviction)
+                hosted = _video_fp16_card_hosted_pick(
+                    fam, transformer_quant, target, speed_mode, reclaimable_host
+                )
                 if native_hosted is not None and hosted is not None:
                     native_hosted.append(hosted)
                     logger.info(
@@ -11655,7 +11689,7 @@ class VideoBackend:
                     and not _auto_offline_keeps_cached_seed(
                         fam, scheme, base, hf_token = hf_token, local_files_only = local_files_only
                     )
-                    and not _auto_dense_load_exceeds_host_ram(fam, scheme)
+                    and not _auto_dense_load_exceeds_host_ram(fam, scheme, reclaimable_host)
                 ) and _video_seed_stays_resident(
                     fam,
                     target = target,
@@ -11685,7 +11719,9 @@ class VideoBackend:
                     plan_out = seed_plans,
                 ):
                     seed_plan = seed_plans[0] if seed_plans else None
-                    streamed = _video_torchao_seed_placement(fam, scheme, target, seed_plan)
+                    streamed = _video_torchao_seed_placement(
+                        fam, scheme, target, seed_plan, reclaimable_host
+                    )
                     if streamed is not None:
                         logger.info(
                             "video.denoiser_prequant: an artifact-sized plan for %s offloads on this "

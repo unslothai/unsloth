@@ -215,8 +215,9 @@ def h3_process_held_host_bytes() -> int:
 H3_HOST_GUARD_CREDIT_MAPPED_ENV = "UNSLOTH_H3_HOST_GUARD_CREDIT_MAPPED"
 
 
-def h3_host_capacity_bytes() -> int:
-    """Clean mapped pages count as reclaimable, else MGLRU list moves flip the reading."""
+def h3_host_capacity_bytes(outgoing_bytes: int = 0) -> int:
+    """Clean mapped pages count as reclaimable, else MGLRU list moves flip the reading. ``outgoing_bytes``: see
+    ``gpu_residency.outgoing_server_host_bytes``."""
     import psutil
     from utils import host_memory
 
@@ -226,7 +227,7 @@ def h3_host_capacity_bytes() -> int:
     headroom_mib = host_memory.cgroup_headroom_mib(budgets)
     if headroom_mib is not None:
         available = min(available, int(headroom_mib) << 20)
-    capacity = available + h3_process_held_host_bytes()
+    capacity = available + outgoing_bytes + h3_process_held_host_bytes()
     limit_mib = host_memory.cgroup_limit_mib(budgets)
     if limit_mib is not None:
         capacity = min(capacity, int(limit_mib) << 20)
@@ -461,6 +462,7 @@ def h3_diffusers_preload_host_shortfall(
     *,
     whole_set_resident: bool = False,
     released_gb: float = 0.0,
+    outgoing_bytes: int = 0,
 ) -> Optional[str]:
     """Refusal for an H3 Diffusers load whose every render ``h3_host_ram_shortfall`` would refuse, else None.
 
@@ -469,7 +471,8 @@ def h3_diffusers_preload_host_shortfall(
     both the generate-time capacity reading and the host's whole RAM fall short: evicting another model before the load
     can raise the capacity reading, never past the whole RAM. ``whole_set_resident``: the caller expects every component
     on the GPU, so only that placement's floor applies. ``released_gb`` lowers the floor, but then only free RAM counts:
-    a host this small is killed when other programs hold the rest."""
+    a host this small is killed when other programs hold the rest. ``outgoing_bytes``: what the load unloads first gives
+    back (``gpu_residency.outgoing_server_host_bytes``)."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",
@@ -490,10 +493,20 @@ def h3_diffusers_preload_host_shortfall(
     if released_gb > 0 and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, floor_gb - released_gb):
         if capacity_gb + 0.5 >= floor_gb - released_gb:
             return None
+        state, advice = "is free", "Close other programs or unload other models and load it again."
+        if outgoing_bytes:
+            from .gpu_arbiter import VIDEO, residents
+
+            # No tolerance until the other models are gone: the check after the unload must not refuse what passed here.
+            slack_gb = 0.0 if {*residents()} - {VIDEO} else 0.5
+            capacity_gb = min(total_gb, h3_host_capacity_bytes(outgoing_bytes) / 1_000_000_000)
+            if capacity_gb + slack_gb >= floor_gb - released_gb:
+                return None
+            state = "would be free once Studio unloads the model it has loaded"
+            advice = "Close other programs and load it again."
         return (
             f"MiniMax-H3 needs about {floor_gb - released_gb:.0f} GB of free system RAM on this GPU; "
-            f"{capacity_gb:.1f} GB of {total_gb:.1f} GB is free, so it was not downloaded or loaded. Close other "
-            "programs or unload other models and load it again."
+            f"{capacity_gb:.1f} GB of {total_gb:.1f} GB {state}, so it was not downloaded or loaded. {advice}"
         )
     why = (
         "its text encoder and denoiser weights stay in host RAM between steps"
