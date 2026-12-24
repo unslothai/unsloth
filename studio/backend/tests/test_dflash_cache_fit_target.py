@@ -151,3 +151,41 @@ def test_launch_plans(tmp_path):
             assert env1 == env0, (cid, key)
     assert "spec=mtp" in on[Q4_16_MTP][1] and "np=2" in on[Q4_16_MTP][1]
     assert on[Q4_16_MTP][2] == off[Q4_16_MTP][2], (on[Q4_16_MTP][1], off[Q4_16_MTP][1])
+
+
+@pytest.mark.parametrize(
+    "platform, total, free, want",
+    [
+        ("win32", 16303, 15200, 0),
+        ("win32", 16303, 14400, 88),
+        ("win32", 16303, 14000, 488),
+        ("win32", 24564, 14000, 0),  # measured on 16 GB cards only
+        ("win32", 0, 14000, 0),
+        ("linux", 16303, 14000, 0),  # llama.cpp reads the real free memory
+    ],
+)
+def test_windows_does_not_plan_memory_that_other_programs_hold(
+    backend, monkeypatch, platform, total, free, want
+):
+    monkeypatch.setattr(L.sys, "platform", platform)
+    extra = L._win_dflash_fit_extra_mib(total, free)
+    assert extra == want
+    backend._win_dflash_fit_extra = extra
+    assert _target(backend._device_fit_target_argv(_cmd("2048"), {}, (0,))) == str(2048 + want)
+    mtp = _cmd("2048", draft = ["--spec-type", "draft-mtp"])
+    assert backend._device_fit_target_argv(mtp, {}, (0,)) == mtp
+    assert backend._device_fit_target_argv(_cmd("2048"), {}, (0,), ["--fit-target", "2048"]) == (
+        _cmd("2048")
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_16gb_windows_card_keeps_the_prompt_step_with_less_free_memory(tmp_path):
+    """The DFlash draft runs at its own ubatch, so its price no longer refuses --ubatch-size 1024."""
+    cells = [f"cuda-win|qwen4_35b_a3b_iq3xxs|v16|g4|r64|free{f}" for f in (14900, 15400)]
+    profiles = {f"free{f}": {"free_mib": f} for f in (14900, 15400)}
+    (plans,) = H.plan_variants(tmp_path, [(cells, {})], profiles)
+    names = ("-c", "--parallel", "--ubatch-size", "--spec-type", "--moe-cache-mib")
+    for cell in cells:
+        flags = [H.flag(plans[cell][2], name) for name in names]
+        assert flags == ["65536", "2", "1024", "draft-dflash", "auto"], cell

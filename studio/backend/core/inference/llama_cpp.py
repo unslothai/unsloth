@@ -3289,8 +3289,26 @@ def _dflash_cache_fit_target_mib() -> int:
         return int(_LLAMA_FIT_TARGET_DEFAULT_MIB)
 
 
-def _dflash_cache_fit_target_argv(cmd: Sequence[str], env: Mapping[str, str]) -> list[str]:
-    """``cmd`` with ``--fit-target`` raised to the floor for a DFlash draft beside the expert cache."""
+# On Windows llama.cpp does not see the card memory other programs hold: a 16 GB card always reads about 15,000 MiB free.
+# The plan above peaks about 750 MiB below that (Qwen4-35B-A3B UD-Q2_K_XL, RTX 5090 held to 14,400 MiB).
+_WIN_CARD_SYSTEM_MIB = 1303
+_WIN_DFLASH_PLAN_SLACK_MIB = 512
+
+
+def _win_dflash_fit_extra_mib(total_mib: int, free_mib: int) -> int:
+    """What ``--fit-target`` adds for a DFlash draft so that memory other programs hold is not planned."""
+    if sys.platform != "win32" or not 0 < total_mib < _BLOCK_DRAFT_PRICE_MIN_MIB or free_mib <= 0:
+        return 0
+    seen = total_mib - _WIN_CARD_SYSTEM_MIB
+    return max(0, seen - _WIN_DFLASH_PLAN_SLACK_MIB - int(free_mib))
+
+
+def _dflash_cache_fit_target_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    extra_mib: int = 0,
+) -> list[str]:
+    """``cmd`` with ``--fit-target`` raised to the floor, plus ``extra_mib``, for a DFlash draft beside the expert cache."""
     out = [str(a) for a in cmd]
     flags = frozenset({"--fit-target", "-fitt"})
     floor = _dflash_cache_fit_target_mib()
@@ -3299,14 +3317,18 @@ def _dflash_cache_fit_target_argv(cmd: Sequence[str], env: Mapping[str, str]) ->
     except ValueError:
         return list(cmd)
     if (
-        not 0 < have < floor
+        have <= 0
+        or floor <= 0
+        or max(have, floor) + extra_mib == have
         or not any(t.startswith("draft-dflash") for t in _accumulated_spec_types(out, env))
         or not _extra_args_mtp_draft_path(out, env = env)
         or not _moe_cache_on(out, env)
         or not fit_is_effectively_on(out, env)
     ):
         return list(cmd)
-    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(floor)
+    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(
+        max(have, floor) + extra_mib
+    )
     return out
 
 
@@ -11626,6 +11648,9 @@ def _layer_input_batch(args, env, ctx, *batch_defaults) -> int:
 _DFLASH_DRAFT_UBATCH_ENV = "UNSLOTH_DFLASH_DRAFT_UBATCH"
 # Smallest selected card that prices a block drafter at its own ubatch; below, the target's.
 _BLOCK_DRAFT_PRICE_MIN_MIB = 22 * 1024
+# Below it, longest context whose raise to -ub 1024 is judged with the draft at its own ubatch (Qwen4 UD-Q2_K_XL, 16 GB:
+# 8K prompts at 6,876 instead of 5,202 tokens/s).
+_DFLASH_STEP_MAX_CTX = 65536
 
 
 # Gemma 4 26B spilled on a 10-12 GB card at long context: two 896-token target passes and a
@@ -44393,6 +44418,16 @@ class LlamaCppBackend:
                         _studio_draft_for_budget if _mtp_effective in ("dspark", "dflash") else None
                     )
 
+                    # Set while the raise to -ub 1024 is judged again with the block draft at the ubatch it keeps.
+                    _draft_at_default_ub = {"on": False}
+                    self._win_dflash_fit_extra = (
+                        _win_dflash_fit_extra_mib(
+                            total_by_idx.get(int(_detected_gpus[0][0]), 0), _detected_gpus[0][1]
+                        )
+                        if len(_detected_gpus or ()) == 1
+                        else 0
+                    )
+
                     def _block_draft_priced() -> bool:
                         # Read at call time (cards get picked later). On a 16 GB card the freed draft
                         # memory let the raise reach -ub 2048, which OOMed on decode at the 512 MiB fit
@@ -44608,6 +44643,14 @@ class LlamaCppBackend:
                                     extra_args,
                                     os.environ,
                                 )
+                                if (
+                                    _draft_at_default_ub["on"]
+                                    and not _block_ub
+                                    and _block_draft_n_ubatch(
+                                        _bp, _np, server_caps, extra_args, os.environ
+                                    )
+                                ):
+                                    _block_ub = _DEFAULT_LLAMA_N_UBATCH
                                 if _block_ub and _n_ubatch:
                                     _block_ub = min(_block_ub, _n_ubatch)
                                 _n_ubatch = (
@@ -50288,6 +50331,20 @@ class LlamaCppBackend:
                                     per_device_tensor = True,
                                 ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
                                 _partial_after = _moe_resident_share_now()
+                                if (
+                                    cached
+                                    and _cache_room_rule
+                                    and _ub == min(_MOE_SPILL_PARTIAL_N_UBATCHES)
+                                    and _block_draft_path
+                                    and effective_ctx <= _DFLASH_STEP_MAX_CTX
+                                    and not _room_keeps(_partial_after, _ub)
+                                ):
+                                    # The draft runs at its own ubatch, so this raise does not enlarge it.
+                                    _draft_at_default_ub["on"] = True
+                                    try:
+                                        _partial_after = _moe_resident_share_now()
+                                    finally:
+                                        _draft_at_default_ub["on"] = False
                                 if cached and _partial_after is not None:
                                     _raise_borrows = _borrowed_share()
                                     _partial_after += _raise_borrows
@@ -65721,7 +65778,9 @@ class LlamaCppBackend:
             )
             n_cards = len(child_ids) if child_ids else getattr(self, "_detected_gpu_count", None)
             if not user_fit and n_cards == 1 and self._mtp_draft_gpu_backend(binary) == "cuda":
-                raised = _dflash_cache_fit_target_argv(cmd, env)
+                raised = _dflash_cache_fit_target_argv(
+                    cmd, env, getattr(self, "_win_dflash_fit_extra", 0)
+                )
                 if raised != list(cmd):
                     logger.info(
                         "--fit-target %s: DFlash beside the expert cache needs more free memory than the planned "
