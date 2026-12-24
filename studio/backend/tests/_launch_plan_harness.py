@@ -765,7 +765,8 @@ def cells(full = None):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 32, profile)
     add("cuda-win", "gemma4_26b_a4b_q4kxl", 10, 4, 32, "pin_oi_lib")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
-    add("rocm-linux", "qwen38_27b_q4kxl", 24, 4, 64, "pin_oi_lib")
+    for vram in (24, 32):
+        add("rocm-linux", "qwen38_27b_q4kxl", vram, 4, 64, "pin_oi_lib")
     for group in ("rocm-linux", "cuda-linux"):
         for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
@@ -1956,6 +1957,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     phys = PROFILES[cell["profile"]].get("phys", 8)
     ram = int(PROFILES[cell["profile"]].get("ram_mib", cell["ram_gb"] * 1024)) * MIB
     avail = int(PROFILES[cell["profile"]].get("avail_mib", cell_avail_gb(cell) * 1024)) * MIB
+    # RAM the prompt cache of another loaded model still grows into.
+    other_cache = PROFILES[cell["profile"]].get("other_cache_mib")
+    if other_cache:
+        L.LlamaCppBackend._other_sized_cache_mib = lambda self: other_cache
 
     if torch is not None:
         if vendor == "cuda":
@@ -2242,7 +2247,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         ) or _lazyrd_reads(d, g, name, *a, **k)
     if prof.get("pin_oi_lib"):
         _oi_reads = L._lib_reads_env
-        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS)
+        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS) | {L._LM_GROW_FLOOR_ENV}
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _oi_names or _oi_reads(
             d, g, name, *a, **k
         )
