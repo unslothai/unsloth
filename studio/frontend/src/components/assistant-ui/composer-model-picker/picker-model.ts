@@ -755,23 +755,13 @@ export function rowOwnBytes(
   return quantBytes ?? repoBytes ?? null;
 }
 
-/** Finished quants on disk. A companion (mmproj) is shared by all of them, so it counts once. */
+/** Finished quants on disk, without mmproj files: the local listing leaves those out. */
 export function quantsOnDiskBytes(
-  quants: readonly { size_bytes: number; download_size_bytes?: number }[],
+  quants: readonly { size_bytes: number }[],
 ): number | null {
-  if (quants.length === 0) {
-    return null;
-  }
-  let weights = 0;
-  let companion = 0;
-  for (const quant of quants) {
-    weights += quant.size_bytes;
-    companion = Math.max(
-      companion,
-      (quant.download_size_bytes ?? 0) - quant.size_bytes,
-    );
-  }
-  return weights + companion;
+  return quants.length > 0
+    ? quants.reduce((sum, quant) => sum + quant.size_bytes, 0)
+    : null;
 }
 
 export function rowSizeMeta(row: RowSizeInput): {

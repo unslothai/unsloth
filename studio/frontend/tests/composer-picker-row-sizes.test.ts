@@ -122,14 +122,11 @@ test("a favorite quant row sizes that quant, and only that quant", () => {
   assert.equal(rowOwnBytes(undefined, null, null, undefined), null);
 });
 
-test("several finished quants add up, with a shared companion counted once", () => {
-  const quant = (weights: number, companion = 0) => ({
-    size_bytes: weights * GB,
-    download_size_bytes: (weights + companion) * GB,
-  });
-  assert.equal(quantsOnDiskBytes([quant(2), quant(4)]), 6 * GB);
-  assert.equal(quantsOnDiskBytes([quant(2, 1), quant(4, 1)]), 7 * GB);
-  assert.equal(quantsOnDiskBytes([{ size_bytes: 2 * GB, download_size_bytes: 0 }]), 2 * GB);
+test("several finished quants add up", () => {
+  assert.equal(
+    quantsOnDiskBytes([{ size_bytes: 2 * GB }, { size_bytes: 4 * GB }]),
+    6 * GB,
+  );
   assert.equal(quantsOnDiskBytes([]), null);
 });
 
