@@ -246,10 +246,13 @@ RULES = (
     ),
     Rule(
         "pp x trainer",
-        "pipeline parallel for DPO / GRPO / other RL trainers",
-        lambda q: q.pp > 1 and (_rl(q) or q.trainer == "other"),
-        "pipeline parallel v1 runs the Trainer / SFTTrainer causal LM loss only",
-        "drop pp (tp, cp or FSDP2 run the RL trainers' whole model per rank)",
+        "pipeline parallel for DPO / GRPO / other RL trainers with tensor parallel stages, FSDP2 replicas or "
+        "several stages per rank",
+        lambda q: q.pp > 1
+        and (_rl(q) or q.trainer == "other")
+        and (q.tp > 1 or (q.dp > 1 and q.fsdp2) or q.pp_schedule == "interleaved1f1b"),
+        "the last stage runs the trainer's own step and the other stages serve it, one rank per stage",
+        "pp alone or with DDP replicas (UNSLOTH_FSDP2=0), pp_schedule=1f1b or gpipe",
     ),
     Rule(
         "pp x mode",
@@ -1188,6 +1191,10 @@ _MOE_PP2_COMPILED = (
 )
 _MOE_PP2_CASES = {"lora": "lora_attention", "lora+experts": "lora_experts", "qlora": "qlora"}
 _MOE_PP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
+_PP_DRIVER_MOE = (
+    "tests/test_pp_driver_gloo.py::"
+    "test_pp2_moe_router_loss_of_preference_trainers_matches_one_process"
+)
 # Kimi-Linear (remote code): KDA + MLA layers and the hub MoE block / gate under Unsloth's shim, right padded rows,
 # fp64 against one process, the idle-expert hook and one AdamW step. HF checkpointing only (no Unsloth checkpoint run).
 _KIMI_MOE = "tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process"
@@ -1592,6 +1599,17 @@ def _moe_cells():
                                 min_torch = BLOCK_COMPILE_TORCH,
                             )
                         )
+                        if precision != "qlora":
+                            cells.append(
+                                Cell(
+                                    name + ", two stages, preference and RL trainers",
+                                    {**two, "trainer": ("dpo", "grpo", "other_rl")},
+                                    f"{_PP_DRIVER_MOE}[dpo-{family}]",
+                                    f"{_PP_DRIVER_MOE}[dpo-{family}] (micro-batches over both stages)",
+                                    "eager: no compiled region",
+                                    note = "KTO and GRPO: Qwen3-MoE only (tests/test_pp_driver_gloo.py)",
+                                )
+                            )
                     if (
                         mode == "cp"
                         and precision != "full"

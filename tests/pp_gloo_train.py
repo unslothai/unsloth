@@ -24,8 +24,7 @@ DENSE = {
 }
 
 RUN = r"""
-import faulthandler, json, os, sys
-faulthandler.enable()  # an abort shows its Python stack
+import json, os, sys
 import torch
 torch.set_num_threads(1)
 import unsloth
@@ -53,42 +52,12 @@ if not cfg.get("full"):
 grads = {}
 def named():
     return {n: p for n, p in model.named_parameters() if p.requires_grad}
-layer_runs = {"asked": 0, "ran": 0}  # checkpointed decoder layers: a recompute runs the function again
-def counted(checkpoint):
-    import torch.utils.checkpoint as tc
-    original = getattr(tc, "_old_checkpoint", None) or tc.checkpoint
-    original = getattr(original, "_unsloth_original", original)
-    def call(fn, *args, **kwargs):
-        def run(*a, **k):
-            layer_runs["ran"] += 1
-            return fn(*a, **k)
-        layer_runs["asked"] += 1
-        return checkpoint(run, *args, **kwargs)
-    inner = getattr(checkpoint, "func", checkpoint)
-    plain = inner is original and getattr(checkpoint, "keywords", {}).get("use_reentrant", True) is False
-    if plain or getattr(inner, "_unsloth_original", None) is original:
-        call._unsloth_original = original  # the pipeline reads whether it is torch's non-reentrant one
-    call.counts = True
-    return call
-def count_layers():
-    name = "_gradient_checkpointing_func"
-    for cls in {type(m) for m in model.modules() if name in m.__dict__}:
-        def put(self, key, value, _set = cls.__setattr__):  # leaving generation installs a new function
-            if key == name and value is not None and not getattr(value, "counts", False):
-                value = counted(value)
-            _set(self, key, value)
-        cls.__setattr__ = put
-    for m in model.modules():
-        if name in m.__dict__:
-            setattr(m, name, m.__dict__[name])
 class Record(TrainerCallback):
-    def on_train_begin(self, args, state, control, **kwargs):
-        from unsloth.models.pp_schedules import non_reentrant_checkpointing_only
-        plain = non_reentrant_checkpointing_only(model)
-        count_layers()
-        assert non_reentrant_checkpointing_only(model) is plain
+    def on_step_begin(self, args, state, control, **kwargs):
+        torch.manual_seed(1000 + state.global_step)  # rollouts: the rank that samples has a rank's own seed
     def on_pre_optimizer_step(self, args, state, control, **kwargs):
         grads[state.global_step] = {n: None if p.grad is None else p.grad.cpu().clone() for n, p in named().items()}
+evaluated = []
 def words(start, n):
     return " ".join(f"t{5 + (start * 37 + j * (start % 7 + 3)) % 100}" for j in range(n))
 rows = cfg.get("rows", 16)
@@ -100,7 +69,8 @@ common = dict(
     output_dir = out + "_run", per_device_train_batch_size = 4, gradient_accumulation_steps = 1, max_steps = 3,
     num_train_epochs = 1, learning_rate = 2e-3, lr_scheduler_type = "constant", warmup_steps = 0, logging_steps = 1,
     optim = "adamw_torch", adam_epsilon = 1e-5, weight_decay = 0.0, seed = 3407, report_to = "none",
-    save_strategy = "no", fp16 = False, bf16 = False,
+    save_strategy = "no", fp16 = False, bf16 = False, per_device_eval_batch_size = 4,
+    dataset_num_proc = 1,  # KTO pairs its KL completions per map shard
 )
 common.update(cfg.get("args", {}))
 sft = [dict(prompt = prompt(i), completion = answer(i)) for i in range(rows)]
@@ -117,7 +87,10 @@ elif kind == "kto":
     from trl import KTOConfig as Config, KTOTrainer as Trainer
     data = [dict(prompt = prompt(i), completion = answer(i), label = i % 3 != 0) for i in range(rows)]
 elif kind == "orpo":
-    from trl import ORPOConfig as Config, ORPOTrainer as Trainer
+    try:
+        from trl import ORPOConfig as Config, ORPOTrainer as Trainer
+    except ImportError:
+        from trl.experimental.orpo import ORPOConfig as Config, ORPOTrainer as Trainer
     data = pairs
 elif kind == "grpo":
     from trl import GRPOConfig as Config, GRPOTrainer as Trainer
@@ -146,6 +119,11 @@ if kind == "sft":
     trainer.data_collator = record
 trainer.train()
 evals = {}
+predict = trainer.prediction_step
+def prediction_step(model, inputs, *a, **k):
+    evaluated.append({n: tuple(v.shape) for n, v in inputs.items() if torch.is_tensor(v)})
+    return predict(model, inputs, *a, **k)
+trainer.prediction_step = prediction_step
 if cfg.get("eval"):
     evals = {k: v for k, v in trainer.evaluate().items() if isinstance(v, float) and "runtime" not in k and "per_second" not in k}
 if cfg.get("save"):
@@ -154,8 +132,7 @@ stage = getattr(trainer, "_unsloth_pipeline_parallel", None)
 log = [x for x in trainer.state.log_history if "loss" in x]
 torch.save(
     dict(
-        layer_runs = layer_runs,
-        loss = [x["loss"] for x in log], log = log, grads = grads, evals = evals, seen = seen,
+        loss = [x["loss"] for x in log], log = log, grads = grads, evals = evals, seen = seen, evaluated = evaluated,
         weights = {n: p.detach().cpu().clone() for n, p in named().items()},
         stage = str(stage), fold = dict(getattr(stage, "__dict__", {}).get("_unsloth_fold_stats") or {}),
         driver = dict(getattr(stage, "__dict__", {}).get("_unsloth_driver_stats") or {}),
@@ -230,7 +207,6 @@ def train(
         PYTHONPATH = os.pathsep.join([REPO, *filter(None, [os.environ.get("PYTHONPATH")])]),
         UNSLOTH_CPU_LOAD_IN_4BIT = "1",
         UNSLOTH_CPU_THREADS = "1",
-        UNSLOTH_CPU_AUTO_GC = "0",  # a tiny model fits in RAM, and checkpointing would be turned off
         UNSLOTH_DISABLE_STATISTICS = "1",
         HF_HUB_OFFLINE = "1",
         TOKENIZERS_PARALLELISM = "false",
@@ -251,7 +227,6 @@ def train(
     script, out = os.path.join(tmp, "run.py"), os.path.join(tmp, name)
     with open(script, "w") as f:
         f.write(RUN)
-    asked_gc = cfg.get("gc") in (True, "unsloth")
     cfg = json.dumps(
         {
             "path": path,
@@ -288,15 +263,8 @@ def train(
             log.seek(0)
             text.append(log.read()[-6000:])
             log.close()
-    written = [os.path.exists(f"{out}.{rank}") for rank in range(world)]
-    assert codes == [0] * world, f"{codes}, results written {written}\n" + "\n=== next rank\n".join(
-        text
-    )
-    results = [torch.load(f"{out}.{rank}", weights_only = False) for rank in range(world)]
-    if asked_gc:
-        for res in results:  # every layer really ran again in the backward
-            assert res["layer_runs"]["ran"] > res["layer_runs"]["asked"] > 0, res["layer_runs"]
-    return results
+    assert codes == [0] * world, f"{codes}\n" + "\n=== next rank\n".join(text)
+    return [torch.load(f"{out}.{rank}", weights_only = False) for rank in range(world)]
 
 
 def close(

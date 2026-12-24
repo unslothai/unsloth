@@ -2063,6 +2063,7 @@ class _PPEmbeddingStub(nn.Module):
         self.__dict__["_pp_out_dtype"] = _embedding_output_dtype(source)
 
     def forward(self, input_ids, *args, **kwargs):
+        self.__dict__["_last_ids"] = input_ids  # pp_driver: a wrapper that embeds the tokens itself
         return torch.zeros(
             (*input_ids.shape, self._pp_width), dtype = self._pp_out_dtype, device = input_ids.device
         )
@@ -2145,6 +2146,9 @@ class _StageContext:
         self.ple_input = None
         self.ple_output = None
         self.wire_dtypes = None
+        # pp_driver.generate: this stage's KV cache of the running micro-batch (_StagePast) and its new tokens.
+        self.past = None
+        self.past_seq = 0
 
     def layout(self, boundary):
         """The carried tensors' layout at the stage boundary before layer `boundary`."""
@@ -2178,6 +2182,10 @@ class _StageContext:
                 raise _StageOutput(hidden)
         if self.carry is not None:
             return hidden
+        if self.past is not None:
+            if self.past.fast:
+                return hidden, self.past.stand_in(self.past_seq)
+            self.past.advance(index, self.past_seq, hidden.device)
         return (hidden,) if self.tuple_format else hidden
 
 
@@ -2457,6 +2465,85 @@ class _PPStageModule(nn.Module):
             out = out.clone(memory_format = torch.contiguous_format)
         return out
 
+    def _hand_over(self, hidden):
+        """The tensors this stage sends for its last layer's hidden states (one carried stream)."""
+        ctx = self._pp_ctx
+        if hidden.shape[-1] != self._pp_hidden or hidden.dim() != 3:
+            raise RuntimeError(
+                f"Unsloth: pipeline stage output has shape {tuple(hidden.shape)}, expected "
+                f"[micro-batch, seq, {self._pp_hidden}]."
+            ) from None
+        if ctx.wire_dtypes is not None:
+            self._publish(
+                (hidden,) if ctx.ple is None or ctx.ple_output is None else (hidden, ctx.ple_output)
+            )
+        if hidden.dtype != self._pp_dtype:
+            if not self._pp_warned and ctx.wire_dtypes is None:
+                self.__dict__["_pp_warned"] = True
+                warnings.warn(
+                    f"Unsloth: pipeline stage hidden states are {hidden.dtype}, sent as "
+                    f"{self._pp_dtype} (PPConfig.activation_dtype).",
+                    stacklevel = 3,
+                )
+            hidden = hidden.to(self._pp_dtype)
+        return (hidden,) if ctx.ple is None else (hidden, self._ple_wire(hidden))
+
+    def _take_over(self, received):
+        """Sets the stage's input from the tensors the previous stage sent."""
+        ctx = self._pp_ctx
+        received = self._restore(received)
+        if ctx.carry is not None:
+            ctx.stage_input = tuple(
+                w.view(*w.shape[:2], *shape)
+                for w, (shape, _) in zip(received, ctx.layout(ctx.start))
+            )
+        elif ctx.ple is not None:
+            ctx.stage_input, ctx.ple_input = received
+        else:
+            (ctx.stage_input,) = received
+
+    def decoder_forward(
+        self,
+        forward,
+        decoder,
+        received,
+        kwargs,
+        embeds = False,
+        past = None,
+        routers = None,
+    ):
+        """pp_driver: this stage's layers of one micro-batch through the decoder's own forward. Returns the tensors
+        for the next stage, or on the last stage the decoder's output. `embeds`: the caller embeds the tokens
+        itself, as multimodal wrappers do. `past`: this stage's KV cache (generate). `routers`: a list that gets
+        the router logits of this stage's layers."""
+        ctx = self._pp_ctx
+        kwargs = dict(kwargs, use_cache = past is not None, return_dict = True)
+        kwargs.update(output_attentions = False, output_hidden_states = False)
+        ids = kwargs["input_ids"]
+        try:
+            if received is not None:
+                self._take_over(received)
+            if embeds:
+                kwargs["inputs_embeds"] = decoder.get_input_embeddings()(kwargs.pop("input_ids"))
+            if past is not None:
+                kwargs["past_key_values"] = past.argument()
+                ctx.past, ctx.past_seq = past, ids.shape[1]
+            ctx.active = True
+            ctx.router_logits = routers
+            out = forward(**kwargs)
+        except _StageOutput as stop:
+            hidden = stop.args[0]
+            return self._wire(hidden) if ctx.carry is not None else self._hand_over(hidden)
+        finally:
+            ctx.active = False
+            ctx.past = ctx.router_logits = None
+            ctx.stage_input = ctx.ple_input = ctx.ple_output = None
+        if not ctx.is_last:
+            raise RuntimeError(
+                "Unsloth: a pipeline stage finished its forward without reaching its boundary."
+            )
+        return out
+
     def _router_statistics(self, captured, carry, attention_mask, device):
         """This stage's load-balancing statistics added to the received ones (`carry`, from the previous
         stage), or None when the auxiliary loss is off (output_router_logits: the step's, else the config's)."""
@@ -2566,31 +2653,9 @@ class _PPStageModule(nn.Module):
                         )
                     )
                 return (*outs, stats)
-            if hidden.shape[-1] != self._pp_hidden or hidden.dim() != 3:
-                raise RuntimeError(
-                    f"Unsloth: pipeline stage output has shape {tuple(hidden.shape)}, expected "
-                    f"[micro-batch, seq, {self._pp_hidden}]."
-                ) from None
-            if ctx.wire_dtypes is not None:
-                self._publish(
-                    (hidden,)
-                    if ctx.ple is None or ctx.ple_output is None
-                    else (hidden, ctx.ple_output)
-                )
-            if hidden.dtype != self._pp_dtype:
-                if not self._pp_warned and ctx.wire_dtypes is None:
-                    self.__dict__["_pp_warned"] = True
-                    warnings.warn(
-                        f"Unsloth: pipeline stage hidden states are {hidden.dtype}, sent as "
-                        f"{self._pp_dtype} (PPConfig.activation_dtype).",
-                        stacklevel = 2,
-                    )
-                hidden = hidden.to(self._pp_dtype)
-            if ctx.ple is not None:
-                hidden = (hidden, self._ple_wire(hidden))
+            sent = self._hand_over(hidden)
             if moe is None:
-                return hidden
-            sent = hidden if isinstance(hidden, tuple) else (hidden,)
+                return sent if len(sent) > 1 else sent[0]
             device = sent[0].device
             stats = self._router_statistics(
                 ctx.router_logits,

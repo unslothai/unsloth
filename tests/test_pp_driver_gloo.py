@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Trainers with a loss of their own (DPO, KTO, ORPO, GRPO, ...) over two pipeline stages (models/pp_driver.py):
+losses, logged metrics, every gradient and the weights equal one process. CPU gloo, fp32, tiny checkpoints."""
+
+import pytest
+import torch
+from pp_gloo_train import MOE, checkpoint, same_training, train
+
+
+def _same_logs(
+    ranks,
+    one,
+    limit = 1e-3,
+):
+    for res in ranks:
+        assert len(res["log"]) == len(one["log"])
+        for got, want in zip(res["log"], one["log"]):
+            for key, value in want.items():
+                # Unsloth's CPU scorer logs the entropy of a one-process GRPO run; several ranks do not use it.
+                if (
+                    isinstance(value, float)
+                    and "time" not in key
+                    and (key in got or key != "entropy")
+                ):
+                    assert got[key] == pytest.approx(value, abs = limit, rel = limit), key
+
+
+@pytest.mark.parametrize("family", ["llama", "qwen3", "gemma3_text"])
+@pytest.mark.parametrize("trainer", ["dpo", "kto", "orpo"])
+def test_pp2_preference_trainers_match_one_process(trainer, family, tmp_path):
+    pytest.importorskip("trl")
+    checkpoint(family, str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    kw = dict(trainer = trainer, eval = True, args = dict(gradient_accumulation_steps = 2, beta = 0.3))
+    [one] = train(str(tmp_path), "one", path, **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
+    for rank, res in enumerate(two):
+        assert f"stage {rank}" in res["stage"], res["stage"]
+        assert res["driver"]["steps"] >= 6, res["driver"]
+    assert two[1]["driver"]["microbatches"] > two[1]["driver"]["forwards"] > 0
+    same_training(two, one)
+    _same_logs(two, one)
+
+
+@pytest.mark.parametrize("family", ["llama", "gemma3_text", "qwen3_moe"])
+def test_pp2_grpo_matches_one_process(family, tmp_path):
+    # Rollouts included: the stages generate together, and the same completions come out.
+    pytest.importorskip("trl")
+    checkpoint(family, str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    args = dict(
+        num_generations = 4,
+        max_completion_length = 12,
+        max_prompt_length = 64,
+        temperature = 1.0,
+        learning_rate = 1e-2,
+        beta = 0.1,
+    )
+    [one] = train(str(tmp_path), "one", path, trainer = "grpo", args = args)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, trainer = "grpo", args = args)
+    assert two[1]["driver"]["decode_steps"] > 0, two[1]["driver"]
+    same_training(two, one, limit = 2e-4, loss = 1e-4)
+    _same_logs(two, one)
+
+
+@pytest.mark.parametrize(
+    "trainer,family",
+    [("kto", "qwen3_moe"), *(("dpo", f) for f in MOE)],
+)
+def test_pp2_moe_router_loss_of_preference_trainers_matches_one_process(trainer, family, tmp_path):
+    # The router logits of both stages reach the trainer's own auxiliary loss, and its gradient goes back.
+    pytest.importorskip("trl")
+    checkpoint(family, str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    for aux in (0.5, 0.0):
+        kw = dict(trainer = trainer, args = dict(router_aux_loss_coef = aux))
+        [one] = train(str(tmp_path), f"one{aux}", path, **kw)
+        two = train(str(tmp_path), f"two{aux}", path, "pp=2", 2, **kw)
+        same_training(two, one)
+        _same_logs(two, one)
+
+
+@pytest.mark.parametrize(
+    "args", [{"label_smoothing_factor": 0.1}, {"loss_type": "dft"}], ids = ["label_smoothing", "dft"]
+)
+def test_pp2_sft_with_another_loss_matches_one_process(args, tmp_path):
+    pytest.importorskip("trl")
+    checkpoint("llama", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    kw = dict(trainer = "sft", args = dict(args, gradient_accumulation_steps = 2), eval = True)
+    [one] = train(str(tmp_path), "one", path, **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
+    assert two[0]["driver"]["steps"] >= 6, two[0]["driver"]
+    same_training(two, one)
+
+
+def test_pp2_x_ddp2_dpo_replicas_match_the_mean_of_two_batches(tmp_path):
+    # DDP semantics, as without a pipeline: each replica's loss is over its own pairs, gradients are averaged.
+    pytest.importorskip("trl")
+    checkpoint("llama", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    kw = dict(trainer = "dpo", args = dict(per_device_train_batch_size = 2))
+    ddp = train(str(tmp_path), "ddp", path, "dp=2", 2, **kw)
+    four = train(str(tmp_path), "four", path, "pp=2,dp=2", 4, **kw)
+    stages = [[r for r in four if f"stage {k}" in r["stage"]] for k in range(2)]
+    assert [len(s) for s in stages] == [2, 2]
+    for pair in zip(*stages):
+        same_training(pair, ddp[0])
+        _same_logs(pair, ddp[0])

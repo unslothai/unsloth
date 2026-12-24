@@ -9388,6 +9388,8 @@ def _refuse_model_parallel_export(model, method):
 
 def _tensor_parallel_for_inference(model):
     """for_inference on a tensor parallel model gathers a whole replica on every rank (tp_replica.py)."""
+    if _drives_pipeline(model):
+        return  # a rollout inside a trainer step: the stages generate together (pp_driver.py)
     if _is_unsloth_pipeline_parallel(model) and _pipeline_keeps_replica(model):
         # Every rank puts the whole model back (the other stages' CPU copies + their trained weights).
         from .pp_env import pp_for_inference
@@ -9396,6 +9398,13 @@ def _tensor_parallel_for_inference(model):
         from .tp_replica import tp_for_inference
         return tp_for_inference(model)
     _refuse_tensor_parallel_for_inference(model)
+
+
+def _drives_pipeline(model):
+    if not _is_unsloth_pipeline_parallel(model):
+        return False
+    from .pp_driver import driving
+    return driving(model)
 
 
 def _pipeline_keeps_replica(model):
