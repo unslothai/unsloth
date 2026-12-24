@@ -356,8 +356,8 @@ def test_compiled(config, base_bias, backend):
     # Before torch 2.11 the compiled layer runs PEFT's order, as without the mark.
     # A compiled dropout may draw another mask: the LoRA weights' gradients then differ by it, but never vanish.
     dropout = "lora_dropout" in config
-    assert torch.allclose(compiled[0], eager[0], rtol = 0.05, atol = 0.15 if dropout else 0.05)
-    assert float((compiled[1] - eager[1]).norm() / eager[1].norm()) < (0.1 if dropout else 0.02)
+    for got, want in zip(compiled[:2], eager[:2]):
+        assert float((got - want).norm() / want.norm()) < (0.1 if dropout else 0.02)
     assert compiled[2].keys() == eager[2].keys() and len(eager[2]) == 2 + ("lora_bias" in config)
     for name, grad in eager[2].items():
         assert float((compiled[2][name] - grad).norm() / grad.norm()) < (
