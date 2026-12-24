@@ -32,14 +32,17 @@ def test_the_capture_block_is_gated_on_the_rank():
     assert "if args.capture_activations and _writes_activation_capture():" in source
 
 
-def test_capture_is_rejected_on_mlx_before_the_torch_module_loads(monkeypatch):
+@pytest.mark.parametrize(
+    "is_mlx, pp_size, reason", [(True, "", "MLX"), (False, "2", "pipeline parallelism")]
+)
+def test_capture_is_rejected_before_the_torch_module_loads(monkeypatch, is_mlx, pp_size, reason):
     import sys
     import types
     from argparse import Namespace
 
     built = []
     fake = types.ModuleType("unsloth")
-    fake._IS_MLX = True
+    fake._IS_MLX = is_mlx
     fake.FastLanguageModel = fake.RawTextDataLoader = object
     fake.is_bfloat16_supported = lambda: False
     capture = types.ModuleType("unsloth.activation_capture")
@@ -58,6 +61,7 @@ def test_capture_is_rejected_on_mlx_before_the_torch_module_loads(monkeypatch):
         "transformers.utils": tutils,
     }.items():
         monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setenv("UNSLOTH_PP_SIZE", pp_size)
     args = Namespace(
         use_gradient_checkpointing = "unsloth",
         capture_activations = True,
@@ -65,6 +69,6 @@ def test_capture_is_rejected_on_mlx_before_the_torch_module_loads(monkeypatch):
         capture_interval = 1,
         capture_max_channels = 8,
     )
-    with pytest.raises(SystemExit, match = "MLX"):
+    with pytest.raises(SystemExit, match = reason):
         _cli().run(args)
     assert built == []

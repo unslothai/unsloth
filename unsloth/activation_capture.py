@@ -737,11 +737,13 @@ class ActivationCaptureCallback(TrainerCallback):
     def __init__(self, capture: ActivationCapture):
         self.capture = capture
         self._pending = False
+        self._steps_since_loss = 0
 
     def on_train_begin(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs
     ):
         self._pending = False
+        self._steps_since_loss = 0
         target = self.capture.config.target_captures
         if target and state.max_steps > 0:
             # An epoch-sized run only learns its step count here.
@@ -773,6 +775,7 @@ class ActivationCaptureCallback(TrainerCallback):
         # The step's loss is logged after on_step_end, so hold the snapshot until on_log.
         self._pending = self.capture._should_capture
         self.capture._should_capture = False
+        self._steps_since_loss += 1
 
     def on_log(
         self,
@@ -782,14 +785,13 @@ class ActivationCaptureCallback(TrainerCallback):
         logs = None,
         **kwargs,
     ):
+        if not logs or "loss" not in logs:
+            return
+        # The Trainer logs the mean over the steps since its last log: only a one-step window is this step's loss.
+        one_step, self._steps_since_loss = self._steps_since_loss == 1, 0
         # global_step has advanced past the captured step index by now.
-        if (
-            self._pending
-            and logs
-            and "loss" in logs
-            and state.global_step == self.capture._step + 1
-        ):
-            self.capture._loss = logs["loss"]
+        if self._pending and state.global_step == self.capture._step + 1:
+            self.capture._loss = logs["loss"] if one_step else None
             self._flush_pending()
 
     def _flush_pending(self):

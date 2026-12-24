@@ -253,3 +253,19 @@ def test_sums_on_several_devices_are_merged_at_flush(tmp_path):
     record = json.loads((tmp_path / "activation_log.jsonl").read_text())
     assert record["layers"]["0"] == {"mean_abs": [2.0] * H, "mean": [0.5] * H}
     assert record["grad_norms"]["0"] == 5.0
+
+
+def test_an_averaged_log_is_not_stored_as_the_step_loss(tmp_path):
+    model, cap = _capture(tmp_path, checkpointed = False)
+    cb = ac.ActivationCaptureCallback(cap)
+    # logging_steps = 2, then one single-step window.
+    for step, loss in ((0, None), (1, 5.0), (2, 7.0)):
+        cb.on_step_begin(None, _state(step), None)
+        model(torch.ones(1, 2, H))
+        cb.on_step_end(None, _state(step + 1), None)
+        if loss is not None:
+            cb.on_log(None, _state(step + 1), None, logs = {"loss": loss})
+    records = [
+        json.loads(line) for line in (tmp_path / "activation_log.jsonl").read_text().splitlines()
+    ]
+    assert [(r["step"], r["loss"]) for r in records] == [(0, None), (1, None), (2, 7.0)]

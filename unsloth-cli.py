@@ -265,7 +265,12 @@ def run(args):
         if is_mlx:
             # activation_capture imports torch and hooks torch modules; MLX has neither.
             raise SystemExit("--capture_activations is not supported on the MLX backend.")
+        # Importing unsloth translated UNSLOTH_PARALLEL="pp=.." into this variable.
+        if int(os.environ.get("UNSLOTH_PP_SIZE", "").strip() or 1) > 1:
+            # Rank 0 holds only the first stage's layers, so the log would miss the others.
+            raise SystemExit("--capture_activations is not supported with pipeline parallelism.")
         from unsloth.activation_capture import ActivationCaptureConfig
+
         _capture_cfg = ActivationCaptureConfig(
             output_dir = args.capture_output_dir,
             capture_interval = args.capture_interval,
