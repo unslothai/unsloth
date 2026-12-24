@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""UNSLOTH_PARALLEL="ep=N,fsdp=1" (gloo, 2 and 4 CPU ranks): each rank keeps its own routed experts and native FSDP2
-shards everything else. Losses, gradients and the saved adapter match one process; the checkpoint resumes on the same
-layout, on expert parallel alone, on FSDP2 alone and on one process."""
 
 from __future__ import annotations
 
@@ -233,7 +230,6 @@ def both(work):
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
 def test_matches_one_process(work, one, both):
     assert both["kinds"] == {"experts": ["Parameter/own"], "rest": ["DTensor"]}
-    # The experts are split, the rest keeps its full (DTensor) shape.
     split = [n for n in one["shapes"] if both["shapes"].get(n) != one["shapes"][n]]
     assert split and all(".experts." in n for n in split)
     assert both["loss"] == pytest.approx(one["loss"], abs = 2e-4)
@@ -283,7 +279,6 @@ def test_replica_groups(work):
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
 @pytest.mark.parametrize("optim", ["muon", "adafactor"])
 def test_optimizers_that_read_the_whole_weight(work, optim):
-    """The experts are plain slices and the rest DTensors, in one optimizer."""
     reference = _run(work, f"one_{optim}", 1, accumulate = 2, optim = optim)
     run = _run(work, f"both_{optim}", 2, "ep=2,fsdp=1", optim = optim)
     assert optim in reference["optim"] and optim in run["optim"], (reference["optim"], run["optim"])
@@ -303,7 +298,6 @@ def test_optimizers_that_read_the_whole_weight(work, optim):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
 def test_fsdp2_alone_resumes_its_sharded_optimizer(work):
-    """LoRA leaves the Trainer's no-decay group empty, which the resume's group matching looks at."""
     saved = _run(work, "dcp", 2, "fsdp=1", dcp = True)
     checkpoint = work / "dcp" / "checkpoint-2"
     assert list(checkpoint.rglob(".metadata")) and not (checkpoint / "optimizer.pt").exists()
@@ -314,7 +308,6 @@ def test_fsdp2_alone_resumes_its_sharded_optimizer(work):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
 def test_full_finetune_with_tied_embeddings(work):
-    """The tied weight is one FSDP2 shard under two names: the save needs the whole tensor under both."""
     reference = _run(work, "one_full", 1, accumulate = 2, mode = "full")
     run = _run(work, "both_full", 2, "ep=2,fsdp=1", mode = "full")
     assert run["kinds"] == {"experts": ["Parameter/own"], "rest": ["DTensor"]}
@@ -333,7 +326,6 @@ def test_full_finetune_with_tied_embeddings(work):
 
 
 def test_own_quantized_experts_keep_their_scales():
-    """Each rank's 4-bit expert stack has its own scales: sharding them over the ranks mixed them up."""
     torch = pytest.importorskip("torch")
     from unsloth.models import fsdp2_qlora
 
@@ -343,7 +335,6 @@ def test_own_quantized_experts_keep_their_scales():
 
 
 def test_own_experts_do_not_decide_the_dtype_of_the_fsdp2_shards(monkeypatch):
-    """torch < 2.8 upcasts a unit of mixed dtypes; FSDP2 does not hold the experts, so they keep theirs."""
     torch = pytest.importorskip("torch")
     from unsloth.models import fsdp2_native
 

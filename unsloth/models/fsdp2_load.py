@@ -829,8 +829,6 @@ def fsdp2_sharded_load_requested():
 
 
 def _expert_parallel_load():
-    """UNSLOTH_EP_SIZE beside UNSLOTH_FSDP2: expert parallel loading already keeps only this rank's experts, and
-    fully_shard splits the rest after the load."""
     return os.environ.get("UNSLOTH_EP_SIZE", "").strip() not in ("", "0", "1")
 
 

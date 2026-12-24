@@ -1073,7 +1073,6 @@ _MOE_MODES = {
     },
     "tp": {"tp": (2, 4, 8), "ep": _ONE},
     "ep": {"ep": (2, 4, 8), "dp": (2, 4, 8), "fsdp2": (False,), "cp": _ONE, "tp": _ONE, "pp": _ONE},
-    # Each rank's own experts stay out of FSDP2, which shards the rest of the model over the same ranks.
     "ep_fsdp2": {
         "ep": (2, 4, 8),
         "dp": (2, 4, 8),

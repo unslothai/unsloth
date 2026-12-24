@@ -51,7 +51,6 @@ def test_ep_composes_with_fsdp2(spec, env):
 
 
 def test_native_fsdp2_takes_an_expert_parallel_model():
-    # shard_model leaves each rank's own experts out (config.ignored_params).
     inner = nn.Linear(2, 2)
     model = nn.Module()
     model.model = inner

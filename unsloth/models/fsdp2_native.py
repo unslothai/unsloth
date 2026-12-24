@@ -2869,8 +2869,7 @@ def _sync_trainable_from_first_rank(
         if p.requires_grad
         and p.device.type != "meta"
         and _floating(p)
-        and getattr(p, "_unsloth_ep", None)
-        is None  # expert parallel: another rank holds other experts
+        and getattr(p, "_unsloth_ep", None) is None
     ]
     if not params or dist.get_world_size() == 1:
         return 0
@@ -5672,11 +5671,9 @@ def _marks_32(groups):
 
 
 def _dropped_empty_group(saved, live):
-    # AdamW4bit's embedding_bits = 32 drops the Trainer's empty groups even when no embedding trains (LoRA), and so
-    # does a run that splits its groups by tensor kind (expert parallel with FSDP2, saved by parameter name).
     if all(g["params"] for g in live):
         return False
-    # False for sharded checkpoint metadata, which holds no parameter names: only the group count is known there.
+    # Sharded checkpoint metadata has no parameter names, so named is False there.
     named = all(isinstance(g.get("params"), (list, tuple)) for g in saved)
     return len(saved) < len(live) or (
         named and (len(saved) > len(live) or all(g["params"] for g in saved))
@@ -8624,7 +8621,6 @@ def _expert_parallel_requested(model):
 
 
 def _expert_parallel_params(model):
-    """The routed experts apply_expert_parallel left on this rank."""
     if not _is_unsloth_expert_parallel(model):
         return set()
     return {p for p in model.parameters() if getattr(p, "_unsloth_ep", None) is not None}

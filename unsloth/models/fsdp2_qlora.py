@@ -272,8 +272,7 @@ def _unread_meta(param):
 
 
 def _own_experts(param):
-    """Expert parallel: a 4-bit stack of this rank's experts only. FSDP2 leaves it out, and its absmax with it: a
-    shard of each rank's scales would mix the experts of all of them."""
+    """This rank's own 4-bit experts stay out of FSDP2 with their absmax: sharding would mix the ranks' scales."""
     return getattr(param, "_unsloth_ep", None) is not None
 
 

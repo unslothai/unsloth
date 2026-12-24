@@ -2037,9 +2037,6 @@ def _fsdp2_full_values(
     adapter,
     dst = None,
 ):
-    """Expert parallel x native FSDP2, collective over every rank: {name: whole tensor} of the parameters FSDP2
-    sharded that this save writes (with an adapter: its factors, modules_to_save and the embeddings PEFT may write),
-    one at a time, on the CPU of `dst` (on the parameters' device of every rank without it). {} without FSDP2."""
     import torch.distributed as dist
 
     if not _is_fsdp2(model):
@@ -2067,7 +2064,6 @@ def _fsdp2_full_values(
 
 
 def _held(p):
-    """The tensor this rank holds of parameter `p`: itself, or its FSDP2 shard."""
     return p._local_tensor if _tpn()._is_dtensor(p) else p
 
 
@@ -2096,7 +2092,7 @@ def ep_clip_grad_norm_(
     for p in params:
         if getattr(p, _EP, None) is not None:
             continue
-        if _tpn()._is_dtensor(p.grad):  # native FSDP2's shard: summed over the ranks of its mesh
+        if _tpn()._is_dtensor(p.grad):
             dims = tuple(i for i, pl in enumerate(p.grad.placements) if not pl.is_replicate())
             shards.setdefault((p.grad.device_mesh, dims), []).append(p.grad._local_tensor)
         else:
@@ -2120,7 +2116,6 @@ def ep_clip_grad_norm_(
             norm_type,
         )
 
-    # (local norm, the groups its tensors are split over)
     parts = [(norm(local), [group])]
     for (mesh, dims), grads in shards.items():
         parts.append((norm(grads), [mesh.get_group(d) for d in dims]))
@@ -2230,7 +2225,6 @@ _CKPT_DIR = "unsloth_ep"
 
 
 def _fsdp2_layout(model):
-    """{trainable parameter: its shard dimension} of the tensors FSDP2 sharded."""
     return {
         n: next((pl.dim for pl in p.placements if hasattr(pl, "dim")), None)
         for n, p in model.named_parameters()
@@ -2441,7 +2435,7 @@ def _load_rank_optimizer(
         payload = _read_rank_state(model, directory)
     if payload["optimizer"] is not None and optimizer is not None:
         saved = payload["optimizer"]
-        if "dtensor" in saved:  # written under FSDP2: this rank's shards, wrapped again
+        if "dtensor" in saved:
             return _tpn()._load_optimizer_local_state(optimizer, saved)
         inner = optimizer
         while isinstance(getattr(inner, "optimizer", None), torch.optim.Optimizer):

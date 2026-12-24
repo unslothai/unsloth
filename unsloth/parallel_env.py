@@ -15,8 +15,7 @@ is dp_shard=N), dp_shard=N / dp_replicate=N (dp with FSDP2 / DDP), pp_schedule (
 default 1f1b), pp_microbatches, pp_stages_per_rank (interleaved1f1b only, default 2; needs pp_microbatches and
 UNSLOTH_PP_KEEP_REPLICA=0, and gradient accumulation is not folded into one schedule step).
 ep=N (ep_size): expert parallel, N dividing the world size (data parallel ranks that each keep E / N of every MoE
-block's routed experts; world / N replica groups, models/ep_native.py); with cp or with fsdp=1 (FSDP2 shards the
-rest of the model), not with tp / pp yet. transformers' DistributedConfig names are
+block's routed experts); with cp or with fsdp=1, not with tp / pp yet. transformers' DistributedConfig names are
 accepted too (tp_size, pp_size, fsdp_size, cp_size, ep_size); efsdp is reserved and refused. The flag is parsed once, at `import unsloth`, and translated to the variables
 the existing paths read: UNSLOTH_TP_SIZE, UNSLOTH_PP_SIZE, UNSLOTH_FSDP2, UNSLOTH_PP_SCHEDULE,
 UNSLOTH_PP_MICROBATCHES, UNSLOTH_PP_STAGES_PER_RANK, UNSLOTH_CP_SIZE and UNSLOTH_CP_BACKEND. Those variables keep working on their own; a
@@ -272,11 +271,9 @@ def translate(spec, environ = None):
     ep = spec.get("ep", 1)
     if ep > 1:
         # Experts shard over every rank; experts are token-local, so cp shards dispatch like dp rows.
-        # FSDP2 (fsdp=1) shards the rest of the model over the same ranks and leaves the experts out.
         others = [f"{k}={v}" for k, v in sizes.items() if v > 1 and k != "cp"]
         if sizes["cp"] > 1 and (spec.get("fsdp") or _legacy_value("fsdp", environ)):
             others.append(f"both cp={sizes['cp']} and fsdp=1")
-        # The inherited legacy variables too: only the spec was checked.
         for key in ("tp", "pp"):
             if key in spec:
                 continue  # the spec value is checked above; a disagreeing variable is refused below
@@ -348,8 +345,8 @@ def apply_parallel_env(environ = None):
 
 
 def refuse_ep_composition(environ = None, source = None):
-    """ValueError when UNSLOTH_EP_SIZE (set alone, or inherited beside UNSLOTH_PARALLEL) meets tp / pp, as
-    translate refuses ep in the spec: before any model loads. FSDP2 composes, and so does cp (the capability
+    """ValueError when UNSLOTH_EP_SIZE meets tp / pp, or cp together with UNSLOTH_FSDP2, before any model loads.
+    cp alone and FSDP2 alone compose (the capability
     registry's ep x cp cells decide the backend and model)."""
     environ = os.environ if environ is None else environ
     ep = _legacy_value("ep", environ)
