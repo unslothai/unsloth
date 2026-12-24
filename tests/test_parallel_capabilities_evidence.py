@@ -670,23 +670,19 @@ def test_block_swap_refusal_on_a_gated_layout_names_offload_layers(clean_env, la
     assert "block swap x" in str(e.value) and "offload_layers = 0" in str(e.value)
 
 
-# MoE qwen3_moe x qlora x pp: measured with one micro-batch only, which the registry cannot see.
-
-
-def test_qwen3_moe_qlora_pp_keeps_its_refusal_with_the_micro_batch_evidence():
-    query = caps.Query(
+def test_qwen3_moe_qlora_under_pp_is_supported_over_two_stages_only():
+    kw = dict(
         trainer = "sft",
         family = "qwen3_moe",
         moe = True,
         router_aux_loss = True,
         mode = "qlora",
-        pp = 2,
         pp_schedule = "gpipe",
         torch = (2, 13),
     )
-    with pytest.raises(NotImplementedError, match = "UNSLOTH_PP_MICROBATCHES=1") as e:
-        caps.check(query)
-    assert "qwen3_moe x qlora x aux on x pp" in str(e.value)
+    caps.check(caps.Query(**kw, pp = 2))
+    with pytest.raises(NotImplementedError, match = "proven over two stages only"):
+        caps.check(caps.Query(**kw, pp = 4))
 
 
 def test_gemma4_moe_lora_under_pp_follows_its_gloo_evidence():
