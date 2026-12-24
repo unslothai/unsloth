@@ -37,6 +37,12 @@ test("only edits that succeeded in this folder count", () => {
   assert.deepEqual(files.map((file) => file.path), ["legacy.py", "out/plot.py"]);
 });
 
+test("a call that creates a file shows none of its other edits", () => {
+  const args = { path: "new.py", edits: [...edit("", "", "a\nb").edits, ...edit("", "b", "c\nd").edits] };
+  const [file] = editsIn([call(args, res("Created new.py (2 lines)\nThe other 1 edit(s) of this call were not made."))]);
+  assert.deepEqual([file?.created, file?.added, file?.removed, file?.edits[0]?.hunks.length], [true, 2, 0, 1]);
+});
+
 test("diffs ignore Windows line endings and fold long unchanged runs", () => {
   const [windows] = editsIn([call(edit("a.py", "one\r\ntwo\r\n", "one\nTWO\n"))]);
   assert.deepEqual([windows?.added, windows?.removed], [1, 1]);

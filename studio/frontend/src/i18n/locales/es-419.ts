@@ -2060,7 +2060,6 @@ export const es419 = {
       fromAppsDescription:
         "Estas apps se detectaron en esta computadora. Revisa qué quieres incluir antes de importar.",
       lastImported: "Última importación: {when}",
-      reviewFirst: "Revisar los elementos disponibles antes de importar",
       recents: "Chats fuera de proyectos",
       chatCount: "{count} chats",
       chatCountOne: "1 chat",
@@ -2096,7 +2095,26 @@ export const es419 = {
       addedInstructions: "Se agregaron las instrucciones a la memoria.",
       addedMcpServer: "Se agregó 1 servidor MCP desactivado.",
       addedMcpServers: "Se agregaron {count} servidores MCP desactivados.",
-      notFound: "No se encontraron chats de {source} en esta computadora.",
+      notFound: "No se encontraron otras apps con chats en esta computadora.",
+      unreadable:
+        "{source} está aquí, pero no se pudieron leer sus chats. Ciérralo e inténtalo de nuevo.",
+      checkingApps: "Buscando apps en esta computadora…",
+      llamaCppDescription:
+        "Sus chats están en tu navegador, así que expórtalos primero",
+      llamaCppTitle: "Importar desde llama.cpp",
+      llamaCppIntro:
+        "llama.cpp guarda los chats en el navegador donde lo usas, y otras apps no pueden leerlos ahí. Exportarlos toma solo un momento.",
+      llamaCppOpen: "Abre llama.cpp en el navegador donde chateas.",
+      llamaCppExport:
+        "Ve a Settings > Data, elige Everything y haz clic en Export.",
+      llamaCppChoose:
+        "Elige aquí el archivo descargado. Si lo repites más adelante, solo se agrega lo nuevo.",
+      chooseFile: "Elegir archivo…",
+      importAlreadyHere: "Ya en Unsloth y sin novedades: {count}.",
+      importKnown:
+        "Ya en Unsloth: {updated} con mensajes nuevos, {unchanged} sin novedades.",
+      skippedChats:
+        "Omitidos: {count} sin mensajes o eliminados antes de Unsloth.",
       fromFileSection: "Importar desde archivos",
       importFiles: "Archivos…",
       importFolder: "Carpeta…",
@@ -8084,18 +8102,11 @@ export const es419 = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Actualizando el backend...",
-    updatingUnslothAndBackend: "Actualizando Unsloth y el backend...",
-    downloadingApp: "Descargando la actualización de la app...",
-    installing: "Instalando la actualización...",
+    updatingUnslothAndBackend: "Actualizando Unsloth y el backend",
+    installing: "Instalando la actualización",
+    restartWhenDone: "Unsloth se reiniciará cuando termine la instalación.",
     failed: "Error en la actualización",
-    updating: "Actualizando...",
-    updatingBackendDetail: "Esto puede tardar unos minutos. No cierres la app.",
-    percentDownloaded: "{percent} % descargado",
-    restartShortly: "La app se reiniciará en breve.",
     failedDetail: "Algo salió mal durante la actualización.",
-    downloadingFile: "Descargando {file}",
-    downloadingAppLabel: "Descargando la actualización de la app",
     skipRestart: "Omitir y reiniciar",
     banner: {
       dismiss: "Descartar la notificación de actualización de la app",
@@ -8276,6 +8287,17 @@ export const es419 = {
       title: "Te damos la bienvenida a Unsloth",
       titleName: "Hola, {name}",
       body: "Ejecuta y entrena modelos abiertos, directamente en tu computadora.",
+    },
+    import: {
+      title: "Trae tus chats",
+      body:
+        "Encontrados en esta computadora. Los originales se quedan donde están.",
+      doneTitle: "Importados",
+      doneBody: "Tus chats están en la barra lateral",
+      failed:
+        "No se pudo importar desde {sources}. Puedes intentarlo de nuevo en Configuración.",
+      partial:
+        "No se pudieron importar algunos chats de {sources}. Puedes intentarlo de nuevo en Configuración.",
     },
     profile: {
       label: "Tu nombre",

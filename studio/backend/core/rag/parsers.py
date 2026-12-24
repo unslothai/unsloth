@@ -1205,7 +1205,118 @@ def _rtl_reading_order(page, text: str) -> str:
     return "\n".join(read_rows.get(number, row) for number, row in enumerate(rows))
 
 
+# The pymupdf4llm release _lines_beside_tables_kept was checked against.
+_TABLE_LINES_PYMUPDF4LLM = "0.3.4"
+
+
+def _covered(box, areas) -> bool:
+    x0, y0, x1, y1 = box
+    for area, share in areas:
+        width, height = min(x1, area[2]) - max(x0, area[0]), min(y1, area[3]) - max(y0, area[1])
+        if width > 0 and height > 0 and width * height > (x1 - x0) * (y1 - y0) * share:
+            return True
+    return False
+
+
+def _spans_outside_cells(textpage, tables, boxes) -> dict[tuple[int, int], list[dict]]:
+    import fitz
+
+    # A cell prints the characters it covers by half, a header above the table all it touches.
+    cells = [(cell, 0.5) for t in tables for cell in t.cells]
+    cells += [(cell, 0) for t in tables if t.header.external for cell in t.header.cells if cell]
+    boxes = [(box, 0.5) for box in boxes]
+    outside = {}
+    for block_no, block in enumerate(textpage.extractRAWDICT()["blocks"]):
+        for line_no, line in enumerate(block.get("lines", ())):
+            near = [cell for cell in cells if _covered(line["bbox"], [(cell[0], 0)])]
+            if not near:
+                continue
+            words, in_cells = [], False
+            for span in line["spans"]:
+                chars, text, held = span.pop("chars"), "", False
+                for char in chars:
+                    # The later letters of a ligature have no width and go with its first.
+                    if char["bbox"][0] < char["bbox"][2]:
+                        held = _covered(char["bbox"], near)
+                    in_cells |= held and not char["c"].isspace()
+                    text += " " if held else char["c"]
+                for match in re.finditer(r"\S+", text):
+                    rects = [fitz.Rect(char["bbox"]) for char in chars[slice(*match.span())]]
+                    words.append((span, match.group(), functools.reduce(fitz.Rect.__or__, rects)))
+            if in_cells:
+                # Words left between two cells are scraps; keep only what lies past the table.
+                words = [word for word in words if not _covered(word[2], boxes)]
+            spans = []
+            for span, text, box in words:
+                if spans and spans[-1]["origin"] == span["origin"]:
+                    spans[-1]["text"] += f" {text}"
+                    spans[-1]["bbox"] |= box
+                else:
+                    spans.append({**span, "text": text, "bbox": box})
+            outside[block_no, line_no] = spans
+    return outside
+
+
+# pymupdf4llm drops every line that touches a table, though the table prints only its cells.
+@contextlib.contextmanager
+def _lines_beside_tables_kept():
+    try:
+        from pymupdf4llm import VERSION
+        from pymupdf4llm.helpers import pymupdf_rag
+    except Exception:
+        VERSION = None
+    if VERSION != _TABLE_LINES_PYMUPDF4LLM:
+        yield
+        return
+    parameters, get_raw_lines = pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines
+    outside_bbox, page = pymupdf_rag.outside_bbox, None
+
+    class PageParameters(parameters):
+        def __init__(self):
+            nonlocal page
+            page = self
+            self.outside_cells, self.printed = None, set()
+
+    def lines_beside_tables(textpage, *, clip, **kwargs):
+        if not page.tabs:
+            return get_raw_lines(textpage, clip = clip, **kwargs)
+        if page.outside_cells is None:
+            page.outside_cells = _spans_outside_cells(textpage, page.tabs, page.tab_rects0)
+        blocks = textpage.extractDICT()["blocks"]
+        for (block, line), spans in page.outside_cells.items():
+            blocks[block]["lines"][line]["spans"] = [dict(span) for span in spans]
+        blocks = [b for b in blocks if b["type"] == 0 and not pymupdf_rag.bbox_is_empty(b["bbox"])]
+        lines = get_raw_lines(blocks = blocks, clip = clip, **kwargs)
+        for line in lines:
+            rect = line[0]
+            for table in page.tab_rects0:
+                if outside_bbox(rect, table):
+                    continue
+                if rect.y0 + rect.y1 <= 2 * table.y0:
+                    rect = rect & (rect.x0, rect.y0, rect.x1, table.y0)
+                else:
+                    rect = rect + (0, table.y1 - rect.y0, 0, max(0, table.y1 + 1 - rect.y1))
+            if rect is line[0] or not all(
+                outside_bbox(rect, box) for box in (*page.tab_rects0, *page.img_rects)
+            ):
+                continue
+            # Text areas overlap around a table, so two of them can hold the same line.
+            keys = [(s["block"], s["line"], s["bbox"].x0) for s in line[1]]
+            spans = [s for s, key in zip(line[1], keys) if key not in page.printed]
+            if any(char.isalnum() for span in spans for char in span["text"]):
+                line[:] = rect, spans
+                page.printed.update(keys)
+        return lines
+
+    pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines = PageParameters, lines_beside_tables
+    try:
+        yield
+    finally:
+        pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines = parameters, get_raw_lines
+
+
 @mupdf_serialized
+@_lines_beside_tables_kept()
 def _pdf(
     source: str | bytes,
     want_images: bool,

@@ -339,6 +339,7 @@ async def managed_tool_chat(
             encoder = await asyncio.to_thread(
                 api._loaded_model_type, backend.active_model_name, info
             ),
+            window = backend._managed_engine.context,
         )
         if tools_on or mcp_on
         else []

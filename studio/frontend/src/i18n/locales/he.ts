@@ -1967,7 +1967,6 @@ export const he = {
       fromAppsSection: "ייבוא מאפליקציה אחרת",
       fromAppsDescription: "אפליקציות אלה זוהו במחשב הזה. עיין בתוכן שברצונך להעביר לפני הייבוא.",
       lastImported: "ייבוא אחרון: {when}",
-      reviewFirst: "עיון בפריטים הזמינים לפני הייבוא",
       recents: "צ'אטים מחוץ לפרויקטים",
       chatCount: "{count} צ'אטים",
       chatCountOne: "צ'אט אחד",
@@ -2002,7 +2001,24 @@ export const he = {
       addedInstructions: "ההוראות נוספו לזיכרון.",
       addedMcpServer: "שרת MCP אחד נוסף במצב כבוי.",
       addedMcpServers: "נוספו {count} שרתי MCP במצב כבוי.",
-      notFound: "לא נמצאו במחשב הזה צ'אטים מהמקור {source}.",
+      notFound: "לא נמצאו במחשב הזה אפליקציות אחרות עם צ'אטים.",
+      unreadable:
+        "האפליקציה {source} נמצאת כאן, אבל לא ניתן היה לקרוא את הצ'אטים שלה. סגרו אותה ונסו שוב.",
+      checkingApps: "מחפש אפליקציות במחשב הזה…",
+      llamaCppDescription: "הצ'אטים שלו שמורים בדפדפן, לכן יש לייצא אותם קודם",
+      llamaCppTitle: "ייבוא מ-llama.cpp",
+      llamaCppIntro:
+        "llama.cpp שומר צ'אטים בתוך הדפדפן שבו משתמשים בו, ואפליקציות אחרות לא יכולות לקרוא אותם שם. הייצוא לוקח רק רגע.",
+      llamaCppOpen: "פתחו את llama.cpp בדפדפן שבו אתם משוחחים.",
+      llamaCppExport:
+        "עברו אל Settings > Data, בחרו Everything ולחצו על Export.",
+      llamaCppChoose:
+        "בחרו כאן את הקובץ שהורד. אם תחזרו על זה בהמשך, יתווסף רק מה שחדש.",
+      chooseFile: "בחירת קובץ…",
+      importAlreadyHere: "כבר ב-Unsloth, ללא חידושים: {count}.",
+      importKnown:
+        "כבר ב-Unsloth: {updated} קיבלו הודעות חדשות, {unchanged} ללא שינוי.",
+      skippedChats: "הושמטו: {count} ללא הודעות או שנמחקו בעבר מ-Unsloth.",
       fromFileSection: "ייבוא מקבצים",
       importFiles: "קבצים…",
       importFolder: "תיקייה…",
@@ -7678,18 +7694,11 @@ export const he = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "מעדכן את ה-backend...",
-    updatingUnslothAndBackend: "מעדכן את Unsloth ואת ה-backend...",
-    downloadingApp: "מוריד את עדכון האפליקציה...",
-    installing: "מתקין את העדכון...",
+    updatingUnslothAndBackend: "מעדכן את Unsloth ואת ה-backend",
+    installing: "מתקין את העדכון",
+    restartWhenDone: "Unsloth יופעל מחדש כשההתקנה תסתיים.",
     failed: "העדכון נכשל",
-    updating: "מעדכן...",
-    updatingBackendDetail: "זה עשוי להימשך כמה דקות. אל תסגור את האפליקציה.",
-    percentDownloaded: "הורדו {percent}%",
-    restartShortly: "האפליקציה תופעל מחדש בקרוב.",
     failedDetail: "משהו השתבש במהלך העדכון.",
-    downloadingFile: "מוריד את {file}",
-    downloadingAppLabel: "מוריד את עדכון האפליקציה",
     skipRestart: "דלג והפעל מחדש",
     banner: {
       dismiss: "סגור את התראת עדכון האפליקציה",
@@ -7867,6 +7876,15 @@ export const he = {
       title: "ברוכים הבאים ל-Unsloth",
       titleName: "שלום, {name}",
       body: "הרצה ואימון של מודלים פתוחים, ישירות במחשב שלך.",
+    },
+    import: {
+      title: "הביאו את הצ'אטים שלכם",
+      body: "נמצאו במחשב הזה. המקור נשאר במקומו.",
+      doneTitle: "הייבוא הושלם",
+      doneBody: "הצ'אטים שלכם בסרגל הצד",
+      failed: "הייבוא מ-{sources} נכשל. אפשר לנסות שוב בהגדרות.",
+      partial:
+        "לא ניתן היה לייבא חלק מהצ'אטים מ-{sources}. אפשר לנסות שוב בהגדרות.",
     },
     profile: {
       label: "השם שלך",

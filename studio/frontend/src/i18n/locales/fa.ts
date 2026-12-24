@@ -2040,7 +2040,6 @@ export const fa = {
       fromAppsDescription:
         "این برنامه‌ها در این رایانه شناسایی شده‌اند. پیش از وارد کردن، محتوای موردنظر را بررسی کنید.",
       lastImported: "آخرین وارد کردن: {when}",
-      reviewFirst: "بررسی موارد موجود پیش از وارد کردن",
       recents: "گفتگوهای خارج از پروژه‌ها",
       chatCount: "{count} گفتگو",
       chatCountOne: "۱ گفتگو",
@@ -2076,7 +2075,26 @@ export const fa = {
       addedInstructions: "دستورالعمل‌ها به حافظه اضافه شدند.",
       addedMcpServer: "۱ سرور MCP به‌صورت غیرفعال اضافه شد.",
       addedMcpServers: "{count} سرور MCP به‌صورت غیرفعال اضافه شد.",
-      notFound: "هیچ گفتگویی از {source} در این رایانه پیدا نشد.",
+      notFound: "برنامهٔ دیگری با گفتگو در این رایانه پیدا نشد.",
+      unreadable:
+        "{source} اینجاست، اما گفتگوهای آن خوانده نشد. آن را ببندید و دوباره تلاش کنید.",
+      checkingApps: "در حال جستجوی برنامه‌ها در این رایانه…",
+      llamaCppDescription:
+        "گفتگوهای آن در مرورگر شماست، پس ابتدا آن‌ها را برون‌بری کنید",
+      llamaCppTitle: "درون‌ریزی از llama.cpp",
+      llamaCppIntro:
+        "llama.cpp گفتگوها را در همان مرورگری نگه می‌دارد که از آن استفاده می‌کنید و برنامه‌های دیگر نمی‌توانند آن‌ها را بخوانند. برون‌بری فقط چند لحظه طول می‌کشد.",
+      llamaCppOpen: "llama.cpp را در مرورگری که با آن گفتگو می‌کنید باز کنید.",
+      llamaCppExport:
+        "به Settings > Data بروید، Everything را انتخاب کنید و روی Export بزنید.",
+      llamaCppChoose:
+        "فایل دانلودشده را اینجا انتخاب کنید. اگر بعداً دوباره انجام دهید، فقط موارد جدید اضافه می‌شود.",
+      chooseFile: "انتخاب فایل…",
+      importAlreadyHere: "از قبل در Unsloth و بدون مورد جدید: {count}.",
+      importKnown:
+        "از قبل در Unsloth: ‏{updated} پیام جدید گرفتند، {unchanged} بدون تغییر.",
+      skippedChats:
+        "کنار گذاشته شد: {count} بدون پیام یا قبلاً از Unsloth حذف‌شده.",
       fromFileSection: "وارد کردن از فایل‌ها",
       importFiles: "فایل‌ها…",
       importFolder: "پوشه…",
@@ -7960,19 +7978,11 @@ export const fa = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "در حال به‌روزرسانی بک‌اند...",
-    updatingUnslothAndBackend: "در حال به‌روزرسانی Unsloth و بک‌اند...",
-    downloadingApp: "در حال دانلود به‌روزرسانی برنامه...",
-    installing: "در حال نصب به‌روزرسانی...",
+    updatingUnslothAndBackend: "در حال به‌روزرسانی Unsloth و بک‌اند",
+    installing: "در حال نصب به‌روزرسانی",
+    restartWhenDone: "پس از پایان نصب، Unsloth دوباره راه‌اندازی می‌شود.",
     failed: "به‌روزرسانی ناموفق بود",
-    updating: "در حال به‌روزرسانی...",
-    updatingBackendDetail:
-      "این کار ممکن است چند دقیقه طول بکشد. برنامه را نبندید.",
-    percentDownloaded: "{percent}% دانلود شد",
-    restartShortly: "برنامه به‌زودی دوباره راه‌اندازی می‌شود.",
     failedDetail: "هنگام به‌روزرسانی مشکلی پیش آمد.",
-    downloadingFile: "در حال دانلود {file}",
-    downloadingAppLabel: "در حال دانلود به‌روزرسانی برنامه",
     skipRestart: "رد کردن و راه‌اندازی دوباره",
     banner: {
       dismiss: "بستن اعلان به‌روزرسانی برنامه",
@@ -8152,6 +8162,16 @@ export const fa = {
       title: "به Unsloth خوش آمدید",
       titleName: "خوش آمدید، {name}",
       body: "مدل‌های باز را مستقیم روی رایانهٔ خودتان اجرا و آموزش دهید.",
+    },
+    import: {
+      title: "گفتگوهایتان را بیاورید",
+      body: "در این رایانه پیدا شد. نسخه‌های اصلی سر جای خود می‌مانند.",
+      doneTitle: "درون‌ریزی شد",
+      doneBody: "گفتگوهایتان در نوار کناری است",
+      failed:
+        "درون‌ریزی از {sources} انجام نشد. می‌توانید در تنظیمات دوباره تلاش کنید.",
+      partial:
+        "برخی از گفتگوهای {sources} درون‌ریزی نشد. می‌توانید دوباره در تنظیمات تلاش کنید.",
     },
     profile: {
       label: "نام شما",

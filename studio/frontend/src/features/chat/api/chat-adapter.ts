@@ -323,6 +323,8 @@ import {
 } from "../hooks/use-chat-model-runtime";
 import {
   clampReasoningEffortToLevels,
+  reasoningIsOn,
+  researchReasoningRequested,
   externalMaxOutputTokensNeedsConnectionCap,
   externalStopWindow,
   externalRequestMaxTokens,
@@ -2598,7 +2600,7 @@ export function buildLocalTokenCountReasoning(
           ? { enable_thinking: true, reasoning_effort: localReasoningEffort }
           : { enable_thinking: false }
         : reasoningStyle === "reasoning_effort"
-          ? reasoningEnabled
+          ? reasoningIsOn(state)
             ? { reasoning_effort: localReasoningEffort }
             : {}
           : { enable_thinking: reasoningEnabled }
@@ -5035,9 +5037,6 @@ async function deepResearchRunSettings(
       "Deep research requires a selected local model or a provider that supports Unsloth tools.",
     );
   }
-  const reasoningRequested =
-    runtime.reasoningAlwaysOn ||
-    (runtime.reasoningEnabled && runtime.reasoningEffort !== "none");
   const inferenceRequest = buildResearchInferenceRequest({
     checkpoint: pinnedCheckpoint(
       servedCheckpoint(
@@ -5073,7 +5072,7 @@ async function deepResearchRunSettings(
     temperature: params.temperature,
     topP: params.topP,
     maxTokens: params.maxTokens,
-    reasoningRequested,
+    reasoningRequested: researchReasoningRequested(runtime),
     reasoningStyle: runtime.reasoningStyle,
     reasoningEffort: runtime.reasoningEffort,
     reasoningEffortLevels: runtime.reasoningEffortLevels,
@@ -7201,7 +7200,7 @@ export function createOpenAIStreamAdapter(
             ? { enable_thinking: true, reasoning_effort: localReasoningEffort }
             : { enable_thinking: false }
           : reasoningStyle === "reasoning_effort"
-            ? reasoningEnabled
+            ? reasoningIsOn(runtime)
               ? { reasoning_effort: localReasoningEffort }
               : {}
             : { thinking: { type: reasoningEnabled ? "enabled" : "disabled" } }

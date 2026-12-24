@@ -6534,6 +6534,11 @@ _TOOL_MEMORY_TIP = (
     "answer directly with no memory call."
 )
 _TOOL_WEB_COMPACT_TIP = "When using web_search, do not repeat the same search query."
+# Some models say that they cannot open pages, or search for an address they were given.
+_TOOL_ADDRESS_TIP = (
+    "You can open web pages and PDFs: when the user gives an address, read it with web_search and "
+    "its url before you answer."
+)
 # Only with Search images on; small models call the tool before knowing their list, so answer first.
 _TOOL_IMAGES_TIP = (
     "When your answer names specific things worth seeing (breeds, products, places, "
@@ -6751,6 +6756,11 @@ def _build_tool_action_nudge(
     skill_sections: Optional[list[str]] = None,
 ) -> str:
     """full_access_only omits general guidance, keeping environment, skills and memory rules."""
+    from core.inference.brief_tools import in_few_words
+
+    # The short descriptions already say when to call each tool, and the window has no room for both.
+    brief = in_few_words(tools)
+    full_access_only = full_access_only or brief
     tool_names = {
         (tool.get("function") or {}).get("name")
         for tool in tools
@@ -6768,9 +6778,9 @@ def _build_tool_action_nudge(
     has_artifact = "render_html" in tool_names
     has_research = "deep_research" in tool_names
     has_skills = bool({"read_skill", "create_skill"} & tool_names)
-    memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names else ""
+    memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names and not brief else ""
     ask_tip = _TOOL_ASK_USER_TIP if "ask_user" in tool_names else ""
-    if memory_tip and any(
+    if "update_memory" in tool_names and any(
         "lookup" in (tool["function"].get("parameters") or {}).get("properties", {})
         for tool in tools
         if isinstance(tool, dict) and (tool.get("function") or {}).get("name") == "update_memory"
@@ -6781,7 +6791,7 @@ def _build_tool_action_nudge(
         )
     model_size_b = _extract_model_size_b(model_name)
     # Small models get the shorter web tip and the smaller skill catalog.
-    compact = model_size_b is not None and model_size_b < 9
+    compact = brief or (model_size_b is not None and model_size_b < 9)
     from core.inference.tools import mcp_server_notes
 
     app_notes = mcp_server_notes(tools, compact = compact)
@@ -6797,6 +6807,9 @@ def _build_tool_action_nudge(
     folder_tip = _project_folder_tip(tool_names) if user_folder else ""
     if full_access_only:
         tips = [memory_tip]
+        # No short description says when to look for pictures.
+        if brief and has_images:
+            tips.append(_TOOL_IMAGES_TIP)
         if full_access and has_code:
             tips.append(_full_access_tip(code_tools))
         if folder_tip:
@@ -6804,6 +6817,8 @@ def _build_tool_action_nudge(
         if has_skills:
             tips.append(skill_tip)
         tips.append(app_notes)
+        if brief and has_web:
+            tips.append(_TOOL_ADDRESS_TIP)
         return " ".join(tip for tip in tips if tip)
     if not (has_web or has_code or has_artifact):
         tips = [memory_tip]
@@ -6838,6 +6853,8 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(memory_tip)
     if app_notes:
         tool_tip_parts.append(app_notes)
+    if has_web:
+        tool_tip_parts.append(_TOOL_ADDRESS_TIP)
     # the date rides on the system prompt instead, so a tool-less chat is not left date-blind.
     return _TOOL_BASE_NUDGE + " " + " ".join(tool_tip_parts)
 
@@ -7215,6 +7232,7 @@ async def _select_request_tools(
     engine = None,
     encoder: "Optional[str | Callable[[], str]]" = None,
     recall_only: bool = False,
+    window: Optional[int] = None,
 ) -> list[dict]:
     """Empty result skips the loop, so a model-emitted built-in call cannot ride an empty allow-list."""
     from core.inference.tools import (
@@ -7402,6 +7420,11 @@ async def _select_request_tools(
     delegated = _delegated_tool_names.get()
     if delegated is not None:
         tools = [tool for tool in tools if tool["function"]["name"] in delegated]
+    if window is None and engine is not None:
+        window = _monitor_context_length()
+    if window:
+        from core.inference.brief_tools import fit_tool_descriptions
+        tools = fit_tool_descriptions(tools, window)
     return tools
 
 
