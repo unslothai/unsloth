@@ -376,6 +376,16 @@ def admit_chat_eviction() -> Callable[[], None]:
     return (lambda: _load_done(holder)) if admitted else (lambda: None)
 
 
+def refuse_chat_eviction() -> None:
+    """Called before a training run or a llama.cpp install unloads chat: mid-run that would take the
+    server from under a sweep or an eval. Its callers turn the error into a refusal."""
+    with _lease_lock:
+        refused = _swap_refusal(_request_holder.get())
+        _forget_expired_sweep(_request_holder.get())
+    if refused:
+        raise RuntimeError(refused)
+
+
 def _holder_is_loading(holder: Optional[str]) -> bool:
     with _lease_lock:
         return holder is not None and _loads_in_flight.get(holder, 0) > 0

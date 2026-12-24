@@ -69,6 +69,8 @@ import {
 } from "../lib/bench-math";
 
 export interface RunnerEvents {
+  /** The runner's page-close listener is in place, before anything loads; one added now runs after it. */
+  onCloseHandled?: () => void;
   onStart: (run: BenchRun) => void;
   onOutcome: (outcome: VariantOutcome) => void;
   onResult: (result: RunResult) => void;
@@ -469,6 +471,7 @@ export async function runBenchmark(
     if (mayRestore()) restoreOnClose(originalLoad, events.leaseHolder);
   };
   window.addEventListener("pagehide", onPageHide);
+  events.onCloseHandled?.();
   try {
     if (config.tuneModel && picksOther) {
       // The restore sends llama.cpp settings, which would bring this model back in 4-bit or on another engine.

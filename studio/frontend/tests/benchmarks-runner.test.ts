@@ -150,7 +150,11 @@ const hangs = (signal?: AbortSignal) =>
 const loads = () => calls.filter((c) => c.path === LOAD);
 const KV_ROWS = [{ label: "f16", load: { cache_type_kv: "f16" } }];
 
-function run(patch: Partial<math.BenchConfig> = {}, signal = new AbortController().signal) {
+function run(
+  patch: Partial<math.BenchConfig> = {},
+  signal = new AbortController().signal,
+  events: Partial<Runner.RunnerEvents> = {},
+) {
   const config = {
     sweep: "kv",
     variants: KV_ROWS,
@@ -167,7 +171,7 @@ function run(patch: Partial<math.BenchConfig> = {}, signal = new AbortController
     ...patch,
   } as math.BenchConfig;
   const quiet = { onStart() {}, onOutcome() {}, onResult() {}, onProgress() {} };
-  return runBenchmark(config, { ...quiet, leaseHolder: HOLDER }, signal);
+  return runBenchmark(config, { ...quiet, ...events, leaseHolder: HOLDER }, signal);
 }
 
 beforeEach(() => {
@@ -272,6 +276,30 @@ test("a tab closed mid-sweep sends the restore as it goes, and only then", async
   const before = calls.length;
   page.dispatchEvent(new Event("pagehide"));
   assert.equal(calls.length, before);
+});
+
+test("the close handler is reported before anything loads, so the store can release after it", async () => {
+  // The store registered its release before the runner started, and moves it on this event.
+  let restoresBefore = -1;
+  const release = () => {
+    restoresBefore = loads().filter((c) => c.keepalive).length;
+  };
+  page.addEventListener("pagehide", release);
+  onLoad = async (body) => {
+    status = { active_model: body.model_path, gguf_variant: "Q4_K_M", is_gguf: true };
+    if (loads().length === 1) page.dispatchEvent(new Event("pagehide"));
+    return loaded();
+  };
+  const onCloseHandled = () => {
+    page.removeEventListener("pagehide", release);
+    page.addEventListener("pagehide", release);
+  };
+  try {
+    await run({ tuneModel: "unsloth/other-GGUF", tuneVariant: "Q4_K_M" }, undefined, { onCloseHandled });
+  } finally {
+    page.removeEventListener("pagehide", release);
+  }
+  assert.equal(restoresBefore, 1);
 });
 
 test("a GGUF from the desktop file picker is refused before anything loads", async () => {

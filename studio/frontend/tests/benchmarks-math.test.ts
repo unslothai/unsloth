@@ -1226,6 +1226,11 @@ test("a row must match the first measured one in every setting it doesn't vary",
     "The server ran KV q4_0/f16 instead of the q4_0 the other rows ran",
   );
   assert.match(check(ctx, { speculative_type_served: "ngram-mod" }) ?? "", /speculation ngram instead of the MTP/);
+  const eagle = { speculative_type_served: "draft-eagle3" };
+  assert.match(
+    heldMismatch("context", {}, { label: "row", load: ctx }, eagle, { speculative_type_served: "default" }) ?? "",
+    /llama.cpp default instead of the EAGLE-3/,
+  );
   assert.match(check(ctx, { spec_draft_n_max_served: 3 }) ?? "", /draft depth 3 instead of the 2/);
   assert.match(check(ctx, { spec_draft_cache_type_served: "q4_0" }) ?? "", /draft KV/);
   assert.match(check(ctx, { parallel_slots: 1 }) ?? "", /parallel slots 1/);
