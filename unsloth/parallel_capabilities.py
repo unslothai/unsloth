@@ -292,13 +292,6 @@ RULES = (
         "attention sdpa / flash, or drop cp",
     ),
     Rule(
-        "cp x precision",
-        "context parallel with FP8 / NVFP4 / MXFP8 training",
-        lambda q: q.cp > 1 and q.mode in ("fp8", "nvfp4", "mxfp8"),
-        "low precision training is not composed with the sequence exchange",
-        "LoRA / QLoRA / full in 16-bit, or drop cp",
-    ),
-    Rule(
         "tp / pp x precision",
         "tensor / pipeline parallel with FP8 / NVFP4 / MXFP8 training",
         lambda q: (q.tp > 1 or q.pp > 1) and q.mode in ("fp8", "nvfp4", "mxfp8"),
@@ -781,6 +774,9 @@ _CP_TP = {
 }
 _PARITY = _GLOO + "test_cp_x_tp_from_unsloth_parallel_matches_one_process"
 _CP_TP_CUDA = "tests/test_cp_tp_cuda.py::test_cp_x_tp_fast_model_matches_one_gpu"
+_CP_FP8 = (
+    "tests/test_cp_low_precision_gloo.py::test_fp8_lora_with_per_token_scales_matches_one_process"
+)
 _CP_DP = {k: v for k, v in _CP_TP.items() if k != "block_swap"}
 _CP_DP.update(family = ("llama",), kernels = (False,), loss = ("standard",), tp = (1,), moe = (False,))
 _FSDP2_CP = _GLOO + "test_cp_with_native_fsdp2_matches_one_process"
@@ -951,6 +947,27 @@ CELLS = (
         engagement = _CP_TP_CUDA + "[cp2_tp2_4bit] (Linear4bit layers, tokens per rank)",
         compile = _CP_TP_CUDA + "[cp2_tp2_4bit] (block compile on)",
         min_torch = BLOCK_COMPILE_TORCH,
+    ),
+    Cell(
+        "cp Ulysses on an fp8 base (fp8 / int8 LoRA, float8 full finetuning), eager",
+        {
+            "trainer": ("sft",),
+            "mode": ("fp8",),
+            "hybrid": (False,),
+            "moe": (False,),
+            "tp": (1,),
+            "pp": (1,),
+            "ep": (1,),
+            "cp_backend": ("ulysses",),
+            "compile": ("eager",),
+            "dp": (1, 2),
+            "cp": (2,),
+        },
+        parity = _CP_FP8,
+        engagement = _CP_FP8 + " (fp8 forward and input gradient GEMMs counted, seq / cp tokens)",
+        compile = "eager: no compiled region",
+        note = "packed MXFP4 / NVFP4 / FP8 checkpoints and packed GGUF: "
+        "tests/test_cp_low_precision_gloo.py::test_packed_bases_match_one_process",
     ),
     Cell(
         "packed rows x cp Ulysses (DDP), eager",
