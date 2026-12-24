@@ -406,7 +406,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
 
 
 def _stamp(path: Path) -> tuple | None:
-    """The rollout, the bases its prefix comes from and its names, as this listing has them cached."""
     home = _home_of(path)
     stamps: list = [_thread_names(home).get(_thread_id(path), [])]
     seen: set[Path] = set()

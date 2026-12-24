@@ -74,8 +74,7 @@ def import_source(
 ) -> ImportSummary:
     """Imports one source; ``excluded`` None reuses the stored selection, a list replaces it.
 
-    ``automatic`` (background sync) never lifts deleted-chat tombstones and passes over sessions that
-    did not change: both need a manual import.
+    ``automatic`` (background sync) skips unchanged sessions and never lifts deleted-chat tombstones.
     """
     with _lock:
         stored = (source_states().get(key) or {}).get("excluded") or []

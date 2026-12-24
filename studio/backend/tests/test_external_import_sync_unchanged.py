@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The background sync reads a session again only after its files or its chat in Studio changed."""
-
 import json
 import os
 import sqlite3
@@ -58,7 +56,6 @@ def _jan(text):
     return {"id": "m1", "role": "user", "content": [{"type": "text", "text": {"value": text}}]}
 
 
-# {source: (session id, its file in the source's home, records holding one prompt)}
 SESSIONS = {
     "claude": ("s1", "projects/-Users-me-app/s1.jsonl", [_claude("Fix it")]),
     "codex": (
@@ -119,7 +116,6 @@ def studio(tmp_path, monkeypatch):
 
 @pytest.fixture
 def reads(monkeypatch):
-    """Names of the session files read since the last look."""
     seen = []
     real = external_import._import_session
 
@@ -141,7 +137,6 @@ def _sync(key):
 
 
 def _start(studio, key, reads):
-    """One imported session a first sync has already read without finding anything new."""
     sid, file, records = SESSIONS[key]
     path = _write(studio / key / file, records)
     assert sync.import_source(key).messages == 1
@@ -167,7 +162,7 @@ def test_an_unchanged_session_is_not_read_again(studio, reads, key):
     assert reads() == []
     assert (again.chats, again.new_chats, again.messages, again.skipped) == (1, 0, 0, 0)
     assert (again.projects, again.warnings) == (0 if key == "jan" else 1, [])
-    # A manual import still reads everything, and so does the sync after it.
+    # A manual import forgets what was settled, so the sync after it reads again too.
     assert sync.import_source(key).chats == 1
     assert _sync(key).chats == 1
     assert reads() == [path.name] * 2
@@ -331,7 +326,6 @@ def test_a_session_that_could_not_be_read_is_tried_again(studio, reads, monkeypa
 
 def test_a_session_whose_project_changes_is_read_again(studio, reads, monkeypatch):
     path, _ = _start(studio, "claude", reads)
-    # The folder became a worktree of another checkout; the session file is the same.
     monkeypatch.setattr(claude, "project_root", lambda cwd: "/Users/me/main")
 
     _sync("claude")

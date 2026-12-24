@@ -177,8 +177,7 @@ def _lineage(session_id: str, table: dict[str, dict]) -> list[str]:
 
 
 def _family(conn: sqlite3.Connection, session_id: str) -> dict[str, dict]:
-    """The part of the session table _lineage and _typed_locally look at for one chat: its continuations
-    and every ancestor. Reading the whole table per chat is quadratic."""
+    """This chat's continuations and ancestors only: reading the whole table per chat is quadratic."""
     select = _session_select(conn)
     if not select or "parent_session_id" not in _columns(conn, "sessions"):
         return _session_table(conn)

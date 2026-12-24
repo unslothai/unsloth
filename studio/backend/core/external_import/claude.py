@@ -74,7 +74,6 @@ def _known_cwd(path: Path, stamp: tuple) -> str:
 
 
 def _session_cwd(path: Path) -> str:
-    # The project list, the import after it and every sync ask for it; it takes the whole file to answer.
     stamp = file_stamp(path)
     try:
         return _known_cwd(path, stamp) if stamp else _read_cwd(path)

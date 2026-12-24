@@ -100,8 +100,8 @@ class Source:
     # "<label> · <folder>" tells imported tool projects apart; another Unsloth's projects keep their names.
     prefix_projects: bool = True
     managed_homes: Optional[Callable[[], list[Path]]] = None
-    # Everything outside Studio that read_transcript's result depends on, or None when a change could
-    # go unseen. Unset for sources that also read a database or attachments: always read again.
+    # Outside state read_transcript depends on; None if a change could go unseen. Leave unset when
+    # the source also reads a database or attachments: those are always read again.
     stamp: Optional[Callable[[Path], Optional[tuple]]] = None
 
     def session_id(self, path: Path) -> str:
@@ -262,7 +262,6 @@ _STAMP_SETTLE_NS = 3 * 10**9
 
 
 def file_stamp(path: Path) -> Optional[tuple]:
-    """Tells one version of a file from another; () if it is missing, None if it cannot be told yet."""
     try:
         info = path.stat()
     except FileNotFoundError:
@@ -719,15 +718,13 @@ def _import_session(
     return True
 
 
-# {source key: {session file: (what its last pass depended on, imported, skipped)}} from the last
-# background sync; a pass that wrote moved its chat's revision, so it never matches. Guarded by sync._lock.
+# Each source's settled passes from the last background sync; guarded by sync._lock.
 _SETTLED: dict[str, dict[Path, tuple[tuple, bool, int]]] = {}
 
 
 @dataclass
 class _Settled:
     before: dict[Path, tuple[tuple, bool, int]]
-    # {chat: its revision} and {session: its ledger mark}, as this sync found them.
     chats: dict[str, int]
     marks: dict[str, tuple[int, str]]
     now: dict[Path, tuple[tuple, bool, int]] = field(default_factory = dict)
@@ -743,7 +740,6 @@ def _import_session_if_changed(
     moved_from: Optional[str],
     settled: _Settled,
 ) -> bool:
-    """_import_session, unless its last pass changed nothing and neither its files nor its chat did since."""
     # Read before the files are: a write during the pass then differs from what is remembered.
     files = source.stamp(path)
     session_id = source.session_id(path)
@@ -844,7 +840,6 @@ def run_import(
     lift_tombstones: bool = True,
     skip_unchanged: bool = False,
 ) -> ImportSummary:
-    """``skip_unchanged`` (background sync) reads only the sessions that changed since the last one."""
     summary = ImportSummary()
     before = _SETTLED.pop(source.key, {})
     settled = None

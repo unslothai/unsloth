@@ -7588,8 +7588,7 @@ def get_external_import_mark(source: str, session_id: str) -> Optional[tuple[int
 
 
 def get_external_import_states(source: str) -> tuple[dict[str, int], dict[str, tuple[int, str]]]:
-    """({chat: its revision}, {session: (turns brought over, their source revision)}); any write to a
-    chat moves its revision."""
+    """Chat revisions and session marks; any write to a chat moves its revision."""
     conn = get_connection()
     try:
         chats = conn.execute(
