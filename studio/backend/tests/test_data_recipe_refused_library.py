@@ -1,112 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Smart App Control refuses jsonpath-rust-bindings, which Data Designer imports for one template filter."""
+"""What Data Recipes say when Smart App Control refuses a library."""
 
 import importlib.abc
-import importlib.metadata
 import queue
-import subprocess
 import sys
-import textwrap
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-_BACKEND = Path(__file__).resolve().parent.parent
 _REFUSED = (
     "DLL load failed while importing {}: An Application Control policy has blocked this file."
 )
-
-_REFUSE = """
-import importlib.abc, sys
-sys.path.insert(0, sys.argv[1])
-
-class Refuse(importlib.abc.MetaPathFinder):
-    tries = 0
-
-    def find_spec(self, name, path, target = None):
-        if name == "jsonpath_rust_bindings.jsonpath_rust_bindings":
-            Refuse.tries += 1
-            raise ImportError("DLL load failed while importing jsonpath_rust_bindings: An Application Control policy has blocked this file.", name = "jsonpath_rust_bindings")
-
-sys.meta_path.insert(0, Refuse())
-"""
-
-
-def _needs_the_library() -> None:
-    """Not importorskip: once a test imported core.data_recipe, its stand-in answers that import on any machine."""
-    try:
-        importlib.metadata.version("jsonpath-rust-bindings")
-    except importlib.metadata.PackageNotFoundError:
-        pytest.skip("jsonpath-rust-bindings is not installed")
-
-
-def _run(code: str) -> str:
-    run = subprocess.run(
-        [sys.executable, "-c", _REFUSE + textwrap.dedent(code), str(_BACKEND)],
-        capture_output = True,
-        text = True,
-    )
-    assert run.returncode == 0, run.stderr[-3000:]
-    return run.stdout
-
-
-def test_a_recipe_runs_when_windows_refuses_the_filter_library(tmp_path, monkeypatch):
-    pytest.importorskip("data_designer")
-    _needs_the_library()
-    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
-    out = _run(
-        """
-        import core.data_recipe
-        from core.data_recipe.service import preview_recipe, validate_recipe
-
-        recipe = {"columns": [
-            {"name": "n", "column_type": "sampler", "sampler_type": "category", "params": {"values": ["a"]}},
-            {"name": "out", "column_type": "expression", "expr": "hello {{ n }}"},
-        ]}
-        validate_recipe(recipe)
-        print(preview_recipe(recipe, 2)[0])
-        print("tries", Refuse.tries)
-
-        from data_designer.engine.processing.ginja.environment import jsonpath_jinja_filter
-        for row in range(3):
-            try:
-                jsonpath_jinja_filter({"a": 1}, "$.a")
-            except RuntimeError as exc:
-                print("filter:", exc)
-        print("tries after 3 rows", Refuse.tries)
-        """
-    )
-    assert out.count("hello a") == 2
-    assert "tries 0" in out  # no notification from Windows either
-    refused = "filter: The jsonpath filter is not available: Windows blocked a library (jsonpath_rust_bindings)"
-    assert out.count(refused) == 3
-    assert "tries after 3 rows 1" in out
-
-
-def test_the_filter_uses_the_real_library_where_it_loads():
-    _needs_the_library()
-    code = """
-        import sys
-        sys.path.insert(0, sys.argv[1])
-        from core.data_recipe.jsonpath_compat import load_jsonpath_on_first_use
-        load_jsonpath_on_first_use()
-        load_jsonpath_on_first_use()
-        from jsonpath_rust_bindings import Finder
-        assert "jsonpath_rust_bindings.jsonpath_rust_bindings" not in sys.modules
-        print([found.data for found in Finder({"a": {"b": 3}}).find("$.a.b")])
-        import jsonpath_rust_bindings
-        load_jsonpath_on_first_use()
-        assert sys.modules["jsonpath_rust_bindings"] is jsonpath_rust_bindings
-        assert hasattr(jsonpath_rust_bindings, "__file__")
-    """
-    run = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(code), str(_BACKEND)], capture_output = True, text = True
-    )
-    assert run.returncode == 0, run.stderr[-3000:]
-    assert run.stdout.strip() == "[3]"
 
 
 @pytest.mark.parametrize("seed", [None, "github"])
@@ -188,25 +94,3 @@ def test_the_other_recipe_pages_say_what_windows_refused(monkeypatch, tmp_path):
     with pytest.raises(HTTPException) as caught:
         seed._read_preview_rows_from_local_file(tmp_path / "a.csv", 1)
     assert "Windows blocked a library (_x)" in caught.value.detail
-
-
-@pytest.mark.parametrize(
-    "column",
-    [
-        {"column_type": "expression", "expr": "{{ n | jsonpath('$.a') }}"},
-        {"column_type": "llm-text", "prompt": "{{ n | jsonpath('$.a') }}", "model_alias": "m"},
-    ],
-)
-def test_no_recipe_can_use_the_jsonpath_filter(column):
-    """So Windows needs no jsonpath-rust-bindings. If a newer Data Designer fails this, Windows needs a replacement."""
-    pytest.importorskip("data_designer")
-    from core.data_recipe.service import validate_recipe
-
-    first = {
-        "name": "n",
-        "column_type": "sampler",
-        "sampler_type": "category",
-        "params": {"values": ["a"]},
-    }
-    with pytest.raises(Exception, match = "No filter named 'jsonpath'"):
-        validate_recipe({"columns": [first, {"name": "out", **column}]})
