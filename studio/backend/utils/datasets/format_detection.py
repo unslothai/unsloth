@@ -169,7 +169,7 @@ def is_plain_text_dataset(dataset) -> bool:
     for row in _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS):
         if not isinstance(row, dict) or len(row) != 1:
             return False
-        value = next(iter(row.values()))
+        col_name, value = next(iter(row.items()))
         if value is not None and not isinstance(value, str):
             return False
         text = (value or "").strip()
@@ -180,7 +180,7 @@ def is_plain_text_dataset(dataset) -> bool:
         if (
             _is_image_value(value)
             or text.lower().endswith(_AUDIO_EXTENSIONS)
-            or _is_video_value(value)
+            or (_is_video_value(value) and not _is_prose_cell(col_name, value))
         ):
             return False
         has_text = True
@@ -994,9 +994,22 @@ def video_parts(messages) -> list:
     ]
 
 
+def _is_prose_cell(col_name, value) -> bool:
+    """Text such as "Save it as movie.mp4": spaced words with no folder or URL first, in a column not named for files."""
+    if (
+        not isinstance(value, str)
+        or len(value.split()) < 2
+        or re.search(r"[\\/]", value.split()[0])
+    ):
+        return False
+    return not re.search(r"video|clip|movie|media|file|path|url", str(col_name), re.IGNORECASE)
+
+
 def detect_video_columns(sample: dict) -> list:
     columns = []
     for col_name, value in sample.items():
+        if _is_prose_cell(col_name, value):
+            continue
         if _is_video_value(value) or video_parts(value) or _is_hf_video(value):
             columns.append(col_name)
         elif _keyword_in_column("video", col_name) and _is_video_value(

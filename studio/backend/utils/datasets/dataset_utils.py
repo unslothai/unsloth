@@ -15,6 +15,7 @@ from .format_detection import (
     detect_video_columns,
     detect_video_structure,
     video_sample,
+    _is_video_value,
     _VIDEO_TEXT_KEYWORDS,
 )
 from .format_conversion import (
@@ -1062,7 +1063,10 @@ def format_and_template_dataset(
             mapped_video = (
                 user_vlm_image_column
                 and user_vlm_text_column
-                and user_vlm_image_column in detect_video_columns(probe)
+                and (
+                    user_vlm_image_column in detect_video_columns(probe)
+                    or _is_video_value(probe.get(user_vlm_image_column))
+                )
             )
             if mapped_video and video_question_column is None:
                 # The VLM mapping UI offers only image and text roles, so take the question from detection.

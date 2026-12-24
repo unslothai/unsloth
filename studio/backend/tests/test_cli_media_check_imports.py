@@ -55,3 +55,19 @@ def test_cli_media_check_takes_video_datasets_down_the_vision_path(column, value
     assert _media_columns_hold_media(dataset, detect_multimodal_dataset(dataset)) == (True, False)
     text = Dataset.from_list([{"text": "a video of a cat"}])
     assert _media_columns_hold_media(text, detect_multimodal_dataset(text)) == (False, False)
+
+
+@pytest.mark.parametrize(
+    "row, video_columns",
+    [
+        ({"instruction": "Name it", "output": "Save the result as movie.mp4"}, []),
+        ({"video": "clips/a.mp4", "text": "He opens movie.mp4"}, ["video"]),
+        ({"clip": "my holiday.mp4", "text": "hi"}, ["clip"]),
+        ({"sample": "/data/my holiday.mp4", "text": "hi"}, ["sample"]),
+    ],
+)
+def test_text_that_ends_in_a_video_file_name_is_not_a_clip(row, video_columns):
+    dataset = Dataset.from_list([row])
+    detected = detect_multimodal_dataset(dataset)
+    assert detected["multimodal_columns"] == video_columns
+    assert _media_columns_hold_media(dataset, detected) == (bool(video_columns), False)
