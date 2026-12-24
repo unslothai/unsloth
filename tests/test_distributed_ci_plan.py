@@ -615,7 +615,20 @@ def test_the_workflow_runs_everything_unless_the_plan_says_otherwise():
     assert core["core-repo-tests"]["if"] == jobs["distributed-cpu-tests"]["if"].replace(
         "needs.plan", "needs.core-plan"
     )
-    assert core["affected-core-repo-tests"]["steps"] == core["core-repo-tests"]["steps"]
+    for some in ("affected-core-repo-tests", "record-core-repo-tests"):
+        assert core[some]["steps"] == core["core-repo-tests"]["steps"]
+    run = {s.get("name"): s for s in core["core-repo-tests"]["steps"]}
+    full, single = (
+        run[f"Repo tests (CPU, {x})"]
+        for x in ("auto-discovered", "each file in a process of its own")
+    )
+    assert (
+        full["env"] == single["env"]
+        and full["if"] == "${{ !matrix.files }}"
+        and single["if"] == "matrix.files"
+    )
+    for option in ("--timeout=330", "-m 'not server and not e2e'", "faulthandler_timeout=300"):
+        assert option in full["run"] and option in single["run"]
     legs = plan.shards()
     assert (
         len({f for e in legs["main"] for f in e["files"]}) > 300
@@ -630,11 +643,35 @@ def test_the_core_shards_and_their_deselected_tests():
     left_out = "tests/test_model_registry.py::test_model_registration"
     (entry,) = [e for e in legs if "tests/test_model_registry.py" in e["files"]]
     assert left_out in entry["deselect"]
-    (job,) = plan.pack({"tests/test_model_registry.py"}, legs, {})
-    assert (
-        job["selection"].startswith("tests/test_model_registry.py --deselect ")
-        and left_out in job["selection"]
-    )
+    (job,) = plan.pack_files({"tests/test_model_registry.py"}, legs, {}, 15)
+    assert job["files"] == "tests/test_model_registry.py"
+    assert job["deselect"].startswith("--deselect ") and left_out in job["deselect"]
+
+
+def test_core_jobs_hold_whole_files_the_longest_first():
+    seconds = {f"tests/a{i}.py": float(i * 10) for i in range(1, 41)}
+    jobs = plan.pack_files({*seconds, "tests/new.py"}, [{}], seconds, 5)
+    parts = [job["files"].split() for job in jobs]
+    assert len(jobs) == 7 and sorted(sum(parts, [])) == sorted({*seconds, "tests/new.py"})
+    length = [sum(seconds.get(f, 40) for f in part) for part in parts]
+    assert max(length) - min(length) <= 60
+    for part in parts:
+        assert [seconds.get(f, 40) for f in part] == sorted(
+            (seconds.get(f, 40) for f in part), reverse = True
+        )
+    assert plan.pack_files(set(), [{}], seconds, 5) == []
+
+
+def test_the_nightly_records_every_core_file(tmp_path):
+    out = plan.plan("schedule", str(tmp_path / "none"), "core")
+    files = [f for job in json.loads(out["jobs"]) for f in job["files"].split()]
+    assert out["all"] == "true" and len(files) == len(set(files)) > 1500
+    assert all(job["shard"].startswith("record-") for job in json.loads(out["jobs"]))
+    assert plan.plan("schedule", str(tmp_path / "none")) == {
+        "all": "true",
+        "jobs": "[]",
+        "floor": "[]",
+    }
 
 
 def test_a_core_change_outside_unsloth_and_tests_runs_everything(repo):

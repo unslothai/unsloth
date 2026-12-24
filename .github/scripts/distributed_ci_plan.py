@@ -45,6 +45,7 @@ EVERYTHING = (
     "tests/conftest.py",
     "tests/__init__.py",
     "tests/_shared/ran_record.py",
+    "tests/_shared/file_processes.py",
     "tests/_shared/rank_zygote.py",
     "tests/_shared/shard_split.py",
     ".github/scripts/distributed_ci_plan.py",
@@ -55,6 +56,9 @@ TRAINER_WRITERS = ("unsloth/models/rl.py", "unsloth/models/rl_replacements.py")
 TRAINERS = r"unsloth_compiled_cache/Unsloth\w+Trainer\.py"
 SETUP_MINUTES = 1.7
 JOB_MINUTES = {"distributed": 9, "core": 15}
+RECORD_JOB_MINUTES = 30
+FILE_WORKERS = 4
+FILE_SECONDS = 2  # what a file costs beside its tests in tests/_shared/file_processes.py
 UNKNOWN_SECONDS = 40
 SMALL_MINUTES = 5
 SCANS_FROM_FILES = (
@@ -973,7 +977,7 @@ def pack(
     job_minutes: float = JOB_MINUTES["distributed"],
 ) -> list:
     """Matrix entries of the affected job: the files of one kind of shard (workers, zygote) share jobs."""
-    kinds, deselects = {}, sorted({d for entry in entries for d in entry.get("deselect", ())})
+    kinds = {}
     for entry in entries:
         for path in entry["files"]:
             if path in tests:
@@ -986,9 +990,8 @@ def pack(
 
     def job(files, workers, zygote, part, parts):
         split = f"{part}/{parts}" if parts > 1 else ""
-        deselect = [f"--deselect {d}" for d in deselects if d.partition("::")[0] in files]
         return {
-            "selection": " ".join([*sorted(files), *deselect]),
+            "selection": " ".join(sorted(files)),
             "workers": workers,
             "rank_zygote": zygote,
             "split": split,
@@ -1006,6 +1009,36 @@ def pack(
     return [{"shard": f"affected-{i + 1}", **job} for i, job in enumerate(jobs)]
 
 
+def pack_files(
+    tests: set,
+    entries: list,
+    seconds: dict,
+    job_minutes: float,
+    prefix = "affected",
+) -> list:
+    """Matrix entries for tests/_shared/file_processes.py: whole files, the longest first, in jobs of equal length."""
+    cost = {path: seconds.get(path, UNKNOWN_SECONDS) + FILE_SECONDS for path in tests}
+    if not cost:
+        return []
+    count = max(1, math.ceil(sum(cost.values()) / 60 / FILE_WORKERS / job_minutes - 0.25))
+    jobs = [[0.0, i, []] for i in range(min(count, len(cost)))]
+    for path in sorted(cost, key = lambda path: (-cost[path], path)):
+        job = min(jobs)
+        job[0] += cost[path]
+        job[2].append(path)
+    deselects = sorted({d for entry in entries for d in entry.get("deselect", ())})
+    return [
+        {
+            "shard": f"{prefix}-{i + 1}",
+            "files": " ".join(files),
+            "deselect": " ".join(
+                f"--deselect {d}" for d in deselects if d.partition("::")[0] in files
+            ),
+        }
+        for _, i, files in sorted(jobs, key = lambda job: job[1])
+    ]
+
+
 def plan(
     event: str,
     record_path: str,
@@ -1014,13 +1047,22 @@ def plan(
     head: str = "HEAD",
 ) -> dict:
     everything = {"all": "true", "jobs": "[]", "floor": "[]"}
+    data = None
+    if os.path.isfile(record_path):
+        with gzip.open(record_path, "rt", encoding = "utf-8") as f:
+            data = json.load(f)
     if event != "pull_request":
+        if suite == "core":
+            # The jobs that record every test file in a process of its own, as a pull request runs them.
+            legs, files = shards(suite), (data or {}).get("files", {})
+            seconds = {name: value["seconds"] for name, value in files.items()}
+            tests = {path for entry in legs["main"] for path in entry["files"]}
+            jobs = pack_files(tests, legs["main"], seconds, RECORD_JOB_MINUTES, "record")
+            everything["jobs"] = json.dumps(jobs)
         return everything
-    if not os.path.isfile(record_path):
+    if data is None:
         print("no record", file = sys.stderr)
         return everything
-    with gzip.open(record_path, "rt", encoding = "utf-8") as f:
-        data = json.load(f)
     age = (time.time() - data.get("time", 0)) / 86400
     if data.get("format") != FORMAT or age > OLDEST_DAYS:
         print(f"record of format {data.get('format')}, {age:.1f} days old", file = sys.stderr)
@@ -1062,7 +1104,8 @@ def plan(
     if len(tests) > 0.85 * len(current):
         return everything
     seconds = {name: value["seconds"] for name, value in data["files"].items()}
-    jobs = pack({t for t in tests if ":" not in t}, legs["main"], seconds, JOB_MINUTES[suite])
+    build = pack_files if suite == "core" else pack
+    jobs = build({t for t in tests if ":" not in t}, legs["main"], seconds, JOB_MINUTES[suite])
     floor = {t.partition(":")[2] for t in tests if ":" in t}
     entry = [{"files": legs["floor"][0]["files"], "workers": 2}] if floor else []
     pinned = pack(floor, entry, {n[6:]: s for n, s in seconds.items() if n.startswith("floor:")})

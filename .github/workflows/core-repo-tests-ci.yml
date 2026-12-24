@@ -4,8 +4,9 @@
 # The Repo tests (CPU) shards for unsloth itself. Root tests that read studio/ or scan the whole repository belong
 # in studio-cross-tests-ci.yml (tests/test_core_repo_tests_scope.py). The nightly run catches unsloth_zoo drift no path can see.
 
-# A pull request runs only the test files it can affect, as in distributed-cpu-ci.yml: the runs on main and the nightly
-# record what every test file runs, and .github/scripts/distributed_ci_plan.py compares the change with that.
+# A pull request runs only the test files it can affect: the nightly records what every test file runs, and
+# .github/scripts/distributed_ci_plan.py compares the change with that. Each of those files gets a process of its own
+# (tests/_shared/file_processes.py), so its result does not depend on which others the change selects.
 
 name: Core repo tests CI
 
@@ -90,7 +91,7 @@ permissions:
 jobs:
   core-plan:
     name: What this pull request can affect
-    if: github.event_name == 'pull_request'
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -110,7 +111,7 @@ jobs:
           key: core-ran-none
           restore-keys: core-ran-
 
-      - name: Test files and jobs
+      - name: Test files and jobs (on a pull request; else the jobs that record all of them)
         id: plan
         run: python3 .github/scripts/distributed_ci_plan.py plan "$GITHUB_EVENT_NAME" core-ran.json.gz core >> "$GITHUB_OUTPUT"
 
@@ -123,8 +124,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env: &shard_env
-      UNSLOTH_TEST_SPLIT: ${{ matrix.split || '' }}
-      PYTEST_ADDOPTS: ${{ github.event_name != 'pull_request' && '-p ran_record' || '' }}
+      PYTEST_ADDOPTS: ${{ startsWith(matrix.shard, 'record-') && '-p ran_record' || '' }}
     strategy:
       # `rest` is "tests/ minus the other roots" so new files land in exactly one shard
       # (tests/test_ci_repo_cpu_shards.py). fail-fast off to show every red shard.
@@ -416,13 +416,14 @@ jobs:
           done
 
       - name: Record what each test file runs
-        if: github.event_name != 'pull_request'
+        if: startsWith(matrix.shard, 'record-')
         run: |
           site="$(python -c 'import site; print(site.getsitepackages()[0])')"
           cp tests/_shared/ran_record.py "$site/"
           echo "import ran_record; ran_record.start('/tmp/unsloth_ran', '$GITHUB_WORKSPACE')" > "$site/zz_ran_record.pth"
 
       - name: Repo tests (CPU, auto-discovered)
+        if: ${{ !matrix.files }}
         env:
           # As in Backend CI: some tests import modules from studio/.
           PYTHONPATH: ${{ github.workspace }}/studio
@@ -433,14 +434,27 @@ jobs:
           python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n ${{ matrix.workers || 4 }} --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             -m 'not server and not e2e'
 
+      # A few files have other neighbours than in the full shards, and some tests depend on theirs.
+      - name: Repo tests (CPU, each file in a process of its own)
+        if: matrix.files
+        env:
+          # As in Backend CI: some tests import modules from studio/.
+          PYTHONPATH: ${{ github.workspace }}/studio
+          UNSLOTH_COMPILE_DISABLE: '1'
+        # The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
+        run: |
+          timeout --signal=INT --kill-after=60 2100 \
+          python tests/_shared/file_processes.py ${{ matrix.files }} -- -q -rs --tb=short --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            -m 'not server and not e2e' ${{ matrix.deselect }}
+
       - name: Pack the record
-        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        if: ${{ !cancelled() && startsWith(matrix.shard, 'record-') }}
         run: |
           mkdir -p /tmp/unsloth_ran /tmp/unsloth_ran_packed
-          python -S tests/_shared/ran_record.py pack /tmp/unsloth_ran main "$UNSLOTH_TEST_SPLIT" "/tmp/unsloth_ran_packed/${{ matrix.shard }}.json.gz"
+          python -S tests/_shared/ran_record.py pack /tmp/unsloth_ran main "" "/tmp/unsloth_ran_packed/${{ matrix.shard }}.json.gz"
 
       - name: Hand the record to the job that joins them
-        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        if: ${{ !cancelled() && startsWith(matrix.shard, 'record-') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ran-${{ matrix.shard }}
@@ -466,11 +480,26 @@ jobs:
         include: ${{ fromJSON(needs.core-plan.outputs.jobs || '[]') }}
     steps: *shard_steps
 
+  # Every test file in a process of its own, as a pull request runs it. Beside other files in one process, a function
+  # that runs once per process is seen for the first file only.
+  record-core-repo-tests:
+    name: Repo tests (CPU, ${{ matrix.shard }})
+    needs: core-plan
+    if: ${{ github.event_name != 'pull_request' && needs.core-plan.outputs.jobs != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: *shard_env
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.core-plan.outputs.jobs || '[]') }}
+    steps: *shard_steps
+
   # Joins the shards' records for the pull requests that follow (a pull request reads only main's caches).
   core-record:
     name: Record what each test runs
-    needs: core-repo-tests
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    needs: record-core-repo-tests
+    if: ${{ !cancelled() && needs.record-core-repo-tests.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
