@@ -327,14 +327,13 @@ RULES = (
         "adamw_torch / adamw_8bit, or DDP (dp without fsdp) for another Muon",
     ),
     Rule(
-        "fsdp2 x optimizer",
-        "Adafactor under native FSDP2",
-        lambda q: q.fsdp2 and "adafactor" in q.optim,
+        "fsdp2 / tp x optimizer",
+        "Adafactor under native FSDP2 or tensor parallel",
+        lambda q: (q.fsdp2 or q.tp > 1) and "adafactor" in q.optim,
         "Adafactor factors each weight's second moment into whole-row and whole-column means, and "
         "every rank holds only a shard of the weight: transformers' and torch's Adafactor both fail "
         "at the first step on DTensor shards",
-        "adamw_torch / adamw_torch_fused / adamw_8bit / paged_adamw_8bit, or DDP (dp without fsdp) "
-        "for Adafactor",
+        "adamw_torch / adamw_torch_fused / adamw_8bit, or DDP (dp without fsdp or tp) for Adafactor",
     ),
     Rule(
         "ep x optimizer",
@@ -1815,7 +1814,7 @@ CELLS = (
             None,
             None,
             None,
-            note = "models/tp_native.py has no block swap check and no run shards swapped layers yet"
+            note = "the block swap check of models/tp_native.py refuses swapped layers"
             + _NO_BLOCK_SWAP,
         ),
         Cell(
