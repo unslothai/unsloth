@@ -159,6 +159,9 @@ def _blocks(type_name, rows, cols, seed):
         quants = pytest.importorskip("gguf.quants")
         t = getattr(quants.GGMLQuantizationType, type_name)
         return torch.from_numpy(np.ascontiguousarray(quants.quantize(weight.numpy(), t)))
+    if type_name.startswith("IQ"):  # no encoder here; zero blocks decode to zeros
+        block, size = ref.GGML_BLOCK[ref.GGML_TYPE_IDS[type_name]]
+        return torch.zeros((rows, cols // block * size), dtype = torch.uint8)
     return rq.quantize_rows(weight, ref.GGML_TYPE_IDS[type_name])
 
 
@@ -171,6 +174,7 @@ def _write_gguf(
     keep = None,
     shard = None,
     types = None,
+    experts = False,
 ):
     gguf = pytest.importorskip("gguf")
     types = types or _TYPES
@@ -209,6 +213,8 @@ def _write_gguf(
             blocks = rq.quantize_rows(torch.zeros(rows, cols), ref.GGML_TYPE_IDS[type_name])
         add_tensor(name, blocks.numpy(), raw_dtype = t)
 
+    if experts:  # as a mixture of experts names them; the loader ignores it
+        quantized("blk.0.ffn_gate_exps.weight", _FFN, _HIDDEN, "Q4_K", 3)
     quantized("token_embd.weight", _VOCAB, _HIDDEN, "Q8_0", 1)
     quantized("output.weight", _VOCAB, _HIDDEN, "Q6_K", 2)
     add_tensor("output_norm.weight", (1 + 0.1 * rng.standard_normal(_HIDDEN)).astype(np.float32))
@@ -394,7 +400,7 @@ def test_low_bit_sources_merge_without_an_imatrix(tmp_path, method):
 @pytest.mark.parametrize("split", [False, True])
 def test_adapted_tensors_stay_in_16_bit_when_they_are_a_small_part(tmp_path, monkeypatch, split):
     """Quantizing base + LoRA to the base's own type rounds a small LoRA away; 16 bit keeps it."""
-    model = _packed_lora(tmp_path, split = split)
+    model = _packed_lora(tmp_path, split = split, experts = True)
     monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9)
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
     assert plan is not None, reason
@@ -421,6 +427,23 @@ def test_adapted_tensors_stay_in_16_bit_when_they_are_a_small_part(tmp_path, mon
         assert got.dtype == torch.float16
         if not name.endswith(sm._ROTARY_TENSORS):
             assert torch.equal(got, want.half()), name
+
+
+def test_dense_models_keep_their_own_types(tmp_path, monkeypatch):
+    """Also for a LoRA on a few layers, whose tensors would pass the size limit."""
+    model = _packed_lora(tmp_path)
+    monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    assert plan["added_bytes"] is None
+    assert all("out_type" not in info for info, *_ in plan["targets"])
+
+
+def test_lora_on_an_iq_tensor_takes_the_16bit_route(tmp_path):
+    types = dict(_TYPES, ffn_gate = "IQ4_XS")
+    model = _packed_lora(tmp_path, file_type = 24, types = types)
+    plan, reason = sm.plan_stream_merge(model, None, "iq1_s")
+    assert plan is None and "cannot be requantized" in reason
 
 
 def test_stream_merge_output_runs_the_merged_model(tmp_path):

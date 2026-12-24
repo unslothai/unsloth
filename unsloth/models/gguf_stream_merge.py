@@ -1032,14 +1032,14 @@ def _add_lora_delta(
     tile_rows = None,
     columns = None,
 ):
-    """`weight += _lora_delta(...)` for `rows` (its columns in the order `columns`, if given), one adapter at a time and in float64 blocks of at most an eighth of
-    this tile. LoRA A is cut by columns when its float64 copy would be large next to the tile (a high rank beside a
-    short tile). Each factor moves once per tile in its stored dtype and is cast per block, and only one adapter's
-    factors are on the device at a time, so the buffers stay under the float32 path's whole-tile delta and its scaled
-    copy, whatever the shape, rank or number of adapters. An adapter whose float64 blocks would still exceed the tile
-    (or 4 MiB, if larger), such as rank 2048 beside a 128-row tile, uses the float32 delta instead, so its rows can
-    round differently across tile sizes. `tile_rows` (the tensor's full tile) makes that choice once per tensor, so a
-    short last tile cannot switch precision."""
+    """`weight += _lora_delta(...)` for `rows` (its columns in the order `columns`, if given), one adapter at a time and
+    in float64 blocks of at most an eighth of this tile. LoRA A is cut by columns when its float64 copy would be large
+    next to the tile (a high rank beside a short tile). Each factor moves once per tile in its stored dtype and is cast
+    per block, and only one adapter's factors are on the device at a time, so the buffers stay under the float32 path's
+    whole-tile delta and its scaled copy, whatever the shape, rank or number of adapters. An adapter whose float64
+    blocks would still exceed the tile (or 4 MiB, if larger), such as rank 2048 beside a 128-row tile, uses the float32
+    delta instead, so its rows can round differently across tile sizes. `tile_rows` (the tensor's full tile) makes that
+    choice once per tensor, so a short last tile cannot switch precision."""
     n, cols = weight.shape
     budget = max((tile_rows or n) * cols, _FLOAT64_DELTA_FLOOR)
     # Several adapters sum their float32 terms first, so `weight` sees one addition, as with `_lora_delta`.
@@ -1308,7 +1308,7 @@ def _gguf_string(value):
     return struct.pack("<Q", len(data)) + data
 
 
-# Adapted tensors are written in 16 bit when that adds at most this share to the file.
+# A mixture of experts gets its adapted tensors in 16 bit when that adds at most this share to the file.
 _WIDE_TARGETS_SHARE = 0.1
 
 
@@ -1317,11 +1317,13 @@ def _out_type(info):
 
 
 def _widen_targets(layout, targets):
-    """(layout, targets, added bytes) with the adapted tensors in F16, or None when that would grow the file too much.
+    """(layout, targets, added bytes) with the adapted tensors in F16, or None for a dense model or too much growth.
 
     The base weights lie on the grid of their quant type, so quantizing base + LoRA to that type again rounds a small
-    LoRA away: 5% of a short training run survived in Q5_K, none in Q6_K, about half in Q8_0. A mixture of experts
-    adapts only a small part of its bytes (its attention), so there 16 bit costs little."""
+    LoRA away. A mixture of experts adapts only a small part of its bytes (its attention), so there 16 bit costs
+    little."""
+    if not any("_exps." in info["name"] for info in layout["tensors"]):
+        return None
     adapted = {info["name"] for info, *_ in targets if info["type"] not in (0, 1, 30)}
     if not adapted:
         return None

@@ -5435,15 +5435,11 @@ def _gguf_row_order(header, config, name, rows):
     import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
     from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
 
-    from .gguf_packed_archs import EXTRA_GGUF_ARCHS
-
-    builder = mapping_module.GGUF_ARCHS.get(header.architecture) or EXTRA_GGUF_ARCHS.get(
-        header.architecture
-    )
     permute = getattr(mapping_module, "PermuteRows", None)
-    if builder is None or permute is None:
+    mapping = None if permute is None else _arch_mapping(header, config)
+    if mapping is None:
         return None
-    mapping = copy.deepcopy(builder(config))
+    mapping = copy.deepcopy(mapping)
     renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
     pattern = rename_source_key(name, renamings, converters)[1]
