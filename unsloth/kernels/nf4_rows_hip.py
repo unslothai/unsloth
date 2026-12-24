@@ -162,9 +162,10 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_rows(
     for (int n = 0; n < WN; n++)
 #pragma unroll
       for (int j = 0; j < 8; j++) {
-        const u32 v = __builtin_bit_cast(u32, acc[m][n][j]);
+        const float mine = acc[m][n][j];  // by value: a bit cast of the vector's element would read element 0
+        const u32 v = __builtin_bit_cast(u32, mine);
         const u32 w = __builtin_amdgcn_permlanex16(v, v, 0x76543210u, 0xfedcba98u, false, false);
-        acc[m][n][j] = acc[m][n][j] + __builtin_bit_cast(float, w);
+        acc[m][n][j] = mine + __builtin_bit_cast(float, w);
       }
   const bool stores = half == 0;
   const int row0 = 0;
@@ -304,8 +305,15 @@ def supported(device):
     return device.type == "cuda" and torch.version.hip is not None and most_rows(device.index) > 0
 
 
-def _config(M, N, K, gfx):
-    """(row tiles, column tiles, splits of K) of one work group."""
+def _config(
+    M,
+    N,
+    K,
+    gfx,
+    bf16 = True,
+):
+    """(row tiles, column tiles, splits of K) of one work group; the fastest on gfx1151 for 1 to 512 rows and weights of
+    1.4 to 25 million values."""
     if _FORCED is not None:
         return _FORCED
     units = K // 64
@@ -314,7 +322,13 @@ def _config(M, N, K, gfx):
         split //= 2
     if gfx == 12:
         return (1, 2, split)
-    return (1, 4, split) if M <= 8 else (2, 2, split)
+    if M <= 8:
+        return (1, 2, split)
+    if M <= 32:
+        return (2, 2, split)
+    if M <= 128 and N * K < 8_000_000:
+        return (4, 1, split)
+    return (2, 4 if bf16 else 2, min(split, 4))
 
 
 _FORCED = None
@@ -438,7 +452,7 @@ def nf4_rows(
     if not 0 < M <= most_rows(index) or K % 64 or N < 1:
         return None
     gfx = 12 if _arch(index).startswith("gfx12") else 11
-    config = _config(M, N, K, gfx)
+    config = _config(M, N, K, gfx, X.dtype is torch.bfloat16)
     with torch.cuda.device(index):
         function = _kernel(index, X.dtype is torch.bfloat16, config)
         out = torch.empty((M, N), dtype = X.dtype, device = X.device)
@@ -500,7 +514,11 @@ def applies(X, quant_state):
     K = int(quant_state.shape[1])
     if quant_state.nested and quant_state.state2.blocksize != 256:
         return False
-    return K % 64 == 0 and X.shape[-1] == K and 0 < X.numel() // K <= most_rows(X.device.index)
+    if K % 64 or X.shape[-1] != K:
+        return False
+    # A large weight at many rows: decoding it once is as fast.
+    most = most_rows(X.device.index)
+    return 0 < X.numel() // K <= (most if quant_state.shape[0] * K < 8_000_000 else most // 2)
 
 
 def nf4_linear(

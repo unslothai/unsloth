@@ -91,6 +91,16 @@ def _dense_weight(B, quant_state, dtype):
     return W
 
 
+def _traced_linear(A, decode, bias):
+    """The decoded weight as a checkpoint: torch.compile would save it from the forward to the backward, for every
+    layer at once, which is the whole model in 16 bit."""
+    import torch.utils.checkpoint
+
+    # Looked up at call time: Unsloth's gradient checkpointing replaces this object.
+    W = torch.utils.checkpoint.checkpoint(decode, use_reentrant = False)
+    return F_nn.linear(A, W, bias)
+
+
 class MatMul4Bit(torch.autograd.Function):
     @staticmethod
     def forward(
@@ -246,6 +256,8 @@ def matmul_4bit(
         return F_nn.linear(A, A.new_zeros(N, K), bias)
     if A.requires_grad or (bias is not None and bias.requires_grad):
         if torch.is_grad_enabled():
+            if out is None and torch.compiler.is_compiling():
+                return _traced_linear(A, lambda: _dense_weight(B, quant_state, A.dtype), bias)
             return MatMul4Bit.apply(A, B, out, bias, quant_state)
     result = _decode_rows(A, B, quant_state, bias)
     if result is not None:
@@ -350,4 +362,20 @@ def matmul(
     if A.numel() == 0:
         N, K = B.shape
         return F_nn.linear(A, A.new_zeros(N, K), bias)
+    if (
+        out is None
+        and torch.compiler.is_compiling()
+        and torch.is_grad_enabled()
+        and not B.requires_grad
+        and not state.has_fp16_weights
+        and state.CB is not None
+        and state.SCB is not None
+    ):
+        dtype = _compute_dtype(A)
+        CB, SCB = state.CB, state.SCB
+        return _traced_linear(
+            A.to(dtype),
+            lambda: F.int8_dequant_as(CB, SCB, dtype),
+            None if bias is None else bias.to(dtype),
+        ).to(A.dtype)
     return MatMul8bitLt.apply(A, B, out, bias, state)
