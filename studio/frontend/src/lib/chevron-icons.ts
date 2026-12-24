@@ -3,8 +3,6 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// Standard chevrons: straight-line shapes shared across dropdown triggers and
-// submenu arrows so every menu indicator matches the composer's menus.
 export const ChevronDownStandardIcon: IconSvgElement = [
   [
     "path",
@@ -47,9 +45,96 @@ export const ChevronRightStandardIcon: IconSvgElement = [
   ],
 ];
 
-// A submenu arrow drawn against the right of its box, its tip as far from that edge as a
-// leading icon's stroke is from the left (x=2 less half a stroke). Set flush on a row's right
-// padding, the arrow and the row's icon then sit level, at any icon size.
+export const ChevronLeftStandardIcon: IconSvgElement = [
+  [
+    "path",
+    {
+      d: "M15 6L9 12L15 18",
+      stroke: "currentColor",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      strokeWidth: "1.5",
+      key: "0",
+    },
+  ],
+];
+
+export const ChevronDownDoubleStandardIcon: IconSvgElement = [
+  [
+    "path",
+    {
+      d: "M6 5.5L12 11.5L18 5.5",
+      stroke: "currentColor",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      strokeWidth: "1.5",
+      key: "0",
+    },
+  ],
+  [
+    "path",
+    {
+      d: "M6 12.5L12 18.5L18 12.5",
+      stroke: "currentColor",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      strokeWidth: "1.5",
+      key: "1",
+    },
+  ],
+];
+
+export const ChevronRightDoubleStandardIcon: IconSvgElement = [
+  [
+    "path",
+    {
+      d: "M5.5 6L11.5 12L5.5 18",
+      stroke: "currentColor",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      strokeWidth: "1.5",
+      key: "0",
+    },
+  ],
+  [
+    "path",
+    {
+      d: "M12.5 6L18.5 12L12.5 18",
+      stroke: "currentColor",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      strokeWidth: "1.5",
+      key: "1",
+    },
+  ],
+];
+
+export const ChevronUpDownStandardIcon: IconSvgElement = [
+  [
+    "path",
+    {
+      d: "M7 10L12 5L17 10",
+      stroke: "currentColor",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      strokeWidth: "1.5",
+      key: "0",
+    },
+  ],
+  [
+    "path",
+    {
+      d: "M7 14L12 19L17 14",
+      stroke: "currentColor",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      strokeWidth: "1.5",
+      key: "1",
+    },
+  ],
+];
+
+// Tip inset like a leading icon's stroke, so arrow and row icon sit level at any size.
 export const MenuChevronRightIcon: IconSvgElement = [
   [
     "path",

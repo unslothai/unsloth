@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { openLink } from "@/lib/open-link";
 import { create } from "zustand";
+import { isTrustedLinkHost } from "./external-link-trust";
 
 interface ExternalLinkConfirmStore {
   pendingUrl: string | null;
@@ -15,6 +17,19 @@ export const useExternalLinkConfirm = create<ExternalLinkConfirmStore>((set) => 
   dismiss: () => set({ pendingUrl: null }),
 }));
 
+export function isUnslothSiteUrl(url: string): boolean {
+  try {
+    const { protocol, hostname } = new URL(url);
+    const host = hostname.toLowerCase();
+    return (
+      (protocol === "https:" || protocol === "http:") &&
+      (host === "unsloth.ai" || host.endsWith(".unsloth.ai"))
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function confirmExternalLink(url: string): boolean {
   const trimmed = url?.trim() ?? "";
   if (!trimmed || trimmed.startsWith("#")) return false;
@@ -25,6 +40,9 @@ export function confirmExternalLink(url: string): boolean {
     !lower.startsWith("mailto:")
   ) {
     return false;
+  }
+  if (isUnslothSiteUrl(trimmed) || isTrustedLinkHost(trimmed)) {
+    return openLink(trimmed);
   }
   useExternalLinkConfirm.getState().request(trimmed);
   return true;

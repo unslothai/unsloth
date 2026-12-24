@@ -5,17 +5,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const mentionsSource = readFileSync(
-  new URL("../src/components/assistant-ui/skill-mentions.tsx", import.meta.url),
-  "utf8",
-);
-const composerSource = readFileSync(
-  new URL("../src/features/chat/shared-composer.tsx", import.meta.url),
-  "utf8",
-);
+const read = (path: string) =>
+  readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
+const mentionsSource = read("components/assistant-ui/skill-mentions.tsx");
 
-test("the compare composer exposes its skill suggestions as a linked combobox", () => {
-  assert.ok(composerSource.includes("{...skillMentions.inputProps}"));
+test("the task dialog exposes its skill suggestions as a linked combobox", () => {
+  assert.ok(
+    read("features/scheduled-tasks/task-dialog.tsx").includes(
+      "useTextareaSkillMentions(",
+    ),
+  );
   for (const semantic of [
     'role: "combobox"',
     '"aria-controls": open ? listboxId : undefined',
@@ -28,9 +27,41 @@ test("the compare composer exposes its skill suggestions as a linked combobox", 
   }
 });
 
-test("the popover caps the adapter search, so navigation never leaves the rendered rows", () => {
-  assert.ok(
-    mentionsSource.includes("(mention.adapter.search?.(query) ?? []).slice(0, MAX_MENTION_RESULTS)"),
+test("both composers take @ mentions in the + menu, not a separate popover", () => {
+  for (const file of [
+    "components/assistant-ui/thread.tsx",
+    "features/chat/shared-composer.tsx",
+  ]) {
+    const src = read(file);
+    assert.doesNotMatch(
+      src,
+      /SkillMentionPopover|useTextareaSkillMentions/,
+      file,
+    );
+    assert.match(
+      src,
+      /usePlusSkillMatches\(\s*query,[\s\S]*?skillsSwitchOn && \(supportsTools \|\| !modelLoaded\),[\s\S]*?supportsTools \|\| !modelLoaded,\s*search\.pasting,\s*\)/,
+      file,
+    );
+    assert.match(src, /<PlusSkillRows skills=\{skillMatches\}/, file);
+    assert.match(src, /\(\) => setPlusMenuOpen\(true\),\n\s*\);/, file);
+    assert.match(src, /data-tooltip-kbd="@"/, file);
+  }
+  assert.match(
+    read("components/assistant-ui/plus-menu-skills.tsx"),
+    /rankMentionSkills\(usable, query, MAX_SKILL_ROWS\)/,
   );
-  assert.ok(!mentionsSource.includes("results.slice(0, MAX_MENTION_RESULTS)"));
+});
+
+test("Tab picks the + menu's active row, as Enter does, only when there is one", () => {
+  assert.match(
+    read("components/assistant-ui/plus-menu-parts.tsx"),
+    /event\.key === "Tab" && !event\.shiftKey && \(current \|\| query\)\) \{[\s\S]*?\(current \?\? list\[0\]\)\?\.click\(\);/,
+  );
+});
+
+test("picking a skill in the + menu turns the Skills switch back on", () => {
+  const rows = read("components/assistant-ui/plus-menu-skills.tsx");
+  const select = rows.slice(rows.indexOf("onSelect={() => {"), rows.indexOf("setText(next);"));
+  assert.match(select, /useSkillsSwitchStore\.getState\(\)\.on === false\) useSkillsSwitchStore\.getState\(\)\.setOn\(true\)/);
 });

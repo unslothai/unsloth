@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useVllmAvailable, useVllmPlatform } from "@/features/model-picker";
 import { isChatGgufTask, reconcileGgufPinsAfterDelete } from "@/features/model-picker/components/model-selector/reconcile-gguf-pins";
 
 import {
@@ -11,7 +12,11 @@ import {
 import {
   type GgufVariantDetail,
   deleteCachedDataset,
+  DELETABLE_LOCAL_SOURCES,
   deleteCachedModel,
+  deleteLocalModel,
+  deleteUploadedDataset,
+  revealLocalModel,
   formatLocalUpdated,
   listGgufVariants,
   useGgufVariantsCacheVersion,
@@ -25,26 +30,29 @@ import {
 } from "@/features/hub";
 import {
   ModelRowMenu,
-  pinKey,
+  pinCoversId,
   usePinnedModelsStore,
 } from "@/features/model-picker";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { cn, formatCompact } from "@/lib/utils";
+import { Settings01Icon } from "@/lib/hugeicons-derived";
 import {
   Download01Icon,
   FavouriteIcon,
-  PackageIcon,
+  HardDriveIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  type FocusEvent,
   type ReactNode,
   createContext,
   memo,
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -56,6 +64,7 @@ import type {
   LocalInventoryRow,
 } from "../types";
 import { DOWNLOADING_DOT_CLASS } from "./dot-tag";
+import { inventoryPinId } from "./inventory-pin";
 import { OwnerAvatar } from "./owner-avatar";
 import { AccessGlyphs } from "./shared";
 
@@ -64,10 +73,8 @@ const COARSE_POINTER =
   typeof window.matchMedia === "function" &&
   window.matchMedia("(pointer: coarse)").matches;
 
-// Defer the cached-size chip (Radix Tooltip + two store subscriptions) until a row is first
-// hovered/focused so scrolling the virtualized list doesn't pay that cost per row; an identical
-// StatChip placeholder makes the swap invisible. Coarse pointers have no hover, so they arm
-// immediately. Default true so any out-of-row usage stays functional.
+// Defer the cached-size chip until first hover/focus to keep virtualized scrolling cheap.
+// Coarse pointers arm immediately; default true so out-of-row usage works.
 const CatalogRowInteractiveContext = createContext(true);
 
 function CachedSizeChip(props: {
@@ -80,7 +87,7 @@ function CachedSizeChip(props: {
   const interactive = useContext(CatalogRowInteractiveContext);
   if (!interactive) {
     return (
-      <StatChip icon={PackageIcon} value={formatBytes(props.totalBytes)} />
+      <StatChip icon={HardDriveIcon} value={formatBytes(props.totalBytes)} />
     );
   }
   return <CachedSizeChipLive {...props} />;
@@ -147,7 +154,7 @@ function CachedSizeChipLive({
       className="pointer-events-auto hub-modal-pe-guard"
       onClick={(e) => e.stopPropagation()}
     >
-      <StatChip icon={PackageIcon} value={formatBytes(totalBytes)} />
+      <StatChip icon={HardDriveIcon} value={formatBytes(totalBytes)} />
     </span>
   );
 
@@ -187,11 +194,10 @@ function CachedSizeChipLive({
               >
                 <span className="min-w-0 truncate">{row.label}</span>
                 <span className="ml-auto">
-                  {/* Brightened for the dark tooltip: muted grey reads poorly there. */}
                   <StatChip
-                    icon={PackageIcon}
+                    icon={HardDriveIcon}
                     value={formatBytes(row.size_bytes)}
-                    className="text-ui-11 text-white/70"
+                    className="text-ui-11 text-(--tooltip-muted)"
                   />
                 </span>
               </li>
@@ -207,7 +213,6 @@ function CachedSizeChipLive({
   );
 }
 
-// Thin "·" separator for inline meta lines (owner · format · params).
 function MetaDivider() {
   return (
     <span aria-hidden="true" className="shrink-0 text-muted-foreground/35">
@@ -259,26 +264,42 @@ function CatalogRow({
 }) {
   const [interactive, setInteractive] = useState(COARSE_POINTER);
   const arm = useCallback(() => setInteractive(true), []);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const refocusIndex = useRef<number | null>(null);
+  const armFromFocus = (event: FocusEvent<HTMLDivElement>) => {
+    if (interactive) return;
+    const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
+    refocusIndex.current = buttons.indexOf(event.target as Element as HTMLButtonElement);
+    arm();
+  };
+  // Arming wraps the row in a Tooltip, which remounts it and would drop keyboard focus.
+  useLayoutEffect(() => {
+    if (refocusIndex.current === null) return;
+    rowRef.current?.querySelectorAll("button")[refocusIndex.current]?.focus();
+    refocusIndex.current = null;
+  }, [interactive]);
   const card = variant === "card";
   const button = (
     <div
+      ref={rowRef}
       data-selected={selected || undefined}
       onPointerEnter={arm}
-      onFocusCapture={arm}
+      onFocusCapture={armFromFocus}
       className={cn(
         "group/row relative w-full select-none overflow-hidden text-left",
         card
-          ? "hub-result-row flex h-full items-center rounded-[16px] px-4"
-          : "catalog-row block rounded-[14px] pl-3 pr-2.5 py-2.5",
+          ? "hub-result-row flex h-full items-center rounded-2xl px-4"
+          : "catalog-row block rounded-md pl-3 pr-2.5 py-2.5",
       )}
     >
       <button
         type="button"
         aria-label={label}
         onClick={onClick}
+        data-pinned-row-press=""
         className={cn(
           "absolute inset-0 cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
-          card ? "rounded-[16px]" : "rounded-[14px]",
+          card ? "rounded-2xl" : "rounded-md",
         )}
       />
       <CatalogRowInteractiveContext.Provider value={interactive}>
@@ -312,17 +333,19 @@ function StatusDot({
   tone,
   label,
 }: {
-  tone: "warning" | "danger" | "success" | "downloading";
+  tone: "warning" | "danger" | "success" | "downloading" | "asset";
   label: string;
 }) {
   const toneClass =
-    tone === "warning"
-      ? "bg-status-warning"
-      : tone === "danger"
-        ? "bg-status-danger"
-        : tone === "downloading"
-          ? DOWNLOADING_DOT_CLASS
-          : "bg-status-success";
+    tone === "asset"
+      ? "bg-status-asset"
+      : tone === "warning"
+        ? "bg-status-warning"
+        : tone === "danger"
+          ? "bg-status-danger"
+          : tone === "downloading"
+            ? DOWNLOADING_DOT_CLASS
+            : "bg-status-success";
   return (
     <span
       role="img"
@@ -365,6 +388,7 @@ export function buildRowStatusTooltip({
   isGguf,
   isAdapter,
   isAvailableOnDevice,
+  isSharedAsset,
   partialRepoId,
   downloading = false,
   unsupported,
@@ -374,6 +398,7 @@ export function buildRowStatusTooltip({
   isGguf?: boolean;
   isAdapter?: boolean;
   isAvailableOnDevice?: boolean;
+  isSharedAsset?: boolean;
   partialRepoId?: string;
   downloading?: boolean;
   unsupported?: boolean;
@@ -411,6 +436,12 @@ export function buildRowStatusTooltip({
         . Open it to finish the download.
       </TooltipLegendRow>,
     );
+  } else if (isSharedAsset) {
+    lines.push(
+      <TooltipLegendRow key="asset" toneClass="bg-status-asset">
+        Shared assets. Supporting files used by compatible models.
+      </TooltipLegendRow>,
+    );
   } else if (isAvailableOnDevice) {
     lines.push(
       <TooltipLegendRow key="success" toneClass="bg-status-success">
@@ -426,11 +457,11 @@ export function buildRowStatusTooltip({
           This {resourceLabel} may not be supported yet.
         </span>
         {unsupportedReason && (
-          <span className="mt-0.5 block text-white/75">
+          <span className="mt-0.5 block text-(--tooltip-muted)">
             {unsupportedReason}
           </span>
         )}
-        <span className="mt-0.5 block text-white/75">
+        <span className="mt-0.5 block text-(--tooltip-muted)">
           Still downloadable to your Hugging Face cache.
         </span>
       </TooltipLegendRow>,
@@ -454,6 +485,8 @@ export const DiscoverModelRow = memo(function DiscoverModelRow({
   isDataset: boolean;
   onSelect: (id: string) => void;
 }) {
+  const vllmAvailable = useVllmAvailable();
+  const vllmPlatform = useVllmPlatform();
   const support = useMemo(
     () =>
       isDataset
@@ -465,8 +498,10 @@ export const DiscoverModelRow = memo(function DiscoverModelRow({
             libraryName: row.result.libraryName,
             deviceType,
             quantMethod: row.result.quantMethod,
+            vllmAvailable,
+            vllmPlatform,
           }),
-    [isDataset, row.id, row.result, deviceType],
+    [isDataset, row.id, row.result, deviceType, vllmAvailable, vllmPlatform],
   );
   const unsupported = support?.status === "unsupported" && !support?.supportedIn;
   const handleClick = useCallback(() => onSelect(row.id), [onSelect, row.id]);
@@ -496,7 +531,7 @@ export const DiscoverModelRow = memo(function DiscoverModelRow({
         <OwnerAvatar
           owner={row.owner}
           repoName={row.repo}
-          className="size-8 rounded-[11px]"
+          className="size-8 rounded-sm"
           remote={false}
         />
         <div className="flex min-w-0 flex-1 flex-col gap-[calc(3px*var(--ui-space-scale,1))]">
@@ -568,23 +603,26 @@ export const InventoryRow = memo(function InventoryRow({
   showFormatDot = true,
   onSelect,
   onChange,
+  onConfigure,
 }: {
   row: CachedInventoryRow | LocalInventoryRow;
   selected: boolean;
   isDataset: boolean;
   dimmed: boolean;
   deviceType: string | null;
-  /** Narrow split master pane: drop the capability column so the name fits. */
   compact?: boolean;
   showFormatDot?: boolean;
   onSelect: (id: string) => void;
   onChange?: () => void;
+  onConfigure?: (id: string) => void;
 }) {
   const rowModelId =
     row.kind === "cache"
       ? row.repoId
       : (row.repoId ?? row.baseModelHubId ?? row.baseModel ?? row.loadId);
   const rowTagsSignature = row.tags?.join("\u0001") ?? "";
+  const vllmAvailable = useVllmAvailable();
+  const vllmPlatform = useVllmPlatform();
   const unsupported = useMemo(() => {
     if (isDataset) return false;
     const classified = classifyUnslothSupport({
@@ -594,8 +632,9 @@ export const InventoryRow = memo(function InventoryRow({
       libraryName: row.libraryName,
       quantMethod: row.quantMethod,
       deviceType,
+      vllmAvailable,
+      vllmPlatform,
     });
-    // Images/Video run these, so they are not unsupported to a user.
     return classified.status === "unsupported" && !classified.supportedIn;
   }, [
     isDataset,
@@ -605,6 +644,8 @@ export const InventoryRow = memo(function InventoryRow({
     row.libraryName,
     row.quantMethod,
     deviceType,
+    vllmAvailable,
+    vllmPlatform,
   ]);
   const handleClick = useCallback(() => onSelect(row.id), [onSelect, row.id]);
   const title = row.kind === "cache" ? row.repo : row.title;
@@ -621,6 +662,13 @@ export const InventoryRow = memo(function InventoryRow({
         ? row.repoId
         : null;
   const canDelete = cacheDeletableRepoId !== null;
+  const localActionPath =
+    !isDataset &&
+    row.kind === "local" &&
+    row.source !== "hf_cache" &&
+    row.path
+      ? row.path
+      : null;
   const partialRepoId =
     row.partial && !row.companionPrefetch
       ? row.kind === "cache"
@@ -632,13 +680,12 @@ export const InventoryRow = memo(function InventoryRow({
     isGguf: showFormatDot && row.isGguf,
     isAdapter: showFormatDot && row.modelFormat === "adapter",
     isAvailableOnDevice: !row.partial,
+    isSharedAsset: row.companionPrefetch,
     partialRepoId,
     downloading,
     unsupported,
     resourceLabel: isDataset ? "dataset" : "model",
   });
-  // Always-derivable stats so on-device rows don't show empty placeholder cells:
-  // format badge, parameter count from the repo name, and GGUF quant variant.
   const formatLabel =
     row.modelFormat === "gguf"
       ? "GGUF"
@@ -653,7 +700,6 @@ export const InventoryRow = memo(function InventoryRow({
   const metaChips =
     !isDataset && (formatLabel || paramLabel || quantLabel) ? (
       <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
-        {/* Format already shows as the status dot, so the pill stays neutral. */}
         {formatLabel && <span className="hub-chip">{formatLabel}</span>}
         {paramLabel && (
           <span className="hub-chip tabular-nums">{paramLabel}</span>
@@ -666,7 +712,6 @@ export const InventoryRow = memo(function InventoryRow({
       </div>
     ) : null;
 
-  // On-disk size for cached repos, else local source or last-modified date.
   const sourceLabel = row.kind === "local" ? row.sourceLabel : null;
 
   const statusMarkers = (
@@ -687,7 +732,9 @@ export const InventoryRow = memo(function InventoryRow({
       )}
       {partialRepoId ? (
         <PartialStatusDot downloading={downloading} />
-      ) : row.companionPrefetch ? null : (
+      ) : row.companionPrefetch ? (
+        <StatusDot tone="asset" label="Shared assets" />
+      ) : (
         <StatusDot tone="success" label="On device" />
       )}
       {unsupported && (
@@ -696,12 +743,14 @@ export const InventoryRow = memo(function InventoryRow({
     </>
   );
 
-  // Compact rows are all on-device, so the format dots are noise: surface only
-  // exceptional states; format + params move to the meta line.
   const compactMarkers =
-    partialRepoId || unsupported ? (
+    partialRepoId || row.companionPrefetch || unsupported ? (
       <span className="flex shrink-0 items-center gap-1">
-        {partialRepoId && <PartialStatusDot downloading={downloading} />}
+        {partialRepoId ? (
+          <PartialStatusDot downloading={downloading} />
+        ) : row.companionPrefetch ? (
+          <StatusDot tone="asset" label="Shared assets" />
+        ) : null}
         {unsupported && (
           <StatusDot tone="danger" label="May not be supported yet" />
         )}
@@ -721,29 +770,55 @@ export const InventoryRow = memo(function InventoryRow({
   );
 
   const pinnedKeys = usePinnedModelsStore((s) => s.pinned);
-  const togglePinned = usePinnedModelsStore((s) => s.togglePinned);
-  const rowPinned =
-    cacheDeletableRepoId != null &&
-    pinnedKeys.includes(pinKey(cacheDeletableRepoId));
+  const toggleRepoPinned = usePinnedModelsStore((s) => s.toggleRepoPinned);
+  const pinId = isDataset ? null : inventoryPinId(row);
+  const rowPinned = pinId != null && pinCoversId(pinnedKeys, pinId);
   const deletableRepoId = canDelete ? cacheDeletableRepoId : null;
-  const deleteAction =
-    deletableRepoId ? (
+  const pinMenu = pinId
+    ? {
+        pinned: rowPinned,
+        pinLabel: "Favorite",
+        unpinLabel: "Remove favorite",
+        onToggle: () => toggleRepoPinned(pinId),
+      }
+    : undefined;
+  const localMenuRow = Boolean(localActionPath) && row.kind === "local";
+  const configureItems =
+    onConfigure &&
+    !isDataset &&
+    !row.partial &&
+    !row.companionPrefetch &&
+    // Media models load on their own page, which has no default config.
+    isChatGgufTask(row.pipelineTag)
+      ? [
+          {
+            key: "configure",
+            label: "Edit default config",
+            icon: (
+              <HugeiconsIcon
+                icon={Settings01Icon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            ),
+            onSelect: () => onConfigure(row.id),
+          },
+        ]
+      : undefined;
+  const rowMenu =
+    deletableRepoId || (pinId && !localMenuRow) ? (
       <ModelRowMenu
         ariaLabel={`More options for ${deletableRepoId ?? rowModelId}`}
-        buttonClassName="pointer-events-auto hub-modal-pe-guard size-8 opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
-        iconClassName="size-4"
-        pin={
+        buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
+        pin={pinMenu}
+        items={configureItems}
+        cachePath={
           isDataset || !deletableRepoId
             ? undefined
             : {
-                pinned: rowPinned,
-                pinLabel: "Pin to top",
-                unpinLabel: "Unpin",
-                onToggle: () => togglePinned(deletableRepoId),
+                repoId: deletableRepoId,
+                path: row.kind === "cache" ? row.cachePath : undefined,
               }
-        }
-        cachePath={
-          isDataset || !deletableRepoId ? undefined : { repoId: deletableRepoId }
         }
         del={deletableRepoId ? {
           title: isDataset ? "Delete cached dataset?" : "Delete cached model?",
@@ -765,9 +840,8 @@ export const InventoryRow = memo(function InventoryRow({
             </>
           ),
           successMessage: `Deleted ${deletableRepoId}`,
-          onConfirm: async () => {
-            // Delete only the copy this row shows: cache rows carry the owning
-            // cache path, so pass it through and leave other caches untouched.
+          onConfirm: async (together) => {
+            // Pass the owning cache path so only this row's copy is deleted.
             const rowCachePath =
               row.kind === "cache" ? (row.cachePath ?? undefined) : undefined;
             if (isDataset) {
@@ -778,6 +852,8 @@ export const InventoryRow = memo(function InventoryRow({
                 undefined,
                 undefined,
                 rowCachePath,
+                false,
+                together,
               );
               if (row.isGguf && isChatGgufTask(row.pipelineTag)) {
                 await reconcileGgufPinsAfterDelete(
@@ -792,10 +868,58 @@ export const InventoryRow = memo(function InventoryRow({
           onDeleted: onChange,
         } : undefined}
       />
+    ) : isDataset && row.kind === "local" && row.datasetSource === "upload" ? (
+      <ModelRowMenu
+        ariaLabel={`More options for ${title}`}
+        buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
+        del={{
+          title: "Delete uploaded dataset?",
+          description: (
+            <>
+              This will permanently remove{" "}
+              <span className="font-medium text-foreground">{title}</span> from
+              disk. Runs that used it cannot be resumed from this file.
+            </>
+          ),
+          successMessage: `Deleted ${title}`,
+          onConfirm: () => deleteUploadedDataset(row.id),
+          onDeleted: onChange,
+        }}
+      />
+    ) : localActionPath && row.kind === "local" ? (
+      <ModelRowMenu
+        ariaLabel={`More options for ${rowModelId}`}
+        buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
+        pin={pinMenu}
+        onReveal={() => revealLocalModel(localActionPath, row.loadId)}
+        items={configureItems}
+        del={
+          DELETABLE_LOCAL_SOURCES.has(row.source)
+            ? {
+                title: "Delete local model?",
+                description: (
+                  <>
+                    This will permanently remove{" "}
+                    <span className="font-medium text-foreground">{title}</span>{" "}
+                    from{" "}
+                    <span className="break-all font-mono text-xs">
+                      {localActionPath}
+                    </span>
+                    .
+                  </>
+                ),
+                successMessage: `Deleted ${title}`,
+                onConfirm: async () => {
+                  await deleteLocalModel(localActionPath, row.loadId);
+                  if (pinId) usePinnedModelsStore.getState().unpinRepo(pinId);
+                },
+                onDeleted: onChange,
+              }
+            : undefined
+        }
+      />
     ) : null;
 
-  // Compact master pane: drop the capability column and collapse size + date
-  // into one trailing group so the name keeps the whole middle.
   if (compact) {
     return (
       <CatalogRow
@@ -814,8 +938,7 @@ export const InventoryRow = memo(function InventoryRow({
           <OwnerAvatar
             owner={row.owner}
             repoName={title}
-            className="size-8 shrink-0 rounded-[9px] text-ui-12"
-            remote={false}
+            className="size-8 shrink-0 rounded-sm text-ui-12"
           />
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -860,7 +983,7 @@ export const InventoryRow = memo(function InventoryRow({
             ) : trailing ? (
               <span>{trailing}</span>
             ) : null}
-            {deleteAction}
+            {rowMenu}
           </div>
         </div>
       </CatalogRow>
@@ -885,8 +1008,7 @@ export const InventoryRow = memo(function InventoryRow({
           <OwnerAvatar
             owner={row.owner}
             repoName={title}
-            className="size-9 rounded-[12px]"
-            remote={false}
+            className="size-9 rounded-md"
           />
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -922,7 +1044,7 @@ export const InventoryRow = memo(function InventoryRow({
         </div>
 
         <div className="flex w-9 shrink-0 items-center justify-end">
-          {deleteAction}
+          {rowMenu}
         </div>
       </div>
     </CatalogRow>
@@ -930,7 +1052,6 @@ export const InventoryRow = memo(function InventoryRow({
 });
 
 export const CATALOG_ROW_HEIGHT_PX = 57;
-/** Gutter between lanes, shared with the hand-laid grids beside these rows. */
 export const CATALOG_COLUMN_GAP_PX = 12;
 
 export function VirtualRows<T>({
@@ -956,8 +1077,7 @@ export function VirtualRows<T>({
 }) {
   const lanes = Math.max(1, columns);
   const rowCount = Math.ceil(items.length / lanes);
-  // The rows inside these slots scale with the UI font size, so the slots do
-  // too, or tall rows run into the next absolutely positioned one.
+  // Slots scale with the UI font size or tall rows overlap the next absolutely positioned one.
   const scale = useUiSpaceScale();
   const slotHeight = Math.round(rowHeight * scale);
   const slotCellHeight = Math.round(cellHeight * scale);
@@ -1001,8 +1121,7 @@ export function VirtualRows<T>({
               left: 0,
               width: "100%",
               transform: `translateY(${virtualRow.start - scrollMargin}px)`,
-              // Fixed height matching estimateSize (no measureElement ref): dynamic per-row
-              // measurement churns virtualizer state and causes visible jumps as new rows arrive.
+              // Fixed height, no measureElement: per-row measurement causes visible jumps.
               height: `${slotHeight}px`,
               contain: "layout",
             }}

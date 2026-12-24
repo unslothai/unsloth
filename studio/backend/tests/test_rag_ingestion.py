@@ -104,6 +104,26 @@ def test_ingestion_lifecycle_pending_to_completed(rag_home, stub_embeddings, tmp
         conn.close()
 
 
+def test_ingested_chunks_fit_the_embedding_model_input_limit(
+    rag_home, stub_embeddings, tmp_path, monkeypatch
+):
+    from core.rag import embeddings
+
+    monkeypatch.setattr(embeddings, "max_tokens", lambda model_name = None: 8)
+    path = _write(tmp_path, "doc.txt", " ".join(f"word{i}" for i in range(60)))
+    scope = store.kb_scope("K1")
+    doc_id, job_id = ingestion.start_ingestion(scope, "K1", None, "doc.txt", path)
+    assert _wait_completed(job_id)["status"] == "completed"
+
+    conn = rag_db.get_connection()
+    try:
+        rows = conn.execute("SELECT text FROM chunks WHERE document_id=?", (doc_id,)).fetchall()
+    finally:
+        conn.close()
+    assert len(rows) > 1
+    assert max(len(row["text"].split()) for row in rows) <= 8
+
+
 def test_ingestion_skips_chunk_write_when_the_document_was_deleted(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
@@ -145,8 +165,7 @@ def test_ingestion_skips_chunk_write_when_the_document_was_deleted(
 def test_ingestion_skips_an_empty_completion_when_the_document_was_deleted(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
-    """An empty parse takes the other completion path, and must not report a deleted document
-    as indexed or retire the document it was replacing."""
+    """An empty parse must not index a deleted document or retire the one it replaced."""
     path = _write(tmp_path, "empty.txt", "alpha bravo charlie " * 50)
     scope = store.project_scope("P1")
     deleted = {}
@@ -185,7 +204,6 @@ def test_ingestion_dedupe_by_hash(rag_home, stub_embeddings, tmp_path):
     _drain(job_id)
     _wait_completed(job_id)
 
-    # Identical content -> same doc id, no re-ingest.
     path2 = _write(tmp_path, "copy.txt", "alpha bravo charlie")
     doc_id2, job_id2 = ingestion.start_ingestion(scope, "K1", None, "copy.txt", path2)
     events = _drain(job_id2)
@@ -202,8 +220,7 @@ def test_ingestion_dedupe_by_hash(rag_home, stub_embeddings, tmp_path):
 def test_start_ingestion_accepts_precomputed_content_hash(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
-    """A caller that already hashed the file (linked-folder sync) can pass that
-    digest through instead of paying for a second full read of it."""
+    """Linked-folder sync passes a precomputed digest so the file is not fully read twice."""
     path = _write(tmp_path, "doc.txt", "alpha bravo charlie")
     scope = store.kb_scope("K1")
     precomputed = ingestion._sha256_file(path)
@@ -222,7 +239,7 @@ def test_start_ingestion_accepts_precomputed_content_hash(
     _drain(job_id)
     _wait_completed(job_id)
 
-    assert calls == []  # start_ingestion never re-hashed the file
+    assert calls == []
     conn = rag_db.get_connection()
     try:
         assert store.get_document(conn, doc_id)["sha256"] == precomputed
@@ -267,8 +284,7 @@ def test_upload_routes_hand_ingestion_the_digest_from_the_copy(
     # A module global shadows the builtin, so only routes/rag.py's own opens are recorded.
     monkeypatch.setattr(rag_routes, "open", recording_open, raising = False)
 
-    # Every Form/File parameter by name: called directly, the unpassed ones keep their
-    # FastAPI sentinel default, and a truthy sentinel would send this down the drop path.
+    # Called directly, unpassed Form/File params keep truthy FastAPI sentinels; pass every one.
     call = dict(file = _Up(), native_path_lease = None, ocr = None, caption = None, subject = "test")
     if owner == "knowledge_base":
         conn = rag_db.get_connection()
@@ -293,8 +309,7 @@ def test_upload_routes_hand_ingestion_the_digest_from_the_copy(
         )
     finally:
         conn.close()
-    assert rehashed == []  # start_ingestion took the digest instead of reading the file again
-    # The copy is the only pass over the stored file; hashing it apart would open it twice.
+    assert rehashed == []
     assert [mode for path, mode in opened if path.endswith(".txt")] == ["wb"]
 
 
@@ -342,8 +357,7 @@ def test_manual_upload_does_not_dedupe_to_linked_folder_document(
 
 
 def test_ingestion_reingests_when_existing_has_zero_chunks(rag_home, stub_embeddings, tmp_path):
-    # A prior ingest of identical bytes that yielded no chunks (e.g. a scanned PDF
-    # before a vision model loaded) must re-ingest, not dedupe to the empty record.
+    # An empty prior ingest (e.g. scanned PDF before a vision model) must re-ingest, not dedupe.
     path = _write(tmp_path, "doc.txt", "alpha bravo charlie " * 50)
     sha = ingestion._sha256_file(path)
     scope = store.kb_scope("K1")
@@ -358,12 +372,12 @@ def test_ingestion_reingests_when_existing_has_zero_chunks(rag_home, stub_embedd
     events = _drain(job_id)
     _wait_completed(job_id)
 
-    assert not any(e.get("deduped") for e in events)  # not a dedupe -> real ingest
+    assert not any(e.get("deduped") for e in events)
     assert doc_id != empty_id
     conn = rag_db.get_connection()
     try:
         docs = store.list_documents(conn, scope)
-        assert len(docs) == 1  # the empty record was removed, replaced by the new one
+        assert len(docs) == 1
         assert docs[0]["num_chunks"] > 0
     finally:
         conn.close()
@@ -497,8 +511,6 @@ def test_delete_document_route_removes_stored_upload(rag_home):
 
 
 def test_get_job_status_includes_num_chunks(rag_home, stub_embeddings, tmp_path):
-    # The poll/reconcile path reads num_chunks from get_job_status (the SSE complete
-    # frame carries it, but a client that falls back to polling needs it here too).
     path = _write(tmp_path, "doc.txt", "alpha bravo charlie " * 50)
     scope = store.kb_scope("K1")
     _doc_id, job_id = ingestion.start_ingestion(scope, "K1", None, "doc.txt", path)
@@ -510,7 +522,6 @@ def test_get_job_status_includes_num_chunks(rag_home, stub_embeddings, tmp_path)
 
 
 def test_save_upload_rejects_oversize_file(rag_home, monkeypatch):
-    # A file over the cap is rejected (413) and its partial bytes are cleaned up.
     import io
 
     from fastapi import HTTPException
@@ -528,7 +539,7 @@ def test_save_upload_rejects_oversize_file(rag_home, monkeypatch):
     with pytest.raises(HTTPException) as ei:
         rag_routes._save_upload(_Up())
     assert ei.value.status_code == 413
-    assert list(rag_uploads_root().glob("*.txt")) == []  # partial upload removed
+    assert list(rag_uploads_root().glob("*.txt")) == []
 
 
 def test_ingestion_delete_removes_all_rows(rag_home, stub_embeddings, tmp_path):
@@ -563,6 +574,102 @@ def test_ingestion_empty_doc_reports_failure(rag_home, stub_embeddings, tmp_path
     assert "No extractable text" in events[-1]["error"]
     status = _wait_completed(job_id)
     assert status["status"] == "failed"
+
+
+def test_ingestion_empty_doc_failure_write_keeps_the_held_lock(
+    rag_home, stub_embeddings, monkeypatch, tmp_path
+):
+    # The no-text branch raises inside BEGIN IMMEDIATE so the failed write commits with the lease renewal.
+    held = []
+    real = store.set_document_status
+
+    def record(conn, document_id, status, **kwargs):
+        if status == "failed":
+            held.append(conn.in_transaction)
+        return real(conn, document_id, status, **kwargs)
+
+    monkeypatch.setattr(store, "set_document_status", record)
+    path = _write(tmp_path, "empty.txt", "   \n  ")
+    scope = store.kb_scope("K1")
+    _, job_id = ingestion.start_ingestion(scope, "K1", None, "empty.txt", path)
+    _drain(job_id)
+    assert _wait_completed(job_id)["status"] == "failed"
+    assert held == [True]
+
+
+def test_ingestion_add_chunks_failure_rolls_back_partial_chunks(
+    rag_home, stub_embeddings, monkeypatch, tmp_path
+):
+    import numpy as np
+    from core.rag.chunking import Chunk
+
+    path = _write(tmp_path, "partial.txt", "alpha bravo charlie")
+    scope = store.kb_scope("K_ROLLBACK")
+    conn = rag_db.get_connection()
+    try:
+        doc_id = store.create_document(
+            conn,
+            scope = scope,
+            filename = "partial.txt",
+            sha256 = "a" * 64,
+            kb_id = "K_ROLLBACK",
+            stored_path = path,
+        )
+        job_id = "job-partial-rollback"
+        conn.execute(
+            "INSERT INTO ingestion_jobs (id, document_id, scope, status, stage, progress, created_at) "
+            "VALUES (?, ?, ?, 'running', 'chunking', 0.5, 1)",
+            (job_id, doc_id, scope),
+        )
+        conn.commit()
+
+        chunks = [
+            Chunk(
+                text = "orphaned secret chunk from failed ingest",
+                chunk_index = 0,
+                token_count = 6,
+                page_number = None,
+                source_page_index = None,
+                page_char_start = None,
+                page_char_end = None,
+            ),
+            Chunk(
+                text = "second chunk with mismatched vector dim",
+                chunk_index = 1,
+                token_count = 6,
+                page_number = None,
+                source_page_index = None,
+                page_char_start = None,
+                page_char_end = None,
+            ),
+        ]
+        vectors = [np.zeros(4, dtype = np.float32), np.zeros(5, dtype = np.float32)]
+
+        monkeypatch.setattr(ingestion, "_progress", lambda *a, **k: None)
+        with pytest.raises(Exception):
+            ingestion._finish_document(
+                conn, job_id, scope, doc_id, path, chunks, vectors, None, None
+            )
+
+        # Even if _run marks the document failed on the same connection, no partial chunks commit.
+        store.set_document_status(conn, doc_id, "failed", error = "vector dim mismatch")
+    finally:
+        conn.close()
+
+    conn2 = rag_db.get_connection()
+    try:
+        doc = store.get_document(conn2, doc_id)
+        assert doc["status"] == "failed"
+        assert doc["num_chunks"] == 0
+        assert (
+            conn2.execute(
+                "SELECT COUNT(*) FROM chunks WHERE document_id = ?", (doc_id,)
+            ).fetchone()[0]
+            == 0
+        )
+        assert store.search_lexical(conn2, scope, "orphaned secret", 5) == []
+    finally:
+        conn2.close()
 
 
 @pytest.mark.skipif(

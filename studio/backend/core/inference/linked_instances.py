@@ -341,7 +341,12 @@ async def probe(instance: dict) -> dict:
         "online": True,
         "error": None,
         # A remote's own linked models are left out: no chains, no loops.
-        "models": [m for m in models if not m["id"].startswith(MODEL_PREFIX)],
+        # Audio, image and video models too: those routes run locally and never forward.
+        "models": [
+            m
+            for m in models
+            if not m["id"].startswith(MODEL_PREFIX) and m.get("task") in (None, "text-generation")
+        ],
         "latency_ms": round((time.monotonic() - started) * 1000),
     }
 

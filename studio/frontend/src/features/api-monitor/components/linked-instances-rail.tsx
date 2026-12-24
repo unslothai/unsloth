@@ -284,7 +284,7 @@ export function LinkedInstancesRail({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-2 sm:max-xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
         {instances.map((instance) => (
           <InstanceCard
             key={instance.id}

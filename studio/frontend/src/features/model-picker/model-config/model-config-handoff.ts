@@ -14,15 +14,23 @@ import {
   isStandaloneGgufPath,
   modelDisplayName,
   residentModelIdMatches,
+  withoutNamedQuant,
 } from "./model-identity";
 import { adoptLegacyConfigKey } from "./per-model-config";
 
 export interface ModelConfigHandoffRequest {
   requestId: string;
+  // undefined uses requestId; null opens plain /chat; a string selects that new-chat draft.
+  newChatId?: string | null;
   id: string;
   displayName?: string;
   meta: ModelSelectorChangeMeta;
+  /** Section or field the Run settings page opens on. */
+  focus?: ModelConfigFocus;
+  standalone?: boolean;
 }
+
+export type ModelConfigFocus = "advanced" | "parallelSlots";
 
 interface ModelConfigHandoffState {
   request: ModelConfigHandoffRequest | null;
@@ -52,12 +60,31 @@ export function createModelConfigHandoffRequestId(
   }
 }
 
+/** A load pick keyed as its resident Run settings: a bare HF snapshot by repo id, a standalone .gguf by bare path. */
+export function settingsKeyedPick(
+  id: string,
+  meta: ModelSelectorChangeMeta,
+): { id: string; meta: ModelSelectorChangeMeta } {
+  const standalone = isStandaloneGgufPath(id);
+  const ggufVariant = standalone ? undefined : meta.ggufVariant;
+  const repoId = cachedRepoConfigId(id, ggufVariant);
+  if (repoId) {
+    return { id: repoId, meta: { ...meta, ggufVariant, source: "hub", loadId: id } };
+  }
+  return {
+    id: withoutNamedQuant(id, ggufVariant),
+    meta: standalone ? { ...meta, ggufVariant, isGguf: true } : meta,
+  };
+}
+
 export function modelConfigTarget(
   id: string,
   meta: ModelSelectorChangeMeta,
   displayName?: string,
+  exportTag?: string,
 ): ModelPickTarget {
   const name = displayName?.trim() || modelDisplayName(id);
+  const tag = [exportTag?.trim(), meta.ggufVariant].filter(Boolean).join(" · ");
   const isGguf = meta.isGguf ?? Boolean(meta.ggufVariant);
   const separateLoadId =
     meta.source === "hub" && Boolean(meta.loadId?.trim()) && meta.loadId !== id
@@ -66,7 +93,8 @@ export function modelConfigTarget(
   const loadId = separateLoadId ?? id;
   return {
     id: loadId,
-    displayName: meta.ggufVariant ? `${name} · ${meta.ggufVariant}` : name,
+    displayName: tag ? `${name} · ${tag}` : name,
+    ...(exportTag?.trim() ? { nameTag: { name, tag } } : {}),
     ggufVariant: meta.ggufVariant ?? null,
     isGguf,
     apiLoadable: apiAutoSwitchMayLoad([id, loadId], meta.isLora),
@@ -86,7 +114,6 @@ function leafName(id: string): string {
   return separator >= 0 ? trimmed.slice(separator + 1) : trimmed;
 }
 
-/** The settings target for the model /api/inference/status reports as loaded. */
 export function residentModelConfigTarget({
   modelId,
   ggufVariant,
@@ -100,9 +127,7 @@ export function residentModelConfigTarget({
   isLora: boolean;
   contextLength: number | null;
 }): ModelPickTarget {
-  // A standalone .gguf has no quant to choose between, but the loader labels it from its filename and
-  // /status echoes that back. Keying settings by it would write "<path>:Q4_K_M" while all other
-  // settings entry points use the bare path.
+  // /status labels a standalone .gguf with a quant; other entry points key settings by the bare path.
   const settingsGgufVariant = isStandaloneGgufPath(modelId)
     ? null
     : ggufVariant;
@@ -183,7 +208,9 @@ export function modelConfigHandoffForDestination(
     destination.threadId ||
     destination.compareId ||
     destination.projectId ||
-    request.requestId !== destination.newChatId
+    (request.newChatId === undefined
+      ? request.requestId
+      : request.newChatId) !== (destination.newChatId ?? null)
   ) {
     return null;
   }

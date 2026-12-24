@@ -11,9 +11,7 @@ export const DEFAULT_Y_AXIS_WIDTH = 45;
 const TRAILING_ZEROES_RE = /\.?0+$/;
 const NEGATIVE_ZERO_RE = /^-0$/;
 
-// Trailing zeroes are only padding after a decimal point. toFixed(0) produces
-// none, and stripping them from a plain integer eats real digits: "25000" would
-// come back as "25", and "1000000" as "1".
+// Only strip trailing zeros after a decimal point, or "25000" becomes "25".
 function trimFormatted(text: string): string {
   const trimmed = text.includes(".")
     ? text.replace(TRAILING_ZEROES_RE, "")
@@ -135,23 +133,29 @@ export function buildStepTicks(
   return Array.from(new Set(ticks));
 }
 
-export function buildYDomain(values: number[]): [number, number] {
+/** floor: a bound the series never crosses (a learning rate is never negative), so the padding stops there. */
+export function buildYDomain(
+  values: number[],
+  floor?: number,
+): [number, number] {
   const finiteValues = values.filter((value) => Number.isFinite(value));
   if (finiteValues.length === 0) {
-    return [0, 1];
+    return [floor ?? 0, (floor ?? 0) + 1];
   }
 
   const min = Math.min(...finiteValues);
   const max = Math.max(...finiteValues);
+  const atFloor = (low: number): number =>
+    floor !== undefined && min >= floor ? Math.max(floor, low) : low;
 
   if (min === max) {
     const base = Math.abs(min);
     const pad = base > 0 ? base * 0.08 : 0.1;
-    return [min - pad, max + pad];
+    return [atFloor(min - pad), max + pad];
   }
 
   const pad = (max - min) * 0.12;
-  return [min - pad, max + pad];
+  return [atFloor(min - pad), max + pad];
 }
 
 function getUpperPercentile(

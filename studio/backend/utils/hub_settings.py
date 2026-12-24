@@ -1,27 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The install's model source and Hugging Face endpoint, saved in settings.
-
-The saved values are applied as ``HF_ENDPOINT`` / ``HF_DATASETS_SERVER``, which
-everything in Unsloth -- huggingface_hub, datasets, the browser via /api/health,
-and every worker process spawned afterwards -- already follows. Until the owner
-saves, whatever the operator exported stays in effect. ModelScope as the source
-points ``HF_ENDPOINT`` at the loopback adapter in ``hub.modelscope``.
-"""
+"""Saved source (HF or ModelScope) sets HF_ENDPOINT and HF_DATASETS_SERVER; operator-exported env
+holds until saved; restricted HF with nothing set defaults to ModelScope"""
 
 from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import sys
 import threading
+import weakref
 from contextlib import closing
 from dataclasses import dataclass
+from functools import partial
 from urllib.parse import urlsplit
 
 from loggers import get_logger
+from storage import sqlite_gate
 from utils.hf_endpoint import (
     DEFAULTS_BY_HEALTH_KEY,
     get_hf_datasets_server,
@@ -53,6 +49,7 @@ class HubSettings:
     datasets_server_follows_endpoint: bool
     saved: bool
     source: str = HUGGINGFACE
+    source_automatic: bool = False
 
 
 def _capture_operator_env() -> dict[str, str | None]:
@@ -75,7 +72,8 @@ def operator_hf_endpoint() -> str:
     return _operator_endpoint() or DEFAULTS_BY_HEALTH_KEY["hf_endpoint"]
 
 
-def _read_stored() -> dict:
+def _read_stored() -> dict | None:
+    """The saved hub settings: ``{}`` before the database exists, None when it cannot be read."""
     keys = [HF_ENDPOINT_KEY, DATASETS_SERVER_FOLLOWS_KEY, SOURCE_KEY]
     try:
         from utils.account_context import OWNER, run_as
@@ -85,7 +83,10 @@ def _read_stored() -> dict:
             from utils.paths.storage_roots import studio_db_path
 
             path = run_as(OWNER, studio_db_path)
-            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri = True)) as conn:
+            if not path.exists():
+                return {}
+            uri = f"{path.resolve().as_uri()}?mode=ro"
+            with closing(sqlite_gate.connect(uri, uri = True)) as conn:
                 rows = conn.execute(
                     "SELECT key, value_json FROM app_settings WHERE key IN (?, ?, ?)", keys
                 ).fetchall()
@@ -95,15 +96,34 @@ def _read_stored() -> dict:
         return run_as(OWNER, get_app_settings, keys)
     except Exception as exc:  # noqa: BLE001 - a missing or unreadable db keeps the environment's values
         logger.debug("hub settings read failed (%s)", exc)
-        return {}
+        return None
+
+
+def _automatic_modelscope(stored: dict) -> bool:
+    """ModelScope by default where Hugging Face is restricted, until a source or an endpoint is saved or exported."""
+    from utils.region import mirror_fallback_enabled
+    return (
+        SOURCE_KEY not in stored
+        and HF_ENDPOINT_KEY not in stored
+        and not (_capture_operator_env()["HF_ENDPOINT"] or "").strip()
+        and mirror_fallback_enabled()
+    )
 
 
 def get_hub_settings() -> HubSettings:
     stored = _read_stored()
-    source = stored.get(SOURCE_KEY) if stored.get(SOURCE_KEY) in SOURCES else HUGGINGFACE
+    # A failed read may hide a saved choice, so it never selects the automatic default.
+    automatic = stored is not None and _automatic_modelscope(stored)
+    stored = stored or {}
+    if automatic:
+        source = MODELSCOPE
+    else:
+        source = stored.get(SOURCE_KEY) if stored.get(SOURCE_KEY) in SOURCES else HUGGINGFACE
     endpoint = stored.get(HF_ENDPOINT_KEY)
     if not isinstance(endpoint, str):
-        return HubSettings(_operator_endpoint(), False, saved = False, source = source)
+        return HubSettings(
+            _operator_endpoint(), False, saved = False, source = source, source_automatic = automatic
+        )
     try:
         endpoint = validate_hub_endpoint(endpoint)
     except ValueError:
@@ -115,6 +135,10 @@ def get_hub_settings() -> HubSettings:
 
 def active_source() -> str:
     return MODELSCOPE if os.environ.get(SOURCE_ENV) == MODELSCOPE else HUGGINGFACE
+
+
+def active_source_label() -> str:
+    return "ModelScope" if active_source() == MODELSCOPE else "Hugging Face"
 
 
 def hugging_face_endpoint() -> str:
@@ -131,6 +155,16 @@ def set_hub_source(source: str) -> HubSettings:
     upsert_app_settings({SOURCE_KEY: source}, read_back = False)
     apply_hub_settings()
     return get_hub_settings()
+
+
+def claim_automatic_source() -> bool:
+    """Save the automatic ModelScope default. True only for the call that saved it, whose client tells the owner."""
+    if not get_hub_settings().source_automatic or active_source() != MODELSCOPE:
+        return False
+    from storage.studio_db import compare_and_set_app_setting
+
+    # An endpoint saved since the read above is a choice too: the claim must not override it.
+    return compare_and_set_app_setting(SOURCE_KEY, None, MODELSCOPE, absent = (HF_ENDPOINT_KEY,))
 
 
 def set_hub_settings(hf_endpoint: str, datasets_server_follows_endpoint: bool) -> HubSettings:
@@ -172,12 +206,7 @@ def _effective_env(settings: HubSettings) -> tuple[dict[str, str | None], str]:
 
 
 def apply_hub_settings() -> None:
-    """Point this process, and every worker it spawns from now on, at the saved endpoints.
-
-    Safe before huggingface_hub is imported (startup) and after (a save): the
-    library reads the endpoint once at import, so its copies are refreshed too.
-    Workers already running keep the endpoint they started with.
-    """
+    """Safe before or after huggingface_hub import; running workers keep the endpoint they started with."""
     global _operator_endpoints, _saved_only_endpoints
     with _apply_lock:
         if _operator_endpoints is None:
@@ -202,6 +231,13 @@ def apply_hub_settings() -> None:
         utils_module = sys.modules.get("utils.utils")
         if utils_module is not None:
             utils_module.reset_hf_reachability_cache()
+    endpoint = get_hf_endpoint()
+    if source == HUGGINGFACE and endpoint != DEFAULTS_BY_HEALTH_KEY["hf_endpoint"]:
+        try:
+            from utils.hub_mirror_probe import warn_if_mirror_redirects_to_official
+            warn_if_mirror_redirects_to_official(endpoint)
+        except Exception:  # noqa: BLE001 - a log-only probe must never fail applying settings
+            logger.debug("Hugging Face endpoint probe did not start", exc_info = True)
 
 
 def saved_only_endpoints() -> frozenset[str]:
@@ -211,7 +247,7 @@ def saved_only_endpoints() -> frozenset[str]:
 
 def _bypass_proxy_for(url: str) -> None:
     """Keep the loopback adapter off a configured proxy: httpx proxies 127.0.0.1 too unless NO_PROXY lists it."""
-    # Environment proxies only: on macOS / Windows an env no_proxy makes getproxies() skip the system proxy.
+    # Env proxies only: on macOS/Windows env no_proxy makes getproxies() skip system proxy.
     from urllib.request import getproxies_environment
 
     host = urlsplit(url).hostname
@@ -231,6 +267,32 @@ def _bypass_proxy_for(url: str) -> None:
         # The 1.x shared client read proxies once: drop it, never close it (aborts live downloads).
         with lock:
             http._GLOBAL_CLIENT = None
+
+
+# huggingface_hub closes its client in forked children, which can deadlock on httpx locks.
+_inherited_hub_clients: list = []
+
+
+def _close_if_owner(client_ref: weakref.ref, owner_pid: int) -> None:
+    client = client_ref()
+    if client is None:
+        return
+    if os.getpid() == owner_pid:
+        type(client).close(client)
+    else:
+        _inherited_hub_clients.append(client)
+
+
+def _keep_hub_client_open_in_forks() -> None:
+    http = sys.modules.get("huggingface_hub.utils._http")
+    client = getattr(http, "_GLOBAL_CLIENT", None)
+    if client is not None and "close" not in vars(client):
+        # A weak reference, so the client is still freed by refcount once dropped.
+        client.close = partial(_close_if_owner, weakref.ref(client), os.getpid())
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(before = _keep_hub_client_open_in_forks)
 
 
 def _refresh_imported_hub_libraries() -> None:

@@ -1,18 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { GrpoConfig, PreferenceConfig } from "@/config/training";
 import type { ModelInventoryFormat } from "@/features/hub";
 import type {
   DatasetFormat,
   DatasetSource,
+  FullFinetuningPrecision,
+  GgufInt8Base,
+  LoraBasePrecision,
+  QatScheme,
   GradientCheckpointing,
   ModelType,
   S3Config,
   TrainingMethod,
 } from "@/types/training";
-import type { BackendModelConfig } from "../api/models-api";
+import type {
+  BackendModelConfig,
+  DecisionCheckpoint,
+  DecisionLayout,
+} from "../api/models-api";
+import type { DrafterCapability } from "./api";
 
-export type LoraVariant = "lora" | "rslora" | "loftq" | "dora";
+export type LoraVariant = "lora" | "rslora" | "loftq" | "dora" | "pissa";
 
 export interface ModelCacheReferenceOptions {
   knownCached?: boolean;
@@ -53,10 +63,19 @@ export interface TrainingMethodProvenance {
   loraRankBeforeCpt: number | null;
   loraAlphaBeforeCpt: number | null;
   loraVariantBeforeCpt: LoraVariant | null;
+  trainOnCompletionsBeforeCpt: boolean | null;
 }
 
-/** Column-to-role mapping, e.g. { "problem": "user", "solution": "assistant", "context": "system" } */
 export type DatasetManualMapping = Record<string, string>;
+
+/** "auto" retrains a native MTP head when the model has one, else trains an EAGLE-3 drafter. */
+export type DrafterStrategy = "auto" | "mtp" | "eagle3" | "dspark";
+/** "dataset" trains on the dataset's answers; "regenerate" on the fine-tuned model's own answers. */
+export type DrafterDataSource = "dataset" | "regenerate";
+
+/** Decoder layers kept in host RAM during LoRA training: a count (0 = off) or "auto". */
+export type OffloadLayers = number | "auto";
+export type PrefetchDepth = number | "auto";
 
 export interface TrainingConfigState {
   userEditRevision: number;
@@ -65,6 +84,16 @@ export interface TrainingConfigState {
   modelKnownCached: boolean;
   modelLocalPath: string | null;
   modelFormat: ModelInventoryFormat | null;
+  modelSubfolder: string | null;
+  decisionCheckpoints: DecisionCheckpoint[] | null;
+  // The user's choice to train a text or vision LLM as a decision model.
+  trainAsDecision: boolean;
+  /** "laya" for Laya, "clef" for Cloudflare Clef, "llm" for an LLM trained as a decision model; the last two take QLoRA. */
+  decisionLayout: DecisionLayout | null;
+  settingsBeforeDecision: {
+    trainingMethod: TrainingMethod;
+    datasetStreaming: boolean;
+  } | null;
   projectName: string;
   trainingMethod: TrainingMethod;
   trainingMethodProvenance: TrainingMethodProvenance;
@@ -97,16 +126,49 @@ export interface TrainingConfigState {
   loraAlpha: number;
   loraDropout: number;
   loraVariant: LoraVariant;
+  loraPlusRatio: number | null;
   batchSize: number;
   gradientAccumulation: number;
   weightDecay: number;
   warmupSteps: number;
   maxSteps: number;
   saveSteps: number;
+  saveTotalLimit: number;
   evalSteps: number;
+  /** Evaluations without a lower eval loss before the run stops; 0 = off. */
+  earlyStoppingPatience: number;
+  /** Train a speculative-decoding drafter (MTP head or EAGLE-3) after fine-tuning. */
+  drafterEnabled: boolean;
+  drafterStrategy: DrafterStrategy;
+  drafterDataSource: DrafterDataSource;
+  drafterMaxExamples: number;
+  drafterEpochs: number;
+  /** null = the backend's default for the resolved strategy. */
+  drafterLearningRate: number | null;
+  drafterDraftSteps: number;
+  grpo: GrpoConfig;
+  preference: PreferenceConfig;
+  /** Last /api/train/drafter-capability answer (its `model_name` says which model it is for). */
+  drafterCapability: DrafterCapability | null;
   packing: boolean;
   trainOnCompletions: boolean;
+  /** Explicit user/YAML choices, separate from automatic model and dataset defaults. */
+  trainingToggleChoices: { packing?: boolean; trainOnCompletions?: boolean };
   gradientCheckpointing: GradientCheckpointing;
+  ggufInt8Base: GgufInt8Base;
+  loraBasePrecision: LoraBasePrecision;
+  qatScheme: QatScheme;
+  /** QAT distillation weight (0 = off): (1 - w) * CE + w * KD from the 16-bit base. LoRA with a QAT scheme only. */
+  qatDistill: number;
+  fullFinetuningPrecision: FullFinetuningPrecision;
+  offloadOptimizerState: boolean;
+  asyncCheckpoint: boolean;
+  offloadLayers: OffloadLayers;
+  offloadVramGb: number | null;
+  /** Per-GPU budget in GiB keyed by the GPU index /api/system reports; used when several GPUs are visible. */
+  offloadVramGbPerDevice: Record<string, number | null>;
+  offloadExpertLoraLowerRank: boolean;
+  prefetchDepth: PrefetchDepth;
   randomSeed: number;
   enableWandb: boolean;
   wandbToken: string;
@@ -126,6 +188,8 @@ export interface TrainingConfigState {
   trainOnCompletionsDefaultPendingFor: string | null;
   isCheckingDataset: boolean;
   isDatasetImage: boolean | null;
+  /** Train split row count from the dataset check; null until checked or when unknown. */
+  datasetTotalRows: number | null;
   isDatasetAudio: boolean;
   datasetCheckFailed: boolean;
   trustRemoteCode: boolean;
@@ -136,6 +200,13 @@ export interface TrainingConfigState {
   finetuneMLPModules: boolean;
   targetModules: string[];
   maxPositionEmbeddings: number | null;
+  trainingGguf: { model: string; file: string; quant: string | null } | null;
+  // The repos Unsloth loads in place of the picked one, per load mode (null: the picked one).
+  modelLoadRepos: {
+    model: string;
+    in4Bit: string | null;
+    in16Bit: string | null;
+  } | null;
   visionImageSize: number | null;
   s3Config: S3Config | null;
 }
@@ -148,6 +219,7 @@ export type AdvancedSettingsBaseline = Partial<
     | "weightDecay"
     | "warmupSteps"
     | "saveSteps"
+    | "saveTotalLimit"
     | "evalSteps"
     | "randomSeed"
     | "packing"
@@ -192,6 +264,8 @@ export interface TrainingConfigActions {
     dataset: string,
     localPath: string | null,
   ) => void;
+  setModelSubfolder: (subfolder: string | null) => void;
+  setTrainAsDecision: (value: boolean) => void;
   setProjectName: (value: string) => void;
   ensureModelDefaultsLoaded: () => void;
   ensureDatasetChecked: () => void;
@@ -231,16 +305,41 @@ export interface TrainingConfigActions {
   setLoraAlpha: (alpha: number) => void;
   setLoraDropout: (dropout: number) => void;
   setLoraVariant: (variant: LoraVariant) => void;
+  setLoraPlusRatio: (ratio: number | null) => void;
   setBatchSize: (value: number) => void;
   setGradientAccumulation: (value: number) => void;
   setWeightDecay: (value: number) => void;
   setWarmupSteps: (value: number) => void;
   setMaxSteps: (value: number) => void;
   setSaveSteps: (value: number) => void;
+  setSaveTotalLimit: (value: number) => void;
   setEvalSteps: (value: number) => void;
+  setEarlyStoppingPatience: (value: number) => void;
+  setDrafterEnabled: (value: boolean) => void;
+  setDrafterStrategy: (value: DrafterStrategy) => void;
+  setDrafterDataSource: (value: DrafterDataSource) => void;
+  setDrafterMaxExamples: (value: number) => void;
+  setDrafterEpochs: (value: number) => void;
+  setDrafterLearningRate: (value: number | null) => void;
+  setDrafterDraftSteps: (value: number) => void;
+  setGrpo: (patch: Partial<GrpoConfig>) => void;
+  setPreference: (patch: Partial<PreferenceConfig>) => void;
+  setDrafterCapability: (value: DrafterCapability | null) => void;
   setPacking: (value: boolean) => void;
   setTrainOnCompletions: (value: boolean) => void;
   setGradientCheckpointing: (value: GradientCheckpointing) => void;
+  setGgufInt8Base: (value: GgufInt8Base) => void;
+  setLoraBasePrecision: (value: LoraBasePrecision) => void;
+  setQatScheme: (value: QatScheme) => void;
+  setQatDistill: (value: number) => void;
+  setFullFinetuningPrecision: (value: FullFinetuningPrecision) => void;
+  setOffloadOptimizerState: (value: boolean) => void;
+  setAsyncCheckpoint: (value: boolean) => void;
+  setOffloadLayers: (value: OffloadLayers) => void;
+  setOffloadVramGb: (value: number | null) => void;
+  setOffloadVramGbForDevice: (gpuIndex: number, value: number | null) => void;
+  setOffloadExpertLoraLowerRank: (value: boolean) => void;
+  setPrefetchDepth: (value: PrefetchDepth) => void;
   setRandomSeed: (value: number) => void;
   setEnableWandb: (value: boolean) => void;
   setWandbToken: (value: string) => void;
@@ -254,6 +353,7 @@ export interface TrainingConfigActions {
   setFinetuneMLPModules: (value: boolean) => void;
   setTargetModules: (value: string[]) => void;
   setS3Config: (value: S3Config | null) => void;
+  restoreRunConfig: (config: Record<string, unknown>) => void;
   reset: () => void;
   resetToModelDefaults: () => void;
   applyConfigPatch: (config: BackendModelConfig) => void;

@@ -1,15 +1,4 @@
-"""Regression test for .json parsing in unsloth/dataprep/raw_text.py.
-
-Both .json and .jsonl map to the "json_lines" handler, which used to parse the
-file one line at a time. A real .json file is a single JSON document (commonly
-a top-level list of records), so every line failed json.loads, the whole
-document was dropped, and the handler returned "" (load_from_file then rejected
-the valid file as "empty"). The handler now parses the file as one JSON value
-first and falls back to line-by-line for true .jsonl.
-
-raw_text.py's only third-party import is `datasets`, so we stub it and exec the
-module directly, with no `import unsloth` (which needs a GPU / unsloth_zoo).
-"""
+"""A .json file is one JSON document: parse it whole, falling back to line-by-line only for .jsonl."""
 
 import json
 import sys
@@ -126,3 +115,10 @@ def test_utf8_bom_plain_text_and_csv(tmp_path):
     csv_path = tmp_path / "bom.csv"
     csv_path.write_text("text,other\nhello,x\n", encoding = "utf-8-sig")
     assert loader._read_file_by_format(str(csv_path), "csv_text_column") == "hello"
+
+
+def test_empty_text_field_falls_through_to_the_next_one(tmp_path):
+    loader = _load_raw_text().RawTextDataLoader(tokenizer = object())
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"text": "", "content": "real content"}\n{"text": "kept"}\n', encoding = "utf-8")
+    assert loader._read_file_by_format(str(path), "json_lines") == "real content\n\nkept"

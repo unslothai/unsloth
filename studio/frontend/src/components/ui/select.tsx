@@ -13,8 +13,10 @@ import {
   ChevronUpStandardIcon,
 } from "@/lib/chevron-icons";
 import { useSnappedPaddingRef } from "@/lib/snap-padding";
+import { useWindowChromeCollisionPadding } from "@/lib/window-chrome";
 import { cn } from "@/lib/utils";
 import { useDialogPortalContainer } from "@/components/ui/dialog";
+import { useDropdownGlow } from "@/components/ui/dropdown-glow";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 const SelectOpenContext = createContext(false);
@@ -63,8 +65,7 @@ function SelectTrigger({
   children,
   icon,
   iconClassName,
-  /* Off by default: the radius morph matched the old item-aligned popup
-     that overlaid the trigger; popper menus drop below it instead. */
+  /* Off by default: popper menus drop below the trigger, so the radius morph is moot. */
   animateRadius = false,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Trigger> & {
@@ -115,11 +116,15 @@ function SelectContent({
   children,
   position = "popper",
   align = "center",
+  collisionPadding,
   container,
+  scrollButtons = true,
   ref,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content> & {
   container?: HTMLElement | null;
+  /** False: a long list scrolls on its scrollbar alone, without the arrow bands. */
+  scrollButtons?: boolean;
 }) {
   const dialogContainer = useDialogPortalContainer();
   const snappedRef = useSnappedPaddingRef(ref);
@@ -128,9 +133,11 @@ function SelectContent({
       <SelectPrimitive.Content
         ref={snappedRef}
         data-slot="select-content"
+        data-dropdown-glow={useDropdownGlow()}
+        collisionPadding={useWindowChromeCollisionPadding(collisionPadding)}
         data-align-trigger={position === "item-aligned"}
         className={cn(
-          "bg-popover text-popover-foreground font-heading data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 min-w-36 max-w-[calc(100vw-32px)] rounded-xl p-1 corner-squircle duration-100 relative z-50 max-h-(--radix-select-content-available-height) origin-(--radix-select-content-transform-origin) flex flex-col overflow-hidden",
+          "bg-popover text-popover-foreground font-heading data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 min-w-36 max-w-[calc(100vw-32px)] rounded-lg p-1 corner-squircle duration-100 relative z-50 max-h-(--radix-select-content-available-height) origin-(--radix-select-content-transform-origin) flex flex-col overflow-hidden",
           // No popper translate offset: the menu sits flush against the trigger.
           className,
         )}
@@ -138,15 +145,11 @@ function SelectContent({
         align={align}
         {...props}
       >
-        <SelectScrollUpButton />
-        {/* The Radix viewport is the scroller (not the rounded surface, whose
-            scrollbar would square its corners in WebKit; not a wrapper, which
-            would blind Radix's scroll handling). The surface padding insets
-            the scrollbar clear of the curve. */}
+        {scrollButtons && <SelectScrollUpButton />}
+        {/* The Radix viewport scrolls: the surface's scrollbar squares corners, a wrapper blinds Radix. */}
         <SelectPrimitive.Viewport
           data-position={position}
-          // Inline: Radix injects a scrollbar-width:none stylesheet rule that
-          // Firefox lets win over author !important.
+          // Inline: Firefox lets Radix's scrollbar-width:none rule beat author !important.
           style={{ scrollbarWidth: "thin" }}
           className={cn(
             "min-h-0 flex-1 overflow-x-hidden overflow-y-auto",
@@ -156,7 +159,7 @@ function SelectContent({
         >
           {children}
         </SelectPrimitive.Viewport>
-        <SelectScrollDownButton />
+        {scrollButtons && <SelectScrollDownButton />}
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   );
@@ -184,7 +187,7 @@ function SelectItem({
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        "focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground gap-2.5 rounded-[11px] py-2 pr-9 pl-3 text-sm [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2 relative flex w-full cursor-pointer items-center outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        "focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground gap-2.5 rounded-md py-2 pr-9 pl-3 text-sm [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2 relative flex w-full cursor-pointer items-center outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
         className,
       )}
       {...props}

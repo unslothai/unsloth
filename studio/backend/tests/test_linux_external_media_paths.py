@@ -12,7 +12,6 @@ from typing import Optional
 
 import pytest
 
-from hub.storage import scan_folders
 from storage import studio_db
 from utils.paths import external_media
 
@@ -33,7 +32,10 @@ class _ExistingScanFolderConn:
         return self
 
     def fetchone(self):
-        return {"id": 1, "path": self.params[0], "created_at": "fake"}
+        path = self.params[0]
+        if studio_db.is_denied_system_path(path):
+            return None
+        return {"id": 1, "path": path, "created_at": "fake"}
 
     def commit(self):
         pass
@@ -49,23 +51,18 @@ class _HTTPException(Exception):
         self.detail = detail
 
 
-def _stub_linux_path_checks(monkeypatch, module):
-    monkeypatch.setattr(module.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(module.os.path, "realpath", os.path.normpath)
-    monkeypatch.setattr(module.os.path, "expanduser", lambda p: p)
-    monkeypatch.setattr(module.os.path, "exists", lambda _p: True)
-    monkeypatch.setattr(module.os.path, "isdir", lambda _p: True)
-    monkeypatch.setattr(module.os, "access", lambda _p, _mode: True)
-    # The mount does not exist on the test host, so the readability probe that
-    # opens the directory has to be part of the same pretence.
-    monkeypatch.setattr(module, "is_readable_dir", lambda _p: True)
+def _stub_linux_path_checks(monkeypatch):
+    monkeypatch.setattr(studio_db.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(studio_db.os.path, "realpath", os.path.normpath)
+    monkeypatch.setattr(studio_db.os.path, "expanduser", lambda p: p)
+    monkeypatch.setattr(studio_db.os.path, "exists", lambda _p: True)
+    monkeypatch.setattr(studio_db.os.path, "isdir", lambda _p: True)
+    monkeypatch.setattr(studio_db.os, "access", lambda _p, _mode: True)
+    # The mount is absent on the test host, so the readability probe is stubbed alongside the rest.
+    monkeypatch.setattr(studio_db, "is_readable_dir", lambda _p: True)
 
 
-def _stub_hub_scan_folder_db(monkeypatch):
-    monkeypatch.setattr(scan_folders, "get_connection", _ExistingScanFolderConn)
-
-
-def _stub_legacy_scan_folder_db(monkeypatch):
+def _stub_scan_folder_db(monkeypatch):
     monkeypatch.setattr(studio_db, "get_connection", _ExistingScanFolderConn)
 
 
@@ -141,50 +138,78 @@ def test_linux_run_media_mount_roots_skips_sensitive_resolved_descendant(monkeyp
     assert roots == [normal_mount.resolve()]
 
 
-def test_hub_scan_folder_accepts_linux_run_media_mount(monkeypatch):
-    _stub_linux_path_checks(monkeypatch, scan_folders)
+def test_linux_media_mount_roots_lists_user_and_legacy_volumes(monkeypatch, tmp_path):
+    base = tmp_path / "media"
+    user_mount = base / "dspofu" / "USB"
+    legacy_mount = base / "Seagate"
+    other_user_dir = base / "other"
+    other_user_mount = other_user_dir / "backup"
+    sensitive_mount = base / "dspofu" / ".ssh"
+    user_mount.mkdir(parents = True)
+    legacy_mount.mkdir()
+    other_user_mount.mkdir(parents = True)
+    sensitive_mount.mkdir()
     monkeypatch.setattr(external_media.platform, "system", lambda: "Linux")
-    _stub_hub_scan_folder_db(monkeypatch)
-    target = "/run/media/dspofu/nvmeB/modelsAI/gguf/qwen3.6"
 
-    row = scan_folders.add_scan_folder(target)
+    roots = external_media.linux_media_mount_roots(base, user = "dspofu")
 
-    assert row["path"] == target
+    assert user_mount.resolve() in roots
+    assert legacy_mount.resolve() in roots
+    assert other_user_dir.resolve() in roots
+    assert other_user_mount.resolve() not in roots
+    assert sensitive_mount.resolve() not in roots
+    assert (base / "dspofu").resolve() not in roots
 
 
-@pytest.mark.parametrize(
-    "target",
-    [
-        "/run",
-        "/run/media",
-        "/run/media/dspofu",
-        "/run/user/1000/models",
-        "/run/systemd/private",
-        "/run/not-media/dspofu/nvmeB",
-    ],
-)
-def test_hub_scan_folder_keeps_unrelated_run_paths_blocked(monkeypatch, target):
-    _stub_linux_path_checks(monkeypatch, scan_folders)
+def test_linux_media_mount_roots_follows_symlink_into_run_media(monkeypatch, tmp_path):
+    run_media = tmp_path / "run" / "media" / "dspofu" / "nvmeB"
+    run_media.mkdir(parents = True)
+    base = tmp_path / "media"
+    user_dir = base / "dspofu"
+    user_dir.mkdir(parents = True)
+    alias = user_dir / "nvmeB"
+    alias.symlink_to(run_media, target_is_directory = True)
     monkeypatch.setattr(external_media.platform, "system", lambda: "Linux")
-    _stub_hub_scan_folder_db(monkeypatch)
 
-    with pytest.raises(ValueError, match = "Path under /run is not allowed"):
-        scan_folders.add_scan_folder(target)
+    roots = external_media.linux_media_mount_roots(
+        base, user = "dspofu", run_media = tmp_path / "run" / "media"
+    )
+
+    assert roots == [run_media.resolve()]
 
 
-def test_hub_scan_folder_keeps_sensitive_dirs_blocked_under_run_media(monkeypatch):
-    _stub_linux_path_checks(monkeypatch, scan_folders)
+def test_linux_mnt_mount_roots_lists_named_volumes(monkeypatch, tmp_path):
+    base = tmp_path / "mnt"
+    ssd = base / "ssd"
+    usb = base / "usb"
+    secret = base / ".ssh"
+    ssd.mkdir(parents = True)
+    usb.mkdir()
+    secret.mkdir()
     monkeypatch.setattr(external_media.platform, "system", lambda: "Linux")
-    _stub_hub_scan_folder_db(monkeypatch)
 
-    with pytest.raises(ValueError, match = "Credential or configuration"):
-        scan_folders.add_scan_folder("/run/media/dspofu/nvmeB/.ssh/models")
+    roots = external_media.linux_mnt_mount_roots(base)
+
+    assert {p.resolve() for p in roots} == {ssd.resolve(), usb.resolve()}
 
 
-def test_legacy_scan_folder_accepts_linux_run_media_mount(monkeypatch):
-    _stub_linux_path_checks(monkeypatch, studio_db)
+def test_linux_external_mount_roots_dedupes_aliased_volumes(monkeypatch, tmp_path):
+    shared = tmp_path / "vol"
+    shared.mkdir()
+    extra = tmp_path / "mnt-vol"
+    extra.mkdir()
     monkeypatch.setattr(external_media.platform, "system", lambda: "Linux")
-    _stub_legacy_scan_folder_db(monkeypatch)
+    monkeypatch.setattr(external_media, "linux_run_media_mount_roots", lambda: [shared])
+    monkeypatch.setattr(external_media, "linux_media_mount_roots", lambda: [shared])
+    monkeypatch.setattr(external_media, "linux_mnt_mount_roots", lambda: [extra])
+
+    assert external_media.linux_external_mount_roots() == [shared, extra]
+
+
+def test_scan_folder_accepts_linux_run_media_mount(monkeypatch):
+    _stub_linux_path_checks(monkeypatch)
+    monkeypatch.setattr(external_media.platform, "system", lambda: "Linux")
+    _stub_scan_folder_db(monkeypatch)
     target = "/run/media/dspofu/nvmeB/modelsAI/gguf/qwen3.6"
 
     row = studio_db.add_scan_folder(target)
@@ -203,22 +228,23 @@ def test_legacy_scan_folder_accepts_linux_run_media_mount(monkeypatch):
         "/run/not-media/dspofu/nvmeB",
     ],
 )
-def test_legacy_scan_folder_keeps_unrelated_run_paths_blocked(monkeypatch, target):
-    _stub_linux_path_checks(monkeypatch, studio_db)
+def test_scan_folder_keeps_unrelated_run_paths_blocked(monkeypatch, target):
+    _stub_linux_path_checks(monkeypatch)
     monkeypatch.setattr(external_media.platform, "system", lambda: "Linux")
-    _stub_legacy_scan_folder_db(monkeypatch)
+    _stub_scan_folder_db(monkeypatch)
 
     with pytest.raises(ValueError, match = "Path under /run is not allowed"):
         studio_db.add_scan_folder(target)
 
 
-def test_legacy_scan_folder_keeps_sensitive_dirs_blocked_under_run_media(monkeypatch):
-    _stub_linux_path_checks(monkeypatch, studio_db)
+@pytest.mark.parametrize("name", [".ssh", ".aws"])
+def test_scan_folder_keeps_sensitive_dirs_blocked_under_run_media(monkeypatch, name):
+    _stub_linux_path_checks(monkeypatch)
     monkeypatch.setattr(external_media.platform, "system", lambda: "Linux")
-    _stub_legacy_scan_folder_db(monkeypatch)
+    _stub_scan_folder_db(monkeypatch)
 
     with pytest.raises(ValueError, match = "Credential or configuration"):
-        studio_db.add_scan_folder("/run/media/dspofu/nvmeB/.aws/models")
+        studio_db.add_scan_folder(f"/run/media/dspofu/nvmeB/{name}/models")
 
 
 def test_legacy_browse_allowlist_includes_linux_run_media_mounts(monkeypatch, tmp_path):
@@ -256,6 +282,7 @@ def test_legacy_browse_allowlist_includes_linux_run_media_mounts(monkeypatch, tm
     )
     fake_external_media = SimpleNamespace(
         linux_run_media_mount_roots = lambda: [media_root],
+        linux_external_mount_roots = lambda: [media_root],
         macos_volume_roots = lambda: [],
         windows_drive_roots = lambda: [],
     )
@@ -263,9 +290,7 @@ def test_legacy_browse_allowlist_includes_linux_run_media_mounts(monkeypatch, tm
     fake_studio_db = SimpleNamespace(
         list_scan_folders = lambda: [],
         contains_sensitive_path_component = studio_db.contains_sensitive_path_component,
-        # The media root is a legitimate mount, not denied; the .ssh 403 below
-        # comes from the credential check. A False stub keeps this OS-independent
-        # (on macOS tmp_path lives under the denied /private/var).
+        # False stub keeps this OS-independent (macOS tmp_path is under denied /private/var)
         is_denied_system_path = lambda _p: False,
     )
     monkeypatch.setitem(sys.modules, "utils.paths", fake_paths)
@@ -296,3 +321,59 @@ def test_legacy_browse_allowlist_includes_linux_run_media_mounts(monkeypatch, tm
     with pytest.raises(_HTTPException) as exc_root:
         ns["_resolve_browse_target"](str(ssh_root), [ssh_root])
     assert exc_root.value.status_code == 403
+
+
+def test_readable_dirs_within_does_not_restart_a_stuck_probe(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    calls: list[str] = []
+
+    def _blocking_isdir(path):
+        calls.append(path)
+        release.wait(5)
+        return True
+
+    monkeypatch.setattr(external_media.os.path, "isdir", _blocking_isdir)
+    try:
+        assert external_media._readable_dirs_within(["/mnt/stale"], 0.05) == set()
+        assert external_media._readable_dirs_within(["/mnt/stale"], 0.05) == set()
+        assert calls == ["/mnt/stale"]
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize(
+    "path, denied",
+    [
+        ("/mnt/c/Windows/System32", True),
+        ("/mnt/c/program files", True),
+        ("/mnt/d/Program Files (x86)/x", True),
+        ("/mnt/c", False),
+        ("/mnt/d/models", False),
+        ("/mnt/ssd/Windows", False),
+    ],
+)
+def test_wsl_drive_mount_denies_windows_system_dirs(monkeypatch, path, denied):
+    monkeypatch.setattr(studio_db.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(studio_db._path_utils, "_IS_WSL", True)
+    monkeypatch.setattr(studio_db._path_utils, "_WSL_AUTOMOUNT_ROOT", "/mnt/")
+
+    assert studio_db.is_denied_system_path(path) is denied
+    if sys.platform == "win32":
+        return  # add_scan_folder normalizes with the host's separators
+    _stub_linux_path_checks(monkeypatch)
+    _stub_scan_folder_db(monkeypatch)
+    if denied:
+        with pytest.raises(ValueError, match = "Path under /mnt/.* is not allowed"):
+            studio_db.add_scan_folder(path)
+    else:
+        assert studio_db.add_scan_folder(path)["path"] == path
+    assert studio_db.add_scan_folder(r"D:\models")["path"] == "/mnt/d/models"
+
+
+def test_windows_system_dirs_under_mnt_allowed_outside_wsl(monkeypatch):
+    monkeypatch.setattr(studio_db.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(studio_db._path_utils, "_IS_WSL", False)
+
+    assert studio_db.is_denied_system_path("/mnt/c/Windows") is False

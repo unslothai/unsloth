@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// #10520: a firewall filter delayed the loopback handshake and Desktop said "Unsloth isn't running" about a healthy backend.
+// A filtered loopback handshake must not report a healthy backend as not running.
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import test from "node:test";
 
+import { onMockedClock } from "./helpers/mock-timer-drain.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type AuthApi = {
   authFetch: (
-    input: string,
+    input: string | Request,
     init?: RequestInit,
-    options?: { retryNetworkErrors?: boolean },
+    options?: { retryNetworkErrors?: boolean; beforeRetry?: () => void },
   ) => Promise<Response>;
   BACKEND_NOT_RUNNING_MESSAGE: string;
   BACKEND_NOT_ANSWERING_MESSAGE: string;
@@ -24,7 +25,6 @@ function loadAuthApi(options: {
   port: number | null;
   getPort?: () => number | null;
   checkHealth?: (port: number) => boolean | Promise<boolean>;
-  /** `check_backend_is_gone`. Default false: the ladder the tree had before the fast path. */
   checkGone?: (port: number) => boolean | Promise<boolean>;
   isTauri?: boolean;
   onInvoke?: (command: string, args: Record<string, unknown>) => void;
@@ -91,7 +91,7 @@ function listenAfter(server: Server, port: number, delayMs: number): void {
   }, delayMs).unref();
 }
 
-// The host below starts accepting at 3s: inside the new ladder, outside the old 250 + 750 + 1500ms one.
+// The old ladder was 250 + 750 + 1500ms: 4 attempts. The unowned-port case below starts its host at 3s.
 const SLOW_LOOPBACK_ACCEPT_DELAY_MS = 3_000;
 const OLD_LADDER_ATTEMPTS = 4;
 
@@ -103,14 +103,22 @@ test("a backend that accepts late is reached instead of declared not running", a
   });
   const originalFetch = globalThis.fetch;
   let attempts = 0;
+  // Start accepting once the old ladder's last attempt has been refused, not at a fixed
+  // time: a refused loopback connect takes about a second on Windows, so a timer at 3s
+  // let attempt 4 succeed there and the count could not tell the two ladders apart.
   globalThis.fetch = async (input, init) => {
     attempts += 1;
-    return await originalFetch(input, init);
+    try {
+      return await originalFetch(input, init);
+    } finally {
+      if (attempts === OLD_LADDER_ATTEMPTS && !server.listening) {
+        await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+      }
+    }
   };
 
   try {
-    listenAfter(server, port, SLOW_LOOPBACK_ACCEPT_DELAY_MS);
-    // The connects here are genuinely refused until 3s. `check_backend_is_gone` answers
+    // The connects here are genuinely refused until the old ladder is spent. `check_backend_is_gone` answers
     // false anyway, because a backend this app is bringing up owns the port before it binds
     // it -- which is why the fast path asks for absence rather than for presence.
     const authApi = loadAuthApi({ port, checkGone: () => false });
@@ -231,7 +239,6 @@ test("no validated port yet means nothing is asked and nothing is claimed", asyn
   };
 
   try {
-    // The placeholder base before server-port arrives is port 0, which never connects.
     const authApi = loadAuthApi({
       port: null,
       checkHealth: () => true,
@@ -253,7 +260,6 @@ test("no validated port yet means nothing is asked and nothing is claimed", asyn
 });
 
 test("panels that all lose the backend at once share one native probe", async () => {
-  // The whole hub loses its connection in the same tick and each probe waits out the launcher's budget.
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => {
     throw new TypeError("fetch failed");
@@ -307,7 +313,6 @@ test("panels that all lose the backend at once share one native probe", async ()
 });
 
 test("updating an existing install does not go through the changed path", async () => {
-  // The update deliberately stops the backend, so pin that this flow uses commands and events, not HTTP.
   const update = await readFile(
     new URL("../src/hooks/use-tauri-update.ts", import.meta.url),
     "utf8",
@@ -322,7 +327,6 @@ test("updating an existing install does not go through the changed path", async 
     "the update flow now issues its own fetch, which the transport path wraps",
   );
 
-  // A webview newer than its shell asks for nothing new; the rejected invoke is covered above.
   const backend = await readFile(
     new URL("../src/hooks/use-tauri-backend.ts", import.meta.url),
     "utf8",
@@ -333,9 +337,7 @@ test("updating an existing install does not go through the changed path", async 
     "utf8",
   );
   assert.ok(main.includes("commands::check_health,"));
-  // check_health collapses a stalled probe onto false, the verdict this file exists to stop showing.
   assert.ok(main.includes("commands::check_backend_present,"));
-  // The fast path's command. Unregistered, every invoke rejects and the ladder is the old one.
   assert.ok(main.includes("commands::check_backend_is_gone,"));
   const authApiSrc = await readFile(
     new URL("../src/features/auth/api.ts", import.meta.url),
@@ -348,7 +350,6 @@ test("updating an existing install does not go through the changed path", async 
 });
 
 test("the background chat storage filter accepts every transport verdict", async () => {
-  // Read as source: the module pulls in the Dexie database only a browser build can load.
   const source = await readFile(
     new URL(
       "../src/features/chat/utils/chat-history-storage.ts",
@@ -374,7 +375,7 @@ test("the background chat storage filter accepts every transport verdict", async
 });
 
 test("a POST is not retried on the long ladder", async () => {
-  // A network error is not an answer: the backend may have committed the request, so a retry can duplicate it.
+  // A network error is not an answer: the request may have committed, so a retry can duplicate it.
   const port = 61797;
   const originalFetch = globalThis.fetch;
   let attempts = 0;
@@ -402,7 +403,7 @@ test("a POST is not retried on the long ladder", async () => {
 });
 
 test("a probe pending against the old port is not the answer about the new one", async () => {
-  // setApiBase can move the port inside a probe's 10s budget, so a shared pending promise reports the PREVIOUS backend.
+  // setApiBase can move the port mid-probe, so a shared pending promise reports the old backend.
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => {
     throw new TypeError("fetch failed");
@@ -453,13 +454,10 @@ test("a probe pending against the old port is not the answer about the new one",
   }
 });
 
-// The ladder the fast path short-circuits, as the source states it.
 const LONG_LADDER_MS = 250 + 750 + 1500 + 3000 + 5000;
 const LONG_LADDER_ATTEMPTS = 6;
 
 test("a backend that is provably gone is reported without sleeping out the ladder", async () => {
-  // A refused port with nothing of ours coming up on it: the native side has already
-  // answered the question the remaining 10.5s of sleeping would ask five more times.
   const port = 61820;
   const asked: string[] = [];
   const originalFetch = globalThis.fetch;
@@ -500,9 +498,7 @@ test("a backend that is provably gone is reported without sleeping out the ladde
   }
 });
 
-test("a backend that is merely slow still gets every rung and the busy message", async () => {
-  // The other direction. `check_backend_is_gone` is false for a port we are bringing up and
-  // for one whose handshake is filtered, and neither may lose a single retry.
+test("a backend that is merely slow still gets every rung and the busy message", async (t) => {
   const port = 61821;
   const originalFetch = globalThis.fetch;
   let attempts = 0;
@@ -521,12 +517,12 @@ test("a backend that is merely slow still gets every rung and the busy message",
       },
       checkHealth: () => true,
     });
-    const started = performance.now();
-    const error = await authApi.authFetch("/api/models").then(
-      () => null,
-      (rejection: unknown) => rejection,
+    const { result: error, elapsedMs: elapsed } = await onMockedClock(t, () =>
+      authApi.authFetch("/api/models").then(
+        () => null,
+        (rejection: unknown) => rejection,
+      ),
     );
-    const elapsed = performance.now() - started;
 
     assert.ok(error instanceof Error);
     assert.equal(error.message, authApi.BACKEND_NOT_ANSWERING_MESSAGE);
@@ -549,8 +545,8 @@ test("a backend that is merely slow still gets every rung and the busy message",
   }
 });
 
-test("a shell too old for the command keeps the ladder it has today", async () => {
-  // The webview ships ahead of the shell it runs in. A rejected invoke is not an answer.
+test("a shell too old for the command keeps the ladder it has today", async (t) => {
+  // The webview ships ahead of its shell; a rejected invoke is not an answer.
   const port = 61822;
   const originalFetch = globalThis.fetch;
   let attempts = 0;
@@ -567,9 +563,11 @@ test("a shell too old for the command keeps the ladder it has today", async () =
       },
       checkHealth: () => false,
     });
-    const error = await authApi.authFetch("/api/models").then(
-      () => null,
-      (rejection: unknown) => rejection,
+    const { result: error } = await onMockedClock(t, () =>
+      authApi.authFetch("/api/models").then(
+        () => null,
+        (rejection: unknown) => rejection,
+      ),
     );
 
     assert.ok(error instanceof Error);
@@ -580,9 +578,7 @@ test("a shell too old for the command keeps the ladder it has today", async () =
   }
 });
 
-test("the browser build asks nothing and behaves exactly as it did", async () => {
-  // `fetch` in a browser reports a refused connection and a timed-out one as the same
-  // opaque TypeError, so there is nothing to be fast about and no native side to ask.
+test("a browser bounds retries and reports an interruption without claiming shutdown", async () => {
   const invoked: string[] = [];
   const originalFetch = globalThis.fetch;
   let attempts = 0;
@@ -605,8 +601,10 @@ test("the browser build asks nothing and behaves exactly as it did", async () =>
     );
 
     assert.ok(error instanceof Error);
-    assert.equal(error.message, authApi.BACKEND_NOT_RUNNING_MESSAGE);
-    assert.equal(attempts, 1, "the browser build started retrying");
+    assert.match(error.message, /connection/i);
+    assert.doesNotMatch(error.message, /relaunch|isn't running/i);
+    assert.equal((error as { unslothTransportFailure?: boolean }).unslothTransportFailure, true);
+    assert.equal(attempts, 3);
     assert.deepEqual(
       invoked,
       [],
@@ -615,6 +613,38 @@ test("the browser build asks nothing and behaves exactly as it did", async () =>
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("browser reads recover, respecting cancellation and the caller's retry policy", async (t) => {
+  const { authFetch } = loadAuthApi({ port: 61823, isTauri: false });
+  let attempts = 0;
+  const drop = new TypeError("connection reset");
+  t.mock.method(globalThis, "fetch", async () => {
+    if (++attempts % 2) throw drop;
+    return new Response(null, { status: 503 });
+  });
+  for (const method of ["GET", "HEAD", "OPTIONS", "POST"]) {
+    let checks = 0;
+    const path = method === "POST" ? "/api/chat/sidebar/rows" : "/api/chat/projects";
+    const response = await authFetch(path, { method }, { beforeRetry: () => checks++ });
+    assert.equal(response.status, 503);
+    assert.equal(checks, 1);
+  }
+  const controller = new AbortController();
+  const pending = authFetch("/api/models", { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(attempts, 9);
+});
+
+test("browser writes and opted-out reads are never retried", async (t) => {
+  const { authFetch } = loadAuthApi({ port: 61823, isTauri: false });
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new TypeError("lost reply"); });
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+    await assert.rejects(authFetch(new Request("https://example.org", { method })), /connection/i);
+  }
+  await assert.rejects(authFetch("/api/models", {}, { retryNetworkErrors: false }), /connection/i);
+  assert.equal(fetch.mock.callCount(), 5);
 });
 
 test("panels that all lose the backend at once share one absence probe", async () => {
@@ -647,7 +677,6 @@ test("panels that all lose the backend at once share one absence probe", async (
       );
 
     const first = call();
-    // Bounded: a build that never probes must fail on the count below, not hang here.
     await Promise.race([
       probeStarted,
       new Promise<void>((resolve) => {
@@ -667,11 +696,7 @@ test("panels that all lose the backend at once share one absence probe", async (
 });
 
 test("a port nobody here owns that binds late is given up on, and that is the trade", async () => {
-  // The other side of the fast path, pinned so it cannot change by accident. A refusal
-  // proves nothing is listening NOW, not that nothing will bind later, so a backend the
-  // shell did not start -- one attached to from outside Desktop, restarting -- is reported
-  // gone rather than waited for. The owned case above keeps every rung; this one does not,
-  // and the ownership answer is the whole difference between them.
+  // A refusal proves nothing listens NOW; an unowned backend is reported gone, not waited for.
   const port = await reserveLoopbackPort();
   const server = createServer((_request, response) => {
     response.writeHead(200, { "Content-Type": "application/json" });
@@ -686,7 +711,6 @@ test("a port nobody here owns that binds late is given up on, and that is the tr
 
   try {
     listenAfter(server, port, SLOW_LOOPBACK_ACCEPT_DELAY_MS);
-    // What a truthful native side answers for this port: refused, and owned by nobody here.
     const authApi = loadAuthApi({ port, checkGone: () => true, checkHealth: () => false });
     const error = await authApi.authFetch("/api/models").then(
       () => null,

@@ -47,7 +47,6 @@ def check_edge_cases(page):
         expect(attempts).to_have_text("0")
         assert rows.evaluate_all("rows => rows.every(row => !row.style.transform)")
 
-    # A short click and a secondary pointer must not reorder anything.
     reset()
     handle = rows.first.get_by_role("button", name = re.compile("^Reorder"))
     handle.click()
@@ -56,7 +55,6 @@ def check_edge_cases(page):
     expect(attempts).to_have_text("0")
     expect(page.locator('[data-queue-dragging="true"]')).to_have_count(0)
 
-    # Mixed keyboard and pointer input commits at most one move.
     reset()
     grab()
     page.keyboard.press("End")
@@ -64,13 +62,24 @@ def check_edge_cases(page):
     expect(attempts).to_have_text("1")
     expect(rows.last).to_have_attribute("data-queue-item-id", "q0")
 
-    # Some IMEs report legacy keyCode 229 after isComposing becomes false.
     reset()
     rows.first.get_by_role("button", name = re.compile("^More options")).click()
     page.get_by_role("menuitem", name = "Edit message", exact = True).click()
     editor = page.get_by_role("textbox", name = "Edit queued prompt 1", exact = True)
     editor.fill("日本語の下書き")
-    editor.dispatch_event("keydown", {"key": "Enter", "ctrlKey": True, "keyCode": 229})
+    # In one task: the key only counts as confirming right after the composition (#25787).
+    editor.evaluate(
+        """(input) => {
+          const send = (event) => input.dispatchEvent(event);
+          send(new CompositionEvent("compositionstart", { bubbles: true }));
+          send(new CompositionEvent("compositionend", { bubbles: true }));
+          send(
+            new KeyboardEvent("keydown", {
+              key: "Enter", ctrlKey: true, keyCode: 229, bubbles: true, cancelable: true,
+            }),
+          );
+        }"""
+    )
     expect(editor).to_be_visible()
     expect(editor).to_have_value("日本語の下書き")
     editor.press("Escape")
@@ -139,7 +148,6 @@ def check_performance(browser, url):
             started = time.monotonic()
             page.goto(f"{url}?size={size}")
             rows = page.locator("[data-queue-item-id]")
-            # Cold Vite imports are outside the drag frame measurement.
             expect(rows).to_have_count(size, timeout = 30000)
             print(
                 f"MOUNT: rows={size}, cold_page_ms={round((time.monotonic() - started) * 1000)}",

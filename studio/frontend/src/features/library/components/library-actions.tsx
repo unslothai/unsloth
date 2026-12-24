@@ -14,27 +14,24 @@ import {
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import {
-  Delete02Icon,
+  ArrowTurnBackwardIcon,
   Download01Icon,
   Edit03Icon,
-  Folder01Icon,
-  FolderAddIcon,
-  FolderExportIcon,
   MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
+import { Folder01Icon, FolderAddIcon, FolderClosedIcon, FolderExportIcon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { MessageCircleIcon, StarPointedIcon } from "@/lib/hugeicons-derived";
+import { MessageCircleIcon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { useMemo, useState } from "react";
 import type { LibraryFolder } from "../api";
-import { isDeletable, isFileItem, isModelItem } from "../file-kind";
+import { hasImagePreview, isDeletable, isFileItem, isModelItem } from "../file-kind";
 import { type LibraryTarget, useLibraryActions } from "../actions-context";
+import { useLibraryOrigin } from "../origin";
 import { canReveal, revealInFolder, useRevealLabel } from "../reveal";
 import { OVERLAY_CONTROL } from "../surface";
 
 const ICON = "size-icon";
 
-/** Folders a target can move into, depth-first with their nesting depth. A folder is never offered
- *  itself or anything under it. */
 function moveDestinations(
   folders: LibraryFolder[],
   target: LibraryTarget,
@@ -84,6 +81,8 @@ export function LibraryActionsMenu({
   const inFolder = currentFolderId(target);
   const item = target.kind === "item" ? target.item : null;
   const revealLabel = useRevealLabel();
+  const originOf = useLibraryOrigin();
+  const origin = item ? originOf(item) : null;
 
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
@@ -98,9 +97,9 @@ export function LibraryActionsMenu({
             variant === "overlay"
               ? cn(
                   OVERLAY_CONTROL,
-                  "size-8 text-muted-foreground opacity-0 hover:text-foreground group-hover/library-card:opacity-100 dark:text-white dark:hover:bg-neutral-600",
+                  "size-8 text-muted-foreground opacity-0 hover:text-foreground group-hover/library-card:opacity-100 pointer-coarse:opacity-100 dark:text-white dark:hover:bg-neutral-600",
                 )
-              : "size-8 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover/library-row:opacity-100",
+              : "size-8 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover/library-row:opacity-100 pointer-coarse:opacity-100",
             className,
           )}
         >
@@ -116,6 +115,18 @@ export function LibraryActionsMenu({
           <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} className={ICON} />
           {t(item && isModelItem(item) ? "library.menu.chatWithModel" : "library.menu.chatAboutThis")}
         </DropdownMenuItem>
+        {item && hasImagePreview(item) && (
+          <DropdownMenuItem onSelect={() => actions.editImage(item)}>
+            <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className={ICON} />
+            {t("library.menu.editImage")}
+          </DropdownMenuItem>
+        )}
+        {origin && (
+          <DropdownMenuItem onSelect={origin.open}>
+            <HugeiconsIcon icon={ArrowTurnBackwardIcon} strokeWidth={1.75} className={ICON} />
+            {t(origin.label)}
+          </DropdownMenuItem>
+        )}
         {item && (
           <DropdownMenuItem onSelect={() => actions.toggleFavorite(item)}>
             <HugeiconsIcon
@@ -166,7 +177,7 @@ export function LibraryActionsMenu({
                 onSelect={() => actions.moveTo(target, folder.id)}
                 style={{ paddingLeft: `${12 + depth * 14}px` }}
               >
-                <HugeiconsIcon icon={Folder01Icon} strokeWidth={1.75} className={ICON} />
+                <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.75} className={ICON} />
                 <span className="truncate">{folder.name}</span>
               </DropdownMenuItem>
             ))}
@@ -174,7 +185,7 @@ export function LibraryActionsMenu({
         </DropdownMenuSub>
         {(!item || isDeletable(item)) && (
           <DropdownMenuItem variant="destructive" onSelect={() => actions.remove(target)}>
-            <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} className={ICON} />
+            <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className={ICON} />
             {target.kind === "folder" ? t("library.menu.deleteFolder") : t("common.delete")}
           </DropdownMenuItem>
         )}

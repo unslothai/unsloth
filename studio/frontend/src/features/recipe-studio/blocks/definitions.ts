@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  AiImageIcon,
   BalanceScaleIcon,
   Clock01Icon,
   CodeIcon,
@@ -30,6 +31,7 @@ import type {
 } from "../types";
 import {
   makeExpressionConfig,
+  makeImageConfig,
   makeLlmConfig,
   makeMarkdownNoteConfig,
   makeModelConfig,
@@ -47,13 +49,19 @@ export type BlockKind =
   | "expression"
   | "seed"
   | "note";
-export type BlockType =
-  | SamplerType
-  | LlmType
+export type ValidatorBlockType =
   | "validator_python"
   | "validator_sql"
   | "validator_oxc"
+  | "validator_json"
+  | "validator_markdown";
+
+export type BlockType =
+  | SamplerType
+  | LlmType
+  | ValidatorBlockType
   | "expression"
+  | "image"
   | "markdown_note"
   | "seed"
   | "seed_hf"
@@ -96,7 +104,8 @@ export type BlockDialogKey =
   | "model_provider"
   | "model_config"
   | "tool_config"
-  | "expression";
+  | "expression"
+  | "image";
 
 export type BlockDefinition = {
   kind: BlockKind;
@@ -161,7 +170,7 @@ const BLOCK_DEFINITIONS: BlockDefinition[] = [
     kind: "seed",
     type: "seed_local",
     title: "CSV or JSON file",
-    description: "Upload CSV, JSON, or JSONL and use its rows as source data.",
+    description: "Upload CSV, JSON, JSONL, or Parquet and use its rows as source data.",
     icon: DocumentCodeIcon,
     dialogKey: "seed",
     createConfig: (id, existing) => makeSeedConfig(id, existing, "local"),
@@ -170,7 +179,7 @@ const BLOCK_DEFINITIONS: BlockDefinition[] = [
     kind: "seed",
     type: "seed_unstructured",
     title: "Document file",
-    description: "Upload PDF, DOCX, or TXT and turn it into source rows.",
+    description: "Upload documents, ebooks, spreadsheets or slides and turn them into source rows.",
     icon: DocumentAttachmentIcon,
     dialogKey: "seed",
     createConfig: (id, existing) => makeSeedConfig(id, existing, "unstructured"),
@@ -276,6 +285,15 @@ const BLOCK_DEFINITIONS: BlockDefinition[] = [
   },
   {
     kind: "llm",
+    type: "image",
+    title: "AI image",
+    description: "Generate an image from your prompt with an image model.",
+    icon: AiImageIcon,
+    dialogKey: "image",
+    createConfig: (id, existing) => makeImageConfig(id, existing),
+  },
+  {
+    kind: "llm",
     type: "structured",
     title: "AI structured data",
     description: "Generate JSON that follows a response format.",
@@ -359,6 +377,26 @@ const BLOCK_DEFINITIONS: BlockDefinition[] = [
       makeValidatorConfig(id, "oxc", "javascript", existing),
   },
   {
+    kind: "validator",
+    type: "validator_json",
+    title: "JSON check",
+    description: "Verify a field contains valid JSON and filter out rows that fail.",
+    icon: Shield02Icon,
+    dialogKey: "validator",
+    createConfig: (id, existing) =>
+      makeValidatorConfig(id, "json", "json", existing),
+  },
+  {
+    kind: "validator",
+    type: "validator_markdown",
+    title: "Markdown check",
+    description: "Verify a field contains well-formed markdown and filter out rows that fail.",
+    icon: Shield02Icon,
+    dialogKey: "validator",
+    createConfig: (id, existing) =>
+      makeValidatorConfig(id, "markdown", "markdown", existing),
+  },
+  {
     kind: "expression",
     type: "expression",
     title: "Formula",
@@ -416,6 +454,12 @@ export function getBlockDefinitionForConfig(
     return getBlockDefinition("llm", config.llm_type);
   }
   if (config.kind === "validator") {
+    if (config.validator_type === "json") {
+      return getBlockDefinition("validator", "validator_json");
+    }
+    if (config.validator_type === "markdown") {
+      return getBlockDefinition("validator", "validator_markdown");
+    }
     if (config.validator_type === "oxc") {
       return getBlockDefinition("validator", "validator_oxc");
     }
@@ -436,6 +480,9 @@ export function getBlockDefinitionForConfig(
   }
   if (config.kind === "markdown_note") {
     return getBlockDefinition("note", "markdown_note");
+  }
+  if (config.kind === "image") {
+    return getBlockDefinition("llm", "image");
   }
   return getBlockDefinition("expression", "expression");
 }

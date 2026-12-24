@@ -9,6 +9,7 @@ import asyncio
 import os
 import stat as stat_module
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Generic, Optional, Sequence, TypeVar
 
@@ -343,6 +344,44 @@ def _snapshot_resolves_to(
     return True
 
 
+def manifest_matches_download(
+    manifest: Optional[download_manifest.Manifest],
+    metadata: Optional[download_registry.DownloadMetadata],
+) -> bool:
+    """A reused scope must not read a previous file set or revision's manifest."""
+    files = frozenset(getattr(metadata, "scoped_files", ()) or ())
+    if manifest is None or not files:
+        return True
+    if frozenset(file.path for file in manifest.expected_files) != files:
+        return False
+    hashes = frozenset(getattr(metadata, "progress_blob_hashes", ()) or ())
+    return not hashes or hashes == frozenset(
+        file.sha256 for file in manifest.expected_files if file.sha256
+    )
+
+
+def manifest_names_other_hashes(
+    manifest: Optional[download_manifest.Manifest], expected_hashes: "frozenset[str]"
+) -> bool:
+    if manifest is None or not expected_hashes:
+        return False
+    recorded = [file.sha256 for file in manifest.expected_files or () if file.sha256]
+    return any(sha not in expected_hashes for sha in recorded)
+
+
+def _manifest_predates_job(
+    manifest: download_manifest.Manifest, metadata: Optional[download_registry.DownloadMetadata]
+) -> bool:
+    """Unknown on either side counts as predating, leaving the hash check to decide."""
+    claimed_at = float(getattr(metadata, "claimed_at", 0.0) or 0.0)
+    if claimed_at <= 0:
+        return True
+    try:
+        return datetime.fromisoformat(manifest.started_at).timestamp() < claimed_at
+    except (TypeError, ValueError):
+        return True
+
+
 def compute_snapshot_progress(
     *,
     repo_type: RepoType,
@@ -355,8 +394,10 @@ def compute_snapshot_progress(
     variant: Optional[str] = None,
     variant_file_matcher: Optional[VariantFileMatcher] = None,
     expected_files_resolver: Optional[SnapshotExpectedFilesResolver] = None,
+    manifest_accepts: Optional[Callable[[download_manifest.Manifest], bool]] = None,
+    manifest_before_transfer: bool = False,
 ) -> dict:
-    """Synchronous progress reading. Safe to run under ``asyncio.to_thread``."""
+    """Synchronous: call it via ``asyncio.to_thread``. ``manifest_before_transfer``: the worker writes its manifest before transfer, so a running job without one reads the blob tally only."""
     empty = _empty_progress(expected_bytes)
     if not _is_valid_repo_id(repo_id):
         return empty
@@ -373,10 +414,17 @@ def compute_snapshot_progress(
     active_root = Path(metadata_hub_cache) if metadata_hub_cache else None
 
     expected_total = max(expected_bytes, 0)
-    # Always resolve the revision's blob hashes so stale blobs from a superseded revision cannot inflate the count; they degrade to empty (count-all) only when metadata is unavailable (e.g. offline). Take the larger total so a low caller hint cannot cap the bar.
+    # Resolve revision hashes so superseded blobs aren't counted; without metadata, use the estimate.
     meta_total, expected_hashes = metadata_resolver(repo_id, hf_token)
     meta_total = max(0, meta_total)
-    expected_total = max(expected_total, meta_total)
+    # A resolved variant's total is exact: max() with a hint left over from an earlier scoped pick never shrinks.
+    expected_total = (
+        meta_total if variant is not None and meta_total > 0 else max(expected_total, meta_total)
+    )
+
+    scoped_files = frozenset(getattr(metadata, "scoped_files", ()) or ())
+    if variant is not None and scoped_files:
+        variant_file_matcher = lambda path, **_kwargs: path in scoped_files
 
     # Without resolved hashes a variant must not count unscoped blobs, since sibling quants share one blobs/ dir; a no-variant snapshot owns the whole dir and counts unscoped.
     count_unscoped = variant is None
@@ -467,17 +515,33 @@ def compute_snapshot_progress(
         snapshot_dirs: "_Lazy[list[Path]]" = _Lazy(
             lambda entry = entry: _retained_snapshot_dirs(entry)
         )
-        entry_manifest: "_Lazy[Optional[download_manifest.Manifest]]" = _Lazy(
-            lambda entry = entry: download_manifest.read_manifest(
-                repo_type,
-                repo_id,
-                variant,
-                hub_cache = entry.parent,
+        raw_manifest: "_Lazy[Optional[download_manifest.Manifest]]" = _Lazy(
+            lambda entry = entry: _accepted_manifest(
+                download_manifest.read_manifest(
+                    repo_type, repo_id, variant, hub_cache = entry.parent
+                ),
+                manifest_accepts,
             )
         )
-        if variant is not None:
+        entry_manifest: "_Lazy[Optional[download_manifest.Manifest]]" = _Lazy(
+            lambda raw_manifest = raw_manifest: raw_manifest.get()
+            if manifest_matches_download(raw_manifest.get(), metadata)
+            # A manifest written after the claim is this job's even if the Hub head has moved.
+            and not (
+                force_active
+                and variant is not None
+                and manifest_names_other_hashes(raw_manifest.get(), expected_hashes)
+                and _manifest_predates_job(raw_manifest.get(), metadata)
+            )
+            else None
+        )
+        manifest = entry_manifest.get() if variant is not None else None
+        # Without the manifest, refs/main still names the old revision during an update, so its same-named snapshot files would read as the new download.
+        awaiting_manifest = (
+            manifest_before_transfer and force_active and manifest is None and bool(expected_hashes)
+        )
+        if variant is not None and not awaiting_manifest:
             # The best reading across every retained snapshot, since the variant can live in an older revision, and because huggingface_hub 1.18's Windows copy layout can move a completed file straight into the snapshot and leave a blob-only tally at zero.
-            manifest = entry_manifest.get()
             on_disk = max(
                 (
                     _variant_bytes_on_disk(
@@ -487,7 +551,12 @@ def compute_snapshot_progress(
                         frozenset(partial_bytes),
                     )
                     for snap in snapshot_dirs.get()
-                    if not expected_hashes or _snapshot_resolves_to(manifest, snap, expected_hashes)
+                    # A rejected manifest means an old pick: its same-named snapshot files are not ours.
+                    if manifest_matches_download(raw_manifest.get(), metadata)
+                    and (
+                        not expected_hashes
+                        or _snapshot_resolves_to(manifest, snap, expected_hashes)
+                    )
                 ),
                 default = 0,
             )
@@ -619,6 +688,15 @@ def compute_snapshot_progress(
     }
 
 
+def _accepted_manifest(
+    manifest: Optional[download_manifest.Manifest],
+    accepts: Optional[Callable[[download_manifest.Manifest], bool]],
+) -> Optional[download_manifest.Manifest]:
+    if manifest is None or accepts is None or accepts(manifest):
+        return manifest
+    return None
+
+
 async def snapshot_progress_response(
     *,
     repo_type: RepoType,
@@ -631,6 +709,8 @@ async def snapshot_progress_response(
     variant: Optional[str] = None,
     variant_file_matcher: Optional[VariantFileMatcher] = None,
     expected_files_resolver: Optional[SnapshotExpectedFilesResolver] = None,
+    manifest_accepts: Optional[Callable[[download_manifest.Manifest], bool]] = None,
+    manifest_before_transfer: bool = False,
 ) -> dict:
     """Async wrapper: offloads the blocking cache walk and never raises."""
     try:
@@ -646,6 +726,8 @@ async def snapshot_progress_response(
             variant = variant,
             variant_file_matcher = variant_file_matcher,
             expected_files_resolver = expected_files_resolver,
+            manifest_accepts = manifest_accepts,
+            manifest_before_transfer = manifest_before_transfer,
         )
     except Exception as e:
         logger.warning(

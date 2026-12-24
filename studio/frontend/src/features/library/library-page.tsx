@@ -18,31 +18,31 @@ import {
   useNativeFileDrop,
 } from "@/features/native-intents";
 import { getAuthSessionEpoch } from "@/features/auth";
-import { useSettingsDialogStore } from "@/features/settings";
+import { rangeBetween } from "@/features/chat";
+import { isMacPlatform, useSettingsDialogStore } from "@/features/settings";
 import { type TranslationKey, useT } from "@/i18n";
+import { createHaystackCache, haystackHasTerms, searchTerms } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import {
-  AudioWave01Icon,
   Cancel01Icon,
   FlimSlateIcon,
-  Delete02Icon,
   Download01Icon,
-  Folder01Icon,
-  FolderExportIcon,
-  Image02Icon,
+  ImageIcon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
+import { Folder01Icon, FolderClosedIcon, FolderExportIcon } from "@/lib/folder-icons";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
-import { StarPointedIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, MessageCircleIcon, StarPointedIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   chatAboutItems,
   chatWithModel,
+  editLibraryImage,
   downloadLibraryItem,
   downloadLibraryItems,
 } from "./actions";
@@ -59,9 +59,13 @@ import {
   LibraryActionsProvider,
   type LibraryTarget,
 } from "./actions-context";
+import { ChatsLibrary } from "./chats/chats-library";
+import { useFavoriteChatMatches } from "./chats/favorites";
+import { useChatFavoritesStore } from "./chats/favorites-store";
 import { CardSelectionContext } from "./components/card-selection";
 import { FolderGrid, ItemCard, Masonry } from "./components/library-cards";
-import { ConfirmDeleteDialog, NameDialog } from "./components/library-dialogs";
+import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
+import { NameDialog } from "./components/library-dialogs";
 import { LibraryList } from "./components/library-list";
 import { LibraryPreview } from "./components/library-preview";
 import { LibraryHeader } from "./components/library-header";
@@ -70,14 +74,16 @@ import {
   LibraryToolbar,
   type NewAction,
 } from "./components/library-toolbar";
+import { audioWorkflowOptions, runSiblings } from "./audio-items";
+import { stopLibraryAudio, stopLibraryAudioUnlessShown } from "./audio-playback";
 import { EMPTY_FILTERS, type LibraryFilters, filtersActive, matchesFilters } from "./filters";
 import { LIBRARY_TABS, type LibrarySearch, type LibraryTab } from "./search";
 import { useLibraryStore } from "./store";
 import {
   SORT_STATES,
+  activityBeforeVisit,
   compareBySort,
   includedBySettings,
-  lastActivity,
   nextSort,
   sortParam,
   useLibrarySettingsStore,
@@ -94,21 +100,24 @@ const TAB_LABELS: Record<LibraryTab, TranslationKey> = {
   audio: "library.tabs.audio",
   models: "library.tabs.models",
   all: "library.tabs.all",
+  chats: "library.tabs.chats",
 };
 
 type EmptyCopy = [icon: typeof Folder01Icon, title: TranslationKey, description: TranslationKey];
 const EMPTY_COPY: Record<LibraryTab, EmptyCopy> = {
   suggested: [Upload01Icon, "library.empty.suggestedTitle", "library.empty.suggestedDescription"],
   favorites: [StarPointedIcon, "library.empty.favoritesTitle", "library.empty.favoritesDescription"],
-  folders: [Folder01Icon, "library.empty.foldersTitle", "library.empty.foldersDescription"],
-  images: [Image02Icon, "library.empty.imagesTitle", "library.empty.imagesDescription"],
+  folders: [FolderClosedIcon, "library.empty.foldersTitle", "library.empty.foldersDescription"],
+  images: [ImageIcon, "library.empty.imagesTitle", "library.empty.imagesDescription"],
   videos: [FlimSlateIcon, "library.empty.videosTitle", "library.empty.videosDescription"],
-  audio: [AudioWave01Icon, "library.empty.audioTitle", "library.empty.audioDescription"],
+  audio: [AiSpeechIcon, "library.empty.audioTitle", "library.empty.audioDescription"],
   models: [TestTubeOutlineIcon, "library.empty.modelsTitle", "library.empty.modelsDescription"],
   all: [Upload01Icon, "library.empty.suggestedTitle", "library.empty.suggestedDescription"],
+  chats: [MessageCircleIcon, "library.chats.empty.chatsTitle", "library.chats.empty.chatsDescription"],
 };
 
 const EMPTY_LINKS = {
+  images: ["/images", "library.empty.generateImage"],
   videos: ["/video", "library.empty.generateVideo"],
   audio: ["/audio", "library.empty.generateAudio"],
   models: ["/studio", "library.empty.trainModel"],
@@ -131,16 +140,23 @@ const DELETE_NOTES: Record<string, TranslationKey> = {
   model: "library.dialog.deleteModel",
 };
 
+const CHAT_MEDIA_DELETE_NOTES: Record<string, TranslationKey> = {
+  image: "library.dialog.deleteChatImage",
+  video: "library.dialog.deleteChatVideo",
+};
+
 type NameDialogState =
   | { mode: "create"; parentId: string | null; thenMove?: LibraryTarget }
   | { mode: "rename"; target: LibraryTarget };
 
-function nameMatches(name: string, needle: string): boolean {
-  return !needle || name.toLowerCase().includes(needle);
+const nameHaystack = createHaystackCache((entry: { name: string }) => [entry.name]);
+
+function nameMatches(entry: { name: string }, terms: readonly string[]): boolean {
+  return terms.length === 0 || haystackHasTerms(nameHaystack(entry), terms);
 }
 
 const BAR_PILL =
-  "flex h-9 items-center gap-2 rounded-full px-4 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+  "flex items-center gap-2 rounded-full px-3 py-2 text-sm font-medium [&_svg]:-my-2 outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 const BAR_ROUND =
   "flex size-9 items-center justify-center rounded-full outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -171,9 +187,9 @@ function SectionHeading({ children }: { children: ReactNode }) {
 
 function LoadingGrid() {
   return (
-    <div className="mt-6 grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5">
+    <div className="mt-6 grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 4xl:grid-cols-[repeat(auto-fill,minmax(calc(225px*var(--ui-space-scale,1)),1fr))]">
       {Array.from({ length: 10 }, (_, index) => (
-        <Skeleton key={index} className="aspect-square rounded-xl" />
+        <Skeleton key={index} className="aspect-square rounded-2xl" />
       ))}
     </div>
   );
@@ -193,51 +209,96 @@ export function LibraryPage() {
     return () => window.removeEventListener("focus", onFocus);
   }, [refresh]);
 
+  return <LibraryVisit key={visit} search={search} />;
+}
+
+type HoldOpenedAt = (id: string, openedAt: number | null) => void;
+
+// Until the Library is left, Suggested ranks opened items by their earlier openedAt.
+function LibraryVisit({ search }: { search: LibrarySearch }) {
+  const [openedBefore, setOpenedBefore] = useState<ReadonlyMap<string, number | null>>(new Map());
+  const holdOpenedAt = useCallback<HoldOpenedAt>(
+    (id, openedAt) =>
+      setOpenedBefore((held) => (held.has(id) ? held : new Map(held).set(id, openedAt))),
+    [],
+  );
   return (
     <LibraryView
-      key={`${visit}:${search.show ?? ""}:${search.folder ?? ""}:${search.filter ?? ""}`}
+      key={`${search.show ?? ""}:${search.folder ?? ""}:${search.filter ?? ""}`}
       search={search}
+      openedBefore={openedBefore}
+      holdOpenedAt={holdOpenedAt}
     />
   );
 }
 
-function LibraryView({ search }: { search: LibrarySearch }) {
+function LibraryView({
+  search,
+  openedBefore,
+  holdOpenedAt,
+}: {
+  search: LibrarySearch;
+  openedBefore: ReadonlyMap<string, number | null>;
+  holdOpenedAt: HoldOpenedAt;
+}) {
   const t = useT();
   const navigate = useNavigate();
   const { items: allItems, folders, status, error, refresh, patchItem, removeItem, upload, addFolder, patchFolder, removeFolder, markOpened } =
     useLibraryStore();
   const settings = useLibrarySettingsStore();
   const items = useMemo(
-    () => allItems.filter((item) => includedBySettings(item.id, settings)),
+    () => allItems.filter((item) => includedBySettings(item.id, settings, Boolean(item.threadId || item.projectId))),
     [allItems, settings],
   );
   const view = useLibraryViewStore((s) => s.view);
   const setView = useLibraryViewStore((s) => s.setView);
   const openSettings = useSettingsDialogStore((s) => s.openDialog);
+  useEffect(() => stopLibraryAudio, []);
 
   const [query, setQuery] = useState("");
   const [chosenFilters, setFilters] = useState<LibraryFilters>(() =>
-    search.filter === "files" ? { sources: new Set(), types: new Set(FILE_TYPES) } : EMPTY_FILTERS,
+    search.filter === "files" ? { ...EMPTY_FILTERS, types: new Set(FILE_TYPES) } : EMPTY_FILTERS,
   );
-  const [selection, setSelection] = useState<Set<string>>(new Set());
+  const [selection, setSelectionState] = useState<Set<string>>(new Set());
+  // The entry last clicked, which a shift click ranges from. A key rather than an index: the
+  // listing can re-sort between clicks.
+  const selectionAnchor = useRef<string | null>(null);
+  // Select all and clearing drop the anchor, so a shift click never reaches back past them.
+  const setSelection = useCallback((next: Set<string>) => {
+    selectionAnchor.current = null;
+    setSelectionState(next);
+  }, []);
   const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
   const [pendingDelete, setPendingDelete] = useState<LibraryTarget[] | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const loaded = status === "ready";
-  // "auto" tabs count as shown until the listing lands, so a start tab is not swapped mid-load.
+  // "auto" tabs count as shown until the listing lands, so the start tab is not swapped mid-load.
   const tabVisible = (entry: LibraryTab) => {
     const visibility = settings.tabs[entry] ?? "always";
     if (visibility === "hidden" || (entry === "models" && !settings.showFineTunes)) return false;
     return visibility === "always" || !loaded || items.some(KIND_TABS[entry] ?? (() => true));
   };
-  // Read once: changing Open on in settings must not move a Library that is already open.
   const [preferred] = useState(() =>
     settings.startTab === "last" ? settings.lastTab : settings.startTab,
   );
+  // Decided once on load so the tab does not jump when a file lands later.
+  const [emptyOnLoad, setEmptyOnLoad] = useState<boolean | null>(null);
+  if (emptyOnLoad === null && loaded) setEmptyOnLoad(items.length === 0 && folders.length === 0);
+  const hasStarredChats = useChatFavoritesStore(
+    (s) => s.chatIds.length + s.projectIds.length + s.sectionIds.length > 0,
+  );
+  const nothingButChats =
+    emptyOnLoad === true &&
+    tabVisible("chats") &&
+    !(preferred === "favorites" && hasStarredChats);
   const tab: LibraryTab =
     search.show ??
-    (tabVisible(preferred) ? preferred : (LIBRARY_TABS.find(tabVisible) ?? "all"));
+    (nothingButChats
+      ? "chats"
+      : tabVisible(preferred)
+        ? preferred
+        : (LIBRARY_TABS.find(tabVisible) ?? "all"));
   const sort = SORT_STATES[search.sort ?? settings.sort];
   const folderId = search.folder ?? null;
   const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
@@ -249,13 +310,14 @@ function LibraryView({ search }: { search: LibrarySearch }) {
     [navigate],
   );
 
-  // "Default order" falls back to the sort in Library settings.
   const gridSortValue = (search.sort ? SORT_STATES[search.sort].key : "default") as LibrarySortChoice;
   const gridSort = {
     value: gridSortValue,
     activity: tab === "suggested" && !folderId,
     showSize: Boolean(folderId) || tab !== "folders",
-    // Reselecting the checked key keeps its direction, which list view may have flipped.
+    desc: sort.desc,
+    onDirectionChange: (desc: boolean) =>
+      desc !== sort.desc && go({ ...search, sort: sortParam({ key: sort.key, desc }) }, true),
     onChange: (choice: LibrarySortChoice) =>
       choice !== gridSortValue &&
       go(
@@ -290,12 +352,17 @@ function LibraryView({ search }: { search: LibrarySearch }) {
     return map;
   }, [items, folders]);
 
-  const needle = query.trim().toLowerCase();
+  const terms = useMemo(() => searchTerms(query), [query]);
+  const searching = terms.length > 0;
+  const favoriteChats = useFavoriteChatMatches(query, tab === "favorites" && !folderId);
 
   const kindFilter = folderId ? undefined : KIND_TABS[tab];
-  // Folders have no filter menu, so tab filters do not apply inside them.
   const filterMode = folderId || tab === "folders" ? "none" : kindFilter ? "source" : "all";
   const filters = filterMode === "none" ? EMPTY_FILTERS : chosenFilters;
+  const workflowOptions = useMemo(
+    () => (tab === "audio" && !folderId ? audioWorkflowOptions(items) : []),
+    [tab, folderId, items],
+  );
 
   const shownTabs = LIBRARY_TABS.filter((entry) => entry === tab || tabVisible(entry));
 
@@ -310,44 +377,63 @@ function LibraryView({ search }: { search: LibrarySearch }) {
     else if (kindFilter) pool = pool.filter(kindFilter);
     else if (tab === "folders") pool = [];
     pool = pool.filter(
-      (item) => nameMatches(item.name, needle) && matchesFilters(item, filters, !kindFilter),
+      (item) => nameMatches(item, terms) && matchesFilters(item, filters, !kindFilter),
     );
     if (tab === "suggested" && !folderId) {
-      const byActivity = [...pool].sort((a, b) => lastActivity(b) - lastActivity(a));
-      pool = needle || filtersActive(filters) ? byActivity : byActivity.slice(0, settings.suggestedLimit);
+      const activity = (item: LibraryItem) => activityBeforeVisit(item, openedBefore);
+      const byActivity = [...pool].sort((a, b) => activity(b) - activity(a));
+      pool = searching || filtersActive(filters) ? byActivity : byActivity.slice(0, settings.suggestedLimit);
       if (sort.key === "modified") return sort.desc ? pool : pool.reverse();
     }
     return [...pool].sort(compareBySort(sort));
-  }, [items, folderId, tab, needle, filters, kindFilter, settings.suggestedLimit, sort]);
+  }, [items, folderId, tab, terms, searching, filters, kindFilter, settings.suggestedLimit, sort, openedBefore]);
+
+  // Only grid cards can pause a clip: stop it once its card is gone or the list view replaces them.
+  useEffect(() => {
+    if (view !== "grid") stopLibraryAudio();
+    else stopLibraryAudioUnlessShown(new Set(visibleItems.map((item) => item.id)));
+  }, [view, visibleItems]);
 
   const visibleFolders = useMemo(() => {
     const showsFolders = folderId || tab === "folders" || tab === "all";
     if (!showsFolders || (filtersActive(filters) && tab !== "folders")) return [];
     return folders
       .filter((folder) => folder.parentId === folderId)
-      .filter((folder) => nameMatches(folder.name, needle))
+      .filter((folder) => nameMatches(folder, terms))
       .sort(compareBySort(sort.key === "size" ? { key: "name", desc: false } : sort));
-  }, [folders, folderId, tab, needle, filters, sort]);
+  }, [folders, folderId, tab, terms, filters, sort]);
 
-  // A search, filter or Content setting that hides a selected entry deselects it, so bulk actions
-  // only ever act on what is on screen and clearing the filter never brings a selection back.
-  const visibleKeys = useMemo(
-    () =>
-      new Set([
-        ...visibleFolders.map((folder) => `folder:${folder.id}`),
-        ...visibleItems.map((item) => `item:${item.id}`),
-      ]),
+  // Folders then items, the order both views show them in: grid's masonry deals cards across
+  // columns row by row, so this is also left to right, top to bottom there.
+  const orderedKeys = useMemo(
+    () => [
+      ...visibleFolders.map((folder) => `folder:${folder.id}`),
+      ...visibleItems.map((item) => `item:${item.id}`),
+    ],
     [visibleFolders, visibleItems],
   );
+  // A search, filter or Content setting that hides a selected entry deselects it, so bulk actions
+  // only ever act on what is on screen and clearing the filter never brings a selection back.
+  const visibleKeys = useMemo(() => new Set(orderedKeys), [orderedKeys]);
   if ([...selection].some((key) => !visibleKeys.has(key))) {
-    setSelection(new Set([...selection].filter((key) => visibleKeys.has(key))));
+    setSelectionState(new Set([...selection].filter((key) => visibleKeys.has(key))));
   }
+  // A hidden anchor goes too: else clearing the search brings it back, and the next shift click
+  // reaches from an entry the selection already lost.
+  useEffect(() => {
+    if (selectionAnchor.current && !visibleKeys.has(selectionAnchor.current)) {
+      selectionAnchor.current = null;
+    }
+  }, [visibleKeys]);
 
   const previewItem = search.item ? (items.find((item) => item.id === search.item) ?? null) : null;
   const previewId = previewItem?.id ?? null;
   useEffect(() => {
-    if (previewId) markOpened(previewId);
-  }, [previewId, markOpened]);
+    if (!previewId) return;
+    const opened = useLibraryStore.getState().items.find((item) => item.id === previewId);
+    holdOpenedAt(previewId, opened?.openedAt ?? null);
+    markOpened(previewId);
+  }, [previewId, markOpened, holdOpenedAt]);
 
   const router = useRouter();
   const pushedPreview = useRef<string | null>(null);
@@ -360,6 +446,15 @@ function LibraryView({ search }: { search: LibrarySearch }) {
     pushedPreview.current = id;
     go({ ...search, item: id });
   };
+  // Another clip of the same run, in place of this one: Back still closes the preview.
+  const switchPreview = (id: string) => {
+    if (pushedPreview.current === search.item) pushedPreview.current = id;
+    go({ ...search, item: id }, true);
+  };
+  const previewRun = useMemo(
+    () => (previewItem ? runSiblings(items, previewItem) : []),
+    [items, previewItem],
+  );
   const closePreview = () => {
     if (!search.item) return;
     setClosingPreview(search.item);
@@ -441,6 +536,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
       target.kind === "item"
         ? chatAbout(target.item)
         : void chatAboutItems(navigate, filesInFolder(target.folder.id)),
+    editImage: (item) => void editLibraryImage(navigate, item),
     toggleFavorite: (item) =>
       void patchItem(item.id, { favorite: !item.favorite }).catch(fail(t("library.toast.favoritesFailed"))),
     download: (item) => void downloadLibraryItem(item),
@@ -473,7 +569,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
     uploadBatch({ files }, files.length, files[0]?.name ?? "");
 
   async function uploadNativeDrops(intents: NativeIntent[]) {
-    // The grants are the signed-in account's: one who signs in meanwhile must not upload them.
+    // The grants belong to the signed-in account; another who signs in must not upload them.
     const sessionEpoch = getAuthSessionEpoch();
     try {
       const leases = await Promise.all(
@@ -589,21 +685,63 @@ function LibraryView({ search }: { search: LibrarySearch }) {
       };
     }
     const source = target.item.id.split(":", 1)[0]!;
+    const fromChat = target.item.threadId || target.item.projectId;
     return {
       title: t("library.dialog.deleteTitle", { name: target.item.name }),
-      description: t(DELETE_NOTES[source] ?? "library.dialog.deleteUpload"),
+      description: t(
+        (fromChat && CHAT_MEDIA_DELETE_NOTES[source]) || DELETE_NOTES[source] || "library.dialog.deleteUpload",
+      ),
     };
   };
 
-  const cardSelection = {
-    selection,
-    toggle: (key: string) =>
-      setSelection((current) => {
-        const next = new Set(current);
-        if (!next.delete(key)) next.add(key);
-        return next;
-      }),
+  // A shift click sets the whole range to the clicked entry's new state, as in Chats.
+  const toggleSelected = (key: string, range = false) => {
+    const anchor = selectionAnchor.current;
+    const keys = range && anchor ? rangeBetween(orderedKeys, anchor, key) : [key];
+    const on = !selection.has(key);
+    const next = new Set(selection);
+    for (const each of keys) {
+      if (on) next.add(each);
+      else next.delete(each);
+    }
+    setSelectionState(next);
+    selectionAnchor.current = next.size > 0 ? key : null;
   };
+  const selectAll = () => setSelection(new Set(orderedKeys));
+  const selectionBar = useRef<HTMLDivElement>(null);
+
+  const cardSelection = { selection, toggle: toggleSelected };
+
+  // Chats return their own view below, which has its own select all and Escape.
+  const showsChats = tab === "chats" && !folderId;
+  const selecting = selection.size > 0;
+  // Cmd/Ctrl+A selects everything shown and Escape clears it, outside text fields. Both stand down
+  // while a menu or dialog (the preview among them) is open, since the selection is behind it.
+  // Passive on Escape, as Chats is: a menu closing on it has already prevented the default.
+  useEffect(() => {
+    if (showsChats || (!selecting && orderedKeys.length === 0)) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest("input, textarea, select, [contenteditable]")) {
+        return;
+      }
+      if (document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"]')) return;
+      const mod = isMacPlatform() ? event.metaKey : event.ctrlKey;
+      // By the letter typed, or by the key's position on a layout that types no Latin letter.
+      const isA = /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() === "a" : event.code === "KeyA";
+      if (mod && !event.altKey && !event.shiftKey && isA) {
+        if (orderedKeys.length === 0) return;
+        event.preventDefault();
+        setSelection(new Set(orderedKeys));
+      } else if (event.key === "Escape" && selecting) {
+        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+        setSelection(new Set());
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showsChats, selecting, orderedKeys, setSelection]);
 
   const selectedTargets = (): LibraryTarget[] => {
     const out: LibraryTarget[] = [];
@@ -629,7 +767,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
   }
 
   const title = folderId ? (
-    <nav className="flex min-w-0 items-center gap-2 text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold tracking-[-0.028em]" aria-label={t("library.breadcrumb")}>
+    <nav className="flex min-w-0 items-center gap-2 phone:gap-1 phone:pl-9 phone:text-ui-17 text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold tracking-[-0.028em]" aria-label={t("library.breadcrumb")} data-phone-title={currentFolder?.name}>
       <button
         type="button"
         onClick={() => go({ show: "folders" })}
@@ -655,14 +793,15 @@ function LibraryView({ search }: { search: LibrarySearch }) {
       ))}
     </nav>
   ) : (
-    <h1 className="text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold leading-[1.04] tracking-[-0.028em] text-foreground">
+    // truncate clips at the padding box, which the y overhangs; the margins give it back.
+    <h1 className="page-title -my-[0.15em] phone:my-0 phone:py-0 min-w-0 truncate py-[0.15em] pr-[0.08em] text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold leading-[1.04] tracking-[-0.028em] text-foreground">
       {t("shell.navigation.library")}
     </h1>
   );
 
 
   const uploadButton = (
-    <Button variant="muted" className="rounded-full px-5" onClick={() => fileInput.current?.click()}>
+    <Button variant="muted" className="rounded-full" onClick={() => fileInput.current?.click()}>
       {t("library.empty.uploadFiles")}
     </Button>
   );
@@ -715,8 +854,8 @@ function LibraryView({ search }: { search: LibrarySearch }) {
     if (tab === "folders") {
       return (
         <Button
-          variant="dark"
-          className="rounded-full px-5"
+          variant="muted"
+          className="rounded-full"
           onClick={() => setNameDialog({ mode: "create", parentId: null })}
         >
           {t("library.empty.createFolder")}
@@ -725,10 +864,62 @@ function LibraryView({ search }: { search: LibrarySearch }) {
     }
     if (!(tab in EMPTY_LINKS)) return uploadButton;
     const [to, label] = EMPTY_LINKS[tab as keyof typeof EMPTY_LINKS];
-    return (
-      <Button variant="muted" className="rounded-full px-5" onClick={() => void navigate({ to })}>
+    const generate = (
+      <Button variant="muted" className="rounded-full" onClick={() => void navigate({ to })}>
         {t(label)}
       </Button>
+    );
+    if (tab === "images" || tab === "videos") {
+      return (
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {uploadButton}
+          {generate}
+        </div>
+      );
+    }
+    return generate;
+  }
+
+  function renderFavorites() {
+    return (
+      <ChatsLibrary
+        search={{}}
+        embedded={{
+          query,
+          view,
+          render: (entries) =>
+            view === "list" ? (
+              <div className="mt-6">
+                <LibraryList
+                  folders={[]}
+                  items={visibleItems}
+                  counts={counts}
+                  selection={selection}
+                  onSelectionChange={setSelection}
+                  onToggle={toggleSelected}
+                  sort={sort}
+                  onSortChange={(key) => go({ ...search, sort: sortParam(nextSort(sort, key)) }, true)}
+                  activity={false}
+                  leading={entries.rows}
+                  favoriteMarks={false}
+                />
+              </div>
+            ) : (
+              <div className="mt-6">
+                <CardSelectionContext.Provider value={cardSelection}>
+                  <Masonry
+                    items={[
+                      ...entries.cards,
+                      ...visibleItems.map((item) => ({ key: item.id, node: <ItemCard item={item} /> })),
+                    ]}
+                    getKey={(entry) => entry.key}
+                    render={(entry) => entry.node}
+                  />
+                </CardSelectionContext.Provider>
+              </div>
+            ),
+        }}
+      />
     );
   }
 
@@ -749,7 +940,8 @@ function LibraryView({ search }: { search: LibrarySearch }) {
       );
     }
     const empty = visibleItems.length === 0 && visibleFolders.length === 0;
-    const narrowed = Boolean(needle) || filtersActive(filters);
+    const narrowed = searching || filtersActive(filters);
+    if (favoriteChats > 0) return renderFavorites();
     if (empty && narrowed) {
       return (
         <EmptyState
@@ -761,7 +953,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
     }
     if (empty && folderId) {
       return (
-        <div className="mt-6 flex min-h-[calc(420px*var(--ui-space-scale,1))] flex-col items-center justify-center gap-5 rounded-xl border border-dashed border-border bg-muted/50">
+        <div className="mt-6 flex min-h-[calc(420px*var(--ui-space-scale,1))] flex-col items-center justify-center gap-5 rounded-2xl border border-dashed border-border bg-muted/50">
           <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.5} className="size-8" />
           {uploadButton}
           <p className="text-sm text-muted-foreground">{t("library.empty.dropHere")}</p>
@@ -788,9 +980,11 @@ function LibraryView({ search }: { search: LibrarySearch }) {
             counts={counts}
             selection={selection}
             onSelectionChange={setSelection}
+            onToggle={toggleSelected}
             sort={sort}
             onSortChange={(key) => go({ ...search, sort: sortParam(nextSort(sort, key)) }, true)}
             activity={tab === "suggested" && !folderId}
+            favoriteMarks={tab !== "favorites"}
           />
         </div>
       );
@@ -854,12 +1048,22 @@ function LibraryView({ search }: { search: LibrarySearch }) {
     selectedTargets().filter((t) => t.kind === "folder" || isDeletable(t.item));
   const deleteText = pendingDelete ? deleteCopy(pendingDelete) : null;
 
+  const headerTabs = {
+    items: shownTabs.map((key) => ({ key, label: t(TAB_LABELS[key]) })),
+    active: tab,
+    onChange: (next: string) => go({ show: next as LibraryTab }),
+  };
+
+  if (tab === "chats" && !folderId) {
+    return <ChatsLibrary search={search} title={title} tabs={headerTabs} />;
+  }
+
   return (
     <LibraryActionsProvider value={actions}>
       <main
         ref={dropRef}
         {...dragHandlers}
-        className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] px-6 pb-24 pt-8 font-heading sm:px-10"
+        className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] 4xl:page-wide page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10"
       >
         <input
           ref={fileInput}
@@ -878,6 +1082,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
               filters={filters}
               onFiltersChange={setFilters}
               filterMode={filterMode}
+              workflows={workflowOptions}
               view={view}
               onViewChange={setView}
               sort={view === "grid" && (folderId || tab !== "favorites") ? gridSort : undefined}
@@ -888,21 +1093,13 @@ function LibraryView({ search }: { search: LibrarySearch }) {
               onSettings={() => openSettings("library")}
             />
           }
-          tabs={
-            folderId
-              ? null
-              : {
-                  items: shownTabs.map((key) => ({ key, label: t(TAB_LABELS[key]) })),
-                  active: tab,
-                  onChange: (next) => go({ show: next as LibraryTab }),
-                }
-          }
+          tabs={folderId ? null : headerTabs}
         />
-        <div className="pl-3">{renderBody()}</div>
+        <div className="pl-3 max-md:pl-0">{renderBody()}</div>
 
         {dragging && (
           <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-background/70 backdrop-blur-sm">
-            <div className="flex flex-col items-center gap-3 rounded-xl border-2 border-dashed border-muted-foreground px-16 py-12">
+            <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-muted-foreground px-16 py-12">
               <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.5} className="size-8" />
               <p className="font-medium text-lg">
                 {currentFolder
@@ -914,15 +1111,42 @@ function LibraryView({ search }: { search: LibrarySearch }) {
         )}
 
         {selectedCount > 0 && (
-          <div className="fixed bottom-8 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]">
-            <span className="mr-4 whitespace-nowrap text-sm font-medium">
-              {t("shell.selection.countSelected", { count: selectedCount })}
+          // Sized to its pills, and scrolls sideways rather than squashing them in a narrow window.
+          <div
+            ref={selectionBar}
+            role="toolbar"
+            aria-label={t("library.selection.countOfTotal", { count: selectedCount, total: orderedKeys.length })}
+            tabIndex={-1}
+            className="glass-card fixed bottom-8 left-1/2 z-30 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0 items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] outline-none focus-visible:ring-2 focus-visible:ring-ring dark:shadow-[0_8px_28px_-6px_var(--background)]"
+          >
+            <span className="mr-4 flex items-center whitespace-nowrap text-sm font-medium">
+              <span aria-live="polite">
+                {t("library.selection.countOfTotal", { count: selectedCount, total: orderedKeys.length })}
+              </span>
+              {selectedCount < orderedKeys.length && (
+                <>
+                  <span aria-hidden className="mx-2 text-muted-foreground">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    // The link goes once everything is selected, so focus moves to the bar first.
+                    onClick={() => {
+                      selectAll();
+                      selectionBar.current?.focus();
+                    }}
+                    className="rounded-full underline decoration-muted-foreground underline-offset-[3px] outline-none transition-colors hover:decoration-current focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {t("library.selection.selectAll")}
+                  </button>
+                </>
+              )}
             </span>
             <button
               type="button"
               disabled={selectedModel() === null && selectedFiles().length === 0}
               onClick={bulkChat}
-              className={cn(BAR_PILL, "bg-foreground text-background transition-opacity hover:opacity-85")}
+              className={cn(BAR_PILL, "bg-action text-background transition-opacity hover:opacity-85")}
             >
               <HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={1.75} className="size-4" />
               {t("library.selection.startChat")}
@@ -933,7 +1157,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
               onClick={bulkDownload}
               className={cn(
                 BAR_PILL,
-                "border border-border transition-colors hover:bg-sidebar-accent dark:border-transparent dark:bg-accent/60 dark:hover:bg-accent",
+                "btn-fill transition-colors ",
               )}
             >
               <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-4" />
@@ -945,10 +1169,10 @@ function LibraryView({ search }: { search: LibrarySearch }) {
               onClick={() => requestDelete(deletableSelection())}
               className={cn(
                 BAR_PILL,
-                "border border-red-500/70 text-red-600 transition-colors hover:bg-red-500/15 dark:text-red-400",
+                "bg-destructive/10 text-destructive transition-colors hover:bg-destructive/15",
               )}
             >
-              <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} className="size-4" />
+              <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-4" />
               {t("common.delete")}
             </button>
             <DropdownMenu>
@@ -961,20 +1185,20 @@ function LibraryView({ search }: { search: LibrarySearch }) {
                   <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.75} className="size-5" />
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="center" side="top" className="w-48">
+              <DropdownMenuContent align="center" side="top" className="library-menu w-48">
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger className="gap-2.5">
                     <HugeiconsIcon icon={FolderExportIcon} strokeWidth={1.75} className="size-icon" />
                     {t("library.selection.move")}
                   </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="max-h-[min(--spacing(80),var(--radix-dropdown-menu-content-available-height))] w-56">
+                  <DropdownMenuSubContent className="library-menu max-h-[min(--spacing(80),var(--radix-dropdown-menu-content-available-height))] w-56">
                     <DropdownMenuItem onSelect={() => bulkMove(null)}>
                       <HugeiconsIcon icon={Folder01Icon} strokeWidth={1.75} className="size-icon" />
                       {t("library.menu.noFolder")}
                     </DropdownMenuItem>
                     {bulkDestinations().map((folder) => (
                       <DropdownMenuItem key={folder.id} onSelect={() => bulkMove(folder.id)}>
-                        <HugeiconsIcon icon={Folder01Icon} strokeWidth={1.75} className="size-icon" />
+                        <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.75} className="size-icon" />
                         <span className="truncate">{folder.name}</span>
                       </DropdownMenuItem>
                     ))}
@@ -1000,7 +1224,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
         onSubmit={submitName}
         onOpenChange={(open) => !open && setNameDialog(null)}
       />
-      <ConfirmDeleteDialog
+      <ConfirmDestructiveDialog
         open={pendingDelete !== null}
         title={deleteText?.title ?? ""}
         description={deleteText?.description ?? ""}
@@ -1013,10 +1237,12 @@ function LibraryView({ search }: { search: LibrarySearch }) {
         onOpenChange={(open) => !open && closePreview()}
         onChat={chatAbout}
         onDownload={(item) => void downloadLibraryItem(item)}
-        onOpenThread={(threadId) => void navigate({ to: "/chat", search: { thread: threadId } })}
         onToggleFavorite={actions.toggleFavorite}
         onDelete={(item) => actions.remove({ kind: "item", item })}
         onSaved={() => void refresh()}
+        run={previewRun}
+        onOpenItem={switchPreview}
+        onDownloadRun={(run) => void downloadLibraryItems(run)}
       />
     </LibraryActionsProvider>
   );

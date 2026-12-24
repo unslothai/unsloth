@@ -81,10 +81,81 @@ def test_known_variant_accepted(remote_gguf_repo):
     assert config.gguf_variant == "Q8_0"
 
 
+@pytest.mark.parametrize("engine", ["auto", "strata"])
+@pytest.mark.parametrize("operation", ["validate", "load"])
+def test_only_the_default_gguf_engine_needs_llama_server(
+    remote_gguf_repo, monkeypatch, engine, operation
+):
+    import asyncio
+    from contextlib import nullcontext
+
+    from fastapi import HTTPException
+    from models.inference import LoadRequest, ValidateModelRequest
+    from routes import inference as api
+
+    class ResolvedStrataModel(BaseException):
+        pass
+
+    async def unchanged(request):
+        return request
+
+    async def engine_options(request, config, hf_token):
+        assert request.engine == "strata"
+        assert config.identifier == REPO and config.gguf_variant == "Q4_K_M"
+        assert config.is_gguf and not config.is_local
+        raise ResolvedStrataModel()
+
+    monkeypatch.setattr(
+        llama_cpp.LlamaCppBackend,
+        "_find_llama_server_binary",
+        staticmethod(lambda **kwargs: None),
+    )
+    monkeypatch.setattr(llama_cpp, "_hf_offline_if_unreachable_for", lambda *args: nullcontext())
+    monkeypatch.setattr(
+        api, "_resolve_model_identifier_for_request", lambda *a, **k: (REPO, REPO, False)
+    )
+    monkeypatch.setattr(api, "_managed_engine_request", unchanged)
+    monkeypatch.setattr(api, "_managed_engine_options", engine_options)
+    monkeypatch.setattr(api, "resolve_effective_chat_template_override", lambda *a, **k: None)
+    monkeypatch.setattr(api, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False))
+    monkeypatch.setattr(
+        api, "get_inference_backend", lambda: SimpleNamespace(active_model_name = None)
+    )
+    monkeypatch.setattr(api, "_classify_diffusion_gguf", lambda config: False)
+    context = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace(llama_parallel_slots = 1)))
+    if operation == "validate":
+        request = ValidateModelRequest(model_path = REPO, gguf_variant = "Q4_K_M", engine = engine)
+        response = api.validate_model(request, context, current_subject = "test-user")
+    else:
+        request = LoadRequest(model_path = REPO, gguf_variant = "Q4_K_M", engine = engine)
+        response = api._load_model_impl(request, context, current_subject = "test-user")
+    if engine == "strata":
+        with pytest.raises(ResolvedStrataModel):
+            asyncio.run(response)
+    else:
+        with pytest.raises(HTTPException, match = "llama-server") as exc:
+            asyncio.run(response)
+        assert exc.value.status_code == 400
+
+
 def test_variant_match_is_case_insensitive(remote_gguf_repo):
     config = ModelConfig.from_identifier(REPO, gguf_variant = "q4_k_m")
     assert config is not None
     assert config.gguf_variant == "q4_k_m"
+
+
+@pytest.mark.parametrize("variant", ["Q4_K_M", "weights/model-Q4_K_M"])
+def test_strata_resolves_nested_gguf_alias(remote_gguf_repo, monkeypatch, variant):
+    from core.inference.managed_engine import validate_model
+
+    filename = "weights/model-Q4_K_M.gguf"
+    variant_info = GgufVariantInfo(filename = filename, quant = "weights/model-Q4_K_M", size_bytes = 100)
+    monkeypatch.setattr(mc, "detect_gguf_model_remote", lambda *a, **kw: filename)
+    monkeypatch.setattr(mc, "list_gguf_variants", lambda *a, **kw: ([variant_info], False))
+    monkeypatch.setattr(huggingface_hub, "list_repo_files", lambda *a, **kw: [filename])
+    config = ModelConfig.from_identifier(REPO, gguf_variant = variant, require_llama_server = False)
+    options = validate_model(config, engine = "strata")
+    assert options["gguf_file"] == filename
 
 
 def test_variant_only_in_verified_local_cache_accepted(remote_gguf_repo, monkeypatch, tmp_path):
@@ -116,8 +187,7 @@ def test_cache_escape_uses_size_verified_predicate(remote_gguf_repo, monkeypatch
 
 
 def test_variant_matching_uncollapsed_repo_file_accepted(remote_gguf_repo, monkeypatch):
-    # Same quant label across shards collapses to one GgufVariantInfo; the
-    # preflight must still match against every repo file, like the load path.
+    # Shards collapse to one GgufVariantInfo; preflight must still match every repo file like the load.
     monkeypatch.setattr(
         huggingface_hub,
         "list_repo_files",
@@ -160,6 +230,108 @@ def test_a_verified_cached_copy_is_carried_to_the_load(remote_gguf_repo, monkeyp
         str(cached),
         ((name, cached.stat().st_size),),
     )
+
+
+def test_a_verified_cached_copy_uses_a_projector_beside_it(
+    remote_gguf_repo, monkeypatch, hub_cache
+):
+    """#9286: a projector beside the cached weight flips the config to vision."""
+    name = "Llama-3.2-1B-Instruct-Q8_0.gguf"
+    cached = _cached(hub_cache, name)
+    projector = cached.parent / "mmproj-F16.gguf"
+    projector.write_bytes(b"mmproj")
+    monkeypatch.setattr(llama_cpp, "cached_gguf_for_load", lambda repo, variant, **kw: str(cached))
+
+    config = ModelConfig.from_identifier(REPO, gguf_variant = "Q8_0")
+
+    assert config.is_vision is True
+    # Only for the training guard; the launch resolves its own projector beside the weight.
+    assert config.gguf_local_mmproj_file == str(projector.resolve())
+    assert config.gguf_mmproj_file is None
+
+
+def test_a_verified_cached_copy_uses_its_repo_root_projector(
+    remote_gguf_repo, monkeypatch, hub_cache
+):
+    """A projector dropped in models--<repo>/ is found."""
+    name = "Llama-3.2-1B-Instruct-Q8_0.gguf"
+    cached = _cached(hub_cache, name)
+    projector = cached.parent.parent.parent / "mmproj-F16.gguf"
+    projector.write_bytes(b"mmproj")
+    monkeypatch.setattr(llama_cpp, "cached_gguf_for_load", lambda repo, variant, **kw: str(cached))
+
+    config = ModelConfig.from_identifier(REPO, gguf_variant = "Q8_0")
+
+    assert config.is_vision is True
+    assert config.gguf_local_mmproj_file == str(projector.resolve())
+    assert config.gguf_mmproj_file is None
+
+
+def test_audio_only_repo_root_projector_still_triggers_companion_loading(
+    remote_gguf_repo, monkeypatch, hub_cache
+):
+    """An audio-only projector flips the flag too; the loader reads its kind later."""
+    name = "Llama-3.2-1B-Instruct-Q8_0.gguf"
+    cached = _cached(hub_cache, name)
+    projector = cached.parent.parent.parent / "mmproj-F16.gguf"
+    projector.write_bytes(b"audio")
+    monkeypatch.setattr(llama_cpp, "cached_gguf_for_load", lambda repo, variant, **kw: str(cached))
+    monkeypatch.setattr(mc, "mmproj_accepts_image", lambda _path: False)
+
+    config = ModelConfig.from_identifier(REPO, gguf_variant = "Q8_0")
+
+    assert config.is_vision is True
+    assert config.gguf_mmproj_file is None
+
+
+def test_a_sibling_repos_projector_is_not_borrowed(remote_gguf_repo, monkeypatch, hub_cache):
+    """The cache root and sibling repos stay invisible."""
+    name = "Llama-3.2-1B-Instruct-Q8_0.gguf"
+    cached = _cached(hub_cache, name)
+    sibling = hub_cache / "models--someone--Other-GGUF"
+    sibling.mkdir()
+    (sibling / "mmproj-F16.gguf").write_bytes(b"mmproj")
+    (hub_cache / "mmproj-F16.gguf").write_bytes(b"mmproj")
+    monkeypatch.setattr(llama_cpp, "cached_gguf_for_load", lambda repo, variant, **kw: str(cached))
+
+    config = ModelConfig.from_identifier(REPO, gguf_variant = "Q8_0")
+
+    assert config.gguf_local_mmproj_file is None
+    assert config.is_vision is False
+
+
+def test_nothing_is_named_before_a_quant_of_the_repo_is_cached(
+    remote_gguf_repo, monkeypatch, hub_cache
+):
+    """No weight to pair against yet."""
+    repo_root = hub_cache / f"models--{REPO.replace('/', '--')}"
+    repo_root.mkdir()
+    (repo_root / "mmproj-F16.gguf").write_bytes(b"mmproj")
+    monkeypatch.setattr(llama_cpp, "cached_gguf_for_load", lambda repo, variant, **kw: None)
+
+    config = ModelConfig.from_identifier(REPO, gguf_variant = "Q8_0")
+
+    assert config.gguf_verified is None
+    assert config.gguf_local_mmproj_file is None
+    assert config.is_vision is False
+
+
+def test_a_published_projector_does_not_reach_the_local_lookup(
+    remote_gguf_repo, monkeypatch, hub_cache
+):
+    """A repo that lists a projector never runs the walk."""
+    name = "Llama-3.2-1B-Instruct-Q8_0.gguf"
+    cached = _cached(hub_cache, name)
+    (cached.parent.parent.parent / "mmproj-F16.gguf").write_bytes(b"mmproj")
+    monkeypatch.setattr(llama_cpp, "cached_gguf_for_load", lambda repo, variant, **kw: str(cached))
+    monkeypatch.setattr(
+        mc, "list_gguf_variants", lambda identifier, hf_token = None: (list(VARIANTS), True)
+    )
+
+    config = ModelConfig.from_identifier(REPO, gguf_variant = "Q8_0")
+
+    assert config.is_vision is True
+    assert config.gguf_local_mmproj_file is None
 
 
 def test_every_shard_of_a_verified_cached_copy_is_measured(
@@ -212,7 +384,6 @@ def test_a_verified_cached_copy_settles_the_variant_without_a_second_listing(
     assert config.gguf_variant == "OLD_Q2"
     assert listings == [], "a verified cached file still cost a repo listing"
 
-    # Nothing cached: the listing runs and still rejects a variant it does not name.
     listings.clear()
     monkeypatch.setattr(llama_cpp, "cached_gguf_for_load", lambda repo, variant, **kw: None)
     with pytest.raises(ValueError, match = "OLD_Q2"):
@@ -249,3 +420,37 @@ def test_nothing_is_carried_when_no_cached_copy_verifies(remote_gguf_repo):
     """A first-time download has no cached path to carry."""
     assert ModelConfig.from_identifier(REPO, gguf_variant = "Q8_0").gguf_verified is None
     assert ModelConfig.from_identifier(REPO).gguf_verified is None
+
+
+QWEN_LOWERCASE_VARIANTS = [
+    GgufVariantInfo(
+        filename = f"qwen2.5-7b-instruct-{quant}-00001-of-0000{shards}.gguf",
+        quant = quant,
+        size_bytes = size,
+    )
+    for quant, shards, size in [
+        ("fp16", 4, 15_237_853_600),
+        ("q8_0", 3, 8_098_525_600),
+        ("q6_k", 2, 6_254_197_600),
+        ("q5_k_m", 2, 5_444_831_600),
+        ("q4_k_m", 2, 4_683_073_600),
+        ("q2_k", 1, 3_015_940_000),
+    ]
+]
+
+
+def test_no_variant_autoselects_a_lowercase_quant_over_the_first_listed(
+    remote_gguf_repo, monkeypatch
+):
+    monkeypatch.setattr(
+        mc,
+        "list_gguf_variants",
+        lambda identifier, hf_token = None: (list(QWEN_LOWERCASE_VARIANTS), False),
+    )
+    filenames = [v.filename for v in QWEN_LOWERCASE_VARIANTS]
+    assert mc._pick_best_gguf(filenames) == "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
+    assert ModelConfig.from_identifier("Qwen/Qwen2.5-7B-Instruct-GGUF").gguf_variant == "q4_k_m"
+
+
+def test_no_variant_autoselect_matches_whole_quant_labels():
+    assert mc._pick_best_gguf(["m-Q6_K_P.gguf", "m-IQ4_XS.gguf"]) == "m-IQ4_XS.gguf"

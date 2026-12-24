@@ -34,6 +34,7 @@ from .geglu import (
 from .fast_lora import (
     get_lora_parameters,
     get_lora_parameters_bias,
+    get_lora_master_parameters_bias,
     apply_lora_mlp_swiglu,
     apply_lora_mlp_geglu_exact,
     apply_lora_mlp_geglu_approx,
@@ -44,6 +45,7 @@ from .fast_lora import (
 from .fp8 import *  # Patch FbgmemFP8Linear/FP8Linear forwards before model creation, so compiled non-fast-inference
 
 # models are covered too
+from .nvfp4 import *
 from .utils import (
     fast_dequantize,
     fast_gemv,
@@ -59,6 +61,12 @@ from .flex_attention import (
     create_flex_attention_causal_mask,
     create_flex_attention_sliding_window_mask,
 )
+
+from .. import _triton_off
+
+if _triton_off.IS_OFF:
+    _triton_off.install_plain_kernels()
+del _triton_off
 
 import os
 

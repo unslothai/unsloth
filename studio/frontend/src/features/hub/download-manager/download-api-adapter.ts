@@ -35,6 +35,7 @@ import type {
   ManagedDownload,
   ProgressLike,
 } from "./download-manager-types";
+import { downloadDirForRequest } from "./download-location";
 import {
   type PollSignal,
   disposableTimeoutSignal,
@@ -81,6 +82,7 @@ export function apiGetProgress(
       expectedBytes: job.expectedBytes,
       hfToken: token,
       signal,
+      engramPrecision: job.engramPrecision ?? null,
     });
   }
   return getDownloadProgress(job.repoId, {
@@ -95,8 +97,7 @@ export function apiStart(
   useXet: boolean,
   hfToken: string | null,
 ): Promise<DownloadStartResult> {
-  // Already RESOLVED ("xet"/"http"), never "auto": effectiveTransportMode() asked the backend what
-  // auto means here, and that answer must reach both the worker and the on-disk transport marker.
+  // Already resolved, never "auto": it must reach both the worker and the on-disk marker.
   const transport_mode = useXet ? TRANSPORT.XET : TRANSPORT.HTTP;
   return req.kind === DOWNLOAD_KIND.DATASET
     ? startDatasetDownload({
@@ -107,13 +108,18 @@ export function apiStart(
       })
     : startModelDownload({
         repo_id: req.repoId,
-        // A scoped job carries its scope instead of a quant; the backend derives the same "@scope" variant this surface keyed it under.
         gguf_variant: req.scopeId ? null : req.variant,
         scope_id: req.scopeId ?? null,
+        ...(req.engramPrecision && req.variant && !req.scopeId
+          ? { engram_precision: req.engramPrecision }
+          : {}),
         files: req.files,
         hf_token: hfToken,
         use_xet: useXet,
         transport_mode,
+        ...(req.updateCachePath
+          ? { update_cache_path: req.updateCachePath }
+          : { download_dir: downloadDirForRequest(req.downloadDir) }),
       });
 }
 
@@ -154,7 +160,13 @@ function apiTransportStatus(
   const token = getHfToken() || null;
   return req.kind === DOWNLOAD_KIND.DATASET
     ? getDatasetTransportStatus(req.repoId, signal)
-    : getModelTransportStatus(req.repoId, req.variant, token, signal);
+    : getModelTransportStatus(
+        req.repoId,
+        req.variant,
+        token,
+        signal,
+        req.updateCachePath,
+      );
 }
 
 function wait(ms: number): Promise<void> {
@@ -188,14 +200,12 @@ export async function effectiveTransportMode(
   if (preferred === TRANSPORT.HTTP) {
     return TRANSPORT.HTTP;
   }
-  // Probe only for Auto, and only at download start: a host whose CAS is unreachable but which has
-  // recorded no failure yet would otherwise discover that by stalling for 30s.
+  // Probe only for Auto at download start, so an unreachable CAS is found without a 30s stall.
   const capabilities = await getDownloadTransportCapabilities(
     preferred === TRANSPORT.AUTO ? { probe: true } : {},
   );
   if (preferred === TRANSPORT.AUTO) {
-    // Resolve "auto" from the backend's own verdict, not independently: the resolved transport is
-    // compared against an existing partial's `.transport` marker, so the two must agree.
+    // Use the backend's verdict: it must agree with the partial's `.transport` marker.
     return capabilities.auto_resolves_to === TRANSPORT.HTTP
       ? TRANSPORT.HTTP
       : TRANSPORT.XET;
@@ -232,7 +242,34 @@ export function describeUnacceptedStart(state: DownloadStartState): string {
   }
 }
 
+const GATED_REPO =
+  /access (?:to )?(model|dataset) (\S+) is (?:restricted|awaiting a review)/i;
+const GATED_ADVICE =
+  /^(?:\S+ is gated(?: and this Hugging Face account is not on its access list)?\. Request access at |The access request for \S+ is still awaiting review)/;
+
+function gatedAccessMessage(raw: string): string | null {
+  const match = GATED_REPO.exec(raw);
+  if (!match) return null;
+  const [, kind, repo] = match;
+  const prefix = kind.toLowerCase() === "dataset" ? "datasets/" : "";
+  const page = `https://huggingface.co/${prefix}${repo}`;
+  const lower = raw.toLowerCase();
+  if (lower.includes("awaiting a review")) {
+    return `The access request for ${repo} is still awaiting review by its authors on Hugging Face. Retry the download once it is approved.`;
+  }
+  if (lower.includes("not in the authorized list")) {
+    return `${repo} is gated and this Hugging Face account is not on its access list. Request access at ${page}, then retry the download.`;
+  }
+  if (lower.includes("authenticated")) {
+    return `${repo} is gated. Request access at ${page}, then add a Hugging Face token in Settings and retry the download.`;
+  }
+  return null;
+}
+
 export function accessErrorMessage(raw: string): string | null {
+  if (GATED_ADVICE.test(raw)) return raw;
+  const gated = gatedAccessMessage(raw);
+  if (gated) return gated;
   const lower = raw.toLowerCase();
   const hasAccessSignal =
     lower.includes("unauthorized") ||

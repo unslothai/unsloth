@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Regression guard for transformers-sidecar selection in the Unsloth Docker image.
-
-Selection was a pure CEILING, ignoring that vLLM is version-locked to transformers, so
-the sidecars the common pins selected could not be imported by the baked vLLM at all.
-
-The FLOOR in front of it is measured, not hardcoded: the Dockerfile imports
-vllm.transformers_utils.config (the vLLM module that reads the transformers API, and
-it needs no GPU, which the build host lacks) under every candidate.
-"""
+"""Sidecar selection needs a floor: vLLM is version-locked to transformers, so a ceiling alone fails."""
 
 from __future__ import annotations
 
@@ -23,7 +15,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCKERFILE = REPO_ROOT / "docker" / "Dockerfile"
 COMPAT_PATH = REPO_ROOT / "docker" / "unsloth_nb_compat.py"
 
-# every distinct pin across the shipped notebooks -> the sidecar it must resolve to
 SHIPPED_PINS = [
     "4.48",
     "4.52.3",
@@ -100,7 +91,7 @@ def test_build_verifies_every_sidecar_against_the_baked_vllm(sidecar_block: str)
 
 
 def test_build_verification_needs_no_gpu(sidecar_block: str):
-    # `import unsloth` raises on the GPU-less build host, so it cannot be the gate
+    # `import unsloth` raises on the GPU-less build host, so it cannot be the gate.
     assert (
         "import unsloth" not in sidecar_block
     ), "the sidecar gate must not import unsloth: the build host has no GPU"
@@ -129,7 +120,6 @@ def test_build_fails_when_no_sidecar_survives(sidecar_block: str):
 
 
 def test_build_skips_the_gate_when_vllm_is_absent(sidecar_block: str):
-    # the vLLM install is fail-soft per arch, and with no vLLM there is no constraint
     assert "HAVE_VLLM" in sidecar_block
 
 
@@ -179,7 +169,6 @@ def test_no_shipped_pin_can_reach_an_incompatible_sidecar(stale_root):
 
 
 def test_model_tier_fallback_is_clamped_too(stale_root):
-    # a model TIER must not reach an ineligible sidecar either
     compat = _load_compat(stale_root)
     tier = compat.tier_for_model("unsloth/Qwen3-Next-80B-A3B")
     assert tier == "5.3.0"
@@ -187,9 +176,34 @@ def test_model_tier_fallback_is_clamped_too(stale_root):
 
 
 def test_an_unrecorded_floor_keeps_the_old_ceiling_behaviour(tmp_path):
-    # with no recorded floor, selection must not silently start dropping sidecars
     for name in ("t_4_57_6", "t_5_5_0"):
         (tmp_path / name).mkdir()
     compat = _load_compat(tmp_path)
     assert compat.min_version() is None
     assert Path(compat.sidecar_for("4.56.2")).name == "t_4_57_6"
+
+
+def test_without_vllm_the_gate_still_imports_transformers_hub_kernels(sidecar_block: str):
+    # A sidecar whose transformers cannot import is broken with or without vLLM.
+    assert "import transformers.integrations.hub_kernels" in sidecar_block
+
+
+def test_each_sidecar_carries_its_matched_hub_kernels(sidecar_block: str):
+    # The base kernels rejects transformers<=5.12's revision-less LayerRepository (#24582).
+    assert (
+        '"transformers[kernels,hub-kernels]==${TFV}"' in sidecar_block
+    ), "the pin resolve must include the kernels extra (hub-kernels on 4.x)"
+    assert 'KNV="$(pin kernels)"' in sidecar_block
+    assert (
+        '${KNV:+"kernels==${KNV}"}' in sidecar_block
+    ), "the resolved kernels must be installed into the sidecar"
+
+
+def test_vllm_is_pinned_exactly(dockerfile: str):
+    pin = re.search(r"^ARG VLLM_VERSION=(\S+)$", dockerfile, re.M)
+    assert pin and re.fullmatch(r"\d+\.\d+\.\d+", pin.group(1)), (
+        "vLLM must be pinned to an exact release so a new release cannot move "
+        "the image (and its verified sidecar set) without a deliberate bump"
+    )
+    assert '"vllm==${VLLM_VERSION}"' in dockerfile
+    assert not re.search(r"^\s*vllm \\$", dockerfile, re.M), "no unpinned `vllm` requirement"

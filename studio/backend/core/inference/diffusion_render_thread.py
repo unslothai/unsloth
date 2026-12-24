@@ -10,6 +10,7 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
+from .rocm_bf16 import is_rocm_torch
 
 _ENV = "UNSLOTH_DIFFUSION_RENDER_THREAD"
 _EXECUTORS: dict[str, ThreadPoolExecutor] = {}
@@ -22,7 +23,7 @@ def enabled() -> bool:
         return False
     try:
         import torch  # noqa: PLC0415
-        return bool(torch.cuda.is_available()) and getattr(torch.version, "hip", None) is None
+        return bool(torch.cuda.is_available()) and not is_rocm_torch(torch)
     except Exception:  # noqa: BLE001
         return False
 
@@ -44,8 +45,17 @@ def _executor(name: str) -> ThreadPoolExecutor:
         return ex
 
 
+def _apply_compile_config() -> None:
+    try:
+        from . import diffusion_compile_config  # noqa: PLC0415
+        diffusion_compile_config.apply()
+    except Exception:  # noqa: BLE001 - never fail a render over a config write
+        pass
+
+
 def run(name: str, fn: Callable[[], Any]) -> Any:
     if threading.get_ident() in _RENDER_THREAD_IDS or not enabled():
+        _apply_compile_config()
         return fn()
     import torch  # noqa: PLC0415
 
@@ -56,6 +66,7 @@ def run(name: str, fn: Callable[[], Any]) -> Any:
 
     def call() -> Any:
         torch.cuda.set_device(device)
+        _apply_compile_config()
         if inference:
             with torch.inference_mode():
                 return fn()

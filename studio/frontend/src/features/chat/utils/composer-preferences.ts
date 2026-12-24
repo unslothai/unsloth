@@ -17,7 +17,110 @@ export type ComposerKeyEvent = {
   keyCode?: number;
 };
 
-/** The rule in force for `draft`. */
+// WebKit fires compositionend before the committing keydown (keyCode 229, WebKit bug 165004).
+const IME_COMMIT_KEYDOWN_MS = 500;
+
+/** False only for a plain IME-marked Enter outside any composition, e.g. idle macOS Pinyin (#12137). */
+export function imeKeydownBlocksComposerSubmit(
+  event: ComposerKeyEvent,
+  imeSessionOpen: boolean,
+  msSinceCompositionEnd: number,
+): boolean {
+  return (
+    event.key !== "Enter" ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.repeat === true ||
+    imeSessionOpen ||
+    msSinceCompositionEnd < IME_COMMIT_KEYDOWN_MS
+  );
+}
+
+/** An Enter the engine does not call composing ends the session, so a lost compositionend costs one press. */
+export function enterClosesImeSession(event: {
+  key: string;
+  nativeEvent: { isComposing?: boolean };
+}): boolean {
+  return event.key === "Enter" && !event.nativeEvent.isComposing;
+}
+
+export type InputImeState = {
+  open: boolean;
+  endedAt: number;
+  commitKeydownSeen: boolean;
+};
+
+export function newInputImeState(): InputImeState {
+  return { open: false, endedAt: -Infinity, commitKeydownSeen: false };
+}
+
+export function resetInputIme(ime: InputImeState) {
+  ime.open = false;
+  ime.endedAt = -Infinity;
+  ime.commitKeydownSeen = false;
+}
+
+export function inputImeHandlers(ime: InputImeState) {
+  // compositionend can go missing (#5546); a focus change always ends the composition.
+  const reset = () => resetInputIme(ime);
+  return {
+    onFocus: reset,
+    onBlur: reset,
+    onCompositionStart: () => {
+      ime.open = true;
+      ime.commitKeydownSeen = false;
+    },
+    onCompositionEnd: (event: { timeStamp: number }) => {
+      ime.open = false;
+      ime.endedAt = ime.commitKeydownSeen ? -Infinity : event.timeStamp;
+      ime.commitKeydownSeen = false;
+    },
+  };
+}
+
+export function imeOwnsInputKeydown(
+  event: ComposerKeyEvent & {
+    timeStamp: number;
+    nativeEvent: { isComposing?: boolean };
+  },
+  ime: InputImeState,
+  options?: { modifiedEnterSubmits?: boolean },
+): boolean {
+  if (event.key === "Enter" && (event.nativeEvent.isComposing || ime.open)) {
+    ime.commitKeydownSeen = true;
+  }
+  const msSinceCompositionEnd = event.timeStamp - ime.endedAt;
+  ime.endedAt = -Infinity;
+  // A held candidate Enter repeats past compositionend: same press, never the submit.
+  if (event.key === "Enter" && event.repeat) return true;
+  if (event.nativeEvent.isComposing) return true;
+  if (event.keyCode !== 229) {
+    // Candidate-confirming Enter can arrive as keyCode 13 mid-composition; swallow it once.
+    const confirmsCandidate = ime.open && event.key === "Enter";
+    ime.open = false;
+    return confirmsCandidate;
+  }
+  const candidate = options?.modifiedEnterSubmits
+    ? { ...event, metaKey: false, ctrlKey: false }
+    : event;
+  const open = ime.open;
+  if (enterClosesImeSession(event)) ime.open = false;
+  return imeKeydownBlocksComposerSubmit(candidate, open, msSinceCompositionEnd);
+}
+
+export function composerKeyEventForImeSubmit(
+  event: ComposerKeyEvent,
+): ComposerKeyEvent {
+  return {
+    key: event.key,
+    metaKey: event.metaKey,
+    ctrlKey: event.ctrlKey,
+    shiftKey: event.shiftKey,
+    altKey: event.altKey,
+    repeat: event.repeat,
+  };
+}
+
 export function effectiveSendShortcut(
   shortcut: ComposerSendShortcut,
   draft?: string | null,
@@ -26,7 +129,6 @@ export function effectiveSendShortcut(
   return draft?.includes("\n") ? "mod-enter" : "enter";
 }
 
-/** Only called for the focused composer, after its IME and mention-picker guards. */
 export function composerSubmitIntent(
   event: ComposerKeyEvent,
   preference: ComposerSendShortcut,
@@ -58,7 +160,6 @@ export function composerFollowUpBehavior(
   return preference === "queue" ? "steer" : "queue";
 }
 
-/** Intent that lands a submit on `behavior` from either preference. */
 export function followUpSubmitIntent(
   preference: ComposerFollowUpBehavior,
   behavior: ComposerFollowUpBehavior,
@@ -106,11 +207,37 @@ export function normalizeComposerPreferences(value: unknown) {
   };
 }
 
-/** Put a steering prompt after a dispatched item, or before the next pending item. */
 export function steeringInsertionIndex(
   items: readonly { dispatched: boolean }[],
   runIndex: number,
 ) {
   const index = Math.max(0, runIndex);
   return Math.min(items.length, index + (items[index]?.dispatched ? 1 : 0));
+}
+
+export type ParkedSendSteerState = {
+  behavior: ComposerFollowUpBehavior;
+  /** held behind a response, queue or pre-stream send. */
+  parkedBehindResponse: boolean;
+  /** an upload or chat settings still hold the send. */
+  otherHoldActive: boolean;
+  promptQueueActive: boolean;
+  researchActive: boolean;
+  threadRunning: boolean;
+};
+
+/** Binary attachments cannot be queued, so steer cancels the response instead; null keeps waiting. */
+export function parkedSendSteer(
+  state: ParkedSendSteerState,
+): { cancelRun: boolean } | null {
+  if (
+    state.behavior !== "steer" ||
+    !state.parkedBehindResponse ||
+    state.otherHoldActive ||
+    state.promptQueueActive ||
+    state.researchActive
+  ) {
+    return null;
+  }
+  return { cancelRun: state.threadRunning };
 }

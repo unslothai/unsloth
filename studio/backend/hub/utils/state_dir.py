@@ -1,18 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Filesystem layout for Hub download state.
-
-State sits beside HF's cache (under Unsloth's own cache root) so it survives ``huggingface-cli delete-cache`` and any other HF-side lifecycle:
-
-    <studio cache>/hub-state/
-        manifests/cache-<digest>/<key>.json   expected-files manifest
-        cancelled/cache-<digest>/<key>.json   cancel marker
-
-The cache digest isolates state for the same repo across selectable Hub caches. The ``<key>`` mirrors HF's cache dir naming (models--<owner>--<name>, plus ``--variant--<variant>`` for a GGUF variant, datasets--<owner>--<name>) while keeping manifest, cancel-marker and atomic-write temp filenames inside common filesystem basename limits; very long repo IDs use a stable hash instead.
-
-Path accessors are read-only unless a writer passes ``create=True``, and all return ``Optional[Path]``, yielding ``None`` when directory creation fails so callers fall through to existing on-disk-only behavior.
-"""
+"""Hub download state beside HF cache; paths read-only unless create=True; None when dir creation
+fails, so callers fall back to on-disk-only behavior."""
 
 from __future__ import annotations
 
@@ -23,6 +13,7 @@ from pathlib import Path
 from typing import Literal, Optional, get_args
 
 from loggers import get_logger
+from utils.scan_memo import memoized
 
 from hub.utils.paths import cache_root
 
@@ -38,6 +29,7 @@ _HUB_STATE_DIRNAME = "hub-state"
 _MANIFESTS_SUBDIR = "manifests"
 _CANCELLED_SUBDIR = "cancelled"
 _WORKERS_SUBDIR = "workers"
+_RESERVATIONS_SUBDIR = "reservations"
 _SAFE_VARIANT_FRAGMENT = re.compile(r"^[a-z0-9._-]{1,64}$")
 _MAX_STATE_BASENAME_BYTES = 255
 _STATE_EXTENSION = ".json"
@@ -65,6 +57,12 @@ def state_root(*, create: bool = False) -> Optional[Path]:
 
 
 def _subdir(name: str, *, create: bool = False) -> Optional[Path]:
+    if not create:
+        return memoized(("hub_state_subdir", name), lambda: _subdir_uncached(name))
+    return _subdir_uncached(name, create = True)
+
+
+def _subdir_uncached(name: str, *, create: bool = False) -> Optional[Path]:
     root = state_root(create = create)
     if root is None:
         return None
@@ -222,12 +220,14 @@ def _entry_key(
 
 
 def normalize_hub_cache(hub_cache: str | Path) -> str:
-    """The one spelling of a hub cache path every state key is derived from.
+    """Resolves, then applies normcase, so manifest writers and readers derive the same state key."""
+    return memoized(
+        ("normalize_hub_cache", os.fspath(hub_cache)),
+        lambda: _normalize_hub_cache_uncached(hub_cache),
+    )
 
-    ``resolve`` first, so a junction, a mapped drive, an 8.3 short name or a ``~`` all collapse onto the directory they name, then ``normcase`` so a case-insensitive filesystem cannot spell one directory two ways. Both matter on Windows; on POSIX ``normcase`` is identity.
 
-    Kept here rather than in download_manifest so the digest and the manifest reader cannot normalize differently: a resolved/unresolved pair of the same directory used to produce two ``cache-<digest>`` scopes, one holding the manifest and the other the one looked in, a complete download that could never report complete.
-    """
+def _normalize_hub_cache_uncached(hub_cache: str | Path) -> str:
     try:
         resolved = str(Path(hub_cache).expanduser().resolve(strict = False))
     except (OSError, RuntimeError, ValueError):
@@ -369,3 +369,7 @@ def cancelled_dir(*, create: bool = False) -> Optional[Path]:
 def workers_dir() -> Optional[Path]:
     """Worker PID-breadcrumb subdirectory, created on demand. ``None`` on failure. Each live download worker drops one breadcrumb here so a backend that restarts after a hard crash can reap workers it can no longer reach through its in-memory registry."""
     return _subdir(_WORKERS_SUBDIR, create = True)
+
+
+def reservations_dir() -> Optional[Path]:
+    return _subdir(_RESERVATIONS_SUBDIR, create = True)

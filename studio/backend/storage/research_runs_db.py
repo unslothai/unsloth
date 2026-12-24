@@ -13,8 +13,8 @@ import threading
 import time
 from typing import Any
 
-from core.inference.web_access_policy import check_url_access
-from storage.studio_db import get_connection as _studio_connection
+from core.inference.web_access_policy import check_url_access, normalize_website_policy
+from storage.studio_db import get_connection as _studio_connection, insert_server_chat_message
 
 ACTIVE_STATUSES = frozenset(
     {"planning", "awaiting_approval", "queued", "running", "paused", "cancelling"}
@@ -136,6 +136,24 @@ def append_worker_event(
         conn.close()
 
 
+def _has_research_handoff(conn: sqlite3.Connection, generation_id: str) -> bool:
+    for row in conn.execute(
+        """SELECT payload_json FROM chat_generation_events
+           WHERE run_id=? AND event_type='chunk' AND payload_json LIKE '%deep_research%'""",
+        (generation_id,),
+    ):
+        payload = _loads(row["payload_json"], {})
+        event = payload.get("_toolEvent", payload)
+        if (
+            isinstance(event, dict)
+            and event.get("type") == "tool_end"
+            and event.get("tool_name") == "deep_research"
+            and str(event.get("result")).startswith("Deep Research has started")
+        ):
+            return True
+    return False
+
+
 def _bind_assistant_locked(
     conn: sqlite3.Connection,
     *,
@@ -145,6 +163,7 @@ def _bind_assistant_locked(
     assistant_message_id: str | None,
     plan_revision: int,
     created: int,
+    recovered_generation_id: str | None = None,
 ) -> None:
     if not assistant_message_id:
         return
@@ -157,18 +176,45 @@ def _bind_assistant_locked(
         "researchPlanRevision": plan_revision,
         "serverManaged": True,
     }
+    if (
+        recovered_generation_id is None
+        and conn.execute(
+            """SELECT 1 FROM chat_generation_runs
+           WHERE thread_id=? AND user_message_id=? AND assistant_message_id=? AND cancel_requested=1""",
+            (thread_id, user_message_id, assistant_message_id),
+        ).fetchone()
+    ):
+        raise ResearchConflictError("The research handoff was stopped")
+    stored = _loads(message["metadata_json"], {}) if message else {}
+    stored_id = stored.get("generationRunId") if isinstance(stored, dict) else None
+    generation = None
+    if isinstance(stored_id, str) and stored_id:
+        generation = conn.execute(
+            """SELECT last_event_seq, status FROM chat_generation_runs
+               WHERE id=? AND thread_id=? AND user_message_id=? AND assistant_message_id=?
+                 AND status IN ('completed','failed') AND cancel_requested=0""",
+            (stored_id, thread_id, user_message_id, assistant_message_id),
+        ).fetchone()
+    verified = generation is not None and _has_research_handoff(conn, stored_id)
+    if recovered_generation_id is not None and (
+        stored_id != recovered_generation_id or not verified
+    ):
+        raise ResearchConflictError("No matching successful research handoff")
+    if verified:
+        metadata.update(
+            generationSettled = True,
+            generationStatus = generation["status"],
+            generationSeq = generation["last_event_seq"],
+        )
     if message is None:
-        conn.execute(
-            """INSERT INTO chat_messages
-               (id, thread_id, parent_id, role, content_json, metadata_json, created_at)
-               VALUES (?, ?, ?, 'assistant', '[]', ?, ?)""",
-            (
-                assistant_message_id,
-                thread_id,
-                user_message_id,
-                json.dumps(metadata, ensure_ascii = False),
-                created,
-            ),
+        insert_server_chat_message(
+            conn,
+            assistant_message_id,
+            thread_id,
+            user_message_id,
+            "[]",
+            json.dumps(metadata, ensure_ascii = False),
+            created,
         )
         conn.execute(
             "UPDATE chat_threads SET updated_at=MAX(COALESCE(updated_at, created_at), ?) WHERE id=?",
@@ -179,12 +225,9 @@ def _bind_assistant_locked(
     existing_run_id = (
         existing_metadata.get("researchRunId") if isinstance(existing_metadata, dict) else None
     )
-    # Only bind to an empty placeholder or this run's own message: an untagged reply carries parts
-    # _update_assistant drops on completion, so binding one silently overwrites an existing answer.
+    # Bind only to an empty placeholder or this run's message, or an existing answer is overwritten.
     parts = _loads(message["content_json"], [])
-    # A preamble beside the deep_research call is not a prior answer, so only text WITHOUT the
-    # handoff refuses the bind. Source parts, which only a finished answer carries, still do.
-    has_research_handoff = any(
+    has_research_handoff = verified or any(
         isinstance(part, dict)
         and part.get("type") == "tool-call"
         and part.get("toolName") == "deep_research"
@@ -198,7 +241,7 @@ def _bind_assistant_locked(
                 and (part.get("text") or "").strip()
                 and not has_research_handoff
             )
-            or part.get("type") == "source"
+            or (part.get("type") == "source" and not verified)
         )
         and part.get("researchRunId") is None
         for part in parts
@@ -212,6 +255,8 @@ def _bind_assistant_locked(
     ):
         raise ResearchConflictError("Assistant message does not match this research run")
     merged_metadata = dict(existing_metadata) if isinstance(existing_metadata, dict) else {}
+    if verified:
+        merged_metadata.pop("incomplete", None)
     merged_metadata.update(metadata)
     conn.execute(
         "UPDATE chat_messages SET metadata_json=? WHERE id=?",
@@ -221,6 +266,7 @@ def _bind_assistant_locked(
 
 def create_run(
     *,
+    recovered_generation_id: str | None = None,
     run_id: str,
     owner_subject: str,
     thread_id: str,
@@ -249,6 +295,7 @@ def create_run(
             raise
         _bind_assistant_locked(
             conn,
+            recovered_generation_id = recovered_generation_id,
             run_id = run_id,
             thread_id = thread_id,
             user_message_id = user_message_id,
@@ -287,9 +334,7 @@ def create_run(
 def _unbind_assistant_locked(
     conn: sqlite3.Connection, previous_id: str | None, next_id: str | None
 ) -> None:
-    """Drop the research binding from the reply the run is leaving behind. Both replies would otherwise
-    carry the same run id, and each renders whatever that run is doing now, so the new question's
-    live card would appear twice."""
+    """Unbind the old reply: two replies sharing one run id would each render its live card."""
     if not previous_id or previous_id == next_id:
         return
     row = conn.execute(
@@ -311,7 +356,7 @@ def _unbind_assistant_locked(
 def _stopped_run_locked(conn: sqlite3.Connection, thread_id: str) -> sqlite3.Row | None:
     """The claim owner's latest run, when stopped and available for a new question."""
     run = conn.execute(
-        """SELECT r.id, r.status, r.owner_subject, r.plan_revision, r.assistant_message_id
+        """SELECT r.id, r.status, r.owner_subject, r.plan_revision, r.assistant_message_id, r.completed_at
            FROM research_thread_claims AS c
            JOIN research_runs AS r
              ON r.thread_id=c.thread_id AND r.owner_subject=c.owner_subject
@@ -326,9 +371,7 @@ def _stopped_run_locked(conn: sqlite3.Connection, thread_id: str) -> sqlite3.Row
 
 
 def research_spent(thread_id: str) -> bool:
-    """Whether the thread's research is used up, which is what the composer greys out on. The claim
-    itself outlives a stopped run so the same run can be re-pointed, so a held claim alone must not
-    read as spent: after a Stop, research is still on offer."""
+    """Whether research is spent; a held claim alone does not count, since a Stop leaves it on offer."""
     conn = get_connection()
     try:
         claim = conn.execute(
@@ -341,20 +384,39 @@ def research_spent(thread_id: str) -> bool:
 
 def rebind_cancelled(
     *,
+    recovered_generation_id: str | None = None,
     thread_id: str,
     user_message_id: str,
     assistant_message_id: str | None,
     config: dict[str, Any],
 ) -> dict | None:
-    """Re-point the thread's stopped run at a newer message, or return None. A thread holds one Deep
-    Research run for its lifetime, so a run the user stopped would otherwise refuse every later
-    question in that chat. Stopping kept nothing, so the same run is reset and pointed at the new
-    message instead of a second one being created."""
+    """A thread keeps one Deep Research run; reset a stopped run for the next message, or every later question in the chat is refused."""
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
         run = _stopped_run_locked(conn, thread_id)
         if run is None:
+            conn.commit()
+            return None
+        # A late follower cannot undo Stop; a recovered rebind needs a newer finished generation, checked under the same lock.
+        if assistant_message_id and run["assistant_message_id"] == assistant_message_id:
+            conn.commit()
+            return None
+        if (
+            recovered_generation_id is not None
+            and not conn.execute(
+                """SELECT 1 FROM chat_generation_runs
+                   WHERE id=? AND thread_id=? AND user_message_id=? AND assistant_message_id=?
+                     AND status IN ('completed','failed') AND cancel_requested=0 AND created_at > ?""",
+                (
+                    recovered_generation_id,
+                    thread_id,
+                    user_message_id,
+                    assistant_message_id,
+                    run["completed_at"],
+                ),
+            ).fetchone()
+        ):
             conn.commit()
             return None
         message = conn.execute(
@@ -369,6 +431,7 @@ def rebind_cancelled(
         _unbind_assistant_locked(conn, run["assistant_message_id"], assistant_message_id)
         _bind_assistant_locked(
             conn,
+            recovered_generation_id = recovered_generation_id,
             run_id = run_id,
             thread_id = thread_id,
             user_message_id = user_message_id,
@@ -376,10 +439,8 @@ def rebind_cancelled(
             plan_revision = revision,
             created = now,
         )
-        # retry_count is the attempt epoch every event is stamped with, and a new question is a new attempt: without
-        # the bump its report would carry the stopped question's reasoning, since get_reasoning_text joins every event
-        # at the run's current attempt. The retry BUDGET is counted per question, so spending an epoch here spends no
-        # retry.
+        # retry_count is the event attempt epoch; bump it per question so old reasoning is not joined.
+        # The retry budget is counted per question, so this spends no retry.
         conn.execute(
             "UPDATE research_runs SET user_message_id=?, assistant_message_id=?, "
             "status='planning', cancel_requested=0, plan_json=NULL, plan_hash=NULL, "
@@ -401,8 +462,7 @@ def rebind_cancelled(
         conn.execute("DELETE FROM research_plan_steps WHERE run_id=?", (run_id,))
         conn.execute("DELETE FROM research_sources WHERE run_id=?", (run_id,))
         conn.execute("DELETE FROM research_document_sources WHERE run_id=?", (run_id,))
-        # Events replay into the activity panel, so a kept approval would show "Plan approved" for a
-        # question this run no longer researches.
+        # Events replay into the activity panel, so drop the stale approval or it shows Plan approved for a question this run no longer researches.
         conn.execute(
             "DELETE FROM research_events WHERE run_id=? AND event_type='run.approved'", (run_id,)
         )
@@ -479,6 +539,7 @@ def get_run(run_id: str, owner_subject: str | None = None) -> dict | None:
             for r in conn.execute(
                 "SELECT id, step_position AS stepPosition, document_id AS documentId, "
                 "chunk_id AS chunkId, filename, page, score, snippet, "
+                "COALESCE(kind, 'knowledge_base') AS kind, "
                 "fetched_at AS fetchedAt FROM research_document_sources "
                 "WHERE run_id = ? ORDER BY id",
                 (run_id,),
@@ -497,6 +558,20 @@ def list_active(thread_id: str) -> list[dict]:
             f"SELECT id FROM research_runs WHERE thread_id = ? "
             f"AND status IN ({placeholders}) ORDER BY created_at",
             (thread_id, *sorted(ACTIVE_STATUSES)),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [run for row in rows if (run := get_run(row["id"])) is not None]
+
+
+def list_all_active() -> list[dict]:
+    """Every unsettled run in this account, for startup work that is not scoped to one thread."""
+    conn = get_connection()
+    try:
+        placeholders = ",".join("?" for _ in ACTIVE_STATUSES)
+        rows = conn.execute(
+            f"SELECT id FROM research_runs WHERE status IN ({placeholders}) ORDER BY created_at",
+            tuple(sorted(ACTIVE_STATUSES)),
         ).fetchall()
     finally:
         conn.close()
@@ -622,18 +697,14 @@ def create_and_bind_terminal_fallback(
             "serverManaged": True,
         }
         created = now_ms()
-        conn.execute(
-            """INSERT INTO chat_messages
-               (id, thread_id, parent_id, role, content_json, metadata_json, created_at)
-               VALUES (?, ?, ?, 'assistant', ?, ?, ?)""",
-            (
-                message_id,
-                run["thread_id"],
-                run["user_message_id"],
-                json.dumps(parts, ensure_ascii = False),
-                json.dumps(metadata, ensure_ascii = False),
-                created,
-            ),
+        insert_server_chat_message(
+            conn,
+            message_id,
+            run["thread_id"],
+            run["user_message_id"],
+            json.dumps(parts, ensure_ascii = False),
+            json.dumps(metadata, ensure_ascii = False),
+            created,
         )
         conn.execute(
             "UPDATE research_runs SET assistant_message_id=?, updated_at=? WHERE id=?",
@@ -755,13 +826,39 @@ def approve(run_id: str, revision: int, plan_hash: str) -> str:
         conn.close()
 
 
-def request_cancel(run_id: str) -> str:
+def _question_retries_locked(conn: sqlite3.Connection, run_id: str) -> int:
+    # Count retries since the last rebind; a raw retry_count would carry them into the next question.
+    return conn.execute(
+        "SELECT COUNT(*) FROM research_events WHERE run_id=? AND event_type='run.retried' "
+        "AND seq > COALESCE((SELECT MAX(seq) FROM research_events "
+        "WHERE run_id=? AND event_type='run.rebound'), 0)",
+        (run_id, run_id),
+    ).fetchone()[0]
+
+
+def request_cancel(
+    run_id: str,
+    expected_attempt: int | None = None,
+    *,
+    original_attempt_only: bool = False,
+) -> str | None:
+    """Cancels run_id only if expected_attempt is still current, else None; the check shares the
+    cancel's transaction, so a newer retry or rebind is never cancelled on its predecessor's
+    behalf"""
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT status FROM research_runs WHERE id = ?", (run_id,)).fetchone()
+        row = conn.execute(
+            "SELECT status, retry_count FROM research_runs WHERE id = ?", (run_id,)
+        ).fetchone()
         if row is None:
             raise KeyError(run_id)
+        if expected_attempt is not None and int(row["retry_count"] or 0) != expected_attempt:
+            conn.commit()
+            return None
+        if original_attempt_only and _question_retries_locked(conn, run_id):
+            conn.commit()
+            return None
         status = row["status"]
         if status in TERMINAL_STATUSES or status == "cancelling":
             conn.commit()
@@ -786,12 +883,19 @@ def request_cancel(run_id: str) -> str:
         conn.close()
 
 
-def retry(run_id: str, max_retries: int = 3) -> str:
+def retry(
+    run_id: str,
+    max_retries: int = 3,
+    *,
+    model_timeout_seconds: int | None = None,
+    website_policy: dict[str, list[str]] | None = None,
+    inference_request: dict | None = None,
+) -> str:
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT status, retry_count, plan_json, owner_subject, thread_id "
+            "SELECT status, retry_count, plan_json, owner_subject, thread_id, config_json "
             "FROM research_runs WHERE id = ?",
             (run_id,),
         ).fetchone()
@@ -799,15 +903,7 @@ def retry(run_id: str, max_retries: int = 3) -> str:
             raise KeyError(run_id)
         if row["status"] not in {"failed", "cancelled"}:
             raise ResearchConflictError("Only failed or cancelled runs can be retried")
-        # Counted per question, not per run row: a thread re-points one run at each new question, so a raw
-        # retry_count would hand a fresh question whatever the stopped one left over, and nothing at all once the
-        # budget was spent.
-        spent = conn.execute(
-            "SELECT COUNT(*) FROM research_events WHERE run_id=? AND event_type='run.retried' "
-            "AND seq > COALESCE((SELECT MAX(seq) FROM research_events "
-            "WHERE run_id=? AND event_type='run.rebound'), 0)",
-            (run_id, run_id),
-        ).fetchone()[0]
+        spent = _question_retries_locked(conn, run_id)
         if int(spent) >= max_retries:
             raise ResearchConflictError("Retry budget exhausted")
         claim = conn.execute(
@@ -840,16 +936,32 @@ def retry(run_id: str, max_retries: int = 3) -> str:
             if row["plan_json"]
             else "planning"
         )
+        config = _loads(row["config_json"], {})
+        policy_changed = website_policy is not None and website_policy != normalize_website_policy(
+            config.get("websitePolicy")
+        )
+        if model_timeout_seconds is not None:
+            config.setdefault("budgets", {})["modelTimeoutSeconds"] = int(model_timeout_seconds)
+        if website_policy is not None:
+            config["websitePolicy"] = website_policy
+        if inference_request is not None:
+            config["model"] = inference_request["model"]
+            config["inferenceRequest"] = inference_request
         conn.execute(
             "UPDATE research_runs SET status = ?, cancel_requested = 0, retry_count = retry_count + 1, "
             "error_message = NULL, report_text = NULL, completed_at = NULL, lease_owner = NULL, "
-            "lease_expires_at = NULL, updated_at = ? WHERE id = ?",
-            (status, now_ms(), run_id),
+            "lease_expires_at = NULL, config_json = ?, updated_at = ? WHERE id = ?",
+            (status, json.dumps(config, ensure_ascii = False), now_ms(), run_id),
         )
-        if status != "awaiting_approval":
-            conn.execute("DELETE FROM research_plan_steps WHERE run_id = ?", (run_id,))
-        conn.execute("DELETE FROM research_sources WHERE run_id = ?", (run_id,))
-        conn.execute("DELETE FROM research_document_sources WHERE run_id = ?", (run_id,))
+        # Only a failed run keeps evidence, and only completed steps, so a transiently failed search runs again.
+        keep_evidence = row["status"] == "failed" and status == "queued" and not policy_changed
+        if keep_evidence:
+            _drop_unfinished_steps_locked(conn, run_id, ("completed",))
+        else:
+            if status != "awaiting_approval":
+                conn.execute("DELETE FROM research_plan_steps WHERE run_id = ?", (run_id,))
+            conn.execute("DELETE FROM research_sources WHERE run_id = ?", (run_id,))
+            conn.execute("DELETE FROM research_document_sources WHERE run_id = ?", (run_id,))
         _event_locked(conn, run_id, "run.retried", {"status": status})
         _commit_event(conn)
         return status
@@ -869,10 +981,7 @@ _CLAIMABLE_SQL = """SELECT r.id FROM research_runs r
 
 
 def _has_claimable(now: int) -> bool:
-    """Read-only probe for claimable work, taking no write lock. The supervisor polls twice a second forever and
-    almost every poll finds nothing, so opening BEGIN IMMEDIATE first meant an idle Studio held the writer lock
-    2x/second and any slow writer elsewhere became a stream of "database is locked" here.
-    """
+    """Read-only so the twice-a-second idle poll never takes the writer lock; BEGIN IMMEDIATE here turned slow writers elsewhere into database is locked errors."""
     conn = get_connection()
     try:
         return conn.execute(_CLAIMABLE_SQL, (now,)).fetchone() is not None
@@ -881,8 +990,7 @@ def _has_claimable(now: int) -> bool:
 
 
 def claim_next(worker_id: str, lease_ms: int = 120_000) -> dict | None:
-    # Advisory only: the row can disappear between this probe and the transaction below, which the "row
-    # is None" branch already handles.
+    # Advisory only: the row can vanish before the transaction (handled below).
     if not _has_claimable(now_ms()):
         return None
     conn = get_connection()
@@ -1100,24 +1208,7 @@ def prepare_execution_resume(run_id: str, worker_id: str) -> bool:
         if not _worker_can_write_locked(conn, run_id, worker_id, {"running"}):
             conn.commit()
             return False
-        interrupted = conn.execute(
-            "SELECT position FROM research_plan_steps WHERE run_id = ? "
-            "AND status NOT IN ('completed','failed')",
-            (run_id,),
-        ).fetchall()
-        conn.executemany(
-            "DELETE FROM research_sources WHERE run_id = ? AND step_position = ?",
-            [(run_id, int(row["position"])) for row in interrupted],
-        )
-        conn.executemany(
-            "DELETE FROM research_document_sources WHERE run_id = ? AND step_position = ?",
-            [(run_id, int(row["position"])) for row in interrupted],
-        )
-        conn.execute(
-            "DELETE FROM research_plan_steps WHERE run_id = ? "
-            "AND status NOT IN ('completed','failed')",
-            (run_id,),
-        )
+        _drop_unfinished_steps_locked(conn, run_id)
         conn.commit()
         return True
     except Exception:
@@ -1125,6 +1216,30 @@ def prepare_execution_resume(run_id: str, worker_id: str) -> bool:
         raise
     finally:
         conn.close()
+
+
+def _drop_unfinished_steps_locked(
+    conn: sqlite3.Connection,
+    run_id: str,
+    keep: tuple[str, ...] = ("completed", "failed"),
+) -> None:
+    marks = ",".join("?" for _ in keep)
+    interrupted = conn.execute(
+        f"SELECT position FROM research_plan_steps WHERE run_id = ? AND status NOT IN ({marks})",
+        (run_id, *keep),
+    ).fetchall()
+    conn.executemany(
+        "DELETE FROM research_sources WHERE run_id = ? AND step_position = ?",
+        [(run_id, int(row["position"])) for row in interrupted],
+    )
+    conn.executemany(
+        "DELETE FROM research_document_sources WHERE run_id = ? AND step_position = ?",
+        [(run_id, int(row["position"])) for row in interrupted],
+    )
+    conn.execute(
+        f"DELETE FROM research_plan_steps WHERE run_id = ? AND status NOT IN ({marks})",
+        (run_id, *keep),
+    )
 
 
 def upsert_execution_step(
@@ -1288,12 +1403,13 @@ def upsert_document_source(
         conn.execute(
             """INSERT INTO research_document_sources
                (run_id, step_position, source_key, document_id, chunk_id, filename,
-                page, score, snippet, fetched_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                page, score, snippet, fetched_at, kind)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(run_id, source_key) DO UPDATE SET
                step_position=excluded.step_position, document_id=excluded.document_id,
                chunk_id=excluded.chunk_id, filename=excluded.filename, page=excluded.page,
-               score=excluded.score, snippet=excluded.snippet, fetched_at=excluded.fetched_at""",
+               score=excluded.score, snippet=excluded.snippet, fetched_at=excluded.fetched_at,
+               kind=excluded.kind""",
             (
                 run_id,
                 position,
@@ -1305,6 +1421,7 @@ def upsert_document_source(
                 float(source["score"]) if isinstance(source.get("score"), (int, float)) else None,
                 str(source.get("text") or source.get("snippet") or "")[:4000],
                 fetched_at,
+                "mcp" if source.get("kind") == "mcp" else None,
             ),
         )
         conn.commit()

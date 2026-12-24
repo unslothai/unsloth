@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import {
+  AiImageIcon,
   BalanceScaleIcon,
   Clock01Icon,
   CodeIcon,
@@ -31,12 +32,13 @@ import {
   Position,
   useUpdateNodeInternals,
 } from "@xyflow/react";
-import { type ReactElement, memo, useEffect, useMemo } from "react";
+import { type ReactElement, memo, useEffect } from "react";
 import {
   MAX_NODE_WIDTH,
   MAX_NOTE_NODE_WIDTH,
   MIN_NODE_WIDTH,
 } from "../constants";
+import { useLocalProviderNames } from "../hooks/use-local-provider-names";
 import { useNodeConnectionStatus } from "../hooks/use-node-connection-status";
 import { useRecipeStudioStore } from "../stores/recipe-studio";
 import type {
@@ -102,6 +104,9 @@ const NODE_META = {
   expression: {
     tone: RECIPE_STUDIO_NODE_TONES.expression,
   },
+  image: {
+    tone: RECIPE_STUDIO_NODE_TONES.image,
+  },
   note: {
     tone: RECIPE_STUDIO_NODE_TONES.note,
   },
@@ -153,6 +158,9 @@ function resolveNodeIcon(
   }
   if (kind === "expression") {
     return FunctionIcon;
+  }
+  if (kind === "image") {
+    return AiImageIcon;
   }
   if (kind === "note") {
     return PencilEdit02Icon;
@@ -225,6 +233,13 @@ function getConfigSummary(config: NodeConfig | undefined): string {
       return `Tools: ${config.tool_alias.trim()}`;
     }
     return "Add your prompt in settings";
+  }
+
+  if (config.kind === "image") {
+    if (!config.model_alias.trim()) {
+      return "Choose an image model preset";
+    }
+    return config.prompt.trim() || "Add your prompt in settings";
   }
 
   if (config.kind === "tool_config") {
@@ -363,16 +378,7 @@ function RecipeGraphNodeBase({
   const config = useRecipeStudioStore((state) => state.configs[id]);
   const openConfig = useRecipeStudioStore((state) => state.openConfig);
   const updateConfig = useRecipeStudioStore((state) => state.updateConfig);
-  const allConfigs = useRecipeStudioStore((state) => state.configs);
-  const localProviderNames = useMemo(() => {
-    const names = new Set<string>();
-    for (const cfg of Object.values(allConfigs)) {
-      if (cfg.kind === "model_provider" && cfg.is_local === true) {
-        names.add(cfg.name);
-      }
-    }
-    return names;
-  }, [allConfigs]);
+  const localProviderNames = useLocalProviderNames();
   const llmAuxVisible = useRecipeStudioStore(
     (state) => state.llmAuxVisibility[id] ?? false,
   );
@@ -400,7 +406,7 @@ function RecipeGraphNodeBase({
 
     return (
       <BaseNode
-        className="corner-squircle relative w-full min-w-0 overflow-visible rounded-4xl border-border/60 shadow-sm"
+        className="corner-squircle relative w-full min-w-0 overflow-visible rounded-xl border-border/60 shadow-sm"
         style={noteStyle}
       >
         <NodeResizer
@@ -426,6 +432,7 @@ function RecipeGraphNodeBase({
     data.kind === "llm" ||
     data.kind === "validator" ||
     data.kind === "expression" ||
+    data.kind === "image" ||
     data.kind === "sampler" ||
     data.kind === "seed";
   const showSemanticIn =
@@ -466,15 +473,15 @@ function RecipeGraphNodeBase({
   return (
     <BaseNode
       className={cn(
-        "corner-squircle relative w-full min-w-0 overflow-visible rounded-4xl border-border/60 shadow-sm",
+        "corner-squircle relative w-full min-w-0 overflow-visible rounded-xl border-border/60 shadow-sm",
         runtimeNodeTone,
         hasConnectionIssue &&
           runtimeState === "idle" &&
           "opacity-80 border-dashed border-amber-400/70",
       )}
     >
-      {runtimeState === "running" && config?.kind === "llm" && (
-        // rounded-full bg-background masks grid lines behind the floating spinner
+      {runtimeState === "running" &&
+        (config?.kind === "llm" || config?.kind === "image") && (
         <div className="pointer-events-none absolute -top-7 right-2 z-20 rounded-full bg-background">
           <Spinner className="size-6 text-primary/90" />
         </div>
@@ -495,7 +502,7 @@ function RecipeGraphNodeBase({
         <div className="flex min-w-0 items-center gap-2">
           <div
             className={cn(
-              "corner-squircle flex size-7 items-center justify-center rounded-md border",
+              "corner-squircle flex size-7 items-center justify-center rounded-sm border",
               iconTone,
             )}
           >

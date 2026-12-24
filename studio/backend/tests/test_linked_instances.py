@@ -395,3 +395,17 @@ def test_stream_usage_is_requested_counted_and_hidden_unless_asked(monkeypatch, 
         {"prompt_tokens": 5, "completion_tokens": 7},
     ) in monitor.calls
     assert ("append_reply", ("entry-1", "hi é"), {}) in monitor.calls
+
+
+def test_a_remote_media_model_is_not_listed(monkeypatch):
+    # Read-aloud picks a loaded text-to-speech row from /v1/models, and /v1/audio never forwards.
+    rows = [
+        {"id": "qwen"},
+        {"id": "gemma", "task": "text-generation"},
+        {"id": "kokoro", "task": "text-to-speech", "loaded": True},
+        {"id": "flux", "task": "text-to-image"},
+    ]
+    _remote(lambda request: httpx.Response(200, json = {"data": rows}), monkeypatch)
+    instance = linked_instances_db.create_instance("gpu", "https://example.com", REMOTE_KEY)
+    result = asyncio.run(linked_instances.probe(instance))
+    assert [m["id"] for m in result["models"]] == ["qwen", "gemma"]

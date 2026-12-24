@@ -20,7 +20,6 @@ class TestFourcc:
             assert apple._fourcc_str(apple._fourcc(key)) == key
 
     def test_known_value(self):
-        # "flt " FourCC, same constant macmon uses.
         assert apple._fourcc("flt ") == 1718383648
 
 
@@ -66,8 +65,13 @@ class TestLiveSensors:
         assert temp is not None
         assert 0.0 < temp <= 150.0
 
+    def test_cpu_temperature_in_plausible_range(self):
+        temp = apple.read_cpu_temperature_c()
+        assert temp is not None
+        assert 0.0 < temp <= 150.0
+
     def test_gpu_power_after_baseline(self):
-        apple.read_gpu_power_w()  # first call only sets the baseline
+        apple.read_gpu_power_w()
         time.sleep(0.3)
         power = apple.read_gpu_power_w()
         assert power is not None

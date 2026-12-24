@@ -1,24 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Standalone speech-to-text (STT) sidecar for dictation.
-
-Loads a Whisper model (via Transformers) in a spawn child of its own, separate from the chat model's
-inference subprocess, so dictation works with any chat model without evicting it. Curated defaults
-plus any Transformers-compatible Whisper repo; weights come through Unsloth's Model Hub and stay
-warm briefly between dictations. CUDA runs float16; MPS and CPU run float32.
-
-Everything except the model itself stays here: device choice, the Hub cache, audio decoding,
-windowing and the idle timer. Only the load and the generate happen in
-core/inference/stt_transformers_worker.py, because an accelerator context is never returned while
-the process holding it lives and the backend must not be the process that takes one.
-"""
+"""Whisper dictation sidecar; load and generate run in stt_transformers_worker.py in a spawn child."""
 
 from __future__ import annotations
 
 from hub.utils.hf_errors import modelscope_missing
 from hub.utils.hf_tokens import normalize_token
 
+import contextlib
 import gc
 import hashlib
 import io
@@ -32,14 +22,14 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from loggers import get_logger
+from utils.audio_resampler import AudioResampler
 
 logger = get_logger(__name__)
 
-# Multilingual Whisper defaults: stable API/UI id -> Hub repository. A request may instead pass a validated Hugging
-# Face `owner/model` id.
+# Stable API/UI id -> Hub repo; a request may instead pass a validated `owner/model` id.
 STT_MODELS: dict[str, str] = {
     "tiny": "unsloth/whisper-tiny",
     "base": "unsloth/whisper-base",
@@ -55,11 +45,13 @@ _HF_COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 # Bound decoded PCM length so a crafted upload cannot exhaust memory (callers also cap the encoded bytes).
 _MAX_AUDIO_SECONDS = 30 * 60
 _TARGET_SAMPLE_RATE = 16000
+_STT_WINDOW_SECONDS = 30
+_STT_WINDOW_SILENCE_LOOKBACK_SECONDS = 3
+_STT_ENERGY_FRAME_SECONDS = 0.02
+_STT_MIN_SILENCE_SECONDS = 0.1
+_STT_SILENCE_ENERGY_RATIO = 0.01
 
-# Non-weight files WhisperProcessor/WhisperForConditionalGeneration may load. Weight selection is built from pinned Hub
-# metadata. A custom repo id is attacker-controllable, so only safetensors weights are accepted: a pytorch_model.bin is
-# a pickle and executes code while Transformers deserializes it (see utils/security/file_security.py), and this path
-# skips the malware gate the normal model loader applies.
+# Safetensors only: custom repo ids are untrusted, .bin weights are pickles that run code, and this path skips the malware gate the normal loader applies.
 _STT_SNAPSHOT_SUPPORT_FILES = (
     "config.json",
     "generation_config.json",
@@ -89,6 +81,7 @@ class _SelectedHubFile:
 class _CachedSttSnapshot:
     path: Optional[Path]
     is_multilingual: Optional[bool]
+    is_mlx: bool = False
 
 
 class SttDownloadCacheError(RuntimeError):
@@ -163,6 +156,17 @@ def _downloaded_file_bytes(
     if blob_key:
         blobs = repo_cache / "blobs"
         candidates.extend((blobs / f"{blob_key}.incomplete", blobs / blob_key))
+        # huggingface_hub >= 1.18 writes a process-unique `<etag>.<8 hex>.incomplete` partial instead.
+        from hub.utils.hf_cache_state import incomplete_blob_hash
+
+        try:
+            candidates.extend(
+                partial
+                for partial in blobs.glob(f"{blob_key}.*.incomplete")
+                if incomplete_blob_hash(partial.name) == blob_key
+            )
+        except OSError:
+            pass
     if revision:
         candidates.append(repo_cache / "snapshots" / revision / filename)
     sizes: list[int] = []
@@ -212,17 +216,20 @@ class SttAudioTooLongError(ValueError):
     """The decoded audio exceeds the bounded transcription duration."""
 
 
+class SttContextSizeError(ValueError):
+    """A recording cannot fit the selected context, or Auto cannot size it reliably."""
+
+
+class SttIncompleteTranscriptionError(ValueError):
+    """The server stopped at a limit instead of completing the transcription."""
+
+
 class SttLanguageError(ValueError):
     """The requested language is not supported by the selected STT model."""
 
 
 def _close_connection_on_cancel(connection, cancel_event, done_event) -> None:
-    """Abandon one blocked sidecar HTTP request, leaving its server resident.
-
-    Shutting the socket unblocks the read without touching the process, so a cancelled
-    dictation does not cost the next one a server relaunch and model load. Shared by the
-    whisper.cpp and llama.cpp sidecars.
-    """
+    """Shuts the socket rather than the process, so a cancelled dictation keeps its server resident."""
     while not done_event.is_set():
         if not cancel_event.wait(0.05):
             continue
@@ -261,6 +268,69 @@ def normalize_whisper_language(language: Optional[str]) -> Optional[str]:
     return _WHISPER_LANGUAGE_ALIASES.get(primary, primary)
 
 
+# Whisper code -> Qwen3-ASR prompt name (config.support_languages; audio.cpp qwen3_asr/assets.cpp).
+QWEN3_ASR_LANGUAGE_NAMES = {
+    "ar": "Arabic",
+    "cs": "Czech",
+    "da": "Danish",
+    "de": "German",
+    "el": "Greek",
+    "en": "English",
+    "es": "Spanish",
+    "fa": "Persian",
+    "fi": "Finnish",
+    "fr": "French",
+    "hi": "Hindi",
+    "hu": "Hungarian",
+    "id": "Indonesian",
+    "it": "Italian",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "mk": "Macedonian",
+    "ms": "Malay",
+    "nl": "Dutch",
+    "pl": "Polish",
+    "pt": "Portuguese",
+    "ro": "Romanian",
+    "ru": "Russian",
+    "sv": "Swedish",
+    "th": "Thai",
+    "tl": "Filipino",
+    "tr": "Turkish",
+    "vi": "Vietnamese",
+    "yue": "Cantonese",
+    "zh": "Chinese",
+}
+
+
+def _stt_quiet_window_end(decoded_audio, start: int, window: int) -> Optional[int]:
+    """Return a nearby quiet window boundary, or None when speech fills it."""
+    import numpy as np
+
+    hard_end = min(start + window, len(decoded_audio))
+    if hard_end == len(decoded_audio):
+        return None
+
+    lookback = _STT_WINDOW_SILENCE_LOOKBACK_SECONDS * _TARGET_SAMPLE_RATE
+    search_start = hard_end - lookback
+    candidate = decoded_audio[search_start:hard_end]
+    frame = round(_STT_ENERGY_FRAME_SECONDS * _TARGET_SAMPLE_RATE)
+    frame_count = len(candidate) // frame
+    framed = candidate[: frame_count * frame].reshape(frame_count, frame).astype(np.float64)
+    framed -= np.mean(framed, axis = 1, keepdims = True)
+    energy = np.mean(np.square(np.diff(framed, axis = 1)), axis = 1)
+    silence_frames = round(_STT_MIN_SILENCE_SECONDS / _STT_ENERGY_FRAME_SECONDS)
+    smoothed = np.convolve(
+        energy, np.ones(silence_frames, dtype = np.float64) / silence_frames, mode = "valid"
+    )
+    quietest = int(np.argmin(smoothed))
+    active_reference = float(np.mean(np.partition(energy, -silence_frames)[-silence_frames:]))
+    if active_reference <= 0 or smoothed[quietest] > active_reference * _STT_SILENCE_ENERGY_RATIO:
+        return None
+    silence_midpoint = round(_STT_MIN_SILENCE_SECONDS * _TARGET_SAMPLE_RATE / 2)
+    return search_start + quietest * frame + silence_midpoint
+
+
 def _known_whisper_languages() -> Optional[frozenset[str]]:
     """Return Whisper's language codes without constructing/loading a model."""
     try:
@@ -270,21 +340,40 @@ def _known_whisper_languages() -> Optional[frozenset[str]]:
     return frozenset(LANGUAGES)
 
 
-def ensure_stt_available() -> None:
+def ensure_stt_available(*, mlx: bool = False) -> None:
     try:
         import av  # noqa: F401
-        import torch  # noqa: F401
+        if mlx:
+            from core.inference.stt_mlx import mlx_stt_available
+            if not mlx_stt_available():
+                raise ImportError("mlx-audio is unavailable")
+        else:
+            import torch  # noqa: F401
         import transformers  # noqa: F401
     except Exception as exc:
+        packages = "MLX Audio, Transformers, and PyAV" if mlx else "PyTorch, Transformers, and PyAV"
         raise SttUnavailableError(
-            "Speech-to-text needs PyTorch, Transformers, and PyAV. "
-            "Run `unsloth studio update` to install them."
+            f"Speech-to-text needs {packages}. Run `unsloth studio update` to install them."
         ) from exc
 
 
-def is_available() -> bool:
+def is_available(model: Optional[str] = None) -> bool:
+    snapshot = None
+    if model and model not in STT_MODELS:
+        try:
+            snapshot = _find_complete_cached_snapshot(model)
+        except (SttModelIdError, OSError):
+            pass
     try:
-        ensure_stt_available()
+        if snapshot is not None and not _is_whisper_config(
+            _read_json_object(snapshot / "config.json")
+        ):
+            from core.inference.stt_mlx import ships_custom_code
+            if ships_custom_code(snapshot):
+                return False
+            ensure_stt_available(mlx = True)
+        else:
+            ensure_stt_available()
     except SttUnavailableError:
         return False
     return True
@@ -308,6 +397,22 @@ def resolve_model_id(model: Optional[str]) -> str:
 def resolve_model_repo(model_id: str) -> str:
     resolved = resolve_model_id(model_id)
     return STT_MODELS.get(resolved, resolved)
+
+
+def can_translate(model: Optional[str]) -> bool:
+    """Whether Whisper's translate task works on this id. The turbo checkpoints were fine-tuned for transcription
+    only and answer in the source language when asked to translate, as do mlx-audio checkpoints."""
+    if "turbo" in (model or DEFAULT_STT_MODEL).lower():
+        return False
+    from core.inference.stt_mlx import mlx_stt_available
+
+    if not model or model in STT_MODELS or not mlx_stt_available():
+        return True
+    try:
+        snapshot = _find_complete_cached_snapshot(model)
+    except Exception:  # noqa: BLE001 - an unreadable id is refused later, by the load
+        return True
+    return snapshot is None or _is_whisper_config(_read_json_object(snapshot / "config.json"))
 
 
 def _is_whisper_config(config: object) -> bool:
@@ -409,18 +514,14 @@ def _read_revision_record(repo: str) -> Optional[str]:
 
 
 def _fallback_revisions(repo: str, *, hub_cache: Optional[Path] = None) -> list[str]:
-    """Cached commits to try when no revision record survives, newest first.
-
-    Pinned downloads never write refs/main, so without this a lost record would
-    hide an already downloaded model and re-download it on every launch.
-    """
+    """Pinned downloads never write refs/main, so a lost revision record would hide a downloaded model."""
     repo_cache = _repo_cache_dir(repo, hub_cache = hub_cache)
     candidates: list[str] = []
     try:
         main_revision = (repo_cache / "refs" / "main").read_text(encoding = "utf-8").strip()
         if _HF_COMMIT_SHA.fullmatch(main_revision):
             candidates.append(main_revision)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         pass
     try:
         snapshots = sorted(
@@ -434,11 +535,16 @@ def _fallback_revisions(repo: str, *, hub_cache: Optional[Path] = None) -> list[
     return candidates
 
 
-def _safe_snapshot_for_revision(repo: str, revision: str) -> Optional[Path]:
-    """Resolve a canonical SHA below this repository's active snapshots dir."""
+def _safe_snapshot_for_revision(
+    repo: str,
+    revision: str,
+    *,
+    hub_cache: Optional[Path] = None,
+) -> Optional[Path]:
+    """Resolve a canonical SHA below this repository's snapshots dir in *hub_cache* (default: the active cache)."""
     if not _HF_COMMIT_SHA.fullmatch(revision):
         return None
-    snapshots = _repo_cache_dir(repo) / "snapshots"
+    snapshots = _repo_cache_dir(repo, hub_cache = hub_cache) / "snapshots"
     candidate = snapshots / revision
     try:
         snapshots_resolved = snapshots.resolve()
@@ -450,36 +556,50 @@ def _safe_snapshot_for_revision(repo: str, revision: str) -> Optional[Path]:
     return candidate_resolved
 
 
+def _is_servable_config(config: object) -> bool:
+    from core.inference.stt_mlx import is_mlx_stt_config
+    return _is_whisper_config(config) or is_mlx_stt_config(config)
+
+
 def _snapshot_usable(model_id: str, snapshot: Path) -> bool:
     if not _snapshot_is_complete(snapshot):
         return False
     if model_id not in STT_MODELS:
-        return _is_whisper_config(_read_json_object(snapshot / "config.json"))
+        return _is_servable_config(_read_json_object(snapshot / "config.json"))
     return True
 
 
 def _find_complete_cached_snapshot(model: Optional[str]) -> Optional[Path]:
-    """Find one complete local snapshot without contacting the Hub."""
+    """Find one complete local snapshot in any cache find_in_hub_caches covers, without contacting the Hub."""
     model_id = resolve_model_id(model)
     repo = resolve_model_repo(model_id)
+    from core.inference.model_cache_search import find_in_hub_caches
 
     recorded = _read_revision_record(repo)
+    return find_in_hub_caches(
+        repo, lambda hub_cache: _complete_snapshot_in(model_id, repo, recorded, hub_cache)
+    )
+
+
+def _complete_snapshot_in(
+    model_id: str, repo: str, recorded: Optional[str], hub_cache: Path
+) -> Optional[Path]:
     if recorded:
-        snapshot = _safe_snapshot_for_revision(repo, recorded)
+        snapshot = _safe_snapshot_for_revision(repo, recorded, hub_cache = hub_cache)
         if snapshot is not None and _snapshot_usable(model_id, snapshot):
             return snapshot
 
-    ref = _repo_cache_dir(repo) / "refs" / "main"
+    ref = _repo_cache_dir(repo, hub_cache = hub_cache) / "refs" / "main"
     try:
         revision = ref.read_text(encoding = "utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         revision = ""
-    snapshot = _safe_snapshot_for_revision(repo, revision)
+    snapshot = _safe_snapshot_for_revision(repo, revision, hub_cache = hub_cache)
     if snapshot is not None and _snapshot_usable(model_id, snapshot):
         _write_revision_record(repo, revision)
         return snapshot
 
-    snapshots = _repo_cache_dir(repo) / "snapshots"
+    snapshots = _repo_cache_dir(repo, hub_cache = hub_cache) / "snapshots"
     try:
         revisions = sorted(
             (
@@ -492,7 +612,7 @@ def _find_complete_cached_snapshot(model: Optional[str]) -> Optional[Path]:
     except OSError:
         return None
     for _mtime, revision in revisions:
-        snapshot = _safe_snapshot_for_revision(repo, revision)
+        snapshot = _safe_snapshot_for_revision(repo, revision, hub_cache = hub_cache)
         if snapshot is not None and _snapshot_usable(model_id, snapshot):
             _write_revision_record(repo, revision)
             return snapshot
@@ -538,9 +658,7 @@ def _select_snapshot_files(info, load_index) -> tuple[_SelectedHubFile, ...]:
         shards = set(weight_map.values())
         if not all(isinstance(shard, str) and shard in siblings for shard in shards):
             raise SttModelCompatibilityError(f"Checkpoint index '{index_name}' has missing shards.")
-        # The index JSON is attacker-controlled: a safetensors index can name pytorch_model-*.bin shards, which
-        # Transformers still loads through torch.load (pickle) since it dispatches per shard by file extension.
-        # Require every shard to be safetensors so no pickle file is selected.
+        # An index can name .bin shards that Transformers still pickle-loads; require safetensors.
         if not all(shard.endswith(".safetensors") for shard in shards):
             raise SttModelCompatibilityError(
                 f"Checkpoint index '{index_name}' references non-safetensors shards."
@@ -580,8 +698,7 @@ def validate_remote_model(model: Optional[str], hf_token: Optional[str] = None) 
         raise SttModelCompatibilityError(
             f"Could not resolve an immutable revision for STT model '{model_id}'."
         )
-    # The commit that was validated; the download pins to it so the repo cannot be swapped between validation and
-    # snapshot_download (TOCTOU).
+    # Download pins to the validated commit (TOCTOU).
     return {"model": model_id, "repo": repo, "revision": revision}
 
 
@@ -602,19 +719,10 @@ def _is_missing_local_model_error(exc: BaseException) -> bool:
 
 
 def _snapshot_is_complete(snapshot: Path) -> bool:
-    """True when a cached snapshot holds every file loading needs.
-
-    An aborted download can leave only metadata behind, and an offline lookup
-    cannot know the repo's full file list, so verify config, preprocessor,
-    tokenizer, and weights directly. is_file() follows cache symlinks, so a
-    link from an interrupted blob download does not count.
-    """
-    # Safetensors only: a cached pytorch_model.bin is a pickle load path and is never treated as a usable snapshot (a
-    # repo shipping only pickle weights re-resolves and fails closed in _select_snapshot_files).
+    """An aborted download leaves metadata only, so every file is checked; a cached pytorch_model.bin is a pickle and never counts as a usable snapshot."""
     index = snapshot / _STT_SAFETENSORS_INDEX
     if index.is_file():
-        # Sharded safetensors checkpoint: every shard must exist and be safetensors (a safe index naming .bin shards
-        # would still pickle-load them, matching the _select_snapshot_files guard).
+        # Every shard must be safetensors: an index naming .bin shards would still pickle-load them.
         weight_map = _read_json_object(index).get("weight_map")
         if not isinstance(weight_map, dict) or not weight_map:
             return False
@@ -643,18 +751,36 @@ def is_model_downloaded(model: Optional[str]) -> bool:
         return False
 
 
-class _SnapshotDownloadState:
-    """Tracks one background snapshot_download of a dictation repository.
+def _remember_completed_download(
+    completed_download_ids: list[str], download_id: Optional[str], *, cancelled: bool
+) -> bool:
+    """Keep enough successful attempt ids for delayed UI pollers to settle."""
+    if cancelled or download_id is None:
+        return False
+    completed_download_ids.append(download_id)
+    del completed_download_ids[:-8]
+    return True
 
-    Like stt_ggml_sidecar's tracker, but a Transformers checkpoint is a whole
-    repo, so progress is the byte count of its cache blobs.
-    """
+
+class _SttDownloadCancelled(Exception):
+    """Unwinds a run whose attempt is already marked cancelled."""
+
+
+class _SttDownloadState:
+    """Tracks one background download of a dictation model; each engine's ``_run`` picks the files."""
+
+    _label = "STT"
+    _progress_after_completion = False
+    # Refuse a file of unknown size; an engine that accepts one reports no total.
+    _needs_size = True
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._process: Optional[subprocess.Popen] = None
         self._model_id: Optional[str] = None
+        self._download_id: Optional[str] = None
+        self._completed_download_ids: list[str] = []
         self._repo: Optional[str] = None
         self._revision: Optional[str] = None
         self._hub_cache: Optional[Path] = None
@@ -667,15 +793,15 @@ class _SnapshotDownloadState:
     def status(self) -> dict:
         with self._lock:
             downloading = self._thread is not None and self._thread.is_alive()
-            show_progress = downloading or self._complete
+            show_progress = downloading or (self._complete and self._progress_after_completion)
             snapshot = {
                 "downloading": downloading,
                 "model": self._model_id if downloading else None,
+                "download_id": self._download_id,
+                "completed_download_ids": list(self._completed_download_ids),
                 "error": self._error,
                 "cancelled": self._cancelled,
-                # Which model the cancel applies to. "model" goes None once the worker thread stops, so a settled
-                # cancellation was indistinguishable from an unrelated one and a deferred load restarted the whole
-                # download.
+                # "model" goes None once the worker stops, so record which model a cancel applied to.
                 "cancelled_model": self._model_id if self._cancelled else None,
                 "bytes_total": self._total_bytes if show_progress else None,
             }
@@ -690,13 +816,24 @@ class _SnapshotDownloadState:
         snapshot["bytes_done"] = self._downloaded_bytes(*captured) if show_progress else None
         return snapshot
 
-    def cancel(self) -> bool:
-        """Stop an in-flight download. False when none was running.
+    def _is_target(self, model_id: str) -> bool:
+        return self._model_id == model_id
 
-        Partial blobs stay cached, so a restart resumes from them.
-        """
+    def cancel(
+        self,
+        model_id: Optional[str] = None,
+        download_id: Optional[str] = None,
+    ) -> bool:
+        """Partial blobs stay cached, so a restarted download resumes from them."""
         with self._lock:
             if self._thread is None or not self._thread.is_alive():
+                return False
+            if self._download_id in self._completed_download_ids:
+                return False
+            if download_id is not None:
+                if self._download_id != download_id:
+                    return False
+            elif model_id is not None and not self._is_target(model_id):
                 return False
             self._cancelled = True
             process = self._process
@@ -705,28 +842,19 @@ class _SnapshotDownloadState:
             terminate_download(process)
         return True
 
+    @staticmethod
     def _downloaded_bytes(
-        self,
-        repo: Optional[str] = None,
-        revision: Optional[str] = None,
-        hub_cache: Optional[Path] = None,
-        selected_files: Optional[tuple[_SelectedHubFile, ...]] = None,
-        total: Optional[int] = None,
+        repo: Optional[str],
+        revision: Optional[str],
+        hub_cache: Optional[Path],
+        selected_files: tuple[_SelectedHubFile, ...],
+        total: Optional[int],
     ) -> Optional[int]:
-        """Count selected files across partial, blob, and snapshot locations.
-
-        status() captures these under the lock and passes them in: reading them
-        here would let a run that starts mid-probe pair its bytes with the total
-        of the run that just ended.
-        """
+        """Values come from status() under the lock, so a run starting mid-probe cannot mix totals."""
         try:
-            repo = repo if repo is not None else self._repo
-            revision = revision if revision is not None else self._revision
-            hub_cache = hub_cache or self._hub_cache or _active_hf_hub_cache()
-            selected_files = selected_files if selected_files is not None else self._selected_files
-            total = total if total is not None else self._total_bytes
-            if not repo or hub_cache is None or not selected_files:
+            if not repo or not selected_files:
                 return None
+            hub_cache = hub_cache or _active_hf_hub_cache()
             done = sum(
                 _downloaded_file_bytes(
                     hub_cache = hub_cache,
@@ -742,47 +870,13 @@ class _SnapshotDownloadState:
         except Exception:
             return None
 
-    def _run_worker(
-        self, args: list[str], hf_token: Optional[str], hub_cache: Path
-    ) -> tuple[bool, bytes]:
-        from core.inference.stt_download_worker import (
-            reap_download,
-            spawn_download,
-            terminate_download,
-        )
-
-        process = spawn_download(args, hf_token = normalize_token(hf_token), hub_cache = hub_cache)
-        with self._lock:
-            if self._cancelled:
-                terminate_download(process)
-            self._process = process
-        stderr = reap_download(process)
-        with self._lock:
-            if self._process is process:
-                self._process = None
-            cancelled = self._cancelled
-        if process.returncode == 0 and not cancelled:
-            return True, stderr
-        if cancelled or process.returncode < 0:
-            with self._lock:
-                self._cancelled = True
-            return False, stderr
-        detail = stderr.decode("utf-8", "replace").strip()
-        raise SttModelCompatibilityError(f"Download worker failed for '{self._repo}': {detail}")
-
-    def start(
-        self,
-        model_id: str,
-        hf_token: Optional[str] = None,
-        revision: Optional[str] = None,
-    ) -> None:
-        model_id = resolve_model_id(model_id)
+    def _start(self, model_id: str, *run_args) -> str:
         hub_cache = _capture_stt_hub_cache()
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 if self._model_id == model_id:
                     if not self._cancelled:
-                        return
+                        return str(self._download_id)
                     raise SttModelIdError(
                         f"'{model_id}' is still cancelling; try again in a moment."
                     )
@@ -791,7 +885,8 @@ class _SnapshotDownloadState:
                     "downloading; wait for it to finish."
                 )
             self._model_id = model_id
-            self._repo = resolve_model_repo(model_id)
+            self._download_id = uuid.uuid4().hex
+            self._repo = None
             self._revision = None
             self._hub_cache = hub_cache
             self._error = None
@@ -800,13 +895,156 @@ class _SnapshotDownloadState:
             self._complete = False
             self._cancelled = False
             self._process = None
-            thread = threading.Thread(
-                target = self._run,
-                args = (self._repo, hf_token, revision),
-                daemon = True,
-            )
+            thread = threading.Thread(target = self._run, args = run_args, daemon = True)
             self._thread = thread
             thread.start()
+            return str(self._download_id)
+
+    def _run(self, *args) -> None:
+        raise NotImplementedError
+
+    def _cache_root(self, hub_cache: Optional[Path]) -> Path:
+        return hub_cache or self._hub_cache or _active_hf_hub_cache()
+
+    def _raise_if_cancelled(self) -> None:
+        with self._lock:
+            if self._cancelled:
+                raise _SttDownloadCancelled
+
+    def _resolve_files(
+        self,
+        repo: str,
+        filenames: Iterable[str],
+        hf_token: Optional[str],
+        revision: Optional[str] = None,
+    ) -> tuple[str, tuple[_SelectedHubFile, ...]]:
+        """Look up every file at one immutable commit: *revision*, else the newest one."""
+        from huggingface_hub import get_hf_file_metadata, hf_hub_url
+
+        selected: list[_SelectedHubFile] = []
+        for filename in filenames:
+            # Each lookup can block for its whole timeout, so a cancel must not start another.
+            self._raise_if_cancelled()
+            meta = get_hf_file_metadata(
+                hf_hub_url(repo, filename, revision = revision), token = normalize_token(hf_token)
+            )
+            if revision is None:
+                revision = meta.commit_hash
+                if not isinstance(revision, str) or not _HF_COMMIT_SHA.fullmatch(revision):
+                    raise RuntimeError(f"could not resolve an immutable revision of {repo}")
+            if meta.commit_hash != revision:
+                raise RuntimeError(f"could not pin the files of {repo} to one revision")
+            if not isinstance(meta.etag, str) or not meta.etag:
+                raise RuntimeError(f"could not resolve the blob identity of {filename}")
+            size = max(0, int(meta.size or 0))
+            if self._needs_size and not size:
+                raise RuntimeError(f"could not resolve the size of {filename}")
+            selected.append(_SelectedHubFile(filename, size, meta.etag))
+        return revision, tuple(selected)
+
+    @contextlib.contextmanager
+    def _reserved(self, repo: str, hub_cache: Path, claim, prepare):
+        """Hold *repo* against the Model Hub, with its cache ready for HTTP."""
+        registry = owner = None
+        try:
+            # A cancel during metadata has no child to stop; mark it so the run does not rewrite the cache.
+            self._raise_if_cancelled()
+            registry, owner = claim(repo)
+            self._raise_if_cancelled()
+            prepare(repo, hub_cache)
+            yield
+        finally:
+            if registry is not None and owner is not None:
+                registry.release_repository_owner(repo, owner)
+
+    def _download_files(
+        self,
+        repo: str,
+        revision: str,
+        selected_files: tuple[_SelectedHubFile, ...],
+        hf_token: Optional[str],
+        hub_cache: Path,
+    ) -> None:
+        with self._lock:
+            self._repo = repo
+            self._revision = revision
+            self._selected_files = selected_files
+            sizes = [selected.size for selected in selected_files]
+            self._total_bytes = sum(sizes) if all(sizes) else None
+        self._run_worker(
+            repo, revision, [selected.path for selected in selected_files], hf_token, hub_cache
+        )
+
+    def _run_worker(
+        self,
+        repo: str,
+        revision: str,
+        filenames: Iterable[str],
+        hf_token: Optional[str],
+        hub_cache: Path,
+    ) -> None:
+        # out of process so cancel() can terminate it; a thread blocked in hf_hub_download could not be interrupted
+        from core.inference.stt_download_worker import (
+            reap_download,
+            spawn_download,
+            terminate_download,
+        )
+
+        args = ["--repo-id", repo, "--revision", revision]
+        for filename in filenames:
+            args += ["--filename", filename]
+        process = spawn_download(args, hf_token = normalize_token(hf_token), hub_cache = hub_cache)
+        with self._lock:
+            if self._cancelled:
+                terminate_download(process)
+            self._process = process
+        # Use reap_download(), not communicate(): only it drops the adopted PID, so terminate_all cannot signal a reused PID.
+        stderr = reap_download(process)
+        with self._lock:
+            if self._process is process:
+                self._process = None
+            if self._cancelled or process.returncode < 0:
+                self._cancelled = True
+                raise _SttDownloadCancelled
+        if process.returncode != 0:
+            detail = (stderr or b"").decode("utf-8", "replace").strip()
+            raise RuntimeError(f"download worker failed: {detail}")
+
+    def _mark_completed(self) -> None:
+        with self._lock:
+            self._complete = _remember_completed_download(
+                self._completed_download_ids,
+                self._download_id,
+                cancelled = self._cancelled,
+            )
+
+    def _describe_error(self, name: str, exc: Exception) -> Optional[str]:
+        """Only messages written for the UI; any other exception may carry internals."""
+        if isinstance(exc, (SttDownloadCacheError, SttModelIdError, SttModelCompatibilityError)):
+            return str(exc)
+        return modelscope_missing(exc)
+
+    def _fail(self, name: str, exc: Exception) -> None:
+        with self._lock:
+            if not self._cancelled:
+                logger.warning("%s download failed for %s: %s", self._label, name, exc)
+                self._error = self._describe_error(name, exc) or f"Download failed for '{name}'."
+
+
+class _SnapshotDownloadState(_SttDownloadState):
+    """Downloads a Transformers checkpoint: the files its repo listing and shard index select."""
+
+    _label = "STT snapshot"
+    _progress_after_completion = True
+
+    def start(
+        self,
+        model_id: str,
+        hf_token: Optional[str] = None,
+        revision: Optional[str] = None,
+    ) -> str:
+        model_id = resolve_model_id(model_id)
+        return self._start(model_id, resolve_model_repo(model_id), hf_token, revision)
 
     def _run(
         self,
@@ -815,9 +1053,7 @@ class _SnapshotDownloadState:
         revision: Optional[str] = None,
         hub_cache: Optional[Path] = None,
     ) -> None:
-        hub_cache = hub_cache or self._hub_cache or _active_hf_hub_cache()
-        registry = None
-        owner = None
+        hub_cache = self._cache_root(hub_cache)
         try:
             from huggingface_hub import HfApi, hf_hub_download
 
@@ -834,27 +1070,8 @@ class _SnapshotDownloadState:
                     f"Could not resolve an immutable revision for STT model '{repo}'."
                 )
 
-            # A cancel during metadata has no child to stop. Without these the run still reserves the repo and rewrites
-            # the cache after the stop.
-            with self._lock:
-                if self._cancelled:
-                    return
-            registry, owner = _claim_stt_repository(repo)
-            with self._lock:
-                if self._cancelled:
-                    return
-            _prepare_stt_cache_for_http(repo, hub_cache)
-            with self._lock:
-                self._revision = revision
-
             def load_index(filename: str) -> dict:
-                completed, _stderr = self._run_worker(
-                    ["--repo-id", repo, "--revision", revision, "--filename", filename],
-                    hf_token,
-                    hub_cache,
-                )
-                if not completed:
-                    return {}
+                self._run_worker(repo, revision, [filename], hf_token, hub_cache)
                 path = hf_hub_download(
                     repo_id = repo,
                     filename = filename,
@@ -864,33 +1081,20 @@ class _SnapshotDownloadState:
                 )
                 return _read_json_object(Path(path))
 
-            selected_files = _select_snapshot_files(info, load_index)
-            total = sum(selected.size for selected in selected_files)
-            with self._lock:
-                self._selected_files = selected_files
-                self._total_bytes = total or None
-            args = ["--repo-id", repo, "--revision", revision]
-            for selected in selected_files:
-                args += ["--filename", selected.path]
-            completed, _stderr = self._run_worker(args, hf_token, hub_cache)
-            if not completed:
-                return
-            snapshot = _repo_cache_dir(repo, hub_cache = hub_cache) / "snapshots" / revision
-            if not _snapshot_is_complete(snapshot):
-                raise SttModelCompatibilityError(
-                    f"Downloaded STT snapshot for '{repo}' is incomplete."
-                )
-            _write_revision_record(repo, revision)
-            with self._lock:
-                self._complete = True
+            with self._reserved(
+                repo, hub_cache, _claim_stt_repository, _prepare_stt_cache_for_http
+            ):
+                selected_files = _select_snapshot_files(info, load_index)
+                self._download_files(repo, revision, selected_files, hf_token, hub_cache)
+                snapshot = _repo_cache_dir(repo, hub_cache = hub_cache) / "snapshots" / revision
+                if not _snapshot_is_complete(snapshot):
+                    raise SttModelCompatibilityError(
+                        f"Downloaded STT snapshot for '{repo}' is incomplete."
+                    )
+                _write_revision_record(repo, revision)
+                self._mark_completed()
         except Exception as exc:
-            with self._lock:
-                if not self._cancelled:
-                    logger.warning("STT snapshot download failed for %s: %s", repo, exc)
-                    self._error = modelscope_missing(exc) or f"Download failed for '{repo}'."
-        finally:
-            if registry is not None and owner is not None:
-                registry.release_repository_owner(repo, owner)
+            self._fail(repo, exc)
 
 
 _download_state = _SnapshotDownloadState()
@@ -900,16 +1104,20 @@ def start_model_download(
     model: Optional[str],
     hf_token: Optional[str] = None,
     revision: Optional[str] = None,
-) -> None:
-    _download_state.start(resolve_model_id(model), hf_token, revision = revision)
+) -> str:
+    return _download_state.start(resolve_model_id(model), hf_token, revision = revision)
 
 
 def download_status() -> dict:
     return _download_state.status()
 
 
-def cancel_model_download() -> bool:
-    return _download_state.cancel()
+def cancel_model_download(model: Optional[str] = None, download_id: Optional[str] = None) -> bool:
+    try:
+        model_id = resolve_model_id(model) if model is not None else None
+    except SttModelIdError:
+        return False
+    return _download_state.cancel(model_id, download_id)
 
 
 def _training_active() -> bool:
@@ -920,13 +1128,62 @@ def _training_active() -> bool:
         return False
 
 
-def _clear_device_cache(device: Optional[str], collect: bool = True) -> None:
-    """Drop the unreferenced model, then hand its blocks back to the allocator.
+def _lend_diffusion_training_vram(device: Optional[str], reason: str):
+    """A CUDA load while diffusion training runs: the trainer first gives back the GPU memory it keeps
+    only for speed (its nf4 dequant cache), and re-sizes it after the load. A no-op otherwise."""
+    if device != "cuda":
+        return contextlib.nullcontext()
+    try:
+        from core.training.diffusion_training_service import get_diffusion_training_service
 
-    ``collect = False`` for a caller that has just collected and dropped nothing since: a full
-    collection is not free (a long-lived backend reaches millions of tracked objects, where one
-    pass costs about a second), and the cancel path below runs this twice in a row while it
-    holds the model lock that ``wait_for_load_to_settle`` waits on."""
+        service = get_diffusion_training_service()
+        if not service.is_active():
+            return contextlib.nullcontext()
+        return service.lend_vram(reason)
+    except Exception:  # noqa: BLE001 -- coordination is best-effort; the load behaves as before
+        return contextlib.nullcontext()
+
+
+_WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth")
+# The dictation worker's CUDA context and its first activations, beside its weights.
+_DICTATION_OVERHEAD_MIB = 512
+
+
+def _dictation_need_mib(snapshot_path: Optional[str]) -> Optional[int]:
+    """MiB a dictation load takes on the card: its weight files (an upper bound when stored wider than fp16) plus the
+    worker's context. None when the snapshot has no readable weight files."""
+    if not snapshot_path:
+        return None
+    try:
+        total = sum(
+            entry.stat().st_size
+            for entry in Path(snapshot_path).rglob("*")
+            if entry.name.endswith(_WEIGHT_SUFFIXES) and entry.is_file()
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    return (total >> 20) + _DICTATION_OVERHEAD_MIB if total > 0 else None
+
+
+def _lend_image_text_encoder_vram(
+    device: Optional[str],
+    reason: str,
+    snapshot_path: Optional[str] = None,
+) -> int:
+    """A CUDA load beside an idle image model: its resident text encoders stream from the host first
+    (``diffusion_te_residency``) when the dictation model does not already fit beside them; they come back before a
+    later image encode once the render fits again."""
+    if device != "cuda":
+        return 0
+    try:
+        from core.inference.diffusion_te_residency import lend_from_loaded_engine
+        return lend_from_loaded_engine(reason, need_mib = _dictation_need_mib(snapshot_path))
+    except Exception:  # noqa: BLE001 -- coordination is best-effort; the load behaves as before
+        return 0
+
+
+def _clear_device_cache(device: Optional[str], collect: bool = True) -> None:
+    """collect=False only for a caller that just collected and dropped nothing since; a full gc pass costs about a second on a long-lived backend."""
     if collect:
         gc.collect()
     try:
@@ -954,25 +1211,14 @@ def _reported_device(device: Optional[str]) -> Optional[str]:
 
 
 def _pick_device(preference: Optional[str] = None):
-    """Return (device, torch_dtype) for the Whisper model.
-
-    CUDA uses float16. MPS and CPU use float32: Whisper's decoder is unstable in
-    float16 on MPS and degenerates into repeated tokens.
-
-    ``preference`` is the user's choice from ``core.inference.audio_device``.
-    ``cpu`` short-circuits detection entirely -- that is the whole point of the
-    option, so it must hold even on a machine with a working accelerator. ``gpu``
-    and ``auto`` both detect: preferring the GPU is what detection already does,
-    and the caller's CPU retry still covers a card that cannot take the model.
-    """
+    """CUDA fp16; MPS and CPU fp32 (Whisper fp16 decoder degenerates on MPS). A cpu preference skips detection even on a machine with a working GPU."""
     from core.inference.audio_device import audio_device_forces_cpu
     try:
         import torch
 
         if audio_device_forces_cpu(preference):
             return "cpu", torch.float32
-        # new loads use CPU during training; a resident GPU model may stay put when the admission check confirms
-        # headroom
+        # New loads use CPU during training; a resident GPU model may stay if admission confirms headroom.
         training_active = _training_active()
         if not training_active and torch.cuda.is_available():
             return "cuda", torch.float16
@@ -990,23 +1236,12 @@ def _pick_device(preference: Optional[str] = None):
 
 
 def _dtype_name(dtype) -> str:
-    """Name a dtype for the worker command: torch.float16 becomes float16.
-
-    Takes the plain strings tests use as readily as a real torch dtype, so the
-    command carries no torch object across the process boundary.
-    """
+    """Returns a plain string so the worker command carries no torch object across the process boundary."""
     return str(dtype).rsplit(".", 1)[-1]
 
 
 def _engine_is_alive(engine) -> bool:
-    """False only for a worker whose process is confirmed dead.
-
-    Anything without a liveness check counts as live, so a caller holding a
-    plain object (tests, or a future in-process engine) is unaffected. So does
-    a probe that cannot answer: absence of liveness evidence is not evidence
-    that the accelerator context was released, and reporting nothing resident
-    is what lets training be admitted against memory that is not free.
-    """
+    """Only a confirmed-dead worker reads as not alive; a probe that cannot answer counts as alive."""
     is_alive = getattr(engine, "is_alive", None)
     if is_alive is None:
         return True
@@ -1018,28 +1253,12 @@ def _engine_is_alive(engine) -> bool:
 
 
 def _engine_survived_kill(engine) -> bool:
-    """Whether a handle says its own child outlived terminate and kill.
-
-    close() reports that to its caller, but a cancelled or timed-out command
-    closes the worker from inside the handle and raises over the answer, so the
-    only record that reaches here is the one the handle keeps on itself.
-    """
+    """A cancelled command raises over close()'s answer, so the handle's own flag is the only record."""
     return bool(getattr(engine, "survived_kill", False))
 
 
 def _close_engine(engine) -> bool:
-    """End the worker behind an engine handle, if it has one.
-
-    Ending the worker is what returns its accelerator context; dropping the handle and emptying the
-    cache cannot. A plain object (tests, or a future in-process engine) has no close and needs none.
-
-    False when the engine says so itself, which WhisperWorker does for a child that outlived
-    terminate and kill and is therefore still holding the memory this call was made to release, and
-    False when close() raises out of a process operation: nothing was confirmed dead, so the handle
-    has to be kept rather than the memory advertised as free. A close that raised over a child
-    already gone still counts as released, so bookkeeping that failed after the death cannot wedge
-    every later load.
-    """
+    """False if the child survived or close() raised with it alive, so its memory is not advertised as free; a child already gone counts as released."""
     close = getattr(engine, "close", None)
     if close is None:
         return True
@@ -1050,17 +1269,24 @@ def _close_engine(engine) -> bool:
         return not _engine_is_alive(engine)
 
 
+# protocol_whitelist alone is not enough before PyAV 15 (FFmpeg's DASH reader ignores it): refuse_playlist runs first.
+NO_PROTOCOLS = {"protocol_whitelist": "none"}
+
+
+def _av_open(av, source, **extra):
+    """Open ``source`` for reading with undecodable metadata ignored. PyAV 19 removed ``metadata_errors`` from ``av.open``, so passing it there raises TypeError before anything is read; retry without it."""
+    try:
+        return av.open(source, mode = "r", metadata_errors = "ignore", **extra)
+    except TypeError as exc:
+        if "metadata_errors" not in str(exc):
+            raise
+        # format = None is PyAV's own default (probe the container); spelling it keeps this call
+        # distinguishable from Path.open for the text-encoding lint.
+        return av.open(source, mode = "r", format = None, **extra)
+
+
 def _decode_audio_bounded(audio: bytes, cancel_event = None):
-    """Decode to 16 kHz mono PCM without buffering unbounded audio.
-
-    A small, highly-compressed upload can expand far past the encoded request
-    limit once decoded, so decode frame-by-frame and enforce the sample cap as
-    frames arrive, then hand the array straight to Whisper.
-
-    ``cancel_event`` is polled inside the frame loop: checking only after the decode
-    returned let an abandoned upload run to EOF or the sample cap, and several of them
-    could do that at once.
-    """
+    """Enforces the sample cap frame by frame and polls cancel_event inside the loop, since a small compressed upload can expand far past the cap."""
     try:
         import av
         import numpy as np
@@ -1070,17 +1296,13 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
             "Speech-to-text needs the PyAV package to decode audio. "
             "Run `unsloth studio update` to install it."
         ) from exc
+    from core.inference.audio_inputs import default_audio_stream
+    from utils.media_playlist import refuse_playlist
 
     max_samples = _MAX_AUDIO_SECONDS * _TARGET_SAMPLE_RATE
     sample_count = 0
     raw_buffer = io.BytesIO()
-    resampler = av.audio.resampler.AudioResampler(
-        format = "s16",
-        layout = "mono",
-        rate = _TARGET_SAMPLE_RATE,
-    )
-    # group frames before resampling so short clips need one resampler call rather than one per codec frame
-    fifo = av.audio.fifo.AudioFifo()
+    resampler = fifo = source = None
 
     def write_frame(frame) -> None:
         nonlocal sample_count
@@ -1092,30 +1314,52 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
             raise SttAudioTooLongError(f"Audio must be {max_minutes} {unit} or shorter.")
         raw_buffer.write(array)
 
+    def drain() -> None:
+        if fifo.samples > 0:
+            for resampled in resampler.resample(fifo.read()):
+                write_frame(resampled)
+        for resampled in resampler.resample(None):
+            write_frame(resampled)
+
     try:
-        with av.open(io.BytesIO(audio), mode = "r", metadata_errors = "ignore") as container:
+        refuse_playlist(audio)
+        with _av_open(av, io.BytesIO(audio), container_options = NO_PROTOCOLS) as container:
             if not container.streams.audio:
                 raise SttAudioDecodeError("Could not decode the audio.")
-            frames = iter(container.decode(audio = 0))
-            while True:
-                try:
-                    frame = next(frames)
-                except StopIteration:
-                    break
-                except InvalidDataError:
-                    continue
-                if cancel_event is not None and cancel_event.is_set():
-                    raise SttTranscriptionCancelledError("Transcription cancelled.")
-                frame.pts = None
-                fifo.write(frame)
-                if fifo.samples >= 500000:
-                    for resampled in resampler.resample(fifo.read()):
-                        write_frame(resampled)
-            if fifo.samples > 0:
-                for resampled in resampler.resample(fifo.read()):
-                    write_frame(resampled)
-            for resampled in resampler.resample(None):
-                write_frame(resampled)
+            try:
+                for packet in container.demux(default_audio_stream(container)):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise SttTranscriptionCancelledError("Transcription cancelled.")
+                    try:
+                        frames = packet.decode()
+                    except InvalidDataError:
+                        continue
+                    for frame in frames:
+                        frame.pts = None
+                        if (frame.format.name, frame.layout.name, frame.sample_rate) != source:
+                            if fifo is not None:
+                                drain()
+                            source = (frame.format.name, frame.layout.name, frame.sample_rate)
+                            resampler = AudioResampler(
+                                av,
+                                format = "s16",
+                                layout = "mono",
+                                rate = _TARGET_SAMPLE_RATE,
+                            )
+                            # group frames before resampling so short clips need one resampler call rather than one per codec frame
+                            fifo = av.audio.fifo.AudioFifo()
+                        fifo.write(frame)
+                        if fifo.samples >= 500000:
+                            for resampled in resampler.resample(fifo.read()):
+                                write_frame(resampled)
+            except (SttAudioTooLongError, SttTranscriptionCancelledError):
+                raise
+            except (FFmpegError, ValueError, RuntimeError) as exc:
+                if not (sample_count or (fifo is not None and fifo.samples)):
+                    raise
+                logger.info("STT decode stopped early: %s", exc)
+            if fifo is not None:
+                drain()
     except (SttAudioDecodeError, SttAudioTooLongError, SttTranscriptionCancelledError):
         raise
     except (FFmpegError, ValueError, RuntimeError) as exc:
@@ -1146,17 +1390,14 @@ class WhisperSttSidecar:
         self._keep_alive_seconds = max(0.0, keep_alive_seconds)
         self._idle_timer: Optional[threading.Timer] = None
         self._idle_generation = 0
-        # Held only to keep its memory accounted: a worker that outlived its own kill answers nothing, so a later
-        # dictation cannot be handed it.
+        # Kept only for memory accounting; a worker that outlived its kill is never reused.
         self._survivor = False
-        # A child that outlived the kill start() gave it, handed from _build_model to the load that called it. Written
-        # and read under _lock.
+        # Written and read under _lock.
         self._start_survivor = None
 
     @property
     def loaded_model(self) -> Optional[str]:
-        # a worker that died holds nothing, so reporting its model would make training admission reserve memory for a
-        # model that is not there
+        # A dead worker holds nothing; reporting its model would make training reserve memory.
         engine = self._engine
         if engine is not None and not _engine_is_alive(engine):
             return None
@@ -1164,8 +1405,7 @@ class WhisperSttSidecar:
 
     @property
     def device(self) -> Optional[str]:
-        # Reported, so name the backend a user recognises. Torch's ROCm build keeps the "cuda" device name for HIP,
-        # which made an AMD box report "Transformers - cuda".
+        # ROCm torch reports "cuda" for HIP; report a name the user recognises.
         return _reported_device(self._device)
 
     def is_loading(self) -> bool:
@@ -1191,12 +1431,7 @@ class WhisperSttSidecar:
             return True
 
     def wait_for_load_to_settle(self) -> None:
-        """Block until any in-flight load() has exited and freed its memory.
-
-        load() holds self._lock throughout, including the from_pretrained()/
-        .to(device) allocation and cancel cleanup, so acquiring the lock here
-        waits for that memory to be freed.
-        """
+        """Taking _lock waits out load(), which holds it through allocation and cancel cleanup."""
         with self._lock:
             pass
 
@@ -1253,19 +1488,8 @@ class WhisperSttSidecar:
             self._release_engine_locked()
 
     def _release_engine_locked(self) -> bool:
-        """Release the resident engine. False if its child outlived the kill.
-
-        Such a child still holds its accelerator memory, so forgetting it here would report the
-        model unloaded and let training be admitted against memory that is not free. Keep it
-        resident instead and rearm the idle timer, so the release is tried again rather than
-        stranded.
-
-        The fields are cleared only once the worker is confirmed dead: close() can take the full
-        shutdown wait and loaded_model reads the fields without this lock, so clearing them first
-        would report nothing resident for that whole window. A worker kept this way is flagged a
-        survivor, held for its memory and not for its answers, so a later dictation loads one of its
-        own rather than waiting out the command timeout on it.
-        """
+        """Clears the fields only once the worker is confirmed dead; a survivor stays resident and
+        is retried."""
         self._cancel_idle_unload_locked()
         engine = self._engine
         device = self._device
@@ -1290,15 +1514,7 @@ class WhisperSttSidecar:
         model_id: str,
         device: Optional[str] = None,
     ) -> None:
-        """Hold an engine whose child outlived its close, so it stays accounted.
-
-        Its device is the one the child reports, which after a CPU retry is not the one this load
-        started on; a child that never finished its load reports none, so the device the attempt was
-        made on stands in. The idle timer is rearmed so the release is tried again. Held for its
-        memory, not its answers: it is flagged so a later dictation loads a worker of its own
-        instead of being handed one that is wedged, which would cost the caller the whole command
-        timeout.
-        """
+        """Held for its memory only: the next dictation loads a fresh worker rather than this wedged one."""
         self._engine = engine
         self._model_id = model_id
         self._survivor = True
@@ -1311,14 +1527,8 @@ class WhisperSttSidecar:
         self._schedule_idle_unload_locked()
 
     def _is_survivor_locked(self) -> bool:
-        """Whether the resident engine is held for its memory, not its answers.
-
-        Folds in the flag the handle raised on itself: a command that was cancelled or timed out
-        closes the worker from inside the handle, so close()'s False never reaches the sidecar and
-        this is the only way it learns the child outlived both signals. Handing such a worker to the
-        next dictation would spend the whole command timeout on it under the model lock; refusing
-        lets the idle timer retry the kill instead.
-        """
+        """Also reads the handle's own flag, since a cancelled command's close() result never
+        reaches this."""
         if self._survivor:
             return True
         if self._engine is not None and _engine_survived_kill(self._engine):
@@ -1348,18 +1558,25 @@ class WhisperSttSidecar:
         holding memory that nothing else knows about: dropping it here is what would let this failed
         load read as nothing resident.
         """
+        from core.inference.stt_mlx import is_mlx_stt_config
         from core.inference.stt_transformers_worker import (
             InProcessWhisperEngine,
             SttWorkerSpawnError,
             WhisperWorker,
         )
 
+        mlx = is_mlx_stt_config(_read_json_object(Path(snapshot_path) / "config.json"))
         worker = WhisperWorker()
         try:
             # start() kills its own child on any failure, including cancellation.
-            worker.start(str(snapshot_path), device, _dtype_name(dtype), cancel_event)
+            if mlx:
+                worker.start(
+                    str(snapshot_path), device, _dtype_name(dtype), cancel_event, runtime = "mlx"
+                )
+            else:
+                worker.start(str(snapshot_path), device, _dtype_name(dtype), cancel_event)
         except SttWorkerSpawnError as exc:
-            if device != "cpu":
+            if device != "cpu" or mlx:
                 raise
             logger.warning(
                 "No dictation worker process could be started (%s); "
@@ -1380,19 +1597,7 @@ class WhisperSttSidecar:
         model_id: str,
         use_resident: bool = True,
     ) -> _CachedSttSnapshot:
-        """Validate the local snapshot before decode or model replacement. Returns the checkpoint's
-        multilingual flag when local metadata provides it; curated defaults are known multilingual.
-
-        ``use_resident = False`` skips the resident-model shortcut and resolves the path on disk.
-        The shortcut answers from the loaded model and returns no path, which is right when that
-        model is about to be reused and wrong when the caller is replacing it with one on another
-        device: the same model id is resident, but the load still needs somewhere to read the
-        weights from.
-
-        A survivor is held for its memory alone, so it does not answer for the model the way a
-        resident one does: the snapshot is looked up on disk, or the load it precedes would be
-        turned away as a checkpoint that is not downloaded.
-        """
+        """use_resident=False resolves on disk (the shortcut returns no path); a survivor does not answer for the model, so its snapshot is read from disk."""
         model_id = resolve_model_id(model_id)
         with self._lock:
             reusable = use_resident and self._engine is not None and self._model_id == model_id
@@ -1405,21 +1610,27 @@ class WhisperSttSidecar:
                 return _CachedSttSnapshot(
                     path = None,
                     is_multilingual = is_multilingual if isinstance(is_multilingual, bool) else None,
+                    is_mlx = getattr(generation_config, "is_mlx", False) is True,
                 )
         snapshot_path = _find_complete_cached_snapshot(model_id)
         if snapshot_path is None:
-            raise SttModelNotDownloadedError(
-                f"STT model '{model_id}' is not downloaded. "
-                "Download it in Settings, then Voice, before loading it."
-            )
+            raise SttModelNotDownloadedError(f"STT model '{model_id}' is not downloaded yet.")
 
         if model_id in STT_MODELS:
             return _CachedSttSnapshot(path = snapshot_path, is_multilingual = True)
 
-        if not _is_whisper_config(_read_json_object(snapshot_path / "config.json")):
+        config = _read_json_object(snapshot_path / "config.json")
+        if not _is_servable_config(config):
             raise SttModelCompatibilityError(
                 f"STT model '{model_id}' is not a compatible Transformers Whisper model."
             )
+        if not _is_whisper_config(config):
+            from core.inference.stt_mlx import ships_custom_code
+            if ships_custom_code(snapshot_path):
+                raise SttModelCompatibilityError(
+                    f"STT model '{model_id}' ships its own code, which dictation does not run."
+                )
+            return _CachedSttSnapshot(path = snapshot_path, is_multilingual = None, is_mlx = True)
         generation_config = _read_json_object(snapshot_path / "generation_config.json")
         is_multilingual = generation_config.get("is_multilingual")
         if isinstance(is_multilingual, bool):
@@ -1434,30 +1645,25 @@ class WhisperSttSidecar:
         request_cancel_event: Optional[threading.Event] = None,
         device: Optional[str] = None,
     ):
-        """Load (or switch to) a model, reusing it if already resident.
-
-        ``device`` is the user's device preference (``auto``/``cpu``/``gpu``, see
-        ``core.inference.audio_device``). An explicit one that differs from the
-        resident model's reloads it, or the setting would be silently ignored.
-        ``None`` means no opinion: it takes the server default for a fresh load
-        and reuses whatever is resident, so a caller that never sends one cannot
-        move a model another surface placed.
-
-        Returns a ``(model, processor)`` pair.
-        """
-        from core.inference.audio_device import audio_device_default, normalize_audio_device
+        """An explicit device differing from the resident one reloads the model; None keeps what is
+        resident."""
+        from core.inference.audio_device import (
+            audio_device_forces_cpu,
+            normalize_audio_device,
+            stt_device_default,
+        )
 
         if request_cancel_event is not None and request_cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         model_id = resolve_model_id(model)
-        # None is "no opinion", not "auto": a caller sending none must not drag a model
-        # off the device another surface asked for.
+        # None means no opinion, not auto: do not move a model another surface placed.
         requested = None if device is None else normalize_audio_device(device)
-        preference = audio_device_default() if requested is None else requested
+        preference = stt_device_default() if requested is None else requested
         with self._lock:
             if request_cancel_event is not None and request_cancel_event.is_set():
                 raise SttTranscriptionCancelledError("Transcription cancelled.")
-            ensure_stt_available()
+            if model_id in STT_MODELS:
+                ensure_stt_available()
             self._release_dead_engine_locked()
             placement_matches = (
                 requested is None
@@ -1468,8 +1674,6 @@ class WhisperSttSidecar:
             if reusable and not self._is_survivor_locked():
                 self._schedule_idle_unload_locked()
                 return self._engine
-            import torch
-
             cancel_event = self._begin_load(request_cancel_event)
             candidate = None
             device: Optional[str] = None
@@ -1478,18 +1682,32 @@ class WhisperSttSidecar:
             try:
                 self._raise_if_load_cancelled(cancel_event)
                 # The resident shortcut returns no path, and this load replaces it.
-                cached = self._ensure_model_downloaded(model_id, use_resident = placement_matches)
+                try:
+                    cached = self._ensure_model_downloaded(model_id, use_resident = placement_matches)
+                except SttModelNotDownloadedError:
+                    if model_id not in STT_MODELS:
+                        ensure_stt_available()
+                    raise
                 snapshot_path = cached.path
                 if snapshot_path is None:
                     raise SttModelNotDownloadedError(
-                        f"STT model '{model_id}' is not downloaded. "
-                        "Download it in Settings, then Voice, before loading it."
+                        f"STT model '{model_id}' is not downloaded yet."
                     )
                 self._raise_if_load_cancelled(cancel_event)
-                device, dtype = _pick_device(preference)
+                if cached.is_mlx:
+                    ensure_stt_available(mlx = True)
+                    device = (
+                        "cpu"
+                        if audio_device_forces_cpu(preference) or _training_active()
+                        else "mps"
+                    )
+                    dtype = "float32"
+                else:
+                    if model_id not in STT_MODELS:
+                        ensure_stt_available()
+                    device, dtype = _pick_device(preference)
                 if not self._release_engine_locked():
-                    # starting a second child over one that never exited doubles the memory this release was meant to
-                    # give back
+                    # Never start a second child over one that did not exit: it doubles the memory this release frees.
                     raise SttModelBusyError(
                         "The previous dictation worker did not exit and still holds its "
                         "memory. Try again shortly."
@@ -1499,13 +1717,18 @@ class WhisperSttSidecar:
 
                 def not_downloaded(cause: BaseException) -> SttModelNotDownloadedError:
                     return SttModelNotDownloadedError(
-                        f"STT model '{model_id}' is not downloaded. "
-                        "Download it in Settings, then Voice, before loading it."
+                        f"STT model '{model_id}' is not downloaded yet."
                     )
 
                 retry_on_cpu = False
                 try:
-                    candidate = self._build_model(str(snapshot_path), device, dtype, cancel_event)
+                    _lend_image_text_encoder_vram(
+                        device, "dictation model load", str(snapshot_path)
+                    )
+                    with _lend_diffusion_training_vram(device, "dictation model load"):
+                        candidate = self._build_model(
+                            str(snapshot_path), device, dtype, cancel_event
+                        )
                     self._raise_if_load_cancelled(cancel_event)
                 except SttLoadCancelledError:
                     raise
@@ -1518,10 +1741,7 @@ class WhisperSttSidecar:
                     if device == "cpu":
                         raise
                     if self._start_survivor is not None:
-                        # The attempt left a child that outlived its own kill and still holds the device. A second child
-                        # would sit beside it, and installing that one would forget this one, which is what lets
-                        # training be admitted against memory that is not free. Refuse as a release that could not kill
-                        # its worker does; the timer retries.
+                        # A child that outlived its kill still holds memory; refuse rather than spawn beside it.
                         raise SttModelBusyError(
                             "The previous dictation worker did not exit and still holds its "
                             "memory. Try again shortly."
@@ -1529,14 +1749,13 @@ class WhisperSttSidecar:
                     logger.warning("STT load on %s failed (%s); retrying on CPU", device, exc)
                     retry_on_cpu = True
                 if retry_on_cpu:
-                    # Retry outside the handler: live exception state pins frames referencing the partly loaded model,
-                    # so leave it before clearing the cache to release that memory.
+                    # Outside the handler: live exception frames pin the partly loaded model.
                     _clear_device_cache(device)
                     try:
                         candidate = self._build_model(
                             str(snapshot_path),
                             "cpu",
-                            torch.float32,
+                            "float32",
                             cancel_event,
                         )
                         self._raise_if_load_cancelled(cancel_event)
@@ -1563,39 +1782,28 @@ class WhisperSttSidecar:
                 logger.info("STT model %s ready on %s", model_id, device)
                 return self._engine
             except SttLoadCancelledError:
-                # cancel_pending_load() does not wait for the model lock, so the cancel can land after start() came back
-                # with a live child. Nothing installed the candidate, and dropping the handle does not end the process
-                # holding the context training is waiting for, so close it here.
+                # The cancel can land after start() returned a live child; dropping that handle would leave the process holding the context training waits for, so close it.
                 if self._start_survivor is not None:
-                    # start() ends its own child, so this one outlived terminate and kill inside it and never became a
-                    # candidate. It holds its memory all the same and this is the only handle on the process, so keep it
-                    # rather than let the cancel report the memory given back; the timer retries.
+                    # This child survived start()'s own kill; keep the handle so its memory stays accounted.
                     self._keep_survivor_locked(self._start_survivor, model_id, device)
                     _clear_device_cache(device)
                     raise
                 if not _close_engine(candidate):
-                    # It outlived terminate and kill, so it still holds the memory this cancel was made to free. Keep
-                    # it, for the same reason _release_engine_locked keeps its own survivor: reporting nothing resident
-                    # is what lets training be admitted against memory that is not free. Nothing is installed over,
-                    # since a candidate exists only after the resident was released.
+                    # It survived terminate and kill; keep it so training is not admitted against its memory.
                     self._keep_survivor_locked(candidate, model_id)
                     candidate = None
                     _clear_device_cache(device)
                     raise
                 candidate = None
                 if resident_released:
-                    # _release_engine_locked already collected, and the candidate was dropped before it ran, so nothing
-                    # has become garbage since. This second call is only here to empty the cache of the device this LOAD
-                    # picked, which need not be the resident's, so it keeps the sweep and skips the collection.
+                    # Second call only empties the cache of the device this load picked.
                     self._release_engine_locked()
                     _clear_device_cache(device, collect = False)
                 else:
                     _clear_device_cache(device)
                 raise
             except BaseException:
-                # Same reasoning for any other failed load: this is the only handle on a child that outlived start()'s
-                # own kill and still holds its memory, and reporting nothing resident lets training be admitted against
-                # it.
+                # Keep the survivor on any failed load: it is the only handle on a child still holding its memory.
                 if self._start_survivor is not None and self._engine is None:
                     self._keep_survivor_locked(self._start_survivor, model_id, device)
                     _clear_device_cache(device)
@@ -1612,13 +1820,8 @@ class WhisperSttSidecar:
         cancel_event: Optional[threading.Event] = None,
         on_progress = None,
     ) -> str:
-        """Run Whisper on already-decoded 16 kHz mono PCM and return text.
-
-        Splits into 30s windows (Whisper's receptive field) and sends one window
-        at a time to the worker; short clips take one pass. Windowing stays here
-        so a cancelled dictation stops between windows even while the worker is
-        busy, and so no single message carries more than 30 seconds of audio.
-        """
+        """Windowing stays in the parent, so a cancel stops between 30s windows even while the
+        worker is busy."""
         import numpy as np
 
         if cancel_event is not None and cancel_event.is_set():
@@ -1630,26 +1833,35 @@ class WhisperSttSidecar:
         effective_generate_kwargs = dict(generate_kwargs)
         generation_config = getattr(engine, "generation_config", None)
         if getattr(generation_config, "is_multilingual", None) is False:
-            # English-only checkpoints fix language and task in their generation config, and Transformers rejects
-            # passing them here.
+            # English-only checkpoints fix language/task in generation config; Transformers rejects them.
             effective_generate_kwargs.pop("task", None)
             effective_generate_kwargs.pop("language", None)
-        window = 30 * _TARGET_SAMPLE_RATE
+        window = _STT_WINDOW_SECONDS * _TARGET_SAMPLE_RATE
         parts: list[str] = []
-        for start in range(0, max(len(decoded_audio), 1), window):
+        supports_timestamps = getattr(generation_config, "supports_timestamps", True) is not False
+        start = 0
+        while start < len(decoded_audio):
             if cancel_event is not None and cancel_event.is_set():
                 raise SttTranscriptionCancelledError("Transcription cancelled.")
-            segment = decoded_audio[start : start + window]
-            if segment.size == 0:
-                continue
+            end = min(start + window, len(decoded_audio))
+            window_generate_kwargs = dict(effective_generate_kwargs)
+            if end < len(decoded_audio):
+                quiet_end = _stt_quiet_window_end(decoded_audio, start, window)
+                if quiet_end is not None:
+                    end = quiet_end
+                elif supports_timestamps:
+                    # Whisper's long-form seek: keep only finished segments and resume where the last one ended.
+                    window_generate_kwargs["return_timestamps"] = True
+            segment = decoded_audio[start:end]
             pcm = np.ascontiguousarray(segment, dtype = np.float32).tobytes()
-            parts.append(engine.transcribe_window(pcm, effective_generate_kwargs, cancel_event))
+            text, consumed = engine.transcribe_window(pcm, window_generate_kwargs, cancel_event)
+            parts.append(text)
+            start += consumed
             if on_progress is not None:
                 on_progress(
                     {
                         "text": " ".join(part.strip() for part in parts if part.strip()),
-                        "processed_seconds": min(start + window, len(decoded_audio))
-                        / _TARGET_SAMPLE_RATE,
+                        "processed_seconds": min(start, len(decoded_audio)) / _TARGET_SAMPLE_RATE,
                         "duration": len(decoded_audio) / _TARGET_SAMPLE_RATE,
                     }
                 )
@@ -1665,36 +1877,45 @@ class WhisperSttSidecar:
         fast: bool = False,
         cancel_event: Optional[threading.Event] = None,
         on_progress = None,
+        task: str = "transcribe",
     ) -> dict:
-        """Transcribe encoded audio bytes to text.
-
-        Accepts any container PyAV can decode: wav, mp3, opus/webm, ogg,
-        m4a/aac. Returns {text, language, duration, model}.
-        """
-        ensure_stt_available()
+        """Accepts any container PyAV can decode; task=translate returns English text."""
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         # A set language beats auto-detect. API takes BCP-47; Whisper wants short codes like en or fr.
         lang = normalize_whisper_language(language)
-        # Pin the requested id: another request may switch the resident model mid-transcription, so sidecar state is not
-        # this request's identity.
+        # Pin the id: another request may switch the resident model mid-transcription.
         model_id = resolve_model_id(model)
+        if model_id in STT_MODELS:
+            ensure_stt_available()
         known_languages = _known_whisper_languages()
         if lang is not None and known_languages is not None and lang not in known_languages:
             raise SttLanguageError(
                 f"Language '{language}' is not supported by STT model '{model_id}'."
             )
-        cached = self._ensure_model_downloaded(model_id)
+        try:
+            cached = self._ensure_model_downloaded(model_id)
+        except SttModelNotDownloadedError:
+            if model_id not in STT_MODELS:
+                ensure_stt_available()
+            raise
+        if cached.is_mlx:
+            ensure_stt_available(mlx = True)
+        elif model_id not in STT_MODELS:
+            ensure_stt_available()
         if cached.is_multilingual is False and lang not in (None, "en"):
             raise SttLanguageError(
                 f"Language '{language}' is not supported by English-only STT model '{model_id}'."
             )
+        if cached.is_multilingual is False and task == "translate":
+            # The checkpoint's generation config pins the task, so it would only transcribe.
+            raise SttLanguageError(f"English-only STT model '{model_id}' cannot translate.")
         decoded_audio = _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         # condition_on_prev_tokens=False stops a fresh clip inheriting prior context, which causes runaway repeats.
         generate_kwargs = {
-            "task": "transcribe",
+            "task": task,
             "condition_on_prev_tokens": False,
             "num_beams": 5,
         }
@@ -1729,33 +1950,23 @@ class WhisperSttSidecar:
         }
 
     def cancel_transcription(self, cancel_event: threading.Event) -> bool:
-        """Ask this request's Transformers generation or load to stop.
-
-        Only this request's own event is set. The thread waiting on the worker
-        mirrors it into the child within a poll, so a cancel never reaches a
-        window belonging to a different request.
-        """
+        """Only this request's event is set, so a cancel never reaches another request's window."""
         already_cancelled = cancel_event.is_set()
         cancel_event.set()
         return self._cancel_owned_load(cancel_event) or not already_cancelled
 
     def _holds_expected_model(self, expected: Optional[str]) -> bool:
-        """Whether the resident model is the one the caller claimed. Call under ``_lock``.
-
-        A caller that owns a specific model must not release whatever happens to be
-        resident: another surface can switch the engine between the ownership check and
-        the request reaching the sidecar, and the queued unload then tears down a model
-        it never owned.
-        """
+        """Compared under the lock: another surface can switch the resident model before the release
+        arrives."""
         if expected is None:
             return True
         current = self._model_id
         if current is None:
             return False
-        if current == expected:
+        if current.casefold() == expected.casefold():
             return True
         try:
-            return current == resolve_model_id(expected)
+            return current.casefold() == resolve_model_id(expected).casefold()
         except Exception:  # noqa: BLE001 - an unresolvable name is not this model
             return False
 
@@ -1764,16 +1975,13 @@ class WhisperSttSidecar:
         wait: bool = True,
         expected_model: Optional[str] = None,
     ) -> None:
-        """Release the resident model. ``wait=False`` skips a sidecar mid-request.
-
-        A transcription holds ``_lock`` throughout, so a caller releasing engines it does
-        not own must be able to leave a busy one alone. ``expected_model`` scopes the
-        release to one model, compared under the lock.
-        """
+        """Transcription holds the lock throughout, so wait=False lets a non-owner leave a busy
+        sidecar alone."""
         if not self._lock.acquire(blocking = wait):
             return
         try:
-            if not self._holds_expected_model(expected_model):
+            # Skip gc.collect when nothing is resident: it cost ~130 ms per request.
+            if self._model_id is None or not self._holds_expected_model(expected_model):
                 return
             self._release_engine_locked()
         finally:

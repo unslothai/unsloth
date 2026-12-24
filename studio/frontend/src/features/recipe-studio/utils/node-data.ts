@@ -32,12 +32,30 @@ export function nodeDataFromConfig(
       layoutDirection,
     };
   }
+  if (config.kind === "image") {
+    return {
+      title: "Image",
+      kind: "image",
+      subtype: "Generated image",
+      blockType: "image",
+      name: config.name,
+      layoutDirection,
+    };
+  }
   if (config.kind === "validator") {
     const isOxc = config.validator_type === "oxc";
+    const isJson = config.validator_type === "json";
+    const isMarkdown = config.validator_type === "markdown";
     const isSql = config.code_lang.startsWith("sql:");
     let subtype = "Python";
     let blockType: RecipeNodeData["blockType"] = "validator_python";
-    if (isOxc) {
+    if (isJson) {
+      subtype = "JSON";
+      blockType = "validator_json";
+    } else if (isMarkdown) {
+      subtype = "Markdown";
+      blockType = "validator_markdown";
+    } else if (isOxc) {
       subtype = "OXC";
       blockType = "validator_oxc";
     } else if (isSql) {
@@ -94,7 +112,8 @@ export function nodeDataFromConfig(
   }
   if (config.kind === "model_config") {
     return {
-      title: "Model preset",
+      title:
+        config.generation === "image" ? "Image model preset" : "Model preset",
       kind: "model_config",
       subtype: config.model || "Model",
       blockType: "model_config",

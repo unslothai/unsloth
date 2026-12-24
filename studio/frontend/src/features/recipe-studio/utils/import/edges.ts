@@ -14,30 +14,11 @@ import {
   isSemanticTargetHandle,
   normalizeRecipeHandleId,
 } from "../handles";
+import { isSemanticRelation } from "../graph/relations";
 import { extractRefs } from "./helpers";
 
 function isSemanticConnection(source: NodeConfig, target: NodeConfig): boolean {
-  if (source.kind === "model_provider" && target.kind === "model_config") {
-    return true;
-  }
-  if (source.kind === "model_config" && target.kind === "llm") {
-    return true;
-  }
-  if (source.kind === "tool_config" && target.kind === "llm") {
-    return true;
-  }
-  if (
-    source.kind === "llm" &&
-    source.llm_type === "code" &&
-    target.kind === "validator"
-  ) {
-    return true;
-  }
-  return (
-    source.kind === "validator" &&
-    target.kind === "llm" &&
-    target.llm_type === "code"
-  );
+  return isSemanticRelation(source, target);
 }
 
 export function buildEdges(
@@ -86,7 +67,7 @@ export function buildEdges(
         ? getDefaultDataSourceHandle(layoutDirection)
         : getDefaultSemanticSourceHandle(layoutDirection);
     const semanticTargetDefault =
-      target?.kind === "llm"
+      (target?.kind === "llm" || target?.kind === "image")
         ? getDefaultDataTargetHandle(layoutDirection)
         : getDefaultSemanticTargetHandle(layoutDirection);
     let sourceHandle = getDefaultDataSourceHandle(layoutDirection);
@@ -147,6 +128,14 @@ export function buildEdges(
     if (config.kind === "expression") {
       for (const ref of extractRefs(config.expr)) {
         addEdgeByName(ref, config.name);
+      }
+    }
+    if (config.kind === "image") {
+      for (const ref of extractRefs(config.prompt)) {
+        addEdgeByName(ref, config.name);
+      }
+      if (config.model_alias) {
+        addEdgeByName(config.model_alias, config.name);
       }
     }
     if (

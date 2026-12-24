@@ -163,7 +163,7 @@ def test_linux_still_takes_the_newest_release_from_the_download_host(monkeypatch
     releases = FakeReleases(monkeypatch, cdn_tag = RELEASE_TAGS[0])
     _tag, plans = resolve(linux_host())
 
-    assert len(list(plans)) == 1  # the CDN surfaces only the newest, as before
+    assert len(list(plans)) == 1
     assert releases.resolved == [RELEASE_TAGS[0]]
     assert releases.api_listing_reads == 0
 
@@ -222,11 +222,7 @@ def test_a_403_on_the_deferred_lookup_reaches_the_installer_as_a_fallback(monkey
 
 
 def test_a_pinned_release_resolves_once_even_when_the_walk_back_is_on(monkeypatch):
-    """macOS sets continue_after_fast_path by host, not by whether a tag is pinned.
-
-    A pin names exactly one release, so the download host's answer is the whole
-    answer; falling through would yield it a second time and spend an API call.
-    """
+    """A pinned tag names one release, so falling through after the fast path repeats the same API call."""
     releases = FakeReleases(monkeypatch, cdn_tag = RELEASE_TAGS[0])
     pinned_lookups = []
     monkeypatch.setattr(
@@ -345,15 +341,34 @@ def test_a_deferred_403_still_reaches_the_source_build_end_to_end(tmp_path, monk
 
     monkeypatch.setattr(ILP, "validate_prebuilt_attempts", _validation_fails)
 
-    # Keep a runnable install when release lookup fails.
     install_dir = build_install(tmp_path, host = MACOS, marker = S12, payload_backend = "metal")
     ILP.install_prebuilt(install_dir, "latest", PUBLISHED_REPO, "")
     assert (install_dir / "llama-server").exists()
 
-    # Otherwise request a source build.
     broken = build_install(
         tmp_path / "broken", host = MACOS, marker = S12, payload_backend = "metal", runnable = False
     )
     with pytest.raises(SystemExit) as caught:
         ILP.install_prebuilt(broken, "latest", PUBLISHED_REPO, "")
     assert caught.value.code == ILP.EXIT_FALLBACK
+
+
+def test_listing_fallback_takes_the_newest_release_by_date(monkeypatch):
+    listing = [
+        ("b13171-mix-ed41b12", "2026-12-19T01:07:55Z", "2026-12-19T03:07:07Z"),
+        ("b13171-mix-036ab38", "2026-12-19T07:15:12Z", "2026-12-19T10:21:24Z"),
+        ("b13171-mix-8dc11a8", "2026-12-18T09:12:44Z", "2026-12-18T12:33:00Z"),
+    ]
+    releases = [
+        {"tag_name": tag, "created_at": created, "published_at": published, "id": index}
+        for index, (tag, created, published) in enumerate(listing)
+    ]
+    monkeypatch.setattr(ILP, "github_releases", lambda repo, **_kwargs: releases)
+    monkeypatch.setattr(
+        ILP, "parse_published_release_bundle", lambda _repo, release: release["tag_name"]
+    )
+    assert list(ILP.iter_published_release_bundles(PUBLISHED_REPO)) == [
+        "b13171-mix-036ab38",
+        "b13171-mix-ed41b12",
+        "b13171-mix-8dc11a8",
+    ]

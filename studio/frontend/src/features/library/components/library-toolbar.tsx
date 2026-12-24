@@ -3,43 +3,58 @@
 
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   AiEditingIcon,
-  AudioWave01Icon,
-  File02Icon,
+  FileEmpty02Icon,
   FilterMailIcon,
   FlimSlateIcon,
-  Folder01Icon,
   GridViewIcon,
-  Image02Icon,
+  ImageIcon,
   LeftToRightListBulletIcon,
   Note01Icon,
   Pdf01Icon,
   Presentation01Icon,
   Search01Icon,
-  Settings02Icon,
-  Tick02Icon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
+import { FolderClosedIcon } from "@/lib/folder-icons";
 import { type TranslationKey, useT } from "@/i18n";
-import { SheetIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { AiSpeechIcon, Settings01Icon, SheetIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { ArrowDownUpIcon, ChevronDownIcon } from "lucide-react";
+import { SortIcon } from "@/lib/sort-icon";
+import type { ReactNode } from "react";
 import type { LibrarySource } from "../api";
+import type { LibraryAudioWorkflow } from "../audio-items";
 import type { LibraryTypeFilter } from "../file-kind";
 import { EMPTY_FILTERS, type LibraryFilters, filtersActive } from "../filters";
 import type { LibrarySortKey, LibraryView } from "../settings-store";
+import { Tick02Icon } from "@/lib/tick-icon";
 
 const ICON = "size-icon";
-const ROUND_BUTTON =
+export const ROUND_BUTTON =
   "flex size-9 shrink-0 items-center justify-center rounded-full text-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-white data-[active=true]:shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:data-[active=true]:bg-card dark:data-[active=true]:shadow-none data-open:bg-muted";
+
+export const TITLE_ROW_ACTIONS =
+  "flex shrink-0 items-center gap-2 max-md:absolute max-md:right-0 max-md:-top-12 max-md:flex-row-reverse max-md:gap-1";
+
+export function ToolbarTip({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>{children}</TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 interface MenuOption<T extends string> {
   value: T;
@@ -53,29 +68,29 @@ const SOURCE_OPTIONS: MenuOption<LibrarySource>[] = [
 ];
 
 const TYPE_OPTIONS: MenuOption<LibraryTypeFilter>[] = [
-  { value: "images", label: "library.tabs.images", icon: Image02Icon },
+  { value: "images", label: "library.tabs.images", icon: ImageIcon },
   { value: "videos", label: "library.tabs.videos", icon: FlimSlateIcon },
-  { value: "audio", label: "library.tabs.audio", icon: AudioWave01Icon },
-  { value: "documents", label: "library.toolbar.documents", icon: File02Icon },
+  { value: "audio", label: "library.tabs.audio", icon: AiSpeechIcon },
+  { value: "documents", label: "library.toolbar.documents", icon: FileEmpty02Icon },
   { value: "spreadsheets", label: "library.toolbar.spreadsheets", icon: SheetIcon },
   { value: "presentations", label: "library.toolbar.presentations", icon: Presentation01Icon },
   { value: "pdfs", label: "library.toolbar.pdfs", icon: Pdf01Icon },
 ];
 
-const VIEW_OPTIONS = [
-  { value: "grid", label: "library.toolbar.gridView", icon: GridViewIcon },
-  { value: "list", label: "library.toolbar.listView", icon: LeftToRightListBulletIcon },
-] satisfies MenuOption<LibraryView>[];
+export const VIEW_OPTIONS = [
+  { value: "grid", label: "library.toolbar.gridView", tip: "library.toolbar.grid", icon: GridViewIcon },
+  { value: "list", label: "library.toolbar.listView", tip: "library.toolbar.list", icon: LeftToRightListBulletIcon },
+] satisfies (MenuOption<LibraryView> & { tip: TranslationKey })[];
 
 export type LibrarySortChoice = "default" | LibrarySortKey;
 
 export interface LibrarySortMenuProps {
   value: LibrarySortChoice;
   onChange: (next: LibrarySortChoice) => void;
-  /** The view orders by last activity rather than modified time. */
   activity?: boolean;
-  /** False where only folders show, which have no size. */
   showSize?: boolean;
+  desc?: boolean;
+  onDirectionChange?: (desc: boolean) => void;
 }
 
 const SORT_OPTIONS: { value: LibrarySortChoice; label: TranslationKey }[] = [
@@ -96,14 +111,17 @@ function FilterMenu({
   filters,
   onChange,
   showTypes,
+  workflows,
 }: {
   filters: LibraryFilters;
   onChange: (next: LibraryFilters) => void;
   showTypes: boolean;
+  workflows: readonly LibraryAudioWorkflow[];
 }) {
   const t = useT();
   const option = (
-    { value, label, icon }: MenuOption<string>,
+    { value, icon }: { value: string; icon: IconSvgElement },
+    label: string,
     checked: boolean,
     toggle: () => void,
   ) => (
@@ -115,7 +133,7 @@ function FilterMenu({
       }}
     >
       <HugeiconsIcon icon={icon} strokeWidth={1.75} className={ICON} />
-      <span className="flex-1">{t(label)}</span>
+      <span className="flex-1">{label}</span>
       {/* Always rendered so the menu width does not change when ticked. */}
       <HugeiconsIcon
         icon={Tick02Icon}
@@ -127,25 +145,52 @@ function FilterMenu({
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          aria-label={t("library.toolbar.filter")}
-          data-active={filtersActive(filters)}
-          className={ROUND_BUTTON}
+      <ToolbarTip label={t("library.toolbar.filter")}>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={t("library.toolbar.filter")}
+            data-active={filtersActive(filters)}
+            className={ROUND_BUTTON}
+          >
+            <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5 -translate-y-[0.5px]" />
+          </button>
+        </DropdownMenuTrigger>
+      </ToolbarTip>
+      <DropdownMenuContent align="end" sideOffset={4} className="library-menu w-max min-w-36">
+        <DropdownMenuCheckboxItem
+          checked={filters.unfiledOnly}
+          onCheckedChange={(checked) => onChange({ ...filters, unfiledOnly: checked === true })}
+          onSelect={(event) => event.preventDefault()}
         >
-          <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" sideOffset={4} className="w-max min-w-36">
+          <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.75} className={ICON} />
+          {t("library.toolbar.unfiledOnly")}
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuSeparator className="mx-3" />
         {showTypes && (
           <>
             <DropdownMenuLabel className="px-3 pb-1 pt-2 text-muted-foreground font-normal">
               {t("library.toolbar.fileType")}
             </DropdownMenuLabel>
             {TYPE_OPTIONS.map((entry) =>
-              option(entry, filters.types.has(entry.value), () =>
+              option(entry, t(entry.label), filters.types.has(entry.value), () =>
                 onChange({ ...filters, types: toggled(filters.types, entry.value) }),
+              ),
+            )}
+            <DropdownMenuSeparator className="mx-3" />
+          </>
+        )}
+        {workflows.length > 0 && (
+          <>
+            <DropdownMenuLabel className="px-3 pb-1 pt-2 text-muted-foreground font-normal">
+              {t("library.toolbar.workflow")}
+            </DropdownMenuLabel>
+            {workflows.map((workflow) =>
+              option(
+                { value: workflow.id, icon: workflow.icon },
+                workflow.label,
+                filters.workflows.has(workflow.id),
+                () => onChange({ ...filters, workflows: toggled(filters.workflows, workflow.id) }),
               ),
             )}
             <DropdownMenuSeparator className="mx-3" />
@@ -155,7 +200,7 @@ function FilterMenu({
           {t("library.toolbar.source")}
         </DropdownMenuLabel>
         {SOURCE_OPTIONS.map((entry) =>
-          option(entry, filters.sources.has(entry.value), () =>
+          option(entry, t(entry.label), filters.sources.has(entry.value), () =>
             onChange({ ...filters, sources: toggled(filters.sources, entry.value) }),
           ),
         )}
@@ -174,14 +219,40 @@ function FilterMenu({
   );
 }
 
+export function SortRadio({
+  label,
+  checked,
+  onSelect,
+}: {
+  label: string;
+  checked: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <DropdownMenuItem role="menuitemradio" aria-checked={checked} onSelect={onSelect}>
+      <span className="flex-1">{label}</span>
+      <span
+        aria-hidden="true"
+        className={cn(
+          "ml-2 flex size-3.5 shrink-0 items-center justify-center rounded-full border-[1.5px]",
+          checked ? "border-foreground bg-foreground" : "border-muted-foreground/60",
+        )}
+      >
+        {checked && <span className="size-1.25 rounded-full bg-background" />}
+      </span>
+    </DropdownMenuItem>
+  );
+}
+
 function SortMenu({
   value,
   onChange,
   activity = false,
   showSize = true,
+  desc = true,
+  onDirectionChange,
 }: LibrarySortMenuProps) {
   const t = useT();
-  // Suggested orders "Modified" by last activity, as its list view header says.
   const options = SORT_OPTIONS.filter((option) => showSize || option.value !== "size").map(
     (option) =>
       activity && option.value === "modified"
@@ -191,38 +262,43 @@ function SortMenu({
   const current = options.find((option) => option.value === value);
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-ui-14 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:bg-muted data-open:text-foreground dark:text-foreground/70"
-        >
-          <ArrowDownUpIcon strokeWidth={1.75} className="size-[calc(16px*var(--ui-space-scale,1))]" />
-          {value === "default" || !current ? t("library.toolbar.sort") : t(current.label)}
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" sideOffset={4} className="w-max min-w-36">
-        {options.map(({ value: option, label }) => {
-          const checked = option === value;
-          return (
-            <DropdownMenuItem
-              key={option}
-              role="menuitemradio"
-              aria-checked={checked}
-              onSelect={() => onChange(option)}
-            >
-              <span className="flex-1">{t(label)}</span>
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "ml-2 flex size-4 shrink-0 items-center justify-center rounded-full border-[1.5px]",
-                  checked ? "border-foreground bg-foreground" : "border-muted-foreground/60",
-                )}
-              >
-                {checked && <span className="size-1.5 rounded-full bg-background" />}
-              </span>
-            </DropdownMenuItem>
-          );
-        })}
+      <ToolbarTip label={t("library.toolbar.sort")}>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 max-md:w-9 max-md:justify-center max-md:px-0 text-ui-14 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:bg-muted data-open:text-foreground dark:text-foreground/70"
+          >
+            <HugeiconsIcon icon={SortIcon} strokeWidth={1.75} className="size-[calc(16px*var(--ui-space-scale,1))]" />
+            <span className="max-md:sr-only">
+              {value === "default" || !current ? t("library.toolbar.sort") : t(current.label)}
+            </span>
+          </button>
+        </DropdownMenuTrigger>
+      </ToolbarTip>
+      <DropdownMenuContent align="start" sideOffset={4} className="library-menu w-max min-w-36">
+        {options.map(({ value: option, label }) => (
+          <SortRadio
+            key={option}
+            label={t(label)}
+            checked={option === value}
+            onSelect={() => onChange(option)}
+          />
+        ))}
+        {value === "modified" && onDirectionChange && (
+          <>
+            <DropdownMenuSeparator className="mx-3" />
+            <SortRadio
+              label={t("library.toolbar.sortAscending")}
+              checked={!desc}
+              onSelect={() => onDirectionChange(false)}
+            />
+            <SortRadio
+              label={t("library.toolbar.sortDescending")}
+              checked={desc}
+              onSelect={() => onDirectionChange(true)}
+            />
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -239,11 +315,11 @@ export type NewAction =
 
 const NEW_OPTIONS: MenuOption<NewAction>[] = [
   { value: "note", label: "library.create.note", icon: Note01Icon },
-  { value: "image", label: "library.create.image", icon: Image02Icon },
+  { value: "image", label: "library.create.image", icon: ImageIcon },
   { value: "video", label: "library.create.video", icon: FlimSlateIcon },
-  { value: "audio", label: "library.create.audio", icon: AudioWave01Icon },
+  { value: "audio", label: "library.create.audio", icon: AiSpeechIcon },
   { value: "model", label: "library.create.model", icon: TestTubeOutlineIcon },
-  { value: "folder", label: "library.create.folder", icon: Folder01Icon },
+  { value: "folder", label: "library.create.folder", icon: FolderClosedIcon },
 ];
 
 function NewMenu({ onSelect }: { onSelect: (action: NewAction) => void }) {
@@ -253,13 +329,13 @@ function NewMenu({ onSelect }: { onSelect: (action: NewAction) => void }) {
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className="flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-foreground pl-4 pr-3 font-medium text-ui-14 text-background outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex shrink-0 items-center gap-1.5 rounded-full bg-action pl-[calc(15px*var(--ui-space-scale,1))] pr-[calc(14px*var(--ui-space-scale,1))] py-2 font-medium text-ui-14 text-background [&_svg]:-my-2 outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring"
         >
           {t("common.new")}
-          <ChevronDownIcon className="size-4" strokeWidth={2} />
+          <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={2} className="size-4" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-44">
+      <DropdownMenuContent align="end" className="library-menu w-44">
         {NEW_OPTIONS.map(({ value, label, icon }) => (
           <DropdownMenuItem key={value} onSelect={() => onSelect(value)}>
             <HugeiconsIcon icon={icon} strokeWidth={1.75} className={ICON} />
@@ -280,6 +356,7 @@ export function LibraryToolbar({
   filters,
   onFiltersChange,
   filterMode,
+  workflows = [],
   view,
   onViewChange,
   sort,
@@ -292,9 +369,9 @@ export function LibraryToolbar({
   filters: LibraryFilters;
   onFiltersChange: (next: LibraryFilters) => void;
   filterMode: "none" | "source" | "all";
+  workflows?: readonly LibraryAudioWorkflow[];
   view: LibraryView;
   onViewChange: (view: LibraryView) => void;
-  /** Grid view only: list view sorts by column headers. */
   sort?: LibrarySortMenuProps;
   search: string;
   onSearchChange: (value: string) => void;
@@ -304,30 +381,31 @@ export function LibraryToolbar({
 }) {
   const t = useT();
   return (
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2 max-md:w-full max-md:gap-1">
         {filterMode !== "none" && (
           <FilterMenu
             filters={filters}
             onChange={onFiltersChange}
             showTypes={filterMode === "all"}
+            workflows={workflows}
           />
         )}
         {sort && <SortMenu {...sort} />}
-        {VIEW_OPTIONS.map(({ value, label, icon }) => (
-          <button
-            key={value}
-            type="button"
-            aria-label={t(label)}
-            data-active={view === value}
-            aria-pressed={view === value}
-            onClick={() => onViewChange(value)}
-            className={ROUND_BUTTON}
-          >
-            <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-5" />
-          </button>
+        {VIEW_OPTIONS.map(({ value, label, tip, icon }) => (
+          <ToolbarTip key={value} label={t(tip)}>
+            <button
+              type="button"
+              aria-label={t(label)}
+              data-active={view === value}
+              aria-pressed={view === value}
+              onClick={() => onViewChange(value)}
+              className={ROUND_BUTTON}
+            >
+              <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-5" />
+            </button>
+          </ToolbarTip>
         ))}
-        {/* Outlined on light; a lighter fill than the page on dark, where an outline reads as a hole. */}
-        <label className="relative ml-2 flex h-9 w-[min(18rem,28vw)] min-w-40 items-center rounded-full border border-border px-4 focus-within:border-ring dark:border-transparent dark:bg-card dark:focus-within:border-ring">
+        <label className="relative ml-2 flex h-9 w-[clamp(10rem,calc(100cqw-30rem),min(15rem,24vw))] min-w-40 max-md:order-first max-md:mr-1 max-md:ml-0 max-md:w-0 max-md:min-w-0 max-md:flex-1 items-center rounded-full border border-border px-4 max-md:px-3 focus-within:border-ring dark:border-transparent dark:bg-card dark:focus-within:border-ring">
           <HugeiconsIcon
             icon={Search01Icon}
             strokeWidth={1.75}
@@ -341,15 +419,19 @@ export function LibraryToolbar({
             className="ml-2.5 min-w-0 flex-1 bg-transparent text-ui-14 outline-none placeholder:text-muted-foreground dark:placeholder:text-foreground/55 [&::-webkit-search-cancel-button]:hidden"
           />
         </label>
+        <div className={TITLE_ROW_ACTIONS}>
         <NewMenu onSelect={onNew} />
-        <button
-          type="button"
-          aria-label={t("library.toolbar.settings")}
-          onClick={onSettings}
-          className={cn(ROUND_BUTTON, "text-muted-foreground hover:text-foreground dark:text-foreground")}
-        >
-          <HugeiconsIcon icon={Settings02Icon} strokeWidth={1.75} className="size-5" />
-        </button>
+        <ToolbarTip label={t("library.toolbar.settings")}>
+          <button
+            type="button"
+            aria-label={t("library.toolbar.settings")}
+            onClick={onSettings}
+            className={cn(ROUND_BUTTON, "text-muted-foreground hover:text-foreground dark:text-foreground")}
+          >
+            <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-5" />
+          </button>
+        </ToolbarTip>
+        </div>
       </div>
   );
 }

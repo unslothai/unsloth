@@ -1,13 +1,9 @@
-# Model defaults for unsloth/Qwen3-14B
-# Based on Qwen3_(14B).ipynb
 # Also applies to: unsloth/Qwen3-14B-unsloth-bnb-4bit, Qwen/Qwen3-14B, unsloth/Qwen3-14B-bnb-4bit, Qwen/Qwen3-14B-FP8, unsloth/Qwen3-14B-FP8
-# added inference parameters from Ollama
 
 training:
   max_seq_length: 2048
-  # num_epochs: 4
   num_epochs: 0
-  learning_rate: 2e-4
+  learning_rate: 1e-3
   batch_size: 2
   gradient_accumulation_steps: 4
   warmup_steps: 5

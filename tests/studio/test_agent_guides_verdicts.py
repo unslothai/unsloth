@@ -1,34 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""
-agent-guides-drive.sh must not blame the recipe for a failure that is not the
-recipe's.
-
-The whole value of this job is the sentence it prints when it goes red. It exists
-to catch "guide drift" -- the documented flow in `unsloth start` no longer works
--- and a red run that says "drift" costs whoever reads it a trip through
-start.py. So a wrong attribution is not cosmetic here, it is the entire output.
-
-Two of those were live on 2026-08-19, in one 13-minute failure:
-
-  ##[warning] ... judging the turn on its assertions instead of calling it guide drift.
-  ##[error]  [guide drift] agent=codex: the documented launch command exited
-             non-zero (rc=124) ... so the documented flow in start.py drifted.
-
-The warning promised something the next line contradicted, because run_timed
-spoke for callers that treat a cap as fatal on purpose. And the error blamed
-start.py for a turn whose transcript showed the CLI launching perfectly (correct
-provider, correct model) and then sitting on `ERROR: Reconnecting... 1/5` for the
-full 600s. Nothing had drifted; the model server never answered.
-
-These are static checks. The script needs five agent CLIs and a live model server
-to run, so what can be pinned without them is the shape of what it says.
-"""
+"""agent-guides-drive.sh must not blame the recipe for a failure that is not the recipe's."""
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "agent-guides-drive.sh"
@@ -55,28 +37,18 @@ def _block(name: str) -> str:
 
 
 def test_run_timed_does_not_speak_for_its_callers() -> None:
-    """
-    `connection`, `resume` and `attribution-ab` have no assertion that can rescue
-    a partial turn and treat a cap as fatal, deliberately. A blanket "judging the
-    turn on its assertions" from inside run_timed is therefore false for exactly
-    the callers most likely to hit it, and it is printed immediately above the
-    error that contradicts it.
-    """
+    """run_timed must not promise judgement on assertions, since three callers treat a cap as fatal."""
     body = _block("run_timed")
     assert "judging the turn on its assertions" not in body, (
         "run_timed still promises the caller will judge on assertions; three "
         "callers treat a timeout as fatal instead, and the reader sees both"
     )
-    # It must still say the cap was hit -- silence here is how a stall reads as an ordinary non-zero exit.
+    # It must still say the cap was hit, or a stall reads as an ordinary non-zero exit.
     assert "did not exit within" in body
 
 
 def test_a_timed_out_connection_is_not_reported_as_recipe_drift() -> None:
-    """
-    A cap means the launch command was fine and the turn never came back. The
-    recipe is the one thing that is NOT implicated, so `guide_fail` (which
-    asserts the documented flow drifted) is the wrong reporter for it.
-    """
+    """A timed-out turn means the launch command was fine, so guide_fail is the wrong reporter."""
     source = _source()
     connection = source[source.index("\n  connection)") :]
     connection = connection[: connection.index("\n  file-edit)")]
@@ -92,18 +64,12 @@ def test_a_timed_out_connection_is_not_reported_as_recipe_drift() -> None:
         "the documented flow drifted -- the one thing a cap does not show"
     )
     assert "not implicated" in branch, "the message does not clear the recipe it used to blame"
-    # Still fatal. Waiving a cap here would report "connection OK" for a recipe that printed a banner and then blocked
-    # on a headless prompt, which is the failure this job exists to catch.
+    # Still fatal: a recipe that printed a banner then blocked on a prompt must not pass.
     assert "exit 1" in branch, (
         "a timed-out connection must stay fatal; assert_reply cannot tell a "
         "finished reply from a startup banner"
     )
-    # The one thing that may narrow it. assert_reply still cannot tell a reply
-    # from a banner, so the cap is not waived; what excuses it is a line the
-    # agent prints only when a run ends, which a banner cannot produce. Openclaw
-    # answered `pong` and logged `ended with stopReason=stop`, then held its
-    # session write lock for the remaining 1200s, and this branch called that a
-    # turn that never came back.
+    # The only allowed narrowing is the agent's end-of-run marker, which a banner cannot print.
     assert condition.strip() in ("", '&& [ "${TURN_DONE:-0}" != 1 ]'), (
         "the connection cap may only be narrowed by TURN_DONE, which run_timed "
         f"sets solely on an end-of-run marker; found {condition.strip()!r}"
@@ -111,10 +77,7 @@ def test_a_timed_out_connection_is_not_reported_as_recipe_drift() -> None:
 
 
 def test_only_a_marker_can_excuse_a_connection_cap() -> None:
-    """
-    TURN_DONE must never be settable without the agent's own end-of-run line,
-    or the connection guard is waived by anything that hangs.
-    """
+    """TURN_DONE is set only by the agent's own end-of-run marker, or any hang would waive the guard."""
     body = _block("run_timed")
     assert body.count("TURN_DONE=1") == body.count(
         'grep -qF -- "$TURN_DONE_RE"'
@@ -127,10 +90,7 @@ def test_only_a_marker_can_excuse_a_connection_cap() -> None:
 
 
 def test_a_non_zero_exit_is_still_drift() -> None:
-    """
-    The narrowing must not swallow the case guide_fail is right about: a launch
-    command that exits non-zero on its own really is the documented flow failing.
-    """
+    """A launch command that exits non-zero on its own is real drift and must still be reported."""
     source = _source()
     connection = source[source.index("\n  connection)") :]
     connection = connection[: connection.index("\n  file-edit)")]
@@ -150,3 +110,122 @@ def test_opencode_v2_guide_moves_standalone_after_run() -> None:
     body = _block("invoke_via_connect")
     assert '[[ "$cmd" == *" --standalone" ]]' in body
     assert 'set -- run --standalone "${@:2}"' in body
+
+
+@pytest.mark.parametrize(
+    "mode,scenario,success",
+    [
+        ("connection", "banner", False),
+        ("connection", "echo", False),
+        ("connection", "pong", True),
+        ("file-edit", "narrate", False),
+        ("file-edit", "execute", True),
+        ("resume", "noise", False),
+        ("resume", "recall", True),
+        ("resume", "pi", True),
+        ("attribution-ab", "graphs", False),
+        ("attribution-ab", "cli-error", False),
+        ("attribution-ab", "miss", False),
+        ("attribution-ab", "reuse", True),
+    ],
+)
+def test_agent_evidence(tmp_path, mode, scenario, success):
+    scripts = tmp_path / ".github" / "scripts"
+    scripts.mkdir(parents = True)
+    for name in (SCRIPT.name, "assert-prompt-cache.sh"):
+        shutil.copy(SCRIPT.with_name(name), scripts / name)
+    (tmp_path / "llama-test.log").touch()
+    binary = tmp_path / "unsloth"
+    binary.write_text(
+        r"""#!/bin/bash
+if [[ "$SCENARIO" = pi ]]; then
+    store="$HOME/pi-agent"
+    if [[ "$*" == *--no-launch* ]]; then
+        echo "export PI_CODING_AGENT_DIR=$store"
+        echo pi
+        exit 0
+    fi
+    [[ "$*" == *--persist* ]] || exit 0
+else
+    store="$HOME/.claude"
+fi
+if [[ "$*" != *--no-launch* ]]; then
+    mkdir -p "$store"
+    if [[ "$*" == *--continue* ]]; then
+        if [[ "$SCENARIO" = noise ]]; then echo "forgot"; else cat "$store/session"; fi
+    else
+        echo "$*" | grep -oE 'PLATYPUS[0-9]+' > "$store/session"
+        echo OK
+    fi
+    exit 0
+fi
+echo 'export ANTHROPIC_AUTH_TOKEN=fixture'
+echo 'export CLAUDE_CODE_ATTRIBUTION_HEADER=0'
+echo '{"env": {"CLAUDE_CODE_ATTRIBUTION_HEADER": "0"}}' > "$HOME/settings.json"
+echo "claude --settings $HOME/settings.json"
+"""
+    )
+    binary.chmod(0o755)
+    client = tmp_path / "claude"
+    client.write_text(
+        r"""#!/bin/bash
+case "$SCENARIO" in
+  banner) echo "Preparing dependencies..." ;;
+  echo) echo "${!#}" ;;
+  pong) printf '\033[32mpong\033[0m\n' ;;
+  narrate|execute)
+    if [[ "$*" != *--continue* ]]; then
+      echo 'print("Hello")' > hello.py
+    elif [[ "$SCENARIO" = narrate ]]; then
+      echo 'I expect Hello'
+    else
+      python3 hello.py
+    fi ;;
+  cli-error) exit 7 ;;
+  graphs) echo 'graphs reused = 19' >> "$HOME/llama-test.log" ;;
+  *)
+    cached=0
+    if [[ "$*" == *--continue* && ( "$SCENARIO" = reuse || "$2" = "$HOME/settings.json" ) ]]; then
+      cached=2048
+    fi
+    printf '{"type":"result","is_error":false,"result":"pong","usage":{"output_tokens":2,"input_tokens":23,"cache_read_input_tokens":%d}}\n' "$cached" ;;
+esac
+"""
+    )
+    client.chmod(0o755)
+    result = subprocess.run(
+        ["bash", scripts / SCRIPT.name, mode, "pi" if scenario == "pi" else "claude"],
+        cwd = tmp_path,
+        env = dict(
+            PATH = str(tmp_path) + os.pathsep + os.environ["PATH"],
+            HOME = str(tmp_path),
+            TMPDIR = str(tmp_path),
+            UNSLOTH_LLAMA_LOG_DIR = str(tmp_path),
+            UNSLOTH_BASE_URL = "http://127.0.0.1",
+            UNSLOTH_API_KEY = "fixture",
+            UNSLOTH_MODEL_ID = "local",
+            SCENARIO = scenario,
+        ),
+        capture_output = True,
+        text = True,
+        timeout = 15,
+    )
+    assert result.returncode == (0 if success else 1), result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("cached,expected", [(0, 1), (1, 1), (64, 0), (93, 1)])
+def test_cache_probe_requires_substantial_reuse(tmp_path, cached, expected):
+    curl = tmp_path / "curl"
+    curl.write_text(
+        """#!/bin/bash
+echo '{"choices":[{"message":{"content":"Paris"}}],"usage":{
+  "prompt_tokens":92,"prompt_tokens_details":{"cached_tokens":'"$CACHED"'}}}'
+"""
+    )
+    curl.chmod(0o755)
+    result = subprocess.run(
+        ["bash", SCRIPT.with_name("assert-prompt-cache.sh"), "api", "http://127.0.0.1", "fixture"],
+        env = dict(PATH = str(tmp_path) + os.pathsep + os.environ["PATH"], CACHED = str(cached)),
+        timeout = 10,
+    )
+    assert result.returncode == expected

@@ -2,7 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { validateHubResourceId } from "@/components/resource-picker/hub-resource-id";
+import { CPT_EMBEDDING_MODULES } from "@/config/training";
 import type { TranslationKey } from "@/i18n";
+import { isAdapterMethod } from "@/types/training";
 import type { TrainingConfigState } from "../types/config";
 import { requiresExplicitCachedDatasetSplit } from "./dataset-split-policy";
 import {
@@ -11,9 +13,11 @@ import {
 } from "./manual-dataset-options";
 import { isLocalTrainingModelSelection } from "./model-selection";
 import { isUntrainableModelFormat } from "./model-support";
+import { grpoValidationError } from "./grpo-config";
+import { preferenceValidationError } from "./preference-config";
 import {
+  isGrpoSupported,
   isTrainingLoraVariantSupportedOnDevice,
-  isTrainingMethodSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
 } from "./training-methods";
 
@@ -25,9 +29,6 @@ function isTrainingConfigSupportedOnDevice(
   config: TrainingConfigState,
   deviceType?: string,
 ): boolean {
-  if (!isTrainingMethodSupportedOnDevice(config.trainingMethod, deviceType)) {
-    return false;
-  }
   if (!isTrainingModelTypeSupportedOnDevice(config.modelType, deviceType)) {
     return false;
   }
@@ -43,33 +44,45 @@ function isTrainingConfigSupportedOnDevice(
   if (deviceType !== "mac") {
     return true;
   }
-  return !(config.isEmbeddingModel || config.isDatasetAudio === true);
+  // MLX trains audio only as input to an audio-capable vision-language model (Gemma 3n/4).
+  const audioVlm = config.isVisionModel && config.isAudioModel;
+  return !(
+    config.isEmbeddingModel ||
+    (hasChatAudioRows(config, deviceType) && !audioVlm)
+  );
+}
+
+/** A Mac Clef (or Clef-head LLM) trainer reads its own audio rows; elsewhere, and for Laya, they train as text. */
+function hasChatAudioRows(
+  config: TrainingConfigState,
+  deviceType?: string,
+): boolean {
+  const trainerReadsRows =
+    deviceType === "mac" &&
+    config.modelType === "decision" &&
+    (config.decisionLayout === "clef" || config.decisionLayout === "llm");
+  return config.isDatasetAudio === true && !trainerReadsRows;
 }
 
 export function hasIncompatibleTrainingModalities(
   config: TrainingConfigState,
+  deviceType?: string,
 ): boolean {
   return (
     (!config.isVisionModel && config.isDatasetImage === true) ||
-    // audioCapabilityUnknown means the repo's tokenizer_config.json was unreadable
-    // (gated, offline, upstream error), not that the model lacks audio. Blocking there
-    // reports a token problem as a capability one; let the run start and fail on the
-    // real download error, which is what a gated text model already does.
+    // Unknown means tokenizer_config.json was unreadable (gated, offline), not that audio is
+    // missing; let the run fail on the real download error.
     (!config.audioCapabilityUnknown &&
       !config.isAudioModel &&
-      config.isDatasetAudio === true)
+      hasChatAudioRows(config, deviceType))
   );
 }
 
 export function validateS3Source(
   config: TrainingConfigState,
 ): StartValidationResult {
-  if (
-    config.modelType === "vision" ||
-    config.modelType === "audio" ||
-    config.isVisionModel ||
-    config.isAudioModel
-  ) {
+  // Audio manifests are rewritten to downloaded paths (#4539); image references are not.
+  if (config.modelType === "vision" || config.isVisionModel) {
     return {
       ok: false,
       errorKey: "studio.training.validation.s3MultimodalUnsupported",
@@ -161,6 +174,7 @@ function validateDatasetSelection(
 export function validateTrainingConfig(
   config: TrainingConfigState,
   deviceType?: string,
+  isOwner = true,
 ): StartValidationResult {
   if (!config.selectedModel) {
     return {
@@ -181,14 +195,27 @@ export function validateTrainingConfig(
       errorKey: "studio.modelPicker.reasonInvalidHubId",
     };
   }
-  if (isUntrainableModelFormat(config.modelFormat)) {
-    return {
-      ok: false,
-      errorKey:
-        config.modelFormat === "gguf"
-          ? "studio.modelPicker.reasonGguf"
-          : "studio.modelPicker.reasonAdapter",
-    };
+  if (config.modelFormat === "gguf") {
+    // A GGUF trains a LoRA on its frozen packed weights; full finetuning and CPT have no packed path.
+    if (config.trainingMethod !== "lora" && config.trainingMethod !== "qlora") {
+      return { ok: false, errorKey: "studio.modelPicker.reasonGgufNeedsLora" };
+    }
+  } else if (isUntrainableModelFormat(config.modelFormat)) {
+    // Adapter format is valid when continuing LoRA / CPT from a saved adapter (#13140).
+    // Decision and embedding runs build a fresh adapter, so they need a base.
+    // Only a saved local adapter folder is continued; a Hub adapter repo is not yet.
+    if (
+      !isAdapterMethod(config.trainingMethod) ||
+      !isLocalTrainingModelSelection({
+        model: config.selectedModel,
+        knownCached: config.modelKnownCached,
+        localPath: config.modelLocalPath,
+      }) ||
+      config.modelType === "decision" ||
+      config.isEmbeddingModel
+    ) {
+      return { ok: false, errorKey: "studio.modelPicker.reasonAdapter" };
+    }
   }
 
   if (!isTrainingConfigSupportedOnDevice(config, deviceType)) {
@@ -197,12 +224,70 @@ export function validateTrainingConfig(
       errorKey: "studio.params.notSupportedAppleSilicon",
     };
   }
+  if (config.modelType === "decision" && !isOwner) {
+    return {
+      ok: false,
+      errorKey: "studio.training.validation.decisionOwnerOnly",
+    };
+  }
 
   if (!Number.isFinite(config.learningRate) || config.learningRate <= 0) {
     return {
       ok: false,
       errorKey: "studio.training.validation.learningRatePositive",
     };
+  }
+  if (config.loraVariant === "pissa" && config.trainingMethod === "qlora") {
+    return { ok: false, errorKey: "studio.params.pissaNeeds16bit" };
+  }
+  if (
+    config.trainingMethod !== "full" &&
+    config.loraPlusRatio != null &&
+    (!Number.isFinite(config.loraPlusRatio) ||
+      config.loraPlusRatio <= 0 ||
+      config.loraPlusRatio > 1024)
+  ) {
+    return {
+      ok: false,
+      errorKey: "studio.training.validation.loraPlusRatioRange",
+    };
+  }
+  if (config.trainingMethod === "grpo") {
+    if (
+      !isGrpoSupported(config.modelType, deviceType, config) ||
+      config.isDatasetImage === true ||
+      config.isDatasetAudio ||
+      config.datasetStreaming
+    ) {
+      return { ok: false, errorKey: "studio.training.validation.grpoTextOnly" };
+    }
+    const grpoError = grpoValidationError(
+      config.grpo,
+      config.batchSize,
+      config.gradientAccumulation,
+      config.contextLength,
+    );
+    if (grpoError) {
+      return { ok: false, errorKey: grpoError };
+    }
+  }
+  if (config.trainingMethod === "preference") {
+    if (
+      !isGrpoSupported(config.modelType, deviceType, config) ||
+      config.isDatasetImage === true ||
+      config.isDatasetAudio ||
+      config.datasetStreaming
+    ) {
+      return { ok: false, errorKey: "studio.training.validation.preferenceTextOnly" };
+    }
+    const preferenceError = preferenceValidationError(
+      config.preference,
+      config.batchSize,
+      config.contextLength,
+    );
+    if (preferenceError) {
+      return { ok: false, errorKey: preferenceError };
+    }
   }
   if (
     config.trainingMethod === "cpt" &&
@@ -214,6 +299,22 @@ export function validateTrainingConfig(
     return {
       ok: false,
       errorKey: "studio.training.validation.embeddingLearningRateRange",
+    };
+  }
+  if (
+    config.trainingMethod === "cpt" &&
+    config.modelFormat !== "adapter" &&
+    !config.isEmbeddingModel &&
+    config.modelType !== "embeddings" &&
+    config.targetModules.every((module) =>
+      CPT_EMBEDDING_MODULES.some(
+        (embeddingModule) => embeddingModule === module.split(".").pop(),
+      ),
+    )
+  ) {
+    return {
+      ok: false,
+      errorKey: "studio.training.validation.cptLoraTargetRequired",
     };
   }
 

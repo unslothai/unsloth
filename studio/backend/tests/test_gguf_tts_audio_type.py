@@ -56,6 +56,23 @@ def test_native_outetts_uses_the_same_speakerless_prompt(monkeypatch):
     ]
 
 
+def test_native_outetts_penalizes_recent_tokens_once_per_row(monkeypatch):
+    pytest.importorskip("peft")
+    import torch
+    from core.inference.inference import InferenceBackend
+    from transformers.generation import utils as generation_utils
+
+    monkeypatch.setattr(InferenceBackend, "_repetition_penalty_patched", False)
+    monkeypatch.setattr(generation_utils, "RepetitionPenaltyLogitsProcessor", None)
+    InferenceBackend._patch_repetition_penalty_processor()
+    processor = generation_utils.RepetitionPenaltyLogitsProcessor(2.0)
+    ids = torch.tensor([[3] + [1] * 62 + [0, 9], [1] + [2] * 62 + [4, 8]])
+    scores = torch.tensor([[2.0, -3.0, 4.0, 1.0], [-1.0, 6.0, 8.0, 2.0]])
+    expected = torch.tensor([[1.0, -6.0, 4.0, 1.0], [-1.0, 6.0, 4.0, 2.0]])
+    assert processor(ids, scores) is scores
+    torch.testing.assert_close(scores, expected)
+
+
 def _string(value: str) -> bytes:
     data = value.encode()
     return struct.pack("<Q", len(data)) + data
@@ -81,8 +98,7 @@ def _write_gguf(
 
 
 def _snac_vocab():
-    """Orpheus's shape: the codes start where the base vocabulary ends, so the two ids
-    the serving detector detokenizes land on codes."""
+    """Orpheus codes start where the base vocabulary ends, so the probe ids land on codes."""
     base = [f"t{i}" for i in range(SNAC_PROBE_TOKEN_IDS[0])]
     return [*base, *(f"<custom_token_{i}>" for i in range(10_002))]
 
@@ -176,3 +192,65 @@ def test_remote_prefix_rejects_truncation(tmp_path):
     data = Path(path).read_bytes()
     assert classify_gguf_tts_audio_prefix(data) == ("dac", True)
     assert classify_gguf_tts_audio_prefix(data[:-1]) == (None, False)
+
+
+class _ProbeServer:
+    """Fake llama-server: an id past the vocab answers 500, as llama.cpp does."""
+
+    def __init__(self, vocab):
+        self.vocab = vocab
+        self.detokenized = []
+
+    def __call__(self, *_a, **_kw):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def post(self, url, json):
+        if url.endswith("/detokenize"):
+            (tid,) = json["tokens"]
+            self.detokenized.append(tid)
+            if tid >= len(self.vocab):
+                return SimpleNamespace(status_code = 500, json = lambda: {})
+            return SimpleNamespace(status_code = 200, json = lambda: {"content": self.vocab[tid]})
+        return SimpleNamespace(status_code = 200, json = lambda: {"tokens": [1, 2]})
+
+
+def _probe(monkeypatch, vocab, vocab_size):
+    from core.inference import llama_cpp
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    server = _ProbeServer(vocab)
+    monkeypatch.setattr(llama_cpp.httpx, "Client", server)
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._process = object()
+    backend._healthy = True
+    backend._port = 1
+    backend._api_key = None
+    backend._vocab_size = vocab_size
+    return backend._detect_audio_type_strict(), server.detokenized
+
+
+def test_snac_probe_skips_ids_past_a_smaller_vocab(monkeypatch):
+    # Laguna-S-2.1: 100352 tokens; detokenizing 128258 logged a range-check 500 (#10336).
+    vocab = [f"t{i}" for i in range(100352)]
+    detected, detokenized = _probe(monkeypatch, vocab, len(vocab))
+    assert detected is None
+    assert detokenized == []
+
+
+def test_snac_probe_still_detects_orpheus(monkeypatch):
+    vocab = _snac_vocab()
+    detected, detokenized = _probe(monkeypatch, vocab, len(vocab))
+    assert detected == "snac"
+    assert detokenized == list(SNAC_PROBE_TOKEN_IDS)
+
+
+def test_snac_probe_runs_when_the_vocab_size_is_unknown(monkeypatch):
+    detected, detokenized = _probe(monkeypatch, _snac_vocab(), None)
+    assert detected == "snac"
+    assert detokenized == list(SNAC_PROBE_TOKEN_IDS)

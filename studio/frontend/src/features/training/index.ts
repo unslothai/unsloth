@@ -20,29 +20,48 @@ export {
 } from "./lib/run-display";
 export {
   getTrainingMethodLabel,
+  isGrpoSupported,
   isRawTextDatasetFormat,
   isTrainingLoraVariantSupportedOnDevice,
-  isTrainingMethodSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
+  trainingTakesContextLength,
 } from "./lib/training-methods";
+export { readsOwnColumns } from "./lib/fresh-dataset-check";
+export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
+export { parseRlHistory } from "./lib/training-sse-stream";
+export {
+  preferenceLossTypes,
+  preferenceRequestFrom,
+  preferenceValidationError,
+} from "./lib/preference-config";
 export { useTrainingHistorySidebarItems } from "./hooks/use-training-history-sidebar";
 export { useTrainingRuntimeLifecycle } from "./hooks/use-training-runtime-lifecycle";
 export { useTrainingCompletionWatch } from "./hooks/use-training-completion-watch";
+export { useDuplicateTrainingRun } from "./hooks/use-duplicate-training-run";
 export {
   removeTrainingUnloadGuard,
   useTrainingUnloadGuard,
 } from "./hooks/use-training-unload-guard";
 export { useMaxStepsEpochsToggle } from "./hooks/use-max-steps-epochs-toggle";
+export { useDrafterCapability } from "./hooks/use-drafter-capability";
+export { drafterEligible } from "./lib/drafter-config";
 export { HfDatasetSubsetSplitSelectors } from "./components/hf-dataset-subset-split-selectors";
 export { useDatasetPreviewDialogStore } from "./stores/dataset-preview-dialog-store";
 export {
+  type DatasetImportOptions,
   DatasetFormatError,
   aiAssistMapping,
   checkDatasetFormat,
   uploadNativeTrainingDataset,
   uploadTrainingDataset,
 } from "./api/datasets-api";
+export {
+  type PreviewToken,
+  type TokenPreviewResponse,
+  type TokenPreviewSample,
+  fetchTokenPreview,
+} from "./api/token-preview-api";
 export { clearDeletedDataset } from "./stores/training-config-store";
 export type { CheckFormatResponse } from "./types/datasets";
 export type {
@@ -51,8 +70,16 @@ export type {
   TrainingConfigState,
 } from "./types/config";
 export { getModelConfig, listLocalModels } from "./api/models-api";
-export type { LocalModelInfo, ModelConfigResponse } from "./api/models-api";
+export { trainerHooksSupported, trainsOnGguf } from "./api/mappers";
+export { useAutoOffload } from "./hooks/use-auto-offload";
 export type {
+  DecisionCheckpoint,
+  LocalModelInfo,
+  ModelConfigResponse,
+} from "./api/models-api";
+export type {
+  RlMetricPoint,
+  RlMetrics,
   TrainingPhase,
   TrainingViewData,
   TrainingSeriesPoint,
@@ -79,7 +106,7 @@ export {
   emitTrainingRunDeleted,
   emitTrainingRunsChanged,
 } from "./events";
-export { parseYamlConfig, serializeConfigToYaml } from "./lib/yaml-config";
+// lib/yaml-config is imported directly: re-exporting it here would make js-yaml eager.
 export {
   type StartValidationResult,
   validateTrainingConfig,
