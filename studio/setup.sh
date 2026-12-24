@@ -327,12 +327,11 @@ _setup_probe_on_signal() {
     kill -s "$1" "$$" 2>/dev/null || :
 }
 
-# Bounded --version probe; output goes to a file so lingering children cannot hold a pipe.
 _setup_probe_version() {
     _supe_secs="${_SETUP_PROBE_SECONDS:-20}"
     _supe_out="${2:-/dev/null}"
     if command -v timeout >/dev/null 2>&1 && timeout -k 1 5 true >/dev/null 2>&1; then
-        timeout -k 5 "$_supe_secs" "$1" --version >"$_supe_out" 2>/dev/null </dev/null
+        timeout -k 5 "$_supe_secs" "$1" "${3:---version}" >"$_supe_out" 2>/dev/null </dev/null
         _supe_rc=$?
         if [ "$_supe_rc" -eq 137 ]; then _supe_rc=124; fi
         return $_supe_rc
@@ -340,7 +339,7 @@ _setup_probe_version() {
     _supe_monitor=off
     case "$-" in *m*) _supe_monitor=on ;; esac
     [ "$_supe_monitor" = on ] || set -m 2>/dev/null || :
-    "$1" --version >"$_supe_out" 2>/dev/null </dev/null &
+    "$1" "${3:---version}" >"$_supe_out" 2>/dev/null </dev/null &
     _supe_pid=$!
     [ "$_supe_monitor" = on ] || set +m 2>/dev/null || :
     # Signal a group only if it differs from setup's own group.
@@ -466,6 +465,9 @@ _mirror_configured() {
         python)
             [ -n "${UV_PYTHON_INSTALL_MIRROR:-}" ] && return 0
             _mic_key='python-install-mirror[[:space:]]*=' ;;
+        python-preference)
+            [ -n "${UV_PYTHON_PREFERENCE:-}${UV_MANAGED_PYTHON:-}${UV_NO_MANAGED_PYTHON:-}" ] && return 0
+            _mic_key='python-preference[[:space:]]*=' ;;
         pip)
             [ -n "${PIP_INDEX_URL:-}${PIP_EXTRA_INDEX_URL:-}${PIP_NO_INDEX:-}" ] && return 0
             _mic_key='(index[-_]url|extra[-_]index[-_]url|no[-_]index)[[:space:]]*[=:]' ;;
@@ -826,6 +828,13 @@ run_quiet() {
 
 run_quiet_no_exit() {
     _run_quiet return "$@"
+}
+
+# Best-effort: the visual server is an example target, so examples are configured in only here, after every other build.
+_build_diffusion_visual_server() {
+    local _label=${1:-}
+    run_quiet_no_exit "configure diffusion visual server$_label" cmake -S "$_BUILD_TMP" -B "$_BUILD_TMP/build" -DLLAMA_BUILD_EXAMPLES=ON || return 0
+    run_quiet_no_exit "build diffusion visual server$_label" cmake --build "$_BUILD_TMP/build" --config Release --target llama-diffusion-gemma-visual-server -j"$NCPU" || true
 }
 
 _nvcc_meets_llama_minimum() {
@@ -2411,6 +2420,23 @@ install_python_stack() {
     python "$SCRIPT_DIR/install_python_stack.py"
 }
 
+# UNSLOTH_HNSW_PREFETCH=1 only: by default the backend fetches the pair when a knowledge base needs
+# it. A skipped (current) Python stack leaves it unchecked; --check-only is offline.
+_hnsw_backfill() {
+    case "${UNSLOTH_HNSW_PREFETCH:-0}" in 1|true|yes|on) ;; *) return 0 ;; esac
+    case "${RAG_VEC_ANN_AUTO_INSTALL:-1}" in 0|false|no|off) return 0 ;; esac
+    local _installer="$SCRIPT_DIR/install_hnsw_prebuilt.py" _status
+    [ -f "$_installer" ] || return 0
+    _status=$(python "$_installer" --check-only --json 2>/dev/null | tail -n 1 \
+        | sed -n 's/.*"status": *"\([a-z_]*\)".*/\1/p') || return 0
+    case "$_status" in
+        already|disabled|unsupported|offline|"") return 0 ;;
+    esac
+    _status=$(python "$_installer" --json --timeout 300 2>/dev/null | tail -n 1 \
+        | sed -n 's/.*"status": *"\([a-z_]*\)".*/\1/p') || true
+    step "HNSW search" "${_status:-failed}" "$([ "$_status" = ready ] || printf '%s' "$C_WARN")"
+}
+
 # Phases a release adds below would be skipped by the update installing it; exec keeps the CLI's PID.
 _setup_rerun_if_replaced() {
     if [ "${UNSLOTH_SETUP_RERUN:-}" = 1 ] || [ -z "$_SETUP_SELF_SUM" ]; then
@@ -2593,7 +2619,7 @@ _setup_install_uv_pinned() {
     [ -n "${HOME:-}" ] || return 1
 
     # astral's full destination priority, including XDG_DATA_HOME.
-    _siup_dest="${UV_INSTALL_DIR:-${UV_UNMANAGED_INSTALL:-${XDG_BIN_HOME:-}}}"
+    _siup_dest="${_SETUP_UV_PRIVATE_DIR:-${UV_INSTALL_DIR:-${UV_UNMANAGED_INSTALL:-${XDG_BIN_HOME:-}}}}"
     if [ -z "$_siup_dest" ] && [ -n "${XDG_DATA_HOME:-}" ]; then _siup_dest="$XDG_DATA_HOME/../bin"; fi
     [ -n "$_siup_dest" ] || _siup_dest="$HOME/.local/bin"
     _siup_work=$(mktemp -d 2>/dev/null) || return 1
@@ -2859,8 +2885,41 @@ _SETUP_UV_LOOKED=""
 _SETUP_UV_DIR=""
 _SETUP_UV_TOO_OLD=""
 # install.sh's UV_MIN_VERSION, for its reason: below it uv's bundled roots still trust the
-# compromised emSign CAs (GHSA-hq85-5cpj-mr62).
+# compromised emSign CAs.
 _SETUP_UV_MIN_VERSION="0.13.4"
+_SETUP_UV_CAP_VERSION="0.14.0"
+_SETUP_UV_TOO_NEW=""
+_SETUP_UV_PRIVATE_DIR=""
+
+_setup_uv_at_cap() {
+    _setup_uv_version_at_least "$(printf '%s\n' "$1" | awk 'NR == 1 { sub(/[-+].*$/, "", $2); print $1, $2 }')" "$_SETUP_UV_CAP_VERSION"
+}
+
+_setup_uv_mark_too_new() {
+    _SETUP_UV_TOO_NEW="$1"
+    [ -n "${STUDIO_HOME:-}" ] || return 0
+    _SETUP_UV_PRIVATE_DIR="$STUDIO_HOME/uv"
+    export UV_UNMANAGED_INSTALL="$_SETUP_UV_PRIVATE_DIR"
+}
+
+# Mirrors install.sh's _uv_is_astral (#21474); keep the two in step.
+_setup_uv_is_astral() {
+    _SETUP_UV_ASTRAL_UNCHECKED=false
+    if ! _suia_file=$(mktemp 2>/dev/null); then
+        _SETUP_UV_ASTRAL_UNCHECKED=true
+        return 1
+    fi
+    _suia_rc=1
+    _suia_esc=$(printf '\033')
+    if _setup_probe_version "$1" "$_suia_file" --help \
+       && grep -Eq "^[[:space:]]*(${_suia_esc}\[[0-9;]*m)*venv(${_suia_esc}\[[0-9;]*m)*([[:space:]]|\$)" \
+            "$_suia_file" 2>/dev/null; then
+        _suia_rc=0
+    fi
+    rm -f "$_suia_file" 2>/dev/null || :
+    unset _suia_file _suia_esc
+    return $_suia_rc
+}
 
 _setup_uv_version_at_least() {
     [ -n "$1" ] || return 1
@@ -2908,7 +2967,7 @@ _setup_find_installed_uv() {
         _sfu_ver_file=$(mktemp 2>/dev/null) || _sfu_ver_file=""
     fi
     for _sfu_dir in "${UV_INSTALL_DIR:-}" "${UV_UNMANAGED_INSTALL:-}" "${XDG_BIN_HOME:-}" \
-        "${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin}" "${HOME:+$HOME/.local/bin}"; do
+        "${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin}" "${HOME:+$HOME/.local/bin}" "${STUDIO_HOME:+$STUDIO_HOME/uv}"; do
         [ -n "$_sfu_dir" ] || continue
         # Once per directory, so a hanging candidate costs the ceiling once.
         case "$_sfu_seen" in *"|$_sfu_dir|"*) continue ;; esac
@@ -2922,6 +2981,19 @@ _setup_find_installed_uv() {
             _sfu_ver=""
             if [ -n "$_sfu_ver_file" ]; then
                 read -r _sfu_ver < "$_sfu_ver_file" 2>/dev/null || _sfu_ver=""
+            fi
+            # Another program (#21474): keep it; the pinned uv goes beside Studio, not over it.
+            if ! _setup_uv_is_astral "$_sfu_dir/uv"; then
+                if [ -z "${_SETUP_UV_PATH_FOREIGN:-}" ]; then
+                    _SETUP_UV_PATH_FOREIGN="$_sfu_dir/uv"
+                    [ -n "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ] \
+                        || export UV_UNMANAGED_INSTALL="$STUDIO_HOME/uv"
+                fi
+                continue
+            fi
+            if _setup_uv_at_cap "$_sfu_ver"; then
+                _setup_uv_mark_too_new "$_sfu_dir/uv"
+                continue
             fi
             if _setup_uv_version_at_least "$_sfu_ver" "$_SETUP_UV_MIN_VERSION"; then
                 _SETUP_UV_DIR="$_sfu_dir"
@@ -2944,14 +3016,26 @@ USE_UV=false
 # download fails (offline). One that hangs, fails or answers no version counts as old. A staged run
 # never downloads: it keeps the old uv, as before, behind the OS trust store.
 _SETUP_UV_PATH_OLD=""
+# A different program named uv on PATH (#21474) is never used, not even offline; the pinned uv goes beside Studio.
+_SETUP_UV_PATH_FOREIGN=""
 if command -v uv &>/dev/null && command -v mktemp >/dev/null 2>&1; then
     _spu_file=$(mktemp 2>/dev/null) || _spu_file=""
     _spu_ver=""
     if [ -n "$_spu_file" ] && _setup_probe_version "$(command -v uv)" "$_spu_file"; then
         read -r _spu_ver < "$_spu_file" 2>/dev/null || _spu_ver=""
+        if ! _setup_uv_is_astral "$(command -v uv)"; then
+            _SETUP_UV_PATH_FOREIGN=$(command -v uv)
+            _SETUP_UV_PATH_OLD="$_SETUP_UV_PATH_FOREIGN"
+            [ -n "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ] \
+                || export UV_UNMANAGED_INSTALL="$STUDIO_HOME/uv"
+        fi
         case "$_spu_ver" in
             "uv "*) _setup_uv_version_at_least "$_spu_ver" "$_SETUP_UV_MIN_VERSION" \
-                        || _SETUP_UV_PATH_OLD=$(command -v uv) ;;
+                        || _SETUP_UV_PATH_OLD=$(command -v uv)
+                    if [ -z "$_SETUP_UV_PATH_FOREIGN" ] && _setup_uv_at_cap "$_spu_ver"; then
+                        _SETUP_UV_PATH_OLD=$(command -v uv)
+                        _setup_uv_mark_too_new "$_SETUP_UV_PATH_OLD"
+                    fi ;;
             *) _SETUP_UV_PATH_OLD=$(command -v uv) ;;
         esac
     elif [ -n "$_spu_file" ]; then
@@ -2978,8 +3062,14 @@ elif _setup_find_installed_uv; then
 elif [ -n "$STAGE_ROOT" ]; then
     [ -n "$_SETUP_UV_PATH_OLD" ] || step "uv" "using pip inside the staged environment"
 elif {
-    [ -n "${_SETUP_UV_TOO_OLD:-}" ] || _SETUP_UV_TOO_OLD="$_SETUP_UV_PATH_OLD"
-    if [ -n "${_SETUP_UV_TOO_OLD:-}" ]; then
+    [ -n "${_SETUP_UV_TOO_OLD:-}" ] || [ "$_SETUP_UV_PATH_OLD" = "$_SETUP_UV_TOO_NEW" ] || _SETUP_UV_TOO_OLD="$_SETUP_UV_PATH_OLD"
+    if [ -n "$_SETUP_UV_TOO_NEW" ] && [ -z "${_SETUP_UV_TOO_OLD:-}" ]; then
+        step "uv" "the uv at $_SETUP_UV_TOO_NEW is $_SETUP_UV_CAP_VERSION or newer, which rejects AMD ROCm wheels; installing the pinned release beside Studio"
+    elif [ -n "$_SETUP_UV_PATH_FOREIGN" ]; then
+        _setup_uv_why="is a different program"
+        [ "${_SETUP_UV_ASTRAL_UNCHECKED:-false}" = false ] || _setup_uv_why="could not be checked (mktemp failed)"
+        step "uv" "the uv at $_SETUP_UV_PATH_FOREIGN $_setup_uv_why; installing the pinned release beside Studio"
+    elif [ -n "${_SETUP_UV_TOO_OLD:-}" ]; then
         step "uv" "the uv at $_SETUP_UV_TOO_OLD is older than $_SETUP_UV_MIN_VERSION; installing the pinned release"
     elif [ -n "${_SETUP_UV_PROBE_MISS:-}" ]; then
         step "uv" "the uv at $_SETUP_UV_PROBE_MISS did not answer --version twice; installing the pinned release"
@@ -2996,11 +3086,40 @@ elif {
     # Only for astral's installer, which writes to ~/.local/bin. The pinned path already put its
     # own destination first, and prepending here would let a stale ~/.local/bin/uv shadow the
     # pinned uv we just verified, so the rest of setup would run the wrong one.
-    [ "$_SETUP_UV_PINNED_OK" = true ] || export PATH="$HOME/.local/bin:$PATH"
+    if [ "$_SETUP_UV_PINNED_OK" = true ]; then
+        :
+    elif [ -n "$_SETUP_UV_PRIVATE_DIR" ]; then
+        [ ! -x "$_SETUP_UV_PRIVATE_DIR/uv" ] || export PATH="$_SETUP_UV_PRIVATE_DIR:$PATH"
+    else
+        export PATH="$HOME/.local/bin:$PATH"
+    fi
     command -v uv &>/dev/null && USE_UV=true
 fi
 # No download (offline): the old uv on PATH still beats pip, as it did before the floor moved.
 [ -z "$_SETUP_UV_PATH_OLD" ] || [ "$USE_UV" = true ] || ! command -v uv &>/dev/null || USE_UV=true
+# Run astral's uv by its path: PATH order (the venv's bin, ~/.local/bin) could put the other program first.
+_SETUP_UV_EXE=""
+if [ "$USE_UV" = true ] && [ -n "$_SETUP_UV_PATH_FOREIGN" ]; then
+    for _setup_uv_try in "$(command -v uv 2>/dev/null)" "${_SETUP_UV_DIR:+$_SETUP_UV_DIR/uv}" \
+        "${UV_UNMANAGED_INSTALL:+$UV_UNMANAGED_INSTALL/uv}"; do
+        if [ -n "$_setup_uv_try" ] && [ -x "$_setup_uv_try" ] && _setup_uv_is_astral "$_setup_uv_try"; then
+            _SETUP_UV_EXE="$_setup_uv_try"
+            break
+        fi
+    done
+    unset _setup_uv_try
+    if [ -z "$_SETUP_UV_EXE" ]; then
+        USE_UV=false
+        _setup_uv_why="is a different program"
+        [ "${_SETUP_UV_ASTRAL_UNCHECKED:-false}" = false ] || _setup_uv_why="could not be checked (mktemp failed)"
+        step "uv" "using pip: the uv at $_SETUP_UV_PATH_FOREIGN $_setup_uv_why"
+    elif [ "$(command -v uv 2>/dev/null)" != "$_SETUP_UV_EXE" ]; then
+        # Helpers that look uv up by name find this one too, behind the venv's bin.
+        PATH="${_SETUP_UV_EXE%/*}:$PATH"
+        [ -z "${VIRTUAL_ENV:-}" ] || PATH="$VIRTUAL_ENV/bin:$PATH"
+        export PATH
+    fi
+fi
 # Still on a uv below the floor: its bundled roots trust the compromised emSign CA, so the OS store
 # decides instead, where there is one (UV_NATIVE_TLS too: uv before 0.11 reads only that).
 # A download that failed while online lands here too; UV_SYSTEM_CERTS=0 opts out.
@@ -3008,7 +3127,7 @@ if [ "$USE_UV" = true ] && [ -n "${_SETUP_UV_TOO_OLD:-}${_SETUP_UV_PATH_OLD}" ] 
    && command -v mktemp >/dev/null 2>&1; then
     _spu_file=$(mktemp 2>/dev/null) || _spu_file=""
     _spu_ver=""
-    if [ -n "$_spu_file" ] && _setup_probe_version "$(command -v uv)" "$_spu_file"; then
+    if [ -n "$_spu_file" ] && _setup_probe_version "${_SETUP_UV_EXE:-$(command -v uv)}" "$_spu_file"; then
         read -r _spu_ver < "$_spu_file" 2>/dev/null || _spu_ver=""
     fi
     if [ -n "$_spu_file" ]; then rm -f "$_spu_file" 2>/dev/null || :; fi
@@ -3024,7 +3143,7 @@ fi
 
 fast_install() {
     if [ "$USE_UV" = true ]; then
-        uv pip install --python "$(command -v python)" "$@" && return 0
+        "${_SETUP_UV_EXE:-uv}" pip install --python "$(command -v python)" "$@" && return 0
     fi
     python -m pip install "$@"
 }
@@ -3047,7 +3166,7 @@ cd "$SCRIPT_DIR"
 
 if [ "$_COLAB_NO_VENV" = true ]; then
     step "python" "backend deps installed into system Python"
-    substep "continuing to llama.cpp install for GGUF inference support"
+    substep "continuing to Unsloth optimized llama.cpp install for GGUF inference support"
 fi
 
 # ── Check if Python deps need updating ──
@@ -3412,6 +3531,12 @@ if [ "$_SKIP_PYTHON_DEPS" = false ]; then
 else
     step "python" "dependencies up to date"
     verbose_substep "python deps check: installed=$_PKG_NAME@${INSTALLED_VER:-unknown} latest=${LATEST_VER:-unknown}"
+    # The pass remembers UNSLOTH_FORCE_ROCM_TORCH; skipped, an explicit =1 or =0 would be forgotten.
+    if [ -n "$(printf '%s' "${UNSLOTH_FORCE_ROCM_TORCH:-}" | tr -d '[:space:]')" ] && [ -x "$VENV_DIR/bin/python" ]; then
+        "$VENV_DIR/bin/python" "$SCRIPT_DIR/install_python_stack.py" --record-rocm-torch-request \
+            >/dev/null 2>&1 || true
+    fi
+    _hnsw_backfill || true
 fi
 _frontend_bg_reap
 
@@ -3594,14 +3719,14 @@ elif [ -d "$STUDIO_HOME/.venv_t5" ]; then
 fi
 _sidecar_current "$VENV_T5_530_DIR" "5.3.0" || _NEED_T5_530=true
 _sidecar_current "$VENV_T5_550_DIR" "5.5.4" || _NEED_T5_550=true
-_sidecar_current "$VENV_T5_510_DIR" "5.13.1" || _NEED_T5_510=true
+_sidecar_current "$VENV_T5_510_DIR" "5.15.1" || _NEED_T5_510=true
 # Sidecar rebuilds reach the network; defer under offline keep. Deferred tiers are not reported current.
 _DEFER_T5_530=false
 _DEFER_T5_550=false
 _DEFER_T5_510=false
 # The pip fallback does not read UV_OFFLINE.
 if [ "${_OFFLINE_FAST_PATH:-false}" != true ] && _uv_offline_requested; then
-    for _ofp in "530 5.3.0" "550 5.5.4" "510 5.13.1"; do
+    for _ofp in "530 5.3.0" "550 5.5.4" "510 5.15.1"; do
         # Not `set --`: at top-level scope that overwrites the script's own "$@".
         _ofp_key=${_ofp%% *}; _ofp_ver=${_ofp#* }
         if eval "[ \"\$_NEED_T5_$_ofp_key\" = true ]"; then
@@ -3613,7 +3738,7 @@ if [ "${_OFFLINE_FAST_PATH:-false}" != true ] && _uv_offline_requested; then
     unset _ofp _ofp_key _ofp_ver
 fi
 if [ "${_OFFLINE_FAST_PATH:-false}" = true ]; then
-    for _ofp in "530 5.3.0" "550 5.5.4" "510 5.13.1"; do
+    for _ofp in "530 5.3.0" "550 5.5.4" "510 5.15.1"; do
         _ofp_key=${_ofp%% *}; _ofp_ver=${_ofp#* }
         if eval "[ \"\$_NEED_T5_$_ofp_key\" = true ]"; then
             substep "transformers $_ofp_ver sidecar is stale but UV_OFFLINE is set -- left for the next online update"
@@ -3641,12 +3766,12 @@ else
     _sidecar_top_up_tiktoken "$VENV_T5_550_DIR" "5.5"
 fi
 if [ "$_NEED_T5_510" = true ]; then
-    _install_sidecar "$VENV_T5_510_DIR" "5.13.1" "5.13"
+    _install_sidecar "$VENV_T5_510_DIR" "5.15.1" "5.15"
 elif [ "$_DEFER_T5_510" = true ]; then
-    step "transformers" "5.13.1 sidecar stale -- left for the next online update"
+    step "transformers" "5.15.1 sidecar stale -- left for the next online update"
 else
-    step "transformers" "5.13.1 sidecar current"
-    _sidecar_top_up_tiktoken "$VENV_T5_510_DIR" "5.13"
+    step "transformers" "5.15.1 sidecar current"
+    _sidecar_top_up_tiktoken "$VENV_T5_510_DIR" "5.15"
 fi
 fi
 
@@ -3856,14 +3981,22 @@ EOF
     printf '%s' "$_apdg_pick"
 }
 
-# Skip AMD probes on a usable-NVIDIA host (mirrors _has_rocm_gpu in install_python_stack.py).
+# Skip AMD probes on a usable-NVIDIA host (mirrors _has_rocm_gpu in install_python_stack.py),
+# unless ROCm torch is forced or installed: then llama.cpp follows AMD, as the prebuilt helper does.
 if _setup_has_physical_nvidia_gpu; then
     _setup_nvidia_physical=true
 fi
 if _setup_has_usable_nvidia_gpu; then
     _setup_nvidia_usable=true
 fi
-if [ "$_setup_nvidia_usable" != true ]; then
+_setup_follow_rocm_torch=false
+# The helper runs only where an AMD probe below could fire.
+if [ "$_setup_nvidia_usable" = true ] && \
+   { command -v rocminfo >/dev/null 2>&1 || command -v amd-smi >/dev/null 2>&1 || [ -e /dev/kfd ]; } && \
+   python "$SCRIPT_DIR/install_llama_prebuilt.py" --follows-rocm-torch >/dev/null 2>&1; then
+    _setup_follow_rocm_torch=true
+fi
+if [ "$_setup_nvidia_usable" != true ] || [ "$_setup_follow_rocm_torch" = true ]; then
     if command -v rocminfo >/dev/null 2>&1; then
         _setup_amd_records=$(_setup_run_smi rocminfo 2>/dev/null | _setup_rocminfo_gpu_records || true)
         _setup_gfx_all=$(printf '%s\n' "$_setup_amd_records" | awk -F'|' '$1 != "" { print $1 }')
@@ -3901,6 +4034,12 @@ if [ "$_setup_nvidia_usable" != true ]; then
         _setup_amd_detected=true
         _setup_amd_records=""
     fi
+fi
+# Live AMD only (stale ROCm torch on NVIDIA-only keeps CUDA); physical stays true, so no hipcc -> CUDA, not CPU.
+if [ "$_setup_follow_rocm_torch" = true ] && [ "$_setup_amd_detected" = true ]; then
+    _setup_nvidia_usable=false
+else
+    _setup_follow_rocm_torch=false
 fi
 
 if [ "$_setup_nvidia_usable" = true ]; then
@@ -4167,6 +4306,9 @@ EOF
         substep "ROCm: runtime detected (no SDK tree at $_setup_rocm_root)"
     fi
     [ -n "$_setup_rocm_ver" ] && substep "hipconfig: $_setup_rocm_ver"
+    if [ "$_setup_follow_rocm_torch" = true ]; then
+        substep "ROCm torch is installed or requested, so llama.cpp uses this GPU over the NVIDIA one"
+    fi
 elif [ "$_setup_xpu_ready" = true ]; then
     step "gpu" "Intel GPU detected (XPU runtime)"
     substep "PyTorch XPU (SYCL) provides training and GPU inference on this GPU."
@@ -4441,6 +4583,7 @@ _gpu_prebuilt_to_keep_over_cpu_build() {
         vulkan)
             [ "$_setup_amd_detected" = true ] || [ "$_setup_nvidia_physical" = true ] \
                 || _setup_has_intel_gpu || return 1 ;;
+        sycl) _setup_has_intel_gpu || return 1 ;;
         *) return 1 ;;
     esac
     _installed_prebuilt_runs "$install_dir" || return 1
@@ -4474,7 +4617,7 @@ if not isinstance(payload, dict):
 requested = sys.argv[2].strip()
 repo = sys.argv[3].strip()
 release_pin = sys.argv[4].strip() if len(sys.argv) > 4 else ""
-GPU_TOKENS = ("cuda", "rocm", "hip", "vulkan", "metal")
+GPU_TOKENS = ("cuda", "rocm", "hip", "vulkan", "sycl", "metal")
 # Fork bundles record only "platform"; install_llama_prebuilt.py also records "backend". Accept either.
 backend = str(payload.get("backend") or "").strip().lower()
 platform_kind = str(payload.get("platform") or payload.get("install_kind") or "").strip().lower()
@@ -4685,9 +4828,9 @@ else
             substep "existing install was restored"
         fi
         substep "close Unsloth or other llama.cpp users and retry"
-        setup_fail 3 "llama.cpp install is blocked by an active llama.cpp process"
+        setup_fail 3 "Unsloth optimized llama.cpp install is blocked by an active llama.cpp process"
     elif [ "$_PREBUILT_STATUS" -eq 4 ]; then
-        step "llama.cpp" "not enough disk space to install llama.cpp" "$C_WARN"
+        step "llama.cpp" "not enough disk space to install Unsloth optimized llama.cpp" "$C_WARN"
         print_llama_error_log "$_PREBUILT_LOG"
         rm -f "$_PREBUILT_LOG"
         substep "free up disk or move UNSLOTH_STUDIO_HOME/TMPDIR to a larger volume, then re-run"
@@ -4706,7 +4849,7 @@ else
             substep "prebuilt update failed; existing install restored"
         fi
         substep "check the error above, choose another backend, or retry"
-        setup_fail 1 "The selected llama.cpp backend could not be installed, so the installer will not substitute a different source backend."
+        setup_fail 1 "The selected Unsloth optimized llama.cpp backend could not be installed, so the installer will not substitute a different source backend."
     elif [ "$_PREBUILT_STATUS" -eq 2 ]; then
         step "llama.cpp" "prebuilt install failed" "$C_WARN"
         print_llama_error_log "$_PREBUILT_LOG"
@@ -4730,7 +4873,7 @@ else
             substep "existing install was restored or left unchanged"
         fi
         substep "source build was not started because it cannot repair an unexpected helper or permissions error"
-        setup_fail 1 "llama.cpp prebuilt helper failed unexpectedly (exit code $_PREBUILT_STATUS). Check the error above and retry setup."
+        setup_fail 1 "Unsloth optimized llama.cpp prebuilt helper failed unexpectedly (exit code $_PREBUILT_STATUS). Check the error above and retry setup."
     fi
 fi
 
@@ -4938,6 +5081,9 @@ else
         if [ "$BUILD_OK" = true ]; then
             # Set Release explicitly (llama.cpp only defaults to it on non-MSVC/Xcode).
             CMAKE_ARGS="-DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON -DGGML_NATIVE=ON $(_llama_relocatable_rpath_args)"
+            # Studio has its own UI: skip llama-server's embedded one, whose configure-time HF download can fail
+            # the build. The WEBUI spelling covers trees from ggml-org/llama.cpp#22937 until the rename in #23064.
+            CMAKE_ARGS="$CMAKE_ARGS -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_WEBUI=OFF -DLLAMA_BUILD_WEBUI=OFF"
             # --depth 1 makes llama.cpp stamp build 1; Studio needs the tag's number (#12798).
             if [ -z "$_LLAMA_PR" ] && [ "$_RESOLVED_SOURCE_REF_KIND" != "commit" ] \
                 && [[ "$_RESOLVED_SOURCE_REF" =~ ^b([0-9]+)$ ]]; then
@@ -5228,9 +5374,8 @@ else
             if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
                 run_quiet_no_exit "build llama-fit-params" cmake --build "$_BUILD_TMP/build" --config Release --target llama-fit-params -j"$NCPU" || true
             fi
-            # Best-effort: the target exists only on llama.cpp trees carrying the diffusion example.
-            run_quiet_no_exit "build diffusion visual server" cmake --build "$_BUILD_TMP/build" --config Release --target llama-diffusion-gemma-visual-server -j"$NCPU" || true
             run_quiet_no_exit "build llama-bench" cmake --build "$_BUILD_TMP/build" --config Release --target llama-bench -j"$NCPU" || true
+            _build_diffusion_visual_server
         fi
 
         # Opt-in smoke test (CUDA JIT stalls); runs before the install swap.
@@ -5259,8 +5404,8 @@ else
                         run_quiet_no_exit "build llama-server (cpu fallback)" cmake --build "$_BUILD_TMP/build" --config Release --target llama-server -j"$NCPU" || BUILD_OK=false
                         if [ "$BUILD_OK" = true ]; then
                             run_quiet_no_exit "build llama-quantize (cpu fallback)" cmake --build "$_BUILD_TMP/build" --config Release --target llama-quantize -j"$NCPU" || true
-                            run_quiet_no_exit "build diffusion visual server (cpu fallback)" cmake --build "$_BUILD_TMP/build" --config Release --target llama-diffusion-gemma-visual-server -j"$NCPU" || true
                             run_quiet_no_exit "build llama-bench (cpu fallback)" cmake --build "$_BUILD_TMP/build" --config Release --target llama-bench -j"$NCPU" || true
+                            _build_diffusion_visual_server " (cpu fallback)"
                         fi
                     else
                         BUILD_OK=false
@@ -5361,7 +5506,10 @@ if [ -n "${WHISPER_SERVER_PATH:-}" ] || [ -n "${UNSLOTH_WHISPER_CPP_PATH:-}" ]; 
     verbose_substep "whisper.cpp: using a user-configured binary/dir; skipping managed install"
 elif [ "${UNSLOTH_SKIP_WHISPER_INSTALL:-0}" = "1" ]; then
     verbose_substep "whisper.cpp: install skipped (UNSLOTH_SKIP_WHISPER_INSTALL=1)"
+    # Tells Studio's update the skip was deliberate, so it does not install whisper.cpp.
+    printf 'skipped\n' > "$STUDIO_HOME/.whisper-cpp-choice" 2>/dev/null || true
 else
+    rm -f "$STUDIO_HOME/.whisper-cpp-choice" 2>/dev/null || true
     if [ "$_RUNTIME_ROOT_IS_CUSTOM" = true ]; then
         _assert_studio_owned_or_absent "$WHISPER_CPP_DIR" "whisper.cpp install" "$_RUNTIME_ROOT_IS_CUSTOM"
     fi
@@ -5520,9 +5668,9 @@ if [ "$_LLAMA_ONLY" = "1" ]; then
     echo ""
     printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
     if [ "$_LLAMA_CPP_DEGRADED" = true ]; then
-        printf "  ${C_WARN}%s${C_RST}\n" "llama.cpp update finished (limited: llama.cpp unavailable)"
+        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth optimized llama.cpp update finished (limited: GGUF inference unavailable)"
     else
-        printf "  ${C_TITLE}%s${C_RST}\n" "llama.cpp update finished"
+        printf "  ${C_TITLE}%s${C_RST}\n" "Unsloth optimized llama.cpp update finished"
     fi
     printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
     _print_llama_gpu_notes
@@ -5530,7 +5678,7 @@ elif [ "$IS_COLAB" = true ]; then
     echo ""
     printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
     if [ "$_LLAMA_CPP_DEGRADED" = true ]; then
-        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth Studio Setup Complete (limited: llama.cpp unavailable)"
+        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth Studio Setup Complete (limited: Unsloth optimized llama.cpp unavailable)"
     else
         printf "  ${C_TITLE}%s${C_RST}\n" "Unsloth Studio Setup Complete"
     fi
@@ -5541,7 +5689,7 @@ elif [ "$IS_COLAB" = true ]; then
 else
     printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
     if [ "$_LLAMA_CPP_DEGRADED" = true ]; then
-        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth Studio Installed (limited: llama.cpp unavailable)"
+        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth Studio Installed (limited: Unsloth optimized llama.cpp unavailable)"
     else
         printf "  ${C_TITLE}%s${C_RST}\n" "Unsloth Studio Installed"
     fi
@@ -5578,7 +5726,7 @@ if [ "$_LLAMA_CPP_DEGRADED" = true ] && [ "${SKIP_STUDIO_BASE:-0}" = "1" ]; then
     case "${UNSLOTH_TAURI_MODE:-0}" in
         1|true)
             printf '[TAURI:PROGRESS] %s\n' \
-                "llama.cpp unavailable; GGUF inference is disabled until 'unsloth studio update' succeeds"
+                "Unsloth optimized llama.cpp unavailable; GGUF inference is disabled until 'unsloth studio update' succeeds"
             printf '[TAURI:DIAG] %s\n' "llama_cpp=unavailable"
             ;;
         *)

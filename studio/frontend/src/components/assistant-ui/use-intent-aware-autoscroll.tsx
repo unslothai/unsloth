@@ -4,6 +4,7 @@
 "use client";
 
 import { ROW_DISTANT_ATTRIBUTE } from "@/components/assistant-ui/distant-rows";
+import { isAutomaticRunStart } from "@/components/assistant-ui/automatic-run-start";
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 import { useAui, useAuiEvent } from "@assistant-ui/react";
 import {
@@ -113,6 +114,7 @@ export function useIntentAwareAutoScroll(): {
   const cleanupRef = useRef<(() => void) | null>(null);
 
   const userDetachedRef = useRef(false);
+  const parkedRef = useRef(false);
   const followUntilRef = useRef(0);
   const runStartedHereRef = useRef(false);
   // runEnd fires before the last chunk commits, so the hold outlives it briefly.
@@ -183,9 +185,8 @@ export function useIntentAwareAutoScroll(): {
       let scrollKeyAt = Number.NEGATIVE_INFINITY;
       let pointerHeld = false;
       let insertionRemainder = 0;
-      // distant-rows.ts skipped or released a row since the last scroll event. Chromium can clamp
-      // scrollTop while it swaps the row's size, and the scroll event then reads an unchanged
-      // scrollHeight: without this a long chat opening at its bottom read as a scroll up.
+      // Set when distant-rows.ts skips or releases a row, so a clamped scrollTop is not a scroll
+      // up.
       let rowsToggledSinceScroll = false;
 
       const distanceFromBottom = (): number => {
@@ -196,6 +197,7 @@ export function useIntentAwareAutoScroll(): {
       };
       let lastDistanceFromBottom = distanceFromBottom();
       let lastScrollHeight = el.scrollHeight;
+      let lastStabilizerPx = 0;
 
       const atBottomStrict = (): boolean =>
         distanceFromBottom() <= AT_BOTTOM_THRESHOLD_PX;
@@ -235,13 +237,16 @@ export function useIntentAwareAutoScroll(): {
       // Stabilizer state lives in this closure so it resets when the viewport remounts.
       let stabilizerPx = 0;
       let maxContentHeight = 0;
+      // A spacer, not el: viewport padding shrinks the sticky area and moves the turn rail.
+      const stabilizerStyle = (): CSSStyleDeclaration | undefined =>
+        el.querySelector<HTMLElement>(":scope > .aui-scroll-stabilizer")?.style;
 
       const releaseStabilizer = (): void => {
         if (stabilizerPx === 0) {
           return;
         }
         stabilizerPx = 0;
-        el.style.removeProperty("--aui-scroll-stabilizer");
+        stabilizerStyle()?.removeProperty("--aui-scroll-stabilizer");
       };
 
       const extendFollow = (): void => {
@@ -290,11 +295,10 @@ export function useIntentAwareAutoScroll(): {
         settleCheckDue = false;
       };
 
-      let parked = false;
       let pendingInitialPin = false;
 
       const detach = (): void => {
-        parked = false;
+        parkedRef.current = false;
         userDetachedRef.current = true;
         followUntilRef.current = 0;
         // Hygiene: `following` checks userDetached first, so a queued check cannot re-pin anyway.
@@ -315,7 +319,7 @@ export function useIntentAwareAutoScroll(): {
         pendingInitialPin = false;
         el.scrollTo({ top: ceiling, behavior: "instant" });
         detach();
-        parked = true;
+        parkedRef.current = true;
         return true;
       };
 
@@ -357,7 +361,7 @@ export function useIntentAwareAutoScroll(): {
         if (pendingInitialPin && el.querySelector("[data-role]") !== null) {
           pendingInitialPin = false;
           if (el.scrollHeight > el.clientHeight) {
-            parked = false;
+            parkedRef.current = false;
             userDetachedRef.current = false;
             extendFollow();
           }
@@ -388,7 +392,7 @@ export function useIntentAwareAutoScroll(): {
       };
 
       scrollImplRef.current = (behavior = "auto") => {
-        parked = false;
+        parkedRef.current = false;
         userDetachedRef.current = false;
         followUntilRef.current = performance.now() + FOLLOW_SETTLE_MS;
         if (el.scrollHeight > el.clientHeight) {
@@ -428,6 +432,7 @@ export function useIntentAwareAutoScroll(): {
         lastScrollTop = el.scrollTop;
         lastDistanceFromBottom = distanceFromBottom();
         lastScrollHeight = el.scrollHeight;
+        lastStabilizerPx = stabilizerPx;
       };
 
       const onWheel = (e: WheelEvent) => {
@@ -518,9 +523,12 @@ export function useIntentAwareAutoScroll(): {
             performance.now() - scrollKeyAt < SCROLL_KEY_WINDOW_MS;
           // Leaving a pinned bottom in the same event the content changed, with no key or pointer
           // behind it, is a clamp (something below shrank as a new row landed), not the user.
+          // The stabilizer refills a shrink after it clamps, so its padding moving is a change too.
           const clamped =
             lastDistanceFromBottom <= AT_BOTTOM_THRESHOLD_PX &&
-            (scrollHeight !== lastScrollHeight || rowsToggledSinceScroll) &&
+            (scrollHeight !== lastScrollHeight ||
+              stabilizerPx !== lastStabilizerPx ||
+              rowsToggledSinceScroll) &&
             !keyed &&
             !pointerHeld;
           if (
@@ -543,15 +551,29 @@ export function useIntentAwareAutoScroll(): {
         lastClientHeight = clientHeight;
         lastDistanceFromBottom = distanceNow;
         lastScrollHeight = scrollHeight;
+        lastStabilizerPx = stabilizerPx;
         requestTick();
       };
 
       // Keeps scrollHeight monotonic during the follow window: a finalizing code block briefly shrinks
-      // and the browser caps scrollTop. The shortfall goes into `--aui-scroll-stabilizer` padding.
+      // and the browser caps scrollTop. The shortfall goes into the `--aui-scroll-stabilizer` spacer.
       const stabilize = (): number => {
         const sh = el.scrollHeight;
         const currentContent = sh - stabilizerPx;
+        // A hidden page has no jump to mask, and no later frame would take the spacer back out.
+        if (el.ownerDocument.hidden) {
+          maxContentHeight = currentContent;
+          releaseStabilizer();
+          return currentContent;
+        }
+        // Runs only: opening a thread shrinks too, and that spacer stuck under the reply.
+        // `source` is null outside a thread runtime, where `aui.thread()` throws.
+        const runSettling =
+          aui.thread.source != null &&
+          (aui.thread().getState().isRunning ||
+            performance.now() - runEndAtRef.current < FOLLOW_SETTLE_MS);
         const followActive =
+          runSettling &&
           !userDetachedRef.current &&
           performance.now() < followUntilRef.current;
         if (!followActive) {
@@ -568,14 +590,14 @@ export function useIntentAwareAutoScroll(): {
           maxContentHeight = currentContent;
           if (stabilizerPx !== 0) {
             stabilizerPx = 0;
-            el.style.removeProperty("--aui-scroll-stabilizer");
+            stabilizerStyle()?.removeProperty("--aui-scroll-stabilizer");
           }
           return currentContent;
         }
         const needed = Math.max(0, shrink);
         if (needed !== stabilizerPx) {
           stabilizerPx = needed;
-          el.style.setProperty("--aui-scroll-stabilizer", `${stabilizerPx}px`);
+          stabilizerStyle()?.setProperty("--aui-scroll-stabilizer", `${stabilizerPx}px`);
         }
         return currentContent + stabilizerPx;
       };
@@ -627,6 +649,7 @@ export function useIntentAwareAutoScroll(): {
       // Only a fresh attach pins: React re-runs the composed ref on unrelated renders for the same element.
       if (!isRebind) {
         userDetachedRef.current = false;
+        parkedRef.current = false;
 
         // Pin on first attach, covering thread.initialize firing before the ref is bound.
         extendFollow();
@@ -673,14 +696,14 @@ export function useIntentAwareAutoScroll(): {
       const unsubscribePreferences = useChatPreferencesStore.subscribe(
         (state, prev) => {
           if (
-            !parked ||
+            !parkedRef.current ||
             !state.autoScrollWhileGenerating ||
             prev.autoScrollWhileGenerating ||
             !aui.thread().getState().isRunning
           ) {
             return;
           }
-          parked = false;
+          parkedRef.current = false;
           userDetachedRef.current = false;
           extendFollow();
           requestTick();
@@ -728,8 +751,16 @@ export function useIntentAwareAutoScroll(): {
   }, []);
 
   useAuiEvent("thread.runStart", () => {
-    runStartedHereRef.current = true;
     runEndAtRef.current = Number.NEGATIVE_INFINITY;
+    if (
+      userDetachedRef.current &&
+      !parkedRef.current &&
+      isAutomaticRunStart(aui.threadListItem().getState().id)
+    ) {
+      runStartedHereRef.current = false;
+      return;
+    }
+    runStartedHereRef.current = true;
     pinToBottom("instant");
   });
   useAuiEvent("thread.runEnd", () => {

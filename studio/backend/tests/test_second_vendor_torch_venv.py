@@ -205,7 +205,9 @@ def _plan(
         [
             "set -euo pipefail",
             "_TORCH_CEILING=2.12.0; _TORCHVISION_CEILING=0.27.0; _TORCHAUDIO_CEILING=2.12.0",
-            '_CU130_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"; SKIP_TORCH=false; VENV_DIR=/nonexistent',
+            _rocm._shell_constant("_CU130_NEW_INSTALL_TORCH"),
+            _rocm._shell_constant("_CU130_NEW_INSTALL_VISION"),
+            "SKIP_TORCH=false; VENV_DIR=/nonexistent",
             "unset HSA_OVERRIDE_GFX_VERSION HIP_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES",
             "unset UNSLOTH_ROCM_GFX_ARCH UNSLOTH_PYTORCH_MIRROR UNSLOTH_AMD_ROCM_MIRROR",
             host,
@@ -260,7 +262,7 @@ def test_the_override_skips_routing():
 def test_a_cu130_second_venv_gets_the_cu130_window():
     """Fails without it: torch<2.12 / torchvision<0.27 exclude the wheels main installs on cu130."""
     plan = _plan("cuda", "", cu130 = "yes")
-    assert plan and plan[1:3] == ["torch>=2.13.0,<2.14.0", "torchvision>=0.28.0,<0.29.0"], plan
+    assert plan and plan[1:3] == ["torch>=2.14.1,<2.15.0", "torchvision>=0.29.0,<0.30.0"], plan
 
 
 def test_a_cuda_second_venv_off_the_cu130_route_keeps_the_default_window():

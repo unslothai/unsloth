@@ -104,8 +104,11 @@ try { $script:StudioStdoutRedirected = [Console]::IsOutputRedirected } catch { }
 
 # 5.1's Write-Host uses the OEM code page even when redirected, so use one sink:
 # the console handle when redirected, Write-Host (colorized) when interactive.
+# Only install.ps1 mutes; set here for Set-StrictMode callers.
+$script:StudioMuteLines = $false
 function Write-StudioLine {
     param([string]$Message = "", [string]$ForegroundColor)
+    if ($script:StudioMuteLines) { return }
     if ($script:StudioStdoutRedirected) {
         try { [Console]::Out.WriteLine($Message); [Console]::Out.Flush() } catch {}
         return
@@ -400,8 +403,8 @@ $FrontendBuildMark = Join-Path $FrontendDir ".unsloth-build.local"
 $OxcValidatorDir = Join-Path $ScriptDir "backend\core\data_recipe\oxc-validator"
 $IsPipInstall = -not (Test-Path $FrontendDir)
 
-# ─────────────────────────────────────────────
-# ─────────────────────────────────────────────
+# ---------------------------------------------
+# ---------------------------------------------
 function Refresh-Environment {
     foreach ($level in @('Machine', 'User')) {
         $vars = [System.Environment]::GetEnvironmentVariables($level)
@@ -452,7 +455,7 @@ function Refresh-Environment {
     $env:Path = $unique -join ";"
 }
 
-# ── Helper: is a conda environment ACTIVE in this session? ──
+# -- Helper: is a conda environment ACTIVE in this session? --
 function Test-ActiveCondaEnvironment {
     foreach ($condaVar in @($env:CONDA_PREFIX, $env:CONDA_DEFAULT_ENV)) {
         if (-not [string]::IsNullOrWhiteSpace($condaVar)) { return $true }
@@ -1907,7 +1910,7 @@ function New-StudioChildScriptDirectory {
     return $dir
 }
 
-# ── BEGIN SHARED WITH install.ps1 (Get-NvidiaLibraryInventory) ──
+# -- BEGIN SHARED WITH install.ps1 (Get-NvidiaLibraryInventory) --
 # Full paths only: a bare name searches PATH, where ZLUDA's nvcuda.dll and nvml.dll pass for NVIDIA.
 function Get-NvidiaNvmlLibraryPath {
     $dirs = @()
@@ -2211,7 +2214,7 @@ function Get-NvidiaLibraryInventory {
     }
     return $script:NvidiaLibraryInventory
 }
-# ── END SHARED WITH install.ps1 (Get-NvidiaLibraryInventory) ──
+# -- END SHARED WITH install.ps1 (Get-NvidiaLibraryInventory) --
 
 # Must match install.ps1's Get-TorchIndexUrl ladder exactly (asserted by a test).
 # Below CUDA 11 gets "cpu".
@@ -2390,6 +2393,29 @@ function Get-RocmPinStaleTags {
         Expected  = if ($_pinNeeds211) { "rocm(torch>=2.11)" } else { "rocm(torch<2.11)" }
         Installed = $installed
     }
+}
+
+# UNSLOTH_HNSW_PREFETCH=1 only: by default the backend fetches the pair when a knowledge base needs
+# it. A skipped (current) Python stack leaves it unchecked; --check-only is offline.
+function Invoke-HnswBackfill {
+    $_hnswInstaller = Join-Path $PSScriptRoot "install_hnsw_prebuilt.py"
+    if (@('1', 'true', 'yes', 'on') -notcontains "$env:UNSLOTH_HNSW_PREFETCH".Trim().ToLower() -or
+        @('0', 'false', 'no', 'off') -contains "$env:RAG_VEC_ANN_AUTO_INSTALL".Trim().ToLower() -or
+        -not (Test-Path -LiteralPath $_hnswInstaller)) {
+        return
+    }
+    $_hnswStatus = ""
+    try {
+        $_hnswStatus = ((& python $_hnswInstaller --check-only --json 2>$null | Select-Object -Last 1) | ConvertFrom-Json).status
+    } catch {}
+    if ($_hnswStatus -and @('already', 'disabled', 'unsupported', 'offline') -notcontains $_hnswStatus) {
+        $_hnswResult = "failed"
+        try {
+            $_hnswResult = ((& python $_hnswInstaller --json --timeout 300 2>$null | Select-Object -Last 1) | ConvertFrom-Json).status
+        } catch {}
+        if ($_hnswResult -eq "ready") { step "HNSW search" "ready" } else { step "HNSW search" "$_hnswResult" "Yellow" }
+    }
+    $global:LASTEXITCODE = 0
 }
 
 # Bounded python -c probe: a wedged torch import or Intel driver init would hang forever.
@@ -2586,6 +2612,17 @@ function Get-VenvTorchCudaTag {
         if ($m.Success) { return $m.Groups[1].Value.ToLowerInvariant() }
         return $null
     } catch { return $null }
+}
+
+# "2.16.0+cu132" from version.py, else "".
+function Get-VenvTorchCudaVersion {
+    param([string]$VenvPath)
+    if (-not $VenvPath) { return "" }
+    try {
+        $verPy = Join-Path $VenvPath "Lib/site-packages/torch/version.py"
+        $m = [regex]::Match((Get-Content -LiteralPath $verPy -Raw -ErrorAction Stop), "__version__\s*=\s*'([^']*\+cu[0-9]+)'")
+        return $m.Groups[1].Value
+    } catch { return "" }
 }
 
 function Test-VenvTorchIsCuda {
@@ -2848,6 +2885,49 @@ function Test-SetupConsoleHeadless {
     return (-not [Environment]::UserInteractive) -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected
 }
 
+# The index leaf that keeps a working torch 2.15 / 2.16 on a CUDA 13 driver, else $null. cu130 stops at 2.14, so
+# "repairing" such a build to cu130 downgrades it; cu135 has no torchaudio and cu134 has the same torch release.
+function Get-KeptNewerCudaTag {
+    param([string]$TorchVersion, [string]$ExpectedTag, [bool]$WinArm64)
+    if ($WinArm64 -or $ExpectedTag -notmatch '^cu13\d$') { return $null }
+    if ($TorchVersion -notmatch '^2\.(?:15|16)\.\d+\+(cu13[245])$') { return $null }
+    if ($Matches[1] -eq "cu135") { return "cu134" }
+    return $Matches[1]
+}
+
+# Windows on ARM installs NVIDIA's pinned win_arm64 build (e.g. +cu134), not the $CuTag leaf.
+function Get-CudaTorchInstallLabel {
+    param([string]$CuTag, [bool]$WinArm64Venv, [string]$WinArm64TorchSpec)
+    if ($WinArm64Venv) {
+        if ("$WinArm64TorchSpec" -match '\+(cu\d+)') { return $Matches[1] }
+        return "win_arm64 CUDA build"
+    }
+    return $CuTag
+}
+
+# Whether this process already runs elevated (an elevated run is never shown a UAC prompt). Its own
+# function so the unattended-UAC tests can pin it: GitHub's Windows runners are elevated.
+function Test-SetupProcessElevated {
+    try {
+        $_principal = New-Object System.Security.Principal.WindowsPrincipal([System.Security.Principal.WindowsIdentity]::GetCurrent())
+        return [bool]$_principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch { return $false }
+}
+
+# An unanswerable UAC prompt blocks forever. Not stdout: the CLI pipes it for logging.
+function Test-SetupUacUnanswerable {
+    if ((@("1", "true") -contains $env:UNSLOTH_TAURI_MODE) -or (@("1", "true") -contains $env:UNSLOTH_TAURI_UPDATE)) { return $false }
+    if (Test-SetupProcessElevated) { return $false }
+    $opt = "$env:UNSLOTH_NONINTERACTIVE".Trim().ToLowerInvariant()
+    if ($opt -in @("1", "true", "yes")) { return $true }
+    if ($opt -in @("0", "false", "no")) { return $false }
+    $ci = "$env:CI".Trim().ToLowerInvariant()
+    if ($ci -and $ci -notin @("0", "false", "no")) { return $true }
+    if (-not [Environment]::UserInteractive) { return $true }
+    try { if ([Console]::IsInputRedirected) { return $true } } catch { }
+    return $false
+}
+
 # A failed prebuilt is not consent to a multi-GB toolchain. No prompt (#8040): headless runs
 # outside Desktop keep installing; a terminal or Desktop opts in via UNSLOTH_INSTALL_BUILD_TOOLS.
 function Test-LlamaBuildToolsInstallAllowed {
@@ -2954,7 +3034,14 @@ function Ensure-VCRedist {
         substep "https://aka.ms/vs/17/release/vc_redist.x64.exe" "Yellow"
         return
     }
-    Write-StudioLine "Microsoft Visual C++ Redistributable (2015-2022) is missing; the prebuilt llama.cpp and PyTorch need it. Installing the runtime..." -ForegroundColor Yellow
+    if (Test-SetupUacUnanswerable) {
+        step "vcredist" "missing; not installed (needs admin approval, and this run is unattended)" "Yellow"
+        substep "torch and the Unsloth optimized llama.cpp prebuilt need it. Run this once in an Admin terminal:" "Yellow"
+        substep "winget install --id Microsoft.VCRedist.2015+.x64 --source winget --accept-package-agreements --accept-source-agreements" "Yellow"
+        substep "(or install https://aka.ms/vs/17/release/vc_redist.x64.exe)" "Yellow"
+        return
+    }
+    Write-StudioLine "Microsoft Visual C++ Redistributable (2015-2022) is missing; the Unsloth optimized llama.cpp prebuilt and PyTorch need it. Installing the runtime..." -ForegroundColor Yellow
     if ($null -ne (Get-Command winget -ErrorAction SilentlyContinue)) {
         try {
             Invoke-SetupCommand { winget install --id Microsoft.VCRedist.2015+.x64 --source winget --accept-package-agreements --accept-source-agreements } | Out-Null
@@ -3007,8 +3094,8 @@ function Ensure-VCRedist {
     }
 }
 
-# ─────────────────────────────────────────────
-# ─────────────────────────────────────────────
+# ---------------------------------------------
+# ---------------------------------------------
 $Rule = [string]::new([char]0x2500, 52)
 
 
@@ -3133,9 +3220,11 @@ function Write-StudioStdoutMirror {
 function step {
     param(
         [Parameter(Mandatory = $true)][string]$Label,
-        [Parameter(Mandatory = $true)][string]$Value,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Value,
         [string]$Color = "Green"
     )
+    # A PATH tool Windows blocks (Smart App Control) prints no version: report it, never abort setup.
+    if ([string]::IsNullOrWhiteSpace($Value)) { $Value = "found, but it did not run"; $Color = "Yellow" }
     $padded = if ($Label.Length -ge 15) { $Label.Substring(0, 15) } else { $Label.PadRight(15) }
     if ($script:StudioStdoutRedirected) {
         Write-StudioStdoutMirror ("  {0}{1}" -f $padded, $Value)
@@ -3273,9 +3362,9 @@ function Show-NpmRegistryHint {
     substep "(min-release-age and save-exact stay enforced.)"
 }
 
-# ─────────────────────────────────────────────
+# ---------------------------------------------
 # Banner
-# ─────────────────────────────────────────────
+# ---------------------------------------------
 Write-StudioLine ""
 if ($script:StudioVtOk -and -not $env:NO_COLOR) {
     Write-StudioLine ("  " + (Get-StudioAnsi Title) + [char]::ConvertFromUtf32(0x1F9A5) + " Unsloth Studio Setup" + (Get-StudioAnsi Reset))
@@ -3622,7 +3711,7 @@ function Invoke-NvidiaSmiBounded {
     }
 }
 
-# ── BEGIN SHARED WITH install.ps1 (Get-NvidiaSmiCandidatePaths) ──
+# -- BEGIN SHARED WITH install.ps1 (Get-NvidiaSmiCandidatePaths) --
 # nvidia-smi dirs in preference order, filtered to ones holding the binary (SysNative/ProgramW6432 for
 # 32-bit processes, DriverStore). System32 before legacy NVSMI, which may hold an older binary.
 function Get-NvidiaSmiCandidatePaths {
@@ -3678,7 +3767,7 @@ function Get-NvidiaSmiCandidatePaths {
     }
     return $paths
 }
-# ── END SHARED WITH install.ps1 (Get-NvidiaSmiCandidatePaths) ──
+# -- END SHARED WITH install.ps1 (Get-NvidiaSmiCandidatePaths) --
 
 # A driverless nvidia-smi exits 0 listing no GPU, so require a "GPU <n>:" row.
 # 124 means the bounded runner killed the probe; recorded so the banner skips a second query.
@@ -3828,16 +3917,13 @@ function Test-IntelXpuRuntimeProven {
 function Test-OtherVendorAdapterPresent {
     param($Scan = $null)
     if ($null -eq $Scan) { $Scan = Invoke-BoundedVideoControllerScan }
-    # AMD evidence the AMD route finds without WMI (override, the installer's forwarded arch, HIP SDK,
-    # opted-in amd-smi) vetoes too.
+    # AMD evidence found without WMI (override, forwarded arch, HIP SDK) vetoes too.
     if ("$env:UNSLOTH_ROCM_GFX_ARCH".Trim() -or "$env:_UNSLOTH_ROCM_GFX_ARCH_HANDOFF".Trim()) { return $true }
     try {
         if (Get-Command hipinfo -CommandType Application -ErrorAction SilentlyContinue) { return $true }
         foreach ($hipEnv in @($env:HIP_PATH, $env:HIP_PATH_57, $env:ROCM_PATH)) {
             if ($hipEnv -and (Test-Path -LiteralPath (Join-Path $hipEnv "bin\hipinfo.exe"))) { return $true }
         }
-        if ($env:UNSLOTH_ENABLE_AMD_SMI -match '^(?i)(1|true|yes|on)$' -and
-            (Get-Command amd-smi -ErrorAction SilentlyContinue)) { return $true }
     } catch {}
     # Same classification as the Intel route, which ignores PNP ID and status.
     if ($Scan.Ok) {
@@ -3999,11 +4085,32 @@ $HasNvidiaDriverEvidence = $HasNvidiaSmi -and -not $script:NvidiaPresenceOnly
 $NvidiaGpuName = $null
 $NvidiaSmArch = $null
 $NvidiaDriverVersion = $null
-$nvMaskHidesAll = $false
-if ($null -ne $env:CUDA_VISIBLE_DEVICES) {
-    $nvMask = ($env:CUDA_VISIBLE_DEVICES -replace '\s', '')
-    $nvMaskHidesAll = ($nvMask -eq '' -or $nvMask -eq '-1')
+function Test-CudaMaskHidesNvidia {
+    if ($null -eq $env:CUDA_VISIBLE_DEVICES) { return $false }
+    $mask = $env:CUDA_VISIBLE_DEVICES -replace '\s', ''
+    return ($mask -eq '' -or $mask -eq '-1')
 }
+# Mirrors install_manifest.ROCM_TORCH_MARKER. install.ps1 builds a fresh venv and hands the flag over instead.
+$script:RocmTorchRecorded = Test-Path -LiteralPath (Join-Path $VenvDir ".unsloth-rocm-torch-requested") -PathType Leaf
+# Unset, an earlier =1 remembered in the venv answers unless a backend is named; =0 clears it.
+# Mirrors install_python_stack._rocm_torch_explicitly_requested and install.ps1's copy.
+function Test-RocmTorchExplicitlyRequested {
+    $flag = "$env:UNSLOTH_FORCE_ROCM_TORCH".Trim()
+    if ($flag) { return ($flag -match '^(?i)(1|true|yes|on)$') }
+    $recorded = Get-Variable -Name RocmTorchRecorded -Scope Script -ValueOnly -ErrorAction Ignore
+    return (($recorded -eq $true) -and ("$env:UNSLOTH_TORCH_BACKEND".Trim() -match '^(?i)(rocm)?$'))
+}
+# install.sh _warn_if_cuda_mask_hides_amd: HIP reads the mask too.
+function Write-CudaMaskHidesAmdWarning {
+    Write-StudioLine ""
+    Write-StudioLine "[WARN] CUDA_VISIBLE_DEVICES=`"$env:CUDA_VISIBLE_DEVICES`" hid the NVIDIA GPU, so ROCm torch was selected." -ForegroundColor Yellow
+    Write-StudioLine "[WARN] ROCm reads CUDA_VISIBLE_DEVICES too: left set, it also hides the AMD GPU and" -ForegroundColor Yellow
+    Write-StudioLine "[WARN] Unsloth Studio / Desktop will run CPU-only. Unset it before launching" -ForegroundColor Yellow
+    Write-StudioLine "[WARN] (HIP_VISIBLE_DEVICES=0 picks the AMD card), and reinstall with" -ForegroundColor Yellow
+    Write-StudioLine "[WARN] UNSLOTH_FORCE_ROCM_TORCH=1 rather than the mask to ask for ROCm torch." -ForegroundColor Yellow
+    Write-StudioLine ""
+}
+$nvMaskHidesAll = Test-CudaMaskHidesNvidia
 if ($HasNvidiaSmi -and $NvidiaSmiExe -and -not $script:NvidiaSmiWedged -and -not $nvMaskHidesAll) {
     try {
         # -StdoutOnly: driver warnings on stderr would corrupt the CSV.
@@ -4075,47 +4182,8 @@ if ($HasNvidiaSmi -and $NvidiaSmiExe -and -not $script:NvidiaSmiWedged -and -not
         }
     } catch {}
 }
-# amd-smi auto-elevates and pops a UAC prompt; RunAsInvoker stops it.
-function Invoke-AmdSmiNoElevate {
-    param(
-        [Parameter(Mandatory = $true, Position = 0)][string]$Exe,
-        [Parameter(Position = 1)][string[]]$SmiArgs = @(),
-        [int]$TimeoutSec = 30
-    )
-    $prevCompat = [Environment]::GetEnvironmentVariable('__COMPAT_LAYER', 'Process')
-    $env:__COMPAT_LAYER = 'RunAsInvoker'
-    try {
-        # [Process]::Start: Start-Process -PassThru leaves .ExitCode $null on PS 5.1.
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $Exe
-        $psi.Arguments = ($SmiArgs -join ' ')
-        $psi.UseShellExecute = $false
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $psi.CreateNoWindow = $true
-        $proc = [System.Diagnostics.Process]::Start($psi)
-        $outTask = $proc.StandardOutput.ReadToEndAsync()
-        $errTask = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
-            try { $proc.Kill() } catch {}
-            $global:LASTEXITCODE = 124
-            return ""
-        }
-        $global:LASTEXITCODE = $proc.ExitCode
-        return ($outTask.Result + "`n" + $errTask.Result)
-    } catch {
-        $global:LASTEXITCODE = 1
-        return ""
-    } finally {
-        if ($null -eq $prevCompat) {
-            Remove-Item Env:__COMPAT_LAYER -ErrorAction SilentlyContinue
-        } else {
-            $env:__COMPAT_LAYER = $prevCompat
-        }
-    }
-}
 
-# ── AMD ROCm detection (Windows): probe hipinfo/amd-smi for actual GPU ──
+# -- AMD ROCm detection (Windows): probe hipinfo for actual GPU --
 $HasROCm = $false
 $HipSdkInstalled = $false   # HIP SDK binary found (independent of device accessibility)
 $ROCmGpuLabel = $null
@@ -4223,7 +4291,10 @@ function Resolve-ShadowingGfxPick {
     substep "Run 'setx HIP_VISIBLE_DEVICES $discreteIdx' and reopen your terminal so Unsloth uses $discreteArch at runtime too, not just at install time" "Cyan"
     return $discreteArch
 }
-if (-not $HasNvidiaSmi) {
+# Only the flag or a hiding mask probes AMD beside NVIDIA, so a plain update keeps CUDA.
+$script:ProbeAmdBesideNvidia = $HasNvidiaSmi -and -not (Get-PinnedTorchIndexUrl) -and
+    ((Test-RocmTorchExplicitlyRequested) -or $nvMaskHidesAll)
+if (-not $HasNvidiaSmi -or $script:ProbeAmdBesideNvidia) {
     # The venv hipInfo.exe comes from an AMD wheel, not a HIP SDK.
     function Test-HipinfoIsVenvInternal {
         param([AllowNull()][string]$HipinfoPath)
@@ -4288,7 +4359,7 @@ if (-not $HasNvidiaSmi) {
         }
     }
     if ($hipinfoExe) {
-        $HipSdkInstalled = $true   # binary found → SDK is installed regardless of device state
+        $HipSdkInstalled = $true   # binary found -> SDK is installed regardless of device state
         try {
             $hipOut = & $hipinfoExe.Source 2>&1 | Out-String
             if ($hipOut -match "(?i)gcnArchName") {
@@ -4319,65 +4390,6 @@ if (-not $HasNvidiaSmi) {
                 substep "       Ensure ROCm drivers are installed: https://rocm.docs.amd.com/en/latest/deploy/windows/index.html" "Yellow"
             }
         } catch {}
-    }
-    # amd-smi can pop an unsuppressable UAC prompt, so probe only with a HIP SDK or on opt-in.
-    $amdSmiOptOut = $env:UNSLOTH_ENABLE_AMD_SMI -match '^(?i)(0|false|no|off)$'
-    $amdSmiAllowed = (-not $amdSmiOptOut) -and ($HipSdkInstalled -or ($env:UNSLOTH_ENABLE_AMD_SMI -match '^(?i)(1|true|yes|on)$'))
-    if (-not $HasROCm -and $amdSmiAllowed) {
-        $amdSmiExe = Get-Command "amd-smi" -ErrorAction SilentlyContinue
-        if ($amdSmiExe) {
-            try {
-                $smiOut = Invoke-AmdSmiNoElevate $amdSmiExe.Source @('list')
-                if ($LASTEXITCODE -eq 0 -and $smiOut -match "(?im)^GPU\s*[:\[]\s*\d") {
-                    $HasROCm = $true
-                    # All gfx tokens in output order, no dedup, so the mask index lines up.
-                    $allGfxArches = @([regex]::Matches($smiOut, '(?i)\b(gfx\d+[a-z]?)\b') |
-                        ForEach-Object { $_.Groups[1].Value.ToLower() })
-                    if ($allGfxArches.Count -gt 0) {
-                        # amd-smi lists every GPU regardless of masks, so resolve the index here.
-                        $_smiPickIdx = Resolve-VisibleGpuIndex $allGfxArches.Count
-                        $script:ROCmGfxArch = $allGfxArches[$_smiPickIdx]
-                        $_smiShadowPick = Resolve-ShadowingGfxPick $script:ROCmGfxArch $allGfxArches
-                        if ($_smiShadowPick -ne $script:ROCmGfxArch) {
-                            $script:ROCmGfxArch = $_smiShadowPick
-                            $_smiPickIdx = [array]::IndexOf($allGfxArches, $_smiShadowPick)
-                        }
-                        $ROCmGpuLabel = "AMD ROCm ($script:ROCmGfxArch)"
-                        # Carry the index forward: IndexOf on duplicate arches always returns 0.
-                        $_smiNames = @([regex]::Matches($smiOut, "(?im)Market.?Name\s*[:\|]\s*([^\r\n]+)") | ForEach-Object { $_.Groups[1].Value.Trim() })
-                        if ($_smiNames.Count -eq $allGfxArches.Count -and $_smiPickIdx -ge 0) {
-                            $ROCmGpuName = $_smiNames[$_smiPickIdx]
-                        }
-                    } else {
-                        # 'static --asic' exposes the GFX target on ROCm 6+.
-                        $smiAsicOut = ""
-                        try { $smiAsicOut = Invoke-AmdSmiNoElevate $amdSmiExe.Source @('static','--asic') } catch {}
-                        # Every token, not just the first, or a leading iGPU is picked.
-                        $asicGfxArches = @([regex]::Matches($smiAsicOut, '(?i)\b(gfx\d+[a-z]?)\b') |
-                            ForEach-Object { $_.Groups[1].Value.ToLower() })
-                        if ($asicGfxArches.Count -gt 0) {
-                            $_asicPickIdx = Resolve-VisibleGpuIndex $asicGfxArches.Count
-                            $script:ROCmGfxArch = $asicGfxArches[$_asicPickIdx]
-                            $_asicShadowPick = Resolve-ShadowingGfxPick $script:ROCmGfxArch $asicGfxArches
-                            if ($_asicShadowPick -ne $script:ROCmGfxArch) {
-                                $script:ROCmGfxArch = $_asicShadowPick
-                                $_asicPickIdx = [array]::IndexOf($asicGfxArches, $_asicShadowPick)
-                            }
-                            $ROCmGpuLabel = "AMD ROCm ($script:ROCmGfxArch)"
-                            $_asicNames = @([regex]::Matches($smiAsicOut, "(?im)Market.?Name\s*[:\|]\s*([^\r\n]+)") | ForEach-Object { $_.Groups[1].Value.Trim() })
-                            if ($_asicNames.Count -eq $asicGfxArches.Count -and $_asicPickIdx -ge 0) {
-                                $ROCmGpuName = $_asicNames[$_asicPickIdx]
-                            }
-                        } elseif ($smiAsicOut -match "(?im)Market.?Name\s*[:\|]\s*([^\r\n]+)") {
-                            $ROCmGpuName  = $Matches[1].Trim()
-                            $ROCmGpuLabel = "AMD ROCm ($ROCmGpuName)"
-                        } else {
-                            $ROCmGpuLabel = "AMD ROCm"
-                        }
-                    }
-                }
-            } catch {}
-        }
     }
     # WMI gives a marketing name, never a gfx arch, so $HasROCm stays false.
     if (-not $HasROCm) {
@@ -4415,7 +4427,7 @@ if (-not $HasNvidiaSmi) {
         @{ P = "RX 4[78]0(?!0)|RX 5[789]0(?!0)|Radeon Pro WX 7100|Radeon Pro WX 5100"; A = "gfx803"  }  # Polaris 10/20/30
     )
     $script:ROCmUnsupportedGfxArch = $null
-    # ── Arch resolution: env-var override → name inference ──────────────────
+    # -- Arch resolution: env-var override -> name inference ------------------
     # Runs even without a confirmed runtime: the Adrenalin driver alone runs the per-gfx llama.cpp
     # prebuilt, which only needs the arch. PyTorch ROCm wheels stay gated on $HasROCm.
     if (-not $script:ROCmGfxArch) {
@@ -4431,7 +4443,7 @@ if (-not $HasNvidiaSmi) {
                 @{ P = "9060|RX 9050";                                        A = "gfx1200" }  # RDNA 4 (Navi 44: Radeon RX 9060 XT / 9060)
                 @{ P = "8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|AI Max"; A = "gfx1151" }  # RDNA 3.5 (Strix Halo + Gorgon Halo: Radeon 8065S/8060S/8050S/8040S iGPU, Ryzen AI Max / Max+)
                 @{ P = "890M|880M|Strix Point|HX 37[05]|AI 9 HX|AI 9 36[05]|Z2 Extreme"; A = "gfx1150" }  # RDNA 3.5 (Strix Point: Radeon 890M/880M, Ryzen AI 9 HX 370/375)
-                @{ P = "820M|Krackan ?(?:Point ?)?2|AI 5 (?:PRO )?330";       A = "gfx1153" }  # RDNA 3.5 (Krackan Point 2: Radeon 820M)
+                @{ P = "820M|Krackan Point 2|Krackan Point2|KrackanPoint 2|KrackanPoint2|Krackan 2|Krackan2|AI 5 PRO 330|AI 5 330"; A = "gfx1153" }  # RDNA 3.5 (Krackan Point 2: Radeon 820M)
                 @{ P = "860M|840M|Krackan|AI 7 35[05]|AI 5 34[05]|AI 7 PRO 35"; A = "gfx1152" }  # RDNA 3.5 (Krackan Point: Radeon 860M/840M, Ryzen AI 7 350 / AI 5 340)
                 @{ P = "RX 7900|PRO W7900|PRO W7800";                         A = "gfx1100" }  # RDNA 3 desktop / workstation (Navi 31)
                 @{ P = "RX 7800|RX 7700(?!S)|PRO W7700|PRO V710";             A = "gfx1101" }  # RDNA 3 (Navi 32)
@@ -4549,15 +4561,6 @@ if (-not $HasNvidiaSmi) {
                 }
             } catch {}
         }
-        if (-not $script:ROCmVersion -and $amdSmiAllowed) {
-            $amdSmiVer = Get-Command "amd-smi" -ErrorAction SilentlyContinue
-            if ($amdSmiVer) {
-                try {
-                    $smiVerOut = Invoke-AmdSmiNoElevate $amdSmiVer.Source @('version')
-                    if ($LASTEXITCODE -eq 0 -and $smiVerOut -match 'ROCm version:\s*(\d+\.\d+)') { $script:ROCmVersion = $Matches[1] }
-                } catch {}
-            }
-        }
         # Last resort: the SDK root itself is versioned (...\AMD\ROCm\7.1).
         if (-not $script:ROCmVersion) {
             $hipVersionedRoot = if ($env:HIP_PATH) { $env:HIP_PATH } elseif ($env:ROCM_PATH) { $env:ROCM_PATH } else { $null }
@@ -4578,6 +4581,29 @@ $_rocmWheelArches = @(
 )
 # "AMD gets GPU wheels", not "AMD GPU present": unmapped arches install CPU torch.
 $AmdHasGpuWheels = [bool]($script:ROCmGfxArch -and ($_rocmWheelArches -contains $script:ROCmGfxArch))
+if ($script:ProbeAmdBesideNvidia) {
+    # UNSLOTH_ROCM_GFX_ARCH names an arch, not a card: hipinfo or WMI must see one.
+    if ($AmdHasGpuWheels -and ($HasROCm -or @($script:ROCmGpuLabels).Count -gt 0)) {
+        # An AMD host from here on, so the stale check keeps ROCm torch rather than restoring CUDA.
+        $HasNvidiaSmi = $false
+        $_rocmWhy = if (-not (Test-RocmTorchExplicitlyRequested)) { "CUDA_VISIBLE_DEVICES hides the NVIDIA GPU" }
+                    elseif ("$env:UNSLOTH_FORCE_ROCM_TORCH".Trim()) { "UNSLOTH_FORCE_ROCM_TORCH is set" }
+                    else { 'UNSLOTH_FORCE_ROCM_TORCH=1 from an earlier run ($env:UNSLOTH_FORCE_ROCM_TORCH = "0" to switch back)' }
+        substep "$_rocmWhy -- ROCm PyTorch for the AMD GPU ($script:ROCmGfxArch), not CUDA" "Cyan"
+        # install.ps1 (SKIP_STUDIO_BASE=1) already warned.
+        if ($nvMaskHidesAll -and $null -eq $env:HIP_VISIBLE_DEVICES -and $env:SKIP_STUDIO_BASE -ne "1") {
+            Write-CudaMaskHidesAmdWarning
+        }
+    } else {
+        if ((Test-RocmTorchExplicitlyRequested) -and $env:SKIP_STUDIO_BASE -ne "1") {
+            substep "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but no ROCm wheel index could be selected for this host; keeping CUDA." "Yellow"
+        }
+        # NVIDIA keeps torch: forget the AMD probe.
+        $HasROCm = $false; $HipSdkInstalled = $false; $ROCmGpuLabel = $null; $ROCmGpuName = $null
+        $script:ROCmGpuLabels = @(); $script:ROCmPeerLabels = @(); $script:ROCmGfxArch = $null
+        $script:ROCmUnsupportedGfxArch = $null; $script:ROCmVersion = $null; $script:ROCmVersionFull = $null
+    }
+}
 
 # Mirrors install.ps1's Intel scan; self-contained since `studio update` runs setup.ps1 standalone.
 $script:IsIntelXpu = $false
@@ -4585,6 +4611,7 @@ $script:IsIntelXpu = $false
 $script:PreservedXpuVenv = $false
 # Declared here: read on every run, assigned only on some (StrictMode).
 $script:PreservedInstallerTorchTag = $null
+$script:KeptNewerCudaTag = $null
 $IntelGpuLabel = $null
 if (-not $HasNvidiaSmi -and -not $AmdHasGpuWheels) {
     try {
@@ -4641,7 +4668,6 @@ if ($HasNvidiaSmi) {
     substep "PyTorch XPU (SYCL) wheels provide training and GPU inference on this GPU." "Cyan"
     Write-StudioLine ""
 } elseif ($HasROCm -and -not $script:ROCmUnsupportedGfxArch) {
-    # amd-smi can set $HasROCm without an arch.
     step "gpu" $ROCmGpuDisplay
     $hipSdkPath = if ($env:HIP_PATH) { $env:HIP_PATH } elseif ($env:ROCM_PATH) { $env:ROCM_PATH } else { "on system PATH" }
     substep "HIP SDK: $hipSdkPath"
@@ -4726,6 +4752,10 @@ if ($LongPathsEnabled) {
     step "long paths" "disabled; skipped at your request" "Yellow"
     substep "torch.compile / Triton may fail on very long paths. To enable later, in an Admin terminal:" "Yellow"
     substep 'reg add "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f' "Yellow"
+} elseif (Test-SetupUacUnanswerable) {
+    step "long paths" "could not enable (unattended run; UAC not requested)" "Yellow"
+    Write-StudioLine "       torch.compile / Triton may fail on very long paths. Run this manually in an Admin terminal:" -ForegroundColor Yellow
+    Write-StudioLine '       reg add "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f' -ForegroundColor Cyan
 } else {
     Write-StudioLine "Windows Long Paths not enabled (required for Triton compilation and deep dependency paths)." -ForegroundColor Yellow
     Write-StudioLine "   This turns on LongPathsEnabled under HKLM, a machine-wide setting, so Windows asks for admin approval." -ForegroundColor Yellow
@@ -5013,7 +5043,7 @@ if (-not $NvccPath -and $RequireOrExit) {
 
 if (-not $NvccPath) {
     if (-not $RequireOrExit) {
-        substep "no driver-compatible CUDA Toolkit found -- skipping; prebuilt llama.cpp needs no local toolkit" "Yellow"
+        substep "no driver-compatible CUDA Toolkit found -- skipping; the Unsloth optimized llama.cpp prebuilt needs no local toolkit" "Yellow"
         $script:CudaToolkitReady = $false
         return
     }
@@ -5628,7 +5658,7 @@ if ($NeedFrontendBuild -and -not $IsPipInstall) {
         Pop-Location
         $ErrorActionPreference = $prevEAP_npm
 
-        # ── Restore hidden .gitignore files ──
+        # -- Restore hidden .gitignore files --
         foreach ($gi in $HiddenGitignores) {
             Rename-Item -Path "$gi._twbuild" -NewName (Split-Path $gi -Leaf) -Force -ErrorAction SilentlyContinue
         }
@@ -5887,8 +5917,94 @@ function Test-WoaWheelTagsParity {
     return (($pyTags -contains $PyTag) -and ($abiTags -contains $AbiTag))
 }
 
+# Exact tags, or a wheel that does not care (cp38-abi3, py3-none). Free-threaded has no abi3.
+function Test-WoaWheelTagsUsableParity {
+    param([string]$Name, [string]$PyTag, [string]$AbiTag = "")
+    if (-not $AbiTag) { $AbiTag = $PyTag }
+    if (Test-WoaWheelTagsParity -Name $Name -PyTag $PyTag -AbiTag $AbiTag) { return $true }
+    $fields = ($Name -replace '(?i)\.whl$', '') -split '-'
+    if ($fields.Count -lt 5) { return $false }
+    # Free-threaded CPython has no stable ABI (CPython #111506), so abi3 is not an option there.
+    if ($AbiTag -like "*t") { return $false }
+    $abiTags = $fields[$fields.Count - 2] -split '\.'
+    $minor = 0
+    if ($PyTag -match '^cp3(\d+)$') { $minor = [int]$Matches[1] }
+    foreach ($pyTag in ($fields[$fields.Count - 3] -split '\.')) {
+        # abi3 is forward compatible only from what it was built against: cp314-abi3 fails on cp313.
+        if (($abiTags -contains "abi3") -and ($pyTag -match '^cp3(\d+)$')) {
+            if ([int]$Matches[1] -le $minor) { return $true }
+        }
+        if ($abiTags -contains "none") {
+            if ($pyTag -match '^py3(\d*)$') {
+                if ([string]::IsNullOrEmpty($Matches[1]) -or ([int]$Matches[1] -le $minor)) { return $true }
+            }
+            if ($pyTag -match '^cp3(\d+)$') {
+                if ([int]$Matches[1] -le $minor) { return $true }
+            }
+        }
+    }
+    return $false
+}
+
+# The torch specifier in a wheel's METADATA ("" when it names none, or only under a marker).
+function Get-WoaMetadataTorchRequirementParity {
+    param([string]$Metadata)
+    if (-not $Metadata) { return "" }
+    $clauses = @()
+    foreach ($line in ($Metadata -split "`r?`n")) {
+        if ($line -eq "") { break }
+        if ($line -notmatch '^Requires-Dist:\s*(.+)$') { continue }
+        $req = $Matches[1].Trim()
+        if ($req -match ';') { continue }
+        if ($req -notmatch '^(?i)torch(?![A-Za-z0-9_.-])\s*(\[[^\]]*\])?\s*\(?\s*([^()]*?)\s*\)?\s*$') { continue }
+        if ($Matches[2]) { $clauses += $Matches[2] }
+    }
+    return ($clauses -join ',')
+}
+
+# Torch requirement a companion wheel declares (PEP 658 .metadata, else the wheel's METADATA); "" if unreadable.
+function Get-WoaWheelTorchRequirementParity {
+    param([string]$WheelUrl, [bool]$HasCoreMetadata = $false)
+    if (-not $WheelUrl) { return "" }
+    if ($null -eq $script:WoaWheelTorchRequirementCacheParity) { $script:WoaWheelTorchRequirementCacheParity = @{} }
+    if ($script:WoaWheelTorchRequirementCacheParity.ContainsKey($WheelUrl)) { return $script:WoaWheelTorchRequirementCacheParity[$WheelUrl] }
+    $answer = ""
+    $tmp = $null
+    try {
+        $tmp = [System.IO.Path]::GetTempFileName()
+        $metadata = $null
+        if ($HasCoreMetadata) {
+            try {
+                Invoke-WebRequest -Uri "$WheelUrl.metadata" -OutFile $tmp -UseBasicParsing -TimeoutSec 20 -ErrorAction Stop
+                if ((Get-Item -LiteralPath $tmp).Length -le 1048576) { $metadata = [System.IO.File]::ReadAllText($tmp, [System.Text.Encoding]::UTF8) }
+            } catch { $metadata = $null }
+        }
+        if ($null -eq $metadata) {
+            Invoke-WebRequest -Uri $WheelUrl -OutFile $tmp -UseBasicParsing -TimeoutSec 120 -ErrorAction Stop
+            Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($tmp)
+            try {
+                $entry = $null
+                foreach ($e in $zip.Entries) {
+                    if ($e.FullName -match '^[^/]+\.dist-info/METADATA$') { $entry = $e; break }
+                }
+                if (-not $entry -or $entry.Length -gt 1048576) { throw "no METADATA" }
+                $reader = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
+                try { $metadata = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            } finally { $zip.Dispose() }
+        }
+        $answer = Get-WoaMetadataTorchRequirementParity -Metadata $metadata
+    } catch {
+        $answer = ""
+    } finally {
+        if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+    $script:WoaWheelTorchRequirementCacheParity[$WheelUrl] = $answer
+    return $answer
+}
+
 function Test-WoaPairsWithTorchParity {
-    param([string]$TorchVersion, [string]$OtherVersion, [string]$Project = "torchvision")
+    param([string]$TorchVersion, [string]$OtherVersion, [string]$Project = "torchvision", [string]$TorchRequirement = "")
     if (-not $TorchVersion -or -not $OtherVersion) { return $false }
     $stamp = {
         param($v)
@@ -5903,16 +6019,68 @@ function Test-WoaPairsWithTorchParity {
     if ((& $stamp $TorchVersion) -ne (& $stamp $OtherVersion)) { return $false }
     if ((& $local $TorchVersion) -ne (& $local $OtherVersion)) { return $false }
     if (& $stamp $TorchVersion) { return $true }
-    # Stable releases pair by offset: torchvision 0.(M+15) with torch 2.M.
+    # A stable companion pairs with what its own torch requirement admits; $null (a clause this cannot read) falls through.
+    $admits = {
+        param([string]$v, [string]$spec)
+        $public = ($v -split '\+', 2)[0]
+        if ($public -notmatch '^\d+(\.\d+)*$') { return $null }
+        $have = @($public -split '\.' | ForEach-Object { [long]$_ })
+        $order = {
+            param($a, $b)
+            for ($i = 0; $i -lt [Math]::Max($a.Count, $b.Count); $i++) {
+                $x = if ($i -lt $a.Count) { $a[$i] } else { 0 }
+                $y = if ($i -lt $b.Count) { $b[$i] } else { 0 }
+                if ($x -ne $y) { return [Math]::Sign($x - $y) }
+            }
+            return 0
+        }
+        foreach ($clause in ($spec -split ',')) {
+            $c = $clause.Trim()
+            if (-not $c) { continue }
+            if ($c -notmatch '^(~=|==|!=|<=|>=|<|>)\s*(\d+(?:\.\d+)*)(\.\*)?$') { return $null }
+            $op = $Matches[1]; $want = @($Matches[2] -split '\.' | ForEach-Object { [long]$_ }); $wild = [bool]$Matches[3]
+            if ($wild -and $op -notin @('==', '!=')) { return $null }
+            if ($wild) {
+                $prefix = ($want.Count -le $have.Count) -and ((& $order @($have[0..($want.Count - 1)]) $want) -eq 0)
+                if (($op -eq '==') -ne $prefix) { return $false }
+                continue
+            }
+            $cmp = & $order $have $want
+            $ok = switch ($op) {
+                '==' { $cmp -eq 0 }
+                '!=' { $cmp -ne 0 }
+                '<=' { $cmp -le 0 }
+                '>=' { $cmp -ge 0 }
+                '<'  { $cmp -lt 0 }
+                '>'  { $cmp -gt 0 }
+                '~=' {
+                    if ($want.Count -lt 2) { $null }
+                    else { ($cmp -ge 0) -and ((& $order @($have[0..($want.Count - 2)]) @($want[0..($want.Count - 2)])) -eq 0) }
+                }
+            }
+            if ($null -eq $ok) { return $null }
+            if (-not $ok) { return $false }
+        }
+        return $true
+    }
+    if ($TorchRequirement) {
+        $verdict = & $admits $TorchVersion $TorchRequirement
+        if ($null -ne $verdict) { return [bool]$verdict }
+    }
+    # Unread metadata: stable releases share an empty stamp, so they pair by offset: torchvision 0.(M+15) to 2.M,
+    # and 0.29.2 or a later 0.29 to every torch from 2.15 on (there is no 0.30).
     $rel = {
         param($v)
-        $m = [regex]::Match($v, '^(\d+)\.(\d+)')
-        if ($m.Success) { return @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value) } else { return $null }
+        $m = [regex]::Match($v, '^(\d+)\.(\d+)(?:\.(\d+))?')
+        if ($m.Success) { return @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]("0" + $m.Groups[3].Value)) } else { return $null }
     }
     $t = & $rel $TorchVersion; $o = & $rel $OtherVersion
     if (-not $t -or -not $o) { return $false }
     switch (($Project -replace '[-_.]+', '-').ToLowerInvariant()) {
-        "torchvision" { return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq ($t[1] + 15))) }
+        "torchvision" {
+            if ($t[1] -ge 15) { return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq 29) -and ($o[2] -ge 2)) }
+            return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq ($t[1] + 15)))
+        }
         "torchaudio"  { return (($o[0] -eq $t[0]) -and ($o[1] -eq $t[1])) }
         default       { return $true }
     }
@@ -6256,7 +6424,7 @@ function Test-WoaAudioMatchesTorchParity {
 
 function Get-WoaCudaWheelVersionParity {
     param([string]$IndexUrl, [string]$PyTag, [string]$AbiTag, [string]$Project = "torch",
-          [string]$PairWith = "", [string]$Below = "")
+          [string]$PairWith = "", [string]$Below = "", [string]$MaxCuda = "")
     if ([string]::IsNullOrWhiteSpace($IndexUrl) -or [string]::IsNullOrWhiteSpace($PyTag)) { return $null }
     if (-not $AbiTag) { $AbiTag = $PyTag }
     $base = ($IndexUrl -split '[?#]', 2)[0].TrimEnd('/')
@@ -6265,6 +6433,29 @@ function Get-WoaCudaWheelVersionParity {
         $body = [string](Invoke-RestMethod -Uri "$base/$Project/$tail" -UseBasicParsing -TimeoutSec 20)
     } catch { return $null }
     if ([string]::IsNullOrWhiteSpace($body)) { return $null }
+    $projectUrl = "$base/$Project/"
+    # Each wheel's link, so a stable companion's own torch requirement can be read (PEP 658 when the index serves it).
+    $links = @{}
+    foreach ($anchor in [regex]::Matches($body, '(?i)<a\s[^>]*>')) {
+        $href = [regex]::Match($anchor.Value, '(?i)\bhref\s*=\s*["'']([^"'']+)["'']')
+        if (-not $href.Success) { continue }
+        $target = ($href.Groups[1].Value -split '[#?]', 2)[0]
+        $file = ($target -split '/')[-1]
+        try { $file = [System.Uri]::UnescapeDataString($file) } catch {}
+        $core = [regex]::Match($anchor.Value, '(?i)\bdata-(?:core|dist-info)-metadata\s*=\s*["'']([^"'']*)["'']')
+        $links[$file.ToLowerInvariant()] = @{ Href = $target; Core = ($core.Success -and $core.Groups[1].Value -ne 'false') }
+    }
+    # Same release twice (+cu134 and +cu135): the newest CUDA build the driver runs, else the newest.
+    $driverCu = $null
+    if ($MaxCuda -match '^(\d+)\.(\d+)') { $driverCu = [int]$Matches[1] * 10 + [int]$Matches[2] }
+    $cudaRank = {
+        param([string]$v)
+        if ($v -notmatch '\+cu(\d+)') { return @(0, 0) }
+        $cu = [int]$Matches[1]
+        return @($(if ($null -eq $driverCu -or $cu -le $driverCu) { 1 } else { 0 }), $cu)
+    }
+    $readRequirement = [bool]($PairWith -and ($PairWith -notmatch '(?i)\.dev\d') -and
+        (($Project -replace '[-_.]+', '-').ToLowerInvariant() -eq "torchvision"))
     $best = $null
     $bestKey = $null
     # PEP 440 order within one release: dev < a < b < rc < final.
@@ -6284,10 +6475,21 @@ function Get-WoaCudaWheelVersionParity {
     foreach ($match in [regex]::Matches($body, "$Project-[^`"'<>\s]*?win_arm64\.whl")) {
         $name = $match.Value
         try { $name = [System.Uri]::UnescapeDataString($name) } catch {}
-        if (-not (Test-WoaWheelTagsParity -Name $name -PyTag $PyTag -AbiTag $AbiTag)) { continue }
+        # torch is built per interpreter; a companion may be interpreter-agnostic (torchvision 0.29.2 is py3-none).
+        $tagsOk = if ($Project -eq "torch") { Test-WoaWheelTagsParity -Name $name -PyTag $PyTag -AbiTag $AbiTag }
+                  else { Test-WoaWheelTagsUsableParity -Name $name -PyTag $PyTag -AbiTag $AbiTag }
+        if (-not $tagsOk) { continue }
         if ($name -notmatch '\+cu[0-9]+') { continue }
         $version = ($name -split '-')[1]
-        if ($PairWith -and -not (Test-WoaPairsWithTorchParity -TorchVersion $PairWith -OtherVersion $version -Project $Project)) { continue }
+        $requirement = ""
+        if ($readRequirement -and (($PairWith -split '\+', 2)[-1] -eq ($version -split '\+', 2)[-1]) -and $links.ContainsKey($name.ToLowerInvariant())) {
+            $link = $links[$name.ToLowerInvariant()]
+            try {
+                $wheelUrl = ([System.Uri]::new([System.Uri]$projectUrl, $link.Href)).AbsoluteUri
+                $requirement = Get-WoaWheelTorchRequirementParity -WheelUrl $wheelUrl -HasCoreMetadata $link.Core
+            } catch { $requirement = "" }
+        }
+        if ($PairWith -and -not (Test-WoaPairsWithTorchParity -TorchVersion $PairWith -OtherVersion $version -Project $Project -TorchRequirement $requirement)) { continue }
         $release = ($version -split '\+', 2)[0]
         $numeric = [regex]::Match($release, '^\d+(\.\d+){0,2}').Value
         $key = $null
@@ -6303,6 +6505,10 @@ function Get-WoaCudaWheelVersionParity {
         elseif ($key -eq $bestKey) {
             $rankNew = & $prerelease $version; $rankBest = & $prerelease $best
             if (($rankNew[0] -gt $rankBest[0]) -or (($rankNew[0] -eq $rankBest[0]) -and ($rankNew[1] -gt $rankBest[1]))) { $best = $version }
+            elseif (($rankNew[0] -eq $rankBest[0]) -and ($rankNew[1] -eq $rankBest[1])) {
+                $cuNew = & $cudaRank $version; $cuBest = & $cudaRank $best
+                if (($cuNew[0] -gt $cuBest[0]) -or (($cuNew[0] -eq $cuBest[0]) -and ($cuNew[1] -gt $cuBest[1]))) { $best = $version }
+            }
         }
     }
     return $best
@@ -6645,6 +6851,8 @@ if ((Test-Path -LiteralPath $VenvDir -PathType Container) -and -not $NoTorchMode
             $installedTorchTag = Get-VenvTorchCudaTag -VenvPath $VenvDir
             substep "PyTorch did not respond but this venv holds a $installedTorchTag build -- keeping it." "Yellow"
             substep "If training fails, reboot and update the NVIDIA driver." "Yellow"
+            # Get-KeptNewerCudaTag reads the release, which the failed probe did not print.
+            $torchVer = Get-VenvTorchCudaVersion -VenvPath $VenvDir
             # A half-written torch leaves a +cu* version.py too; force the reinstall.
             if ($_verProbe -and -not $_verProbe.TimedOut) {
                 $script:TorchImportDefinitivelyFailed = $true
@@ -6684,6 +6892,11 @@ if ((Test-Path -LiteralPath $VenvDir -PathType Container) -and -not $NoTorchMode
             }
         } elseif ($HasNvidiaSmi) {
             $expectedTorchTag = Get-PytorchCudaTag
+            $_newerTag = Get-KeptNewerCudaTag -TorchVersion $torchVer -ExpectedTag $expectedTorchTag -WinArm64 (Test-WinArm64Venv)
+            if ($_newerTag) {
+                $script:KeptNewerCudaTag = $_newerTag
+                $expectedTorchTag = $installedTorchTag
+            }
             if (-not $expectedTorchTag) {
                 $_expectedKnown = $false
                 $expectedTorchTag = $installedTorchTag
@@ -7019,8 +7232,8 @@ function Get-SetupUvExecutableVerdict {
 }
 
 function Get-UvInstallDir {
-    # astral's destination priority, shared so install and lookup cannot drift.
-    foreach ($candidate in @($env:UV_INSTALL_DIR, $env:UV_UNMANAGED_INSTALL, $env:XDG_BIN_HOME)) {
+    foreach ($candidate in @((Get-Variable -Name SetupUvPrivateDir -Scope Script -ValueOnly -ErrorAction SilentlyContinue),
+                             $env:UV_INSTALL_DIR, $env:UV_UNMANAGED_INSTALL, $env:XDG_BIN_HOME)) {
         if ($candidate) { return $candidate }
     }
     # Join-Path returns null for a nonexistent drive under Continue.
@@ -7179,6 +7392,8 @@ function Find-InstalledUv {
     if ($userHome) { $candidates += [System.IO.Path]::Combine($userHome, ".local", "bin") }
     # winget's alias dir reaches PATH only via the registry.
     if ($env:LOCALAPPDATA) { $candidates += [System.IO.Path]::Combine($env:LOCALAPPDATA, "Microsoft", "WinGet", "Links") }
+    # Last, as setup.sh: a uv found above at or over the cap is marked only inside the loop (#24546).
+    if ($StudioHome) { $candidates += [System.IO.Path]::Combine($StudioHome, "uv") }
     $script:InstalledUvLooked = @()
     # Assigned even when no uv.exe exists (StrictMode).
     $script:InstalledUvProbeMiss = $null
@@ -7196,6 +7411,10 @@ function Find-InstalledUv {
             $script:InstalledUvTooOld = $exe
             continue
         }
+        if (Test-SetupUvAtCap -VersionLine $script:SetupUvVersionLine) {
+            Set-SetupUvTooNew -Path $exe
+            continue
+        }
         return $dir
     }
     return $null
@@ -7203,8 +7422,26 @@ function Find-InstalledUv {
 
 # The floor a found uv has to clear: install.ps1's UvMinVersion, so reuse accepts exactly what
 # the Windows installer accepts. Below 0.13.4 uv's bundled roots still trust the compromised
-# emSign CAs (GHSA-hq85-5cpj-mr62).
+# emSign CAs.
 $SetupUvMinVersion = "0.13.4"
+$SetupUvCapVersion = "0.14.0"
+$script:SetupUvTooNew = $null
+$script:SetupUvPrivateDir = $null
+
+function Test-SetupUvAtCap {
+    param([string]$VersionLine)
+    if (-not $VersionLine) { return $false }
+    if ($VersionLine -notmatch '(?m)^\s*uv\s+(\d+(?:\.\d+){0,2})') { return $false }
+    try { return ([version]$Matches[1] -ge [version]$SetupUvCapVersion) } catch { return $false }
+}
+
+function Set-SetupUvTooNew {
+    param([string]$Path)
+    $script:SetupUvTooNew = $Path
+    if (-not $StudioHome) { return }
+    $script:SetupUvPrivateDir = Join-Path $StudioHome "uv"
+    $env:UV_UNMANAGED_INSTALL = $script:SetupUvPrivateDir
+}
 
 function Test-SetupUvVersionAtLeast {
     # Unparseable is $false.
@@ -7247,6 +7484,10 @@ function Get-SetupPathUvTooOld {
         -not (Test-SetupUvVersionAtLeast -VersionLine "$line" -Minimum $SetupUvMinVersion)) {
         return $pathUv.Source
     }
+    if (Test-SetupUvAtCap -VersionLine "$line") {
+        Set-SetupUvTooNew -Path $pathUv.Source
+        return $pathUv.Source
+    }
     return $null
 }
 
@@ -7267,8 +7508,10 @@ if ((Get-Command uv -ErrorAction SilentlyContinue) -and -not $pathUvOld) {
     substep "reusing the uv installed at $installedUvDir (it was not on PATH)"
     $UseUv = $true
 } elseif (-not $StageRoot) {
-    if (-not $script:InstalledUvTooOld) { $script:InstalledUvTooOld = $pathUvOld }
-    if ($script:InstalledUvTooOld) {
+    if (-not $script:InstalledUvTooOld -and $pathUvOld -ne $script:SetupUvTooNew) { $script:InstalledUvTooOld = $pathUvOld }
+    if ($script:SetupUvTooNew -and -not $script:InstalledUvTooOld) {
+        substep "the uv at $($script:SetupUvTooNew) is $SetupUvCapVersion or newer, which rejects AMD ROCm wheels; installing the pinned release beside Studio"
+    } elseif ($script:InstalledUvTooOld) {
         substep "the uv at $($script:InstalledUvTooOld) is older than $SetupUvMinVersion; installing the pinned release"
     } elseif ($script:InstalledUvProbeMiss) {
         substep "the uv at $($script:InstalledUvProbeMiss) did not answer --version twice; installing the pinned release"
@@ -7283,7 +7526,8 @@ if ((Get-Command uv -ErrorAction SilentlyContinue) -and -not $pathUvOld) {
             Invoke-SetupCommand { Install-UvFromPinnedRelease } | Out-Null
         }
         # Fallback to winget after a failed pinned install, never the remote installer script.
-        if (-not $script:UvPinnedInstalled -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+        # Not behind a too-new uv: winget would upgrade the user's uv to the latest, still too new.
+        if (-not $script:UvPinnedInstalled -and -not $script:SetupUvPrivateDir -and (Get-Command winget -ErrorAction SilentlyContinue)) {
             Invoke-SetupCommand {
                 winget install --id astral-sh.uv --source winget --accept-source-agreements `
                     --accept-package-agreements --silent
@@ -7408,7 +7652,7 @@ function Fast-Download {
     }
 }
 
-# ── Check if Python deps need updating ──
+# -- Check if Python deps need updating --
 # One definition of a verified install for the incomplete-install guard and the offline rule.
 function Test-StudioInstallVerified {
     try {
@@ -7609,6 +7853,98 @@ function Get-TritonWindowsRocmSpec {
     return $null
 }
 
+# Defined before the fast path, which reads it too.
+# torchvision 0.29.2 is the build for every torch from 2.15 on; there is no 0.30.
+function Get-KeptTorchvisionSpec {
+    param([int]$TorchMinor)
+    if ($TorchMinor -ge 15) { return "torchvision>=0.29.2,<0.30.0" }
+    return "torchvision==0.$($TorchMinor + 15).*"
+}
+
+function Get-TritonWindowsSpec {
+    param([string]$TorchVersion, [bool]$WinArm64 = $false)
+    if ($WinArm64) {
+        # Same per-torch-minor upper bound as x64 (a triton-windows built for a newer torch does not pair with
+        # this one), floored at the first win_arm64 wheel. Torch below 2.14 has no win_arm64 pairing, and a minor
+        # the x64 table does not name yet keeps the open floor too.
+        $x64Spec = Get-TritonWindowsSpec -TorchVersion $TorchVersion
+        if ($x64Spec -match '^triton-windows>=3\.(\d+),<(\S+)$' -and [int]$Matches[1] -ge 8) {
+            $woaFloor = if ([int]$Matches[1] -eq 8) { "3.8.0.post28" } else { "3.$($Matches[1])" }
+            return "triton-windows>=$woaFloor,<$($Matches[2])"
+        }
+        return "triton-windows>=3.8.0.post28"
+    }
+    if ($TorchVersion -match '^2\.(\d+)\.(\d+)') {
+        switch ([int]$Matches[1]) {
+            12 { if ([int]$Matches[2] -eq 0) { return "triton-windows>=3.7,<3.7.1" } return "triton-windows>=3.7,<3.8" }
+            13 { return "triton-windows>=3.7,<3.8" }
+            14 { return "triton-windows>=3.8,<3.9" }
+            15 { return "triton-windows>=3.9,<3.10" }
+            16 { return "triton-windows>=3.9,<3.10" }
+        }
+    }
+    return "triton-windows<3.7"
+}
+
+# 4 release parts + post number (-1 = none); dev/rc forms are $null.
+function Get-TritonWindowsVersionKey {
+    param([string]$Version)
+    if ("$Version".Trim() -notmatch '^(\d+(?:\.\d+){0,3})(?:\.post(\d+))?(?:\+[\w.]+)?$') { return $null }
+    $key = [System.Collections.Generic.List[long]]::new()
+    foreach ($part in $Matches[1].Split('.')) { $key.Add([long]$part) }
+    while ($key.Count -lt 4) { $key.Add(0) }
+    $key.Add($(if ($Matches[2]) { [long]$Matches[2] } else { -1 }))
+    return ,$key.ToArray()
+}
+
+function Test-TritonWindowsVersionInSpec {
+    param([string]$Version, [string]$Spec)
+    $have = Get-TritonWindowsVersionKey $Version
+    if ($null -eq $have) { return $null }
+    $clauses = @("$Spec" -replace '^\s*triton-windows\s*', '' -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($clauses.Count -eq 0) { return $null }
+    foreach ($clause in $clauses) {
+        if ($clause -notmatch '^(>=|<=|==|<|>)\s*(\S+)$') { return $null }
+        $op = $Matches[1]
+        $want = Get-TritonWindowsVersionKey $Matches[2]
+        if ($null -eq $want) { return $null }
+        $cmp = 0
+        for ($i = 0; $i -lt $have.Count -and $cmp -eq 0; $i++) { $cmp = $have[$i].CompareTo($want[$i]) }
+        $ok = switch ($op) { '>=' { $cmp -ge 0 } '<=' { $cmp -le 0 } '==' { $cmp -eq 0 } '<' { $cmp -lt 0 } '>' { $cmp -gt 0 } }
+        if (-not $ok) { return $false }
+    }
+    return $true
+}
+
+function Get-TritonWindowsPairing {
+    # No double quotes: Invoke-BoundedPythonProbe wraps $Code in them. Only CUDA torch is judged (the pass repairs only
+    # that branch); zero or several triton-windows records are unknown, else a wheel-less install forces every run.
+    $code = "import importlib.metadata as m; print('TORCH=' + m.version('torch')); " +
+        "vs = [d.version for d in m.distributions(name='triton-windows') if d.version]; " +
+        "print('TRITONWIN=' + (vs[0] if len(vs) == 1 else ''))"
+    $probe = Invoke-BoundedPythonProbe -PythonExe "python" -Code $code
+    $torch = if ($probe.Ok -and $probe.Output -match '(?m)^TORCH=(\S+)\s*$') { $Matches[1] } else { "" }
+    $triton = if ($probe.Ok -and $probe.Output -match '(?m)^TRITONWIN=(\S+)\s*$') { $Matches[1] } else { "" }
+    $spec = $null
+    $inSpec = $null
+    if ($torch -match '\+cu\d+' -and $triton) {
+        $spec = Get-TritonWindowsSpec -TorchVersion $torch -WinArm64 ([bool](Test-WinArm64Venv))
+        $inSpec = Test-TritonWindowsVersionInSpec -Version $triton -Spec $spec
+    }
+    return @{ Torch = $torch; Triton = $triton; Spec = $spec; Stale = [bool]($null -ne $inSpec -and -not $inSpec) }
+}
+
+function Test-TritonWindowsPairingNeedsPass {
+    $pair = Get-TritonWindowsPairing
+    if (-not $pair.Stale) { return $false }
+    if ($script:OfflineFastPath -or (Test-UvOfflineRequested)) {
+        substep "triton-windows $($pair.Triton) does not pair with torch $($pair.Torch) but UV_OFFLINE is set -- left for the next online update" "Yellow"
+        return $false
+    }
+    substep "triton-windows $($pair.Triton) does not pair with torch $($pair.Torch) ($($pair.Spec)) -- forcing dependency pass to repair..." "Cyan"
+    return $true
+}
+
 function Get-TritonRuntimeState {
     # Judged by the imported runtime, not metadata: a dist-info can say 3.8 while the files are 3.9 or half removed.
     # Healthy = triton and a real (non-namespace) triton.language import with their core API, whatever the version.
@@ -7796,6 +8132,9 @@ sys.exit(2 if conflict else (0 if version else 1))
         if ($SkipPythonDeps -and -not $NoTorchMode -and (Test-RocmTritonPairingNeedsPass)) {
             $SkipPythonDeps = $false
         }
+        if ($SkipPythonDeps -and -not $NoTorchMode -and (Test-TritonWindowsPairingNeedsPass)) {
+            $SkipPythonDeps = $false
+        }
     }
 }
 
@@ -7814,6 +8153,19 @@ function Test-UnparseableManagedTorchCache {
     if ($trimmed -notmatch '[\s'']') { return $false }
     # Only clear the exact value this installer would have written.
     return $trimmed -ieq $Managed.Trim().Replace('/', '\').TrimEnd('\')
+}
+
+# USER value is account-wide: a custom-home run must not repoint it at its own tree.
+function Test-TorchCacheMayPersist {
+    param([string]$Value, [string]$Persisted, [string]$StudioRoot, [bool]$HomeIsCustom)
+    if (-not $HomeIsCustom) { return $true }
+    if ([string]::IsNullOrWhiteSpace($Persisted)) { return $true }
+    $norm = { param($p) [Environment]::ExpandEnvironmentVariables($p).Trim().Replace('/', '\').TrimEnd('\') }
+    $p = & $norm $Persisted
+    if ($p -ieq (& $norm $Value)) { return $true }
+    $h = & $norm $StudioRoot
+    # StartsWith, not -like: a home holding [ or ] would read as a wildcard pattern.
+    return ([bool]$h -and ($p -ieq $h -or $p.StartsWith("$h\", [StringComparison]::OrdinalIgnoreCase)))
 }
 
 function Clear-UnparseableTorchCacheEnv {
@@ -7910,17 +8262,29 @@ if ($StageRoot) {
     }
 }
 # C:\tc is predictable and creatable by any account, so never publish it for the apostrophe case.
-if (-not $TorchCacheDir -and -not $TorchCacheUnparseable) {
+if (-not $TorchCacheDir -and -not $TorchCacheUnparseable -and -not $NoTorchMode) {
     $TorchCacheDir = "C:\tc"
 }
-if (-not $TorchCacheDir) {
+if (-not $TorchCacheDir -and -not $NoTorchMode) {
     substep "TORCHINDUCTOR_CACHE_DIR left unset: $candidate holds a character the C++ builders cannot paste into a command line, and the shared fallback is not account-private"
 }
-if ($TorchCacheDir) {
-    if (-not (Test-Path -LiteralPath $TorchCacheDir)) { [System.IO.Directory]::CreateDirectory($TorchCacheDir) | Out-Null }
+if ($TorchCacheDir -and -not $NoTorchMode -and -not (Test-Path -LiteralPath $TorchCacheDir)) {
+    # Managed accounts may be denied the drive root: a missing cache dir must not fail setup.
+    try { [System.IO.Directory]::CreateDirectory($TorchCacheDir) | Out-Null }
+    catch {
+        substep "TORCHINDUCTOR_CACHE_DIR left unset: could not create $TorchCacheDir ($($_.Exception.Message))"
+        $TorchCacheDir = $null
+    }
+}
+if ($TorchCacheDir -and -not $NoTorchMode) {
     $env:TORCHINDUCTOR_CACHE_DIR = $TorchCacheDir
     if (-not $StageRoot) {
-        [Environment]::SetEnvironmentVariable('TORCHINDUCTOR_CACHE_DIR', $TorchCacheDir, 'User')
+        $_persistedTorchCache = [Environment]::GetEnvironmentVariable('TORCHINDUCTOR_CACHE_DIR', 'User')
+        if (Test-TorchCacheMayPersist $TorchCacheDir $_persistedTorchCache $StudioHome $StudioHomeIsCustom) {
+            [Environment]::SetEnvironmentVariable('TORCHINDUCTOR_CACHE_DIR', $TorchCacheDir, 'User')
+        } else {
+            substep "kept the account's TORCHINDUCTOR_CACHE_DIR ($_persistedTorchCache): it belongs to another install, so $TorchCacheDir is used for this run only"
+        }
     }
     substep "TORCHINDUCTOR_CACHE_DIR set to $TorchCacheDir (avoids MAX_PATH issues)"
 }
@@ -7937,6 +8301,8 @@ if ($PinnedTorchIndexUrl) {
 } elseif ($script:PreservedXpuVenv) {
     # Kept +xpu venv on hybrid NVIDIA+Arc: stay on xpu ahead of the NVIDIA arm. install.ps1 converts.
     $CuTag = "xpu"
+} elseif ($script:KeptNewerCudaTag) {
+    $CuTag = $script:KeptNewerCudaTag
 } elseif ($script:PreservedInstallerTorchTag) {
     # Select the family the stale check kept, so the AMD and XPU arms do not force-reinstall over it.
     $CuTag = if (Test-CudaFamilyLeaf $script:PreservedInstallerTorchTag) { $script:PreservedInstallerTorchTag } else { "cpu" }
@@ -8097,13 +8463,22 @@ if ($WinArm64Venv -and $WinArm64EffectiveTorchIndexUrl) {
     } catch { $_woaTags = "" }
     if ($_woaTags -match '^(cp\d+)\|(cp\d+t?)$') {
         $_woaPyTag = $Matches[1]; $_woaAbi = $Matches[2]
-        $_woaTorchV = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi
+        # Ties between CUDA builds of one release go to the newest this driver runs, as in install.ps1.
+        $_woaMaxCuda = ""
+        try { $_woaMaxCuda = [string](Get-LlamaDriverMaxCuda) } catch { $_woaMaxCuda = "" }
+        # Same ceiling as install.ps1; raise them together.
+        $WoaTorchCeiling = "2.16.0.dev0"
+        $_woaTorchV = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi -Below $WoaTorchCeiling -MaxCuda $_woaMaxCuda
+        # The nightly index keeps old 2.15 dev builds: only a release is worth stopping at, else take the newest.
+        if (-not $_woaTorchV -or $_woaTorchV -match '(?i)\d(a|b|rc)\d|\.dev\d') {
+            $_woaTorchV = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi -MaxCuda $_woaMaxCuda
+        }
         if ($_woaTorchV) {
             $WinArm64TorchSpec = "torch==$_woaTorchV"
             $_woaVisionV = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi -Project "torchvision" -PairWith $_woaTorchV
             $_woaBacktracks = 0
             while (-not $_woaVisionV -and $_woaBacktracks -lt 5) {
-                $_woaOlderTorch = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi -Below $_woaTorchV
+                $_woaOlderTorch = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi -Below $_woaTorchV -MaxCuda $_woaMaxCuda
                 if (-not $_woaOlderTorch) { break }
                 substep "windows on arm: this index pairs no torchvision with torch $_woaTorchV; trying torch $_woaOlderTorch" "Yellow"
                 $_woaTorchV = $_woaOlderTorch
@@ -8117,11 +8492,12 @@ if ($WinArm64Venv -and $WinArm64EffectiveTorchIndexUrl) {
                 # Keep the installed pair rather than pin a torch whose torchvision would resolve wrong.
                 $_woaInstalledPair = ""
                 try {
-                    $_woaInstalledPair = (& (Join-Path $VenvDir "Scripts\python.exe") -c "import importlib.metadata as m; print(m.version('torch') + '|' + m.version('torchvision'))" 2>$null | Out-String).Trim()
+                    # The installed torchvision's own torch requirement as well, read from its METADATA the way the probe reads the index's.
+                    $_woaInstalledPair = (& (Join-Path $VenvDir "Scripts\python.exe") -c "import importlib.metadata as m, re; r = [re.sub(r'^torch\s*\(?\s*([^()]*?)\s*\)?\s*$', r'\1', q.strip()) for q in (m.requires('torchvision') or []) if ';' not in q and re.match(r'(?i)torch(?![A-Za-z0-9_.-])', q.strip())]; print(m.version('torch') + '|' + m.version('torchvision') + '|' + ','.join(x.replace(' ', '') for x in r if x))" 2>$null | Out-String).Trim()
                 } catch { $_woaInstalledPair = "" }
-                $_woaKeptTorch = ""; $_woaKeptVision = ""
-                if ($_woaInstalledPair -match '^(\S+)\|(\S+)$') { $_woaKeptTorch = $Matches[1]; $_woaKeptVision = $Matches[2] }
-                if ($_woaKeptTorch -and $_woaKeptVision -and (Test-WoaPairsWithTorchParity -TorchVersion $_woaKeptTorch -OtherVersion $_woaKeptVision -Project "torchvision")) {
+                $_woaKeptTorch = ""; $_woaKeptVision = ""; $_woaKeptRequirement = ""
+                if ($_woaInstalledPair -match '^(\S+)\|(\S+)\|(\S*)$') { $_woaKeptTorch = $Matches[1]; $_woaKeptVision = $Matches[2]; $_woaKeptRequirement = $Matches[3] }
+                if ($_woaKeptTorch -and $_woaKeptVision -and (Test-WoaPairsWithTorchParity -TorchVersion $_woaKeptTorch -OtherVersion $_woaKeptVision -Project "torchvision" -TorchRequirement $_woaKeptRequirement)) {
                     substep "windows on arm: this index pairs no torchvision with torch $_woaTorchV; keeping the installed torch $_woaKeptTorch and torchvision $_woaKeptVision" "Yellow"
                     $_woaTorchV = $_woaKeptTorch
                     $WinArm64TorchSpec = "torch==$_woaKeptTorch"
@@ -8142,21 +8518,8 @@ if ($WinArm64Venv -and $WinArm64EffectiveTorchIndexUrl) {
         }
     }
 }
-# win_arm64's first triton-windows wheel is 3.8.0.post28.
-$_tritonSpec = if ($WinArm64Venv) { "triton-windows>=3.8.0.post28" } else { "triton-windows<3.7" }
-# triton-windows follows the Triton each torch pins: 2.12 and 2.13 -> 3.7 (2.12.0 -> 3.7.0), 2.14 -> 3.8, older keeps <3.7.
-function Get-TritonWindowsSpec {
-    param([string]$TorchVersion, [bool]$WinArm64 = $false)
-    if ($WinArm64) { return "triton-windows>=3.8.0.post28" }
-    if ($TorchVersion -match '^2\.(\d+)\.(\d+)') {
-        switch ([int]$Matches[1]) {
-            12 { if ([int]$Matches[2] -eq 0) { return "triton-windows>=3.7,<3.7.1" } return "triton-windows>=3.7,<3.8" }
-            13 { return "triton-windows>=3.7,<3.8" }
-            14 { return "triton-windows>=3.8,<3.9" }
-        }
-    }
-    return "triton-windows<3.7"
-}
+# Until torch is read below: win_arm64's first triton-windows wheel is 3.8.0.post28.
+$_tritonSpec = Get-TritonWindowsSpec -TorchVersion "" -WinArm64 ([bool]$WinArm64Venv)
 # The win_arm64 index publishes only the trio, so a dependency index rides beside it (the caller's configured one, public PyPI by default). Not gated on $UseUv: pip needs the extra index too.
 $WinArm64IndexArgs = if ($WinArm64Venv) {
     $_woaResolver = if ($UseUv) { "uv" } else { "pip" }
@@ -8203,7 +8566,7 @@ if ($ROCmIndexUrl) {
         $_keptMinor = [int](($env:UNSLOTH_KEPT_TORCH -split '\.')[1])
         if (-not ($ROCmTorchSpec -match 'torch>=2\.11' -and $_keptMinor -lt 11)) {
             $ROCmTorchSpec  = "torch==$($env:UNSLOTH_KEPT_TORCH)"
-            $ROCmVisionSpec = "torchvision==0.$($_keptMinor + 15).*"
+            $ROCmVisionSpec = Get-KeptTorchvisionSpec -TorchMinor $_keptMinor
             $ROCmAudioSpec  = "torchaudio==2.$([Math]::Min($_keptMinor, 11)).*"
             $_rocmKeptActive = $true
         }
@@ -8259,10 +8622,28 @@ if ($ROCmIndexUrl) {
         $_rocmKeptActive = $false
     }
     if ($torchInstallExit -ne 0) {
-        Write-StudioLine "[WARN] AMD ROCm PyTorch install failed -- falling back to CPU" -ForegroundColor Yellow
-        Write-StudioLine (Redact-InstallOutput $output) -ForegroundColor Yellow
-        $ROCmIndexUrl = $null
-        $ROCmCpuFallback = $true
+        $_rocmReason = (@((Redact-InstallOutput $output) -split '\r?\n' |
+            Where-Object { $_.Trim() }) | Select-Object -Last 6) -join " | "
+        if (-not $_rocmReason) { $_rocmReason = "installer output was streamed above, not captured" }
+        $_rocmWanted = (@($_rocmTrio) -join " ")
+        Write-StudioLine ""
+        Write-StudioLine "[ERROR] AMD ROCm PyTorch could not be installed for $ROCmGfxArch (exit code $torchInstallExit)." -ForegroundColor Red
+        Write-StudioLine "        index:  $(Get-IndexIdentity $ROCmIndexUrl)" -ForegroundColor Red
+        Write-StudioLine "        wanted: $_rocmWanted" -ForegroundColor Red
+        Write-StudioLine "        reason: $_rocmReason" -ForegroundColor Red
+        if ($output) { Write-StudioLine (Redact-InstallOutput $output) -ForegroundColor Red }
+        if (@("1", "true", "yes", "on") -contains "$($env:UNSLOTH_ALLOW_CPU_TORCH_FALLBACK)".Trim().ToLowerInvariant()) {
+            Write-StudioLine "[WARN] UNSLOTH_ALLOW_CPU_TORCH_FALLBACK is set: installing CPU-only PyTorch instead." -ForegroundColor Red
+            Write-StudioLine "       This is NOT a GPU install: training and GPU inference will run on CPU, not on $ROCmGfxArch." -ForegroundColor Red
+            $ROCmIndexUrl = $null
+            $ROCmCpuFallback = $true
+        } else {
+            Write-StudioLine "        This machine needs ROCm PyTorch, so setup stops here instead of installing a CPU build." -ForegroundColor Red
+            Write-StudioLine "        Check the network or proxy for the index above and re-run the installer." -ForegroundColor Red
+            Write-StudioLine "        To accept CPU-only PyTorch anyway, set UNSLOTH_ALLOW_CPU_TORCH_FALLBACK=1 and re-run." -ForegroundColor Red
+            # Desktop shows only this line, so it carries the opt-in too.
+            Exit-SetupFailure "AMD ROCm PyTorch install failed for $ROCmGfxArch (exit code $torchInstallExit): $_rocmReason. Re-run once the index is reachable, or set UNSLOTH_ALLOW_CPU_TORCH_FALLBACK=1 to accept CPU-only PyTorch."
+        }
     } else {
         $env:UNSLOTH_ROCM_TORCH_INSTALLED = "1"
         try {
@@ -8272,7 +8653,7 @@ if ($ROCmIndexUrl) {
     }
 }
 
-# ── Intel XPU (SYCL) ─────────────────────────────────────────────────────────
+# -- Intel XPU (SYCL) ---------------------------------------------------------
 # Intel XPU has its own index leaf and must not fall into the CUDA branch.
 $XpuCpuFallback = $false
 if (-not $ROCmIndexUrl -and $CuTag -eq "xpu") { $XpuIndexUrl = $TorchInstallIndexUrl }
@@ -8325,7 +8706,8 @@ if (-not $ROCmIndexUrl -and -not $XpuIndexUrl -and ($CuTag -eq "cpu" -or $ROCmCp
         $cpuVisionSpec = "torchvision>=0.19,<0.27.0"
         $cpuAudioSpec  = "torchaudio>=2.4,<2.12.0"
     }
-    if ($XpuCpuFallback) {
+    # A GPU-route fallback keeps the supported window, like install.ps1's own CPU base, not the newest CPU torch.
+    if ($XpuCpuFallback -or $ROCmCpuFallback) {
         $cpuTorchSpec  = "torch>=2.4,<2.12.0"
         $cpuVisionSpec = "torchvision>=0.19,<0.27.0"
         $cpuAudioSpec  = "torchaudio>=2.4,<2.12.0"
@@ -8335,7 +8717,7 @@ if (-not $ROCmIndexUrl -and -not $XpuIndexUrl -and ($CuTag -eq "cpu" -or $ROCmCp
     if ($env:UNSLOTH_KEPT_TORCH -match '^\d+\.\d+(\.\d+)?$') {
         $_keptMinor = [int](($env:UNSLOTH_KEPT_TORCH -split '\.')[1])
         $cpuTorchSpec  = "torch==$($env:UNSLOTH_KEPT_TORCH)"
-        $cpuVisionSpec = "torchvision==0.$($_keptMinor + 15).*"
+        $cpuVisionSpec = Get-KeptTorchvisionSpec -TorchMinor $_keptMinor
         $cpuAudioSpec  = "torchaudio==2.$([Math]::Min($_keptMinor, 11)).*"
         $_cpuKeptActive = $true
     }
@@ -8362,7 +8744,7 @@ if (-not $ROCmIndexUrl -and -not $XpuIndexUrl -and ($CuTag -eq "cpu" -or $ROCmCp
         Exit-SetupFailure "PyTorch installation failed (exit code $torchInstallExit)"
     }
 } elseif (-not $ROCmIndexUrl -and -not $XpuIndexUrl) {
-    substep "installing PyTorch with CUDA support ($CuTag)..."
+    substep "installing PyTorch with CUDA support ($(Get-CudaTorchInstallLabel -CuTag $CuTag -WinArm64Venv ([bool]$WinArm64Venv) -WinArm64TorchSpec $WinArm64TorchSpec))..."
     substep "(This download is ~2.8 GB -- may take a few minutes)"
     # PEP 440 ignores +cuXXX, so a cu126 -> cu128 change needs --force-reinstall.
     $cudaForce = @()
@@ -8395,7 +8777,9 @@ if (-not $ROCmIndexUrl -and -not $XpuIndexUrl -and ($CuTag -eq "cpu" -or $ROCmCp
         $_residentProbe = Invoke-BoundedPythonProbe -PythonExe "python" -Code "import importlib.metadata as m; print(m.version('torch'))"
         # Only a release this index publishes, so a CUDA family change never pins an unservable one.
         # download.pytorch.org win_amd64: cu126 2.6-2.14, cu128 2.7-2.11, cu129 2.8-2.9, cu130 2.9-2.14.
-        $_keptRange = @{ "cu126" = @(6, 14); "cu128" = @(7, 11); "cu129" = @(8, 9); "cu130" = @(9, 14) }[[string]$CuTag]
+        # cu130 tops out at the minor below install.ps1 $Cu130TorchCeiling (exclusive, "2.15.0"), so both keep
+        # the same releases; raise them together once a 2.15 cu130 win_amd64 wheel is published.
+        $_keptRange = @{ "cu126" = @(6, 14); "cu128" = @(7, 11); "cu129" = @(8, 9); "cu130" = @(9, 14); "cu132" = @(12, 16); "cu134" = @(15, 16) }[[string]$CuTag]
         if ($_keptRange -and $_residentProbe.Ok -and ($_residentProbe.Output -match '(?m)^(2\.(\d+)\.\d+)(\+\S*)?\s*$') -and
                 [int]$Matches[2] -ge $_keptRange[0] -and [int]$Matches[2] -le $_keptRange[1]) {
             $_cudaKeptRelease = $Matches[1]
@@ -8405,7 +8789,7 @@ if (-not $ROCmIndexUrl -and -not $XpuIndexUrl -and ($CuTag -eq "cpu" -or $ROCmCp
     if (-not $WinArm64Venv -and $_cudaKeptRelease -match '^\d+\.\d+(\.\d+)?$') {
         $_keptMinor = [int](($_cudaKeptRelease -split '\.')[1])
         $cudaTorchSpec = "torch==$_cudaKeptRelease"
-        $cudaVisionSpec = "torchvision==0.$($_keptMinor + 15).*"
+        $cudaVisionSpec = Get-KeptTorchvisionSpec -TorchMinor $_keptMinor
         # torchaudio 2.11 is the last release (stable ABI), so newer torch minors pair with it.
         $cudaAudioSpec = "torchaudio==2.$([Math]::Min($_keptMinor, 11)).*"
         $_cudaKeptActive = $true
@@ -8531,7 +8915,7 @@ if (-not $ROCmIndexUrl -and -not $XpuIndexUrl -and ($CuTag -eq "cpu" -or $ROCmCp
 # No unsloth.exe rename needed: install.ps1 runs the CLI through python.exe and the base is not
 # reinstalled. Duplicate metadata repair is wrapped in the CLI launcher transaction.
 
-# ── Publish the torch flavor this run settled on ──
+# -- Publish the torch flavor this run settled on --
 # so install_python_stack.py can enforce it; PyPI's Windows torch wheel is +cpu.
 if (-not $NoTorchMode) {
     $_expectedLeaf = Get-TorchIndexLeaf $_effectiveTorchIndexUrl
@@ -8571,9 +8955,8 @@ if ($stackExit -eq 0 -and -not $NoTorchMode) {
     } elseif ($_rocmPair.Stale) {
         substep "pairing Triton for Windows with torch $($_rocmPair.Torch) ($_rocmTritonFrom -> $($_rocmPair.Spec))..." "Cyan"
         $_rocmImportedBefore = $_rocmPair.Healthy
-        # Set the install manifest aside until the pair is verified, so a failed replacement is never certified
-        # complete and the next update re-runs the dependency pass. As in the XPU swap: a manifest that cannot be
-        # moved stays valid through the replacement, so nothing is installed then.
+        # Set the manifest aside so an interrupted replacement is never certified complete. As in the XPU swap, a
+        # manifest that cannot be moved stays valid, so nothing is installed then.
         $_rocmManifest = Join-Path $VenvDir "unsloth_install_manifest.json"
         $_rocmHeld = "$_rocmManifest.triton-pending"
         $_rocmHasHeld = $false
@@ -8613,16 +8996,7 @@ if ($stackExit -eq 0 -and -not $NoTorchMode) {
             # Exit 0 is not enough: an override-dependencies entry in a uv config keeps the old version, and a
             # probe that could not read the venv verifies nothing.
             $_rocmAfter = Get-RocmTritonPairing
-            if ($_rocmAfter.Known -and $_rocmAfter.Spec -and -not $_rocmAfter.Stale) {
-                if ($_rocmHasHeld) {
-                    try {
-                        Move-Item -LiteralPath $_rocmHeld -Destination $_rocmManifest -Force -ErrorAction Stop
-                    } catch {
-                        # Without the manifest the next update re-runs the dependency pass; nothing is lost.
-                        substep "[WARN] could not restore the install manifest ($($_.Exception.Message)); the next update re-runs the dependency pass." "Yellow"
-                    }
-                }
-            } else {
+            if (-not ($_rocmAfter.Known -and $_rocmAfter.Spec -and -not $_rocmAfter.Stale)) {
                 $_rocmHave = if (-not $_rocmAfter.Known) { "the venv could not be read" } elseif ($_rocmAfter.Triton) { "triton-windows $($_rocmAfter.Triton) installed" } else { "no triton-windows installed" }
                 substep "[WARN] could not pair $($_rocmPair.Spec) (exit $_rocmTritonExit, $_rocmHave); flex attention decode may run unfused. Check uv override-dependencies / constraints if this repeats." "Yellow"
                 Write-StudioLine (Redact-InstallOutput $_rocmTritonOut) -ForegroundColor Yellow
@@ -8632,13 +9006,24 @@ if ($stackExit -eq 0 -and -not $NoTorchMode) {
                     # Fail, or install.ps1 commits this venv over its rollback copy.
                     $stackExit = if ($_rocmTritonExit -ne 0) { $_rocmTritonExit } else { 1 }
                 }
-                if ($_rocmHasHeld) { Remove-Item -LiteralPath $_rocmHeld -Force -ErrorAction SilentlyContinue }
+            }
+            # A pairing that only warns leaves triton no worse than before, and Test-RocmTritonPairingNeedsPass retries it
+            # next update. Dropping the manifest here left Desktop stuck on studio_install_incomplete after every repair.
+            if ($_rocmHasHeld -and $stackExit -eq 0) {
+                try {
+                    Move-Item -LiteralPath $_rocmHeld -Destination $_rocmManifest -Force -ErrorAction Stop
+                } catch {
+                    Write-StudioLine "[ERROR] could not restore the install manifest: $($_.Exception.Message)" -ForegroundColor Red
+                    $stackExit = 1
+                }
+            } elseif ($_rocmHasHeld) {
+                Remove-Item -LiteralPath $_rocmHeld -Force -ErrorAction SilentlyContinue
             }
         }
     }
 }
 
-# ── Intel XPU: bitsandbytes must carry XPU kernels ──
+# -- Intel XPU: bitsandbytes must carry XPU kernels --
 # Only bitsandbytes' XPU library exports the 4-bit kernels; floor 0.50.0 (<=0.49.2 NaNs on AMD).
 # Never the unsloth[intel-gpu-torch*] extra. Must stay above the EAP restore below (5.1 needs Continue).
 if ($stackExit -eq 0 -and $XpuIndexUrl) {
@@ -8657,7 +9042,7 @@ if ($stackExit -eq 0 -and $XpuIndexUrl) {
     }
 }
 
-# ── Intel XPU: triton-windows must not shadow torch's XPU triton ──
+# -- Intel XPU: triton-windows must not shadow torch's XPU triton --
 # Both own the `triton` package. Run after the stack (it reinstalls triton-windows); always
 # pair the uninstall with a reinstall.
 if ($stackExit -eq 0 -and $XpuIndexUrl) {
@@ -8827,7 +9212,7 @@ if ($stackExit -ne 0) {
     Exit-SetupFailure "Python dependency installation failed (exit code $stackExit)"
 }
 
-# ── Finish with the setup script this update installed ──
+# -- Finish with the setup script this update installed --
 # Phases a release adds below would be skipped by the update installing it. A module scope keeps this
 # run's variables from the new copy; it cannot see $PSDefaultParameterValues, so those are passed in.
 if (Test-SetupScriptReplaced) {
@@ -8859,6 +9244,13 @@ if (Test-SetupScriptReplaced) {
 
 } else {
     step "python" "dependencies up to date"
+    # The pass remembers UNSLOTH_FORCE_ROCM_TORCH; skipped, an explicit =1 or =0 would be forgotten.
+    if (-not [string]::IsNullOrWhiteSpace($env:UNSLOTH_FORCE_ROCM_TORCH)) {
+        try {
+            & python (Join-Path $PSScriptRoot "install_python_stack.py") --record-rocm-torch-request *> $null
+        } catch {}
+    }
+    Invoke-HnswBackfill
     $ErrorActionPreference = $prevEAP
 }
 Complete-FrontendBuildBackground -IfDone
@@ -8907,7 +9299,7 @@ if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
     }
 }
 
-# ── Pre-install transformers 5.x into .venv_t5_530/, .venv_t5_550/, and .venv_t5_510/ ──
+# -- Pre-install transformers 5.x into .venv_t5_530/, .venv_t5_550/, and .venv_t5_510/ --
 # Runs outside the deps fast-path gate so that upgrades from the legacy
 # single .venv_t5 are always migrated to the tiered layout.
 # T5 sidecar venvs live under the resolved $StudioHome so custom installs are self-contained.
@@ -9133,13 +9525,13 @@ if ((Test-Path -LiteralPath $VenvT5Legacy) -and ($script:OfflineFastPath -or (Te
 }
 if (-not (Test-SidecarCurrent -TargetDir $VenvT5_530Dir -Version "5.3.0")) { $_NeedT5_530 = $true }
 if (-not (Test-SidecarCurrent -TargetDir $VenvT5_550Dir -Version "5.5.4")) { $_NeedT5_550 = $true }
-if (-not (Test-SidecarCurrent -TargetDir $VenvT5_510Dir -Version "5.13.1")) { $_NeedT5_510 = $true }
+if (-not (Test-SidecarCurrent -TargetDir $VenvT5_510Dir -Version "5.15.1")) { $_NeedT5_510 = $true }
 # Offline keep: defer sidecar rebuilds; the runtime self-heal covers a missing tier. Mirrors setup.sh.
 $_DeferT5_530 = $false
 $_DeferT5_550 = $false
 $_DeferT5_510 = $false
 if (-not $script:OfflineFastPath -and (Test-UvOfflineRequested)) {
-    foreach ($tier in @(@("530", "5.3.0"), @("550", "5.5.4"), @("510", "5.13.1"))) {
+    foreach ($tier in @(@("530", "5.3.0"), @("550", "5.5.4"), @("510", "5.15.1"))) {
         $flag = "_NeedT5_$($tier[0])"
         if ((Get-Variable -Name $flag -ValueOnly)) {
             substep "transformers $($tier[1]) sidecar is stale or missing but UV_OFFLINE is set -- left for the next online update" "Yellow"
@@ -9149,7 +9541,7 @@ if (-not $script:OfflineFastPath -and (Test-UvOfflineRequested)) {
     }
 }
 if ($script:OfflineFastPath) {
-    foreach ($tier in @(@("530", "5.3.0"), @("550", "5.5.4"), @("510", "5.13.1"))) {
+    foreach ($tier in @(@("530", "5.3.0"), @("550", "5.5.4"), @("510", "5.15.1"))) {
         $flag = "_NeedT5_$($tier[0])"
         if ((Get-Variable -Name $flag -ValueOnly)) {
             substep "transformers $($tier[1]) sidecar is stale but UV_OFFLINE is set -- left for the next online update" "Yellow"
@@ -9183,11 +9575,11 @@ if ($_NeedT5_550) {
     Repair-SidecarTiktoken -TargetDir $VenvT5_550Dir -DirName ".venv_t5_550"
 }
 if ($_NeedT5_510) {
-    Install-T5Sidecar -TargetDir $VenvT5_510Dir -Version "5.13.1" -Label "5.13" -DirName ".venv_t5_510" -Reason "for Gemma 4 Unified support"
+    Install-T5Sidecar -TargetDir $VenvT5_510Dir -Version "5.15.1" -Label "5.15" -DirName ".venv_t5_510" -Reason "for Gemma 4 Unified support"
 } elseif ($_DeferT5_510) {
-    step "transformers" "5.13.1 sidecar stale -- left for the next online update"
+    step "transformers" "5.15.1 sidecar stale -- left for the next online update"
 } else {
-    step "transformers" "5.13.1 sidecar current"
+    step "transformers" "5.15.1 sidecar current"
     Repair-SidecarTiktoken -TargetDir $VenvT5_510Dir -DirName ".venv_t5_510"
 }
 $ErrorActionPreference = $script:PrevEAP_T5
@@ -9379,7 +9771,7 @@ if ($LocalLlamaCppSrc) {
             if ((Get-PathState -Path $LlamaCppDir) -ne "Absent") {
                 step "llama.cpp" "install blocked; existing install could not be replaced" "Yellow"
                 substep "Close Unsloth or other llama.cpp users, or repair the ACLs on $LlamaCppDir, then retry" "Yellow"
-                Exit-SetupFailure "llama.cpp install is blocked; the existing install could not be replaced" 3
+                Exit-SetupFailure "Unsloth optimized llama.cpp install is blocked; the existing install could not be replaced" 3
             }
         }
         cmd /c "mklink /J `"$LlamaCppDir`" `"$ResolvedLocal`"" 2>&1 | Out-Null
@@ -9544,9 +9936,9 @@ if ($LocalLlamaCppLinked) {
             } else {
                 substep "Close Unsloth or other llama.cpp users and retry" "Yellow"
             }
-            Exit-SetupFailure "llama.cpp install is blocked; the existing install could not be replaced" 3
+            Exit-SetupFailure "Unsloth optimized llama.cpp install is blocked; the existing install could not be replaced" 3
         } elseif ($prebuiltExit -eq 4) {
-            step "llama.cpp" "not enough disk space to install llama.cpp" "Yellow"
+            step "llama.cpp" "not enough disk space to install Unsloth optimized llama.cpp" "Yellow"
             Write-LlamaFailureLog -Output $prebuiltOutput
             substep "Free up disk or move UNSLOTH_STUDIO_HOME/TEMP to a larger volume, then re-run" "Yellow"
             $PreservedLlamaServerFound = $false
@@ -9569,7 +9961,7 @@ if ($LocalLlamaCppLinked) {
                 substep "Existing install was restored" "Yellow"
             }
             substep "Check the error above, choose another backend, or retry" "Yellow"
-            Exit-SetupFailure "The selected llama.cpp backend could not be installed, so the installer will not substitute a different source backend."
+            Exit-SetupFailure "The selected Unsloth optimized llama.cpp backend could not be installed, so the installer will not substitute a different source backend."
         } elseif ($prebuiltExit -eq 2) {
             $keptBackend = Get-GpuPrebuiltToKeepOverSourceBuild -InstallDir $LlamaCppDir
             if ($keptBackend) {
@@ -9583,7 +9975,7 @@ if ($LocalLlamaCppLinked) {
             if (Test-Path -LiteralPath $LlamaCppDir) {
                 substep "Prebuilt update failed; existing install was restored or cleaned before source build fallback" "Yellow"
             }
-            substep "Prebuilt llama.cpp path unavailable or failed validation -- falling back to source build" "Yellow"
+            substep "Unsloth optimized llama.cpp prebuilt unavailable or failed validation -- falling back to source build" "Yellow"
             $NeedLlamaSourceBuild = $true
             $script:LlamaSourceBuildIsFallback = $true
             }
@@ -9594,7 +9986,7 @@ if ($LocalLlamaCppLinked) {
                 substep "Existing install was restored or left unchanged" "Yellow"
             }
             substep "Source build was not started because it cannot repair an unexpected helper or permissions error" "Yellow"
-            Exit-SetupFailure "llama.cpp prebuilt helper failed unexpectedly (exit code $prebuiltExit). Check the error above and retry setup."
+            Exit-SetupFailure "Unsloth optimized llama.cpp prebuilt helper failed unexpectedly (exit code $prebuiltExit). Check the error above and retry setup."
         }
 }
 
@@ -9611,6 +10003,8 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
     substep "whisper.cpp: using a user-configured binary/dir; skipping managed install"
 } elseif ($env:UNSLOTH_SKIP_WHISPER_INSTALL -eq "1") {
     substep "whisper.cpp: install skipped (UNSLOTH_SKIP_WHISPER_INSTALL=1)"
+    # Tells Studio's update the skip was deliberate, so it does not install whisper.cpp.
+    try { Set-Content -LiteralPath (Join-Path $StudioHome ".whisper-cpp-choice") -Value "skipped" -Encoding ascii -ErrorAction Stop } catch {}
 } elseif ($RuntimeRootIsCustom -and (Test-Path -LiteralPath $WhisperInstaller) -and
         (Assert-StudioOwnedOrAbsent -Path $WhisperCppDir -Label "whisper.cpp install" -NonFatal -IsCustom $RuntimeRootIsCustom) -eq "Denied") {
     # Never fatal: only the denial is caught here; an unowned tree still stops.
@@ -9620,6 +10014,7 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
     if ($RuntimeRootIsCustom) {
         Assert-StudioOwnedOrAbsent -Path $WhisperCppDir -Label "whisper.cpp install" -IsCustom $RuntimeRootIsCustom
     }
+    Remove-Item -LiteralPath (Join-Path $StudioHome ".whisper-cpp-choice") -Force -ErrorAction SilentlyContinue
     $whisperArgs = @($WhisperInstaller, "--install-dir", $WhisperCppDir)
     if ($env:UNSLOTH_WHISPER_RELEASE_TAG) {
         $whisperArgs += @("--published-release-tag", $env:UNSLOTH_WHISPER_RELEASE_TAG)
@@ -9797,7 +10192,7 @@ if ($NeedLlamaSourceBuild -and -not $script:LlamaBuildToolsDeclined) {
         }
     }
 } else {
-    substep "OpenSSL dev install skipped -- prebuilt llama.cpp already validated" "Yellow"
+    substep "OpenSSL dev install skipped -- Unsloth optimized llama.cpp prebuilt already validated" "Yellow"
 }
 
 # ==========================================================================
@@ -9947,7 +10342,7 @@ if ($LocalLlamaCppLinked) {
         # A HIP source build needs the full HIP SDK.
         $_amdArch = if ($script:ROCmGfxArch) { $script:ROCmGfxArch } else { "ROCm" }
         substep "[WARN] AMD GPU ($_amdArch) detected, but the GPU-accelerated ROCm" "Yellow"
-        substep "       llama.cpp prebuilt could not be installed -- falling back to a CPU build." "Yellow"
+        substep "       Unsloth optimized llama.cpp prebuilt could not be installed -- falling back to a CPU build." "Yellow"
         substep "       The prebuilt is the AMD GPU path (no HIP SDK required). To restore GPU" "Yellow"
         substep "       acceleration: re-run the installer (check your network / proxy), or set" "Yellow"
         substep "       UNSLOTH_LLAMA_RELEASE_TAG to a tag with a gfx prebuilt for your GPU." "Yellow"
@@ -10223,6 +10618,12 @@ if ($LocalLlamaCppLinked) {
         $CmakeArgs += '-DLLAMA_BUILD_TESTS=OFF'
         $CmakeArgs += '-DLLAMA_BUILD_EXAMPLES=OFF'
         $CmakeArgs += '-DLLAMA_BUILD_SERVER=ON'
+        # Studio has its own UI: skip llama-server's embedded one, whose configure-time HF download can fail
+        # the build. The WEBUI spelling covers trees from ggml-org/llama.cpp#22937 until the rename in #23064.
+        $CmakeArgs += '-DLLAMA_USE_PREBUILT_UI=OFF'
+        $CmakeArgs += '-DLLAMA_BUILD_UI=OFF'
+        $CmakeArgs += '-DLLAMA_USE_PREBUILT_WEBUI=OFF'
+        $CmakeArgs += '-DLLAMA_BUILD_WEBUI=OFF'
         $CmakeArgs += '-DGGML_NATIVE=ON'
         if ($LlamaBuildNumber) {
             $CmakeArgs += "-DLLAMA_BUILD_NUMBER=$LlamaBuildNumber"
@@ -10326,14 +10727,18 @@ if ($LocalLlamaCppLinked) {
         }
     }
 
-    # -- Step E: Build the DiffusionGemma visual server (optional, best-effort) --
-    if ($BuildOk) {
-        $null = cmake --build $BuildDir --config Release --target llama-diffusion-gemma-visual-server -j $NumCpu 2>&1 | Out-String
-    }
-
-    # -- Step F: llama-bench (best-effort) --
+    # -- Step E: llama-bench (best-effort) --
     if ($BuildOk) {
         $null = cmake --build $BuildDir --config Release --target llama-bench -j $NumCpu 2>&1 | Out-String
+    }
+
+    # -- Step F: Build the DiffusionGemma visual server (optional, best-effort) --
+    # An example target: examples are configured in only here, after every other build.
+    if ($BuildOk) {
+        $null = cmake -S $LlamaCppDir -B $BuildDir -DLLAMA_BUILD_EXAMPLES=ON 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) {
+            $null = cmake --build $BuildDir --config Release --target llama-diffusion-gemma-visual-server -j $NumCpu 2>&1 | Out-String
+        }
     }
 
     # Swap temp build dir into final location (only if we built in a temp dir)
@@ -10409,7 +10814,7 @@ if (-not $llamaCppIsLink -and (
 
 Complete-FrontendBuildBackground
 
-# ── Precompile bytecode ── (opt-in: a whole-venv compile per update cost more than lazy compile on import; never fatal)
+# -- Precompile bytecode -- (opt-in: a whole-venv compile per update cost more than lazy compile on import; never fatal)
 $_pycPython = Join-Path $VenvDir 'Scripts\python.exe'
 $_pycHelper = Join-Path $PSScriptRoot 'precompile_bytecode.py'
 $_pycSwitches = @(@($env:UV_COMPILE_BYTECODE, $env:UNSLOTH_STUDIO_COMPILE_BYTECODE) |
@@ -10427,14 +10832,14 @@ if (($script:SetupVenvChanged -or $env:UNSLOTH_SETUP_RERUN -eq '1') -and $_pycOp
     $global:LASTEXITCODE = $_pycPrevExit
 }
 
-# ─────────────────────────────────────────────
+# ---------------------------------------------
 # Footer
-# ─────────────────────────────────────────────
+# ---------------------------------------------
 $DoneLabel = if ($env:SKIP_STUDIO_BASE -eq "1") { "Unsloth Studio Setup Complete" } else { "Unsloth Studio Updated" }
 if ($script:StudioVtOk -and -not $env:NO_COLOR) {
     Write-StudioLine ("  {0}{1}{2}" -f (Get-StudioAnsi Dim), $Rule, (Get-StudioAnsi Reset))
     if ($script:LlamaCppDegraded) {
-        Write-StudioLine ("  " + (Get-StudioAnsi Warn) + "$DoneLabel (limited: llama.cpp unavailable)" + (Get-StudioAnsi Reset))
+        Write-StudioLine ("  " + (Get-StudioAnsi Warn) + "$DoneLabel (limited: Unsloth optimized llama.cpp unavailable)" + (Get-StudioAnsi Reset))
     } else {
         Write-StudioLine ("  " + (Get-StudioAnsi Title) + $DoneLabel + (Get-StudioAnsi Reset))
     }
@@ -10442,7 +10847,7 @@ if ($script:StudioVtOk -and -not $env:NO_COLOR) {
 } else {
     Write-StudioLine "  $Rule" -ForegroundColor DarkGray
     if ($script:LlamaCppDegraded) {
-        Write-StudioLine "  $DoneLabel (limited: llama.cpp unavailable)" -ForegroundColor Yellow
+        Write-StudioLine "  $DoneLabel (limited: Unsloth optimized llama.cpp unavailable)" -ForegroundColor Yellow
     } else {
         Write-StudioLine "  $DoneLabel" -ForegroundColor Green
     }
@@ -10461,7 +10866,7 @@ if ($script:LlamaCppDegraded -and $env:SKIP_STUDIO_BASE -eq "1") {
     # Tauri mode reports instead of aborting, as setup.sh does: a non-zero exit fails the whole install.
     # [TAURI:PROGRESS], not [TAURI:STEP], which would push the step counter past INSTALL_STEPS.
     if (@("1", "true") -contains $env:UNSLOTH_TAURI_MODE) {
-        [Console]::Out.WriteLine("[TAURI:PROGRESS] llama.cpp unavailable; GGUF inference is disabled until 'unsloth studio update' succeeds")
+        [Console]::Out.WriteLine("[TAURI:PROGRESS] Unsloth optimized llama.cpp unavailable; GGUF inference is disabled until 'unsloth studio update' succeeds")
         [Console]::Out.WriteLine("[TAURI:DIAG] llama_cpp=unavailable")
         [Console]::Out.Flush()
     } elseif ($script:LlamaBuildToolsDeclined) {

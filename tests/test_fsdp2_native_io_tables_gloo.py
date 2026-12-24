@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 keeps large frozen, untied input / output embeddings out of the root unit (which never
-reshards, so its gather of both OOMed a T4 on Qwen3.8-27B 4-bit)."""
+"""Native FSDP2 keeps frozen, untied input / output embeddings out of the root unit (which never reshards,
+so its gather of both OOMed a T4 on Qwen3.8-27B 4-bit and on gpt-oss-20b 4-bit)."""
 
 import multiprocessing
 import os
@@ -75,6 +75,41 @@ def test_frozen_untied_io_tables_are_picked_by_size():
     assert native._frozen_root_io_tables(model, units, nbytes, 0) == []
 
 
+# gpt-oss-20b on a T4: untied embed + lm_head bytes vs the device (14.56 GiB). 14.8% < the old 0.15 floor.
+GPTOSS_TABLES = 2_316_533_760
+T4_BYTES = 15_636_037_632
+
+
+def test_default_keeps_tables_whole_below_the_old_fraction(monkeypatch):
+    # Flip: the old 0.15 floor kept gpt-oss's tables in the root (OOM on a T4); the default replicates them.
+    monkeypatch.delenv("UNSLOTH_FSDP2_REPLICATE_IO_TABLES", raising = False)
+    native = _load_native()
+    model = _model()
+    units = native.find_shard_units(model)
+    nbytes = 2 * VOCAB * HIDDEN * 4
+    device = nbytes * T4_BYTES // GPTOSS_TABLES
+    assert nbytes < 0.15 * device
+    embed, head = model.get_input_embeddings(), model.get_output_embeddings()
+    default = native.FSDP2Config().replicate_io_tables
+    assert default is True
+    assert native._frozen_root_io_tables(model, units, device, default) == [embed, head]
+    assert native._frozen_root_io_tables(model, units, device, 0.15) == []  # old rule: missed
+    assert native._frozen_root_io_tables(model, units, nbytes * 1000, default) == [embed, head]
+    assert native._frozen_root_io_tables(model, units, nbytes * 4, 0.25) == [embed, head]
+    assert native._frozen_root_io_tables(model, units, nbytes * 4 + 1, 0.25) == []
+    assert native._frozen_root_io_tables(model, units, 0, default) == []
+    assert native._frozen_root_io_tables(model, units, device, False) == []
+    assert native._frozen_root_io_tables(model, units, device, 0) == []
+    tied = _model(tied = True)
+    assert native._frozen_root_io_tables(tied, native.find_shard_units(tied), device, default) == []
+    trained = _model()
+    trained.lm_head.weight.requires_grad_(True)
+    assert (
+        native._frozen_root_io_tables(trained, native.find_shard_units(trained), device, default)
+        == []
+    )
+
+
 def test_trainable_or_tied_io_tables_stay_in_the_root(monkeypatch):
     native = _load_native()
     monkeypatch.setenv("UNSLOTH_FSDP2_REPLICATE_IO_TABLES", "1")
@@ -98,6 +133,14 @@ def test_cpu_lookup_returns_on_the_ids_device():
     assert torch.equal(out, torch.nn.functional.embedding(ids, table.weight))
 
 
+def _offloaded(module):
+    state = module._get_fsdp_state()
+    groups = getattr(state, "_fsdp_param_groups", None)
+    if groups is None:
+        groups = [state._fsdp_param_group]
+    return any(getattr(fp, "offload_to_cpu", False) for g in groups if g for fp in g.fsdp_params)
+
+
 def _worker(
     rank,
     world,
@@ -105,6 +148,9 @@ def _worker(
     out,
     replicate,
     gather = "float32",
+    device_bytes = None,
+    fraction = None,
+    offload_units = None,
 ):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
@@ -113,8 +159,11 @@ def _worker(
         WORLD_SIZE = str(world),
         LOCAL_RANK = str(rank),
         UNSLOTH_FSDP2 = "1",
-        UNSLOTH_FSDP2_REPLICATE_IO_TABLES = replicate,
     )
+    if replicate is None:
+        os.environ.pop("UNSLOTH_FSDP2_REPLICATE_IO_TABLES", None)
+    else:
+        os.environ["UNSLOTH_FSDP2_REPLICATE_IO_TABLES"] = replicate
     import datetime
 
     import torch.distributed as dist
@@ -126,12 +175,23 @@ def _worker(
         from torch.distributed.tensor import DTensor
 
         native = _load_native()
+        if device_bytes is not None:
+            # A CPU mesh has no device size; give it a T4's so the default rule sees an accelerator.
+            import importlib
+            perf = importlib.import_module("unsloth.models.fsdp2_perf")
+            perf._device_bytes = lambda device = None: device_bytes
         ref, model = _model(), _model()
         config = native.FSDP2Config(
             param_dtype = getattr(torch, gather), device = "cpu", fit_layout = False
         )
+        if fraction is not None:
+            config.replicate_io_tables = fraction
+        if offload_units is not None:
+            config.cpu_offload = True
+            config.cpu_offload_units = None if offload_units == "all" else offload_units
         native.shard_model(model, config)
         units = list(model._unsloth_fsdp2_units)
+        offloaded = [_offloaded(u) for u in [*units, model]]
         unit_bytes = [_group_bytes(u) for u in units]
         root_bytes = _group_bytes(model)
         embed, head = model.get_input_embeddings(), model.get_output_embeddings()
@@ -174,6 +234,7 @@ def _worker(
                 "unit_bytes": unit_bytes,
                 "root_bytes": root_bytes,
                 "sharded": sharded,
+                "offloaded": offloaded,
                 "loss_diff": abs(float(loss) - float(ref_loss)),
                 "grad_diff": diff,
                 "missing": missing,
@@ -186,14 +247,20 @@ def _worker(
         dist.destroy_process_group()
 
 
-def _run(replicate, gather = "float32"):
+def _run(
+    replicate,
+    gather = "float32",
+    device_bytes = None,
+    fraction = None,
+    offload_units = None,
+):
     import torch.multiprocessing as mp
 
     ctx = mp.get_context("spawn")
     out = ctx.Queue()
     mp.start_processes(
         _worker,
-        args = (2, _free_port(), out, replicate, gather),
+        args = (2, _free_port(), out, replicate, gather, device_bytes, fraction, offload_units),
         nprocs = 2,
         join = True,
         start_method = "spawn",
@@ -212,6 +279,57 @@ def test_root_gathers_no_io_table_when_replicated_and_matches_one_process():
         assert r["root_bytes"] < tables // 8, r
         assert max([r["root_bytes"], *r["unit_bytes"]]) < tables // 2, r
         assert not r["missing"], r
+        assert r["loss_diff"] < 1e-5 and r["grad_diff"] < 1e-5, r
+
+
+def _gptoss_share_device():
+    return 2 * VOCAB * HIDDEN * 4 * T4_BYTES // GPTOSS_TABLES
+
+
+def test_default_keeps_gptoss_share_tables_out_of_the_root_and_matches_one_process():
+    # No env var: tables at gpt-oss's share of a T4 leave the root (flip of the old 0.15 floor below).
+    tables = 2 * VOCAB * HIDDEN * 4
+    for r in _run(None, device_bytes = _gptoss_share_device()):
+        assert r["sharded"] == {"embed": False, "head": False}, r
+        assert r["root_bytes"] < tables // 8, r
+        assert not r["missing"], r
+        assert r["loss_diff"] < 1e-5 and r["grad_diff"] < 1e-5, r
+
+
+def test_old_fraction_keeps_gptoss_share_tables_in_the_root():
+    for r in _run(None, device_bytes = _gptoss_share_device(), fraction = 0.15):
+        assert r["sharded"] == {"embed": True, "head": True}, r
+        assert r["root_bytes"] >= 2 * VOCAB * HIDDEN * 4, r
+        assert r["loss_diff"] < 1e-5 and r["grad_diff"] < 1e-5, r
+
+
+def test_default_on_a_cpu_mesh_keeps_the_layout():
+    for r in _run(None):
+        assert r["sharded"] == {"embed": True, "head": True}, r
+
+
+def test_partial_cpu_offload_keeps_io_tables_out_of_the_root():
+    tables = 2 * VOCAB * HIDDEN * 4
+    for r in _run(None, device_bytes = _gptoss_share_device(), offload_units = 1):
+        assert r["offloaded"] == [False, False, True, False], r
+        assert r["sharded"] == {"embed": False, "head": False}, r
+        assert r["root_bytes"] < tables // 8, r
+        assert not r["missing"], r
+        assert r["loss_diff"] < 1e-5 and r["grad_diff"] < 1e-5, r
+
+
+def test_auto_offload_resolving_to_all_units_still_trains():
+    for r in _run(None, device_bytes = _gptoss_share_device(), offload_units = "auto"):
+        assert r["offloaded"] == [True, True, True, True], r
+        assert r["sharded"] == {"embed": False, "head": False}, r
+        assert not r["missing"], r
+        assert r["loss_diff"] < 1e-5 and r["grad_diff"] < 1e-5, r
+
+
+def test_full_cpu_offload_still_shards_io_tables_in_the_root():
+    for r in _run(None, device_bytes = _gptoss_share_device(), offload_units = "all"):
+        assert r["offloaded"] == [True, True, True, True], r
+        assert r["sharded"] == {"embed": True, "head": True}, r
         assert r["loss_diff"] < 1e-5 and r["grad_diff"] < 1e-5, r
 
 

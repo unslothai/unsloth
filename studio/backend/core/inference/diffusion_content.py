@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from utils.gguf_dims import drop_padded_dims
+
 ROLE_DIT = "dit"
 ROLE_TEXT_ENCODER = "text_encoder"
 ROLE_VAE = "vae"
@@ -126,7 +128,9 @@ def _gguf_skip(f, vtype: int) -> bool:
         if alen > 1 << 30:
             return False
         if atype == 8:
-            for _ in range(alen):
+            # One buffered walk; any rest (an entry over 1 MiB, a truncated file) goes per entry.
+            from utils.models.gguf_metadata import skip_gguf_strings
+            for _ in range(alen - skip_gguf_strings(f, alen)):
                 if not _gguf_skip(f, 8):
                     return False
             return True
@@ -140,6 +144,45 @@ def _gguf_skip(f, vtype: int) -> bool:
         return False
     f.seek(size, 1)
     return True
+
+
+COMFY_GGUF_QUANT_PREFIX = "comfy.gguf.quant."
+
+
+def gguf_comfy_quant_declared(path: Optional[str]) -> bool:
+    """True when a GGUF declares ComfyUI per-layer quant formats (int8 ConvRot: rotated weights + scales).
+    stable-diffusion.cpp's GGUF reader ignores them and aborts on the scale shapes. Fail-open on unreadable files."""
+    try:
+        with open(str(path), "rb") as f:
+            head = f.read(24)
+            if len(head) < 24:
+                return False
+            magic, version, _n_tensors, n_kv = struct.unpack("<IIQQ", head)
+            if magic != _GGUF_MAGIC or version < 2 or n_kv > _MAX_GGUF_KV:
+                return False
+            prefix = COMFY_GGUF_QUANT_PREFIX.encode()
+            for _ in range(n_kv):
+                key = _gguf_read_str(f)
+                vt = f.read(4)
+                if key is None or len(vt) < 4:
+                    return False
+                if key.startswith(prefix):
+                    return True
+                if not _gguf_skip(f, struct.unpack("<I", vt)[0]):
+                    return False
+    except (OSError, struct.error):
+        return False
+    return False
+
+
+def sd_cpp_gguf_refusal(path: Optional[str]) -> Optional[str]:
+    if not path or not str(path).lower().endswith(".gguf") or not gguf_comfy_quant_declared(path):
+        return None
+    return (
+        f"{Path(str(path)).name} is a ComfyUI-quantized GGUF (per-layer int8 ConvRot weights), which the native "
+        "stable-diffusion.cpp engine cannot run. Pick a standard GGUF quant from the same repo (for example "
+        "Q4_K_M, Q6_K or Q8_0)."
+    )
 
 
 def _read_gguf_header(path: str) -> Optional[tuple[dict[str, list[int]], dict]]:
@@ -169,7 +212,7 @@ def _read_gguf_header(path: str) -> Optional[tuple[dict[str, list[int]], dict]]:
                 meta["general.architecture"] = value.decode("utf-8", "replace")
             elif not _gguf_skip(f, vtype):
                 return None
-        shapes: dict[str, list[int]] = {}
+        shapes: dict[str, tuple] = {}
         for _ in range(n_tensors):
             name = _gguf_read_str(f)
             nd = f.read(4)
@@ -181,10 +224,11 @@ def _read_gguf_header(path: str) -> Optional[tuple[dict[str, list[int]], dict]]:
             dims_raw = f.read(8 * n_dims + 12)
             if len(dims_raw) < 8 * n_dims + 12:
                 break
-            dims = list(struct.unpack(f"<{n_dims}Q", dims_raw[: 8 * n_dims]))
-            # GGML lists the innermost dimension first; torch order is the reverse.
-            shapes[name.decode("utf-8", "replace")] = [int(d) for d in reversed(dims)]
-    return shapes, meta
+            shapes[name.decode("utf-8", "replace")] = struct.unpack(
+                f"<{n_dims}Q", dims_raw[: 8 * n_dims]
+            )
+    dims = drop_padded_dims(shapes.values())
+    return {name: list(reversed(shape)) for name, shape in zip(shapes, dims)}, meta
 
 
 _DIT_PREFIXES = (

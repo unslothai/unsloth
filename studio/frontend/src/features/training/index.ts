@@ -20,11 +20,21 @@ export {
 } from "./lib/run-display";
 export {
   getTrainingMethodLabel,
+  isGrpoSupported,
   isRawTextDatasetFormat,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
+  trainingTakesContextLength,
 } from "./lib/training-methods";
+export { readsOwnColumns } from "./lib/fresh-dataset-check";
+export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
+export { parseRlHistory } from "./lib/training-sse-stream";
+export {
+  preferenceLossTypes,
+  preferenceRequestFrom,
+  preferenceValidationError,
+} from "./lib/preference-config";
 export { useTrainingHistorySidebarItems } from "./hooks/use-training-history-sidebar";
 export { useTrainingRuntimeLifecycle } from "./hooks/use-training-runtime-lifecycle";
 export { useTrainingCompletionWatch } from "./hooks/use-training-completion-watch";
@@ -39,6 +49,7 @@ export { drafterEligible } from "./lib/drafter-config";
 export { HfDatasetSubsetSplitSelectors } from "./components/hf-dataset-subset-split-selectors";
 export { useDatasetPreviewDialogStore } from "./stores/dataset-preview-dialog-store";
 export {
+  type DatasetImportOptions,
   DatasetFormatError,
   aiAssistMapping,
   checkDatasetFormat,
@@ -59,12 +70,16 @@ export type {
   TrainingConfigState,
 } from "./types/config";
 export { getModelConfig, listLocalModels } from "./api/models-api";
+export { trainerHooksSupported, trainsOnGguf } from "./api/mappers";
+export { useAutoOffload } from "./hooks/use-auto-offload";
 export type {
   DecisionCheckpoint,
   LocalModelInfo,
   ModelConfigResponse,
 } from "./api/models-api";
 export type {
+  RlMetricPoint,
+  RlMetrics,
   TrainingPhase,
   TrainingViewData,
   TrainingSeriesPoint,

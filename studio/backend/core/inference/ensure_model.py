@@ -1,17 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Whether a request may load the model it names, and the coded refusal when it may not.
-
-The routes resolve the target and run the load; this decides, from the request's ``LoadPolicy``
-and what the load would do to the models already loaded, whether it runs."""
+"""Decides whether a request may load its model, from its LoadPolicy and the models already loaded."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
-from core.inference.load_policy import LoadPolicy, current_load_policy
+from core.inference.load_policy import LoadPolicy, current_load_policy, may_switch_chat_model
 
 PAGES = {
     "llm": "Chat",
@@ -25,7 +22,7 @@ PAGES = {
 _WHAT = {
     "llm": "chat model",
     "tts": "text-to-speech model",
-    "audio": "music model",
+    "audio": "audio model",
     "stt": "speech-to-text model",
     "image": "image model",
     "video": "video model",
@@ -78,6 +75,18 @@ SWITCH_OFF_FOR_ACCOUNT = (
 )
 
 
+def _why_refused(kind: str) -> tuple[str, Optional[str]]:
+    """No model memory setting lifts the refusal of an inference only key."""
+    if current_load_policy() is not LoadPolicy.NEVER:
+        return _why_it_would_unload()
+    if PAGES.get(kind, "Chat") == "Chat" and not may_switch_chat_model():
+        return (
+            "This API key is inference only and may not switch models",
+            "allow model switching for this key in Settings > API",
+        )
+    return ("This API key is inference only and may not load it", None)
+
+
 def _why_it_would_unload() -> tuple[str, Optional[str]]:
     """Why a load would unload the chat model, and the setting that would keep it, by the current mode."""
     from utils.multi_model_settings import get_multi_model_mode
@@ -110,7 +119,7 @@ def needs_user_load(
     page = PAGES.get(kind, "Chat")
     what = _WHAT.get(kind, "model")
     named = f"The {what} '{model}'" if model else f"A {what}"
-    why, fix = reason or _why_it_would_unload()
+    why, fix = reason or _why_refused(kind)
     on_page = f"load it on the {page} page in Unsloth Studio"
     ask = (
         f"Ask the user to {fix} and then try again, or to {on_page}."
@@ -186,6 +195,8 @@ def ensure_load(
     path: Optional[str] = None,
 ) -> Load:
     """``decide_load`` that raises its refusal; ``path`` picks the error shape."""
+    if may_switch_chat_model():
+        return Load(beside = beside)
     outcome = decide_load(kind = kind, model = model, beside = beside, unloads_chat = unloads_chat)
     if isinstance(outcome, Refusal):
         raise outcome.http_exception(path)
@@ -202,6 +213,46 @@ def media_load_keeps_chat(owner: str) -> bool:
         return True
     # Unpriced (no need_mib), so When they fit counts as evicting: a doubtful case refuses.
     return not gpu_arbiter.would_evict(owner, policy = get_multi_model_mode())
+
+
+def media_load_spares_chat(
+    owner: str, kind: str, model: Optional[str], mode: Optional[str]
+) -> bool:
+    """True when a direct image or video load must keep the chat model (a chat's own tools key), so the
+    arbiter refuses instead of evicting; refuses at once when Off would surely evict."""
+    policy = current_load_policy()
+    if policy is LoadPolicy.ANY:
+        return False
+    if policy is LoadPolicy.NEVER or (mode == "off" and not media_load_keeps_chat(owner)):
+        raise chat_kept_refusal(kind, model, mode)
+    return True
+
+
+def chat_kept_refusal(
+    kind: str,
+    model: Optional[str],
+    mode: Optional[str],
+    *,
+    priced: bool = True,
+) -> Any:
+    """The refusal for a load that would unload the chat model, naming only a change that lets it load."""
+    if mode == "off":
+        reason = (
+            f"{MULTI_MODEL_SETTING} is Off, so loading it would unload the model serving this chat",
+            "set it to When they fit",
+        )
+    elif not priced:
+        reason = (
+            "Unsloth Studio cannot size it yet, so it cannot tell whether it fits beside the model serving "
+            "this chat",
+            None,
+        )
+    else:
+        reason = (
+            "It does not fit in the GPU memory left beside the model serving this chat",
+            "free GPU memory by unloading another image or video model",
+        )
+    return needs_user_load(kind, model, reason = reason).http_exception(None)
 
 
 def ensure_media_load(owner: str, kind: str, model: str, *, openai_errors: bool) -> None:

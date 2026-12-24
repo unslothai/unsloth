@@ -74,7 +74,9 @@ def build(
 ):
     from transformers import AutoConfig, AutoModelForCausalLM
 
-    probe = AutoConfig.from_pretrained(repo)
+    from tests._tiny_fixture_revisions import revision
+
+    probe = AutoConfig.from_pretrained(repo, revision = revision(repo))
     values = probe.to_dict()
     values["num_hidden_layers"] = layers
     values.pop("layer_types", None)  # rebuilt for the new depth (sliding / full pattern)
@@ -357,6 +359,14 @@ def _case_refusals(rank, world, tmp):
         ppn.apply_pipeline_parallel(model, mesh)
 
     catch("tied_trainable", tied_trainable)
+    rows = {"trainable_token_indices": {"embed_tokens": [3, 5]}}
+    catch(
+        "tied_token_rows", lambda: ppn.apply_pipeline_parallel(build(LLAMA, tie = True, **rows), mesh)
+    )
+    catch(
+        "untied_token_rows",
+        lambda: ppn.apply_pipeline_parallel(build(LLAMA, tie = False, **rows), mesh),
+    )
     catch("too_many_stages", lambda: ppn.apply_pipeline_parallel(build(LLAMA, layers = 1), mesh))
     catch(
         "mesh_2d",
@@ -498,7 +508,57 @@ def _case_guards(rank, world, tmp):
     return res
 
 
+def _case_pissa_save(rank, world, tmp):
+    from peft import LoraConfig, get_peft_model
+    from torch.distributed.device_mesh import init_device_mesh
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    init = _load("lora_init")
+    torch.manual_seed(123)
+    model = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size = 64,
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            tie_word_embeddings = False,
+        )
+    )
+    # Only the non-writing stage owns a fast adapter. A plain adapter on rank 0 stays unmarked.
+    model = get_peft_model(
+        model, LoraConfig(r = 4, target_modules = ["q_proj"], layers_to_transform = [0])
+    )
+    with init.fast_lora_init(force = True):
+        model.add_adapter(
+            "fast",
+            LoraConfig(
+                r = 4,
+                target_modules = ["v_proj"],
+                layers_to_transform = [1],
+                init_lora_weights = "pissa_niter_2",
+            ),
+        )
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))
+    pp = ppn.apply_pipeline_parallel(model, mesh["pp"], n_microbatches = 2)
+    local = any("fast" in getattr(m, "_unsloth_fast_pissa", ()) for m in model.modules())
+    # An unselected subfolder may contain an earlier, unrelated save.
+    named = os.path.join(tmp, "fast")
+    pp.save_adapter(named, selected_adapters = ["default"])
+    pp.save_adapter(tmp, selected_adapters = ["default"])
+    pp.save_adapter(tmp, selected_adapters = [])
+    assert not init.adapter_used_fast_pissa(named)
+    pp.save_adapter(tmp)
+    return local, init.adapter_used_fast_pissa(tmp), init.adapter_used_fast_pissa(named)
+
+
+def test_pp2_fast_pissa_on_later_stage_records_its_algorithm():
+    assert _spawn("pissa_save", 2) == [(False, False, True), (True, False, True)]
+
+
 CASES = {
+    "pissa_save": _case_pissa_save,
     "guards": _case_guards,
     "parity": _case_parity,
     "ga": _case_ga,
@@ -707,11 +767,15 @@ def test_pp2_grad_scaler_found_inf_is_max_over_stages():
 
 def test_pp2_refusals():
     out = _spawn("refusals", 2)[0]
-    assert "mixture-of-experts" in (out["moe"] or ""), out["moe"]
+    # Since #18165 an uncarried MoE (OLMoE here) splits with its router aux loss off; turning the loss on is
+    # what is refused, covered in test_pp_moe_aux_off_gloo.py.
+    assert out["moe"] is None, out["moe"]
     assert "mixture-of-experts" in (out["mla"] or "") or "latent attention" in (
         out["mla"] or ""
     ), out["mla"]
     assert "tied input / output embeddings" in (out["tied_trainable"] or ""), out["tied_trainable"]
+    assert "trainable_token_indices" in (out["tied_token_rows"] or ""), out["tied_token_rows"]
+    assert out["untied_token_rows"] is None, out["untied_token_rows"]
     assert "at least one layer per stage" in (out["too_many_stages"] or ""), out["too_many_stages"]
     assert "1-D pp mesh" in (out["mesh_2d"] or ""), out["mesh_2d"]
     assert "PR #2071" in (out["old_zoo_1f1b"] or ""), out["old_zoo_1f1b"]

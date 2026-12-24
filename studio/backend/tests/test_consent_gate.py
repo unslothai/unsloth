@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -54,6 +55,7 @@ def _clean_trusted_org_cache(monkeypatch):
     clear_cache()
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
     yield
     clear_cache()
 
@@ -186,6 +188,89 @@ class TestConsentGate:
         assert d.has_remote_code is True
         assert d.blocked is False
         assert d.fingerprint
+
+    def test_the_scanned_files_are_listed_by_source(self, tmp_path):
+        adapter, base = tmp_path / "adapter", tmp_path / "base"
+        for folder in (adapter, base):
+            folder.mkdir()
+            (folder / "config.json").write_text('{"auto_map":{"AutoModel":"modeling_ok.M"}}')
+            (folder / "modeling_ok.py").write_text(_BENIGN["modeling_ok.py"])
+        (base / "helpers.py").write_text("X = 1\n")
+        d = evaluate_remote_code_consent_for_targets(
+            [str(adapter), str(base)], trust_remote_code = True
+        )
+        assert d.blocked is False
+        assert d.code_sources == [
+            {"source": str(adapter), "files": ["modeling_ok.py"]},
+            {"source": str(base), "files": ["helpers.py", "modeling_ok.py"]},
+        ]
+
+    def test_external_auto_map_files_are_listed_under_their_own_repo(self, tmp_path):
+        model = tmp_path / "model"
+        (model / "own").mkdir(parents = True)
+        (model / "config.json").write_text(
+            '{"auto_map":{"AutoModel":"outside/impl--modeling_remote.M"}}'
+        )
+        (model / "own" / "repo--local.py").write_text("X = 1\n")
+        remote = tmp_path / "modeling_remote.py"
+        remote.write_text(_HIGH["modeling_persist.py"])
+        with (
+            patch("huggingface_hub.hf_hub_download", return_value = str(remote)),
+            patch("huggingface_hub.list_repo_files", return_value = ["modeling_remote.py"]),
+        ):
+            d = evaluate_remote_code_consent(str(model), trust_remote_code = True)
+        assert d.code_sources == [
+            {"source": str(model), "files": [str(Path("own") / "repo--local.py")]},
+            {"source": "outside/impl", "files": ["modeling_remote.py"]},
+        ]
+        assert {f["file"] for f in d.findings} == {"outside/impl/modeling_remote.py"}
+
+    def test_a_config_file_target_lists_the_folder_around_it(self, tmp_path):
+        config = tmp_path / "codec.json"
+        config.write_text('{"auto_map":{"AutoModel":"modeling_ok.M"}}')
+        (tmp_path / "modeling_ok.py").write_text(_BENIGN["modeling_ok.py"])
+        d = evaluate_remote_code_consent(str(config), trust_remote_code = True)
+        assert d.code_sources == [{"source": str(tmp_path), "files": ["modeling_ok.py"]}]
+
+    def test_findings_name_the_file_without_the_fingerprint_namespace(self):
+        a, b = _with_auto_map(_HIGH)
+        with a, b:
+            one = evaluate_remote_code_consent("Evil/Model", trust_remote_code = True)
+            two = evaluate_remote_code_consent_for_targets(
+                ["Evil/Model", "other/base"], trust_remote_code = True
+            )
+        assert {f["file"] for f in one.findings} == {"modeling_persist.py"}
+        assert {f["file"] for f in two.findings} == {
+            "Evil/Model/modeling_persist.py",
+            "other/base/modeling_persist.py",
+        }
+
+    def test_api_key_callers_get_the_folder_name_only(self, monkeypatch, tmp_path):
+        models_route = _load_models_route(monkeypatch)
+        local, windows = str(tmp_path / "my-model"), "C:\\Users\\me\\models\\win-model"
+        payload = {
+            "code_sources": [
+                {"source": local, "files": ["a.py"]},
+                {"source": "org/base", "files": ["b.py"]},
+                {"source": windows, "files": ["c.py"]},
+            ],
+            "findings": [
+                {"file": f"{local}/a.py"},
+                {"file": "org/base/b.py"},
+                {"file": f"{windows}/c.py"},
+            ],
+        }
+        models_route._shorten_local_sources(payload)
+        assert [entry["source"] for entry in payload["code_sources"]] == [
+            "my-model",
+            "org/base",
+            "win-model",
+        ]
+        assert [finding["file"] for finding in payload["findings"]] == [
+            "my-model/a.py",
+            "org/base/b.py",
+            "win-model/c.py",
+        ]
 
     def test_high_third_party_blocked(self):
         a, b = _with_auto_map(_HIGH)
@@ -541,6 +626,65 @@ class TestConsentGate:
         monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", source)
         d = self._gate_with_unreachable_repo(probe_error = self._repo_not_found(), snapshot = tmp_path)
         assert (d.has_remote_code, d.blocked, d.block_cause) == expected
+
+    @pytest.mark.parametrize(
+        ("client_offline", "env", "code", "expected"),
+        [
+            (True, "1", "x = 1\n", (True, False, None)),
+            (True, "1", _CRITICAL["modeling_backdoor.py"], (True, True, "critical_findings")),
+            (False, None, "x = 1\n", (True, True, "unscannable")),
+            (False, " TRUE ", "x = 1\n", (True, True, "unscannable")),
+        ],
+    )
+    def test_offline_load_judges_the_cached_snapshot(
+        self, monkeypatch, tmp_path, client_offline, env, code, expected
+    ):
+        import huggingface_hub.constants as hub_constants
+
+        config = {"auto_map": {"AutoProcessor": "processing_x.P"}}
+        (tmp_path / "processor_config.json").write_text(json.dumps(config), encoding = "utf-8")
+        (tmp_path / "processing_x.py").write_text(code, encoding = "utf-8")
+        monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", "huggingface")
+        monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", client_offline)
+        if env:
+            monkeypatch.setenv("HF_HUB_OFFLINE", env)
+        d = self._gate_with_unreachable_repo(True, snapshot = tmp_path)
+        assert (d.has_remote_code, d.blocked, d.block_cause) == expected
+
+    def test_offline_snapshot_ignores_a_stale_auto_map_target(self, monkeypatch, tmp_path):
+        (tmp_path / "tokenizer_config.json").write_text(
+            json.dumps({"auto_map": {"AutoProcessor": "processing_ppocrvl.P"}}), encoding = "utf-8"
+        )
+        (tmp_path / "processing_paddleocr_vl.py").write_text("x = 1\n", encoding = "utf-8")
+        monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", "huggingface")
+        monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+        d = self._gate_with_unreachable_repo(True, snapshot = tmp_path)
+        assert (d.has_remote_code, d.blocked) == (True, False)
+
+    @pytest.mark.parametrize("copies_dir", ["x/y/{commit}", "{commit}", "_{commit}"])
+    def test_offline_snapshot_scans_module_cache_copies(self, monkeypatch, tmp_path, copies_dir):
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        snapshot = tmp_path / "snapshots" / commit
+        snapshot.mkdir(parents = True)
+        (snapshot / "config.json").write_text(
+            json.dumps({"auto_map": {"AutoModel": "modeling_backdoor.M"}}), encoding = "utf-8"
+        )
+        copies = tmp_path / "modules" / "transformers_modules" / copies_dir.format(commit = commit)
+        copies.mkdir(parents = True)
+        (copies / "__init__.py").write_text("", encoding = "utf-8")
+        (copies / "modeling_backdoor.py").write_text(
+            _CRITICAL["modeling_backdoor.py"], encoding = "utf-8"
+        )
+        monkeypatch.setenv("HF_MODULES_CACHE", str(tmp_path / "modules"))
+        monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", "huggingface")
+        monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+        d = self._gate_with_unreachable_repo(True, snapshot = snapshot)
+        assert (d.blocked, d.block_cause) == (True, "critical_findings")
+
+        (copies / "modeling_backdoor.py").unlink()
+        (copies / "dangling.py").symlink_to(tmp_path / "gone.py")
+        d = self._gate_with_unreachable_repo(True, snapshot = snapshot)
+        assert (d.blocked, d.block_cause) == (True, "unscannable")
 
     def test_declared_code_stays_code_even_when_the_repo_answers_404(self):
         d = self._gate_with_unreachable_repo(True, self._repo_not_found())
@@ -1261,13 +1405,43 @@ class TestIsTrustedOrgRepo:
                 assert is_trusted_org_repo("unsloth/maybe-real") is False
 
     def test_offline_trusts_shape_without_hub(self, monkeypatch):
-        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        import huggingface_hub.constants as hub_constants
+
+        monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", True)
         clear_cache()
         with patch("huggingface_hub.HfApi") as Api:
             assert is_trusted_org_repo("unsloth/Local-Cached") is True
             assert is_trusted_org_repo("nvidia/Nemotron-H-x") is True
             assert is_trusted_org_repo("evil/x") is False
             Api.assert_not_called()
+
+    def test_studio_only_offline_spelling_still_verifies(self, monkeypatch):
+        """huggingface_hub does not strip, so " TRUE " leaves the Hub client online and the load could fetch."""
+        import huggingface_hub.constants as hub_constants
+
+        monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", False)
+        monkeypatch.setenv("HF_HUB_OFFLINE", " TRUE ")
+        clear_cache()
+        with patch(
+            "huggingface_hub.HfApi", _fake_hfapi("someoneelse/x", author = "someoneelse")
+        ) as Api:
+            assert is_trusted_org_repo("unsloth/x") is False
+            Api.return_value.model_info.assert_called_once()
+
+    def test_offline_verdict_is_not_reused_online(self, monkeypatch):
+        import huggingface_hub.constants as hub_constants
+        from utils.utils import force_hf_offline
+
+        monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", False)
+        clear_cache()
+        with patch(
+            "huggingface_hub.HfApi", _fake_hfapi("someoneelse/x", author = "someoneelse")
+        ) as Api:
+            with force_hf_offline():
+                assert is_trusted_org_repo("unsloth/x") is True
+            Api.assert_not_called()
+            assert is_trusted_org_repo("unsloth/x") is False
+            Api.return_value.model_info.assert_called_once()
 
     def test_token_failure_does_not_poison_authed_lookup(self):
         clear_cache()
@@ -1969,15 +2143,24 @@ class TestScannerCoversAllExecutableCode:
 
 
 class TestDiscardRemoteCodeDownload:
-    @staticmethod
-    def _fake_cache(filenames):
+    # The route narrows its scan to the one repo, as it does an HFCacheInfo: a dataclass holding hashable repos.
+    class _CachedRepo(SimpleNamespace):
+        __hash__ = object.__hash__
+
+    @dataclass
+    class _CacheScan:
+        repos: list
+        delete_revisions: MagicMock
+
+    @classmethod
+    def _fake_cache(cls, filenames):
         files = [
             SimpleNamespace(file_name = fn, file_path = f"/snap/{fn}", blob_path = f"/blob/{fn}")
             for fn in filenames
         ]
         rev = SimpleNamespace(commit_hash = "deadbeef", files = files)
-        repo = SimpleNamespace(repo_type = "model", repo_id = "evil/repo", revisions = [rev])
-        return SimpleNamespace(repos = [repo], delete_revisions = MagicMock())
+        repo = cls._CachedRepo(repo_type = "model", repo_id = "evil/repo", revisions = [rev])
+        return cls._CacheScan(repos = [repo], delete_revisions = MagicMock())
 
     def _run(
         self,

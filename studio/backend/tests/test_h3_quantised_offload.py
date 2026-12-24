@@ -231,10 +231,7 @@ def test_the_generate_preflight_reads_the_streamed_fact_off_the_state():
     assert (
         source.count('transformer_streamed = bool(getattr(state, "denoiser_streamed", False))') == 1
     )
-    assert (
-        source.count('transformer_streamed = bool(getattr(state, "denoiser_host_copy", False))')
-        == 1
-    )
+    assert source.count('getattr(state, "denoiser_host_copy", False)') == 1
     load = inspect.getsource(vid)
     assert 'denoiser_host_copy = denoiser_streamed == "stream"' in load
 
@@ -453,7 +450,16 @@ def test_a_streamed_torchao_render_runs_under_no_grad_and_the_rest_keep_inferenc
         'if state.transformer_quant and getattr(state, "denoiser_streamed", False)\n'
         "                    else torch.inference_mode()"
     ) in source
-    assert "with grad_ctx, protect_ctx, progress_ctx(), sigma_ctx:" in source
+    # The denoise loop enters grad_ctx with its other contexts; read the with-items, not one spelling of them.
+    import ast
+    import textwrap
+
+    withs = [
+        [ast.unparse(item.context_expr) for item in node.items]
+        for node in ast.walk(ast.parse(textwrap.dedent(source)))
+        if isinstance(node, ast.With)
+    ]
+    assert any("grad_ctx" in items and "progress_ctx()" in items for items in withs), withs
 
 
 def test_a_failed_streaming_setup_raises_instead_of_pinning(monkeypatch):

@@ -183,7 +183,13 @@ def test_quantized_and_adapted_heads_fall_back():
     saved = peft.get_peft_model(
         Tiny(), peft.LoraConfig(target_modules = ["proj"], modules_to_save = ["lm_head"], r = 2)
     )
-    assert rl._unsloth_gkd_dense_head(saved.base_model.model) is None
+    # A modules_to_save head is one dense Linear per adapter: the chunked loss reads the active copy (#24114).
+    saved_head = saved.base_model.model.lm_head
+    assert (
+        rl._unsloth_gkd_dense_head(saved.base_model.model) is saved_head.modules_to_save["default"]
+    )
+    with saved.disable_adapter():
+        assert rl._unsloth_gkd_dense_head(saved.base_model.model) is saved_head.original_module
     try:
         import bitsandbytes as bnb
     except Exception:
@@ -374,6 +380,7 @@ def test_generated_items_are_self_contained():
         "_unsloth_gkd_note_fallback",
         "_unsloth_gkd_chunk_size",
         "_unsloth_grpo_returns_hidden_states",
+        "_unsloth_forward_returns_hidden_states",
         "_unsloth_grpo_hidden_states_signal",
         "_unsloth_get_model_config",
     ):

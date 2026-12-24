@@ -2,12 +2,13 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """ROCm TunableOp GEMM tables for diffusion denoisers on gfx1151 (hipBLASLt's default pick is 20-38% slow at DiT
-shapes). Tuning costs 17-215 s per shape, so by default only READ the AMD CI tables in ``rocm_gemm_tables/`` whose
+shapes; training GEMMs too). Tuning costs 17-215 s per shape, so by default only READ the AMD CI tables in ``rocm_gemm_tables/`` whose
 validators match exactly. ``UNSLOTH_DIFFUSION_ROCM_TUNABLEOP=tune`` also tunes on steady denoiser calls; ``=0`` off."""
 
 from __future__ import annotations
 
 import os
+import platform
 import re
 import threading
 import weakref
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 TUNABLEOP_ENV = "UNSLOTH_DIFFUSION_ROCM_TUNABLEOP"
 # Measured archs only; widen with evidence.
@@ -32,13 +34,18 @@ _STATE: dict = {
     "file": None,
     "last_key": None,
     "tune": False,
-    # Pipe tags using the table; the last release() restores prev_enabled.
+    # Pipe tags using the table; the last release() restores the pre-activation snapshot.
     "owners": set(),
-    "prev_enabled": False,
+    "snapshot": None,
+    "train": False,
 }
 
 
 _TABLE_DIR = Path(__file__).resolve().parent / "rocm_gemm_tables"
+# Tables with this stem suffix also carry training GEMM rows (NT / NN).
+TRAIN_SUFFIX = "_train"
+# Measured at torch's default hipBLASLt workspace; torch 2.11-2.14 can leave output unwritten.
+_WORKSPACE_ENVS = ("HIPBLASLT_WORKSPACE_SIZE", "CUBLASLT_WORKSPACE_SIZE")
 
 
 def _env() -> str:
@@ -62,14 +69,30 @@ def _validators(text: str) -> dict:
     return out
 
 
-def shipped_tables(arch: str, validators: dict) -> list:
-    """Tables whose validators all match: solution indices are only valid for the exact build that measured them."""
+# torch's validators name no OS: the Windows hip713 build matches the Linux table's validators but lacks its hipBLASLt
+# solution ids, so F.linear raised "Expected iter != ops_.end()" there.
+_TABLE_OS = {
+    "gfx1151_torch2.11.0_hip713_qwenimage21_flux3klein_1024_flux2klein4b_train.csv": "Linux",
+    "gfx1151_torch2.11.0_hip714_qwenimage21_flux3klein_1024.csv": "Windows",
+}
+
+
+def shipped_tables(
+    arch: str,
+    validators: dict,
+    system: Optional[str] = None,
+) -> list:
+    """Tables measured on this OS whose validators all match: solution ids are only valid for that exact build."""
     out = []
     want = {str(k): str(v) for k, v in validators.items()}
+    system = system or platform.system()
     for path in sorted(_TABLE_DIR.glob(f"{arch}_*.csv")):
+        measured_on = _TABLE_OS.get(path.name)
+        if measured_on is not None and measured_on != system:
+            continue
         try:
             have = _validators(path.read_text(encoding = "utf-8"))
-        except OSError:
+        except (OSError, ValueError):
             continue
         if have and have == want:
             out.append(path)
@@ -105,6 +128,12 @@ def eligible(device: Any = None) -> tuple:
         return False, f"{TUNABLEOP_ENV}=0"
     if _user_owns_tunableop():
         return False, "PYTORCH_TUNABLEOP_* set by the user"
+    capped = [k for k in _WORKSPACE_ENVS if os.environ.get(k)]
+    if capped:
+        return (
+            False,
+            f"{capped[0]} set by the user: saved hipBLASLt solutions may not fit the workspace",
+        )
     try:
         import torch
     except Exception:  # noqa: BLE001
@@ -175,9 +204,8 @@ def _pre(_module: Any, args: Any, kwargs: Any) -> None:
     """Tune only on a call shaped like the previous one, so one-off shapes (first call, prefix prefill) never tune."""
     import torch
 
-    # A whole-module compile (a U-Net on the max tier) traces the hooks: the lock and the process-global switch break
-    # fullgraph, so a compiled call only reads the table and tuning stays with eager calls.
-    if torch.compiler.is_compiling():
+    # Whole-module compiles trace hooks: lock and global switch break fullgraph; tune eagerly.
+    if _thread_compiling():
         return
     key = _call_key(args, kwargs)
     with _LOCK:
@@ -194,7 +222,7 @@ def _pre(_module: Any, args: Any, kwargs: Any) -> None:
 
 def _post(_module: Any, _args: Any, _kwargs: Any, _out: Any) -> None:
     import torch
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return
     with _LOCK:
         if not _STATE["active"] or _STATE["depth"] == 0:
@@ -205,13 +233,57 @@ def _post(_module: Any, _args: Any, _kwargs: Any, _out: Any) -> None:
             _write(torch.cuda.tunable)
 
 
-def _activate(arch: str, logger: Any = None) -> bool:
+_SNAPSHOT_GETTERS = {
+    "enabled": "is_enabled",
+    "tuning": "tuning_is_enabled",
+    "iterations": "get_max_tuning_iterations",
+    "duration": "get_max_tuning_duration",
+    "filename": "get_filename",
+}
+
+
+def _snapshot(tunable: Any) -> dict:
+    snap = {}
+    for key, getter in _SNAPSHOT_GETTERS.items():
+        try:
+            snap[key] = getattr(tunable, getter)()
+        except Exception:  # noqa: BLE001
+            snap[key] = None
+    return snap
+
+
+def _apply_snapshot(tunable: Any, snap: Optional[dict]) -> None:
+    snap = snap or {}
+    setters = (
+        ("filename", lambda v: tunable.set_filename(v, insert_device_ordinal = False)),
+        ("iterations", tunable.set_max_tuning_iterations),
+        ("duration", tunable.set_max_tuning_duration),
+        ("tuning", lambda v: tunable.tuning_enable(bool(v))),
+        ("enabled", lambda v: tunable.enable(bool(v))),
+    )
+    for key, setter in setters:
+        value = snap.get(key)
+        if value is None and key == "enabled":
+            value = False
+        if value is None:
+            continue
+        try:
+            setter(value)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _activate(
+    arch: str,
+    logger: Any = None,
+    training: bool = False,
+) -> bool:
     import torch
 
     tunable = torch.cuda.tunable
     with _LOCK:
         if _STATE["active"]:
-            return True
+            return _STATE["train"] or not training
         tune = tuning_requested()
         path = results_file(arch)
         try:
@@ -219,43 +291,54 @@ def _activate(arch: str, logger: Any = None) -> bool:
         except OSError:
             if tune:
                 return False
+        snap = _snapshot(tunable)
         try:
-            prev_enabled = bool(tunable.is_enabled())
-        except Exception:  # noqa: BLE001
-            prev_enabled = False
-        tunable.tuning_enable(False)
-        tunable.enable(True)
-        _prime(torch)
-        try:
-            validators = dict(tunable.get_validators() or ())
-        except Exception:  # noqa: BLE001
-            validators = {}
-        tables = shipped_tables(arch, validators)
-        cached = path.exists() and _validators(_read(path)) == {
-            str(k): str(v) for k, v in validators.items()
-        }
-        if not tune and not tables and not cached:
-            tunable.enable(prev_enabled)
-            return False
-        tunable.set_filename(str(path), insert_device_ordinal = False)
-        tunable.set_max_tuning_duration(MAX_TUNING_MS)
-        tunable.set_max_tuning_iterations(MAX_TUNING_ITERS)
-        for src in ([path] if cached else []) + tables:
+            tunable.tuning_enable(False)
+            tunable.enable(True)
+            _prime(torch)
+            # torch picks its default filename on the first tunable GEMM, so read it after the prime.
             try:
-                tunable.read_file(str(src))
-            except Exception:  # noqa: BLE001 - a stale / foreign file: the default pick
+                snap["filename"] = tunable.get_filename()
+            except Exception:  # noqa: BLE001
                 pass
-        try:
-            _STATE["written"] = len(tunable.get_results() or ())
-        except Exception:  # noqa: BLE001
-            _STATE["written"] = 0
+            try:
+                validators = dict(tunable.get_validators() or ())
+            except Exception:  # noqa: BLE001
+                validators = {}
+            tables = shipped_tables(arch, validators)
+            train_tables = [p for p in tables if p.stem.endswith(TRAIN_SUFFIX)]
+            if training:
+                tables = train_tables
+            cached = path.exists() and _validators(_read(path)) == {
+                str(k): str(v) for k, v in validators.items()
+            }
+            if training:
+                cached = cached and bool(tables)
+            if not tables and (training or (not tune and not cached)):
+                _apply_snapshot(tunable, snap)
+                return False
+            tunable.set_filename(str(path), insert_device_ordinal = False)
+            tunable.set_max_tuning_duration(MAX_TUNING_MS)
+            tunable.set_max_tuning_iterations(MAX_TUNING_ITERS)
+            for src in ([path] if cached else []) + tables:
+                if not tunable.read_file(str(src)):
+                    raise RuntimeError(f"TunableOp could not read {src.name}")
+            try:
+                written = len(tunable.get_results() or ())
+            except Exception:  # noqa: BLE001
+                written = 0
+        except BaseException:
+            _apply_snapshot(tunable, snap)
+            raise
         _STATE.update(
             active = True,
             depth = 0,
+            written = written,
             file = str(path),
             last_key = None,
             tune = tune,
-            prev_enabled = prev_enabled,
+            snapshot = snap,
+            train = bool(train_tables),
         )
     if logger is not None:
         logger.info(
@@ -280,7 +363,7 @@ def _prime(torch: Any) -> None:
 def _read(path: Path) -> str:
     try:
         return path.read_text(encoding = "utf-8")
-    except OSError:
+    except (OSError, ValueError):
         return ""
 
 
@@ -339,13 +422,9 @@ def _restore(tunable: Any) -> None:
     # Caller holds _LOCK.
     if _STATE["active"]:
         _write(tunable)
-        try:
-            tunable.tuning_enable(False)
-            tunable.enable(bool(_STATE.get("prev_enabled")))
-        except Exception:  # noqa: BLE001
-            pass
+        _apply_snapshot(tunable, _STATE.get("snapshot"))
     _STATE["owners"].clear()
-    _STATE.update(active = False, depth = 0)
+    _STATE.update(active = False, depth = 0, snapshot = None, train = False)
 
 
 def _remove_hooks(pipe: Any) -> None:
@@ -415,6 +494,25 @@ def release(pipe: Any) -> None:
             except Exception:  # noqa: BLE001
                 pass
     _remove_hooks(pipe)
+
+
+_TRAIN_OWNER = object()
+
+
+def install_for_training(device: Any = None, logger: Any = None) -> bool:
+    """Read-only (never tunes). gfx1151 FLUX.2-klein-4B LoRA: 8.34 -> 7.39 s/step with the 39 training shapes."""
+    ok, why = eligible(device)
+    if not ok:
+        return False
+    with _LOCK:
+        if not _activate(why, logger, training = True):
+            return False
+        _STATE["owners"].add(_TRAIN_OWNER)
+    return True
+
+
+def release_training() -> None:
+    _drop(_TRAIN_OWNER)
 
 
 def is_active() -> bool:

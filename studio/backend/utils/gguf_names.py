@@ -30,15 +30,13 @@ def is_mmproj_filename(filename: str) -> bool:
 
 
 IMATRIX_TOKEN_RE = re.compile(r"^imatrix(?:[._\-]|$)|[._\-]imatrix$", re.IGNORECASE)
-# A quant label before the trailing token marks imatrix-weighted weights. Float labels and
-# `.imatrix` do not count: mradermacher names its calibration file `<model>.imatrix.gguf`.
+# Quant label then imatrix marks weights; float labels and .imatrix (calibration files) do not.
 IMATRIX_WEIGHTED_RE = re.compile(
     r"[._\-](?:I?Q[0-9]+_|P?TQ[0-9]+_|(?:MX|NV)FP[0-9])[^/]*[_\-]imatrix$", re.IGNORECASE
 )
 
 
 def is_imatrix_filename(path: str) -> bool:
-    """Exclude calibration files, but retain imatrix-weighted models."""
     name = path.replace("\\", "/").rsplit("/", 1)[-1]
     stem = name.rsplit(".", 1)[0] if "." in name else name
     if IMATRIX_TOKEN_RE.search(stem) and not IMATRIX_WEIGHTED_RE.search(stem):
@@ -72,6 +70,26 @@ def drafter_path_kind(path: str) -> Optional[str]:
         if kind in parents:
             return kind
     return None
+
+
+# Folder a DFlash sidecar may ship in beside the MTP drafters (MTP/dflash-<model>-Q8_0.gguf). Qwen4 only for now.
+DFLASH_SIDECAR_DIR = "mtp"
+
+
+def dflash_sidecar_depth(path: str, *, qwen4: bool = False) -> Optional[int]:
+    """0 for a root dflash- GGUF, 1 for one directly under MTP/ when the target is Qwen4, None otherwise: a dflash- file in any other folder (or under MTP/ of another model) is a weight."""
+    parts = [segment for segment in path.replace("\\", "/").split("/") if segment]
+    if not parts or drafter_path_kind(parts[-1]) != "dflash":
+        return None
+    if len(parts) == 1:
+        return 0
+    if qwen4 and len(parts) == 2 and parts[0].lower() == DFLASH_SIDECAR_DIR:
+        return 1
+    return None
+
+
+def is_dflash_sidecar_path(path: str, *, qwen4: bool = False) -> bool:
+    return dflash_sidecar_depth(path, qwen4 = qwen4) is not None
 
 
 def is_mtp_drafter_path(path: str) -> bool:

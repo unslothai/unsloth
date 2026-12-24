@@ -110,6 +110,8 @@ def test_a_resident_render_is_not_judged():
 def test_a_host_without_room_for_the_weights_is_refused_naming_q2():
     fit = _fit(AUTO, "auto", accelerator = "cuda", host = 30 * GIB)
     assert "system RAM" in fit.refusal and "Q2_K" in fit.refusal
+    # The manual pick is named: Auto keeps the quality floor and does not step down to Q2_K.
+    assert "choose Q2_K in the model's quant list" in fit.refusal
 
 
 # Denoiser 10, encoder 4, VAEs 2 GiB: 12 GiB pinned with the encoder on the CPU, 15 with sd-cli's overhead.
@@ -907,6 +909,17 @@ def test_the_fallback_reason_names_the_missing_rocm_libraries(monkeypatch):
     reason = sd_cpp_backend.accelerator_fallback_reason("rocm")
     assert "libhipblas.so.3" in reason and "ROCm 7" in reason
     assert "diffusion-accelerator-fallback" in sd_cpp_backend.ACCELERATOR_FALLBACK_CLEAR_HINT
+
+
+def test_the_fallback_reason_does_not_send_a_rocm_10_host_to_rocm_7(monkeypatch):
+    monkeypatch.setattr(sd_cpp_backend, "_rocm_missing_memo", (["libhipblas.so.3"],))
+    monkeypatch.setattr(sd_cpp_backend.sys, "platform", "linux")
+    monkeypatch.setattr(sd_cpp_backend.os, "name", "posix")
+    assert "10.x" in sd_cpp_backend.accelerator_fallback_reason("rocm")
+    monkeypatch.setattr(sd_cpp_backend, "_rocm_missing_memo", (None,))
+    assert "10.x" in sd_cpp_backend.accelerator_fallback_reason("rocm")
+    monkeypatch.setattr(sd_cpp_backend.os, "name", "nt")
+    assert "10.x" in sd_cpp_backend.accelerator_fallback_reason("rocm")
 
 
 def test_an_unaskable_rocm_runtime_is_not_read_as_loading(monkeypatch):

@@ -28,7 +28,7 @@ test("Select all only adds the models the search shows", () => {
 test("Clear only removes the models the search shows", () => {
   const clear = body("clearModelSelection");
   assert.match(clear, /new Set\(filteredAvailableModels\)/);
-  assert.match(clear, /prev\.filter\(\(id\) => !visible\.has\(id\)\)/);
+  assert.match(clear, /uncheckModels\(new Set\(filteredAvailableModels\)\)/);
   assert.doesNotMatch(clear, /setSelectedModelIds\(\[\]\)/);
 });
 

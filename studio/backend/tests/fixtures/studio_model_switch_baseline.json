@@ -1,0 +1,89 @@
+{
+ "core/export/decision.py": [
+  "modernbert"
+ ],
+ "core/export/q4nx.py": [
+  "qwen35",
+  "qwen3_5",
+  "qwen3_5_text"
+ ],
+ "core/export/reap.py": [
+  "diffusion"
+ ],
+ "core/training/decision_trainer.py": [
+  "lfm3_omni",
+  "lfm3_vl"
+ ],
+ "core/training/drafter.py": [
+  "gemma3n_text",
+  "gemma4_text",
+  "gpt_oss",
+  "lfm2",
+  "llama",
+  "minimax_m2",
+  "mistral",
+  "mistral3",
+  "nemotron_h",
+  "qwen2",
+  "qwen3",
+  "qwen3_5_moe_text",
+  "qwen3_5_text",
+  "qwen3_moe",
+  "qwen3_next"
+ ],
+ "core/training/multi_lora_trainer.py": [
+  "qwen3_5_moe",
+  "qwen3_5_moe_text",
+  "qwen3_moe"
+ ],
+ "core/training/parallel_plan.py": [
+  "bnb-4bit",
+  "deepseek41"
+ ],
+ "core/training/trainer.py": [
+  "/LLM",
+  "DeepseekOCR2ForCausalLM",
+  "deepseek",
+  "ocr"
+ ],
+ "core/training/worker.py": [
+  "-bnb-4bit",
+  "-unsloth-bnb-4bit",
+  "deepseek",
+  "ocr",
+  "unsloth/"
+ ],
+ "routes/training.py": [
+  "audio",
+  "deepseek",
+  "ocr"
+ ],
+ "utils/datasets/dataset_utils.py": [
+  "gemma"
+ ],
+ "utils/datasets/llm_assist.py": [
+  "audio",
+  "embeddings",
+  "gemma-3n"
+ ],
+ "utils/models/model_config.py": [
+  "D1Model",
+  "d1_omni",
+  "latest"
+ ],
+ "utils/transformers_latest.py": [
+  "-bnb-4bit",
+  "-unsloth-bnb-4bit",
+  "diffusion_gemma",
+  "unsloth/"
+ ],
+ "utils/transformers_version.py": [
+  "/.~",
+  "457",
+  "default",
+  "inkling2",
+  "inkling2_loop",
+  "latest",
+  "nemotron_h"
+ ]
+}

@@ -23,6 +23,7 @@ VARIABLE = (
     "MiniMaxH3ImageTransformer2DModel",
     "Cosmos3OmniTransformer",
     "MOSSImageTransformer",
+    "Ideogram46Transformer2DModel",
 )
 
 

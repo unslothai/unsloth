@@ -29,7 +29,6 @@ _DISABLED = {"0", "off", "false", "no"}
 
 
 def _enabled(env_name: str) -> bool:
-    """Enabled unless explicitly disabled (default ON)."""
     return str(os.environ.get(env_name, "1")).strip().lower() not in _DISABLED
 
 
@@ -60,14 +59,8 @@ _forward_patched = False
 
 
 def _q8_0_blocks_dequant_cast(raw: Any, dtype: Any) -> Any:
-    """Q8_0 bytes (any shape, ``n_blocks * 34`` bytes) -> ``(n_blocks, 32)`` weight in ``dtype``. Same ops and order
-    as diffusers' ``dequantize_blocks_Q8_0`` (fp16 scale * int8 code -> fp16) followed by ``.to(dtype)``; the dtype
-    views are taken on the contiguous byte tensor before slicing, so no slice is materialised.
-
-    Inductor computes a fused fp16 product in fp32 and would round it once to ``dtype`` (bf16: a different result
-    than fp16 round then bf16 round, and no fp16 overflow to inf). The int16 bitcast forces the fp16 store rounding
-    inside the kernel; the ``& -1`` keeps inductor from folding the bitcast pair away. Eager it is a no-op. The
-    result stays in the block layout: a reshape to the symbolic row width inside the graph costs a second copy."""
+    """Q8_0 bytes (n_blocks*34) to (n_blocks, 32) in dtype; Inductor fuses fp16 product (rounds
+    once, no overflow); int16 bitcast forces store rounding; & -1 stops folding; eager no-op."""
     import torch  # noqa: PLC0415
 
     blocks = raw.reshape(-1, _Q8_0_TYPE_SIZE)
@@ -107,6 +100,10 @@ def is_fused_q8_0_installed() -> bool:
     return _fused_q8_0_installed
 
 
+def is_forward_patched() -> bool:
+    return _forward_patched
+
+
 def is_compiled_dequant_installed() -> bool:
     return _compiled_dequant_installed
 
@@ -132,8 +129,7 @@ def install_compiled_dequant(logger: Any = None) -> bool:
 
         eager = gguf_utils.dequantize_gguf_tensor
         compiled = _guard(torch.compile(eager, dynamic = True), eager, logger)
-        # force=True: the compiled callable's fingerprint differs from the original, which can_safely_patch would
-        # correctly reject.
+        # force=True: the compiled fingerprint differs, which can_safely_patch would reject.
         if apply_patch(gguf_utils, _DEQUANT_ATTR, compiled, force = True):
             _compiled_dequant_installed = True
             _compile_error = None
@@ -183,8 +179,7 @@ def _guard(compiled: Any, eager: Any, logger: Any) -> Any:
 
 
 def _install_fused_q8_0(gguf_utils: Any, logger: Any) -> bool:
-    """Patch ``GGUFLinear.forward_native``: Q8_0 dequant+cast in one kernel, an fp16 dequant cast to bf16 in place;
-    anything else takes the stock forward."""
+    """GGUFLinear.forward_native: Q8_0 fused dequant+cast, fp16 in-place bf16 cast, else stock."""
     global _fused_q8_0_installed, _fused_cast_installed, _forward_patched
     q8_0 = _enabled(_ENV_FUSED_Q8_0)
     fused_cast = _enabled(_ENV_FUSED_CAST)
@@ -199,6 +194,7 @@ def _install_fused_q8_0(gguf_utils: Any, logger: Any) -> bool:
         if not _torch_supports_fused_q8_0(torch.__version__):
             return False
         from . import diffusion_gguf_exact as gguf_exact  # noqa: PLC0415
+        from . import diffusion_gguf_w8a8 as gguf_w8a8  # noqa: PLC0415
 
         compiled = torch.compile(_q8_0_blocks_dequant_cast, dynamic = True)
         blocks_fn = _guard(compiled, _q8_0_blocks_dequant_cast, logger)
@@ -214,6 +210,12 @@ def _install_fused_q8_0(gguf_utils: Any, logger: Any) -> bool:
             quant_type = getattr(weight, "quant_type", None)
             if dtype is None or weight.dim() != 2:
                 return stock_forward(self, inputs)
+            int8 = quant_type is not None and gguf_w8a8.takes(self, inputs)
+            if int8:
+                codes = gguf_w8a8.packed_codes(weight, quant_type)
+                if codes is not None:
+                    bias = self.bias.to(dtype) if self.bias is not None else None
+                    return gguf_w8a8.multiply(self, inputs, codes, bias)
             exact_fn = gguf_exact.exact_function(quant_type) if quant_type is not None else None
             if exact_fn is not None:
                 if not (q8_0 if quant_type == _Q8_0 else fused_cast) or not gguf_exact.row_aligned(
@@ -237,6 +239,10 @@ def _install_fused_q8_0(gguf_utils: Any, logger: Any) -> bool:
                     dense = half.to(dtype)
                 del half  # as in the stock forward, an fp32 dequant is freed before the matmul
             bias = self.bias.to(dtype) if self.bias is not None else None
+            if int8 and dense.dtype == torch.bfloat16:
+                codes = gguf_w8a8.dense_codes(dense)
+                del dense
+                return gguf_w8a8.multiply(self, inputs, codes, bias)
             return F.linear(inputs, dense, bias)
 
         if apply_patch(linear_cls, _FORWARD_ATTR, forward_native, force = True):

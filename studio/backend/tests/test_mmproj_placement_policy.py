@@ -209,6 +209,42 @@ def test_vision_switched_off_loads_no_projector_anywhere(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "vision_off,capabilities,drafter,expected",
+    [
+        (True, (False, True), False, []),
+        (True, (True, True), True, []),
+        (True, (True, False), False, ["smaller mmproj"]),
+        (False, (False, True), False, ["smaller mmproj"]),
+        (False, (False, True), True, ["smaller mmproj", "mmproj Q8_0"]),
+    ],
+)
+def test_hub_projector_prefetch(tmp_path, monkeypatch, vision_off, capabilities, drafter, expected):
+    monkeypatch.setenv("UNSLOTH_MMPROJ_SMALL_SIBLING", "1")
+    monkeypatch.setenv("UNSLOTH_MMPROJ_DRAFTER_FLOOR", "q8")
+    monkeypatch.setattr(_meta, "mmproj_capabilities", lambda _path: capabilities)
+    backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
+    backend._download_gguf = lambda **kw: str(gguf)
+    backend._mmproj_vram_tight = lambda *args, **kw: True
+    downloads = []
+    backend._download_companion_gguf = lambda **kw: downloads.append(kw["label"])
+
+    cmd = _launch(
+        backend,
+        gguf,
+        hf_repo = "org/vision-GGUF",
+        hf_variant = "Q4_K_M",
+        mmproj_path = str(tmp_path / "mmproj-F16.gguf"),
+        disable_vision = vision_off,
+        speculative_type = "mtp" if drafter else "off",
+        mtp_draft_path = str(tmp_path / "mtp.gguf") if drafter else None,
+    )["cmd"]
+
+    assert downloads == expected
+    assert ("--mmproj" in cmd) == bool(expected)
+    assert ("--no-mmproj-auto" in cmd) == (not expected)
+
+
+@pytest.mark.parametrize(
     "memory,label",
     [
         ([], "apple_unified"),
@@ -1618,6 +1654,8 @@ def test_only_the_owner_may_name_a_custom_projector(monkeypatch, flag, managed):
         ["--control-vector", "/home/owner/cv.gguf"],
         ["-md", "/home/owner/draft.gguf"],
         ["--spec-draft-model", "/home/owner/draft.gguf"],
+        ["--shard", "/home/owner/private.gguf"],
+        ["--ple", "/home/owner/private.gguf,/home/owner/other.gguf"],
         ["-lcs", "/home/owner/cache.bin"],
         ["--log-prompts-dir", "/home/owner/.config"],
         ["--video-ffmpeg-dir", "/srv/studio/accounts/m/sandbox"],
@@ -1789,8 +1827,7 @@ def test_inherited_owner_paths_get_the_same_managed_check(monkeypatch, tmp_path)
 
 
 def test_sycl_build_beside_an_nvidia_card_is_not_planned_against_it(tmp_path, monkeypatch):
-    """#17787: a 16.7 GB model on a 32 GB SYCL Arc was capped to 8192 and its projector put on CPU,
-    because the free VRAM came from nvidia-smi's 12 GB card."""
+    """A SYCL Arc build beside an NVIDIA card must not be planned against nvidia-smi's 12 GB."""
     import sys
 
     from utils.hardware import gpu_query, mig, nvidia

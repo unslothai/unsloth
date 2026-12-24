@@ -2,13 +2,17 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { isLoopbackUrl } from "./address";
-import { browserPanelAvailable } from "./panel-availability";
+import { browserPanelAvailable, panelViewsAvailable } from "./panel-availability";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
 import { useBrowserPrefsStore } from "./prefs-store";
-import { type FileViewMode, type OpenFileInput, useBrowserStore } from "./store";
+import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
+import type { SandboxHtmlTarget } from "@/components/assistant-ui/sandbox-html-open";
+import { type FileViewMode, type OpenFileInput, chatTabs, useBrowserStore } from "./store";
+import { type SurfaceTarget, surfaceOpenKey } from "./surfaces";
 
 export { ClearBrowsingDataDialog } from "./clear-data-dialog";
 export { BrowserToggleButton } from "./browser-toggle";
+export { SurfaceTabIdContext } from "./surface-tab-context";
 export { canAskWhereToSave, saveLinkAs } from "./downloads";
 export { DownloadApprovalDialog } from "./download-approval";
 export { type DownloadSiteDecision, useDownloadSitesStore } from "./download-sites-store";
@@ -21,7 +25,7 @@ export {
 export { BookmarksFileError, exportBookmarksFile, importBookmarksFile } from "./bookmarks-io";
 export { MAX_BOOKMARKS } from "./bookmarks-store";
 export { canScreenshot } from "./screenshot-support";
-export { browserTabType, fileBarKind, textFileKind } from "./file-kind";
+export { browserTabType, canShowFile, fileBarKind, textFileKind } from "./file-kind";
 export { SEARCH_ENGINES, type SearchEngineId } from "./address";
 export { HistoryFileError, importHistoryFile } from "./history-import";
 export { useBrowserHistoryStore } from "./history-store";
@@ -37,7 +41,7 @@ export {
   HISTORY_RETENTION_DAYS,
   useBrowserPrefsStore,
 } from "./prefs-store";
-export { type FileViewMode, type OpenFileInput, chatKeyOfThread, useBrowserStore } from "./store";
+export { type FileViewMode, type OpenFileInput, chatKeyOfThread, rereadFileWith, useBrowserStore } from "./store";
 export { useBrowserAgentStore } from "./agent/agent-store";
 export {
   DEFAULT_RULE as DEFAULT_AGENT_RULE,
@@ -47,7 +51,19 @@ export {
   normalizeSitePattern,
 } from "./agent/permissions";
 
-export { browserPanelAvailable, setBrowserPanelAvailable } from "./panel-availability";
+export {
+  browserPanelAvailable,
+  panelViewsAvailable,
+  setBrowserPanelAvailable,
+  setPanelViewsAvailable,
+  useBrowserPanelAvailable,
+} from "./panel-availability";
+export { registerSurface, type SurfaceTarget } from "./surfaces";
+
+export function useSurfaceTabId(target: SurfaceTarget | null): string | null {
+  const key = target ? surfaceOpenKey(target) : null;
+  return useBrowserStore((state) => (key ? (chatTabs(state).find((tab) => tab.openKey === key)?.id ?? null) : null));
+}
 export { PinnedPageRow, usePinnedPages } from "./pinned-page-row";
 export type { PinnedPage } from "./pinned-pages-store";
 
@@ -69,25 +85,37 @@ export function filesOpenInBrowser(): boolean {
   return browserPanelAvailable() && useBrowserPrefsStore.getState().openFilesInBrowser;
 }
 
-export function openFileInBrowser(input: OpenFileInput): void {
+export function filesOpenInPanel(): boolean {
+  if (browserPanelAvailable()) return filesOpenInBrowser();
+  return panelViewsAvailable() && useBrowserStore.getState().open;
+}
+
+export function openFileInBrowser({ sandbox, ...input }: OpenFileInput & { sandbox?: SandboxHtmlTarget }): void {
+  if (sandbox) sandboxHtmlOrigins.set(input.blob, sandbox);
   useBrowserStore.getState().openFile(input);
 }
 
 const htmlOpenKey = (key: string) => `file:html:${key}`;
 
 export function openHtmlInBrowser({
+  sandbox,
   key,
   name,
   code,
   view = "preview",
+  diff,
 }: {
   key: string;
   name: string;
   code: string;
   view?: FileViewMode;
+  sandbox?: SandboxHtmlTarget;
+  diff?: string;
 }): void {
   const store = useBrowserStore.getState();
-  store.openFile({ blob: new Blob([code], { type: "text/html" }), name, contentType: "text/html", key: `html:${key}` });
+  const blob = new Blob([code], { type: "text/html" });
+  if (sandbox) sandboxHtmlOrigins.set(blob, sandbox);
+  store.openFile({ blob, name, contentType: "text/html", diff, key: `html:${key}` });
   const tabId = useBrowserStore.getState().activeTabId;
   if (tabId) store.setFileView(tabId, { mode: view });
 }

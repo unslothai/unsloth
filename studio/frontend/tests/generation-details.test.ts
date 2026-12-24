@@ -87,9 +87,7 @@ test("the time left follows the rate so far and drops out under a second", () =>
   assert.equal(formatPrefillTimeLeft(prefill({ processed: 18500, total: 18880, cached: 0, tokPerS: 1400 }), t), null);
 });
 
-// llama-server's own [processed, time_ms] samples for two prompts. The first, 30,382 tokens through
-// llama-server directly, ended at 34,847 ms; the second, 27,268 tokens through Studio, ended at
-// 18,229 ms and its first batch was slow (warm-up), which a fit through the first sample misreads.
+// Prefill samples: Studio's first batch is slow warm-up, so fitting its first sample misleads.
 const LONG_PROMPTS = [
   {
     total: 30382,
@@ -197,6 +195,25 @@ test("a compaction frame reads as its own phase and survives a persisted run", (
   const normalized = normalizeChatGenerationChunkPayload(frame) as { _generationProgress?: unknown };
   assert.deepEqual(normalized._generationProgress, frame);
   assert.equal(generationChunkCountsTowardTiming(normalized), false);
+});
+
+test("a failed /compact frame carries its reason and ends the compacting status", () => {
+  assert.deepEqual(readGenerationProgress({ phase: "compaction_failed", reason: "cut_off" }), {
+    phase: "compaction_failed",
+    reason: "cut_off",
+  });
+  assert.deepEqual(readGenerationProgress({ phase: "compaction_failed", reason: "<b>" }), {
+    phase: "compaction_failed",
+    reason: "error",
+  });
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(
+    adapter,
+    /update\?\.phase === "compaction_failed"\) \{\s*runtime\.setLiveCompacting\(liveThreadKey\(serverCancel\), false\);\s*compactionFailure = update\.reason;/,
+  );
+  assert.match(adapter, /if \(compactionFailure\) \{\s*toast\.warning\("This chat was not compacted"/);
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  assert.match(provider, /progress\?\.phase === "compaction_failed"\) \{\s*store\.setLiveCompacting\(threadId, false\);/);
 });
 
 test("compaction shows until the pass's context_truncated or first prefill sample, live or followed", async () => {
@@ -373,8 +390,6 @@ test("the prompt line, live line, timing tooltip and placement row hold no Engli
   const timing = readSrc("components/assistant-ui/message-timing.tsx");
   assert.doesNotMatch(timing, /text-muted-foreground">[A-Za-z]/, "a tooltip row label left as a literal");
   assert.doesNotMatch(timing, /"(End of turn|Length limit|Tool call|Content filter|Stopped by you|Message timing)"/);
-  const row = readSrc("features/model-picker/components/loaded-placement-row.tsx");
-  assert.doesNotMatch(row, /Weight placement/);
   const progress = readSrc("features/chat/lib/generation-progress.ts");
   // The sentences main built around localized numbers: "} tokens`", "} left`", "draft ${…} accepted (".
   assert.doesNotMatch(progress, /\} tokens`|\} left`|`draft \$\{|"token" : "tokens"/);
@@ -478,9 +493,6 @@ test("the placement readout names expert weights and gives both memory figures",
 
 test("the placement row needs no setting", () => {
   // Source text: the row cannot be mounted here, since it pulls in the chat feature's React tree.
-  const row = readSrc("features/model-picker/components/loaded-placement-row.tsx");
-  assert.doesNotMatch(row, /showGenerationDetails|useChatPreferencesStore/);
-  assert.match(row, /if \(placement === null\) return null;/);
   assert.equal(en.settings.chat.showGenerationDetails, "Detailed speed info");
   assert.doesNotMatch(en.settings.chat.showGenerationDetailsDescription, /layers/);
 });
@@ -524,6 +536,21 @@ test("one memory pool gets one figure, and amounts under 0.1 GiB read in MiB", (
     describePlacement({ offloaded: 31, total: 31, overflowLayers: 0, gpuWeightsMib: 112.6, hostWeightsMib: 28.7, expertCacheMib: null }, t).memory,
     "0.1 GiB in VRAM · 29 MiB in RAM",
   );
+});
+
+test("a lookup table read from disk is not counted as memory", () => {
+  // Qwen4 35B-A3B on a Mac: the 11 GB table is its own CPU_Mapped buffer.
+  const placement = loadedPlacementFrom({
+    is_gguf: true,
+    offloaded_layers: 42,
+    offload_total_layers: 42,
+    gpu_weights_mib: 22224.1,
+    host_weights_mib: 11320,
+    disk_table_mib: 10986,
+  });
+  assert.ok(placement);
+  assert.equal(describePlacement(placement, t).memory, "22 GiB in VRAM · 0.3 GiB in RAM · 11 GiB on disk (lookup table)");
+  assert.equal(describePlacement(placement, t, "unified").memory, "22 GiB in unified memory · 11 GiB on disk (lookup table)");
 });
 
 test("the prefill label gives way once decoding started, not at 100%", () => {

@@ -31,6 +31,7 @@ from utils.download_speed_limit import (
     DownloadSpeedLimitUnavailableError,
     get_download_speed_limit_mbps,
 )
+from utils.hf_xet_fallback import xet_data_patience, xet_stall_window as _stall_window
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +172,7 @@ def largest_download_file_bytes(
     if wanted:
         chosen = [s for s in siblings if getattr(s, "rfilename", None) in wanted]
     elif variant:
-        plan = resolve_variant_plan(siblings, variant)
+        plan = resolve_variant_plan(siblings, variant, repo_id)
         if plan is None:
             # An unresolvable variant is the worker's error to report, not a transport verdict.
             return None
@@ -499,32 +500,52 @@ def spawn_worker(
             hf_xet_fallback.bind_worker_budget(proc.pid if proc is not None else None)
 
 
-def drain_stderr_excerpt(stream, edge_bytes: int = 500) -> bytes:
-    """Drain a worker's stderr to EOF, retaining the first and last bytes. Incremental reads keep the pipe from filling while bounding memory; long messages keep both ends since stderr prefixes often name the failing repo."""
+def _drop_cut_line(part: bytearray, at_end: bool) -> bytearray:
+    kept = part[: part.rfind(b"\n") + 1] if at_end else part[part.find(b"\n") + 1 :]
+    # A window that is one cut line is the error itself.
+    return kept if kept.strip() else part
+
+
+def _redacted_edge(part: bytes, edge: int, at_end: bool, hf_token: Optional[str]) -> str:
+    """What the raw `edge` bytes at that end redact to, with all of `part` as context: slicing the redacted text lets a collapsed token pull the cut-off window start into view."""
+    scrub = lambda raw: download_registry.scrub_secrets(
+        raw.decode("utf-8", "replace"), hf_token = hf_token
+    )
+    whole = scrub(part)
+    if at_end:
+        n = len(os.path.commonprefix([whole, scrub(part[:-edge])]))
+        return whole[n:][-edge:]
+    n = len(os.path.commonprefix([whole[::-1], scrub(part[edge:])[::-1]]))
+    return whole[: len(whole) - n][:edge]
+
+
+def drain_stderr_excerpt(stream, hf_token: Optional[str] = None) -> str:
+    """Drain stderr to EOF; return its first and last 500 bytes, redacted with 4 KiB of context and without the line each cut splits (the extra byte shows whether it split one), so a credential whose name was cut off is never shown."""
     if stream is None:
-        return b""
-    edge_bytes = max(1, edge_bytes)
-    max_bytes = edge_bytes * 2
+        return ""
+    edge, window = 500, 500 + 4096 + 1
     full = bytearray()
-    head = bytearray()
-    tail = bytearray()
-    truncated = False
+    head = tail = None
     for chunk in iter(lambda: stream.read(4096), b""):
-        if not truncated:
+        if head is None:
             full.extend(chunk)
-            if len(full) <= max_bytes:
-                continue
-            truncated = True
-            head.extend(full[:edge_bytes])
-            tail.extend(full[-edge_bytes:])
-            full.clear()
+            if len(full) > 2 * window:
+                head, tail, full = _drop_cut_line(full[:window], True), full[-window:], None
             continue
         tail.extend(chunk)
-        if len(tail) > edge_bytes:
-            del tail[:-edge_bytes]
-    if not truncated:
-        return bytes(full)
-    return bytes(head + b"\n...[stderr truncated]...\n" + tail)
+        del tail[:-window]
+    if head is None:
+        text = download_registry.scrub_secrets(full.decode("utf-8", "replace"), hf_token = hf_token)
+        return (
+            text
+            if len(text) <= 2 * edge
+            else text[:edge] + "\n...[stderr truncated]...\n" + text[-edge:]
+        )
+    return (
+        _redacted_edge(head, edge, False, hf_token)
+        + "\n...[stderr truncated]...\n"
+        + _redacted_edge(_drop_cut_line(tail, False), edge, True, hf_token)
+    )
 
 
 def _cancellation_return_codes() -> frozenset[int]:
@@ -606,16 +627,12 @@ def finalize_worker_exit(
     largest_file_bytes: Optional[int] = None,
 ) -> str:
     """deferred_error_out captures a deferred error for callers that exhaust all retry rungs."""
-    stderr_data = drain_stderr_excerpt(proc.stderr)
+    stderr_text = drain_stderr_excerpt(proc.stderr, hf_token = hf_token).strip()
     rc = proc.wait()
     _cleanup_worker_files(proc)
     cancel_requested = registry.cancel_requested(key)
     if not registry.drop_process(key, proc):
         return "idle"
-    stderr_text = download_registry.scrub_secrets(
-        (stderr_data or b"").decode("utf-8", "replace").strip(),
-        hf_token = hf_token,
-    )
     metadata = registry.get_job_metadata(key)
     state = classify_exit(rc, cancel_requested = cancel_requested)
     if repo_type == "model" and state == "complete":
@@ -1114,19 +1131,6 @@ def _record_xet_success(logger) -> None:
         logger.debug("could not record Xet outcome: %s", exc)
 
 
-def _stall_window() -> float:
-    import importlib
-
-    default = float(
-        getattr(importlib.import_module("utils.hf_xet_fallback"), "DEFAULT_STALL_TIMEOUT", 30.0)
-    )
-    try:
-        value = float(os.environ.get("UNSLOTH_XET_STALL_TIMEOUT") or default)
-    except ValueError:
-        return default
-    return value if 0 < value < float("inf") else default
-
-
 class _WatchdogHandle:
     def __init__(self) -> None:
         self._inner = None
@@ -1169,28 +1173,42 @@ def _start_stall_watchdog(
     cache_dir = getattr(metadata, "hub_cache", None) if metadata is not None else None
     heartbeat = _worker_arg(proc, "--heartbeat")
     handle = _WatchdogHandle()
-    window = _stall_window()
+    patience = xet_data_patience()
     last_beat = download_heartbeat.read(heartbeat) or 0
 
-    def _transfer_advanced() -> bool:
+    def _last_data() -> "Optional[tuple[bool, float]]":
+        """(bytes arrived since the last check, seconds since the last byte), or None once silent past ``patience``."""
         nonlocal last_beat
         beat = download_heartbeat.read(heartbeat)
         age = download_heartbeat.age(heartbeat)
-        if beat is None or age is None or beat <= last_beat or age > window:
-            return False
+        if not beat or age is None or age > patience:
+            return None
+        advanced = beat > last_beat
         last_beat = beat
-        return True
+        return advanced, age
 
     def _on_stall(message: str) -> None:
-        if _transfer_advanced():
+        last_data = _last_data()
+        if last_data is not None:
             rearmed = _arm()
             if rearmed is not None:
-                logger.info(
-                    "%s %s for %s, but the worker is still receiving data; re-arming the watchdog",
-                    log_prefix,
-                    message,
-                    label,
-                )
+                advanced, age = last_data
+                if advanced:
+                    logger.info(
+                        "%s %s for %s, but the worker is still receiving data; re-arming the watchdog",
+                        log_prefix,
+                        message,
+                        label,
+                    )
+                else:
+                    logger.info(
+                        "%s %s for %s; last data %.0fs ago, waiting up to %.0fs for the transfer to recover",
+                        log_prefix,
+                        message,
+                        label,
+                        age,
+                        patience,
+                    )
                 handle.bind(rearmed)
                 return
             logger.warning(
@@ -1221,6 +1239,7 @@ def _start_stall_watchdog(
                 cache_dir = cache_dir,
                 on_stall = _on_stall,
                 child_pid = proc.pid,
+                stall_timeout = _stall_window(),
                 # Scope the measurement to partials this worker holds open; otherwise the shared helper stays repo-wide, child_pid does nothing, and two concurrent same-transport GGUF variants of one repo reset each other's stall timer. The DATA clock only: before its first byte a variant is still covered by the repo-wide peer-progress check.
                 watch_new_partials_only = True,
                 # The shared 90s zero-byte default assumes a single-file download whose pre-byte phase is one HEAD; snapshot_download does a model_info lookup plus one HEAD per file (sequential over XET), which for an already-cached repo is the entire job with no byte written.

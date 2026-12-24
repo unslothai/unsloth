@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
+import shlex
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,6 +12,8 @@ import typer
 
 from unsloth_cli._inference import (
     SpeculativeType,
+    chat_resident,
+    chat_resident_key,
     collect_stream,
     configure_quiet_logging,
     connect_studio_server,
@@ -24,6 +28,8 @@ from unsloth_cli._inference import (
     resolve_model_config,
     server_load_opts,
     stream_markdown,
+    studio_chat_status,
+    use_plain_tracebacks,
     user_turn,
     visible_text,
 )
@@ -35,12 +41,27 @@ _HELP = (
 )
 
 
+def _names_a_file(path: str) -> bool:
+    # Not Path.exists: it raises on names over 255 bytes, ending the chat.
+    return os.path.exists(os.path.expanduser(path))
+
+
 def _image_path(argument: str) -> str:
     # A path dragged into a terminal arrives quoted when it has spaces.
     argument = argument.strip()
-    if len(argument) >= 2 and argument[0] == argument[-1] and argument[0] in "\"'":
-        argument = argument[1:-1]
-    return argument
+    path = argument
+    if len(path) >= 2 and path[0] == path[-1] and path[0] in "\"'":
+        path = path[1:-1]
+    if _names_a_file(path):
+        return path
+    # Or shell-escaped (Terminal.app / iTerm2 `\ `, GNOME `'\''`), which input() leaves in place.
+    try:
+        words = shlex.split(argument)
+    except ValueError:
+        return path
+    if len(words) == 1 and _names_a_file(words[0]):
+        return words[0]
+    return path
 
 
 def _you_prompt(colors: bool) -> str:
@@ -139,39 +160,66 @@ def _drain_available_stdin() -> None:
         return
 
 
-def _pick_model(console) -> str:
+def _resident_targets(loaded: str, quant: str) -> set[str]:
+    targets = {loaded}
+    if not quant:
+        return targets
+    from unsloth_cli.commands.start import _is_hub_model_id
+
+    repo = loaded.removesuffix(f":{quant}")
+    if not _is_hub_model_id(repo):
+        return targets
+    try:
+        from hub.utils.gguf import list_local_gguf_variants
+        from hub.utils.gguf_sources import gguf_cache_snapshots
+
+        # Key by revision: one revision in two cache roots is one match; two revisions are a real choice.
+        matches = {}
+        for snapshot in gguf_cache_snapshots(repo):
+            variants, _ = list_local_gguf_variants(str(snapshot))
+            for variant in variants:
+                if variant.quant and variant.quant.casefold() == quant.casefold():
+                    key = (snapshot.name, variant.filename)
+                    matches.setdefault(key, set()).add(str(snapshot / variant.filename))
+        if len(matches) == 1:
+            targets.update(next(iter(matches.values())))
+    except (ImportError, OSError, ValueError, RuntimeError):
+        pass
+    return targets
+
+
+def _pick_model(console, status: Optional[dict] = None) -> str:
     ensure_studio_backend_path()
-    from unsloth_cli._model_catalog import list_chat_models
+    from unsloth_cli._model_catalog import NON_CHAT_TASKS, ModelEntry, list_chat_models
+    from unsloth_cli._model_picker import pick_model_entry
 
-    entries = list_chat_models()
-    if not entries:
-        typer.echo(
-            "No local models found. Pass a model id or path: `unsloth chat <model>`.",
-            err = True,
-        )
+    status = status or {}
+    loaded = chat_resident(status)
+    if not loaded:
+        return pick_model_entry(console).model
+    quant = status.get("gguf_variant") or ""
+    name = loaded.removesuffix(f":{quant}").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    current = ModelEntry("Loaded in Unsloth", name, quant, loaded)
+    targets = _resident_targets(loaded, quant)
+    alternatives = [row for row in list_chat_models() if row.model not in targets]
+    # is_diffusion marks DiffusionGemma, which can chat, so it is not excluded here.
+    if not (
+        status.get("is_embedding")
+        or status.get("is_audio")
+        or status.get("audio_type") == "whisper"
+        or status.get("task") in NON_CHAT_TASKS
+        or status.get("can_chat") is False
+        or (status.get("capabilities") or {}).get("can_chat") is False
+    ):
+        alternatives.insert(0, current)
+    entry = pick_model_entry(console, entries = alternatives)
+    if entry is current or status.get("multi_model_mode") not in (None, "off"):
+        return entry.model
+    console.print(f"Switching the Unsloth server from {name} to {entry.name}.", markup = False)
+    console.print("This unloads the current model for every attached session.")
+    if not typer.confirm("Continue?", default = False):
         raise typer.Exit(code = 1)
-
-    console.print("Your models", style = "bold")
-    width = max(len(e.name) for e in entries)
-    group = None
-    for i, entry in enumerate(entries, 1):
-        if entry.group != group:
-            group = entry.group
-            console.print(f"\n  {group}", style = "bright_black")
-        line = f"  {i:>2}. {entry.name:<{width}}   {entry.detail}".rstrip()
-        console.print(line, markup = False, highlight = False, soft_wrap = True)
-    console.print()
-
-    while True:
-        try:
-            raw = input(f"Chat with [1-{len(entries)}, Enter = 1]: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            raise typer.Exit(code = 1)
-        if not raw:
-            return entries[0].model
-        if raw.isdigit() and 1 <= int(raw) <= len(entries):
-            return entries[int(raw) - 1].model
-        console.print(f"Pick a number between 1 and {len(entries)}.", style = "yellow")
+    return entry.model
 
 
 def chat(
@@ -212,9 +260,11 @@ def chat(
     max_seq_length: int = typer.Option(
         0,
         "--max-seq-length",
-        help = "Context length in tokens. 0 takes the checkpoint's trained window on GGUF "
-        "and MLX, and 2048 on the transformers backend. A value that differs from a "
-        "running Unsloth server's reloads the model.",
+        "--context-length",
+        help = "Runtime context length in tokens (0 = model default for GGUF and MLX; 2048 "
+        "for hub models). --context-length works too. A value that differs from a running "
+        "Unsloth server's reloads the model; left unset, an NPU model it already has loaded "
+        "keeps its context.",
     ),
     load_in_4bit: bool = typer.Option(
         True,
@@ -272,6 +322,11 @@ def chat(
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help = "Show backend and llama-server logs."
     ),
+    image_generator: Optional[str] = typer.Option(
+        None,
+        "--image-generator",
+        help = "Let chat swap to this local text-to-image model for image requests, then restore the text model.",
+    ),
     no_server: bool = typer.Option(
         False,
         "--no-server",
@@ -281,6 +336,8 @@ def chat(
     """Start an interactive chat with a model (loads once, stays warm)."""
     if not verbose:
         configure_quiet_logging()
+    else:
+        use_plain_tracebacks()
 
     from rich.console import Console
 
@@ -288,6 +345,9 @@ def chat(
     err = Console(stderr = True)
     is_mlx_distributed, rank, _world_size = mlx_distributed_info()
     should_print = rank == 0
+    image_swap_requirement = "--image-generator requires a local Unsloth server and a single GGUF, MLX or Transformers chat."
+    if image_generator and (compare or no_server or is_mlx_distributed):
+        raise typer.BadParameter(image_swap_requirement)
 
     if is_mlx_distributed and mlx_distributed_uses_mpi():
         if should_print:
@@ -315,6 +375,10 @@ def chat(
         err.print(f"Error: {exc}", style = "red", markup = False)
         raise typer.Exit(code = 1)
 
+    picker_guard = {}
+    attach_native = False
+    resident = None
+    warm_gguf = False
     if model is None:
         if is_mlx_distributed:
             if should_print:
@@ -324,13 +388,71 @@ def chat(
                     markup = False,
                 )
             raise typer.Exit(code = 1)
-        model = _pick_model(console)
+        studio_status = None if no_server else studio_chat_status()
+        status = studio_status or {}
+        if status.get("loading") or status.get("load_in_flight"):
+            err.print("Studio is loading a model. Wait for it to finish and try again.")
+            raise typer.Exit(code = 1)
+        model = _pick_model(console, studio_status)
+        # Even if Studio only appeared while the picker was open, never replace an unseen model.
+        resident = chat_resident(status)
+        key = chat_resident_key(status)
+        if resident and not key:
+            err.print("Studio cannot identify this native model. Update Studio or unload it first.")
+            raise typer.Exit(code = 1)
+        picker_guard = {"expected_resident": key} if key else {"require_idle": True}
+        # Managed engines report is_gguf False and need no local llama-server.
+        serves_gguf = status.get("is_gguf") or (
+            status.get("gguf_variant") and status.get("engine") not in (None, "auto")
+        )
+        warm_gguf = bool(resident and model == resident and serves_gguf)
+        attach_native = warm_gguf and not status.get("model_identifier")
+        if attach_native:
+            if image_generator:
+                err.print(
+                    "Studio cannot restore a native file after image swapping. "
+                    "Pass its path explicitly or omit --image-generator."
+                )
+                raise typer.Exit(code = 1)
+            if any(
+                ctx.get_parameter_source(option).name == "COMMANDLINE"
+                for option in (
+                    "max_seq_length",
+                    "load_in_4bit",
+                    "tensor_parallel",
+                    "speculative_type",
+                    "spec_draft_n_max",
+                    "llama_extra_args",
+                    "trust_remote_code",
+                )
+            ):
+                err.print(
+                    "A native Studio model cannot accept load options. Pass its path explicitly."
+                )
+                raise typer.Exit(code = 1)
+            picker_guard["attach_native"] = True
+    from unsloth_cli._model_catalog import (
+        ollama_load_target,
+        ollama_system_prompt,
+        resident_config_target,
+    )
+
+    target = model if attach_native else ollama_load_target(model)
+    if target != model and not system_prompt:
+        system_prompt = ollama_system_prompt(target)
+    model = target
 
     from unsloth_cli._npu import npu_model_path, npu_needs_studio_message
 
     # An NPU model runs inside Unsloth Studio, never in this process: no HF config to resolve.
-    npu_path = npu_model_path(model)
-    if npu_path:
+    npu_path = None if attach_native else npu_model_path(model)
+    if warm_gguf:
+        model_config = SimpleNamespace(
+            display_name = model, is_gguf = True, is_lora = False, unresolved = True
+        )
+    elif npu_path:
+        if image_generator:
+            raise typer.BadParameter(image_swap_requirement)
         model = npu_path
         model_config = SimpleNamespace(
             display_name = npu_path.split(":", 1)[1],
@@ -351,7 +473,11 @@ def chat(
     else:
         # Resolve first so --compare can be rejected before the slow load.
         with quiet_if_nonzero_mlx_rank():
-            model_config = resolve_model_config(model, hf_token = hf_token)
+            model_config = resolve_model_config(
+                resident_config_target(model) if model == resident else model,
+                hf_token = hf_token,
+                defer_hub_errors = not (no_server or is_mlx_distributed),
+            )
     compare_blocked = _compare_blocked_reason(model_config)
     if is_mlx_distributed:
         compare_blocked = (
@@ -381,9 +507,17 @@ def chat(
     chat_backend = (
         None
         if (no_server or is_mlx_distributed)
-        else connect_studio_server(model, **server_load_opts(ctx, load_opts))
+        else connect_studio_server(
+            model,
+            **server_load_opts(ctx, load_opts),
+            **({"image_generator": image_generator} if image_generator else {}),
+            **picker_guard,
+        )
     )
     server_mode = chat_backend is not None
+    if attach_native and not server_mode:
+        err.print("Studio disconnected. Run unsloth chat again.")
+        raise typer.Exit(code = 1)
     if npu_path and not server_mode:
         if should_print:
             err.print(
@@ -392,12 +526,18 @@ def chat(
                 markup = False,
             )
         raise typer.Exit(code = 1)
+    if image_generator:
+        if not server_mode:
+            raise typer.BadParameter(image_swap_requirement)
+        compare_blocked = "image swapping needs the model slot for one text model"
     if server_mode and should_print:
         console.print(
             "(Unsloth server connected — model stays warm after /exit)",
             style = "bright_black",
         )
     else:
+        if getattr(model_config, "unresolved", False):
+            model_config = resolve_model_config(model, hf_token = hf_token)
         chat_backend = load_chat_backend(model, model_config = model_config, **load_opts)
 
     name = model_config.display_name or model
@@ -423,8 +563,8 @@ def chat(
     compare_mode = compare
     messages = []
 
-    # Compare's base column: server mode and local MLX load the base separately; local CUDA just toggles the adapter.
-    dual_compare = compare_blocked is None and (server_mode or _compare_needs_second_model())
+    # Compare's base column: local MLX loads the base separately; Unsloth and local CUDA just toggle the adapter.
+    dual_compare = compare_blocked is None and not server_mode and _compare_needs_second_model()
     base_backend = None
 
     def load_base_for_compare():
@@ -488,7 +628,7 @@ def chat(
         while True:
             if should_print:
                 try:
-                    user = input(you_prompt).strip()
+                    user = input(you_prompt)
                 except (EOFError, KeyboardInterrupt):
                     if should_print:
                         console.print()
@@ -512,7 +652,8 @@ def chat(
                     raise typer.Exit(code = 1)
             if not turn:
                 continue
-            user = str(turn.get("text", "")).strip()
+            text = str(turn.get("text", ""))
+            user = text.strip()
 
             if not user:
                 continue
@@ -574,7 +715,7 @@ def chat(
                     console.print(_HELP, style = "bright_black")
                 continue
 
-            messages.append(user_turn(user, pending_images))
+            messages.append(user_turn(text, pending_images))
             sent_images, pending_images = pending_images, []
 
             try:

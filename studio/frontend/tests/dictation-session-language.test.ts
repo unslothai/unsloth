@@ -11,6 +11,7 @@ import {
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const created: { engine: string; options: Record<string, unknown> }[] = [];
+const calls: string[] = [];
 let dictationEngine = "browser";
 
 function fakeAdapter(engine: string) {
@@ -22,7 +23,13 @@ function fakeAdapter(engine: string) {
       created.push({ engine, options });
     }
     listen() {
-      return { onSpeechEnd() {}, onEnd() {}, cancel() {} };
+      const id = created.length;
+      return {
+        onSpeechEnd() {},
+        onEnd() {},
+        cancel: () => calls.push(`cancel ${id}`),
+        resume: () => calls.push(`resume ${id}`),
+      };
     }
   };
 }
@@ -31,7 +38,8 @@ const { StudioDictationAdapter } = loadWithStubs<{
   StudioDictationAdapter: new (options?: {
     chatId?: string | null;
     language?: string;
-  }) => { listen(): unknown };
+    detectLanguage?: boolean;
+  }) => { listen(): { resume(): void } };
 }>(
   new URL(
     "../src/features/chat/adapters/studio-dictation-adapter.tsx",
@@ -73,9 +81,9 @@ const { StudioDictationAdapter } = loadWithStubs<{
       sttEngineStatusFor: () => null,
       sttQuantDownloaded: () => false,
     },
+    "../voice/active-speech": { stopActiveSpeech() {} },
     "./pcm-recorder": { PcmRecorder: { isSupported: () => true } },
     "./studio-audio-clip-adapter": {
-      discardClipOnRelease() {},
       discardClipWhenModelChanges() {},
       listenForAudioClip() {},
     },
@@ -102,6 +110,28 @@ for (const engine of ["browser", "model"]) {
     assert.equal(created[0].options.language, undefined);
   });
 }
+
+test("asked to detect the language, only a recording engine is told to", () => {
+  created.length = 0;
+  dictationEngine = "model";
+  new StudioDictationAdapter({ chatId: null, detectLanguage: true }).listen();
+  assert.equal(created[0].options.detectLanguage, true);
+  created.length = 0;
+  dictationEngine = "browser";
+  new StudioDictationAdapter({ chatId: null, detectLanguage: true }).listen();
+  assert.equal(created[0].options.detectLanguage, undefined);
+});
+
+test("a resumed recording is the live one, so only one microphone records", () => {
+  const paused = new StudioDictationAdapter().listen();
+  new StudioDictationAdapter().listen();
+  calls.length = 0;
+  paused.resume();
+  assert.deepEqual(calls, [`cancel ${created.length}`, `resume ${created.length - 1}`]);
+  calls.length = 0;
+  new StudioDictationAdapter().listen();
+  assert.deepEqual(calls, [`cancel ${created.length - 2}`]);
+});
 
 registerBundlerResolver();
 installLocalStorageFake();

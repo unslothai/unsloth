@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image generation queue: full generate requests wait here and run one at a time through the normal generate path.
-
-In-process only, so it survives a page reload but not a server restart. Every call happens on the event loop, so
-the job list needs no lock. Each account sees and edits only its own jobs."""
+"""In-process image queue on the event loop (no lock): one job at a time, or two where the loaded model gives each of
+two cards a whole picture. Lost on server restart; each account sees and edits only its own jobs."""
 
 from __future__ import annotations
 
@@ -57,16 +55,22 @@ class ImageJob:
     cancel_requested: bool = False
     # Stops this job's render only, queued behind another or running; never whichever render holds the engine.
     ticket: GenerationTicket = field(default_factory = GenerationTicket)
+    # Shared by two jobs started together (image_request_batching.Pair); None = this job renders alone.
+    pair: Any = None
 
 
 class ImageGenerationQueue:
     def __init__(
         self,
         runner: Callable[[ImageJob], Awaitable[list[str]]],
-        wait_idle: Optional[Callable[[], Awaitable[None]]] = None,
+        wait_idle: Optional[Callable[[], Awaitable[bool]]] = None,
+        pairs: Optional[Callable[[ImageJob, ImageJob], Awaitable[Any]]] = None,
     ) -> None:
+        """``wait_idle`` answers whether another render had to end first. ``pairs(first, second)`` returns the pair both
+        jobs share when they may render at once, else None."""
         self._runner = runner
         self._wait_idle = wait_idle
+        self._pairs = pairs
         self._jobs: list[ImageJob] = []
         self._worker: Optional[asyncio.Task] = None
         self.loop: Optional[asyncio.AbstractEventLoop] = None
@@ -169,36 +173,62 @@ class ImageGenerationQueue:
     def _next(self) -> Optional[ImageJob]:
         return next((job for job in self._jobs if job.status == QUEUED), None)
 
+    def _next_two(self) -> list[ImageJob]:
+        return [job for job in self._jobs if job.status == QUEUED][:2]
+
     def _ensure_worker(self) -> None:
         if self._worker is None or self._worker.done():
             self.loop = asyncio.get_running_loop()
             self._worker = self.loop.create_task(self._drain())
 
     async def _drain(self) -> None:
+        # A picture of a pair takes longer than one alone: nobody waits longer for the first picture on an idle engine.
+        first = True
         while True:
             if self._next() is None:
                 return
-            if self._wait_idle is not None:
-                await self._wait_idle()
+            if self._wait_idle is not None and await self._wait_idle():
+                first = False
             # Re-read: the head may have been cancelled or reordered while a direct run finished.
-            job = self._next()
-            if job is None:
+            heads = self._next_two()
+            if self._pairs is not None and len(heads) == 2 and not first:
+                try:
+                    pair = await self._pairs(*heads)
+                except Exception as exc:  # noqa: BLE001 -- no answer: one at a time
+                    logger.debug("image_queue.pair_check_failed: %s", exc)
+                    pair = None
+                if self._next_two() != heads:
+                    continue  # stopped or moved while asking
+                if pair is not None:
+                    for job in heads:
+                        job.pair = pair
+                        self._start(job)
+                    await asyncio.gather(*(self._run(job) for job in heads))
+                    continue
+            if not heads:
                 return
-            job.status = RUNNING
-            job.started_at = time.time()
-            try:
-                job.image_ids = list(await self._runner(job))
-            except JobCancelled:
-                self._finish(job, CANCELLED)
-            except asyncio.CancelledError:
-                self._finish(job, CANCELLED)
-                raise
-            except Exception as exc:  # noqa: BLE001 -- one bad job must not stop the queue
-                logger.warning("image_queue.job_failed: %s", exc)
-                self._finish(
-                    job,
-                    CANCELLED if job.cancel_requested else FAILED,
-                    str(exc) or type(exc).__name__,
-                )
-            else:
-                self._finish(job, DONE)
+            first = False
+            self._start(heads[0])
+            await self._run(heads[0])
+
+    def _start(self, job: ImageJob) -> None:
+        job.status = RUNNING
+        job.started_at = time.time()
+
+    async def _run(self, job: ImageJob) -> None:
+        try:
+            job.image_ids = list(await self._runner(job))
+        except JobCancelled:
+            self._finish(job, CANCELLED)
+        except asyncio.CancelledError:
+            self._finish(job, CANCELLED)
+            raise
+        except Exception as exc:  # noqa: BLE001 -- one bad job must not stop the queue
+            logger.warning("image_queue.job_failed: %s", exc)
+            self._finish(
+                job,
+                CANCELLED if job.cancel_requested else FAILED,
+                str(exc) or type(exc).__name__,
+            )
+        else:
+            self._finish(job, DONE)

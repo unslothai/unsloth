@@ -3,9 +3,10 @@
 
 import { authFetch } from "@/features/auth";
 import { apiUrl } from "@/lib/api-base";
-import { formatFastApiDetail } from "@/lib/format-fastapi-error";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { openStreamResponse } from "@/lib/open-stream-response";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
+import { terminalJobStatus } from "../types/rag";
 import type {
   DocumentUploadResult,
   FolderSyncJob,
@@ -24,18 +25,9 @@ import { noteRagAvailability, noteRagResponse } from "./rag-availability";
 
 const RAG_BASE = "/api/rag";
 
-function parseErrorText(status: number, body: unknown): string {
-  if (body && typeof body === "object") {
-    const { detail, message } = body as { detail?: unknown; message?: unknown };
-    const formatted = formatFastApiDetail(detail);
-    if (formatted) return formatted;
-    if (typeof message === "string" && message) return message;
-  }
-  return `Request failed (${status})`;
-}
-
 export function ragError(status: number, body: unknown): Error & { status: number } {
-  return Object.assign(new Error(parseErrorText(status, body)), { status });
+  const message = formatApiErrorBody(body) ?? `Request failed (${status})`;
+  return Object.assign(new Error(message), { status });
 }
 
 /** True for a definitive server answer, so retrying cannot help. */
@@ -93,13 +85,26 @@ async function ragUpload(
   return json as DocumentUploadResult;
 }
 
-/** Not gated on sqlite-vec, so its status says nothing about RAG availability. */
+/** Not gated on sqlite-vec. Scanned pages past `maxChars` are not OCR'd. `boxes` asks for the
+ *  text blocks of an image Tesseract read, `pageNumbers` for a heading over each PDF page. */
 export async function extractDocumentText(
   file: File,
   beforeRetry?: () => void,
-): Promise<{ text: string; truncated: boolean }> {
+  maxChars?: number,
+  boxes?: boolean,
+  pageNumbers?: boolean,
+): Promise<{
+  text: string;
+  truncated: boolean;
+  warning?: string;
+  unread_pages?: number[];
+  blocks?: unknown[];
+}> {
   const form = new FormData();
   form.append("file", file);
+  if (maxChars !== undefined) form.append("max_chars", String(maxChars));
+  if (boxes) form.append("boxes", "true");
+  if (pageNumbers) form.append("page_numbers", "true");
   const response = await authFetch(
     `${RAG_BASE}/extract-text`,
     { method: "POST", body: form },
@@ -107,7 +112,13 @@ export async function extractDocumentText(
   );
   const json = await response.json().catch(() => null);
   if (!response.ok) throw ragError(response.status, json);
-  return json as { text: string; truncated: boolean };
+  return json as {
+    text: string;
+    truncated: boolean;
+    warning?: string;
+    unread_pages?: number[];
+    blocks?: unknown[];
+  };
 }
 
 export async function listKnowledgeBases(): Promise<KnowledgeBase[]> {
@@ -177,6 +188,28 @@ export async function listKnowledgeBaseDocuments(
     `/knowledge-bases/${encodeURIComponent(kbId)}/documents`,
   );
   return data.documents ?? [];
+}
+
+const knowledgeBaseUploadsInFlight = new Map<string, number>();
+
+export const KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT =
+  "unsloth-knowledge-base-uploads-changed";
+
+export function noteKnowledgeBaseUpload(kbId: string, delta: number): void {
+  const next = (knowledgeBaseUploadsInFlight.get(kbId) ?? 0) + delta;
+  if (next > 0) {
+    knowledgeBaseUploadsInFlight.set(kbId, next);
+  } else {
+    knowledgeBaseUploadsInFlight.delete(kbId);
+  }
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent(KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT, { detail: { kbId } }),
+  );
+}
+
+export function knowledgeBaseUploadCount(kbId: string): number {
+  return knowledgeBaseUploadsInFlight.get(kbId) ?? 0;
 }
 
 export function uploadKnowledgeBaseDocument(
@@ -551,7 +584,7 @@ export function watchProjectFolderJob(projectId: string, jobId: string): void {
         try {
           const job = await getFolderSyncJob(jobId);
           consecutiveFailures = 0;
-          if (job.status === "completed" || job.status === "failed") {
+          if (terminalJobStatus(job.status)) {
             break;
           }
         } catch (error) {
@@ -620,6 +653,26 @@ export async function listLinkedFolders(
 interface LinkedFolderMutationResult {
   linkedFolder: LinkedFolder;
   job: FolderSyncJob;
+}
+
+export interface ServerSourceFolder {
+  id: string;
+  displayName: string;
+}
+
+export function listServerSourceFolders(): Promise<{ folders: ServerSourceFolder[] }> {
+  return ragRequest("/server-source-folders");
+}
+
+export function createServerLinkedFolder(
+  scope: LinkedFolderScope,
+  serverFolderId: string,
+): Promise<LinkedFolderMutationResult> {
+  const parent = scope.type === "knowledge_base" ? "knowledge-bases" : "projects";
+  return ragRequest(`/${parent}/${encodeURIComponent(scope.id)}/server-linked-folders`, {
+    method: "POST",
+    body: { serverFolderId },
+  });
 }
 
 export function createLinkedFolder(

@@ -785,6 +785,10 @@ fn write_cached_capability(fingerprint: &ManagedBinFingerprint, capability: &Des
     }
 }
 
+/// A timed-out probe reads as a broken install and starts an auto-repair; a CLI start can take over
+/// 10 s on a cold disk under antivirus, and repairing then loops on every launch (#23318).
+pub(super) const MANAGED_CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(45);
+
 async fn run_cli_probe(bin: &Path, args: &[&str]) -> Result<bool, String> {
     let started = Instant::now();
     let Ok(mut cmd) = crate::process::build_managed_cli_command_tokio(bin, args) else {
@@ -845,7 +849,7 @@ async fn run_cli_probe(bin: &Path, args: &[&str]) -> Result<bool, String> {
         }
     };
 
-    let ok = match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+    let ok = match tokio::time::timeout(MANAGED_CLI_PROBE_TIMEOUT, child.wait()).await {
         Ok(Ok(status)) => status.success(),
         _ => {
             let _ = child.kill().await;
@@ -921,7 +925,7 @@ async fn probe_cli_capability(bin: &Path) -> Result<Option<DesktopCapability>, S
         return Ok(None);
     };
 
-    match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+    match tokio::time::timeout(MANAGED_CLI_PROBE_TIMEOUT, child.wait()).await {
         Ok(Ok(status)) if status.success() => {}
         Err(_) => {
             let _ = child.kill().await;
@@ -1273,7 +1277,11 @@ pub(super) async fn probe_managed_bin(bin: PathBuf) -> ManagedProbe {
         } else {
             (help, None)
         }
-    } else if let Some(capability) = launch.capability {
+    } else if let Some(capability) = launch
+        .capability
+        // Same as a cache hit: the answer holds only if the tree did not change while `-h` ran.
+        .filter(|_| managed_bin_fingerprint(&bin) == fingerprint_before)
+    {
         drop(help_probe);
         (Ok(true), Some(Ok(Some(capability))))
     } else {
@@ -1392,14 +1400,50 @@ pub(super) async fn probe_managed_install() -> ManagedProbe {
     result
 }
 
-pub async fn managed_install_ready() -> bool {
-    matches!(probe_managed_install().await, ManagedProbe::Ready { .. })
+pub async fn managed_install_not_ready_reason() -> Option<String> {
+    not_ready_reason(probe_managed_install().await)
+}
+
+fn not_ready_reason(probe: ManagedProbe) -> Option<String> {
+    match probe {
+        ManagedProbe::Ready { .. } => None,
+        ManagedProbe::Missing => Some("managed_install_missing".to_string()),
+        ManagedProbe::Stale { reason, .. } | ManagedProbe::Unavailable { reason } => Some(reason),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::version::MIN_DESKTOP_BACKEND_VERSION;
     use super::*;
+
+    #[test]
+    fn a_not_ready_install_reports_the_probe_reason() {
+        let bin = PathBuf::from("unsloth");
+        assert_eq!(
+            not_ready_reason(ManagedProbe::Ready { bin: bin.clone() }),
+            None
+        );
+        assert_eq!(
+            not_ready_reason(ManagedProbe::Stale {
+                bin,
+                reason: "studio_install_incomplete".to_string(),
+            })
+            .as_deref(),
+            Some("studio_install_incomplete")
+        );
+        assert_eq!(
+            not_ready_reason(ManagedProbe::Unavailable {
+                reason: "managed_environment_busy".to_string(),
+            })
+            .as_deref(),
+            Some("managed_environment_busy")
+        );
+        assert_eq!(
+            not_ready_reason(ManagedProbe::Missing).as_deref(),
+            Some("managed_install_missing")
+        );
+    }
 
     fn healthy_capability() -> DesktopCapability {
         DesktopCapability {
