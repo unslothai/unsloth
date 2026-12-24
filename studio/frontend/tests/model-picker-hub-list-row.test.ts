@@ -157,7 +157,7 @@ function rowData(over: Record<string, unknown>) {
     curatedTotalParamsFor,
     ...over,
   };
-  const listedParamCountById = evaluate("listedParamCountById", rows);
+  const listedRowById = evaluate("listedRowById", rows);
   return evaluate("recommendedMeta", {
     catalogSeedRows: [],
     communityBrowse: { results: [] },
@@ -165,7 +165,8 @@ function rowData(over: Record<string, unknown>) {
     moreRows: [],
     recommendedIds: [],
     ...rows,
-    rowTotalParams: evaluate("rowTotalParams", { ...rows, listedParamCountById }),
+    listedRowById,
+    rowTotalParams: evaluate("rowTotalParams", { ...rows, listedRowById }),
     paramsFromId,
     isKnownGgufRepo: () => false,
     isMlxId: () => false,
@@ -213,6 +214,15 @@ test("a curated row takes its parameter count from whichever listing has it", ()
     results: [{ id, totalParams: 2e9 }],
   });
   assert.equal(map.get(id).meta, "2B · Safetensors");
+});
+
+test("a curated row found by typing keeps the size the Hub reports", () => {
+  const id = "unsloth/whisper-small";
+  const map = rowData({
+    catalogSeedRows: [{ id }],
+    results: [{ id, totalParams: 2e9, estimatedSizeBytes: 4e9 }],
+  });
+  assert.equal(map.get(id).meta, "2B · Safetensors · 4GB");
 });
 
 test("a curated id no seed or listing carries still has row data", () => {

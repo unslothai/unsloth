@@ -5059,24 +5059,25 @@ export function HubModelPicker({
     diffusionLoad,
   ]);
 
-  const listedParamCountById = useMemo(() => {
-    const map = new Map<string, number>();
+  // What the Hub reports for a repo, for rows whose own data leaves it out.
+  const listedRowById = useMemo(() => {
+    const map = new Map<string, HfModelResult>();
     for (const r of [...results, ...recommendedSearch.results]) {
-      if (r.totalParams) map.set(r.id, r.totalParams);
+      if (r.totalParams) map.set(r.id, r);
     }
     return map;
   }, [results, recommendedSearch.results]);
   const rowTotalParams = useCallback(
     (row: { id: string; totalParams?: number }) =>
       row.totalParams ??
-      listedParamCountById.get(row.id) ??
+      listedRowById.get(row.id)?.totalParams ??
       (catalog ? curatedTotalParamsFor(row.id, catalog) : undefined),
-    [listedParamCountById, catalog],
+    [listedRowById, catalog],
   );
 
-  // Per-row meta and VRAM badge for every Hub row, browsed or searched, from the recommended
-  // listing's own metadata, with the curated seeds behind it: a listing row wins, and a curated
-  // row it never returns keeps its chip.
+  // Per-row meta and VRAM badge for every Hub row, browsed or searched. The first list naming a repo
+  // supplies its row: the recommended listing, then the curated seeds, so a curated row the listing
+  // never returns keeps its chip.
   const recommendedMeta = useMemo(() => {
     const map = new Map<
       string,
@@ -5153,6 +5154,8 @@ export function HubModelPicker({
       const isG = isKnownGgufRepo(r.id);
       const totalParams = rowTotalParams(r);
       const ggufParams = totalParams ?? paramsFromId(r.id);
+      const checkpointBytes =
+        r.estimatedSizeBytes ?? listedRowById.get(r.id)?.estimatedSizeBytes;
       const meta = isG
         ? [
             ggufParams ? formatCompact(ggufParams) : null,
@@ -5167,7 +5170,7 @@ export function HubModelPicker({
         : [
             totalParams ? formatCompact(totalParams) : extractParamLabel(r.id),
             isMlxId(r.id, hasMlxCardTag(r)) ? "MLX" : "Safetensors",
-            r.estimatedSizeBytes ? compactBytes(r.estimatedSizeBytes) : null,
+            checkpointBytes ? compactBytes(checkpointBytes) : null,
           ]
             .filter(Boolean)
             .join(" · ") || null;
@@ -5231,6 +5234,7 @@ export function HubModelPicker({
     results,
     communityQuerySearch.results,
     recommendedIds,
+    listedRowById,
     rowTotalParams,
     catalogFit,
     task,
@@ -7195,7 +7199,7 @@ export function HubModelPicker({
     />
   );
 
-  /** The one Hub row: typing in search must not change what a row says about a model. */
+  /** The one Hub row, for Recommended and both search lists, so they show the same details. */
   const renderHubListRow = (
     id: string,
     list: "recommended" | "search-recommended" | "search-hf",
