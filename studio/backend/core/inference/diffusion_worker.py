@@ -3,10 +3,8 @@
 
 """Torch image generation in a child process (UNSLOTH_DIFFUSION_WORKER=1).
 
-The child runs the real ``DiffusionBackend``; the server holds a proxy that forwards every
-attribute and call over length-prefixed pickle frames on the child's stdin/stdout. The child is a
-plain ``python -m`` run, not multiprocessing, so its interpreter can come from another venv
-(``python_executable`` / UNSLOTH_DIFFUSION_WORKER_PYTHON)."""
+The child runs the real ``DiffusionBackend``; the server's proxy talks to it in pickle frames over stdin/stdout.
+A plain ``python -m`` run, not multiprocessing, so UNSLOTH_DIFFUSION_WORKER_PYTHON can name another venv's Python."""
 
 from __future__ import annotations
 
@@ -44,7 +42,6 @@ _STDERR_TAIL_LINES = 40
 _CALLABLE = "__diffusion_worker_callable__"
 _LOCK = "__diffusion_worker_lock__"
 _LOCK_TYPE = type(threading.Lock())
-# Callbacks the child fires without waiting, at most once.
 _CALLBACK_ARGS = ("on_load_ready",)
 # Callbacks answered while the child's call waits, under the locks it holds.
 _GUARD_ARGS = ("only_if",)
@@ -84,7 +81,6 @@ _HUB_ENV = (
 )
 # A flush can be slow on a busy card, so small caches stay.
 _IDLE_CACHE_BYTES = 256 << 20
-# Request scopes the backend reads during a call: (module, ContextVar).
 _CONTEXT_VARS = (
     ("core.inference.diffusion_families", "_pinned_checkpoint"),
     ("core.inference.diffusion_batched", "_OOM_SPLIT_BLOCKED"),
@@ -181,8 +177,7 @@ def _enter_hub_env(env: dict[str, Optional[str]]) -> None:
 
 
 def _server_notes() -> tuple[dict, dict, list[str]]:
-    """What the routes noted for the backend: checkpoint headers read, previews watched (as ages, not clock values)
-    and private paths to redact from its messages."""
+    """What the routes noted in memory for the backend. Times cross as ages, not clock values."""
     from utils import native_path_leases
 
     now = time.monotonic()
@@ -271,7 +266,6 @@ class _Pending:
         self.ok = False
         self.value: Any = None
         self.session = session
-        # The caller's, for what the child asks the server during this call.
         self.context = contextvars.copy_context()
 
 
@@ -316,7 +310,6 @@ class DiffusionWorkerClient:
 
     @property
     def ready(self) -> Optional[_Session]:
-        """The running worker, None while there is none or it is still starting."""
         session = self._session
         if session is None or session.dead is not None or not session.ready.is_set():
             return None
@@ -437,7 +430,6 @@ class DiffusionWorkerClient:
             proc.wait(timeout = 5)
         except subprocess.TimeoutExpired:
             self._kill(proc)
-        # Let the stderr drain catch up so the error carries the child's last words.
         time.sleep(0.1)
         self._mark_dead(session, "exited")
 
@@ -454,7 +446,6 @@ class DiffusionWorkerClient:
             except Exception as exc:  # noqa: BLE001 - the load it reports on has already succeeded
                 sys.stderr.write(f"image worker: {name} failed: {exc}\n")
 
-        # Off the reader thread, so a callback may itself call the worker.
         threading.Thread(target = run, daemon = True, name = "diffusion-worker-callback").start()
 
     def _answer(
@@ -686,7 +677,6 @@ class _RemoteLock:
         try:
             self._client.result(self._client.submit("unlock", self._name, session = held)[1])
         except DiffusionWorkerCrashed:
-            # The lock went with its worker.
             pass
 
     def locked(self) -> bool:
@@ -820,15 +810,12 @@ class DiffusionWorkerBackend:
         return self._in_flight > 0
 
     def device_memory_reserved(self) -> list[int]:
-        """Bytes the worker's allocator holds on each device it sees."""
         return self._measure("reserved") or []
 
     def resident_host_mib(self) -> int:
-        """Host RAM an unload of the worker's model gives back."""
         return self._measure("host_mib")
 
     def resident_device_mib(self, ordinal: Optional[int] = None) -> int:
-        """Device memory the worker's model holds on ``ordinal`` (or every card)."""
         return self._measure("device_mib", ordinal)
 
     def reusable_cache_bytes(self, ordinal: int) -> int:
@@ -840,7 +827,6 @@ class DiffusionWorkerBackend:
             return self._holders[0] if self._holders else None
 
     def serves_account(self, account_id: str) -> bool:
-        """The router's account check, run where the backend's queues live."""
         return self._from_running(
             lambda session: self._client.result(
                 self._client.submit("serves_account", account_id, session = session)[1]
@@ -964,8 +950,6 @@ _server: Optional["_Server"] = None
 
 
 class _Server:
-    """The child's line to the server: ``ask`` waits for an answer, ``send`` does not."""
-
     def __init__(self, stdout, lock: threading.Lock) -> None:
         self._stdout = stdout
         self._lock = lock
@@ -1175,7 +1159,6 @@ def _memory_reserved() -> list[int]:
 
 
 def _idle_cache_bytes() -> int:
-    """The most this process's allocator keeps unused on one device."""
     torch = sys.modules.get("torch")
     mps = getattr(getattr(torch, "backends", None), "mps", None)
     if mps is not None and mps.is_available():

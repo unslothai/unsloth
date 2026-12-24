@@ -333,7 +333,6 @@ def test_an_argument_the_worker_cannot_import_fails_only_that_call(backend):
 def test_backend_errors_keep_their_type(backend):
     with pytest.raises(ValueError, match = "bad request"):
         backend.boom()
-    # One the server cannot rebuild still surfaces with its name and message.
     with pytest.raises(RuntimeError, match = "Unpicklable: 1/2"):
         backend.odd()
 
@@ -848,7 +847,6 @@ def test_lookups_and_idle_polls_do_not_wait_for_a_worker(fake_dir):
         poll()
         assert client.ready is None and time.monotonic() - started < 2
         starting.join(30)
-        # Running: its own values.
         assert proxy.is_loaded and proxy._load_token == 1 and proxy.status()["loaded"] is True
     finally:
         proxy.shutdown()
@@ -877,11 +875,9 @@ def test_get_diffusion_backend_returns_the_worker_proxy(monkeypatch):
     try:
         assert type(proxy).__name__ == "DiffusionWorkerBackend"
         assert diffusion.get_diffusion_backend() is proxy
-        # Not loaded: answered here, without a worker.
         assert proxy.is_loaded is False
         idle = proxy.status()
         assert idle["loaded"] is False and proxy._client.pid is None
-        # The real backend answers from the worker, the same.
         assert proxy._client.call("status") == idle
         assert proxy.status() == idle
         assert {"sampler", "sd_controls", "shift", "live_preview", "mask_blur"} <= set(
