@@ -287,6 +287,7 @@ def translate(spec, environ = None):
         if others:
             raise ValueError(
                 f'Unsloth: {FLAG}="{given}": expert parallel (ep) cannot be combined with {", ".join(others)} yet.'
+                f' Instead: "ep={ep}" alone (its ranks are data parallel), "ep={ep},fsdp=1", or drop ep.'
             )
         # ep ranks share one copy of the experts (replica groups when ep < world).
         cp = sizes["cp"]  # an exported UNSLOTH_CP_SIZE that disagrees is refused below
