@@ -413,7 +413,10 @@ def test_layers_that_do_not_compile_train_eagerly(stages, failing_graph, tmp_pat
 @pytest.mark.parametrize("memory", ["none", "gc", "unsloth_gc", "unsloth_offload"])
 @pytest.mark.parametrize("compile", ["eager", "block"])
 def test_the_default_run_is_supported(mode, memory, compile):
-    for kw in ({}, {"router_aux_loss": False}, {"expert_lora": False}, {"packing": True}):
+    packed = {"packing": True}  # with block compile: no run yet, so those blocks train eager
+    for kw in ({}, {"router_aux_loss": False}, {"expert_lora": False}, packed):
+        if kw is packed and compile == "block":
+            continue
         kw = {**kw, "compile": compile}
         caps, query = _query(mode = mode, memory = memory, **kw)
         status, cell = caps.cell_status(query)
@@ -424,6 +427,7 @@ def test_what_no_run_covers_stays_refused():
     for kw in (
         {"pp": 4},
         {"compile": "block", "torch": (2, 12)},
+        {"compile": "block", "packing": True},
         {"compile": "block", "pp": 4},
         {"family": "glm4_moe"},
         {"mode": "full"},

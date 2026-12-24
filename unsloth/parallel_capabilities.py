@@ -1535,7 +1535,7 @@ def _moe_cells():
                         cells.append(
                             Cell(
                                 name + ", two stages, checkpointing, block compile",
-                                {**two, "compile": ("block",)},
+                                {**two, "compile": ("block",), "packing": (False,)},
                                 proof,
                                 proof,
                                 proof,
