@@ -142,6 +142,7 @@ def test_which_files_the_hosted_dit_takes(tmp_path, monkeypatch, make, hosted):
 
 
 def _hosted_dit():
+    pytest.importorskip("diffusers")
     from test_diffusion_lora_quant_merge import _install_rotation
 
     torch.manual_seed(11)
@@ -179,6 +180,7 @@ def _unrotated(module):
 
 @pytest.fixture(scope = "module")
 def release(tmp_path_factory):
+    pytest.importorskip("diffusers")
     root = tmp_path_factory.mktemp("h3i_hosted_lora")
     ref = make_tiny_release(root)
     return root, make_text_encoder(ref["tokenizer"])
