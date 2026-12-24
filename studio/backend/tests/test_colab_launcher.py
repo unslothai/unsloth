@@ -730,3 +730,25 @@ def test_a_vm_the_cli_never_saved_keeps_its_record_until_it_is_gone(monkeypatch)
     fake.sessions = (0, OTHER_VM)
     cl.stop_session(job.session)
     assert cl.list_sessions() == []
+
+
+def test_exit_waits_for_a_failed_launch_to_stop_its_vm(monkeypatch):
+    # Teardown runs on a daemon thread, which exit would drop.
+    fake = FakeColab(install = (0, "setup.sh failed"))
+    stopping, release = threading.Event(), threading.Event()
+
+    def run_shell(runner, script, **kwargs):
+        if " stop " in script:
+            stopping.set()
+            release.wait(10)
+        return fake(runner, script, **kwargs)
+
+    monkeypatch.setattr(cl, "run_shell", run_shell)
+    cl.start_launch("L4", "colab-l4")
+    assert stopping.wait(10) and cl.current_job()["state"] == "running"
+    with pytest.raises(ValueError, match = "already in progress"):
+        cl.start_launch("L4", "another")
+    threading.Timer(0.3, release.set).start()
+    cl._stop_unfinished_launch()
+    assert fake.kinds()[-1] == "stop" and cl.list_sessions() == []
+    assert cl.current_job()["state"] == "failed"

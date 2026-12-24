@@ -112,6 +112,9 @@ try:
         time.sleep(1)
     else:
         raise RuntimeError("Unsloth Studio did not become healthy on port %d" % port)
+    # Nobody can sign in to this VM to load a model, so a request naming a GGUF repo has to.
+    from utils.openai_auto_switch_settings import set_openai_auto_switch
+    set_openai_auto_switch(True, None, auto_download=True)
     url = colab.start_cloudflare_tunnel(port)
     if not url:
         raise RuntimeError("the Cloudflare tunnel did not produce a URL")
@@ -627,6 +630,8 @@ def _run_job(job: LaunchJob) -> None:
     runner = detect_runner()
     allocated = False
     started = False
+    # Set on the job only after teardown: while it reads "running", exit waits and no launch replaces it.
+    outcome = None
     try:
         cap = capability(runner)
         if not cap["ready"]:
@@ -716,11 +721,14 @@ def _run_job(job: LaunchJob) -> None:
             raise Cancelled()
         allocated = False
         job.add(f"Linked as @{job.name} ({base_url}).")
+        job.add(
+            f"To use a model, request @{job.name}/<Hugging Face GGUF repo>. The first request downloads it."
+        )
     except Cancelled:
-        job.state = "cancelled"
+        outcome = "cancelled"
         job.add("Cancelled.")
     except Exception as exc:
-        job.state = "failed"
+        outcome = "failed"
         job.error = _clean(str(exc)) or type(exc).__name__
         job.add(f"Failed: {job.error}")
         logger.warning("Colab launch %s failed: %s", job.session, job.error)
@@ -737,6 +745,8 @@ def _run_job(job: LaunchJob) -> None:
                     f"Could not stop {job.session}: {_clean(str(exc))}. Stop it from colab.research.google.com."
                 )
         job.finished_at = _now()
+        if outcome:
+            job.state = outcome
 
 
 def _forget_history(runner: Runner, session: str) -> None:
