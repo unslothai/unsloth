@@ -762,6 +762,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                     quant: modelDetails.training_gguf_quant ?? null,
                   }
                 : null,
+              modelLoadRepos: {
+                model: modelName,
+                in4Bit: modelDetails.load_repo_4bit ?? null,
+                in16Bit: modelDetails.load_repo_16bit ?? null,
+              },
             });
             if (restoreStreaming) {
               trainingDatasetCacheRejections.reset(get().dataset);

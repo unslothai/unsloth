@@ -160,7 +160,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-2025, windows-2025-vs2026, windows-11-arm, windows-11-vs2026-arm]
+        # Image names, not aliases: windows-latest and windows-2025 are now this same Server 2025 image
+        # and windows-11-arm is this same ARM one, so each alias repeated a leg (up to 9 minutes).
+        os: [windows-2025-vs2026, windows-11-vs2026-arm]
         unavailable: ['']
         include:
           # Server 2022 (build 20348) is below MXC's 26100 minimum; suites run, no live pass is required.
