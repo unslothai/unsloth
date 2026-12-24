@@ -1125,7 +1125,9 @@ def select_and_activate_engine(
     lora_guard(choice)
     if requested == ENGINE_SD_CPP or native_gguf_only(fam, model_kind):
         # Refuse before anything unloads rather than silently fall back to diffusers.
-        raise ValueError(f"The native sd.cpp engine cannot load this model here: {reason}.")
+        failure = None if binary or server_binary else last_native_start_failure()
+        detail = f" ({failure[1]})" if failure and not incapable_build else ""
+        raise ValueError(f"The native sd.cpp engine cannot load this model here: {reason}{detail}.")
     if before_fallback is not None:
         before_fallback()
     return _activate(ENGINE_DIFFUSERS, reason)
@@ -1557,9 +1559,11 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "engine_forced": env_forced_engine(),
         "native_engine_eligible": native_eligible,
-        "gguf_diffusers_allowed": not host_runs_gguf_native_only(),
         "lora_via_native": lora_via_native,
     }
+    if native_eligible:
+        # The Engine select shows only then; asked on an idle poll, this imported torch for every open chat page.
+        out["gguf_diffusers_allowed"] = not host_runs_gguf_native_only()
     if status.get("loaded") and status.get("engine"):
         # The Advanced Engine select's provenance, in the shape of the other resolved controls.
         resolved = dict(status.get("resolved") or {})

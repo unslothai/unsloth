@@ -3585,7 +3585,8 @@ class ChatCompletionRequest(BaseModel):
         description = (
             "[x-unsloth] When false, a tool call identical to one that already "
             "succeeded in this response runs again instead of being answered "
-            "with a duplicate notice. Default on."
+            "with a duplicate notice. A repeated terminal or python command always "
+            "runs again until its output has stopped changing. Default on."
         ),
     )
     context_overflow: Optional[Literal["error", "truncate_middle", "truncate_oldest"]] = Field(
@@ -6562,6 +6563,10 @@ class ImageQueueJob(BaseModel):
     position: Optional[int] = Field(
         None, description = "0-based place among your queued jobs; null once started"
     )
+    place: Optional[int] = Field(
+        None,
+        description = "0-based place in the whole line, other accounts' jobs included; null once started",
+    )
     prompt: str
     width: int
     height: int
@@ -7136,6 +7141,11 @@ class DiffusionStatusResponse(BaseModel):
         False,
         description = "Whether the loaded pick is a GGUF of a family the native sd.cpp engine can run "
         "(the binary itself is checked when a load asks for it).",
+    )
+    gguf_diffusers_allowed: Optional[bool] = Field(
+        None,
+        description = "False on a CPU-only host, where a GGUF of this family runs on the native sd.cpp "
+        "engine only. Null unless native_engine_eligible.",
     )
     lora_via_native: bool = Field(
         False,

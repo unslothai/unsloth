@@ -465,7 +465,7 @@ def test_gpt_oss_with_zoo_bnb4bit_experts_shards_by_structure():
 
 @pytest.mark.parametrize(
     "optim",
-    ["muon", "torch.optim.muon", "unslothmuon", "adafactor"],
+    ["torch.optim.muon", "othermuon", "torch.optim.adafactor"],
 )
 @pytest.mark.parametrize(
     "trained",
@@ -473,16 +473,18 @@ def test_gpt_oss_with_zoo_bnb4bit_experts_shards_by_structure():
     ids = ["expert_lora", "full"],
 )
 def test_ep_refuses_whole_parameter_optimizers_on_expert_slices(optim, trained):
-    """Muon / Adafactor would step this rank's expert slice as a whole parameter."""
+    """They would step this rank's expert slice as a whole parameter."""
     message = _refusal(_ep_query(optim = optim, **trained))
     assert message.startswith(
-        "Unsloth: ep x optimizer: Muon or Adafactor under expert parallel"
+        "Unsloth: ep x optimizer: another library's Muon or torch.optim.Adafactor under expert parallel"
     ), message
-    assert "adamw_torch" in message and "ep 2" in message, message
+    assert "AdamW" in message and "ep 2" in message, message
 
 
 def test_ep_keeps_adamw_and_muon_without_trainable_experts():
-    for optim in ("adamw_torch", "adamw_torch_fused", "adamw_8bit", "adamw_4bit_unsloth"):
+    for optim in (
+        "adamw_torch", "adamw_torch_fused", "adamw_8bit", "adamw_4bit_unsloth", "muon", "muon_8bit", "adafactor",
+    ):  # fmt: skip
         caps.check(_ep_query(optim = optim, expert_lora = True, mode = "lora"), cells = False)
     # Expert stacks frozen (LoRA on attention / shared layers only): every trained parameter is whole on each rank.
     caps.check(_ep_query(optim = "muon", expert_lora = False, mode = "lora"), cells = False)
@@ -595,7 +597,8 @@ def test_ep_optimizer_class_overrides_optim(clean_env, positional):
             call = (tuple(values.values()), {}) if positional else ((), values)
         _utils._parallel_capabilities_pre(trainer(), trainer.__init__, *call, model)
 
-    for cls in (Adafactor, getattr(torch.optim, "Muon", type("Muon", (), {}))):
+    check(Adafactor)
+    for cls in (torch.optim.Adafactor, getattr(torch.optim, "Muon", type("Muon", (), {}))):
         with pytest.raises(NotImplementedError, match = r"^Unsloth: ep x optimizer: "):
             check(cls)
     check(torch.optim.AdamW, optim = "adafactor")

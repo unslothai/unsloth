@@ -531,8 +531,9 @@ class TestASplitShardRunsEveryPartOnce:
     def test_the_job_passes_the_part_to_pytest(self):
         env = _workflow(_DISTRIBUTED_CI)["jobs"]["distributed-cpu-tests"].get("env") or {}
         assert env.get("UNSLOTH_TEST_SPLIT") == "${{ matrix.split || '' }}"
+        # Only a pull request's jobs split a core shard's files (.github/scripts/distributed_ci_plan.py).
         core = _workflow(_SHARD_JOBS[0][0])["jobs"][_SHARD_JOBS[0][1]]
-        assert "UNSLOTH_TEST_SPLIT" not in str(core.get("env")), "the core shards are never split"
+        assert not any("split" in entry for entry in core["strategy"]["matrix"]["include"])
 
     def test_the_conftest_applies_the_split(self):
         text = (_TESTS_DIR / "conftest.py").read_text(encoding = "utf-8")

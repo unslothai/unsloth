@@ -2070,7 +2070,7 @@ def _param_devices(model):
     exempt = {id(p) for p in host.parameters()} if host is not None else set()
     exempt.update(_int8_host_masters(model))
     # So are host n-gram (Qwen4 PLE) and per-layer (Gemma 3n / 4) tables: their rows are looked up before the replay.
-    exempt.update(id(m.ngram_embedding.weight) for m in _host_ngram_modules(model))
+    exempt.update(_host_ngram_weights(model))
     exempt.update(id(p) for table in _host_tables(model) for p in table.parameters())
     return {p.device for p in model.parameters() if id(p) not in exempt}
 
@@ -2093,12 +2093,23 @@ def _multidevice_reason(model, devices):
 def _fingerprint(model, state = None):
     """Keys graphs by parameter address, dtype, shape, quant state and adapter state; None for
     non-CUDA, offload or other hooks; state gets the other cards and refusal"""
+    from ._decode_promote import caches_experts
+
+    if caches_experts(model):
+        # Each step copies the experts it is routed to: host work a replay would skip.
+        if state is not None:
+            state.fp_reason = "offload_layers reads routed experts per step"
+        return None
     items = []
     host = _offloaded_input_embedding(model)
     # Its weights stay fingerprinted, by identity too (a swapped table re-captures); only their device is exempt.
     exempt = {id(p) for p in host.parameters()} if host is not None else set()
-    exempt = exempt | {id(m.ngram_embedding.weight) for m in _host_ngram_modules(model)}
+    exempt = exempt | _host_ngram_weights(model)
     exempt = exempt | {id(p) for table in _host_tables(model) for p in table.parameters()}
+    # A frozen table has no parameters, on the card too: a rebound one re-captures.
+    for module in _ngram_modules(model):
+        if _is_frozen_table(module.ngram_embedding):
+            items.append(id(module.ngram_embedding.frozen_table_store))
     masters = _int8_host_masters(model)
     for p in model.parameters():
         if id(p) in exempt:
@@ -2287,23 +2298,46 @@ _NGRAM_ROWS = "_unsloth_host_ngram_rows"
 _NGRAM_MODULES = "_unsloth_ngram_modules"
 
 
-def _host_ngram_modules(model):
-    """Qwen4 PLE n-gram embeddings whose table stays in host RAM (transformers' `_no_placement_params`): the
-    forward looks the rows up on the host and copies them back, which a graph cannot record. The module
-    scan runs once per model; placement is read per call (model.to() may move a table)."""
+def _ngram_modules(model):
+    """Qwen4 PLE n-gram embeddings; the module scan runs once per model."""
     found = model.__dict__.get(_NGRAM_MODULES)
     if found is None:
         found = []
         for module in model.modules():
             table = module.__dict__.get("_modules", {}).get("ngram_embedding")
             if (
-                isinstance(table, torch.nn.Embedding)
+                (isinstance(table, torch.nn.Embedding) or _is_frozen_table(table))
                 and type(getattr(module, "layer_idx", None)) is int
                 and type(getattr(module, "context_len", None)) is int
             ):
                 found.append(module)
         model.__dict__[_NGRAM_MODULES] = found
-    return [m for m in found if _is_host_param(m.ngram_embedding.weight)]
+    return found
+
+
+def _host_ngram_modules(model):
+    """Those whose table stays in host RAM (transformers' `_no_placement_params`): the forward looks the rows up
+    on the host and copies them back, which a graph cannot record. Read per call: model.to() may move a table."""
+    return [m for m in _ngram_modules(model) if _on_host(m.ngram_embedding)]
+
+
+def _is_frozen_table(module):
+    """unsloth_zoo's parameter-free table (UnslothFrozenTableEmbedding): a GGUF's or a large checkpoint's n-gram rows,
+    read from the mapped file on the host."""
+    return getattr(module, "frozen_table_store", None) is not None
+
+
+def _on_host(table):
+    if not _is_frozen_table(table):
+        return _is_host_param(table.weight)
+    card = torch.device(_BACKEND.device_type, _BACKEND.current_device() or 0)
+    return not table.frozen_table_store.resident_on(card)
+
+
+def _host_ngram_weights(model):
+    # A frozen table's `weight` is a new meta tensor per read, not a parameter.
+    tables = [m.ngram_embedding for m in _host_ngram_modules(model)]
+    return {id(table.weight) for table in tables if not _is_frozen_table(table)}
 
 
 _TABLE_OWNERS = "_unsloth_per_layer_table_owners"

@@ -170,8 +170,13 @@ import {
   beginThreadScopedPairing,
   codeToolsOn,
   commitHeldThreadScopedEditsToTheirThread,
+  forgetUnsentTemporaryChat,
+  ownsUnsentTemporaryChat,
   threadScopedSettingsSnapshot,
   releaseHeldThreadScopedEdits,
+  saveTemporaryChatSettings,
+  takeTemporaryChatSettings,
+  temporaryChatSettingsForRow,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 import { useCreateImageStore } from "./stores/create-image-store";
@@ -264,6 +269,7 @@ import {
   createParentResolver,
   orderBySelectedBranch,
   orderParentsFirst,
+  relinkLostParents,
   resolveSavedBranchHead,
 } from "./utils/message-order";
 import {
@@ -283,6 +289,7 @@ import {
   getStoredChatThread,
   getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
+  isThreadIncognito,
   listStoredChatMessages,
   readStoredChatMessages,
   listStoredChatThreads,
@@ -2114,7 +2121,7 @@ export async function ensureThreadRecord({
   // A point lookup, not a listing: must not scale with chat count.
   const existing = await getStoredChatThread(threadId);
   if (existing) {
-    // Only saving a temporary character chat passes these, so the row is from a save that failed later.
+    // Only saving a temporary chat passes these, so the row is from a save that failed later.
     if (title || settings) await updateStoredChatThread(threadId, { title, settings });
     return;
   }
@@ -2190,10 +2197,13 @@ export async function persistTemporaryThread({
       }),
       createdAt:
         creation?.createdAt ?? (times.length > 0 ? Math.min(...times) : Date.now()),
-      ...(character && {
-        title: character.title,
-        settings: threadScopedSettingsSnapshot(threadId) ?? character.settings,
-      }),
+      // On the row itself, so a chat is never saved without its settings.
+      ...(character
+        ? {
+            title: character.title,
+            settings: threadScopedSettingsSnapshot(threadId) ?? character.settings,
+          }
+        : { settings: temporaryChatSettingsForRow(threadId) }),
     });
     // Before the messages, so a failed save never leaves a transcript without its characters.
     const scene = character ? await character.saveScene() : null;
@@ -2220,6 +2230,7 @@ export async function persistTemporaryThread({
     }));
     await syncStoredChatMessages(threadId, records, { pruneMissing: false });
     temporaryThreadCreation.delete(threadId);
+    saveTemporaryChatSettings(threadId);
     if (character) character.saved(scene);
     return savedAttachmentOriginals(records);
   } catch (error) {
@@ -2982,6 +2993,11 @@ function useStudioRuntimeAdapters(
           activeGenerationRunsLoaded = snapshot.activeRunsLoaded;
         } catch (error) {
           if (!isExpectedBackgroundChatStorageError(error)) {
+            toast.error(translate("chatComposer.toast.loadChatFailed"), {
+              id: `load-chat-${remoteId}`,
+              description: error instanceof Error ? error.message : undefined,
+              duration: 20_000,
+            });
             throw error;
           }
           msgs = [];
@@ -3094,6 +3110,7 @@ function useStudioRuntimeAdapters(
           if (aOrder !== bOrder) return aOrder - bOrder;
           return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
         });
+        msgs = relinkLostParents(msgs);
         for (const message of msgs) {
           if (
             message.role === "assistant" &&
@@ -3726,6 +3743,11 @@ function ThreadNewChatSwitch({
           const switchStateNow = newThreadSwitchStateRef.current;
           if (switchStateNow.attempt === attempt) {
             switchStateNow.landedAttempt = attempt;
+            const store = useChatRuntimeStore.getState();
+            // A temporary chat's settings are found by its thread.
+            if (returningToOwnChat && store.activeThreadId === null) {
+              store.setActiveThreadId(recorded);
+            }
             void openTemporaryCharacterChat(
               aui,
               nonce,
@@ -3834,8 +3856,10 @@ function NewThreadIdRegistrar(): null {
 }
 
 function ActiveThreadSync({
-  enabled,
+  enabled: owned,
 }: { enabled: boolean }): ReactElement | null {
+  // Leaving Chat clears activeThreadId, and a temporary chat's address names no thread to restore it from.
+  const enabled = useChatActive() && owned;
   const mainThreadId = useAuiState(({ threads }) => threads.mainThreadId);
   const setActiveThreadId = useChatRuntimeStore(
     (state) => state.setActiveThreadId,
@@ -3852,8 +3876,9 @@ function ActiveThreadSync({
 }
 
 function NonceThreadResumeRestore({
-  enabled,
+  enabled: owned,
 }: { enabled: boolean }): ReactElement | null {
+  const enabled = useChatActive() && owned;
   const aui = useAui();
   const mainThreadId = useAuiState(({ threads }) => threads.mainThreadId);
   const wasEnabledRef = useRef(enabled);
@@ -3902,9 +3927,16 @@ function ThreadScopedSettingsSync({
   const settingsHydrated = useChatRuntimeStore(
     (state) => state.settingsHydrated,
   );
+  const unsentTemporary = useChatRuntimeStore(
+    (state) =>
+      state.incognito &&
+      (activeThreadId === null || activeThreadId === pendingNewThreadId),
+  );
 
   useEffect(() => {
     const { applyThreadScopedSettings } = useChatRuntimeStore.getState();
+    if (enabled && unsentTemporary && ownsUnsentTemporaryChat()) return;
+    if (activeThreadId === null || !isThreadIncognito(activeThreadId)) forgetUnsentTemporaryChat();
     // Unsent chats have no row; only the pending-new-thread id identifies them.
     if (activeThreadId !== null && activeThreadId === pendingNewThreadId) {
       applyThreadScopedSettings(null, null);
@@ -3987,10 +4019,15 @@ function ThreadScopedSettingsSync({
             return;
           }
           if (!thread) {
-            const temporary = useCharactersStore.getState().temporaryChats[activeThreadId];
-            if (temporary) {
+            const character = useCharactersStore.getState().temporaryChats[activeThreadId];
+            if (character || isThreadIncognito(activeThreadId)) {
               paired = true;
-              applyThreadScopedSettings(activeThreadId, sanitizeThreadScopedSettings(temporary));
+              const temporary = takeTemporaryChatSettings(activeThreadId, character);
+              applyThreadScopedSettings(
+                activeThreadId,
+                temporary ? sanitizeThreadScopedSettings(temporary) : null,
+                { temporary: true },
+              );
               return;
             }
             releaseHeldThreadScopedEdits();
@@ -4086,7 +4123,7 @@ function ThreadScopedSettingsSync({
       commitHeldThreadScopedEditsToTheirThread();
       window.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, sync);
     };
-  }, [activeThreadId, enabled, pendingNewThreadId, settingsHydrated]);
+  }, [activeThreadId, enabled, pendingNewThreadId, settingsHydrated, unsentTemporary]);
 
   return null;
 }

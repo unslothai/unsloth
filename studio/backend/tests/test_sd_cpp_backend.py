@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import threading
@@ -1128,6 +1129,16 @@ def test_generate_progress_tracks_parsed_steps():
     assert b.generate_progress()["step"] == 4
 
 
+def test_a_log_line_with_the_same_total_is_not_a_step():
+    b = _loaded_backend()
+    b._gen = bk._SdGen(total_steps = 4)
+    b._on_log("[V] conditioning cache stored (1/4) --- conditioning_cache.h:134")
+    b._on_log("[I] generating image: 2/4 - seed 7 --- image.cpp:1029")
+    assert b.generate_progress()["step"] == 0 and b._gen.first_step_at == 0.0
+    b._on_log("  |======>        | 1/4 -  64.64s/it - ETA 03:13")
+    assert b.generate_progress()["step"] == 1
+
+
 def test_generate_publishes_progress_before_lora_resolution(monkeypatch):
     # LoRA resolution runs during pre-generate setup while _generate_lock is held, so a progress probe then must read ACTIVE.
     from core.inference import diffusion_lora
@@ -1992,6 +2003,35 @@ def test_server_generation_restarts_on_the_cpu_backend_after_a_ggml_abort(monkey
     assert servers[1].started["files"] is servers[0].started["files"]
     assert servers[1].started["native_speed"] == servers[0].started["native_speed"]
     assert b._state is not None and b._state.server is servers[1]
+
+
+def test_the_cpu_backend_restart_drops_the_card_sized_vae_tile(monkeypatch):
+    _off_a_physical_mac(monkeypatch)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(bk.sd_cpp_args_mod, "sd_cpp_vae_tile_size_in_pixels", lambda binary: True)
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers, device = "cuda")
+    b._state = dataclasses.replace(
+        b._state,
+        offload_flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024"),
+    )
+    sent: list = []
+    build = bk.build_img_gen_request
+
+    def _build(**kwargs):
+        sent.append(build(**kwargs))
+        return sent[-1]
+
+    monkeypatch.setattr(bk, "build_img_gen_request", _build)
+    ask = dict(prompt = "a fox", width = 1536, height = 640, steps = 4, seed = 3)
+    b.generate(**ask)
+    assert sent[0]["vae_tiling_params"]["tile_size_w"] == 1536
+    servers[0].img_gen_error = RuntimeError(_GGML_ABORT)
+    b.generate(**ask)
+    b.generate(**ask)
+    assert servers[1].started["extra_args"] == ["--backend", "cpu"]
+    assert len(sent) == 3 and not any("vae_tiling_params" in req for req in sent[1:])
 
 
 def test_cpu_backend_restart_happens_once_per_load(monkeypatch):

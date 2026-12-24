@@ -69,6 +69,9 @@ from backend.utils.wheel_utils import (
     flash_attn_wheel_url,
     int8_gemm_platform_supported,
     int8_gemm_wheel_url,
+    TRITON_HELPER_DISTRIBUTION,
+    TRITON_HELPER_VERSION,
+    triton_helper_wheel_url,
     install_wheel,
     mslk_wheel_url,
     package_installs_offline_env,
@@ -147,9 +150,9 @@ def _is_win_arm64_interpreter() -> bool:
     for the machine, and is true even under an emulated x64 Python -- which is what
     every install predating native ARM64 support is running, because install.ps1
     deliberately fetched an x64 interpreter there. Such a venv wants the x64 wheels
-    and gets them: ``platform_machine == "ARM64"`` in a requirement marker is the
-    INTERPRETER's arch, so the marker rows and this predicate have to agree or the
-    same machine is served two different answers.
+    and gets them. Before Python 3.12 ``platform_machine`` in a requirement marker is the
+    INTERPRETER's arch as well; since then it is the processor's, so an x64 Python takes the
+    ARM64 rows there (``_x64_pyarrow_pin``).
 
     ``sysconfig.get_platform()`` is what pip and uv tag wheels with, so it is the
     same authority; ``platform.machine()`` is the fallback and reports AMD64 under
@@ -1222,6 +1225,82 @@ def _select_torchcodec_spec(torch_version: "str | None") -> "str | None":
     # Clamp to the ABI-stable floor, never the 0.11 row: 0.11 is locked to torch 2.11 exactly.
     minor = min(minor, _TORCHCODEC_MAX_KNOWN_MINOR)
     return _TORCHCODEC_TORCH_SPECS.get(minor, _TORCHCODEC_DEFAULT_SPEC)
+
+
+def _ffmpeg_on_loader_path() -> bool:
+    """Copy of unsloth/import_fixes.py, which the installer cannot import."""
+    import ctypes.util
+    import glob
+    import os
+
+    dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    # A prefix on LD_LIBRARY_PATH may ship only versioned files (libavcodec.so.61), which the loader resolves but find_library never sees: it reads the ld cache and linker names.
+    libdirs = [
+        d
+        for v in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
+        for d in os.environ.get(v, "").split(os.pathsep)
+        if d
+    ]
+    for name in ("avutil", "avcodec", "avformat", "avdevice", "avfilter", "swscale", "swresample"):
+        if ctypes.util.find_library(name):
+            continue
+        # find_library does not glob, so walk PATH for Windows names like avutil-59.dll. Windows only: WSL puts the Windows PATH on the Linux one, and those DLLs cannot load here.
+        if os.name == "nt" and any(glob.glob(os.path.join(d, name + "-*.dll")) for d in dirs):
+            continue
+        if os.name != "nt" and any(
+            glob.glob(os.path.join(d, "lib" + name + ".so*"))
+            or glob.glob(os.path.join(d, "lib" + name + ".*dylib"))
+            for d in libdirs
+        ):
+            continue
+        return False
+    return True
+
+
+def _smart_app_control_on() -> bool:
+    if not IS_WINDOWS:
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+        ) as key:
+            return winreg.QueryValueEx(key, "VerifiedAndReputablePolicyState")[0] == 1
+    except (ImportError, OSError):
+        return False
+
+
+def _installed_torchcodec_loads() -> bool:
+    """An FFmpeg inside a conda env loads although no path names it."""
+    code = (
+        "import sys; from torchcodec.decoders import AudioDecoder; "
+        "core = sys.modules.get('torchcodec._internally_replaced_utils'); "
+        "getattr(core, 'load_core_libraries', lambda: None)()"
+    )
+    try:
+        run = subprocess.run(
+            [sys.executable, "-c", code],
+            stdout = subprocess.DEVNULL,
+            stderr = subprocess.DEVNULL,
+            timeout = 120,
+            **_windows_hidden_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return True  # unknown, so it stays
+    return run.returncode == 0
+
+
+def _torchcodec_blocker() -> "str | None":
+    """Why torchcodec cannot load on this Linux or Windows host, else None."""
+    if IS_MACOS:
+        return None
+    if _smart_app_control_on():
+        return "Smart App Control"
+    if _ffmpeg_on_loader_path():
+        return None
+    if _installed_distribution_version("torchcodec") and _installed_torchcodec_loads():
+        return None
+    return "no FFmpeg"
 
 
 # Memoized torch classification of the target venv; reset by pip_install() / pip_install_try().
@@ -7055,10 +7134,8 @@ WINDOWS_ARM64_SKIP_PACKAGES = {
     "mecab",
     "sqlite-vec",
     "tiktoken",
-    "tensorboard",
     "librosa",
     "openai-whisper",
-    "torch-c-dlpack-ext",
     "hf_transfer",
     "xformers",
 }
@@ -7270,7 +7347,6 @@ def _requirement_pins(req: "Path | None") -> "dict[str, list[str]]":
 
 # Skipped for their dependencies: whisper needs tiktoken unconditionally, so filtering the direct line is not enough.
 WINDOWS_ARM64_SKIP_UNBLOCKED_BY = {
-    "tensorboard": ("grpcio",),
     # soxr too: librosa 0.11.0 requires it and soxr has no win_arm64 wheel.
     "librosa": ("llvmlite", "numba", "soxr"),
     "openai_whisper": ("llvmlite", "numba", "tiktoken"),
@@ -7279,7 +7355,6 @@ WINDOWS_ARM64_SKIP_UNBLOCKED_BY = {
 
 # Blocker floors from the packages' own metadata: {blocker: (specifier, read from, its pinned version)}.
 WINDOWS_ARM64_BLOCKER_FLOORS: "dict[str, tuple[str, str, str]]" = {
-    "grpcio": (">=1.74.0", "tensorboard", "2.21.0"),
     "numba": (">=0.51.0", "librosa", "0.11.0"),
     "soxr": (">=0.3.2", "librosa", "0.11.0"),
 }
@@ -7906,13 +7981,9 @@ NO_TORCH_SKIP_PACKAGES = {
     "torch-stoi",
     "timm",
     "torchcodec",
-    "torch-c-dlpack-ext",
     "openai-whisper",
     "librosa",
 }
-
-# Only macosx_14_0 wheels, and the sdist needs torch at build time.
-MACOS_14_ONLY_PACKAGES = {"torch-c-dlpack-ext"}
 
 # No wheel on PyPI at any version, so always built from source (antlr4 arrives via omegaconf).
 # claude-agent-sdk wheels bundle a ~150 MB Claude Code CLI Studio never runs.
@@ -8048,6 +8119,38 @@ def _ensure_int8_gemm() -> None:
         _step(
             "warning",
             "Continuing without the prebuilt int8 GEMM (diffusion INT8 keeps Triton / cuBLAS)",
+            _warn,
+        )
+
+
+def _ensure_triton_helper() -> None:
+    if not IS_WINDOWS or NO_TORCH or _installed_distribution_version("triton-windows") is None:
+        return
+    installed = _installed_distribution_version(TRITON_HELPER_DISTRIBUTION)
+    if installed == TRITON_HELPER_VERSION:
+        return
+    wheel_url = triton_helper_wheel_url()
+    if not wheel_url or not url_exists(wheel_url):
+        return
+    _count_install_action()
+    outcome = install_prebuilt(
+        wheel_url,
+        install = install_wheel,
+        verify = lambda: (
+            _installed_distribution_version(TRITON_HELPER_DISTRIBUTION) == TRITON_HELPER_VERSION
+        ),
+        on_failed = lambda installer, wheel_result: _print_optional_install_failure(
+            f"Installing the signed Triton helper with {installer}",
+            wheel_result,
+        ),
+        use_uv = USE_UV,
+        uv_needs_system = UV_NEEDS_SYSTEM,
+        reinstall = installed is not None,
+    )
+    if outcome != "installed":
+        _step(
+            "warning",
+            "Continuing without the signed Triton helper (Triton compiles its own)",
             _warn,
         )
 
@@ -8474,8 +8577,10 @@ def _datasets_pin_for_torchvision(
             line = _DATASETS_VIDEOREADER_SAFE_SPEC + (f"; {_marker}" if _marker else "") + "\n"
             changed = True
         out.append(line)
-    if not changed:
-        return None
+    return _write_filtered(req, out) if changed else None
+
+
+def _write_filtered(req: Path, lines: "list[str]") -> Path:
     kwargs = dict(
         mode = "w",
         prefix = f".{req.stem}-filtered-",
@@ -8487,18 +8592,40 @@ def _datasets_pin_for_torchvision(
         tmp = tempfile.NamedTemporaryFile(dir = req.parent, **kwargs)
     except OSError:
         tmp = tempfile.NamedTemporaryFile(**kwargs)
-    tmp.writelines(out)
+    tmp.writelines(lines)
     tmp.close()
     return Path(tmp.name)
 
 
+_X64_PYARROW_ROW = re.compile(r"^(pyarrow[^;\n]*);.*platform_machine != \"ARM64\".*$", re.M)
+
+
+def _x64_pyarrow_pin(req: Path) -> "Path | None":
+    """A temp copy of *req* with the x64 pyarrow pin for x64 Python on an ARM64 PC, or None elsewhere. Python 3.12+
+    asks the processor there, so platform_machine says ARM64 and the open ARM64 row takes the newest pyarrow. One that
+    is days old is unknown to Smart App Control: it refuses parquet.dll, and nothing can train."""
+    if _is_win_arm64_interpreter() or not _is_windows_arm64():
+        return None
+    text = req.read_text(encoding = "utf-8")
+    pin = _X64_PYARROW_ROW.search(text)
+    if pin is None:
+        return None
+    lines = [line for line in text.splitlines(keepends = True) if not line.startswith("pyarrow")]
+    return _write_filtered(req, [*lines, f"{pin.group(1).rstrip()}\n"])
+
+
 def _effective_constraints() -> "tuple[Path, list[Path]]":
     """constraints.txt as installs apply it: datasets moved to 4.8.4 under torchvision 0.26+, so a
-    later constrained step cannot drag it back to 4.3.0. Second item: temp files to delete."""
-    rewritten = _datasets_pin_for_torchvision(CONSTRAINTS) if CONSTRAINTS.is_file() else None
-    if rewritten is None:
-        return CONSTRAINTS, []
-    return rewritten, [rewritten]
+    later constrained step cannot drag it back to 4.3.0, and the x64 pyarrow for x64 Python on an
+    ARM64 PC. Second item: temp files to delete."""
+    path, temps = CONSTRAINTS, []
+    if CONSTRAINTS.is_file():
+        for rewrite in (_x64_pyarrow_pin, _datasets_pin_for_torchvision):
+            rewritten = rewrite(path)
+            if rewritten is not None:
+                path = rewritten
+                temps.append(rewritten)
+    return path, temps
 
 
 def _ensure_datasets_tolerates_torchvision() -> None:
@@ -11017,9 +11144,6 @@ def _effective_requirements(req: Path) -> "tuple[Path, list[Path]]":
     if NO_TORCH and NO_TORCH_SKIP_PACKAGES:
         actual = _filter_requirements(actual, NO_TORCH_SKIP_PACKAGES)
         temps.append(actual)
-    if IS_MAC_ARM and (_macos_release_major() or 0) < _MLX_MIN_MACOS_MAJOR:
-        actual = _filter_requirements(actual, MACOS_14_ONLY_PACKAGES)
-        temps.append(actual)
     if PLATFORM_LACKS_TORCHCODEC_WHEEL and not _wheelhouse_hosts("torchcodec"):
         # No torchcodec wheel on these hosts; step 13b installs a wheelhouse copy itself.
         actual = _filter_requirements(actual, {"torchcodec"})
@@ -12583,6 +12707,7 @@ def install_python_stack() -> int:
             "Installing extras (no-deps)",
             "--no-deps",
             "--no-cache-dir",
+            *(_sdist_only_build_args("openai-whisper") if IS_WINDOWS else ()),
             req = REQ_ROOT / "extras-no-deps.txt",
         )
 
@@ -12608,6 +12733,7 @@ def install_python_stack() -> int:
         _ensure_flash_attn()
         _remove_stale_ssm_kernels()
         _ensure_int8_gemm()
+        _ensure_triton_helper()
 
     # 8. Unsloth dependencies
     if not _skip_step(REQ_ROOT / "studio.txt", "Unsloth Studio deps", no_deps = False):
@@ -12793,14 +12919,22 @@ def install_python_stack() -> int:
     # timeout read installed metadata rather than guess.
     _codec_torch_ver = None
     _codec_hosted = None
+    _codec_blocker = None
     if not NO_TORCH and (not PLATFORM_LACKS_TORCHCODEC_WHEEL or _wheelhouse_hosts("torchcodec")):
-        _codec_torch_ver = _probe_installed_torch_version() or _installed_distribution_version(
-            "torch"
-        )
+        _codec_blocker = _torchcodec_blocker()
+        if not _codec_blocker:
+            _codec_torch_ver = _probe_installed_torch_version() or _installed_distribution_version(
+                "torch"
+            )
     if not NO_TORCH and PLATFORM_LACKS_TORCHCODEC_WHEEL:
         _codec_hosted = _wheelhouse_torchcodec_version(_codec_torch_ver)
     if NO_TORCH:
         _progress("torchcodec (skipped, no torch)")
+    elif _codec_blocker:
+        _progress(f"torchcodec (skipped, {_codec_blocker})")
+        # After a torch upgrade a stale copy would warn at every `import unsloth`.
+        if _installed_distribution_version("torchcodec") and _uninstall_distribution("torchcodec"):
+            _note("removed torchcodec, which cannot load here -- soundfile and PyAV decode audio")
     elif _codec_hosted:
         # The wheelhouse stands in for the missing wheel: --no-deps, pinned inside the torch window.
         _progress("torchcodec")

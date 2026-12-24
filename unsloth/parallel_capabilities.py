@@ -150,7 +150,7 @@ def _cp_router_aux_formed(q) -> bool:
     )
 
 
-FSDP2_MUONS = ("muon", "unslothmuon", "muon_8bit", "unslothmuon_8bit")
+OWN_MUONS = ("muon", "unslothmuon", "muon_8bit", "unslothmuon_8bit")
 
 
 RULES = (
@@ -316,38 +316,38 @@ RULES = (
     ),
     Rule(
         "fsdp2 / tp x optimizer",
-        "Muon under native FSDP2 or tensor parallel",
+        "another library's Muon under native FSDP2 or tensor parallel",
         lambda q: "muon" in q.optim
         and q.optim != "torch.optim.muon"
-        and (q.tp > 1 or (q.fsdp2 and q.optim not in FSDP2_MUONS)),
+        and (q.tp > 1 or q.fsdp2)
+        and q.optim not in OWN_MUONS,
         "Muon orthogonalizes each weight matrix, and every rank holds only a shard of it, so a Muon that "
-        "reads the local tensors would orthogonalize the shards. Unsloth's Muon gathers FSDP2 rows "
-        "to an owner rank for both momentum formats, but does not gather tensor parallel shards",
-        "torch.optim.Muon (it steps DTensor shards as whole matrices), optim = 'muon' under FSDP2, "
+        "reads the local tensors would orthogonalize the shards. Unsloth's Muon gathers each matrix on one rank",
+        "optim = 'muon' or 'muon_8bit', torch.optim.Muon (it steps DTensor shards as whole matrices), "
         "adamw_torch / adamw_8bit, or DDP (dp without fsdp) for another Muon",
     ),
     Rule(
         "fsdp2 / tp x optimizer",
-        "Adafactor under native FSDP2 or tensor parallel",
-        lambda q: (q.fsdp2 or q.tp > 1) and "adafactor" in q.optim,
+        "torch.optim.Adafactor under native FSDP2 or tensor parallel",
+        lambda q: q.optim == "torch.optim.adafactor" and (q.fsdp2 or q.tp > 1),
         "Adafactor factors each weight's second moment into whole-row and whole-column means, and "
-        "every rank holds only a shard of the weight: transformers' and torch's Adafactor both fail "
-        "at the first step on DTensor shards",
-        "adamw_torch / adamw_torch_fused / adamw_8bit, or DDP (dp without fsdp or tp) for Adafactor",
+        "every rank holds only a shard of the weight: torch's fails at the first step on DTensor shards",
+        "optim = 'adafactor' (transformers' Adafactor, whose sums Unsloth adds up over the ranks), or DDP",
     ),
     Rule(
         "ep x optimizer",
-        "Muon or Adafactor under expert parallel with trainable experts",
+        "another library's Muon or torch.optim.Adafactor under expert parallel with trainable experts",
         lambda q: q.ep > 1
         and q.ep_stacks
         and (q.expert_lora or q.mode == "full")
-        and ("muon" in q.optim or "adafactor" in q.optim),
+        and (
+            ("muon" in q.optim and q.optim not in OWN_MUONS) or q.optim == "torch.optim.adafactor"
+        ),
         "expert parallel leaves each rank only its experts' slice of every expert LoRA factor (and expert stack), "
         "as plain local tensors. Muon orthogonalizes and Adafactor factors and normalizes each parameter as a "
-        "whole, so on the slice they compute another update than one process does (a CPU gloo ep 2 gpt_oss "
-        "expert LoRA step at lr 1e-2 moved expert weights up to 4e-3 away from one process, AdamW 1e-6)",
-        "adamw_torch / adamw_torch_fused / adamw_8bit / adamw_4bit_unsloth under ep, LoRA without the routed "
-        "experts, or DDP (dp without ep) for Muon / Adafactor",
+        "whole, so on the slice they compute another update than one process does",
+        "optim = 'muon' / 'muon_8bit' / 'adafactor' (Unsloth's Muon and transformers' Adafactor read the whole "
+        "weight over the ranks), AdamW, or DDP (dp without ep)",
     ),
     Rule(
         "fsdp2 x memory",
@@ -2423,12 +2423,17 @@ def _optimizer_name(args, optimizer = None):
         if torch_muon is not None and (inner is torch_muon or isinstance(inner, torch_muon)):
             # DTensor math: its Newton-Schulz matmuls run on the whole matrix, so shards step exactly.
             return "torch.optim.muon"
+        torch_adafactor = getattr(sys.modules.get("torch.optim"), "Adafactor", None)
+        if torch_adafactor is not None and (
+            inner is torch_adafactor or isinstance(inner, torch_adafactor)
+        ):
+            return "torch.optim.adafactor"
         if isinstance(inner, type):
             return inner.__name__.lower()
         name = type(inner).__name__.lower()
         if getattr(inner, "_unsloth_muon_sr", False) and name == "unslothmuon":
             return "unslothmuon_8bit" if inner.__dict__.get("momentum_8bit", False) else name
-        if "muon" in name and name in FSDP2_MUONS:
+        if "muon" in name and name in OWN_MUONS:
             # Another library's class named like Unsloth's Muon: keep it apart.
             return f"{type(inner).__module__}.{name}".lower()
         return name

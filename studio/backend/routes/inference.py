@@ -175,6 +175,7 @@ from core.inference.orchestrator import (
     MINIMAX_MUSIC_MAX_FRAMES,
     MOSS_TTS_MAX_FRAMES,
     _summed_tool_loop_stats,
+    fits_prompts,
     routed_slot,
 )
 from core.inference.inference_gate import gated_async_client, holds_inference
@@ -4307,6 +4308,7 @@ from core.inference.passthrough_healing import (
 from core.inference.engine_specs import is_managed_engine
 from core.inference.providers import (
     CLAUDE_AGENT_OFF,
+    is_deepseek_api,
     provider_heals_text_tool_calls,
     HOSTED_TOOL_NAMES,
     answers_decisions_only,
@@ -4314,6 +4316,7 @@ from core.inference.providers import (
     get_base_url,
     get_provider_info,
     hosted_only_tools,
+    is_server_builtin_call,
     LOCAL_STANDINS_FOR_HOSTED_TOOLS,
     provider_hosted_tools,
     provider_model_runs_local_tools,
@@ -4349,6 +4352,7 @@ from core.inference.studio_tool_loop import (
     _delta_text,
     stream_with_studio_tools,
 )
+from core.inference.tool_time_zone import set_requested_zone
 from core.inference.chat_templates import resolve_effective_chat_template_override
 from routes.provider_credentials import provider_config_guard, resolve_provider_api_key_or_400
 from storage import providers_db
@@ -6531,6 +6535,11 @@ _TOOL_MEMORY_TIP = (
     "answer directly with no memory call."
 )
 _TOOL_WEB_COMPACT_TIP = "When using web_search, do not repeat the same search query."
+# Some models say that they cannot open pages, or search for an address they were given.
+_TOOL_ADDRESS_TIP = (
+    "You can open web pages and PDFs: when the user gives an address, read it with web_search and "
+    "its url before you answer."
+)
 # Only with Search images on; small models call the tool before knowing their list, so answer first.
 _TOOL_IMAGES_TIP = (
     "When your answer names specific things worth seeing (breeds, products, places, "
@@ -6748,6 +6757,11 @@ def _build_tool_action_nudge(
     skill_sections: Optional[list[str]] = None,
 ) -> str:
     """full_access_only omits general guidance, keeping environment, skills and memory rules."""
+    from core.inference.brief_tools import in_few_words
+
+    # The short descriptions already say when to call each tool, and the window has no room for both.
+    brief = in_few_words(tools)
+    full_access_only = full_access_only or brief
     tool_names = {
         (tool.get("function") or {}).get("name")
         for tool in tools
@@ -6765,9 +6779,9 @@ def _build_tool_action_nudge(
     has_artifact = "render_html" in tool_names
     has_research = "deep_research" in tool_names
     has_skills = bool({"read_skill", "create_skill"} & tool_names)
-    memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names else ""
+    memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names and not brief else ""
     ask_tip = _TOOL_ASK_USER_TIP if "ask_user" in tool_names else ""
-    if memory_tip and any(
+    if "update_memory" in tool_names and any(
         "lookup" in (tool["function"].get("parameters") or {}).get("properties", {})
         for tool in tools
         if isinstance(tool, dict) and (tool.get("function") or {}).get("name") == "update_memory"
@@ -6778,7 +6792,7 @@ def _build_tool_action_nudge(
         )
     model_size_b = _extract_model_size_b(model_name)
     # Small models get the shorter web tip and the smaller skill catalog.
-    compact = model_size_b is not None and model_size_b < 9
+    compact = brief or (model_size_b is not None and model_size_b < 9)
     from core.inference.tools import mcp_server_notes
 
     app_notes = mcp_server_notes(tools, compact = compact)
@@ -6794,6 +6808,9 @@ def _build_tool_action_nudge(
     folder_tip = _project_folder_tip(tool_names) if user_folder else ""
     if full_access_only:
         tips = [memory_tip]
+        # No short description says when to look for pictures.
+        if brief and has_images:
+            tips.append(_TOOL_IMAGES_TIP)
         if full_access and has_code:
             tips.append(_full_access_tip(code_tools))
         if folder_tip:
@@ -6801,6 +6818,8 @@ def _build_tool_action_nudge(
         if has_skills:
             tips.append(skill_tip)
         tips.append(app_notes)
+        if brief and has_web:
+            tips.append(_TOOL_ADDRESS_TIP)
         return " ".join(tip for tip in tips if tip)
     if not (has_web or has_code or has_artifact):
         tips = [memory_tip]
@@ -6835,6 +6854,8 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(memory_tip)
     if app_notes:
         tool_tip_parts.append(app_notes)
+    if has_web:
+        tool_tip_parts.append(_TOOL_ADDRESS_TIP)
     # the date rides on the system prompt instead, so a tool-less chat is not left date-blind.
     return _TOOL_BASE_NUDGE + " " + " ".join(tool_tip_parts)
 
@@ -7210,6 +7231,7 @@ async def _select_request_tools(
     engine = None,
     encoder: "Optional[str | Callable[[], str]]" = None,
     recall_only: bool = False,
+    window: Optional[int] = None,
 ) -> list[dict]:
     """Empty result skips the loop, so a model-emitted built-in call cannot ride an empty allow-list."""
     from core.inference.tools import (
@@ -7397,6 +7419,11 @@ async def _select_request_tools(
     delegated = _delegated_tool_names.get()
     if delegated is not None:
         tools = [tool for tool in tools if tool["function"]["name"] in delegated]
+    if window is None and engine is not None:
+        window = _monitor_context_length()
+    if window:
+        from core.inference.brief_tools import fit_tool_descriptions
+        tools = fit_tool_descriptions(tools, window)
     return tools
 
 
@@ -11167,9 +11194,10 @@ def _target_accepts_video_input(load_path: str) -> bool:
     if not _mlx_vlm_decodes_video():
         return False
     try:
-        config = json.loads(
-            (Path(load_path).expanduser() / "config.json").read_text(encoding = "utf-8")
-        )
+        from utils.checkpoint_config import read_checkpoint_config
+        config = read_checkpoint_config(Path(load_path).expanduser())
+        if config is None:
+            return True
     except Exception as exc:
         logger.debug("auto-switch: video probe failed for %s: %s", load_path, exc)
         return True
@@ -11239,16 +11267,10 @@ _NATIVE_CONTEXT_FIELDS = (
 
 
 def _local_config_context_length(load_path: str) -> Optional[int]:
-    import json
+    from utils.checkpoint_config import read_checkpoint_config
 
-    config_path = Path(os.path.expanduser(load_path))
-    if config_path.is_dir():
-        config_path = config_path / "config.json"
-    if not config_path.is_file():
-        return None
-    with open(config_path, encoding = "utf-8") as f:
-        config = json.load(f)
-    if not isinstance(config, dict):
+    config = read_checkpoint_config(os.path.expanduser(load_path))
+    if config is None:
         return None
     for candidate in (*(config.get(name) for name in _NATIVE_CONTEXT_SUBCONFIGS), config):
         if not isinstance(candidate, dict):
@@ -11581,22 +11603,15 @@ def _validate_image_base64(encoded: str) -> None:
 
 
 def _local_target_may_take_several_images(load_path: Optional[str]) -> bool:
-    import json
-
+    from utils.checkpoint_config import read_checkpoint_config
     from utils.hardware import DeviceType, get_device
     try:
         if get_device() != DeviceType.MLX:
             return False
         from mlx_vlm.prompt_utils import SINGLE_IMAGE_ONLY_MODELS
 
-        config_path = Path(os.path.expanduser(load_path or ""))
-        if config_path.is_dir():
-            config_path = config_path / "config.json"
-        if not config_path.is_file():
-            return False
-        with open(config_path, encoding = "utf-8") as f:
-            config = json.load(f)
-        model_type = config.get("model_type") if isinstance(config, dict) else None
+        config = read_checkpoint_config(os.path.expanduser(load_path or "")) or {}
+        model_type = config.get("model_type")
         return bool(model_type) and model_type not in SINGLE_IMAGE_ONLY_MODELS
     except BaseException:
         return False
@@ -18900,6 +18915,8 @@ def _the_revision_that_loads(snapshots: list, repo_id: str) -> list:
 
 
 def _local_mlx_model_dir(config: ModelConfig) -> Optional[str]:
+    from utils.checkpoint_config import has_checkpoint_config, read_checkpoint_config
+
     def _complete(directory: Path, shards) -> bool:
         named = [
             (Path(shard).parent, match)
@@ -18936,18 +18953,16 @@ def _local_mlx_model_dir(config: ModelConfig) -> Optional[str]:
 
     def _usable(path) -> bool:
         directory = Path(path)
-        if not directory.is_dir() or not (directory / "config.json").is_file():
+        if not directory.is_dir() or not has_checkpoint_config(directory):
             return False
         from core.inference.mlx_memory import mlx_shard_files
 
         try:
-            snapshot = json.loads((directory / "config.json").read_text(encoding = "utf-8"))
+            snapshot = read_checkpoint_config(directory)
         except Exception:
             snapshot = None
         try:
-            shards = mlx_shard_files(
-                str(directory), snapshot if isinstance(snapshot, dict) else None
-            )
+            shards = mlx_shard_files(str(directory), snapshot)
         except Exception:
             return False
         if not shards:
@@ -30274,6 +30289,9 @@ def _prepare_runtime_fallback_checkpoint(
     from core.inference import stt_ggml_sidecar, stt_sidecar
 
     if stt_ggml_sidecar.runtime_inference_failure() is None:
+        if account_access.account_scope() is None:
+            from utils.whisper_cpp_update import heal_missing_install
+            heal_missing_install(model or stt_ggml_sidecar.DEFAULT_GGML_STT_MODEL)
         return
     if stt_sidecar.is_model_downloaded(model):
         return
@@ -33523,36 +33541,11 @@ def _build_external_messages(
             _native_gemini = speaks_native_gemini(base_url)
         except Exception:
             _native_gemini = False
-    emit_extra_content = _native_gemini or provider_type == "openai_codex"
-    emit_message_extra_content = emit_extra_content or (
-        provider_type == "custom" and api_type == "responses"
+    emit_message_extra_content = (
+        _native_gemini
+        or provider_type == "openai_codex"
+        or (provider_type == "custom" and api_type == "responses")
     )
-
-    _SERVER_BUILTIN_TOOL_NAMES = frozenset(
-        {"web_search", "web_fetch", "code_execution", "image_generation"}
-    )
-
-    def _is_marked_server_builtin_tool_call(tc: Any) -> bool:
-        """True for synthetic provider cards marked by args._server_tool or a Gemini native_part payload."""
-        if not isinstance(tc, dict):
-            return False
-        fn = tc.get("function")
-        if not isinstance(fn, dict):
-            return False
-        name = (fn.get("name") or "").lower()
-        if name not in _SERVER_BUILTIN_TOOL_NAMES:
-            return False
-        raw_args = fn.get("arguments") or ""
-        try:
-            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-        except Exception:
-            return False
-        if not isinstance(args, dict):
-            return False
-        if args.get("_server_tool") is True:
-            return True
-        google = args.get("google")
-        return isinstance(google, dict) and isinstance(google.get("native_part"), dict)
 
     # Drop matching role=tool follow-ups too; orphan tool_call_ids are rejected upstream.
     dropped_server_builtin_tool_call_ids: set[str] = set()
@@ -33564,12 +33557,12 @@ def _build_external_messages(
             return None
         if not isinstance(tool_calls, list):
             return tool_calls
-        if emit_extra_content:
+        if _native_gemini:
             return tool_calls
         cleaned: list = []
         for _tc in tool_calls:
-            if _is_marked_server_builtin_tool_call(_tc):
-                _tc_id = _tc.get("id") if isinstance(_tc, dict) else None
+            if is_server_builtin_call(_tc):
+                _tc_id = _tc.get("id")
                 if isinstance(_tc_id, str) and _tc_id:
                     dropped_server_builtin_tool_call_ids.add(_tc_id)
                 continue
@@ -33609,7 +33602,7 @@ def _build_external_messages(
         or _is_kimi_k3(provider_type, model)
         # Thinking mode with tools answers 400 without it, and ignores it elsewhere
         # (api-docs.deepseek.com/guides/thinking_mode).
-        or provider_type == "deepseek"
+        or is_deepseek_api(provider_type, base_url)
         # Tool turns need the thinking back (platform.minimax.io/docs/api-reference/text-openai-api).
         or provider_type == "minimax"
     )
@@ -34533,6 +34526,7 @@ def _fit_external_context(
             context_length = context_length,
             max_tokens = max_tokens,
             count_tokens = _count,
+            thread_id = thread_id,
             keeps_boundary = _keeps_compaction_boundary(thread_id),
             recall_offered = recall_offered,
             reserve_tokens = _conversation_recall_reserve(thread_id),
@@ -38715,6 +38709,7 @@ async def produce_openai_chat_completions(
     ):
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
     await _set_project_skill_scope(payload)
+    set_requested_zone(request)
     request_image_model.set(payload.image_generator)
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
@@ -40753,6 +40748,7 @@ async def produce_openai_chat_completions(
                             continue
 
                         if event["type"] == "status":
+                            text_break.status(event["text"])
                             # Empty status marks an iteration boundary; reset the cumulative cursor.
                             if not event["text"]:
                                 for chunk in _release_held_mention() + _flush_reasoning_extractor():
@@ -42205,10 +42201,9 @@ async def produce_openai_chat_completions(
 
     # Classify capability flags from the loaded template.
     _sf_model_info = backend.models.get(backend.active_model_name, {})
-    _sf_fit_overflow = (
-        _rolling_context_policy(payload)
-        if _sf_model_info.get("is_mlx") or is_managed_engine(_sf_model_info.get("engine"))
-        else None
+    _sf_fit_overflow = _rolling_context_policy(payload) if fits_prompts(_sf_model_info) else None
+    _sf_loop_overflow = (
+        _rolling_context_policy(payload) if fits_prompts(_sf_model_info, tool_loop = True) else None
     )
     if is_managed_engine(_sf_model_info.get("engine")):
         if _managed_engine_unsupported_controls(payload, _sf_model_info):
@@ -42530,7 +42525,7 @@ async def produce_openai_chat_completions(
             tools_on = _sf_tools_on,
             mcp_allowed = _sf_mcp_allowed,
             supports_vision = bool(_sf_model_info.get("is_vision")),
-            checkpoint_fitted = _sf_fit_overflow is not None,
+            checkpoint_fitted = _sf_loop_overflow is not None,
             ui_events = _ui_events,
             engine = backend,
             encoder = functools.partial(
@@ -42604,7 +42599,7 @@ async def produce_openai_chat_completions(
         _sf_nudge = _apply_compaction_nudge(
             _sf_nudge,
             _sf_tools_to_use,
-            checkpoint_fitted = _sf_fit_overflow is not None,
+            checkpoint_fitted = _sf_loop_overflow is not None,
             payload = payload,
         )
 
@@ -42755,7 +42750,7 @@ async def produce_openai_chat_completions(
                 use_adapter = payload.use_adapter,
                 stats_holder = _sf_stats_holder,
                 reasoning_prefilled = _sf_reasoning_prefilled,
-                context_overflow = _sf_fit_overflow,
+                context_overflow = _sf_loop_overflow,
                 context_policy = _request_context_policy(payload),
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
                 compaction_percent = _request_compaction_percent(payload),
@@ -42897,6 +42892,7 @@ async def produce_openai_chat_completions(
                         continue
 
                     if event["type"] == "status":
+                        text_break.status(event["text"])
                         if not event["text"]:
                             # Iteration boundary: flush reasoning, then a fresh prefilled extractor for the next turn.
                             for _c in _sf_release_held_mention() + _sf_flush_reasoning():
@@ -50773,6 +50769,21 @@ def _anthropic_client_tools_for_turn(openai_client_tools, openai_tool_choice, op
     return openai_client_tools
 
 
+def _allow_anthropic_web_search(
+    payload, requested_studio_tools: set[str], has_client_tool: bool
+) -> None:
+    from state.tool_policy import allow_web_search_for_request
+    if (
+        requested_studio_tools == {"web_search"}
+        and not has_client_tool
+        and payload.enable_tools is None
+        and payload.enabled_tools is None
+        # The tool loop would search the documents it names.
+        and not getattr(payload, "rag_scope", None)
+    ):
+        allow_web_search_for_request()
+
+
 def _anthropic_requested_studio_tools(tools: Optional[list]) -> set[str]:
     requested: set[str] = set()
     for tool in tools or []:
@@ -52014,6 +52025,7 @@ def _count_chat_context_tokens(
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
                 **recap,
+                thread_id = thread_id,
                 reserve_tokens = _conversation_recall_reserve(thread_id),
                 can_reset = can_reset,
                 keeps_boundary = True,
@@ -52023,7 +52035,7 @@ def _count_chat_context_tokens(
                 ),
                 retain_tool_receipts = bool(tools),
                 replay_only = True,
-                **_compaction_fit_kwargs(policy, ratio),
+                **_compaction_fit_kwargs(policy, ratio, _request_compaction_percent(payload)),
             )
             if truncation is not None and not payload.breakdown:
                 return int(truncation["prompt_tokens_after"]), None, None
@@ -53113,6 +53125,7 @@ async def anthropic_count_tokens(
         or anthropic_schema_client_tool_kind(t) is not None
         for t in payload.tools or []
     )
+    _allow_anthropic_web_search(payload, _count_studio_tools, _count_has_client_tool)
     _count_openai_tool_choice = anthropic_tool_choice_to_openai(payload.tool_choice) or "auto"
     _count_schema_disables_server_tools = (
         _count_openai_tool_choice == "none" and _count_response_format is not None
@@ -53830,6 +53843,7 @@ async def anthropic_messages(
     _mark_claude_code_thinking(payload, request)
     _admit_tool_access(payload)
     await _set_project_skill_scope(payload)
+    set_requested_zone(request)
     await asyncio.to_thread(warm_anthropic_pdf_documents, payload.messages)
     connection = await _request_connection(payload.model)
     if connection is not None:
@@ -53911,6 +53925,7 @@ async def anthropic_messages(
         )
     from state.tool_policy import get_tool_policy, tools_off_message
 
+    _allow_anthropic_web_search(payload, requested_studio_tools, _has_client_tool)
     # A plain reply would pose as the tool output.
     if (
         requested_studio_tools
@@ -56448,11 +56463,6 @@ def _sanitize_anthropic_openai_messages(messages: list[dict], backend) -> list[d
     return _coalesce_consecutive_user_turns(messages)
 
 
-_LOCAL_SERVER_BUILTIN_TOOL_NAMES = frozenset(
-    {"web_search", "web_fetch", "code_execution", "image_generation"}
-)
-
-
 def _merge_stranded_local_assistant_turns(messages: list[tuple[dict, bool]]) -> list[dict]:
     """Carries a fragment stranded by removed provider tool rounds into the next assistant turn."""
     out: list[dict] = []
@@ -56520,32 +56530,11 @@ def _strip_provider_synthetic_tool_history(messages: list[dict]) -> list[dict]:
             if not isinstance(tc, dict):
                 cleaned.append(tc)
                 continue
-            fn = tc.get("function")
-            name = ""
-            if isinstance(fn, dict):
-                name = (fn.get("name") or "").lower()
-            if name in _LOCAL_SERVER_BUILTIN_TOOL_NAMES:
-                raw_args = fn.get("arguments") if isinstance(fn, dict) else None
-                args_obj: Any = None
-                if isinstance(raw_args, str):
-                    try:
-                        args_obj = json.loads(raw_args) if raw_args else None
-                    except Exception:
-                        args_obj = None
-                elif isinstance(raw_args, dict):
-                    args_obj = raw_args
-                is_synthetic = False
-                if isinstance(args_obj, dict):
-                    if args_obj.get("_server_tool") is True:
-                        is_synthetic = True
-                    google = args_obj.get("google")
-                    if isinstance(google, dict) and isinstance(google.get("native_part"), dict):
-                        is_synthetic = True
-                if is_synthetic:
-                    tc_id = tc.get("id")
-                    if isinstance(tc_id, str) and tc_id:
-                        dropped_ids.add(tc_id)
-                    continue
+            if is_server_builtin_call(tc):
+                tc_id = tc.get("id")
+                if isinstance(tc_id, str) and tc_id:
+                    dropped_ids.add(tc_id)
+                continue
             # Strip Gemini-only `extra_content` from user tool_calls too; llama-server may pass it to the model.
             if "extra_content" in tc:
                 tc = {k: v for k, v in tc.items() if k != "extra_content"}
@@ -60199,11 +60188,17 @@ async def generate_diffusion_image(
 async def _generate_direct_image(request: DiffusionGenerateRequest, http_request: Request):
     if request.provider_id:
         return await _external_image_generation(request, http_request)
+    headers = http_request.headers if http_request is not None else {}
+    more = headers.get("x-unsloth-more-runs") == "1"
+    sequence = (current_account_id(), headers.get("x-unsloth-run-sequence") or "")
+    await _take_image_turn(sequence)
     # A run admitted mid-switch renders the old model with the new pick's settings, or is cancelled by the swap.
     # A load that already published its pipeline only finishes its tail (encoder pins): wait that out instead.
     if await asyncio.to_thread(_image_load_in_flight):
         stops_before = _direct_stops
         waited = await _wait_image_load_tail(lambda: _direct_stops != stops_before)
+        if not waited:
+            _direct_sequences.pop(sequence, None)
         if waited is None:
             # Stop while waiting: this run never reached the engine, so cancel_generate could not end it.
             from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
@@ -60214,12 +60209,11 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
                 detail = IMAGE_LOAD_IN_FLIGHT_MSG,
                 headers = problem_headers("loading", kind = "image"),
             )
-    global _direct_image_runs, _direct_image_last_end
+    global _direct_image_runs, _direct_image_last_end, _direct_image_last_account
     _direct_image_runs += 1
+    if _image_queue is not None:
+        _image_queue.direct_started(sequence[0])
     _note_image_account()
-    headers = http_request.headers if http_request is not None else {}
-    more = headers.get("x-unsloth-more-runs") == "1"
-    sequence = (current_account_id(), headers.get("x-unsloth-run-sequence") or "")
     # This run is the continuation its sequence was holding the queue for.
     _direct_sequences.pop(sequence, None)
     stops = _direct_stops
@@ -60234,12 +60228,42 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
     finally:
         _direct_image_runs -= 1
         _direct_image_last_end = time.monotonic()
+        _direct_image_last_account = sequence[0]
         # A stopped or failed run ends the sequence, and so does a page that left: no more runs follow.
         if more and finished and stops == _direct_stops and sequence not in _ended_sequences:
             _direct_sequences[sequence] = _direct_image_last_end + _DIRECT_SEQUENCE_HOLD_S
 
 
-# Running grids by account: a Stop between cells or before a queued cell finds no denoise to land on.
+async def _take_image_turn(sequence: tuple[Any, str]) -> None:
+    """Direct runs wait behind another account's due queued job, so one account's many runs never hold the others back."""
+    queue = _image_queue
+    if queue is None:
+        return
+    account = sequence[0]
+    if queue.direct_must_wait(account):
+        from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+        from core.inference.generation_ticket import GenerationTicket
+
+        ticket = GenerationTicket()
+        stop = (account, ticket)
+        _xy_grid_stops.append(stop)
+        try:
+            # Also while its job renders: beside another account's render this run's prompt would not be enhanced.
+            while queue.direct_must_wait(account):
+                _direct_sequences[sequence] = time.monotonic() + _DIRECT_SEQUENCE_HOLD_S
+                await asyncio.sleep(0.25)
+                if ticket.cancelled():
+                    raise HTTPException(status_code = 409, detail = DIFFUSION_CANCELLED_MSG)
+        except BaseException:
+            _direct_sequences.pop(sequence, None)
+            raise
+        finally:
+            _xy_grid_stops.remove(stop)
+    # No queued job starts between here and the run being counted, which takes the turn.
+    _direct_sequences[sequence] = time.monotonic() + _DIRECT_SEQUENCE_HOLD_S
+
+
+# Stop tickets by account, for grids (a Stop between cells finds no denoise to land on) and for runs in _take_image_turn.
 _xy_grid_stops: list[tuple[Optional[str], Any]] = []
 
 
@@ -62146,6 +62170,7 @@ async def cancel_diffusion_generation(
 # Direct /images/generate runs in flight: the queue waits them out, so a job queued behind one starts after it.
 _direct_image_runs = 0
 _direct_image_last_end = 0.0
+_direct_image_last_account: Any = None
 # The page sends a multi-run Generate one request at a time: a queued job must not slip into the gap between two.
 # A request marked X-Unsloth-More-Runs holds the queue until the next run of its X-Unsloth-Run-Sequence arrives (or
 # Stop, or the page leaves, or the hold lapses); holds are per account and sequence, so another client's run never
@@ -62187,12 +62212,16 @@ def _engine_rendering() -> bool:
         return False
 
 
+def _direct_goes_first(account: Any) -> bool:
+    return _image_queue is None or _image_queue.direct_goes_first(account)
+
+
 def _sequence_held() -> bool:
     now = time.monotonic()
     for sequence, until in list(_direct_sequences.items()):
         if until <= now:
             _direct_sequences.pop(sequence, None)
-    return bool(_direct_sequences)
+    return any(_direct_goes_first(sequence[0]) for sequence in _direct_sequences)
 
 
 async def _wait_for_direct_image_runs() -> bool:
@@ -62201,7 +62230,10 @@ async def _wait_for_direct_image_runs() -> bool:
     while (
         _direct_image_runs > 0
         or _diffusion_persist_active > 0
-        or time.monotonic() - _direct_image_last_end < _DIRECT_RUN_SETTLE_S
+        or (
+            time.monotonic() - _direct_image_last_end < _DIRECT_RUN_SETTLE_S
+            and _direct_goes_first(_direct_image_last_account)
+        )
         or _sequence_held()
         or _engine_rendering()
     ):
@@ -62361,12 +62393,18 @@ def _get_image_queue():
     return _image_queue
 
 
-def _image_queue_job(queue, job) -> ImageQueueJob:
+def _image_queue_job(
+    queue,
+    job,
+    line = None,
+) -> ImageQueueJob:
     request = job.request
+    line = queue.waiting() if line is None else line
     return ImageQueueJob(
         id = job.id,
         status = job.status,
         position = queue.position(job),
+        place = line.index(job) if job in line else None,
         prompt = request.prompt,
         width = request.width,
         height = request.height,
@@ -62393,7 +62431,8 @@ def _image_queue_response(queue) -> ImageQueueResponse:
         + [job for job in jobs if job.status == QUEUED]
         + [job for job in reversed(jobs) if job.status in FINISHED]
     )
-    return ImageQueueResponse(jobs = [_image_queue_job(queue, job) for job in ordered])
+    line = queue.waiting()
+    return ImageQueueResponse(jobs = [_image_queue_job(queue, job, line) for job in ordered])
 
 
 def _queued_job_or_404(queue, job_id: str):
@@ -62421,9 +62460,8 @@ async def enqueue_diffusion_image(
     request: DiffusionGenerateRequest, current_subject: str = Depends(get_current_subject)
 ):
     """Add a generate request to the queue. Jobs run in queue order, one at a time (two at once where the model gives
-    each of two cards a whole picture), through the same path as POST /images/generate, and their images land in the
-    gallery. A job runs only on the model loaded when it was queued: nothing loaded is a 409 here, and a model swapped
-    in meanwhile fails the job instead of reloading."""
+    each of two cards a whole picture); accounts take turns. A job runs only on the model loaded when it was
+    queued: nothing loaded is a 409 here, and a model swapped in meanwhile fails the job instead of reloading."""
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_families import DIFFUSION_NOT_LOADED_MSG
     from core.inference.image_queue import QueueFull

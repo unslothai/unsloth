@@ -6,6 +6,7 @@ from __future__ import annotations
 import types
 
 from hub.utils.snapshot_filters import (
+    mlx_load_siblings,
     resolve_snapshot_ignore_patterns_for_files,
     snapshot_download_siblings,
     snapshot_download_size,
@@ -220,3 +221,20 @@ def test_a_non_ascii_shard_number_does_not_open_the_gate():
     }
     assert _kept(arabic_indic) == set(arabic_indic)
     assert "pytorch_model*.bin" not in resolve_snapshot_ignore_patterns_for_files(arabic_indic)
+
+
+def test_consolidated_shards_are_read_only_when_they_are_the_whole_release():
+    shards = {f"consolidated-0000{i}-of-00002.safetensors": 350 for i in (1, 2)}
+    index = "consolidated.safetensors.index.json"
+    release = {"params.json": 1, "tekken.json": 5, index: 2, **shards}
+    assert snapshot_download_size(_siblings(release)) == 708
+    for extra, read in (
+        ({}, set(shards)),
+        ({"draft/model.safetensors": 50}, set(shards)),
+        ({"config.json": 1}, set()),
+        ({"model.safetensors": 700}, set()),
+    ):
+        plan = {s.rfilename for s in mlx_load_siblings(_siblings({**release, **extra}))}
+        assert plan & set(shards) == read
+    both = {**release, "config.json": 1, "model.safetensors": 700}
+    assert "model.safetensors" in _kept(both) and not _kept(both) & set(shards)
