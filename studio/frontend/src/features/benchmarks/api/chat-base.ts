@@ -13,7 +13,7 @@ import {
 } from "@/features/chat";
 import { consumeNativePathToken } from "@/features/native-intents";
 import { useShallow } from "zustand/react/shallow";
-import { type BaseSetting, fmtTokens, userExtraArgs } from "../lib/bench-math";
+import { type BaseSetting, fmtTokens } from "../lib/bench-math";
 
 type LoadModelRequest = Parameters<typeof loadModel>[0];
 type ChatState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -133,7 +133,7 @@ export function chatSettings(s: ChatState): BaseSetting[] {
       value: s.cacheRam === null ? "auto" : `${s.cacheRam} MiB`,
     },
   );
-  const extra = userExtraArgs(s.loadedLlamaExtraArgs);
+  const extra = s.loadedLlamaExtraArgs ?? [];
   rows.push({
     field: "llama_extra_args",
     label: "Extra llama-server args",
@@ -261,7 +261,7 @@ export function chatBaseLoad(
     n_parallel: s.nParallel,
     reasoning_budget: s.reasoningBudget,
     reasoning_budget_message: s.reasoningBudgetMessage,
-    llama_extra_args: userExtraArgs(s.loadedLlamaExtraArgs),
+    llama_extra_args: s.loadedLlamaExtraArgs ?? [],
     tensor_parallel: s.tensorParallel,
     disable_vision: s.disableVision,
     gpu_memory_mode: s.gpuMemoryMode,

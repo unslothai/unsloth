@@ -28,7 +28,6 @@ import {
   osShort,
   toMarkdown,
   tuneVerdict,
-  userExtraArgs,
   variantLoad,
 } from "../src/features/benchmarks/lib/bench-math.ts";
 
@@ -159,8 +158,10 @@ test("context steps stop at the model's window and keep at most five rows", () =
 });
 
 test("each variant sends its extra args explicitly, so ngram tuning never leaks into the next row", () => {
-  const base: LoadPayload = { model_path: "unsloth/m", llama_extra_args: userExtraArgs(["--threads", "8", ...ngramArgs({ match: 12, min: 8 })]) };
-  assert.deepEqual(base.llama_extra_args, ["--threads", "8"]);
+  const base: LoadPayload = { model_path: "unsloth/m", llama_extra_args: ["--threads", "8", ...ngramArgs({ match: 12, min: 8 })] };
+  // A row that sweeps something else keeps the tuning chat runs with.
+  const kv = variantLoad(base, { label: "KV", load: { cache_type_kv: "q8_0" } });
+  assert.deepEqual(kv.llama_extra_args, base.llama_extra_args);
   const tuned = variantLoad(base, {
     label: "Ngram · match 16, min 8",
     load: { speculative_type: "ngram", llama_extra_args: ngramArgs({ match: 16, min: 8 }) },
