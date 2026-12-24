@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The memory plans build the model on meta. accelerate's init_empty_weights creates each parameter in RAM first, which
-fails for a lookup table larger than the RAM (the n-gram table of Qwen3.8-Flash-Next and Qwen4-35B-A3B): the plan was
-dropped and `offload_layers = "auto"` put every layer on the GPU."""
+"""A lookup table larger than the RAM must not be allocated while a model is built on meta."""
 
 import pytest
 import torch
