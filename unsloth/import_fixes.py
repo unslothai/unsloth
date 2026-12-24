@@ -10826,7 +10826,8 @@ def _smart_app_control_is_on():
 
 
 def _torchcodec_would_only_be_refused():
-    """Smart App Control: each library torchcodec tries shows a Windows notification. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
+    """Smart App Control on and no FFmpeg: torchcodec cannot load, and each library it tries can show the user a
+    Windows notification. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
     if sys.platform != "win32" or "torchcodec" in sys.modules:
         return False
     return _smart_app_control_is_on() and not _ffmpeg_on_loader_path()
