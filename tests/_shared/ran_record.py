@@ -28,6 +28,7 @@ _paths = {}
 _noted = set()
 _busy = False
 _SKIP = (".git/", "unsloth_compiled_cache/__pycache__")
+_TRACER = "InstructionTranslatorBase.__init__"
 
 
 def _who() -> str:
@@ -103,9 +104,15 @@ def _loading() -> str:
 
 def _on_start(code, offset):
     global _import
+    # torch.compile traces an inlined function instead of running it.
+    traced = code.co_qualname == _TRACER and code.co_filename.endswith(
+        "/_dynamo/symbolic_convert.py"
+    )
+    if traced:
+        code = sys._getframe(1).f_locals.get("f_code", code)
     rel = _rel(code.co_filename)
     if rel is None:
-        return M.DISABLE
+        return None if traced else M.DISABLE
     try:
         if _import is not None and "unsloth" not in sys.modules:
             _import_ended()  # it raised, so it never returned
@@ -127,7 +134,7 @@ def _on_start(code, offset):
                 _write(f"F\t{rel}:{name}\t{_loading()}\n")
     except Exception as e:  # noqa: BLE001 - a recorder must not fail a test
         _failed(e)
-    return M.DISABLE
+    return None if traced else M.DISABLE
 
 
 def _on_end(code, *_):

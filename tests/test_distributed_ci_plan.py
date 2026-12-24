@@ -457,6 +457,19 @@ def test_a_new_file_starts_the_tests_that_read_the_whole_tree(repo):
     assert _select(repo, data) == {TWO}
 
 
+def test_a_new_folder_starts_the_tests_that_list_the_one_above(repo):
+    _, data = _record(repo, {TWO: {"lists": ["unsloth"]}, THREE: {"lists": ["unsloth/models"]}})
+    _commit(repo, {"unsloth/fresh/deep/new.py": ""})
+    assert _select(repo, data) == {TWO}
+    _commit(repo, {"unsloth/models/other.py": ""})
+    assert _select(repo, data) == {THREE}
+
+
+def test_a_helper_no_test_names_starts_the_tests_that_loaded_it(repo):
+    path = "tests/_deeper.py"
+    assert _change(repo, "y = 1", "y = 2", path, {TWO: {"modules": [path]}}) == {ONE, TWO}
+
+
 def test_a_test_that_runs_another_program_on_the_checkout_always_runs(repo):
     assert _change(repo, "# a comment", "# b", extra = {TWO: {"programs": ["git"]}}) == {TWO}
 
@@ -707,7 +720,8 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
         "def at_import(): pass\nat_import()\n", encoding = "utf-8"
     )
     (root / "unsloth/m.py").write_text(
-        "".join(f"def {name}(): pass\n" for name in ("one", "two", "three", "four", "five")),
+        "".join(f"def {name}(): pass\n" for name in ("one", "two", "three", "four", "five"))
+        + "def inlined(x): return x + 1\ndef compiled(x): return inlined(x)\n",
         encoding = "utf-8",
     )
     (site / "sitecustomize.py").write_text(
@@ -732,6 +746,11 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
     )
     (root / "tests/test_b.py").write_text(
         "from unsloth import m\ndef test_b():\n    m.one(); open(m.__file__).read()\n    run = __import__('subprocess').run; run(['true']); run(['uname'])\n    run(['cc', '--version']); run(['gcc', '-fsyntax-only', 'unsloth/m.py'])\n",
+        encoding = "utf-8",
+    )
+    (root / "tests/test_d.py").write_text(
+        "import torch\nfrom unsloth import m\n"
+        "def test_d(): torch.compile(m.compiled, backend = 'eager')(torch.ones(1))\n",
         encoding = "utf-8",
     )
     (root / "tests/inner.py").write_text(
@@ -763,7 +782,9 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
         "tests/test_a.py",
         "tests/test_b.py",
         "tests/test_c.py",
+        "tests/test_d.py",
     ]
+    assert files["tests/test_d.py"]["ran"] == ["unsloth/m.py:compiled", "unsloth/m.py:inlined"]
     assert files["tests/test_a.py"]["ran"] == [
         "unsloth/m.py:five",
         "unsloth/m.py:four",

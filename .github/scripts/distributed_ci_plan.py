@@ -503,6 +503,9 @@ class Git:
             self._trees[commit] = {row.split("\t", 1)[1]: row.split()[2] for row in rows if row}
         return self._trees[commit]
 
+    def has(self, commit: str, folder: str) -> bool:
+        return bool(self.run("ls-tree", "-d", commit, folder))
+
     def units(self, blob) -> dict:
         if blob is None:
             return {}
@@ -687,10 +690,16 @@ def select(
             raise Everything(path)
         tests |= record.reads.get(path, set())
         if before is None or after is None:
-            tests |= record.lists.get(os.path.dirname(path) or "./", set())
+            folder = os.path.dirname(path)
+            tests |= record.lists.get(folder or "./", set())
+            while folder and not git.has(base, folder) & git.has(head, folder):
+                folder = os.path.dirname(
+                    folder
+                )  # a new or removed folder is an entry of the one above
+                tests |= record.lists.get(folder or "./", set())
             tests |= record.scanners.get(path.partition("/")[0], set())
         if path.startswith("tests/"):
-            tests |= _loaders(path, record)
+            tests |= _loaders(path, record) | record.modules.get(path, set())
         elif path.startswith("unsloth/") and path.endswith(".py"):
             tests |= record.source.get(f"{path}:*", set())
             old, new = git.units(before), git.units(after)
