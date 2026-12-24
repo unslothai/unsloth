@@ -5,10 +5,10 @@ description: The number inside <SOLUTION> matches the dataset's answer (reasonin
 ---
 type: numeric
 # The first number in the last <SOLUTION>, like the notebooks, so 72 apples or \boxed{72} count.
-# -$72, .5, 3/4 and \frac{3}{4} are one number each.
+# -$72, .5, 3/4, \frac{3}{4} and 3 \times 10^8 are one number each.
 extract:
   regex: >-
-    .*<SOLUTION>(?!.*<SOLUTION>)(?:(?!</SOLUTION>)\D)*?((?:(?<![\w)}])[-−])?(?:[$€£¥₹]\s*)?(?:\\[dt]?frac\s*\{\s*[-+−]?\d+(?:,\d{3})*\s*\}\s*\{\s*[-+−]?\d+(?:,\d{3})*\s*\}|-?\d[\d,]*\s*/\s*[-+−]?\d+(?:,\d{3})*(?![\d.,]*\d|\s*/)|-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?(?<![\w.)])\.\d+))
+    .*<SOLUTION>(?!.*<SOLUTION>)(?:(?!</SOLUTION>)\D)*?((?:(?<![\w)}])[-−])?(?:[$€£¥₹]\s*)?(?:\\[dt]?frac\s*\{\s*[-+−]?\d+(?:,\d{3})*\s*\}\s*\{\s*[-+−]?\d+(?:,\d{3})*\s*\}|-?\d[\d,]*\s*/\s*[-+−]?\d+(?:,\d{3})*(?![\d.,]*\d|\s*/)|(?:-?\d[\d,]*(?:\.\d+)?|-?(?<![\w.)])\.\d+)(?:[eE][-+]?\d+)?)(?:(?:\s*(?:\\times|\\cdot|[×·⋅*xX])\s*10|(?<=(?<![\d.,])10))\s*(?:\^|\*\*)\s*(?:\{\s*[-+−]?\d+\s*\}|[-+−]?\d+))?)
 compare_to: answer
 reference_extract: {regex: '####[ \t]*([^\n]+?)\s*\Z'}
 bands:
