@@ -381,3 +381,22 @@ def test_cuda_strided_checked_path_has_no_host_sync_and_captures(monkeypatch, dt
         torch.cuda.synchronize()
         assert torch.equal(out.cpu(), _stable_reference(score.float().cpu(), 64))
     assert not indexer_score._TIE_KERNEL_BROKEN
+
+
+class _CudaScore(torch.Tensor):
+    is_cuda = property(lambda self: True)
+
+
+@pytest.mark.parametrize("rocm", [True, False])
+def test_rocm_never_ranks_by_the_int64_key(monkeypatch, rocm):
+    """ROCm's int64 top-k returns indices past the row's end, and the candidate blocks then fault the GPU."""
+    calls, real = [], indexer_score._unique_key_topk
+    monkeypatch.setattr(indexer_score, "is_rocm_torch", lambda torch: rocm)
+    monkeypatch.setattr(indexer_score, "_tie_kernel_ok", lambda score: False)
+    monkeypatch.setattr(
+        indexer_score, "_unique_key_topk", lambda *args: calls.append(1) or real(*args)
+    )
+    score = torch.randn(2, 7, 5).masked_fill(torch.arange(5) > 2, float("-inf"))
+    got = indexer_score._lowest_index_topk(score.as_subclass(_CudaScore), 2, None)
+    assert torch.equal(got.as_subclass(torch.Tensor), real(score, 2))
+    assert bool(calls) is not rocm

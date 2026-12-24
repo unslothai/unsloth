@@ -523,7 +523,7 @@ test("every library toolbar's search narrows with the header row, so it never re
 
 test("a library toolbar too wide for the row stacks under the title instead of covering it", () => {
   const header = readSrc("features/library/components/library-header.tsx");
-  assert.match(header, /setStacked\(needed \+ GAP_PX \+ titleRoom > bar\.clientWidth\)/);
+  assert.match(header, /setCrowded\(needed \+ GAP_PX \+ titleRoom > bar\.clientWidth\)/);
   assert.match(header, /\{stacked \? \[heading, bar\] : \[bar, heading\]\}/);
   assert.match(header, /reserve=\{covered && !stacked \? controlsWidth \+ GAP_PX : 0\}/);
 });

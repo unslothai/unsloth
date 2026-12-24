@@ -375,11 +375,13 @@ export function SurfaceContextItem({ id }: { id: SurfaceId }) {
   return view ? <SurfaceContextRow view={view} /> : null;
 }
 
+const MENU_ORDER: readonly SurfaceId[] = [...SURFACE_ORDER, "research"];
+
 export function SurfaceMenuItems() {
   const views = useSurfaceViews((state) => state.views);
   return (
     <>
-      {SURFACE_ORDER.map((id) => {
+      {MENU_ORDER.map((id) => {
         const view = views[id];
         return view ? <SurfaceMenuItem key={id} view={view} /> : null;
       })}

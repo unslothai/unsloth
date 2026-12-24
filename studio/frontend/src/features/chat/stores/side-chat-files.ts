@@ -13,7 +13,9 @@ export function useSideChatFileSessions(): string[] {
     () =>
       sessions
         .filter((session) => session.chat === chat)
-        .flatMap((session) => sideChatFileSessions(session.repo)),
+        .flatMap(
+          ({ fileSessions, repo }) => fileSessions ?? sideChatFileSessions(repo),
+        ),
     [chat, sessions],
   );
 }
