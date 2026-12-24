@@ -40745,6 +40745,7 @@ async def produce_openai_chat_completions(
                             continue
 
                         if event["type"] == "status":
+                            text_break.status(event["text"])
                             # Empty status marks an iteration boundary; reset the cumulative cursor.
                             if not event["text"]:
                                 for chunk in _release_held_mention() + _flush_reasoning_extractor():
@@ -42888,6 +42889,7 @@ async def produce_openai_chat_completions(
                         continue
 
                     if event["type"] == "status":
+                        text_break.status(event["text"])
                         if not event["text"]:
                             # Iteration boundary: flush reasoning, then a fresh prefilled extractor for the next turn.
                             for _c in _sf_release_held_mention() + _sf_flush_reasoning():
