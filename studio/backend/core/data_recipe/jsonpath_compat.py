@@ -30,10 +30,31 @@ _FUNCTION = re.compile(r"([a-z][a-z0-9_]*)\(")
 _WORD = re.compile(r"(?:true|false|null)(?![A-Za-z0-9_])")
 _COMPARISON = re.compile(r"==|!=|<=|>=|<|>")
 _SPACE = re.compile(r"[ \t\n\r]*")
+_END_SIGN = re.compile(r"\\.|\[(?:\\.|[^\]\\])*\]|\$", re.S)
+_PATTERN_SECONDS = 5
 
 
+# What one step finds: () is a path that is not there, a list may hold any number of values, also none.
 def _children(node):
-    return node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()
+    if isinstance(node, dict):
+        node = list(node.values())
+    return node if isinstance(node, list) and node else ()
+
+
+def _matching(node, test):
+    return (
+        [each for each in _children(node) if test(each)] if isinstance(node, (dict, list)) else ()
+    )
+
+
+def _item(node, index):
+    return tuple(node[index : index + 1 or None]) if isinstance(node, list) else ()
+
+
+def _slice(node, start, stop, step):
+    if not isinstance(node, list):
+        return ()
+    return [] if step == 0 else node[start:stop:step]
 
 
 def _with_descendants(node):
@@ -79,8 +100,11 @@ _COMPARE = {
 @lru_cache(maxsize = 256)
 def _pattern(text, whole):
     import regex
+
     if whole:  # As the library: with "a|b" only the outer ends are held.
-        text = ("" if text.startswith("^") else "^") + text + ("" if text.endswith("$") else r"\Z")
+        text = ("" if text.startswith("^") else "^") + text + ("" if text.endswith("$") else "$")
+    # Python's $ also matches before a line break at the end. The library's does not.
+    text = _END_SIGN.sub(lambda part: r"\Z" if part[0] == "$" else part[0], text)
     try:
         return regex.compile(text, regex.V0)
     except regex.error:
@@ -93,7 +117,12 @@ def _finds(whole):
         if not isinstance(text, str) or not isinstance(pattern, str):
             return False
         compiled = _pattern(pattern, whole)
-        return compiled is not None and compiled.search(text) is not None
+        try:
+            return (
+                compiled is not None and compiled.search(text, timeout = _PATTERN_SECONDS) is not None
+            )
+        except TimeoutError:  # the library's patterns cannot take that long
+            raise ValueError(f"the pattern {pattern!r} takes too long") from None
 
     return function
 
@@ -127,7 +156,7 @@ def _with_two(ask, first = object):
 # name -> (what it gives, how many arguments, the function of the nodes of each)
 _FUNCTIONS = {
     "length": ("value", 1, _length),
-    "count": ("value", 1, lambda nodes: len(nodes) or _NOTHING),  # As the library: the RFC says 0.
+    "count": ("value", 1, lambda nodes: _NOTHING if nodes == () else len(nodes)),
     "value": ("nodes", 1, lambda nodes: nodes if len(nodes) == 1 else []),
     "match": ("logical", 2, _finds(whole = True)),
     "search": ("logical", 2, _finds(whole = False)),
@@ -198,14 +227,21 @@ class _Parser:
             steps.append((deep, selectors))
 
         def run(document, node):
-            nodes = [node]
+            nodes, several = [node], False
             for deep, selectors in steps:
                 if deep:
+                    if not several and not isinstance(nodes[0], (dict, list)):
+                        return ()
                     nodes = [below for each in nodes for below in _with_descendants(each)]
+                    several = True
                 # As the library: all that the first selector finds, then the second.
-                nodes = [
-                    found for pick in selectors for each in nodes for found in pick(document, each)
-                ]
+                found = [pick(document, each) for pick in selectors for each in nodes]
+                if not several:
+                    found = [each for each in found if each != ()]
+                    if not found:
+                        return ()
+                    several = len(found) > 1 or isinstance(found[0], list)
+                nodes = [each for some in found for each in some]
             return nodes
 
         return run, single
@@ -237,7 +273,7 @@ class _Parser:
             self.space()
             test = self.either()
             return (
-                lambda document, node: [each for each in _children(node) if test(document, each)]
+                lambda document, node: _matching(node, lambda each: test(document, each))
             ), False
         if self.text.startswith(("'", '"'), self.at):
             return _member(self.string()), True
@@ -248,11 +284,7 @@ class _Parser:
             self.at = after
             if start is None:
                 self.fail("a selector")
-            return (
-                lambda document, node: node[start : start + 1 or None]
-                if isinstance(node, list)
-                else ()
-            ), True
+            return (lambda document, node: _item(node, start)), True
         self.space()
         stop = self.integer()
         after = self.at
@@ -263,11 +295,7 @@ class _Parser:
             step = self.integer()
         else:
             self.at = after
-        return (
-            lambda document, node: node[start:stop:step]
-            if isinstance(node, list) and step != 0
-            else ()
-        ), False
+        return (lambda document, node: _slice(node, start, stop, step)), False
 
     def integer(self):
         found = self.read(_INTEGER)

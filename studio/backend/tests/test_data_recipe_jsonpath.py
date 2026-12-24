@@ -40,6 +40,9 @@ _QUERIES = {
     "$.books[?!@.tags].title": ["b", "c"],
     "$.books[?length(@.tags) >= 1 || @.title == 'c'].title": ["a", "c"],
     "$.books[?count(@.*) == 3].title": ["c"],
+    "$.books[?count(@.tags[5:]) == 0].title": ["a", "b"],
+    "$.books[?count(@..none) == 0].title": ["a", "b", "c"],
+    "$.books[?count(@.none) == 0].title": [],
     "$.books[?match(@.title, '[ab]')].title": ["a", "b"],
     "$.books[?search(@.tags[0], 'x')].title": ["a"],
     "$.books[?in(@.title, $.wanted)].title": ["a", "c"],
@@ -119,3 +122,25 @@ def test_only_windows_uses_it_and_never_loads_the_library(platform, tmp_path, mo
     assert run.stdout.count("hello a") == 2
     assert "found [3]" in run.stdout
     assert f"library {platform != 'win32'}" in run.stdout
+
+
+@pytest.mark.parametrize(
+    "query, found",
+    [
+        ("$.l[?match(@, 'ab')]", ["ab"]),
+        ("$.l[?search(@, 'b$')]", ["ab"]),
+        ("$.l[?search(@, '[$]')]", ["b$"]),
+    ],
+)
+def test_the_end_of_a_pattern_is_the_end_of_the_text(query, found):
+    data = {"l": ["ab", "ab\n", "b$"]}
+    assert [each.data for each in Finder(data).find(query)] == found
+    library = pytest.importorskip("jsonpath_rust_bindings")
+    assert [each.data for each in library.Finder(data).find(query)] == found
+
+
+def test_a_pattern_without_end_fails_the_row_and_does_not_hang(monkeypatch):
+    from core.data_recipe import jsonpath_compat
+    monkeypatch.setattr(jsonpath_compat, "_PATTERN_SECONDS", 0.05)
+    with pytest.raises(ValueError, match = "takes too long"):
+        Finder({"l": ["a" * 60 + "b"]}).find("$.l[?match(@, '(a|a|aa)+')]")
