@@ -1324,7 +1324,7 @@ def _adapter_on_gguf_base(checkpoint_path: str, gguf_base: str):
 
 
 def _newer_lora_converter(zoo_llama_cpp, converter: str, base_dir: str) -> str:
-    """unsloth.save._newer_lora_gguf_converter without its peft import, which a Mac may lack."""
+    """Base-dir-only copy of unsloth.save._newer_lora_gguf_converter: importing unsloth.save needs peft, which a Mac may lack."""
     newer_for = getattr(zoo_llama_cpp, "_newer_converter_for", None)
     if newer_for is None or not getattr(zoo_llama_cpp, "_auto_install_enabled", lambda: True)():
         return converter

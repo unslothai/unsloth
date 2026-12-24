@@ -660,7 +660,6 @@ def _old_install_and_new_model(
     newer,
     config = None,
 ):
-    """An installed converter that does not know the base; `newer` is unsloth_zoo's _newer_converter_for or None."""
     zoo = ModuleType("unsloth_zoo.llama_cpp")
     if newer is not None:
         zoo._newer_converter_for = newer

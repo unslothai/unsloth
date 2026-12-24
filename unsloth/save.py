@@ -7855,9 +7855,6 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
 
 
 def _newer_lora_gguf_converter(converter, base_config_dir, model):
-    """`converter`, or the latest llama.cpp release's when the installed one does not know the base model.
-
-    unsloth_zoo decides as for a merged export: never when llama.cpp is pinned or Unsloth is offline."""
     try:
         from unsloth_zoo.llama_cpp import _newer_converter_for
     except ImportError:
