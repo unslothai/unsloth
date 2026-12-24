@@ -2325,7 +2325,8 @@ class LoRA_W(torch.autograd.Function):
             Xd, mask = _dropout_forward(X, dropout_p or 0.0)
             # A lora_B bias on a packed (fp8 / int8) base keeps the base-then-LoRA order.
             fused = (
-                _lora_traced_ok(A, B, X = X)
+                A is not None
+                and _lora_traced_ok(A, B, X = X)
                 and (bias is None or not _is_packed_state(W_quant))
                 and not (_functorch_active() or _forward_ad_active())
                 and _lora_fused_ok(W, W_quant, dtype)
