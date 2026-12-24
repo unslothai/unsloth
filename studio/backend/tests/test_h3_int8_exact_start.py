@@ -790,37 +790,33 @@ def test_rdna4_video_takes_int8_over_a_streamed_denoiser(monkeypatch):
     assert all(m.processor is old for m, old in saved.items())
 
 
-def test_rdna4_video_shares_the_qkv_rounding_and_fuses_the_norms(monkeypatch):
-    """One rotation + rounding for Q, K and V only where all three run on the RDNA kernels; the fused q/k norm + rotary
-    is the R9700's alone, each with its own switch."""
+def test_rdna4_video_shares_the_qkv_rounding(monkeypatch):
+    """One rotation + rounding for Q, K and V on the R9700, only where all three run on the RDNA kernels."""
     from core.inference import diffusion_int8_gemm as gemm
-    from core.inference import video_minimax_h3_qknorm as qk
 
     model, install, saved, _ = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
-    monkeypatch.setattr(qk, "rocm_qk_rope_enabled", lambda: True)
     proc = next(iter(saved))
 
-    def flags(
+    def shared(
         arch,
         native = True,
-        **env,
+        switch = None,
     ):
         for m, old in saved.items():
             m.set_processor(old)
-        for name in (A.SHARED_QKV_ENV, A.RDNA4_VIDEO_QK_ROPE_ENV):
-            monkeypatch.delenv(name, raising = False)
-        for name, value in env.items():
-            monkeypatch.setenv(name, value)
+        monkeypatch.delenv(A.SHARED_QKV_ENV, raising = False)
+        if switch is not None:
+            monkeypatch.setenv(A.SHARED_QKV_ENV, switch)
         monkeypatch.setattr(I8, "_gfx_arch", lambda idx: arch)
         monkeypatch.setattr(gemm, "rdna_native_rotated", lambda _: native)
         assert install() == 50
-        return proc.processor._unsloth_shared_qkv, proc.processor._unsloth_qk_rope
+        assert not proc.processor._unsloth_qk_rope
+        return proc.processor._unsloth_shared_qkv
 
-    assert flags("gfx1201") == (True, True)
-    assert flags("gfx1201", native = False) == (False, True)
-    assert flags("gfx1201", **{A.RDNA4_VIDEO_QK_ROPE_ENV: "0"}) == (True, False)
-    assert flags("gfx1201", **{A.SHARED_QKV_ENV: "0"}) == (False, True)
-    assert flags("gfx1151") == (False, False)
+    assert shared("gfx1201")
+    assert not shared("gfx1201", native = False)
+    assert not shared("gfx1201", switch = "0")
+    assert not shared("gfx1151")
 
 
 def test_an_rdna4_probe_out_of_memory_gives_its_memory_back(monkeypatch):

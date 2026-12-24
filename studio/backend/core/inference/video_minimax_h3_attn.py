@@ -562,8 +562,6 @@ GFX1151_WIN_PROBE_ATTR = "_unsloth_gfx1151_win_probe"
 # included; Linux only.
 RDNA4_VIDEO_ARCHS = frozenset({"gfx1201"})
 RDNA4_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_RDNA4_RACE"
-# "0": the stock q/k norm + rotary under the RDNA4 INT8 attention instead of the fused kernel in eager rounding.
-RDNA4_VIDEO_QK_ROPE_ENV = "UNSLOTH_H3_VIDEO_RDNA4_QK_ROPE"
 _GFX1151_VIDEO_RACES: dict = {}
 
 
@@ -756,19 +754,17 @@ def install_gfx1151_video_auto(
             if not _GFX1151_VIDEO_RACES[key]:
                 return 0
 
-        # The speed and accuracy checks cover only the attention kernel: exact steps keep the original dispatch. On
-        # RDNA4 Q, K and V share one rotation + rounding (the same bytes) where all three run on the RDNA kernels.
+        # The speed and accuracy checks cover only the attention kernel: stock normalization, RoPE and, on exact steps,
+        # the original dispatch. On RDNA4 Q, K and V share one rotation + rounding (the same bytes) where all three run
+        # on the RDNA kernels.
         saved = {m: m.processor for m in modules}
-        from .video_minimax_h3_qknorm import rocm_qk_rope_enabled
-
-        fused = bool(rdna4 and _enabled(RDNA4_VIDEO_QK_ROPE_ENV) and rocm_qk_rope_enabled())
         shared = (
             rdna4
             and _enabled(SHARED_QKV_ENV)
             and all(rdna_native_rotated(p) for m in modules for p in (m.to_q, m.to_k, m.to_v))
         )
         if install_strided_attention(
-            torch.nn.ModuleList(modules), qk_rope = fused, shared_qkv = shared, stock_dispatch = True
+            torch.nn.ModuleList(modules), qk_rope = False, shared_qkv = shared, stock_dispatch = True
         ) != len(modules):
             return 0
         count = _i8.install_int8_attention(
@@ -788,11 +784,6 @@ def install_gfx1151_video_auto(
         if deferred:
             transformer.__dict__[GFX1151_WIN_PROBE_ATTR] = (key, dev, dtype)
         installed = True
-        logger.info(
-            "video.h3_attn: one q/k/v rounding=%s, q/k norm + rotary in one kernel=%s",
-            shared,
-            bool(modules[0].processor._unsloth_qk_rope),
-        )
         return count
     except Exception as exc:  # noqa: BLE001 - an unavailable probe keeps the entire stock path
         logger.info("video.h3_attn: ROCm video race skipped: %s", exc)
