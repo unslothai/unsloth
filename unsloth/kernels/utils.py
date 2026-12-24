@@ -2573,7 +2573,7 @@ def fast_linear_forward(
     ):
         # Radeon: 4-bit base + LoRA in one launch; a launch costs more than the arithmetic of a few rows.
         A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
-        fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias)
+        fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
         if fused is not None:
             return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():

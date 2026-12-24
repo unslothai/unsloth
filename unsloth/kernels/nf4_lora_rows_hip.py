@@ -49,7 +49,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
     const float* __restrict__ code2, const float* __restrict__ absmax2, const float* __restrict__ offset,
     const float* __restrict__ levels, const unsigned short* __restrict__ bias, unsigned short* __restrict__ Y,
     const unsigned short* __restrict__ A, const unsigned short* __restrict__ B, float alpha,
-    int M, int N, int K, int nested, int R) {
+    int M, int N, int K, int nested, int R, int stride) {
   __shared__ u32 lut[256];
   __shared__ float scale2[256];
   __shared__ float part[SPLIT][WM * ROWS][WN * 16];
@@ -181,7 +181,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
     for (int q = 0; q < R; q++) lora += rank[0][r][q] * widen(b[q]);
     sum += alpha * lora;
     if (bias) sum += widen(bias[c]);
-    Y[(size_t)(bm + r) * N + c] = round16(sum);
+    Y[(size_t)(bm + r) * stride + c] = round16(sum);
   }
 }
 """
@@ -227,7 +227,7 @@ def _arguments():
     kept = getattr(_LOCAL, "arguments", None)
     if kept is None:
         values = [ctypes.c_void_p() for _ in range(11)] + [ctypes.c_float()]
-        values += [ctypes.c_int() for _ in range(5)]
+        values += [ctypes.c_int() for _ in range(6)]
         pointers = (ctypes.c_void_p * len(values))(
             *(ctypes.cast(ctypes.byref(v), ctypes.c_void_p) for v in values)
         )
@@ -250,10 +250,11 @@ def nf4_lora_rows(
     B,
     scale,
     bias = None,
+    out = None,
 ):
     """X [M, K], A [R, K], B [N, R] (and bias [N]) in one 16-bit dtype, contiguous. W the
-    packed bytes, absmax fp32 or, with code2 / absmax2 / offset, its 8-bit codes; blocks of 64. None where the kernel does
-    not apply."""
+    packed bytes, absmax fp32 or, with code2 / absmax2 / offset, its 8-bit codes; blocks of 64. out [M, N] may
+    have a row stride. None where the kernel does not apply."""
     M, K = X.shape
     R = A.shape[0]
     index = X.device.index
@@ -263,12 +264,14 @@ def nf4_lora_rows(
     config, bf16 = _config(M, K, gfx), X.dtype is torch.bfloat16
     with torch.cuda.device(index):
         function = _kernel(index, bf16, config, -(R // -16))
-        out = torch.empty((M, N), dtype = X.dtype, device = X.device)
+        if out is None:
+            out = torch.empty((M, N), dtype = X.dtype, device = X.device)
+        stride = out.stride(0) if M > 1 else N
         values, pointers, launch = _arguments()
         tensors = (X, W, absmax, code2, absmax2, offset, levels, bias, out, A, B)
         for slot, tensor in zip(values, tensors):
             slot.value = None if tensor is None else tensor.data_ptr()
-        for slot, value in zip(values[11:], (scale, M, N, K, int(code2 is not None), R)):
+        for slot, value in zip(values[11:], (scale, M, N, K, int(code2 is not None), R, stride)):
             slot.value = value
         code = launch(
             function,
@@ -292,6 +295,23 @@ def _plain(t, dtype, device):
     return t.dtype is dtype and t.device == device and t.is_contiguous() and not t.is_neg()
 
 
+def _writable(out, X, N):
+    M = X.shape[0]
+    if (
+        out.dtype is not X.dtype
+        or out.device != X.device
+        or out.shape != (M, 1, N)
+        or out.is_neg()
+        or (N > 1 and out.stride(2) != 1)
+        or (M > 1 and not N <= out.stride(0) < 2**31)
+        or (out.is_inference() and not torch.is_inference_mode_enabled())
+    ):
+        return False
+    # The kernel reads X while it writes out.
+    start, x = out.data_ptr(), X.data_ptr()
+    return x >= start + 2 * ((M - 1) * out.stride(0) + N) or start >= x + 2 * X.numel()
+
+
 def nf4_lora_linear(
     X,
     W,
@@ -300,9 +320,10 @@ def nf4_lora_linear(
     B,
     scale,
     bias = None,
+    out = None,
 ):
     """X [M, 1, K] through a bitsandbytes NF4 weight with LoRA A [R, K], B [N, R], or None: the caller runs base and
-    LoRA one by one. No gradient flows through it."""
+    LoRA one by one. Written to `out` [M, 1, N] if given. No gradient flows through it."""
     if (
         _FAILED
         or X.shape[0] > MAX_ROWS
@@ -332,6 +353,7 @@ def nf4_lora_linear(
         or B.shape != (N, A.shape[0])
         or not (_plain(X, dtype, device) and _plain(A, dtype, device) and _plain(B, dtype, device))
         or (bias is not None and not _plain(bias, dtype, device))
+        or (out is not None and not _writable(out, X, N))
         or code is None
         or code.device != device
         or W.device != device
@@ -344,7 +366,7 @@ def nf4_lora_linear(
     ):
         return None
     try:
-        out = nf4_lora_rows(
+        fused = nf4_lora_rows(
             X.reshape(-1, K),
             W,
             quant_state.absmax,
@@ -357,6 +379,7 @@ def nf4_lora_linear(
             B,
             float(scale),
             bias,
+            None if out is None else out[:, 0],
         )
     except torch.OutOfMemoryError:
         raise
@@ -367,4 +390,10 @@ def nf4_lora_linear(
             f"{str(error)[:300]}); base and LoRA run one by one, which is slower for small batches."
         )
         return None
-    return None if out is None else out.view(X.shape[0], 1, N)
+    if fused is None:
+        return None
+    if out is None:
+        return fused.view(X.shape[0], 1, N)
+    if not out.is_inference():
+        torch.autograd.graph.increment_version(out)  # autograd does not see the kernel's write
+    return out

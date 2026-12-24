@@ -47,8 +47,9 @@ def taken(monkeypatch):
     monkeypatch.setattr(L, "_FAILED", [])
 
     def launch(X, W, *parts):
-        calls.append((tuple(X.shape), parts[-2]))
-        return torch.zeros(X.shape[0], parts[5], dtype = X.dtype)
+        calls.append((tuple(X.shape), parts[-3]))
+        out = parts[-1]
+        return torch.zeros(X.shape[0], parts[5], dtype = X.dtype) if out is None else out.fill_(1)
 
     monkeypatch.setattr(L, "nf4_lora_rows", launch)
     return calls
@@ -66,8 +67,9 @@ def test_which_calls_it_takes(taken):
         B = B,
         scale = 2.0,
         bias = None,
+        out = None,
     ):
-        return L.nf4_lora_linear(X, W, _state(128, 256), A, B, scale, bias) is None
+        return L.nf4_lora_linear(X, W, _state(128, 256), A, B, scale, bias, out) is None
 
     assert refused(scale = 0)  # BLAS never reads the adapters then
     assert refused(scale = torch.tensor(2.0))
@@ -77,7 +79,24 @@ def test_which_calls_it_takes(taken):
     assert refused(X = X.float())
     assert refused(X = _tensors(128, 256, 16, 17)[0])
     assert refused(bias = torch.zeros(128))
+    assert refused(out = torch.zeros(4, 1, 128))  # fp32
+    assert refused(out = torch.zeros(4, 1, 64, dtype = X.dtype))
+    assert refused(out = torch.zeros(1, 1, 128, dtype = X.dtype).expand(4, 1, 128))
+    assert refused(out = torch.zeros(4, 1, 256, dtype = X.dtype)[:, :, ::2])
+    assert refused(out = X[:, :, :128])  # read while written
     assert len(taken) == 1
+
+
+@pytest.mark.parametrize("rows", [1, 4])
+def test_the_result_lands_in_the_callers_buffer(taken, rows):
+    X, A, B = _tensors(128, 256, 16, rows)
+    buffer = torch.zeros(rows, 1, 192, dtype = X.dtype)
+    out = buffer[:, :, :128]
+    W = torch.zeros(1, dtype = torch.uint8)
+    version = out._version
+    assert L.nf4_lora_linear(X, W, _state(128, 256), A, B, 1.0, None, out) is out
+    assert out._version > version + 1  # the stand-in's fill_ is one
+    assert (out == 1).all() and (buffer[:, :, 128:] == 0).all()
 
 
 def test_a_failure_turns_it_off(monkeypatch, taken, capsys):
@@ -138,6 +157,11 @@ def test_products_match_float64(monkeypatch, N, K, R, nested, dtype):
             error = (got.double() - want).norm(dim = 1) / want.norm(dim = 1)
             # One rounding of the levels to 16 bit and one of the result.
             assert error.max() < (4e-3 if dtype is torch.bfloat16 else 6e-4), (rows, error.max())
+            wide = torch.full((rows, N + 24), 7.0, dtype = dtype, device = "cuda")
+            L.nf4_lora_rows(
+                X, packed.cuda(), *parts, levels.cuda(), N, A, B, 0.5, bias, wide[:, :N]
+            )
+            assert torch.equal(wide[:, :N], got) and (wide[:, N:] == 7).all()
 
 
 @gpu
