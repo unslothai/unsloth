@@ -19,7 +19,14 @@ _REFUSED = (
     "OSError: [WinError 4551] An Application Control policy has blocked this file. "
     'Error loading "C:\\venv\\Lib\\site-packages\\torch\\lib\\c10.dll" or one of its dependencies.\n'
 )
+_REFUSED_GERMAN = (
+    "OSError: [WinError 4551] Eine Anwendungssteuerungsrichtlinie hat diese Datei blockiert. "
+    'Error loading "C:\\venv\\Lib\\site-packages\\torch\\lib\\c10.dll" or one of its dependencies.\n'
+)
 _BROKEN = "OSError: [WinError 126] The specified module could not be found.\n"
+_BAD_SIGNATURE = (
+    "OSError: [WinError 577] Windows cannot verify the digital signature for this file.\n"
+)
 
 
 @pytest.fixture(scope = "module")
@@ -66,14 +73,16 @@ def test_a_refusal_is_asked_again_in_a_new_process(stack, monkeypatch):
     assert len(launches) == 2
 
 
-def test_a_lasting_refusal_keeps_the_installed_build(stack, monkeypatch):
-    launches = _answers(stack, monkeypatch, _REFUSED)
+@pytest.mark.parametrize("error", [_REFUSED, _REFUSED_GERMAN])
+def test_a_lasting_refusal_keeps_the_installed_build(stack, monkeypatch, error):
+    launches = _answers(stack, monkeypatch, error)
     assert stack._probe_torch_runtime() == (True, True, "2.9.0+rocm7.1", "7.1", "")
     assert len(launches) == 3
 
 
-def test_a_broken_torch_is_still_reported_at_once(stack, monkeypatch):
-    launches = _answers(stack, monkeypatch, _BROKEN)
+@pytest.mark.parametrize("error", [_BROKEN, _BAD_SIGNATURE])
+def test_a_broken_torch_is_still_reported_at_once(stack, monkeypatch, error):
+    launches = _answers(stack, monkeypatch, error)
     assert stack._probe_torch_runtime()[:2] == (True, False)
     assert len(launches) == 1
 

@@ -1253,6 +1253,9 @@ def _torch_import_refusal(probe: "subprocess.CompletedProcess[str]") -> "str | N
     reason = code_integrity_block_reason(probe.stderr) or code_integrity_block_reason(
         probe.returncode
     )
+    # Windows translates the text of the error, never its number.
+    if reason is None and re.search(r"\[WinError (?:1260|4551)\]", str(probe.stderr)):
+        reason = "an Application Control policy blocked one of its files"
     # A failed signature check can also be a damaged file, which a reinstall does repair.
     return reason if reason and "Control" in reason else None
 
