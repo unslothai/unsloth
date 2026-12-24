@@ -434,6 +434,9 @@ def test_plan_reads_the_hub_header_of_a_lora_not_on_disk(tmp_path, monkeypatch):
     assert asked == [("list", "me/style", "tok"), ("header", "me/style/x.safetensors", "tok")]
     assert plan([LoraSpec(id = "me/style", weight = 0.8), LoraSpec(id = "me/mod", weight = 0)]) is None
     assert plan([("me/style:x.safetensors", 0.8)]) is None
+    asked.clear()
+    assert plan([("me/style", 0.8)], token = " ") is None
+    assert [token for *_, token in asked] == [None, None]
     assert plan([("me/style", 0.8)], "int8") == "int8"
     assert plan([("me/mod", 0.8)]) == "none"
     assert plan([("me/style", 0.8), ("me/mod", 0.8)]) == "none"
@@ -490,6 +493,28 @@ def test_plan_does_not_wait_for_a_stalled_hub(monkeypatch):
         release.set()
     assert planned == "none"
     assert time.monotonic() - start < 30
+
+
+def test_repeated_plans_do_not_pile_up_readers_of_a_stalled_hub(monkeypatch):
+    import threading
+
+    monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
+    monkeypatch.setattr(video_lora, "_HUB_PLAN_SECONDS", 0.1)
+    monkeypatch.setattr(video_lora, "_HUB_PLAN_READERS", threading.BoundedSemaphore(2))
+    release = threading.Event()
+    asked = _hub(monkeypatch, {"me/style": lambda: release.wait(60) and ConnectionError("late")})
+    try:
+        for _ in range(5):
+            planned = video_lora.planned_side_branch_quant(
+                _H3PlanFam, None, [("me/style", 1.0)], hf_token = None
+            )
+            assert planned == "none"
+        assert len(asked) == 2
+    finally:
+        release.set()
+    # The slots come back once the stalled readers end.
+    assert video_lora._HUB_PLAN_READERS.acquire(timeout = 30)
+    assert video_lora._HUB_PLAN_READERS.acquire(timeout = 30)
 
 
 @pytest.mark.parametrize("quant", [None, "int8"])

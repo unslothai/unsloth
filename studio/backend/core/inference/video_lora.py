@@ -11,6 +11,7 @@ import json
 import math
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -453,6 +454,7 @@ def _curve_replaced_module(keys: Iterable[str]) -> Optional[str]:
 
 # A plan answers a click in the page, and huggingface_hub lists a repo without a time limit of its own.
 _HUB_PLAN_SECONDS = 15.0
+_HUB_PLAN_READERS = threading.BoundedSemaphore(8)
 
 
 def _hub_curve_replaced_target(
@@ -462,6 +464,7 @@ def _hub_curve_replaced_target(
     may be older). Raises when a header cannot be read, or not in time."""
     from .diffusion_lora import lora_file_keys, lora_sources
 
+    slots = _HUB_PLAN_READERS
     out: dict[str, Any] = {}
 
     def read() -> None:
@@ -473,16 +476,26 @@ def _hub_curve_replaced_target(
             out["target"] = next(filter(None, names), None)
         except Exception as exc:  # noqa: BLE001 - raised below, on the caller's thread
             out["error"] = exc
+        finally:
+            slots.release()
 
+    deadline = time.monotonic() + _HUB_PLAN_SECONDS
+    stalled = f"the Hub did not answer within {_HUB_PLAN_SECONDS:.0f} s"
+    if not slots.acquire(timeout = _HUB_PLAN_SECONDS):
+        raise TimeoutError(stalled)
     # Daemon: a stalled connection holds up neither the plan nor Studio's exit.
     context = contextvars.copy_context()
     reader = threading.Thread(target = context.run, args = (read,), name = "h3-lora-plan", daemon = True)
-    reader.start()
-    reader.join(_HUB_PLAN_SECONDS)
+    try:
+        reader.start()
+    except BaseException:
+        slots.release()
+        raise
+    reader.join(max(0.0, deadline - time.monotonic()))
     if "error" in out:
         raise out["error"]
     if "target" not in out:
-        raise TimeoutError(f"the Hub did not answer within {_HUB_PLAN_SECONDS:.0f} s")
+        raise TimeoutError(stalled)
     return out["target"]
 
 

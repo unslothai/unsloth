@@ -702,6 +702,7 @@ def lora_sources(
 ) -> list[tuple[str, str] | str]:
     """The files a load of ``loras`` opens, nothing downloaded: a Hub file as (repo, name), else a path on disk.
     ``loras``: the plan route's LoraSpec objects or the load's (id, weight) pairs. Raises why one has no file."""
+    hf_token = (hf_token or "").strip() or None
     out: list[tuple[str, str] | str] = []
     for lora in loras:
         spec = (lora.id, lora.weight) if hasattr(lora, "id") else tuple(lora)
@@ -725,10 +726,11 @@ def lora_sources(
 
 def lora_file_keys(source: tuple[str, str] | str, hf_token: Optional[str] = None) -> list[str]:
     """The tensor names of one ``lora_sources`` entry; of a Hub file only the header is read."""
+    hf_token = (hf_token or "").strip() or None
     if isinstance(source, tuple):
         from huggingface_hub import HfApi
         try:
-            meta = HfApi().parse_safetensors_file_metadata(*source, token = hf_token or None)
+            meta = HfApi().parse_safetensors_file_metadata(*source, token = hf_token)
             return list(meta.tensors)
         except Exception as hub_error:  # noqa: BLE001 - offline
             from utils import hf_xet_fallback
