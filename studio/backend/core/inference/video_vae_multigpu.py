@@ -203,11 +203,12 @@ def stop_scope(vae: Any, check_cancel: Any):
     if state is None:
         yield
         return
+    outer = state.get("check_cancel")
     state["check_cancel"] = check_cancel
     try:
         yield
     finally:
-        state["check_cancel"] = None
+        state["check_cancel"] = outer
 
 
 def _module_mib(module: Any) -> int:
@@ -825,9 +826,8 @@ def split_tiled_decode(
             for exc in errors:
                 traceback.clear_frames(exc.__traceback__)
                 if isinstance(exc, StopRequested):
-                    exc.__traceback__ = (
-                        None  # its hook frames would keep the copy's decoder on the partner card
-                    )
+                    # its hook frames would keep the copy's decoder on the partner card
+                    exc.__traceback__ = None
         if errors:
             raise errors[0]
         if on_cuda:

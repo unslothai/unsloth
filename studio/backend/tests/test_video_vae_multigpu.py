@@ -951,6 +951,19 @@ def test_a_partner_failure_under_a_stop_scope_is_still_an_ordinary_failure():
     assert not replica.decoder._forward_pre_hooks
 
 
+def test_a_nested_stop_scope_gives_the_outer_check_back():
+    vae = _vae()
+    assert vm.install(types.SimpleNamespace(vae = vae), 1)
+    state = getattr(vae, vm._ATTR)
+    outer, inner = object(), object()
+    with vm.stop_scope(vae, outer):
+        with pytest.raises(ValueError), vm.stop_scope(vae, inner):
+            assert state["check_cancel"] is inner
+            raise ValueError
+        assert state["check_cancel"] is outer
+    assert state["check_cancel"] is None
+
+
 def test_a_stop_frees_the_copy_and_both_frame_caches_at_once(monkeypatch):
     # The request's error still holds the Stop when the partner card is given back.
     import gc
