@@ -128,10 +128,16 @@ def standardize_chat_format(
                     continue
                 uniques[key].append(value)
 
-    if has_sharegpt_parts or ("from" in uniques and "value" in uniques):
+    if "from" in uniques and "value" in uniques:
         role_key = "from"
         content_key = "value"
-    elif has_chatml_parts or ("role" in uniques and "content" in uniques):
+    elif "role" in uniques and "content" in uniques:
+        role_key = "role"
+        content_key = "content"
+    elif has_sharegpt_parts:
+        role_key = "from"
+        content_key = "value"
+    elif has_chatml_parts:
         role_key = "role"
         content_key = "content"
     elif len(uniques.keys()) == 2:

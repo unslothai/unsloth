@@ -146,3 +146,45 @@ def test_null_sharegpt_keys_do_not_override_canonical_chatml():
     assert message["content"] == "reply"
     assert message.get("from") is None
     assert message.get("value") is None
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_role", "expected_content"),
+    [
+        (
+            {
+                "role": "assistant",
+                "content": "real reply",
+                "from": "human",
+                "value": [{"type": "text", "text": "metadata"}],
+            },
+            "assistant",
+            "real reply",
+        ),
+        (
+            {
+                "from": "gpt",
+                "value": "real reply",
+                "role": "user",
+                "content": [{"type": "text", "text": "metadata"}],
+            },
+            "assistant",
+            "real reply",
+        ),
+        (
+            {
+                "from": "gpt",
+                "value": "real reply",
+                "role": "user",
+                "content": "metadata",
+            },
+            "assistant",
+            "real reply",
+        ),
+    ],
+)
+def test_known_string_pairs_keep_precedence_over_metadata(message, expected_role, expected_content):
+    dataset = Dataset.from_list([{"messages": [message]}])
+    (result,) = standardize_chat_format(dataset, num_proc = 1)[0]["messages"]
+    assert result["role"] == expected_role
+    assert result["content"] == expected_content
