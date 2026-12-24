@@ -188,8 +188,8 @@ def test_it_goes_on_through_many_cuts_in_a_small_window(ask, path):
     if path != "loop":
         whole = "\n\n".join(_thought(f"p{n}") for n in range(12))
         assert text == f"<think>{whole}</think>Finished."
-        spent = 12 * (len(_thought("p0")) // 4 + 9) + 5
-        assert abs(events[-1]["usage"]["completion_tokens"] - spent) < 20
+        spent = sum(len(_thought(f"p{n}")) // 4 + 9 for n in range(12)) + 5
+        assert events[-1]["usage"]["completion_tokens"] == spent
 
 
 @pytest.mark.parametrize(
@@ -232,8 +232,10 @@ def test_the_callers_output_limit_still_ends_it(ask, path, cap, requests):
 @pytest.mark.parametrize("path", ["final", "plain"])
 @pytest.mark.parametrize("begun", [_cut("one"), [_told("p0")[1]]], ids = ["thought", "answer"])
 def test_a_refused_request_leaves_the_reply_as_it_was(ask, path, begun):
-    _, events, text = ask(path, [*begun, _Refused()])
-    assert (_thought("one") if len(begun) == 2 else _told("p0")[0]) in text
+    _, events, _ = ask(path, [*begun, _Refused()])
+    assert (_thought("one") if len(begun) == 2 else _told("p0")[0]) in "".join(
+        event if isinstance(event, str) else event.get("text") or "" for event in events
+    )
     assert events[-1]["finish_reason"] == "length"
 
 
