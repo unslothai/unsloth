@@ -23208,6 +23208,7 @@ class LlamaCppBackend:
         ctx_checkpoints: Optional[int],
         n_batch: Optional[int],
         n_ubatch: Optional[int],
+        slots_from_default: bool,
     ) -> bool:
         """Whether the plan of this launch would keep the DFlash sidecar, asked before Auto downloads it. The plan drops
         the drafter where it costs too much context: any on a shared NVIDIA pool, elsewhere below
@@ -23265,8 +23266,11 @@ class LlamaCppBackend:
                 )
             ) / (1024 * 1024) + (drafter_mib + slot_mib * slots if drafter else 0)
 
-        # On a card of its own the plan gives up slots and moves the projector to the CPU before the drafter.
-        slots = max(1, int(n_parallel or 1)) if shared else 1
+        # On a card of its own the plan moves the projector to the CPU before the drafter, and gives up slots nobody set.
+        # The target alone is always tried with all of them first.
+        target_slots = max(1, int(n_parallel or 1))
+        reducible = slots_from_default and _extra_args_n_parallel(extra_args, {}) is None
+        slots = 1 if reducible and not shared else target_slots
         mmproj = mmproj_bytes if shared else 0
         if _resolved_mmproj_offload(extra_args, os.environ) is False:
             mmproj = 0
@@ -23278,7 +23282,7 @@ class LlamaCppBackend:
         keeps = beside <= budget + slack
         if not keeps and typed > 0:
             # A typed context the target alone overflows goes to --fit, which keeps the drafter.
-            keeps = need_mib(slots, False, mmproj) > budget - alone_slack
+            keeps = need_mib(target_slots, False, mmproj) > budget - alone_slack
         if not keeps:
             logger.info(
                 "Auto DFlash: not fetching the sidecar, the plan would drop it: %.1f GB needed at context %d, "
@@ -42661,6 +42665,7 @@ class LlamaCppBackend:
                                 plan = dict(
                                     n_ctx = n_ctx,
                                     n_parallel = n_parallel,
+                                    slots_from_default = intent.n_parallel_from_default,
                                     cache_type_kv = cache_type_kv,
                                     ctx_checkpoints = ctx_checkpoints,
                                     n_batch = n_batch,
