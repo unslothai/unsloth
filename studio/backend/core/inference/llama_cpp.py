@@ -68530,8 +68530,8 @@ class LlamaCppBackend:
         from core.inference.cut_thought import (
             ReplyRoom,
             half_the_room,
-            notes_alone,
             thought_tail,
+            with_newest_notes_alone,
         )
         from core.inference.edit_draft import EditDraft, SUBMIT_LINES
         from core.inference.tool_loop_controller import redact_studio_credentials
@@ -69012,27 +69012,6 @@ class LlamaCppBackend:
                     return rows[i:]
             return rows
 
-        def _shorten_notes(rows, tools, reasoning_kw):
-            """Once a call follows the notes, a full prompt drops the notes' last part first."""
-            at = max((i for i, row in enumerate(rows) if goes_on_from_notes(row)), default = 0) - 1
-            text = rows[at].get("content") if at >= 0 else None
-            short = notes_alone(text) if isinstance(text, str) else text
-            window = self._effective_context_length
-            if short == text or not window:
-                return
-            target = prompt_budget(
-                *local_fit_limits(window, _iteration_max_tokens, compaction_percent)
-            )
-            try:
-                if _fit_count_tokens(rows, tools, reasoning_kw) <= target * 3 // 4:
-                    return
-            except Exception:
-                logger.debug("notes of a cut thought: prompt count failed", exc_info = True)
-                return
-            _extend_live_branch(rows)
-            rows[at] = {**rows[at], "content": short}
-            _projected[id(rows[at])] = rows[at]
-
         def _evict_until_it_fits(
             candidate,
             tools,
@@ -69450,6 +69429,18 @@ class LlamaCppBackend:
                     # Join before the fit: it cuts oversized attachments in place.
                     if _fit_count_prefetch is not None:
                         _fit_count_prefetch.join()
+                    _short = with_newest_notes_alone(conversation)
+                    if _short is not conversation and _fit_count_tokens(
+                        conversation, safe_tools, _reasoning_kw
+                    ) > prompt_budget(
+                        *local_fit_limits(
+                            self._effective_context_length, _iteration_max_tokens, _fit_percent
+                        )
+                    ):
+                        logger.info(
+                            "Compaction: the last part of a cut thought goes, its notes stay"
+                        )
+                        conversation = _short
                     conversation, truncation = _fit_with_instruction_pins(
                         conversation,
                         continue_final_message = continue_final_message and not _open_reply,
@@ -71725,7 +71716,6 @@ class LlamaCppBackend:
                             continue_final_message = _merge_into_partial,
                         )
                         assistant_appended = True
-                        _shorten_notes(conversation, safe_tools, _reasoning_kw)
                     else:
                         _next_call = decision.as_assistant_tool_call()
                         assistant_msg.setdefault("tool_calls", []).append(_next_call)
@@ -71934,7 +71924,9 @@ class LlamaCppBackend:
                             from core.inference.context_window import truncate_oldest_messages
 
                             try:
-                                pending = [*conversation, probe]
+                                whole = [*conversation, probe]
+                                pending = with_newest_notes_alone(whole)
+                                notes_go = pending is not whole
                                 if shorten_call:
                                     pending = without_own_text(pending, decision.tool_call_id)
                                 if _next_fit_drops():
@@ -71952,7 +71944,7 @@ class LlamaCppBackend:
                                         )
                                         price = (
                                             _fit_count_tokens(kept, safe_tools, _reasoning_kw)
-                                            if dropped
+                                            if dropped or notes_go
                                             else None
                                         )
                                     _reset_price[shorten_call] = price
