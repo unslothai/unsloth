@@ -6350,7 +6350,12 @@ def _zimage_pair_coalesce(
         return False
 
 
-def _qwen21_pair_coalesce(engine: Any, state: Any, guidance: Any = None, *shape: Any) -> bool:
+def _qwen21_pair_coalesce(
+    engine: Any,
+    state: Any,
+    guidance: Any = None,
+    *shape: Any,
+) -> bool:
     """Concurrent requests on this load may share one prompts-list call, two at a time: a Qwen-Image-2.1 load whose
     multi-image requests render one per card (:func:`_qwen21_rows_pairable`)."""
     if not _qwen21_rows_pairable(state, guidance, *shape):
@@ -22236,13 +22241,13 @@ class DiffusionBackend:
                             if oom:
                                 # Drop graphs on ANY OOM before the split decision: empty_cache() cannot reclaim a graph pool.
                                 cuda_graph.reset_all(state.cuda_graphs)
-                                if qwen21:
-                                    diffusion_tp2_rows.release(
-                                        state.pipe,
-                                        "a render ran out of memory",
-                                        for_good = True,
-                                        logger = logger,
-                                    )
+                                if qwen21 and diffusion_tp2_rows.release(
+                                    state.pipe,
+                                    "a render ran out of memory",
+                                    for_good = True,
+                                    logger = logger,
+                                ):
+                                    graphs_held = True  # as much given back: a single image gets its retry too
                             from .diffusion_batched import oom_split_blocked
 
                             if not cancel.is_set() and _retry_single_after_graph_oom(
@@ -22274,7 +22279,7 @@ class DiffusionBackend:
                                 gen.total_steps += shown
                                 note_rows = 0  # its step time spans two attempts
                                 logger.warning(
-                                    "diffusion.generate: single image hit OOM with CUDA graphs held; dropped them and "
+                                    "diffusion.generate: single image hit OOM with CUDA graphs or whole blocks held; dropped them and "
                                     "retrying once"
                                 )
                                 continue

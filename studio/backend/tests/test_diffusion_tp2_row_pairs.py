@@ -441,20 +441,59 @@ def test_two_users_prompts_of_different_lengths_pair(monkeypatch):
     assert all(_same(a, b) for a, b in zip(got, want))
 
 
-def test_running_out_of_memory_renders_the_pair_one_after_the_other(monkeypatch):
+def _out_of_memory_once(monkeypatch, engine, model, where):
+    """The next call at ``where`` runs out of memory while the whole blocks are on the cards."""
+    from core.inference import diffusion_tp2_rows as rows
+
+    state = rows._state(model.transformer_blocks[0])
+
+    def failing(real):
+        def call(*args, **kw):
+            if state.blocks is not None:
+                raise torch.OutOfMemoryError("CUDA out of memory")
+            return real(*args, **kw)
+
+        return call
+
+    if where == "decode":
+        vae = engine._state.pipe.vae
+        monkeypatch.setattr(vae, "decode", failing(vae.decode))
+    elif where == "single":
+        block = type(model.transformer_blocks[0])
+        monkeypatch.setattr(block, "forward", failing(block.forward))
+    else:
+        block = state.blocks[0 if where == "first_card" else 1][1]
+        monkeypatch.setattr(block, "forward", failing(block.forward), raising = False)
+    return state
+
+
+@pytest.mark.parametrize("where", ["first_card", "second_card", "decode"])
+def test_running_out_of_memory_renders_the_pair_one_after_the_other(monkeypatch, where):
     from core.inference import diffusion_tp2_rows as rows
 
     engine, model = _tiny_engine(monkeypatch, parallel = True)
     want = [_images(engine, seed = s)[0] for s in (7, 8)]
-    run = rows.run
-
-    def full(stack, **kw):
-        if rows._state(stack).pairing and kw["kv_cache_mode"] == "cached":
-            raise torch.OutOfMemoryError("CUDA out of memory")
-        return run(stack, **kw)
-
-    monkeypatch.setattr(rows, "run", full)
+    _images(engine, seed = 7, batch_size = 2)  # the whole blocks are built
+    state = _out_of_memory_once(monkeypatch, engine, model, where)
+    before = tp2.status(model)["pair_calls"]
     got = _images(engine, seed = 7, batch_size = 2)
     assert len(got) == 2 and all(_same(a, b) for a, b in zip(got, want))
-    assert rows._state(model.transformer_blocks[0]).blocks is None
+    assert state.blocks is None
     assert "ran out of memory" in rows.pair_refusal(engine._state.pipe)
+    # the load stays usable: the next request renders one image after the other from the start
+    pairs = tp2.status(model)["pair_calls"]
+    assert pairs - before <= STEPS
+    assert len(_images(engine, seed = 7, batch_size = 2)) == 2
+    assert tp2.status(model)["pair_calls"] == pairs
+
+
+@pytest.mark.parametrize("where", ["single", "decode"])
+def test_a_single_image_beside_the_whole_blocks_is_rendered_again_without_them(monkeypatch, where):
+    engine, model = _tiny_engine(monkeypatch, parallel = True)
+    want = _images(engine, seed = 7)[0]
+    _images(engine, seed = 7, batch_size = 2)
+    state = _out_of_memory_once(monkeypatch, engine, model, where)
+    assert state.blocks is not None
+    got = _images(engine, seed = 7)
+    assert len(got) == 1 and _same(got[0], want)
+    assert state.blocks is None
