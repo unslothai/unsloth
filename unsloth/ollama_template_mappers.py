@@ -1141,19 +1141,25 @@ OLLAMA_TEMPLATES["phi-4-mini-reasoning"] = phi_4_mini_reasoning_ollama
 
 
 # Ollama from https://ollama.com/library/gemma3/blobs/e0a42594d802
+# The system prompt goes into the first user turn, like the HF chat template.
 # =========================================== Gemma-3
 gemma3_ollama = '''
 FROM {__FILE_LOCATION__}
-TEMPLATE """{{- range $i, $_ := .Messages }}
+TEMPLATE """{{- $systemPromptAdded := false }}
+{{- range $i, $_ := .Messages }}
 {{- $last := eq (len (slice $.Messages $i)) 1 }}
-{{- if or (eq .Role "user") (eq .Role "system") }}<start_of_turn>user
-{{ .Content }}<end_of_turn>
-{{ if $last }}<start_of_turn>model
+{{- if eq .Role "user" }}<start_of_turn>user
+{{- if (and (not $systemPromptAdded) $.System) }}
+{{- $systemPromptAdded = true }}
+{{ $.System }}
 {{ end }}
-{{- else if eq .Role "assistant" }}<start_of_turn>model
+{{ .Content }}<end_of_turn>
+{{ else if eq .Role "assistant" }}<start_of_turn>model
 {{ .Content }}{{ if not $last }}<end_of_turn>
 {{ end }}
 {{- end }}
+{{- if and (ne .Role "assistant") $last }}<start_of_turn>model
+{{ end }}
 {{- end }}"""
 PARAMETER stop "<end_of_turn>"
 PARAMETER stop "<eos>"
@@ -1261,19 +1267,25 @@ OLLAMA_TEMPLATES["qwen3"] = qwen3_ollama
 
 
 # Ollama from https://ollama.com/library/gemma3n/blobs/e0a42594d802
+# The system prompt goes into the first user turn, like the HF chat template.
 # =========================================== Gemma-3n
 gemma3n_ollama = '''
 FROM {__FILE_LOCATION__}
-TEMPLATE """{{- range $i, $_ := .Messages }}
+TEMPLATE """{{- $systemPromptAdded := false }}
+{{- range $i, $_ := .Messages }}
 {{- $last := eq (len (slice $.Messages $i)) 1 }}
-{{- if or (eq .Role "user") (eq .Role "system") }}<start_of_turn>user
-{{ .Content }}<end_of_turn>
-{{ if $last }}<start_of_turn>model
+{{- if eq .Role "user" }}<start_of_turn>user
+{{- if (and (not $systemPromptAdded) $.System) }}
+{{- $systemPromptAdded = true }}
+{{ $.System }}
 {{ end }}
-{{- else if eq .Role "assistant" }}<start_of_turn>model
+{{ .Content }}<end_of_turn>
+{{ else if eq .Role "assistant" }}<start_of_turn>model
 {{ .Content }}{{ if not $last }}<end_of_turn>
 {{ end }}
 {{- end }}
+{{- if and (ne .Role "assistant") $last }}<start_of_turn>model
+{{ end }}
 {{- end }}"""
 '''
 
