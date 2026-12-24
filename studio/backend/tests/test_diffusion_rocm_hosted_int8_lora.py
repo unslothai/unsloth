@@ -66,6 +66,33 @@ def test_the_plan_with_a_lora_reads_the_file_it_reads_without(monkeypatch, pair,
     assert _planned(monkeypatch, pair, place, transformer_quant = asked, loras = LORA) == plain
 
 
+FAMILIES = [
+    KLEIN,
+    ("black-forest-labs/flux-3-image-klein-base", "flux.3-klein-base"),
+    ZIMAGE,
+    ("Tongyi-MAI/Z-Image", "z-image"),
+    QWEN,
+    ("krea/Krea-2-Turbo", "krea-2"),
+    ("OpenMOSS-Team/MOSS-Image-SFT", "moss-image"),
+]
+CARDS = [
+    CARD,
+    (16_304, "gfx1201"),
+    (32_624, "gfx1201"),
+    (8_176, "gfx1200"),
+    (24_560, "gfx1100"),
+    STRIX,
+]
+
+
+@pytest.mark.parametrize("place", CARDS)
+@pytest.mark.parametrize("pair", FAMILIES)
+def test_the_hosted_file_with_a_lora_only_where_it_is_used_without_one(monkeypatch, pair, place):
+    for asked in (None, "int8"):
+        plain = _planned(monkeypatch, pair, place, transformer_quant = asked)
+        assert _planned(monkeypatch, pair, place, transformer_quant = asked, loras = LORA) == plain
+
+
 def test_what_keeps_the_released_model(monkeypatch):
     assert _planned(monkeypatch, KLEIN, CARD, loras = LORA, memory_mode = "balanced") is None
     assert _planned(monkeypatch, ZIMAGE, CARD, loras = LORA) is None  # no measured file for this card

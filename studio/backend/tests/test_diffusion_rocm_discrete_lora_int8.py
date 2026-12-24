@@ -32,8 +32,6 @@ KREA = "krea/Krea-2-Turbo"
 
 STRIX = ("gfx1151", 98_304)
 STREAMS = [
-    (ZIMAGE, RX9060XT),
-    (ZIMAGE, RX9070),
     (KLEIN, RX9060XT),
     (KLEIN, RX9070),
     (KLEIN_BASE, RX9060XT),
@@ -154,9 +152,17 @@ def test_shared_memory_keeps_the_16_bit_model(load):
     "asked", [{"transformer_quant": "none"}, {"speed_mode": "off"}, {"memory_mode": "low_vram"}]
 )
 def test_a_setting_of_the_user_wins(load, asked):
-    assert load(ZIMAGE, RX9060XT, LORA, **asked)[1:] == ([], [])
+    assert load(KLEIN, RX9060XT, LORA, **asked)[1:] == ([], [])
 
 
 def test_the_switch_of_the_rule_covers_the_lora(load, monkeypatch):
     monkeypatch.setenv("UNSLOTH_ROCM_DISCRETE_AUTO_INT8", "0")
-    assert load(ZIMAGE, RX9060XT, LORA)[1:] == ([], [])
+    assert load(KLEIN, RX9060XT, LORA)[1:] == ([], [])
+
+
+@pytest.mark.parametrize("card", [RX9060XT, RX9070])
+def test_z_image_keeps_the_16_bit_model_with_a_lora(load, card):
+    """Its int8 pictures were further from 16-bit with a LoRA than without one."""
+    assert load(ZIMAGE, card)[0]["transformer_quant"] == "int8"
+    assert load(ZIMAGE, card, LORA)[1:] == ([], [])
+    assert load(ZIMAGE, card, LORA, transformer_quant = "int8")[0]["transformer_quant"] == "int8"

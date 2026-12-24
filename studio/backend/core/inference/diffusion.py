@@ -13106,7 +13106,7 @@ class DiffusionBackend:
                         turing_auto_int8,
                     )
                     transformer_quant = transformer_quant_pinned = TQ_INT8
-                # With a LoRA too: the build at load takes it, and the 16-bit model would stream in every step.
+                # With a LoRA too (not ROCM_DISCRETE_LORA_KEEPS_BF16): the 16-bit model would stream in every step.
                 rocm_discrete_auto_int8 = (
                     self._rocm_discrete_auto_int8(
                         plan,
@@ -13121,6 +13121,7 @@ class DiffusionBackend:
                         fetch_base = fetch_base,
                         base_local_dir = _base_local_dir,
                         text_encoder_quant = text_encoder_quant,
+                        lora = _has_active_lora(loras),
                     )
                     if turing_auto_int8 is None
                     and transformer_quant == TQ_AUTO
@@ -18375,10 +18376,12 @@ class DiffusionBackend:
         fetch_base: Optional[str] = None,
         base_local_dir: Optional[str] = None,
         text_encoder_quant: Optional[str] = None,
+        lora: bool = False,
     ) -> Optional[str]:
         """Reason AUTO picks native int8 for this load (int8 plan priced as an int8 request's replan), else None."""
         try:
             from .diffusion_rocm_discrete import (
+                ROCM_DISCRETE_LORA_KEEPS_BF16,
                 rocm_discrete_auto_int8_reason,
                 rocm_discrete_enabled,
                 rocm_discrete_int8_family,
@@ -18388,6 +18391,7 @@ class DiffusionBackend:
                 kind != "pipeline"
                 or plan is None
                 or not rocm_discrete_enabled()
+                or (lora and fam.name in ROCM_DISCRETE_LORA_KEEPS_BF16)
                 or getattr(target, "backend", None) != "rocm"
                 or not rocm_discrete_int8_family(fam, target)
                 or plan_keeps_transformer_resident(plan)
