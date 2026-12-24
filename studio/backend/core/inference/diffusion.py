@@ -5248,6 +5248,7 @@ def _native_build_act_int8(
     *,
     rdna_auto_w8a8: Any,
     rdna_explicit_int8: Any,
+    discrete_auto_int8: Any = None,
 ) -> bool:
     """``act_int8`` of the load's in-place native build (W8A8 vs weight-only int8)."""
     return native_scheme == TQ_INT8 and bool(
@@ -5257,7 +5258,8 @@ def _native_build_act_int8(
             rdna_explicit_int8 is not None
             and (
                 rdna_auto_w8a8_reason(target, family) is not None
-                or rdna_explicit_w8a8_reason(target, family) is not None
+                or rdna_explicit_w8a8_reason(target, family, picked = discrete_auto_int8 is None)
+                is not None
             )
         )
     )
@@ -5272,6 +5274,7 @@ def _native_resident_cache_act(
     kind: str,
     rdna_auto_w8a8: Any,
     rdna_explicit_int8: Any,
+    discrete_auto_int8: Any = None,
     forced_offload: bool,
     lora_active: bool,
 ) -> Optional[bool]:
@@ -5304,6 +5307,7 @@ def _native_resident_cache_act(
             family,
             rdna_auto_w8a8 = rdna_auto_w8a8,
             rdna_explicit_int8 = rdna_explicit_int8,
+            discrete_auto_int8 = discrete_auto_int8,
         )
     except Exception:  # noqa: BLE001 - unanswerable: build at load, as before
         return None
@@ -13275,6 +13279,7 @@ class DiffusionBackend:
                     kind = kind,
                     rdna_auto_w8a8 = rdna_auto_w8a8,
                     rdna_explicit_int8 = rdna_explicit_int8,
+                    discrete_auto_int8 = rocm_discrete_auto_int8,
                     forced_offload = _memory_request_forces_offload(memory_mode, cpu_offload),
                     lora_active = _has_active_lora(loras),
                 )
@@ -14459,6 +14464,7 @@ class DiffusionBackend:
                                                 kind = kind,
                                                 rdna_auto_w8a8 = rdna_auto_w8a8,
                                                 rdna_explicit_int8 = rdna_explicit_int8,
+                                                discrete_auto_int8 = rocm_discrete_auto_int8,
                                                 forced_offload = _memory_request_forces_offload(
                                                     memory_mode, cpu_offload
                                                 ),
@@ -15589,6 +15595,7 @@ class DiffusionBackend:
                                             getattr(fam, "name", None),
                                             rdna_auto_w8a8 = rdna_auto_w8a8,
                                             rdna_explicit_int8 = rdna_explicit_int8,
+                                            discrete_auto_int8 = rocm_discrete_auto_int8,
                                         ),
                                     }
                                     if native_scheme is not None
@@ -18339,9 +18346,9 @@ class DiffusionBackend:
         """Reason AUTO picks native int8 for this load (int8 plan priced as an int8 request's replan), else None."""
         try:
             from .diffusion_rocm_discrete import (
-                ROCM_DISCRETE_MEASURED_FAMILIES,
                 rocm_discrete_auto_int8_reason,
                 rocm_discrete_enabled,
+                rocm_discrete_int8_family,
             )
 
             if (
@@ -18349,7 +18356,7 @@ class DiffusionBackend:
                 or plan is None
                 or not rocm_discrete_enabled()
                 or getattr(target, "backend", None) != "rocm"
-                or getattr(fam, "name", None) not in ROCM_DISCRETE_MEASURED_FAMILIES
+                or not rocm_discrete_int8_family(fam, target)
                 or plan_keeps_transformer_resident(plan)
             ):
                 return None
