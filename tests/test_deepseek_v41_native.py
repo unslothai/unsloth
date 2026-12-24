@@ -2334,3 +2334,30 @@ def test_sharded_loading_of_a_released_checkpoint_returns_the_model(
     for name, value in model.state_dict().items():
         assert not got[name].is_meta, name
         assert torch.equal(got[name], value), name
+
+
+def test_dense_expert_stacks_are_made_with_empty_and_initialized():
+    """The memory plan builds the model with large `torch.empty` tensors on meta; a zeros stack would ask for 36 GB."""
+    from torch.overrides import TorchFunctionMode
+
+    model = _tiny_model()
+    experts = next(m for m in model.modules() if type(m) is dsv41._DeepseekV41Experts)
+    assert (
+        experts.gate_up_proj.std() > 0 and experts.down_proj.std() > 0
+    )  # _init_weights filled them
+    made = []
+
+    class Record(TorchFunctionMode):
+        def __torch_function__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            made.append(func)
+            return func(*args, **(kwargs or {}))
+
+    with Record():
+        dsv41._DeepseekV41Experts(model.config, 4)
+    assert torch.empty in made and torch.zeros not in made

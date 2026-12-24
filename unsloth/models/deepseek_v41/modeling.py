@@ -965,8 +965,9 @@ class _DeepseekV41Experts(nn.Module):
             self._register_state_dict_hook(packed_experts_state_dict_hook)
             self._register_load_state_dict_pre_hook(packed_experts_load_pre_hook, with_module = True)
             return
-        self.gate_up_proj = nn.Parameter(torch.zeros(E, 2 * I, H))
-        self.down_proj = nn.Parameter(torch.zeros(E, H, I))
+        # empty, not zeros: init_empty_weights_no_alloc keeps large empty tensors out of RAM (one stack is 36 GB in float32).
+        self.gate_up_proj = nn.Parameter(torch.empty(E, 2 * I, H))
+        self.down_proj = nn.Parameter(torch.empty(E, H, I))
 
     def finalize_packed(self):
         """Raw MXFP4 blocks / scales -> Mxfp4ExpertParam gate_up_proj / down_proj (idempotent)."""
