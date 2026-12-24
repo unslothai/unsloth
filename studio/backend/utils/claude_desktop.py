@@ -223,7 +223,8 @@ def set_model(expected: dict, label: str, window: int) -> None:
     except FileNotFoundError:
         raise OSError("Its Unsloth profile is missing. Disconnect, then connect again.") from None
     models = [{"name": MODEL_NAME, "labelOverride": label}]
-    _write(profile, {**current, "inferenceModels": models})
+    # Profiles written before the deploymentMode fix stay in 1p otherwise.
+    _write(profile, {**current, "deploymentMode": "3p", "inferenceModels": models})
     _write(state_path, {**expected, "model": label, "window": window})
 
 
