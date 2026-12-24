@@ -319,6 +319,7 @@ from .diffusion_memory import (
     start_background_pins,
     stop_background_pins,
     refine_balanced_plan_for_components,
+    offload_after_failed_render,
     refine_memory_plan_for_components,
     stream_two_tower_plan,
     refine_plan_from_loaded_weights,
@@ -22529,6 +22530,11 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
+                            # state.pipe owns the hooks: a workflow pipe's own cleanup (a stop's too) moves nothing
+                            if pipe is not state.pipe or not isinstance(exc, StopRequested):
+                                offload_after_failed_render(
+                                    state.pipe, state.offload_policy, logger
+                                )
                             oom = is_oom_error(exc)
                             graphs_held = oom and cuda_graph.holds_any_graph(state.cuda_graphs)
                             if oom:
