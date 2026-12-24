@@ -238,6 +238,7 @@ def test_the_password_is_sealed_masked_and_never_logged(caplog):
         ({"proxy_mode": "custom"}, "Enter the address"),
         ({"proxy_url": "proxy.example.com"}, "port"),
         ({"proxy_url": "socks5://proxy.example.com:1080"}, "SOCKS proxies are not supported"),
+        ({"proxy_url": "https://proxy.example.com:8443"}, "https:// are not supported"),
         ({"proxy_bypass": ["*"]}, "turn the proxy off"),
         ({"proxy_bypass": ["http://a.example"]}, "skips the proxy"),
         ({"proxy_bypass": ["10.0.0.0/8"]}, "Ranges"),

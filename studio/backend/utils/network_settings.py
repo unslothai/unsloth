@@ -110,8 +110,14 @@ def _parse_proxy(raw: str, saved: NetworkSettings) -> tuple[str, str]:
         raise NetworkSettingsError(
             "SOCKS proxies are not supported. Enter the address of an HTTP proxy."
         )
-    if scheme not in ("http", "https"):
-        raise NetworkSettingsError("The proxy address must start with http:// or https://.")
+    # urllib would send the CONNECT request, password included, to an https:// proxy unencrypted.
+    if scheme == "https":
+        raise NetworkSettingsError(
+            "Proxy addresses that start with https:// are not supported. Use the proxy's http:// "
+            "address. Secure websites still work through it."
+        )
+    if scheme != "http":
+        raise NetworkSettingsError("The proxy address must start with http://.")
     parts = _split(value, "The proxy address")
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         raise NetworkSettingsError(
