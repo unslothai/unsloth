@@ -183,6 +183,11 @@ _SUBAGENT_READ_ONLY_NOTE = (
     "If the task needs an edit or a command, read each file once, then answer with the exact change "
     "or command for the parent agent to make."
 )
+_SUBAGENT_REFUSED_NOTE = (
+    "Nobody can approve a command here, so some are refused. When one is refused, do not try another "
+    "way to run it: finish the rest of the task, then answer and name the command the parent agent "
+    "should run."
+)
 _CLAUDE_SUBAGENT_MCP_MODULE = "unsloth_cli.claude_subagent_mcp"
 _CLAUDE_SUBAGENT_SETTINGS_ENV = "UNSLOTH_CLAUDE_SUBAGENT_SETTINGS"
 _CLAUDE_SUBAGENT_AUTO_ROUTE_ENV = "UNSLOTH_CLAUDE_SUBAGENT_AUTO_ROUTE"
