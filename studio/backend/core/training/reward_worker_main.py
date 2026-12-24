@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 
 POLL_SECONDS = 0.002
 # Between batches (minutes of generation) the worker polls slower.
@@ -103,7 +104,6 @@ def _install_unsloth_helpers(path):
     if not path or "unsloth" in sys.modules:
         return
     import importlib.util
-    import types
 
     spec = importlib.util.spec_from_file_location("unsloth_rl_environments", path)
     helpers = importlib.util.module_from_spec(spec)
@@ -119,7 +119,10 @@ def _load(specs):
     funcs, errors = {}, {}
     for spec in specs:
         name = spec["name"]
-        namespace = {"__name__": "reward_" + name.replace("-", "_"), "__builtins__": __builtins__}
+        # Registered as an import would: dataclasses look their module up to read string annotations.
+        module = types.ModuleType("reward_" + name.replace("-", "_"))
+        sys.modules[module.__name__] = module
+        namespace = vars(module)
         try:
             code = compile(spec["code"], "<reward " + name + ">", "exec")
             exec(code, namespace)
