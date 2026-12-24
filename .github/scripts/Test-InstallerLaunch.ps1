@@ -221,7 +221,7 @@ function Test-UnsignedRefused([int]$Tries, [switch]$Refresh) {
 
 # A guard that refuses nothing proves nothing: each one needs a control file it refuses.
 $measured = Test-EicarRefused
-$unmeasured = '::warning::Defender, its cloud or Smart App Control is not working on this runner, so the installers were NOT checked. This is not a clean verdict.'
+$unmeasured = '::warning::Defender or its cloud is not working on this runner, so the installers were NOT checked. This is not a clean verdict.'
 if (-not ($measured -and $cloud)) {
     Write-Host $unmeasured
     exit 2
@@ -284,14 +284,14 @@ if ($Install -and -not ($rows | Where-Object { $_.path -eq $Install -and $_.refu
     $rows += $real
 }
 foreach ($row in $rows) {
-    if ($row.refused) { Write-Host "::error::$guard refuses $($row.file): $($row.reason)" }
+    if ($row.refused) { Write-Host "::error::Windows refuses $($row.file): $($row.reason)" }
     else { Write-Host "allowed: $($row.file)" }
 }
 # Defender worked all the same, so its answers are kept; proven is about Smart App Control.
 if ($Report) { ConvertTo-Json @($rows | Select-Object guard, file, refused, reason, sha256, @{ n = 'proven'; e = { $proven } }) | Set-Content -LiteralPath $Report -Encoding utf8 }
 if ($rows | Where-Object refused) { exit 1 }
 if (-not $proven) {
-    Write-Host $unmeasured
+    Write-Host '::warning::Smart App Control did not refuse the unsigned program all the time, so nothing is known about what it does with the installers. Defender allows them.'
     exit 2
 }
 exit 0

@@ -7,8 +7,6 @@ detects something, or the app does not start. Everything else that goes wrong (d
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Report,
-    # The app's chat only setup (no PyTorch), which takes a fraction of the time.
-    [switch]$ChatOnly,
     [string]$Repo = 'unsloth/Qwen3.5-0.8B-GGUF',
     # Everything together; whatever is not done by then is a warning.
     [int]$Minutes = 10,
@@ -89,7 +87,6 @@ Invoke-Step 'set up Studio' {
     # The command behind the app's Install button (install.rs), which needs a click otherwise.
     $env:PYTHONUTF8 = '1'; $env:PYTHONIOENCODING = 'utf-8'
     if (-not $env:UNSLOTH_DESKTOP_BACKEND_VERSION) { Remove-Item Env:UNSLOTH_DESKTOP_BACKEND_VERSION -ErrorAction SilentlyContinue }
-    if ($ChatOnly) { $env:UNSLOTH_NO_TORCH = '1' }
     # Through cmd: a process it leaves behind must not keep this step's own output open, which would hang the step.
     $setup = Start-Process cmd.exe -PassThru -WindowStyle Hidden -WorkingDirectory $env:USERPROFILE -ArgumentList ('/d /s /c "' +
         "`"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned" +
