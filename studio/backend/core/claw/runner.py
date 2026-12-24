@@ -229,6 +229,9 @@ class JobRunner:
             )
             context = claw.context(kind, job["slug"])
             context.thread_id = thread_id
+            window = None
+            if not is_connection(self.turn_model(job)):
+                window = (await claw.models.model_state()).get("context")
             if question:
                 user = prompt.user_text(question)
             elif kind == "heartbeat":
@@ -238,9 +241,12 @@ class JobRunner:
                     started,
                     job["timezone"],
                     await asyncio.to_thread(store.last_delivered_message, job["id"]),
+                    window,
                 )
             else:
-                user = await asyncio.to_thread(jobs.run_user_message, job, started, previous, run)
+                user = await asyncio.to_thread(
+                    jobs.run_user_message, job, started, previous, run, window
+                )
             user_id = question["id"] if question else str(uuid.uuid4())
             brief = {"jobRunId": run["id"], "brief": kind, "job": job["slug"]}
             if not question:

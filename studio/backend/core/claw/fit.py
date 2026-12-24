@@ -15,6 +15,7 @@ SHORT_INTRO_BELOW = 9216
 LAST_REPLY_SHARE = 0.25
 REPLY_END_TOKENS = 500
 AWAY_SHARE = 0.12
+JOB_TEXT_SHARE = 0.15
 STUDIO_GUIDANCE_TOKENS = 320
 
 _OPTIONAL: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -108,6 +109,10 @@ def end_of(text: str, limit: int) -> str:
 
 def away_chars(window: Optional[int]) -> int:
     return int((room(window) if window else 200_000) * AWAY_SHARE * 3.6)
+
+
+def job_bytes(window: Optional[int], cap: int) -> int:
+    return min(cap, int(room(window) * JOB_TEXT_SHARE * 3.6)) if window else cap
 
 
 def memory_tokens(window: int, used: int) -> int:

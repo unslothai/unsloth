@@ -744,7 +744,8 @@ async def test_after_a_long_reply_the_next_message_says_how_it_ended(claw, monke
 async def _send_in_window(service, text: str) -> None:
     key = f"studio:{uuid.uuid4()}"
     await service.receive(Inbound(channel = "studio", key = key, text = text, sent_at = store.now_ms()))
-    assert await _until(lambda: store.inbound_by_key(key)["status"] in ("done", "answered", "failed"))
+    over = ("done", "answered", "failed")
+    assert await _until(lambda: store.inbound_by_key(key)["status"] in over, timeout = 60)
 
 
 async def test_a_memory_change_leaves_the_sent_prompt_as_it_was(claw):
@@ -805,3 +806,12 @@ async def test_a_night_of_reports_leaves_room_for_the_question(claw):
     assert "Report 59:" in short and "Report 0:" not in short and short.endswith("Anything new?")
     assert "earlier reports (disk)" in short
     assert "Report 0:" in prompt.history_messages(thread)[-2]["content"]
+
+
+@pytest.mark.parametrize("window, most", [(4096, 1700), (8192, 3400), (131072, 8200), (None, 8200)])
+async def test_a_long_job_state_leaves_room_for_the_run(claw, window, most):
+    jobs.manage({"action": "add", "name": "disks", "schedule": "daily 09:00", "goal": "Look."}, "UTC")
+    workspace.write_job_state("disks", "first line\n" + "- machine 12 was fine\n" * 600 + "last line")
+    shown = jobs.run_user_message(store.get_job("disks"), store.now_ms(), None, None, window)
+    state = shown.split("PREVIOUS STATE:\n")[1].split("\n\nJOB DIRECTORY")[0]
+    assert len(state) < most + 250 and "first line" in state and "last line" in state

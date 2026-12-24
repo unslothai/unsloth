@@ -9,7 +9,7 @@ import re
 import unicodedata
 from typing import Any, Callable, Optional
 
-from core.claw import store, workspace
+from core.claw import fit, store, workspace
 
 HOUR_MS = 3600 * 1000
 FINISHED_KEEP_MS = 7 * 24 * HOUR_MS
@@ -578,10 +578,13 @@ def run_user_message(
     now_ms: int,
     previous: Optional[dict],
     run: Optional[dict] = None,
+    window: Optional[int] = None,
 ) -> str:
     goal, focus = workspace.read_job_goal(job["slug"])
-    goal = workspace._capped("The goal", goal.encode("utf-8"), workspace.JOB_GOAL_CAP)
-    state = workspace.read_job_state(job["slug"])
+    goal = workspace._capped(
+        "The goal", goal.encode("utf-8"), fit.job_bytes(window, workspace.JOB_GOAL_CAP)
+    )
+    state = _state_shown(job["slug"], window)
     if previous:
         outcome = previous.get("outcome") or previous.get("errorCode") or previous["status"]
         last = f"last run {_local(previous.get('finishedAt') or previous['createdAt'], job['timezone'])}: {outcome}"
@@ -605,14 +608,26 @@ def run_user_message(
     )
 
 
+def _state_shown(slug: str, window: Optional[int]) -> str:
+    """A state written with a larger window must not leave a smaller one without room for the run."""
+    state = workspace.read_job_state(slug).encode("utf-8")
+    where = f" Read jobs/{slug}/STATE.md for the rest."
+    cap = fit.job_bytes(window, workspace.JOB_STATE_CAP)
+    return workspace._capped("The state", state, cap, where)
+
+
 def heartbeat_user_message(
-    tasks: list[str], now_ms: int, tz: str, last_delivered: Optional[str]
+    tasks: list[str],
+    now_ms: int,
+    tz: str,
+    last_delivered: Optional[str],
+    window: Optional[int] = None,
 ) -> str:
     listing = "\n".join(f"- {task}" for task in tasks)
     last = (
         f"\n\nLast heartbeat message the owner received: {last_delivered}" if last_delivered else ""
     )
-    state = workspace.read_job_state(HEARTBEAT_SLUG)
+    state = _state_shown(HEARTBEAT_SLUG, window)
     return (
         f"[Heartbeat · {_local(now_ms, tz)} {tz}]\n\nActive tasks:\n{listing}{last}\n\n"
         f"PREVIOUS STATE:\n{state or 'First check, no state yet.'}\n\n"
