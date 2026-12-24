@@ -79,6 +79,28 @@ def test_other_rocm_launches_stay(cmd, env, arch):
     assert L._rocm_lend_fit_target_argv(cmd, env, arch) is None
 
 
+@pytest.mark.parametrize("have", ["512", "611"])
+def test_gemma_on_rocm_raises_the_target_once(have):
+    want = str(L._GEMMA_ROCM_FIT_TARGET_MIB)
+    assert L._gemma_rocm_fit_target_argv(_cmd(have), {}, "gemma4") == _cmd(want)
+    assert L._gemma_rocm_fit_target_argv(_cmd(want), {}, "gemma4") is None
+
+
+@pytest.mark.parametrize(
+    "cmd, arch",
+    [
+        (_cmd("1088"), "gemma4"),
+        (_cmd(spec = ()), "gemma4"),
+        (_cmd(cache = ()), "gemma4"),
+        (_cmd(fit = "off"), "gemma4"),
+        (_cmd(), "qwen4exp"),
+        (_cmd(), None),
+    ],
+)
+def test_other_launches_on_rocm_keep_their_target(cmd, arch):
+    assert L._gemma_rocm_fit_target_argv(cmd, {}, arch) is None
+
+
 QWEN4 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v{}|g4|r32|auto"
 
 
