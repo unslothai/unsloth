@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm: the CPU embedder's Linear layers run in oneDNN instead of rocm-openblas.dll (#14313).
+"""AMD's ROCm wheels: the CPU embedder's Linear layers run in oneDNN instead of their OpenBLAS (#14313).
 
-The DLL lookup and torch.version.hip are faked; the oneDNN op itself is real, so this needs a torch with mkldnn.
+The BLAS lookup and torch.version.hip are faked; the oneDNN op itself is real, so this needs a torch with mkldnn.
 """
 
 import ast
@@ -43,6 +43,26 @@ def test_linears_run_in_onednn_with_the_same_vectors(rocm_windows):
     with torch.inference_mode():
         got = model(x)
     assert torch.allclose(got, expected, rtol = 1e-4, atol = 1e-5)
+
+
+@pytest.mark.parametrize(
+    "platform, hip, mkl, routed",
+    [
+        ("linux", "7.13.0", False, 2),
+        ("linux", "7.1.0", True, 0),
+        ("linux", None, False, 0),
+        ("darwin", None, False, 0),
+        ("win32", "7.14.0", False, 0),
+    ],
+    ids = ["AMD's wheel", "PyTorch's ROCm wheel", "no ROCm", "Mac", "Windows without the DLL"],
+)
+def test_linux_takes_onednn_only_for_amds_own_wheel(monkeypatch, platform, hip, mkl, routed):
+    monkeypatch.setattr(embeddings, "runtime_capped_openblas_loaded", lambda: False)
+    monkeypatch.setattr(embeddings.sys, "platform", platform)
+    monkeypatch.setattr(torch.version, "hip", hip, raising = False)
+    monkeypatch.setattr(torch.backends.mkl, "is_available", lambda: mkl)
+
+    assert embeddings._route_linears_through_onednn(_model()) == routed
 
 
 def test_nothing_changes_without_rocm_openblas(monkeypatch):
