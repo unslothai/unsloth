@@ -108,8 +108,8 @@ function formulaIn(widgets: unknown): string {
   return typeof formula === "string" ? formula : "";
 }
 
-function withoutMarkers(text: string): string {
-  return text
+function withoutMarkers(text: string, references: unknown): string {
+  const read = text
     .replace(URL_MARKERS, (_, value: string, address?: string) => {
       const label = plainMarkdown(withNames(value));
       return webLinkMarkdown(address, label) || label;
@@ -119,12 +119,68 @@ function withoutMarkers(text: string): string {
     )
     .replace(INLINE_MARKERS, (marker, at: number, whole: string) => {
       const [kind, value = ""] = marker.slice(1, -1).split("\ue202");
+      if (kind.startsWith("cite")) return marker;
       if (kind !== "genui") return "";
       const line = whole.slice(whole.lastIndexOf("\n", at) + 1, at);
       // A list item's or quote's later lines start with its indent or bars.
       const inside = (CONTAINER_PREFIX.exec(line)?.[0] ?? "").replace(/[^\s>]/g, " ");
       return markerFormula(value).replaceAll("\n", `\n${inside}`);
     });
+  return withSourceLinks(read, references);
+}
+
+// A citation names its pages like turn0search1; their addresses stand beside the text.
+function citedAddresses(references: unknown): Map<string, unknown> {
+  const addresses = new Map<string, unknown>();
+  for (const { url, supporting_websites, refs } of objects(references).flatMap(({ items }) => objects(items))) {
+    const urls = [url, ...objects(supporting_websites).map((site) => site.url)];
+    objects(refs).forEach(({ turn_index, ref_type, ref_index }, at) => {
+      if (urls[at]) addresses.set(`turn${turn_index}${ref_type}${ref_index}`, urls[at]);
+    });
+  }
+  return addresses;
+}
+
+const CODE_AND_LINKS = `${FENCED_CODE.source}|${/(?<ticks>`+)(?!`)[^\n]*?[^`\n]\k<ticks>(?!`)|\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/.source}`;
+const CITATION = /\ue200cite[^\ue201]*\ue201/.source;
+const CITED = new RegExp(`(${CODE_AND_LINKS})|(\\|[ \\t]*)?${CITATION}(?:[ \\t]*${CITATION})*`, "g");
+const CITED_FENCE = new RegExp(`^([ \\t>]*)(\`{3,}|~{3,})[ \\t]*(?=${CITATION})`, "gm");
+const NEW_BLOCK = /\n[ \t>]*[\n|]/;
+
+function withSourceLinks(text: string, references: unknown): string {
+  if (!text.includes("\ue200cite")) return text;
+  const addresses = citedAddresses(references);
+  // A fence with a mark behind it would not read as closed.
+  const read = text.replace(CITED_FENCE, "$1$2\n$1");
+  // Some answers cite one page at every point: a paragraph or table row links it once.
+  const linked = new Set<string>();
+  let from = 0;
+  return read.replace(
+    CITED,
+    (whole: string, code: string | undefined, _fence: unknown, _ticks: unknown, bar = "", at: number) => {
+      const kept = whole.replace(new RegExp(CITATION, "g"), "");
+      if (kept === whole) return whole;
+      const end = at + whole.length;
+      if (NEW_BLOCK.test(read.slice(from, end))) linked.clear();
+      from = end;
+      const links = (whole.match(/turn\d+[a-z]+\d+/g) ?? [])
+        .map((page) => webLinkMarkdown(addresses.get(page)))
+        .filter((link) => link && !linked.has(link) && linked.add(link));
+      if (links.length === 0) return kept;
+      const sources = `(${links.join(", ")})`;
+      if (code) {
+        const fence = /([ \t>]*)(?:```|~~~)$/.exec(kept);
+        if (fence) return `${kept}\n${fence[1]}\n${fence[1]}${sources}`;
+        // A block that never closes would take the link in.
+        return kept.includes("\n") ? kept : `${kept} ${sources}`;
+      }
+      const line = read.slice(read.lastIndexOf("\n", at - 1) + 1, at);
+      // The page drops what follows a row's last bar.
+      const closesRow = bar && /^[ \t>]*\|/.test(line) && /^[ \t]*(?:\n|$)/.test(read.slice(end));
+      const gap = /(?:^|\s)$/.test(closesRow ? line : line + bar) ? "" : " ";
+      return closesRow ? `${gap}${sources} ${bar}` : `${bar}${gap}${sources}`;
+    },
+  );
 }
 
 function joinedText(parts: unknown): string {
@@ -216,7 +272,7 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
       role === "tool" ||
       (typeof message.recipient === "string" && message.recipient !== "all");
     const text = (
-      forTool ? written.replace(INLINE_MARKERS, "") : withoutMarkers(written)
+      forTool ? written.replace(INLINE_MARKERS, "") : withoutMarkers(written, metadata.content_references)
     ).trim();
 
     if (role === "user") {
@@ -350,10 +406,7 @@ function toolResultText(content: unknown): string {
 }
 
 // Code, formulas and links, which a link inside would break.
-const UNLINKABLE = new RegExp(
-  `${FENCED_CODE.source}|${/\$\$[\s\S]*?(?:\$\$|$)|(?<ticks>`+)(?!`)[^\n]*?[^`\n]\k<ticks>(?!`)|\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/.source}`,
-  "g",
-);
+const UNLINKABLE = new RegExp(`${CODE_AND_LINKS}|${/\$\$[\s\S]*?(?:\$\$|$)/.source}`, "g");
 
 function withCitedLinks(text: string, citations: unknown): string {
   if (objects(citations).length === 0) return text;
