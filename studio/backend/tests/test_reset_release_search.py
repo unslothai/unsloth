@@ -149,3 +149,16 @@ def test_a_failed_count_past_the_stopping_point_does_not_cost_the_reset():
     assert min(tried) < 34
     assert len(_exchanges(fitted)) == 35
     assert report["prompt_tokens_after"] == LINE - 300
+
+
+def test_a_system_row_inside_the_turn_is_counted_as_kept():
+    """A reset never drops it, and a template adds its default system prompt to a prompt without one."""
+    messages = _agent_turn([1200] * 40)[1:]
+    messages.insert(1 + 2 * 3, {"role": "system", "content": "Be brief."})
+
+    def count(rows):
+        return _tokens(rows) + (0 if any(m["role"] == "system" for m in rows) else 900)
+
+    fitted, report, _ = _fit(messages, count, force_reset = True)
+    assert report["prompt_tokens_after"] == count(fitted) <= LINE
+    assert count([*fitted, *_exchange(0, 1200)]) > LINE
