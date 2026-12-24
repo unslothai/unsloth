@@ -176,6 +176,32 @@ test("xlsx: lowercase cell references land in their columns", () => {
   assert.deepEqual(sheet?.rows.map((row) => Array.from(row, (cell) => cell?.text)), [["1", undefined, "3"]]);
 });
 
+test("xlsx: a column is wide enough for its longest number", () => {
+  const cell = (ref: string, value: number, style = 0) => `<c r="${ref}" s="${style}"><v>${value}</v></c>`;
+  const formats = ["m/d/yyyy", "yyyy&quot;年&quot;m&quot;月&quot;d&quot;日&quot;", "0%", `0 &quot;${"x".repeat(200)}&quot;`];
+  const [sheet] = readXlsx(
+    workbook(
+      `<worksheet xmlns="${MAIN}"><cols><col min="1" max="6" width="9.7109375"/><col min="7" max="7" width="30"/></cols><sheetData>
+        <row r="1">${cell("A1", 1)}${cell("B1", 39689, 1)}${cell("C1", 39689, 2)}${cell("D1", 0.5, 3)}${cell("E1", 7, 4)}<c r="F1" t="inlineStr"><is><t>a text longer than its column</t></is></c>${cell("G1", 5)}${cell("H1", 1234567890.12)}${cell("I1", 5)}</row>
+        <row r="2">${cell("A2", 400197860)}</row></sheetData></worksheet>`,
+      {
+        "xl/styles.xml": strToU8(
+          `<styleSheet xmlns="${MAIN}"><numFmts>${formats.map((code, i) => `<numFmt numFmtId="${164 + i}" formatCode="${code}"/>`).join("")}</numFmts>` +
+            `<cellXfs><xf numFmtId="0"/>${formats.map((_, i) => `<xf numFmtId="${164 + i}"/>`).join("")}</cellXfs></styleSheet>`,
+        ),
+      },
+    ),
+  );
+  const [whole, date, cjkDate, percent, literal, text, wide, unset, short] = sheet!.widths as number[];
+  assert.deepEqual(sheet!.rows[0]!.slice(1, 4).map((c) => c?.text), ["8/29/2008", "2008年8月29日", "50%"]);
+  assert.ok(whole! >= 9 * 8 + 17, `${whole}`);
+  assert.ok(date! >= 9 * 8 + 17, `${date}`);
+  assert.ok(cjkDate! >= 7 * 8 + 3 * 12 + 17, `${cjkDate}`);
+  assert.ok(unset! >= 13 * 8 + 17, `${unset}`);
+  assert.ok(literal! < 400, `${literal}`);
+  assert.deepEqual([percent, text, wide, short ?? 100], [73, 73, 215, 100]);
+});
+
 test("pptx: tables capped, SmartArt read, pictures as Blobs", () => {
   const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
   const A = "http://schemas.openxmlformats.org/drawingml/2006/main";

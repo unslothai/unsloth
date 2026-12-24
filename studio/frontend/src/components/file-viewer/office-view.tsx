@@ -35,6 +35,7 @@ import { queueParse } from "./parse-queue";
 import { decodeFileText } from "./text-bytes";
 import { useWidth } from "./use-width";
 import {
+  DEFAULT_COLUMN_WIDTH,
   type Deck,
   type Sheet,
   type SheetCell,
@@ -216,7 +217,6 @@ function DocxView({
 }
 
 const ROW_HEIGHT = 28;
-const DEFAULT_COLUMN_WIDTH = 100;
 const ROW_HEADER_WIDTH = 48;
 
 const CELL = "h-7 border-r border-b border-border px-2 whitespace-nowrap overflow-hidden text-ellipsis";

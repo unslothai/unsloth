@@ -906,6 +906,14 @@ function stringText(xmlText: string): string {
 
 const isTrue = (value: string | null) => value === "1" || value === "true";
 
+export const DEFAULT_COLUMN_WIDTH = 100;
+const MAX_NUMBER_CHARS = 40;
+
+// The viewer's digits are 8px, % and CJK characters 12px, and its cells add 17px of padding and border.
+function numberWidth(text: string): number {
+  return Math.min(text.replace(/[%\u2e80-\uffff]/g, "00").length, MAX_NUMBER_CHARS) * 8 + 21;
+}
+
 const MAX_CELL_TEXT = 32_767;
 const MAX_CELL_BYTES = MAX_CELL_TEXT * 10;
 
@@ -989,6 +997,7 @@ function readSheet(
       if (value === "" && !cellStyle.bold) continue;
       cells[col] = { text: value.slice(0, MAX_CELL_TEXT), numeric, bold: cellStyle.bold, italic: cellStyle.italic };
       budget.cells--;
+      if (numeric) widths[col] = Math.max(widths[col] ?? DEFAULT_COLUMN_WIDTH, numberWidth(value));
     }
     if (!rowHidden) rows[r] = cells;
   }
