@@ -21,6 +21,8 @@ import type { ImageDisclosure } from "../api/mcp-image";
 import { onMcpDataCleared } from "../api/mcp-server-mutation-tracker";
 import type { SandboxPaths } from "../utils/sandbox-paths";
 import type { ComputerUseAsk } from "../../computer-use/summary";
+// eslint-disable-next-line no-restricted-imports -- Leaf module; the hub index pulls in React.
+import { shareRows } from "@/features/hub/inventory/share-rows";
 import {
   mirrorHfTokenInto,
   useHfTokenStore,
@@ -6037,8 +6039,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       };
     });
   },
-  setModels: (models) => set({ models }),
-  setLoras: (loras) => set({ loras, loraInventorySettled: true }),
+  // Each picker open refreshes both: an unchanged answer keeps the array, or its rows and quants are all read again.
+  setModels: (models) =>
+    set((state) => ({ models: shareRows(state.models, models) })),
+  setLoras: (loras) =>
+    set((state) => ({
+      loras: shareRows(state.loras, loras),
+      loraInventorySettled: true,
+    })),
   setThreadRunning: (threadId, running, options) =>
     set((state) => {
       const next = { ...state.runningByThreadId };
