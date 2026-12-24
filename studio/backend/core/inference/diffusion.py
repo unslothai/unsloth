@@ -616,6 +616,7 @@ from .diffusion_text_length import (
     ideogram4_comfy_guidance_schedule,
     ideogram4_comfy_mu_std,
     flux_t5_kwarg,
+    zimage_kwarg,
     true_cfg_needs_empty_negative,
 )
 from .diffusion_denoiser_prequant import (
@@ -5247,6 +5248,7 @@ def _native_build_act_int8(
     *,
     rdna_auto_w8a8: Any,
     rdna_explicit_int8: Any,
+    discrete_auto_int8: Any = None,
 ) -> bool:
     """``act_int8`` of the load's in-place native build (W8A8 vs weight-only int8)."""
     return native_scheme == TQ_INT8 and bool(
@@ -5256,7 +5258,8 @@ def _native_build_act_int8(
             rdna_explicit_int8 is not None
             and (
                 rdna_auto_w8a8_reason(target, family) is not None
-                or rdna_explicit_w8a8_reason(target, family) is not None
+                or rdna_explicit_w8a8_reason(target, family, picked = discrete_auto_int8 is None)
+                is not None
             )
         )
     )
@@ -5271,6 +5274,7 @@ def _native_resident_cache_act(
     kind: str,
     rdna_auto_w8a8: Any,
     rdna_explicit_int8: Any,
+    discrete_auto_int8: Any = None,
     forced_offload: bool,
     lora_active: bool,
 ) -> Optional[bool]:
@@ -5303,6 +5307,7 @@ def _native_resident_cache_act(
             family,
             rdna_auto_w8a8 = rdna_auto_w8a8,
             rdna_explicit_int8 = rdna_explicit_int8,
+            discrete_auto_int8 = discrete_auto_int8,
         )
     except Exception:  # noqa: BLE001 - unanswerable: build at load, as before
         return None
@@ -13274,6 +13279,7 @@ class DiffusionBackend:
                     kind = kind,
                     rdna_auto_w8a8 = rdna_auto_w8a8,
                     rdna_explicit_int8 = rdna_explicit_int8,
+                    discrete_auto_int8 = rocm_discrete_auto_int8,
                     forced_offload = _memory_request_forces_offload(memory_mode, cpu_offload),
                     lora_active = _has_active_lora(loras),
                 )
@@ -14458,6 +14464,7 @@ class DiffusionBackend:
                                                 kind = kind,
                                                 rdna_auto_w8a8 = rdna_auto_w8a8,
                                                 rdna_explicit_int8 = rdna_explicit_int8,
+                                                discrete_auto_int8 = rocm_discrete_auto_int8,
                                                 forced_offload = _memory_request_forces_offload(
                                                     memory_mode, cpu_offload
                                                 ),
@@ -15588,6 +15595,7 @@ class DiffusionBackend:
                                             getattr(fam, "name", None),
                                             rdna_auto_w8a8 = rdna_auto_w8a8,
                                             rdna_explicit_int8 = rdna_explicit_int8,
+                                            discrete_auto_int8 = rocm_discrete_auto_int8,
                                         ),
                                     }
                                     if native_scheme is not None
@@ -16267,6 +16275,7 @@ class DiffusionBackend:
                             is_gguf = gguf_transformer,
                             family = family,
                             speed_mode = effective_speed,
+                            deferred = speed_deferred,
                             cache_active = cache_graph_break or cache_may_toggle,
                             cache_engaged = cache_graph_break,
                             offload_active = speed_offload,
@@ -18337,9 +18346,9 @@ class DiffusionBackend:
         """Reason AUTO picks native int8 for this load (int8 plan priced as an int8 request's replan), else None."""
         try:
             from .diffusion_rocm_discrete import (
-                ROCM_DISCRETE_MEASURED_FAMILIES,
                 rocm_discrete_auto_int8_reason,
                 rocm_discrete_enabled,
+                rocm_discrete_int8_family,
             )
 
             if (
@@ -18347,7 +18356,7 @@ class DiffusionBackend:
                 or plan is None
                 or not rocm_discrete_enabled()
                 or getattr(target, "backend", None) != "rocm"
-                or getattr(fam, "name", None) not in ROCM_DISCRETE_MEASURED_FAMILIES
+                or not rocm_discrete_int8_family(fam, target)
                 or plan_keeps_transformer_resident(plan)
             ):
                 return None
@@ -20552,6 +20561,8 @@ class DiffusionBackend:
         )
         if getattr(getattr(state.pipe, "vae", None), "_unsloth_fp16_decode", False):
             speed_applied["vae_fp16_decode"] = True
+        if "rocm_weight_pitch" in state.speed_optims:
+            speed_applied["rocm_weight_pitch"] = True  # padded since picture 1
         object.__setattr__(state, "speed_mode", SPEED_DEFAULT)
         object.__setattr__(state, "speed_optims", tuple(k for k, v in speed_applied.items() if v))
         object.__setattr__(state, "speed_auto_compiled", bool(speed_applied.get("compiled")))
@@ -22286,9 +22297,11 @@ class DiffusionBackend:
                             if isinstance(chunk_kwargs.get("negative_prompt"), list):
                                 chunk_kwargs["negative_prompt"] = chunk_kwargs["negative_prompt"][0]
                         # Per chunk, since a prompts list varies in length.
-                        t5_len = flux_t5_kwarg(state.family.name, pipe, call_params, chunk_kwargs)
-                        if t5_len is not None:
-                            chunk_kwargs["max_sequence_length"] = t5_len
+                        text_len = flux_t5_kwarg(
+                            state.family.name, pipe, call_params, chunk_kwargs
+                        ) or zimage_kwarg(state.family.name, pipe, call_params, chunk_kwargs)
+                        if text_len is not None:
+                            chunk_kwargs["max_sequence_length"] = text_len
                         # A step cache keys residuals on cond/uncond context, which a graph key cannot see.
                         if state.cuda_graphs:
                             cuda_graph.set_bypass(
