@@ -89,12 +89,14 @@ def _comments(path) -> str:
 
 
 def _commented(text, comment_id = 1):
-    return (
-        f'<w:commentRangeStart w:id="{comment_id}"/>{_r(text)}<w:commentRangeEnd w:id="{comment_id}"/>'
-    )
+    return f'<w:commentRangeStart w:id="{comment_id}"/>{_r(text)}<w:commentRangeEnd w:id="{comment_id}"/>'
 
 
-def _comment(text, comment_id = 1, author = "Sam"):
+def _comment(
+    text,
+    comment_id = 1,
+    author = "Sam",
+):
     return f'<w:comment w:id="{comment_id}" w:author="{author}"><w:p>{_r(text)}</w:p></w:comment>'
 
 
@@ -117,7 +119,8 @@ def test_a_strict_word_file_is_read(tmp_path, quote):
     def strict(text):
         for name in ("wordprocessingml", "officeDocument"):
             text = text.replace(
-                f"http://schemas.openxmlformats.org/{name}/2006/", f"http://purl.oclc.org/ooxml/{name}/"
+                f"http://schemas.openxmlformats.org/{name}/2006/",
+                f"http://purl.oclc.org/ooxml/{name}/",
             )
         return text.replace('"', quote)
 
@@ -198,7 +201,9 @@ def test_a_comment_on_a_long_passage_quotes_its_start(tmp_path):
 
 
 def test_only_a_reader_that_asks_gets_the_comments(rag_home, tmp_path):
-    data = _word(tmp_path, f"<w:p>{_commented('12%')}</w:p>", comments = _comment("Check")).read_bytes()
+    data = _word(
+        tmp_path, f"<w:p>{_commented('12%')}</w:p>", comments = _comment("Check")
+    ).read_bytes()
 
     def extract(**options):
         upload = UploadFile(file = io.BytesIO(data), filename = "report.docx")
@@ -277,7 +282,12 @@ def _abstract(*levels, attributes = ""):
     )
 
 
-def _item(text, level = 0, num = 1, extra = ""):
+def _item(
+    text,
+    level = 0,
+    num = 1,
+    extra = "",
+):
     return _p(text, f'<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num}"/></w:numPr>{extra}')
 
 
@@ -336,7 +346,11 @@ def test_a_legal_list_reads_every_level_as_a_decimal(tmp_path):
         + _NUM
     )
     items = (_item("Term"), _item("Renewal", 1), _item("Notice", 2))
-    assert _list(tmp_path, numbering, *items) == ["Article I Term", "Section 1.01 Renewal", "Notice"]
+    assert _list(tmp_path, numbering, *items) == [
+        "Article I Term",
+        "Section 1.01 Renewal",
+        "Notice",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -353,7 +367,11 @@ def test_list_labels_past_the_common_range(tmp_path, level, count, last):
 
 
 def test_heading_styles_linked_to_list_levels_number_by_their_level(tmp_path):
-    def style(style_id, props, kind = "paragraph"):
+    def style(
+        style_id,
+        props,
+        kind = "paragraph",
+    ):
         return f'<w:style w:type="{kind}" w:styleId="{style_id}">{props}</w:style>'
 
     in_list = '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>'
