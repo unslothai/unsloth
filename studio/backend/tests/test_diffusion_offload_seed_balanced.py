@@ -252,8 +252,8 @@ def test_balanced_kill_switch_and_scope(monkeypatch):
 def test_balanced_refinement_is_wired_before_component_refinement():
     src = (BACKEND / "core/inference/diffusion.py").read_text(encoding = "utf-8")
     assert (
-        "refine_memory_plan_for_components(\n                        pipe,\n"
-        "                        refine_balanced_plan_for_components(pipe, plan),\n" in src
+        "refine_memory_plan_for_components(\n                        pipe, refine_balanced_plan_for_components(pipe, plan)\n"
+        in src
     )
 
 

@@ -15,7 +15,6 @@ import torch
 import core.inference.diffusion as diffusion
 import core.inference.diffusion_memory as dm
 import core.inference.diffusion_prequant as prequant
-from core.inference.diffusion_families import detect_family
 from core.inference.diffusion_memory import (
     DeviceMemory,
     OFFLOAD_GROUP,
@@ -167,8 +166,7 @@ def _refine_as_loaded(pipe, plan):
             and getattr(node.targets[0], "id", None) == "refined_plan"
         ):
             scope = dict(vars(diffusion))
-            scope.update(pipe = pipe, plan = plan, fam = detect_family("unsloth/FLUX.2-klein-9B-FP8"))
-            scope.update(repo_id = None, display_repo_id = None, gguf_filename = None, base = None)
+            scope.update(pipe = pipe, plan = plan)
             return eval(compile(ast.Expression(node.value), "<refine>", "eval"), scope)
     raise AssertionError("refined_plan assignment not found in diffusion.py")
 

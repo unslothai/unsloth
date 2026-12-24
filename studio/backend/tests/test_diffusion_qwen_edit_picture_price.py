@@ -6,17 +6,14 @@ denoiser needs for it, not at a whole decoded image, so an edit that fits is not
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 import core.inference.diffusion_memory as dm
 from core.inference import diffusion as diff
-from core.inference.diffusion_families import detect_family, family_for_checkpoint
+from core.inference.diffusion_families import detect_family
 from core.inference.diffusion_memory import DeviceMemory
 
 from .test_diffusion_backend import fake_runtime  # noqa: F401
-from .test_diffusion_memory import _install_sized_torch
 from .test_diffusion_qwen_edit_multi_image import _png, qwen_edit  # noqa: F401
 
 CARDS = {"8 GB": 8_188, "10 GB": 10_240, "12 GB": 12_282, "16 GB": 16_376}
@@ -103,36 +100,46 @@ def test_a_single_picture_edit_is_priced_as_before():
     assert diff._guard_condition_pixels(fam, True, 0, None) == 0
 
 
-@pytest.mark.parametrize(
-    "budget, model, policy",
-    [
-        # Measured on a card limited to 12 GB: 8654 MiB of Q4_K_M denoiser fit, a third picture beside it did not.
-        (9_308, "unsloth/Qwen-Image-Edit-2511-GGUF", "streaming"),
-        (9_308, "unsloth/Qwen-Image-Edit-2509-GGUF", "streaming"),
-        (9_308, "unsloth/Qwen-Image-Edit-GGUF", "model"),  # takes one picture
-        (9_308, "unsloth/Qwen-Image-2512-GGUF", "model"),
-        (12_000, "unsloth/Qwen-Image-Edit-2511-GGUF", "model"),
-    ],
-)
-def test_a_card_that_holds_the_model_but_not_three_pictures_streams_it(
-    monkeypatch, budget, model, policy
-):
-    Module = _install_sized_torch(monkeypatch)
-    plan = dm.MemoryPlan(
-        requested_mode = "auto",
-        offload_policy = dm.OFFLOAD_MODEL,
-        vae_tiling = True,
-        vae_slicing = True,
-        device_memory = DeviceMemory("cuda", "cuda", "discrete_vram", budget + 2_048, 12_288),
-        estimates = {"safe_device_budget_mib": budget},
-    )
-    transformer = Module(8_654)
-    pipe = SimpleNamespace(
-        transformer = transformer,
-        components = {"transformer": transformer, "text_encoder": Module(8_572), "vae": Module(250)},
-    )
-    fam = family_for_checkpoint(detect_family(model), model)
-    room = diff._extra_pictures_headroom_mib(fam)
+DENOISER = 8_348  # MiB of the Q4_K_M denoiser as loaded
+
+
+@pytest.fixture
+def whole_on_card(on_card, monkeypatch):
+    """The placement a 12 GB card gets: the denoiser comes to the card as a whole, still in RAM when the check runs."""
+
+    def place(total, policy = "model"):
+        backend = on_card(total)
+        object.__setattr__(backend._state, "offload_policy", policy)
+        backend._state.pipe.transformer = object()
+        monkeypatch.setattr(diff, "_module_storage_bytes", lambda module, seen: DENOISER << 20)
+        return backend
+
+    return place
+
+
+@pytest.mark.parametrize("pictures", [1, 2])
+def test_a_12_gb_card_edits_with_two_pictures_beside_the_whole_denoiser(whole_on_card, pictures):
+    # Measured on a card limited to 12 GB: two pictures fit beside the denoiser, a third one runs out of memory.
+    assert len(_edit(whole_on_card(CARDS["12 GB"]), pictures)["images"]) == 1
+
+
+def test_a_12_gb_card_names_the_way_to_a_third_picture(whole_on_card):
+    backend = whole_on_card(CARDS["12 GB"])
+    with pytest.raises(dm.ImageActivationShortfallError) as refused:
+        _edit(backend, 3)
+    message = str(refused.value)
     assert (
-        dm.refine_memory_plan_for_components(pipe, plan, headroom_mib = room).offload_policy == policy
+        "Set Memory to Low VRAM under Advanced and press Reapply to use 3 input images" in message
     )
+    assert dm.OVERSIZED_GENERATE_SETTING_LABEL in message
+    assert "19.35 GB" not in message
+    assert len(_edit(backend, 3, allow_oversized = True)["images"]) == 1
+
+
+def test_a_card_with_room_beside_the_denoiser_takes_three(whole_on_card):
+    assert len(_edit(whole_on_card(15_000), 3)["images"]) == 1
+
+
+@pytest.mark.parametrize("policy", ["group", "streaming"])
+def test_a_streamed_denoiser_needs_no_such_room(whole_on_card, policy):
+    assert len(_edit(whole_on_card(CARDS["12 GB"], policy), 3)["images"]) == 1

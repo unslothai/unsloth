@@ -319,6 +319,8 @@ from .diffusion_memory import (
     start_background_pins,
     stop_background_pins,
     refine_balanced_plan_for_components,
+    OVERSIZED_GENERATE_SETTING_LABEL,
+    _module_storage_bytes,
     refine_memory_plan_for_components,
     stream_two_tower_plan,
     refine_plan_from_loaded_weights,
@@ -4114,14 +4116,28 @@ def _guard_condition_pixels(
     return int(extra * EDIT_EXTRA_IMAGE_AREA * weight)
 
 
-def _extra_pictures_headroom_mib(fam: Any) -> int:
-    """Room the denoiser needs beside itself for the further pictures of an edit, the first one being part of the
-    normal reserve. The activation guard sees a whole-module load while the weights are still in RAM, so a card that
-    holds the denoiser but not three pictures next to it has to stream, as a smaller card does."""
-    if not edit_takes_extra_images(fam):
+def _whole_denoiser_mib(state: Any) -> int:
+    """Size of the denoiser a whole-module offload brings to the card for the steps, 0 for every other placement. The
+    activation guard runs while it is still in RAM and counts its room as free."""
+    if getattr(state, "offload_policy", OFFLOAD_NONE) != OFFLOAD_MODEL:
         return 0
-    extra = int(getattr(fam, "max_condition_images", 0) or 0) - 1
-    return -(-8192 * _guard_condition_pixels(fam, True, extra, None) // (1024 * 1024))
+    try:
+        return _module_storage_bytes(state.pipe.transformer, set()) >> 20
+    except Exception:  # noqa: BLE001 - unknown size: the guard prices the request as for any other placement
+        return 0
+
+
+def _pictures_beside_denoiser_message(
+    pictures: int, denoiser_mib: int, need_mib: int, free_mib: int
+) -> str:
+    return (
+        f"An edit with {pictures} input images needs about {(denoiser_mib + need_mib) / 1024:.1f} GB on this GPU, because "
+        f"the main part of the model ({denoiser_mib / 1024:.1f} GB) stays on it as a whole, but only about "
+        f"{free_mib / 1024:.1f} GB is free. Set Memory to Low VRAM under Advanced and press Reapply to use {pictures} "
+        "input images, or use fewer. To try anyway, turn on "
+        f"'{OVERSIZED_GENERATE_SETTING_LABEL}' under Advanced on the Images page "
+        "(API callers of /api/inference/images/generate can send allow_oversized)."
+    )
 
 
 def _area_reference_extra_mib(pipe: Any, extra_mib: int, verdict: Any, device: Any) -> int:
@@ -16392,13 +16408,7 @@ class DiffusionBackend:
 
                     # Whole-module offload needs a full component; refine from loaded weights so big TEs leaf-stream.
                     refined_plan = refine_memory_plan_for_components(
-                        pipe,
-                        refine_balanced_plan_for_components(pipe, plan),
-                        headroom_mib = _extra_pictures_headroom_mib(
-                            family_for_checkpoint(
-                                fam, gguf_filename, repo_id, display_repo_id, base
-                            )
-                        ),
+                        pipe, refine_balanced_plan_for_components(pipe, plan)
                     )
                     if refined_plan.offload_policy != plan.offload_policy:
                         logger.info(
@@ -21735,6 +21745,28 @@ class DiffusionBackend:
                             conditioned_denoise_mib = guard_flux3_denoise,
                             logger = logger,
                         )
+
+                    whole_mib = (
+                        _whole_denoiser_mib(state)
+                        if ref_extra and edit_takes_extra_images(fam)
+                        else 0
+                    )
+                    if whole_mib:
+                        guard_kwargs = {k: v for k, v in _guard_kwargs().items() if k != "logger"}
+                        fits = image_activation_verdict(**guard_kwargs)
+                        need_mib = int(fits.tiled_needed_mib or fits.needed_mib or 0)
+                        free_mib = guard_kwargs["device_memory"].free_mib
+                        if free_mib is not None and whole_mib + need_mib > int(free_mib):
+                            # The measured price does not fit beside the denoiser: decide by the flat one, which lets
+                            # a second picture through and stops a third (measured at 12 GB: two fit, three do not).
+                            guard_condition_pixels = len(ref_extra) * EDIT_EXTRA_IMAGE_AREA
+                            guard_kwargs["condition_pixels"] = guard_condition_pixels
+                            if image_activation_verdict(**guard_kwargs).action == ACTIVATION_REFUSE:
+                                raise ImageActivationShortfallError(
+                                    _pictures_beside_denoiser_message(
+                                        1 + len(ref_extra), whole_mib, need_mib, int(free_mib)
+                                    )
+                                )
 
                     if extra_mib > 0 and guard_reference_pixels > 0:
                         reference_need = load_covered_reference_need_mib(
