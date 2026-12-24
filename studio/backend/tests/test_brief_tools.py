@@ -229,3 +229,21 @@ def test_a_model_that_can_open_addresses_is_told_so():
     for window in (2048, 131_072):
         assert tips(EVERY_TOOL, window).endswith(inference._TOOL_ADDRESS_TIP)
         assert inference._TOOL_ADDRESS_TIP not in tips(without, window)
+
+
+@pytest.mark.parametrize("window", [2048, 131_072])
+def test_a_model_that_can_run_python_is_told_that_it_can_make_files(window):
+    from routes import inference
+
+    def tips(*names):
+        tools = [tool for tool in EVERY_TOOL if tool["function"]["name"] in names]
+        return inference._build_tool_action_nudge(
+            tools = fit_tool_descriptions(tools, window), model_name = "gemma-4-e2b"
+        )
+
+    both = tips("python", "terminal")
+    assert "You can create files" in both
+    assert all(kind in both for kind in ("Word:", "PDF:", "Excel:", "PowerPoint:"))
+    # The terminal is only named where it is offered.
+    assert "You can create files" in tips("python") and "terminal" not in tips("python")
+    assert "create files" not in tips("terminal", "web_search", "render_html")

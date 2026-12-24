@@ -6755,6 +6755,16 @@ _TOOL_CODE_TIP = (
     "Use code execution for math, calculations, data processing, or to parse "
     "and analyze information from tool results."
 )
+# Some models say that they cannot make a file, or write plain text into one named .docx.
+_TOOL_FILE_TIP = (
+    "You can create files: when the user asks for a file, write it with the python tool in the "
+    "format they asked for, and the user gets a download link. Word: python-docx, without Markdown "
+    "signs. PDF: write one HTML text per page, then doc = fitz.open(); "
+    "doc.new_page().insert_htmlbox(fitz.Rect(50, 50, 545, 790), html) for each page; doc.save(name)."
+)
+_TOOL_OFFICE_TIP = (
+    "Excel: openpyxl and PowerPoint: python-pptx, after pip install in the terminal tool."
+)
 # Small models claim to be sandboxed from priors, so state the local environment outright.
 _LOCAL_CODE_TOOLS = ("python", "terminal", "edit_file")
 
@@ -6976,6 +6986,9 @@ def _build_tool_action_nudge(
     has_artifact = "render_html" in tool_names
     has_research = "deep_research" in tool_names
     has_skills = bool({"read_skill", "create_skill"} & tool_names)
+    file_tips = [_TOOL_FILE_TIP] if "python" in tool_names else []
+    if file_tips and "terminal" in tool_names:
+        file_tips.append(_TOOL_OFFICE_TIP)
     memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names and not brief else ""
     ask_tip = _TOOL_ASK_USER_TIP if "ask_user" in tool_names else ""
     if "update_memory" in tool_names and any(
@@ -7008,6 +7021,8 @@ def _build_tool_action_nudge(
         # No short description says when to look for pictures.
         if brief and has_images:
             tips.append(_TOOL_IMAGES_TIP)
+        if brief:
+            tips.extend(file_tips)
         if full_access and has_code:
             tips.append(_full_access_tip(code_tools))
         if folder_tip:
@@ -7035,6 +7050,7 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(_TOOL_IMAGES_TIP)
     if has_code:
         tool_tip_parts.append(_TOOL_CODE_TIP)
+        tool_tip_parts.extend(file_tips)
         if full_access:
             tool_tip_parts.append(_full_access_tip(code_tools))
         if folder_tip:
