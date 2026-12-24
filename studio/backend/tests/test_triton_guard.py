@@ -396,6 +396,7 @@ def refused_library(name):
         load()
     except ImportError as error:
         open({helper!r}, "w").write(str(len(builds)))
+        os.utime({helper!r}, (time.time(), time.time() + len(builds)))  # a new file, whatever the clock's steps
         refusals._try_again(load, error, name, {helper!r})
 torch.cuda.device_count = lambda: 1
 torch.cuda.get_device_capability = lambda card = 0: (12, 0)

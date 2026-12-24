@@ -213,7 +213,7 @@ def test_threads_do_not_share_their_arguments(helper):
     assert wrong == []
 
 
-def test_the_installed_triton_takes_it():
+def test_the_installed_triton_takes_it(monkeypatch):
     pytest.importorskip("triton")
     from triton.backends.amd import driver as amd
     from triton.backends.nvidia import driver as nvidia
@@ -221,6 +221,8 @@ def test_the_installed_triton_takes_it():
     spec = importlib.util.spec_from_file_location("_helper_for_triton", _PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # Asked before the compiler; a machine without a driver has no libcuda.
+    monkeypatch.setattr(nvidia, "library_dirs", lambda: [])
     names = ("compile_module_from_file", "compile_module_from_src")
     before = [(d, n, getattr(d, n)) for d in (nvidia, amd) for n in names if hasattr(d, n)]
     try:
