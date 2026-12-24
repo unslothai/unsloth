@@ -5824,6 +5824,9 @@ def patch_trl_rl_trainers():
     ]
     # Imported before the walk rebinds trl.trainer.sft_trainer.SFTTrainer, so GKDTrainer(SFTTrainer) keeps TRL's own base whatever the user's import order.
     experimental = _import_trl_experimental_trainers()
+    from ._row_tools import patch_trl_row_tools
+
+    patch_trl_row_tools()
     for trainer in all_trainers:
         try:
             _patch_trl_rl_trainers(trainer)

@@ -24,6 +24,9 @@ from .grpo import (
     _row_system_prompt,
     _turn_keys,
     map_rows,
+    row_tools_kwargs,
+    text_token_count,
+    tools_cell,
     turn_features,
 )
 
@@ -250,7 +253,10 @@ def _check_pairs_render_apart(dataset, render) -> None:
         if not pair or pair[0] == pair[1] or not only_call_turns_differ(*pair):
             continue
         try:
-            texts = [render(row["prompt"] + reply, tokenize = False) for reply in pair]
+            texts = [
+                render(row["prompt"] + reply, tokenize = False, **row_tools_kwargs(row))
+                for reply in pair
+            ]
         except PreferenceConfigError:
             raise
         except Exception:
@@ -600,6 +606,8 @@ def build_preference_dataset(
 ):
     """Map a Hugging Face Dataset to TRL's conversational preference layout:
     DPO / ORPO prompt, chosen, rejected; KTO prompt, completion, label. Returns (dataset, columns)."""
+    from datasets import Value
+
     settings = settings or {}
     if method not in METHODS:
         raise PreferenceConfigError(f"Unknown preference method {method!r}.")
@@ -633,7 +641,60 @@ def build_preference_dataset(
         ]
 
     features = _row_features(dataset, cols, method)
-    return map_rows(dataset, _rows, features, EmptyRowError, desc), cols
+    if "tools" not in columns or "tools" in cols.values():
+        return map_rows(dataset, _rows, features, EmptyRowError, desc), cols
+
+    def _rows_with_tools(example):
+        tools = tools_cell(example)
+        return [{**row, "tools": tools} for row in _rows(example)]
+
+    features["tools"] = Value("string")
+    mapped = map_rows(dataset, _rows_with_tools, features, EmptyRowError, desc)
+    return mapped, {**cols, "tools": "tools"}
+
+
+def fit_rows_with_tools(
+    dataset,
+    tokenizer,
+    config: dict,
+    max_prompt_length: Optional[int] = None,
+):
+    """Leaves out the rows whose functions, prompt and answer together exceed the context length: TRL cuts such a row
+    without a message, from the list of functions or from the answer. Older TRL also cuts a DPO prompt and answer at
+    half the context each; those limits in `config` grow to what the kept rows need, unless the run sets
+    `max_prompt_length`. Rows without functions are left as they are. Returns (dataset, rows left out)."""
+    from trl.data_utils import apply_chat_template
+
+    limit = config["max_length"]
+    longest = {"max_prompt_length": 0, "max_completion_length": 0}
+    kept = []
+    for index, row in enumerate(dataset):
+        if not row["tools"]:
+            kept.append(index)
+            continue
+        texts = apply_chat_template(row, tokenizer, **row_tools_kwargs(row))
+        # One token of room at each end: older TRL adds a BOS and an EOS.
+        prompt = text_token_count(tokenizer, texts["prompt"]) + 1
+        answer = 1 + max(
+            text_token_count(tokenizer, texts[key])
+            for key in ("chosen", "rejected", "completion")
+            if key in texts
+        )
+        if prompt + answer > limit or prompt > (max_prompt_length or limit):
+            continue
+        kept.append(index)
+        longest["max_prompt_length"] = max(longest["max_prompt_length"], prompt)
+        longest["max_completion_length"] = max(longest["max_completion_length"], answer)
+    if not kept:
+        raise PreferenceConfigError(
+            f"In every row the tools, the prompt and the answer are longer than the context length ({limit:,} "
+            "tokens). Raise the context length, or shorten the tool descriptions."
+        )
+    for key, tokens in longest.items():
+        if config.get(key) is not None:
+            config[key] = max(config[key], tokens)
+    dropped = len(dataset) - len(kept)
+    return (dataset.select(kept) if dropped else dataset), dropped
 
 
 def skipped_rows(dataset, mapped, method: str, columns: dict) -> int:

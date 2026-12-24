@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+pytest.importorskip("trl")
+pytest.importorskip("datasets")
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NAMES = ("get_weather", "get_climate")
+
+
+def _tools(name):
+    return [{"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}]
+
+
+@pytest.fixture(scope = "module")
+def prompts(tmp_path_factory):
+    out = tmp_path_factory.mktemp("row_tools")
+    # conftest.py fakes a GPU through these; the worker trains on the CPU.
+    fake = ("UNSLOTH_ALLOW_CPU", "UNSLOTH_FORCE_GPU_PATH", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    env = {k: v for k, v in os.environ.items() if k not in fake}
+    env.update(CUDA_VISIBLE_DEVICES = "", UNSLOTH_FORCE_CPU = "1", UNSLOTH_COMPILE_DISABLE = "1")
+    path = [os.path.dirname(HERE), env.get("PYTHONPATH")]
+    env["PYTHONPATH"] = os.pathsep.join(p for p in path if p)
+    proc = subprocess.run(
+        [sys.executable, os.path.join(HERE, "_row_tools_worker.py"), str(out)],
+        env = env,
+        cwd = out,
+        capture_output = True,
+        text = True,
+        timeout = 1200,
+    )
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    return json.loads((out / "prompts.json").read_text(encoding = "utf-8"))
+
+
+@pytest.mark.parametrize("kind", ["dpo", "kto", "orpo"])
+def test_each_row_is_rendered_with_its_own_tools(prompts, kind):
+    for name, other in (NAMES, NAMES[::-1]):
+        for form in ("list", "json"):
+            assert f'"name": "{name}"' in prompts[f"{kind}/{form}"][name]
+            assert f'"name": "{other}"' not in prompts[f"{kind}/{form}"][name]
+        assert "# Tools" not in prompts[f"{kind}/none"][name]
+
+
+@pytest.mark.parametrize("form", ["list", "json", "none"])
+def test_grpo_prompts_show_each_rows_tools(prompts, form):
+    seen = prompts[f"grpo/{form}"]
+    assert seen
+    for text in seen:
+        assert sum(f'"name": "{name}"' in text for name in NAMES) == (form != "none")
+
+
+def test_row_tools_reads_lists_and_json_and_ignores_the_rest():
+    from unsloth.models._row_tools import grpo_batch_tools, row_tools
+
+    schema = _tools("f")
+    filled_by_arrow = [{**schema[0], "strict": None}]
+    assert row_tools(filled_by_arrow) == row_tools(json.dumps(schema)) == schema
+    assert row_tools([json.dumps(schema[0])]) == schema
+    for empty in (None, [], "", "[]", "not json", "{}", 3, ["x"]):
+        assert row_tools(empty) is None
+    assert grpo_batch_tools([{"prompt": "a", "tools": []}, {"prompt": "b"}]) is None

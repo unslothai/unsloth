@@ -492,6 +492,109 @@ def _call(name, arguments):
     return {"id": "c1", "type": "function", "function": {"name": name, "arguments": arguments}}
 
 
+def _schema(name, about = ""):
+    parameters = {"type": "object", "properties": {name: {"type": "string"}}}
+    function = {"name": name, "description": about, "parameters": parameters}
+    return [{"type": "function", "function": function}]
+
+
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_every_pair_keeps_its_own_tools(method, as_json):
+    schemas = [None, [], _schema("city"), _schema("country")]
+    rows = [
+        {
+            "prompt": "Look it up",
+            "chosen": "yes",
+            "rejected": "no",
+            "tools": json.dumps(schema) if as_json else schema,
+        }
+        for schema in schemas
+    ]
+    data, columns = _pref().build_preference_dataset(_dataset(rows), method)
+    expected = [None, None, *schemas[2:]]
+    if method == "kto":
+        expected = [schema for schema in expected for _ in range(2)]
+    assert [json.loads(v) if v else None for v in data["tools"]] == expected
+    assert columns["tools"] == "tools"
+    without = _dataset([{k: v for k, v in row.items() if k != "tools"} for row in rows])
+    data, columns = _pref().build_preference_dataset(without, method)
+    assert "tools" not in data.column_names and "tools" not in columns
+
+
+def test_unpaired_kto_and_grpo_rows_keep_their_tools():
+    from core.training.grpo import build_prompt_dataset
+
+    row = {"prompt": "Find it", "completion": "yes", "label": True, "tools": _schema("lookup")}
+    data, _ = _pref().build_preference_dataset(_dataset([row]), "kto")
+    assert json.loads(data[0]["tools"]) == _schema("lookup")
+    rows = [{"prompt": "Find it", "answer": "x", "tools": t} for t in (_schema("lookup"), None)]
+    data = build_prompt_dataset(_dataset(rows))[0]
+    assert [json.loads(v) if v else None for v in data["tools"]] == [_schema("lookup"), None]
+    rows = [{"prompt": "Find it", "answer": "x"}]
+    assert build_prompt_dataset(_dataset(rows))[0].column_names == ["prompt", "answer"]
+
+
+class _WordTokenizer:
+    """One token per word; the functions come first, as in a real chat template."""
+
+    def apply_chat_template(
+        self,
+        conversation,
+        tools = None,
+        tokenize = False,
+        add_generation_prompt = False,
+        **kwargs,
+    ):
+        text = "".join(f"{json.dumps(tool)} " for tool in tools or ())
+        text += "".join(f"{turn['role']} {turn['content']} \n " for turn in conversation)
+        return text + ("assistant " if add_generation_prompt else "")
+
+    def __call__(
+        self,
+        text,
+        add_special_tokens = True,
+        **kwargs,
+    ):
+        return {"input_ids": text.split()}
+
+
+def test_rows_whose_tools_do_not_fit_are_left_out_and_counted():
+    pytest.importorskip("trl")
+    pref = _pref()
+    about = {"short": "a b", "long": "w " * 60, "too long": "w " * 200}
+    sizes = ["short", "long", "too long", None]
+    rows = [
+        {
+            "prompt": "q",
+            "chosen": "yes",
+            "rejected": "no",
+            "tools": size and _schema("f", about[size]),
+        }
+        for size in sizes
+    ]
+    data, _ = pref.build_preference_dataset(_dataset(rows), "dpo")
+    config = {"max_length": 128, "max_prompt_length": 64, "max_completion_length": 64}
+    kept, dropped = pref.fit_rows_with_tools(data, _WordTokenizer(), config)
+    assert dropped == 1 and [bool(t) for t in kept["tools"]] == [True, True, False]
+    # The half and half split would have cut the long list of functions.
+    assert 64 < config["max_prompt_length"] <= 128 and config["max_completion_length"] == 64
+    config = {"max_length": 128, "max_prompt_length": 40}
+    assert pref.fit_rows_with_tools(data, _WordTokenizer(), config, 40)[1] == 2
+    assert config["max_prompt_length"] == 40
+    with pytest.raises(pref.PreferenceConfigError, match = "longer than the context length"):
+        pref.fit_rows_with_tools(data.select([2]), _WordTokenizer(), {"max_length": 128})
+
+
+def test_grpo_counts_the_tools_of_a_prompt():
+    from core.training.grpo import build_prompt_dataset, drop_overlong_prompts
+
+    rows = [{"prompt": "q", "tools": tools} for tools in (_schema("f", "w " * 60), None)]
+    data = build_prompt_dataset(_dataset(rows))[0]
+    kept, dropped = drop_overlong_prompts(data, _WordTokenizer(), 32)
+    assert dropped == 1 and kept[0]["tools"] is None
+
+
 @pytest.mark.parametrize("prompt_column", [True, False])
 def test_preference_pairs_keep_their_tool_calls(prompt_column):
     build = _pref().build_preference_dataset
