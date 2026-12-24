@@ -16345,7 +16345,7 @@ def _uneven_prompt_batch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _gemma4_12gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The Gemma-4-26B launch the grouped prompts were timed on: Linux, UD-Q4_K_XL, -ub 1536, MTP, a kept lending cache."""
+    """The Gemma-4-26B launch the grouped prompts were timed on."""
     model = _last_flag_value(cmd, frozenset({"-m", "--model"})) or ""
     return (
         _x86_64_linux()
@@ -16537,8 +16537,7 @@ _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB = 2047
 _GEMMA_SMALL_CARD_FIT_TARGET_MIB = 768
 # RTX 3060 with LLAMA_KV_LEND_KEEP: 512 left 95 MiB free, 640 left 195, 704 only 149, 832 left 273.
 _GEMMA_12GB_FIT_TARGET_MIB = 832
-# On top with grouped prompts: a T4 held to 11278 MiB free kept 299 MiB at a 4K prompt without it, 363 with it, at the same
-# speed. An RTX 3060 ends up to 60 lower than a T4 on 4K and 8K prompts.
+# On top with grouped prompts, for an RTX 3060, which ends up to 60 MiB lower than the T4 they were measured on.
 _GEMMA_12GB_PROMPT_GROUPS_EXTRA_MIB = 64
 # RTX 3080 10 GB with LLAMA_KV_LEND_KEEP: 512 left 108 MiB free and slowed 8K prompts by 15%, 768 left 236, 832 left 300.
 _GEMMA_10GB_FIT_TARGET_MIB = 832
@@ -16976,8 +16975,7 @@ _PIN_OPT_INS = (
         free_mib = _NEMOCHONK_PROMPT_GROUPS_FREE_MIB,
         sets = ((_LM_BATCH_ENV, "8192"),),
     ),
-    # Gemma-4-26B with its MTP drafter on a 12 GB card that is in use runs at -ub 1536 too. Behind the lending rows: without
-    # lending and its 832 MiB reserve a prompt that fills the context left 134 MiB.
+    # Behind the lending rows: without lending and its reserve a prompt that fills the context left 134 MiB.
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_STRIDE",
         "UNSLOTH_MOE_PROMPT_GROUP_STRIDE",
