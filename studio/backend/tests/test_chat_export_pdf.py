@@ -339,6 +339,28 @@ def test_list_numbers_are_whole(start, items, expected):
     assert min(lines[number] for number in expected) >= 59.9
 
 
+def test_right_to_left_text_starts_on_the_right():
+    body = (
+        '<ol dir="rtl"><li><span dir="auto">حمّل PyCharm</span></li>'
+        '<li><p dir="auto">ثانيًا</p></li><li><span dir="ltr">Done!</span></li></ol>'
+        '<ol dir="rtl" start="100"><li>مئة</li></ol>'
+        '<ul dir="rtl"><li>بند<ul dir="ltr"><li>inner</li></ul></li></ul>'
+        '<blockquote dir="rtl"><p dir="auto">اقتباس</p></blockquote>'
+        '<p dir="auto">استخدم <code>--help</code></p>'
+    )
+    response = _client().post("/api/chat-export/pdf", json = {"title": "كم سعر Pro", "html": body})
+    assert response.status_code == 200
+    with pymupdf.open("pdf", response.content) as document:
+        words = {word[4]: word[0] for word in document[0].get_text("words")}
+        bars = [drawing["rect"].x0 for drawing in document[0].get_drawings()]
+    for marker in ("1", "2", "100", "\u2022"):
+        assert words.get(marker, 0) > 500, marker
+    assert words["Pro"] > 400
+    assert next(left for word, left in words.items() if "inner" in word) < 100
+    assert {"--help", "Done!"} <= set(words)
+    assert max(bars) > 540
+
+
 def test_nested_lists_keep_their_own_numbers():
     body = (
         f'<ol start="3"><li>outer<ol><li>one</li></ol></li><li>next<ol start="7"><li>seven{_CODE}'

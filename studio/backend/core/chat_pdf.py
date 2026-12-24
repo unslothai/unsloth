@@ -50,8 +50,10 @@ code { font-family: FiraCode, monospace; font-size: 9pt; padding: 0 2pt; }
 pre code { padding: 0; }
 strong { font-weight: bold; }
 ul, ol { margin: 8pt 0 10pt 0; padding-left: 20pt; }
+ul[dir=rtl], ol[dir=rtl] { padding: 0 20pt 0 0; }
 li { margin: 0 0 5pt 0; }
 blockquote { margin: 10pt 0; padding: 0 0 0 12pt; border-left: 2pt solid #93969a; color: #595c60; }
+blockquote[dir=rtl] { padding: 0 12pt 0 0; border-left: 0; border-right: 2pt solid #93969a; }
 table { width: 100%; border-collapse: collapse; margin-bottom: 10pt; }
 th, td { overflow-wrap: normal; border: 0.6pt solid #dbdcde; padding: 5pt 7pt; }
 th { font-weight: bold; }
@@ -123,18 +125,38 @@ def _number_list(body, ordered) -> None:
     # Not get_attribute_value: it never returns when another attribute comes first.
     start = ordered.get_attributes().get("start", "1")
     first = int(start) if start.isdecimal() else 1
+    items = _items(ordered)
+    last = first + len(items) - 1
+    rtl = _is_rtl(ordered)
+    if last > 99:
+        side = "right" if rtl else "left"
+        ordered.set_attribute("style", f"padding-{side}: {_number_width(last):.3f}em")
+    if first != 1 or rtl:
+        for number, item in enumerate(items, start = first):
+            _hang_marker(body, item, f"{number}. ", 0 if rtl else _number_width(number))
+
+
+def _items(listing) -> list:
     items = []
-    node = ordered.first_child
+    node = listing.first_child
     while node is not None:
         if node.tagname == "li":
             items.append(node)
         node = node.next
-    last = first + len(items) - 1
-    if last > 99:
-        ordered.set_attribute("style", f"padding-left: {_number_width(last):.3f}em")
-    if first != 1:
-        for number, item in enumerate(items, start = first):
-            _hang_number(body, item, number)
+    return items
+
+
+def _is_rtl(node) -> bool:
+    return node.get_attributes().get("dir") == "rtl"
+
+
+# Story has no bidi isolation: without marks, signs at either end of code or an English item change sides.
+def _keep_left_to_right(body, node) -> None:
+    attributes = node.get_attributes()
+    inline_code = node.tagname == "code" and node.parent.tagname != "pre"
+    if inline_code or attributes.get("class") == "formula" or attributes.get("dir") == "ltr":
+        node.insert_before(body.create_text_node("\u200e"))
+        node.insert_after(body.create_text_node("\u200e"))
 
 
 def _number_width(number: int) -> float:
@@ -142,10 +164,10 @@ def _number_width(number: int) -> float:
     return 0.556 * (len(str(number)) + 1)
 
 
-def _hang_number(body, item, number: int) -> None:
+def _hang_marker(body, item, text: str, width: float) -> None:
     item.set_attribute("style", "list-style-type: none")
-    marker = body.create_text_node(f"{number}. ")
-    style = f"text-indent: -{_number_width(number):.3f}em"
+    marker = body.create_text_node(text)
+    style = f"text-indent: -{width:.3f}em"
     node = item.first_child
     while node is not None and node.is_text and not node.text.strip():
         node = node.next
@@ -228,6 +250,16 @@ def render_chat_pdf(
             _box_loose_text(story.body, parent)
     for ordered in list(each("ol")):
         _number_list(story.body, ordered)
+    # Story draws bullets on the left whatever the direction.
+    for listing in list(each("ul")):
+        if _is_rtl(listing):
+            for item in _items(listing):
+                _hang_marker(story.body, item, "\u2022 ", 0)
+    story.body.find("h1", None, None).set_attribute("dir", "auto")
+    if 'dir="' in body_html:
+        for name in ("code", "span"):
+            for node in list(each(name)):
+                _keep_left_to_right(story.body, node)
 
     def tag(node, fill):
         identifier = f"pdf-fill-{len(fills)}"
