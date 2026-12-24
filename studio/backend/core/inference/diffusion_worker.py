@@ -48,7 +48,7 @@ _GUARD_ARGS = ("only_if",)
 _CALLBACK_ARGS = ("on_load_ready", *_GUARD_ARGS)
 # The private names the server uses, besides ``_state`` and ``_loading``.
 _LOCKS = frozenset({"_generate_lock", "_lock"})
-_PRIVATE_METHODS = frozenset({"_target_for_ordinal"})
+_PRIVATE_METHODS = frozenset({"_target_for_ordinal", "_pipeline_planned_denoiser_scheme"})
 # These hand live objects to the caller (a turn token, a listener). Without them batching polls the holder.
 _NOT_OFFERED = frozenset({"reserve_slot_turn", "add_slot_listener"})
 # Polled with nothing loaded: an unloaded backend in the server answers, so a poll never waits for a worker to start.

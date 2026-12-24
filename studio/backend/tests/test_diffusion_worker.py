@@ -3,6 +3,7 @@
 
 """Torch image generation behind a process boundary: spawn, calls, cancel, crash, shutdown."""
 
+import ast
 import dataclasses
 import importlib.util
 import inspect
@@ -1018,35 +1019,67 @@ def test_every_public_method_is_offered_with_its_signature():
             assert inspect.signature(getattr(proxy, name)) == inspect.signature(
                 getattr(local, name)
             )
-    for name in ("generate", "begin_load", "_target_for_ordinal"):
+    for name in ("generate", "begin_load", *diffusion_worker._PRIVATE_METHODS):
         assert inspect.signature(getattr(proxy, name)) == inspect.signature(getattr(local, name))
     assert proxy._client.pid is None
+
+
+# Files whose ``backend`` or ``engine`` is not the proxy: they run in the worker or hold another engine.
+_NOT_THE_PROXY = {
+    "diffusion.py",
+    "diffusion_batch_idle_race.py",
+    "diffusion_batch_quality.py",
+    "diffusion_hires.py",
+    "diffusion_minimax_h3_image_batch_race.py",
+    "diffusion_replica_worker.py",
+    "diffusion_vae_fold_race.py",
+    "diffusion_worker.py",
+    "hub_replay.py",
+    "mlx_diffusion_backend.py",
+    "sd_cpp_backend.py",
+    "sd_cpp_replicas.py",
+}
+
+
+def _private_reads(tree):
+    """(receiver, name) of each ``x._name`` and ``getattr(x, "_name")``."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            yield ast.unparse(node.value), node.attr
+        elif (
+            isinstance(node, ast.Call)
+            and getattr(node.func, "id", None) in ("getattr", "hasattr")
+            and [type(a) for a in node.args[1:2]] == [ast.Constant]
+        ):
+            yield ast.unparse(node.args[0]), node.args[1].value
 
 
 def test_the_server_uses_no_private_name_the_proxy_does_not_offer():
     from core.inference.diffusion import DiffusionBackend
 
-    # ``getattr(engine, "_name", None)`` reads as "nothing there" when the name is not offered, without an error.
+    # A name that is not offered often reads as "nothing there": the readers use a default or catch the error.
     offered = {"_state", "_loading"} | diffusion_worker._LOCKS | diffusion_worker._PRIVATE_METHODS
-    read = re.compile(
-        r"""(?:\bengine|media_backend|get_active_diffusion_engine\(\))(?:\.|,\s*")(_[a-z]\w*)"""
+    receivers = re.compile(
+        r"engine|backend|media_backend|get_diffusion_backend\(\)|get_active_diffusion_engine\(\)"
+        r"|_media_engine\(.*\)|engine_if_imported\(.*\)"
     )
+    local, used = DiffusionBackend(), {}
     root = Path(diffusion_worker._BACKEND_PATH)
-    local, used = DiffusionBackend(), set()
-    for path in (
-        "routes/inference.py",
-        "core/inference/diffusion_detailer.py",
-        "core/inference/diffusion_segment.py",
-        "core/inference/flux3_prompt_upsampler.py",
-        "core/inference/gpu_residency.py",
-        "core/inference/media_auto_switch.py",
-        "core/inference/media_keepwarm.py",
-        "core/inference/chat_media_swap.py",
-        "hub/services/models/deletion.py",
-    ):
-        used |= set(read.findall((root / path).read_text(encoding = "utf-8")))
-    assert {"_generate_lock", "_loading"} <= used
-    assert {name for name in used if hasattr(local, name)} <= offered
+    for folder in ("core", "hub", "routes", "utils"):
+        for path in (root / folder).rglob("*.py"):
+            source = path.read_text(encoding = "utf-8")
+            if path.name in _NOT_THE_PROXY or "tests" in path.parts or "iffusion" not in source:
+                continue
+            for receiver, name in _private_reads(ast.parse(source)):
+                if (
+                    re.match("_[a-z]", name)
+                    and hasattr(local, name)
+                    and receivers.fullmatch(receiver)
+                ):
+                    used.setdefault(name, set()).add(path.name)
+    # ``_engine_serves_account`` reads this one in the worker, through ``serves_account``.
+    assert used.pop("_active_generate_account") == {"diffusion_engine_router.py"}
+    assert used.keys() == offered, used
 
 
 def test_any_scope_of_the_backends_modules_crosses():
