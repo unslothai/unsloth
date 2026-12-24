@@ -94,6 +94,23 @@ test("a button that is all a heading or a table cell says keeps its words", () =
   );
 });
 
+test("a button's value stays in one piece, and its words apart", () => {
+  const says = (...parts: (string | PasteNode)[]) =>
+    htmlNodeToMarkdown(el("h2", el("button", ...parts.map((part) => (typeof part === "string" ? el("span", part) : part)))));
+  const kept = (value: string) => el("span", { style: "white-space: pre-wrap" }, value);
+  assert.equal(says("1", ",", "234"), "## 1,234");
+  assert.equal(says(kept("1,234"), kept(".56")), "## 1,234.56");
+  assert.equal(says("$", "10", "/mo"), "## $10/mo");
+  assert.equal(says("12", ":", "30"), "## 12:30");
+  assert.equal(says("-", "5", "%"), "## -5%");
+  assert.equal(says(kept("Total"), kept("2026")), "## Total 2026");
+  assert.equal(says("In 2024,", "25 people"), "## In 2024, 25 people");
+  assert.equal(says("1", "234"), "## 1 234");
+  assert.equal(says("Weights:", "All"), "## Weights: All");
+  assert.equal(says("Any fees?", "See prices"), "## Any fees? See prices");
+  assert.equal(says("New", " ", "York"), "## New York");
+});
+
 test("a table cell of several buttons is a toolbar, and an icon button beside a heading's is not counted", () => {
   const body = el(
     "table",

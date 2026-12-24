@@ -61,6 +61,13 @@ function named(node: PasteNode, ctx: Ctx): string {
   return says(inner) || buttons(node) > 1 ? inner : children(node, all);
 }
 
+/** Whether a button's next part goes on with the value before it: 1 , 234 or $ 10 /mo or 12 : 30. `said` has a line per part. */
+function continues(said: string, next: string): boolean {
+  if (/\s$/.test(said) || /^[\s.,:;!?%)\]]/.test(next) || /[\p{Sc}#@([]$/u.test(said)) return true;
+  if (/^\p{N}/u.test(next)) return /(?:\p{N}\n[.,:]|(?:^|\P{N})\p{N}{1,3}[.,]|(?:^|\s)[-+−±])$/u.test(said);
+  return /\p{N}$/u.test(said) && /^\/\p{L}/u.test(next);
+}
+
 const FENCED = new RegExp(`${FENCE_OPEN}[\\s\\S]*?${FENCE_CLOSE}`, "g");
 
 function trimLineEnd(line: string): string {
@@ -282,11 +289,16 @@ function convert(node: PasteNode, parent: Ctx): string {
       if (ctx.buttons === "none" || (ctx.buttons === "disclosure" && !discloses)) return "";
       // A button lays out its parts apart, so the copied HTML has no space between them.
       const parts = Array.from(node.childNodes);
-      const text = parts.map((part, i) => {
+      let said = "";
+      const inner = parts.map((part, i) => {
         const words = convert(part, ctx);
-        return part.nodeType === 1 && parts[i - 1]?.nodeType === 1 && !/^[.,:;!?%)\]]/.test(words) ? ` ${words}` : words;
+        const next = words.trim() ? text(part) : words;
+        const apart = part.nodeType === 1 && parts[i - 1]?.nodeType === 1 && Boolean(said && next);
+        const space = apart && !continues(said, next) ? " " : "";
+        said = `${said}${apart ? "\n" : ""}${next}`.slice(-6);
+        return space + words;
       });
-      return ` ${text.join("")} `;
+      return ` ${inner.join("")} `;
     }
     case "NAV":
     case "HEADER":
