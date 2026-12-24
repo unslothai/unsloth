@@ -11,7 +11,7 @@ import os
 import re
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from heapq import heapify, heappop, heappush
 from itertools import accumulate, groupby, zip_longest
@@ -39,6 +39,7 @@ _OPENING_SHARE = 0.25
 _OPENING_CHARS = 40
 _UNIT_CHARS = 320
 _SCAN_CHARS = 2_000_000
+_LEAD_CHARS = 4000
 _CHARS_PER_TOKEN = 3.2
 _BRIEF_LINE_CHARS = 40
 _SHELLS = ("terminal", "python", "background_task")
@@ -83,6 +84,12 @@ _CUT_LINES = re.compile(r"showing lines 1-(\d+) of (\d+)")
 _CUT_FILE = re.compile(r"[Ff]ull output saved to (\S+?\.txt)")
 _CUT_NOTICE_CHARS = 2000
 _HIT = re.compile(r"^Title: [^\n]*\nURL: \S", re.MULTILINE)
+_IMAGE = re.compile(r"^(?:[^\n]+:\n)?- \[\[img:[^\n]+", re.MULTILINE)
+# Lines of a quote that would read as lines of the list around it.
+_LIST_LIKE = re.compile(
+    r"\n(?=\d+(?:-\d+)?\. |Quote(?: at character \d+)?: |\[(?:\d|Compacted )|\(\d+ older "
+    r"|Exact quotes |Other exact passages |The newest removed )"
+)
 _DIGITS = re.compile(r"\d+")
 _LETTER = re.compile(r"[^\W\d_]")
 _ALIKE_RUN = 5
@@ -246,9 +253,12 @@ def _exchange(call: dict, note: str, body: str) -> _Exchange:
 
 def _hits(text: str) -> str:
     """What a search found, without what Studio says around it: how to open a page or a file."""
-    found = [(part, _HIT.search(part)) for part in text.split("\n\n---\n\n")]
-    hits = [part[hit.start() :] for part, hit in found if hit]
-    return "" if text.startswith("No results found") else "\n\n---\n\n".join(hits) or text
+    found = []
+    for part in text.split("\n\n---\n\n"):
+        hit = _HIT.search(part)
+        found.append(part[hit.start() :] if hit else "\n\n".join(_IMAGE.findall(part)))
+    kept = "\n\n---\n\n".join(filter(None, found))
+    return kept or ("" if text.startswith("No results found") else text)
 
 
 def _key(message: dict) -> tuple[str, str]:
@@ -289,16 +299,18 @@ def _status(exchange: _Exchange) -> str:
     return f"finished, {len(body)} characters"
 
 
-def _same_kind(line: str, other: str) -> bool:
+def _shape(line: str) -> list[str]:
+    return _DIGITS.sub("0", line).split()
+
+
+def _same_kind(ours: list[str], theirs: list[str]) -> bool:
     """Whether two lines differ only in numbers, or read like two rows of a table: "3 jam 9 pieces" and
     "4 glue 2 pieces", but not "345 total" under "12 main.py"."""
-    ours, theirs = (_DIGITS.sub("0", text).split() for text in (line, other))
-    if ours == theirs:
-        return True
+    if ours == theirs or len(ours) != len(theirs):
+        return ours == theirs
     pairs = list(zip(ours, theirs))
     return (
-        len(ours) == len(theirs)
-        and any(a == b and _LETTER.search(a) for a, b in pairs)
+        any(a == b and _LETTER.search(a) for a, b in pairs)
         and all(bool(_LETTER.search(a)) == bool(_LETTER.search(b)) for a, b in pairs)
         and any("0" in a for a in ours)
     )
@@ -310,8 +322,9 @@ def _printed(exchange: _Exchange, status: str) -> tuple[str, str]:
     lines = [line.strip() for line in exchange.text.splitlines() if line.strip()]
     if not lines or exchange.name not in _SHELLS or not status.startswith("finished"):
         return "", ""
+    shapes = [_shape(line) for line in lines]
     like_last, like_first = (
-        sum(_same_kind(line, end) for line in lines) for end in (lines[-1], lines[0])
+        sum(_same_kind(shape, end) for shape in shapes) for end in (shapes[-1], shapes[0])
     )
     alike = like_last >= _ALIKE_RUN and like_first == 1
     return ("first line: ", lines[0]) if exchange.cut or alike else ("last line: ", lines[-1])
@@ -444,9 +457,9 @@ def _units(
     dropped: list[_Exchange],
     source_of: list[int],
     wanted: frozenset,
-    visible: frozenset = frozenset(),
+    visible: Mapping[str, int] = {},
 ) -> list[_Unit]:
-    """The passages of the dropped results. Lines in ``visible`` are in the prompt already."""
+    """The passages of the dropped results. ``visible``: lines in the prompt already, how often each."""
     rows: list[tuple[int, Optional[int], str, str]] = []
     scanned = 0
     for exchange, source in reversed(list(zip(dropped, source_of))):
@@ -465,23 +478,32 @@ def _units(
         rows[:0] = found
     # A line most passages repeat says nothing about any one of them.
     repeated = Counter(line for *_, text in rows for line in set(text.split("\n")))
+
+    def few_say(line: str) -> bool:
+        """Two pages can give the same value; what more of them say is no value."""
+        said = repeated[line] + visible.get(line.strip(), 0)
+        return said < _COMMON and _gives_value(line, wanted)
+
     units: list[_Unit] = []
-    seen: set[str] = set()
+    seen: set = set()
     for source, where, lead, text in rows:
+        own = lead == _OWN
         kept = [
             line
             for line in text.split("\n")
-            if (repeated[line] < 3 or len(line) < 24) and line.strip() not in visible
+            if (repeated[line] < 3 or len(line) < 24)
+            and (line.strip() not in visible or not own and few_say(line))
         ]
         if not any(line.strip() for line in kept):
             continue
-        text = "\n".join([lead, *kept] if lead and lead not in kept else kept).strip()
-        if text in seen:
+        leads = 0 < len(lead) <= _LEAD_CHARS and lead not in kept
+        text = "\n".join([lead, *kept] if leads else kept).strip()
+        if (text, source) in seen or text in seen and (own or not any(map(few_say, kept))):
             continue
-        seen.add(text)
+        seen.update((text, (text, source)))
         # A number alone is in every log and says nothing about what it counts.
         features = _features(text, wanted) if _LETTER.search(text) else frozenset()
-        units.append(_Unit(source, len(units), where, text, features, lead == _OWN))
+        units.append(_Unit(source, len(units), where, text, features, own))
     shapes = [_DIGITS.sub("0", unit.text) for unit in units]
     alike, most = Counter(shapes), math.log(1 + len(units))
     return [
@@ -629,11 +651,10 @@ def _extra_words(text: str, item: frozenset) -> int:
     return sum(type(feature) is str for feature in _features(best) - item)
 
 
-def _gives_value(unit: _Unit) -> bool:
+def _gives_value(text: str, asked: frozenset) -> bool:
     """A line "<asked>: value" or "<asked> 12" differs from page to page though its label does not."""
     return any(
-        _features(line[1] or line[2], unit.features)
-        for line in _LABELLED.finditer(_URL.sub("", unit.text))
+        _features(line[1] or line[2], asked) for line in _LABELLED.finditer(_URL.sub("", text))
     )
 
 
@@ -737,6 +758,10 @@ def _said_again(text: str, above: str) -> str:
     """A quote without its first line, where that is the line the list already shows of the call."""
     first, _, rest = text.partition("\n")
     return rest if rest.strip() and above.endswith(f": {first.strip()}") else text
+
+
+def _set_apart(quote: str) -> str:
+    return _LIST_LIKE.sub("\n  ", quote)
 
 
 def _label(unit: _Unit, lines: list[_Line], named: set[int]) -> str:
@@ -868,7 +893,7 @@ def _render(
         if unit.source in listed:
             where = f" at character {unit.where}" if unit.where is not None else ""
             text = _said_again(unit.text, listed[unit.source])
-            below.setdefault(unit.source, []).append(f"Quote{where}: {text}")
+            below.setdefault(unit.source, []).append(f"Quote{where}: {_set_apart(text)}")
     placed = set(below)
     out += _call_lines(lines, listed, below)
     placed -= set(below)
@@ -883,7 +908,7 @@ def _render(
             out.append(title)
         for unit in sorted(quotes, key = lambda unit: unit.order):
             text = _said_again(unit.text, listed.get(unit.source, ""))
-            out.append(f"[{_label(unit, lines, named)}] {text}")
+            out.append(f"[{_label(unit, lines, named)}] {_set_apart(text)}")
             named.add(unit.source)
     if overview:
         out.append(_OVERVIEW)
@@ -895,7 +920,7 @@ def _render(
                 first, _, rest = unit.text.partition("\n")
                 text.append(rest if rest and first == heading else unit.text)
                 heading = first
-            out.append(f"[{source + 1}] " + "\n".join(text))
+            out.append(f"[{source + 1}] " + _set_apart("\n".join(text)))
     if recent:
         out.append(_RECENT.format(cut = ", cut where marked" if any(r.cut for r in recent) else ""))
         for part in reversed(recent):
@@ -1091,7 +1116,7 @@ class _Draft:
             return projected, tokens
         notes = _Notes(dropped, live, searchable)
         lines, source_of = notes.lines, notes.source_of
-        visible = _lines([m.body for m in live] + [m.note for m in live])
+        visible = Counter(line for m in live for line in _lines([m.body, m.note]))
         units = _units(dropped, source_of, self.wanted, visible)
         ranked, leads = _ranked(units, self.items)
         unusual = _standing_out(units)
@@ -1103,7 +1128,9 @@ class _Draft:
                 unit
                 for unit in sorted(units, key = lambda unit: (unit.own, unit.order))
                 # "Status: final" on each page tells nothing.
-                if not unit.features & telling and said[unit.text] < _COMMON and _gives_value(unit)
+                if not unit.features & telling
+                and said[unit.text] < _COMMON
+                and _gives_value(unit.text, unit.features)
             ]
             ranked = [unit for unit in ranked if unit.features & telling]
         last = live[-1:]
@@ -1131,7 +1158,7 @@ class _Draft:
             share = spare * _QUOTES_SHARE
             most = spare * (1 - _RECENT_SHARE)
             picked, used = _fill(ranked, share, most, leads, lines, named)
-            shown = visible | _lines(unit.text for unit in picked)
+            shown = _lines(unit.text for unit in picked).union(visible)
             # A brief one names every call and quotes; it holds no other text.
             text = 0 if brief else spare - used - 40
             recent = _recent(dropped, source_of, text, focus, shown)
