@@ -14,6 +14,10 @@ pytest.importorskip("transformers")
 import unsloth_zoo.saving_utils as zoo_saving_utils  # noqa: E402
 from unsloth import save as unsloth_save  # noqa: E402
 
+needs_zoo_refusal = pytest.mark.skipif(
+    not hasattr(zoo_saving_utils, "_refuse_packed_quant_base"),
+    reason = "needs the refusal in unsloth_zoo",
+)
 _FILES = ["adapter_config.json", "adapter_model.safetensors"]
 
 
@@ -93,10 +97,7 @@ def test_the_adapter_stays_aside_once_merged_weights_exist(tmp_path, monkeypatch
     assert not (out / "adapter_config.json").exists()
 
 
-@pytest.mark.skipif(
-    not hasattr(zoo_saving_utils, "_refuse_packed_quant_base"),
-    reason = "needs the refusal in unsloth_zoo",
-)
+@needs_zoo_refusal
 @pytest.mark.parametrize(
     "method,save_method",
     [
@@ -111,7 +112,9 @@ def test_the_adapter_stays_aside_once_merged_weights_exist(tmp_path, monkeypatch
 def test_a_refused_push_creates_no_repository(tmp_path, monkeypatch, options, method, save_method):
     model = _model(tmp_path, {"quant_method": method})
     monkeypatch.setattr(unsloth_save, "HfApi", lambda *a, **k: pytest.fail("the Hub was called"))
-    with pytest.raises(RuntimeError, match = "packed with [A-Z-]+, .*Nothing was written"):
+    with pytest.raises(
+        RuntimeError, match = "(packed with [A-Z-]+|a torchao quantized copy), .*Nothing was written"
+    ):
         unsloth_save.unsloth_generic_save(
             model,
             None,
@@ -123,14 +126,52 @@ def test_a_refused_push_creates_no_repository(tmp_path, monkeypatch, options, me
         )
 
 
-@pytest.mark.skipif(
-    not hasattr(zoo_saving_utils, "_refuse_packed_quant_base"),
-    reason = "needs the refusal in unsloth_zoo",
-)
+@needs_zoo_refusal
 @pytest.mark.parametrize("method", ["hqq", "torchao"])
 def test_a_model_quantized_while_loading_still_reaches_the_merge(tmp_path, method):
     from unsloth.models.quantized_base_export import refuse_packed_merge
 
     model = _model(tmp_path)
     model.config.quantization_config = {"quant_method": method}
+    refuse_packed_merge(model, "merged_16bit")
+
+
+@needs_zoo_refusal
+@pytest.mark.parametrize("route", ["compressed", "torchao", "openvino"])
+def test_a_refused_quantized_push_creates_no_repository(tmp_path, monkeypatch, route):
+    import huggingface_hub
+
+    model = _model(tmp_path, {"quant_method": "gptq"})
+    for module in (huggingface_hub, unsloth_save):
+        monkeypatch.setattr(module, "HfApi", lambda *a, **k: pytest.fail("the Hub was called"))
+    # Skips the llm-compressor install and version checks.
+    monkeypatch.setattr(unsloth_save, "_compressed_quantize_pythonpath", lambda: "shadow")
+    if route == "compressed":
+        args = (unsloth_save._unsloth_save_compressed_tensors, "FP8_DYNAMIC", False, "fp8")
+    elif route == "torchao":
+        pytest.importorskip("torchao")
+        args = (unsloth_save._unsloth_save_torchao, "fp8", "torchao-fp8")
+    else:
+        monkeypatch.setattr(unsloth_save, "_openvino_export_args", lambda *a: [])
+        monkeypatch.setattr(unsloth_save, "_openvino_transformers_mismatch", lambda *a: None)
+        args = (unsloth_save._unsloth_save_openvino,)
+    export, *rest = args
+    with pytest.raises(RuntimeError, match = "packed with GPTQ, .*Nothing was written"):
+        export(model, "someone/merged", None, *rest, push_to_hub = True, token = "x")
+
+
+@needs_zoo_refusal
+def test_an_adapter_push_from_a_packed_base_is_not_refused(tmp_path):
+    from unsloth.models.quantized_base_export import refuse_packed_merge
+    refuse_packed_merge(_model(tmp_path, {"quant_method": "gptq"}), "lora")
+
+
+@needs_zoo_refusal
+def test_a_load_in_fp8_copy_is_judged_by_its_16bit_source(tmp_path):
+    from unsloth.models.quantized_base_export import refuse_packed_merge
+
+    model = _model(tmp_path / "copy", {"quant_method": "torchao"})
+    _model(tmp_path / "source")
+    record = {"model_name": str(tmp_path / "source" / "base"), "revision": None}
+    (tmp_path / "copy" / "base" / "unsloth_fp8_source.json").write_text(json.dumps(record))
     refuse_packed_merge(model, "merged_16bit")

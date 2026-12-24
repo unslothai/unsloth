@@ -8674,9 +8674,9 @@ def _push_merged_to_hub_revision(save_kwargs):
     token = save_kwargs["token"]
     if token is None:
         token = get_token()
-    if isinstance(save_kwargs["model"], PeftModel):
-        from unsloth.models.quantized_base_export import refuse_packed_merge
-        refuse_packed_merge(save_kwargs["model"], save_kwargs["save_method"], token)
+    from unsloth.models.quantized_base_export import refuse_packed_merge
+
+    refuse_packed_merge(save_kwargs["model"], save_kwargs["save_method"], token)
     repo_id, username = _determine_username(save_kwargs["save_directory"], None, token)
     api = HfApi(token = token)
     api.create_repo(
@@ -10929,7 +10929,9 @@ def _unsloth_save_compressed_tensors(
         # Validate Hub access up front, so a bad token or denied repo fails before the expensive merge and quantization; create_repo is idempotent.
         if push_to_hub:
             from huggingface_hub import HfApi
+            from unsloth.models.quantized_base_export import refuse_packed_merge
 
+            refuse_packed_merge(model, "merged_16bit", token)
             api = HfApi(token = token)
             api.create_repo(
                 repo_id = repo_id,
@@ -11197,7 +11199,9 @@ def _unsloth_save_torchao(
     try:
         if push_to_hub:
             from huggingface_hub import HfApi
+            from unsloth.models.quantized_base_export import refuse_packed_merge
 
+            refuse_packed_merge(model, "merged_16bit", token)
             api = HfApi(token = token)
             api.create_repo(
                 repo_id = repo_id,
@@ -11680,6 +11684,9 @@ def _unsloth_save_openvino(
         # Validate Hub access before the merge; create_repo is idempotent.
         api = None
         if push_to_hub:
+            from unsloth.models.quantized_base_export import refuse_packed_merge
+
+            refuse_packed_merge(model, "merged_16bit", token)
             api = HfApi(token = token)
             api.create_repo(repo_id = repo_id, repo_type = "model", private = private, exist_ok = True)
             _refuse_private_push_to_public_repo(repo_id, private, api = api)

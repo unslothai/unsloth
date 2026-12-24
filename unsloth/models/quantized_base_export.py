@@ -85,11 +85,15 @@ def refuse_packed_merge(
     token = None,
 ):
     """unsloth_zoo's refusal to merge into a GPTQ, AWQ or otherwise packed checkpoint, before a Hub repository exists."""
+    from peft import PeftModel
     from unsloth_zoo import saving_utils
+    from ..save import _is_adapter_save_method, _merge_base_resolver
 
     refuse = getattr(saving_utils, "_refuse_packed_quant_base", None)
     quant = _quantization_config(model)
-    if refuse is None or quant is None:
+    if refuse is None or quant is None or not isinstance(model, PeftModel):
+        return
+    if _is_adapter_save_method(save_method):
         return
     name = getattr(model.config, "_name_or_path", "")
     if "merged_4bit" in save_method:
@@ -100,10 +104,9 @@ def refuse_packed_merge(
         return
     except RuntimeError:
         pass
-    from ..save import _merge_base_resolver
-
     # The merge reads this checkpoint, which is not packed when the model was quantized while loading.
     name = _merge_base_resolver(False)(name, load_in_4bit = False)
+    name = saving_utils._merge_source_name(name, save_method)
     source = saving_utils._source_config_dict(name, token)
     refuse(saving_utils._find_quantization_config(source), name, save_method)
 
