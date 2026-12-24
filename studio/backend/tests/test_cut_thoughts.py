@@ -174,6 +174,14 @@ def test_without_notes_the_last_half_of_the_thought_is_there(ask, notes):
 
 
 @_PATHS
+def test_a_model_whose_template_does_not_say_that_it_thinks_goes_on_too(monkeypatch, ask, path):
+    silent = property(lambda _self: False, lambda _self, _value: None)
+    monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_supports_reasoning", silent, raising = False)
+    payloads, _, _ = ask(path, [*_cut("one", 220, 3000), _ANSWER])
+    _goes_on(payloads[2], "one")
+
+
+@_PATHS
 def test_it_goes_on_through_many_cuts_in_a_small_window(ask, path):
     payloads, events, text = ask(path, [*_cuts(12), _ANSWER])
     replies, asked = _replies(payloads)
@@ -228,15 +236,23 @@ def test_older_turns_make_room_for_it(ask, path):
         {"role": "user", "content": "And this?"},
         {"role": "assistant", "content": "so " * 480},
     ]
-    payloads, events, text = ask(path, [*_cuts(3, 700), _ANSWER], messages = [*turns * 8, _QUESTION])
+    told = {"role": "user", "content": "Please remember that my ferry leaves at 9:40 on Friday."}
+    messages = [told, *turns[1:], *turns * 7, _QUESTION]
+    payloads, events, text = ask(path, [*_cuts(3, 700), _ANSWER], messages = messages)
     replies, _ = _replies(payloads)
     assert len(replies) == 4 and text.endswith("Finished.")
     # In the tool loop by a compaction the chat is told of, so what went is archived.
-    told = any(isinstance(event, dict) and event["type"] == "context_truncated" for event in events)
-    assert told or path != "loop"
+    seen = any(isinstance(event, dict) and event["type"] == "context_truncated" for event in events)
+    assert seen or path != "loop"
     for payload in replies[1:]:
         assert _QUESTION in payload["messages"][:-2]
+        # A chat without an archive keeps what the user said, and not what Studio did.
+        kept = str(payload["messages"][0]["content"])
+        assert "ferry leaves at 9:40" in kept and "previous turn" not in kept
         assert _count(payload["messages"], None, payload.get("tools")) <= 4096 - 256
+    streams = [*_cuts(3, 700), _ANSWER]
+    payloads, _, _ = ask(path, streams, messages = messages, context_policy = "rolling")
+    assert "ferry" not in str(payloads[-1]["messages"])
 
 
 @_SAVED

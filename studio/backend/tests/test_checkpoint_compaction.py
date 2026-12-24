@@ -3682,6 +3682,85 @@ def test_a_carried_fact_that_fits_only_after_reselection_still_needs_its_change(
                 assert fact not in block or change in block
 
 
+_BOAT = ("Remember that my boat is called Marigold.", "The boat has a new name: Clementine.")
+
+
+def _temporary_chat(newest = "What is my boat called?"):
+    turns = [{"role": "system", "content": "You are helpful."}]
+    for text in [_BOAT[0], *_SMALL_TALK[:3], _BOAT[1], *_SMALL_TALK, *_SMALL_TALK]:
+        turns.append({"role": "user", "content": text})
+        turns.append({"role": "assistant", "content": "Sure. " + "word " * 40})
+    return [*turns, {"role": "user", "content": newest}]
+
+
+def _fit_temporary(messages, **overrides):
+    from core.inference import llama_cpp
+
+    kwargs = {"context_length": 1200, "max_tokens": 200, "count_tokens": count, **overrides}
+    fitted, truncation = llama_cpp._fit_context(messages, **kwargs)
+    assert truncation["fits"] and truncation["dropped_messages"] > 0
+    assert truncation["prompt_tokens_after"] == count(fitted) <= 1000
+    return fitted, truncation
+
+
+def test_a_chat_without_an_archive_keeps_what_the_user_said_in_dropped_turns():
+    messages = _temporary_chat()
+
+    fitted, truncation = _fit_temporary(messages)
+
+    system = fitted[0]["content"]
+    assert system.startswith("You are helpful.") and all(text in system for text in _BOAT)
+    assert checkpoint._NOT_KEPT in system
+    assert "stored" not in system and "search_conversation" not in system
+    assert fitted[1:] == messages[-len(fitted) + 1 :]
+
+    dropped = truncation["dropped_messages"]
+    replay = {"sticky_dropped": dropped, "sticky_is_checkpoint": False, "replay_only": True}
+    assert _fit_temporary(messages, **replay)[0] == fitted
+
+    # The block, and with it the prompt cache, holds until the next cut.
+    answered = [{"role": "assistant", "content": "Yes."}, {"role": "user", "content": "Why?"}]
+    later, again = _fit_temporary([*messages, *answered])
+    assert again["dropped_messages"] == dropped and later[: len(fitted)] == fitted
+
+    second, _ = _fit_temporary([*fitted, answered[0], *_temporary_chat()[11:]])
+    assert second[0]["content"].count("<carried_forward>") == 1
+    assert all(text in second[0]["content"] for text in _BOAT)
+
+
+@pytest.mark.parametrize("request_kwargs", [{"context_policy": "rolling"}, {"thread_id": "saved"}])
+def test_a_chosen_rolling_window_and_an_archived_chat_get_no_kept_requests(
+    monkeypatch, request_kwargs
+):
+    from core.rag import conversation_archive
+
+    monkeypatch.setattr(conversation_archive, "can_archive", lambda thread_id: thread_id == "saved")
+    messages = _temporary_chat()
+
+    assert _fit_temporary(messages, **request_kwargs)[0][0] is messages[0]
+    assert checkpoint._NOT_KEPT in _fit_temporary(messages, thread_id = "other")[0][0]["content"]
+
+
+@pytest.mark.parametrize("newest, kept", [(760, True), (995, False)])
+def test_kept_requests_never_push_a_prompt_over_its_budget(newest, kept):
+    room = newest - count(_temporary_chat()[:1])
+    fitted, _ = _fit_temporary(_temporary_chat("x" * room * 4))
+    assert ("<carried_forward>" in fitted[0]["content"]) is kept
+
+
+def test_a_template_without_a_system_role_still_gets_the_plain_cut():
+    messages = _temporary_chat()[1:]
+
+    def strict_count(fitted):
+        if fitted and fitted[0]["role"] == "system":
+            raise RuntimeError("System role not supported")
+        return count(fitted)
+
+    fitted, _ = _fit_temporary(messages, count_tokens = strict_count)
+
+    assert fitted == messages[-len(fitted) :]
+
+
 def test_an_unrelated_mention_of_instead_gets_no_special_priority():
     example = "Explain the word 'instead' in the introduction."
     fresh = ["Audit all incoming orders.", "Find missing receipts.", "Export totals."]
