@@ -113,6 +113,33 @@ class TestEvaluate:
             hooks.evaluate("write_file", {"files": [{"path": "/x/SECRETS.env"}]}).action == "deny"
         )
 
+    def test_allow_needs_every_argument_to_match(self, rules, owner):
+        rules([{"tool": "python", "pattern": r"^print\(1\)$", "action": "allow"}])
+        assert hooks.evaluate("python", {"code": "print(1)"}).action == "allow"
+        assert hooks.evaluate("python", {"code": "x()", "ignored": "print(1)"}) is None
+
+    @pytest.mark.parametrize("tool", ["ask_user", "connect_app"])
+    def test_an_ask_rule_skips_tools_that_already_ask(self, rules, owner, tool):
+        rules([{"tool": "*", "action": "ask"}])
+        assert hooks.evaluate(tool, {}) is None
+        rules([{"tool": "*", "action": "ask"}, {"tool": tool, "action": "deny"}])
+        assert hooks.evaluate(tool, {}).action == "deny"
+
+    @pytest.mark.parametrize(
+        "stored, expected",
+        [
+            ("unsloth/Qwen4-35B", "unsloth/Qwen4-35B"),
+            ("external::conn-1::org%2Fgpt-x", "org/gpt-x"),
+            ("", None),
+        ],
+    )
+    def test_the_chat_model_is_the_id_the_loops_use(self, monkeypatch, stored, expected):
+        from storage import studio_db
+
+        monkeypatch.setattr(studio_db, "get_chat_thread", lambda _id: {"modelId": stored})
+        assert hooks.chat_model("t") == expected
+        assert hooks.chat_model(None) is None
+
     def test_a_deeply_nested_argument_is_matched(self, rules, owner):
         value = "protected@example.com"
         for _ in range(3000):

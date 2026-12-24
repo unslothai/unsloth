@@ -18,6 +18,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator, Optional
+from urllib.parse import unquote
 
 try:
     import regex as _engine
@@ -47,6 +48,8 @@ UNANSWERABLE_MESSAGE = (
     'The tool rule "{name}" needs your approval for this call, and this request can\'t show an '
     "approval card, so nothing ran."
 )
+# Their call is itself a card the user answers, so an ask rule adds nothing; deny still applies.
+SELF_ASKING_TOOLS = frozenset({"ask_user", "connect_app"})
 UNREADABLE_RULE_NAME = "tool rules could not be read"
 
 
@@ -304,12 +307,8 @@ def _allows_command(rule: _Rule, arguments: Any) -> bool:
 
 
 def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
-    if (
-        rule.action == "allow"
-        and rule.pattern is not None
-        and name.lower() == "terminal"
-        and rule.field in ("", "command")
-    ):
+    allow = rule.action == "allow" and rule.pattern is not None
+    if allow and name.lower() == "terminal" and rule.field in ("", "command"):
         return _allows_command(rule, arguments)
     if rule.field:
         if not isinstance(arguments, dict) or rule.field not in arguments:
@@ -319,6 +318,10 @@ def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
         subject = arguments
     if rule.pattern is None:
         return True
+    if allow:
+        # Every value, or an extra argument could carry the match for one the pattern never saw.
+        texts = list(_strings(subject))
+        return bool(texts) and all(_pattern_matches(rule, text) for text in texts)
     return any(_pattern_matches(rule, text) for text in _strings(subject))
 
 
@@ -332,6 +335,18 @@ def _scope_matches(
     # A project's chats share session_id "project-<id>"; a lone chat's session is its thread.
     wanted = {rule.scope_value, f"project-{rule.scope_value}"}
     return bool(wanted & {session_id or "", thread_id or ""} - {""})
+
+
+def chat_model(thread_id: Optional[str]) -> Optional[str]:
+    """The model a saved chat last ran, by the id the tool loops match rules on."""
+    if not thread_id:
+        return None
+    from storage.studio_db import get_chat_thread
+
+    model = str((get_chat_thread(thread_id) or {}).get("modelId") or "")
+    if model.startswith("external::"):
+        model = unquote(model.split("::", 2)[-1])
+    return model or None
 
 
 def _owner_chat() -> bool:
@@ -360,6 +375,8 @@ def evaluate(
         return None
     best: Optional[_Rule] = None
     for rule in rules:
+        if rule.action == "ask" and name in SELF_ASKING_TOOLS:
+            continue
         if best is not None and _RANK[rule.action] <= _RANK[best.action]:
             continue
         if (
