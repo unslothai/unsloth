@@ -170,6 +170,30 @@ export function upsertRlPoint(
   return next;
 }
 
+function sameRlValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(right);
+  return (
+    keys.length === Object.keys(left).length &&
+    keys.every((key) => key in left && sameRlValue(left[key], right[key]))
+  );
+}
+
+/** True when merging `point` over `existing` would leave it as it is. */
+function hasRlPoint(existing: RlMetricPoint, point: RlMetricPoint): boolean {
+  for (const key in point) {
+    const name = key as keyof RlMetricPoint;
+    if (!(key in existing && sameRlValue(existing[name], point[name]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Each status poll repeats the whole history: with nothing new, `current` comes back so the charts do not rebuild. */
 export function mergeRlHistory(
   current: RlMetricPoint[],
   incoming: RlMetricPoint[] | undefined,
@@ -181,6 +205,7 @@ export function mergeRlHistory(
   for (const point of incoming) {
     if (typeof point?.step === "number" && Number.isFinite(point.step)) {
       const existing = byStep.get(point.step);
+      if (existing && hasRlPoint(existing, point)) continue;
       byStep.set(point.step, existing ? { ...existing, ...point } : point);
       changed = true;
     }

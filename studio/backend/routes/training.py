@@ -36,7 +36,8 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
+from pydantic_core import to_json
 from typing import Dict, Literal, Optional, Any
 import structlog
 from loggers import get_logger
@@ -3979,18 +3980,11 @@ def _build_training_status(
     )
 
 
-@router.get("/status")
 async def get_training_status(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """
-    Get the current training status.
-
-    Redacted for an API-key caller like every other route that can name a host path: the
-    worker's own progress line quotes the model it is loading, and for a local model that is
-    an absolute path, which would hand back what the inventory took the trouble to hide.
-    """
+    """The status as an object, for callers in this process. The HTTP route is ``read_training_status``."""
     try:
         backend = get_training_backend()
         for _ in range(3):
@@ -4001,7 +3995,10 @@ async def get_training_status(
                 continue
             status = _build_training_status(backend, identity, is_active)
             if _training_status_identity(backend) == identity:
-                return redact_host_paths(status, via_api_key = via_api_key)
+                # A long run's history takes the redactor a while, so it walks it off the event loop.
+                return await asyncio.to_thread(
+                    lambda: redact_host_paths(status, via_api_key = via_api_key)
+                )
         raise HTTPException(status_code = 409, detail = "Training state changed during status read")
     except HTTPException:
         raise
@@ -4013,6 +4010,33 @@ async def get_training_status(
             event = "training.status_failed",
             log = logger,
         )
+
+
+def _encode_training_status(status) -> Response:
+    """The JSON FastAPI would send. Its own encoder walks every history value in Python on the event loop, which
+    for a long run stalled every other response, chat streams included, at each poll."""
+    if isinstance(status, TrainingStatus):
+        body = status.model_dump_json()
+    else:
+        body = to_json(status, inf_nan_mode = "null")
+    return Response(content = body, media_type = "application/json")
+
+
+# Named after the in-process function so the OpenAPI operation keeps its id and summary.
+@router.get("/status", name = "get_training_status")
+async def read_training_status(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    """
+    Get the current training status.
+
+    Redacted for an API-key caller like every other route that can name a host path: the
+    worker's own progress line quotes the model it is loading, and for a local model that is
+    an absolute path, which would hand back what the inventory took the trouble to hide.
+    """
+    status = await get_training_status(current_subject = current_subject, via_api_key = via_api_key)
+    return await asyncio.to_thread(_encode_training_status, status)
 
 
 @router.get("/metrics", response_model = TrainingMetricsResponse)
