@@ -1809,6 +1809,7 @@ def test_clips_that_render_differently_still_never_share_a_batch(monkeypatch, sa
     ride = {k: v for k, v in {**_SHAPE, **other}.items() if v is not None}
     with pytest.raises(RuntimeError, match = VIDEO_GENERATION_BUSY_MSG):
         backend.begin_generate(prompt = "b", video_id = "ride", join = True, **ride)
+    assert backend.seal_batch() == 1
     release.set()
     _wait_idle(backend)
     assert set(saved) == {"lead"}

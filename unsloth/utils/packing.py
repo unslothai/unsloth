@@ -579,7 +579,7 @@ _PACKING_BOUNDARY_BLIND_MODEL_TYPES = (
 # (unsloth/models/deepseek_v41) moves every packed document to its own row before they run and says so with
 # _unsloth_packed_rows_per_document, so packing is exact there. Any other implementation stays refused.
 _PER_DOCUMENT_ROW_MODULES = ("DeepseekV41NgramHashState", "DeepseekV41Compressor")
-_PER_DOCUMENT_ROW_MODEL_TYPES = ("deepseek_v41", "deepseek_v41_text")
+_PER_DOCUMENT_ROW_MODEL_TYPES = ("deepseek_v41", "deepseek_v41_text", "nemochonk")
 
 
 def packs_rows_per_document(model) -> bool:
@@ -635,6 +635,8 @@ def splits_rows_per_document(model, model_types = ()) -> bool:
     """packs_rows_per_document for an instance; for a model given by name, whether the native port loads."""
     if callable(getattr(model, "modules", None)) and not isinstance(model, str):
         return packs_rows_per_document(model)
+    if "nemochonk" in (model_types or ()):
+        return not _routing_replay_requested()
     return any(t in _PER_DOCUMENT_ROW_MODEL_TYPES for t in model_types or ()) and (
         _native_deepseek_v41_loads()
     )
@@ -1063,6 +1065,9 @@ def _iter_mamba2_install_namespaces(mamba2_modules):
         ns = getattr(modeling, "__dict__", None)
         if take(ns):
             yield ns
+        home = _conv_home(ns) if isinstance(ns, dict) else None
+        if take(home):
+            yield home
     for name, mod in list(sys.modules.items()):
         lname = (name or "").lower()
         if not any(s in lname for s in _MAMBA2_NAMESPACE_SUBSTR):
@@ -1446,6 +1451,30 @@ def _hub_closure(fn) -> dict:
     return {}
 
 
+def _conv_home(namespace):
+    """The modeling globals a compiled copy lacks: transformers >= 5.26 mixers call `causal_conv1d_forward`, which reads
+    `causal_conv1d_fn` from the module it was defined in, and the copy imports only the names it uses."""
+    forward = namespace.get("causal_conv1d_forward")
+    if forward is None or callable(namespace.get("causal_conv1d_fn")):
+        return None
+    if not inspect.isfunction(forward):
+        # `kernels` turns the function into a module that holds it in a closure cell.
+        from ..models._block_compile import _hub_func_cell
+        cell = _hub_func_cell(getattr(type(forward), "forward", None))
+        try:
+            forward = cell.cell_contents if cell is not None else None
+        except ValueError:
+            forward = None
+    home = getattr(inspect.unwrap(forward), "__globals__", None) if callable(forward) else None
+    return home if home is not namespace else None
+
+
+def _mixer_globals(module) -> dict:
+    globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
+    home = _conv_home(globs)
+    return globs if home is None else {**home, **globs}
+
+
 def _is_kwargs_mixer(module) -> bool:
     if hasattr(module, "cuda_kernels_forward") or "causal_conv1d_fn" in vars(module):
         return False
@@ -1455,8 +1484,7 @@ def _is_kwargs_mixer(module) -> bool:
         return False
     if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
         return False
-    globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
-    return "implementation" in _hub_closure(globs.get("causal_conv1d_fn"))
+    return "implementation" in _hub_closure(_mixer_globals(module).get("causal_conv1d_fn"))
 
 
 # unsloth-zoo's Triton GDN conv looks like the hub "torch function" but honours seq_idx on all paths.
@@ -1516,7 +1544,7 @@ def _kwargs_kernels_available(modules, recurrent_ids = ()) -> Optional[str]:
     for module in modules:
         if type(module).__name__ in _KWARGS_SHORT_CONVS and _zoo_seq_idx_conv() is not None:
             continue
-        globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
+        globs = _mixer_globals(module)
         kernels = {n: globs[n] for n in _KWARGS_KERNELS if callable(globs.get(n))}
         if "causal_conv1d_fn" not in kernels:
             return f"{type(module).__name__}: no module-level conv kernel"
@@ -2002,6 +2030,50 @@ def install_packed_forward_no_cache(model) -> int:
     return hooked
 
 
+def _packed_forward_boundaries(module, args, kwargs):
+    """Trainers install the hooks that stop linear attention, SSM and short-conv state at document borders. A direct
+    call with packed_seq_lengths gets them here, or an error: without them each document reads the one before it."""
+    lengths = kwargs.get("packed_seq_lengths")
+    if lengths is None or _PACKED[0] is not None or _is_compiling():
+        return None  # not packed, or the installed hooks serve this call
+    if (lengths.numel() if isinstance(lengths, torch.Tensor) else len(lengths)) < 2:
+        return None
+    if getattr(module, "_unsloth_varlen_forward_wrapped", False):
+        return None  # the trainer installed the hooks around this model's forward, which runs next
+    from ..context_parallel import get_cp_manager
+
+    # Context parallelism builds the borders of its shards itself.
+    if get_cp_manager() is not None or packs_rows_per_document(module):
+        return None
+    # This module's forward is already running, so the hooks go around the backbone it calls next.
+    get_base_model = getattr(module, "get_base_model", None)
+    causal = get_base_model() if callable(get_base_model) else module
+    backbone = getattr(causal, getattr(causal, "base_model_prefix", "") or "model", None)
+    if not isinstance(backbone, torch.nn.Module) or not patch_hybrid_linear_attention_varlen(
+        backbone
+    ):
+        raise RuntimeError(
+            f"Unsloth: {type(module).__name__} got packed_seq_lengths, but its linear attention, SSM or convolution "
+            "layers cannot keep the packed documents apart here (the warning above says why). Pass one document "
+            "per row with an attention_mask instead."
+        )
+    if _forward_takes_use_cache(module):
+        kwargs["use_cache"] = False  # the hooks leave cached calls alone
+    return args, kwargs
+
+
+def install_packed_forward_boundaries(model) -> bool:
+    """Hook a model with stateful mixers for direct packed calls; idempotent, False when it has none. A PEFT wrapper is
+    hooked too: PEFT before 0.22 calls the base model's forward directly, past that model's own hooks."""
+    if not _iter_stateful_mixers(model):
+        return False
+    # Not getattr: a PEFT wrapper answers with its base model's mark.
+    if "_unsloth_packed_boundaries_hooked" not in model.__dict__:
+        model.register_forward_pre_hook(_packed_forward_boundaries, with_kwargs = True)
+        model._unsloth_packed_boundaries_hooked = True
+    return True
+
+
 def _install_packed_forward_no_cache(model) -> None:
     try:
         install_packed_forward_no_cache(model)
@@ -2159,8 +2231,7 @@ def _wrap_ple_boundaries(module) -> None:
 
 
 def _uses_hub_conv(module) -> bool:
-    globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
-    return "implementation" in _hub_closure(globs.get("causal_conv1d_fn"))
+    return "implementation" in _hub_closure(_mixer_globals(module).get("causal_conv1d_fn"))
 
 
 def _varlen_from_position_ids(position_ids):

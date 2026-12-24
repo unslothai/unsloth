@@ -761,8 +761,12 @@ def cells(full = None):
         (64, "pin_oi_lib_off"),
     ):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 8, 4, ram, profile)
+    for profile in ("pin_oi_lib", "pin_oi_lib_no_keep", "pin_oi_lib_off"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 32, profile)
+    add("cuda-win", "gemma4_26b_a4b_q4kxl", 10, 4, 32, "pin_oi_lib")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
-    add("rocm-linux", "qwen38_27b_q4kxl", 24, 4, 64, "pin_oi_lib")
+    for vram in (24, 32):
+        add("rocm-linux", "qwen38_27b_q4kxl", vram, 4, 64, "pin_oi_lib")
     for group in ("rocm-linux", "cuda-linux"):
         for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
@@ -1953,6 +1957,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     phys = PROFILES[cell["profile"]].get("phys", 8)
     ram = int(PROFILES[cell["profile"]].get("ram_mib", cell["ram_gb"] * 1024)) * MIB
     avail = int(PROFILES[cell["profile"]].get("avail_mib", cell_avail_gb(cell) * 1024)) * MIB
+    # RAM the prompt cache of another loaded model still grows into.
+    other_cache = PROFILES[cell["profile"]].get("other_cache_mib")
+    if other_cache:
+        L.LlamaCppBackend._other_sized_cache_mib = lambda self: other_cache
 
     if torch is not None:
         if vendor == "cuda":
@@ -2239,7 +2247,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         ) or _lazyrd_reads(d, g, name, *a, **k)
     if prof.get("pin_oi_lib"):
         _oi_reads = L._lib_reads_env
-        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS)
+        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS) | {L._LM_GROW_FLOOR_ENV}
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _oi_names or _oi_reads(
             d, g, name, *a, **k
         )
@@ -2529,16 +2537,38 @@ def flag(a, *names):
     return hit
 
 
+# match / min / max tokens of the ngram-mod that a bare --spec-default turns on (llama.cpp common/arg.cpp).
+SPEC_DEFAULT_NGRAM_MOD = {"match": "24", "min": "48", "max": "64"}
+
+
+def spec_summary(a):
+    st = flag(a, "--spec-type")
+    kinds = [] if st in (None, "none") else st.replace("draft-", "").split(",")
+    default = "--spec-default" in a
+    ngram = default or "ngram-mod" in kinds
+    kinds = [k for k in kinds if k != "ngram-mod"]
+    out = []
+    if ngram:
+        absent = SPEC_DEFAULT_NGRAM_MOD if default else {}
+        knobs = (
+            str(flag(a, f"--spec-ngram-mod-n-{k}") or absent.get(k, "-"))
+            for k in ("match", "min", "max")
+        )
+        out.append("ngram-mod:" + "/".join(knobs) + ("+default" if default else ""))
+    if kinds:
+        out.append(
+            ",".join(kinds)
+            + ":%s" % (flag(a, "--spec-draft-n-max") or "dflt")
+            + ("+md" if flag(a, "-md", "--model-draft") else "")
+        )
+    return ",".join(out) or "none"
+
+
 def summary(row, models_dir = None):
     if not row.get("argv"):
         return "NO LAUNCH " + (row.get("error") or "")[:120].replace("\n", " ")
     a = normalize(row["argv"], models_dir)
-    st = flag(a, "--spec-type")
-    spec = "none" if st in (None, "none") else st.replace("draft-", "")
-    if spec != "none":
-        spec += ":" + str(flag(a, "--spec-draft-n-max") or "dflt")
-        if flag(a, "-md", "--model-draft"):
-            spec += "+md"
+    spec = spec_summary(a)
     mmproj = flag(a, "--mmproj")
     parts = [
         "c=%s" % flag(a, "-c", "--ctx-size"),
@@ -2602,6 +2632,13 @@ _HARNESS_ENV = (
 )
 
 
+def needs_fork():
+    """Skips the calling test on Windows; Linux plans the cuda-win and rocm-win cells with a spoofed platform."""
+    if not hasattr(os, "fork"):
+        import pytest
+        pytest.skip(reason = "the launch-plan harness needs os.fork, which Windows does not have")
+
+
 def run_plans(
     runs,
     models_dir,
@@ -2611,6 +2648,7 @@ def run_plans(
     timeout = 1800,
 ):
     """Plan [(cells, Studio variables, harness variables)] with one Studio import; one {cell id: row} per entry."""
+    needs_fork()
     todo, parts = [], []
     for i, (run_cells, env, harness_env) in enumerate(runs):
         by_group = {}

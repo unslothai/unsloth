@@ -28,6 +28,11 @@ from ._windows_refused_libraries import install as _survive_refused_libraries
 _survive_refused_libraries()
 del _survive_refused_libraries
 
+from ._windows_without_scipy import install as _install_scipy_stand_ins
+
+_install_scipy_stand_ins()
+del _install_scipy_stand_ins
+
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
 
 # Windows: before torch loads, since its CPU allocator (mimalloc) reads its options once, at load. Freed step buffers
@@ -338,9 +343,12 @@ if _IS_MLX:
         # MLX can load hub checkpoints through transformers too; a no-op where its quantizers are absent.
         from .import_fixes import (
             fix_transformers_quantizer_unquantized_converters as _fix_unquantized_converters,
+            fix_transformers_awq_gptqmodel_meta_import as _fix_awq_import,
         )
+
         _fix_unquantized_converters()
-        del _fix_unquantized_converters
+        _fix_awq_import()
+        del _fix_unquantized_converters, _fix_awq_import
     except Exception:
         pass
     try:
@@ -2443,6 +2451,12 @@ else:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()
         del _fix_dsv41
+    except Exception:
+        pass
+    try:
+        from .import_fixes import fix_transformers_nemochonk_native as _fix_nemochonk
+        _fix_nemochonk()
+        del _fix_nemochonk
     except Exception:
         pass
     try:

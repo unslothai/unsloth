@@ -109,6 +109,7 @@ from core.inference.sd_cpp_engine import (
     NATIVE_GENERATION_TIMEOUT_S,
     SdCppCancelled,
     SdCppEngine,
+    binary_accelerator,
     find_sd_cpp_binary,
     find_sd_server_binary,
     help_text_identifies_sd_cpp,
@@ -3652,6 +3653,16 @@ def _offload_host_spare_mib(files: Any) -> Optional[int]:
         return None
 
 
+def _cpu_vae_conv_direct(binary: Optional[str]) -> bool:
+    """False when ``binary`` is too old to pick direct conv, or a speed profile turns it off for a VAE on the CPU."""
+    if not binary or not sd_cpp_args_mod.sd_cpp_supports_conv_direct_mode(binary):
+        return False
+    speed = sd_cpp_args_mod.native_speed_flags(
+        sd_cpp_args_mod.NATIVE_SPEED_DEFAULT, ("--vae-on-cpu",), binary_accelerator(binary), binary
+    )
+    return "off" not in speed
+
+
 _RAM_SETTLE_S = 2.0
 
 
@@ -3699,8 +3710,11 @@ def _cpu_vae_tile_size(
     if not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
         return None
     spare = _offload_host_spare_mib(files)
+    # The "cpu" rows hold for a direct-conv decode: 1024 px takes 2818 MiB, and 6658 MiB with im2col (ROCm builds).
+    # Without it, and on a Mac, the "metal" rows.
+    where = "cpu" if sys.platform != "darwin" and _cpu_vae_conv_direct(binary) else "metal"
     size = sd_cpp_args_mod.cpu_vae_tile_size(
-        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "cpu", binary)
+        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, where, binary)
     )
     logger.info("sd_cpp.vae_tile: CPU VAE tile %s px (spare host RAM %s MiB)", size or 256, spare)
     return size
@@ -3938,6 +3952,28 @@ def _request_extra_sample_args(state: Any) -> Optional[str]:
         getattr(state, "display_repo_id", None),
         getattr(state, "base_repo", None),
         getattr(state, "gguf_filename", None),
+    )
+
+
+def _vae_tile(
+    state: Any,
+    engine: Any,
+    width: int,
+    height: int,
+    has_refs: bool = False,
+) -> Optional["sd_cpp_args_mod.VaeTile"]:
+    """``vae_tile_for_picture`` for the engine that renders this picture. None after a move to the CPU backend, whose
+    server got a tile of its own. Not whole on a Mac, nor with references: the engine encodes them in the same tile,
+    and one of another shape than the picture would be cut."""
+    if getattr(state, "device", None) == "cpu":
+        return None
+    return sd_cpp_args_mod.vae_tile_for_picture(
+        getattr(state, "offload_flags", ()),
+        getattr(state.family, "name", None),
+        getattr(engine, "binary", None),
+        width,
+        height,
+        whole = not (has_refs or sys.platform == "darwin"),
     )
 
 
@@ -5775,11 +5811,12 @@ class SdCppDiffusionBackend:
                 if state is None:
                     raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
                 # A resident server can exit while idle: drop stale state so clients reload instead.
-                if (
+                server_gone = (
                     state.mode == "server"
                     and state.server is not None
                     and not state.server.is_alive()
-                ):
+                )
+                if server_gone and not self._ended_for_job(state):
                     self._state = None
                     self._retire_replicas_locked()
                     raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
@@ -5797,6 +5834,8 @@ class SdCppDiffusionBackend:
                 # Publish step 0 before slow setup so a reload probe does not read idle.
                 self._gen = _batch_gen((int(steps),), batch_size)
             try:
+                if server_gone:
+                    state = self._restart_after_stop(state, cancel)
                 ref_pngs: list[bytes] = []
                 edit_only = bool(getattr(state.family, "edit", False))
                 if edit_only and not conditioned:
@@ -6263,7 +6302,10 @@ class SdCppDiffusionBackend:
                     hires = hires_payload,
                     extra_sample_args = _request_extra_sample_args(state),
                     ref_image_args = _request_ref_image_args(state, bool(ref_pngs)),
+                    vae_tile = _vae_tile(state, state.server, out_w, out_h, bool(ref_pngs)),
                 )
+                if "vae_tiling_params" in payload and self._cpu_backend_forced:
+                    del payload["vae_tiling_params"]
                 try:
                     rendered = _render(state.server, payload, max(deadline - time.monotonic(), 1.0))
                 except RuntimeError as first_exc:
@@ -6315,6 +6357,8 @@ class SdCppDiffusionBackend:
                                 multi_gpu = None,
                                 split_physical_gpu_id = None,
                             )
+                        if self._cpu_backend_forced:
+                            payload.pop("vae_tiling_params", None)
                         self._hand_over_replacement(state, server, old_server)
                         # The old server's stop removed its scratch dir, and the staged adapters with it.
                         if lora_payload is not None:
@@ -6376,7 +6420,14 @@ class SdCppDiffusionBackend:
             if self._replacing_server is old_server:
                 self._replacing_server = None
 
-    def _hand_over_replacement(self, state: _SdState, server: SdCppServer, old_server: Any) -> None:
+    def _hand_over_replacement(
+        self,
+        state: _SdState,
+        server: SdCppServer,
+        old_server: Any,
+        *,
+        same_placement: bool = False,
+    ) -> None:
         """Publish a restarted sd-server into ``_state`` in the same locked step that drops it from
         ``_pending_server``, so an unload always sees it in one of the two. Only while ``_state`` still holds the
         server being replaced: when an unload cleared it or a superseding load replaced it, stop the replacement
@@ -6390,8 +6441,9 @@ class SdCppDiffusionBackend:
             if published:
                 self._state = state
                 # The primary restarted (another backend, a VRAM budget, a lost device): replicas started from the
-                # old placement would repeat its failure, so they go.
-                self._retire_replicas_locked()
+                # old placement would repeat its failure, so they go. After a Stop nothing failed: they stay.
+                if not same_placement:
+                    self._retire_replicas_locked()
             else:
                 self._reserve_stop()
         if not published:
@@ -6469,6 +6521,55 @@ class SdCppDiffusionBackend:
             env = state.spawn_env(),
             extra_args = state.vram_budget_args(),
         )
+
+    def _ended_for_job(self, state: _SdState) -> bool:
+        """Studio ended this load's sd-server to stop a render: the load stays and the next request restarts it."""
+        return getattr(state.server, "ended_for_job", False) is True
+
+    def _restart_after_stop(self, state: _SdState, cancel: threading.Event) -> _SdState:
+        """Start this load's sd-server again as it last ran. A failed start drops the load, as a dead server does."""
+        if self._begin_replacement(state):
+            logger.info("sd-server was ended to stop a render; starting it again")
+            old_server = state.server
+            server = SdCppServer(old_server.binary)
+            with self._lock:
+                self._pending_server = server
+            extra_args = state.vram_budget_args()
+            if self._cpu_backend_forced:
+                offload = _cpu_backend_offload(
+                    state.offload_flags,
+                    state.files,
+                    old_server.binary,
+                    getattr(state.family, "name", None),
+                )
+                extra_args = list(CPU_BACKEND_FLAGS)
+            else:
+                # Free RAM may have changed since the load.
+                offload = _with_mmap_when_ram_short(
+                    state.offload_flags, state.files, old_server.binary, state.device, cancel
+                )
+                state = replace(state, offload_flags = offload)
+            started = self._start_replacement(
+                state,
+                server,
+                cancel,
+                vae_format = state.vae_format,
+                offload = offload,
+                native_speed = state.native_speed,
+                threads = state.threads,
+                env = state.spawn_env(),
+                extra_args = extra_args,
+            )
+            if started is not None:
+                state = replace(state, server = started)
+                self._hand_over_replacement(state, started, old_server, same_placement = True)
+                return state
+            logger.warning("sd-server could not start again; clearing loaded state")
+        with self._lock:
+            if self._state is not None and self._state.server is state.server:
+                self._state = None
+                self._retire_replicas_locked()
+        raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
 
     def _restart_server_with_vram_headroom(
         self, state: _SdState, error_text: str, cancel: threading.Event
@@ -6733,7 +6834,11 @@ class SdCppDiffusionBackend:
                         state.files,
                         params,
                         output_path = out_path,
-                        offload = list(state.offload_flags) or None,
+                        offload = sd_cpp_args_mod.with_vae_tile(
+                            state.offload_flags,
+                            _vae_tile(state, engine, int(width), int(height), bool(ref_pngs)),
+                        )
+                        or None,
                         native_speed = state.native_speed,
                         threads = state.threads,
                         extra_args = extra_args or None,
@@ -6775,6 +6880,9 @@ class SdCppDiffusionBackend:
     def _on_log(self, line: str) -> None:
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
+            return
+        # A log line counts other things ("[V] conditioning cache stored (1/4)"): at 4 steps that read as step 1.
+        if line.startswith("["):
             return
         for a, b in _STEP_RE.findall(line):
             a, b = int(a), int(b)
@@ -7018,6 +7126,7 @@ class SdCppDiffusionBackend:
             and state.server is not None
             and state.server is not self._replacing_server
             and not state.server.is_alive()
+            and not self._ended_for_job(state)
         ):
             with self._lock:
                 # Re-checked under the lock: a generation stopping it for a replacement marks it first.
@@ -7166,6 +7275,9 @@ class _SdCppReplicaLane(SdCppDiffusionBackend):
     def __init__(self, state: _SdState) -> None:
         super().__init__()
         self._state = state
+
+    def _ended_for_job(self, state: _SdState) -> bool:
+        return False
 
     def _restart_server_on_cpu_backend(self, *_args: Any, **_kwargs: Any) -> Optional[SdCppServer]:
         return None
