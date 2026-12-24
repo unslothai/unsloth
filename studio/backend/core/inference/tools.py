@@ -14002,6 +14002,7 @@ WEB_SEARCH_TOOL = {
 # Local models often emit q/search_query instead of query, or uri/href instead of url.
 _WEB_SEARCH_QUERY_ALIASES = ("query", "q", "search_query", "search", "text")
 _WEB_SEARCH_URL_ALIASES = ("url", "uri", "href", "link")
+_ADDRESS_RE = re.compile(r"(?:https?://|www\.)[^\s/]+\.\S+", re.IGNORECASE)
 
 
 def _first_nonempty_arg(arguments: dict, keys: tuple[str, ...]) -> str:
@@ -14032,6 +14033,9 @@ def canonicalize_web_search_arguments(arguments) -> dict:
     # URL mode returns before _web_search reads query or image_queries, so they are dropped from the key.
     args = dict(arguments) if isinstance(arguments, dict) else {}
     query, url = _resolve_web_search_args(args)
+    # Nothing but an address names a page: as search words it only finds other pages.
+    if not url and _ADDRESS_RE.fullmatch(query) and not args.get("image_queries"):
+        query, url = "", query
     if url:
         start = _web_search_start(args)
         return {"url": url, "start": start} if start else {"url": url}

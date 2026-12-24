@@ -176,3 +176,39 @@ def test_a_continued_error_page_leaves_room_for_the_error_nudge(monkeypatch):
     out = _read({"url": URL}, context_tokens = 4096, result_budget_tokens = 400)
     assert _next_start(out) > 0
     assert len(out + TOOL_ERROR_NUDGE) // 3 <= 400
+
+
+def _planned(arguments, **controller):
+    from core.inference.tool_loop_controller import ToolLoopController
+    call = {"id": "c", "function": {"name": "web_search", "arguments": arguments}}
+    return ToolLoopController(tools = [tools.WEB_SEARCH_TOOL], **controller).prepare_call(call)
+
+
+def test_an_address_given_as_the_search_is_opened_and_asks_like_any_page():
+    decision = _planned({"query": f" {URL} ", "start": 4000})
+    assert decision.arguments == {"url": URL, "start": 4000}
+    assert tools.is_potentially_unsafe_tool_call("web_search", decision.arguments)
+    assert _planned({"q": "www.example.org/a"}).arguments == {"url": "www.example.org/a"}
+    # The same page asked for either way is one call.
+    assert decision.key == _planned({"url": URL, "start": 4000}).key
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"query": f"{URL} opening hours"},
+        {"query": "site:example.org/long"},
+        {"query": "example.org"},
+        {"query": "Node.js/Express"},
+        {"query": "http://localhost"},
+        {"query": "https://"},
+        {"query": URL, "image_queries": ["a lighthouse"]},
+    ],
+)
+def test_a_search_with_more_than_an_address_stays_a_search(arguments):
+    assert _planned(arguments).arguments == arguments
+
+
+def test_a_clients_own_search_tool_gets_what_the_model_sent():
+    sent = {"query": URL, "limit": 5}
+    assert _planned(sent, client_tool_names = ["web_search"]).arguments == sent
