@@ -69,7 +69,11 @@ def test_4bit_and_8bit_train_with_triton_off(tmp_path):
     env.update(UNSLOTH_ALLOW_CPU = "1", CUDA_VISIBLE_DEVICES = "", PYTHONPATH = ROOT)
     env.update(UNSLOTH_BNB_SHIM = "1", UNSLOTH_BNB_SHIM_INT8 = "1")
     p = subprocess.run(
-        [sys.executable, "-c", IMPORT % {"works": False} + TRAIN],
+        [
+            sys.executable,
+            "-c",
+            IMPORT % {"works": False, "refused": "", "installed": False} + TRAIN,
+        ],
         env = env,
         capture_output = True,
         text = True,
