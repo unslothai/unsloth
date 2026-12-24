@@ -252,6 +252,8 @@ async function withLimit<T>(
   try {
     return await fn(ctl.signal);
   } catch (err) {
+    // A reply that failed while its stream is still open would keep generating, and block the next load.
+    ctl.abort(err);
     if (timedOut && !signal.aborted)
       throw new RowLimitError(
         `${what} took over ${Math.round(ms / 60_000) || 1} min, so it was stopped`,

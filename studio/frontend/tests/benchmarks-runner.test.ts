@@ -34,6 +34,7 @@ const page = Object.assign(new EventTarget(), {
 globalThis.window = page as unknown as Window & typeof globalThis;
 
 let adopted: Body[] = [];
+let onChat: ((signal: AbortSignal) => Response) | null = null;
 const chatState = {
   activeGgufVariant: "Q4_K_M" as string | null,
   setCheckpoint: (id: string) => {
@@ -87,6 +88,7 @@ const authFetch = async (path: string, init: RequestInit = {}) => {
     keepalive: init.keepalive,
   });
   if (path !== "/v1/chat/completions") return Response.json({});
+  if (onChat) return onChat(init.signal as AbortSignal);
   const chunk = {
     choices: [{ delta: { content: "hi" }, finish_reason: "stop" }],
     timings: { predicted_per_second: 50, predicted_n: 8 },
@@ -145,6 +147,7 @@ function run(patch: Partial<math.BenchConfig> = {}, signal = new AbortController
 beforeEach(() => {
   calls = [];
   onLoad = loaded;
+  onChat = null;
   adopted = [];
   chatState.params.checkpoint = MODEL;
   chatState.chatTemplateOverride = TEMPLATE;
@@ -259,4 +262,25 @@ test("a KV sweep keeps chat's ngram tuning on every row", async () => {
   await run();
   for (const { body } of loads())
     assert.deepEqual(body.llama_extra_args, chatState.loadedLlamaExtraArgs);
+});
+
+test("a row that fails on a tool approval closes its open stream before the next load", async () => {
+  let reply: AbortSignal | undefined;
+  onChat = (signal) => {
+    reply = signal;
+    const event = { type: "tool_start", tool_name: "python", awaiting_confirmation: true };
+    return new Response(
+      new ReadableStream({
+        start: (c) => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`)),
+      }),
+    );
+  };
+  onLoad = async () => {
+    if (reply) assert.equal(reply.aborted, true);
+    return loaded();
+  };
+  const { outcomes } = await run();
+  assert.match(outcomes[0].reason ?? "", /waiting for approval/);
+  assert.equal(reply?.aborted, true);
+  assert.equal(loads().length, 2);
 });
