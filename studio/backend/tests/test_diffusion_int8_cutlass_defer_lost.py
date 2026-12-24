@@ -56,6 +56,8 @@ def _clean(monkeypatch):
         _WON_ENV,
     ):
         monkeypatch.delenv(env, raising = False)
+    # The RTX 30 faked here has tiles that need no race where the INT8 library is installed (``cut.settles``).
+    monkeypatch.setenv(cut.SETTLED_ENV, "0")
     monkeypatch.setenv(defer.IDLE_ENV, "0")
     saved = {n: dict(getattr(g8, n)) for n in _UNLISTED}
     cards = set(g8._UNLISTED_CARDS)

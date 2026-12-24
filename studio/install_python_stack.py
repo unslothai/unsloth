@@ -69,6 +69,9 @@ from backend.utils.wheel_utils import (
     flash_attn_wheel_url,
     int8_gemm_platform_supported,
     int8_gemm_wheel_url,
+    TRITON_HELPER_DISTRIBUTION,
+    TRITON_HELPER_VERSION,
+    triton_helper_wheel_url,
     install_wheel,
     mslk_wheel_url,
     package_installs_offline_env,
@@ -8120,6 +8123,38 @@ def _ensure_int8_gemm() -> None:
         )
 
 
+def _ensure_triton_helper() -> None:
+    if not IS_WINDOWS or NO_TORCH or _installed_distribution_version("triton-windows") is None:
+        return
+    installed = _installed_distribution_version(TRITON_HELPER_DISTRIBUTION)
+    if installed == TRITON_HELPER_VERSION:
+        return
+    wheel_url = triton_helper_wheel_url()
+    if not wheel_url or not url_exists(wheel_url):
+        return
+    _count_install_action()
+    outcome = install_prebuilt(
+        wheel_url,
+        install = install_wheel,
+        verify = lambda: (
+            _installed_distribution_version(TRITON_HELPER_DISTRIBUTION) == TRITON_HELPER_VERSION
+        ),
+        on_failed = lambda installer, wheel_result: _print_optional_install_failure(
+            f"Installing the signed Triton helper with {installer}",
+            wheel_result,
+        ),
+        use_uv = USE_UV,
+        uv_needs_system = UV_NEEDS_SYSTEM,
+        reinstall = installed is not None,
+    )
+    if outcome != "installed":
+        _step(
+            "warning",
+            "Continuing without the signed Triton helper (Triton compiles its own)",
+            _warn,
+        )
+
+
 def _flash_attn_gpu_below_floor() -> bool:
     """Visible CUDA GPU below sm80 (a T4); no visible GPU is False, since image builds install first."""
     return gpu_below_flash_attn_floor()
@@ -12648,6 +12683,7 @@ def install_python_stack() -> int:
             "Installing extras (no-deps)",
             "--no-deps",
             "--no-cache-dir",
+            *(_sdist_only_build_args("openai-whisper") if IS_WINDOWS else ()),
             req = REQ_ROOT / "extras-no-deps.txt",
         )
 
@@ -12673,6 +12709,7 @@ def install_python_stack() -> int:
         _ensure_flash_attn()
         _remove_stale_ssm_kernels()
         _ensure_int8_gemm()
+        _ensure_triton_helper()
 
     # 8. Unsloth dependencies
     if not _skip_step(REQ_ROOT / "studio.txt", "Unsloth Studio deps", no_deps = False):

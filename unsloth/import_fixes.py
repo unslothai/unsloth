@@ -10812,20 +10812,25 @@ def _torchcodec_load_failure(exc):
     return "refused" if "WinError 4551" in str(exc) else "native"
 
 
-def _torchcodec_would_only_be_refused():
-    """Smart App Control on and no FFmpeg: torchcodec cannot load, and each library it tries can show the user a
-    Windows notification. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
-    if sys.platform != "win32" or "torchcodec" in sys.modules:
+def _smart_app_control_is_on():
+    """Keep identical to studio/backend/utils/code_integrity.py."""
+    if sys.platform != "win32":
         return False
     try:
         import winreg
         key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
-            if winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] != 1:
-                return False
-    except OSError:
+            return winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] == 1
+    except (ImportError, OSError):
         return False
-    return not _ffmpeg_on_loader_path()
+
+
+def _torchcodec_would_only_be_refused():
+    """Torchcodec would only be refused, with a Windows notification.
+    Keep identical to studio/backend/utils/datasets/audio_decode.py."""
+    if sys.platform != "win32" or "torchcodec" in sys.modules:
+        return False
+    return _smart_app_control_is_on() and not _ffmpeg_on_loader_path()
 
 
 _TORCHCODEC_FALLBACK_NOTES = {
@@ -11081,25 +11086,70 @@ def _audio_read_mono(source, stream_index = None):
     return array, rate
 
 
+@functools.lru_cache(maxsize = 8)
+def _audio_resample_filter(rate, target):
+    """torchaudio's sinc_interp_kaiser filter (BSD-2-Clause, https://github.com/pytorch/audio)
+    with the settings nearest to soxr's of those tried. Windows on ARM has no torchaudio."""
+    import torch
+
+    reach, cutoff = 128, min(rate, target) * 0.97
+    width = math.ceil(reach * rate / cutoff)
+    if target * (2 * width + rate) > 20_000_000:  # 44099 Hz would need gigabytes
+        return None, 0
+    at = torch.arange(-width, width + rate, dtype = torch.float64)[None] / rate
+    at = at - torch.arange(target, dtype = torch.float64)[:, None] / target
+    at = (at * cutoff).clamp(-reach, reach)
+    beta = torch.tensor(14.769656459379492, dtype = torch.float64)
+    window = torch.i0(beta * torch.sqrt(1 - (at / reach) ** 2)) / torch.i0(beta)
+    return (torch.sinc(at) * window * (cutoff / rate)).float()[:, None], width
+
+
 def _audio_resample(array, rate, target):
-    """librosa when installed, else swresample through PyAV; both are already on the audio extras."""
-    try:
-        import librosa
-    except Exception:  # noqa: BLE001  an old librosa beside numpy 2 raises AttributeError at import, not ImportError
-        librosa = None
-    if librosa is not None:
-        return librosa.resample(array, orig_sr = rate, target_sr = target)
-    import av
+    """As librosa.resample calls soxr; needs no Numba, SciPy or scikit-learn.
+    Kept identical to studio/backend/utils/datasets/audio_decode.py; a test holds the two together."""
     import numpy as np
 
-    frame = av.AudioFrame.from_ndarray(
-        np.ascontiguousarray(array, dtype = np.float32)[np.newaxis, :], format = "flt", layout = "mono"
-    )
-    frame.sample_rate = rate
-    resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = target)
-    chunks = [out.to_ndarray().reshape(-1) for out in resampler.resample(frame)]
-    chunks += [out.to_ndarray().reshape(-1) for out in resampler.resample(None)]
-    return np.concatenate(chunks)
+    if not np.isfinite(array).all():
+        raise ValueError("the audio has samples that are not finite numbers")
+    if not len(array):
+        return array
+    length = int(np.ceil(len(array) * (float(target) / rate)))
+    out = None
+    if not _smart_app_control_is_on():
+        try:
+            import soxr
+            out = soxr.resample(array, rate, target, quality = "soxr_hq")
+        except Exception:  # noqa: BLE001  a soxr built for another NumPy fails at import
+            pass
+    # Only on Windows: elsewhere torch can hang in a forked `map(num_proc = ...)` worker.
+    if out is None and sys.platform == "win32":
+        try:
+            import torch
+
+            shared = math.gcd(rate, target)
+            step = rate // shared
+            taps, width = _audio_resample_filter(step, target // shared)
+            if taps is not None:
+                wave = torch.from_numpy(np.array(array, dtype = np.float32))[None, None]
+                wave = torch.nn.functional.pad(wave, (width, width + step))
+                out = torch.nn.functional.conv1d(wave, taps, stride = step)[0].T.reshape(-1).numpy()
+        except (ImportError, OSError):
+            pass
+    if out is None:
+        import av
+
+        frame = av.AudioFrame.from_ndarray(
+            np.ascontiguousarray(array, dtype = np.float32)[np.newaxis, :],
+            format = "flt",
+            layout = "mono",
+        )
+        frame.sample_rate = rate
+        resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = target)
+        chunks = [chunk.to_ndarray().reshape(-1) for chunk in resampler.resample(frame)]
+        chunks += [chunk.to_ndarray().reshape(-1) for chunk in resampler.resample(None)]
+        out = np.concatenate(chunks) if chunks else array[:0]
+    out = np.pad(out[:length], (0, max(0, length - len(out))))
+    return np.asarray(out, dtype = array.dtype)
 
 
 def patch_datasets_audio_decoding_without_torchcodec():
@@ -16406,6 +16456,17 @@ def fix_transformers_longcat_lsa_config():
         )
 
 
+def _native_model_module(name):
+    import importlib
+
+    import unsloth
+
+    if getattr(unsloth, "_IS_CPU_BACKEND", False):
+        # The __init__ of unsloth.models needs Triton and puts the GPU trainers into TRL.
+        return unsloth._cpu_init._import_without_triton(f"models.{name}")
+    return importlib.import_module(f"unsloth.models.{name}")
+
+
 def fix_transformers_deepseek_v41_native():
     """On AutoConfig's unknown-architecture error for deepseek_v41, register the native implementation and retry."""
     try:
@@ -16429,9 +16490,7 @@ def fix_transformers_deepseek_v41_native():
         except (ValueError, KeyError) as error:
             if "deepseek_v41" not in str(error):
                 raise
-            from .models.deepseek_v41 import register_deepseek_v41
-
-            if register_deepseek_v41() is None:
+            if _native_model_module("deepseek_v41").register_deepseek_v41() is None:
                 raise
             return original(cls, pretrained_model_name_or_path, *args, **kwargs)
 
@@ -16442,6 +16501,12 @@ def fix_transformers_deepseek_v41_native():
         logger.info(
             "Unsloth: deepseek_v41 configs load on Unsloth's native DeepSeek-V4.1 implementation."
         )
+
+
+def names_nemochonk(model_name):
+    """False for every other model, whose load then needs nothing from unsloth.models."""
+    name = str(model_name)
+    return "nemochonk" in name.lower() or os.path.isfile(os.path.join(name, "params.json"))
 
 
 def fix_transformers_nemochonk_native():
@@ -16459,13 +16524,15 @@ def fix_transformers_nemochonk_native():
         try:
             return original(cls, pretrained_model_name_or_path, *args, **kwargs)
         except (OSError, ValueError, KeyError) as error:
-            from .models.nemochonk import register_nemochonk, resolve_nemochonk
-
             if "`nemochonk`" in str(error):
-                register_nemochonk()
+                _native_model_module("nemochonk").register_nemochonk()
                 return original(cls, pretrained_model_name_or_path, *args, **kwargs)
             # The release has params.json and no config.json: read its converted copy (an adapter names the release).
-            path = resolve_nemochonk(pretrained_model_name_or_path, *map(kwargs.get, hub_names))
+            if not names_nemochonk(pretrained_model_name_or_path):
+                raise
+            path = _native_model_module("nemochonk").resolve_nemochonk(
+                pretrained_model_name_or_path, *map(kwargs.get, hub_names)
+            )
             if path == pretrained_model_name_or_path:
                 raise
             return original(cls, path, *args, **{**kwargs, "revision": None})
@@ -16479,9 +16546,9 @@ def fix_transformers_nemochonk_native():
     @functools.wraps(tokenizer_original)
     def tokenizer_from_pretrained(cls, pretrained_model_name_or_path, *args, **kwargs):
         # The release has only tekken.json, which the Auto class cannot read; an adapter without a tokenizer names it.
-        from .models.nemochonk import resolve_nemochonk
-
-        path = resolve_nemochonk(
+        if not names_nemochonk(pretrained_model_name_or_path):
+            return tokenizer_original(cls, pretrained_model_name_or_path, *args, **kwargs)
+        path = _native_model_module("nemochonk").resolve_nemochonk(
             pretrained_model_name_or_path, *map(kwargs.get, hub_names), tokenizer = True
         )
         if path != pretrained_model_name_or_path:
@@ -16545,3 +16612,17 @@ def fix_transformers_bailing_hybrid_low_rank_query():
 
     __init__._unsloth_low_rank_query = True
     cls.__init__ = __init__
+
+
+def separate_avx2_compile_cache():
+    """CPU only. Inductor's cache key lacks the instruction set, so an AVX2 run reuses 16 wide AVX512 loops and silently
+    skips elements. simdlen is in the key, and 256 is what Inductor picks under AVX2 anyway."""
+    try:
+        import torch
+        from torch._inductor import config
+        if config.cpp.simdlen is None and torch.backends.cpu.get_cpu_capability() == "AVX2":
+            config.cpp.simdlen = 256
+            return True
+    except Exception:
+        pass
+    return False
