@@ -120,6 +120,11 @@ def _second_index(
             _fn("_rocm_bnb_compatible_generic_tag"),
             _fn("_trim_index_path_slashes"),
             _fn("get_torch_index_url"),
+            "SKIP_TORCH=false; _ARCH=x86_64",
+            _fn("_nvidia_gpu_wins_over_amd"),
+            _fn("_hsa_spoofed_physical_gfx"),
+            _fn("_strip_index_url_credentials"),
+            _fn("_amd_reroute_without_rocm_version"),
             _LEAF_DEFS,
             _fn("_second_vendor_torch_index_url"),
             f"{env} _second_vendor_torch_index_url {vendor}",
@@ -150,6 +155,13 @@ def test_the_main_venvs_index_pin_does_not_leak_into_the_second():
         "UNSLOTH_TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128 UNSLOTH_TORCH_INDEX_FAMILY=cu128",
     )
     assert url and "/rocm" in url, url
+
+
+def test_an_unreadable_rocm_version_still_gets_the_per_arch_index():
+    """get_torch_index_url answers /cpu there, and the main venv reroutes it to AMD's wheels."""
+    host = _rocm._MIXED_HOST.replace("echo rocm7.0", ":")
+    url = _second_index("rocm", host)
+    assert url and url.rstrip("/").endswith("/gfx120X-all"), url
 
 
 def test_no_amd_card_means_no_rocm_second_index():
@@ -314,6 +326,7 @@ def _install(
     torch_version: str,
     pip_fails: bool = False,
     errexit: bool = False,
+    no_rollback: bool = False,
 ) -> subprocess.CompletedProcess:
     """_install_second_vendor_torch with uv and the index lookup stubbed, in a scratch STUDIO_HOME."""
     wrapper = _fake_python(tmp_path, torch_version)
@@ -323,6 +336,7 @@ def _install(
             "set -e" if errexit else ":",
             f'STUDIO_HOME="{tmp_path / "studio"}"; mkdir -p "$STUDIO_HOME"',
             "_TORCH_CEILING=2.12.0; _TORCHVISION_CEILING=0.27.0; _TORCHAUDIO_CEILING=2.12.0; C_WARN=",
+            f"_NO_ROLLBACK={str(no_rollback).lower()}",
             'step() { echo "STEP $*"; }',
             'substep() { echo "SUB $1"; }',
             '_run_bounded() { shift 2; "$@"; }',
@@ -336,7 +350,7 @@ def _install(
             f"run_install_cmd_retry() {{ return {pip_rc}; }}",
             '_run_uv_venv() { _l="$1"; shift; run_install_cmd "$_l" uv venv "$@"; }',
             _fn("_install_second_vendor_torch"),
-            '_install_second_vendor_torch /main/bin/python https://download.pytorch.org/whl/cu128; echo "RC=$?"',
+            f'_install_second_vendor_torch "{sys.executable}" https://download.pytorch.org/whl/cu128; echo "RC=$?"',
         ]
     )
     return _run(script)
@@ -360,13 +374,61 @@ def test_a_wrong_vendor_torch_is_not_recorded(tmp_path):
     assert not (tmp_path / "studio" / RECORD_NAME).exists()
 
 
-def test_a_failed_rebuild_drops_the_old_record_and_keeps_the_install_going(tmp_path):
+def _write_record(root: Path, **fields) -> None:
+    data = {"schema": 1, "vendor": "rocm", "torch_version": "2.11.0+rocm7.0", **fields}
+    (root / RECORD_NAME).write_text(json.dumps(data))
+
+
+def _recorded_venv(studio: Path) -> Path:
+    """A second venv from an earlier run, with the record naming it."""
+    venv = studio / "unsloth_studio_rocm"
+    (venv / "bin").mkdir(parents = True)
+    (venv / "bin" / "python").symlink_to(sys.executable)
+    (venv / ".unsloth-second-torch-owned").write_text("")
+    _write_record(studio, python = str(venv / "bin" / "python"), venv = str(venv))
+    return venv
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"torch_version": "2.11.0+rocm7.0", "pip_fails": True},
+        {"torch_version": "2.11.0+cpu"},
+    ],
+    ids = ["download-fails", "wrong-vendor"],
+)
+def test_a_failed_rebuild_keeps_the_working_venv(tmp_path, failure):
+    """The old venv used to be deleted before the download, so a network error left none."""
     studio = tmp_path / "studio"
-    studio.mkdir()
-    (studio / RECORD_NAME).write_text('{"schema": 1}')
-    out = _install(tmp_path, torch_version = "2.11.0+rocm7.0", pip_fails = True)
-    assert "RC=0" in out.stdout and "main install is unaffected" in out.stdout, out
-    assert not (studio / RECORD_NAME).exists()
+    old = _recorded_venv(studio)
+    out = _install(tmp_path, **failure)
+    assert "RC=0" in out.stdout and "[WARN]" in out.stdout, out
+    found = second_torch_venv(studio, main_vendor = "cuda")
+    assert found is not None and found.venv == old, out
+    assert not (studio / "unsloth_studio_rocm.alt").exists()
+
+
+def test_rebuilds_alternate_directories_and_leave_one_venv(tmp_path):
+    studio = tmp_path / "studio"
+    first = _recorded_venv(studio)
+    second = studio / "unsloth_studio_rocm.alt"
+    for run, (built, replaced) in enumerate([(second, first), (first, second)]):
+        scratch = tmp_path / str(run)
+        scratch.mkdir()
+        (scratch / "studio").symlink_to(studio)
+        out = _install(scratch, torch_version = "2.11.0+rocm7.0")
+        assert "recorded in" in out.stdout, out
+        found = second_torch_venv(studio)
+        assert found is not None and found.venv.name == built.name, out
+        assert built.is_dir() and not replaced.exists(), out
+
+
+def test_no_rollback_frees_the_old_venv_before_the_download(tmp_path):
+    studio = tmp_path / "studio"
+    old = _recorded_venv(studio)
+    out = _install(tmp_path, torch_version = "2.11.0+rocm7.0", pip_fails = True, no_rollback = True)
+    assert "RC=0" in out.stdout, out
+    assert not old.exists() and not (studio / RECORD_NAME).exists()
 
 
 def test_a_directory_the_installer_did_not_make_is_left_alone(tmp_path):
@@ -390,7 +452,7 @@ def test_a_venv_that_cannot_be_removed_does_not_abort_the_installer(tmp_path):
         out = _install(tmp_path, torch_version = "2.11.0+rocm7.0", errexit = True)
     finally:
         stuck.chmod(0o755)
-    assert "RC=0" in out.stdout and "skipping the rebuild" in out.stdout, out
+    assert "RC=0" in out.stdout and "could not clear" in out.stdout, out
 
 
 def _record(root: Path, **overrides) -> Path:
@@ -398,15 +460,7 @@ def _record(root: Path, **overrides) -> Path:
     py.parent.mkdir(parents = True, exist_ok = True)
     py.write_text("#!/bin/sh\n")
     py.chmod(0o755)
-    data = {
-        "schema": 1,
-        "vendor": "rocm",
-        "python": str(py),
-        "venv": str(root / "venv"),
-        "torch_version": "2.11.0+rocm7.0",
-    }
-    data.update(overrides)
-    (root / RECORD_NAME).write_text(json.dumps(data))
+    _write_record(root, **{"python": str(py), "venv": str(root / "venv"), **overrides})
     return py
 
 

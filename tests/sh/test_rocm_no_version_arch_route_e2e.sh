@@ -337,6 +337,34 @@ fedora_no_version_host gfx1100
 assert_eq "gfx1100 with no readable version routes to its own family" \
     "$_AMD/gfx110X-all/" "$(run_index)"
 
+# UNSLOTH_SECOND_VENDOR_TORCH: the ROCm venv beside a CUDA one, on the same version-less host.
+for _fn in _second_vendor_torch_index_url _second_vendor_torch_plan; do
+    sed -n "/^$_fn() {/,/^}\$/p" "$INSTALL_SH"
+done | _redirect > "$_ROOT/second.sh"
+run_second_plan() {
+    run_installer x86_64 >/dev/null 2>&1 || true
+    cat "$_ROOT/second.sh" >> "$_ROOT/run.sh"
+    cat >> "$_ROOT/run.sh" <<'EOF'
+_TORCH_CEILING=2.12.0; _TORCHVISION_CEILING=0.27.0; _TORCHAUDIO_CEILING=2.12.0
+printf 'SECOND=%s\n' "$(_second_vendor_torch_plan rocm | head -2 | tr '\n' ' ')"
+EOF
+    PATH="$_MOCK:$_TOOLS" "$_RUN_SHELL" "$_ROOT/run.sh" 2>"$_ROOT/stderr.txt" \
+        | sed -n 's/^INDEX=//p; s/^SECOND=//p' | tr '\n' '|'
+}
+fedora_no_version_host gfx1201
+mock_nvidia_smi "12.8" "9.0"
+assert_eq "beside an NVIDIA card, the second venv takes the per-arch index" \
+    "$_BASE/cu128|$_AMD/gfx120X-all/ torch>=2.11.0,<2.12.0 |" "$(run_second_plan)"
+reset_host
+mock_nvidia_smi "12.8" "9.0"
+mock_kfd; mock_pci_amd_display
+mock_lspci "Navi 48 [Radeon RX 9070 XT]"
+assert_eq "and so does a host with only the AMD kernel driver" \
+    "$_BASE/cu128|$_AMD/gfx120X-all/ torch>=2.11.0,<2.12.0 |" "$(run_second_plan)"
+reset_host
+mock_nvidia_smi "12.8" "9.0"
+assert_eq "a host with no AMD card plans no ROCm venv" "$_BASE/cu128||" "$(run_second_plan)"
+
 fedora_no_version_host gfx906
 assert_eq "gfx906 with no readable version stays on cpu" "$_BASE/cpu" "$(run_index)"
 

@@ -6776,11 +6776,13 @@ TORCH_INDEX_URL=$(get_torch_index_url)
 # Runtime-less reroute to AMD per-arch wheels when the gfx is inferable (unslothai#7301, #7314).
 # A readable gfx with an unsupported ROCm version stays on cpu; an unreadable version is rerouted.
 
-_amd_no_rocm_version_reroute=false
-_amd_probed_gfx_first=""
 # Read before the branches: a closed node is invisible to every probe (#10466).
 # `|| true`: a diagnostic must never abort the install under set -e.
 _closed_amd_nodes="$(_amd_nodes_closed_to_this_user || true)"
+# A function so the second-vendor venv (#12248) reroutes the same way.
+_amd_reroute_without_rocm_version() {
+_amd_no_rocm_version_reroute=false
+_amd_probed_gfx_first=""
 case "$TORCH_INDEX_URL" in
     */cpu)
         if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
@@ -6936,6 +6938,8 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
             ;;
     esac
 fi
+}
+_amd_reroute_without_rocm_version
 
 if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
    _rocm_torch_explicitly_requested && _has_usable_nvidia_gpu; then
@@ -8771,8 +8775,14 @@ _second_vendor_torch_index_url() {  # vendor
     fi
     case "${1:-}" in
         rocm)
-            _svt_url=$(UNSLOTH_TORCH_INDEX_URL= UNSLOTH_TORCH_INDEX_FAMILY= UNSLOTH_FORCE_ROCM_TORCH=1 \
-                get_torch_index_url) || return 1
+            _svt_url=$(
+                UNSLOTH_TORCH_INDEX_URL="" UNSLOTH_TORCH_INDEX_FAMILY="" UNSLOTH_FORCE_ROCM_TORCH=1
+                _torch_index_pinned=false
+                TORCH_INDEX_URL=$(get_torch_index_url) || exit 1
+                # /cpu here can mean "no readable ROCm version", which the per-arch wheels do not need.
+                _amd_reroute_without_rocm_version >&2
+                printf '%s\n' "$TORCH_INDEX_URL"
+            ) || return 1
             _torch_index_url_is_rocm "$_svt_url" || return 1
             ;;
         cuda)
@@ -8810,6 +8820,13 @@ _second_vendor_torch_plan() {  # vendor
             TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"
             TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
             _amd_gpu_radeon=false
+            case "$(_torch_index_url_leaf "$_svp_url")" in
+                gfx*)
+                    TORCH_CONSTRAINT="torch>=2.11.0,<2.12.0"
+                    TORCHVISION_CONSTRAINT="torchvision>=0.26.0,<0.27.0"
+                    TORCHAUDIO_CONSTRAINT="torchaudio>=2.11.0,<2.12.0"
+                    ;;
+            esac
             _amd_route_rocm_torch_index >&2
             printf '%s\n' "$TORCH_INDEX_URL" "$TORCH_CONSTRAINT" "$TORCHVISION_CONSTRAINT" "$TORCHAUDIO_CONSTRAINT"
         )
@@ -8838,41 +8855,57 @@ _install_second_vendor_torch() {  # main venv python, main index URL
     _svt_torch=$(printf '%s\n' "$_svt_plan" | sed -n 2p)
     _svt_tv=$(printf '%s\n' "$_svt_plan" | sed -n 3p)
     _svt_ta=$(printf '%s\n' "$_svt_plan" | sed -n 4p)
+    # Build beside a recorded venv, never over it: a failed or cancelled rebuild keeps the working one.
     _svt_dir="$STUDIO_HOME/unsloth_studio_$_svt_vendor"
+    _svt_old="$_svt_dir.alt"
+    _svt_live=$("$1" -I -c 'import json, os, sys; print(os.path.basename(json.load(open(sys.argv[1], encoding="utf-8"))["venv"]))' \
+        "$_svt_record" 2>/dev/null) || _svt_live=""
+    if [ "$_svt_live" = "${_svt_dir##*/}" ]; then
+        _svt_old="$_svt_dir"
+        _svt_dir="$_svt_dir.alt"
+    fi
     if [ -e "$_svt_dir" ] && [ ! -f "$_svt_dir/.unsloth-second-torch-owned" ]; then
         substep "[WARN] $_svt_dir exists and was not made by this installer; leaving it and skipping the second venv." "$C_WARN"
         return 0
     fi
     step "torch" "second venv ($_svt_vendor)"
     substep "$_svt_dir ($(_strip_index_url_credentials "$_svt_index"))"
-    # The record goes first, so a failed rebuild never leaves it pointing at a half-built venv.
-    if ! rm -f "$_svt_record" 2>/dev/null || ! rm -rf "$_svt_dir" 2>/dev/null; then
-        substep "[WARN] could not clear the previous $_svt_vendor second venv at $_svt_dir; leaving it and skipping the rebuild." "$C_WARN"
+    if ! rm -rf "$_svt_dir" 2>/dev/null; then
+        substep "[WARN] could not clear $_svt_dir; leaving it and skipping the $_svt_vendor second venv." "$C_WARN"
         return 0
+    fi
+    # --no-rollback trades the old copy for disk space, here as for the main venv.
+    if [ "${_NO_ROLLBACK:-false}" = true ] && [ -f "$_svt_old/.unsloth-second-torch-owned" ]; then
+        rm -f "$_svt_record" 2>/dev/null && rm -rf "$_svt_old" 2>/dev/null || true
     fi
     _svt_py="$_svt_dir/bin/python"
     if ! _run_uv_venv "create second venv ($_svt_vendor)" --python "$1" "$_svt_dir" \
        || ! : > "$_svt_dir/.unsloth-second-torch-owned" \
        || ! run_install_cmd_retry "install PyTorch ($_svt_vendor, second venv)" uv pip install --python "$_svt_py" \
             "$_svt_torch" "$_svt_tv" "$_svt_ta" --default-index "$_svt_index"; then
+        rm -rf "$_svt_dir" 2>/dev/null || true
         substep "[WARN] could not build the $_svt_vendor second venv; the main install is unaffected." "$C_WARN"
         return 0
     fi
-    # The python writes its own record, so the path and version are what actually imports.
+    # The new python writes the record, so it only ever names a torch that imports.
     if ! _run_bounded --secs 120 "$_svt_py" -I -c '
 import json, os, sys, torch
-vendor, index_url, out = sys.argv[1:4]
+vendor, index_url, out, venv = sys.argv[1:5]
 ok = {"rocm": torch.version.hip, "cuda": torch.version.cuda}[vendor]
 if not ok:
     sys.exit("torch %s is not a %s build" % (torch.__version__, vendor))
 tmp = out + ".tmp"
 with open(tmp, "w", encoding="utf-8") as f:
-    json.dump({"schema": 1, "vendor": vendor, "python": sys.executable, "venv": sys.prefix,
+    json.dump({"schema": 1, "vendor": vendor, "python": sys.executable, "venv": venv,
                "torch_version": torch.__version__, "index_url": index_url}, f, indent=2)
 os.replace(tmp, out)
-' "$_svt_vendor" "$(_strip_index_url_credentials "$_svt_index")" "$_svt_record"; then
+' "$_svt_vendor" "$(_strip_index_url_credentials "$_svt_index")" "$_svt_record" "$_svt_dir"; then
+        rm -rf "$_svt_dir" 2>/dev/null || true
         substep "[WARN] the $_svt_vendor second venv installed but its torch did not import as a $_svt_vendor build; not recording it." "$C_WARN"
         return 0
+    fi
+    if [ -f "$_svt_old/.unsloth-second-torch-owned" ] && ! rm -rf "$_svt_old" 2>/dev/null; then
+        substep "[WARN] could not remove the replaced second venv at $_svt_old; delete it to free the space." "$C_WARN"
     fi
     substep "recorded in $_svt_record"
 }
