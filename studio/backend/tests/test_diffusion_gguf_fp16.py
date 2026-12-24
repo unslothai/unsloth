@@ -72,7 +72,11 @@ def _dit(qtype = gguf.GGMLQuantizationType.Q8_0):
     return types.SimpleNamespace(transformer = dit)
 
 
-def _run(pipe, scale = 1.0):
+def _run(
+    pipe,
+    scale = 1.0,
+    **extra,
+):
     g = torch.Generator().manual_seed(1)
     frames, height, width, audio = 2, 4, 4, 6
     with torch.inference_mode():
@@ -81,7 +85,7 @@ def _run(pipe, scale = 1.0):
             audio_hidden_states = scale * torch.randn(1, audio, 8, generator = g),
             encoder_hidden_states = torch.randn(1, 5, 64, generator = g),
             audio_encoder_hidden_states = torch.randn(1, 5, 32, generator = g),
-            timestep = torch.tensor([700.0]),
+            **{"timestep": torch.tensor([700.0]), **extra},
             sigma = torch.tensor([0.7]),
             num_frames = frames,
             height = height,
@@ -182,6 +186,32 @@ def test_no_input_overflows_or_underflows(turing, monkeypatch, bias, size):
         half = types.MethodType(diffusion_gguf_fp16._forward, linear)(x)
     assert half.shape == exact.shape and half.dtype == torch.float32
     assert _distance([half], [exact]) < 1e-3
+
+
+def test_a_start_frame_holds_one_timestep_row_per_frame(turing, matmuls):
+    from core.inference.video_ltx2_frame_rows import frame_rows
+
+    pipe = _dit()
+    assert _install(pipe) > 0
+    rows = []
+    for block in pipe.transformer.transformer_blocks:
+        block.register_forward_pre_hook(
+            lambda _m, _a, kw: rows.append(kw["temb"].shape[1]), with_kwargs = True
+        )
+    timestep = torch.full((1, 32), 700.0)
+    timestep[:, :16] = 35.0  # the start frame's tokens
+    call = dict(timestep = timestep, audio_timestep = torch.tensor([700.0]))
+    want = _run(pipe, **call)
+    assert rows == [32, 32]
+    matmuls.clear()
+    with frame_rows(pipe.transformer):
+        got = _run(pipe, **call)
+    assert rows[2:] == [2, 2]
+    assert torch.float16 in matmuls
+    # Equal here; a CPU that rounds a row by its place in the batch can flip float16 roundings behind it (3e-4).
+    assert all(torch.allclose(x, y, rtol = 0, atol = 2e-3) for x, y in zip(got, want))
+    plain = _run(pipe, audio_timestep = call["audio_timestep"])
+    assert (plain[0] - want[0]).abs().max() > 2e-2  # what a lost start frame would change
 
 
 def test_a_value_beyond_float16_survives_attention(turing, attention):
