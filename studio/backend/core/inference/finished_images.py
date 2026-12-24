@@ -29,7 +29,7 @@ class FinishedImages:
 
     def __init__(
         self,
-        save: Callable[[dict, range, float], Iterable[dict]],
+        save: Callable[[dict, list[int], float], Iterable[dict]],
         account: Optional[str],
         since: Optional[float] = None,
     ):
@@ -43,8 +43,9 @@ class FinishedImages:
         self._saver = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "finished-image")
 
     def offer(self, images: list, describe: Callable[[], dict]) -> None:
-        """Render thread: ``images`` is every finished image so far, ``describe`` the run's result for them."""
-        indices = range(self._offered, len(images))
+        """Render thread: ``images`` is every finished image so far (None: one that never will be), ``describe`` the
+        run's result for them."""
+        indices = [i for i in range(self._offered, len(images)) if images[i] is not None]
         if not indices:
             return
         try:
@@ -64,7 +65,7 @@ class FinishedImages:
         seconds, self._since = now - self._since, now
         return seconds
 
-    def _run(self, result: dict, indices: range, seconds: float) -> None:
+    def _run(self, result: dict, indices: list[int], seconds: float) -> None:
         try:
             # Read lazily: a pair whose second save fails keeps the first, so it is not saved again.
             self.records.update(zip(indices, self._save(result, indices, seconds)))

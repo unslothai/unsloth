@@ -843,7 +843,7 @@ def _ladder_steps(
     return steps
 
 
-_STEP_TEXT = {"freed": "with the rest of the pipeline off the card", "eager": "on the eager path",
+_STEP_TEXT = {"room": "on the whole card", "freed": "with the rest of the pipeline off the card", "eager": "on the eager path",
               "tiled": "tiled at stock tile sizes", "offload": "with the VAE weights streamed from the host"}  # fmt: skip
 
 
@@ -851,6 +851,10 @@ def _climb(vae: Any, session: "DecodeSession", steps: list, attempt: Callable, s
            logger: Any) -> tuple:  # fmt: skip
     """Runs steps in order, each change via session once per logical decode (nested repeats
     skipped), then attempt(tiled, eager); returns (True, out, rung) or (False, None, None)."""
+    from .rocm_card_room import give_up
+
+    if steps and give_up(getattr(z, "device", None)):
+        steps = [("room", steps[0][1], False, False), *steps]
     for name, tiled, offload_vae, eager in steps:
         _release_cache(z, vae)
         if name == "freed":
@@ -1082,15 +1086,22 @@ def install(
                     if out is not None:
                         return out
                     _release_cache(z, vae)
-                try:
-                    return inner(z, *args, **kwargs)
-                except Exception as exc:  # noqa: BLE001
-                    if not is_oom(exc):
-                        raise
-                    gate_owned = not tiled_now and _outer_gate_owns_untiled(vae)
-                    drop_tracebacks(exc)
-                    holder.setdefault("first_oom", exc)
-                    stats["oom"] += 1
+                from .rocm_card_room import give_up
+
+                while True:
+                    try:
+                        return inner(z, *args, **kwargs)
+                    except Exception as exc:  # noqa: BLE001
+                        if not is_oom(exc):
+                            raise
+                        gate_owned = not tiled_now and _outer_gate_owns_untiled(vae)
+                        drop_tracebacks(exc)
+                        holder.setdefault("first_oom", exc)
+                        stats["oom"] += 1
+                    if not give_up(getattr(z, "device", None)):
+                        break
+                    _release_cache(z, vae)
+                    stats["room_retry"] = stats.get("room_retry", 0) + 1
                 out = split.decode(inner, z, args, kwargs)
                 if out is not None:
                     return out
