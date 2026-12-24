@@ -210,16 +210,12 @@ def _media_load_frees_host_mib() -> int:
         return 0
 
 
-# About what a CUDA context takes beside the model: it ends with a server process, and this process pays it on whichever
-# card it loads. Uncounted, a second identical card reads as freer and every load would change cards.
+# Rough CUDA context cost, paid on whichever card loads; uncounted, two identical cards would take turns.
 _CUDA_CONTEXT_MIB = 400
 
 
 def media_load_frees_vram_mib() -> dict[int, int]:
-    """{physical GPU id: MiB} of VRAM an image or video load picked now gives back before it loads, so ranking the
-    cards does not count the model on its way out. Nothing while several models may stay loaded. Never raises; imports
-    no engine, opens no CUDA context and runs no nvidia-smi. A transformers chat worker is not counted (only it can tell
-    its size)."""
+    """{physical GPU id: MiB} an image/video load frees first. Never raises; imports no engine, opens no CUDA context."""
     freed: dict[int, int] = {}
 
     def add(report: Any, scale: int = 1) -> None:
@@ -255,8 +251,7 @@ def media_load_frees_vram_mib() -> dict[int, int]:
 
 
 def _own_cuda_mib() -> dict[int, int]:
-    """{physical GPU id: MiB} this process's PyTorch allocator holds for image and video models: the document embedder
-    lives in it too and stays loaded."""
+    """{physical GPU id: MiB} this process reserves for image/video models, less the document embedder (always loaded)."""
     torch = sys.modules.get("torch")
     if torch is None or not torch.cuda.is_initialized():
         return {}

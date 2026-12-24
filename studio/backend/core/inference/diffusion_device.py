@@ -443,20 +443,17 @@ RANK_OUTGOING_ENV = "UNSLOTH_DIFFUSION_RANK_OUTGOING"
 
 
 def _outgoing_vram_bytes() -> dict[int, int]:
-    """{physical GPU id: bytes} of the models this load unloads first. Counted as used, a loaded model sends the next
-    one to the other card, which may be the small one. Empty with ``UNSLOTH_DIFFUSION_RANK_OUTGOING=0``. Never raises."""
+    """{physical GPU id: bytes} of the models this load unloads first. Never raises."""
     if (os.environ.get(RANK_OUTGOING_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return {}
     try:
         from .gpu_residency import media_load_frees_vram_mib
         return {gpu: mib << 20 for gpu, mib in media_load_frees_vram_mib().items()}
-    except Exception:  # noqa: BLE001 -- unsized: rank by what is free now
+    except Exception:  # noqa: BLE001
         return {}
 
 
 def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
-    """``ordinals`` by the VRAM free once this load's outgoing models are gone, most first, ties to the lowest ordinal
-    (an unreadable card sorts last)."""
     outgoing = _outgoing_vram_bytes()
 
     def _free_vram(ordinal: int) -> int:
@@ -536,9 +533,7 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
     Bare "cuda" is the current device, PCI slot 0 under Studio's PCI_BUS_ID order, so on a multi-GPU host
     the load budgeted against that card alone and offloaded to RAM beside an idle bigger one (#8235). Neither
     engine shards, so this picks ONE card: most free VRAM, like ``auto_select_gpu_ids`` and Ollama's
-    single-GPU fit, ties to the lowest ordinal. The model this load unloads first counts as free
-    (:func:`_outgoing_vram_bytes`). Read from nvidia-smi alone (no CUDA context per card, so no torch
-    fallback) and keyed through the parent-visible list, so a mask keeps deciding which cards exist.
+    single-GPU fit, ties to the lowest ordinal. nvidia-smi only, no CUDA context per card; keyed by the parent-visible list.
 
     None when card 0 wins (ties included) on identical cards, on one visible card (unchanged),
     a UUID/MIG mask (no physical ids), ROCm (an APU's free reading is the

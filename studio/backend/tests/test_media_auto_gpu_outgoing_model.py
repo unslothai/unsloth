@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An automatic image / video load picks its card before the loaded model leaves. Counted as used, the model on its way
-out sent the next one to the other card: on a 24 GB + 12 GB PC every second model ran on the 12 GB card."""
+"""Counting the model on its way out as used sent every second image/video load to the 12 GB card (24 + 12 GB PC)."""
 
 from __future__ import annotations
 
@@ -25,7 +24,6 @@ BIG, SMALL = 0, 1
 
 @pytest.fixture
 def pc(monkeypatch):
-    """An RTX 3090 (card 0) and an RTX 3060 (card 1), both Ampere; ``used`` is what nvidia-smi reports in GiB."""
     from routes import inference as routes
     from utils.hardware import nvidia
 
@@ -86,7 +84,6 @@ def pc(monkeypatch):
 
 
 def _load(host, owner, card, gib):
-    """``owner``'s PyTorch model takes ``gib`` on ``card``."""
     host.torch[card] += int(gib * GIB)
     host.used[card] += gib
     host.engines[owner] = types.SimpleNamespace(_state = types.SimpleNamespace(pipe = object()))
@@ -106,7 +103,7 @@ def _picked(gpu_ids = None):
     return asyncio.run(routes._selected_gpu_ordinal(gpu_ids))
 
 
-# VRAM in use on an RTX 3090 after a picture or clip (outputs of 2026-12-21): FLUX.3 klein, Qwen-Image-2.1, H3-Image.
+# VRAM in use on an RTX 3090 after a picture or clip (outputs of 2026-12-21).
 @pytest.mark.parametrize("gib", [12.7, 19.6, 23.4])
 @pytest.mark.parametrize("owner", [arb.DIFFUSION, arb.VIDEO])
 def test_the_next_model_stays_on_the_big_card(pc, owner, gib):
@@ -136,10 +133,9 @@ def test_a_second_chat_model_kept_from_before_counts_once(pc, monkeypatch):
 @pytest.mark.parametrize("card", [0, 1])
 @pytest.mark.parametrize("context", [0.2, 0.5])
 def test_two_equal_cards_do_not_take_turns(pc, card, context):
-    """The CUDA context the first load opened stays on its card."""
     pc.total = [16.0, 16.0]
     pc.used = [0.0, 0.0]
-    pc.used[1 - card] = 1.0 if card else 0.0  # a desktop on card 0 sends the first load to card 1
+    pc.used[1 - card] = 1.0 if card else 0.0
     for gib in (9.0, 12.0, 9.0):
         assert (_picked() or 0) == card
         pc.used[card] -= pc.torch[card] / GIB
@@ -239,7 +235,6 @@ def test_the_switch_ranks_as_before(pc, monkeypatch):
 
 
 def test_the_images_page_loads_on_the_big_card_after_a_chat(pc, monkeypatch):
-    """POST /images/load with the real route, arbiter and begin_load; only the worker's loading is left out."""
     import core.inference.diffusion_engine_router as router
     from core.inference import hub_replay
     from models.inference import DiffusionLoadRequest
