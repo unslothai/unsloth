@@ -96,6 +96,8 @@ def test_trainer_applies_it_on_plain_ddp_only(
 
 def test_trainer_applies_it_before_the_sft_config():
     src = _TRAINER.read_text(encoding = "utf-8")
-    call = src.index("self._apply_muon_ddp_optim_args(config_args)")
+    call = src.index(
+        "self._apply_muon_ddp_optim_args(config_args)", src.index("def _train_worker(")
+    )
     assert call < src.index("build_training_args(SFTConfig, **config_args)")
     assert "self._full_finetuning = bool(full_finetuning)" in src

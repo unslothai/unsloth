@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import math
+import os
 import sys
 from pathlib import Path
 
@@ -284,3 +286,67 @@ def test_embedding_total_steps_counts_the_partial_accumulation_window(
     )
     assert len(trainer["train_dataset"]) == 40
     assert seen["total_steps"] == expected
+
+
+def _training_arguments(run_embedding, **config):
+    return run_embedding(hf_dataset = "sentence-transformers/all-nli", eval_steps = 0, **config)[1]
+
+
+def test_embedding_run_writes_tensorboard_logs_to_the_chosen_folder(run_embedding, monkeypatch):
+    from utils.paths import tensorboard_root
+
+    monkeypatch.setenv("TENSORBOARD_LOGGING_DIR", "unset")
+    args = _training_arguments(
+        run_embedding, enable_tensorboard = True, tensorboard_dir = "embedding-tb"
+    )
+
+    assert args["report_to"] == ["tensorboard"]
+    assert os.environ["TENSORBOARD_LOGGING_DIR"] == str(tensorboard_root() / "embedding-tb")
+    assert _training_arguments(run_embedding)["report_to"] == "none"
+
+
+def test_embedding_run_uses_the_wandb_token_and_project(run_embedding, monkeypatch):
+    # transformers looks wandb up while it loads, so load it before the stand-in.
+    from transformers import TrainingArguments  # noqa: F401
+
+    inits = []
+    wandb = types.SimpleNamespace(init = lambda **kwargs: inits.append(kwargs))
+    monkeypatch.setitem(sys.modules, "wandb", wandb)
+    monkeypatch.setenv("WANDB_API_KEY", "host-login")
+    monkeypatch.setenv("WANDB_PROJECT", "from-env")
+    args = _training_arguments(
+        run_embedding, enable_wandb = True, wandb_token = "job-token", wandb_project = "my-project"
+    )
+
+    assert args["report_to"] == ["wandb"]
+    assert inits == [{"project": "my-project"}]
+    assert os.environ["WANDB_API_KEY"] == "job-token"
+
+
+@pytest.mark.parametrize(
+    "settings, warmup",
+    [
+        ({}, 0.03),
+        ({"warmup_ratio": 0.1, "warmup_steps": 7}, 0.1),
+        ({"warmup_ratio": 0, "warmup_steps": 7}, 7),
+        ({"warmup_ratio": 0, "warmup_steps": 0}, None),
+        ({"warmup_ratio": 1.0}, math.nextafter(1.0, 0.0)),
+    ],
+)
+def test_embedding_run_warmup(run_embedding, settings, warmup):
+    args = _training_arguments(run_embedding, **settings)
+    assert args.get("warmup_ratio", args.get("warmup_steps")) == warmup
+
+
+def test_embedding_run_takes_the_shared_trainer_settings(run_embedding):
+    optimizer = {"max_grad_norm": 0.1, "adam_beta1": 0.85, "adam_beta2": 0.99}
+    args = _training_arguments(run_embedding, save_steps = 25, save_total_limit = 4, **optimizer)
+    assert {k: args[k] for k in optimizer} == optimizer
+    assert (args["save_strategy"], args["save_steps"], args["save_total_limit"]) == ("steps", 25, 4)
+    assert args["max_steps"] == 10 and "num_train_epochs" not in args
+    assert args["disable_tqdm"] is True
+
+    args = _training_arguments(run_embedding, max_steps = 0, num_epochs = 0)
+    assert not set(optimizer) & set(args)
+    assert args["save_strategy"] == "no" and "save_steps" not in args
+    assert args["num_train_epochs"] == 2 and "max_steps" not in args

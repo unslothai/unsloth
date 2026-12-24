@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import importlib.util
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -24,7 +25,11 @@ _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-from core.training.training import _optimizer_overrides, _tensorboard_overrides  # noqa: E402
+from core.training.training import (  # noqa: E402
+    _optimizer_overrides,
+    _tensorboard_overrides,
+    apply_save_strategy,
+)
 from models.training import TrainingStartRequest  # noqa: E402
 
 _TRAINER = _BACKEND / "core" / "training" / "trainer.py"
@@ -1941,7 +1946,8 @@ def _preference_trainer_harness(
         "is_bfloat16_supported": lambda: True,
         "_build_report_targets": lambda args: "none",
         "_hf_stdout_progress_disabled": lambda: True,
-        "apply_save_strategy": lambda args, steps, limit: args.update(save_strategy = "no"),
+        "apply_save_strategy": apply_save_strategy,
+        "math": math,
         "_optimizer_overrides": _optimizer_overrides,
         "_tensorboard_overrides": _tensorboard_overrides,
         "checked_resume_checkpoint": lambda path: path,
@@ -1949,14 +1955,23 @@ def _preference_trainer_harness(
         "_parallel_launch": SimpleNamespace(is_main_rank = lambda: True),
         "os": __import__("os"),
     }
-    helper = [
+    helpers = [
         n
         for n in _tree(_TRAINER).body
-        if isinstance(n, ast.FunctionDef) and n.name == "_preference_trainer_classes"
+        if isinstance(n, ast.FunctionDef)
+        and n.name
+        in ("_preference_trainer_classes", "_start_wandb", "_warmup_args", "_base_training_args")
     ]
-    methods = _trainer_methods("_train_preference")
+    methods = _trainer_methods(
+        "_train_preference",
+        "_begin_run",
+        "_use_training_template",
+        "_rl_training_args",
+        "_run_trainer",
+        "_fail_run",
+    )
     module = ast.Module(
-        body = helper
+        body = helpers
         + [ast.ClassDef(name = "Base", bases = [], keywords = [], body = methods, decorator_list = [])],
         type_ignores = [],
     )
@@ -1999,6 +2014,21 @@ def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypa
     assert finalized == [(str(tmp_path), "DPO")]
     assert any(p.get("total_steps") == 3 for p in host.progress)
     assert not any(p.get("error") for p in host.progress)
+
+
+def test_train_preference_opens_the_chosen_wandb_project_without_a_token(monkeypatch, tmp_path):
+    host, dataset, recorded, _ = _preference_trainer_harness(monkeypatch)
+    inits = []
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(init = lambda **kw: inits.append(kw)))
+    host._train_preference(
+        dataset,
+        preference = {"method": "dpo"},
+        output_dir = str(tmp_path),
+        enable_wandb = True,
+        wandb_project = "dpo-proj",
+    )
+    assert inits == [{"project": "dpo-proj"}]
+    assert "config" in recorded
 
 
 def test_train_preference_orpo_has_no_reference_and_finds_the_experimental_trainer(

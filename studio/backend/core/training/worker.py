@@ -6491,7 +6491,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         from core.import_guards import ensure_real_packages
 
         ensure_real_packages("unsloth_zoo", "unsloth")
-        from unsloth import FastSentenceTransformer, is_bfloat16_supported
+        from unsloth import FastSentenceTransformer
         from unsloth.optimizers.muon import build_training_args
         from sentence_transformers import (
             SentenceTransformerTrainer,
@@ -6901,49 +6901,35 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     _emit_output_dir(event_queue, output_dir)
 
     num_epochs = config.get("num_epochs", 2)
+    num_epochs = num_epochs if num_epochs > 0 else 2
     batch_size = config.get("batch_size", 256)
     gradient_accumulation_steps = config.get("gradient_accumulation_steps", 1)
     max_steps_val = config.get("max_steps", 0)
-    save_steps_val = config.get("save_steps", 0)
-    warmup_ratio = config.get("warmup_ratio", 0.03)
-    warmup_steps_val = config.get("warmup_steps")
     log_frequency = config.get("log_frequency", 50)
 
     from core.training.early_stopping import attach_early_stopping, early_stopping_summary
-    from core.training.trainer import _drop_hf_stdout_callbacks, _hf_stdout_progress_disabled
-    from core.training.training import _optimizer_overrides, apply_save_strategy
+    from core.training.trainer import (
+        _base_training_args,
+        _drop_hf_stdout_callbacks,
+        _start_wandb,
+        _warmup_args,
+    )
 
-    training_args_kwargs = {
-        "output_dir": output_dir,
-        "per_device_train_batch_size": batch_size,
+    settings = {
+        **config,
+        "num_epochs": num_epochs,
+        "batch_size": batch_size,
         "gradient_accumulation_steps": gradient_accumulation_steps,
         "learning_rate": lr_value,
-        "fp16": not is_bfloat16_supported(),
-        "bf16": is_bfloat16_supported(),
-        "logging_steps": 1,
-        "report_to": ["wandb"] if config.get("enable_wandb") else "none",
-        "lr_scheduler_type": config.get("lr_scheduler_type", "linear"),
-        "batch_sampler": BatchSamplers.NO_DUPLICATES,
-        "optim": config.get("optim", "adamw_8bit"),
-        "weight_decay": config.get("weight_decay", 0.001),
-        "seed": config.get("random_seed", 3407),
-        # No terminal (stdout goes to the server log); embedding progress callback already publishes the bar.
-        "disable_tqdm": _hf_stdout_progress_disabled(),
     }
-    training_args_kwargs.update(_optimizer_overrides(config))
-
-    if max_steps_val and max_steps_val > 0:
-        training_args_kwargs["max_steps"] = max_steps_val
-    else:
-        training_args_kwargs["num_train_epochs"] = num_epochs if num_epochs > 0 else 2
-
-    # warmup: prefer warmup_ratio (standard for embedding scripts), else steps
-    if warmup_ratio is not None and warmup_ratio > 0:
-        training_args_kwargs["warmup_ratio"] = warmup_ratio
-    elif warmup_steps_val is not None and warmup_steps_val > 0:
-        training_args_kwargs["warmup_steps"] = warmup_steps_val
-
-    apply_save_strategy(training_args_kwargs, save_steps_val, config.get("save_total_limit", 2))
+    training_args_kwargs = {
+        **_base_training_args(settings, output_dir),
+        # Zero means unset here, for both.
+        **_warmup_args(
+            config.get("warmup_steps") or None, config.get("warmup_ratio", 0.03) or None
+        ),
+        "batch_sampler": BatchSamplers.NO_DUPLICATES,
+    }
 
     if eval_dataset is not None:
         training_args_kwargs["eval_strategy"] = "steps"
@@ -6955,14 +6941,13 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     if max_steps_val and max_steps_val > 0:
         total_steps = max_steps_val
     else:
-        effective_epochs = num_epochs if num_epochs > 0 else 2
         len_dataloader = math.ceil(len(dataset) / batch_size)
         steps_per_epoch = max(
             len_dataloader // gradient_accumulation_steps
             + int(len_dataloader % gradient_accumulation_steps > 0),
             1,
         )
-        total_steps = steps_per_epoch * effective_epochs
+        total_steps = steps_per_epoch * num_epochs
 
     progress_callback = _create_embedding_progress_callback(
         event_queue,
@@ -6974,6 +6959,8 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     _send_status(event_queue, "Starting embedding training...")
     early_stopping = None
     try:
+        # Before the trainer is built: it sets WANDB_PROJECT to its own name.
+        _start_wandb(config)
         trainer = SentenceTransformerTrainer(
             model = model,
             train_dataset = dataset,

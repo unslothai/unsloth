@@ -187,6 +187,64 @@ def _build_report_targets(training_args) -> list[str] | str:
     return report_to or "none"
 
 
+def _start_wandb(training_args) -> None:
+    """Open the W&B run in the project the user chose; the trainer's own callback reuses an open run."""
+    if not training_args.get("enable_wandb", False) or not _parallel_launch.is_main_rank():
+        return
+    if training_args.get("wandb_token"):
+        os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
+    import wandb
+
+    wandb.init(
+        project = training_args.get("wandb_project")
+        or os.environ.get("WANDB_PROJECT")
+        or "unsloth-training"
+    )
+
+
+def _warmup_args(steps, ratio) -> dict:
+    """The ratio wins when both are given; empty when neither is."""
+    if ratio is None:
+        return {} if steps is None else {"warmup_steps": steps}
+    from transformers import TrainingArguments
+
+    # transformers 5.15 dropped warmup_ratio and reads warmup_steps < 1 as a ratio; 5.x reads a ratio of
+    # 1.0 as one step, so full warmup is sent just under 1.
+    has_ratio = "warmup_ratio" in TrainingArguments.__dataclass_fields__
+    ratio = min(float(ratio), math.nextafter(1.0, 0.0))
+    return {"warmup_ratio" if has_ratio else "warmup_steps": ratio}
+
+
+def _base_training_args(training_args, output_dir) -> dict:
+    """The Hugging Face trainer arguments that every kind of run takes from the same Studio settings."""
+    config = {
+        "per_device_train_batch_size": training_args.get("batch_size", 2),
+        "gradient_accumulation_steps": training_args.get("gradient_accumulation_steps", 4),
+        "learning_rate": training_args.get("learning_rate", 2e-4),
+        "fp16": not is_bfloat16_supported(),
+        "bf16": is_bfloat16_supported(),
+        "logging_steps": 1,
+        "optim": training_args.get("optim", "adamw_8bit"),
+        "weight_decay": training_args.get("weight_decay", 0.001),
+        "lr_scheduler_type": training_args.get("lr_scheduler_type", "linear"),
+        "seed": training_args.get("random_seed", 3407),
+        "output_dir": output_dir,
+        "report_to": _build_report_targets(training_args),
+        # The subprocess stdout is teed into the server log, so HF's bar is noise there; --verbose restores it.
+        "disable_tqdm": _hf_stdout_progress_disabled(),
+        **_tensorboard_overrides(training_args),
+        **_optimizer_overrides(training_args),
+    }
+    max_steps = int(training_args.get("max_steps") or 0)
+    if max_steps > 0:
+        config["max_steps"] = max_steps
+    else:
+        config["num_train_epochs"] = training_args.get("num_epochs", 3)
+    return apply_save_strategy(
+        config, training_args.get("save_steps", 0), training_args.get("save_total_limit", 2)
+    )
+
+
 def _verbose_logging_requested() -> bool:
     """Whether `unsloth studio --verbose` is in effect. --verbose zeroes both access-log windows
     (unsloth_cli/commands/studio.py), and the env is inherited by the training subprocess, so the
@@ -1565,6 +1623,55 @@ class UnslothTrainer:
         )
         return steps_per_epoch * num_epochs
 
+    def _begin_run(self, training_args) -> None:
+        self.batch_size = training_args.get("batch_size", 2)
+        self.max_seq_length = training_args.get("max_seq_length", 2048)
+        self.gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
+        self.training_start_time = time.time()
+        self._update_progress(is_training = True, error = None)
+        _start_wandb(training_args)
+
+    def _run_trainer(self, training_args, label, total_steps) -> None:
+        self._update_progress(
+            total_steps = total_steps, status_message = f"Starting {label} training..."
+        )
+        logger.info(f"Starting {label} training...\n")
+        self.trainer.train(
+            resume_from_checkpoint = checked_resume_checkpoint(
+                training_args.get("resume_from_checkpoint")
+            )
+        )
+
+    def _fail_run(self, label, exc) -> None:
+        import traceback
+
+        logger.error(f"{label} error: {exc}")
+        logger.error(f"Full traceback:\n{traceback.format_exc()}")
+        self._update_progress(is_training = False, error = str(exc))
+
+    def _use_training_template(self, label) -> None:
+        """The same template the SFT path renders chat rows with; TRL applies it to each row."""
+        self.tokenizer = get_training_chat_template(
+            self.tokenizer, self.model_name, "chatml_messages"
+        )
+        if not getattr(self.tokenizer, "chat_template", None):
+            raise ValueError(
+                f"{label} renders the rows with the model's chat template, and this tokenizer has none."
+            )
+        allow_null_thinking(self.tokenizer)
+
+    def _rl_training_args(self, training_args, label, method_args) -> dict:
+        config_args = {
+            **_base_training_args(training_args, training_args.get("output_dir")),
+            **_warmup_args(training_args.get("warmup_steps"), training_args.get("warmup_ratio")),
+            **method_args,
+        }
+        if training_args.get("loraplus_lr_ratio") is not None:
+            config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
+        self._apply_muon_ddp_optim_args(config_args)
+        logger.info(f"{label} configuration: {config_args}\n")
+        return config_args
+
     def _build_audio_training_args(
         self,
         training_args,
@@ -1574,56 +1681,11 @@ class UnslothTrainer:
     ):
         """Build the training args dict for audio branches: common config (batch size, lr, warmup,
         fp16/bf16, etc.) with per-branch overrides via extra_args."""
-        batch_size = training_args.get("batch_size", 2)
-        gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
-        warmup_steps_val = training_args.get("warmup_steps", 5)
-        warmup_ratio_val = training_args.get("warmup_ratio")
-        max_steps_val = training_args.get("max_steps", 0)
-        learning_rate = training_args.get("learning_rate", 2e-4)
-        weight_decay = training_args.get("weight_decay", 0.001)
-        lr_scheduler_type = training_args.get("lr_scheduler_type", "linear")
-        random_seed = training_args.get("random_seed", 3407)
-        optim_value = training_args.get("optim", "adamw_8bit")
-
-        config = {
-            "per_device_train_batch_size": batch_size,
-            "gradient_accumulation_steps": gradient_accumulation_steps,
-            "learning_rate": learning_rate,
-            "fp16": not is_bfloat16_supported(),
-            "bf16": is_bfloat16_supported(),
-            "logging_steps": 1,
-            "optim": optim_value,
-            "weight_decay": weight_decay,
-            "lr_scheduler_type": lr_scheduler_type,
-            "seed": random_seed,
-            "output_dir": output_dir,
-            "report_to": _build_report_targets(training_args),
-            # The subprocess stdout is teed into the server log, so HF's bar is noise there; --verbose restores it.
-            "disable_tqdm": _hf_stdout_progress_disabled(),
-        }
-
-        config.update(_tensorboard_overrides(training_args))
-
-        # transformers 5.2+ has no warmup_ratio and reads warmup_steps < 1 as a ratio; 5.x reads a ratio of
-        # 1.0 as one step, so full warmup is sent just under 1.
-        if warmup_steps_val is None and warmup_ratio_val is not None:
-            from transformers import TrainingArguments
-
-            has_ratio = "warmup_ratio" in TrainingArguments.__dataclass_fields__
-            ratio = min(float(warmup_ratio_val), math.nextafter(1.0, 0.0))
-            config["warmup_ratio" if has_ratio else "warmup_steps"] = ratio
-        else:
-            config["warmup_steps"] = warmup_steps_val if warmup_steps_val is not None else 5
-
-        if max_steps_val and max_steps_val > 0:
-            config["max_steps"] = max_steps_val
-        else:
-            config["num_train_epochs"] = training_args.get("num_epochs", 3)
-
-        apply_save_strategy(
-            config, training_args.get("save_steps", 0), training_args.get("save_total_limit", 2)
-        )
-        config.update(_optimizer_overrides(training_args))
+        config = _base_training_args(training_args, output_dir)
+        steps = training_args.get("warmup_steps", 5)
+        # Unlike the other paths, steps win over the ratio.
+        ratio = training_args.get("warmup_ratio") if steps is None else None
+        config.update(_warmup_args(steps, ratio) or {"warmup_steps": 5})
         config.update(_regularization_overrides(training_args))
         if extra_args:
             config.update(extra_args)
@@ -5016,22 +5078,7 @@ class UnslothTrainer:
                 from utils.cache_cleanup import register_compiled_cache_on_path
                 register_compiled_cache_on_path()
 
-            self.batch_size = training_args.get("batch_size", 2)
-            self.max_seq_length = training_args.get("max_seq_length", 2048)
-            self.gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
-
-            self.training_start_time = time.time()
-
-            self._update_progress(is_training = True, error = None)
-
-            if (
-                training_args.get("enable_wandb", False)
-                and training_args.get("wandb_token")
-                and _parallel_launch.is_main_rank()
-            ):
-                os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
-                import wandb
-                wandb.init(project = training_args.get("wandb_project", "unsloth-training"))
+            self._begin_run(training_args)
 
             output_dir = str(resolve_output_dir(training_args.get("output_dir")))
             ensure_dir(Path(output_dir))
@@ -5080,13 +5127,8 @@ class UnslothTrainer:
                     training_args.get("num_epochs", 3),
                     training_args.get("max_steps", 0),
                 )
-                self._update_progress(total_steps = total, status_message = "Starting CSM training...")
                 logger.info(f"CSM training config: {config}\n")
-                self.trainer.train(
-                    resume_from_checkpoint = checked_resume_checkpoint(
-                        training_args.get("resume_from_checkpoint")
-                    )
-                )
+                self._run_trainer(training_args, "CSM", total)
                 self._finalize_training(output_dir, "CSM")
                 return
 
@@ -5129,13 +5171,8 @@ class UnslothTrainer:
                     training_args.get("num_epochs", 3),
                     training_args.get("max_steps", 0),
                 )
-                self._update_progress(total_steps = total, status_message = "Starting SNAC training...")
                 logger.info(f"SNAC training config: {config}\n")
-                self.trainer.train(
-                    resume_from_checkpoint = checked_resume_checkpoint(
-                        training_args.get("resume_from_checkpoint")
-                    )
-                )
+                self._run_trainer(training_args, "SNAC", total)
                 self._finalize_training(output_dir, "SNAC")
                 return
 
@@ -5193,15 +5230,8 @@ class UnslothTrainer:
                     training_args.get("num_epochs", 3),
                     training_args.get("max_steps", 0),
                 )
-                self._update_progress(
-                    total_steps = total, status_message = "Starting Whisper training..."
-                )
                 logger.info(f"Whisper training config: {config}\n")
-                self.trainer.train(
-                    resume_from_checkpoint = checked_resume_checkpoint(
-                        training_args.get("resume_from_checkpoint")
-                    )
-                )
+                self._run_trainer(training_args, "Whisper", total)
                 self._finalize_training(output_dir, "Whisper")
                 return
 
@@ -5410,9 +5440,6 @@ class UnslothTrainer:
                     )
                 logger.info("Vision data collator configured\n")
 
-            warmup_steps_val = training_args.get("warmup_steps", None)
-            warmup_ratio_val = training_args.get("warmup_ratio", None)
-
             lr_value = training_args.get("learning_rate", 2e-4)
             logger.info(
                 f"[DEBUG] learning_rate from training_args: {lr_value} (type: {type(lr_value).__name__})\n"
@@ -5429,19 +5456,12 @@ class UnslothTrainer:
             fork_veto = host_memory_fork_veto(_block_swap_engaged(self), self._fork_host_memory)
             if fork_veto:
                 logger.info(f"Tokenizing in process: {fork_veto}\n")
+            warmup_args = _warmup_args(
+                training_args.get("warmup_steps"), training_args.get("warmup_ratio")
+            )
             config_args = {
-                "per_device_train_batch_size": training_args.get("batch_size", 2),
-                "gradient_accumulation_steps": training_args.get("gradient_accumulation_steps", 4),
-                "num_train_epochs": training_args.get("num_epochs", 3),
-                "learning_rate": lr_value,
-                "fp16": not is_bfloat16_supported(),
-                "bf16": is_bfloat16_supported(),
-                "logging_steps": 1,
-                "weight_decay": training_args.get("weight_decay", 0.001),
-                "seed": training_args.get("random_seed", 3407),
-                "output_dir": output_dir,
-                "report_to": _build_report_targets(training_args),
-                "disable_tqdm": _hf_stdout_progress_disabled(),
+                **_base_training_args(training_args, output_dir),
+                **(warmup_args or {"warmup_steps": 5}),
                 "include_num_input_tokens_seen": True,
                 # Config boundary: None lets the shared policy size workers from affinity/cgroups.
                 "dataset_num_proc": dataset_map_num_proc(
@@ -5462,7 +5482,6 @@ class UnslothTrainer:
             }
             if training_args.get("loraplus_lr_ratio") is not None:
                 config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
-            config_args.update(_tensorboard_overrides(training_args))
             logger.info(
                 f"[DEBUG] dataset_num_proc={config_args['dataset_num_proc']} (is_audio={self.is_audio}, is_audio_vlm={self.is_audio_vlm}, _cuda_audio_used={self._cuda_audio_used})"
             )
@@ -5472,30 +5491,6 @@ class UnslothTrainer:
                 import transformers as _tf
                 if _tf.__version__.startswith("5."):
                     config_args["dataloader_num_workers"] = 0
-
-            if warmup_ratio_val is not None:
-                config_args["warmup_ratio"] = warmup_ratio_val
-                logger.info(f"Using warmup_ratio: {warmup_ratio_val}\n")
-            elif warmup_steps_val is not None:
-                config_args["warmup_steps"] = warmup_steps_val
-                logger.info(f"Using warmup_steps: {warmup_steps_val}\n")
-            else:
-                config_args["warmup_steps"] = 5
-                logger.info("Using default warmup_steps: 5\n")
-
-            apply_save_strategy(
-                config_args,
-                training_args.get("save_steps", 0),
-                training_args.get("save_total_limit", 2),
-            )
-
-            max_steps_val = training_args.get("max_steps", 0)
-            if max_steps_val and max_steps_val > 0:
-                del config_args["num_train_epochs"]
-                config_args["max_steps"] = max_steps_val
-                logger.info(f"Training for {max_steps_val} steps\n")
-            else:
-                logger.info(f"Training for {config_args['num_train_epochs']} epochs\n")
 
             eval_dataset = training_args.get("eval_dataset", None)
             eval_steps_val = training_args.get("eval_steps", 0.00)
@@ -5528,20 +5523,14 @@ class UnslothTrainer:
             else:
                 logger.info("No eval dataset — evaluation disabled\n")
 
-            optim_value = training_args.get("optim", "adamw_8bit")
-            lr_scheduler_type_value = training_args.get("lr_scheduler_type", "linear")
-
             if (self.is_vlm or self.is_audio_vlm) and not raw_text_mode:
                 # Vision/audio VLMs need skip_prepare_dataset and remove_unused_columns; raw-text takes text path.
                 label = "audio VLM" if self.is_audio_vlm else "vision"
                 logger.info(f"Configuring {label} model training parameters\n")
-                optim_value = training_args.get("optim", "adamw_torch_fused")
-                lr_scheduler_type_value = training_args.get("lr_scheduler_type", "cosine")
                 config_args.update(
                     {
-                        "optim": optim_value,
-                        "lr_scheduler_type": lr_scheduler_type_value,
-                        "max_grad_norm": 0.3,
+                        "lr_scheduler_type": training_args.get("lr_scheduler_type", "cosine"),
+                        "max_grad_norm": config_args.get("max_grad_norm", 0.3),
                         "remove_unused_columns": False,
                         "dataset_text_field": "",
                         "dataset_kwargs": {"skip_prepare_dataset": True},
@@ -5559,13 +5548,7 @@ class UnslothTrainer:
                     logger.info("Configuring raw-text training parameters\n")
                 else:
                     logger.info("Configuring text model training parameters\n")
-                config_args.update(
-                    {
-                        "optim": optim_value,
-                        "lr_scheduler_type": lr_scheduler_type_value,
-                        "dataset_text_field": "text",
-                    }
-                )
+                config_args["dataset_text_field"] = "text"
 
                 # Packing for text models only (DeepSeek OCR is VLM)
                 if not is_deepseek_ocr:
@@ -5581,7 +5564,6 @@ class UnslothTrainer:
                         f"Sequence packing: {'enabled' if packing_enabled else 'disabled'}\n"
                     )
 
-            config_args.update(_optimizer_overrides(training_args))
             config_args.update(_regularization_overrides(training_args))
 
             # Audio codec overrides - BiCodec/DAC use the text SFTTrainer path
@@ -6010,11 +5992,7 @@ class UnslothTrainer:
             self._finalize_training(output_dir)
 
         except Exception as e:
-            import traceback
-
-            logger.error(f"Training error: {e}")
-            logger.error(f"Full traceback:\n{traceback.format_exc()}")
-            self._update_progress(is_training = False, error = str(e))
+            self._fail_run("Training", e)
 
         finally:
             # Backstop for returns that skip train(), e.g. a preflight error after workers already forked.
@@ -6124,69 +6102,16 @@ class UnslothTrainer:
             from trl import GRPOConfig, GRPOTrainer
             from unsloth.optimizers.muon import build_training_args
 
-            self.batch_size = training_args.get("batch_size", 2)
-            self.max_seq_length = training_args.get("max_seq_length", 2048)
-            self.gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
-            self.training_start_time = time.time()
-            self._update_progress(is_training = True, error = None)
-            if (
-                training_args.get("enable_wandb", False)
-                and training_args.get("wandb_token")
-                and _parallel_launch.is_main_rank()
-            ):
-                os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
-                import wandb
-                wandb.init(project = training_args.get("wandb_project", "unsloth-training"))
-
+            self._begin_run(training_args)
             output_dir = training_args.get("output_dir")
             train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
-            # The same template the SFT path renders chat rows with; TRL applies it to each prompt.
-            self.tokenizer = get_training_chat_template(
-                self.tokenizer, self.model_name, "chatml_messages"
-            )
-            if not getattr(self.tokenizer, "chat_template", None):
-                raise ValueError(
-                    "GRPO renders prompts with the model's chat template, and this tokenizer has none."
-                )
-            allow_null_thinking(self.tokenizer)
+            self._use_training_template("GRPO")
             reward_funcs, reward_weights = build_reward_functions(grpo.get("rewards") or [])
-            config_args = {
-                "per_device_train_batch_size": self.batch_size,
-                "gradient_accumulation_steps": self.gradient_accumulation_steps,
-                "num_train_epochs": training_args.get("num_epochs", 1),
-                "learning_rate": training_args.get("learning_rate", 5e-6),
-                "fp16": not is_bfloat16_supported(),
-                "bf16": is_bfloat16_supported(),
-                "logging_steps": 1,
-                "weight_decay": training_args.get("weight_decay", 0.001),
-                "seed": training_args.get("random_seed", 3407),
-                "output_dir": output_dir,
-                "report_to": _build_report_targets(training_args),
-                "disable_tqdm": _hf_stdout_progress_disabled(),
-                "optim": training_args.get("optim", "adamw_8bit"),
-                "lr_scheduler_type": training_args.get("lr_scheduler_type", "linear"),
-                "reward_weights": reward_weights,
-                **grpo_config_kwargs(grpo, self.max_seq_length),
-            }
-            if training_args.get("loraplus_lr_ratio") is not None:
-                config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
-            config_args.update(_tensorboard_overrides(training_args))
-            if training_args.get("warmup_ratio") is not None:
-                config_args["warmup_ratio"] = training_args["warmup_ratio"]
-            elif training_args.get("warmup_steps") is not None:
-                config_args["warmup_steps"] = training_args["warmup_steps"]
-            apply_save_strategy(
-                config_args,
-                training_args.get("save_steps", 0),
-                training_args.get("save_total_limit", 2),
+            config_args = self._rl_training_args(
+                training_args,
+                "GRPO",
+                {"reward_weights": reward_weights, **grpo_config_kwargs(grpo, self.max_seq_length)},
             )
-            config_args.update(_optimizer_overrides(training_args))
-            max_steps = int(training_args.get("max_steps") or 0)
-            if max_steps > 0:
-                del config_args["num_train_epochs"]
-                config_args["max_steps"] = max_steps
-            self._apply_muon_ddp_optim_args(config_args)
-            logger.info(f"GRPO configuration: {config_args}\n")
             with tool_call_rendering(
                 self.tokenizer, train_dataset, training_args.get("eval_dataset")
             ):
@@ -6252,25 +6177,13 @@ class UnslothTrainer:
                     run_args.num_generations,
                     run_args.per_device_train_batch_size,
                     run_args.gradient_accumulation_steps,
-                    training_args.get("num_epochs", 1),
-                    max_steps,
+                    training_args.get("num_epochs", 3),
+                    training_args.get("max_steps") or 0,
                 )
-                self._update_progress(
-                    total_steps = total_steps, status_message = "Starting GRPO training..."
-                )
-                logger.info("Starting GRPO training...\n")
-                self.trainer.train(
-                    resume_from_checkpoint = checked_resume_checkpoint(
-                        training_args.get("resume_from_checkpoint")
-                    )
-                )
+                self._run_trainer(training_args, "GRPO", total_steps)
             self._finalize_training(output_dir, "GRPO")
         except Exception as e:
-            import traceback
-
-            logger.error(f"GRPO training error: {e}")
-            logger.error(f"Full traceback:\n{traceback.format_exc()}")
-            self._update_progress(is_training = False, error = str(e))
+            self._fail_run("GRPO training", e)
         finally:
             self.is_training = False
 
@@ -6321,31 +6234,10 @@ class UnslothTrainer:
             from unsloth.optimizers.muon import build_training_args
 
             config_cls, trainer_cls = _preference_trainer_classes(method)
-            self.batch_size = training_args.get("batch_size", 2)
-            self.max_seq_length = training_args.get("max_seq_length", 2048)
-            self.gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
-            self.training_start_time = time.time()
-            self._update_progress(is_training = True, error = None)
-            if (
-                training_args.get("enable_wandb", False)
-                and training_args.get("wandb_token")
-                and _parallel_launch.is_main_rank()
-            ):
-                os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
-                import wandb
-                wandb.init(project = training_args.get("wandb_project", "unsloth-training"))
-
+            self._begin_run(training_args)
             output_dir = training_args.get("output_dir")
             train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
-            # The same template the SFT path renders chat rows with; TRL applies it to each row.
-            self.tokenizer = get_training_chat_template(
-                self.tokenizer, self.model_name, "chatml_messages"
-            )
-            if not getattr(self.tokenizer, "chat_template", None):
-                raise ValueError(
-                    f"{label} renders the pairs with the model's chat template, and this tokenizer has none."
-                )
-            allow_null_thinking(self.tokenizer)
+            self._use_training_template(label)
             if getattr(self.tokenizer, "pad_token", None) is None and getattr(
                 self.tokenizer, "eos_token", None
             ):
@@ -6355,42 +6247,11 @@ class UnslothTrainer:
                 if dataclasses.is_dataclass(config_cls)
                 else set()
             )
-            config_args = {
-                "per_device_train_batch_size": self.batch_size,
-                "gradient_accumulation_steps": self.gradient_accumulation_steps,
-                "num_train_epochs": training_args.get("num_epochs", 1),
-                "learning_rate": training_args.get("learning_rate", 5e-6),
-                "fp16": not is_bfloat16_supported(),
-                "bf16": is_bfloat16_supported(),
-                "logging_steps": 1,
-                "weight_decay": training_args.get("weight_decay", 0.0),
-                "seed": training_args.get("random_seed", 3407),
-                "output_dir": output_dir,
-                "report_to": _build_report_targets(training_args),
-                "disable_tqdm": _hf_stdout_progress_disabled(),
-                "optim": training_args.get("optim", "adamw_8bit"),
-                "lr_scheduler_type": training_args.get("lr_scheduler_type", "linear"),
-                **preference_config_kwargs(method, preference, self.max_seq_length, config_fields),
-            }
-            if training_args.get("loraplus_lr_ratio") is not None:
-                config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
-            config_args.update(_tensorboard_overrides(training_args))
-            if training_args.get("warmup_ratio") is not None:
-                config_args["warmup_ratio"] = training_args["warmup_ratio"]
-            elif training_args.get("warmup_steps") is not None:
-                config_args["warmup_steps"] = training_args["warmup_steps"]
-            apply_save_strategy(
-                config_args,
-                training_args.get("save_steps", 0),
-                training_args.get("save_total_limit", 2),
+            config_args = self._rl_training_args(
+                training_args,
+                label,
+                preference_config_kwargs(method, preference, self.max_seq_length, config_fields),
             )
-            config_args.update(_optimizer_overrides(training_args))
-            max_steps = int(training_args.get("max_steps") or 0)
-            if max_steps > 0:
-                del config_args["num_train_epochs"]
-                config_args["max_steps"] = max_steps
-            self._apply_muon_ddp_optim_args(config_args)
-            logger.info(f"{label} configuration: {config_args}\n")
 
             # TRL's KTO tokenizes with positional text, which a vision model's processor reads as images.
             tokenizer = text_tokenizer(self.tokenizer) if method == "kto" else self.tokenizer
@@ -6416,25 +6277,13 @@ class UnslothTrainer:
                 len(train_dataset),
                 self.batch_size,
                 self.gradient_accumulation_steps,
-                training_args.get("num_epochs", 1),
-                max_steps,
+                training_args.get("num_epochs", 3),
+                training_args.get("max_steps") or 0,
             )
-            self._update_progress(
-                total_steps = total_steps, status_message = f"Starting {label} training..."
-            )
-            logger.info(f"Starting {label} training...\n")
-            self.trainer.train(
-                resume_from_checkpoint = checked_resume_checkpoint(
-                    training_args.get("resume_from_checkpoint")
-                )
-            )
+            self._run_trainer(training_args, label, total_steps)
             self._finalize_training(output_dir, label)
         except Exception as e:
-            import traceback
-
-            logger.error(f"{label} training error: {e}")
-            logger.error(f"Full traceback:\n{traceback.format_exc()}")
-            self._update_progress(is_training = False, error = str(e))
+            self._fail_run(f"{label} training", e)
         finally:
             self.is_training = False
 

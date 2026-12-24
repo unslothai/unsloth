@@ -231,7 +231,6 @@ def test_our_own_conversion_bars_are_redirected(monkeypatch):
 
 def test_the_embedding_trainer_is_quiet_too():
     text = (_BACKEND / "core/training/worker.py").read_text(encoding = "utf-8")
-    assert '"disable_tqdm": _hf_stdout_progress_disabled(),' in text
     assert "_drop_hf_stdout_callbacks(trainer)" in text
 
 

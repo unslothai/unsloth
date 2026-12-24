@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import math
 import sys
 from pathlib import Path
 
@@ -137,6 +138,47 @@ def test_explicit_grad_norm_overrides_the_vision_default(trainer, tmp_path, monk
     assert args["max_grad_norm"] == 1.0
 
 
+@pytest.mark.parametrize(
+    "is_vlm, settings, scheduler",
+    [
+        (False, {}, "linear"),
+        (True, {}, "cosine"),  # `unsloth train` sends no scheduler
+        (True, {"lr_scheduler_type": "linear"}, "linear"),
+    ],
+)
+def test_a_vision_run_without_a_scheduler_defaults_to_cosine(
+    trainer, tmp_path, monkeypatch, is_vlm, settings, scheduler
+):
+    collator = types.ModuleType("unsloth.trainer")
+    collator.UnslothVisionDataCollator = MagicMock()
+    monkeypatch.setitem(sys.modules, "unsloth.trainer", collator)
+    monkeypatch.setattr(tmod, "FastVisionModel", MagicMock(), raising = False)
+    trainer.is_vlm = is_vlm
+    args = _sft_config_args(trainer, tmp_path, monkeypatch, **settings)
+    assert args["lr_scheduler_type"] == scheduler
+
+
+def test_a_full_warmup_ratio_covers_the_whole_text_run(trainer, tmp_path, monkeypatch):
+    # transformers reads a ratio of 1.0 as one warmup step.
+    args = _sft_config_args(trainer, tmp_path, monkeypatch, warmup_ratio = 1.0)
+    assert args.get("warmup_ratio", args.get("warmup_steps")) == math.nextafter(1.0, 0.0)
+
+
+def test_the_chosen_wandb_project_is_opened_without_a_token(trainer, tmp_path, monkeypatch):
+    # transformers looks wandb up while it loads, so load it before the stand-in.
+    from transformers import TrainingArguments  # noqa: F401
+
+    inits = []
+    wandb = types.SimpleNamespace(init = lambda **kwargs: inits.append(kwargs))
+    monkeypatch.setitem(sys.modules, "wandb", wandb)
+    monkeypatch.setenv("WANDB_PROJECT", "from-env")
+    args = _sft_config_args(
+        trainer, tmp_path, monkeypatch, enable_wandb = True, wandb_project = "my-project"
+    )
+    assert inits == [{"project": "my-project"}]
+    assert args["report_to"] == ["wandb"]
+
+
 def test_audio_config_takes_explicit_optimizer_settings(trainer, tmp_path):
     config = trainer._build_audio_training_args(
         {"max_steps": 8, "max_grad_norm": 0.5, "adam_beta2": 0.95}, str(tmp_path)
@@ -151,15 +193,6 @@ def test_worker_hands_optimizer_settings_to_the_cuda_trainer():
     call = call[: call.index("resume_from_checkpoint = resume_from_checkpoint")]
     for key in NOTEBOOK:
         assert f'{key} = config.get("{key}")' in call
-
-
-def test_embedding_arguments_take_the_optimizer_settings():
-    from core.training import worker
-
-    source = inspect.getsource(worker)
-    block = source[source.index("training_args_kwargs = {") :]
-    block = block[: block.index("SentenceTransformerTrainingArguments, **training_args_kwargs)")]
-    assert "training_args_kwargs.update(_optimizer_overrides(config))" in block
 
 
 def test_route_forwards_optimizer_settings():

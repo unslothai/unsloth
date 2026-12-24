@@ -64,7 +64,7 @@ class _V4Args:
 
 
 @dataclasses.dataclass
-class _V5Args:  # transformers 5.2+ dropped warmup_ratio
+class _V5Args:  # transformers 5.15+ dropped warmup_ratio
     warmup_steps: float = 0
 
 
