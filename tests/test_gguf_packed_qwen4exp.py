@@ -1121,14 +1121,17 @@ def test_adapter_reloads_from_its_folder_alone(fixture, tmp_path):
     assert [resaved["gguf_file"], resaved["gguf_packed"]] == probe["record"]
 
 
-def test_lora_merges_into_a_copy_of_the_gguf(fixture, tmp_path):
-    """The merged GGUF of a packed load: only adapted tensors change, also `ssm_out`, whose columns are permuted."""
+@pytest.mark.parametrize("wide", [False, True])
+def test_lora_merges_into_a_copy_of_the_gguf(fixture, tmp_path, monkeypatch, wide):
+    """The merged GGUF of a packed load: only adapted tensors change, also `ssm_out`, whose columns are permuted. `wide`:
+    they are kept in 16 bit, as in a file where they are a small part."""
     tmp, paths, config, model, state, tensors, kv = fixture
     import peft
 
     from unsloth.models import gguf_requant as rq
     from unsloth.models import gguf_stream_merge as sm
 
+    monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9 if wide else 0)
     torch.manual_seed(3)
     lora = peft.LoraConfig(
         r = 4,
@@ -1164,6 +1167,10 @@ def test_lora_merges_into_a_copy_of_the_gguf(fixture, tmp_path):
         want = base.dequantize_weight(torch.float32) + sm._lora_delta(
             layer, list(layer.active_adapters), "cpu"
         )
+        if wide:
+            got = merged[name].weight
+            assert torch.equal(got.float(), want.half().float().to(got.dtype).float()), name
+            continue
         columns = base.input_permutation
         want = want if columns is None else want[:, columns]
         assert merged[name].ggml_type == base.ggml_type

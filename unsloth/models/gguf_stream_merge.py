@@ -220,10 +220,10 @@ def read_gguf_layout(path):
     }
 
 
-def _tensor_nbytes(info):
+def _tensor_nbytes(info, ggml_type = None):
     from ..kernels import gguf_reference as _ref
 
-    block_elems, block_bytes = _ref.GGML_BLOCK[info["type"]]
+    block_elems, block_bytes = _ref.GGML_BLOCK[info["type"] if ggml_type is None else ggml_type]
     count = 1
     for dim in info["ne"]:
         count *= int(dim)
@@ -928,9 +928,13 @@ def plan_stream_merge(
     edited = _dense_edit(base)
     if edited is not None:
         return None, f"{edited} changed since the load (the GGUF copy would drop the edit)"
+    wide = _widen_targets(layout, targets)
+    if wide is not None:
+        layout, targets, added = wide
     return {
         "layout": layout,
         "method": method,
+        "added_bytes": None if wide is None else added,
         "targets": sorted(targets, key = lambda t: t[0]["offset"]),
         "config": base.config,
         "base": base,
@@ -1164,6 +1168,9 @@ def _write_rotary_tensor(
         raise StreamMergeFallback(
             f"{info['name']}: the loaded blocks are not the source tensor's shape"
         )
+    out_type = _out_type(info)
+    out_nbytes = _tensor_nbytes(info, out_type)
+    out_row_bytes = out_nbytes // rows
     step = max(1, _MERGE_CHUNK_ELEMENTS // cols)
     buffer = bytearray(min(step, rows) * row_bytes)
 
@@ -1196,9 +1203,9 @@ def _write_rotary_tensor(
             )
             _add_lora_delta(weight, layer, adapters, device, part, min(step, rows))
             _check_encodable(weight, info)
-            blocks = quantize_rows(weight, info["type"])
+            blocks = quantize_rows(weight, out_type)
             del weight
-            if tuple(blocks.shape) != (n, row_bytes):
+            if tuple(blocks.shape) != (n, out_row_bytes):
                 raise StreamMergeFallback(f"{info['name']} requantized to a different size")
             blocks = blocks.cpu()
             if inverse is None:
@@ -1208,11 +1215,11 @@ def _write_rotary_tensor(
             blocks = blocks[by_target].numpy()
             breaks = (torch.nonzero(targets[1:] - targets[:-1] != 1).flatten() + 1).tolist()
             for first, last in zip([0] + breaks, breaks + [n]):
-                dst.seek(base + int(targets[first]) * row_bytes)
+                dst.seek(base + int(targets[first]) * out_row_bytes)
                 dst.write(blocks[first:last])
             del blocks
-    dst.seek(base + nbytes)
-    return nbytes
+    dst.seek(base + out_nbytes)
+    return out_nbytes
 
 
 def _check_encodable(weight, info):
@@ -1220,7 +1227,7 @@ def _check_encodable(weight, info):
     magnitude = max(-float(low), float(high))
     if not math.isfinite(magnitude):
         raise StreamMergeFallback(f"{info['name']}: the merged weight is not finite")
-    if magnitude > _ENCODABLE_MAGNITUDE.get(info["type"], _FP16_MAX):
+    if magnitude > _ENCODABLE_MAGNITUDE.get(_out_type(info), _FP16_MAX):
         raise StreamMergeFallback(
             f"{info['name']}: the merged weight ({magnitude:.3g}) overflows its GGUF type's scales"
         )
@@ -1259,6 +1266,8 @@ def _write_merged_tensor(
     # Linear attention's out_proj: the file stores its input columns in another order than the model.
     columns = base_layer.input_permutation
     columns = None if columns is None else columns.to(device)
+    out_type = _out_type(info)
+    out_nbytes = _tensor_nbytes(info, out_type)
     step = max(1, _MERGE_CHUNK_ELEMENTS // cols)
     buffer = bytearray(min(step, rows) * row_bytes)
     src.seek(info["offset"])
@@ -1281,13 +1290,13 @@ def _write_merged_tensor(
             )
             _add_lora_delta(weight, layer, adapters, device, part, min(step, rows), columns)
             _check_encodable(weight, info)
-            blocks = quantize_rows(weight, info["type"])
+            blocks = quantize_rows(weight, out_type)
             del weight
-            if tuple(blocks.shape) != (n, row_bytes):
+            if tuple(blocks.shape) != (n, out_nbytes // rows):
                 raise StreamMergeFallback(f"{info['name']} requantized to a different size")
             dst.write(blocks.cpu().numpy())
             del blocks
-    return nbytes
+    return out_nbytes
 
 
 def _pad(n, alignment):
@@ -1297,6 +1306,41 @@ def _pad(n, alignment):
 def _gguf_string(value):
     data = value.encode("utf-8")
     return struct.pack("<Q", len(data)) + data
+
+
+# Adapted tensors are written in 16 bit when that adds at most this share to the file.
+_WIDE_TARGETS_SHARE = 0.1
+
+
+def _out_type(info):
+    return info.get("out_type", info["type"])
+
+
+def _widen_targets(layout, targets):
+    """(layout, targets, added bytes) with the adapted tensors in F16, or None when that would grow the file too much.
+
+    The base weights lie on the grid of their quant type, so quantizing base + LoRA to that type again rounds a small
+    LoRA away: 5% of a short training run survived in Q5_K, none in Q6_K, about half in Q8_0. A mixture of experts
+    adapts only a small part of its bytes (its attention), so there 16 bit costs little."""
+    adapted = {info["name"] for info, *_ in targets if info["type"] not in (0, 1, 30)}
+    if not adapted:
+        return None
+    tensors = [
+        dict(
+            info, shard = info.get("shard", 0), **({"out_type": 1} if info["name"] in adapted else {})
+        )
+        for info in layout["tensors"]
+    ]
+    before = sum(_tensor_nbytes(info) for info in tensors)
+    after = sum(_tensor_nbytes(info, _out_type(info)) for info in tensors)
+    if after - before > _WIDE_TARGETS_SHARE * before:
+        return None
+    wide = dict(layout, tensors = tensors, shards = layout.get("shards") or [layout])
+    targets = [
+        (dict(info, out_type = 1) if info["name"] in adapted else info, *rest)
+        for info, *rest in targets
+    ]
+    return wide, targets, after - before
 
 
 def _unsplit_header(
@@ -1327,10 +1371,10 @@ def _unsplit_header(
             _gguf_string(info["name"])
             + struct.pack("<I", len(info["ne"]))
             + b"".join(struct.pack("<Q", int(d)) for d in info["ne"])
-            + struct.pack("<IQ", info["type"], offset)
+            + struct.pack("<IQ", _out_type(info), offset)
         )
         offsets.append(offset)
-        offset += _pad(_tensor_nbytes(info), layout["alignment"])
+        offset += _pad(_tensor_nbytes(info, _out_type(info)), layout["alignment"])
     head = b"GGUF" + struct.pack("<IQQ", layout["version"], len(infos), len(kvs))
     return head + b"".join(kvs) + b"".join(infos), offsets
 
@@ -1346,6 +1390,8 @@ def _write_split_source(plan, output_path, chat_template):
     }
     resident = _resident_layers(plan)
     identities = plan.get("shard_identities") or [None] * len(shards)
+    if len(shards) == 1:
+        identities = [plan.get("source_identity")]
     handles = []
     try:
         for shard, identity in zip(shards, identities):
@@ -1364,8 +1410,9 @@ def _write_split_source(plan, output_path, chat_template):
                 target = targets.get(info["name"])
                 if target is None:
                     _copy_range(src, dst, start, nbytes)
+                    written = nbytes
                 else:
-                    _write_merged_tensor(
+                    written = _write_merged_tensor(
                         dst,
                         src,
                         dict(target[0], offset = start),
@@ -1375,7 +1422,7 @@ def _write_split_source(plan, output_path, chat_template):
                         resident,
                         f"{target[3]}.base_layer",
                     )
-                dst.write(b"\0" * (_pad(nbytes, alignment) - nbytes))
+                dst.write(b"\0" * (_pad(written, alignment) - written))
         for handle, identity in zip(handles, identities):
             _check_open_source(handle, identity)
     finally:

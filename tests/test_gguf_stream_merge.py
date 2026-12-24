@@ -391,6 +391,38 @@ def test_low_bit_sources_merge_without_an_imatrix(tmp_path, method):
     assert plan is None and f'quantization_method = "{method}"' in reason
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_adapted_tensors_stay_in_16_bit_when_they_are_a_small_part(tmp_path, monkeypatch, split):
+    """Quantizing base + LoRA to the base's own type rounds a small LoRA away; 16 bit keeps it."""
+    model = _packed_lora(tmp_path, split = split)
+    monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    out = tmp_path / "merged.gguf"
+    sm.write_stream_merged_gguf(plan, out)
+    _, merged = _tensors(out)
+    assert out.stat().st_size - plan["added_bytes"] < 1.1 * sum(
+        p.stat().st_size for p in tmp_path.glob("tiny*.gguf")
+    )
+    adapted = {info["name"]: layer for info, _, layer, _ in plan["targets"]}
+    original = {}
+    for path in sorted(tmp_path.glob("tiny*.gguf")):
+        original.update(_tensors(path)[1])
+    for name, tensor in merged.items():
+        if name not in adapted:
+            assert tensor.tensor_type == original[name].tensor_type
+            assert np.array_equal(np.asarray(tensor.data), np.asarray(original[name].data)), name
+            continue
+        layer = adapted[name]
+        want = layer.get_base_layer().dequantize_weight(torch.float32) + sm._lora_delta(
+            layer, list(layer.active_adapters), "cpu"
+        )
+        got = torch.from_numpy(np.array(tensor.data))
+        assert got.dtype == torch.float16
+        if not name.endswith(sm._ROTARY_TENSORS):
+            assert torch.equal(got, want.half()), name
+
+
 def test_stream_merge_output_runs_the_merged_model(tmp_path):
     from transformers import AutoModelForCausalLM
 

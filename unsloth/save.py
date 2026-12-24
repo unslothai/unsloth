@@ -6351,9 +6351,15 @@ def _stream_merged_gguf_export(
         for owner, template in old_chat_templates:
             if getattr(owner, "chat_template", None) != template:
                 owner.chat_template = template
+    added = plan["added_bytes"]
+    how = (
+        "requantized to their own types"
+        if added is None
+        else f"kept in 16 bit so no training is rounded away, {added / 1e9:.1f} GB more"
+    )
     print(
         f"Unsloth: merging the LoRA into {os.path.basename(plan['layout']['path'])} GGUF to GGUF "
-        f"({len(plan['targets'])} tensors requantized to their own types, the rest copied)..."
+        f"({len(plan['targets'])} tensors {how}, the rest copied)..."
     )
     try:
         write_stream_merged_gguf(
@@ -6396,7 +6402,7 @@ def _stream_merged_gguf_export(
     except Exception as e:
         print(f"Warning: Could not create Ollama modelfile: {e}")
     print(f"Unsloth: Saved {output}")
-    note = _packed_gguf_requant_note(model, [plan["method"]])
+    note = _packed_gguf_requant_note(model, [plan["method"]]) if added is None else None
     if note:
         print(note)
     return {
