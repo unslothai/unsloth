@@ -22,6 +22,9 @@ reader = pytest.importorskip("transformers.integrations.gguf.reader")
 def blob(tmp_path, monkeypatch):
     monkeypatch.setattr(fast, "_BLOCK", 1 << 12)
     monkeypatch.setattr(fast, "_MIN_BYTES", 1 << 13)
+    monkeypatch.setattr(fast, "_PIECE", 3 << 12)
+    monkeypatch.setattr(fast, "_TRIAL_BYTES", 5 << 12)
+    monkeypatch.setattr(fast, "_CHOICES", {})
     data = np.random.default_rng(0).integers(0, 256, 200_003, dtype = np.uint8)
     path = tmp_path / "model.gguf"
     path.write_bytes(data.tobytes())
@@ -88,3 +91,33 @@ def test_off_switch_and_failed_reads_use_the_stock_copy(blob, patched, monkeypat
 
     monkeypatch.setattr(fast, "open", refuse, raising = False)
     assert np.array_equal(lazy[...].numpy(), data[:64_000]) and len(patched) == 2
+
+
+@pytest.mark.parametrize("speed", [{1: 100, 8: 60}, {1: 100, 8: 900}])
+def test_a_drive_keeps_the_faster_way(speed):
+    """A hard disk where eight readers seek against each other stays with one; a fast drive uses all."""
+    choice = fast._ThreadChoice(8)
+    faster = max(speed, key = speed.get)
+
+    def read(nbytes):
+        threads = choice.next()
+        choice.record(threads, nbytes, nbytes / speed[threads])
+        return threads
+
+    tried = [read(fast._PIECE) for _ in range(4)]
+    assert sorted(tried) == [1, 1, 8, 8]
+    assert {read(fast._PIECE) for _ in range(20)} == {faster}
+    read(fast._TRIAL_EVERY)
+    assert {read(fast._PIECE) for _ in range(4)} == {
+        1,
+        8,
+    }  # checked again: the page cache may have run out
+    assert read(fast._PIECE) == faster
+
+
+def test_the_choice_is_per_file_system_and_used(blob):
+    data, mapped = blob
+    for _ in range(3):
+        assert np.array_equal(fast.read_mapped_bytes(mapped[:]).numpy(), data)
+    (choice,) = fast._CHOICES.values()
+    assert choice.best in (1, choice.threads)
