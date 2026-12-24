@@ -194,8 +194,11 @@ def _worker(monkeypatch, second_run_gib):
 
 
 def test_the_pages_load_runs_a_second_time_without_an_error(monkeypatch):
+    released = []
+    monkeypatch.setattr(D, "_release_failed_load_memory", lambda: released.append(1))
     backend, kinds = _worker(monkeypatch, 15)
     assert kinds == ["unified_memory", "discrete_vram"]
+    assert released == [1]
     assert backend._loading is None
 
 
@@ -321,6 +324,30 @@ def test_a_picture_leaves_ram_to_the_system(
     assert seen == limits and not rocm_card_room.ram_is_limited()
 
 
+def test_a_stopped_picture_gives_the_limit_back(monkeypatch):
+    import torch
+
+    from core.inference import host_pinning, rocm_card_room
+
+    _pc(monkeypatch, ram_free_gib = 14)
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device: True)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *a: 2 << 30)
+    limit = [1.0]
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda *a: limit[-1], raising = False
+    )
+    monkeypatch.setattr(
+        torch.cuda, "set_per_process_memory_fraction", lambda f, *a: limit.append(f)
+    )
+    state = types.SimpleNamespace(offload_policy = "group", device = "cuda")
+    with pytest.raises(KeyboardInterrupt):
+        with rocm_card_room.render_room(state):
+            with rocm_card_room.render_room(state, counts = False):  # Hires fix inside a picture
+                raise KeyboardInterrupt
+    assert limit == [1.0, 0.75, 0.75, 0.75, 1.0]
+    assert not rocm_card_room.ram_is_limited()
+
+
 @pytest.mark.parametrize("limited", [True, False])
 def test_a_decode_short_of_memory_moves_no_weights_into_limited_ram(monkeypatch, limited):
     import torch
@@ -362,32 +389,39 @@ def test_the_second_run_reads_no_learned_peak(monkeypatch, second_run):
     assert labels == (["exact build|apu_pool"] if second_run else ["exact build"])
 
 
-@pytest.mark.parametrize("integrated", [True, False])
-def test_offloaded_weights_keep_the_ram_they_came_from(monkeypatch, integrated):
+@pytest.fixture
+def group_offload(monkeypatch):
+    """diffusers' group offload with Studio's patch; a second CPU copy stands in for the weights on the GPU."""
     import torch
 
     go = pytest.importorskip("diffusers.hooks.group_offloading")
-    from core.inference import host_pinning
-
     for name in ("_onload_from_memory", "_offload_to_memory", "_pinned_memory_tensors", "_to_cpu"):
         if name in go.ModuleGroup.__dict__:
             monkeypatch.setattr(go.ModuleGroup, name, go.ModuleGroup.__dict__[name])
     dm.install_group_offload_buffer_restore()
+
+    def copy_to_gpu(self, *a, **k):
+        for module in self.modules:
+            for t in (*module.parameters(), *module.buffers()):
+                t.data = t.data.clone()
+
+    monkeypatch.setattr(go.ModuleGroup, "_process_tensors_from_modules", copy_to_gpu)
+    return types.SimpleNamespace(go = go, cpu = torch.device("cpu"))
+
+
+@pytest.mark.parametrize("integrated", [True, False])
+def test_offloaded_weights_keep_the_ram_they_came_from(monkeypatch, group_offload, integrated):
+    import torch
+
+    from core.inference import host_pinning
+
     monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device: integrated)
     layer = torch.nn.Linear(4, 4)
     layer.register_buffer("scale", torch.ones(2))
     before = [t.data_ptr() for t in (layer.weight, layer.bias, layer.scale)]
-    cpu = torch.device("cpu")
-    group = go.ModuleGroup(
+    cpu = group_offload.cpu
+    group = group_offload.go.ModuleGroup(
         modules = [layer], onload_device = cpu, offload_device = cpu, offload_leader = layer
-    )
-    # a second CPU copy stands in for the one on the GPU
-    monkeypatch.setattr(
-        group,
-        "_process_tensors_from_modules",
-        lambda *a, **k: [
-            setattr(t, "data", t.data.clone()) for t in layer.state_dict(keep_vars = True).values()
-        ],
     )
     for _ in range(2):
         group.onload_()
@@ -397,3 +431,92 @@ def test_offloaded_weights_keep_the_ram_they_came_from(monkeypatch, integrated):
         assert (after == before) is integrated
         if not integrated:
             break
+
+
+@pytest.mark.parametrize("packed", [False, True], ids = ["16-bit", "gguf"])
+def test_loras_change_between_pictures_of_offloaded_weights(monkeypatch, group_offload, packed):
+    import copy
+
+    import torch
+
+    peft = pytest.importorskip("peft")
+    from core.inference import host_pinning
+
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device: True)
+    torch.manual_seed(0)
+
+    class Dit(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.blocks = torch.nn.ModuleList(self._block() for _ in range(2))
+
+        def _block(self):
+            block = torch.nn.Module()
+            block.to_q = torch.nn.Linear(32, 32, bias = False)
+            if packed:
+                gguf = pytest.importorskip("gguf")
+                from diffusers.quantizers.gguf.utils import GGUFLinear, GGUFParameter
+
+                q8 = gguf.GGMLQuantizationType.Q8_0
+                data = gguf.quants.quantize(block.to_q.weight.detach().numpy(), q8)
+                block.to_q = GGUFLinear(32, 32, bias = False, compute_dtype = torch.float32)
+                block.to_q.weight = GGUFParameter(torch.from_numpy(data), quant_type = q8)
+            block.forward = lambda x: x + block.to_q(x)
+            return block
+
+        def forward(self, x):
+            for block in self.blocks:
+                x = block(x)
+            return x
+
+    plain = Dit()
+    streamed = Dit()
+    for a, b in zip(plain.blocks, streamed.blocks):
+        b.to_q.weight = copy.deepcopy(a.to_q.weight)
+    group_offload.go.apply_group_offloading(
+        streamed,
+        onload_device = group_offload.cpu,
+        offload_device = group_offload.cpu,
+        offload_type = "block_level",
+        num_blocks_per_group = 1,
+    )
+    x = torch.randn(1, 32)
+    host = [b.to_q.weight.data_ptr() for b in streamed.blocks]
+    pictures = []
+
+    def picture():
+        out = plain(x)
+        for _ in range(2):
+            assert torch.equal(streamed(x), out)
+        assert all(not torch.equal(out, other) for other in pictures)
+        pictures.append(out)
+
+    def each(change):
+        for dit in (plain, streamed):
+            change(dit)
+
+    def layers(dit):
+        return [m for m in dit.modules() if isinstance(m, peft.tuners.lora.LoraLayer)]
+
+    def attach(dit):
+        config = peft.LoraConfig(r = 2, lora_alpha = 2, target_modules = ["to_q"])
+        peft.inject_adapter_in_model(config, dit)
+        with torch.no_grad():
+            for i, layer in enumerate(layers(dit)):
+                layer.lora_A["default"].weight.fill_(0.1 + i)
+                layer.lora_B["default"].weight.fill_(0.2)
+
+    with torch.no_grad():
+        picture()
+        each(attach)
+        picture()
+        assert [m.base_layer.weight.data_ptr() for m in layers(streamed)] == host
+        each(lambda dit: [m.set_scale("default", 0.5) for m in layers(dit)])
+        picture()
+        if packed:
+            return  # packed weights are never merged into
+        each(lambda dit: [m.merge() for m in layers(dit)])
+        each(lambda dit: [m.lora_B["default"].weight.zero_() for m in layers(dit)])
+        out = plain(x)
+        assert torch.equal(streamed(x), out) and torch.equal(streamed(x), out)
+        assert torch.allclose(out, pictures[-1], atol = 1e-4)

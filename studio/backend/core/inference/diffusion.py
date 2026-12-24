@@ -9741,9 +9741,11 @@ class DiffusionBackend:
                 # Only clear the marker if this load is still current (a superseder has its own token).
                 if self._load_token == token:
                     self._loading = None
-        except ApuPoolReplan:
-            # Not a failure: replans_on_apu_pool runs this load once more.
+        except ApuPoolReplan as exc:
+            # Not a failure: replans_on_apu_pool runs this load once more, on the memory this run gives back.
             load_failed = True
+            failed_load_cleanup.forget_exception_frames(exc)
+            _release_failed_load_memory()
             raise
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
             load_failed = True
