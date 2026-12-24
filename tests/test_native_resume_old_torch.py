@@ -75,11 +75,9 @@ def test_tp_resume_payload_refuses(tmp_path, old_torch, monkeypatch):
     p.write_bytes(b"x")
     monkeypatch.setattr(m, "_ckpt_path", lambda checkpoint, rank: str(p))
 
-    class T:
-        pass
-
+    trainer = types.SimpleNamespace(args = types.SimpleNamespace(optim = "adamw_torch"))
     with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
-        m._tp_resume_payload(T(), str(tmp_path))
+        m._tp_resume_payload(trainer, str(tmp_path))
     assert old_torch == []
 
 
