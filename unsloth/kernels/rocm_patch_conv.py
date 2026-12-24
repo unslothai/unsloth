@@ -13,7 +13,7 @@ from ..rocm_build import is_rocm_torch
 
 __all__ = ["install_patch_conv_matmul", "is_tiling_conv", "patch_conv_matmul"]
 
-_ENV = "UNSLOTH_PATCH_EMBED_LINEAR"  # shared with Studio's diffusion text encoders
+_ENV = "UNSLOTH_PATCH_EMBED_LINEAR"  # 0: never, 1: on every device; shared with Studio's diffusion text encoders
 
 
 def is_tiling_conv(module):
