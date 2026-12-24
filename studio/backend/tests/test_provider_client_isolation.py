@@ -12,7 +12,7 @@ from core.inference import external_provider
 from utils import managed_provider_url_settings
 from utils.account_context import AccountContext, bind_account, reset_account
 
-pytestmark = pytest.mark.xdist_group("provider_client_per_test")
+pytestmark = pytest.mark.xdist_group("provider_client_isolation")
 
 
 class _Handler(BaseHTTPRequestHandler):
