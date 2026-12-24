@@ -17307,7 +17307,7 @@ _PIN_OPT_INS = (
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
     ),
     # Window layers read only their own window, not every slot's cells. One R9700, time per step after a 16K prompt:
-    # Gemma-3-12B -11%, Gemma-4-26B -9%; short chats and prompt speed level. Nothing else was measured.
+    # Gemma-3-12B -11%, Gemma-4-26B -9%; short chats and prompt speed level.
     _PinOptIn(
         "LLAMA_SWA_KV_MAX",
         "UNSLOTH_SWA_KV_MAX",
