@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { AUTH_SESSION_STORED_EVENT, getAuthSessionEpoch, hasSettledAuthSession } from "@/features/auth";
@@ -325,13 +326,15 @@ export function ScheduledTaskRunNotifier() {
   const ask = asking[0];
   if (!ask) return null;
   return (
-    <Suspense fallback={null}>
-      <ModelLoadPrompt
-        key={ask.id}
-        run={ask}
-        // By id: Load and run closes the dialog too, and both must not drop the next prompt.
-        onDone={() => setAsking((current) => current.filter((run) => run.id !== ask.id))}
-      />
-    </Suspense>
+    <LazyImportBoundary fallback={null}>
+      <Suspense fallback={null}>
+        <ModelLoadPrompt
+          key={ask.id}
+          run={ask}
+          // By id: Load and run closes the dialog too, and both must not drop the next prompt.
+          onDone={() => setAsking((current) => current.filter((run) => run.id !== ask.id))}
+        />
+      </Suspense>
+    </LazyImportBoundary>
   );
 }
