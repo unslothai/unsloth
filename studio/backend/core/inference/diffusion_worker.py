@@ -137,6 +137,18 @@ def _enter_context(context: dict[tuple[str, str], Any]) -> None:
         getattr(importlib.import_module(module_name), name).set(value)
 
 
+def _account_fields(account: Any) -> Optional[dict]:
+    """The account as plain values: its class pickles differently on Python 3.9, which the child may run."""
+    return None if account is None else dataclasses.asdict(account)
+
+
+def _run_as(account: Optional[dict], fn: Callable[[], Any]) -> Any:
+    if account is None:
+        return fn()
+    from utils.account_context import AccountContext, run_as
+    return run_as(AccountContext(**account), fn)
+
+
 def _hub_env() -> dict[str, Optional[str]]:
     from utils.hf_cache_settings import get_hf_cache_paths
 
@@ -448,8 +460,6 @@ class DiffusionWorkerClient:
     def _answer(
         self, session: _Session, ask_id: int, call_id: Optional[int], name: str, body: bytes
     ) -> None:
-        from utils.account_context import run_as
-
         with session.lock:
             call = session.pending.get(call_id)
             guard = session.callbacks.get(call_id, {}).get(name)
@@ -470,7 +480,7 @@ class DiffusionWorkerClient:
             else:
                 module_name, _, attr = name.partition(":")
                 fn = getattr(importlib.import_module(module_name), attr)
-            return run_as(account, lambda: fn(*args, **kwargs))
+            return _run_as(account, lambda: fn(*args, **kwargs))
 
         context = call.context.copy() if call is not None else contextvars.Context()
         try:
@@ -543,7 +553,11 @@ class DiffusionWorkerClient:
         """``session``: only that child will do; a dead one raises instead of starting another."""
         # Pickled here, so an argument that cannot cross fails this call alone.
         body = pickle.dumps(
-            (account, (_request_context(), _hub_env(), _server_notes()), *payload),
+            (
+                _account_fields(account),
+                (_request_context(), _hub_env(), _server_notes()),
+                *payload,
+            ),
             protocol = _PICKLE_PROTOCOL,
         )
         session = session or self._ensure_started()
@@ -964,7 +978,9 @@ class _Server:
     def ask(self, name: str, *args: Any, **kwargs: Any) -> Any:
         from utils.account_context import current_account
 
-        body = pickle.dumps((current_account(), args, kwargs), protocol = _PICKLE_PROTOCOL)
+        body = pickle.dumps(
+            (_account_fields(current_account()), args, kwargs), protocol = _PICKLE_PROTOCOL
+        )
         ask_id, pending = next(self._ids), _Pending()
         self._asked[ask_id] = pending
         self.send("ask", ask_id, _call_id.get(), name, body)
@@ -1223,7 +1239,6 @@ def _error_frame(call_id: int, exc: BaseException) -> tuple:
 def serve(target: Any, stdin, stdout) -> None:
     global _server
     from core.inference.generation_ticket import GenerationTicket, generation_ticket
-    from utils.account_context import run_as
 
     send_lock = threading.Lock()
     server = _server = _Server(stdout, send_lock)
@@ -1249,10 +1264,7 @@ def serve(target: Any, stdin, stdout) -> None:
                 scope, signals = payload
                 waited = _StopEvent()
                 manager = getattr(target, scope)(*((waited,) if signals else ()))
-                if account is None:
-                    manager.__enter__()
-                else:
-                    run_as(account, manager.__enter__)
+                _run_as(account, manager.__enter__)
                 entered[call_id] = manager, waited
                 value = None
             elif op == "waiter":
@@ -1304,7 +1316,7 @@ def serve(target: Any, stdin, stdout) -> None:
                     with generation_ticket(ticket):
                         return fn(*args, **kwargs)
 
-                value = run_as(account, invoke) if account is not None else invoke()
+                value = _run_as(account, invoke)
             frame = ("result", call_id, pickle.dumps(value, protocol = _PICKLE_PROTOCOL))
         except BaseException as exc:  # noqa: BLE001 - every failure goes back to the caller
             frame = _error_frame(call_id, exc)

@@ -3,6 +3,7 @@
 
 """Torch image generation behind a process boundary: spawn, calls, cancel, crash, shutdown."""
 
+import dataclasses
 import inspect
 import os
 import sys
@@ -185,6 +186,11 @@ _FAKE = textwrap.dedent(
             from core.inference.diffusion_families import _pinned_checkpoint
 
             return _pinned_checkpoint.get(), oom_split_blocked(), current_batch_rows()
+
+        def account_values(self):
+            from utils.account_context import current_account
+
+            return dataclasses.asdict(current_account())
 
         def network(self):
             import socket
@@ -392,6 +398,23 @@ def _start_generate(backend, ticket = None):
     while backend._active_generate_account is None and time.monotonic() < deadline:
         time.sleep(0.01)
     return thread, out
+
+
+def test_accounts_cross_as_plain_values(backend, monkeypatch):
+    # The class has slots on Python 3.10+ only, and its pickle then does not load on the other side.
+    monkeypatch.setattr(
+        AccountContext,
+        "__reduce_ex__",
+        lambda self, protocol: pytest.fail("pickled the class"),
+        raising = False,
+    )
+    account = AccountContext("acct-7", "seven", load_policy = "loaded", key_id = 3)
+    token = bind_account(account)
+    try:
+        assert backend.generate(steps = 1)["account"] == "acct-7"
+        assert backend.account_values() == dataclasses.asdict(account)
+    finally:
+        reset_account(token)
 
 
 def test_stop_ticket_cancels_the_generation_in_the_worker(backend):

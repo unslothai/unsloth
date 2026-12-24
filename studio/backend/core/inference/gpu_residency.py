@@ -123,23 +123,33 @@ def media_unallocated_mib() -> dict[int, int]:
     try:
         held: dict[int, int] = {}
         idle: dict[int, int] = {}
+        images: dict[int, int] = {}
         for owner, need in _media_records().items():
             loading = _media_busy(owner)[0]
             for gpu, mib in need.items():
                 if loading:
                     held[gpu] = held.get(gpu, 0) + int(mib)
                 else:
-                    idle[gpu] = idle.get(gpu, 0) + int(getattr(need, "headroom_mib", 0))
+                    headroom = int(getattr(need, "headroom_mib", 0))
+                    idle[gpu] = idle.get(gpu, 0) + headroom
+                    if owner == arb.DIFFUSION:
+                        images[gpu] = headroom
         for gpu, mib in idle.items():
-            held[gpu] = held.get(gpu, 0) + mib - idle_cache_credit_mib(gpu, mib)
+            credit = idle_cache_credit_mib(gpu, mib, images.get(gpu, 0))
+            held[gpu] = held.get(gpu, 0) + mib - credit
         return held
     except Exception as exc:  # noqa: BLE001
         logger.warning("gpu_residency: could not price the resident media models: %s", exc)
         return {}
 
 
-def idle_cache_credit_mib(gpu: int, idle_headroom_mib: int) -> int:
-    """MiB of idle headroom on physical ``gpu`` already cached by this process's allocator or the image worker's (so NVML counts it used).
+def idle_cache_credit_mib(
+    gpu: int,
+    idle_headroom_mib: int,
+    image_mib: int = 0,
+) -> int:
+    """MiB of idle headroom on physical ``gpu`` already cached by this process's allocator (so NVML counts it used).
+    ``image_mib`` of it is the image model's: in the worker process, only that process's cache serves it.
     CUDA graph pools are not credited (only their graphs reuse them). 0 if unreadable; never raises."""
     if idle_headroom_mib <= 0:
         return 0
@@ -149,13 +159,14 @@ def idle_cache_credit_mib(gpu: int, idle_headroom_mib: int) -> int:
         if torch is not None and torch.cuda.is_initialized():
             from core.inference.diffusion_memory import cuda_reusable_cache_bytes
             cached = cuda_reusable_cache_bytes(ordinal)
-        worker = _image_worker()
+        cached_mib, credit = cached // (1024 * 1024), 0
+        worker = _image_worker() if image_mib > 0 else None
         if worker is not None:
-            cached += worker.reusable_cache_bytes(ordinal)
-        cached_mib = cached // (1024 * 1024)
+            credit = min(int(image_mib), worker.reusable_cache_bytes(ordinal) // (1024 * 1024))
+            idle_headroom_mib -= image_mib
     except Exception:  # noqa: BLE001
         return 0
-    return max(0, min(int(idle_headroom_mib), int(cached_mib)))
+    return credit + max(0, min(int(idle_headroom_mib), int(cached_mib)))
 
 
 def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> int:
@@ -1216,7 +1227,12 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
         idle = sum(
             int(getattr(need, "headroom_mib", 0)) for name, need in others if name not in loading
         )
-        free -= idle - (0 if row.get("metal") else idle_cache_credit_mib(gpu, idle))
+        image = sum(
+            int(getattr(need, "headroom_mib", 0))
+            for name, need in others
+            if name == arb.DIFFUSION and name not in loading
+        )
+        free -= idle - (0 if row.get("metal") else idle_cache_credit_mib(gpu, idle, image))
         if row.get("metal"):
             free -= _mlx_chat_unallocated_mib() or 0
         free += getattr(need_mib, "credit_mib", 0)

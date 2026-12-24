@@ -70,9 +70,34 @@ class TestImageWorkerCacheCredit(unittest.TestCase):
             patch.object(gr, "_media_engine", return_value = _Worker()),
             patch.object(gr, "_ordinal_for_physical", side_effect = lambda gpu: gpu),
         ):
-            self.assertEqual(gr.idle_cache_credit_mib(0, HEADROOM), 4000)
-            self.assertEqual(gr.idle_cache_credit_mib(0, 1000), 1000)
-            self.assertEqual(gr.idle_cache_credit_mib(1, HEADROOM), 0)
+            self.assertEqual(gr.idle_cache_credit_mib(0, HEADROOM, HEADROOM), 4000)
+            self.assertEqual(gr.idle_cache_credit_mib(0, 1000, 1000), 1000)
+            self.assertEqual(gr.idle_cache_credit_mib(1, HEADROOM, HEADROOM), 0)
+
+    def test_each_process_serves_only_its_own_headroom(self):
+        with (
+            _allocator(3000, 0),
+            patch.object(gr, "_media_engine", return_value = _Worker()),
+            patch.object(gr, "_ordinal_for_physical", side_effect = lambda gpu: gpu),
+        ):
+            # 2000 of the 6000 are the image model's. The worker caches 4000, this process 3000.
+            self.assertEqual(gr.idle_cache_credit_mib(0, HEADROOM, 2000), 2000 + 3000)
+            # No image model on the card: the worker's cache serves nothing.
+            self.assertEqual(gr.idle_cache_credit_mib(0, HEADROOM), 3000)
+
+    def test_a_video_models_headroom_is_kept_beside_a_worker(self):
+        records = {
+            arb.DIFFUSION: _need({0: 8000}, headroom = 2000, kind = "image"),
+            arb.VIDEO: _need({0: 9000}, headroom = 4000),
+        }
+        with (
+            _allocator(0, 0, initialised = False),
+            patch.object(gr, "_media_engine", return_value = _Worker()),
+            patch.object(gr, "_media_records", return_value = records),
+            patch.object(gr, "_media_busy", return_value = (False, False)),
+            patch.object(gr, "_ordinal_for_physical", side_effect = lambda gpu: gpu),
+        ):
+            self.assertEqual(gr.media_unallocated_mib(), {0: 4000})
 
 
 class TestIdleCacheCredit(_ArbiterResetMixin, unittest.TestCase):
