@@ -27,7 +27,7 @@ _GROUP = 256
 _INV_127 = 0.007874015718698502
 _EPS = 1e-6  # _RMSNorm's
 # group rows per program, warps
-_CODES_TILE = (32, 16)
+_CODES_TILE = (64, 16)
 _SITU_TILE = (64, 16)
 _HEAD_TILE = (8, 4)  # heads per program
 
