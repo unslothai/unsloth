@@ -9178,10 +9178,10 @@ main()
     function Write-MixedHostCudaNotice {
         param([string]$Arch)
         Write-StudioLine ""
-        Write-StudioLine "[INFO] An AMD GPU ($Arch) was also found. CUDA PyTorch was installed for the NVIDIA GPU," -ForegroundColor Cyan
+        Write-StudioLine "[INFO] An AMD GPU ($Arch) was also found. CUDA PyTorch is selected for the NVIDIA GPU," -ForegroundColor Cyan
         Write-StudioLine "[INFO] so training will not use the AMD GPU (one torch install serves one vendor)." -ForegroundColor Cyan
         Write-StudioLine '[INFO] To train on the AMD GPU instead, re-run this installer with $env:UNSLOTH_FORCE_ROCM_TORCH = "1";' -ForegroundColor Cyan
-        Write-StudioLine "[INFO] the NVIDIA GPU then drops out of training until it is unset and the installer re-run." -ForegroundColor Cyan
+        Write-StudioLine '[INFO] the NVIDIA GPU then drops out of training until the installer is re-run with $env:UNSLOTH_FORCE_ROCM_TORCH = "0".' -ForegroundColor Cyan
         if ($null -ne $env:HIP_VISIBLE_DEVICES -or $null -ne $env:ROCR_VISIBLE_DEVICES) {
             Write-StudioLine "[INFO] HIP_VISIBLE_DEVICES / ROCR_VISIBLE_DEVICES only choose among AMD GPUs; they do not" -ForegroundColor Cyan
             Write-StudioLine "[INFO] select ROCm PyTorch, so UNSLOTH_FORCE_ROCM_TORCH=1 is needed as well." -ForegroundColor Cyan

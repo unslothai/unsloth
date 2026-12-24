@@ -114,6 +114,7 @@ def _notice(
     *,
     env: str = "",
     tauri: bool = False,
+    requested: bool = False,
 ) -> "subprocess.CompletedProcess[str]":
     script = "\n".join(
         [
@@ -125,7 +126,7 @@ def _notice(
             "OS=linux",
             *(_shell_function(name) for name in _LIFTED),
             host,
-            f"{env} _notice_mixed_host_amd '{url}' ''",
+            f"{env} _notice_mixed_host_amd '{url}' '{'requested' if requested else ''}'",
         ]
     )
     clean = {
@@ -149,7 +150,7 @@ def test_a_mixed_host_on_cuda_is_told_about_the_amd_card():
     out = _notice(_host(nvidia = True, amd = _R9700), _CUDA)
     assert "An AMD GPU (gfx1201) was also found" in out.stderr
     assert _FLAG in out.stderr
-    assert "drops out of training" in out.stderr
+    assert "drops out of training until the installer is re-run with UNSLOTH_FORCE_ROCM_TORCH=0" in out.stderr
     assert "Settings > System > GGUF inference engine > Compute backend" in out.stderr
     assert "ROCm is not installed for the AMD GPU" not in out.stderr
     assert out.stdout == ""
@@ -172,10 +173,10 @@ def test_unsloth_desktop_gets_it_on_stdout():
 def test_the_flag_set_gets_the_reason_instead_of_the_advert():
     """Under the flag the same block says why it didn't take (test_rocm_force_decline_reason.py),
     and never tells the user to set the flag they already set."""
-    out = _notice(_host(nvidia = True, amd = _R9700), _CUDA, env = _FLAG)
+    out = _notice(_host(nvidia = True, amd = _R9700), _CUDA, env = _FLAG, requested = True)
     assert "can't be used here" in out.stderr
     assert "re-run this installer with" not in out.stderr
-    out = _notice(_host(nvidia = True, amd = _R9700), _ROCM, env = _FLAG)
+    out = _notice(_host(nvidia = True, amd = _R9700), _ROCM, env = _FLAG, requested = True)
     assert out.stdout == "" and out.stderr == ""
 
 
@@ -236,6 +237,18 @@ def test_closed_device_nodes_get_the_group_repair():
     assert "ROCm is not installed for the AMD GPU" not in out.stderr
 
 
+@pytest.mark.parametrize(
+    "nodes, usable",
+    [(["/dev/kfd"], True), (["/dev/dri/renderD128"], False)],
+    ids = ["kfd-only", "render-node"],
+)
+def test_gguf_chat_is_only_usable_now_when_a_render_node_opens(nodes, usable):
+    """Vulkan needs the render node but not /dev/kfd."""
+    out = _notice(_host(nvidia = True, amd = _R9700, closed_nodes = nodes), _CUDA)
+    assert ("GGUF chat can already run" in out.stderr) is usable
+    assert ("once this account can open its render node" in out.stderr) is not usable
+
+
 def test_open_device_nodes_get_no_repair():
     out = _notice(_host(nvidia = True, amd = _R9700), _CUDA)
     assert "usermod" not in out.stderr
@@ -271,7 +284,7 @@ def test_the_installer_calls_it_once_after_the_index_is_final():
         for line in body.splitlines()
         if "_notice_mixed_host_amd " in line and not line.lstrip().startswith("#")
     ]
-    assert calls == ['_notice_mixed_host_amd "$TORCH_INDEX_URL" "$_force_rocm_kept_cuda"']
+    assert calls == ['_notice_mixed_host_amd "$TORCH_INDEX_URL" "$_force_rocm_state"']
     call = body.index(calls[0])
     guard = body.rindex("\nif ", 0, call)
     assert (

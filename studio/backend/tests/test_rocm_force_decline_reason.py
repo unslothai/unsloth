@@ -48,14 +48,11 @@ def _shell_function_or_noop(name: str) -> str:
 
 
 def _fallback_block() -> str:
-    """install.sh's FORCE-kept-CUDA block, lifted verbatim from its first line to its last fi."""
+    """install.sh's FORCE-kept-CUDA block, lifted verbatim through the UNSLOTH_TORCH_BACKEND export."""
     text = _INSTALL_SH.read_text(encoding = "utf-8")
-    head = 'if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \\\n   _rocm_torch_explicitly_requested && _has_usable_nvidia_gpu; then\n'
-    start = text.index(head)
-    end = text.index(
-        '\nif [ "$SKIP_TORCH" = false ]; then\n    _warn_if_cuda_mask_hides_amd', start
-    )
-    return text[start:end]
+    start = text.index('\n_force_rocm_state=""\n')
+    last = "\n    *)          unset UNSLOTH_TORCH_BACKEND ;;\nesac\n"
+    return text[start : text.index(last, start) + len(last)]
 
 
 def _install(
@@ -67,6 +64,7 @@ def _install(
     os_name: str = "linux",
     wsl_runtime: bool = False,
     wsl_gpu: str = "",
+    recorded: bool = False,
 ) -> "tuple[str, str]":
     """Run the block on a stubbed mixed host whose first get_torch_index_url returned ``index``."""
     wsl_name = (
@@ -93,19 +91,24 @@ def _install(
             ),
             # Closed device nodes are test_rocm_mixed_host_cuda_notice.py's to pin.
             "_amd_nodes_closed_to_this_user() { :; }",
+            "_amd_render_node_present() { return 0; }",
+            "_an_amd_render_node_is_open() { return 0; }",
             f"get_torch_index_url() {{ echo {_CU}; }}",
             f"OS={os_name}",
             "_torch_index_pinned=false",
             "SKIP_TORCH=false",
             f"TORCH_INDEX_URL={index}",
-            '_force_rocm_kept_cuda=""',
+            "_warn_if_cuda_mask_hides_amd() { :; }",
+            f"_ROCM_TORCH_RECORDED={'true' if recorded else 'false'}",
             _fallback_block(),
             # What install.sh runs after the AMD diagnostics; the reason is printed there.
-            '_notice_mixed_host_amd "$TORCH_INDEX_URL" "$_force_rocm_kept_cuda"',
+            '_notice_mixed_host_amd "$TORCH_INDEX_URL" "$_force_rocm_state"',
             'echo "INDEX=$TORCH_INDEX_URL"',
         ]
     )
-    run_env = _clean_env({"UNSLOTH_FORCE_ROCM_TORCH": "1", **(env or {})})
+    run_env = _clean_env(
+        {**({} if recorded else {"UNSLOTH_FORCE_ROCM_TORCH": "1"}), **(env or {})}
+    )
     out = subprocess.run(["bash", "-c", script], capture_output = True, text = True, env = run_env)
     assert out.returncode == 0, out.stderr
     return out.stdout.strip(), out.stderr
@@ -189,6 +192,22 @@ def test_a_gate_after_the_route_names_the_arch_and_keeps_cuda():
     stdout, stderr = _install(_host("gfx1201"), index = _CPU)
     assert f"{_REASON}ROCm PyTorch was ruled out for gfx1201 (see the warning above)." in stderr
     assert "Keeping the CUDA build" in stderr
+    assert stdout.endswith(f"INDEX={_CU}")
+
+
+@pytest.mark.parametrize(
+    "arch, index, reason",
+    [
+        ("gfx1010", _CU, "there are no ROCm PyTorch wheels for gfx1010."),
+        ("gfx1201", _CPU, "ROCm PyTorch was ruled out for gfx1201 (see the warning above)."),
+    ],
+    ids = ["route-declines", "later-gate-declines"],
+)
+def test_a_remembered_request_gets_the_reason_too(arch, index, reason):
+    """The CUDA backend exported in between makes a remembered flag read as unset."""
+    stdout, stderr = _install(_host(arch), index = index, recorded = True)
+    assert f"{_REASON}{reason}" in stderr, stderr
+    assert "re-run this installer with" not in stderr
     assert stdout.endswith(f"INDEX={_CU}")
 
 

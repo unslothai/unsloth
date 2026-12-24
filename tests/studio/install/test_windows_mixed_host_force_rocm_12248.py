@@ -240,10 +240,11 @@ class TestInstallPs1Notice:
     def test_mixed_host_on_cuda_prints_the_install_sh_notice(self):
         said = _install_notice("cuda-notice", "gfx1201", "https://download.pytorch.org/whl/cu130")
         assert (
-            "An AMD GPU (gfx1201) was also found. CUDA PyTorch was installed for the NVIDIA GPU,"
+            "An AMD GPU (gfx1201) was also found. CUDA PyTorch is selected for the NVIDIA GPU,"
             in said
         )
         assert '$env:UNSLOTH_FORCE_ROCM_TORCH = "1"' in said
+        assert 'until the installer is re-run with $env:UNSLOTH_FORCE_ROCM_TORCH = "0"' in said
         assert "Settings > System > GGUF inference engine > Compute backend." in said
         assert "HIP_VISIBLE_DEVICES" not in said
 

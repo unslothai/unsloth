@@ -6194,8 +6194,9 @@ _amd_route_answer() {
 }
 
 # Mixed NVIDIA + AMD host that kept CUDA torch (#12248), one block: with UNSLOTH_FORCE_ROCM_TORCH,
-# why it didn't take; without, that the AMD card was skipped and how to use it. $2 = kept-cuda when
-# the fallback swapped a CPU index back to CUDA. --tauri prints to stdout, all Desktop's log shows.
+# why it didn't take; without, that the AMD card was skipped and how to use it. $2 is empty without the
+# flag, else requested, or kept-cuda when the fallback swapped a CPU index back to CUDA. --tauri prints
+# to stdout, all Desktop's log shows.
 _notice_mixed_host_amd() {
     _has_usable_nvidia_gpu >/dev/null 2>&1 || return 0
     case "$(uname -m)" in x86_64|amd64) _nma_x86=true ;; *) _nma_x86=false ;; esac
@@ -6204,7 +6205,7 @@ _notice_mixed_host_amd() {
     _nma_rest=${_nma_route#*|}
     _nma_gfx=${_nma_rest%%|*}
     _nma_why=${_nma_rest#*|}
-    if _rocm_torch_explicitly_requested; then
+    if [ -n "${2:-}" ]; then
         _torch_index_url_is_rocm "${1:-}" && return 0
         _nma_force=true
         if [ "$_nma_x86" = false ]; then
@@ -6249,10 +6250,10 @@ _notice_mixed_host_amd() {
                 fi
             fi
         else
-            echo "[INFO] An AMD GPU ($_nma_gfx) was also found. CUDA PyTorch was installed for the NVIDIA GPU,"
+            echo "[INFO] An AMD GPU ($_nma_gfx) was also found. CUDA PyTorch is selected for the NVIDIA GPU,"
             echo "[INFO] so training will not use the AMD GPU (one torch install serves one vendor)."
             echo "[INFO] To train on the AMD GPU instead, re-run this installer with UNSLOTH_FORCE_ROCM_TORCH=1;"
-            echo "[INFO] the NVIDIA GPU then drops out of training until it is unset and the installer re-run."
+            echo "[INFO] the NVIDIA GPU then drops out of training until the installer is re-run with UNSLOTH_FORCE_ROCM_TORCH=0."
             if [ -n "${HIP_VISIBLE_DEVICES+x}" ] || [ -n "${ROCR_VISIBLE_DEVICES+x}" ]; then
                 echo "[INFO] HIP_VISIBLE_DEVICES / ROCR_VISIBLE_DEVICES only choose among AMD GPUs; they do not"
                 echo "[INFO] select ROCm PyTorch, so UNSLOTH_FORCE_ROCM_TORCH=1 is needed as well."
@@ -6269,7 +6270,13 @@ _notice_mixed_host_amd() {
             fi
         fi
         if [ "$_nma_card" = true ]; then
-            echo "[INFO] GGUF chat can already run on the AMD GPU: Settings > System > GGUF inference engine > Compute backend."
+            if [ "${OS:-}" != wsl ] && ! _an_amd_render_node_is_open && \
+               { ! _amd_render_node_present || _amd_nodes_closed_to_this_user | grep '^/dev/dri/' >/dev/null; }; then
+                _nma_gguf="can run on the AMD GPU once this account can open its render node (/dev/dri/renderD*)"
+            else
+                _nma_gguf="can already run on the AMD GPU"
+            fi
+            echo "[INFO] GGUF chat ${_nma_gguf}: Settings > System > GGUF inference engine > Compute backend."
         fi
         echo ""
     } | if [ "${TAURI_MODE:-false}" = true ]; then cat; else cat >&2; fi
@@ -7067,7 +7074,9 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
     esac
 fi
 
-_force_rocm_kept_cuda=""
+# Read before UNSLOTH_TORCH_BACKEND is exported below: that export makes a remembered flag read as unset.
+_force_rocm_state=""
+if _rocm_torch_explicitly_requested; then _force_rocm_state=requested; fi
 if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
    _rocm_torch_explicitly_requested && _has_usable_nvidia_gpu; then
     if ! _torch_index_url_is_rocm "$TORCH_INDEX_URL"; then
@@ -7075,7 +7084,7 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
         if [ -n "$_cuda_fallback_index" ] && \
            [ "$_cuda_fallback_index" != "$TORCH_INDEX_URL" ]; then
             # _notice_mixed_host_amd says why, after the AMD diagnostics.
-            _force_rocm_kept_cuda=kept-cuda
+            _force_rocm_state=kept-cuda
             TORCH_INDEX_URL="$_cuda_fallback_index"
         fi
     fi
@@ -8061,7 +8070,7 @@ elif [ "$_amd_node_diag_route" = true ] && _run_may_open_a_gpu_node && \
 fi
 # After the AMD diagnostics: the notice reuses their node-repair text, and the index is final here.
 if [ "$SKIP_TORCH" = false ] && [ "$_torch_index_pinned" = false ]; then
-    _notice_mixed_host_amd "$TORCH_INDEX_URL" "$_force_rocm_kept_cuda"
+    _notice_mixed_host_amd "$TORCH_INDEX_URL" "$_force_rocm_state"
 fi
 
 # ── Install unsloth directly into the venv (no activation needed) ──
