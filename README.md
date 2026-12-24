@@ -390,8 +390,8 @@ Setup also installs [audio.cpp](https://github.com/0xShug0/audio.cpp) (prebuilt 
 
 Each engine picks its own GPU:
 - PyTorch (training, image, video): one install drives one vendor, and the installer picks CUDA.
-- llama.cpp (GGUF chat and vision): Settings > System and Engine > GGUF inference engine > Compute backend. Vulkan sees both cards; to pin a model to one, tick it under GPUs in the model's load settings. The ROCm build brings its own runtime: on Linux your user needs the `render` and `video` groups, and on Windows the HIP SDK is only needed if ROCm is not offered for your card.
-- audio.cpp (speech, music, speech-to-text): the CUDA build, on the NVIDIA card.
+- llama.cpp (GGUF chat and vision): Settings > System and Engine > GGUF inference engine > Compute backend. Vulkan sees both cards; to pin a model to one, tick it under GPUs in the model's load settings. The ROCm build brings its own runtime: on Linux your user needs access to the GPU, usually through the `render` and `video` groups, and on Windows the HIP SDK is only needed if ROCm is not offered for your card.
+- audio.cpp (speech, music, speech-to-text): the CUDA build on the NVIDIA card by default. Install with `UNSLOTH_AUDIO_CPP_ACCELERATOR=vulkan` to run it on the AMD card.
 
 To move PyTorch to the AMD card (the NVIDIA card is then not used for it):
 ```bash
@@ -401,6 +401,8 @@ curl -fsSL https://unsloth.ai/install.sh | UNSLOTH_FORCE_ROCM_TORCH=1 sh
 $env:UNSLOTH_FORCE_ROCM_TORCH=1; irm https://unsloth.ai/install.ps1 | iex
 ```
 In Unsloth Desktop, launch it with `UNSLOTH_FORCE_ROCM_TORCH=1` set, then use Settings > General > Repair installation.
+
+If Compute backend is on Automatic, this also moves llama.cpp to ROCm. The installer remembers `UNSLOTH_FORCE_ROCM_TORCH=1` across updates and reinstalls: to return to CUDA, run the installer or the repair again with `UNSLOTH_FORCE_ROCM_TORCH=0`.
 
 ROCm also reads `CUDA_VISIBLE_DEVICES` when `HIP_VISIBLE_DEVICES` is unset, so `CUDA_VISIBLE_DEVICES=""` hides the AMD cards too. Pick AMD cards with `HIP_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES`.
 
