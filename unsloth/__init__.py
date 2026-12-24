@@ -339,10 +339,17 @@ if _IS_MLX:
     except Exception:
         pass
     try:
-        # A torchcodec without FFmpeg breaks every datasets Audio column.
-        from .import_fixes import check_torchcodec_after_datasets_import as _check_torchcodec
-        _check_torchcodec()
-        del _check_torchcodec
+        # A torchcodec without FFmpeg breaks every datasets Audio column; few Macs have FFmpeg, so hide that warning.
+        # Not patch_torchcodec_audio_decoder, as elsewhere: it loads trl and peft, 0.8 s.
+        import warnings as _warnings
+        from .import_fixes import disable_torchcodec_if_broken as _disable_torchcodec
+
+        with _warnings.catch_warnings():
+            _warnings.filterwarnings(
+                "ignore", message = ".*cannot load its FFmpeg libraries.*decode through soundfile"
+            )
+            _disable_torchcodec()
+        del _warnings, _disable_torchcodec
     except Exception:
         pass
     try:
