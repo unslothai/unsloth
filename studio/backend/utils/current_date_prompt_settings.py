@@ -310,21 +310,28 @@ def template_system_text(
     return False, False
 
 
+def leading_date_turn(messages: list) -> str | None:
+    """The ISO date when the chat opens with a system turn that is only the date line, before a user turn."""
+    if len(messages) < 2:
+        return None
+    if messages[0].get("role") != "system" or messages[1].get("role") != "user":
+        return None
+    content = messages[0].get("content")
+    if isinstance(content, list):
+        part = content[0] if len(content) == 1 else None
+        content = part.get("text") if isinstance(part, dict) else None
+    if not isinstance(content, str) or not CURRENT_DATE_PROMPT_LINE_RE.fullmatch(content):
+        return None
+    return content[len(CURRENT_DATE_PROMPT_PREFIX) : -1]
+
+
 def date_as_own_turns(messages: list, chat_template: str | None) -> list:
     """Gemma 3 answers about a date it finds in the user's turn, so a system turn that is only the date line
     becomes a short exchange before the chat when the template would fold it into that turn."""
-    if len(messages) < 2 or not isinstance(chat_template, str):
+    iso = leading_date_turn(messages) if isinstance(chat_template, str) else None
+    if iso is None:
         return messages
-    system, user = messages[0], messages[1]
-    if system.get("role") != "system" or user.get("role") != "user":
-        return messages
-    content = system.get("content")
-    parts = isinstance(content, list)
-    if parts:
-        content = content[0].get("text") if len(content) == 1 else None
-    if not isinstance(content, str) or not CURRENT_DATE_PROMPT_LINE_RE.fullmatch(content):
-        return messages
-    iso = content[len(CURRENT_DATE_PROMPT_PREFIX) : -1]
+    parts = isinstance(messages[0]["content"], list)
     try:
         in_user_turn = template_system_text(chat_template, date.fromisoformat(iso))[1]
     except ValueError:

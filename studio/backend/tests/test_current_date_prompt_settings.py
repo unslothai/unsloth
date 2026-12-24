@@ -991,6 +991,61 @@ class TestDateLineWithRealTemplates:
                 [_HELLO], object(), provider_type = "llama_cpp", served_template = template
             )
 
-        assert sent(_GEMMA3) == [*_EXCHANGE, _HELLO]
+        dated = [{"role": "system", "content": _LINE}, _HELLO]
         assert sent(_LLAMA32) == [_HELLO]
-        assert sent(_QWEN3) == [{"role": "system", "content": _LINE}, _HELLO]
+        assert sent(_GEMMA3) == sent(_QWEN3) == dated
+
+    @pytest.mark.parametrize(
+        "template, expected",
+        [(_GEMMA3, [*_EXCHANGE, _HELLO]), (_QWEN3, [{"role": "system", "content": _LINE}, _HELLO])],
+    )
+    def test_a_llama_server_connection_is_sent_the_exchange(self, monkeypatch, template, expected):
+        import asyncio
+
+        from core.inference.external_provider import ExternalProviderClient
+
+        async def _served(_self, _model, **_kwargs):
+            return template
+
+        monkeypatch.setattr(ExternalProviderClient, "served_chat_template", _served)
+        client = ExternalProviderClient("llama_cpp", "http://127.0.0.1:9/v1", "")
+        bodies = []
+
+        async def _go():
+            async for _ in client.stream_chat_completion(
+                messages = [{"role": "system", "content": _LINE}, _HELLO],
+                model = "m",
+                temperature = 0,
+                top_p = 1,
+                max_tokens = 1,
+                on_prompt = bodies.append,
+            ):
+                pass
+
+        asyncio.run(_go())
+        assert bodies[0]["messages"] == expected
+
+    def test_a_long_connected_chat_keeps_the_date_when_old_turns_drop(self):
+        from models.inference import ChatCompletionRequest
+
+        chat = [
+            {"role": role, "content": f"{i} " + "word " * 200}
+            for i in range(30)
+            for role in ("user", "assistant")
+        ]
+        messages = self.inference._prepend_current_date_to_messages(
+            [*chat, _HELLO], object(), provider_type = "llama_cpp", served_template = _GEMMA3
+        )
+        payload = ChatCompletionRequest(
+            messages = [_HELLO],
+            context_overflow = "truncate_oldest",
+            context_policy = "rolling",
+            compaction_threshold = 4000,
+            context_window = 6000,
+        )
+        payload._served_template = _GEMMA3
+        fitted, truncation, _ = self.inference._fit_external_context(messages, payload)
+        assert truncation["dropped_messages"]
+        assert current_date_settings.date_as_own_turns(fitted, _GEMMA3)[:2] == _EXCHANGE
+        count = self.inference._external_token_counter(payload, None)
+        assert count([{"role": "system", "content": _LINE}, _HELLO]) == count([*_EXCHANGE, _HELLO])

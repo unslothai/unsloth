@@ -7799,7 +7799,7 @@ def _prepend_current_date_to_messages(
             return messages
         if default:
             date_line = f"{date_line}\n\n{default}"
-    return date_as_own_turns([{"role": "system", "content": date_line}, *copied], served_template)
+    return [{"role": "system", "content": date_line}, *copied]
 
 
 def _date_a_fitted_system_turn(
@@ -34121,8 +34121,10 @@ def _external_token_counter(
     )
 
     tool_tokens = _openai_llama_admission_injected_tool_tokens(tools)
+    template = getattr(payload, "_served_template", None)
 
     def _count(fitted):
+        fitted = date_as_own_turns(fitted, template)
         estimate_messages, image_parts = _openai_llama_admission_messages_for_estimate(fitted)
         media_tokens = _openai_llama_admission_media_tokens(
             payload,
@@ -36118,6 +36120,7 @@ async def _proxy_to_external_provider(
     ):
         if provider_type == "llama_cpp":
             _served_template = await client.served_chat_template(model)
+            payload._served_template = _served_template
         elif await client.serves_ollama():
             _date_provider_type = "ollama"
     chat_messages = _prepend_current_date_to_messages(
