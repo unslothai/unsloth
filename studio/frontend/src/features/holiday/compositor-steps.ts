@@ -7,6 +7,7 @@
 
 import { softwareCompositing } from "../chat-background/software-compositing.ts";
 import { isBlink } from "./canvas-2d.ts";
+import { holidayHeld, onHolidayHold } from "./hold.ts";
 
 export const STEP_MS = 1000 / 15;
 const HALF_VSYNC_MS = 1000 / 120;
@@ -39,11 +40,15 @@ export function stepEdge(now: number): number {
 
 const PREFIXES = ["holiday-", "deco-", "fireside-"];
 
+export function decorationName(name: string): boolean {
+  return PREFIXES.some((p) => name.startsWith(p));
+}
+
 export function endlessDecoration(a: Animation): boolean {
   const name = (a as Partial<CSSAnimation>).animationName;
   return (
     typeof name === "string" &&
-    PREFIXES.some((p) => name.startsWith(p)) &&
+    decorationName(name) &&
     a.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY
   );
 }
@@ -115,6 +120,9 @@ function copy(source: Animation): void {
 }
 
 function sync(): void {
+  if (holidayHeld()) {
+    return;
+  }
   for (const source of [...copies.keys()]) {
     if (!endlessDecoration(source) || source.playState !== "paused") {
       drop(source);
@@ -131,6 +139,52 @@ function sync(): void {
   }
 }
 
+function holdCopies(held: boolean): void {
+  const edge = stepEdge(Number(document.timeline.currentTime));
+  for (const made of copies.values()) {
+    if (held) {
+      made.pause();
+    } else {
+      made.startTime =
+        edge - Math.round(Number(made.currentTime) / STEP_MS) * STEP_MS;
+    }
+  }
+}
+
+// Decorations that neither the clock nor a copy drives run by themselves.
+let pausedByHold: Animation[] = [];
+
+function pauseRunning(): void {
+  for (const a of document.getAnimations?.() ?? []) {
+    if (a.playState === "running" && endlessDecoration(a)) {
+      a.pause();
+      pausedByHold.push(a);
+    }
+  }
+}
+
+function onStartWhileHeld(event: AnimationEvent): void {
+  if (decorationName(event.animationName)) {
+    pauseRunning();
+  }
+}
+
+onHolidayHold((held) => {
+  if (held) {
+    pauseRunning();
+    document.addEventListener("animationstart", onStartWhileHeld);
+    return;
+  }
+  document.removeEventListener("animationstart", onStartWhileHeld);
+  for (const a of pausedByHold) {
+    // Cancelled meanwhile by a style change: playing it would revive it.
+    if (a.playState === "paused") {
+      a.play();
+    }
+  }
+  pausedByHold = [];
+});
+
 let holders = 0;
 let stopWatching: (() => void) | undefined;
 
@@ -143,7 +197,7 @@ function watch(): () => void {
     });
   };
   const onStart = (event: AnimationEvent) => {
-    if (PREFIXES.some((p) => event.animationName.startsWith(p))) {
+    if (decorationName(event.animationName)) {
       queue();
     }
   };
@@ -155,7 +209,12 @@ function watch(): () => void {
     attributeFilter: ["class"],
   });
   sync();
+  const stopHolding = onHolidayHold((held) => {
+    holdCopies(held);
+    sync();
+  });
   return () => {
+    stopHolding();
     document.removeEventListener("animationstart", onStart);
     motion.disconnect();
     clearTimeout(timer);

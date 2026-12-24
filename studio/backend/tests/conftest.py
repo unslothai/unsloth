@@ -16,6 +16,13 @@ for _up in _iso.parents:
         _spec.loader.exec_module(_mod)
         break
 
+_amx = _iso.parents[3] / "unsloth" / "_onednn_amx_env.py"
+if _amx.is_file():
+    _spec = _ilu.spec_from_file_location("_unsloth_onednn_amx_env", _amx)
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    _mod.install()
+
 import collections
 import contextlib
 import errno
@@ -983,6 +990,12 @@ def _isolate_xet_health_state():
     hf_xet_health.clear_xet_health()
     yield
     hf_xet_health.clear_xet_health()
+
+
+@pytest.fixture(autouse = True)
+def _no_background_whisper_install(monkeypatch):
+    from utils import whisper_cpp_update
+    monkeypatch.setattr(whisper_cpp_update, "_heal_not_before", float("inf"), raising = False)
 
 
 @pytest.fixture(autouse = True)

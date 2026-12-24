@@ -781,6 +781,14 @@
     {
       "file": "unsloth/_windows_refused_libraries.py",
       "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "b38d794b22f88040",
+      "count": 1,
+      "reason": "Imports pyarrow._s3fs or pyarrow._gcsfs, two constant names of the installed pyarrow, when one of their classes is first used."
+    },
+    {
+      "file": "unsloth/_windows_refused_libraries.py",
+      "rule": "dynamic-import",
       "sink": "spec_from_file_location",
       "digest": "445f54e7d77abe6c",
       "count": 1,

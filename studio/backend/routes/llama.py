@@ -25,6 +25,7 @@ from utils.llama_cpp_update import (
     start_backend_switch,
     start_update,
 )
+from utils.whisper_cpp_update import heal_missing_install
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -189,6 +190,7 @@ async def llama_update_status(
 ) -> LlamaUpdateStatusResponse:
     # Off the event loop: detection may probe the host and read GitHub.
     status = await asyncio.to_thread(get_update_status, force_refresh = force_refresh)
+    await asyncio.to_thread(heal_missing_install)
     resp = LlamaUpdateStatusResponse(**status)
     _log_llama_update_progress(resp.job)
     return resp
