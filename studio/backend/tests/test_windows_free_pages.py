@@ -219,19 +219,27 @@ def test_a_second_load_waits_for_the_first_and_can_be_stopped(pc):
 
 @pytest.fixture
 def ram(monkeypatch):
-    """VirtualAlloc and VirtualFree over ctypes buffers."""
-    import ctypes
+    import weakref
 
-    state = types.SimpleNamespace(held = {}, freed = [], alive = [], threads = [], refuse_after = None)
+    import numpy as np
 
-    def alloc(_address, size, _kind, _protect):
-        buffer = (ctypes.c_ubyte * size)()
-        state.held[ctypes.addressof(buffer)] = buffer
-        return ctypes.addressof(buffer)
+    state = types.SimpleNamespace(
+        held = 0, freed = 0, alive = [], threads = [], refuse_after = None, full_after = None
+    )
+    empty = np.empty
 
-    def free(address, _size, _kind):
+    def freed():
+        state.held -= 1
+        state.freed += 1
         state.alive.append(any(t.is_alive() for t in state.threads))
-        state.freed.append(state.held.pop(address))
+
+    def take(size, dtype):
+        if state.held == state.full_after:
+            raise MemoryError
+        block = empty(size, dtype)
+        state.held += 1
+        weakref.finalize(block, freed)
+        return block
 
     real = threading.Thread
 
@@ -246,8 +254,7 @@ def ram(monkeypatch):
             state.threads.append(late)
         return late
 
-    kernel32 = types.SimpleNamespace(VirtualAlloc = alloc, VirtualFree = free)
-    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: kernel32, raising = False)
+    monkeypatch.setattr(np, "empty", take)
     monkeypatch.setattr(W, "_BLOCK_BYTES", 1 << 20)
     monkeypatch.setattr(W, "_memory_status_mib", lambda: (100_000, 100_000))
     monkeypatch.setattr(W.threading, "Thread", thread)
@@ -256,7 +263,15 @@ def ram(monkeypatch):
 
 def test_taken_memory_is_given_back(ram):
     assert W._take_and_give_back(32) == 32
-    assert len(ram.freed) == 32 and not ram.held and not any(ram.alive)
+    ram.threads.clear()
+    assert ram.freed == 32 and not ram.held
+
+
+def test_what_fits_is_taken_when_memory_runs_out(ram):
+    ram.full_after = 5
+    assert W._take_and_give_back(32) == 5
+    ram.threads.clear()
+    assert ram.freed == 5 and not ram.held
 
 
 def test_memory_is_given_back_only_after_every_thread_ended(ram):
@@ -264,7 +279,8 @@ def test_memory_is_given_back_only_after_every_thread_ended(ram):
     ram.refuse_after = 3
     with pytest.raises(RuntimeError, match = "new thread"):
         W._take_and_give_back(64)
-    assert len(ram.freed) == 64 and not ram.held and not any(ram.alive)
+    ram.threads.clear()
+    assert ram.freed == 64 and not ram.held and not any(ram.alive)
 
 
 def test_a_stopped_load_ends_the_step(pc, monkeypatch):

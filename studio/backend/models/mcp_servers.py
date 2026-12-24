@@ -245,6 +245,7 @@ class McpPasteServer(BaseModel):
     disabled_tools: list[str] = Field(default_factory = list)
     allowed_tools: Optional[list[str]] = None
     turned_off: bool = False
+    from_env: bool = False
     exists: bool = False
 
 
