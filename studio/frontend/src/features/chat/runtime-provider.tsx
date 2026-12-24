@@ -441,6 +441,10 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
     return this.delegate.remove(attachment);
   }
 
+  read(attachment: PendingAttachment): Promise<CompleteAttachment> {
+    return this.delegate.send(attachment);
+  }
+
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const threadIds = this.getThreadIds();
     const reservationToken = findPreStreamRunReservation(threadIds);

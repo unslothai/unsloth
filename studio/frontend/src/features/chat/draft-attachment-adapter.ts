@@ -8,7 +8,17 @@ import type {
   PendingAttachment,
 } from "@assistant-ui/react";
 
+type ReadableAdapter = AttachmentAdapter & { read?: AttachmentAdapter["send"] };
+
 const cancelledAdds = new WeakSet<File>();
+const readers = new WeakMap<File, ReadableAdapter>();
+
+/** What a send makes of the file, minus the stored original: that expires unless a message uses it soon. */
+export async function readAttachment(attachment: PendingAttachment): Promise<CompleteAttachment> {
+  const complete = await readers.get(attachment.file)?.read?.(attachment);
+  if (!complete) throw new Error(attachment.name);
+  return { ...complete, original: undefined } as CompleteAttachment;
+}
 
 // Native consumers requeue a cancelled intent; a picker add just drops with its draft.
 export function wasAttachmentAddCancelled(file: File): boolean {
@@ -17,11 +27,11 @@ export function wasAttachmentAddCancelled(file: File): boolean {
 
 // The runtime reuses its blank thread for successive drafts and clearing does not cancel adapter reads.
 export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
-  private readonly delegate: AttachmentAdapter;
+  private readonly delegate: ReadableAdapter;
   private readonly captureCurrent: () => () => boolean;
 
   constructor(
-    delegate: AttachmentAdapter,
+    delegate: ReadableAdapter,
     captureCurrent: () => () => boolean,
   ) {
     this.delegate = delegate;
@@ -58,6 +68,7 @@ export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
       if (Symbol.asyncIterator in result) {
         for await (const attachment of result) {
           last = attachment;
+          readers.set(attachment.file, this.delegate);
           if (!isCurrent()) {
             cancel();
             return;
@@ -66,6 +77,7 @@ export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
         }
       } else {
         last = await result;
+        readers.set(last.file, this.delegate);
         if (!isCurrent()) {
           cancel();
           return;

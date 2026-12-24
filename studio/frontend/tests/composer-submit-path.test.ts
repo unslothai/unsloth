@@ -69,6 +69,13 @@ const reservedSendCallback = lift(
     n.getText(source).startsWith("(...alsoGuard: string[]) =>") &&
     n.getText(source).includes("reservePreStreamRun"),
 );
+const captureUnsentCallback = lift(
+  (n) =>
+    ts.isArrowFunction(n) &&
+    n.getText(source).startsWith("() =>") &&
+    n.getText(source).includes("const unsentFrom = {") &&
+    ts.isCallExpression(n.parent),
+);
 const steerParkedSendCallback = lift(
   (n) =>
     ts.isArrowFunction(n) &&
@@ -466,10 +473,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       releasePreStreamRunReservation: () => true,
       notifyPromptQueueRunFailed: () => undefined,
       referenceThreadId: "chat",
-      composerIdentity: "chat",
-      draftKeyRef: { current: "draft" },
-      draftScopeRef: { current: "draft:chat" },
-      INCOGNITO_DRAFT_SCOPE: "temporary",
+      captureUnsent: () => undefined,
     };
     const send = createCallback(reservedSendCallback, deps);
     send();
@@ -493,16 +497,17 @@ test("a message whose file fails while sending comes back, above what was typed 
     const added: File[] = [];
     const stored: unknown[][] = [];
     const nothing = () => undefined;
+    const aui = {
+      threads: () => ({}),
+      composer: () => ({
+        getState: () => draft,
+        setText: (text: string) => (draft = { ...draft, text }),
+        addAttachment: async (next: File) => added.push(next),
+        send: () => (draft = { text: "", attachments: [] }),
+      }),
+    };
     createCallback(reservedSendCallback, {
-      aui: {
-        threads: () => ({}),
-        composer: () => ({
-          getState: () => draft,
-          setText: (text: string) => (draft = { ...draft, text }),
-          addAttachment: async (next: File) => added.push(next),
-          send: () => (draft = { text: "", attachments: [] }),
-        }),
-      },
+      aui,
       reservePreStreamRun: (_ids: string[], options: { failed: () => void }) => {
         failed = options.failed;
         return Symbol("reservation");
@@ -517,17 +522,20 @@ test("a message whose file fails while sending comes back, above what was typed 
       claimThreadCreation: nothing,
       projectScope: null,
       armJustSent: nothing,
-      justSentRef: { current: {} },
-      composerIdentity: "chat",
-      stillOnScreen: (identity: string) => identity === openChat,
-      draftKeyRef: { current: "draft" },
-      draftScopeRef: { current: scope },
-      INCOGNITO_DRAFT_SCOPE: "temporary",
-      pastedTextOf: () => undefined,
-      draftFiles: () => ({ then: (done: (kept: File[]) => void) => done([]) }),
-      keepDraftFiles: (...entry: unknown[]) => stored.push(entry),
-      latestDraft: () => typedSince,
-      writeComposerDraft: (...entry: string[]) => stored.push(entry),
+      captureUnsent: createCallback(captureUnsentCallback, {
+        aui,
+        justSentRef: { current: {} },
+        composerIdentity: "chat",
+        stillOnScreen: (identity: string) => identity === openChat,
+        draftKeyRef: { current: "draft" },
+        draftScopeRef: { current: scope },
+        INCOGNITO_DRAFT_SCOPE: "temporary",
+        pastedTextOf: () => undefined,
+        draftFiles: () => ({ then: (done: (kept: File[]) => void) => done([]) }),
+        keepDraftFiles: (...entry: unknown[]) => stored.push(entry),
+        latestDraft: () => typedSince,
+        writeComposerDraft: (...entry: string[]) => stored.push(entry),
+      }),
     })();
     draft = { ...draft, text: typedSince };
     failed();

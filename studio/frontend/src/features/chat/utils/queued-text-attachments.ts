@@ -85,6 +85,15 @@ export function canQueueTextAttachment(attachment: Attachment): boolean {
   );
 }
 
+export function canQueueReadAttachment(attachment: Attachment): attachment is PendingAttachment {
+  return (
+    (attachment.type === "image" || attachment.type === "document") &&
+    attachment.status.type === "requires-action" &&
+    attachment.status.reason === "composer-send" &&
+    attachment.file !== undefined
+  );
+}
+
 /** snapshots decoded content without File objects or reads that later submits could overtake. */
 export function snapshotQueuedTextAttachments(
   attachments: readonly Attachment[],

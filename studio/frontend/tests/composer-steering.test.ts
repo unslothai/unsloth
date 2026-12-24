@@ -10,10 +10,10 @@ import {
   shouldAbortPendingQueueForModelBoundary,
   shouldAbortPendingQueueForSettingsChange,
 } from "../src/features/chat/utils/prompt-queue-model-boundary.ts";
-import {
-  normalizeQueuedPrompt,
-  queuedPromptHasContent,
-} from "../src/features/chat/utils/queued-text-attachments.ts";
+import type { Attachment, PendingAttachment } from "@assistant-ui/react";
+import * as draftAttachments from "../src/features/chat/draft-attachment-adapter.ts";
+import { isPastedTextFile } from "../src/features/chat/utils/pasted-text.ts";
+import * as queuedAttachments from "../src/features/chat/utils/queued-text-attachments.ts";
 import {
   resolveDeferredQueuedModelSettings,
   snapshotQueuedChatRunSettings,
@@ -35,6 +35,7 @@ const source = ts.createSourceFile(
   true,
   ts.ScriptKind.TSX,
 );
+const { normalizeQueuedPrompt, queuedPromptHasContent } = queuedAttachments;
 const names = [
   "startPromptQueue",
   "steerPromptQueueTarget",
@@ -624,6 +625,7 @@ for (const researched of [true, false]) {
         threads: () => ({ __internal_getAssistantRuntime: () => ({ threads }) }),
         threadListItem: () => ({ getState: () => item }),
       },
+      detached: false,
       referenceThreadId: "chat",
       chatHistoryClearBoundary: { capture: () => 0 },
       promptQueueTargetMountedRef: { current: true },
@@ -688,6 +690,7 @@ async function targetForSelection(
       threads: () => ({}),
       threadListItem: () => ({ getState: () => ({ id: "chat", remoteId: "chat" }) }),
     },
+    detached: false,
     referenceThreadId: "chat",
     chatHistoryClearBoundary: { capture: () => 0 },
     promptQueueTargetMountedRef: { current: true },
@@ -723,11 +726,13 @@ function hydratedFactory(
   target: Target,
   hydrate: () => Promise<Target | null> = () => Promise.resolve(target),
   cancelAudioUpload = () => undefined,
+  onError: (message: string) => void = (message) => assert.fail(message),
 ) {
   const pending = new Map();
   const deps = {
     referenceThreadId: "chat",
     promptQueueStartPendingRef: { current: pending },
+    queuedFileReadRef: { current: undefined },
     pendingQueueStartIsStale: () => false,
     useChatRuntimeStore: {
       getState: () => ({
@@ -742,7 +747,8 @@ function hydratedFactory(
     createPromptQueueTarget: hydrate,
     cancelAudioUpload,
     startPromptQueue: w.startPromptQueue,
-    toast: { error: (message: string) => assert.fail(message) },
+    toast: { error: onError },
+    translate: enText,
   };
   return new Function(...Object.keys(deps), factoryJs)(
     ...Object.values(deps),
@@ -1580,4 +1586,129 @@ test("Send now on a restored prompt recaptures, and still sends if that fails", 
     w.handlePromptQueueRunState(run, {});
   }
   assert.deepEqual(w.appended, ["B", "A"]);
+});
+
+async function composerWith(type: Attachment["type"], file: File, read: () => Promise<object[]>) {
+  const w = world();
+  const target = makeTarget("chat");
+  const pending = {
+    id: "file", type, name: file.name, contentType: file.type, file,
+    status: { type: "requires-action", reason: "composer-send" },
+  } as PendingAttachment;
+  const draft = { text: "What is this?", attachments: [] as Attachment[] };
+  const adapter = new draftAttachments.DraftScopedAttachmentAdapter(
+    {
+      accept: "*",
+      add: async () => pending,
+      remove: async () => undefined,
+      send: async () => assert.fail("the queue uploads the file when it sends"),
+      read: async () => ({ ...pending, content: await read(), status: { type: "complete" } }),
+    } as never,
+    () => () => true,
+  );
+  for await (const added of adapter.add({ file })) draft.attachments = [added];
+  const notes: string[] = [];
+  const start = hydratedFactory(w, target, undefined, undefined, (note) => notes.push(note));
+  const deps = {
+    ...queuedAttachments,
+    ...draftAttachments,
+    isPastedTextFile,
+    aui: {
+      composer: () => ({
+        getState: () => ({ ...draft }),
+        setText: (text: string) => (draft.text = text),
+        clearAttachments: async () => void (draft.attachments = []),
+      }),
+    },
+    captureUnsent: () => {
+      const before = { ...draft };
+      return () => Object.assign(draft, before);
+    },
+    flushResourcesSync: (run: () => void) => run(),
+    clearStoredDraft: () => undefined,
+    armJustSent: () => undefined,
+    startHydratedPromptQueue: start,
+    toast: { info: (note: string) => notes.push(note) },
+    translate: enText,
+  };
+  const callback = (name: string) => new Function(...Object.keys(deps), composerCallbackJs(name))(...Object.values(deps));
+  const submit = callback("queueTextAttachmentsPrompt") as (wait: boolean, behavior: "queue" | "steer") => boolean;
+  const queues = () => callback("attachmentsAreQueueableText")({ composer: draft }) as boolean;
+  return { w, target, draft, notes, start, submit, queues };
+}
+
+for (const [type, file] of [
+  ["image", new File(["pixels"], "cat.jpg", { type: "image/jpeg" })],
+  ["document", new File(["%PDF"], "lease.pdf", { type: "application/pdf" })],
+] as const) {
+  test(`${file.name} sent behind a reply leaves the composer and is sent once from its chat's queue`, async () => {
+    const content = [{ type: "text", text: `read ${file.name}` }];
+    const { w, target, draft, submit, queues } = await composerWith(type, file, async () => content);
+    assert.equal(queues(), true, "it waits in the chat's queue, not in the composer another chat closes");
+    assert.equal(submit(true, "queue"), true);
+    assert.deepEqual(draft, { text: "", attachments: [] });
+    await settle();
+    const run = w.run();
+    const [item] = run.items as unknown as { attachments: Attachment[]; attachmentFiles: File[] }[];
+    assert.deepEqual([item.attachments[0].content, item.attachmentFiles], [content, [file]]);
+    assert.deepEqual(w.appended, []);
+    target.running = false;
+    w.handlePromptQueueRunState(run, {});
+    await w.dispatchQueuedPrompt(run, run.items[0]);
+    w.handlePromptQueueRunState(run, { chat: true });
+    w.handlePromptQueueRunState(run, {});
+    assert.deepEqual([w.appended, w.runs.size], [["What is this?"], 0]);
+  });
+}
+
+test("a file the queue cannot read goes back to the composer with its message", async () => {
+  const file = new File(["pixels"], "cat.jpg", { type: "image/jpeg" });
+  const { w, draft, notes, submit } = await composerWith("image", file, async () => {
+    throw new Error("unreadable");
+  });
+  submit(true, "queue");
+  await settle();
+  assert.deepEqual([draft.text, draft.attachments.length, w.runs.size], ["What is this?", 1, 0]);
+  assert.equal(notes[0], "Could not start prompt queue");
+});
+
+test("a text sent while the photo before it is still read for the queue goes out after it", async () => {
+  let read = (_content: object[]) => undefined as void;
+  const { w, start, submit } = await composerWith(
+    "image",
+    new File(["pixels"], "cat.jpg", { type: "image/jpeg" }),
+    () => new Promise((resolve) => (read = resolve)),
+  );
+  submit(true, "queue");
+  start(["And this?"], true);
+  await settle();
+  assert.equal(w.runs.size, 0);
+  read([]);
+  await settle();
+  assert.deepEqual(w.run().items.map(({ prompt }) => prompt), ["What is this?", "And this?"]);
+});
+
+test("a queue in a temporary or side chat is not stored", () => {
+  const save = source.statements.find(
+    (node) => ts.isFunctionDeclaration(node) && node.name?.text === "saveUnsentPromptQueues",
+  );
+  assert.ok(save);
+  const { outputText } = ts.transpileModule(save.getText(source), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  });
+  const run = (id: string, kind: object) => [
+    id,
+    { index: -1, items: [{ prompt: id, target: { temporary: false, detached: false, ...kind, getDocumentThreadId: () => id } }] },
+  ];
+  let stored: string[] = [];
+  new Function("promptQueueRuns", "savePromptQueues", `${outputText}saveUnsentPromptQueues();`)(
+    new Map([run("chat", {}), run("temporary", { temporary: true }), run("side", { detached: true })] as never),
+    (queues: Map<string, unknown>) => (stored = [...queues.keys()]),
+  );
+  assert.deepEqual(stored, ["chat"]);
+});
+
+test("audio and video still wait in the composer", async () => {
+  const { queues } = await composerWith("file", new File(["RIFF"], "memo.wav", { type: "audio/wav" }), async () => []);
+  assert.equal(queues(), false);
 });
