@@ -757,6 +757,12 @@ def test_every_shipped_card_has_a_table_for_the_torch_new_installs_get(
 def test_a_table_seeds_a_build_that_races_the_same_kernels(monkeypatch, card, name, torch_version):
     doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
     ckey = _card_key(doc, torch_version, "3.8.0", True)
+    # the card's own table for this build when one ships, else the one raced on 2.13.0
+    keys = [ckey, _card_key(doc, "2.13.0+cu130", "3.7.1", False)]
+    docs = {d["key"]: d for _, d in _shipped_from(SHIPPED_DIR)}
+    doc = next(
+        docs[k] for k in (pre.seed_key(c, doc["card"]["mem_gib"]) for c in keys) if k in docs
+    )
     n, table = _seed_shipped(monkeypatch, doc, ckey)
     # stored under this build's own key: the card's step check, its vetoes and the kill switch work as on any seed
     assert n == len(doc["race"]) and table[ckey] == doc["race"]
