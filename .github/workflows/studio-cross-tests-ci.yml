@@ -225,6 +225,7 @@ jobs:
           python -m pytest -q -rs --tb=short --timeout=900 tests/test_studio_core_parity.py
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        if: '!cancelled()'
         with:
           node-version: '22'
 
