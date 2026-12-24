@@ -13459,7 +13459,6 @@ class DiffusionBackend:
                                 replanned = (
                                     self._plan_after_quantise(
                                         replanned,
-                                        plan,
                                         lambda: _replan_candidate(candidate.steady_transformer_mib),
                                     )
                                     or replanned
@@ -13625,7 +13624,6 @@ class DiffusionBackend:
                                 if built is not None:
                                     quant_plan = self._plan_after_quantise(
                                         dense_plan,
-                                        plan,
                                         lambda: self._plan_memory(
                                             target,
                                             single_file_path,
@@ -18421,10 +18419,10 @@ class DiffusionBackend:
             return False
 
     @staticmethod
-    def _plan_after_quantise(load_plan: Any, gguf_plan: Any, run_plan: Callable[[], Any]) -> Any:
-        """The placement a transformer quantised on the card RUNS under, or None. ``load_plan`` is priced at 16-bit: that
-        size only has to fit beside the companions while it is converted, before any image needs memory. The images run
-        at the quantised size (``run_plan``). Never a slower placement than the GGUF it replaces (``gguf_plan``)."""
+    def _plan_after_quantise(load_plan: Any, run_plan: Callable[[], Any]) -> Any:
+        """The plan of a transformer quantised on the card if all of it stays there, else None. ``load_plan`` is priced
+        at 16-bit: that size only has to fit beside the companions while it is converted, before any image needs memory.
+        The images run at the quantised size (``run_plan``)."""
         estimates = getattr(load_plan, "estimates", None) or {}
         weights = estimates.get("model_dense_mib")
         budget = estimates.get("safe_device_budget_mib")
@@ -18433,18 +18431,13 @@ class DiffusionBackend:
         if int(weights) + int(estimates.get("base_overhead_mib") or 0) > int(budget):
             return None
         plan = run_plan()
-        if gguf_plan.offload_policy == OFFLOAD_NONE:
-            fits = plan.offload_policy == OFFLOAD_NONE
-        else:
-            fits = plan_keeps_transformer_resident(plan)
-        if not fits:
+        if plan.offload_policy != OFFLOAD_NONE:
             return None
         logger.info(
             "diffusion.transformer_quant: the 16-bit transformer fits while it is converted (%s MiB of %s MiB) and "
-            "the quantised one fits to run ('%s' offload)",
+            "the quantised one fits to run",
             weights,
             budget,
-            plan.offload_policy,
         )
         return plan
 

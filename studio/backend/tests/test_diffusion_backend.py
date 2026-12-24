@@ -5650,6 +5650,47 @@ def test_a_gguf_that_offloads_gets_the_same_two_sizes(quantise_on_card):
     assert plan.offload_policy == "none"
 
 
+def test_an_int8_build_that_would_stream_its_encoder_is_not_made(quantise_on_card):
+    # 16-bit fits while converting (18914 of 18944 MiB), but the images would need the text encoder off the card
+    assert quantise_on_card(20.5, 24) is None
+
+
+def test_without_the_16_bit_weights_the_gguf_runs(quantise_on_card):
+    assert quantise_on_card(23.5, 24, _transformer_prefetched = False) is None
+
+
+def test_the_kept_int8_build_is_read_again(quantise_on_card, tmp_path, monkeypatch):
+    from core.inference import diffusion as dmod
+    from core.inference.diffusion_prequant import PrequantSource
+
+    kept = PrequantSource(kind = "path", location = str(tmp_path / "kept"), filename = None)
+    monkeypatch.setattr(dmod, "usable_prequant_source", lambda *a, **k: kept)
+    monkeypatch.setattr(
+        dmod,
+        "resolve_dense_quant_candidate",
+        lambda **k: dmod.estimate_dense_quant(
+            k["fam"], "int8", base_repo = k["base_repo"], prequant_available = True
+        ),
+    )
+    load = DiffusionBackend._load_dense_quant_pipeline
+    assert quantise_on_card(23.5, 24)[0].offload_policy == "none"
+    monkeypatch.setattr(DiffusionBackend, "_load_dense_quant_pipeline", load)
+    calls = _stub_dense_quant(monkeypatch, scheme = "int8")
+    monkeypatch.setattr(dmod, "resolve_prequant_source", lambda *a, **k: kept)
+    read = []
+    monkeypatch.setattr(
+        dmod,
+        "load_prequantized_transformer",
+        lambda cls, base, source, **k: read.append(source.location) or object(),
+    )
+    backend = DiffusionBackend()
+    _force_cuda_target(backend, monkeypatch)
+    status = _load_m(backend, tmp_path, transformer_quant = "auto", _transformer_prefetched = True)
+    assert status["transformer_quant"] == "int8" and status["offload_policy"] == "none"
+    assert read == [kept.location]
+    assert calls["from_pretrained"] == calls["quantize"] == 0
+
+
 def test_dense_quant_prequant_proceeds_but_forbids_dense_fallback(
     fake_runtime, tmp_path, monkeypatch, allow_precision_fallback
 ):
