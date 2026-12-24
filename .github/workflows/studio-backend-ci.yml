@@ -205,18 +205,18 @@ jobs:
               --ignore-glob=tests/test_[!h-lr]*.py
           - python: '3.13'
             scope: full
-            shard: m+o-q
+            shard: m-q
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!mo-q]*.py
+              --ignore-glob=tests/test_[!m-q]*.py
           - python: '3.13'
             scope: full
             shard: rest
             selection: >-
               tests/
-              --ignore-glob=tests/test_[a-mo-r]*.py
+              --ignore-glob=tests/test_[a-r]*.py
           - python: '3.11'
             scope: floor-spot-check
             shard: floor
