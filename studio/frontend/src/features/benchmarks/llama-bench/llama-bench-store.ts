@@ -16,6 +16,7 @@ import { restore } from "../api/bench-runner";
 import { releaseBenchLease } from "../api/bench-runs-api";
 import {
   type NativeFile,
+  assertNativeFileUsable,
   chatBaseLoad,
   chatNativeFile,
   chatRestoreLoad,
@@ -199,11 +200,12 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
         }
         const original = status;
         const originalLoad = chatRestoreLoad(original);
+        const nativeFile = chatNativeFile();
         const runId = newRunId();
         const pending: PendingRestore = {
           original,
           originalLoad,
-          nativeFile: chatNativeFile(),
+          nativeFile,
           jobId: runId,
           benched: {
             model: model ?? original.active_model,
@@ -222,6 +224,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
           );
         };
         try {
+          assertNativeFileUsable(nativeFile);
           // The server refuses this too, but only after the pick below has been loaded.
           if ((status.serving?.length ?? 0) > 1)
             throw new Error(

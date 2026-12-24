@@ -199,6 +199,16 @@ export function chatSampling(s: ChatState): ChatSampling {
   };
 }
 
+/** The desktop app forgets a picked file after a while, though the model stays loaded. A run
+ * has to know before it unloads that model, because it could not load it again. */
+export function assertNativeFileUsable(file: NativeFile): void {
+  const expires = file.activeNativePathExpiresAtMs;
+  if (file.activeNativePathToken && expires != null && Date.now() >= expires)
+    throw new Error(
+      "Access to chat's model file has expired. Select the file again in chat, then start the benchmark.",
+    );
+}
+
 /** `payload` plus fresh access to a file picked or dropped in Unsloth Desktop: the status names such
  * a model by its label only. `file` is chat's, read while that model was loaded. */
 export async function withNativeFile(

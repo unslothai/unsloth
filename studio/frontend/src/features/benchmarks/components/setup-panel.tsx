@@ -35,6 +35,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { toast } from "sonner";
 import {
   CUSTOM_PROMPT_ID,
   FAMILY_LABEL,
@@ -350,6 +351,13 @@ export function SweepsModelPicker({
       className="!h-[calc(34px*var(--ui-space-scale,1))] max-w-full"
       placeholder="Pick a GGUF to benchmark"
       onPick={(value, meta) => {
+        // The picker lists every model on the device, whatever `models` holds.
+        if (!meta.isGguf && !meta.ggufVariant && !meta.ggufFilename) {
+          toast.error("Pick a GGUF model", {
+            description: "Benchmarks run on llama.cpp, which only loads GGUFs.",
+          });
+          return;
+        }
         const same =
           value === status?.active_model &&
           (meta.ggufVariant ?? null) === (status?.gguf_variant ?? null);

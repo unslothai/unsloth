@@ -18,6 +18,7 @@ import type { SystemInfoResponse } from "@/hooks/use-system";
 import {
   type ChatSampling,
   type NativeFile,
+  assertNativeFileUsable,
   chatBaseLoad,
   chatNativeFile,
   chatRestoreLoad,
@@ -325,6 +326,7 @@ export async function runBenchmark(
   // it at restore time would put the original model back with the last variant's KV/context/etc.
   const originalLoad = chatRestoreLoad(original);
   const nativeFile = chatNativeFile();
+  assertNativeFileUsable(nativeFile);
   const prompts = promptsFor(config.promptSet, config.customPrompt);
   if (prompts.length === 0)
     throw new BenchSetupError("The custom prompt is empty.");

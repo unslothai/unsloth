@@ -24,7 +24,11 @@ const JOB = {
 function world(
   readJob: () => Promise<unknown>,
   readStatus?: () => unknown,
-  options: { chat?: object; answer?: () => Promise<unknown> } = {},
+  options: {
+    chat?: object;
+    answer?: () => Promise<unknown>;
+    fileExpired?: boolean;
+  } = {},
 ) {
   const calls = {
     restore: [] as unknown[],
@@ -72,6 +76,9 @@ function world(
         chatRestoreLoad: (status: { active_model: string | null }) => ({
           model_path: status.active_model,
         }),
+        assertNativeFileUsable: () => {
+          if (options.fileExpired) throw new Error("file access expired");
+        },
         // Chat clears it once the run unloads the model.
         chatNativeFile: () => ({
           activeNativePathToken: unloaded ? null : "picked-file",
@@ -117,6 +124,18 @@ test("a finished run puts chat's model back under the run's lease, then lets it 
   assert.deepEqual(calls.release, [calls.runIds[0]]);
   assert.equal(store.getState().pendingRestore, null);
   assert.equal(store.getState().phase, "idle");
+});
+
+test("a run that could not reload chat's file never unloads it", async () => {
+  const { store, calls } = world(async () => null, undefined, {
+    fileExpired: true,
+  });
+  await store.getState().start("unsloth/Other-GGUF", "Q4_K_M");
+  assert.equal(calls.loads, 0);
+  assert.deepEqual(calls.runIds, []);
+  assert.deepEqual(calls.restore, []);
+  assert.equal(store.getState().phase, "idle");
+  assert.match(store.getState().error ?? "", /expired/);
 });
 
 test("a run the tab can no longer read is not treated as finished", async () => {
@@ -229,7 +248,13 @@ test("a tab that wakes up to another device's run does not follow it or free its
 
 test("a model opened as a desktop file is loaded with fresh access to that file", async () => {
   const consumed: unknown[] = [];
-  const { withNativeFile, chatBaseLoad, chatRestoreLoad } = loadWithStubs<{
+  const {
+    assertNativeFileUsable,
+    withNativeFile,
+    chatBaseLoad,
+    chatRestoreLoad,
+  } = loadWithStubs<{
+    assertNativeFileUsable: (file: object) => void;
     withNativeFile: (payload: object, file: object | null) => Promise<object>;
     chatRestoreLoad: (status: object) => Record<string, unknown>;
     chatBaseLoad: (status: object) => { load_in_4bit: boolean };
@@ -261,6 +286,12 @@ test("a model opened as a desktop file is loaded with fresh access to that file"
   });
   assert.deepEqual(consumed[0], ["t", "load-model"]);
   assert.equal(await withNativeFile(load, null), load);
+  assert.throws(() => assertNativeFileUsable(file), /expired/);
+  for (const usable of [
+    { ...file, activeNativePathExpiresAtMs: Date.now() + 60_000 },
+    { activeNativePathToken: null, activeNativePathExpiresAtMs: 1 },
+  ])
+    assert.doesNotThrow(() => assertNativeFileUsable(usable));
   assert.equal(
     chatBaseLoad({ active_model: "m", load_in_4bit: false }).load_in_4bit,
     false,
