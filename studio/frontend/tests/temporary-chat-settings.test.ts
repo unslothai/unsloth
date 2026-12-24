@@ -2,10 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { register } from "node:module";
+import { register, stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
-import { installLocalStorageFake } from "./helpers/kit.ts";
+import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 
 const browser = installLocalStorageFake();
 browser.store.set("unsloth_chat_settings_imported_to_studio_db", "true");
@@ -118,4 +118,98 @@ test("a character's own settings win over what was set for an unsent temporary c
   chat.state().applyThreadScopedSettings(null, null);
   assert.deepEqual(chat.mod.takeTemporaryChatSettings("t4", { temperature: 1.1 }), { temperature: 1.1 });
   assert.equal(chat.mod.takeTemporaryChatSettings("t5"), undefined);
+});
+
+const editTemperature = (chat: Awaited<ReturnType<typeof open>>, temperature: number) => {
+  chat.state().setParams({ ...chat.state().params, temperature });
+  chat.state().setActivePresetSource("modified", "temperature");
+};
+
+test("a discarded temporary draft does not mark the next one's temperature as edited", async () => {
+  const chat = await open("temporary-discarded-edit");
+  editTemperature(chat, 0.2);
+  assert.ok(chat.mod.chatSamplingKeys({ temperature: 0.2 }).includes("temperature"));
+  chat.newChat();
+  chat.state().setActivePresetSource("builtin-default");
+  chat.state().setIncognito(true);
+  chat.state().setParams({ ...chat.state().params, systemPrompt: PRIVATE });
+  assert.ok(chat.mod.ownsUnsentTemporaryChat());
+  assert.deepEqual(chat.mod.chatSamplingKeys({ temperature: 0.6 }), []);
+
+  editTemperature(chat, 0.3);
+  const reloaded = await open("temporary-discarded-edit-reloaded");
+  reloaded.state().setActivePresetSource("builtin-default");
+  reloaded.state().setParams({ ...reloaded.state().params, systemPrompt: PRIVATE });
+  assert.deepEqual(reloaded.mod.chatSamplingKeys({ temperature: 0.6 }), []);
+});
+
+test("a temperature edited before the first message stays marked once sent, saved and reopened", async () => {
+  const chat = await open("temporary-edit-moves");
+  editTemperature(chat, 0.2);
+  chat.send("t6");
+  const marked = () => chat.mod.chatSamplingKeys({ temperature: 0.2 }).includes("temperature");
+  assert.ok(marked());
+  chat.mod.saveTemporaryChatSettings("t6");
+  await settle();
+  chat.newChat();
+  chat.state().setActiveThreadId("t6");
+  chat.state().applyThreadScopedSettings("t6", threadRows.rows.get("t6"));
+  assert.ok(marked());
+});
+
+const provider = readSrc("features/chat/runtime-provider.tsx");
+const persistSource = stripTypeScriptTypes(
+  provider
+    .slice(
+      provider.indexOf("export async function persistTemporaryThread("),
+      provider.indexOf("function createStudioDbAdapter("),
+    )
+    .replace("export ", ""),
+);
+
+function persistWith(mod: Record<string, unknown>, ensureThreadRecord: (record: Record<string, unknown>) => Promise<void>) {
+  const events: string[] = [];
+  const scope = {
+    ensureThreadRecord,
+    unmarkThreadIncognito: () => events.push("saved"),
+    markThreadIncognito: () => events.push("temporary"),
+    temporaryThreadCreation: new Map(),
+    temporaryCharacterChatRecord: () => null,
+    threadScopedSettingsSnapshot: mod.threadScopedSettingsSnapshot,
+    temporaryChatSettingsForRow: mod.temporaryChatSettingsForRow,
+    saveTemporaryChatSettings: mod.saveTemporaryChatSettings,
+    getAuthSessionEpoch: () => 0,
+    parentsFirst: (items: unknown[]) => items,
+    syncStoredChatMessages: async () => events.push("messages"),
+    savedAttachmentOriginals: () => new Map(),
+  };
+  const persist = new Function(...Object.keys(scope), `${persistSource}\nreturn persistTemporaryThread;`)(
+    ...Object.values(scope),
+  ) as (args: object) => Promise<unknown>;
+  return { events, save: (threadId: string) => persist({ threadId, modelType: "base", messages: [] }) };
+}
+
+test("a temporary chat is created with its settings, and stays temporary to retry when that fails", async () => {
+  const chat = await open("temporary-save-fails");
+  chat.edit();
+  chat.send("t7");
+  chat.state().setChatAutoCompactPercent(55);
+  const records: Record<string, unknown>[] = [];
+  let down = true;
+  const { events, save } = persistWith(chat.mod, async (record) => {
+    if (down) throw new Error("offline");
+    records.push(record);
+  });
+  await assert.rejects(save("t7"), /offline/);
+  assert.deepEqual(events, ["saved", "temporary"]);
+  down = false;
+  threadRows.failNext = true;
+  await save("t7");
+  await settle();
+  const settings = records[0]?.settings as Record<string, unknown> | undefined;
+  assert.deepEqual(
+    [settings?.systemPrompt, settings?.temperature, settings?.permissionMode, settings?.reasoningEnabled,
+      settings?.autoCompactPercent],
+    [...OWN, 55],
+  );
 });

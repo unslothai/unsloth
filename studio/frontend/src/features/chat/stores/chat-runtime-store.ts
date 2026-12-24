@@ -1842,6 +1842,16 @@ export function takeTemporaryChatSettings(
   return temporaryChatSettings.get(threadId) ?? character ?? unsent;
 }
 
+export function temporaryChatSettingsForRow(threadId: string): ThreadScopedSettings | undefined {
+  if (threadId === threadScopedSettingsThreadId) flushThreadScopedSettingsWrite();
+  const percent = unsavedChatAutoCompact.get(threadId);
+  const settings = {
+    ...temporaryChatSettings.get(threadId),
+    ...(percent != null && { autoCompactPercent: percent }),
+  };
+  return hasKeys(settings) ? settings : undefined;
+}
+
 export function saveTemporaryChatSettings(threadId: string): void {
   if (threadId === threadScopedSettingsThreadId) flushThreadScopedSettingsWrite();
   const settings = temporaryChatSettings.get(threadId);
@@ -6023,7 +6033,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           captureThreadScopedEdit(marker, null, false);
         }
       } else if (chatKey) {
-        setChatEditedSamplingKeys(threadId, chatEditedSamplingKeys(threadId).add(chatKey));
+        // Every unsent temporary chat shares one id; its markers alone record the edit and move with it.
+        if (threadId !== UNSENT_TEMPORARY_CHAT) {
+          setChatEditedSamplingKeys(threadId, chatEditedSamplingKeys(threadId).add(chatKey));
+        }
         captureThreadScopedEdit(THREAD_SAMPLING_EDIT_MARKERS[chatKey], null, true);
         captureThreadScopedEdit(chatKey, null, get().params[chatKey]);
       }

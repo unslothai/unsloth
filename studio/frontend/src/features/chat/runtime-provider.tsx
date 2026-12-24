@@ -176,6 +176,7 @@ import {
   releaseHeldThreadScopedEdits,
   saveTemporaryChatSettings,
   takeTemporaryChatSettings,
+  temporaryChatSettingsForRow,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 import { useCreateImageStore } from "./stores/create-image-store";
@@ -2119,7 +2120,7 @@ export async function ensureThreadRecord({
   // A point lookup, not a listing: must not scale with chat count.
   const existing = await getStoredChatThread(threadId);
   if (existing) {
-    // Only saving a temporary character chat passes these, so the row is from a save that failed later.
+    // Only saving a temporary chat passes these, so the row is from a save that failed later.
     if (title || settings) await updateStoredChatThread(threadId, { title, settings });
     return;
   }
@@ -2195,10 +2196,13 @@ export async function persistTemporaryThread({
       }),
       createdAt:
         creation?.createdAt ?? (times.length > 0 ? Math.min(...times) : Date.now()),
-      ...(character && {
-        title: character.title,
-        settings: threadScopedSettingsSnapshot(threadId) ?? character.settings,
-      }),
+      // On the row itself, so a chat is never saved without its settings.
+      ...(character
+        ? {
+            title: character.title,
+            settings: threadScopedSettingsSnapshot(threadId) ?? character.settings,
+          }
+        : { settings: temporaryChatSettingsForRow(threadId) }),
     });
     // Before the messages, so a failed save never leaves a transcript without its characters.
     const scene = character ? await character.saveScene() : null;
