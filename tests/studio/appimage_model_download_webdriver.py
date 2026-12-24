@@ -151,14 +151,15 @@ def _wait_for_quantization(
 
 
 def backend_list_routes() -> list[str]:
-    """GET routes of the real backend that answer a list. The app crashes on ``{}`` where it expects one, and new
-    screens keep asking for more of them, so they are read from the routes instead of named here."""
+    """GET routes of the real backend that answer a list; the app crashes on ``{}`` there. Read from the routes, so a
+    screen that asks for a new one needs no change here."""
     backend = REPO_ROOT / "studio" / "backend"
     main = (backend / "main.py").read_text(encoding = "utf-8")
-    prefixes = dict(re.findall(r'include_router\((\w+)_router, prefix = "([^"]+)"', main))
-    routes = set()
-    for source in sorted((backend / "routes").glob("*.py")):
-        if source.stem not in prefixes:
+    # These two answer a list but declare no response_model.
+    routes = {"/api/engines", "/api/mcp/servers/research-tools"}
+    for name, prefix in re.findall(r'include_router\((\w+)_router, prefix = "([^"]+)"', main):
+        source = backend / "routes" / f"{name}.py"
+        if not source.is_file():
             continue
         for node in ast.walk(ast.parse(source.read_text(encoding = "utf-8"))):
             if not (
@@ -170,7 +171,7 @@ def backend_list_routes() -> list[str]:
             if model is None or not isinstance(path, str) or "{" in path:
                 continue
             if ast.unparse(model).lower().startswith("list["):
-                routes.add(prefixes[source.stem] + path)
+                routes.add(prefix + path)
     return sorted(routes)
 
 

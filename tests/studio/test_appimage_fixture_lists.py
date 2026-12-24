@@ -44,7 +44,7 @@ def fake_backend(tmp_path, monkeypatch):
 
 def test_every_list_route_answers_a_list(fake_backend):
     routes = webdriver.backend_list_routes()
-    # The menu in the message box asks for these two on every page.
+    # The menu in the message box asks for the first two on every page.
     assert {"/api/mcp/servers/", "/api/mcp/servers/connectors", "/api/providers/"} <= set(routes)
     for route in [*routes, "/api/something/else"]:
         with urllib.request.urlopen(fake_backend + route, timeout = 10) as response:
