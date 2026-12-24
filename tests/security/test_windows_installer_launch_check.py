@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from unsloth_pwsh_runner import run_pwsh
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / ".github" / "scripts" / "Test-InstallerLaunch.ps1"
@@ -123,7 +124,7 @@ def test_the_script_parses():
         "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("
         f"'{SCRIPT}', [ref]$null, [ref]$e); $e | ForEach-Object {{ $_.Message }}; exit $e.Count"
     )
-    done = subprocess.run(
+    done = run_pwsh(
         ["pwsh", "-NoProfile", "-Command", command], capture_output = True, text = True, timeout = 120
     )
     assert done.returncode == 0, done.stdout
