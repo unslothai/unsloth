@@ -2978,7 +2978,7 @@ class ResearchSupervisor:
             start = min(start, read_to)
             # A repeated fetch reads on only while every planned search still has a step.
             planned = len(_unused_seed_actions(run["plan"], used_queries))
-            seen = start < read_to or (argument, start) in fetched
+            seen = action["action"] == "fetch" and (start < read_to or (argument, start) in fetched)
             if seen and max_steps - position > planned:
                 start = read_to
                 seen = (argument, start) in fetched

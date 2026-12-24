@@ -187,6 +187,15 @@ def test_asking_for_a_part_already_read_reads_on(research_home, monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("page", ["Short.", BODY], ids = ["read in full", "read in part"])
+def test_a_page_already_read_can_still_be_searched_for(research_home, monkeypatch, page):
+    _create(maxSteps = 2)
+    search = {"action": "search", "title": "Who links to it", "query": LINKED}
+    _, calls, _ = _process(monkeypatch, [search], pages = [("text", LINKED, page)])
+
+    assert calls == [{"url": LINKED}, {"query": LINKED}]
+
+
 def test_a_round_start_reads_on_from_a_cut_between_lines(research_home, monkeypatch):
     page = "".join(f"Paragraph {i:04}. The survey covers site {i:04}.\n" for i in range(1000))
     _create()
