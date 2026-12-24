@@ -16498,3 +16498,19 @@ def fix_transformers_bailing_hybrid_low_rank_query():
 
     __init__._unsloth_low_rank_query = True
     cls.__init__ = __init__
+
+
+def separate_avx2_compile_cache():
+    """CPU only. Inductor caches a graph with its C++ source, whose loop steps fit one vector width, under a key
+    without the instruction set. In a cache folder that AVX512 and AVX2 runs share (a cluster's TMPDIR, a container
+    image), an AVX2 run then compiles 16 wide steps with 8 wide vectors and skips elements without an error. simdlen
+    is in the key, and 256 is what Inductor picks under AVX2 anyway. A width the user set is kept."""
+    try:
+        import torch
+        from torch._inductor import config
+        if config.cpp.simdlen is None and torch.backends.cpu.get_cpu_capability() == "AVX2":
+            config.cpp.simdlen = 256
+            return True
+    except Exception:
+        pass
+    return False
