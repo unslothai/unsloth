@@ -1857,6 +1857,17 @@ def _tower_adapter_state(model, parts):
     return out if any(out.values()) else None
 
 
+def _tower_trainables(model, parts):
+    """[(name, module order key)] of the towers' trainable parameters, before the stubs replace them. One process
+    keeps them in its optimizer (no gradient on text), so optimizer.pt must list them in both directions."""
+    from .portable_resume import _trainables, _tree_keys
+
+    inside = {id(p) for _, _, module in parts.towers for p in module.parameters()}
+    names = [n for n, p in _trainables(model) if id(p) in inside]
+    keys = _tree_keys(model) if names else {}
+    return [(n, keys[n]) for n in names if n in keys]
+
+
 class _PPLayerTableSlice(nn.Module):
     """This rank's layers' columns of embed_tokens_per_layer; lookups zero-fill the other layers. Rows come out in
     the dtype the table itself returns: forced float32 (float16 weights) upcasts before the scale, as one GPU does."""
@@ -2818,6 +2829,7 @@ class PipelineParallel:
             None  # pp_env: the whole model is in place (for_inference / generate / exports)
         )
         self._tower_adapter = None
+        self._tower_trainables = []
         self.owned_layers = None
 
     # composition with FSDP2 (dp) / tensor parallelism (tp): every other mesh dimension must be applied
@@ -3660,6 +3672,32 @@ class PipelineParallel:
         self._merge_tower_adapter(merged)
         return merged
 
+    def restore_tower_adapter(self, checkpoint):
+        """The towers are not trained here, but a run on images before this one may have trained them: save what the
+        resumed checkpoint holds, not the values this model was split with. Every rank raises on a failed read."""
+        from .portable_resume import _all_gather_object
+
+        error = None
+        try:
+            for adapter, state in (self._tower_adapter or {}).items():
+                from peft.utils.save_and_load import load_peft_weights
+
+                named = os.path.join(checkpoint, adapter)
+                saved = load_peft_weights(
+                    named if adapter != "default" and os.path.isdir(named) else checkpoint,
+                    device = "cpu",
+                )
+                for key in state:
+                    if key in saved and saved[key].shape == state[key].shape:
+                        state[key] = saved[key].to(state[key].dtype).clone()
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"
+        error = next((e for e in _all_gather_object(error) if e is not None), None)
+        if error is not None:
+            raise RuntimeError(
+                f"Unsloth: cannot read the vision / audio tower adapter of {checkpoint} ({error})."
+            )
+
     def _merge_tower_adapter(self, merged):
         for adapter, state in (self._tower_adapter or {}).items():
             if adapter in merged:
@@ -3985,6 +4023,7 @@ def apply_pipeline_parallel(
     if parts.towers:
         if rank == 0:
             pp_stage._tower_adapter = _tower_adapter_state(model, parts)
+        pp_stage._tower_trainables = _tower_trainables(model, parts)
         stubs = []
         for container, name, module in parts.towers:
             stub = _PPTowerStub(name, module)

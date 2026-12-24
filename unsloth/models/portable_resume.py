@@ -591,6 +591,34 @@ def _local_state(optimizer, raw = None):
     return out, None
 
 
+def _adapter_suffix(name):
+    """`lora_A.default.weight` of a LoRA parameter's name, else None."""
+    parts = name.split(".")
+    at = next((i for i, part in enumerate(parts) if part.startswith("lora_")), None)
+    return None if at is None else ".".join(parts[at:])
+
+
+def _add_left_out(model, groups):
+    """Text-only pipeline stages drop the vision / audio towers, whose LoRA one process keeps in its optimizer:
+    list each in the group of the decoder's LoRA of the same kind (same decay and learning rate). A kind no group
+    or several groups hold is left out, and the load refuses by name or group size as before."""
+    from .pp_native import pipeline_stage_of
+
+    left_out = getattr(pipeline_stage_of(model), "_tower_trainables", None)
+    if not left_out:
+        return
+    in_order = [g[1] == sorted(g[1], key = g[2].__getitem__) for g in groups]
+    for name, key in left_out:
+        suffix = _adapter_suffix(name)
+        homes = [g for g in groups if suffix and any(_adapter_suffix(n) == suffix for n in g[1])]
+        if len(homes) == 1:
+            homes[0][1].append(name)
+            homes[0][2][name] = key
+    for group, ordered in zip(groups, in_order):
+        if ordered:
+            group[1].sort(key = group[2].__getitem__)
+
+
 def _group_layout(
     model,
     inner,
@@ -609,6 +637,7 @@ def _group_layout(
         group_names = [names[id(p)] for p in group["params"] if id(p) in names]
         hyper = {k: v for k, v in group.items() if k != "params"}
         mine.append((hyper, group_names, {n: keys.get(n, ((2, 0),)) for n in group_names}))
+    _add_left_out(model, mine)
     every = _all_gather_object(mine)
     if len({len(x) for x in every}) != 1:
         return (None, {}) if with_keys else None
