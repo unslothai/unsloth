@@ -68,6 +68,7 @@ function servedSubset(st: InferenceStatusResponse): Record<string, unknown> {
     "spec_drafter_kind",
     "spec_fallback_reason",
     "cache_type_kv",
+    "effective_cache_type_kv",
     "context_length",
     "parallel_slots",
     "gguf_variant",

@@ -415,6 +415,15 @@ def test_a_run_is_refused_while_something_else_holds_the_gpu(bench, monkeypatch,
     assert unloads == [] and benchmarks_routes._lease is None
 
 
+def test_a_model_with_an_adapter_is_refused_before_the_unload(bench, monkeypatch):
+    client, _, unloads = bench
+    argv = ["llama-server", "-m", "base.gguf", "--lora", "tuned.gguf"]
+    monkeypatch.setattr(_Backend, "_launched_argv", argv, raising = False)
+    res = client.post("/api/benchmarks/llama-bench/run", json = {})
+    assert res.status_code == 409 and "LoRA" in res.json()["detail"]
+    assert unloads == [] and benchmarks_routes._lease is None
+
+
 @pytest.mark.parametrize("backend", ["llama.cpp", "transformers"])
 def test_a_model_that_replaced_chats_during_the_unload_stops_the_run(bench, monkeypatch, backend):
     client, _, _ = bench

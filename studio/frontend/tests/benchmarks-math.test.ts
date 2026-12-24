@@ -181,6 +181,11 @@ test("a fallen-back or silently kept load is caught before it is measured", () =
   const kv: Variant = { label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } };
   assert.equal(servedMismatch(kv, { spec_fallback_reason: "binary_no_mtp", cache_type_kv: "q4_0" }), null);
   assert.equal(servedMismatch(kv, { cache_type_kv: "f16" }), "The server ran KV f16 instead of q4_0");
+  // The requested type is echoed even when a fallback launched another one.
+  const echoed = { cache_type_kv: "q4_0" };
+  assert.equal(servedMismatch(kv, { ...echoed, effective_cache_type_kv: "q4_0" }), null);
+  assert.equal(servedMismatch(kv, { ...echoed, effective_cache_type_kv: "f16" }), "The server ran KV f16 instead of q4_0");
+  assert.equal(servedMismatch(kv, { ...echoed, effective_cache_type_kv: null }), "The server could not run KV q4_0 for both K and V");
 });
 
 test("custom prompts split on --- lines", () => {

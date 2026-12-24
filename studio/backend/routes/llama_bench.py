@@ -189,6 +189,14 @@ class _Placement(NamedTuple):
     flags: list[str]
 
 
+def _has_adapter(backend) -> bool:
+    """An adapter Studio attached, or one from the user's own llama-server arguments."""
+    from core.inference.llama_cpp import _extra_args_set_any_flag
+
+    argv = [str(a) for a in getattr(backend, "_launched_argv", None) or ()][1:]
+    return _extra_args_set_any_flag(argv, {"--lora", "--lora-scaled"})
+
+
 def _placement(backend, request: LlamaBenchRequest) -> _Placement:
     """Read before the unload. Without it llama-bench spreads over every GPU, whatever chat uses,
     and puts every layer on them, even for a model chat keeps partly in system memory."""
@@ -482,6 +490,12 @@ async def run(
     gguf, model, variant = backend.gguf_path, backend.model_identifier, backend.hf_variant
     if not (backend.is_loaded and gguf and model):
         raise HTTPException(status_code = 409, detail = "Load a GGUF model first")
+    if _has_adapter(backend):
+        raise HTTPException(
+            status_code = 409,
+            detail = "llama-bench cannot apply a LoRA adapter, so it would measure the base model. "
+            "Load a merged GGUF instead.",
+        )
     placement = _placement(backend, request)
     with _lock:
         _refuse_if_running()

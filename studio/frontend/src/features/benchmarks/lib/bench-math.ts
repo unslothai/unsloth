@@ -471,6 +471,8 @@ export interface ServedStatus {
   speculative_type?: string | null;
   spec_fallback_reason?: string | null;
   cache_type_kv?: string | null;
+  /** What the server was launched with; null when K and V differ after a fallback. */
+  effective_cache_type_kv?: string | null;
   /** Slots the server actually serves after load_model's clamps. */
   parallel_slots?: number | null;
   /** A virtualised Mac GPU: every load is rewritten to run on the CPU. */
@@ -607,6 +609,14 @@ export function servedMismatch(
   ) {
     return `The server ran KV ${st.cache_type_kv} instead of ${variant.load.cache_type_kv}`;
   }
+  if (
+    variant.load.cache_type_kv &&
+    st.effective_cache_type_kv !== undefined &&
+    st.effective_cache_type_kv !== variant.load.cache_type_kv
+  )
+    return st.effective_cache_type_kv
+      ? `The server ran KV ${st.effective_cache_type_kv} instead of ${variant.load.cache_type_kv}`
+      : `The server could not run KV ${variant.load.cache_type_kv} for both K and V`;
   // A build without --kv-unified clamps multi-slot loads back to one, so a 2- or 4-slot row
   // would measure the same one-slot server; skip it instead of charting it as its own config.
   const wantSlots = variant.load.n_parallel;
