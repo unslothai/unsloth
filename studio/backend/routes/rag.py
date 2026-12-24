@@ -1041,17 +1041,27 @@ def retry_document(
         raise HTTPException(
             status_code = 410, detail = "The uploaded copy is gone. Upload the file again."
         )
-    new_id, job_id = ingestion.start_ingestion(
-        document["scope"],
-        document.get("kb_id"),
-        document.get("thread_id"),
-        document["filename"],
-        stored_path,
-        project_id = document.get("project_id"),
-        ocr = payload.ocr,
-        caption = payload.caption,
-        content_hash = document["sha256"],
-    )
+    # Its own copy: a failed retry is listed beside the original, and removing either deletes its file.
+    ext = os.path.splitext(document["filename"])[1].lower()
+    with open(stored_path, "rb") as source:
+        copy, filename, content_hash = _persist_upload_stream(
+            source,
+            document["filename"],
+            empty_detail = "The uploaded copy is empty. Upload the file again.",
+            extra_exts = frozenset({ext}),
+        )
+    with _rag_unavailable_as_503(copy):
+        new_id, job_id = ingestion.start_ingestion(
+            document["scope"],
+            document.get("kb_id"),
+            document.get("thread_id"),
+            filename,
+            copy,
+            project_id = document.get("project_id"),
+            ocr = payload.ocr,
+            caption = payload.caption,
+            content_hash = content_hash,
+        )
     return {"documentId": new_id, "jobId": job_id, "filename": document["filename"]}
 
 

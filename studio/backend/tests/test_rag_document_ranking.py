@@ -86,10 +86,6 @@ def _speakers(add, scope):
 
 
 FIRST = {"role": "user", "content": "falcon battery"}
-ANSWER = {"role": "assistant", "content": "Ten hours."}
-
-
-FIRST = {"role": "user", "content": "falcon battery"}
 
 
 @pytest.mark.parametrize("scope", [{"kb_id": "K"}, {"project_id": "K"}])
@@ -201,3 +197,24 @@ def test_a_failed_file_is_indexed_again_from_the_copy_studio_kept(
     with pytest.raises(HTTPException) as refused:
         _retry(started["documentId"])
     assert refused.value.status_code == 409
+
+
+def test_removing_a_failed_second_read_leaves_the_file_of_the_first(
+    rag_conn, stub_embeddings, monkeypatch
+):
+    kb_id = store.create_kb(rag_conn, name = "kb")
+    path = ensure_dir(rag_uploads_root()) / "notes.md"
+    path.write_text("Falcon battery lasts ten hours.")
+    first, job = ingestion.start_ingestion(store.kb_scope(kb_id), kb_id, None, path.name, str(path))
+    assert _finish(job) == "completed"
+
+    def down(*args, **kwargs):
+        raise RuntimeError("the search model did not start")
+
+    monkeypatch.setattr(ingestion, "can_reread", lambda *_: True)
+    monkeypatch.setattr(embeddings, "encode", down)
+    second = _retry(first)
+    assert _finish(second["jobId"]) == "failed"
+    rag_routes.delete_document(second["documentId"], subject = "t")
+    assert store.get_document(rag_conn, first)["status"] == "completed"
+    assert path.is_file()
