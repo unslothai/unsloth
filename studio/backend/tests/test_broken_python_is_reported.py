@@ -17,7 +17,9 @@ if _BACKEND_DIR not in sys.path:
 from core.inference import tools
 
 BROKEN = "def f(x):\n    return (x\n"
-NOTE = "a.py has a syntax error now and will not run: line 2: '(' was never closed\n    return (x"
+SHORT = "a.py has a syntax error now and will not run: line 2: '(' was never closed"
+NOTE = f"{SHORT}\nLines 1 to 2 of a.py are now:\n{BROKEN}Repair them"
+BY_EDIT = f"{NOTE} with edit_file before you go on."
 
 
 @pytest.fixture
@@ -39,13 +41,13 @@ def _edit(
 def test_an_edit_that_breaks_the_file_says_where(run, tmp_path):
     assert "syntax error" not in run("edit_file", **_edit("", "def f(x):\n    return x\n"))
     result = run("edit_file", **_edit("return x", "return (x"))
-    assert result.startswith("Edited ./a.py") and result.endswith(NOTE)
+    assert result.startswith("Edited ./a.py") and result.endswith(BY_EDIT)
     assert "syntax error" not in run("edit_file", **_edit("(x", "x"))
 
 
 def test_a_new_file_that_cannot_run_says_where(run):
     result = run("edit_file", **_edit("", BROKEN))
-    assert result.startswith("Created a.py") and NOTE in result
+    assert result.startswith("Created a.py") and BY_EDIT in result
     assert "syntax error" not in run("edit_file", **_edit("", BROKEN, "notes.txt"))
 
 
@@ -55,7 +57,8 @@ def test_a_file_written_by_code_is_checked_too(run, tool):
     python = Path(sys.executable).as_posix()
     call = {"code": write} if tool == "python" else {"command": f'"{python}" -c "{write}"'}
     text, files = tools._split_ui_envelope(run(tool, **call))
-    assert text.endswith(NOTE) and "b.py" not in text
+    # The chat may have no edit_file.
+    assert text.endswith(f"{NOTE} before you go on.") and "b.py" not in text
     assert [f["name"] for f in json.loads(files.partition(":")[2])] == ["a.py", "b.py"]
 
 
@@ -95,6 +98,19 @@ def test_an_error_without_a_line_names_none():
     assert result.endswith("will not run: unknown encoding: nope")
 
 
-def test_no_room_no_note(monkeypatch):
-    monkeypatch.setattr(tools, "_model_text_fits", lambda text: len(text) <= 10)
-    assert tools._with_syntax_error("ok", "a.py", BROKEN) == "ok"
+def test_the_lines_around_the_error_are_shown_as_they_stand():
+    lines = [f"value_{i} = {i}" for i in range(1, 21)]
+    lines[9] = "    value = 'unfinished\f"
+    for end in ("\n", "\r\n"):
+        result = tools._with_syntax_error("ok", "a.py", end.join(lines).encode())
+        assert "line 10: " in result
+        shown = "\n".join(lines[5:13])
+        assert f"\nLines 6 to 13 of a.py are now:\n{shown}\nRepair them before you go on." in result
+
+
+@pytest.mark.parametrize(
+    "room, told", [(10, "ok"), (100, f"ok\n\n{SHORT}"), (300, f"ok\n\n{NOTE} before you go on.")]
+)
+def test_without_room_only_the_error_and_without_any_nothing(monkeypatch, room, told):
+    monkeypatch.setattr(tools, "_model_text_fits", lambda text: len(text) <= room)
+    assert tools._with_syntax_error("ok", "a.py", BROKEN) == told

@@ -13902,7 +13902,7 @@ def _edit_file_apply(
         )
         if result.startswith("Created "):
             created.append(target)
-            result = _with_syntax_error(result, name, edits[0][1])
+            result = _with_syntax_error(result, name, edits[0][1], _REPAIR_BY_EDIT)
         return result
     for index, (old, new, _) in enumerate(edits, 1):
         if not old:
@@ -13968,7 +13968,7 @@ def _edit_file_apply(
         total,
         change_at = change_at,
     )
-    return _with_syntax_error(receipt, os.path.basename(target), after)
+    return _with_syntax_error(receipt, os.path.basename(target), after, _REPAIR_BY_EDIT)
 
 
 WEB_SEARCH_TOOL = {
@@ -24377,9 +24377,18 @@ def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
 # Parsing this much takes about 50 ms, an ordinary file one or two.
 _SYNTAX_CHECK_MAX_BYTES = 256 * 1024
 _MAX_SYNTAX_CHECKS = 3
+_SYNTAX_LINES_BEFORE, _SYNTAX_LINES_AFTER = 4, 3
+# Only to a model that has the tool: a chat may offer python or the terminal alone.
+_REPAIR_BY_EDIT = "Repair them with edit_file"
 
 
-def _with_syntax_error(result: str, name: str, source: "str | bytes") -> str:
+def _with_syntax_error(
+    result: str,
+    name: str,
+    source: "str | bytes",
+    repair: str = "Repair them",
+) -> str:
+    """The error and the lines around it as they stand, ready for an edit; only the error if both do not fit."""
     if not name.endswith(".py") or len(source) > _SYNTAX_CHECK_MAX_BYTES:
         return result
     try:
@@ -24388,11 +24397,22 @@ def _with_syntax_error(result: str, name: str, source: "str | bytes") -> str:
     except SyntaxError as exc:
         where = f"line {exc.lineno}: " if exc.lineno else ""
         note = f"{name} has a syntax error now and will not run: {where}{exc.msg}"
-        if exc.text and exc.text.strip():
-            note += f"\n    {exc.text.strip()[:160]}"
+        text = source.decode("utf-8", "replace") if isinstance(source, bytes) else source
+        lines = re.split(r"\r\n|\r|\n", text.removesuffix("\n").removesuffix("\r"))
+        around = ""
+        if exc.lineno:
+            at = min(exc.lineno, len(lines))
+            first = max(1, at - _SYNTAX_LINES_BEFORE)
+            shown = [line[:200] for line in lines[first - 1 : at + _SYNTAX_LINES_AFTER]]
+            around = f"\nLines {first} to {first + len(shown) - 1} of {name} are now:\n"
+            around += "\n".join(shown) + f"\n{repair} before you go on."
     except (ValueError, RecursionError, MemoryError):
         return result
-    return _append_if_fits(result, _defuse_sentinels(note))[0]
+    for said in dict.fromkeys((note + around, note)):
+        told, fits = _append_if_fits(result, _defuse_sentinels(said))
+        if fits:
+            return told
+    return result
 
 
 def _fit_result_to_room(
