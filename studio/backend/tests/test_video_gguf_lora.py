@@ -194,9 +194,17 @@ def test_the_sum_is_added_into_the_packed_layers_output(tmp_path):
         assert adapted(x) is made[0]
     assert adapted.lora_A[video_lora.SIDE_BRANCH_ADAPTER].weight.dtype == torch.bfloat16
     # an offload hook on a factor runs only when the factor is called
-    factor, seen = adapted.lora_B[video_lora.SIDE_BRANCH_ADAPTER], []
-    plain = factor.forward
-    factor.forward = lambda h: seen.append(1) or plain(h)
+    from diffusers.hooks import HookRegistry, ModelHook
+
+    seen = []
+
+    class Onload(ModelHook):
+        def pre_forward(self, module, *args, **kwargs):
+            seen.append(1)
+            return args, kwargs
+
+    factor = adapted.lora_B[video_lora.SIDE_BRANCH_ADAPTER]
+    HookRegistry.check_if_exists_or_initialize(factor).register_hook(Onload(), "onload")
     with torch.no_grad():
         adapted(x)
     assert seen == [1]

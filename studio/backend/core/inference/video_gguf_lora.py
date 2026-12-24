@@ -29,6 +29,7 @@ def layer_class() -> Any:
     from peft.tuners.lora.layer import Linear as LoraLinear
 
     from .diffusion_compiling import is_compiling
+    from .diffusion_lora_addmm import _hooked
     from .video_lora import SIDE_BRANCH_ADAPTER as adapter
 
     class SideBranchLinear(LoraLinear):
@@ -36,13 +37,14 @@ def layer_class() -> Any:
         full-size tensor, and the sum is rounded once."""
 
         def forward(self, x: Any, *args: Any, **kwargs: Any) -> Any:
-            # An offload or cast hook on a factor (its own ``forward``) only runs when the factor is called.
+            # An offload or cast hook on a factor only runs when the factor is called.
             if (
                 is_compiling()
                 or torch.is_grad_enabled()
                 or self.active_adapters != [adapter]
                 or self.merged
-                or any("forward" in vars(m[adapter]) for m in (self.lora_A, self.lora_B))
+                or _hooked(self.lora_A[adapter])
+                or _hooked(self.lora_B[adapter])
             ):
                 return super().forward(x, *args, **kwargs)
             out = self.base_layer(x, *args, **kwargs)
