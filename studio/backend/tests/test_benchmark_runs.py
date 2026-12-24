@@ -477,3 +477,8 @@ def test_a_model_swap_outside_the_load_routes_is_refused_mid_sweep(monkeypatch):
         encoding = "utf-8"
     )
     assert src.count("refuse_if_sweep_holds(fastapi_request)") == 3
+    # Under the swap gate: checked before the wait, a benchmark that started during it is missed.
+    for before in src.split("refuse_if_sweep_holds(fastapi_request)")[:-1]:
+        assert before.rindex("await _acquire_swap_gate()") > before.rindex(
+            "async with _auto_switch_lock():"
+        )

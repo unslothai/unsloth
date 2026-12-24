@@ -13599,15 +13599,16 @@ async def _auto_switch_npu_model(
     _note_switch_waiter(key, 1)
     try:
         async with _auto_switch_lock():
-            from routes.benchmarks import refuse_if_sweep_holds
-
-            refuse_if_sweep_holds(fastapi_request)
             await _acquire_swap_gate()
             try:
                 async with model_load_gate(), inference_lifecycle_gate():
                     # Re-read under the gate: another request may have loaded it while this one waited.
                     if await asyncio.to_thread(_loaded_satisfies, named_model):
                         return
+                    # Under the gates, so a benchmark that started during the wait counts.
+                    from routes.benchmarks import refuse_if_sweep_holds
+
+                    refuse_if_sweep_holds(fastapi_request)
                     # Again under the gates: a chat model can have loaded since the preflight.
                     _refuse_unless_any_load("llm", named_model, fastapi_request)
                     require_no_foreign_generations(path = switch_path)
@@ -14604,9 +14605,6 @@ async def _maybe_auto_switch_model(
         waiter_noted = True
         try:
             async with _auto_switch_lock():
-                from routes.benchmarks import refuse_if_sweep_holds
-
-                refuse_if_sweep_holds(fastapi_request)
                 # Process-wide gate: the asyncio lock is per loop.
                 await _acquire_swap_gate()
                 try:
@@ -14636,6 +14634,10 @@ async def _maybe_auto_switch_model(
                                 _set_preview_resident(None)
                             _record_serving_alias()
                             return
+                        # Under the gates, so a benchmark that started during the wait counts.
+                        from routes.benchmarks import refuse_if_sweep_holds
+
+                        refuse_if_sweep_holds(fastapi_request)
                         require_no_foreign_generations(path = switch_path)
                         if isinstance(_swap_scope, dict):
                             _swap_scope[_SWITCH_TARGET_SCOPE_KEY] = (switch_kind, named_model)
@@ -15402,17 +15404,18 @@ async def load_model_for_preview(
     # A refused preview must not stamp keep-warm activity, or public /p spam could pin an idle model in VRAM; untrack balances the counter.
     scope = getattr(fastapi_request, "scope", None)
     async with _auto_switch_lock():
-        from routes.benchmarks import refuse_if_sweep_holds
-
-        try:
-            refuse_if_sweep_holds(fastapi_request)
-        except HTTPException:
-            untrack_current_request(scope)
-            raise
         await _acquire_swap_gate()
         _swap_begun = False
         try:
             async with model_load_gate(), inference_lifecycle_gate():
+                from routes.benchmarks import refuse_if_sweep_holds
+
+                # Under the gates, so a benchmark that started during the wait counts.
+                try:
+                    refuse_if_sweep_holds(fastapi_request)
+                except HTTPException:
+                    untrack_current_request(scope)
+                    raise
                 # Preview loads bypass load_model(), so re-apply its sidecar install guard: a load must not finish mid-install or the installer later aborts.
                 if sidecar_swap_in_progress():
                     untrack_current_request(scope)

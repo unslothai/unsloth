@@ -5,6 +5,7 @@
 GPU to itself, and the finished run is saved beside the config sweeps as kind "llama-bench".
 The client never names a file: the GGUF is whatever chat has loaded, already resolved."""
 
+import asyncio
 import json
 import os
 import re
@@ -15,7 +16,7 @@ import time
 import uuid
 from collections import deque
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal, NamedTuple, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -61,6 +62,8 @@ class LlamaBenchRequest(BaseModel):
     repetitions: int = Field(default = 5, ge = 1, le = 20)
     flash_attn: Literal["auto", "on", "off"] = "auto"
     n_gpu_layers: Optional[int] = Field(default = None, ge = 0, le = 999)
+    # Chosen by the tab, so it still recognises its run when the answer to the start is lost.
+    run_id: Optional[str] = Field(default = None, pattern = r"^llama-bench-[0-9a-f]{12}$", exclude = True)
 
     @field_validator("prompt_tokens", "gen_tokens", "depths")
     @classmethod
@@ -78,7 +81,7 @@ class LlamaBenchRequest(BaseModel):
 
 class _Job:
     def __init__(self, request: LlamaBenchRequest, model: str, variant: Optional[str]):
-        self.id = f"llama-bench-{uuid.uuid4().hex[:12]}"
+        self.id = request.run_id or f"llama-bench-{uuid.uuid4().hex[:12]}"
         self.request = request
         self.model = model
         self.variant = variant
@@ -93,6 +96,7 @@ class _Job:
         self.finished_at: Optional[int] = None
         self.proc: Optional[subprocess.Popen] = None
         self.cancelled = False
+        self.unsaved = False
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -110,6 +114,7 @@ class _Job:
             "log": list(self.log)[-40:],
             "createdAt": self.created_at,
             "finishedAt": self.finished_at,
+            "unsaved": self.unsaved,
         }
 
 
@@ -177,7 +182,62 @@ def find_llama_bench() -> Optional[Path]:
     return None
 
 
-def _command(binary: Path, gguf: str, request: LlamaBenchRequest) -> list[str]:
+class _Placement(NamedTuple):
+    """Where chat's llama-server runs the model: its GPU masks and its llama-bench flags."""
+
+    env: dict[str, Optional[str]]
+    flags: list[str]
+
+
+def _placement(backend, request: LlamaBenchRequest) -> _Placement:
+    """Read before the unload. Without it llama-bench spreads over every GPU, whatever chat uses,
+    and puts every layer on them, even for a model chat keeps partly in system memory."""
+    from core.inference.llama_cpp import (
+        _DEVICE_VISIBILITY_ENV,
+        _extra_args_device,
+        _extra_args_set_any_flag,
+    )
+
+    argv = [str(a) for a in getattr(backend, "_launched_argv", None) or ()][1:]
+    launched = getattr(backend, "_process_env", None)
+    env = (
+        {k: launched[1].get(k) for k in (*_DEVICE_VISIBILITY_ENV, "CUDA_DEVICE_ORDER")}
+        if launched
+        else {}
+    )
+
+    flags = []
+    # llama-bench reads a comma as "run the test once per value", so lists are joined with "/".
+    for flag, names in (
+        ("-dev", {"--device", "-dev"}),
+        ("-ts", {"--tensor-split", "-ts"}),
+        ("-sm", {"--split-mode", "-sm"}),
+        ("-mg", {"--main-gpu", "-mg"}),
+    ):
+        value = _extra_args_device(argv, names)
+        if value:
+            flags += [flag, value.replace(",", "/")]
+    if request.n_gpu_layers is not None:
+        return _Placement(env, flags)
+    fit = (_extra_args_device(argv, {"--fit", "-fit"}) or "").lower() in ("on", "1", "true")
+    if fit or _extra_args_set_any_flag(argv, {"--override-tensor", "-ot"}):
+        margins = re.findall(r"\d+", _extra_args_device(argv, {"--fit-target", "-fitt"}) or "")
+        return _Placement(env, [*flags, "-fitt", str(max(map(int, margins), default = 1024))])
+    layers = _extra_args_device(argv, {"--n-gpu-layers", "--gpu-layers", "-ngl"})
+    if layers and layers.isdigit():
+        flags += ["-ngl", layers]
+    moe = _extra_args_device(argv, {"--n-cpu-moe", "-ncmoe"})
+    if moe and moe.isdigit():
+        flags += ["-ncmoe", moe]
+    return _Placement(env, flags)
+
+
+def _command(
+    binary: Path,
+    gguf: str,
+    request: LlamaBenchRequest,
+    placement: Sequence[str] = (),
+) -> list[str]:
     cmd = [str(binary), "-m", gguf, "-o", "jsonl", "--progress"]
     cmd += ["-p", ",".join(map(str, request.prompt_tokens or [0]))]
     cmd += ["-n", ",".join(map(str, request.gen_tokens or [0]))]
@@ -189,7 +249,7 @@ def _command(binary: Path, gguf: str, request: LlamaBenchRequest) -> list[str]:
         cmd += ["-fa", "1" if request.flash_attn == "on" else "0"]
     if request.n_gpu_layers is not None:
         cmd += ["-ngl", str(request.n_gpu_layers)]
-    return cmd
+    return [*cmd, *placement]
 
 
 def _row(raw: dict[str, Any]) -> dict[str, Any]:
@@ -256,14 +316,19 @@ def _spawn(cmd: list[str], env) -> subprocess.Popen:
     return proc
 
 
-def _run(job: _Job, binary: Path, gguf: str) -> None:
+def _run(job: _Job, binary: Path, gguf: str, placement: _Placement) -> None:
     from core.inference.llama_cpp import LlamaCppBackend
     from utils.process_lifetime import forget_pid
 
     status = "error"
     try:
         env = LlamaCppBackend._llama_server_env_for_binary(str(binary))
-        job.proc = _spawn(_command(binary, gguf, job.request), env)
+        for name, value in placement.env.items():
+            if value is None:
+                env.pop(name, None)
+            else:
+                env[name] = value
+        job.proc = _spawn(_command(binary, gguf, job.request, placement.flags), env)
         if job.cancelled:
             job.proc.terminate()
 
@@ -315,9 +380,32 @@ def _run(job: _Job, binary: Path, gguf: str) -> None:
             try:
                 _save(job, status)
             except Exception as exc:
+                # The tab lists saved runs, so it has to be told to keep showing this one.
+                job.unsaved = True
+                status = "error"
                 job.error = job.error or f"Couldn't save the run: {exc}"[:500]
         # Last, so a client that sees it terminal finds the run already saved.
         job.status = status
+
+
+def _refuse_beside_other_gpu_work() -> None:
+    """Another model or a training run on the GPU would change the numbers and take the memory."""
+    from core.inference import gpu_arbiter, model_slots
+    from routes.inference import _training_is_active
+
+    if _training_is_active():
+        raise HTTPException(
+            status_code = 409,
+            detail = "Training is running. Start llama-bench once it finishes.",
+        )
+    if model_slots.resident() or any(
+        gpu_arbiter.holds(kind) for kind in (gpu_arbiter.DIFFUSION, gpu_arbiter.VIDEO)
+    ):
+        raise HTTPException(
+            status_code = 409,
+            detail = "Other models are loaded beside chat's. Unload them first, so llama-bench has "
+            "the GPU to itself.",
+        )
 
 
 def _owner_only() -> None:
@@ -368,15 +456,16 @@ async def run(
                 "llama.cpp update.",
             },
         )
+    _refuse_if_running()
+    await asyncio.to_thread(_refuse_beside_other_gpu_work)
     from models.inference import UnloadRequest
     from routes.inference import _unload_model_impl, get_llama_cpp_backend
 
     backend = get_llama_cpp_backend()
     gguf, model, variant = backend.gguf_path, backend.model_identifier, backend.hf_variant
-    # Checked before the model: a run in progress has unloaded it.
-    _refuse_if_running()
     if not (backend.is_loaded and gguf and model):
         raise HTTPException(status_code = 409, detail = "Load a GGUF model first")
+    placement = _placement(backend, request)
     with _lock:
         _refuse_if_running()
         job = _Job(request, model, variant)
@@ -386,13 +475,18 @@ async def run(
         # The real unload route, so chats still generating refuse it with 409 and keep-warm
         # forgets the model instead of reloading it under llama-bench.
         await _unload_model_impl(UnloadRequest(model_path = model), current_subject)
+        if backend.is_active:
+            raise HTTPException(
+                status_code = 409,
+                detail = "Chat's model changed while the run was starting. Try again.",
+            )
     except BaseException:
         with _lock:
             if _job is job:
                 _job = None
         _release_lease(job.id)
         raise
-    threading.Thread(target = _run, args = (job, binary, gguf), daemon = True).start()
+    threading.Thread(target = _run, args = (job, binary, gguf, placement), daemon = True).start()
     return _public(job.snapshot(), via_api_key)
 
 

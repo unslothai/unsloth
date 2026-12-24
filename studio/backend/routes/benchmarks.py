@@ -210,6 +210,13 @@ LOAD_PATHS = (
     "/models/load",
     "/models/unload",
 )
+# These take the GPU without going through a chat load, so a benchmark refuses them too.
+GPU_START_PATHS = (
+    "/api/train/start",
+    "/api/train/diffusion/start",
+    "/api/inference/images/load",
+    "/api/inference/video/load",
+)
 # Matched by _is_inference_path but never generate on the server.
 _NOT_GENERATIONS = ("/count_tokens", "/embeddings")
 
@@ -266,9 +273,19 @@ GPU_BUSY_DETAIL = (
 )
 
 
+async def _answer_busy(scope, receive, send) -> None:
+    from starlette.responses import JSONResponse
+    await JSONResponse({"detail": _busy_detail()}, status_code = 409)(scope, receive, send)
+
+
 def _busy_detail() -> str:
     lease = _lease
     return GPU_BUSY_DETAIL if lease and lease["kind"] == "llama-bench" else SWEEP_BUSY_DETAIL
+
+
+def _lease_live_against(holder: Optional[str]) -> bool:
+    with _lease_lock:
+        return _lease_holds_against(holder)
 
 
 def refuse_if_sweep_holds(request) -> None:
@@ -279,9 +296,7 @@ def refuse_if_sweep_holds(request) -> None:
         return
     headers = getattr(request, "headers", None)
     holder = headers.get(LEASE_HEADER.decode()) if headers is not None else None
-    with _lease_lock:
-        busy = _lease_holds_against(holder)
-    if busy:
+    if _lease_live_against(holder):
         from fastapi import HTTPException
         raise HTTPException(status_code = 409, detail = _busy_detail())
 
@@ -321,12 +336,16 @@ class BenchmarkTrafficMiddleware:
                 None,
             )
             # Uncredentialed calls go on to the route's own 401.
+            if (
+                path.rstrip("/") in GPU_START_PATHS
+                and _lease_live_against(holder)
+                and _carries_bearer_credentials(scope, path)
+            ):
+                await _answer_busy(scope, receive, send)
+                return
             if path.rstrip("/") in LOAD_PATHS and _carries_bearer_credentials(scope, path):
                 if not await _admit_load_in_turn(holder):
-                    from starlette.responses import JSONResponse
-                    await JSONResponse({"detail": _busy_detail()}, status_code = 409)(
-                        scope, receive, send
-                    )
+                    await _answer_busy(scope, receive, send)
                     return
                 # A load still running after its client left (inference's padded answer) keeps
                 # counting until it ends, not until the response does.

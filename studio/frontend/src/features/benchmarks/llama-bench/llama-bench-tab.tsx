@@ -521,7 +521,7 @@ export function LlamaBenchTab({
 
   // A run in flight shows its rows as they land; otherwise the picked saved run, or the newest.
   const shown = useMemo(() => {
-    if (job && phase !== "idle")
+    if (job && (phase !== "idle" || (job.unsaved && !shownId)))
       return job.rows.length
         ? {
             rows: job.rows,

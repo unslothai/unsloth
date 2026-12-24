@@ -39,6 +39,13 @@ const DEFAULT_LLAMA_BENCH: LlamaBenchConfig = {
 const TERMINAL = new Set(["done", "error", "cancelled"]);
 const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
 
+// getRandomValues, not randomUUID: Unsloth Studio is also opened over plain http.
+function newRunId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0"));
+  return `llama-bench-${hex.join("")}`;
+}
+
 interface LlamaBenchState {
   config: LlamaBenchConfig;
   available: boolean | null;
@@ -61,8 +68,8 @@ interface LlamaBenchState {
 interface PendingRestore {
   original: InferenceStatusResponse;
   originalLoad: ReturnType<typeof chatBaseLoad>;
-  /** The run it belongs to; null until the server has answered with one. */
-  jobId: string | null;
+  /** The run it belongs to, named by this tab before the server has it. */
+  jobId: string;
   benched: { model: string | null; variant: string | null };
 }
 
@@ -105,21 +112,23 @@ async function putChatBack(
   }
 }
 
+async function readJob(): Promise<LlamaBenchJob | null> {
+  for (let misses = 1; ; misses++) {
+    try {
+      return await getLlamaBenchJob();
+    } catch (err) {
+      // A failed read is not a finished job: returning would restore chat over a running bench.
+      if (misses >= POLL_MISS_LIMIT) throw err;
+      await sleep(1000);
+    }
+  }
+}
+
 async function pollUntilDone(
   set: (s: Partial<LlamaBenchState>) => void,
 ): Promise<LlamaBenchJob | null> {
-  let misses = 0;
   for (;;) {
-    let job: LlamaBenchJob | null;
-    try {
-      job = await getLlamaBenchJob();
-      misses = 0;
-    } catch (err) {
-      // A failed read is not a finished job: returning would restore chat over a running bench.
-      if (++misses >= POLL_MISS_LIMIT) throw err;
-      await sleep(1000);
-      continue;
-    }
+    const job = await readJob();
     if (job) set({ job });
     if (!job || TERMINAL.has(job.status)) return job;
     await sleep(1000);
@@ -173,26 +182,40 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
         }
         const original = status;
         const originalLoad = chatBaseLoad(original);
-        const pending = (jobId: string | null): PendingRestore => ({
+        const runId = newRunId();
+        const pending: PendingRestore = {
           original,
           originalLoad,
-          jobId,
+          jobId: runId,
           benched: {
             model: model ?? original.active_model,
             variant: model ? variant : (original.gguf_variant ?? null),
           },
-        });
+        };
         let touched = false;
         // The run could not be read to its end, so it may still be on the GPU.
         let unread = false;
+        const lostContact = (err: unknown) => {
+          unread = true;
+          return new Error(
+            `Lost contact with the run: ${(
+              err instanceof Error ? err.message : String(err)
+            ).replace(/\.+$/, "")}. Reopen this tab to pick it back up.`,
+          );
+        };
         try {
+          // The server refuses this too, but only after the pick below has been loaded.
+          if ((status.serving?.length ?? 0) > 1)
+            throw new Error(
+              "Other models are loaded beside chat's. Unload them first, so llama-bench has the GPU to itself.",
+            );
           if (
             model &&
             (model !== status.active_model ||
               (variant ?? null) !== (status.gguf_variant ?? null))
           ) {
             touched = true;
-            if (original.active_model) set({ pendingRestore: pending(null) });
+            if (original.active_model) set({ pendingRestore: pending });
             await loadModel(
               {
                 ...chatBaseLoad({
@@ -214,20 +237,23 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
             );
           // Before the POST: the server unloads chat's model, and a lost answer must still restore it.
           touched = true;
-          if (original.active_model) set({ pendingRestore: pending(null) });
-          const job = await startLlamaBench(get().config);
-          if (original.active_model) set({ pendingRestore: pending(job.id) });
+          if (original.active_model) set({ pendingRestore: pending });
+          const job = await startLlamaBench(get().config, runId).catch(
+            async (err) => {
+              // The answer can be lost after the server took the run, so ask before giving up.
+              const current = await readJob().catch((readErr) => {
+                throw lostContact(readErr);
+              });
+              if (current?.id !== runId) throw err;
+              return current;
+            },
+          );
           set({ job, phase: "running" });
           let done: LlamaBenchJob | null;
           try {
             done = await pollUntilDone(set);
           } catch (err) {
-            unread = true;
-            throw new Error(
-              `Lost contact with the run: ${(
-                err instanceof Error ? err.message : String(err)
-              ).replace(/\.+$/, "")}. Reopen this tab to pick it back up.`,
-            );
+            throw lostContact(err);
           }
           if (done?.status === "error")
             set({ error: done.error ?? "llama-bench failed" });
@@ -238,7 +264,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
             // Neither restored nor released: the restore stays owed to this run, and the refresh
             // on the tab's next mount puts chat's model back, as it does after a reload.
           } else if (touched && original.active_model) {
-            set({ pendingRestore: pending(get().job?.id ?? null) });
+            set({ pendingRestore: pending });
             await putChatBack(set, get);
           } else {
             const held = get().job?.id;

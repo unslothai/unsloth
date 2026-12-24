@@ -21,8 +21,17 @@ const JOB = {
   error: null,
 };
 
-function world(readJob: () => Promise<unknown>, readStatus?: () => unknown) {
-  const calls = { restore: [] as unknown[], release: [] as string[] };
+function world(
+  readJob: () => Promise<unknown>,
+  readStatus?: () => unknown,
+  options: { chat?: object; answer?: () => Promise<unknown> } = {},
+) {
+  const calls = {
+    restore: [] as unknown[],
+    release: [] as string[],
+    loads: 0,
+    runIds: [] as string[],
+  };
   let unloaded = false;
   const { useLlamaBenchStore } = loadWithStubs<{
     useLlamaBenchStore: {
@@ -41,8 +50,8 @@ function world(readJob: () => Promise<unknown>, readStatus?: () => unknown) {
     ),
     {
       "@/features/chat": {
-        getInferenceStatus: async () => (unloaded ? EMPTY : CHAT),
-        loadModel: async () => undefined,
+        getInferenceStatus: async () => (unloaded ? EMPTY : (options.chat ?? CHAT)),
+        loadModel: async () => void calls.loads++,
         useChatRuntimeStore: {
           getState: () => ({ hydratePersistedSettings: async () => undefined }),
         },
@@ -62,9 +71,10 @@ function world(readJob: () => Promise<unknown>, readStatus?: () => unknown) {
         }),
       },
       "./llama-bench-api": {
-        startLlamaBench: async () => {
+        startLlamaBench: async (_config: unknown, runId: string) => {
+          calls.runIds.push(runId);
           unloaded = true;
-          return JOB;
+          return options.answer ? options.answer() : { ...JOB, id: runId };
         },
         getLlamaBenchJob: readJob,
         getLlamaBenchStatus: async () => readStatus?.() ?? null,
@@ -84,11 +94,15 @@ function world(readJob: () => Promise<unknown>, readStatus?: () => unknown) {
 };
 
 test("a finished run puts chat's model back under the run's lease, then lets it go", async () => {
-  const { store, calls } = world(async () => ({ ...JOB, status: "done" }));
+  const { store, calls } = world(async () => ({
+    ...JOB,
+    id: calls.runIds[0],
+    status: "done",
+  }));
   await store.getState().start(null, null);
   assert.equal(calls.restore.length, 1);
-  assert.equal((calls.restore[0] as unknown[])[2], JOB.id);
-  assert.deepEqual(calls.release, [JOB.id]);
+  assert.equal((calls.restore[0] as unknown[])[2], calls.runIds[0]);
+  assert.deepEqual(calls.release, [calls.runIds[0]]);
   assert.equal(store.getState().pendingRestore, null);
   assert.equal(store.getState().phase, "idle");
 });
@@ -103,27 +117,73 @@ test("a run the tab can no longer read is not treated as finished", async () => 
   assert.deepEqual(calls.restore, []);
   assert.deepEqual(calls.release, []);
   // The restore stays owed to this run, for the next refresh that can read it.
-  assert.equal(store.getState().pendingRestore?.jobId, JOB.id);
+  assert.equal(store.getState().pendingRestore?.jobId, calls.runIds[0]);
   assert.equal(store.getState().phase, "idle");
   assert.match(store.getState().error ?? "", /502\)\. Reopen this tab/);
 });
 
 test("the restore a lost run still owes is paid by the next refresh that reads it finished", async () => {
   let reachable = false;
-  const finished = { ...JOB, status: "done" };
+  const finished = () => ({ ...JOB, id: calls.runIds[0], status: "done" });
   const { store, calls } = world(
     async () => {
       if (!reachable) throw new Error("Reading llama-bench failed (502)");
-      return finished;
+      return finished();
     },
-    () => ({ available: true, job: finished }),
+    () => ({ available: true, job: finished() }),
   );
   await store.getState().start(null, null);
   assert.deepEqual(calls.restore, []);
   reachable = true;
   await store.getState().refresh();
   assert.equal(calls.restore.length, 1);
-  assert.equal((calls.restore[0] as unknown[])[2], JOB.id);
-  assert.deepEqual(calls.release, [JOB.id]);
+  assert.equal((calls.restore[0] as unknown[])[2], calls.runIds[0]);
+  assert.deepEqual(calls.release, [calls.runIds[0]]);
   assert.equal(store.getState().pendingRestore, null);
+});
+
+const lostAnswer = async () => {
+  throw new TypeError("Failed to fetch");
+};
+
+test("a run whose start answer was lost is followed, and chat goes back under its lease", async () => {
+  const { store, calls } = world(
+    async () => ({ ...JOB, id: calls.runIds[0], status: "done" }),
+    undefined,
+    { answer: lostAnswer },
+  );
+  await store.getState().start(null, null);
+  assert.equal(store.getState().error, null);
+  assert.equal((calls.restore[0] as unknown[])[2], calls.runIds[0]);
+  assert.deepEqual(calls.release, [calls.runIds[0]]);
+});
+
+test("a refused start does not adopt another tab's run", async () => {
+  const { store, calls } = world(async () => JOB, undefined, {
+    answer: async () => {
+      throw new Error("A llama-bench run is already going");
+    },
+  });
+  await store.getState().start(null, null);
+  assert.match(store.getState().error ?? "", /already going/);
+  assert.deepEqual(calls.release, []);
+});
+
+test("a lost start on an unreachable server leaves the restore owed to that run", async () => {
+  const { store, calls } = world(lostAnswer, undefined, { answer: lostAnswer });
+  await store.getState().start(null, null);
+  assert.deepEqual(calls.restore, []);
+  assert.equal(store.getState().pendingRestore?.jobId, calls.runIds[0]);
+  assert.match(store.getState().error ?? "", /Reopen this tab/);
+});
+
+test("models kept beside chat's stop the run before a pick is loaded", async () => {
+  const kept = "unsloth/Qwen3-0.6B-GGUF";
+  const { store, calls } = world(async () => null, undefined, {
+    chat: { ...CHAT, serving: [CHAT.active_model, kept] },
+  });
+  await store.getState().start(kept, "Q4_K_M");
+  assert.match(store.getState().error ?? "", /Other models are loaded/);
+  assert.equal(calls.loads, 0);
+  assert.deepEqual(calls.runIds, []);
 });

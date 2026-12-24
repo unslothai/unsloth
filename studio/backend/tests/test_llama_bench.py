@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -36,6 +37,7 @@ for i, (p, n, ts) in enumerate(rows, 1):
 
 class _Backend:
     is_loaded = True
+    is_active = False  # read once the unload is done
     gguf_path = "/models/qwen.gguf"
     model_identifier = "unsloth/Qwen3-4B-GGUF"
     hf_variant = "Q4_K_M"
@@ -56,7 +58,7 @@ def bench(tmp_path, monkeypatch):
     monkeypatch.setattr(
         llama_bench,
         "_command",
-        lambda binary, gguf, request: [sys.executable, str(script)]
+        lambda binary, gguf, request, placement: [sys.executable, str(script)]
         + ([slow["on"]] if isinstance(slow["on"], str) else ["--slow"] if slow["on"] else []),
     )
     monkeypatch.setattr(
@@ -69,7 +71,7 @@ def bench(tmp_path, monkeypatch):
     monkeypatch.setattr(inference_routes, "_unload_model_impl", unload)
     monkeypatch.setattr(
         "core.inference.llama_cpp.LlamaCppBackend._llama_server_env_for_binary",
-        staticmethod(lambda binary, **_: None),
+        staticmethod(lambda binary, **_: {**os.environ}),
     )
     monkeypatch.setattr(llama_bench, "_job", None)
     monkeypatch.setattr(benchmarks_routes, "_lease", None)
@@ -207,9 +209,7 @@ def test_api_key_callers_get_paths_redacted_from_the_error_and_log(bench, tmp_pa
         f"import sys; print('main: error: failed to load model ' + {secret!r}, file=sys.stderr); sys.exit(1)\n",
         encoding = "utf-8",
     )
-    monkeypatch.setattr(
-        llama_bench, "_command", lambda binary, gguf, request: [sys.executable, str(failing)]
-    )
+    monkeypatch.setattr(llama_bench, "_command", lambda *_: [sys.executable, str(failing)])
     client.app.dependency_overrides[authenticated_via_api_key] = lambda: True
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
     job = _wait(client)
@@ -320,9 +320,7 @@ def test_a_stop_that_terminate_does_not_end_is_killed(bench, tmp_path, monkeypat
         "time.sleep(60)\n",
         encoding = "utf-8",
     )
-    monkeypatch.setattr(
-        llama_bench, "_command", lambda binary, gguf, request: [sys.executable, str(stubborn)]
-    )
+    monkeypatch.setattr(llama_bench, "_command", lambda *_: [sys.executable, str(stubborn)])
     monkeypatch.setattr(llama_bench, "KILL_AFTER_SECONDS", 0.5)
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
     for _ in range(200):
@@ -331,3 +329,137 @@ def test_a_stop_that_terminate_does_not_end_is_killed(bench, tmp_path, monkeypat
         time.sleep(0.05)
     client.delete("/api/benchmarks/llama-bench/run")
     assert _wait(client)["status"] == "cancelled"
+
+
+def _server(*flags, **env):
+    class Loaded(_Backend):
+        _launched_argv = ["llama-server", "-m", "m.gguf", *flags]
+        _process_env = (object(), env)
+
+    return Loaded()
+
+
+def test_the_run_uses_the_gpus_and_offload_chats_server_has():
+    request = llama_bench.LlamaBenchRequest()
+    env, flags = llama_bench._placement(
+        _server("-ngl", "-1", "--fit", "off", CUDA_VISIBLE_DEVICES = "1"), request
+    )
+    assert env["CUDA_VISIBLE_DEVICES"] == "1" and env["HIP_VISIBLE_DEVICES"] is None
+    assert flags == []
+
+    # llama-bench runs a comma list as one test per value.
+    flags = llama_bench._placement(
+        _server("--device", "Vulkan0,Vulkan1", "--tensor-split", "3,1", "--split-mode", "row"),
+        request,
+    ).flags
+    assert flags == ["-dev", "Vulkan0/Vulkan1", "-ts", "3/1", "-sm", "row"]
+
+    # A model that does not fit: chat spills, so the run has to as well.
+    assert llama_bench._placement(_server("--fit", "on"), request).flags == ["-fitt", "1024"]
+    fitted = _server("--fit", "on", "--fit-target", "512,2048")
+    assert llama_bench._placement(fitted, request).flags == ["-fitt", "2048"]
+    spilled = _server("-ngl", "-1", "--fit", "off", "-ot", "blk.1.ffn=CPU")
+    assert llama_bench._placement(spilled, request).flags == ["-fitt", "1024"]
+    manual = _server("--gpu-layers", "20", "--fit", "off", "--n-cpu-moe", "4")
+    assert llama_bench._placement(manual, request).flags == ["-ngl", "20", "-ncmoe", "4"]
+
+    # A layer count sent with the run wins.
+    asked = llama_bench.LlamaBenchRequest(n_gpu_layers = 5)
+    assert llama_bench._placement(manual, asked).flags == []
+
+
+def test_the_child_gets_chats_gpu_mask(bench, monkeypatch):
+    client, _, _ = bench
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+    monkeypatch.setattr(
+        inference_routes, "get_llama_cpp_backend", lambda: _server(CUDA_VISIBLE_DEVICES = "1")
+    )
+    spawned = []
+    spawn = llama_bench._spawn
+    monkeypatch.setattr(
+        llama_bench, "_spawn", lambda cmd, env: spawned.append(env) or spawn(cmd, env)
+    )
+    assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
+    _wait(client)
+    assert spawned[0]["CUDA_VISIBLE_DEVICES"] == "1" and "HIP_VISIBLE_DEVICES" not in spawned[0]
+
+
+@pytest.mark.parametrize("busy", ["kept", "image", "training"])
+def test_a_run_is_refused_while_something_else_holds_the_gpu(bench, monkeypatch, busy):
+    from core.inference import gpu_arbiter, model_slots
+
+    client, _, unloads = bench
+    if busy == "kept":
+        # With one kept, a pick of the kept model would have benchmarked chat's instead.
+        monkeypatch.setattr(model_slots, "slots", [object()])
+    elif busy == "image":
+        monkeypatch.setattr(gpu_arbiter, "holds", lambda kind: kind == gpu_arbiter.DIFFUSION)
+    else:
+        monkeypatch.setattr(inference_routes, "_training_is_active", lambda: True)
+    res = client.post("/api/benchmarks/llama-bench/run", json = {})
+    assert res.status_code == 409
+    assert ("Training" if busy == "training" else "Other models") in res.json()["detail"]
+    assert unloads == [] and benchmarks_routes._lease is None
+
+
+def test_a_model_that_replaced_chats_during_the_unload_stops_the_run(bench, monkeypatch):
+    client, _, _ = bench
+    monkeypatch.setattr(_Backend, "is_active", True)
+    assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 409
+    assert benchmarks_routes._lease is None
+    assert client.get("/api/benchmarks/llama-bench/run").json()["job"] is None
+
+
+def test_a_run_that_could_not_be_saved_ends_in_an_error_and_keeps_its_rows(bench, monkeypatch):
+    client, _, _ = bench
+
+    def full(_run):
+        raise OSError("database or disk is full")
+
+    monkeypatch.setattr(llama_bench, "upsert_run", full)
+    assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
+    job = _wait(client)
+    assert job["status"] == "error" and job["unsaved"] is True
+    assert "disk is full" in job["error"] and len(job["rows"]) == 2
+
+
+def test_the_tab_names_its_run(bench):
+    client, _, _ = bench
+    run_id = "llama-bench-0123456789ab"
+    res = client.post("/api/benchmarks/llama-bench/run", json = {"run_id": run_id})
+    assert res.json()["id"] == run_id
+    job = _wait(client)
+    assert job["id"] == run_id and "run_id" not in job["config"]
+    bad = client.post("/api/benchmarks/llama-bench/run", json = {"run_id": "../x"})
+    assert bad.status_code == 422
+
+
+def test_training_and_media_loads_are_refused_during_a_run(bench):
+    client, slow, _ = bench
+    paths = benchmarks_routes.GPU_START_PATHS
+    app = client.app
+    for path in paths:
+        app.add_api_route(path, lambda: {"started": True}, methods = ["POST"])
+    app.add_middleware(benchmarks_routes.BenchmarkTrafficMiddleware)
+    auth = {"Authorization": "Bearer token"}
+    assert [client.post(p, headers = auth).status_code for p in paths] == [200] * len(paths)
+    slow["on"] = True
+    assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
+    for path in paths:
+        res = client.post(path, headers = auth)
+        assert res.status_code == 409
+        assert res.json()["detail"] == benchmarks_routes.GPU_BUSY_DETAIL
+    client.delete("/api/benchmarks/llama-bench/run")
+    _wait(client)
+
+
+def test_the_fenced_paths_are_real_routes():
+    from routes import training, video
+
+    served = {f"/api/train{r.path}" for r in training.router.routes}
+    served |= {
+        f"/api/inference{r.path}"
+        for router in (video.router, inference_routes.studio_router)
+        for r in router.routes
+    }
+    assert set(benchmarks_routes.GPU_START_PATHS) <= served
