@@ -238,7 +238,6 @@ def test_captioning_alone_rereads_a_partly_read_file_once(
     assert doc["status"] == "completed", doc["error"]
     assert store.unread_pages(doc) == ([] if readable else [2])
     assert not ingestion.can_reread(doc, False, True)
-    # Turning OCR on afterwards still gets its own try.
     assert ingestion.can_reread(doc, True, True) is not readable
 
 
