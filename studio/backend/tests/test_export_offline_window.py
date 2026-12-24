@@ -36,7 +36,7 @@ def _run_worker(monkeypatch, commands, unreachable):
             pass
 
         def export_merged_model(self, **kwargs):
-            offline = constants.HF_HUB_OFFLINE
+            offline = bool(constants.HF_HUB_OFFLINE)
             try:
                 HfApi(token = False).model_info("org/model")
                 calls.append((offline, True))

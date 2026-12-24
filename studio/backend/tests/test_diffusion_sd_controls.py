@@ -647,6 +647,62 @@ def test_route_refuses_weighting_off_on_an_engine_that_parses_attention():
     )
 
 
+_NEW_HELP = "-p, --prompt <string>  the prompt to render (LLM text encoders read it as typed, SD_LLM_PROMPT_WEIGHTS=1 ..."
+
+
+@pytest.mark.parametrize(
+    ("family", "old", "new"),
+    [
+        ("z-image", True, False),
+        ("flux.2-klein", True, False),
+        ("flux.2-dev", True, False),
+        ("flux.3-klein", True, False),
+        ("qwen-image", True, False),
+        ("qwen-image-edit", True, False),
+        ("qwen-image-2.1", True, False),
+        ("krea-2", True, False),
+        ("flux.1", True, True),
+        ("flux.1-kontext", True, True),
+        ("moss-image", False, False),
+        ("minimax-h3-image", False, False),
+    ],
+)
+def test_native_prompt_weighting_follows_the_model_and_the_engine_build(
+    monkeypatch, family, old, new
+):
+    from core.inference import sd_cpp_backend as bk
+    from core.inference.diffusion_families import _FAMILIES
+    from routes.inference import _sd_controls_kwargs
+
+    fam = next(f for f in _FAMILIES if f.name == family)
+    off = SimpleNamespace(
+        prompt_weighting = False,
+        clip_skip = None,
+        cfg_rescale = None,
+        variation_seed = None,
+        variation_strength = None,
+    )
+    monkeypatch.delenv("SD_LLM_PROMPT_WEIGHTS", raising = False)
+    native = bk.SdCppDiffusionBackend.__new__(bk.SdCppDiffusionBackend)
+    native._state = None
+    assert native.parses_prompt_attention is True
+    for help_text, weights in (
+        ("--prompt  the prompt to render", old),
+        (None, old),
+        (_NEW_HELP, new),
+    ):
+        monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *a, _t = help_text: _t)
+        assert bk.sd_cpp_weights_prompt(fam, "/m/sd-cli") is weights
+        native._state = SimpleNamespace(weights_prompt = weights)
+        if weights:
+            with pytest.raises(ValueError, match = "for this model"):
+                _sd_controls_kwargs(native.generate, off)
+        else:
+            assert _sd_controls_kwargs(native.generate, off) == {}
+    monkeypatch.setenv("SD_LLM_PROMPT_WEIGHTS", "1")
+    assert bk.sd_cpp_weights_prompt(fam, "/m/sd-cli") is old
+
+
 def test_infotext_names_follow_webui():
     from core.inference.image_gallery import _params_text
 
