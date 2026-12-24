@@ -168,14 +168,19 @@ def test_video_render_runs_through_the_oom_retry():
     assert body.index("may_stream_after_oom") < body.index(
         "video_stream_residency.stream_after_oom("
     )
-    assert body.index("video_stream_residency.stream_after_oom(") < body.index(
-        "manual_seed(int(seed))"
-    )
     assert (
         body.index("video_stream_residency.stream_after_oom(")
-        < body.index("restart_protect_generation(pipe)")
+        < body.index("_restart_render()")
         < body.rindex("render_call()")
     )
+    restart = ast.unparse(
+        next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "_restart_render"
+        )
+    )
+    assert "manual_seed(int(seed))" in restart and "restart_protect_generation(pipe)" in restart
 
 
 def test_a_retried_render_restarts_the_nvfp4_protect_schedule():

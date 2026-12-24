@@ -141,6 +141,7 @@ PLAIN_HELPERS = {
     "_MarkovTreeDrafter": type(
         "_MarkovTreeDrafter", (), {"__init__": lambda self, *_args, **_kwargs: None}
     ),
+    "_AttentionTreeUnavailable": type("_AttentionTreeUnavailable", (RuntimeError,), {}),
     "_VERIFY_GDN_MAX_ROWS": 16,
     "_FIRST_USE_WORK": [0],
     # Read by zoo's speculative.py head replay (unsloth_zoo #2474); the stub holds no QSA cache trims.
@@ -224,6 +225,10 @@ NEUTRAL_PLAIN_HELPERS = {
     # unsloth_zoo #3839: speculative.py's sharded greedy draw needs Fast Verify held and a Metal kernel;
     # None sends it back to the plain argmax.
     "_fast_verify_held": lambda *_args, **_kwargs: False,
+    # unsloth_zoo #4095: the switch _fast_verify_held rests on, so it has the same answer.
+    "_fast_verify_decision": lambda *_args, **_kwargs: False,
+    "attention_tree_fits": lambda *_args, **_kwargs: False,
+    "split_tree_widths": lambda *_args, **_kwargs: (),
     "_normalized_tree_argmax": _no_replay,
     # unsloth_zoo #4028: attention.py keeps mlx's own attention when the arrays are inside a function
     # transform. True is that answer, so the split verify kernel, which needs Metal, stays out.

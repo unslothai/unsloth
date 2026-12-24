@@ -873,7 +873,7 @@ def _ddp_ineligible(trainer, ddp, layers):
     ):
         return f"over {_BUFFER_SNAPSHOT_MAX >> 20} MiB of DDP-broadcast buffers to snapshot"
     if getattr(ddp.module, "_unsloth_ddp_tower_params", None):
-        return "vision / audio towers averaged outside DDP"
+        return "vision / audio towers or token selectors averaged outside DDP"
     return None
 
 

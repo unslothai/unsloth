@@ -25,6 +25,7 @@ import {
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import { looksLikeText } from "@/components/file-viewer";
 import { loadSandboxFile } from "@/components/assistant-ui/link-context-menu";
+import { engineFindsSkippedContent } from "@/components/assistant-ui/math-block-containment";
 import { useSandboxImage } from "@/components/assistant-ui/use-sandbox-image";
 import { SegmentedControl } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
@@ -77,6 +78,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -680,16 +682,29 @@ function FileName({ file, query }: { file: ChatFile; query: string }) {
   );
 }
 
+// WebKit before Safari 26 cannot find text in a skipped row.
+const SKIP_FAR_ROWS = engineFindsSkippedContent();
+const ROW_HEIGHT = "round(up, 1lh + 16px * var(--ui-space-scale, 1), 1px)";
+const HEADING_HEIGHT = "(var(--text-xs) * var(--text-xs--line-height) + 16px * var(--ui-space-scale, 1))";
+const LONG_SECTION = 20;
+
+const skipWhenFar = (height: string): CSSProperties | undefined =>
+  SKIP_FAR_ROWS
+    ? { contentVisibility: "auto", containIntrinsicBlockSize: `auto calc(${height})` }
+    : undefined;
+
 function ChatFileRow({
   file,
   query,
   onJump,
   onOpened,
+  style,
 }: {
   file: ChatFile;
   query: string;
   onJump: JumpToMessage;
   onOpened: () => void;
+  style?: CSSProperties;
 }) {
   const t = useT();
   const { save, jump } = useFileActions(file, onJump);
@@ -705,7 +720,10 @@ function ChatFileRow({
       .catch(() => toast.error(t("linkMenu.openFailed", { name: file.name })));
   };
   return (
-    <li className="group/row relative flex items-center rounded-full transition-colors hover:bg-accent">
+    <li
+      style={style}
+      className="group/row relative flex items-center rounded-full transition-colors hover:bg-accent"
+    >
       <button
         type="button"
         data-chat-file={file.id}
@@ -952,6 +970,7 @@ function ChatFilesContents({
             promptId === null
               ? t("chatFiles.otherFiles")
               : userPromptPreview(promptText) || t("rewind.attachmentOnly");
+          const long = isFlat || groupFiles.length > LONG_SECTION;
           return (
             <section
               key={
@@ -960,6 +979,11 @@ function ChatFilesContents({
                   : promptId === null
                     ? "other"
                     : `prompt:${promptId}`
+              }
+              style={
+                long
+                  ? undefined
+                  : skipWhenFar(`${HEADING_HEIGHT} + ${groupFiles.length} * ${ROW_HEIGHT}`)
               }
             >
               {!isFlat && (
@@ -991,6 +1015,7 @@ function ChatFilesContents({
                     query={query}
                     onJump={onJump}
                     onOpened={onOpened}
+                    style={long ? skipWhenFar(ROW_HEIGHT) : undefined}
                   />
                 ))}
               </ul>
