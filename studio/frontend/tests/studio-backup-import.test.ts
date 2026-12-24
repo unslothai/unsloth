@@ -102,7 +102,8 @@ function harness(
             throw new Error("Message sync failed");
           }
           uploadsAtSave.push(uploads.length);
-          messages.set(threadId, [...(messages.get(threadId) ?? []), ...records]);
+          const merged = new Map([...(messages.get(threadId) ?? []), ...records].map((row) => [row.id, row]));
+          messages.set(threadId, [...merged.values()]);
           return records;
         },
         deleteStoredChatThreads: async (ids: string[]) => {
@@ -289,6 +290,40 @@ for (const app of ["llama.cpp", "Open WebUI"]) {
     assert.equal(records[2].parentId, records[0].id);
   });
 }
+
+test("an edited first ChatGPT prompt comes in beside the branch it replaced", async () => {
+  const { module, threads, messages } = harness();
+  const read = (id: string) => {
+    const step = { id, parent: null, role: "user", text: id, at: id === "old" ? 1_760_000_000 : 1_760_000_060 };
+    return module.importConversationsFromSource(sourceOf("conversations.json", [EXPORTS.ChatGPT([step])]));
+  };
+  await read("old");
+  assert.deepEqual(await read("new"), { imported: 0, failed: 0, updated: 1 });
+  const [{ id }] = threads;
+  assert.deepEqual(texts(messages.get(id)), ["old", "new"]);
+  messages.set(id, []);
+  assert.deepEqual(await read("new"), { imported: 0, failed: 0, unchanged: 1 });
+});
+
+test("a tool call that finished since the last export gets its result", async () => {
+  const { module, threads, messages } = harness();
+  const read = (done: boolean) => {
+    const call = { id: "t1", type: "function", function: { name: "read", arguments: "{}" } };
+    const rows = [
+      { id: "u", parent: null, role: "user", content: "Hi" },
+      { id: "a", parent: "u", role: "assistant", content: "", toolCalls: [call] },
+      ...(done ? [{ id: "t", parent: "a", role: "tool", content: "ok", toolCallId: "t1" }] : []),
+    ].map((row, at) => ({ ...row, type: "text", timestamp: 1_760_000_000_000 + at }));
+    const conv = { id: "llama-00000002", name: "Chat", currNode: rows.at(-1)?.id };
+    return module.importConversationsFromSource(sourceOf("chats.json", [{ conv, messages: rows }]));
+  };
+  await read(false);
+  assert.deepEqual(await read(true), { imported: 0, failed: 0, updated: 1 });
+  assert.deepEqual(await read(true), { imported: 0, failed: 0, unchanged: 1 });
+  const records = messages.get(threads[0].id) ?? [];
+  assert.equal(records.length, 2);
+  assert.equal((records[1].content as ReadonlyArray<{ result?: string }>)[0].result, "ok");
+});
 
 test("a chat deleted here comes back when its file is picked again, and only once", async () => {
   const { module, threads, tombstones } = harness();

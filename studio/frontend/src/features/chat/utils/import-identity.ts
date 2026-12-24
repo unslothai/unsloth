@@ -65,7 +65,11 @@ export function newImportedMessages(
       at = parents.get(at) ?? null;
     }
   }
-  if (settled.size === 0) return [];
+  if (settled.size === 0) {
+    // An edited first message starts a new root; otherwise every imported message was deleted here.
+    const imported = `${messages[0]?.threadId}-`;
+    if (![...storedIds].some((id) => id.startsWith(imported))) return [];
+  }
   const fresh = messages.filter(({ id }) => !settled.has(id));
   const present = new Set([...storedIds, ...fresh.map(({ id }) => id)]);
   return fresh.map((message) => {
@@ -74,5 +78,45 @@ export function newImportedMessages(
       parentId = parents.get(parentId) ?? null;
     }
     return { ...message, parentId };
+  });
+}
+
+type Part = { type?: string; toolCallId?: string; result?: unknown };
+
+/** Stored messages whose tool calls were still running when they were first exported. */
+export function withFinishedToolCalls(
+  messages: MessageRecord[],
+  stored: MessageRecord[],
+): MessageRecord[] {
+  const results = new Map<string, unknown>();
+  for (const { id, content } of messages) {
+    for (const part of content as unknown as Part[]) {
+      if (part.type === "tool-call" && part.result !== undefined) {
+        results.set(`${id} ${part.toolCallId}`, part.result);
+      }
+    }
+  }
+  return stored.flatMap((message) => {
+    let changed = false;
+    const content = (message.content as unknown as Part[]).map((part) => {
+      const key = `${message.id} ${part.toolCallId}`;
+      if (
+        part.type !== "tool-call" ||
+        part.result !== undefined ||
+        !results.has(key)
+      ) {
+        return part;
+      }
+      changed = true;
+      return { ...part, result: results.get(key) };
+    });
+    return changed
+      ? [
+          {
+            ...message,
+            content: content as unknown as MessageRecord["content"],
+          },
+        ]
+      : [];
   });
 }

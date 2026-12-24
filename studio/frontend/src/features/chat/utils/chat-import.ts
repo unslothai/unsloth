@@ -50,6 +50,7 @@ import { isChatImportName } from "./chat-import-names";
 import {
   importedThreadId,
   newImportedMessages,
+  withFinishedToolCalls,
   withImportedIds,
 } from "./import-identity";
 import {
@@ -915,12 +916,15 @@ async function importConversation(
     const known = withImportedIds(conversation, threadId);
     if (await getStoredChatThread(threadId)) {
       const stored = await listStoredChatMessages(threadId);
-      const fresh = newImportedMessages(
-        known.messages,
-        new Set(stored.map(({ id }) => id)),
-      );
-      if (fresh.length === 0) return { kind: "unchanged", threadId };
-      await syncStoredChatMessages(threadId, fresh, { pruneMissing: false });
+      const changes = [
+        ...withFinishedToolCalls(known.messages, stored),
+        ...newImportedMessages(
+          known.messages,
+          new Set(stored.map(({ id }) => id)),
+        ),
+      ];
+      if (changes.length === 0) return { kind: "unchanged", threadId };
+      await syncStoredChatMessages(threadId, changes, { pruneMissing: false });
       return { kind: "updated", threadId };
     }
     try {
