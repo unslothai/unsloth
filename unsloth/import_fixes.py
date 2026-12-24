@@ -16086,14 +16086,13 @@ def _ct_kv_cache_hook_outside_training(hook):
 
 
 def fix_transformers_awq_gptqmodel_meta_import():
-    """transformers first imports gptqmodel while it builds the model on the meta device. gptqmodel 7.15.0 calls
-    Tensor.item() at import, which fails there, so no AWQ model loaded (fixed upstream after 7.15.0)."""
+    """gptqmodel 7.15.0 calls Tensor.item() at import, which fails on the meta device (fixed upstream after 7.15.0)."""
     try:
         from transformers.quantizers import quantizer_awq
     except Exception:
         return
     if not hasattr(quantizer_awq, "is_gptqmodel_available"):
-        return  # transformers 4 loads AWQ with autoawq
+        return
     original = quantizer_awq.AwqQuantizer.validate_environment
     if getattr(original, "_unsloth_gptqmodel_first", False):
         return
@@ -16103,7 +16102,7 @@ def fix_transformers_awq_gptqmodel_meta_import():
         try:
             import gptqmodel  # noqa: F401
         except Exception:
-            pass  # not installed, or broken: transformers says so itself
+            pass  # not installed: transformers raises its own error
         return original(self, *args, **kwargs)
 
     validate_environment._unsloth_gptqmodel_first = True

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""An AWQ load imports gptqmodel before the model is built on the meta device: gptqmodel 7.15.0 cannot be imported there."""
 
 import os
 import subprocess
@@ -21,8 +20,6 @@ _LIKE_7_15 = "import torch\nUNIT = torch.tensor([1.5]).item()\n"
 
 @pytest.fixture
 def package(tmp_path, monkeypatch):
-    """Puts a gptqmodel with this source first on the path, or none."""
-
     def install(source):
         for name in [n for n in sys.modules if n.split(".")[0] == "gptqmodel"]:
             monkeypatch.delitem(sys.modules, name)
