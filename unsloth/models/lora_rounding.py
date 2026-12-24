@@ -82,6 +82,12 @@ def nearest_keeps_16bit(before, want, dtype):
     return bool(change.ne(0).any(1).all() and kept >= _NEAREST_KEEPS * change.square().sum())
 
 
+def _ldexp(x, exponent):
+    """In two halves: older torch multiplies by a float32 2**exponent, which is inf from 2**128."""
+    half = exponent >> 1
+    return torch.ldexp(torch.ldexp(x, half), exponent - half)
+
+
 @torch.no_grad()
 def round_16bit(merged, before, dtype, key):
     """float32 base + LoRA in bfloat16 or float16, by the rule of unsloth_zoo's 16-bit merge: to nearest, unless that
@@ -95,9 +101,9 @@ def round_16bit(merged, before, dtype, key):
         part = merged[start : start + step]
         # The value in steps of `dtype`; a value it holds exactly is a whole number and stays.
         exponent = torch.frexp(part).exponent.sub_(bits).clamp_(min = lowest)
-        steps = torch.ldexp(part.abs(), -exponent)
+        steps = _ldexp(part.abs(), -exponent)
         steps.add_(
             _chance(key, start, *part.shape, merged.device).clamp_(max = 1 - 2.0**-12)
         ).floor_()
-        out[start : start + step] = torch.ldexp(steps, exponent).copysign_(part)
+        out[start : start + step] = _ldexp(steps, exponent).copysign_(part)
     return out

@@ -47,6 +47,13 @@ def test_16_bit_rounding_is_right_on_average_and_leaves_exact_values(dtype):
     assert error.norm() < 0.2 * nearest.norm()
 
 
+def test_16_bit_rounding_keeps_near_zero_values_on_older_torch(monkeypatch):
+    monkeypatch.setattr(torch, "ldexp", lambda x, n: x * torch.pow(2.0, n.float()))
+    base = torch.tensor([[1e-35, 1e-37, 1e-38, -1e-38, 1e-39, 0.0, 0.5, 1e38]]).bfloat16()
+    rounded = lora_rounding.round_16bit(base.float(), base.float(), torch.bfloat16, "a")
+    assert torch.equal(rounded, base)
+
+
 def test_16_bit_merge_and_unload_keeps_a_light_lora(monkeypatch):
     from peft import LoraConfig, get_peft_model
 
