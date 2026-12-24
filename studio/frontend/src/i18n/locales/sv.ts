@@ -5083,7 +5083,7 @@ export const sv = {
         dockerPullThenRecreate: "För att byta till den senaste imagen, hämta den, ta sedan bort containern och starta den igen med samma docker run-kommando och samma volymer. Volymerna behåller Unsloths data:",
         dockerPullCommand: "docker pull-kommando",
         dockerDataNotKept: "Unsloths data ligger inte på en namngiven volym eller i en mapp på värden, så ditt konto, dina chattar, projekt och tränade modeller går förlorade när den här containern tas bort.",
-        dockerCopyData: "Kopiera dem till en ny volym innan du byter till den senaste imagen om du vill behålla dem. Kommandot stoppar Unsloth först. Kör det i Kommandotolken (cmd) i Windows, eftersom PowerShell kan skada kopian:",
+        dockerCopyData: "Kopiera dem till en ny volym innan du byter till den senaste imagen om du vill behålla dem. Kommandot stoppar Unsloth först. Filer i andra mappar i containern kopieras inte. Kör det i Kommandotolken (cmd) i Windows, eftersom PowerShell kan skada kopian:",
         dockerCopyDataCommand: "Docker-kommando för kopiering",
         dockerPullThenAddVolume: "Hämta sedan den senaste imagen, ta bort containern och starta den igen med samma docker run-kommando och volymalternativet nedan:",
         dockerVolumeOption: "Volymalternativ för docker run",

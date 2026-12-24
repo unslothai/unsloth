@@ -4868,7 +4868,7 @@ export const ko = {
         dockerPullThenRecreate: "최신 이미지로 옮기려면 이미지를 pull한 다음 컨테이너를 삭제하고 같은 docker run 명령과 같은 볼륨으로 다시 시작하세요. 볼륨에 Unsloth 데이터가 남아 있습니다:",
         dockerPullCommand: "docker pull 명령",
         dockerDataNotKept: "Unsloth 데이터가 이름 있는 볼륨이나 호스트 폴더에 있지 않으므로, 이 컨테이너를 삭제하면 계정, 채팅, 프로젝트, 학습한 모델이 사라집니다.",
-        dockerCopyData: "보관하려면 최신 이미지로 옮기기 전에 새 볼륨으로 복사하세요. 이 명령은 먼저 Unsloth를 중지합니다. Windows에서는 PowerShell이 복사본을 손상시킬 수 있으므로 명령 프롬프트(cmd)에서 실행하세요:",
+        dockerCopyData: "보관하려면 최신 이미지로 옮기기 전에 새 볼륨으로 복사하세요. 이 명령은 먼저 Unsloth를 중지합니다. 컨테이너의 다른 폴더에 저장한 파일은 복사되지 않습니다. Windows에서는 PowerShell이 복사본을 손상시킬 수 있으므로 명령 프롬프트(cmd)에서 실행하세요:",
         dockerCopyDataCommand: "Docker 복사 명령",
         dockerPullThenAddVolume: "그런 다음 최신 이미지를 pull하고 컨테이너를 삭제한 뒤, 같은 docker run 명령에 아래 볼륨 옵션을 추가해 다시 시작하세요:",
         dockerVolumeOption: "docker run 볼륨 옵션",

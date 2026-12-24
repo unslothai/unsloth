@@ -4917,7 +4917,7 @@ export const ptBR = {
         dockerPullThenRecreate: "Para passar para a imagem mais recente, baixe-a, depois remova o contêiner e inicie-o novamente com o mesmo comando docker run e os mesmos volumes. Os volumes mantêm os dados do Unsloth:",
         dockerPullCommand: "Comando docker pull",
         dockerDataNotKept: "Os dados do Unsloth não estão em um volume nomeado nem em uma pasta do host, então sua conta, seus chats, projetos e modelos treinados serão perdidos quando este contêiner for removido.",
-        dockerCopyData: "Para mantê-los, copie-os para um novo volume antes de passar para a imagem mais recente. O comando para o Unsloth primeiro. No Windows, execute-o no Prompt de Comando (cmd), porque o PowerShell pode corromper a cópia:",
+        dockerCopyData: "Para mantê-los, copie-os para um novo volume antes de passar para a imagem mais recente. O comando para o Unsloth primeiro. Os arquivos salvos em outras pastas do contêiner não são copiados. No Windows, execute-o no Prompt de Comando (cmd), porque o PowerShell pode corromper a cópia:",
         dockerCopyDataCommand: "Comando de cópia do Docker",
         dockerPullThenAddVolume: "Depois baixe a imagem mais recente, remova o contêiner e inicie-o novamente com o mesmo comando docker run, adicionando a opção de volume abaixo:",
         dockerVolumeOption: "Opção de volume do docker run",

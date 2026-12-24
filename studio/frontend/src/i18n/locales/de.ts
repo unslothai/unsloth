@@ -4951,7 +4951,7 @@ export const de = {
         dockerPullThenRecreate: "Um auf das neueste Image zu wechseln, laden Sie es herunter, entfernen Sie dann den Container und starten Sie ihn mit demselben docker run-Befehl und denselben Volumes neu. Die Volumes behalten die Daten von Unsloth:",
         dockerPullCommand: "docker pull-Befehl",
         dockerDataNotKept: "Die Daten von Unsloth liegen weder auf einem benannten Volume noch in einem Ordner des Hosts. Wenn dieser Container entfernt wird, gehen Ihr Konto, Ihre Chats, Projekte und trainierten Modelle verloren.",
-        dockerCopyData: "Um sie zu behalten, kopieren Sie sie in ein neues Volume, bevor Sie auf das neueste Image wechseln. Der Befehl stoppt Unsloth zuerst. Führen Sie ihn unter Windows in der Eingabeaufforderung (cmd) aus, weil PowerShell die Kopie beschädigen kann:",
+        dockerCopyData: "Um sie zu behalten, kopieren Sie sie in ein neues Volume, bevor Sie auf das neueste Image wechseln. Der Befehl stoppt Unsloth zuerst. Dateien in anderen Ordnern des Containers werden nicht kopiert. Führen Sie ihn unter Windows in der Eingabeaufforderung (cmd) aus, weil PowerShell die Kopie beschädigen kann:",
         dockerCopyDataCommand: "Docker-Kopierbefehl",
         dockerPullThenAddVolume: "Laden Sie dann das neueste Image herunter, entfernen Sie den Container und starten Sie ihn mit demselben docker run-Befehl neu, ergänzt um die folgende Volume-Option:",
         dockerVolumeOption: "Volume-Option für docker run",

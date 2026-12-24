@@ -4848,7 +4848,7 @@ export const ja = {
         dockerPullThenRecreate: "最新のイメージに移行するには、イメージを pull してからコンテナを削除し、同じ docker run コマンドと同じボリュームで起動し直してください。Unsloth のデータはボリュームに残ります:",
         dockerPullCommand: "docker pull コマンド",
         dockerDataNotKept: "Unsloth のデータは名前付きボリュームにもホストのフォルダーにもありません。このコンテナを削除すると、アカウント、チャット、プロジェクト、トレーニング済みモデルが失われます。",
-        dockerCopyData: "残しておくには、最新のイメージに移行する前に新しいボリュームへコピーしてください。このコマンドは最初に Unsloth を停止します。Windows では、PowerShell だとコピーが壊れることがあるため、コマンド プロンプト (cmd) で実行してください:",
+        dockerCopyData: "残しておくには、最新のイメージに移行する前に新しいボリュームへコピーしてください。このコマンドは最初に Unsloth を停止します。コンテナ内のほかのフォルダーに保存したファイルはコピーされません。Windows では、PowerShell だとコピーが壊れることがあるため、コマンド プロンプト (cmd) で実行してください:",
         dockerCopyDataCommand: "Docker コピーコマンド",
         dockerPullThenAddVolume: "次に、最新のイメージを pull してからコンテナを削除し、同じ docker run コマンドに下のボリュームオプションを加えて起動し直してください:",
         dockerVolumeOption: "docker run のボリュームオプション",

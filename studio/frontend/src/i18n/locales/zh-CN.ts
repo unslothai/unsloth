@@ -4822,7 +4822,7 @@ export const zhCN = {
         dockerPullThenRecreate: "要换到最新镜像，请先拉取它，然后删除容器，并用相同的 docker run 命令和相同的卷重新启动。卷会保留 Unsloth 的数据：",
         dockerPullCommand: "docker pull 命令",
         dockerDataNotKept: "Unsloth 的数据既不在命名卷上，也不在主机文件夹中，因此删除此容器后，您的账户、聊天、项目和已训练模型都会丢失。",
-        dockerCopyData: "要保留这些数据，请在换到最新镜像之前先将其复制到新的卷。该命令会先停止 Unsloth。在 Windows 上，请在命令提示符 (cmd) 中运行，因为 PowerShell 可能会损坏副本：",
+        dockerCopyData: "要保留这些数据，请在换到最新镜像之前先将其复制到新的卷。该命令会先停止 Unsloth。保存在容器内其他文件夹中的文件不会被复制。在 Windows 上，请在命令提示符 (cmd) 中运行，因为 PowerShell 可能会损坏副本：",
         dockerCopyDataCommand: "Docker 复制命令",
         dockerPullThenAddVolume: "然后拉取最新镜像，删除容器，并用相同的 docker run 命令加上下面的卷选项重新启动：",
         dockerVolumeOption: "docker run 卷选项",

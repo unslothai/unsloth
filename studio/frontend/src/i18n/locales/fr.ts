@@ -4954,7 +4954,7 @@ export const fr = {
         dockerPullThenRecreate: "Pour passer à l'image la plus récente, téléchargez-la, puis supprimez le conteneur et relancez-le avec la même commande docker run et les mêmes volumes. Les volumes conservent les données d'Unsloth :",
         dockerPullCommand: "Commande docker pull",
         dockerDataNotKept: "Les données d'Unsloth ne sont ni sur un volume nommé ni dans un dossier de l'hôte : votre compte, vos discussions, vos projets et vos modèles entraînés seront perdus à la suppression de ce conteneur.",
-        dockerCopyData: "Pour les conserver, copiez-les dans un nouveau volume avant de passer à l'image la plus récente. La commande arrête d'abord Unsloth. Sous Windows, exécutez-la dans l'Invite de commandes (cmd), car PowerShell peut corrompre la copie :",
+        dockerCopyData: "Pour les conserver, copiez-les dans un nouveau volume avant de passer à l'image la plus récente. La commande arrête d'abord Unsloth. Les fichiers enregistrés dans d'autres dossiers du conteneur ne sont pas copiés. Sous Windows, exécutez-la dans l'Invite de commandes (cmd), car PowerShell peut corrompre la copie :",
         dockerCopyDataCommand: "Commande de copie Docker",
         dockerPullThenAddVolume: "Téléchargez ensuite l'image la plus récente, supprimez le conteneur et relancez-le avec la même commande docker run, en ajoutant l'option de volume ci-dessous :",
         dockerVolumeOption: "Option de volume de docker run",

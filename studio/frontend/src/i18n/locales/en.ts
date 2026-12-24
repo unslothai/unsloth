@@ -4920,7 +4920,7 @@ export const en = {
         dockerDataNotKept:
           "Unsloth's data is not on a named volume or a host folder, so your account, chats, projects and trained models are lost when this container is removed.",
         dockerCopyData:
-          "To keep them, copy them into a new volume before moving to the newest image. The command stops Unsloth first. On Windows, run it in Command Prompt, because PowerShell can corrupt the copy:",
+          "To keep them, copy them into a new volume before moving to the newest image. The command stops Unsloth first. Files saved in other folders of the container are not copied. On Windows, run it in Command Prompt, because PowerShell can corrupt the copy:",
         dockerCopyDataCommand: "Docker copy command",
         dockerPullThenAddVolume:
           "Then pull the newest image, remove the container and start it again with the same docker run command, adding the volume option below:",

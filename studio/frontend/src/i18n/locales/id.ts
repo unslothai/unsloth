@@ -5191,7 +5191,7 @@ export const id = {
         dockerPullThenRecreate: "Untuk pindah ke image terbaru, tarik image tersebut, lalu hapus container dan jalankan lagi dengan perintah docker run dan volume yang sama. Volume menyimpan data Unsloth:",
         dockerPullCommand: "Perintah docker pull",
         dockerDataNotKept: "Data Unsloth tidak berada di volume bernama atau folder host, sehingga akun, obrolan, proyek, dan model terlatih Anda akan hilang saat container ini dihapus.",
-        dockerCopyData: "Untuk menyimpannya, salin ke volume baru sebelum pindah ke image terbaru. Perintah ini menghentikan Unsloth terlebih dahulu. Di Windows, jalankan di Prompt Perintah (cmd), karena PowerShell dapat merusak salinannya:",
+        dockerCopyData: "Untuk menyimpannya, salin ke volume baru sebelum pindah ke image terbaru. Perintah ini menghentikan Unsloth terlebih dahulu. File yang disimpan di folder lain dalam container tidak disalin. Di Windows, jalankan di Prompt Perintah (cmd), karena PowerShell dapat merusak salinannya:",
         dockerCopyDataCommand: "Perintah salin Docker",
         dockerPullThenAddVolume: "Lalu tarik image terbaru, hapus container dan jalankan lagi dengan perintah docker run yang sama, ditambah opsi volume di bawah ini:",
         dockerVolumeOption: "Opsi volume docker run",

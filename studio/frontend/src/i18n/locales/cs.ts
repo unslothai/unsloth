@@ -5210,7 +5210,7 @@ export const cs = {
         dockerPullThenRecreate: "Chcete-li přejít na nejnovější image, stáhněte ji, pak kontejner odstraňte a spusťte znovu stejným příkazem docker run se stejnými svazky. Svazky uchovají data Unsloth:",
         dockerPullCommand: "Příkaz docker pull",
         dockerDataNotKept: "Data Unsloth nejsou na pojmenovaném svazku ani ve složce na hostiteli, takže po odstranění tohoto kontejneru přijdete o účet, chaty, projekty i natrénované modely.",
-        dockerCopyData: "Chcete-li je zachovat, zkopírujte je před přechodem na nejnovější image do nového svazku. Příkaz nejdřív zastaví Unsloth. Ve Windows ho spusťte v Příkazovém řádku (cmd), protože PowerShell může kopii poškodit:",
+        dockerCopyData: "Chcete-li je zachovat, zkopírujte je před přechodem na nejnovější image do nového svazku. Příkaz nejdřív zastaví Unsloth. Soubory uložené v jiných složkách kontejneru se nezkopírují. Ve Windows ho spusťte v Příkazovém řádku (cmd), protože PowerShell může kopii poškodit:",
         dockerCopyDataCommand: "Příkaz Dockeru pro kopírování",
         dockerPullThenAddVolume: "Potom stáhněte nejnovější image, kontejner odstraňte a spusťte znovu stejným příkazem docker run, do kterého přidáte volbu svazku níže:",
         dockerVolumeOption: "Volba svazku pro docker run",

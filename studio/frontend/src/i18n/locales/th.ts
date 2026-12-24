@@ -5020,7 +5020,7 @@ export const th = {
         dockerPullThenRecreate: "หากต้องการเปลี่ยนไปใช้อิมเมจล่าสุด ให้ pull อิมเมจ จากนั้นลบคอนเทนเนอร์แล้วเริ่มใหม่ด้วยคำสั่ง docker run และ volume เดิม volume จะเก็บข้อมูลของ Unsloth ไว้:",
         dockerPullCommand: "คำสั่ง docker pull",
         dockerDataNotKept: "ข้อมูลของ Unsloth ไม่ได้อยู่ใน volume ที่มีชื่อหรือโฟลเดอร์บนโฮสต์ ดังนั้นบัญชี แชต โปรเจกต์ และโมเดลที่เทรนแล้วของคุณจะหายไปเมื่อลบคอนเทนเนอร์นี้",
-        dockerCopyData: "หากต้องการเก็บไว้ ให้คัดลอกไปยัง volume ใหม่ก่อนเปลี่ยนไปใช้อิมเมจล่าสุด คำสั่งนี้จะหยุด Unsloth ก่อน บน Windows ให้รันใน Command Prompt (cmd) เพราะ PowerShell อาจทำให้สำเนาเสียหาย:",
+        dockerCopyData: "หากต้องการเก็บไว้ ให้คัดลอกไปยัง volume ใหม่ก่อนเปลี่ยนไปใช้อิมเมจล่าสุด คำสั่งนี้จะหยุด Unsloth ก่อน ไฟล์ที่บันทึกไว้ในโฟลเดอร์อื่นของคอนเทนเนอร์จะไม่ถูกคัดลอก บน Windows ให้รันใน Command Prompt (cmd) เพราะ PowerShell อาจทำให้สำเนาเสียหาย:",
         dockerCopyDataCommand: "คำสั่งคัดลอกของ Docker",
         dockerPullThenAddVolume: "จากนั้น pull อิมเมจล่าสุด ลบคอนเทนเนอร์ แล้วเริ่มใหม่ด้วยคำสั่ง docker run เดิมโดยเพิ่มตัวเลือก volume ด้านล่าง:",
         dockerVolumeOption: "ตัวเลือก volume ของ docker run",
