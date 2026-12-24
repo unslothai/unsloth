@@ -1717,7 +1717,7 @@ def test_every_auto_family_has_a_parity_run():
     assert not auto & set(parallel_capabilities._EP_BLOCKED_FAMILIES)
 
 
-@pytest.mark.parametrize("model_type", ["gemma4", "qwen4_moe", "qwen4_exp", "mixtral"])
+@pytest.mark.parametrize("model_type", ["gemma4", "qwen4_moe"])
 def test_ep_picked_for_families_whose_parity_run_came_later(clean, model_type):
     mp, _, auto = clean
     _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24, model_type = model_type)

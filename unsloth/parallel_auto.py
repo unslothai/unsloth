@@ -55,8 +55,7 @@ EP_SIZE = "UNSLOTH_EP_SIZE"
 DDP, FSDP2, EP = "ddp", "fsdp2", "ep"
 # Families with an expert parallel parity run (see parallel_capabilities).
 _EP_AUTO_FAMILIES = (
-    "qwen3_moe", "olmoe", "glm4_moe", "gpt_oss", "llama4", "qwen3_vl_moe", "gemma4", "qwen4_moe", "qwen4_exp",
-    "qwen3_5_moe", "qwen3_next", "qwen2_moe", "mixtral", "deepseek_v3",
+    "qwen3_moe", "olmoe", "glm4_moe", "gpt_oss", "llama4", "qwen3_vl_moe", "gemma4", "qwen4_moe",
 )  # fmt: skip
 _EXPERT_COUNT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
 # Matches loader_utils._plan_fits_first_device. Kaggle 2x T4 sweep: DDP training peak above post-setup
