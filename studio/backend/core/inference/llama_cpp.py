@@ -68007,8 +68007,9 @@ class LlamaCppBackend:
                 live = [response]
                 if self._reopens_replies(context_overflow):
                     asked = (thinking_budget_tokens, enable_thinking)
+                    chat = {"thread_id": thread_id, "context_policy": context_policy}
                     chunks = self._read_on(
-                        chunks, payload, live, cancel_event, thread_id, asked, resumed_reasoning
+                        chunks, payload, live, cancel_event, chat, asked, resumed_reasoning
                     )
                 if repair_marco:
                     chunks = repair_marco_reasoning_stream(
@@ -68308,7 +68309,7 @@ class LlamaCppBackend:
         logger.info("Thought cut off; going on from %d characters of notes", len(notes))
         return cut.carried_on(notes), spent.get("completion_tokens") or 0
 
-    def _with_room(self, messages, payload, thread_id, continues) -> Optional[list[dict]]:
+    def _with_room(self, messages, payload, chat, continues) -> Optional[list[dict]]:
         """``messages`` as the next prompt, with room to go on; None if no window holds them. An answer
         it ``continues`` is shown by start and end where it is too long."""
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
@@ -68333,7 +68334,8 @@ class LlamaCppBackend:
                     messages,
                     continue_final_message = continues,
                     trims_reply = continues,
-                    keeps_boundary = continues and _keeps_compaction_boundary(thread_id),
+                    keeps_boundary = continues and _keeps_compaction_boundary(chat["thread_id"]),
+                    **chat,
                     context_length = window,
                     # Room to write on for a while, not for the few lines that would just fit.
                     max_tokens = window // 4,
@@ -68347,7 +68349,7 @@ class LlamaCppBackend:
             return None
         return neutralize_control_markup_in_messages(messages, None, self.markup_profile)
 
-    def _read_on(self, chunks, payload, live, cancel_event, thread_id, asked, begun):
+    def _read_on(self, chunks, payload, live, cancel_event, chat, asked, begun):
         """The stream of ``payload``'s reply, gone on with where the window cuts it. ``live`` holds the
         response being read, ``asked`` the caller's budget for thoughts and whether it wants them,
         ``begun`` the thought the request itself goes on with."""
@@ -68384,7 +68386,7 @@ class LlamaCppBackend:
                     {"role": "assistant", "content": text},
                     {"role": "user", "content": _continue_after_length_message()},
                 ]
-            messages = self._with_room(messages, payload, thread_id, bool(said))
+            messages = self._with_room(messages, payload, chat, bool(said))
             if messages is None:
                 return None
             sent = {**payload, "messages": messages}
@@ -73319,8 +73321,9 @@ class LlamaCppBackend:
                     live = [response]
                     if _replies_go_on:
                         asked = (thinking_budget_tokens, enable_thinking)
+                        chat = {"thread_id": thread_id, "context_policy": context_policy}
                         chunks = self._read_on(
-                            chunks, stream_payload, live, cancel_event, thread_id, asked, ""
+                            chunks, stream_payload, live, cancel_event, chat, asked, ""
                         )
                     if self._repair_marco_reasoning(stream_payload):
                         chunks = repair_marco_reasoning_stream(chunks)
