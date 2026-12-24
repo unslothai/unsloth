@@ -65,7 +65,9 @@ def test_cli_media_check_takes_video_datasets_down_the_vision_path(column, value
         ({"clip": "my holiday.mp4", "text": "hi"}, ["clip"]),
         ({"instruction": "Hi", "output": "Hello", "system_prompt": "Save it as movie.mp4"}, []),
         ({"problem": "Name it", "solution": "Save it to out/movie.mp4"}, []),
-        ({"input": "/data/my holiday.mp4", "text": "hi"}, ["input"]),
+        ({"instruction": "Hi", "output": "Input/output is saved as movie.mp4"}, []),
+        ({"user_profile": "I save results as movie.mp4", "text": "hi"}, []),
+        ({"videoPath": "my holiday.mp4", "text": "hi"}, ["videoPath"]),
     ],
 )
 def test_text_that_ends_in_a_video_file_name_is_not_a_clip(row, video_columns):
@@ -83,3 +85,15 @@ def test_a_spaced_path_in_any_column_is_a_clip_when_the_file_exists(tmp_path, mo
     assert detect_multimodal_dataset(Dataset.from_list([row]))["multimodal_columns"] == ["input"]
     row["input"] = "Convert it to movie.mp4"
     assert detect_multimodal_dataset(Dataset.from_list([row]))["multimodal_columns"] == []
+
+
+def test_a_clip_path_on_a_network_share_is_never_opened(monkeypatch):
+    from utils.datasets import format_detection, remote_images
+
+    def opened(path):
+        raise AssertionError(path)
+
+    monkeypatch.setattr(remote_images, "_WINDOWS", True)
+    monkeypatch.setattr("os.path.isfile", opened)
+    row = {"sample": "\\\\host\\share\\my clip.mp4", "text": "hi"}
+    assert format_detection.detect_video_columns(row) == ["sample"]

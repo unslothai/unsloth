@@ -994,28 +994,33 @@ def video_parts(messages) -> list:
     ]
 
 
-_MEDIA_COLUMN = re.compile(r"video|clip|movie|media|image|img|file|path|url", re.IGNORECASE)
+_MEDIA_WORDS = frozenset(
+    "video videos clip clips movie movies media image images img file files filename filepath path paths url urls".split()
+)
 
 
 def _is_prose_cell(col_name, value) -> bool:
     """A sentence that only ends in a video file name, such as output = "Save it as movie.mp4"."""
-    if (
-        not isinstance(value, str)
-        or not _is_video_value(value)
-        or len(value.split()) < 2
-        or re.search(r"[\\/]", value.split()[0])
-        or _MEDIA_COLUMN.search(str(col_name))
-    ):
+    if not isinstance(value, str) or not _is_video_value(value) or len(value.split()) < 2:
+        return False
+    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+", str(col_name))
+    if not _MEDIA_WORDS.isdisjoint(word.lower() for word in words):
         return False
     import os
 
     from utils.security.dataset_media import require_readable_media
 
+    from .remote_images import is_network_share
+
+    path = value.strip()
+    # Opening a share signs Windows in to its host (NTLM); training refuses it with its own message.
+    if is_network_share(path):
+        return False
     try:
-        require_readable_media(value.strip())
+        require_readable_media(path)
     except (OSError, ValueError):
         return True
-    return not os.path.isfile(value.strip())
+    return not os.path.isfile(path)
 
 
 def detect_video_columns(sample: dict) -> list:
