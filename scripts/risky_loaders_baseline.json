@@ -822,6 +822,14 @@
       "file": "unsloth/import_fixes.py",
       "rule": "dynamic-import",
       "sink": "import_module",
+      "digest": "cea034f3743f5e6d",
+      "count": 1,
+      "reason": "Every caller passes a literal submodule name of unsloth.models (deepseek_v41, nemochonk); nothing comes from a config or repo."
+    },
+    {
+      "file": "unsloth/import_fixes.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
       "digest": "e79cc5aade79e54d",
       "count": 1,
       "reason": "Imports the fixed literal peft.utils.transformers_weight_conversion held in a local."

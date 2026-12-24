@@ -5,10 +5,13 @@
 every installed version while decoding only the ids since the last split. In-memory tokenizers, plus
 real tokenizer files (no weights) for the indent check, which skips offline."""
 
+import importlib
 import random
 import sys
+import types
 import unicodedata
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -23,6 +26,41 @@ from transformers import TextIteratorStreamer
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
+
+_STUBBED: list[str] = []
+
+
+def _stub_if_missing(name, attrs):
+    """core.inference.inference imports unsloth, which the backend job does not install."""
+    if name in sys.modules:
+        return
+    try:
+        importlib.import_module(name)
+        return
+    except Exception:  # noqa: BLE001 - unusable here either way, so stub it
+        pass
+    _STUBBED.append(name)
+    mod = types.ModuleType(name)
+    mod.__spec__ = None
+    for attr in attrs:
+        setattr(mod, attr, MagicMock())
+    sys.modules[name] = mod
+    parent, _, child = name.rpartition(".")
+    if parent and parent in sys.modules:
+        setattr(sys.modules[parent], child, mod)
+
+
+_stub_if_missing("unsloth", ("FastLanguageModel", "FastVisionModel", "is_bfloat16_supported"))
+_stub_if_missing("unsloth.chat_templates", ("get_chat_template",))
+
+try:
+    import core.inference.inference  # noqa: F401 - bound under the stubs
+except ImportError:  # no peft: the test that needs it skips
+    pass
+
+# Leftover stubs would skew other test files.
+for _name in reversed(_STUBBED):
+    sys.modules.pop(_name, None)
 
 import core.inference.incremental_streamer as incremental_streamer
 from core.inference.incremental_streamer import IncrementalTextIteratorStreamer
