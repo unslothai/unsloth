@@ -138,7 +138,7 @@ _DELIMITERS = re.compile(r"</?carried_forward>", re.IGNORECASE)
 # How the composer starts each attachment it appends after the typed words.
 _ATTACHMENT = re.compile(
     r"^(?:\[(?:PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): [^\n]*\]\n"
-    r"|<(attachment|pasted_text) name=[^\n]*>\n(?s:.*?)\n</\1>"
+    r"|<(attachment|attachment_lines|pasted_text) name=[^\n]*>\n(?s:.*?)\n</\1>"
     r"|\[[^\n]* is saved at \.unsloth_attachments/[0-9a-f]{12}/[^\n]* in the python tool's working directory[^\n]*\]$"
     r"|\[[^\n]*: its text is below, so answer from it\. For calculations, the python tool has the file at "
     r"path = \"\.unsloth_attachments/[0-9a-f]{12}/[^\n]*\]$"

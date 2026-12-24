@@ -5140,6 +5140,7 @@ SANDBOX_NOTE = (
         "[XLSX: prices.xlsx]\n[Sheet: Q3]\n" + CONTRACT,
         "<attachment name=contract.txt>\n" + CONTRACT + "\n</attachment>",
         "<pasted_text name=contract.txt bytes=60300>\n" + CONTRACT + "\n</pasted_text>",
+        "<attachment_lines name=contract.txt>\nLine 2:\n" + CONTRACT + "\n</attachment_lines>",
         SANDBOX_NOTE + "\n[PDF: contract.pdf]\n" + CONTRACT,
         "[PDF: a.pdf]\n" + CONTRACT + "\n<attachment name=b.txt>\n" + CONTRACT + "\n</attachment>",
     ],

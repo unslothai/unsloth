@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { escapeRegExp } from "../../lib/escape-regexp.ts";
+import { isServerDocumentAttachmentName } from "./open-document-accept.ts";
+import { isTextAttachmentName } from "./text-attachment-accept.ts";
+
+const MAX_CHARS = 8000;
+// The text is squashed first, so one optional space is any gap.
+const GAP = " ?";
+const NUMBER = "\\d{1,6}(?!\\d)";
+const DASH = "[-–—−~〜～]";
+// "line 1,234" is one number, so a comma right before three digits does not separate two.
+const COMMA = "[&،、，]|,(?!\\d{3}(?!\\d))";
+const LEAD_IN =
+  "from|between|von|od|с|з|(?:no|nr|n|č)\\.|no|nr|n?[°º]|#|№|numbers?|num[eé]ro|n[uú]mero|nummer|nomor|numer|numara(?:sı)?|číslo|номер|số|thứ|ke|رقم|شماره|מספר|ה|संख्या|नंबर|ที่|หมายเลข|번호";
+const LABEL = `${GAP}(?:(?:${LEAD_IN})-?)?${GAP}[:(]?${GAP}`;
+const WORD_START = "(?<![\\p{L}\\p{N}_./-])";
+
+type Language = {
+  line: string;
+  before: string;
+  between: string;
+  after: string;
+  to: string;
+  and: string;
+  spaced: boolean;
+};
+
+// [line, ordinal ending, to, and]: "line 90", "90th line", "lines 12 to 40", "lines 12 and 40".
+const SPACED_LANGUAGES = [
+  ["lines?|l(?=\\d\\d)", "st|nd|rd|th", "to|through|thru|until|till", "and|or"],
+  ["zeilen?(?:nummer)?", "\\.", "bis(?: zur)?", "und|oder"],
+  ["l[ií]neas?|linee|rengl[oó]n(?:es)?|rig(?:a|he)", "\\.?ª", "a(?: la|l|lla)?|hasta(?: la)?|fino a(?:lla)?", "y|ed?|o"],
+  ["lignes?", "e|è?me|i[eè]me", "[àa]|jusqu['’]à(?: la)?", "et|ou"],
+  ["linhas?", "ª", "[aà]|até(?: a)?", "e|ou"],
+  ["regels?(?:nummer)?", "e|de|ste", "tot(?: en met)?|t/m", "en|of"],
+  ["rad(?:en|er|erna)?(?:nummer)?", ":?[ea]", "till(?: och med)?|t\\.?o\\.?m\\.?", "och|eller"],
+  ["lini\\p{L}*|wiersz\\p{L}*", "\\.", "do", "i|oraz|lub"],
+  ["řád[ekc]\\p{L}*", "\\.", "až(?: do)?|do", "a|i|nebo"],
+  ["стро(?:к|чк)\\p{L}*", "-?(?:[йяюе]|ой|ей|ая|ую)", "по|до", "и|или"],
+  ["рядок|рядк\\p{L}*", "-?(?:й|го|му|ий|ого|ому)", "по|до", "і|й|та|або"],
+  ["satır\\p{L}*", "\\.|numaralı|no['’]?lu", "ile|ila", "ve|veya"],
+  ["dòng", "", "đến|tới", "và|hoặc"],
+  ["baris", "", "sampai|hingga|s/d", "dan|atau"],
+  ["(?:पंक्ति|लाइन)[\\p{L}\\p{M}]{0,12}", "वीं|वें|वी|वां|वाँ|वे", "से", "और|या"],
+  ["\\p{L}{0,3}(?:[أا]?سطر|سطور)(?:\\u200c?های)?|خط(?:وط|\\u200c?های)?", "ا?م(?:ین)?", "[إا]لى|حتى|تا", "و|[أا]و|یا"],
+  ["[א-ת]{0,3}שור(?:ה|ות)", "", "עד", "ו|או"],
+].map(([line, ordinal, to, and]): Language => ({
+  line,
+  before: "",
+  between: ordinal,
+  after: ordinal && `(?:${ordinal})${GAP}(?:${line})(?!\\p{L}|${GAP}\\d)`,
+  to: `(?:${to})(?!\\p{L})`,
+  and: `(?:${and})(?!\\p{L})`,
+  spaced: true,
+}));
+// [word before the number, before each number, after each number, after the last number, to, and]
+const UNSPACED_LANGUAGES = [
+  ["บรรทัด", "", "", "", "ถึง", "และ|หรือ"],
+  ["行番号", "第?", "行目", "行目", "から", "と|及び|および"],
+  ["行[号號]", "第", "行", "行", "[到至]", "[和与與及跟或]"],
+  ["(?:줄|행|라인)", "", "번째?(?: ?(?:줄|행|라인))?|행", "번째? ?(?:줄|행|라인)|행", "부터|에서", "[과와]|및|이랑|하고"],
+].map(([line, before, between, after, to, and]): Language => ({ line, before, between, after, to, and, spaced: false }));
+const LANGUAGES = [...SPACED_LANGUAGES, ...UNSPACED_LANGUAGES];
+
+// Compiled on first use: a chat with no file and no number never needs them.
+function lazy<T>(make: () => T): () => T {
+  let value: T | undefined;
+  return () => (value ??= make());
+}
+
+// One group per language, so the group that matched tells the language.
+const groups = (sources: string[]) => sources.map((source) => `(${source || "(?!)"})`).join("|");
+
+const lineThenNumber = lazy(() => {
+  const [spaced, unspaced] = [SPACED_LANGUAGES, UNSPACED_LANGUAGES].map((languages) => groups(languages.map(({ line }) => line)));
+  return new RegExp(`(?:${WORD_START}(?:${spaced})|${unspaced})${LABEL}(${NUMBER})`, "gu");
+});
+const numberThenLine = lazy(
+  () => new RegExp(`(?<!\\d)${NUMBER}${GAP}(?:${groups(LANGUAGES.map(({ after }) => after))})`, "gu"),
+);
+const WORDS = LANGUAGES.map(({ line, before, between, to, and, spaced }) =>
+  lazy(() => {
+    const join = `(?:${GAP}(?:${COMMA}|${DASH}|${to}|${and})){1,2}${GAP}`;
+    return {
+      nextNumber: new RegExp(`${join}(?:${line})?${LABEL}(${NUMBER})`, "uy"),
+      joinsNumber: new RegExp(`(?<!\\d{7})${GAP}(?:${between})?${join}(?:${before})?${GAP}(?=\\d)`, "uy"),
+      canStart: new RegExp(spaced ? WORD_START : `(?<=(${before}${GAP}))`, "uy"),
+      to: new RegExp(`${DASH}|${spaced ? "(?<!\\p{L})" : ""}(?:${to})`, "u"),
+      and: new RegExp(`${COMMA}|${spaced ? "(?<!\\p{L})" : ""}(?:${and})`, "u"),
+    };
+  }),
+);
+const NUMBER_END = /(?![\w%]|[.,]\d)/uy;
+
+const matchesAt = (pattern: RegExp, text: string, index: number) => {
+  pattern.lastIndex = index;
+  return pattern.exec(text);
+};
+
+const ZEROS = ["٠", "۰", "०", "๐", "０"].map((zero) => zero.charCodeAt(0)).sort((a, b) => b - a);
+
+const plainText = (text: string) =>
+  text
+    .replace(/[٠-٩۰-۹०-९๐-๙０-９]/g, (digit) => {
+      const code = digit.charCodeAt(0);
+      return String(code - (ZEROS.find((zero) => zero <= code) ?? code));
+    })
+    .replace(/[^\S\n]+/g, " ")
+    .toLowerCase();
+
+type Range = [first: number, last: number];
+type Token = { value: number; start: number; end: number };
+type Mention = { start: number; end: number; ranges: Range[] };
+
+function rangesOf(line: string, numbers: Token[], language: number): Range[] {
+  const ranges: Range[] = [];
+  for (const [index, { value, start }] of numbers.entries()) {
+    const joined = index > 0 ? line.slice(numbers[index - 1].end, start) : "";
+    const last = ranges.at(-1);
+    if (last && !WORDS[language]().and.test(joined) && WORDS[language]().to.test(joined)) last[1] = value;
+    else ranges.push([value, value]);
+  }
+  return ranges.map(([a, b]) => (a <= b ? [a, b] : [b, a]));
+}
+
+const languageOf = (match: RegExpExecArray) => match.slice(1, LANGUAGES.length + 1).findIndex((group) => group !== undefined);
+
+function linesAfterWord(line: string): Mention[] {
+  const mentions: Mention[] = [];
+  const pattern = lineThenNumber();
+  pattern.lastIndex = 0;
+  for (let match = pattern.exec(line); match; match = pattern.exec(line)) {
+    const language = languageOf(match);
+    const { nextNumber } = WORDS[language]();
+    const numbers: Token[] = [];
+    let whole = 0;
+    let next: RegExpExecArray | null = match;
+    let end = pattern.lastIndex;
+    while (next) {
+      const digits = next.at(-1)!;
+      numbers.push({ value: Number(digits), start: end - digits.length, end });
+      if (matchesAt(NUMBER_END, line, end)) whole = numbers.length;
+      next = matchesAt(nextNumber, line, end);
+      if (next) end = nextNumber.lastIndex;
+    }
+    if (whole > 0) {
+      const named = numbers.slice(0, whole);
+      mentions.push({ start: match.index, end: named.at(-1)!.end, ranges: rangesOf(line, named, language) });
+    }
+    pattern.lastIndex = end;
+  }
+  return mentions;
+}
+
+function linesBeforeWord(line: string): Mention[] {
+  const pattern = numberThenLine();
+  pattern.lastIndex = 0;
+  let match = pattern.exec(line);
+  if (!match) return [];
+  const tokens = [...line.matchAll(/\d+/g)].map(
+    ({ 0: digits, index }): Token => ({ value: Number(digits), start: index, end: index + digits.length }),
+  );
+  const lists: { language: number; last: number; start: number; end: number; numbers: Token[] }[] = [];
+  const latest = new Map<number, (typeof lists)[number]>();
+  for (let token = 0; match; match = pattern.exec(line)) {
+    while (tokens[token].start < match.index) token += 1;
+    const language = languageOf(match);
+    const { joinsNumber, canStart } = WORDS[language]();
+    const before = latest.get(language);
+    let first = token;
+    while (first > 0 && first - 1 !== before?.last && matchesAt(joinsNumber, line, tokens[first - 1].end)) first -= 1;
+    const list =
+      before && first - 1 === before.last && matchesAt(joinsNumber, line, tokens[first - 1].end)
+        ? before
+        : { language, last: token, start: 0, end: 0, numbers: [] };
+    if (list !== before) lists.push(list);
+    for (const number of tokens.slice(first, token + 1)) {
+      if (list.numbers.length === 0) {
+        const starts = matchesAt(canStart, line, number.start);
+        if (!starts) continue;
+        list.start = number.start - (starts[1]?.length ?? 0);
+      }
+      list.numbers.push(number);
+    }
+    list.last = token;
+    list.end = pattern.lastIndex;
+    latest.set(language, list);
+  }
+  return lists
+    .filter(({ numbers }) => numbers.length > 0)
+    .map(({ language, numbers, start, end }) => ({ start, end, ranges: rangesOf(line, numbers, language) }));
+}
+
+type TextFile = { name: string; pasted: boolean; lines: () => string[]; mention: () => string };
+
+function wrappedFile(text: string): TextFile | null {
+  const found = /^<(attachment|pasted_text) name=([^\n]*?)(?: bytes=\d+)?>\n([\s\S]*)\n<\/\1>$/.exec(text);
+  if (!found) return null;
+  const [, tag, name, body] = found;
+  // Their text is extracted, so its lines are not the ones the user counts.
+  if (/\.ipynb$/i.test(name) || isServerDocumentAttachmentName(name)) return null;
+  return {
+    name,
+    pasted: tag === "pasted_text",
+    lines: lazy(() => body.replace(/\r?\n$/, "").split(/\r?\n/)),
+    mention: lazy(() => `(?<![\\p{L}\\p{N}_.-])${escapeRegExp(plainText(name))}(?![\\p{L}\\p{N}_])`),
+  };
+}
+
+// `File "x.py", line 12`, `x.sh: line 12:`, `x.php on line 12`, `line 12 of x.py`
+function namesAnotherFile(before: string, after: string): boolean {
+  if (/$(?<=["'][^"']+["'], ?)/.test(before)) return true;
+  const preceding = /$(?<=([^\s"'`()<>]+)["'`)]*[,:]?(?: (?:on|at))? ?)/.exec(before)?.[1] ?? "";
+  const following = /^["'`)\s:,]*(?:\p{L}+ )?["'`(]*([^\s"'`()<>,;:?!]+)/u.exec(after)?.[1] ?? "";
+  return isTextAttachmentName(preceding.replace(/[,:]+$/, "")) || isTextAttachmentName(following.replace(/\.$/, ""));
+}
+
+function namedLines(typed: string, files: TextFile[], current: TextFile[]): Map<TextFile, Range[]> {
+  const text = plainText(typed);
+  const wanted = new Map<TextFile, Range[]>();
+  const want = (targets: TextFile[], ranges: Range[]) => {
+    for (const range of ranges) {
+      if (range[1] < 1) continue;
+      const having = targets.filter((file) => range[0] <= file.lines().length);
+      for (const file of having.length > 0 ? having : targets) {
+        if (!wanted.has(file)) wanted.set(file, []);
+        wanted.get(file)!.push(range);
+      }
+    }
+  };
+  const named = files.filter((file) => new RegExp(file.mention(), "u").test(text));
+  for (const file of named) {
+    // main.py:90, main.py(90,5), main.py#L12-L40
+    for (const [, first, last] of text.matchAll(new RegExp(`${file.mention()}(?::|\\(|[\\s,:#]*l)(${NUMBER})(?:-l?(${NUMBER}))?`, "gu"))) {
+      want([file], [[Number(first), Number(last ?? first)]]);
+    }
+  }
+  for (const line of text.split("\n")) {
+    const mentions = [...linesAfterWord(line), ...linesBeforeWord(line)];
+    if (mentions.length === 0) continue;
+    const beside = named.filter((file) => new RegExp(file.mention(), "u").test(line));
+    for (const { start, end, ranges } of mentions) {
+      if (beside.length > 0) want(beside, ranges);
+      else if (!namesAnotherFile(line.slice(Math.max(0, start - 200), start), line.slice(end, end + 200))) {
+        want(named.length > 0 ? named : current, ranges);
+      }
+    }
+  }
+  return wanted;
+}
+
+function excerpts(wanted: Map<TextFile, Range[]>): string {
+  let room = MAX_CHARS;
+  const blocks = [...wanted].flatMap(([file, ranges]) => {
+    const lines = file.lines();
+    const parts = new Set<string>();
+    const add = (part: string) => {
+      if (!parts.has(part)) room -= part.length + 1;
+      parts.add(part);
+    };
+    let next = 1;
+    for (const [from, to] of ranges.sort((a, b) => a[0] - b[0])) {
+      if (room <= 0) break;
+      if (from > lines.length) {
+        add(`There is no line ${from}. The last line is ${lines.length}.`);
+        continue;
+      }
+      const first = Math.max(from, next);
+      const shown: string[] = [];
+      let left = room;
+      while (first + shown.length <= Math.min(to, lines.length) && left > 0) {
+        shown.push(lines[first + shown.length - 1].slice(0, left));
+        left -= shown.at(-1)!.length + 1;
+      }
+      if (shown.length === 0) continue;
+      next = first + shown.length;
+      const text = shown.join("\n");
+      add(`${shown.length === 1 ? `Line ${first}` : `Lines ${first}-${next - 1}`}:\n${text.trim() ? text : "(empty)"}`);
+    }
+    return parts.size > 0 ? [`<attachment_lines name=${file.name}>\n${[...parts].join("\n")}\n</attachment_lines>`] : [];
+  });
+  return blocks.join("\n");
+}
+
+export type MessageWithFiles = {
+  readonly role: string;
+  readonly content: readonly unknown[];
+  readonly attachments?: readonly unknown[];
+};
+
+const textsOf = (parts: readonly unknown[] | undefined) =>
+  (parts ?? []).map((part) => (part as { text?: string }).text ?? "");
+
+// Models miscount lines, so a question that names some gets their text again under their number.
+export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier: readonly MessageWithFiles[] = []) {
+  let files: TextFile[] = [];
+  let current: TextFile[] = [];
+  const readFiles = (message: MessageWithFiles) => {
+    const own = (message.attachments ?? [])
+      .flatMap((attachment) => textsOf((attachment as { content?: readonly unknown[] }).content))
+      .flatMap((text) => wrappedFile(text) ?? []);
+    if (own.length === 0) return;
+    files = [...files.filter((file) => !own.some(({ name }) => name === file.name)), ...own];
+    current = own.some((file) => !file.pasted) ? own.filter((file) => !file.pasted) : own;
+  };
+  for (const message of earlier) readFiles(message);
+  for (const [index, message] of messages.entries()) {
+    if (message.role !== "user") continue;
+    readFiles(message);
+    const typed = textsOf(message.content).join("\n");
+    if (files.length === 0 || !/\p{Nd}/u.test(typed)) continue;
+    const text = excerpts(namedLines(typed, files, current));
+    if (!text) continue;
+    const lines = { id: "named-lines", type: "document", name: "", content: [{ type: "text", text }] };
+    messages[index] = { ...message, attachments: [...(message.attachments ?? []), lines] };
+  }
+}

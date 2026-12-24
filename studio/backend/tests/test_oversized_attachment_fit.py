@@ -76,6 +76,14 @@ def test_an_attachment_too_big_for_the_window_keeps_its_start_and_names_the_copy
     assert fitted[:-1] == _messages()[:-1]
 
 
+def test_the_line_the_question_names_survives_the_cut():
+    named = "\n<attachment_lines name=notes.txt>\nLine 1000:\nline 1000: the quick\n</attachment_lines>"
+    text = _fit(_messages(FILE + named))[-1]["content"]
+
+    assert "of 2000 lines are above" in text
+    assert text.endswith(named)
+
+
 def test_the_newest_turn_keeps_its_identity_so_it_is_not_archived_as_evicted():
     messages = _messages()
     before = list(messages)

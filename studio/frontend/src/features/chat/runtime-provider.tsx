@@ -113,6 +113,7 @@ import { failedAttachment, isLockedOfficeFile } from "./attachment-failure";
 import { AudioAttachmentAdapter } from "./audio-attachment-adapter";
 import { pdfPassword, pdfPasswordNeeded } from "@/lib/pdf-passwords";
 import { noteAttachmentLength } from "./attachment-length";
+import type { MessageWithFiles } from "./named-lines";
 import { readableText } from "./readable-text";
 import { type Readings, addWhileReading } from "./add-while-reading";
 import { toolOnlyPlaceholder } from "./sandbox-attachments";
@@ -4809,6 +4810,7 @@ const DetachedChatContext = createContext(false);
 
 type SideChatBinding = {
   context: () => { role: "user" | "assistant"; content: string }[];
+  messages: () => readonly MessageWithFiles[];
   chat: () => string;
 };
 

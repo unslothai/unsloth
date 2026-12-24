@@ -3912,6 +3912,7 @@ _REPORT_NOTE = (
     "[report.pdf: its text is below, so answer from it. For calculations, the python tool has the "
     'file at path = ".unsloth_attachments/0123456789ab/report.pdf"; fitz.open(path)]'
 )
+_REPORT_LINE = "<attachment_lines name=report.txt>\nLine 1:\nThe service listens\n</attachment_lines>"
 _BOOK_PLACEHOLDER = "[book.epub: only the python tool can read this file]"
 _BOOK_NOTE = (
     "[book.epub is saved at .unsloth_attachments/0123456789ab/book.epub in the python tool's "
@@ -3996,8 +3997,13 @@ def _report_then_correction(sent_report):
 
 @pytest.mark.parametrize(
     "sent_report",
-    [_REPORT, f"{_REPORT_NOTE}\n{_REPORT}"],
-    ids = ["python-off", "python-on"],
+    [
+        _REPORT,
+        f"{_REPORT_NOTE}\n{_REPORT}",
+        f"{_REPORT}\n{_REPORT_LINE}",
+        f"{_REPORT_NOTE}\n{_REPORT}\n{_REPORT_LINE}",
+    ],
+    ids = ["python-off", "python-on", "named-line", "python-on-named-line"],
 )
 def test_a_turn_sent_with_an_attachment_keeps_its_place(conn, sent_report):
     """Stored rows keep the document under attachments but requests inline it after the python path
