@@ -213,7 +213,7 @@ def _drop_lora_bias(block, keep):
 @pytest.mark.parametrize("path", ["qkv", "o", "mlp"])
 @pytest.mark.parametrize("config", ["plain", "dropout", "lora_bias", "down_bias"])
 def test_exclusions_keep_the_base_then_lora_order(device, dtype, path, config, monkeypatch):
-    # Every configuration the fused order excludes (fp16 at all, dropout, lora_bias anywhere in the
+    # Every configuration the fused order excludes (fp16 at all, dropout, lora_bias anywhere in a QKV or MLP
     # module) gives the kill switch's outputs and gradients bit for bit, forward and backward.
     if device == "cpu" and path == "mlp":
         pytest.skip("the SwiGLU kernels are Triton")
@@ -221,6 +221,8 @@ def test_exclusions_keep_the_base_then_lora_order(device, dtype, path, config, m
         pytest.skip("a down-only bias is an MLP case")
     if config == "plain" and dtype is not torch.float16:
         pytest.skip("plain bf16 / fp32 take the fused order")
+    if path == "o" and dtype is not torch.float16:
+        pytest.skip("one projection takes the fused order with dropout and lora_bias too")
     _skip_without_native_bf16(device, dtype)
     kwargs = {"dropout": 0.1} if config == "dropout" else {}
     kwargs["lora_bias"] = config in ("lora_bias", "down_bias")

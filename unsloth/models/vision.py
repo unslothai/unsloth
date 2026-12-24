@@ -218,6 +218,7 @@ from ..kernels import (
     post_patch_loss_function,
 )
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
+from ..kernels.fast_lora import enable_lora_first_peft_forward
 from ..kernels.rope_embedding import register_split_model
 from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
@@ -7713,6 +7714,7 @@ class FastBaseModel:
             m.for_inference = functools.partial(FastBaseModel.for_inference, m)
             m = m.model
         enable_fp8_lora(model)
+        enable_lora_first_peft_forward(model)
         # Detect a stray pre-train forward so train() can drop the torch.compile graph cache it would otherwise poison (see prepare_for_training_mode).
         _unsloth_install_pretrain_detector(model)
         install_frozen_prefix_skip(model)
@@ -7974,6 +7976,7 @@ class FastBaseModel:
         _for_training(m)
         apply_training_mode()
         enable_fp8_lora(model)
+        enable_lora_first_peft_forward(model)
         # Since transformers 4.53, this must be turned on explicitly.
         for module in checkpointing:
             set_module_gradient_checkpointing(module, use_gradient_checkpointing)

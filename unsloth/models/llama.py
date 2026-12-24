@@ -201,7 +201,11 @@ from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference_ok,
 )
 from ..kernels import fast_lora as _fast_lora
-from ..kernels.fast_lora import arm_mlp_output_unread, disarm_mlp_output_unread
+from ..kernels.fast_lora import (
+    arm_mlp_output_unread,
+    disarm_mlp_output_unread,
+    enable_lora_first_peft_forward,
+)
 from . import _decode_graphs
 from ._lora_fold_generate import lora_fold_generate as _lora_fold_generate
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
@@ -6178,6 +6182,7 @@ class FastLlamaModel:
             use_gradient_checkpointing = use_gradient_checkpointing,
         )
         enable_fp8_lora(model)
+        enable_lora_first_peft_forward(model)
         skip_checkpointing(model, checkpoint_skip_layers)
 
         if ensure_weight_tying:
@@ -6530,6 +6535,7 @@ class FastLlamaModel:
             m = m.model
         if not _defer_fp8_lora:
             enable_fp8_lora(model)
+            enable_lora_first_peft_forward(model)
         _unsloth_install_pretrain_detector(model)
         install_frozen_prefix_skip(model)
         _legacy_block_compile(model)
@@ -6622,6 +6628,7 @@ class FastLlamaModel:
         _for_training(m)
         apply_training_mode()
         enable_fp8_lora(model)
+        enable_lora_first_peft_forward(model)
         # Since transformers 4.53, this must be turned on explicitly.
         for module in checkpointing:
             set_module_gradient_checkpointing(module, use_gradient_checkpointing)

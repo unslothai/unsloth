@@ -123,6 +123,7 @@ def _fast_base_model():
     stubbed = {
         "_pipeline_keeps_replica": lambda model: False,
         "enable_fp8_lora": lambda model: [],
+        "enable_lora_first_peft_forward": lambda model: 0,
         "restore_fp8_lora_for_inference": lambda model, **kwargs: None,
         # for_training frees kept decode graphs and their cache; none exist for these fakes.
         "_decode_graphs": types.SimpleNamespace(release_for_training = lambda model: None),
@@ -230,6 +231,7 @@ def _fast_llama_for_training():
         set_module_gradient_checkpointing = lambda module, flag: None,
         _tensor_parallel_for_training = lambda model: None,  # tp_replica.py: no tp model here
         enable_fp8_lora = lambda model: [],
+        enable_lora_first_peft_forward = lambda model: 0,
         _decode_graphs = types.SimpleNamespace(
             release_for_training = lambda model: None
         ),  # no graphs held here
