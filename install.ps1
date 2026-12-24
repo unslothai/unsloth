@@ -4918,6 +4918,11 @@ function Install-UnslothStudio {
         }
     }
 
+    function Test-SmartAppControlOn {
+        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
+        return ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1)
+    }
+
     # Does Application Control deny this launcher here? Windows cannot be asked without
     # trying: AppLocker's cmdlets need the policy and an admin token, WDAC exposes nothing.
     # A denial is free (CreateProcess fails synchronously, no
@@ -5049,8 +5054,7 @@ function Install-UnslothStudio {
     }
 
     # Write bin\unsloth.cmd, but only when the bytes would change, so a re-run is a
-    # no-op. Never fatal: the .exe shim is still the primary launcher and nothing
-    # requires this file to exist.
+    # no-op. Never fatal: without it, `python -I -m unsloth_cli` still starts Unsloth.
     function Write-UnslothCmdShim {
         param(
             [Parameter(Mandatory = $true)][string]$ShimDir,
@@ -5684,6 +5688,13 @@ exit 0
         }
         if (Test-Path -LiteralPath $ShortcutShimDir -PathType Container) {
             Write-UnslothCmdShim -ShimDir $ShortcutShimDir -PythonPath $ShortcutPython
+            # As in a full install: an .exe from before would win over the .cmd and be refused.
+            $ShortcutShimExe = Join-Path $ShortcutShimDir "unsloth.exe"
+            if ((Test-SmartAppControlOn) -and
+                (Test-Path -LiteralPath $ShortcutShimExe -PathType Leaf) -and
+                (Test-UnslothCmdShimFile -Path (Join-Path $ShortcutShimDir "unsloth.cmd"))) {
+                Remove-Item -LiteralPath $ShortcutShimExe -Force -ErrorAction SilentlyContinue
+            }
             # Older installers put Scripts on PATH instead; add the shim dir (idempotent). Env mode
             # never writes the registry.
             if ($StudioRedirectMode -ne 'env') {
@@ -7012,11 +7023,6 @@ exit 0
             return $false
         }
         return $true
-    }
-
-    function Test-SmartAppControlOn {
-        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
-        return ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1)
     }
 
     function Resolve-SignedManagedPython {
@@ -11778,7 +11784,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
                 substep "to use this install, call the absolute path above,"
                 substep "or put its dir earlier on PATH."
                 # That path is the console script a policy denies; name the launcher that works.
-                if (Test-ShimLaunchBlocked -Path $ShimExe) {
+                if ((Test-SmartAppControlOn) -or (Test-ShimLaunchBlocked -Path $ShimExe)) {
                     substep "(Windows blocks that file here; use $_ourCmdShim instead)"
                 }
                 Write-StudioLine ""
