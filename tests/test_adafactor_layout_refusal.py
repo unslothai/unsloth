@@ -9,7 +9,7 @@ import pytest
 import torch
 from transformers.optimization import Adafactor
 
-from unsloth.optimizers import adafactor_sharded
+from unsloth.models import adafactor_sharded
 
 
 def _checkpoint(path, saved):

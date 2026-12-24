@@ -1984,15 +1984,15 @@ class UnslothMuon(torch.optim.Optimizer):
             with torch.enable_grad():
                 loss = closure()
         # An expert slice (or tensor parallel's) no token reached has no gradient here, but its peers exchange theirs.
-        cut = [
+        cut = not _compiling() and [
             p
             for g in self.param_groups
             if g.get("use_muon", False)
             for p in g["params"]
             if _may_miss_grad(p)
         ]
-        if cut and not _compiling():
-            from .shard_axes import join_missing_grads
+        if cut:
+            from ..models.shard_axes import join_missing_grads
             join_missing_grads(cut)
         replicas = self._half_gram_replicas()
         with replicas if replicas is not None else contextlib.nullcontext():
@@ -2580,9 +2580,8 @@ class UnslothMuon(torch.optim.Optimizer):
             if j and deferred is not None:
                 # Only the last mesh's reply stays in flight: the local estimate prices one.
                 deferred.flush()
-            self._owner_ns_mesh(
-                group, mesh, dim, host, items, lr, sr_steps, deferred, bool(flip and flip[0])
-            )
+            turned = {"flip": True} if flip and flip[0] else {}
+            self._owner_ns_mesh(group, mesh, dim, host, items, lr, sr_steps, deferred, **turned)
 
     def _owner_ns_mesh(
         self,
@@ -3953,9 +3952,9 @@ def _row_sharded(p, grad, buf):
 
 def _expert_slice(p):
     """shard_axes.expert_slice, looked at only for a weight expert parallel tagged."""
-    if "_unsloth_ep" not in getattr(p, "__dict__", ()):
-        return None
-    from .shard_axes import expert_slice
+    if _compiling() or "_unsloth_ep" not in getattr(p, "__dict__", ()):
+        return None  # such a weight is never stepped compiled
+    from ..models.shard_axes import expert_slice
 
     return expert_slice(p)
 

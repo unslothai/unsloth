@@ -1439,7 +1439,7 @@ def _install_cpu_parallel_resume_guard():
     @functools.wraps(original)
     def _load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
         if checkpoint is not None and getattr(self, "optimizer", None) is not None:
-            from .optimizers.adafactor_sharded import refuse_adafactor_on_another_layout
+            from .models.adafactor_sharded import refuse_adafactor_on_another_layout
             refuse_adafactor_on_another_layout(self, checkpoint)
         if (
             checkpoint is not None

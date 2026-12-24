@@ -5667,7 +5667,7 @@ def apply_tensor_parallel(
     from .fsdp2_save import install_dcp_frozen_table_state_dict
 
     install_dcp_frozen_table_state_dict()  # Trainer / DCP checkpoints never hold a frozen lookup table
-    from ..optimizers.adafactor_sharded import install_sharded_adafactor
+    from .adafactor_sharded import install_sharded_adafactor
 
     install_sharded_adafactor()
     config = config or TPConfig()
@@ -9709,7 +9709,7 @@ def _tp_resume_payload(self, checkpoint):
     cached = self.__dict__.get("_unsloth_tp_resume")
     if cached is not None and cached[0] == checkpoint:
         return cached[1]
-    from ..optimizers.adafactor_sharded import refuse_adafactor_on_another_layout
+    from .adafactor_sharded import refuse_adafactor_on_another_layout
 
     refuse_adafactor_on_another_layout(self, checkpoint)
     rank = dist.get_rank() if dist.is_initialized() else 0

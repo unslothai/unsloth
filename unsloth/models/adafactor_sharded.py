@@ -275,14 +275,14 @@ _WHOLE = "one GPU or DDP"
 
 def _saved_layout(checkpoint):
     """(kind, words) of the layout an Adafactor checkpoint was written on, from the files each layout leaves."""
-    from ..models.tp_native import _load_payload_mapped
+    from .tp_native import _load_payload_mapped
 
     for kind, words in (("tp", _tp_words), ("ep", _ep_words)):
         files = sorted(glob.glob(os.path.join(checkpoint, f"unsloth_{kind}", "rank*.pt")))
         if files:
             return kind, words(_load_payload_mapped(files[0])["layout"])
-    from ..models.fsdp2_native import _OPTIMIZER_DCP_DIR
-    from ..models.portable_resume import _is_named
+    from .fsdp2_native import _OPTIMIZER_DCP_DIR
+    from .portable_resume import _is_named
 
     path = os.path.join(checkpoint, "optimizer.pt")
     if os.path.isdir(os.path.join(checkpoint, _OPTIMIZER_DCP_DIR)) or (
@@ -296,7 +296,7 @@ def _saved_layout(checkpoint):
 def _live_layout(trainer):
     import torch.distributed as dist
 
-    from ..models import ep_native, fsdp2_native, tp_native
+    from . import ep_native, fsdp2_native, tp_native
 
     model = trainer.model
     if ep_native.is_expert_parallel(model):

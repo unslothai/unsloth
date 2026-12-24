@@ -2084,7 +2084,7 @@ def install_portable_resume(trainer):
             or _sharded_trainer(trainer)
         ):
             return original(checkpoint, *args, **kwargs)
-        from ..optimizers.adafactor_sharded import refuse_adafactor_on_another_layout
+        from .adafactor_sharded import refuse_adafactor_on_another_layout
 
         refuse_adafactor_on_another_layout(trainer, checkpoint)
         has_opt = os.path.isfile(os.path.join(checkpoint, PORTABLE_OPTIMIZER))

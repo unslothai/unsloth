@@ -36,17 +36,21 @@ ADAFACTOR = {
 
 
 def _package():
-    pkg = types.ModuleType("_so_optimizers")
-    pkg.__path__ = [os.path.join(ROOT, "unsloth", "optimizers")]
-    sys.modules["_so_optimizers"] = pkg
+    root = types.ModuleType("_so")
+    root.__path__ = []
+    sys.modules["_so"] = root
     out = []
-    for name in ("shard_axes", "adafactor_sharded", "muon"):
-        spec = importlib.util.spec_from_file_location(
-            f"_so_optimizers.{name}", os.path.join(pkg.__path__[0], f"{name}.py")
-        )
+    for name in ("models.shard_axes", "models.adafactor_sharded", "optimizers.muon"):
+        folder, module_name = name.split(".")
+        if f"_so.{folder}" not in sys.modules:
+            pkg = types.ModuleType(f"_so.{folder}")
+            pkg.__path__ = [os.path.join(ROOT, "unsloth", folder)]
+            sys.modules[f"_so.{folder}"] = pkg
+        path = os.path.join(ROOT, "unsloth", folder, f"{module_name}.py")
+        spec = importlib.util.spec_from_file_location(f"_so.{name}", path)
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
-        setattr(pkg, name, module)
+        setattr(sys.modules[f"_so.{folder}"], module_name, module)
         spec.loader.exec_module(module)
         out.append(module)
     return out
@@ -187,6 +191,8 @@ def _worker(case, path):
         torch.save(results, path)
     dist.barrier()
     dist.destroy_process_group()
+    sys.stdout.flush()
+    os._exit(0)  # gloo's threads can abort the interpreter's own shutdown
 
 
 @functools.lru_cache(maxsize = None)

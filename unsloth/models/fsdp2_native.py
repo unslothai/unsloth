@@ -3084,7 +3084,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     param_dtype = _resolve_param_dtype(model, config)
     mp_policy = MixedPrecisionPolicy(param_dtype = param_dtype, reduce_dtype = config.reduce_dtype)
     _patch_recompute_input_cast()  # before any fully_shard registers FSDPState._pre_forward
-    from ..optimizers.adafactor_sharded import install_sharded_adafactor
+    from .adafactor_sharded import install_sharded_adafactor
 
     install_sharded_adafactor()
     offload_policy = None
@@ -7684,7 +7684,7 @@ def _install_trainer_hooks():
             or getattr(self, "is_fsdp_enabled", False)
         ):
             return original_load_optimizer(self, checkpoint, *args, **kwargs)
-        from ..optimizers.adafactor_sharded import refuse_adafactor_on_another_layout
+        from .adafactor_sharded import refuse_adafactor_on_another_layout
 
         refuse_adafactor_on_another_layout(self, checkpoint)
         local = [

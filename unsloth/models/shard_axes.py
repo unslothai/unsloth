@@ -3,7 +3,7 @@
 
 """What part of a weight this rank's optimizer holds: DTensor shards (native FSDP2, tensor parallel) and expert
 parallel's slices, which are plain tensors tagged by models/ep_native.py. Read by the optimizers whose update needs
-the whole matrix (muon.py, adafactor_sharded.py)."""
+the whole matrix (optimizers/muon.py, adafactor_sharded.py)."""
 
 import torch
 
