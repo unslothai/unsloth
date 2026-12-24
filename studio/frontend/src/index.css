@@ -3588,6 +3588,11 @@ html[data-chat-font] .aui-root {
 	.dark :is(.composer-pill-btn, .unsloth-thinking-pill, .unsloth-composer-plus):is(:hover:not(:disabled), [data-state="open"]) {
 		background-color: color-mix(in srgb, var(--accent) 60%, var(--card));
 	}
+	/* These dark accents are close to grey and dimmer than the ink, so the on pill looked off: dim the off pills. */
+	:root:is([data-palette="earl-grey"], [data-palette="espresso"], [data-palette="gingerbread"], [data-palette="oat-milk"]).dark
+		.composer-pill-btn[data-active="false"]:not(:disabled, .opacity-40) {
+		color: color-mix(in oklab, var(--foreground) 60%, transparent);
+	}
 	/* Permission-level pill: higher-contrast grey than the resting pills so
 	   the active level stays legible (darker in light mode, lighter in dark).
 	   Full access looks like every other level. */
