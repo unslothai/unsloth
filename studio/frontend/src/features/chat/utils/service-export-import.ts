@@ -73,7 +73,7 @@ const withNames = (text: string): string =>
 
 // LaTeX often comes unescaped in this JSON, where \frac would read as a form feed and \nu as a new line.
 const LATEX_AFTER_N =
-  "(?:abla|atural|e|earrow|eg|eq|ewline|exists|geq|gtr|i|leq|less|mid|olimits|onumber|ot|otin|parallel|prec|subseteq|succ|supseteq|u|warrow)(?![A-Za-z])";
+  "(?:abla|atural|cong|e|earrow|eg|eg(?:med|thick|thin)space|eq|ewcommand|ewline|exists|(?:geq|leq)(?:q|slant)?|gtr|i|less|(?:left|right|leftright|Left|Right|Leftright)arrow|mid|obreak(?:space)?|olimits|onumber|ormalsize|ot|otag|ot(?:in|ni)|parallel|(?:prec|succ)(?:eq)?|short(?:mid|parallel)|sim|su[bp]seteqq?|triangle(?:left|right)(?:eq)?|u|[Vv][Dd]ash|warrow)(?![A-Za-z])";
 const READ_AS_CONTROL = /[\b\f\r\t](?=[A-Za-z])/;
 const READ_AS_NEW_LINE = new RegExp(`\\n${LATEX_AFTER_N}`);
 const RAW_BACKSLASH = new RegExp(`\\\\\\\\|\\\\"|\\\\n(?!${LATEX_AFTER_N})|\\\\t(?![A-Za-z])|\\\\`, "g");

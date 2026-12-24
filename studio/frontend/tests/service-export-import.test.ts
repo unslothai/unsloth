@@ -143,6 +143,7 @@ test("a ChatGPT answer keeps its formulas, whether or not their LaTeX was escape
   const block = "Mean:\n\n$$\n\\frac{a}{b} \\neq \\theta\n$$\n\nDone.";
   assert.equal(chatGPTAnswer(`Mean:\n${widget("\\frac{a}{b} \\neq \\theta")}\nDone.`), block);
   assert.equal(chatGPTAnswer(`Mean:\n${widget("\\n\\\\frac{a}{b} \\\\neq \\\\theta\\n")}\nDone.`), block);
+  assert.equal(chatGPTAnswer(widget("a \\nrightarrow b \\notag")), "$$\na \\nrightarrow b \\notag\n$$");
   assert.equal(chatGPTAnswer(widget("x + y\\nz + w")), "$$\nx + y\nz + w\n$$");
   assert.equal(chatGPTAnswer(widget("\\frac{a}{b}\\nz \\nu + \\nabla f")), "$$\n\\frac{a}{b}\nz \\nu + \\nabla f\n$$");
 });
