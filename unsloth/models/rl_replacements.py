@@ -3736,7 +3736,7 @@ def rl_trainer_row_tools_prompts(function_name, function):
 for _row_tools_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
     RL_FUNCTIONS[_row_tools_trainer].append(rl_trainer_row_tools_prompts)
     RL_PRE_ITEMS[_row_tools_trainer].append(
-        "from unsloth.models._row_tools import (\n"
+        "from unsloth._row_tools import (\n"
         "    grpo_batch_tools as _unsloth_grpo_batch_tools,\n"
         "    grpo_chat_template as _unsloth_grpo_chat_template,\n"
         "    row_tools as _unsloth_row_tools,\n"

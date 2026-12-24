@@ -106,11 +106,14 @@ def grpo(form, out):
 
 
 if __name__ == "__main__":
-    out = sys.argv[1]
+    out, route = sys.argv[1:]
+    if route == "gpu":
+        import unsloth.models  # noqa: F401  (replaces TRL's trainers, as on a GPU)
     result = {}
     for form in ("list", "json", "none"):
         for kind in ("dpo", "kto", "orpo"):
             result[f"{kind}/{form}"] = preference(kind, form, out)
-        result[f"grpo/{form}"] = grpo(form, out)
+        if route == "gpu":  # CPU training keeps TRL's own GRPO
+            result[f"grpo/{form}"] = grpo(form, out)
     with open(f"{out}/prompts.json", "w", encoding = "utf-8") as f:
         json.dump(result, f)

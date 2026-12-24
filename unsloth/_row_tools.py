@@ -14,7 +14,6 @@ import torch
 
 __all__ = ["row_tools", "patch_trl_row_tools", "grpo_batch_tools", "grpo_chat_template"]
 
-_PREFERENCE_TRAINERS = ("dpo", "kto", "orpo", "cpo", "bco", "reward", "rloo")
 _ORIGINAL = {}
 
 
@@ -53,16 +52,19 @@ def _maybe_apply_chat_template(example, *args, **kwargs):
 
 
 def patch_trl_row_tools():
-    """Give the trainers that render rows with TRL's maybe_apply_chat_template each row's own functions."""
+    """Make TRL's maybe_apply_chat_template, which these trainers render a row with, show the row's own functions."""
     try:
-        original = importlib.import_module("trl.data_utils").maybe_apply_chat_template
+        data_utils = importlib.import_module("trl.data_utils")
+        original = data_utils.maybe_apply_chat_template
     except (ImportError, AttributeError):
         return
+    if original is _maybe_apply_chat_template:
+        return
     _ORIGINAL["maybe_apply_chat_template"] = original
-    for name in _PREFERENCE_TRAINERS:
-        for path in (f"trl.trainer.{name}_trainer", f"trl.experimental.{name}.{name}_trainer"):
-            module = sys.modules.get(path)
-            if module is not None and vars(module).get("maybe_apply_chat_template") is original:
+    # A trainer module imported earlier holds the function under its own name.
+    for name, module in list(sys.modules.items()):
+        if name.partition(".")[0] == "trl" and module is not None:
+            if vars(module).get("maybe_apply_chat_template") is original:
                 module.maybe_apply_chat_template = _maybe_apply_chat_template
 
 

@@ -966,6 +966,14 @@ except ImportError:
     _SFTTrainer = _SFTConfig
 
 
+try:
+    from ._row_tools import patch_trl_row_tools
+    patch_trl_row_tools()
+    del patch_trl_row_tools
+except ImportError:
+    pass  # no trl
+
+
 import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)
 import unsloth.optimizers.adamw_4bit  # noqa: E402,F401
 
