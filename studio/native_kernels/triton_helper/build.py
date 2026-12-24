@@ -25,6 +25,7 @@ LIBHIP_ENV = "UNSLOTH_TRITON_LIBHIP"
 
 # 3.8.0.post28 and the ARM64 wheels have the same sources.
 TRITON = {
+    "3.6.0.post26": "033f3d50c6a0e4539a3ccfa042304dbf76bf79155f382f9c09d010323d5a9a32",
     "3.7.0.post26": "74f82c6b7c6a26d6c5bbdf93ce9204e972af34cc1d3b23173108cc0c2126be58",
     "3.7.1.post27": "e8ed215c02afc85a81f0097196f8bebdf6f68085f1bc0fe8771b9a74783f15ab",
     "3.8.0.post29": "afb9bdbfae16fd9ac1450d2250f25c2ef0511384bf5354eb32e23e706978bf1e",
@@ -89,9 +90,10 @@ def sources(cache, work):
             source = wheel.read(folder + "driver.c")
             if (helper, key(source)) in found:
                 continue
-            for name in wheel.namelist():
-                if name.startswith(folder + "include/"):
-                    wheel.extract(name, work / version)
+            headers = [n for n in wheel.namelist() if n.startswith(folder + "include/")]
+            if not headers:  # Triton 3.6 cannot compile its AMD helper on Windows either
+                continue
+            wheel.extractall(work / version, headers)
             text = source.decode()
             if backend == "amd":
                 # Triton writes this PC's HIP library path into the source; ours reads it from the environment instead.
@@ -246,7 +248,7 @@ def main():
             else {
                 k: v
                 for k, v in found.items()
-                if k[0] == "cuda_utils" and "3.7" not in str(v[0].parent.name)
+                if k[0] == "cuda_utils" and v[0].parent.name.startswith(("3.8", "3.9"))
             },
             cache,
             args.work,
