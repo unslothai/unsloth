@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Drives the shipped keydown handlers of the chat composer, the Compare composer and the message edit box
-// through whole IME sequences.
+// Drives the shipped keydown handlers of every message box through whole IME sequences.
 import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
@@ -35,18 +34,24 @@ const HANDLERS = {
     "features/chat/shared-composer.tsx",
     (n, text) => ts.isFunctionDeclaration(n) && n.name?.text === "onKeyDown" && text.includes("composerSubmitIntent"),
   ),
+  queued: lift(
+    "components/assistant-ui/prompt-queue-list.tsx",
+    (n, text) => ts.isArrowFunction(n) && text.startsWith("(event) =>") && text.includes("composerSubmitIntent"),
+  ),
 };
 
 const SUBMIT_EDIT = lift(
   "components/assistant-ui/thread.tsx",
   (n, text) => ts.isArrowFunction(n) && /^\(\) => \{\s*if \(isComposingRef\.current\) return;/.test(text),
 );
-const COMPOSERS = ["chat", "compare", "edit"] as const;
+const COMPOSERS = ["chat", "compare", "edit", "queued"] as const;
 type Composer = (typeof COMPOSERS)[number];
 function mount(composer: Composer, sendShortcut = "enter") {
   const composingRef = { current: false };
   const imeSessionOpenRef = { current: false };
   const compositionEndedAtRef = { current: Number.NEGATIVE_INFINITY };
+  const ime = prefs.newInputImeState();
+  const queuedIme = prefs.inputImeHandlers(ime);
   let sent = 0;
   let now = 1000;
   const send = () => { sent += 1; };
@@ -57,6 +62,7 @@ function mount(composer: Composer, sendShortcut = "enter") {
     refreshStuckTimer: () => undefined, refreshStuckImeTimer: () => undefined,
     setCompositionState: (value: boolean) => { composingRef.current = value; },
     onSubmitKey: send, onOtherKey: () => undefined,
+    ime, saveEditing: send, finishEditing: () => assert.fail("edit cancelled"),
     text: "nihao", busy: false, isDictating: false, send,
   };
   const handler = HANDLERS[composer === "edit" ? "chat" : composer];
@@ -74,8 +80,9 @@ function mount(composer: Composer, sendShortcut = "enter") {
   return {
     sent: () => sent,
     wait: (ms: number) => { now += ms; },
-    start: () => { imeSessionOpenRef.current = true; composingRef.current = true; },
+    start: () => { queuedIme.onCompositionStart(); imeSessionOpenRef.current = true; composingRef.current = true; },
     end: () => {
+      queuedIme.onCompositionEnd({ timeStamp: now });
       imeSessionOpenRef.current = false;
       composingRef.current = false;
       compositionEndedAtRef.current = now;
@@ -86,7 +93,8 @@ function mount(composer: Composer, sendShortcut = "enter") {
       let prevented = false;
       const event = {
         key, keyCode: 13, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, repeat: false,
-        timeStamp: now, nativeEvent: { isComposing }, preventDefault: () => { prevented = true; }, ...rest,
+        timeStamp: now, nativeEvent: { isComposing }, preventDefault: () => { prevented = true; }, stopPropagation: () => undefined,
+        currentTarget: { value: "nihao" }, ...rest,
       };
       onKeyDown(event);
       if (composer === "edit" && !prevented && !isComposing) editInput(event);

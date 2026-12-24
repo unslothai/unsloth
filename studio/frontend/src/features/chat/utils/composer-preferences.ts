@@ -103,7 +103,9 @@ export function imeOwnsInputKeydown(
   const candidate = options?.modifiedEnterSubmits
     ? { ...event, metaKey: false, ctrlKey: false }
     : event;
-  return imeKeydownBlocksComposerSubmit(candidate, ime.open, msSinceCompositionEnd);
+  const open = ime.open;
+  if (enterClosesImeSession(event)) ime.open = false;
+  return imeKeydownBlocksComposerSubmit(candidate, open, msSinceCompositionEnd);
 }
 
 export function composerKeyEventForImeSubmit(
