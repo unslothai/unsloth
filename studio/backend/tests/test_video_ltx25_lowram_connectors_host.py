@@ -422,8 +422,8 @@ def test_rtx2070_8g_lowram_route_engages_widen_from_host(t4_load_env):
 
 
 def test_kill_switch_restores_prior_behavior(t4_load_env, monkeypatch):
-    """UNSLOTH_LTX25_LOWRAM_CONNECTORS_HOST=0 restores prior low-RAM behavior (no CARD_BYTES_ATTR on upcast_compute_,
-    no widen_from_host_ on lowram_target)."""
+    """UNSLOTH_LTX25_LOWRAM_CONNECTORS_HOST=0 restores prior low-RAM behavior (no widen_from_host_ on
+    lowram_target)."""
     monkeypatch.setenv("UNSLOTH_LTX25_LOWRAM_CONNECTORS_HOST", "0")
     moved = t4_load_env(free_mib = 14900, total_mib = 15360, host_gib = 51.0, pin_budget_mib = 1)
     # Re-set after t4_load_env cleared it.
@@ -434,13 +434,12 @@ def test_kill_switch_restores_prior_behavior(t4_load_env, monkeypatch):
     )
     assert status["loaded"] is True
     assert moved, "kill switch=0 should restore prior resident placement when pin budget is short"
-    assert not hasattr(backend._state.pipe.connectors.video_text_proj_in.weight, dm.CARD_BYTES_ATTR)
     assert not lr.connectors_widen_from_host(backend._state.pipe.connectors)
 
 
 def test_real_ltx2_connectors_upcast_compute_and_widen_from_host_are_bit_identical():
     """End-to-end on real Diffusers LTX2TextConnectors: upcast_compute_ + _stream_companion_unpinned + widen_from_host_
-    prices CARD_BYTES_ATTR as float32 and produces bit-identical embeddings to float32."""
+    produces bit-identical embeddings to float32."""
     bf16_conn = _real_connectors(torch.bfloat16)
     fp32_ref = _real_connectors(torch.float32)
     fp32_ref.load_state_dict({k: t.float() for k, t in bf16_conn.state_dict().items()})
@@ -448,9 +447,6 @@ def test_real_ltx2_connectors_upcast_compute_and_widen_from_host_are_bit_identic
 
     lr.upcast_compute_(pipe, torch.float32)
     assert lr.connectors_widen_from_host(bf16_conn)
-    for sub in bf16_conn.modules():
-        if isinstance(sub, torch.nn.Linear):
-            assert getattr(sub.weight, dm.CARD_BYTES_ATTR, 0) == sub.weight.numel() * 4
 
     assert dm._stream_companion_unpinned(bf16_conn, "cpu")
     linears = [m for m in bf16_conn.modules() if isinstance(m, torch.nn.Linear)]
@@ -472,3 +468,77 @@ def test_native_bfloat16_card_is_untouched():
     bf16_conn = _real_connectors(torch.bfloat16)
     assert not dm._companion_widens_from_host(bf16_conn)
     assert not lr.connectors_widen_from_host(bf16_conn)
+
+
+def _lowram_pipe(*, lora: bool = False):
+    from core.inference import video_lora
+
+    pipe = ScaledPipe(torch.bfloat16)
+    if lora:
+        setattr(pipe.connectors, video_lora.LORAS_BAKED_ATTR, True)
+    lr.upcast_compute_(pipe, torch.float32)
+    return pipe
+
+
+@pytest.mark.parametrize("policy", [dm.OFFLOAD_MODEL, dm.OFFLOAD_GROUP])
+def test_connectors_not_streamed_are_priced_as_stored(monkeypatch, policy):
+    """Whole-module or resident connectors sit on the card at bf16: a float32 price refused loads that fit."""
+    plan = types.SimpleNamespace(
+        offload_policy = policy,
+        stream_transformer = False,
+        stream_text_encoders = False,
+        device_memory = types.SimpleNamespace(backend = "cuda"),
+    )
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: True)
+    monkeypatch.setattr(v, "_VIDEO_DENOISER_ATTRS", ("transformer",))
+    floors = []
+    for switch in ("0", "1"):
+        monkeypatch.setenv(lr.LOWRAM_CONNECTORS_HOST_ENV, switch)
+        floors.append(v._video_offload_vram_floor_mib(_lowram_pipe(), plan))
+    assert floors[0] is not None and floors[0] == floors[1]
+
+
+def test_lora_baked_connectors_keep_the_card(monkeypatch):
+    """Merged weights are anonymous memory: left in RAM they would hold 6 GB a short host needs."""
+    monkeypatch.delenv(lr.LOWRAM_CONNECTORS_HOST_ENV, raising = False)
+    assert dm._companion_widens_from_host(_lowram_pipe().connectors)
+    assert not dm._companion_widens_from_host(_lowram_pipe(lora = True).connectors)
+
+
+def test_page_locked_layers_stay_as_placed_on_the_lowram_route():
+    pipe = _lowram_pipe()
+    assert dm._stream_companion_unpinned(pipe.connectors, "cpu")
+    groups = dm._offload_groups(pipe.connectors)
+    before = [(g.onload_, g.offload_) for g in groups]
+    for group in groups:
+        group.stream = object()
+    assert lr.widen_from_host_(pipe, unpinned_only = True) == 0
+    assert [(g.onload_, g.offload_) for g in groups] == before
+    assert not lr.widened_layers(pipe.connectors)
+
+
+def test_stop_ends_the_connectors_between_two_layers():
+    pipe = _lowram_pipe()
+    pipe.vae.decoder = None
+    assert dm._stream_companion_unpinned(pipe.connectors, "cpu")
+    assert lr.widen_from_host_(pipe)
+    stored = {k: (p.dtype, p.data_ptr()) for k, p in pipe.connectors.named_parameters()}
+    ran = []
+    layers = [pipe.connectors.video_text_proj_in, pipe.connectors.audio_text_proj_in]
+    handles = [layer.register_forward_hook(lambda m, *_: ran.append(m)) for layer in layers]
+
+    def check() -> None:
+        if ran:
+            raise v._VideoGenerationCancelled()
+
+    fam = types.SimpleNamespace(modular_workflow = None)
+    x = torch.randn(1, 256)
+    with torch.no_grad():
+        with pytest.raises(v._VideoGenerationCancelled), v._video_stop(pipe, fam, check):
+            pipe.connectors(x)
+        assert ran == layers[:1]
+        assert {k: (p.dtype, p.data_ptr()) for k, p in pipe.connectors.named_parameters()} == stored
+        for handle in handles:
+            handle.remove()
+        first = pipe.connectors(x)
+        assert torch.equal(first, pipe.connectors(x))

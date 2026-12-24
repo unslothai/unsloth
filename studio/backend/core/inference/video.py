@@ -2408,6 +2408,10 @@ def _video_stop(pipe: Any, fam: Any, check_cancel: Any):
     names = ("text_encoder", "text_encoder_2", "image_encoder", "connectors", "vocoder")
     vae = getattr(pipe, "vae", None)
     parts = [getattr(pipe, name, None) for name in names]
+    from .video_ltx25_lowram import widened_layers
+
+    # read from RAM or disk layer by layer: over 30 s in one call on a T4
+    parts += widened_layers(getattr(pipe, "connectors", None))
     parts += [getattr(vae, "encoder", None)]
     parts += [getattr(getattr(pipe, "audio_vae", None), "decoder", None)]
     # A two-card split retries on its own worker; a hook would break the graph of a compiled decode.
@@ -7556,6 +7560,7 @@ def _video_offload_vram_floor_mib(
         seen: set[int] = set()
         from .diffusion_memory import CARD_BYTES_ATTR
         from .video_ltx2 import ltx2_vae_encoder_parks
+        from .video_ltx25_lowram import connectors_widen_from_host, widened_layers
 
         def _bytes(tensor: Any) -> int:
             return int(getattr(tensor, CARD_BYTES_ATTR, 0) or tensor_payload_bytes(tensor))
@@ -7609,7 +7614,6 @@ def _video_offload_vram_floor_mib(
                 host_pinning_allowed,
                 run_once_companions,
             )
-            from .video_ltx25_lowram import connectors_widen_from_host
 
             # Run-once companions count resident before placement unless they widen per layer from host RAM:
             # _apply_group_offload otherwise streams them only when the host can pin them.
@@ -7644,6 +7648,15 @@ def _video_offload_vram_floor_mib(
         def _size(tensor: Any) -> int:
             return 0 if getattr(tensor, "is_meta", False) else _bytes(tensor)
 
+        def _widened(tensor: Any) -> int:
+            return tensor.numel() * 4 if tensor.dtype == torch.bfloat16 else _size(tensor)
+
+        def _widens(name: str) -> bool:
+            module = modules[name]
+            return name not in denoisers and (
+                bool(widened_layers(module)) if applied else connectors_widen_from_host(module)
+            )
+
         # streamed modules run one after another, so only the largest onloaded unit joins the residents
         held += max(
             (
@@ -7651,7 +7664,7 @@ def _video_offload_vram_floor_mib(
                     modules[name],
                     "block_level" if name in denoisers else "leaf_level",
                     prefetch = prefetch,
-                    size = _size,
+                    size = _widened if _widens(name) else _size,
                 )
                 for name in streamed
             ),
@@ -16287,7 +16300,7 @@ class VideoBackend:
             if connectors_mib or lowram_connectors_host:
                 from .video_ltx25_lowram import widen_from_host_
                 try:
-                    widen_from_host_(pipe)
+                    widen_from_host_(pipe, unpinned_only = not connectors_mib)
                 except Exception as exc:  # noqa: BLE001 - the layers stream as placed, with a higher peak
                     logger.debug("video.ltx2: connector layers not widened from RAM (%s)", exc)
             # a transient OOM during setup may have re-planned to lower residency

@@ -345,30 +345,16 @@ def upcast_compute_(pipe: Any, compute_dtype: Any) -> dict[str, int]:
         nn.ConvTranspose3d,
     )
     hook_cls = _storage_cast_hook_class()
-    compute_bytes = torch.empty((), dtype = compute_dtype).element_size()
-    host_connectors = lowram_connectors_host_enabled()
-    card_bytes_attr: Optional[str] = None
-    if host_connectors:
-        from .diffusion_memory import CARD_BYTES_ATTR
-        card_bytes_attr = CARD_BYTES_ATTR
     out: dict[str, int] = {}
     with torch.no_grad():
         for name, module in compute_components(pipe):
             kept = 0
-            price_card = (
-                card_bytes_attr is not None
-                and name == "connectors"
-                and type(module).__name__ == "LTX2TextConnectors"
-            )
             for sub in module.modules():
                 # the type first: never touch ``weight`` on anything else
                 if isinstance(sub, streamable):
                     own = [t for t in sub.parameters(recurse = False) if t.dtype == torch.bfloat16]
                     if any(t is sub._parameters.get("weight") for t in own):
                         kept += sum(t.numel() * t.element_size() for t in own)
-                        if price_card:
-                            for t in own:
-                                setattr(t, card_bytes_attr, t.numel() * compute_bytes)
                         registry = HookRegistry.check_if_exists_or_initialize(sub)
                         registry.register_hook(
                             hook_cls(torch.bfloat16, compute_dtype, False), _CAST_HOOK
@@ -401,8 +387,15 @@ def lowram_connectors_host_enabled() -> bool:
 
 
 def connectors_widen_from_host(module: Any) -> bool:
-    """Whether ``module`` is an ``LTX2TextConnectors`` carrying bf16 CPU weights behind ``_CAST_HOOK``."""
-    if not lowram_connectors_host_enabled() or type(module).__name__ != "LTX2TextConnectors":
+    """Whether ``module`` is an ``LTX2TextConnectors`` carrying bf16 CPU weights behind ``_CAST_HOOK``. Not with a LoRA
+    baked in: merged weights are anonymous memory, 6 GB a short host only gets back by moving them to the card."""
+    from .video_lora import LORAS_BAKED_ATTR
+
+    if (
+        not lowram_connectors_host_enabled()
+        or type(module).__name__ != "LTX2TextConnectors"
+        or getattr(module, LORAS_BAKED_ATTR, False)
+    ):
         return False
     try:
         import torch
@@ -422,6 +415,19 @@ def connectors_widen_from_host(module: Any) -> bool:
     except Exception:  # noqa: BLE001 -- unreadable module keeps default companion placement
         return False
     return False
+
+
+def widened_layers(module: Any) -> list:
+    """The layers ``widen_from_host_`` switched: each reads its weights from RAM or disk inside its own call."""
+    if type(module).__name__ != "LTX2TextConnectors":
+        return []
+    out = []
+    for sub in module.modules():
+        registry = getattr(sub, "_diffusers_hook", None)
+        hook = registry.get_hook(_CAST_HOOK) if registry is not None else None
+        if getattr(hook, "card", None) is not None:
+            out.append(sub)
+    return out
 
 
 def _exact_bf16(tensor: Any) -> Optional[Any]:
@@ -484,9 +490,10 @@ def keep_connectors_bf16_(pipe: Any) -> int:
     return kept // (1024 * 1024)
 
 
-def widen_from_host_(pipe: Any) -> int:
+def widen_from_host_(pipe: Any, *, unpinned_only: bool = False) -> int:
     """After placement: group-offloaded bf16 connector layers stay in RAM and their call widens them on the card. The
-    stock offload holds a layer there in both widths and, unpinned, copies it back into new RAM. Returns the count."""
+    stock offload holds a layer there in both widths and, unpinned, copies it back into new RAM. ``unpinned_only`` leaves
+    page-locked layers (a copy stream) as placed. Returns the count."""
     import torch
 
     from .diffusion_memory import _BG_PIN_ATTR, _offload_groups
@@ -503,6 +510,7 @@ def widen_from_host_(pipe: Any) -> int:
             or weight.dtype != torch.bfloat16
             or weight.device.type != "cpu"
             or getattr(group, "offload_to_disk_path", None)
+            or (unpinned_only and getattr(group, "stream", None) is not None)
         ):
             continue
         hook = modules[0]._diffusers_hook.get_hook(_CAST_HOOK)
