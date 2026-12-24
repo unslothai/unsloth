@@ -324,7 +324,9 @@ def test_a_hung_custom_folder_is_skipped_within_the_hub_budget(
         assert time.monotonic() - started < _HANG_S / 2
         assert scan_folder_status(str(hung)) == STATUS_SLOW
         _forget_custom_folder_memos(monkeypatch)
+        started = time.monotonic()
         assert _paths()[0] == str(good / _SPEC.model_file)
+        assert time.monotonic() - started < _HANG_S / 2
         assert given_up == [str(hung)]  # not waited for again
     finally:
         release.set()
@@ -384,7 +386,9 @@ def test_a_hung_previous_models_folder_does_not_hide_other_locations(
         assert time.monotonic() - started < _HANG_S / 2
         assert scan_folder_status(str(hung)) == STATUS_SLOW
         _forget_custom_folder_memos(monkeypatch)
+        started = time.monotonic()
         assert _paths()[0] == expected
+        assert time.monotonic() - started < _HANG_S / 2
         assert given_up == [str(hung)]  # not waited for again
     finally:
         release.set()
