@@ -459,24 +459,6 @@ def _fit_context(messages, **kwargs):
     return _fit_rolling_remembered(messages, kwargs)
 
 
-def _fit_without_reset(
-    messages, turn_record, *, context_length, max_tokens, count_tokens, **kwargs
-):
-    from core.inference.turn_record import fit_without_reset
-    known = ("protected_message_ids", "sticky_dropped", "headroom_ratio", "on_evict", "force")
-    return fit_without_reset(
-        messages,
-        turn_record,
-        context_length = context_length,
-        max_tokens = max_tokens,
-        count_tokens = count_tokens,
-        estimate_message = kwargs["estimate_message"],
-        source = kwargs.get("source"),
-        searchable = bool(kwargs.get("searchable")),
-        **{name: kwargs[name] for name in known if kwargs.get(name) is not None},
-    )
-
-
 def _fit_rolling_remembered(messages, kwargs):
     """`fit_rolling_context`, remembering the cut in memory when the caller has no thread to save it on.
 
@@ -707,6 +689,7 @@ from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
 from core.inference.turn_record import (
     TurnRecord,
+    fit_without_reset as _fit_without_reset,
     recall_budget as later_recall_budget,
     request_text,
 )

@@ -297,7 +297,8 @@ def test_a_table_row_keeps_its_header():
 
     record, prompts, _ = loop("What is the fare for Route41?", [page(100, 0, table), *reads(8)])
 
-    assert "| Route | Fare |\n| Route41 | 287 |" in left(record, prompts[-1])
+    quotes = left(record, prompts[-1]).partition("Exact quotes")[2].split("Other exact")[0]
+    assert -1 < quotes.find("| Route | Fare |") < quotes.find("| Route41 | 287 |")
 
 
 @pytest.mark.parametrize(
@@ -1465,3 +1466,31 @@ def test_a_number_no_page_can_have_does_not_stop_the_notes(said):
     (exchange,) = turn_record._exchanges(turn[1:])
     assert exchange.text.startswith("The apple costs 3.")
     turn_record._further(exchange)
+
+
+def test_a_request_reads_a_passage_once_and_leaves_nothing_behind(monkeypatch):
+    messages, read = [{"role": "user", "content": "Which shelf holds the Heron ledger?"}], []
+    for k in range(12):
+        body = "\n".join(f"Shelf {k}.{n} keeps box {n} of the Heron" for n in range(40))
+        messages += call(k, "terminal", body, command = f"cat {k}")
+    words = turn_record._words
+    monkeypatch.setattr(turn_record, "_words", lambda text: read.append(len(text)) or words(text))
+
+    def reset(record):
+        read.clear()
+        kept = [messages[0], *messages[-2:]]
+        record.open(messages, None).attach(
+            kept,
+            list(kept),
+            500,
+            room = 700,
+            count_tokens = lambda shown: sum(len(str(m)) for m in shown) // 4,
+            searchable = False,
+        )
+        return sum(read)
+
+    record = TurnRecord(lambda: messages)
+    first = reset(record)
+    assert reset(record) < first / 3
+    # Another chat finds nothing of it.
+    assert reset(TurnRecord(lambda: messages)) == first

@@ -13,8 +13,9 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from heapq import heapify, heappop, heappush
-from itertools import accumulate, groupby, zip_longest
+from itertools import accumulate, groupby, islice, zip_longest
 from typing import NamedTuple, Optional
 
 from core.inference import instruction_pin
@@ -43,6 +44,8 @@ _OPENING_SHARE = 0.25
 _OPENING_CHARS = 40
 _UNIT_CHARS = 320
 _SCAN_CHARS = 2_000_000
+# Passages a request remembers: with fewer than _SCAN_CHARS can hold, none is found again.
+_PASSAGES = 32768
 _LEAD_CHARS = 4000
 _CHARS_PER_TOKEN = 3.2
 _BRIEF_LINE_CHARS = 40
@@ -151,6 +154,13 @@ class _Recent(NamedTuple):
     cut: bool
     # All that the call printed, not only all that the model saw.
     whole: bool = False
+
+
+class _Parts(NamedTuple):
+    quotes: Sequence[_Unit] = ()
+    recent: Sequence[_Recent] = ()
+    overview: Sequence[_Unit] = ()
+    unusual: Sequence[_Unit] = ()
 
 
 class _Line(NamedTuple):
@@ -357,11 +367,11 @@ def _printed(exchange: _Exchange, status: str) -> tuple[str, str]:
     lines = [line.strip() for line in exchange.text.splitlines() if line.strip()]
     if not lines or exchange.name not in _SHELLS or not status.startswith("finished"):
         return "", ""
-    shapes = [_shape(line) for line in lines]
-    like_last, like_first = (
-        sum(_same_kind(shape, end) for shape in shapes) for end in (shapes[-1], shapes[0])
+    first, last = _shape(lines[0]), _shape(lines[-1])
+    like_last = (line for line in reversed(lines) if _same_kind(_shape(line), last))
+    alike = len([*islice(like_last, _ALIKE_RUN)]) == _ALIKE_RUN and not any(
+        _same_kind(_shape(line), first) for line in lines[1:]
     )
-    alike = like_last >= _ALIKE_RUN and like_first == 1
     return ("first line: ", lines[0]) if exchange.cut or alike else ("last line: ", lines[-1])
 
 
@@ -497,6 +507,7 @@ def _units(
     source_of: list[int],
     wanted: frozenset,
     visible: Mapping[str, int] = {},
+    features: Callable = _features,
 ) -> list[_Unit]:
     """The passages of the dropped results. ``visible``: lines in the prompt already, how often each."""
     rows: list[tuple[int, Optional[int], str, str]] = []
@@ -523,7 +534,6 @@ def _units(
         if exchange.note:
             found += [(source, None, _OWN, text) for _, _, text in _blocks(exchange.note)]
         rows[:0] = found
-    # A line most passages repeat says nothing about any one of them.
     repeated = Counter(line for *_, text in rows for line in set(text.split("\n")))
 
     # The title of a page stands above every passage of it, so it tells none of them apart.
@@ -549,8 +559,7 @@ def _units(
         kept = [
             line
             for line in text.split("\n")
-            if (repeated[line] < 3 or len(line) < 24)
-            and (line.strip() not in visible or not own and few_say(line))
+            if line.strip() not in visible or not own and few_say(line)
         ]
         if not any(line.strip() for line in kept):
             continue
@@ -560,14 +569,12 @@ def _units(
         if (text, source) in seen or text in seen and (own or not any(map(few_say, kept))):
             continue
         seen.update((text, (text, source)))
-        # A number alone is in every log and says nothing about what it counts.
         if not lead or titles.get(source) != _name(lead):
             said = text
         elif echoes[source] > passages[source] / 2:
             title = re.escape(titles[source])
             said = re.sub(rf"(?<!{_WORD_CHAR}){title}(?!{_WORD_CHAR})", " ", said)
-        features = _features(said, wanted) if _LETTER.search(text) else frozenset()
-        units.append(_Unit(source, len(units), where, text, features, own))
+        units.append(_Unit(source, len(units), where, text, features(said, wanted), own))
     shapes = [_DIGITS.sub("0", unit.text) for unit in units]
     alike, most = Counter(shapes), math.log(1 + len(units))
     return [
@@ -607,9 +614,7 @@ def _recent(
 
 def _folded(body: str, focus: frozenset) -> str:
     lines = body.split("\n")
-    # A bare number of the request ("logs 0 to 19") is somewhere in every log.
-    telling = frozenset(f for f in focus if type(f) is tuple or not f.isdecimal())
-    matched = [_features(line, telling) for line in lines]
+    matched = [_features(line, focus) for line in lines]
     counts = Counter(feature for features in matched for feature in features)
     out: list[str] = []
     for shape, group in groupby(range(len(lines)), key = lambda i: _DIGITS.sub("0", lines[i])):
@@ -676,43 +681,46 @@ def _telling(units: list[_Unit]) -> frozenset:
     return frozenset(telling)
 
 
-def _ranked(units: list[_Unit], items: list[frozenset]) -> tuple[list[_Unit], int]:
-    """Most useful first, and how many things the request asks for. Each of those gets its best passage
-    in turn, then its next best: "Best Latin Album" must not lose its place to "Southern Best Latin Album"."""
-    wanted = frozenset().union(*items)
-    counts = Counter(feature for unit in units for feature in unit.features)
-    weight = {
-        feature: math.log(1 + len(units) / counts[feature]) * (2 if type(feature) is tuple else 1)
-        for feature in wanted
-        if counts[feature]
-    }
-    covering = _covering(units, weight)
-    if len(items) < 2:
-        return covering, len(items)
-    telling = _telling(units)
-    columns = []
-    for item in items:
-        whole = sum(weight.get(feature, 0) for feature in item)
-        scored = []
-        for unit in units:
-            value = sum(weight[feature] for feature in item & unit.features)
-            if value and value >= whole * 0.5 and unit.rare >= _RARE_ENOUGH:
-                extra = _extra_words(unit.text, item)
-                scored.append((unit.own, -value, extra, unit.order, unit))
-        best = [row[-1] for row in sorted(scored)[:8]]
-        told = [weight[f] for unit in best[:1] for f in item & unit.features & telling]
-        # "Open each page" matches every page: it must not take the room of a name that is on one.
-        if told:
-            shared = sum(weight[feature] for feature in item & best[0].features)
-            columns.append((max(told) * shared / whole, best))
-    columns = [best for _, best in sorted(columns, key = lambda column: -column[0])]
-    turns = (unit for row in zip_longest(*columns) for unit in row if unit is not None)
-    return list({id(unit): unit for unit in (*turns, *covering)}.values())[:64], len(columns)
-
-
 def _extra_words(text: str, item: frozenset) -> int:
     best = max(text.split("\n"), key = lambda line: len(_features(line, item)))
     return sum(type(feature) is str for feature in _features(best) - item)
+
+
+def _ranked(
+    units: list[_Unit],
+    items: list[frozenset],
+    extra_words: Callable = _extra_words,
+) -> tuple[list[_Unit], int]:
+    """Most useful first, and how many things the request asks for. Each of those gets its best passage
+    in turn, then its next best: "Best Latin Album" must not lose its place to "Southern Best Latin Album"."""
+    counts = Counter(feature for unit in units for feature in unit.features)
+    weight = {feature: math.log(1 + len(units) / count) for feature, count in counts.items()}
+    worth = {
+        unit.order: (0.5 if unit.own else 1) * unit.rare * sum(weight[f] for f in unit.features)
+        for unit in units
+        if unit.features
+    }
+    floor = 0.35 * max(worth.values(), default = 0)
+    best_first = sorted((-value, order) for order, value in worth.items() if value > floor)
+    whole = [units[order] for _, order in best_first]
+    if len(items) < 2:
+        return whole[:64], len(items)
+    telling = _telling(units)
+    columns = []
+    for item in items:
+        least = 0.5 * sum(weight.get(feature, 0) for feature in item)
+        scored = []
+        for unit in units:
+            value = sum(weight[feature] for feature in item & unit.features)
+            if value and value >= least and unit.rare >= _RARE_ENOUGH:
+                extra = extra_words(unit.text, item)
+                scored.append((unit.own, -value, extra, unit.order, unit))
+        best = [row[-1] for row in sorted(scored)[:8]]
+        # "Open each page" matches every page: it must not take the room of a name that is on one.
+        if best and item & best[0].features & telling:
+            columns.append(best)
+    turns = (unit for row in zip_longest(*columns) for unit in row if unit is not None)
+    return list({unit.order: unit for unit in (*turns, *whole)}.values())[:64], len(columns)
 
 
 def _gives_value(text: str, asked: frozenset) -> bool:
@@ -722,19 +730,17 @@ def _gives_value(text: str, asked: frozenset) -> bool:
     )
 
 
-def _standing_out(units: list[_Unit]) -> list[_Unit]:
+def _plain_words(text: str) -> str:
+    words = {word for word, *_ in _words(_URL.sub(" ", text))}
+    return " ".join(word for word in words - _FUNCTION_WORDS if word.isalpha())
+
+
+def _standing_out(units: list[_Unit], plain_words: Callable = _plain_words) -> list[_Unit]:
     """What a walk through pages that read alike found, though the request did not name it."""
     results = len({unit.source for unit in units})
     if results < _ALIKE_RESULTS:
         return []
-    words = [
-        {
-            word
-            for word, *_ in _words(_URL.sub(" ", unit.text))
-            if word not in _FUNCTION_WORDS and word.isalpha()
-        }
-        for unit in units
-    ]
+    words = [plain_words(unit.text).split() for unit in units]
     pairs = {(word, unit.source) for unit, own in zip(units, words) for word in own}
     used_in = Counter(word for word, _ in pairs)
     unusual = {
@@ -746,48 +752,11 @@ def _standing_out(units: list[_Unit]) -> list[_Unit]:
     if not unusual or sorted(unusual.values())[len(unusual) // 2] > _ALIKE_MOST:
         return []
     found = sorted((-value, order) for order, value in unusual.items() if value >= _STANDS_OUT)
-    # One from each result first, and last what stands out as a whole: a search before a walk.
+    # Last what stands out as a whole: a search before a walk.
     passages = Counter(units[order].source for order in unusual)
     standing = Counter(units[order].source for _, order in found)
-    nth: Counter = Counter()
-    turns = []
-    for place, (_, order) in enumerate(found):
-        source = units[order].source
-        whole = 2 * standing[source] > max(4, passages[source])
-        turns.append((whole, nth[source], place, units[order]))
-        nth[source] += 1
-    return [unit for *_, unit in sorted(turns)][:64]
-
-
-def _covering(units: list[_Unit], weight: dict) -> list[_Unit]:
-    """What earlier picks did not cover counts most, so each thing asked gets its own passage."""
-    covered: set = set()
-    by_source: set = set()
-    left = [unit for unit in units if unit.features]
-    ranked: list[_Unit] = []
-    floor = 0.0
-
-    def worth(unit: _Unit, feature) -> float:
-        if feature not in covered:
-            return weight[feature]
-        return weight[feature] * (0.1 if (unit.source, feature) in by_source else 0.6)
-
-    def gain(unit: _Unit) -> float:
-        own = 0.5 if unit.own else 1.0
-        return own * unit.rare * sum(worth(unit, feature) for feature in unit.features)
-
-    while left and len(ranked) < 64:
-        best = max(left, key = lambda unit: (gain(unit), -len(unit.text), -unit.order))
-        value = gain(best)
-        if not ranked:
-            floor = value * 0.35
-        if value < floor or value <= 0:
-            break
-        ranked.append(best)
-        left.remove(best)
-        covered.update(best.features)
-        by_source.update((best.source, feature) for feature in best.features)
-    return ranked
+    whole = {source for source, count in standing.items() if 2 * count > max(4, passages[source])}
+    return sorted((units[order] for _, order in found), key = lambda unit: unit.source in whole)[:64]
 
 
 def _listed(lines: list[_Line], chars: float) -> dict[int, str]:
@@ -795,27 +764,16 @@ def _listed(lines: list[_Line], chars: float) -> dict[int, str]:
     listed: dict[int, str] = {}
     full, names = chars * _CALLS_SHARE, chars * _NAMES_SHARE
     for index in range(len(lines) - 1, -1, -1):
-        if lines[index].cost <= full:
-            full -= lines[index].cost
-            listed[index] = lines[index].text
+        line = lines[index]
+        if line.cost <= full:
+            full -= line.cost
+            listed[index] = line.text
             continue
-        names, full = names + full, 0
-        names -= lines[index].short_cost
+        names, full = names + full - line.short_cost, 0
         if names < 0:
             break
-        listed[index] = lines[index].short
+        listed[index] = line.short
     return listed
-
-
-def _more_listed(lines: list[_Line], listed: dict[int, str], left: float) -> dict[int, str]:
-    """Older calls by name in room that nothing else took: a call the model does not see, it makes again."""
-    more = dict(listed)
-    for index in range(min(listed, default = len(lines)) - 1, -1, -1):
-        left -= lines[index].short_cost
-        if left < 0:
-            break
-        more[index] = lines[index].short
-    return more
 
 
 def _said_again(text: str, above: str) -> str:
@@ -935,15 +893,8 @@ def _overview(units: list[_Unit], picked: list[_Unit], chars: float) -> list[_Un
     return chosen
 
 
-def _render(
-    count: int,
-    lines: list[_Line],
-    listed: dict[int, str],
-    units: Sequence[_Unit] = (),
-    recent: Sequence[_Recent] = (),
-    overview: Sequence[_Unit] = (),
-    unusual: Sequence[_Unit] = (),
-) -> str:
+def _render(count: int, lines: list[_Line], listed: dict[int, str], parts: _Parts) -> str:
+    units, recent, overview, unusual = parts
     out = [_HEADER.format(count, *(("", "was", "it") if count == 1 else ("s", "were", "them")))]
     # The output of these is below, so their last line would only repeat it.
     listed = {**listed, **{part.source: lines[part.source].above for part in recent}}
@@ -992,14 +943,9 @@ def _render(
     return "\n".join(out)
 
 
-def _own_result(
-    line: _Line,
-    units: list[_Unit],
-    recent: list[_Recent],
-    overview: list[_Unit],
-    unusual: list[_Unit],
-) -> str:
+def _own_result(line: _Line, parts: _Parts) -> str:
     """What is left of the newest removed result, in its place."""
+    units, recent, overview, unusual = parts
     if recent and recent[0].whole and not any(unit.own for unit in units):
         return recent[0].text
     out = [_CUT + line.state if recent else _REMOVED + line.state + line.printed]
@@ -1057,20 +1003,16 @@ class _Notes:
     def texts(
         self,
         listed: dict[int, str],
-        units: Sequence[_Unit] = (),
-        recent: Sequence[_Recent] = (),
-        overview: Sequence[_Unit] = (),
-        unusual: Sequence[_Unit] = (),
+        parts: _Parts = _Parts(),
     ) -> list[str]:
-        parts = units, recent, overview, unusual
-        older = [[part for part in some if part.source < self.last] for some in parts]
-        own = [[part for part in some if part.source == self.last] for some in parts]
-        text = _own_result(self.lines[self.last], *own)
-        if self.searchable and not (own[1] and own[1][0].whole):
+        older = _Parts(*([part for part in some if part.source < self.last] for some in parts))
+        own = _Parts(*([part for part in some if part.source == self.last] for some in parts))
+        text = _own_result(self.lines[self.last], own)
+        if self.searchable and not (own.recent and own.recent[0].whole):
             text += "\n" + _SEARCHABLE
         if not self.older:
             return [text]
-        return [_render(self.older, self.lines[: self.last], listed, *older), text]
+        return [_render(self.older, self.lines[: self.last], listed, older), text]
 
     def messages(self, texts: list[str]) -> list[dict]:
         return [
@@ -1085,11 +1027,16 @@ class TurnRecord:
         self._branch = branch
         self._made: dict[int, dict] = {}
         self._current: Optional[dict] = None
+        # Each compaction goes through all the removed results again: what a passage says stays.
+        self.once = {
+            work: lru_cache(maxsize = _PASSAGES)(work)
+            for work in (_features, _extra_words, _plain_words)
+        }
 
     def preview(self) -> "TurnRecord":
         """For pricing a reset that does not happen: knows the stand-ins, leaves this one alone."""
         copy = TurnRecord(self._branch)
-        copy._made = dict(self._made)
+        copy._made, copy.once = dict(self._made), self.once
         return copy
 
     def owns(self, message: dict) -> bool:
@@ -1155,8 +1102,10 @@ class _Draft:
             return share
         if self.most is None:
             notes = _Notes(self.exchanges, [], True)
-            ranked, _ = _ranked(_units(self.exchanges, notes.source_of, self.wanted), self.items)
-            chars = _size(notes.texts(notes.listed(share * _CHARS_PER_TOKEN), ranked))
+            once = self.record.once
+            units = _units(self.exchanges, notes.source_of, self.wanted, {}, once[_features])
+            ranked, _ = _ranked(units, self.items, once[_extra_words])
+            chars = _size(notes.texts(notes.listed(share * _CHARS_PER_TOKEN), _Parts(ranked)))
             self.most = _FREE_TOKENS // 4 + int(chars / _CHARS_PER_TOKEN)
         return min(share, self.most)
 
@@ -1192,20 +1141,18 @@ class _Draft:
         notes = _Notes(dropped, live, searchable)
         lines, source_of = notes.lines, notes.source_of
         visible = Counter(line for m in live for line in _lines([m.body, m.note]))
-        units = _units(dropped, source_of, self.wanted, visible)
-        ranked, leads = _ranked(units, self.items)
-        unusual = _standing_out(units)
+        once = self.record.once
+        units = _units(dropped, source_of, self.wanted, visible, once[_features])
+        ranked, leads = _ranked(units, self.items, once[_extra_words])
+        unusual = _standing_out(units, once[_plain_words])
         common: list[_Unit] = []
         if unusual:
             telling = _telling(units)
-            said = Counter(unit.text for unit in units)
             common = [
                 unit
                 for unit in sorted(units, key = lambda unit: (unit.own, unit.order))
                 # "Status: final" on each page tells nothing.
-                if not unit.features & telling
-                and said[unit.text] < _COMMON
-                and _gives_value(unit.text, unit.features)
+                if not unit.features & telling and _gives_value(unit.text, unit.features)
             ]
             ranked = [unit for unit in ranked if unit.features & telling]
         last = live[-1:]
@@ -1247,33 +1194,21 @@ class _Draft:
                 len(unit.text) + len(_label(unit, lines, set(named))) + 4 for unit in picked
             )
             left = spare - taken - len(_UNUSUAL) - 1
-            # Values asked for that every result has: first if half the room holds all, else in the rest.
-            values = [unit for unit in common if not unit.own]
-            asked, used = _fill(values, left / 2, left / 2, 0, lines, named)
-            if len(asked) < len(values):
-                asked, used = [], 0
-            held = {id(unit) for unit in (*picked, *asked)}
-            rest = [unit for unit in unusual if id(unit) not in held]
-            others, more = _fill(rest, left - used, left - used, 0, lines, named)
+            rest = [unit for unit in unusual if unit not in picked]
+            others, more = _fill(rest, left, left, 0, lines, named)
             missing = len(others) < len(rest) or any(unit not in picked for unit in ranked[:leads])
-            held.update(id(unit) for unit in others)
-            rest = [unit for unit in common if id(unit) not in held]
-            rest = _fill(rest, left - used - more, left - used - more, 0, lines, named)[0]
-            picked = [*picked, *asked, *rest]
-            parts = [picked, recent, [], others]
-            left = chars - _size(notes.texts(listed, *parts)) - len(_OVERVIEW) - 1
+            rest = [unit for unit in common if unit not in picked and unit not in others]
+            # Values asked for that every result has.
+            picked = [*picked, *_fill(rest, left - more, left - more, 0, lines, named)[0]]
+            parts = _Parts(picked, recent, unusual = others)
+            left = chars - _size(notes.texts(listed, parts)) - len(_OVERVIEW) - 1
             if not brief and not recent and not unusual and left >= _RECENT_MIN_CHARS:
-                parts[2] = _overview(units, picked, left)
-            # Not while a quote has no room: names can take more tokens than guessed.
-            if not missing:
-                left = chars - _size(notes.texts(listed, *parts))
-                listed = _more_listed(older, listed, left)
+                parts = parts._replace(overview = _overview(units, picked, left))
             every = len(listed) == len(older)
-            return notes.texts(listed, *parts), every, len(picked) + len(others), missing
+            return notes.texts(listed, parts), every, len(picked) + len(others), missing
 
         def fit(room: int, brief: bool = False) -> Optional[_Fitted]:
             chars = room * _CHARS_PER_TOKEN
-            best, longest = None, 0
             for _ in range(6):
                 texts, *has = compose(chars, brief)
                 made = notes.messages(texts)
@@ -1281,20 +1216,13 @@ class _Draft:
                 try:
                     cost = count_tokens(candidate)
                 except (RuntimeError, ValueError):
-                    break
-                size, used = _size(texts), max(1, cost - tokens)
+                    return None
                 if 0 < cost <= tokens + room:
-                    grown = best is not None
-                    if size > longest:
-                        best, longest = _Fitted(made, candidate, cost, *has), size
-                    if grown or brief or size < 0.8 * chars or used > 0.85 * room:
-                        break
-                    chars *= 0.95 * room / used
-                    continue
-                if best is not None or chars < _RECENT_MIN_CHARS:
-                    break
-                chars = min(chars, size) * min(0.9, 0.95 * room / used)
-            return best
+                    return _Fitted(made, candidate, cost, *has)
+                if chars < _RECENT_MIN_CHARS:
+                    return None
+                chars = min(chars, _size(texts)) * min(0.9, 0.95 * room / max(1, cost - tokens))
+            return None
 
         best = fit(room)
         if most > room and not (best and best.every and not best.missing):
@@ -1320,11 +1248,12 @@ def fit_without_reset(
     estimate_message: Callable[[dict], int],
     source: Optional[list[dict]] = None,
     protected_message_ids: Optional[set[int]] = None,
-    sticky_dropped: int = 0,
+    sticky_dropped: Optional[int] = None,
     headroom_ratio: Optional[float] = None,
     searchable: bool = False,
     force: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
+    **_other_fits,
 ) -> Optional[tuple[list[dict], Optional[dict]]]:
     """Fit without a reset, for a chat that cannot reset; None without results or when it cannot fit."""
     from core.inference import context_window
@@ -1365,7 +1294,7 @@ def fit_without_reset(
         tokens = count_tokens(kept)
         return kept, tokens, tokens <= hold_target - draft.reserve(kept, prompt_target)
 
-    low, high = max(least_dropped, sticky_dropped), len(base)
+    low, high = max(least_dropped, sticky_dropped or 0), len(base)
     kept, tokens, roomy = cut(high)
     while roomy and low < high:
         middle = (low + high) // 2
