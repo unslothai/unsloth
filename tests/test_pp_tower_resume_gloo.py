@@ -14,6 +14,7 @@ import sys
 import pytest
 import torch
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables")
 
@@ -52,10 +53,18 @@ trainer = SFTTrainer(
 )
 trainer.train(resume_from_checkpoint = None if resume == "-" else resume)
 trainer.save_model(out + "_saved")
+pipeline = getattr(trainer, "_unsloth_pipeline_parallel", None) is not None
+if pipeline:
+    from unsloth.models.pp_env import gather_replica
+    gather_replica(model)
 torch.save(
     dict(
         loss = [x["loss"] for x in trainer.state.log_history if "loss" in x],
-        pipeline = getattr(trainer, "_unsloth_pipeline_parallel", None) is not None,
+        pipeline = pipeline,
+        towers = {
+            n: p.detach().clone()
+            for n, p in model.named_parameters() if "lora_B" in n and any(t in n for t in TOWERS)
+        },
     ),
     out + "." + os.environ.get("RANK", "0"),
 )
@@ -141,8 +150,12 @@ def _train(
             text.append(log.read()[-3000:])
             log.close()
     assert codes == [0] * stages, "\n".join(text)
-    result = torch.load(f"{out}.0", weights_only = False)
+    results = [torch.load(f"{out}.{rank}", weights_only = False) for rank in range(stages)]
+    result = results[0]
     assert result["pipeline"] == (stages > 1)
+    # What generate and the merged / GGUF exports read: the whole model, back on every rank.
+    for other in results[1:]:
+        assert all(torch.equal(v, other["towers"][n]) for n, v in result["towers"].items())
     return result, load_file(os.path.join(f"{out}_saved", "adapter_model.safetensors"))
 
 
@@ -188,6 +201,9 @@ def test_checkpoints_resume_with_and_without_a_pipeline(family, tmp_path):
         got, adapter = _train(tmp, name, stages, resume, tower = 0.0 if source else 0.25)
         assert got["loss"][-2:] == pytest.approx(one["loss"][-2:], abs = 1e-5), name
         _same(adapter, want)
+        assert set(got["towers"]) == set(one["towers"])
+        for n, v in got["towers"].items():
+            assert torch.equal(v, one["towers"][n]), (name, n)
     names = [
         n
         for g in torch.load(os.path.join(at_two.format("two"), "optimizer.pt"), weights_only = False)[

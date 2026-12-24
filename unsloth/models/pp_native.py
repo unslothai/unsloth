@@ -1837,7 +1837,7 @@ def _refuse_media_inputs(kwargs, what):
 
 
 def _tower_adapter_state(model, parts):
-    """Tower PEFT entries (never trained under text-only), saved by pp rank 0."""
+    """{adapter: {saved key: the live parameter}} of the towers' PEFT entries (never trained under text-only)."""
     adapters = list(getattr(model, "peft_config", {}) or {})
     if not adapters or not parts.towers:
         return None
@@ -1848,12 +1848,10 @@ def _tower_adapter_state(model, parts):
         name + "." for name, module in model.named_modules() if any(module is t for t in towers)
     )
     out = {}
-    with torch.no_grad():
-        for adapter in adapters:
-            state = get_peft_model_state_dict(model, adapter_name = adapter)
-            out[adapter] = {
-                k: v.detach().cpu().clone() for k, v in state.items() if k.startswith(prefixes)
-            }
+    live = model.state_dict(keep_vars = True)
+    for adapter in adapters:
+        state = get_peft_model_state_dict(model, state_dict = live, adapter_name = adapter)
+        out[adapter] = {k: v for k, v in state.items() if k.startswith(prefixes)}
     return out if any(out.values()) else None
 
 
@@ -2827,7 +2825,8 @@ class PipelineParallel:
         self.replica = (
             None  # pp_env: the whole model is in place (for_inference / generate / exports)
         )
-        self._tower_adapter = None
+        self._tower_adapter = None  # pp rank 0: the CPU copy save_adapter writes
+        self._tower_live = None  # keep_replica: the kept towers' own parameters, on every rank
         self._tower_trainables = []
         self.owned_layers = None
 
@@ -3672,10 +3671,11 @@ class PipelineParallel:
         return merged
 
     def restore_tower_adapter(self, checkpoint):
-        """Towers may be trained by an earlier image run: restore the checkpoint's values; all ranks raise on error."""
+        """Towers may be trained by an earlier image run: restore the checkpoint's values for saves, generate and
+        exports. pp rank 0 reads; all ranks raise on error."""
         from .portable_resume import _all_gather_object
 
-        error = None
+        error, read = None, {}
         try:
             for adapter, state in (self._tower_adapter or {}).items():
                 from peft.utils.save_and_load import load_peft_weights
@@ -3685,16 +3685,25 @@ class PipelineParallel:
                     named if adapter != "default" and os.path.isdir(named) else checkpoint,
                     device = "cpu",
                 )
-                for key in state:
-                    if key in saved and saved[key].shape == state[key].shape:
-                        state[key] = saved[key].to(state[key].dtype).clone()
+                read[adapter] = {
+                    k: saved[k].to(v.dtype).clone()
+                    for k, v in state.items()
+                    if k in saved and saved[k].shape == v.shape
+                }
+                state.update(read[adapter])
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
-        error = next((e for e in _all_gather_object(error) if e is not None), None)
+        every = _all_gather_object((error, read))
+        error = next((e for e, _ in every if e is not None), None)
         if error is not None:
             raise RuntimeError(
                 f"Unsloth: cannot read the vision / audio tower adapter of {checkpoint} ({error})."
             )
+        read = next((r for _, r in every if r), {})
+        with torch.no_grad():
+            for adapter, state in (self._tower_live or {}).items():
+                for key, value in read.get(adapter, {}).items():
+                    state[key].data.copy_(value)
 
     def _merge_tower_adapter(self, merged):
         for adapter, state in (self._tower_adapter or {}).items():
@@ -4019,8 +4028,14 @@ def apply_pipeline_parallel(
     layers = parts.layers
     kept = [] if config.keep_replica else None
     if parts.towers:
-        if rank == 0:
-            pp_stage._tower_adapter = _tower_adapter_state(model, parts)
+        live = _tower_adapter_state(model, parts) if rank == 0 or kept is not None else None
+        if rank == 0 and live:
+            pp_stage._tower_adapter = {
+                adapter: {k: v.detach().cpu().clone() for k, v in state.items()}
+                for adapter, state in live.items()
+            }
+        if kept is not None:
+            pp_stage._tower_live = live
         pp_stage._tower_trainables = _tower_trainables(model, parts)
         stubs = []
         for container, name, module in parts.towers:
