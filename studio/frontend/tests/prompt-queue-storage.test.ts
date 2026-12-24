@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { readTextAttachmentOnce } from "../src/features/chat/text-attachment-accept.ts";
+import { draftFiles, keepDraftFiles } from "../src/features/chat/utils/draft-files.ts";
+import { createPastedTextFile, isPastedTextFile } from "../src/features/chat/utils/pasted-text.ts";
 import type { QueuedPrompt } from "../src/features/chat/utils/queued-text-attachments.ts";
 
 type Listener = (event: { data: unknown }) => void;
@@ -25,10 +27,11 @@ class FakeChannel {
 }
 
 let full = false;
+let quota = Number.POSITIVE_INFINITY;
 const store: Record<string, string> = Object.create({
   getItem: (key: string) => store[key] ?? null,
   setItem: (key: string, value: string) => {
-    if (full) throw new Error("full");
+    if (full || value.length > quota) throw new Error("full");
     store[key] = value;
   },
   removeItem: (key: string) => delete store[key],
@@ -51,6 +54,7 @@ async function leaveBehind(...prompts: string[]) {
 
 afterEach(() => {
   full = false;
+  quota = Number.POSITIVE_INFINITY;
   channels.clear();
   for (const key of Object.keys(store)) delete store[key];
 });
@@ -90,6 +94,71 @@ test("a file that is not UTF-8 comes back byte for byte after two reloads", asyn
     assert.deepEqual(new Uint8Array(await file.arrayBuffer()), bytes);
     assert.equal(await readTextAttachmentOnce(file), xml);
   }
+});
+
+async function queued(id: string, prompt: string, file: File, pasted?: string) {
+  await readTextAttachmentOnce(file, pasted);
+  const attachments = [{ id: "a", name: file.name, content: [{ type: "text", text: "sent as this" }] }] as never;
+  return { id, prompt, attachments, attachmentFiles: [file] };
+}
+const storedIds = () =>
+  Object.values(store).flatMap((value) =>
+    JSON.parse(value).flatMap((item: { storedFiles?: { id: string } }) => item.storedFiles?.id ?? []),
+  );
+
+test("a file too large for localStorage comes back with the prompts around it, reload after reload", async () => {
+  quota = 5_000_000;
+  const text = "a log line\n".repeat(300_000);
+  let item = await queued("big-0", "what failed", new File([text], "server.log", { type: "text/plain" }));
+  for (const reload of [1, 2]) {
+    const old = await openTab();
+    old.savePromptQueues(new Map([["chat", [{ id: "x", prompt: "before" }, item, { id: "y", prompt: "after" }]]]));
+    assert.ok(Object.values(store)[0].length < 1000);
+    channels.clear();
+    const tab = await openTab();
+    const prompts = await restore(tab, "chat");
+    assert.deepEqual(prompts.map(({ prompt }) => prompt), ["before", "what failed", "after"]);
+    assert.deepEqual(prompts[1].attachments, item.attachments);
+    assert.equal(await prompts[1].attachmentFiles![0].text(), text);
+    assert.deepEqual([...(await draftFiles(item.id))], [], "the taken copy is gone");
+    item = { ...item, ...prompts[1], id: `big-${reload}` } as typeof item;
+  }
+});
+
+test("small files move out of a localStorage that is full, and a paste stays a paste", async () => {
+  quota = 300;
+  const text = "pasted ".repeat(50);
+  const old = await openTab();
+  old.savePromptQueues(new Map([["chat", [await queued("paste", "sum up", createPastedTextFile(text), text)]]]));
+  assert.deepEqual(storedIds(), ["paste"]);
+  channels.clear();
+  const [{ attachmentFiles }] = await restore(await openTab(), "chat");
+  assert.deepEqual([isPastedTextFile(attachmentFiles![0]), await attachmentFiles![0].text()], [true, text]);
+});
+
+test("a stored file that is gone is named, and its prompt text still comes back", async () => {
+  (await openTab()).savePromptQueues(
+    new Map([["chat", [await queued("gone", "read it", new File(["x".repeat(200_000)], "server.log"))]]]),
+  );
+  channels.clear();
+  await keepDraftFiles("gone", []);
+  assert.deepEqual(await restore(await openTab(), "chat"), [{ prompt: "read it", lostFiles: ["server.log"] }]);
+});
+
+test("stored files go with their prompt when it is sent, removed or its chat is deleted", async () => {
+  const large = (id: string) => queued(id, id, new File([id.padEnd(200_000, ".")], `${id}.log`));
+  const [sent, waiting] = [await large("sent"), await large("waiting")];
+  const kept = async () => Promise.all(["sent", "waiting"].map(async (id) => (await draftFiles(id)).length > 0));
+  const tab = await openTab();
+  tab.savePromptQueues(new Map([["chat", [sent, waiting]]]));
+  assert.deepEqual(await kept(), [true, true]);
+  // The send prepared the files already and then failed: the stored copy still serves.
+  const prepared = { ...waiting, prompt: "edited", attachmentFiles: undefined };
+  tab.savePromptQueues(new Map([["chat", [prepared]]]));
+  assert.deepEqual([await kept(), storedIds()], [[false, true], ["waiting"]]);
+  channels.clear();
+  (await openTab()).forgetPromptQueues(["chat"]);
+  assert.deepEqual([await kept(), Object.keys(store)], [[false, false], []]);
 });
 
 test("two tabs queueing in one chat keep their own prompts", async () => {

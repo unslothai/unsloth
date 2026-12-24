@@ -8,8 +8,10 @@ import {
   nonUtf8AttachmentBytes,
   rememberTextAttachment,
 } from "../text-attachment-accept.ts";
+import { draftFiles, keepDraftFiles } from "./draft-files.ts";
 import type { QueuedPrompt } from "./queued-text-attachments.ts";
 
+type QueueItem = QueuedPrompt & { id: string };
 type StoredFile = { name: string; type: string; text: string; base64?: string };
 
 type ChannelMessage =
@@ -25,9 +27,12 @@ type Claim = {
 // account-transition.ts clears "unsloth" keys on an account switch.
 const KEY_PREFIX = "unsloth_prompt_queue:";
 const CLAIM_WAIT_MS = 200;
+// localStorage holds about 5 MB for the whole app, so larger files go to the drafts' file store.
+const MAX_INLINE_FILE_BYTES = 100_000;
 
 const tabId = `${Date.now()}-${Math.random()}`;
 const savedQueues = new Map<string, { signature: string; written: boolean }>();
+const itemsInFileStore = new Set<string>();
 const pendingClaims = new Map<string, Claim>();
 const aliveAt = new Map<string, number>();
 let channel: BroadcastChannel | undefined;
@@ -105,6 +110,35 @@ function serializeFiles(files: File[] | undefined): StoredFile[] | undefined {
   });
 }
 
+function dropStoredFiles(itemIds: Iterable<string>): void {
+  for (const id of itemIds) {
+    itemsInFileStore.delete(id);
+    void keepDraftFiles(id, []);
+  }
+}
+
+function serializeItem(item: QueueItem, inline: boolean) {
+  const { id, prompt, attachments, attachmentFiles } = item;
+  if (!attachmentFiles?.length && !itemsInFileStore.has(id)) {
+    return { prompt, attachments };
+  }
+  const bytes = attachmentFiles?.reduce((sum, { size }) => sum + size, 0) ?? 0;
+  if (
+    inline &&
+    !itemsInFileStore.has(id) &&
+    bytes <= MAX_INLINE_FILE_BYTES &&
+    attachmentFiles?.every((file) => cachedTextAttachment(file) !== undefined)
+  ) {
+    return { prompt, attachments, files: serializeFiles(attachmentFiles) };
+  }
+  if (attachmentFiles?.length) {
+    itemsInFileStore.add(id);
+    const content = new File([JSON.stringify(attachments)], "attachments.json", { lastModified: 0 });
+    void keepDraftFiles(id, [...attachmentFiles, content]);
+  }
+  return { prompt, storedFiles: { id, names: attachments?.map(({ name }) => name) ?? [] } };
+}
+
 function restoreFile({ name, type, text, base64 }: StoredFile): File {
   const bytes = base64 === undefined ? undefined : new Uint8Array(strToU8(atob(base64), true));
   const file = new File([bytes ?? text], name, { type });
@@ -112,44 +146,74 @@ function restoreFile({ name, type, text, base64 }: StoredFile): File {
   return file;
 }
 
-function parseStoredQueue(key: string): QueuedPrompt[] {
+function readStoredQueue(key: string) {
   try {
     const parsed: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (item) =>
-          typeof item?.prompt === "string" &&
-          (item.attachments === undefined || Array.isArray(item.attachments)),
-      )
-      .map(({ prompt, attachments, files }) => ({
+    return parsed.filter(
+      (item) =>
+        typeof item?.prompt === "string" &&
+        (item.attachments === undefined || Array.isArray(item.attachments)),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function storedFileIds(keys: readonly string[]): string[] {
+  return keys
+    .flatMap(readStoredQueue)
+    .flatMap(({ storedFiles }) => (typeof storedFiles?.id === "string" ? [storedFiles.id] : []));
+}
+
+async function loadStoredFiles(keys: readonly string[]) {
+  const loaded = new Map<string, QueuedPrompt>();
+  for (const id of storedFileIds(keys)) {
+    const files = [...(await draftFiles(id))];
+    try {
+      const attachments = JSON.parse((await files.pop()?.text()) ?? "");
+      if (attachments.length === files.length) {
+        loaded.set(id, { prompt: "", attachments, attachmentFiles: files });
+      }
+    } catch {
+      // Reported as lost when the prompt comes back.
+    }
+  }
+  return loaded;
+}
+
+function parseStoredQueue(key: string, loaded: ReadonlyMap<string, QueuedPrompt>): QueuedPrompt[] {
+  try {
+    return readStoredQueue(key).map(({ prompt, attachments, files, storedFiles }) => {
+      if (storedFiles) {
+        const found = loaded.get(storedFiles.id);
+        return found ? { ...found, prompt } : { prompt, lostFiles: storedFiles.names };
+      }
+      return {
         prompt,
         ...(attachments && { attachments }),
         ...(files && { attachmentFiles: files.map(restoreFile) }),
-      }));
+      };
+    });
   } catch {
     return [];
   }
 }
 
 export function savePromptQueues(
-  queues: ReadonlyMap<string, readonly (QueuedPrompt & { id: string })[]>,
+  queues: ReadonlyMap<string, readonly QueueItem[]>,
 ): void {
   for (const [threadId, items] of queues) {
     const signature = JSON.stringify(items.map(({ id, prompt }) => [id, prompt]));
     if (savedQueues.get(threadId)?.signature === signature) continue;
     if (isPromptQueueTakenOver(threadId)) continue;
     openChannel();
-    const written = writeStorage(
-      ownKey(threadId),
-      JSON.stringify(
-        items.map(({ prompt, attachments, attachmentFiles }) => ({
-          prompt,
-          attachments,
-          files: serializeFiles(attachmentFiles),
-        })),
-      ),
-    );
+    const write = (inline: boolean) =>
+      writeStorage(
+        ownKey(threadId),
+        JSON.stringify(items.map((item) => serializeItem(item, inline))),
+      );
+    const written = write(true) || write(false);
     savedQueues.set(threadId, { signature, written });
   }
   for (const threadId of [...savedQueues.keys()]) {
@@ -157,12 +221,17 @@ export function savePromptQueues(
     savedQueues.delete(threadId);
     writeStorage(ownKey(threadId), null);
   }
+  if (itemsInFileStore.size === 0) return;
+  const unsent = new Set([...queues.values()].flat().map(({ id }) => id));
+  dropStoredFiles([...itemsInFileStore].filter((id) => !unsent.has(id)));
 }
 
 export function forgetPromptQueues(threadIds?: readonly string[]): void {
-  for (const { key, threadId } of savedKeys()) {
-    if (!threadIds || threadIds.includes(threadId)) writeStorage(key, null);
-  }
+  const keys = savedKeys()
+    .filter(({ threadId }) => !threadIds || threadIds.includes(threadId))
+    .map(({ key }) => key);
+  dropStoredFiles(storedFileIds(keys));
+  for (const key of keys) writeStorage(key, null);
   for (const threadId of threadIds ?? [...savedQueues.keys()]) {
     savedQueues.delete(threadId);
   }
@@ -190,15 +259,19 @@ export function claimPromptQueue(threadId: string): Claim["result"] {
   if (pending) return pending.result;
   const claim: Claim = {
     refused: false,
-    result: abandonedKeys(threadId).then((saved) => {
-      pendingClaims.delete(threadId);
+    result: abandonedKeys(threadId).then(async (saved) => {
       const keys = saved
         .filter((item) => item.threadId === threadId)
         .map(({ key }) => key);
+      const loaded = await loadStoredFiles(keys);
+      pendingClaims.delete(threadId);
       if (claim.refused || keys.length === 0) return null;
       return () => {
-        const prompts = keys.flatMap(parseStoredQueue);
+        const prompts = keys.flatMap((key) => parseStoredQueue(key, loaded));
+        const fileIds = storedFileIds(keys);
         for (const key of keys) writeStorage(key, null);
+        // After the caller queued the prompts again, which stores the files under their new ids.
+        queueMicrotask(() => dropStoredFiles(fileIds));
         return prompts;
       };
     }),
