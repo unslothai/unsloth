@@ -1,0 +1,399 @@
+"""Native NemoChonk against an independent float64 implementation, on a small random checkpoint."""
+
+import json
+import os
+import sys
+
+import pytest
+import torch
+
+pytest.importorskip("transformers.modeling_layers")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import unsloth  # noqa: E402,F401
+import _nemochonk_reference as reference  # noqa: E402
+
+from unsloth.models.nemochonk import register_nemochonk  # noqa: E402
+from unsloth.models.nemochonk.convert import convert_checkpoint, is_released_dir  # noqa: E402
+
+TOKENS = 40
+
+
+@pytest.fixture(scope = "module")
+def checkpoint(tmp_path_factory):
+    root = tmp_path_factory.mktemp("nemochonk")
+    params = reference.params()
+    params["vocab_size"] = 256
+    released, converted = str(root / "released"), str(root / "converted")
+    reference.make(released, params)
+    assert is_released_dir(released)
+    convert_checkpoint(released, converted)
+    register_nemochonk()
+    torch.manual_seed(1)
+    ids = torch.randint(0, 256, (1, TOKENS))
+    return released, converted, ids, reference.run(released, ids[0].tolist())
+
+
+def load(path, dtype = torch.float64):
+    from transformers import AutoModelForCausalLM
+
+    model, info = AutoModelForCausalLM.from_pretrained(path, dtype = dtype, output_loading_info = True)
+    assert not info["missing_keys"] and not info["unexpected_keys"]
+    return model.eval()
+
+
+@pytest.mark.parametrize("dtype,tolerance", [(torch.float64, 1e-12), (torch.float32, 2e-5)])
+def test_logits_match_the_reference(checkpoint, dtype, tolerance):
+    _, converted, ids, expected = checkpoint
+    model = load(converted, dtype)
+    with torch.no_grad():
+        full = model(ids, use_cache = False).logits[0].double()
+        assert (full - expected).abs().max() < tolerance
+        # prefill, then one token at a time
+        out = model(ids[:, :15], use_cache = True)
+        parts, cache = [out.logits], out.past_key_values
+        for t in range(15, TOKENS):
+            parts.append(model(ids[:, t : t + 1], past_key_values = cache, use_cache = True).logits)
+        assert (torch.cat(parts, 1)[0].double() - expected).abs().max() < tolerance
+
+
+def test_left_padding_and_packed_rows_match_plain_rows(checkpoint):
+    _, converted, ids, expected = checkpoint
+    model = load(converted)
+    padded = torch.cat([torch.zeros(1, 5, dtype = torch.long), ids], 1)
+    mask = torch.ones_like(padded)
+    mask[:, :5] = 0
+    packed = torch.cat([ids[:, :23], ids], 1)
+    positions = torch.cat([torch.arange(23), torch.arange(TOKENS)])[None]
+    with torch.no_grad():
+        left = model(padded, attention_mask = mask, use_cache = False).logits[0, 5:]
+        rows = model(packed, position_ids = positions, use_cache = False).logits[0]
+    assert (left - expected).abs().max() < 1e-12
+    assert (rows[:23] - expected[:23]).abs().max() < 1e-12
+    assert (rows[23:] - expected).abs().max() < 1e-12
+
+
+def test_mixed_padding_in_one_batch(checkpoint):
+    """One row padded on the left, one on the right, one packed row of three documents: as if each ran alone."""
+    released, converted, ids, expected = checkpoint
+    other = ids.flip(1)[:, :31]
+    alone = reference.run(released, other[0].tolist())
+    model = load(converted)
+    batch = torch.zeros(2, 47, dtype = torch.long)
+    mask = torch.zeros_like(batch)
+    batch[0, 7:], mask[0, 7:] = ids[0], 1
+    batch[1, :31], mask[1, :31] = other[0], 1
+    packed = torch.cat([other, ids, other], 1)
+    positions = torch.cat([torch.arange(31), torch.arange(TOKENS), torch.arange(31)])[None]
+    with torch.no_grad():
+        out = model(batch, attention_mask = mask, use_cache = False).logits
+        rows = model(packed, position_ids = positions, use_cache = False).logits[0]
+    assert (out[0, 7:] - expected).abs().max() < 1e-12
+    assert (out[1, :31] - alone).abs().max() < 1e-12
+    want = torch.cat([alone, expected, alone])
+    assert (rows - want).abs().max() < 1e-12
+
+
+def test_router_reads_the_streams_from_before_the_attention_write(checkpoint, monkeypatch):
+    """The reference comparison must notice a router (and experts) fed after the attention write."""
+    from unsloth.models.nemochonk import modeling
+
+    _, converted, ids, expected = checkpoint
+
+    def late_shortcut(
+        self,
+        hidden_states,
+        attention_mask = None,
+        cache = None,
+        **kwargs,
+    ):
+        streams = hidden_states
+        x = self.input_layernorm(self.attn_streams(streams))
+        streams = self.attn_streams.write(streams, self.self_attn(x, attention_mask, cache))
+        if self.has_mlp:
+            x = self.post_attention_layernorm(self.mlp_streams(streams))
+            update = self.mlp(x, self.mlp.shortcut(streams)) if self.is_moe else self.mlp(x)
+            streams = self.mlp_streams.write(streams, update)
+        return streams
+
+    model = load(converted)
+    with torch.no_grad():
+        right = model(ids, use_cache = False).logits[0]
+        monkeypatch.setattr(modeling.NemoChonkDecoderLayer, "forward", late_shortcut)
+        late = model(ids, use_cache = False).logits[0]
+    assert (right - expected).abs().max() < 1e-12
+    assert (late - expected).abs().max() > 1e-2
+
+
+def test_images_are_refused(checkpoint):
+    _, converted, ids, _ = checkpoint
+    with pytest.raises(NotImplementedError, match = "text only"):
+        load(converted)(ids, pixel_values = torch.zeros(1, 3, 28, 28))
+
+
+def _lora_model(converted, checkpointing = False):
+    from peft import LoraConfig, get_peft_model
+
+    model = load(converted)
+    names = ["q_proj", "k_proj", "v_proj", "o_proj", "output_gate", "up_proj", "down_proj"]
+    names += ["latent_down_proj", "latent_up_proj", "decay_proj", "beta_proj"]
+    model = get_peft_model(
+        model, LoraConfig(r = 4, lora_alpha = 8, target_modules = names), autocast_adapter_dtype = False
+    )
+    generator = torch.Generator().manual_seed(7)
+    for name, param in model.named_parameters():
+        if "lora_" in name:
+            param.data = torch.randn(param.shape, generator = generator, dtype = torch.float64) * 0.05
+    if checkpointing:
+        model.gradient_checkpointing_enable({"use_reentrant": False})
+        model.enable_input_require_grads()
+    return model.train()
+
+
+def _loss(model, ids):
+    logits = model(ids, use_cache = False).logits
+    return torch.nn.functional.cross_entropy(logits[:, :-1].flatten(0, 1), ids[:, 1:].flatten())
+
+
+def test_lora_gradients_match_finite_differences(checkpoint):
+    _, converted, ids, _ = checkpoint
+    model = _lora_model(converted)
+    _loss(model, ids).backward()
+    params = {n: p for n, p in model.named_parameters() if p.requires_grad}
+    grads = {n: p.grad.clone() for n, p in params.items()}
+    assert all(g.abs().max() > 0 for g in grads.values())
+    checked = 0
+    for name, grad in grads.items():
+        if "layers.2." not in name and "layers.0.self_attn" not in name:
+            continue
+        step = grad / grad.norm() * 1e-5
+        with torch.no_grad():
+            params[name].add_(step)
+            up = _loss(model, ids)
+            params[name].sub_(2 * step)
+            down = _loss(model, ids)
+            params[name].add_(step)
+        assert abs((up - down) / 2e-5 - grad.norm()) < 1e-5 * grad.norm() + 1e-9, name
+        checked += 1
+    assert checked > 20
+    again = _lora_model(converted, checkpointing = True)
+    _loss(again, ids).backward()
+    for name, param in again.named_parameters():
+        if param.requires_grad:
+            assert torch.equal(param.grad, grads[name]), name
+
+
+def test_config_refuses_what_the_model_does_not_implement():
+    from unsloth.models.nemochonk.configuration import config_from_params
+
+    params = json.loads(json.dumps(reference.PARAMS))
+    assert config_from_params(params).num_hidden_layers == 40
+    params["gdp"]["output_gate"] = "other"
+    with pytest.raises(ValueError, match = "output_gate"):
+        config_from_params(params)
+
+
+@pytest.mark.parametrize("route", ["cpu", "gpu"])
+def test_routed_experts_train_only_when_named(checkpoint, monkeypatch, capsys, route):
+    """The usual LoRA names, or none, leave the routed experts frozen and print what they cost; target_parameters
+    trains them, at that cost."""
+    import unsloth.models.vision as vision
+    from unsloth_zoo.cpu import loader as cpu_loader
+
+    if "unsloth_frozen_experts_note" not in open(cpu_loader.__file__).read():
+        pytest.skip("this unsloth_zoo does not read it")
+    monkeypatch.setattr(vision, "clean_gpu_cache", lambda: None)
+    monkeypatch.setattr(
+        vision.FastBaseModel, "post_patch_model", staticmethod(lambda model, **kwargs: model)
+    )
+    fast = cpu_loader.FastCPUModel if route == "cpu" else vision.FastBaseModel
+
+    def adapters(**kwargs):
+        model = load(checkpoint[1], torch.float32)
+        model.max_seq_length = 64
+        if route == "gpu":
+            kwargs["finetune_vision_layers"] = False
+        model = fast.get_peft_model(model, r = 4, use_gradient_checkpointing = False, **kwargs)
+        lora = {name: p.numel() for name, p in model.named_parameters() if ".lora_" in name}
+        return lora, capsys.readouterr().out
+
+    names = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+    usual, printed = adapters(target_modules = names)
+    assert not any(".mlp.experts." in name for name in usual)
+    for part in (".self_attn.q_proj.", ".mlp.up_proj.", ".shared_experts.up_proj."):
+        assert any(part in name for name in usual), part
+    assert adapters(target_modules = None) == (usual, printed)
+    named, silent = adapters(
+        target_modules = names,
+        target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+    )
+    cost = sum(count for name, count in named.items() if ".mlp.experts." in name)
+    assert cost and set(usual) < set(named)
+    assert f"at rank 4 that adds {cost:,} LoRA parameters" in printed
+    assert printed.count("routed experts stay frozen") == 1 and "stay frozen" not in silent
+    assert "stay frozen" not in adapters(target_modules = names[:4])[1]
+
+
+def test_a_merged_expert_stack_reloads_next_to_packed_ones(checkpoint, tmp_path):
+    """A merged stack is saved as a plain tensor while the config still says MXFP4: it must be read, not left random."""
+    import shutil
+
+    from safetensors.torch import load_file, save_file
+    from unsloth_zoo.mxfp4_dequant import mxfp4_dequantize
+
+    _, converted, ids, _ = checkpoint
+    folder = tmp_path / "merged"
+    shutil.copytree(converted, folder)
+    (file,) = folder.glob("*.safetensors")
+    tensors = load_file(file)
+    stem = next(k for k in tensors if k.endswith(".experts.down_blocks"))[: -len("_blocks")]
+    dense = mxfp4_dequantize(tensors.pop(f"{stem}_blocks"), tensors.pop(f"{stem}_scales"))
+    # One file without an index, as a small save writes it (transformers 4.x trusts the index over the file).
+    file.unlink()
+    (folder / "model.safetensors.index.json").unlink(missing_ok = True)
+    tensors[f"{stem}_proj"] = dense.contiguous()
+    save_file(tensors, folder / "model.safetensors", metadata = {"format": "pt"})
+    model, packed = load(str(folder)), load(converted)
+    assert model.config.unsloth_dense_expert_stacks == [f"{stem}_proj"]
+    with torch.no_grad():
+        got, want = model(ids).logits, packed(ids).logits
+    assert (got - want).norm() / want.norm() < 1e-12
+
+
+@pytest.mark.parametrize("method", ["merged_16bit", "gguf"])
+def test_merged_saves_are_refused_before_anything_is_written(checkpoint, tmp_path, method):
+    """The generic merge finds no LoRA target in the released files and would save the untrained model."""
+    import unsloth.save as save
+
+    from peft import LoraConfig, get_peft_model
+
+    model, target = load(checkpoint[1], torch.float32), tmp_path / "merged"
+    model = get_peft_model(model, LoraConfig(r = 4, target_modules = ["q_proj"]))
+    with pytest.raises(NotImplementedError, match = "NemoChonk"):
+        if method == "gguf":
+            save.unsloth_save_pretrained_gguf(model, str(target), tokenizer = None)
+        else:
+            save.unsloth_generic_save(model, None, str(target), save_method = method)
+    assert not target.exists()
+
+
+def test_cpu_merged_16bit_keeps_the_router_bias_in_fp32(checkpoint, tmp_path):
+    from safetensors.torch import load_file
+    from unsloth_zoo.cpu import loader as cpu_loader
+
+    if not hasattr(cpu_loader, "_kept_fp32"):
+        pytest.skip("this unsloth_zoo saves it in 16 bits")
+    model = cpu_loader.FastCPUModel.get_peft_model(
+        load(checkpoint[1], torch.float32), r = 4, target_modules = ["q_proj", "up_proj"]
+    )
+    cpu_loader.save_pretrained_merged(model, str(tmp_path / "merged"))
+    (file,) = (tmp_path / "merged").glob("*.safetensors")
+    kinds = {k: v.dtype for k, v in load_file(file).items()}
+    assert {v for k, v in kinds.items() if "e_score_correction_bias" in k} == {torch.float32}
+    # float16 on a CPU without bf16
+    assert kinds["model.layers.0.self_attn.o_proj.weight"] in (torch.bfloat16, torch.float16)
+
+
+def test_generate_feeds_one_token_per_step(checkpoint):
+    """transformers renamed `past_key_values` to `cache`: a class that reads one name recomputes the text silently."""
+    model, seen = load(checkpoint[1]), []
+    ids = checkpoint[2][:, :20].expand(2, -1).clone()
+    mask = torch.ones_like(ids)
+    mask[1, :6] = 0
+    kwargs = dict(
+        attention_mask = mask, max_new_tokens = 6, do_sample = False, eos_token_id = None, pad_token_id = 0
+    )
+    hook = model.model.layers[0].register_forward_pre_hook(
+        lambda module, args: seen.append(args[0].shape[1])
+    )
+    cached = model.generate(ids, **kwargs)
+    hook.remove()
+    assert seen == [20, 1, 1, 1, 1, 1]
+    assert torch.equal(cached, model.generate(ids, use_cache = False, **kwargs))
+
+
+def test_the_activation_keeps_its_dtype_under_autocast():
+    """square() is pow, which autocast runs in float32 on CUDA: `down` then got float32 rows and a 2.4x slower step."""
+    from torch.utils._python_dispatch import TorchDispatchMode
+    from unsloth.models.nemochonk.modeling import clamped_relu2
+
+    class Ops(TorchDispatchMode):
+        names = ()
+
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            self.names += (func.overloadpacket.__name__,)
+            return func(*args, **(kwargs or {}))
+
+    x = torch.linspace(-40, 40, 64)
+    with Ops() as ops:
+        out = clamped_relu2(x, 16.0)
+    assert ops.names and "pow" not in ops.names
+    torch.testing.assert_close(out, torch.relu(16 * torch.tanh(x / 16)) ** 2)
+    if torch.cuda.is_available():
+        with torch.autocast("cuda", torch.bfloat16):
+            assert clamped_relu2(x.cuda().bfloat16(), 16.0).dtype == torch.bfloat16
+
+
+def test_generate_stops_at_the_end_token(checkpoint):
+    """params.json names no end token; without one generate writes </s> and goes on to max_new_tokens."""
+    model = load(checkpoint[1])
+    generation = model.generation_config
+    assert (generation.bos_token_id, generation.eos_token_id, generation.pad_token_id) == (1, 2, 11)
+    head = model.lm_head.forward
+
+    def ends_now(hidden):
+        logits = head(hidden)
+        logits[..., 2] = logits.max() + 1
+        return logits
+
+    model.lm_head.forward = ends_now
+    out = model.generate(torch.tensor([[1, 5, 6]]), max_new_tokens = 8, do_sample = False)
+    assert out[0].tolist() == [1, 5, 6, 2]
+
+
+def test_sft_packing_stays_on(checkpoint, monkeypatch):
+    """The trainer's hybrid gate is for models that mix packed documents; this one gives each its own row."""
+    from types import SimpleNamespace
+
+    import unsloth.trainer as trainer
+
+    class SFTTrainer:
+        def __init__(
+            self,
+            model = None,
+            args = None,
+            **kwargs,
+        ):
+            pass
+
+    for name in ("enable_padding_free_metadata", "enable_sample_packing"):
+        monkeypatch.setattr(trainer, name, lambda model, trainer: None)
+    module = SimpleNamespace(SFTTrainer = SFTTrainer)
+    trainer._patch_sft_trainer_auto_packing(module)
+    args = SimpleNamespace(packing = True, padding_free = None, max_length = 64, eval_packing = None)
+    model = load(checkpoint[1], torch.float32)
+    assert trainer._is_hybrid_linear_attention_model(model)
+    module.SFTTrainer(model = model, args = args, processing_class = SimpleNamespace(pad_token_id = 0))
+    assert args.packing is True
+
+
+def test_scoring_gets_the_head_input_for_packed_rows_too(checkpoint, monkeypatch):
+    """GRPO asks for hidden states in place of logits, so it never holds a 262,144 wide row per token."""
+    model, ids = load(checkpoint[1]), checkpoint[2][:, :20]
+    positions = torch.cat([torch.arange(12), torch.arange(8)]).unsqueeze(0)
+    for kwargs in ({}, {"position_ids": positions}, {"logits_to_keep": 5}):
+        with torch.no_grad():
+            want = model(ids, **kwargs).logits
+            monkeypatch.setenv("UNSLOTH_RETURN_HIDDEN_STATES", "1")
+            hidden = model(ids, **kwargs).logits
+            loss = model(ids, labels = ids).loss
+            monkeypatch.delenv("UNSLOTH_RETURN_HIDDEN_STATES")
+            assert loss == model(ids, labels = ids).loss
+        assert hidden.shape == (*want.shape[:2], model.config.hidden_size)
+        assert torch.equal(model.lm_head(hidden), want)

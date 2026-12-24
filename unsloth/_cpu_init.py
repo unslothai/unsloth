@@ -612,6 +612,16 @@ def _cpu_from_pretrained(
     from ._gguf_load import require_gguf_package
 
     require_gguf_package(kwargs.get("gguf_file"))
+    requested_name = kwargs.get("model_name", args[0] if args else None)
+    if requested_name is not None and not kwargs.get("gguf_file"):
+        from .models.nemochonk import resolve_nemochonk
+
+        resolved_name = resolve_nemochonk(
+            requested_name, token = kwargs.get("token"), revision = kwargs.get("revision")
+        )
+        if resolved_name != requested_name:
+            # The converted copy is a local folder without a hub revision.
+            args, kwargs = args[1:], {**kwargs, "model_name": resolved_name, "revision": None}
     packed_load = _cpu_gguf_packed_load(kwargs, kwargs.get("model_name", args[0] if args else None))
     where = {
         k: kwargs.get(k)
