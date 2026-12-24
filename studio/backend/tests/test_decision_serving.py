@@ -1249,6 +1249,15 @@ def test_a_saved_cpu_device_survives_an_unrelated_change(home, client, clef, mon
         assert saved.status_code == 200 and saved.json()["device"] == "cpu"
 
 
+def test_an_env_pinned_clef_folder_refuses_a_cpu_device(home, client, clef, monkeypatch):
+    _clef_fine_tune(home, "clef_pinned_1")
+    monkeypatch.setenv("UNSLOTH_SYSTEMONE_MODEL", str(home / "clef_pinned_1"))
+    assert _put(client, enabled = True).status_code == 200
+    refused = _put(client, device = "cpu")
+    assert refused.status_code == 400 and catalog.CLEF_NEEDS_GPU_SETTING in refused.text
+    assert _post(client).status_code == 200
+
+
 def test_a_failed_device_probe_does_not_refuse_clef(monkeypatch):
     from utils.hardware import hardware
 

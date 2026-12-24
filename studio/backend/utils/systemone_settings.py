@@ -180,6 +180,7 @@ def validate(
         CLEF_NEEDS_GPU_SETTING,
         clef_unsupported_reason,
         decision_connections,
+        default_checkpoint,
         fine_tune,
         parse_connection,
         resolve,
@@ -246,7 +247,9 @@ def validate(
     chooses = any(value is not None for value in (enabled, model, device, backend))
     if active and local and chooses:
         from core.systemone.laya_runtime import native_ready
-        chosen = resolve(name)
+
+        # A model pinned by path is known only to default_checkpoint().
+        chosen = default_checkpoint() if model is None else resolve(name)
         if (
             getattr(chosen, "layout", None) == "clef"
             # A d1 fine-tune is a Clef layout only MLX serves, so no PyTorch device rule applies.
