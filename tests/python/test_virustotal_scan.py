@@ -868,12 +868,23 @@ class TestWorkflowOrdering:
         tolerant_jobs = [name for name, job in jobs.items() if "continue-on-error" in job]
         assert tolerant_jobs == ["smart-app-control-windows"]
 
-        # free-capacity only asks CI to release runners and may fail.
+        # free-capacity only asks CI to release runners and may fail. Elsewhere a step may fail only when a later one
+        # runs the same action with the same inputs again after that failure, and must pass.
+        def repeated(step, later):
+            failed = f"steps.{step.get('id')}.outcome == 'failure'"
+            return "uses" in step and any(
+                other.get("uses") == step["uses"]
+                and other.get("with") == step.get("with")
+                and other.get("if") in (failed, f"always() && {failed}")
+                and "continue-on-error" not in other
+                for other in later
+            )
+
         tolerant_steps = [
             (name, step.get("name"))
             for name, job in jobs.items()
             if name != "free-capacity"
-            for step in job.get("steps", [])
-            if "continue-on-error" in step
+            for index, step in enumerate(job.get("steps", []))
+            if "continue-on-error" in step and not repeated(step, job["steps"][index + 1 :])
         ]
         assert tolerant_steps == []
