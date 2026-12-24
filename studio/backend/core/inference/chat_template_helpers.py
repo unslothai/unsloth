@@ -3216,15 +3216,15 @@ def _with_joined_replies(messages: list, into_calls: bool = True) -> list:
     return out
 
 
-def _with_answered_runs(messages: list) -> list:
-    """A short reply between a tool result and a user turn: a notice of the tool loop, or the next
-    question after a run that was stopped or failed."""
+def _with_parted_users(messages: list) -> list:
+    """A short reply between a tool result and a user turn (a notice of the tool loop, or the next question
+    after a run that was stopped or failed), and two user turns in a row as one."""
     out: list = []
     for message in messages:
         if message.get("role") == "user" and out and out[-1].get("role") == "tool":
             out.append({"role": "assistant", "content": "I have the result."})
         out.append(message)
-    return out
+    return coalesce_consecutive_user_turns(out, join_text_seam = True)
 
 
 @functools.lru_cache(maxsize = 256)
@@ -3255,10 +3255,16 @@ def _template_takes(template: str, turns: tuple) -> Optional[bool]:
     return None
 
 
+_BEFORE_A_USER_TURN = {
+    ("tool", "user"): (("user", None), ("assistant", 1), ("tool", None), ("user", None)),
+    ("user", "user"): (("user", None), ("user", None)),
+}
+
+
 def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
     """The turns as ``template`` wants them. Replies in a row, a reply at the start, as in an imported
-    chat, and a user turn right after a tool result change only where it refuses them, so no other prompt
-    does."""
+    chat, and a user turn after a tool result or another user turn change only where it refuses them, so
+    no other prompt does."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
     from utils.current_date_prompt_settings import date_as_own_turns
 
@@ -3267,21 +3273,12 @@ def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
         return messages
     joined = _with_joined_replies(messages)
     # Asked of a short chat, once per template: the probe below renders the whole one.
-    asked_after_run = (
-        any(
-            m.get("role") == "user" and before.get("role") == "tool"
-            for before, m in zip(messages, messages[1:])
-        )
-        and _template_takes(
-            template, (("user", None), ("assistant", 1), ("tool", None), ("user", None))
-        )
-        is None
+    refused = any(
+        _template_takes(template, turns) is None
+        for pair, turns in _BEFORE_A_USER_TURN.items()
+        if pair in {(a.get("role"), b.get("role")) for a, b in zip(messages, messages[1:])}
     )
-    if (
-        not asked_after_run
-        and len(joined) == len(messages)
-        and all(map(operator.is_, joined, messages))
-    ):
+    if not refused and len(joined) == len(messages) and all(map(operator.is_, joined, messages)):
         return messages
 
     def takes(chat):
@@ -3299,7 +3296,7 @@ def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
     if takes(joined):
         return joined
     parted = _with_joined_replies(messages, into_calls = False)
-    for chats in (parted, joined), map(_with_answered_runs, (parted, joined)):
+    for chats in (parted, joined), map(_with_parted_users, (parted, joined)):
         chat = next((chat for chat in chats if takes(chat) is not None), None)
         if chat is not None:
             return chat
