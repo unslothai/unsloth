@@ -686,16 +686,23 @@ def test_paged_optimizers_still_offload_their_state():
     assert out["real_paged"] is True
 
 
-def test_torch_compile_does_not_keep_the_decoded_weights():
-    """A traced step saved every layer's 16-bit weight from the forward to the backward: 2.4 GB more for a 2B model."""
+@pytest.mark.parametrize("one_step", [False, True])
+def test_torch_compile_does_not_keep_the_decoded_weights(one_step):
+    """A traced step saved every layer's 16-bit weight from the forward to the backward: 2.4 GB more for a 2B model.
+    one_step: the route on a Radeon, here without its kernel."""
     out = run(
         """
         assert shim.install()
-        import torch, bitsandbytes as bnb
+        import os, torch, bitsandbytes as bnb
+        from bitsandbytes.autograd import _functions as M
+        ran = []
+        if os.environ["ONE_STEP"] == "1":
+            M._one_step = lambda A, quant_state: torch.compiler.is_compiling()
+            M._radeon_kernels = lambda: ran.append(1)
         layers = []
         for _ in range(3):
             w = torch.randn(256, 192) * 0.02
-            l = bnb.nn.Linear4bit(192, 256, bias = False, compute_dtype = torch.float32, quant_type = "nf4")
+            l = bnb.nn.Linear4bit(192, 256, bias = True, compute_dtype = torch.float32, quant_type = "nf4")
             l.weight = bnb.nn.Params4bit(w, requires_grad = False, quant_type = "nf4", module = l).to("cpu")
             layers.append(torch.nn.Sequential(torch.nn.Linear(100, 192), l, torch.nn.Linear(256, 100)))
         model = torch.nn.Sequential(*layers)
@@ -714,8 +721,10 @@ def test_torch_compile_does_not_keep_the_decoded_weights():
             sum(1 for shape, floating in saved if floating and shape in ((256, 192), (192, 256))),
             torch.allclose(y, want, rtol = 1e-5),
             torch.allclose(model[0][0].weight.grad, grad, rtol = 1e-4, atol = 1e-6),
+            len(ran),
         ]
         print("OUT " + json.dumps(got))
         """,
+        extra_env = {"ONE_STEP": str(int(one_step))},
     )
-    assert out == [True, 0, True, True]
+    assert out == [True, 0, True, True, 3 if one_step else 0]
