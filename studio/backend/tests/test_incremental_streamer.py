@@ -40,7 +40,7 @@ from ._stub_unsloth import stubbed_unsloth
 try:
     with stubbed_unsloth():
         from core.inference import inference
-except ImportError:  # no peft
+except ImportError:
     inference = None
 
 
