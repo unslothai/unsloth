@@ -15,6 +15,7 @@ import { ArrowExpandDiagonal01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { computeLayerStats, type LayerStats } from "./activation-stats";
 import { ReplayControls } from "./neuron-heatmap-section";
+import type { Replay } from "./use-replay";
 import type { ActivationRecord } from "@/features/training";
 import { type ReactElement, useMemo, useState } from "react";
 
@@ -117,10 +118,10 @@ interface DeadNeuronPanelProps {
   isTraining: boolean;
   records: ActivationRecord[];
   stepIndex: number;
-  onStepChange: (idx: number) => void;
+  replay: Replay;
 }
 
-export function DeadNeuronPanel({ isTraining, records, stepIndex, onStepChange }: DeadNeuronPanelProps): ReactElement {
+export function DeadNeuronPanel({ isTraining, records, stepIndex, replay }: DeadNeuronPanelProps): ReactElement {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
 
@@ -215,12 +216,7 @@ export function DeadNeuronPanel({ isTraining, records, stepIndex, onStepChange }
               <NeuronHealthTable stats={stats} />
             </div>
             {!isTraining && records.length > 1 && (
-              <ReplayControls
-                stepIndex={stepIndex}
-                totalSteps={records.length}
-                onStepChange={onStepChange}
-                currentStep={currentStep}
-              />
+              <ReplayControls replay={replay} currentStep={currentStep} />
             )}
           </div>
         </DialogContent>

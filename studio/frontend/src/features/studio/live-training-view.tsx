@@ -16,6 +16,7 @@ import { type ReactElement, useCallback, useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ChartsSection } from "./sections/charts-section";
 import { NeuronHeatmapSection, ReplayControls } from "./sections/neuron-heatmap-section";
+import { useReplay } from "./sections/use-replay";
 import { NeuronHealthTrend } from "./sections/neuron-health-trend";
 import { DiagnosticsPanel } from "./sections/diagnostics-panel";
 import { OffloadPanel } from "./sections/offload-panel";
@@ -42,14 +43,16 @@ function InterpretabilitySection({
 
   const handleStepChange = useCallback(
     (idx: number) => {
-      if (idx === -1) {
-        setStepIndex((prev) => Math.min(prev + 1, records.length - 1));
-      } else {
-        setStepIndex(Math.max(0, Math.min(idx, records.length - 1)));
-      }
+      setStepIndex(Math.max(0, Math.min(idx, records.length - 1)));
     },
     [records.length],
   );
+  const replay = useReplay({
+    stepIndex,
+    totalSteps: records.length,
+    onStepChange: handleStepChange,
+    enabled: !isTraining,
+  });
 
   const displayIndex = isTraining ? Math.max(0, records.length - 1) : stepIndex;
   const record = records[displayIndex] ?? null;
@@ -63,7 +66,7 @@ function InterpretabilitySection({
         loading={loading}
         record={record}
         stepIndex={displayIndex}
-        onStepChange={handleStepChange}
+        replay={replay}
       />
 
       <div className="h-[calc(280px*var(--ui-space-scale,1))]">
@@ -75,12 +78,7 @@ function InterpretabilitySection({
       </div>
 
       {!isTraining && records.length > 1 && (
-        <ReplayControls
-          stepIndex={stepIndex}
-          totalSteps={records.length}
-          onStepChange={handleStepChange}
-          currentStep={record?.step ?? 0}
-        />
+        <ReplayControls replay={replay} currentStep={record?.step ?? 0} />
       )}
 
       {records.length > 0 && (

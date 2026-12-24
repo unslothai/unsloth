@@ -33,6 +33,7 @@ import {
   type OverlaySets,
   type ViewMode,
 } from "./activation-stats";
+import { REPLAY_SPEEDS, type Replay } from "./use-replay";
 import { InterpretabilityInfoDialog } from "./diagnostics-panel";
 
 export type OverlayKey = "dead" | "constant" | "onset_dead";
@@ -327,7 +328,7 @@ type SectionProps = {
   loading: boolean;
   record: ActivationRecord | null;
   stepIndex: number;
-  onStepChange: (idx: number) => void;
+  replay: Replay;
 };
 
 type TooltipState = {
@@ -747,77 +748,22 @@ function ColorLegend({
   );
 }
 
-const SPEEDS = [0.5, 1, 2, 3, 5, 10] as const;
-type Speed = (typeof SPEEDS)[number];
-
 export function ReplayControls({
-  stepIndex,
-  totalSteps,
-  onStepChange,
+  replay,
   currentStep,
 }: {
-  stepIndex: number;
-  totalSteps: number;
-  onStepChange: (index: number) => void;
+  replay: Replay;
   currentStep: number;
 }): ReactElement {
   const t = useT();
-  const [playing, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState<Speed>(1);
-  const [loop, setLoop] = useState(false);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  const stopPlayback = useCallback(() => {
-    if (intervalRef.current !== null) {
-      clearInterval(intervalRef.current);
-      intervalRef.current = null;
-    }
-    setPlaying(false);
-  }, []);
-
-  const startPlayback = useCallback(() => {
-    if (intervalRef.current !== null) clearInterval(intervalRef.current);
-    setPlaying(true);
-    const ms = Math.round(1000 / speed);
-    intervalRef.current = setInterval(() => {
-      onStepChange(-1);
-    }, ms);
-  }, [speed, onStepChange]);
-
-  useEffect(() => {
-    if (!playing) return;
-    startPlayback();
-    return stopPlayback;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [speed]);
-
-  useEffect(() => {
-    if (playing && stepIndex >= totalSteps - 1) {
-      if (loop) {
-        onStepChange(0);
-      } else {
-        stopPlayback();
-      }
-    }
-  }, [playing, stepIndex, totalSteps, loop, stopPlayback, onStepChange]);
-
-  useEffect(() => () => stopPlayback(), [stopPlayback]);
-
-  const handleToggle = () => {
-    if (playing) {
-      stopPlayback();
-    } else {
-      if (stepIndex >= totalSteps - 1) onStepChange(0);
-      startPlayback();
-    }
-  };
+  const { playing, speed, loop, stepIndex, totalSteps } = replay;
 
   if (totalSteps === 0) return <></>;
 
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
-        <Button size="sm" variant="outline" className="h-6 w-16 text-ui-11" onClick={handleToggle}>
+        <Button size="sm" variant="outline" className="h-6 w-16 text-ui-11" onClick={replay.toggle}>
           {playing ? `⏸ ${t("studio.interpretability.replay.pause")}` : `▶ ${t("studio.interpretability.replay.play")}`}
         </Button>
         <input
@@ -825,7 +771,7 @@ export function ReplayControls({
           min={0}
           max={Math.max(0, totalSteps - 1)}
           value={stepIndex}
-          onChange={(e) => { stopPlayback(); onStepChange(Number(e.target.value)); }}
+          onChange={(e) => replay.seek(Number(e.target.value))}
           className="h-1 flex-1 cursor-pointer accent-primary"
         />
         <span className="min-w-[calc(4rem*var(--ui-space-scale,1))] text-right text-ui-11 tabular-nums text-muted-foreground">
@@ -834,11 +780,11 @@ export function ReplayControls({
       </div>
       <div className="flex items-center gap-1.5">
         <span className="text-ui-10 text-muted-foreground">{t("studio.interpretability.replay.speed")}</span>
-        {SPEEDS.map((s) => (
+        {REPLAY_SPEEDS.map((s) => (
           <button
             key={s}
             type="button"
-            onClick={() => setSpeed(s)}
+            onClick={() => replay.setSpeed(s)}
             className={cn(
               "rounded px-1.5 py-0.5 text-ui-10 font-medium transition-colors",
               speed === s ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
@@ -851,7 +797,7 @@ export function ReplayControls({
           type="button"
           title={loop ? t("studio.interpretability.replay.loopOn") : t("studio.interpretability.replay.loopOff")}
           aria-pressed={loop}
-          onClick={() => setLoop((l) => !l)}
+          onClick={replay.toggleLoop}
           className={cn(
             "ml-1 rounded p-0.5 text-ui-12 leading-none transition-colors",
             loop ? "text-primary" : "text-muted-foreground hover:text-foreground",
@@ -874,7 +820,7 @@ export function NeuronHeatmapSection({
   loading,
   record,
   stepIndex,
-  onStepChange,
+  replay,
 }: SectionProps): ReactElement {
   const t = useT();
   const numLayers   = metadata?.num_layers ?? (record ? Object.keys(record.layers).length : 0);
@@ -1061,12 +1007,7 @@ export function NeuronHeatmapSection({
             />
             {record && <ColorLegend outlierBlend={outlierBlend} onToggleBlend={toggleOutlierBlend} showPinned={pinnedChannels.size > 0} />}
             {!isTraining && records.length > 1 && (
-              <ReplayControls
-                stepIndex={stepIndex}
-                totalSteps={records.length}
-                onStepChange={onStepChange}
-                currentStep={record?.step ?? 0}
-              />
+              <ReplayControls replay={replay} currentStep={record?.step ?? 0} />
             )}
           </div>
         </DialogContent>

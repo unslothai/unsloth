@@ -20,6 +20,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useCallback, useEffect, useState } from "react";
 import { ChartsSection } from "./sections/charts-section";
 import { NeuronHeatmapSection, ReplayControls } from "./sections/neuron-heatmap-section";
+import { useReplay } from "./sections/use-replay";
 import { NeuronHealthTrend } from "./sections/neuron-health-trend";
 import { DiagnosticsPanel } from "./sections/diagnostics-panel";
 import { ProgressSection } from "./sections/progress-section";
@@ -130,14 +131,15 @@ function InterpretabilitySection({ runId }: { runId: string }): ReactElement {
 
   const handleStepChange = useCallback(
     (idx: number) => {
-      if (idx === -1) {
-        setStepIndex((prev) => Math.min(prev + 1, records.length - 1));
-      } else {
-        setStepIndex(Math.max(0, Math.min(idx, records.length - 1)));
-      }
+      setStepIndex(Math.max(0, Math.min(idx, records.length - 1)));
     },
     [records.length],
   );
+  const replay = useReplay({
+    stepIndex,
+    totalSteps: records.length,
+    onStepChange: handleStepChange,
+  });
 
   const record = records[stepIndex] ?? null;
 
@@ -164,7 +166,7 @@ function InterpretabilitySection({ runId }: { runId: string }): ReactElement {
         loading={loading}
         record={record}
         stepIndex={stepIndex}
-        onStepChange={handleStepChange}
+        replay={replay}
       />
 
       <div className="h-[calc(280px*var(--ui-space-scale,1))]">
@@ -176,12 +178,7 @@ function InterpretabilitySection({ runId }: { runId: string }): ReactElement {
       </div>
 
       {records.length > 1 && (
-        <ReplayControls
-          stepIndex={stepIndex}
-          totalSteps={records.length}
-          onStepChange={handleStepChange}
-          currentStep={record?.step ?? 0}
-        />
+        <ReplayControls replay={replay} currentStep={record?.step ?? 0} />
       )}
 
       {records.length > 0 && (
