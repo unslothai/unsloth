@@ -564,6 +564,7 @@ def _run_security_gates(
     # Block CRITICAL/HIGH auto_map code unless pinned-approved; adapter + base share one fingerprint.
     if trust_remote_code:
         from utils.security import evaluate_remote_code_consent_for_targets
+
         _rc = evaluate_remote_code_consent_for_targets(
             scoped_targets,
             hf_token = hf_token,
@@ -581,6 +582,19 @@ def _run_security_gates(
                     "message": _rc.blocked_message(),
                     "error_kind": "remote_code_blocked",
                     "remote_code": _rc.response_payload(),
+                },
+            )
+            return False
+        from core.inference.science_packages import add_what_model_code_imports
+
+        refusal = add_what_model_code_imports(_rc)
+        if refusal:
+            _send_response(
+                resp_queue,
+                {
+                    "type": "loaded",
+                    "success": False,
+                    "message": refusal,
                 },
             )
             return False

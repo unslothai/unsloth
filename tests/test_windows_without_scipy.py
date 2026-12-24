@@ -98,6 +98,20 @@ def test_wrong_values_are_refused_at_once(stand_ins):
         stand_ins._stand_ins["scipy.stats"].norm(mean = 1)
 
 
+def test_the_old_lms_schedulers_integral_is_scipys(stand_ins):
+    integrate = pytest.importorskip("scipy.integrate")
+    sigmas = np.geomspace(14.6, 0.03, 20)
+    for t in range(3, 19):
+
+        def slope(tau):
+            return np.prod([(tau - sigmas[t - k]) / (sigmas[t] - sigmas[t - k]) for k in (1, 2, 3)])
+
+        ours = stand_ins._stand_ins["scipy"].integrate.quad(
+            slope, sigmas[t], sigmas[t + 1], epsrel = 1e-4
+        )
+        assert abs(ours[0] - integrate.quad(slope, sigmas[t], sigmas[t + 1])[0]) < 1e-12
+
+
 @pytest.mark.parametrize("rate", [8000, 16000, 22050, 24000, 44100, 48000])
 def test_the_loudness_filter_is_scipys(stand_ins, rate):
     signal = pytest.importorskip("scipy.signal")
@@ -122,7 +136,7 @@ def test_word_timing_paths_are_whispers(stand_ins):
 def test_the_rest_says_what_to_install(stand_ins):
     for call in (
         stand_ins._stand_in("sklearn.metrics").roc_curve,
-        stand_ins._stand_ins["scipy"].integrate,
+        stand_ins._stand_ins["scipy"].optimize,
     ):
         with pytest.raises(ImportError, match = "pip install (scikit-learn|scipy)"):
             call()
@@ -137,6 +151,10 @@ def test_beta_sigmas_without_scipy():
         scheduler = FlowMatchEulerDiscreteScheduler(use_beta_sigmas = True)
         scheduler.set_timesteps(8)
         assert len(scheduler.sigmas) == 9
+        import diffusers
+        old = diffusers.LMSDiscreteScheduler(use_beta_sigmas = False)
+        old.set_timesteps(8)
+        assert abs(old.get_lms_coefficient(1, 3, 0) - (old.sigmas[4] - old.sigmas[3])) < 1e-5
         assert "scipy" not in sys.modules
     """)
 

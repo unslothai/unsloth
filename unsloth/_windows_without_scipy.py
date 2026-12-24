@@ -16,6 +16,8 @@ import types
 _USERS = {
     "audiotools.core.loudness": ("scipy",),  # OuteTTS
     "data_designer.lazy_heavy_imports": ("scipy",),  # Data Recipes: random columns
+    "diffusers": ("scipy",),  # its LMS scheduler
+    "diffusers.schedulers": ("scipy",),
     "diffusers.schedulers.": ("scipy",),  # Chroma: beta sigmas
     "peft.tuners.lora.config": ("scipy",),  # LoftQ
     "peft.utils.loftq_utils": ("scipy",),
@@ -149,10 +151,23 @@ def _dtw_cpu(x):
     return sys.modules["whisper.timing"].backtrace(trace)
 
 
+def _quad(function, low, high, **limits):
+    """`scipy.integrate.quad` for diffusers' LMS coefficients: polynomials, which eight Gauss points integrate exactly."""
+    import numpy as np
+
+    low, high = float(low), float(high)
+    points, weights = np.polynomial.legendre.leggauss(8)
+    points = (points + 1) / 2 * (high - low) + low
+    total = sum(weight * float(function(point)) for weight, point in zip(weights, points))
+    return total * (high - low) / 2, 0.0
+
+
 def _build():
     scipy, stats, signal = (_StandIn(name) for name in ("scipy", "scipy.stats", "scipy.signal"))
     scipy.stats, scipy.signal = stats, signal
     signal.lfilter = _lfilter
+    scipy.integrate = _StandIn("scipy.integrate")
+    scipy.integrate.quad = _quad
     stats.beta = types.SimpleNamespace(ppf = _each(_beta_quantile))
     stats.norm = _Distribution(
         lambda rng, size, loc = 0, scale = 1: rng.standard_normal(size) * scale + loc
@@ -195,6 +210,31 @@ def _import_for(packages):
     return import_or_stand_in
 
 
+class _WithScipy:
+    """`diffusers.utils` for the modules that ask it whether SciPy is there, and import nothing when it is not."""
+
+    def __init__(self, module):
+        self._module = module
+
+    def __getattr__(self, name):
+        return getattr(self._module, name)
+
+    @staticmethod
+    def is_scipy_available():
+        return True
+
+
+def _import_for_diffusers(
+    name,
+    globals = None,
+    locals = None,
+    fromlist = (),
+    level = 0,
+):
+    module = _import_for(("scipy",))(name, globals, locals, fromlist, level)
+    return _WithScipy(module) if level and "is_scipy_available" in (fromlist or ()) else module
+
+
 def _import_for_peft(name, *args):
     """LoraConfig asks importlib whether SciPy is there before it accepts LoftQ."""
     module = builtins.__import__(name, *args)
@@ -223,12 +263,6 @@ def _finish(name, module):
             module.importlib = _import_for_peft("importlib")
     elif name == "data_designer.lazy_heavy_imports":
         module.scipy = _import_for(("scipy",))("scipy")
-    elif (
-        name.startswith("diffusers.") and not getattr(module, "is_scipy_available", lambda: True)()
-    ):
-        # diffusers asks first, and does not import what it finds missing.
-        module.scipy = _stand_ins["scipy"]
-        module.is_scipy_available = lambda: True
 
 
 class _Loader:
@@ -248,10 +282,13 @@ class _Loader:
             self._spec.loader = self._original
         if getattr(module, "__loader__", None) is self:
             module.__loader__ = self._original
+        import_ = _import_for(self._packages)
+        if module.__name__.partition(".")[0] == "diffusers":
+            import_ = _import_for_diffusers
         # Also what the module's functions import later.
         module.__dict__["__builtins__"] = {
             **vars(builtins),
-            "__import__": _import_for(self._packages),
+            "__import__": import_,
         }
         self._original.exec_module(module)
         _finish(module.__name__, module)

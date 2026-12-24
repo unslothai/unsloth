@@ -1262,7 +1262,9 @@ def _model_load_security_error(config: dict, load_target: str, hf_token: str | N
         load_subdirs_by_target = consent_load_subdirs,
     )
     if not decision.blocked:
-        return None
+        from core.inference.science_packages import add_what_model_code_imports
+        refusal = add_what_model_code_imports(decision)
+        return {"error": refusal} if refusal else None
     return {
         "error": (
             f"{decision.blocked_message()}\n\n{decision.findings_summary}"

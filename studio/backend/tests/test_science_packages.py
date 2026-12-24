@@ -115,3 +115,90 @@ def test_both_tools_ask_first():
     for tool, starts in ((tools._python_exec, "_open_script("), (tools._bash_exec, "_shell_argv(")):
         source = inspect.getsource(tool)
         assert source.index("add_what_code_imports(") < source.index(starts)
+
+
+_MODEL = {
+    "config.json": '{"auto_map": {"AutoModel": "modeling_x.X"}}',
+    "modeling_x.py": "from .helper import y\ntry:\n    import numba\nexcept ImportError:\n    pass\nclass X: pass\n",
+    "helper.py": "def y():\n    import scipy.signal\n",
+    "examples/plot.py": "import sklearn\n",
+}
+
+
+def _decision(tmp_path, monkeypatch, files):
+    from utils.security import consent
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents = True, exist_ok = True)
+        (tmp_path / name).write_text(text, encoding = "utf-8")
+    return consent.evaluate_remote_code_consent_for_targets([str(tmp_path)], trust_remote_code = True)
+
+
+def test_the_code_a_model_brings_gets_its_packages(windows, monkeypatch, tmp_path):
+    decision = _decision(tmp_path, monkeypatch, _MODEL)
+    assert not decision.blocked
+    assert science.add_what_model_code_imports(decision) is None
+    assert windows == [["numba", "scipy", "sklearn"]]
+
+
+def test_with_smart_app_control_on_such_a_model_says_why(windows, monkeypatch, tmp_path):
+    monkeypatch.setattr(science, "smart_app_control_is_on", lambda: True)
+    said = science.add_what_model_code_imports(_decision(tmp_path, monkeypatch, _MODEL))
+    # Neither what a `try` guards nor an example that never runs stops the model.
+    assert "needs scipy, which" in said and "Smart App Control" in said and "pip" not in said
+    assert windows == []
+
+
+def test_with_smart_app_control_on_other_models_load(windows, monkeypatch, tmp_path):
+    monkeypatch.setattr(science, "smart_app_control_is_on", lambda: True)
+    files = {**_MODEL, "helper.py": "import torch\n"}
+    assert science.add_what_model_code_imports(_decision(tmp_path, monkeypatch, files)) is None
+
+
+@pytest.mark.parametrize("why", ["not approved", "no code", "linux"])
+def test_nothing_is_installed_for_a_model_that(windows, monkeypatch, tmp_path, why):
+    files = (
+        {"config.json": "{}", "examples/plot.py": "import sklearn\n"}
+        if why == "no code"
+        else _MODEL
+    )
+    decision = _decision(tmp_path, monkeypatch, files)
+    decision.blocked = why == "not approved"
+    if why == "linux":
+        monkeypatch.setattr(science, "sys", types.SimpleNamespace(platform = "linux"))
+    assert science.add_what_model_code_imports(decision) is None
+    assert windows == []
+
+
+@pytest.mark.parametrize("worker", ["inference", "export", "training"])
+def test_every_worker_asks_after_the_approval_and_reports_the_refusal(monkeypatch, worker):
+    import importlib
+
+    from utils import security
+
+    module = importlib.import_module(f"core.{worker}.worker")
+    asked = []
+    decision = types.SimpleNamespace(blocked = False)
+    monkeypatch.setattr(
+        security, "evaluate_remote_code_consent_for_targets", lambda *a, **k: decision
+    )
+    monkeypatch.setattr(
+        security, "evaluate_file_security", lambda *a, **k: types.SimpleNamespace(blocked = False)
+    )
+    monkeypatch.setattr(
+        science, "add_what_model_code_imports", lambda d: asked.append(d) or "needs scipy"
+    )
+    if worker == "training":
+        config = {"model_name": "a/b", "trust_remote_code": True, "is_embedding": True}
+        assert module._model_load_security_error(config, "a/b", None) == {"error": "needs scipy"}
+    else:
+        replies = []
+        gates = (
+            module._run_security_gates
+            if worker == "inference"
+            else module._run_export_security_gates
+        )
+        options = {"trust_remote_code": True, "hf_token": None, "approved_fingerprint": None}
+        queue = types.SimpleNamespace(put = replies.append)
+        assert gates(["a/b"], resp_queue = queue, **options) is False
+        assert replies[-1]["success"] is False and replies[-1]["message"] == "needs scipy"
+    assert asked == [decision]

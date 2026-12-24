@@ -62,6 +62,8 @@ class RemoteCodeDecision:
     approvable: bool = True  # False for a hard block (user cannot override)
     block_cause: Optional[str] = None
     code_sources: list = field(default_factory = list)
+    # What was scanned, one RemoteCodeFiles per repo; for science_packages, never sent to the frontend.
+    code_files: list = field(default_factory = list, repr = False)
 
     def blocked_message(self, subject: str = "Model") -> str:
         """Only a scan that ran can have flagged anything; other blocks state their own cause."""
@@ -422,6 +424,7 @@ def evaluate_remote_code_consent_for_targets(
     # Gather executable .py from every target that ships auto_map. A definitively auto_map-free target contributes nothing, an unreadable config is scanned anyway, and if ANY target's code is present but unscannable the whole load fails closed.
     combined: dict = {}
     origins: dict = {}
+    code_files: list = []
     has_remote_code = False
     load_subdirs_by_target = load_subdirs_by_target or {}
     for target in _with_adapter_chains(targets, hf_token):
@@ -472,6 +475,7 @@ def evaluate_remote_code_consent_for_targets(
             except RemoteCodeUnscannable:
                 return _unscannable_decision(target, declared = True, missing = False)
         has_remote_code = True
+        code_files.append(files)
         # Namespace filenames by (casing-normalized) target so two repos' same-named files stay distinct.
         target_key = _fingerprint_target_key(target)
         external = getattr(files, "external", {})
@@ -558,4 +562,5 @@ def evaluate_remote_code_consent_for_targets(
         approvable = approvable,
         block_cause = CRITICAL_FINDINGS if sev == CRITICAL else None,
         code_sources = code_sources,
+        code_files = code_files,
     )
