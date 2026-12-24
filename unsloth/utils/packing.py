@@ -2030,6 +2030,50 @@ def install_packed_forward_no_cache(model) -> int:
     return hooked
 
 
+def _packed_forward_boundaries(module, args, kwargs):
+    """Trainers install the hooks that stop linear attention, SSM and short-conv state at document borders. A direct
+    call with packed_seq_lengths gets them here, or an error: without them each document reads the one before it."""
+    lengths = kwargs.get("packed_seq_lengths")
+    if lengths is None or _PACKED[0] is not None or _is_compiling():
+        return None  # not packed, or the installed hooks serve this call
+    if (lengths.numel() if isinstance(lengths, torch.Tensor) else len(lengths)) < 2:
+        return None
+    if getattr(module, "_unsloth_varlen_forward_wrapped", False):
+        return None  # the trainer installed the hooks around this model's forward, which runs next
+    from ..context_parallel import get_cp_manager
+
+    # Context parallelism builds the borders of its shards itself.
+    if get_cp_manager() is not None or packs_rows_per_document(module):
+        return None
+    # This module's forward is already running, so the hooks go around the backbone it calls next.
+    get_base_model = getattr(module, "get_base_model", None)
+    causal = get_base_model() if callable(get_base_model) else module
+    backbone = getattr(causal, getattr(causal, "base_model_prefix", "") or "model", None)
+    if not isinstance(backbone, torch.nn.Module) or not patch_hybrid_linear_attention_varlen(
+        backbone
+    ):
+        raise RuntimeError(
+            f"Unsloth: {type(module).__name__} got packed_seq_lengths, but its linear attention, SSM or convolution "
+            "layers cannot keep the packed documents apart here (the warning above says why). Pass one document "
+            "per row with an attention_mask instead."
+        )
+    if _forward_takes_use_cache(module):
+        kwargs["use_cache"] = False  # the hooks leave cached calls alone
+    return args, kwargs
+
+
+def install_packed_forward_boundaries(model) -> bool:
+    """Hook a model with stateful mixers for direct packed calls; idempotent, False when it has none. A PEFT wrapper is
+    hooked too: PEFT before 0.22 calls the base model's forward directly, past that model's own hooks."""
+    if not _iter_stateful_mixers(model):
+        return False
+    # Not getattr: a PEFT wrapper answers with its base model's mark.
+    if "_unsloth_packed_boundaries_hooked" not in model.__dict__:
+        model.register_forward_pre_hook(_packed_forward_boundaries, with_kwargs = True)
+        model._unsloth_packed_boundaries_hooked = True
+    return True
+
+
 def _install_packed_forward_no_cache(model) -> None:
     try:
         install_packed_forward_no_cache(model)

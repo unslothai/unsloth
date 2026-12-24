@@ -7908,6 +7908,9 @@ class FastBaseModel:
 
         zero_pad_embedding_rows(model, tokenizer)
         apply_vision_tower_checkpoint_policy(model)
+        from ..utils.packing import install_packed_forward_boundaries
+
+        install_packed_forward_boundaries(model)
         # One compiled region per decoder layer (_block_compile.py).
         try:
             from ._block_compile import patch_block_compile
