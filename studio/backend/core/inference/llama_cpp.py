@@ -23801,7 +23801,10 @@ class LlamaCppBackend:
                 return 0
             from core.inference import page_read_ahead
 
-            return lazy if page_read_ahead._drive_is_fast(os.path.realpath(model_path)) else 0
+            table = self._ple_path_for(model_path)
+            files = [table] if table else self._gguf_files_read(model_path)
+            fast = all(page_read_ahead._drive_is_fast(os.path.realpath(f)) for f in files)
+            return lazy if fast else 0
         except Exception:  # noqa: BLE001 -- unknown: the whole file counts
             return 0
 

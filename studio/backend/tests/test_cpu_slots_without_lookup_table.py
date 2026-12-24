@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _launch_plan_harness as H  # noqa: E402
+import pytest  # noqa: E402
 
 
 def _slots(rows, cell):
@@ -39,3 +40,16 @@ def test_a_table_that_stays_in_ram_or_on_a_hard_disk_counts(tmp_path):
     rows = H.plan_variants(tmp_path, [(list(cells.values()), {})], profiles)[0]
     slots = {name: _slots(rows, cell) for name, cell in cells.items()}
     assert slots == {**dict.fromkeys(profiles, "1"), "own_slots": "4"}
+
+
+@pytest.mark.parametrize("slow, expected", [("table", 0), ("model", 7), (None, 7)])
+def test_a_table_in_its_own_file_is_judged_by_its_own_drive(tmp_path, monkeypatch, slow, expected):
+    from core.inference import page_read_ahead
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    files = {name: str((tmp_path / f"{name}.gguf").resolve()) for name in ("model", "table")}
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._launch_ple = (files["model"], files["table"])
+    backend._lazy_read_host_bytes = lambda *a, **k: 7
+    monkeypatch.setattr(page_read_ahead, "_drive_is_fast", lambda p: p != files.get(slow))
+    assert backend._table_bytes_on_fast_disk(files["model"], {}, None) == expected
