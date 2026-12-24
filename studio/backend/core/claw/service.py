@@ -836,6 +836,7 @@ class ClawService:
             origins = list(origins),
             timeout_s = self.approval_timeout_s(kind),
             refuse = self.refuses(kind),
+            full_access = context.full_access if context is not None else self.full_access,
             # The browser opens a site named here without asking, so only what the owner wrote counts.
             user_text = "\n".join(
                 text

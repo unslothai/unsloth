@@ -66,12 +66,30 @@ async def test_actions_go_only_to_the_newest_host(claw):
     service.config["approvals"] = {**service.config["approvals"], "mode": "never"}
     _, second_slot = _open_page(on_event)
     assert [e["host_id"] for e in _forwarded(service)] == [HOST_B, HOST_A]
-    assert _forwarded(service)[-1]["turn"]["full_access"] is True
+    assert _forwarded(service)[-1]["turn"]["full_access"] is False
     assert not second_slot["event"].is_set()
     service.hosts.unregister(HOST_A)
     assert second_slot["result"] == CLOSED
     _, third_slot = _open_page(on_event)
     assert third_slot["result"] == CLOSED and len(_forwarded(service)) == 2
+
+
+async def test_only_full_access_answers_the_browsers_own_questions(claw):
+    service, _script, _fake = claw
+    service.hosts.register(HOST_A)
+
+    def told(mode: str, at_start: bool, now: bool) -> bool:
+        service.full_access = at_start
+        service.config["approvals"] = {**service.config["approvals"], "mode": mode}
+        on_event = service.turn_events(None, "chat", "t-1", ["studio"], [])
+        service.full_access = now
+        _open_page(on_event)
+        return _forwarded(service)[-1]["turn"]["full_access"]
+
+    assert told("never", True, True) is True
+    assert not any(
+        (told("never", False, False), told("never", True, False), told("risky", True, True))
+    )
 
 
 async def test_gate_questions_are_settled_from_telegram_or_the_window(claw, ask):

@@ -295,6 +295,7 @@ class TurnInfo:
     timeout_s: float
     refuse: bool
     user_text: str = ""
+    full_access: bool = False
 
 
 @dataclass
