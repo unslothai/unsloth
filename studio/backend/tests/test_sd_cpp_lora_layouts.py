@@ -23,6 +23,12 @@ except ImportError:
     from test_sd_cpp_flux1_lora import _read_safetensors, _stage, _write_safetensors
 
 H, RANK = 8, 2
+REAL_WIDTH = dict(dl._NATIVE_LORA_WIDTH)
+
+
+@pytest.fixture(autouse = True)
+def _small_layers(monkeypatch):
+    monkeypatch.setattr(dl, "_NATIVE_LORA_WIDTH", dict.fromkeys(REAL_WIDTH, H))
 
 
 def _pair(
@@ -113,6 +119,11 @@ def test_the_native_engine_offers_loras(family):
         ),
         ("krea-2", "diffusion_model.blocks.0.mod", "diffusion_model.blocks.0.mod.lin"),
         ("krea-2", "blocks.0.mlp.up", "transformer.blocks.0.mlp.up"),
+        (
+            "krea-2",
+            "diffusion_model.txtfusion.refiner.blocks.0.attn.wq",
+            "diffusion_model.txtfusion.refiner_blocks.0.attn.wq",
+        ),
         (
             "krea-2",
             "transformer_blocks.0.attn.to_gate",
@@ -319,6 +330,12 @@ def test_a_file_for_another_model_or_kind_is_refused(tmp_path, family, other, wh
         ("qwen-image-edit", "attn.to_q", "transformer_blocks.0.ff.net.0.proj"),
         ("krea-2", "attn.to_q", "transformer_blocks.0.attn.add_k_proj"),
         ("krea-2", "attn.to_q", "transformer_blocks.0.img_mlp.net.2"),
+        # Krea 2 on Qwen-Image; Wan, LTX-2 and FLUX.2.
+        ("qwen-image", "attn.to_q", "transformer_blocks.0.attn.to_gate"),
+        ("qwen-image", "attn.to_q", "text_fusion.projector"),
+        ("qwen-image", "attn.to_q", "transformer_blocks.0.attn1.to_q"),
+        ("krea-2", "attn.to_q", "blocks.0.cross_attn.k"),
+        ("krea-2", "attn.to_q", "double_blocks.0.img_attn.qkv"),
     ],
 )
 @pytest.mark.parametrize("prefix", ["", "transformer.", "lora_unet_"])
@@ -331,6 +348,45 @@ def test_a_file_that_shares_only_some_layer_names_is_refused(
     assert _staged(tmp_path, _pair(prefix + shared), family)
     with pytest.raises(dl.LoraSelectionError, match = "made for another model"):
         _staged(tmp_path, {**_pair(prefix + shared), **_pair(prefix + only_there)}, family)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["diffusion_model.blocks.0.self_attn.q", "lora_unet_blocks_0_cross_attn_k_proj"]
+    + ["transformer_blocks.0.attn1.to_q"],
+)
+def test_a_file_whose_blocks_only_look_alike_is_refused(tmp_path, key):
+    with pytest.raises(dl.LoraSelectionError, match = "no LoRA weights"):
+        _staged(tmp_path, _pair(key), "krea-2")
+
+
+@pytest.mark.parametrize(
+    "family, key, refused",
+    [
+        # Trained with diffusers' default layers, these name exactly the same ones.
+        ("krea-2", "transformer.transformer_blocks.0.attn.to_k", 3072),
+        ("qwen-image", "transformer.transformer_blocks.0.attn.to_k", 6144),
+        ("qwen-image-edit", "lora_unet_transformer_blocks_0_attn_to_q", 2432),
+    ],
+)
+def test_a_file_of_another_width_is_refused(tmp_path, monkeypatch, family, key, refused):
+    monkeypatch.setattr(dl, "_NATIVE_LORA_WIDTH", REAL_WIDTH)
+
+    def pair(width):
+        return {
+            f"{key}.lora_down.weight": np.ones((1, width), np.float32),
+            f"{key}.lora_up.weight": np.ones((H, 1), np.float32),
+        }
+
+    with pytest.raises(dl.LoraSelectionError, match = "made for another model"):
+        _staged(tmp_path, pair(refused), family)
+    assert _staged(tmp_path, pair(REAL_WIDTH[dl._native_lora_family(family)]), family)
+
+
+def test_text_encoder_and_text_fusion_layers_do_not_refuse_the_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(dl, "_NATIVE_LORA_WIDTH", REAL_WIDTH)
+    fusion = _pair("diffusion_model.txtfusion.layerwise_blocks.0.attn.wq")
+    assert _staged(tmp_path, {**fusion, **_pair("text_encoder.model.layers.0.q_proj")}, "krea-2")
 
 
 @pytest.mark.parametrize(

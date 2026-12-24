@@ -1013,12 +1013,15 @@ _KREA2_UNNAMED_PARAM_RE = re.compile(
 # The layers each family's DiT has: a file adapting none of them would render the plain model without an error.
 _NATIVE_LORA_LAYER_RE = {
     "qwen-image": re.compile(
-        r"(?:lora_unet_|lycoris_)?(?:transformer_blocks|img_in|txt_in|time_text_embed|norm_out|proj_out)[._]"
+        r"(?:lora_unet_|lycoris_)?(?:transformer_blocks[._]\d+[._](?:attn[._](?:to_[qkv]|add_[qkv]_proj|to_out|to_add_out"
+        r"|norm_(?:added_)?[qk])|(?:img|txt)_(?:mlp|mod))|img_in|txt_in|txt_norm|time_text_embed|norm_out|proj_out)[._]"
     ),
     # Both of its layouts: the checkpoint's (blocks.0.attn.wq) and diffusers' (transformer_blocks.0.attn.to_q).
     "krea-2": re.compile(
-        r"(?:lora_unet_|lycoris_)?(?:blocks|txtfusion|first|last|tmlp|tproj|txtmlp|transformer_blocks|text_fusion"
-        r"|img_in|final_layer|time_embed|time_mod_proj|txt_in)[._]"
+        r"(?:lora_unet_|lycoris_)?(?:(?:(?:txtfusion|text_fusion)[._](?:layerwise|refiner)_blocks|(?:transformer_)?blocks)"
+        r"[._]\d+[._](?:attn[._](?:w[qkvo]|gate|qkv|qknorm|to_(?:[qkv]|qkv|out|gate)|norm_[qk])|mlp|ff|mod|prenorm|postnorm"
+        r"|norm[12])|(?:txtfusion|text_fusion)[._]projector|first|last|tmlp|tproj|txtmlp|img_in|final_layer|time_embed"
+        r"|time_mod_proj|txt_in)[._]"
     ),
     "moss-image": re.compile(
         r"(?:layers|text_embedder|time_embedding|video_embedder|shared_block_modulation|video_head_modulation"
@@ -1029,11 +1032,13 @@ _NATIVE_LORA_LAYER_RE = {
         r"|time_in|ref_time_in|early_stream_modulations|single_stream_modulations|final_layer)\."
     ),
 }
-# Layers only other models have (FLUX.1 and SD3 on Qwen-Image, Qwen-Image on Krea 2): sd.cpp would skip or half-apply the file.
-_FOREIGN_LORA_LAYER_RE = {
-    "qwen-image": re.compile(r"single_transformer_blocks[._]|[._]ff(?:_context)?[._]net[._]"),
-    "krea-2": re.compile(r"[._]add_[qkv]_proj[._]|[._](?:img|txt)_mlp[._]|[._]ff[._]net[._]"),
-}
+# Models share layer names (SD3 and Krea 2 with Qwen-Image): their attention inputs differ in width.
+_NATIVE_LORA_WIDTH = {"qwen-image": 3072, "krea-2": 6144}
+_ATTENTION_INPUT_RE = re.compile(
+    r"(?:lora_unet_|lycoris_)?(?:transformer_)?blocks[._]\d+[._]attn[._](?:to_|w)[qkv]"
+)
+_ADAPTER_KEY_RE = re.compile(r"\.(?:lora[._]|(?:lokr|hada|loha|oft)_)")
+_TEXT_ENCODER_KEY_RE = re.compile(r"(?:lora_te|text_encoder|te\d?\.)")
 # Older diffusers files write lora.down / lora.up instead of lora_A / lora_B.
 _FULL_WEIGHT_KEY_RE = re.compile(
     r"^(?!.*\.(?:lora[._]|(?:lokr|hada|loha|oft)_)).*\.(?:weight|bias)$"
@@ -1070,12 +1075,33 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
         if key.startswith(_KOHYA_LORA_PREFIXES):
             return key  # sd.cpp reads the underscores itself
         if fam == "krea-2":
+            key = re.sub(r"(txtfusion\.(?:layerwise|refiner))\.blocks\.", r"\1_blocks.", key)
             key = _KREA2_UNNAMED_PARAM_RE.sub(
                 lambda m: m[1] + (".lin" if ".mod" in m[1] else ".scale"), key
             )
     else:
         return key
     return f"transformer.{key}" if _NATIVE_LORA_LAYER_RE[fam].match(key) else key
+
+
+def _is_for_another_model(header: dict, family: Optional[str]) -> bool:
+    """Whether the file adapts a layer ``family`` lacks, or one of another width: sd.cpp would skip those layers."""
+    from .diffusion_lora_files import _strip
+
+    fam = _native_lora_family(family)
+    width = _NATIVE_LORA_WIDTH.get(fam)
+    if width is None:
+        return False
+    for key, info in header.items():
+        name = _strip(native_lora_key(key, family))
+        if not _ADAPTER_KEY_RE.search(name) or _TEXT_ENCODER_KEY_RE.match(name):
+            continue
+        if not _NATIVE_LORA_LAYER_RE[fam].match(name):
+            return True
+        down = _LORA_DOWN_KEY_RE.match(name)
+        if down and _ATTENTION_INPUT_RE.fullmatch(down[1]) and info["shape"][1] != width:
+            return True
+    return False
 
 
 def _check_native_lora(header: dict, family: Optional[str], name: str) -> None:
@@ -1091,8 +1117,7 @@ def _check_native_lora(header: dict, family: Optional[str], name: str) -> None:
     stems = [key for key in header if layers.match(_strip(native_lora_key(key, family)))]
     if not stems:
         raise LoraSelectionError(f"{name} holds no LoRA weights for {family}.")
-    foreign = _FOREIGN_LORA_LAYER_RE.get(_native_lora_family(family))
-    if foreign and any(foreign.search(key) for key in header):
+    if _is_for_another_model(header, family):
         raise LoraSelectionError(
             f"{name} was made for another model than {family}. Remove it or pick a LoRA for this model."
         )
