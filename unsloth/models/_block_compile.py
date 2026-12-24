@@ -5330,7 +5330,7 @@ def _global_interval_mask(layer, hidden_states, kwargs):
         return kwargs
     materialised = getattr(mask, _MATERIALISED_ATTR, False)
     if materialised and not (
-        layer.__dict__.get(_INTERVALS_SEEN, False) and _layer_is_causal(layer) is True
+        _seen_by_forward(layer, hidden_states, _INTERVALS_SEEN) and _layer_is_causal(layer) is True
     ):
         return kwargs
     lh = sys.modules.get(_LH_MODULE)
@@ -5475,7 +5475,7 @@ def _segment_mask(layer, hidden_states, kwargs):
         return kwargs
     materialised = getattr(mask, _MATERIALISED_ATTR, False)
     if materialised and not (
-        layer.__dict__.get(_SEGMENTS_SEEN, False)
+        _seen_by_forward(layer, hidden_states, _SEGMENTS_SEEN)
         and _layer_is_causal(layer) is True
         # Transformers drops the window only when the sequence fits in it, so a rebuilt mask is causal only then.
         and mask.shape[-1] <= window
@@ -5627,16 +5627,24 @@ def _materialise_mask(layout, causal, batch, seq_len, device):
     return mask
 
 
-# On a block's input: (mask layout, mask flags) its forward pass without a mask ran with. A checkpoint recompute gets
-# the same input back, but the layer's own record may be of a later batch by then (pipeline stages run several
-# micro-batches forward before the first one's backward), and another mask saves other tensors (CheckpointError).
+# On a block's input: (mask layout, mask flags, *_SEEN records) its forward pass without a mask ran with. A checkpoint
+# recompute gets the same input back, but the layer's own record may be of a later batch by then (pipeline stages run
+# several micro-batches forward before the first one's backward), and another mask saves other tensors (CheckpointError).
 _MASK_REPLAY = "_unsloth_block_mask_replay"
+_SEEN_RECORDS = (_INTERVALS_SEEN, _SEGMENTS_SEEN)
 
 
 def _mask_replay(hidden_states):
     if torch._C._current_graph_task_id() == -1:
         return None
     return hidden_states.__dict__.get(_MASK_REPLAY)
+
+
+def _seen_by_forward(layer, hidden_states, name):
+    replay = _mask_replay(hidden_states)
+    if replay is not None:
+        return replay[2 + _SEEN_RECORDS.index(name)]
+    return layer.__dict__.get(name, False)
 
 
 def _normalise_mask(layer, hidden_states, kwargs):
@@ -5656,7 +5664,8 @@ def _normalise_mask(layer, hidden_states, kwargs):
     if replay is not None:
         layout = replay[0]
     elif torch.is_grad_enabled() and not _IN_TRIAL[0] and _in_nonreentrant_checkpoint():
-        hidden_states.__dict__[_MASK_REPLAY] = (layout, None)
+        seen = (layer.__dict__.get(name, False) for name in _SEEN_RECORDS)
+        hidden_states.__dict__[_MASK_REPLAY] = (layout, None, *seen)
     if layout is None or kwargs.get("is_causal") is not None:
         return kwargs
     causal = _layer_is_causal(layer) if layout[0] == 4 else None
@@ -5690,7 +5699,7 @@ def _settle_mask_flags(layer, kwargs, hidden_states):
     noted = hidden_states.__dict__.get(_MASK_REPLAY)
     if noted is not None and replay is None and not _IN_TRIAL[0]:
         settled = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
-        hidden_states.__dict__[_MASK_REPLAY] = (noted[0], settled)
+        hidden_states.__dict__[_MASK_REPLAY] = (noted[0], settled, *noted[2:])
 
 
 # Mode of the block being traced (_SPLIT: flex_attention outside); dynamo guards on it.
