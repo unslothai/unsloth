@@ -697,6 +697,78 @@ def lora_plan_files(
     return files
 
 
+def lora_sources(
+    loras: Any, *, family: Optional[str], hf_token: Optional[str]
+) -> list[tuple[str, str] | str]:
+    """The files a load of ``loras`` opens, nothing downloaded: a Hub file as (repo, name), else a path on disk.
+    ``loras``: the plan route's LoraSpec objects or the load's (id, weight) pairs. Raises why one has no file."""
+    out: list[tuple[str, str] | str] = []
+    for lora in loras:
+        spec = (lora.id, lora.weight) if hasattr(lora, "id") else tuple(lora)
+        if spec[1] == 0:
+            continue
+        hub_error: Optional[Exception] = None
+        try:
+            files = lora_plan_files([spec], family = family, hf_token = hf_token)
+        except Exception as exc:  # noqa: BLE001 - the Hub did not answer: a cached copy decides
+            files, hub_error = {}, exc
+        if files:
+            out += [(repo, name) for repo, names in files.items() for name in names]
+            continue
+        try:
+            resolved = resolve_specs([spec], family = family, local_files_only = True)
+        except Exception as exc:  # noqa: BLE001
+            raise hub_error or exc
+        out += [r.path for r in resolved]
+    return out
+
+
+def lora_file_keys(source: tuple[str, str] | str, hf_token: Optional[str] = None) -> list[str]:
+    """The tensor names of one ``lora_sources`` entry; of a Hub file only the header is read."""
+    if isinstance(source, tuple):
+        from huggingface_hub import HfApi
+        try:
+            meta = HfApi().parse_safetensors_file_metadata(*source, token = hf_token or None)
+            return list(meta.tensors)
+        except Exception as hub_error:  # noqa: BLE001 - offline
+            from utils import hf_xet_fallback
+            try:
+                source = hf_xet_fallback.hf_hub_download_with_xet_fallback(
+                    *source, hf_token, local_files_only = True, reuse_other_cache_root = True
+                )
+            except Exception:  # noqa: BLE001 - not cached either
+                raise hub_error
+    from safetensors import safe_open
+
+    with safe_open(str(source), framework = "pt", device = "cpu") as f:
+        return list(f.keys())
+
+
+def lora_refusal(exc: BaseException) -> Optional[LoraSelectionError]:
+    """``exc`` as the caller's error (URL scrubbed) when the adapter does not exist or may not be read, else None."""
+    from huggingface_hub.errors import (
+        EntryNotFoundError,
+        GatedRepoError,
+        RepositoryNotFoundError,
+        RevisionNotFoundError,
+    )
+
+    if isinstance(exc, LoraSelectionError):
+        return exc
+    if isinstance(
+        exc,
+        (
+            FileNotFoundError,
+            RepositoryNotFoundError,
+            RevisionNotFoundError,
+            EntryNotFoundError,
+            GatedRepoError,
+        ),
+    ):
+        return LoraSelectionError(_scrub_hub_url(str(exc)))
+    return None
+
+
 def resolve_one(
     spec_id: str,
     weight: float,
@@ -809,13 +881,7 @@ def resolve_specs(
     local_files_only: bool = False,
 ) -> list[ResolvedLora]:
     """Maps not-found and gated Hub errors to 400 (URL scrubbed), not base HfHubHTTPError so a Hub 5xx stays 500; mid-download cancel is 409."""
-    from huggingface_hub.errors import (
-        EntryNotFoundError,
-        GatedRepoError,
-        RepositoryNotFoundError,
-        LocalEntryNotFoundError,
-        RevisionNotFoundError,
-    )
+    from huggingface_hub.errors import LocalEntryNotFoundError
 
     cache_only = _CACHE_ONLY.get()
     local_files_only = local_files_only or cache_only
@@ -841,18 +907,15 @@ def resolve_specs(
                     raise
                 raise LoraSelectionError(_not_cached_message(spec_id)) from exc
             out.append(resolved)
-    except (
-        FileNotFoundError,
-        RepositoryNotFoundError,
-        RevisionNotFoundError,
-        EntryNotFoundError,
-        GatedRepoError,
-    ) as exc:
-        raise LoraSelectionError(_scrub_hub_url(str(exc))) from exc
     except RuntimeError as exc:
         if str(exc) == "Cancelled":
             raise RuntimeError(DIFFUSION_CANCELLED_MSG) from exc
         raise
+    except Exception as exc:
+        refusal = lora_refusal(exc)
+        if refusal is None or refusal is exc:
+            raise
+        raise refusal from exc
     return out
 
 

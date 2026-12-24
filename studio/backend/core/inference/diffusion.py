@@ -9931,26 +9931,13 @@ class DiffusionBackend:
             return scheme
         if scheme != "int8":
             return None
-        from .diffusion_lora import lora_plan_files, resolve_specs
+        from .diffusion_lora import lora_sources
         from .diffusion_minimax_h3_image import hosted_dit_takes_loras
 
-        family, sources = getattr(fam, "name", None), []
-        # The download-plan route sends LoraSpec objects, the load (id, weight) pairs.
-        pairs = [(e.id, e.weight) if hasattr(e, "id") else tuple(e) for e in loras]
-        for spec in [(i, w) for (i, w) in pairs if w != 0]:
-            try:
-                files = lora_plan_files([spec], family = family, hf_token = hf_token)
-            except Exception:  # noqa: BLE001 - the Hub did not answer: a cached copy decides
-                files = {}
-            if files:
-                sources += [(repo, name) for repo, names in files.items() for name in names]
-                continue
-            try:
-                sources += [
-                    r.path for r in resolve_specs([spec], family = family, local_files_only = True)
-                ]
-            except Exception:  # noqa: BLE001 - the load names what is wrong with it
-                return None
+        try:
+            sources = lora_sources(loras, family = getattr(fam, "name", None), hf_token = hf_token)
+        except Exception:  # noqa: BLE001 - the load names what is wrong with it
+            return None
         return scheme if hosted_dit_takes_loras(sources, hf_token) else None
 
     def _outgoing_host_mib(self) -> int:

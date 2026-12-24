@@ -252,6 +252,92 @@ def _modulation_file(tmp_path, key = "diffusion_model.blocks.0.adaln_proj.linear
     return str(path)
 
 
+def _hub(
+    monkeypatch,
+    headers,
+    cached = None,
+):
+    """A Hub whose repos hold one LoRA each: ``{repo: file or exception}``; ``cached``: ``{repo: older file on disk}``."""
+    import types
+
+    import huggingface_hub
+    from safetensors import safe_open
+
+    from core.inference import diffusion_lora
+    from utils import hf_xet_fallback
+
+    asked = []
+
+    def answer(repo):
+        found = headers[repo]
+        if callable(found):
+            found = found()
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def listing(self, repo, **_k):
+        asked.append(("list", repo, self.token))
+        answer(repo)
+        return ["README.md", "x.safetensors"]
+
+    def header(
+        _self,
+        repo,
+        name,
+        *,
+        token = None,
+        **_k,
+    ):
+        asked.append(("header", f"{repo}/{name}", token))
+        with safe_open(answer(repo), framework = "pt") as f:
+            return types.SimpleNamespace(tensors = dict.fromkeys(f.keys()))
+
+    def from_cache(
+        repo,
+        name,
+        _token = None,
+        *,
+        local_files_only = False,
+        **_k,
+    ):
+        assert local_files_only, "a plan downloads nothing"
+        if repo not in (cached or {}):
+            raise FileNotFoundError(f"{repo} is not cached")
+        return cached[repo]
+
+    real_pick = diffusion_lora._pick_repo_weight_file
+
+    def pick(
+        repo,
+        token,
+        local_files_only = False,
+    ):
+        if not local_files_only:
+            return real_pick(repo, token)
+        if repo not in (cached or {}):
+            raise FileNotFoundError(f"{repo} is not cached")
+        return "x.safetensors"
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_files", listing)
+    monkeypatch.setattr(huggingface_hub.HfApi, "parse_safetensors_file_metadata", header)
+    monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", from_cache)
+    monkeypatch.setattr(diffusion_lora, "hf_hub_download_with_xet_fallback", from_cache)
+    monkeypatch.setattr(diffusion_lora, "_pick_repo_weight_file", pick)
+    return asked
+
+
+def _hub_refusal(kind = "GatedRepoError"):
+    import httpx
+    from huggingface_hub import errors
+
+    url = "https://huggingface.co/me/style/resolve/main/x.safetensors"
+    response = httpx.Response(401, request = httpx.Request("GET", url))
+    return getattr(errors, kind)(
+        f"401 Client Error. Access is restricted. {url}", response = response
+    )
+
+
 def _resolve_to(monkeypatch, path):
     seen = {}
 
@@ -286,11 +372,11 @@ def test_plan_keeps_the_int8_pick_for_an_attention_lora(tmp_path, monkeypatch):
     assert video_lora.planned_side_branch_quant(_H3PlanFam, "int8", loras, hf_token = None) == "int8"
 
 
-def test_plan_with_an_uncached_lora_stages_the_released_denoiser(monkeypatch):
-    # Targets unknown before the adapter is cached: the conservative plan includes the dense shards.
+def test_plan_without_a_hub_answer_stages_the_released_denoiser(monkeypatch):
+    # Neither a header nor a cached copy: the targets are unknown, and the released denoiser takes them all.
     monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
-    _resolve_to(monkeypatch, None)
-    loras = [("x", 1.0)]
+    _hub(monkeypatch, {"me/style": ConnectionError("no route")})
+    loras = [("me/style", 1.0)]
     assert video_lora.planned_side_branch_quant(_H3PlanFam, None, loras, hf_token = None) == "none"
     assert video_lora.planned_side_branch_quant(_H3PlanFam, "int8", loras, hf_token = None) == "int8"
     assert video_lora.planned_side_branch_quant(_H3PlanFam, "fp8", loras, hf_token = None) == "fp8"
@@ -327,3 +413,127 @@ def test_lora_fuse_status_names_the_unmerged_side_branch(tmp_path, monkeypatch):
     assert video_lora.lora_fuse_status(merged) == "baked"
     video_lora.mark_baked(merged, (), [])
     assert video_lora.lora_fuse_status(merged) is None
+
+
+def test_plan_reads_the_hub_header_of_a_lora_not_on_disk(tmp_path, monkeypatch):
+    from models.inference import LoraSpec
+
+    monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
+    attn, _ = _community(tmp_path)
+    mod = _modulation_file(tmp_path)
+    asked = _hub(monkeypatch, {"me/style": attn, "me/mod": mod})
+
+    def plan(
+        loras,
+        quant = None,
+        token = "tok",
+    ):
+        return video_lora.planned_side_branch_quant(_H3PlanFam, quant, loras, hf_token = token)
+
+    assert plan([("me/style", 0.8)]) is None
+    assert asked == [("list", "me/style", "tok"), ("header", "me/style/x.safetensors", "tok")]
+    assert plan([LoraSpec(id = "me/style", weight = 0.8), LoraSpec(id = "me/mod", weight = 0)]) is None
+    assert plan([("me/style:x.safetensors", 0.8)]) is None
+    assert plan([("me/style", 0.8)], "int8") == "int8"
+    assert plan([("me/mod", 0.8)]) == "none"
+    assert plan([("me/style", 0.8), ("me/mod", 0.8)]) == "none"
+    with pytest.raises(ValueError, match = "pruned modulation"):
+        plan([("me/mod", 0.8)], "int8")
+    asked.clear()
+    assert plan([("me/mod", 0.8)], "none") == "none"
+    assert plan([("me/mod", 0.8)], "fp8") == "fp8"
+    assert asked == []
+
+
+@pytest.mark.parametrize("now_modulates", [False, True])
+def test_plan_judges_the_file_on_the_hub_not_an_older_copy(tmp_path, monkeypatch, now_modulates):
+    monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
+    attn, _ = _community(tmp_path)
+    mod = _modulation_file(tmp_path)
+    new, old = (mod, attn) if now_modulates else (attn, mod)
+    loras = [("me/style", 1.0)]
+    _hub(monkeypatch, {"me/style": new}, cached = {"me/style": old})
+    planned = video_lora.planned_side_branch_quant(_H3PlanFam, None, loras, hf_token = None)
+    assert planned == ("none" if now_modulates else None)
+    # No answer: the copy on disk is what the load takes too.
+    _hub(monkeypatch, {"me/style": ConnectionError("no route")}, cached = {"me/style": old})
+    planned = video_lora.planned_side_branch_quant(_H3PlanFam, None, loras, hf_token = None)
+    assert planned == (None if now_modulates else "none")
+
+
+def test_offline_plan_asks_no_hub(tmp_path, monkeypatch):
+    from core.inference import hub_reachability
+
+    monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
+    monkeypatch.setattr(hub_reachability, "offline_mode", lambda: True)
+    attn, _ = _community(tmp_path)
+    asked = _hub(monkeypatch, {"me/style": attn}, cached = {"me/style": attn})
+    loras = [("me/style", 1.0)]
+    assert video_lora.planned_side_branch_quant(_H3PlanFam, None, loras, hf_token = None) is None
+    assert asked == []
+
+
+def test_plan_does_not_wait_for_a_stalled_hub(monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
+    monkeypatch.setattr(video_lora, "_HUB_PLAN_SECONDS", 0.2)
+    release = threading.Event()
+    _hub(monkeypatch, {"me/style": lambda: release.wait(60) and ConnectionError("late")})
+    start = time.monotonic()
+    try:
+        planned = video_lora.planned_side_branch_quant(
+            _H3PlanFam, None, [("me/style", 1.0)], hf_token = None
+        )
+    finally:
+        release.set()
+    assert planned == "none"
+    assert time.monotonic() - start < 30
+
+
+@pytest.mark.parametrize("quant", [None, "int8"])
+@pytest.mark.parametrize("kind", ["GatedRepoError", "RepositoryNotFoundError"])
+def test_plan_and_load_stop_at_a_lora_they_may_not_read(monkeypatch, kind, quant):
+    # Before the denoiser's download, which such a load could never use.
+    from core.inference.diffusion_lora import LoraSelectionError
+
+    monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
+    _hub(monkeypatch, {"me/style": _hub_refusal(kind)})
+    for extra in ({}, {"local_files_only": False}, {"local_files_only": True}):
+        with pytest.raises(LoraSelectionError) as refused:
+            video_lora.planned_side_branch_quant(
+                _H3PlanFam, quant, [("me/style", 1.0)], hf_token = "hf_secret", **extra
+            )
+        assert "http" not in str(refused.value) and "hf_secret" not in str(refused.value)
+
+
+def test_a_load_keeps_the_denoiser_it_planned_with_its_loras(tmp_path, monkeypatch):
+    """The download already left the released shards out, so the load must not decide a second time."""
+    from core.inference import video as video_mod
+
+    monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
+    attn, _ = _community(tmp_path)
+    seen = {}
+
+    class Reached(Exception):
+        pass
+
+    def modular(self, **kwargs):
+        seen.update(kwargs)
+        raise Reached
+
+    backend = video_mod.VideoBackend()
+    monkeypatch.setattr(video_mod.VideoBackend, "_load_h3_modular_pipeline", modular)
+    for path, quant in ((attn, None), (_modulation_file(tmp_path), "none")):
+        _resolve_to(monkeypatch, path)
+        with pytest.raises(Reached):
+            backend.load_pipeline(
+                "MiniMaxAI/MiniMax-H3",
+                model_kind = "pipeline",
+                loras = [("me/style", 1.0)],
+                _h3_auto_denoiser_planned = "int8",
+            )
+        assert seen["transformer_quant"] == quant
+        if quant is None:
+            assert seen["_h3_auto_denoiser_planned"] == "int8"
