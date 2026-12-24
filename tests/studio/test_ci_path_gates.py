@@ -88,6 +88,17 @@ def test_the_workflow_and_what_it_runs_trigger_it(name):
     assert not missed, f"{name} runs these but does not start when they change: {missed}"
 
 
+def test_every_unsloth_file_the_backend_loads_starts_its_tests():
+    """The backend swallows some of these reads, so the lock alone would not name the file."""
+    sys.path.insert(0, str(ROOT / ".github" / "scripts"))
+    import backend_ci_plan as plan
+
+    patterns = gate.trigger_paths(WORKFLOWS / "studio-backend-ci.yml")
+    loaded = {path for path in plan.loaded_by_the_backend() if (ROOT / path).is_file()}
+    assert "unsloth/import_fixes.py" in loaded, "the scan is wrong"
+    assert not gate.untriggered(sorted(loaded), patterns)
+
+
 @pytest.mark.parametrize("name", sorted(GATED))
 def test_a_pattern_that_matches_nothing_is_stale(name):
     files = subprocess.run(
