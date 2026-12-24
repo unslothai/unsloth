@@ -939,9 +939,10 @@ def test_nemochonk_prompt_groups_where_the_ubatch_does_not_divide_the_batch(tmp_
         assert _run(binary, plan, **other) == ([], {}), other
     for env in ({LM_BATCH: "4096"}, {"LLAMA_MOE_LAYER_MAJOR": "0"}, {STRIDE: "0"}):
         assert _run(binary, plan, env = dict(env), **card) == ([], env)
-    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_GROUP_STRIDE", "0")
-    assert _run(binary, plan, **card) == ([], {})
-    monkeypatch.delenv("UNSLOTH_MOE_PROMPT_GROUP_STRIDE")
+    for switch in ("UNSLOTH_MOE_PROMPT_GROUP_STRIDE", "UNSLOTH_MOE_GROUPS"):
+        monkeypatch.setenv(switch, "0")
+        assert _run(binary, plan, **card) == ([], {}), switch
+        monkeypatch.delenv(switch)
     monkeypatch.setattr(lc.sys, "platform", "linux")
     assert _run(binary, plan, **card) == ([], {})
 

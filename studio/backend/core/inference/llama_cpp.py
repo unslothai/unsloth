@@ -16233,8 +16233,12 @@ def _moe_cache_on_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 def _uneven_prompt_batch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Auto expert cache with a micro-batch that does not divide the batch: llama.cpp then reads prompts ungrouped."""
-    if (_last_flag_value(cmd, frozenset({"--moe-cache-mib"})) or "").strip() != "auto" or any(
-        k.startswith("LLAMA_MOE_LAYER_MAJOR") and k != "LLAMA_MOE_LAYER_MAJOR_LOG" for k in env
+    if (
+        not _argv_moe_cache_auto(cmd)
+        or _moe_switch(_MOE_GROUPS_ENV) == "off"
+        or any(
+            k.startswith("LLAMA_MOE_LAYER_MAJOR") and k != "LLAMA_MOE_LAYER_MAJOR_LOG" for k in env
+        )
     ):
         return False
     batch = _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or env.get("LLAMA_ARG_BATCH") or 2048
@@ -16677,10 +16681,8 @@ _PIN_OPT_INS = (
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
         free_mib = (28 * 1024, 33 * 1024),
     ),
-    # A 32 GB card with 128 GB of RAM runs NemoChonk at -ub 1536 under the default -b 2048: every 1536 and every 512 prompt
-    # tokens then upload the experts outside the cache again, 31 times for a 32K prompt. unslothai/llama.cpp#779 keeps
-    # these micro-batches (so the text stays) and uploads once per 8192 tokens: prompts 1.4x (RTX 5090). Windows only: the
-    # Linux plan keeps 978 MiB free instead of 2048 and was not measured with it.
+    # unslothai/llama.cpp#779: -ub 1536 under -b 2048 uploads the uncached experts twice per batch; this uploads them once
+    # per 8192 tokens at the same micro-batches. Windows only: the Linux plan keeps 978 MiB free, not 2048, and is unmeasured.
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_STRIDE",
         "UNSLOTH_MOE_PROMPT_GROUP_STRIDE",
