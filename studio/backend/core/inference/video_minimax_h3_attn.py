@@ -287,6 +287,8 @@ def _strided_processor_for(base: Any) -> Any:
         _unsloth_int8_exact = False
         _unsloth_int8_exact_kernel = 0
         _unsloth_int8_exact_flag = None
+        # set for one H3-Image step split over two cards (diffusion_minimax_h3_image_split)
+        _unsloth_split = None
 
         def __call__(
             self,
@@ -374,7 +376,10 @@ def _strided_processor_for(base: Any) -> Any:
                     query = _apply_rotary_emb(query, *rotary_emb)
                     key = _apply_rotary_emb(key, *rotary_emb)
 
-            if (
+            if self._unsloth_split is not None:
+                hidden_states = self._unsloth_split(self, query, key, value, kernel)
+                hidden_states = hidden_states.flatten(2, 3).type_as(query)
+            elif (
                 # installed and at least the floor on this call's card (a secondary card that lost its own race keeps
                 # this processor's 16-bit path below, the incumbent it raced against)
                 _i8.takes_int8(self, query)

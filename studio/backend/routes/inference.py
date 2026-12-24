@@ -4307,6 +4307,7 @@ from core.inference.passthrough_healing import (
 from core.inference.engine_specs import is_managed_engine
 from core.inference.providers import (
     CLAUDE_AGENT_OFF,
+    is_deepseek_api,
     provider_heals_text_tool_calls,
     HOSTED_TOOL_NAMES,
     answers_decisions_only,
@@ -4314,6 +4315,7 @@ from core.inference.providers import (
     get_base_url,
     get_provider_info,
     hosted_only_tools,
+    is_server_builtin_call,
     LOCAL_STANDINS_FOR_HOSTED_TOOLS,
     provider_hosted_tools,
     provider_model_runs_local_tools,
@@ -29883,6 +29885,18 @@ async def _external_stt_transcription(
     return Response(content = body, media_type = media_type)
 
 
+def _parse_stt_options(raw: str) -> dict[str, Any]:
+    if not raw.strip():
+        return {}
+    try:
+        options = json.loads(raw)
+    except ValueError:
+        options = None
+    if not isinstance(options, dict):
+        raise HTTPException(status_code = 400, detail = "options must be a JSON object.")
+    return options
+
+
 # openai-compatible transcription api, dual-mounted like /audio/speech; runs on the stt sidecar, not the main gpu slot
 @router.post("/audio/transcriptions")
 async def openai_audio_transcriptions(
@@ -29894,6 +29908,8 @@ async def openai_audio_transcriptions(
     provider_id: Optional[str] = Form(None),
     encrypted_api_key: Optional[str] = Form(None),
     timestamp_granularities: Optional[list[str]] = Form(None, alias = "timestamp_granularities[]"),
+    prompt: Optional[str] = Form(None),
+    options: Optional[str] = Form(None),
     device: Optional[Literal["auto", "cpu", "gpu"]] = Form(None),
     current_subject: str = Depends(get_current_subject),
 ):
@@ -29903,7 +29919,9 @@ async def openai_audio_transcriptions(
     Otherwise ``model`` maps to a sidecar model id, with ``whisper-1`` or nothing
     selecting the default. ``response_format`` supports ``json``, ``text`` and
     ``verbose_json``; an audio.cpp model also gives segments, words (``timestamp_granularities``)
-    and ``diarized_json``. Optional ``device`` (``auto``/``cpu``/``gpu``) places a cold
+    and ``diarized_json``. ``prompt`` is a recognition hint (Qwen3-ASR, VibeVoice-ASR); ``options`` is
+    a JSON object of audio.cpp request options, e.g. ``{"diarization": true}``, whose words and
+    speaker turns ``verbose_json`` returns and whose ``prompt`` is an instruction. Optional ``device`` (``auto``/``cpu``/``gpu``) places a cold
     load; when omitted, Voice Settings "Load into" / ``UNSLOTH_AUDIO_DEVICE`` apply (#15280)."""
     fmt = (response_format or "json").strip().lower()
     if fmt not in ("json", "text", "verbose_json", "diarized_json"):
@@ -29913,6 +29931,12 @@ async def openai_audio_transcriptions(
                 f"Unsupported response_format '{response_format}'. "
                 "Use 'json', 'text', 'verbose_json' or 'diarized_json'."
             ),
+        )
+    prompt = prompt.strip() or None if isinstance(prompt, str) else None
+    runtime_options = _parse_stt_options(options) if isinstance(options, str) else {}
+    if runtime_options and isinstance(provider_id, str):
+        _raise_unsupported_openai_parameter(
+            "options", "options is for local audio.cpp models, not a saved STT connection."
         )
     # Bounded read: an unbounded read materializes the whole upload in memory before the size check; one byte past the limit rejects it.
     raw = await file.read(_MAX_AUDIO_RAW_BYTES + 1)
@@ -29936,6 +29960,7 @@ async def openai_audio_transcriptions(
                 timestamp_granularities = timestamp_granularities,
                 encrypted_api_key = encrypted_api_key,
                 request = request,
+                prompt = prompt,
             )
             api_monitor.set_reply(monitor_id, _external_transcript_preview(response))
         return response
@@ -29954,6 +29979,11 @@ async def openai_audio_transcriptions(
         )
     has_language = isinstance(language, str) and language.strip()
     serving_engine = _resolve_serving_stt_engine(engine)
+    if runtime_options and serving_engine != "audiocpp":
+        _raise_unsupported_openai_parameter(
+            "options", "options needs an audio.cpp speech-to-text model."
+        )
+    wants_spans = stt_details.asks_for_spans(runtime_options)
     timed = serving_engine == "audiocpp" and (
         fmt in ("verbose_json", "diarized_json") or bool(granularities)
     )
@@ -29962,7 +29992,9 @@ async def openai_audio_transcriptions(
             stt_capabilities.capabilities_for, sidecar_model, serving_engine
         )
         _refuse_stt_caps(
-            caps, timestamps = timed and bool(granularities), speakers = fmt == "diarized_json"
+            caps,
+            timestamps = timed and bool(granularities) and not wants_spans,
+            speakers = fmt == "diarized_json" and not stt_details.asks_for_speakers(runtime_options),
         )
     if timed:
         # The prepared copy is read in place, past the sidecar's own size check.
@@ -29989,6 +30021,9 @@ async def openai_audio_transcriptions(
                 "Use a saved STT connection with provider_id for word or segment timings."
             ),
         )
+    # Qwen3-ASR times words only with the aligner that Studio's own timestamps load.
+    align = bool(granularities) or (timed and wants_spans and caps["timestamps"] == "on_request")
+    extra = {k: v for k, v in (("prompt", prompt), ("options", runtime_options)) if v}
     # The relabel below only lands on success; a sidecar failure would otherwise strand the
     # raw client string, which may be a host path, on the terminal row.
     _opening_label = sidecar_model or "whisper-1"
@@ -30015,7 +30050,8 @@ async def openai_audio_transcriptions(
                 request = request,
                 device = device,
                 source_path = path,
-                timestamps = bool(granularities),
+                timestamps = align,
+                **extra,
             )
         finally:
             if path is not None:
@@ -30077,13 +30113,17 @@ async def openai_audio_transcriptions(
                     "avg_logprob": 0.0,
                     "compression_ratio": 0.0,
                     "no_speech_prob": 0.0,
+                    **({"speaker": s["speaker"]} if s.get("speaker") else {}),
                 }
                 for index, s in enumerate(segments)
             ]
-        if "word" in granularities and result.get("words"):
+        if ("word" in granularities or wants_spans) and result.get("words"):
             content["words"] = [
-                {"word": w["word"], "start": w["start"], "end": w["end"]} for w in result["words"]
+                {k: w[k] for k in ("word", "start", "end", "speaker") if k in w}
+                for w in result["words"]
             ]
+        if result.get("speaker_turns"):
+            content["speaker_turns"] = result["speaker_turns"]
         return JSONResponse(content = content)
     return JSONResponse(content = {"text": text})
 
@@ -30924,6 +30964,7 @@ async def _transcribe_audio_result(
     translate: bool = False,
     context_length: int = 0,
     prompt: Optional[str] = None,
+    options: Optional[dict[str, Any]] = None,
 ) -> dict:
     """source_path is read in place by audio.cpp; translate is honoured only by the Transformers sidecar."""
     if account_access.managed_account():
@@ -30972,6 +31013,9 @@ async def _transcribe_audio_result(
         transcribe = functools.partial(transcribe, context_length = context_length, prompt = prompt)
     elif serving_engine == "gguf" and timestamps:
         transcribe = functools.partial(transcribe, timestamps = True)
+    asked = {k: v for k, v in (("prompt", prompt), ("options", options)) if v}
+    if serving_engine == "audiocpp" and asked:
+        transcribe = functools.partial(transcribe, **asked)
     cancel_event = threading.Event() if request is not None or on_progress is not None else None
     disconnect_watcher = (
         asyncio.create_task(_await_stt_disconnect_then_cancel(request, sidecar, cancel_event))
@@ -31028,6 +31072,7 @@ async def _transcribe_audio_result(
                         timestamps = timestamps,
                         cancel_event = cancel_event,
                         on_phase = on_phase,
+                        **asked,
                     )
                 )
             )
@@ -33480,36 +33525,11 @@ def _build_external_messages(
             _native_gemini = speaks_native_gemini(base_url)
         except Exception:
             _native_gemini = False
-    emit_extra_content = _native_gemini or provider_type == "openai_codex"
-    emit_message_extra_content = emit_extra_content or (
-        provider_type == "custom" and api_type == "responses"
+    emit_message_extra_content = (
+        _native_gemini
+        or provider_type == "openai_codex"
+        or (provider_type == "custom" and api_type == "responses")
     )
-
-    _SERVER_BUILTIN_TOOL_NAMES = frozenset(
-        {"web_search", "web_fetch", "code_execution", "image_generation"}
-    )
-
-    def _is_marked_server_builtin_tool_call(tc: Any) -> bool:
-        """True for synthetic provider cards marked by args._server_tool or a Gemini native_part payload."""
-        if not isinstance(tc, dict):
-            return False
-        fn = tc.get("function")
-        if not isinstance(fn, dict):
-            return False
-        name = (fn.get("name") or "").lower()
-        if name not in _SERVER_BUILTIN_TOOL_NAMES:
-            return False
-        raw_args = fn.get("arguments") or ""
-        try:
-            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-        except Exception:
-            return False
-        if not isinstance(args, dict):
-            return False
-        if args.get("_server_tool") is True:
-            return True
-        google = args.get("google")
-        return isinstance(google, dict) and isinstance(google.get("native_part"), dict)
 
     # Drop matching role=tool follow-ups too; orphan tool_call_ids are rejected upstream.
     dropped_server_builtin_tool_call_ids: set[str] = set()
@@ -33521,12 +33541,12 @@ def _build_external_messages(
             return None
         if not isinstance(tool_calls, list):
             return tool_calls
-        if emit_extra_content:
+        if _native_gemini:
             return tool_calls
         cleaned: list = []
         for _tc in tool_calls:
-            if _is_marked_server_builtin_tool_call(_tc):
-                _tc_id = _tc.get("id") if isinstance(_tc, dict) else None
+            if is_server_builtin_call(_tc):
+                _tc_id = _tc.get("id")
                 if isinstance(_tc_id, str) and _tc_id:
                     dropped_server_builtin_tool_call_ids.add(_tc_id)
                 continue
@@ -33566,7 +33586,7 @@ def _build_external_messages(
         or _is_kimi_k3(provider_type, model)
         # Thinking mode with tools answers 400 without it, and ignores it elsewhere
         # (api-docs.deepseek.com/guides/thinking_mode).
-        or provider_type == "deepseek"
+        or is_deepseek_api(provider_type, base_url)
         # Tool turns need the thinking back (platform.minimax.io/docs/api-reference/text-openai-api).
         or provider_type == "minimax"
     )
@@ -50730,6 +50750,21 @@ def _anthropic_client_tools_for_turn(openai_client_tools, openai_tool_choice, op
     return openai_client_tools
 
 
+def _allow_anthropic_web_search(
+    payload, requested_studio_tools: set[str], has_client_tool: bool
+) -> None:
+    from state.tool_policy import allow_web_search_for_request
+    if (
+        requested_studio_tools == {"web_search"}
+        and not has_client_tool
+        and payload.enable_tools is None
+        and payload.enabled_tools is None
+        # The tool loop would search the documents it names.
+        and not getattr(payload, "rag_scope", None)
+    ):
+        allow_web_search_for_request()
+
+
 def _anthropic_requested_studio_tools(tools: Optional[list]) -> set[str]:
     requested: set[str] = set()
     for tool in tools or []:
@@ -53070,6 +53105,7 @@ async def anthropic_count_tokens(
         or anthropic_schema_client_tool_kind(t) is not None
         for t in payload.tools or []
     )
+    _allow_anthropic_web_search(payload, _count_studio_tools, _count_has_client_tool)
     _count_openai_tool_choice = anthropic_tool_choice_to_openai(payload.tool_choice) or "auto"
     _count_schema_disables_server_tools = (
         _count_openai_tool_choice == "none" and _count_response_format is not None
@@ -53868,6 +53904,7 @@ async def anthropic_messages(
         )
     from state.tool_policy import get_tool_policy, tools_off_message
 
+    _allow_anthropic_web_search(payload, requested_studio_tools, _has_client_tool)
     # A plain reply would pose as the tool output.
     if (
         requested_studio_tools
@@ -56405,11 +56442,6 @@ def _sanitize_anthropic_openai_messages(messages: list[dict], backend) -> list[d
     return _coalesce_consecutive_user_turns(messages)
 
 
-_LOCAL_SERVER_BUILTIN_TOOL_NAMES = frozenset(
-    {"web_search", "web_fetch", "code_execution", "image_generation"}
-)
-
-
 def _merge_stranded_local_assistant_turns(messages: list[tuple[dict, bool]]) -> list[dict]:
     """Carries a fragment stranded by removed provider tool rounds into the next assistant turn."""
     out: list[dict] = []
@@ -56477,32 +56509,11 @@ def _strip_provider_synthetic_tool_history(messages: list[dict]) -> list[dict]:
             if not isinstance(tc, dict):
                 cleaned.append(tc)
                 continue
-            fn = tc.get("function")
-            name = ""
-            if isinstance(fn, dict):
-                name = (fn.get("name") or "").lower()
-            if name in _LOCAL_SERVER_BUILTIN_TOOL_NAMES:
-                raw_args = fn.get("arguments") if isinstance(fn, dict) else None
-                args_obj: Any = None
-                if isinstance(raw_args, str):
-                    try:
-                        args_obj = json.loads(raw_args) if raw_args else None
-                    except Exception:
-                        args_obj = None
-                elif isinstance(raw_args, dict):
-                    args_obj = raw_args
-                is_synthetic = False
-                if isinstance(args_obj, dict):
-                    if args_obj.get("_server_tool") is True:
-                        is_synthetic = True
-                    google = args_obj.get("google")
-                    if isinstance(google, dict) and isinstance(google.get("native_part"), dict):
-                        is_synthetic = True
-                if is_synthetic:
-                    tc_id = tc.get("id")
-                    if isinstance(tc_id, str) and tc_id:
-                        dropped_ids.add(tc_id)
-                    continue
+            if is_server_builtin_call(tc):
+                tc_id = tc.get("id")
+                if isinstance(tc_id, str) and tc_id:
+                    dropped_ids.add(tc_id)
+                continue
             # Strip Gemini-only `extra_content` from user tool_calls too; llama-server may pass it to the model.
             if "extra_content" in tc:
                 tc = {k: v for k, v in tc.items() if k != "extra_content"}
@@ -60173,6 +60184,7 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
             )
     global _direct_image_runs, _direct_image_last_end
     _direct_image_runs += 1
+    _note_image_account()
     headers = http_request.headers if http_request is not None else {}
     more = headers.get("x-unsloth-more-runs") == "1"
     sequence = (current_account_id(), headers.get("x-unsloth-run-sequence") or "")
@@ -60305,15 +60317,17 @@ async def _generate_diffusion_image_core(
     pinned_load = None,
     *,
     coalesce: bool = False,
+    queue_job: Any = None,
 ) -> DiffusionGenerateResponse:
-    """The local-engine image run, shared by the route and the chat generate_image tool."""
+    """The local-engine image run, shared by the route and the chat generate_image tool. ``queue_job``: a queued job
+    that shares its call with the job in ``queue_job.pair``."""
     from core.inference.diffusion_segment import render_fence
 
     # From before the run releases the mask segmenter until it ends: a Find cannot reload SAM 3 in the gap before the
     # render takes the engine's generation slot.
     with render_fence():
         return await _generate_diffusion_image_run(
-            request, pinned_load = pinned_load, coalesce = coalesce
+            request, pinned_load = pinned_load, coalesce = coalesce, queue_job = queue_job
         )
 
 
@@ -60370,6 +60384,7 @@ async def _generate_diffusion_image_run(
     captured: Optional[list] = None,
     pinned_load = None,
     coalesce: bool = False,
+    queue_job: Any = None,
 ) -> DiffusionGenerateResponse:
     global _diffusion_persist_active
     from core.inference import finished_images, image_gallery
@@ -60705,7 +60720,11 @@ async def _generate_diffusion_image_run(
                     **_hires_kwargs(backend.generate, request),
                 )
                 result = None
-                if coalesce and captured is None and _plain_txt2img(request, enhancement, detailer):
+                if (
+                    (coalesce or queue_job is not None)
+                    and captured is None
+                    and _plain_txt2img(request, enhancement, detailer)
+                ):
                     result = await _coalesced_image_generate(
                         backend,
                         status,
@@ -60718,7 +60737,10 @@ async def _generate_diffusion_image_run(
                             for name, value in generate_kwargs.items()
                             if name not in ("prompt", "seed", "batch_size", "prompts", "seeds")
                         },
+                        queue_job = queue_job,
                     )
+                if queue_job is not None:
+                    queue_job.pair.arrive(queue_job)
                 if result is None:
                     # Queue jobs, grids and chat have their own tickets. Only direct page runs set coalesce.
                     track = (
@@ -60832,6 +60854,8 @@ async def _generate_diffusion_image_run(
     # Hold generate-progress "active" across the persist so a reload mount probe cannot refresh the gallery before these records exist.
     _diffusion_persist_active += 1
     try:
+        if queue_job is not None:
+            await queue_job.pair.turn_to_save(queue_job)
         with account_access.media_generation("diffusion"):
             records = await asyncio.to_thread(_persist)
     except Exception as exc:
@@ -61778,6 +61802,7 @@ async def diffusion_status(
     via_api_key: bool = Depends(authenticated_via_api_key),
     explicit_image: bool = False,
 ):
+    _note_image_account()
     if account_access.resident_hidden("diffusion"):
         return account_access.hidden_resident_response()
     from core.inference import media_load_ids
@@ -62138,7 +62163,9 @@ def _sequence_held() -> bool:
     return bool(_direct_sequences)
 
 
-async def _wait_for_direct_image_runs() -> None:
+async def _wait_for_direct_image_runs() -> bool:
+    """Whether there was one to wait for."""
+    waited = False
     while (
         _direct_image_runs > 0
         or _diffusion_persist_active > 0
@@ -62146,7 +62173,27 @@ async def _wait_for_direct_image_runs() -> None:
         or _sequence_held()
         or _engine_rendering()
     ):
+        waited = True
         await asyncio.sleep(0.25)
+    return waited
+
+
+# When each account last asked for a picture or for the image model's state, as an open Studio page does.
+_IMAGE_ACCOUNT_SEEN_S = 600.0
+_image_accounts_seen: dict[str, float] = {}
+
+
+def _note_image_account() -> None:
+    _image_accounts_seen[current_account_id()] = time.monotonic()
+
+
+def _another_account_present(account_id: str) -> bool:
+    now = time.monotonic()
+    return any(
+        now - seen < _IMAGE_ACCOUNT_SEEN_S
+        for other, seen in list(_image_accounts_seen.items())
+        if other != account_id
+    )
 
 
 async def _run_queued_image_job(job) -> list[str]:
@@ -62181,7 +62228,9 @@ async def _run_queued_image_job(job) -> list[str]:
         try:
             account_access.require_live_account()
             with generation_ticket(job.ticket), pin_checkpoint(job.load[1]):
-                response = await _generate_diffusion_image_core(job.request, job.load[0])
+                response = await _generate_diffusion_image_core(
+                    job.request, job.load[0], queue_job = job if job.pair is not None else None
+                )
         except HTTPException as exc:
             if exc.status_code == 409 and exc.detail == DIFFUSION_CANCELLED_MSG:
                 raise JobCancelled() from exc
@@ -62203,11 +62252,68 @@ async def _run_queued_image_job(job) -> list[str]:
         )
         return [image.id for image in response.images]
 
-    return await arun_as(job.account, _run())
+    try:
+        return await arun_as(job.account, _run())
+    finally:
+        if job.pair is not None:
+            job.pair.ended(job)
+
+
+async def _pair_queued_image_jobs(first, second) -> Any:
+    """The pair two queued jobs share when this load renders one whole picture per card, as it does for two users'
+    requests; None = one at a time, also while another account has Studio open: its request would wait for a whole
+    pair. ``UNSLOTH_IMAGE_QUEUE_PAIRS=0`` turns it off."""
+    from core.inference import flux3_prompt_upsampler as pup
+    from core.inference.diffusion_engine_router import (
+        ENGINE_DIFFUSERS,
+        active_engine_name,
+        get_active_diffusion_engine,
+    )
+    from core.inference.image_request_batching import Pair
+
+    if os.environ.get("UNSLOTH_IMAGE_QUEUE_PAIRS", "1") == "0" or first.load != second.load:
+        return None
+    if active_engine_name() != ENGINE_DIFFUSERS:
+        return None
+    if first.account_id != second.account_id or _another_account_present(first.account_id):
+        return None
+    a, b = first.request, second.request
+    family = getattr(first.load[0], "family", None)
+    for request in (a, b):
+        if (
+            request.batch_size != 1
+            or (request.seed is not None and not request.seed_is_random)
+            or not _plain_txt2img(request, None, request.detailer)
+        ):
+            return None
+    own = {"prompt", "seed", "seed_is_random", "live_preview"}
+    if a.model_dump(exclude = own) != b.model_dump(exclude = own):
+        return None
+    backend = get_active_diffusion_engine()
+    plan = getattr(backend, "coalesce_plan", None)
+    sizes = getattr(backend, "coalesce_batch_sizes", None)
+    if plan is None or sizes is None:
+        return None
+
+    def asked(name: str) -> Any:
+        return getattr(a, name) if name in a.model_fields_set else None
+
+    def ask() -> bool:
+        # Captions are written one after the other on the GPU, ahead of each render.
+        if pup.resolve_enhance(family, a.enhance_prompt) and pup.model_path() is not None:
+            return False
+        plans = [plan(request.prompt, bool(request.loras)) for request in (a, b)]
+        if None in plans or plans[0] != plans[1] or not _one_row_per_card(plans[0][0]):
+            return False
+        shape = {k: asked(k) for k in ("guidance", "steps") if _callable_takes(sizes, k)}
+        return 2 in (sizes(a.width, a.height, **shape) or ())
+
+    return Pair(first) if await asyncio.to_thread(ask) else None
 
 
 def retire_account_image_jobs(account_id: str) -> None:
     """Called from a worker thread by account disable / delete; the queue lives on the event loop."""
+    _image_accounts_seen.pop(account_id, None)
     queue = _image_queue
     if queue is not None and queue.loop is not None and not queue.loop.is_closed():
         queue.loop.call_soon_threadsafe(queue.retire, account_id)
@@ -62217,7 +62323,9 @@ def _get_image_queue():
     global _image_queue
     if _image_queue is None:
         from core.inference.image_queue import ImageGenerationQueue
-        _image_queue = ImageGenerationQueue(_run_queued_image_job, _wait_for_direct_image_runs)
+        _image_queue = ImageGenerationQueue(
+            _run_queued_image_job, _wait_for_direct_image_runs, _pair_queued_image_jobs
+        )
     return _image_queue
 
 
@@ -62280,9 +62388,10 @@ async def end_image_run_sequence(
 async def enqueue_diffusion_image(
     request: DiffusionGenerateRequest, current_subject: str = Depends(get_current_subject)
 ):
-    """Add a generate request to the queue. Jobs run one at a time, in queue order, through the same path as
-    POST /images/generate, and their images land in the gallery. A job runs only on the model loaded when it was
-    queued: nothing loaded is a 409 here, and a model swapped in meanwhile fails the job instead of reloading."""
+    """Add a generate request to the queue. Jobs run in queue order, one at a time (two at once where the model gives
+    each of two cards a whole picture), through the same path as POST /images/generate, and their images land in the
+    gallery. A job runs only on the model loaded when it was queued: nothing loaded is a 409 here, and a model swapped
+    in meanwhile fails the job instead of reloading."""
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_families import DIFFUSION_NOT_LOADED_MSG
     from core.inference.image_queue import QueueFull
@@ -62303,6 +62412,7 @@ async def enqueue_diffusion_image(
     load = _resident_load(status)
     if load is None:
         raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
+    _note_image_account()
     queue = _get_image_queue()
     try:
         job = queue.enqueue(current_account(), request, load)
@@ -63091,6 +63201,20 @@ def _callable_takes(fn: Any, name: str) -> bool:
     return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
+def _one_row_per_card(prompt_key: Any) -> bool:
+    from core.inference.diffusion_flux3 import is_window_key
+    from core.inference.diffusion_multigpu import is_flux2_pair_key
+    from core.inference.diffusion_tp2_rows import is_pair_key as tp_pair_key
+    from core.inference.diffusion_zimage_cfg_split import is_pair_key
+
+    return (
+        is_window_key(prompt_key)
+        or is_pair_key(prompt_key)
+        or is_flux2_pair_key(prompt_key)
+        or tp_pair_key(prompt_key)
+    )
+
+
 async def _coalesced_image_generate(
     backend: Any,
     status: Optional[dict],
@@ -63100,6 +63224,7 @@ async def _coalesced_image_generate(
     seed: Optional[int],
     generate_kwargs: dict,
     seed_is_random: bool = False,
+    queue_job: Any = None,
 ) -> Optional[dict]:
     """Join a batch while a render runs; None = render alone. ``generate_kwargs`` all go into the key."""
     from core.inference import diffusion_batch_trace as batch_trace
@@ -63109,15 +63234,14 @@ async def _coalesced_image_generate(
     from core.inference.diffusion_batch_adapters import admits_without_pipe
     from core.inference.diffusion_cuda_graph import batch_rows
     from core.inference.diffusion_families import detect_family
-    from core.inference.diffusion_flux3 import is_window_key as flux3_window_key
-    from core.inference.diffusion_multigpu import is_flux2_pair_key
-    from core.inference.diffusion_zimage_cfg_split import is_pair_key as zimage_pair_key
     from core.inference.generation_ticket import (
         GenerationTicket,
         TicketStopEvent,
+        bind_generation_cancel,
         generation_ticket,
     )
 
+    pair = queue_job.pair if queue_job is not None else None
     holder = getattr(backend, "generation_holder", None)
     if holder is None or active_engine_name() != ENGINE_DIFFUSERS:
         return None
@@ -63128,7 +63252,7 @@ async def _coalesced_image_generate(
     batch_trace.count("admitted")
     if not image_request_batching.collecting():
         try:
-            if holder() is None:
+            if holder() is None and not (pair is not None and pair.waiting()):
                 # Idle: dispatch now, before any key, policy, status read or timer.
                 batch_trace.count("idle_direct")
                 return None
@@ -63166,12 +63290,12 @@ async def _coalesced_image_generate(
         prompt_key, private = decided
     else:
         prompt_key, private = (), bool(loras)
-    rows_one_per_card = (
-        flux3_window_key(prompt_key) or zimage_pair_key(prompt_key) or is_flux2_pair_key(prompt_key)
-    )
+    rows_one_per_card = _one_row_per_card(prompt_key)
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
+    # A queued job is stopped through its own ticket.
+    bind_generation_cancel(stopped)
 
     # Wait only for the generation found on arrival, so a later one taking the slot cannot starve the batch.
     arrived_behind: list = []
@@ -63188,6 +63312,9 @@ async def _coalesced_image_generate(
         lead["remove"] = backend.add_slot_listener(lambda: loop.call_soon_threadsafe(woken.set))
 
     async def wait() -> None:
+        if pair is not None and pair.waiting():
+            await pair.wait()
+            return
         # The timeout covers lock holders outside the line.
         try:
             await asyncio.wait_for(woken.wait(), timeout = 0.25)
@@ -63198,6 +63325,8 @@ async def _coalesced_image_generate(
     def busy() -> bool:
         if stopped.is_set():
             raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+        if pair is not None and pair.waiting():
+            return True
         if "turn" in lead:
             return not backend.slot_turn_ready(lead["turn"])
         try:
@@ -63368,10 +63497,13 @@ async def _coalesced_image_generate(
         except Exception:  # noqa: BLE001 -- unknown: a seeded request renders alone
             return False
 
-    waiter = getattr(backend, "generation_waiter", None)
-    rider = getattr(backend, "generation_rider", None)
+    # The account's page Stop ends its waiters and riders; a queued job keeps its place until its own Stop.
+    waiter = getattr(backend, "generation_waiter", None) if queue_job is None else None
+    rider = getattr(backend, "generation_rider", None) if queue_job is None else None
 
     async def _coalesce_in_line() -> Optional[dict]:
+        if pair is not None:
+            await pair.join(queue_job)
         result = await image_request_batching.generate(
             key,
             prompt,
@@ -63396,6 +63528,7 @@ async def _coalesced_image_generate(
             on_rejoin = lambda: (arrived_behind.clear(), rejoined.append(True)),
             seed_is_random = seed_is_random,
             stopped = stopped.is_set,
+            own_stop = queue_job is not None,
         )
         # A Stop recorded while the batch ran is final: never fall back to rendering alone or retry.
         if result is None and stopped.is_set():
@@ -63536,6 +63669,7 @@ async def _generate_openai_images(
         openai_errors = True,
         hf_token = hf_token,
     )
+    _note_image_account()
     generation_started = time.perf_counter()
 
     # Use the active engine (diffusers OR native sd.cpp), the same accessor /images/generate uses.

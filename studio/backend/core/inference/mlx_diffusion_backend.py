@@ -830,6 +830,21 @@ def exact_lokr_width(lokr_cls: type, quantized_cls: type):
         lokr_cls.from_linear = original
 
 
+def _set_text_window(model: Any, prompts: list) -> None:
+    """mflux cuts a Z-Image prompt at 512 tokens: widen the window for a longer one."""
+    from core.inference.diffusion_text_length import (
+        ZIMAGE_DEFAULT_TOKENS,
+        zimage_sequence_length,
+    )
+    try:
+        tokenizer = model.tokenizers["z_image"]
+        positions = model.transformer.rope_embedder.freqs_cis[0].shape[0]
+        length = zimage_sequence_length(tokenizer.tokenizer, [p or "" for p in prompts], positions)
+        tokenizer.max_length = length or ZIMAGE_DEFAULT_TOKENS
+    except Exception as exc:  # noqa: BLE001 - another mflux layout keeps its own window
+        logger.debug("mlx_diffusion.text_window: %s", exc)
+
+
 class MfluxRuntime:
     """The only code that imports mlx / mflux. Tests replace it with a fake (``backend.runtime_factory``)."""
 
@@ -1132,6 +1147,7 @@ class MfluxRuntime:
                 return cache[key]
             if getattr(model, "text_encoder", None) is None:
                 self.restore_text_encoder(model)
+            _set_text_window(model, [prompt, negative_prompt] if cfg else [prompt])
             value = original(prompt = prompt, negative_prompt = negative_prompt, guidance = guidance)
             if release:
                 # Materialized first: lazy embeddings would keep the encoder's weights alive.

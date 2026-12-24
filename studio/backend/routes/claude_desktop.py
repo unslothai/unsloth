@@ -230,6 +230,7 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             username = username,
             name = desktop.KEY_NAME,
             access = "inference",
+            purpose = storage.CLAUDE_DESKTOP_API_KEY_PURPOSE,
             expect_gen = generation,
         )
     except storage.CredentialRotated:
