@@ -405,9 +405,14 @@ def _refuse_beside_other_gpu_work() -> None:
             status_code = 409,
             detail = "An export is using the GPU. Start llama-bench once it finishes.",
         )
-    if model_slots.resident() or any(
-        gpu_arbiter.holds(kind)
-        for kind in (gpu_arbiter.DIFFUSION, gpu_arbiter.VIDEO, gpu_arbiter.DECISIONS)
+    decisions = sys.modules.get("core.systemone.laya_runtime")
+    if (
+        model_slots.resident()
+        or any(
+            gpu_arbiter.holds(kind)
+            for kind in (gpu_arbiter.DIFFUSION, gpu_arbiter.VIDEO, gpu_arbiter.DECISIONS)
+        )
+        or (decisions is not None and decisions.occupies_gpu())
     ):
         raise HTTPException(
             status_code = 409,
@@ -467,7 +472,11 @@ async def run(
     _refuse_if_running()
     await asyncio.to_thread(_refuse_beside_other_gpu_work)
     from models.inference import UnloadRequest
-    from routes.inference import _unload_model_impl, get_llama_cpp_backend
+    from routes.inference import (
+        _peek_inference_backend,
+        _unload_model_impl,
+        get_llama_cpp_backend,
+    )
 
     backend = get_llama_cpp_backend()
     gguf, model, variant = backend.gguf_path, backend.model_identifier, backend.hf_variant
@@ -483,7 +492,9 @@ async def run(
         # The real unload route, so chats still generating refuse it with 409 and keep-warm
         # forgets the model instead of reloading it under llama-bench.
         await _unload_model_impl(UnloadRequest(model_path = model), current_subject)
-        if backend.is_active:
+        # A swap that passed its own lease check first may have loaded a model of either backend.
+        other = _peek_inference_backend()
+        if backend.is_active or (other is not None and other.active_model_name):
             raise HTTPException(
                 status_code = 409,
                 detail = "Chat's model changed while the run was starting. Try again.",

@@ -1761,6 +1761,12 @@ def _holds_gpu() -> bool:
     return _device_name not in (None, "cpu") or isinstance(_agent, LayaWorker)
 
 
+def occupies_gpu() -> bool:
+    """A decision model is on the GPU or loading onto it. The PyTorch ones never claim the arbiter."""
+    loading = _loading
+    return _holds_gpu() or (loading is not None and _torch_gpu(loading))
+
+
 def _misplaced() -> bool:
     # The resident model follows the same rule: off the GPU while training holds it, back on it after.
     if getattr(_agent, "_unsloth_for_training", False):
@@ -1828,6 +1834,16 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threa
         _loading = checkpoint
         if unloads is None:
             unloads = _unloads
+    # After the claim: a run takes its lease first and then looks for this load, so one sees the other.
+    if _torch_gpu(checkpoint) and _benchmark_running():
+        with _state_lock:
+            _loading = None
+        raise Unavailable(
+            409,
+            "gpu_busy",
+            f"A benchmark is using the GPU; {checkpoint.name} loads once it ends.",
+            retry_after = 5,
+        )
     # Checked after the claim, so an eviction that lands before it is still seen.
     if _torch_gpu(checkpoint) and _gpu_load_in_flight():
         with _state_lock:

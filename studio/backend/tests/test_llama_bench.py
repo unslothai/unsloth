@@ -6,6 +6,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -385,7 +386,7 @@ def test_the_child_gets_chats_gpu_mask(bench, monkeypatch):
     assert spawned[0]["CUDA_VISIBLE_DEVICES"] == "1" and "HIP_VISIBLE_DEVICES" not in spawned[0]
 
 
-@pytest.mark.parametrize("busy", ["kept", "image", "decisions", "training", "export"])
+@pytest.mark.parametrize("busy", ["kept", "image", "decisions", "clef", "training", "export"])
 def test_a_run_is_refused_while_something_else_holds_the_gpu(bench, monkeypatch, busy):
     from core.inference import gpu_arbiter, model_slots
 
@@ -395,6 +396,10 @@ def test_a_run_is_refused_while_something_else_holds_the_gpu(bench, monkeypatch,
         monkeypatch.setattr(model_slots, "slots", [object()])
     elif busy == "image":
         monkeypatch.setattr(gpu_arbiter, "holds", lambda kind: kind == gpu_arbiter.DIFFUSION)
+    elif busy == "clef":
+        # A PyTorch decision model runs in its own worker, outside the arbiter.
+        from core.systemone import laya_runtime
+        monkeypatch.setattr(laya_runtime, "_device_name", "cuda")
     elif busy == "decisions":
         monkeypatch.setattr(gpu_arbiter, "holds", lambda kind: kind == gpu_arbiter.DECISIONS)
     elif busy == "export":
@@ -410,9 +415,14 @@ def test_a_run_is_refused_while_something_else_holds_the_gpu(bench, monkeypatch,
     assert unloads == [] and benchmarks_routes._lease is None
 
 
-def test_a_model_that_replaced_chats_during_the_unload_stops_the_run(bench, monkeypatch):
+@pytest.mark.parametrize("backend", ["llama.cpp", "transformers"])
+def test_a_model_that_replaced_chats_during_the_unload_stops_the_run(bench, monkeypatch, backend):
     client, _, _ = bench
-    monkeypatch.setattr(_Backend, "is_active", True)
+    if backend == "llama.cpp":
+        monkeypatch.setattr(_Backend, "is_active", True)
+    else:
+        other = SimpleNamespace(active_model_name = "org/checkpoint")
+        monkeypatch.setattr(inference_routes, "_peek_inference_backend", lambda: other)
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 409
     assert benchmarks_routes._lease is None
     assert client.get("/api/benchmarks/llama-bench/run").json()["job"] is None

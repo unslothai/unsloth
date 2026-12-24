@@ -1125,6 +1125,19 @@ def test_a_decision_model_stays_off_the_gpu_during_a_benchmark(monkeypatch):
         laya_runtime._load_mlx(checkpoint)
     assert acquired == []
 
+    # The PyTorch worker is refused before it starts, and the refused claim is dropped.
+    clef = SimpleNamespace(name = "clef", layout = "clef", backend = "pytorch")
+    monkeypatch.setattr(laya_runtime, "_wants_gpu", lambda _checkpoint: False)
+    monkeypatch.setattr(laya_runtime, "_torch_gpu", lambda _checkpoint: True)
+    monkeypatch.setattr(laya_runtime, "_clef_blocked_by_training", lambda _checkpoint: None)
+    monkeypatch.setattr(laya_runtime, "_loading", None)
+    with pytest.raises(laya_runtime.Unavailable) as refused:
+        laya_runtime._ensure_loading(clef)
+    assert refused.value.status == 409 and "benchmark" in str(refused.value)
+    assert laya_runtime._loading is None and not laya_runtime.occupies_gpu()
+    monkeypatch.setattr(laya_runtime, "_loading", clef)
+    assert laya_runtime.occupies_gpu()
+
 
 def _image_url(kind, data):
     import base64
