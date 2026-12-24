@@ -12453,10 +12453,10 @@ def test_windows_split_batch_reports_progress_and_stops_between_images(
 @pytest.mark.parametrize(
     "need, free, pinned_back, released",
     [
-        (0, 14_000, True, []),
-        (1_000, 14_000, True, [1_000]),
-        (3_900, 14_000, False, []),  # about as much as is out already
-        (0, 4_100, False, []),  # the image would no longer fit beside them
+        (0, 22_000, True, []),
+        (1_000, 22_000, True, [1_000]),
+        (3_900, 22_000, False, []),  # about as much as is out already
+        (0, 16_000, False, []),  # the image would no longer fit beside them
     ],
 )
 def test_one_image_gets_back_what_only_the_batch_needed_streamed(
@@ -12472,9 +12472,9 @@ def test_one_image_gets_back_what_only_the_batch_needed_streamed(
         dmod, "release_resident_groups", lambda pipe, mib, logger: out.append(mib) or "again"
     )
     solo = dict(
-        device_memory = DeviceMemory("cuda", "cuda", "discrete_vram", free, 16_305),
-        width = 512,
-        height = 512,
+        device_memory = DeviceMemory("cuda", "cuda", "discrete_vram", free, 24_564),
+        width = 1280,
+        height = 1280,
         batch_size = 1,
     )
     owed, moved = dmod._place_for_one_image(types.SimpleNamespace(), restore, need, solo, None)
