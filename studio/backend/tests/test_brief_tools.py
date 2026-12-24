@@ -82,7 +82,7 @@ def test_every_short_text_belongs_to_a_tool_and_is_shorter():
 def test_a_short_web_search_says_at_its_fields_what_they_take():
     full = next(tool for tool in EVERY_TOOL if tool["function"]["name"] == "web_search")
     fields = _one_short(full)["parameters"]["properties"]
-    # The address first: a small model fills in the first field that seems to fit.
+    # url first: a small model fills in the first field that seems to fit.
     assert list(fields)[0] == "url" and set(fields) == set(
         full["function"]["parameters"]["properties"]
     )

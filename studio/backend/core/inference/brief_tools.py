@@ -58,7 +58,7 @@ FIELDS = {
     },
 }
 BACKGROUND = " background is only for a server or a job that takes minutes."
-# Their descriptions stay: no short text explains these, so short texts must explain every other parameter.
+# Keep their descriptions: every other parameter must be explained by its short text.
 KEPT = {"image_queries", "key", "lookup", "scope", "use_host_gh_config"}
 
 
@@ -83,7 +83,7 @@ def _short(tool: dict) -> dict:
     text = SHORT[name]
     if "background" in properties:
         text += BACKGROUND
-    # On Windows the terminal names its shell last, and cmd does not take bash syntax.
+    # Keep the Windows shell note: cmd does not take bash syntax.
     text += "".join(str(function.get("description") or "").partition(" The shell is ")[1:])
     function["description"] = text
     for parameter in list(_described(function.get("parameters"))):
@@ -96,7 +96,6 @@ def _short(tool: dict) -> dict:
 
 
 def brief_tools(tools: list[dict], room: float, tokens: float) -> list[dict]:
-    """Fit ``tools`` to ``room``, keeping as many in full as fit. Names, parameters, types and allowed values stay."""
     if not tools or tokens <= room:
         return tools
 
