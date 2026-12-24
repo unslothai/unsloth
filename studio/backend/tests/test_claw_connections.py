@@ -13,18 +13,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.claw import engine
+from core.claw import engine, lane
+from core.claw.channels.studio import recent_notices
 from core.claw.engine import TurnFailed
 from core.inference import openai_codex_client, studio_tool_loop
 from state import tool_approvals
 from storage import providers_db
 
-from .test_claw_service import _until, fresh_provider_clients  # noqa: F401
+from .test_claw_service import _until, _window, claw, fake, fresh_provider_clients  # noqa: F401
 from .test_external_disconnect_watcher_teardown import _codex_provider
 
 pytestmark = pytest.mark.asyncio
 
 MODEL = "gpt-test"
+REAL_TURN = engine.run_turn
 _CALL = {
     "index": 0,
     "id": "c1",
@@ -208,3 +210,33 @@ async def test_a_silent_provider_still_counts_as_stalled(provider, monkeypatch):
     with pytest.raises(TurnFailed, match = "stopped making progress"):
         await _turn(_cancel(), [])
     assert await _until(lambda: provider.hung_up, 2)
+
+
+async def test_a_dead_connection_is_named_at_once_and_at_the_end(claw, provider, monkeypatch):  # noqa: F811
+    service, script, _fake = claw
+    provider.shutdown()
+    provider.server_close()
+    cancel = _cancel()
+    with pytest.raises(TurnFailed) as failed:
+        await REAL_TURN(
+            SimpleNamespace(state = SimpleNamespace()), run_id = "run-1", owner_subject = "unsloth",
+            messages = [{"role": "user", "content": "hi"}], model = f"external::conn-1::{MODEL}",
+            timezone = "UTC", tool_fields = {}, cancel_event = cancel, timeout_s = None,
+        )  # fmt: skip
+    failure = failed.value
+    assert (
+        failure.code == "connection" and "connection Connection did not answer" in failure.message
+    )
+
+    monkeypatch.setattr(lane, "RETRY_DELAYS_S", (0.6, 0.1))
+    script.reply = lambda *_: failure
+    service.config["model"] = f"external::conn-1::{MODEL}"
+    await _window(service, "hello")
+
+    def notices(kind: str) -> list[str]:
+        return [item["text"] for item in recent_notices() if item["kind"] == kind]
+
+    assert await _until(lambda: notices("retry"))
+    assert "did not answer" in notices("retry")[0] and "Trying again" in notices("retry")[0]
+    assert await _until(lambda: notices("turn") and not notices("retry"))
+    assert len(script.calls) == 3 and "did not answer" in notices("turn")[0]

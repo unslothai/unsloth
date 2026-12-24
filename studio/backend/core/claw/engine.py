@@ -363,6 +363,11 @@ async def run_turn(
             finish_reason = choices[0].get("finish_reason"),
         )
     except TurnFailed as failure:
+        name = (provider or {}).get("display_name")
+        if name and failure.code == "connection":
+            failure.message = (
+                f"The connection {name} did not answer ({failure.message.rstrip('.')})"
+            )
         failure.partial = partial_parts(steps)
         raise
 

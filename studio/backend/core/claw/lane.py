@@ -268,6 +268,7 @@ class ChatLane:
             self.origins = []
             self.reach = []
             claw.emit_queue()
+            await claw.studio.clear("retry")
 
     def _keep_steps(self, done: list[dict]) -> None:
         if self.mirror is not None:
@@ -365,6 +366,13 @@ class ChatLane:
                     delay = RETRY_DELAYS_S[attempt]
                     attempt += 1
                     claw.emit("notice", f"Turn failed ({failure.code}); retrying in {delay}s.")
+                    if attempt == 1 and failure.code == "connection":
+                        # The tries take minutes: say now what the reply waits for.
+                        await claw.studio.notice(
+                            f"{failure.message}. Trying again for up to "
+                            f"{round(sum(RETRY_DELAYS_S) / 60)} minutes.",
+                            kind = "retry",
+                        )
                     until = time.monotonic() + delay
                     while time.monotonic() < until and not self.stop_requested:
                         await asyncio.sleep(min(1.0, until - time.monotonic()))
