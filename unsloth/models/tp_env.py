@@ -131,9 +131,14 @@ _REFUSED_EP_LOAD_FLAGS = (
     ("load_in_8bit", "8-bit weights (load_in_8bit = True; load in 4-bit or 16-bit)"),
     ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
 )
-_REFUSED_PIPELINE_LOAD_FLAGS = (
-    ("full_finetuning", "full finetuning (full_finetuning = True; use UNSLOTH_FSDP2=1 instead)"),
-    ("qat_scheme", "QAT (qat_scheme)"),
+_REFUSED_PIPELINE_LOAD_FLAGS = (("qat_scheme", "QAT (qat_scheme)"),)
+# Whole stages only: a sharded one (tensor parallel, FSDP2) cannot be gathered into the saved model yet.
+_REFUSED_SHARDED_PIPELINE_LOAD_FLAGS = (
+    (
+        "full_finetuning",
+        "full finetuning over sharded stages (full_finetuning = True; run pp alone or with DDP replicas, or "
+        "UNSLOTH_FSDP2=1 without pp)",
+    ),
 )
 
 
@@ -261,10 +266,11 @@ def tensor_parallel_env_load(fn):
                 vllm_problem if what_ == "vLLM (fast_inference = True)" else what_
                 for what_ in refused
             ]
-        if (
-            layout.pp > 1
-        ):  # tensor parallel alone trains these; pipeline parallel v1 trains LoRA adapters
-            refused += [what_ for key, what_ in _REFUSED_PIPELINE_LOAD_FLAGS if values.get(key)]
+        if layout.pp > 1:  # tensor parallel alone trains these
+            flags = _REFUSED_PIPELINE_LOAD_FLAGS
+            if layout.tp > 1 or (layout.fsdp2 and layout.dp > 1):
+                flags += _REFUSED_SHARDED_PIPELINE_LOAD_FLAGS
+            refused += [what_ for key, what_ in flags if values.get(key)]
         if layout.tp > 1 and _gguf_packed_asked(values):
             # Before the load: tensor parallel shards dense weights only (apply_tensor_parallel refuses them too).
             refused.append(

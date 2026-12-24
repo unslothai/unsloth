@@ -578,7 +578,8 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
         assert caps.cell_status(_q(tp = 2, **extra))[0] in ("single", "unverified"), extra
         caps.check(_q(tp = 2, **extra))
     with pytest.raises(NotImplementedError, match = r"^Unsloth: pp x mode"):
-        caps.check(_q(pp = 2, mode = "full"))
+        caps.check(_q(pp = 2, dp = 2, fsdp2 = True, mode = "full"))
+    caps.check(_q(pp = 2, mode = "full"))
 
 
 @pytest.mark.parametrize(
@@ -606,7 +607,7 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
             "pp x trainer",
             "pp alone, with tp or with DDP replicas",
         ),
-        (dict(pp = 2, mode = "full"), "pp x mode", "use LoRA, or UNSLOTH_FSDP2=1"),
+        (dict(pp = 2, tp = 2, mode = "full"), "pp x mode", "pp alone or with DDP replicas, LoRA"),
         (dict(tp = 2, vllm = True), "pp / tp x vLLM", "fast_inference = False"),
     ],
 )

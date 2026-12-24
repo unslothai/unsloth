@@ -25,8 +25,8 @@
   the one-GPU path; the next training step splits it again. Exports run on rank 0 only; the other ranks wait
   on the rendezvous store (no collective timeout). An adapter save_pretrained gathers the LoRA weights only.
 - DPO, KTO, ORPO, GRPO and every trainer or argument with a loss of its own: the last stage runs the trainer's
-  unchanged step and the other stages serve its model calls, rollouts included (models/pp_driver.py). vLLM and
-  full finetuning are refused.
+  unchanged step and the other stages serve its model calls, rollouts included (models/pp_driver.py). vLLM is refused.
+- Full finetuning: save_model / save_pretrained write the one-GPU model, its tensors sent to rank 0 one by one.
 """
 
 from __future__ import annotations
@@ -654,6 +654,18 @@ def pp_save_adapter(
         extra["_unsloth_cast_lora"] = True
     stage.save_adapter(directory, **values, **extra)
     return None
+
+
+def pp_saves_whole(model):
+    """A fully finetuned pipeline model whose save gathers the stages' own weights (PipelineParallel.save_model)."""
+    stage = _stage_of(model)
+    return (
+        stage is not None
+        and stage.stages_per_rank == 1
+        and stage.dp_mesh is None
+        and stage.tp_mesh is None
+        and any(p.requires_grad for p in stage.module.parameters())
+    )
 
 
 def _model_levels(model):
@@ -2391,13 +2403,15 @@ def _pp_save_model(
     output_dir = output_dir if output_dir is not None else self.args.output_dir
     model = stage.model
     if not hasattr(model, "peft_config"):
-        raise NotImplementedError(
-            f"Unsloth: {_env_vars(stage)} (pipeline parallel) saves LoRA adapters only.{_hint()}"
-        )
-    stage.save_adapter(output_dir)
+        stage.save_model(output_dir)
+    else:
+        stage.save_adapter(output_dir)
     processing = getattr(self, "processing_class", None) or getattr(self, "tokenizer", None)
     if processing is not None and self.args.should_save:
         processing.save_pretrained(output_dir)
+    if self.args.should_save:
+        from transformers.trainer import TRAINING_ARGS_NAME
+        torch.save(self.args, os.path.join(output_dir, TRAINING_ARGS_NAME))
 
 
 def _dp_gather(accelerator, stage):

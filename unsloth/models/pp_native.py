@@ -3858,6 +3858,59 @@ class PipelineParallel:
             for adapter, state in (self._tower_live or {}).items():
                 for key, value in read.get(adapter, {}).items():
                     state[key].data.copy_(value)
+    def whole_state_dict(self):
+        """The one-process state dict of a fully finetuned model on the CPU of pp rank 0 (collective), None on the
+        other ranks. Tensors travel one at a time, so no rank needs GPU memory for more than its own stage."""
+        import torch.distributed as dist
+
+        from .tp_replica import _comm_device
+
+        if self.dp_mesh is not None or self.tp_mesh is not None:
+            raise NotImplementedError(
+                "Unsloth: a pipeline stage sharded by FSDP2 or tensor parallel cannot save the whole model yet."
+            )
+        own = {
+            name: tensor.detach()
+            for name, tensor in self.model.state_dict().items()
+            if not name.startswith(self._foreign_prefixes)
+        }
+        plans = [None] * self.num_stages
+        dist.all_gather_object(plans, _tensor_plan(own), group = self.group)
+        device = _comm_device(self.group, self.device)
+        whole = {}
+        if self.stage_index == 0:
+            for container, name, module, _ in self._kept or ():
+                if any(name == tower[1] and container is tower[0] for tower in self.parts.towers):
+                    prefix = next(n for n, m in self.model.named_modules() if m is container)
+                    prefix = f"{prefix}.{name}." if prefix else f"{name}."
+                    whole.update({prefix + k: v.cpu() for k, v in module.state_dict().items()})
+            whole.update({name: tensor.to("cpu", copy = True) for name, tensor in own.items()})
+        for index, plan in enumerate(plans[1:], start = 1):
+            for name, shape, dtype in plan:
+                if self.stage_index == index:
+                    dist.send(own[name].contiguous().to(device), self._global_ranks[0], self.group)
+                elif self.stage_index == 0:
+                    tensor = torch.empty(shape, dtype = dtype, device = device)
+                    dist.recv(tensor, self._global_ranks[index], self.group)
+                    whole.setdefault(name, tensor.cpu())  # tied embeddings: the first stage's copy
+        return whole if self.stage_index == 0 else None
+
+    def save_model(self, save_directory, **kwargs):
+        """Write the whole model as one process would, from global rank 0 (collective over all ranks)."""
+        import torch.distributed as dist
+
+        from .tp_native import _agree_write
+
+        whole = self.whole_state_dict()
+        kwargs.pop("state_dict", None)
+
+        def write():
+            if whole is not None and dist.get_rank() == 0:
+                type(self.parts.inner).save_pretrained(
+                    self.parts.inner, save_directory, state_dict = whole, **kwargs
+                )
+
+        _agree_write(write, None if self.composed else self.group)
 
     def _merge_tower_adapter(self, merged):
         for adapter, state in (self._tower_adapter or {}).items():
@@ -3933,6 +3986,10 @@ class PipelineParallel:
         from .tp_native import _agree_write
 
         _agree_write(write, group)
+
+
+def _tensor_plan(state):
+    return [(name, tuple(t.shape), t.dtype) for name, t in state.items()]
 
 
 def _default_activation_dtype(model, parts):

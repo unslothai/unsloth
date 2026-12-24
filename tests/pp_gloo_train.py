@@ -266,7 +266,7 @@ if cfg.get("cut"):  # one process whose training batches are cut as the pipeline
         dim = 1 if cuts is not None and cuts[0] == "documents" else 0
         return BaseModelOutputWithPast(last_hidden_state = torch.cat(pieces, dim = dim))
     decoder.__dict__["forward"] = in_pieces
-trainer.train()
+trainer.train(resume_from_checkpoint = cfg.get("resume"))
 evals = {}
 predict = trainer.prediction_step
 def prediction_step(model, inputs, *a, **k):
