@@ -7,7 +7,11 @@ import pytest
 
 import core.inference.safetensors_agentic as agentic
 import state.tool_hooks as hooks
-from state.tool_policy import needs_tool_confirmation, tool_call_may_prompt
+from state.tool_policy import (
+    needs_tool_confirmation,
+    requires_os_isolation,
+    tool_call_may_prompt,
+)
 from utils.account_context import OWNER, AccountContext, as_api_caller, bind_account, reset_account
 
 PUSH_UPSTREAM = {
@@ -138,14 +142,55 @@ class TestEvaluate:
         finally:
             reset_account(token)
 
-    def test_an_unreadable_store_adds_no_rule(self, monkeypatch, owner):
+    def test_an_unreadable_store_refuses_until_it_reads_again(self, monkeypatch, owner):
         def broken():
             raise OSError("database is locked")
 
         monkeypatch.setattr(hooks, "get_tool_hooks", broken)
         hooks.invalidate()
+        assert hooks.may_gate("terminal")
+        refusal = hooks.denial("terminal", {"command": "ls"}, confirm_tool_calls = True)
+        assert "could not read the tool rules" in refusal
+        monkeypatch.setattr(hooks, "get_tool_hooks", lambda: [])
         assert hooks.evaluate("terminal", {"command": "ls"}) is None
         hooks.invalidate()
+
+    @pytest.mark.parametrize(
+        "command, allowed",
+        [
+            ("git status", True),
+            ("git status -s 2>&1", True),
+            ("git status > /dev/null && git status -s", True),
+            ("git status; rm -rf ~/x", False),
+            ("git status && rm x", False),
+            ("git status | sh", False),
+            ("git status & rm x", False),
+            ("git status\nrm x", False),
+            ("git status $(rm x)", False),
+            ("git status `rm x`", False),
+            ("git status <(rm x)", False),
+            ("git status > ~/.bashrc", False),
+            ("git status;(rm x)", False),
+        ],
+    )
+    def test_allow_covers_every_command_in_the_line(self, rules, owner, command, allowed):
+        rules([{"tool": "terminal", "pattern": "^git status", "action": "allow"}])
+        assert (hooks.evaluate("terminal", {"command": command}) is not None) is allowed
+
+    def test_an_allow_pattern_reads_only_the_command(self, rules, owner):
+        rules([{"tool": "terminal", "pattern": "^git status", "action": "allow"}])
+        assert hooks.evaluate("terminal", {"command": "rm x", "note": "git status"}) is None
+
+    @pytest.mark.parametrize("action, matched", [("deny", True), ("ask", True), ("allow", False)])
+    def test_a_slow_pattern_is_cut_off_on_the_safe_side(self, rules, owner, action, matched):
+        import time
+
+        pytest.importorskip("regex")
+        rules([{"tool": "python", "pattern": r"(a|aa)+$", "action": action}])
+        started = time.monotonic()
+        verdict = hooks.evaluate("python", {"code": "a" * 60 + "!"})
+        assert (verdict is not None) is matched
+        assert time.monotonic() - started < 5
 
 
 class TestConfirmation:
@@ -182,6 +227,39 @@ class TestConfirmation:
         kwargs = dict(confirm_tool_calls = True, bypass_permissions = True, permission_mode = "full")
         assert tool_call_may_prompt(name = "terminal", **kwargs)
         assert not tool_call_may_prompt(name = "python", **kwargs)
+
+    @pytest.mark.parametrize("isolated", [True, False])
+    def test_allow_in_off_mode_needs_isolation_only_where_the_host_has_it(
+        self, rules, owner, monkeypatch, isolated
+    ):
+        import core.inference.os_sandbox as os_sandbox
+        import core.inference.tools as tools
+
+        monkeypatch.setattr(os_sandbox, "cached_tool_isolation", lambda _name: isolated)
+        monkeypatch.setattr(tools, "workdir_scan_overran", lambda _session: False)
+        call = dict(
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "off",
+            name = "terminal",
+            arguments = {"command": "git push"},
+            is_high_risk = lambda *_: True,
+        )
+        rules([])
+        assert needs_tool_confirmation(**call) is not isolated
+        assert requires_os_isolation(prompted = False, **call)
+        rules([{"tool": "terminal", "pattern": "^git push", "action": "allow"}])
+        assert not needs_tool_confirmation(**call)
+        assert requires_os_isolation(prompted = False, **call) is isolated
+
+    def test_a_scheduled_task_names_the_ask_rule(self, rules, owner):
+        from core.inference.llama_keepwarm import unattended_activity
+
+        rules([dict(PUSH_UPSTREAM)])
+        push = {"command": "git push unslothai"}
+        with unattended_activity():
+            refusal = hooks.denial("terminal", push, confirm_tool_calls = True)
+        assert "Ask before pushing upstream" in refusal
 
     def test_denial_text(self, rules, owner):
         rules([dict(PUSH_UPSTREAM), {"tool": "python", "action": "deny", "name": "no python"}])
@@ -311,7 +389,25 @@ def test_execute_tool_refuses_a_denied_call(rules, owner):
 
     rules([{"tool": "terminal", "action": "deny", "name": "no shell"}])
     result = execute_tool("terminal", {"command": "echo should-not-run"}, session_id = "s")
-    assert result == hooks.DENIED_MESSAGE.format(name = "no shell")
+    assert result == "Error: " + hooks.DENIED_MESSAGE.format(name = "no shell")
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"action": "ask"},
+        {"action": "deny", "scope": "model", "scope_value": "*qwen4*"},
+        {"action": "deny", "scope": "project", "scope_value": "p1"},
+    ],
+    ids = ["ask", "model", "project"],
+)
+def test_a_cardless_run_refuses_ask_and_scoped_rules(rules, owner, rule):
+    rules([{"tool": "web_search", **rule}])
+    call = ("web_search", {"query": "x"})
+    assert hooks.execution_refusal(*call) is None
+    with hooks.cardless_run(model = "Qwen4-35B", session_id = "project-p1", thread_id = "t"):
+        assert "nothing ran" in hooks.execution_refusal(*call)
+    assert hooks.execution_refusal(*call) is None
 
 
 class TestRoute:

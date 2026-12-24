@@ -82,6 +82,7 @@ from core.research.prompts import (
     _system_prompt_with_instructions,
 )
 from loggers import get_logger
+from state.tool_hooks import cardless_run
 from state.tool_policy import get_tool_policy, tools_off_message
 from storage import credential_secrets, providers_db
 from storage import research_runs_db as db
@@ -2381,7 +2382,15 @@ class ResearchSupervisor:
             if run["status"] == "planning":
                 await self._plan(run)
             else:
-                await self._research(run)
+                session_id, _servers = await asyncio.to_thread(mcp_thread_scope, run["threadId"])
+                config = run["config"]
+                with cardless_run(
+                    model = (config.get("inferenceRequest") or {}).get("model")
+                    or config.get("model"),
+                    session_id = session_id,
+                    thread_id = run["threadId"],
+                ):
+                    await self._research(run)
         except RunCancelled:
             actual_status = await asyncio.to_thread(
                 db.finish, run["id"], self.worker_id, "cancelled"

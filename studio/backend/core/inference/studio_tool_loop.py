@@ -2241,6 +2241,9 @@ async def _stream_with_studio_tools(
                 is_high_risk = is_high_risk_tool_call,
                 sandbox_level = sandbox_level,
                 python_analyses = python_analyses,
+                session_id = session_id,
+                thread_id = thread_id,
+                model = run.model,
             )
             approval_id = new_approval_id() if needs_confirmation else ""
             decision_slot = (

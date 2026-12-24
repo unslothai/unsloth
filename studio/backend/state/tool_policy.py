@@ -222,6 +222,9 @@ def requires_os_isolation(
     is_high_risk = None,
     sandbox_level: Optional[str] = None,
     python_analyses = None,
+    session_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    model: Optional[str] = None,
 ) -> bool:
     """Whether the call must launch with tool_execution_mode required (no software fallback); prompted is passed in to avoid a cache race."""
     if prompted or not confirm_tool_calls or bypass_permissions or permission_mode != "off":
@@ -230,7 +233,19 @@ def requires_os_isolation(
         return False
     if is_high_risk is None:
         from core.inference.tools import is_high_risk_tool_call as is_high_risk
-    return _classify(is_high_risk, name, arguments, sandbox_level, python_analyses)
+    if not _classify(is_high_risk, name, arguments, sandbox_level, python_analyses):
+        return False
+    # Where "off" would have asked, an allow rule stands in for the Allow press, which runs without isolation.
+    from state.tool_hooks import evaluate as evaluate_tool_hooks
+
+    hook = evaluate_tool_hooks(
+        name, arguments, model = model, session_id = session_id, thread_id = thread_id
+    )
+    return not (
+        hook is not None
+        and hook.action == "allow"
+        and off_mode_still_gates(name, sandbox_level, session_id)
+    )
 
 
 def account_tool_stream(stream):

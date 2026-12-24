@@ -11,11 +11,20 @@ from __future__ import annotations
 
 import contextvars
 import fnmatch
+import logging
 import re
 import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator, Optional
+
+try:
+    import regex as _engine
+except ImportError:
+    _engine = None
+
+logger = logging.getLogger(__name__)
 
 TOOL_HOOKS_SETTING_KEY = "tool_hooks"
 EVENTS = ("pre_tool_use",)
@@ -25,13 +34,21 @@ MAX_RULES = 200
 MAX_TEXT = 1000
 # Longer argument text is matched on its head; a deny pattern past it would not see the tail.
 MAX_SUBJECT_CHARS = 200_000
+# A pattern that backtracks past this counts as matched for ask and deny, and unmatched for allow.
+MATCH_TIMEOUT_S = 0.25
 _RANK = {"allow": 0, "ask": 1, "deny": 2}
+# Redirects that write no file, dropped before an allow pattern reads a terminal command.
+_INERT_REDIRECT = re.compile(r"\s(?:[0-9]?>&[0-9]|[0-9&]?>{1,2}\s*/dev/null)(?=[\s;&|]|$)")
+_COMMAND_SEPARATOR = re.compile(r"[;&|\r\n]+")
+# Substitutions, subshells and file redirects run or write more than the words an allow pattern reads.
+_COMMAND_NESTING = re.compile(r"[`<>]|\$\(|(?:^|[\s;&|])[({]")
 
 DENIED_MESSAGE = 'This tool call was blocked by the tool rule "{name}", so nothing ran.'
 UNANSWERABLE_MESSAGE = (
     'The tool rule "{name}" needs your approval for this call, and this request can\'t show an '
     "approval card, so nothing ran."
 )
+UNREADABLE_RULE_NAME = "tool rules could not be read"
 
 
 @dataclass(frozen = True)
@@ -47,7 +64,7 @@ class _Rule:
     name: str
     tool: tuple[str, ...]
     field: str
-    pattern: Optional[re.Pattern]
+    pattern: Any
     action: str
     scope: str
     scope_value: str
@@ -59,6 +76,30 @@ _cache: Optional[tuple[_Rule, ...]] = None
 _card_channel: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "tool_hooks_card_channel", default = False
 )
+
+
+@dataclass(frozen = True)
+class _CardlessRun:
+    model: Optional[str]
+    session_id: Optional[str]
+    thread_id: Optional[str]
+
+
+_cardless_run: contextvars.ContextVar[Optional[_CardlessRun]] = contextvars.ContextVar(
+    "tool_hooks_cardless_run", default = None
+)
+
+
+@contextmanager
+def cardless_run(
+    *, model: Optional[str], session_id: Optional[str], thread_id: Optional[str]
+) -> Iterator[None]:
+    """For a run that calls ``execute_tool`` with no approval step, such as Deep Research."""
+    token = _cardless_run.set(_CardlessRun(model, session_id, thread_id))
+    try:
+        yield
+    finally:
+        _cardless_run.reset(token)
 
 
 def set_card_channel(available: bool) -> None:
@@ -93,6 +134,10 @@ def _choice(value: Any, options: tuple[str, ...], label: str, number: int, defau
     return value.strip().lower()
 
 
+def _compile_pattern(pattern: str) -> Any:
+    return (_engine or re).compile(pattern, re.IGNORECASE)
+
+
 def normalize_rules(value: Any) -> list[dict[str, Any]]:
     """Validates a rule list from the settings page; raises ValueError with a message for the user."""
     if not isinstance(value, list):
@@ -112,8 +157,8 @@ def normalize_rules(value: Any) -> list[dict[str, Any]]:
         pattern = _text(item.get("pattern"), "pattern", number)
         if pattern:
             try:
-                re.compile(pattern, re.IGNORECASE)
-            except re.error as exc:
+                _compile_pattern(pattern)
+            except (re.error, getattr(_engine, "error", re.error)) as exc:
                 raise ValueError(
                     f"Rule {number}: pattern is not a valid regular expression ({exc})."
                 ) from None
@@ -167,8 +212,10 @@ def set_tool_hooks(value: Any) -> list[dict[str, Any]]:
     from utils.account_context import OWNER, run_as
 
     rules = normalize_rules(value)
-    run_as(OWNER, upsert_app_settings, {TOOL_HOOKS_SETTING_KEY: rules})
-    invalidate()
+    global _cache
+    with _lock:
+        run_as(OWNER, upsert_app_settings, {TOOL_HOOKS_SETTING_KEY: rules})
+        _cache = _compile(rules)
     return rules
 
 
@@ -190,7 +237,7 @@ def _compile(rules: list[dict[str, Any]]) -> tuple[_Rule, ...]:
                 tool = tuple(part.strip() for part in rule["tool"].split("|") if part.strip())
                 or ("*",),
                 field = rule["field"],
-                pattern = re.compile(rule["pattern"], re.IGNORECASE) if rule["pattern"] else None,
+                pattern = _compile_pattern(rule["pattern"]) if rule["pattern"] else None,
                 action = rule["action"],
                 scope = rule["scope"],
                 scope_value = rule["scope_value"],
@@ -199,18 +246,17 @@ def _compile(rules: list[dict[str, Any]]) -> tuple[_Rule, ...]:
     return tuple(compiled)
 
 
-def _active_rules() -> tuple[_Rule, ...]:
+def _active_rules() -> Optional[tuple[_Rule, ...]]:
+    """None when the store cannot be read, which callers refuse on: a block rule may be in it."""
     global _cache
+    # Read under the lock, so a save cannot land between the read and the cache write.
     with _lock:
-        if _cache is not None:
-            return _cache
-    try:
-        rules = _compile(get_tool_hooks())
-    except Exception:  # noqa: BLE001 - an unreadable store adds no rule, as before this feature
-        return ()
-    with _lock:
-        _cache = rules
-    return rules
+        if _cache is None:
+            try:
+                _cache = _compile(get_tool_hooks())
+            except Exception:  # noqa: BLE001 - retried on the next call
+                logger.warning("tool_hooks.read_failed", exc_info = True)
+        return _cache
 
 
 def _strings(value: Any, depth: int = 0) -> Iterator[str]:
@@ -233,7 +279,36 @@ def _tool_matches(rule: _Rule, name: str) -> bool:
     return any(fnmatch.fnmatchcase(lowered, glob.lower()) for glob in rule.tool)
 
 
-def _arguments_match(rule: _Rule, arguments: Any) -> bool:
+def _pattern_matches(rule: _Rule, text: str) -> bool:
+    if _engine is None:
+        return rule.pattern.search(text) is not None
+    try:
+        return rule.pattern.search(text, timeout = MATCH_TIMEOUT_S, concurrent = True) is not None
+    except TimeoutError:
+        logger.warning("tool_hooks.pattern_timed_out rule=%s", rule.id)
+        return rule.action != "allow"
+
+
+def _allows_command(rule: _Rule, arguments: Any) -> bool:
+    """Every command in the line must match, or `^git status` would also allow `git status; rm -rf x`."""
+    command = arguments.get("command") if isinstance(arguments, dict) else None
+    if not isinstance(command, str) or len(command) > MAX_SUBJECT_CHARS:
+        return False
+    command = _INERT_REDIRECT.sub(" ", command)
+    if _COMMAND_NESTING.search(command):
+        return False
+    parts = [part.strip() for part in _COMMAND_SEPARATOR.split(command) if part.strip()]
+    return bool(parts) and all(_pattern_matches(rule, part) for part in parts)
+
+
+def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
+    if (
+        rule.action == "allow"
+        and rule.pattern is not None
+        and name.lower() == "terminal"
+        and rule.field in ("", "command")
+    ):
+        return _allows_command(rule, arguments)
     if rule.field:
         if not isinstance(arguments, dict) or rule.field not in arguments:
             return False
@@ -242,7 +317,7 @@ def _arguments_match(rule: _Rule, arguments: Any) -> bool:
         subject = arguments
     if rule.pattern is None:
         return True
-    return any(rule.pattern.search(text) for text in _strings(subject))
+    return any(_pattern_matches(rule, text) for text in _strings(subject))
 
 
 def _scope_matches(
@@ -277,6 +352,8 @@ def evaluate(
     if not isinstance(name, str) or not name:
         return None
     rules = _active_rules()
+    if rules is None:
+        return HookVerdict("deny", "", UNREADABLE_RULE_NAME)
     if not rules:
         return None
     best: Optional[_Rule] = None
@@ -286,7 +363,7 @@ def evaluate(
         if (
             _tool_matches(rule, name)
             and _scope_matches(rule, model, session_id, thread_id)
-            and _arguments_match(rule, arguments)
+            and _arguments_match(rule, name, arguments)
         ):
             best = rule
             if rule.action == "deny":
@@ -310,20 +387,54 @@ def denial(
 ) -> Optional[str]:
     """The tool result for a call a rule stops outright, or None to carry on to the approval check."""
     verdict = evaluate(name, arguments, model = model, session_id = session_id, thread_id = thread_id)
-    if verdict is None:
+    if verdict is None or verdict.action == "allow":
         return None
     if verdict.action == "deny":
-        return DENIED_MESSAGE.format(name = verdict.rule_name)
-    if verdict.action == "ask" and not (confirm_tool_calls or _card_channel.get()):
+        return denied_message(verdict)
+    from core.inference.llama_keepwarm import is_unattended
+
+    if is_unattended() or not (confirm_tool_calls or _card_channel.get()):
         return UNANSWERABLE_MESSAGE.format(name = verdict.rule_name)
     return None
+
+
+def denied_message(verdict: HookVerdict) -> str:
+    if verdict.rule_name == UNREADABLE_RULE_NAME and not verdict.rule_id:
+        return "Studio could not read the tool rules, so nothing ran. Try again."
+    return DENIED_MESSAGE.format(name = verdict.rule_name)
+
+
+def execution_refusal(
+    name: str,
+    arguments: Any,
+    *,
+    session_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+) -> Optional[str]:
+    """``execute_tool``'s last check. The tool loops settle ask before they get here; a cardless run cannot."""
+    run = _cardless_run.get()
+    verdict = evaluate(
+        name,
+        arguments,
+        model = run.model if run else None,
+        session_id = session_id or (run.session_id if run else None),
+        thread_id = thread_id or (run.thread_id if run else None),
+    )
+    if verdict is None or verdict.action == "allow":
+        return None
+    if verdict.action == "deny":
+        return denied_message(verdict)
+    return UNANSWERABLE_MESSAGE.format(name = verdict.rule_name) if run else None
 
 
 def may_gate(name: str) -> bool:
     """Before the arguments are known: whether an ask or deny rule could stop a call to ``name``."""
     if not isinstance(name, str) or not name:
         return False
-    return any(rule.action != "allow" and _tool_matches(rule, name) for rule in _active_rules())
+    rules = _active_rules()
+    return rules is None or any(
+        rule.action != "allow" and _tool_matches(rule, name) for rule in rules
+    )
 
 
 def asking_rule(
