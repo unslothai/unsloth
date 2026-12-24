@@ -1774,3 +1774,83 @@ def test_a_call_that_waits_past_its_deadline_does_not_take_the_backend():
         assert not lock.locked()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "family, expected",
+    [("controlfoley", ("sfx", False, None)), ("heartmula", ("song", False, "la la"))],
+)
+def test_a_music_run_uses_a_mode_the_model_has(monkeypatch, tmp_path, family, expected):
+    from core.inference import audio_cpp_models
+
+    seen = []
+
+    async def run(req, request, subject):
+        seen.append(req)
+        return SimpleNamespace(clips = [])
+
+    model = SimpleNamespace(id = "org/audio", music = audio_cpp_models.MUSIC_SPECS[family])
+    monkeypatch.setattr(audio_cpp_models, "downloaded_models", lambda task = None: [model])
+    monkeypatch.setattr(inference, "_run_music_workflow", run)
+    asyncio.run(
+        tool._compose_music("org/audio", "rain", {"lyrics": "la la"}, "owner", str(tmp_path))
+    )
+    assert [(r.mode, r.instrumental, r.lyrics) for r in seen] == [expected]
+
+
+def test_an_npu_chat_is_not_swapped_out(world, llm, monkeypatch):
+    world.chat = None
+    monkeypatch.setattr(inference, "_resident_npu_model", lambda: "npu/chat")
+    result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"})
+    assert result == tool.ERR_NON_GGUF_CHAT
+    assert llm.calls == []
+
+
+@pytest.mark.parametrize("held", ["_load_lock", "_lifecycle_lock"])
+def test_a_stop_while_waiting_on_the_load_gates_keeps_the_chat_model(world, llm, held):
+    cancel = threading.Event()
+    gate = getattr(llama_keepwarm, held)
+    gate.acquire()
+    timer = threading.Timer(0.3, cancel.set)
+    timer.start()
+    try:
+        started = time.monotonic()
+        result = _call(
+            world,
+            {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"},
+            cancel_event = cancel,
+        )
+        assert time.monotonic() - started < 10
+    finally:
+        gate.release()
+    assert result == tool.ERR_STOPPED
+    assert llm.calls == [] and world.chat == CHAT
+
+
+def test_a_stop_before_the_media_switch_evicts_keeps_the_chat_model(world, monkeypatch):
+    cancel = threading.Event()
+
+    async def stopped_in_setup(
+        owner,
+        name,
+        pick,
+        subject,
+        deadline,
+        abort,
+        before_load = None,
+        load_token = None,
+    ):
+        cancel.set()
+        while not abort.is_set():
+            await asyncio.sleep(0.01)
+        await before_load()
+        world.chat = None
+
+    monkeypatch.setattr(tool, "_load_media", stopped_in_setup)
+    result = _call(
+        world,
+        {"model": "org/image-model", "prompt": "a fox", "unload_chat_model": "true"},
+        cancel_event = cancel,
+    )
+    assert result == tool.ERR_STOPPED
+    assert world.chat == CHAT

@@ -413,15 +413,24 @@ async def _take_chat_seat(swap: _Swap) -> Optional[str]:
     """Unloads the chat model, or says why not. Checked under the gates that keep a new chat from starting."""
     from core.inference.llama_keepwarm import inference_lifecycle_gate, model_load_gate
 
-    async with model_load_gate(), inference_lifecycle_gate():
-        _remember_chat(swap)
-        refusal = _unload_refusal()
-        if refusal is None and swap.chat_identity is None and await _non_gguf_chat():
-            refusal = ERR_NON_GGUF_CHAT
-        if refusal is not None:
-            swap.chat_identity = None
-            return refusal
-        await asyncio.to_thread(_evict_chat_model)
+    abort = _abort_event()
+    try:
+        async with model_load_gate(abort), inference_lifecycle_gate(abort):
+            _remember_chat(swap)
+            refusal = _unload_refusal()
+            if refusal is None and swap.chat_identity is None:
+                # A model in the chat seat also replaces an NPU chat; media and decision models do not.
+                if _npu_chat() or await _non_gguf_chat():
+                    refusal = ERR_NON_GGUF_CHAT
+            if refusal is not None:
+                swap.chat_identity = None
+                return refusal
+            await asyncio.to_thread(_evict_chat_model)
+    except asyncio.CancelledError:
+        # The gates raise this for a stop while they wait.
+        if not abort.is_set():
+            raise
+        return ERR_STOPPED
     return None
 
 
@@ -597,7 +606,9 @@ async def _swap_and_render_as(
             return refusal
 
     async def before_load() -> None:
-        """Again under the switch's gates: another chat can have started while it waited."""
+        """Again under the switch's gates: another chat, or a stop, can have come while it waited."""
+        if abort.is_set():
+            raise HTTPException(status_code = 409, detail = ERR_STOPPED.removeprefix("Error: "))
         if mode == "always" or await asyncio.to_thread(media_load_keeps_chat, swap.owner):
             return
         _remember_chat(swap)
@@ -994,6 +1005,12 @@ async def _non_gguf_chat() -> bool:
     return bool(getattr(orchestrator, "active_model_name", None))
 
 
+def _npu_chat() -> bool:
+    from core.inference import model_slots
+    from routes.inference import _resident_npu_model
+    return model_slots.in_slot(None, _resident_npu_model) is not None
+
+
 async def _ask_llm(prompt: str, name: str, subject: str) -> tuple[str, bool]:
     text, refused = await _complete_llm(name, prompt, subject)
     return (text if refused or text.startswith("Error") else f"{name} answered:\n{text}"), refused
@@ -1195,13 +1212,15 @@ async def _compose_music(
     )
     allow_model_switch_for_request(request.scope)
     lyrics = str(arguments.get("lyrics") or "")
-    # The music workflow needs a mode; with no lyrics a song is instrumental.
-    fields = {"workflow": "music", "model": name, "text": prompt, "mode": "song"}
-    fields["instrumental"] = not lyrics
+    mode = await asyncio.to_thread(_music_mode, name)
+    fields = {"workflow": "music", "model": name, "text": prompt, "mode": mode}
     if arguments.get("seconds") is not None:
         fields["duration_s"] = float(arguments["seconds"])
-    if lyrics:
-        fields["lyrics"] = lyrics
+    if mode == "song":
+        # With no lyrics a song is instrumental.
+        fields["instrumental"] = not lyrics
+        if lyrics:
+            fields["lyrics"] = lyrics
     response = None
     try:
         response = await _run_music_workflow(AudioRunRequest(**fields), request, subject)
@@ -1246,6 +1265,14 @@ def _music_model(name: str) -> Optional[str]:
     except Exception:  # noqa: BLE001
         return None
     return None
+
+
+def _music_mode(name: str) -> str:
+    """ "song", or "sfx" for a model that only makes sound effects."""
+    from core.inference.audio_cpp_models import downloaded_models
+
+    spec = next((m.music for m in downloaded_models("music") if m.id == name), None)
+    return "sfx" if spec and not spec.mode("song") and spec.mode("sfx") else "song"
 
 
 def _decision_ids() -> list[str]:
