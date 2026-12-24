@@ -3271,6 +3271,8 @@ class ChatCompletionRequest(BaseModel):
     _off_confirm_opt_out: bool = PrivateAttr(default = False)
     # Anthropic web_search allowed/blocked domains; server-side only, never a request field.
     _website_policy: Optional[dict] = PrivateAttr(default = None)
+    # The connected llama-server's template, so the token counter prices the date as it is sent.
+    _served_template: Optional[str] = PrivateAttr(default = None)
     # Scheduled runs restrict the MCP catalog to the servers selected on the task.
     _scheduled_mcp_server_ids: Optional[frozenset[str]] = PrivateAttr(default = None)
     _scheduled_skill_names: Optional[frozenset[str]] = PrivateAttr(default = None)
@@ -6689,6 +6691,10 @@ class DiffusionGenerateProgressResponse(BaseModel):
         None, description = "Live latent preview of the image being denoised, as a JPEG data URL"
     )
     preview_seq: int = Field(0, description = "Moves each time a new preview is published")
+    finished: list[str] = Field(
+        default_factory = list,
+        description = "Gallery ids of the images this account's running batch has finished, oldest first",
+    )
     message: Optional[str] = Field(
         None,
         description = "Status text for a phase with no steps (phase 'enhance': 'Enhancing prompt...')",
@@ -6855,6 +6861,11 @@ class DiffusionDownloadPlanResponse(BaseModel):
         "/images/load on any plan failure, which would start that very download. Null means "
         "nothing is known to be wrong -- the check reads metadata only and stays silent on an "
         "unreadable header, an unmapped base or an offline host.",
+    )
+    memory_notice: Optional[str] = Field(
+        None,
+        description = "What to know before the download of a pick that loads but runs slowly here: its weights do "
+        "not fit free RAM and are read from disk. Null when nothing is known.",
     )
     incompatible_code: Optional[str] = Field(
         None,
@@ -7095,6 +7106,11 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "Native sd.cpp execution mode: server (resident sd-server) | oneshot "
         "(per-image sd-cli) | null (diffusers engine)",
+    )
+    parses_prompt_attention: Optional[bool] = Field(
+        None,
+        description = "Native sd.cpp engine only: whether it reads (word:1.2) and [word] in the loaded model's prompts "
+        "as weights (true) or as plain text (false). Null on the other engines and when nothing is loaded.",
     )
     fallback_reason: Optional[str] = Field(
         None,

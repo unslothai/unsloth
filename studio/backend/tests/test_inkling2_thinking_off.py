@@ -18,7 +18,9 @@ from core.inference.chat_template_helpers import (  # noqa: E402
     open_inkling_answer_without_thinking,
 )
 
-FAMILIES = json.loads((_BACKEND / "tests/fixtures/chat_template_families.json").read_text())
+FAMILIES = json.loads(
+    (_BACKEND / "tests/fixtures/chat_template_families.json").read_text(encoding = "utf-8")
+)
 HEADER = "<|message_model|>"
 OPENED = HEADER + "<|content_text|>"
 REPO = FAMILIES["unsloth/Inkling-2-Mini"]["chat_template"]
