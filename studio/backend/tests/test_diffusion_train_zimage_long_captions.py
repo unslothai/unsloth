@@ -128,6 +128,21 @@ def test_switch_off_keeps_the_old_window_and_entries(monkeypatch, tmp_path):
     assert cache.get(cache.text_key(cap)) is not None
 
 
+def test_switch_off_does_not_read_a_whole_caption_from_the_cache(monkeypatch, tmp_path):
+    pipe, cache, cap = _pipe(), _cache(tmp_path), _caption(600)
+
+    def rows():
+        ((emb,),) = dit._encode_prompts_cached(SPEC, pipe, [cap], "cpu", cache)
+        return emb.shape[0]
+
+    assert rows() == 600
+    monkeypatch.setenv(ZIMAGE_LONG_PROMPTS_ENV, "0")
+    assert dit._load_warm_conditioning(cache, [], [], [cap], "cpu", spec = SPEC) == (None, None)
+    assert rows() == 512
+    monkeypatch.delenv(ZIMAGE_LONG_PROMPTS_ENV)
+    assert rows() == 600
+
+
 def test_other_families_keep_one_key(tmp_path):
     cache = _cache(tmp_path)
     spec = SimpleNamespace(encode_prompts = lambda pipe, caps, device: [(torch.ones(700, 2),)])

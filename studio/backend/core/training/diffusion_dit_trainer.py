@@ -3806,11 +3806,12 @@ def _caption_key(spec, pcache, cap, entry) -> str:
 
 def _cached_caption(spec, pcache, cap):
     entry = pcache.get(pcache.text_key(cap))
-    if getattr(spec, "text_maybe_cut", None) is None:
+    maybe_cut = getattr(spec, "text_maybe_cut", None)
+    if maybe_cut is None or (entry is not None and not maybe_cut(entry)):
         return entry
-    if entry is None or spec.text_maybe_cut(entry):
-        return pcache.get(pcache.text_key(cap) + "_whole")
-    return entry
+    whole = pcache.get(pcache.text_key(cap) + "_whole")
+    # Never with long prompts switched off: maybe_cut is False for every entry then.
+    return whole if whole is not None and maybe_cut(whole) else None
 
 
 def _encode_prompts_cached(spec, pipe, to_encode, device, pcache):
