@@ -122,6 +122,7 @@ def _needs_packed_loading():
 
 
 def test_layer_bytes_come_from_the_gguf_header(tmp_path):
+    _needs_packed_loading()
     _write_llama_gguf(tmp_path / "tiny.gguf")
     sizes = gp.gguf_layer_bytes(str(tmp_path / "tiny.gguf"))
     assert sizes == {i: _layer_bytes_by_hand() for i in range(_LAYERS)}
