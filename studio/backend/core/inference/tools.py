@@ -20154,9 +20154,14 @@ def _truncate_page_text(
         return window
     found = "" if start else _page_matches(text, cut, max_chars)
     if found:
-        # Beside the page where the window has the room, else out of the page's own share.
-        cut = min(cut, max(0, _dense_char_limit(text, max_chars + len(found)) - len(found)))
+        cut = _page_end(text, cut, max_chars, len(found))
     return window[:cut] + _PAGE_READ_ON_NOTICE.format(len(text), start + cut) + found
+
+
+def _page_end(text: str, cut: int, max_chars: int, beside: int) -> int:
+    """Where the page ends with ``beside`` characters of matches: they take room the window has
+    left, else the page's own."""
+    return min(cut, max(0, _dense_char_limit(text, max_chars + beside) - beside))
 
 
 def _page_matches(text: str, cut: int, max_chars: int) -> str:
@@ -20169,12 +20174,16 @@ def _page_matches(text: str, cut: int, max_chars: int) -> str:
 
     beside = _dense_char_limit(text, max_chars + cut_matches.MAX_CHARS) - cut
     room = min(cut_matches.MAX_CHARS, max(beside, int(cut * cut_matches.SHARE)))
-    begin = cut
+    begin, page_end = cut, None
     if room > beside:
         # Somewhat early: the page ends between two lines, and gives up room for the list of places too.
         begin = max(0, cut - (room - beside) - cut // 8)
+
+        def page_end(chars: int) -> int:
+            return _page_end(text, cut, max_chars, chars + len(_PAGE_MATCHES))
+
     try:
-        found = cut_matches.told(text, begin, request, room - len(_PAGE_MATCHES))
+        found = cut_matches.told(text, begin, request, room - len(_PAGE_MATCHES), page_end)
     except Exception:  # noqa: BLE001 -- the page itself is still an answer
         logger.debug("page matches failed", exc_info = True)
         return ""
