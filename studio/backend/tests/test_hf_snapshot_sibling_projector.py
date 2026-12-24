@@ -130,6 +130,24 @@ def test_cached_symlinks_rank_by_their_snapshot_name(tmp_path):
     assert config.gguf_mmproj_file == str(paths["F32"].resolve())
 
 
+def test_another_sizes_projector_is_refused(tmp_path):
+    snap = _snapshot(tmp_path)
+    shared = {"general.basename": "Qwen3-VL"}
+    weight = {**shared, "general.architecture": "qwen3vl", "general.type": "model"}
+    projector = {**shared, "general.architecture": "clip", "general.type": "mmproj"}
+    _cached(snap, "8B/Qwen3-VL-8B-Instruct-Q4_K_M.gguf", weight)
+    _cached(snap, "2B/mmproj-Qwen3-VL-2B-Instruct-F16.gguf", projector)
+
+    assert is_vision_model(str(snap), gguf_variant = "Q4_K_M") is False
+    assert ModelConfig.from_identifier(str(snap), gguf_variant = "Q4_K_M").gguf_mmproj_file is None
+
+    own = _cached(
+        snap, "projectors/mmproj-Qwen3-VL-8B-Instruct-F16.gguf", {**projector, "general.name": "8B"}
+    )
+    config = ModelConfig.from_identifier(str(snap), gguf_variant = "Q4_K_M")
+    assert config.gguf_mmproj_file == str(own.resolve())
+
+
 def test_native_grant_never_opens_a_sibling_folder(tmp_path, monkeypatch):
     snap = _snapshot(tmp_path)
     weight = _gguf(snap / "unsloth" / "UD-Q4_K_XL" / "Qwen4-35B-A3B-UD-Q4_K_XL.gguf", _WEIGHT)

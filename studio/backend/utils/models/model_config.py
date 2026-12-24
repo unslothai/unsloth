@@ -3223,13 +3223,22 @@ def _hf_snapshot_mmproj(
     weight_path: str, accept: Optional[Callable[[str], bool]] = None
 ) -> Optional[str]:
     """A paired projector anywhere in *weight_path*'s HF snapshot, as the repo-id load reuses."""
+    weight_sizes = _model_size_tokens(weight_path)
+
+    def _same_size(candidate: str) -> bool:
+        if accept is not None and not accept(candidate):
+            return False
+        # A repo of several sizes shares one basename, which alone would pair them.
+        sizes = _model_size_tokens(candidate)
+        return not (weight_sizes and sizes and weight_sizes.isdisjoint(sizes))
+
     for directory in Path(weight_path).parents:
         parent = directory.parent
         if parent.name.casefold() == "snapshots" and parent.parent.name.casefold().startswith(
             "models--"
         ):
             return detect_mmproj_file(
-                weight_path, search_root = str(directory), accept = accept, scan_whole_root = True
+                weight_path, search_root = str(directory), accept = _same_size, scan_whole_root = True
             )
     return None
 
