@@ -3109,7 +3109,7 @@ def _offline_quantize_to_fp8(
             config = text_config
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
-        with sync_load_when_quantizing(qconfig, config):
+        with keep_compile_settings(), sync_load_when_quantizing(qconfig, config):
             model = auto_model.from_pretrained(
                 model_name,
                 config = config,
@@ -5829,6 +5829,31 @@ def sync_load_when_quantizing(quantization_config, model_config):
         yield
     finally:
         os.environ.pop(_ASYNC_LOAD_ENV, None)
+
+
+@contextlib.contextmanager
+def keep_compile_settings():
+    """torchao's converters switch torch.compile's kernel tuner on for the whole process
+    (recommended_inductor_config_setter). Left on, the first training step after load_in_fp8 compiles and times every
+    kernel many times over: minutes instead of seconds."""
+    try:
+        from torch._inductor import config
+    except ImportError:
+        yield
+        return
+    names = (
+        "coordinate_descent_tuning",
+        "coordinate_descent_check_all_directions",
+        "force_fuse_int_mm_with_mul",
+        "fx_graph_cache",
+    )
+    before = {name: getattr(config, name) for name in names if hasattr(config, name)}
+    try:
+        yield
+    finally:
+        for name, value in before.items():
+            if getattr(config, name) != value:
+                setattr(config, name, value)
 
 
 def gptq_trainable_quantization_config(model_config, user_quantization_config):

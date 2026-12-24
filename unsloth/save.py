@@ -84,6 +84,7 @@ from .models.loader_utils import (
     checkpoint_folder_quant_method,
     get_16bit_model_name,
     prequantized_snapshot_original,
+    keep_compile_settings,
     sync_load_when_quantizing,
     _resolve_hub_repo_cached_file,
     _tokenizer_cache_dir,
@@ -10117,7 +10118,8 @@ def _unsloth_save_torchao_with_attached_config(
         )
         return
 
-    _convert_torchao_model(model)
+    with keep_compile_settings():
+        _convert_torchao_model(model)
 
     # TorchAO does not support safe_serialization reliably.
     safe_serialization = False
@@ -10465,7 +10467,7 @@ def _unsloth_save_torchao_with_given_config(
         # The original stays offloaded until the quantized copy is saved AND released, else both are resident at once and the restore OOMs.
         try:
             _collect_garbage(after = clean_gpu_cache)
-            with sync_load_when_quantizing(quantization_config, None):
+            with keep_compile_settings(), sync_load_when_quantizing(quantization_config, None):
                 quantized_model = auto_model.from_pretrained(
                     staging,
                     device_map = "auto",
@@ -11269,7 +11271,7 @@ def _unsloth_save_torchao(
         print(f"Unsloth: Quantizing the merged model to torchao {kind}...")
         dtype_kw = {"torch_dtype": torch.bfloat16} if HAS_TORCH_DTYPE else {"dtype": torch.bfloat16}
         _reload_qconfig = TorchAoConfig(quant_type = quant_type)
-        with sync_load_when_quantizing(_reload_qconfig, None):
+        with keep_compile_settings(), sync_load_when_quantizing(_reload_qconfig, None):
             quantized_model = auto_model.from_pretrained(
                 staging,
                 device_map = "auto",
