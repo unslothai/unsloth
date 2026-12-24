@@ -1328,6 +1328,11 @@ async def lifespan(app: FastAPI):
 
     await _close_llama_http()
 
+    # Its own thread stops the VM: an embedded host lives on, and an exiting one waits at exit.
+    from core.colab_launcher import cancel_launch as _cancel_colab_launch
+
+    _cancel_colab_launch()
+
     from core.inference.linked_instances import aclose as _close_linked_http
 
     await _close_linked_http()

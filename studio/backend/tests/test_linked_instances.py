@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
 import threading
 from dataclasses import replace
@@ -771,9 +773,6 @@ def test_status_and_info_report_a_rebound_http_remote_offline(monkeypatch):
 
 
 def test_linked_url_images_are_served_from_this_machine(monkeypatch):
-    import base64
-    import io
-
     from PIL import Image
 
     import routes.inference as inference
@@ -1288,3 +1287,29 @@ def test_a_caller_who_leaves_while_the_remote_loads_ends_the_request(
 
     assert asyncio.run(run()).status_code == 499
     assert stopped and [e.status for e in monitor._entries] == ["cancelled"]
+
+
+@pytest.mark.parametrize(
+    "remote_recipe, seed", [('{"seed": 7, "steps": 4, "guidance": 1.5, "hidden": 1}', 7), ("[]", 0)]
+)
+def test_the_gallery_serves_a_linked_image(monkeypatch, tmp_path, remote_recipe, seed):
+    from PIL import Image
+    from PIL.PngImagePlugin import PngInfo
+
+    import routes.inference as inference
+    from core.inference import image_gallery
+
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: tmp_path)
+    monkeypatch.setattr(inference, "_absolute_image_url", lambda request, image_id: image_id)
+    info, buffer = PngInfo(), io.BytesIO()
+    info.add_text("unsloth", remote_recipe)
+    Image.new("RGB", (16, 8)).save(buffer, format = "PNG", pnginfo = info)
+    remote = {"data": [{"b64_json": base64.b64encode(buffer.getvalue()).decode()}]}
+    response = inference._linked_images_as_local_urls(
+        None, json.dumps(remote).encode(), "a cat", ({"name": "wsl"}, "unsloth/flux")
+    )
+    image_id = json.loads(response.body)["data"][0]["url"]
+    assert image_gallery.owned_image_path(image_id) is not None
+    (listed,) = image_gallery.list_images()
+    assert (listed["seed"], listed["model"]) == (seed, "@wsl/unsloth/flux")
+    assert "hidden" not in listed

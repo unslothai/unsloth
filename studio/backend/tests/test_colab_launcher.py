@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -770,6 +771,26 @@ def test_exit_waits_for_a_failed_launch_to_stop_its_vm(monkeypatch):
     cl._stop_unfinished_launch()
     assert fake.kinds()[-1] == "stop" and cl.list_sessions() == []
     assert cl.current_job()["state"] == "failed"
+
+
+def test_stopping_the_server_cancels_a_launch_and_exit_still_waits_for_it(monkeypatch):
+    # An embedded host outlives its server, so exit alone would leave the launch running.
+    fake, installing = FakeColab(), threading.Event()
+
+    def on_install(cancel):
+        installing.set()
+        cancel.wait(10)
+
+    fake.on_install = on_install
+    monkeypatch.setattr(cl, "run_shell", fake)
+    cl.start_launch("L4", "colab-l4")
+    assert installing.wait(10)
+    source = (Path(cl.__file__).parents[1] / "main.py").read_text(encoding = "utf-8")
+    assert "_cancel_colab_launch()" in source[source.index("async def lifespan") :]
+    cl.cancel_launch()
+    cl._stop_unfinished_launch()
+    assert fake.kinds()[-1] == "stop" and cl.list_sessions() == []
+    assert cl.current_job()["state"] == "cancelled"
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason = "needs bash")

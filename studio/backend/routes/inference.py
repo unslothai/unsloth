@@ -63061,13 +63061,25 @@ def _linked_images_as_local_urls(
             continue
         image = Image.open(io.BytesIO(base64.b64decode(encoded)))
         image.load()
+        try:
+            recipe = json.loads(image.info.get("unsloth") or "{}")
+        except (TypeError, ValueError):
+            recipe = None
+        recipe = recipe if isinstance(recipe, dict) else {}
+        # The gallery serves only files that record these; the rest of a remote's recipe is not ours.
+        numbers = {
+            key: value if type(value := recipe.get(key)) in (int, float) else 0
+            for key in ("steps", "guidance", "seed")
+        }
         record = image_gallery.save(
             image,
             {
                 "prompt": prompt,
                 "width": image.width,
                 "height": image.height,
+                **numbers,
                 "model": f"{linked_instances.MODEL_PREFIX}{instance['name']}/{remote_model}",
+                "model_kind": "connection",
                 "batch_index": index,
                 "created_at": float(created),
             },
