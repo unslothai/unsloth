@@ -2012,6 +2012,32 @@ def test_padded_null_is_dropped_where_the_schema_does_not_allow_null():
     }
 
 
+@pytest.mark.parametrize("padded", [True, False])
+def test_grpo_prompts_render_a_thinking_field_as_reasoning(padded):
+    from datasets import Dataset
+
+    from core.training.rl import render_grpo_prompts
+
+    class Tok:
+        chat_template = "{{ message.reasoning_content }}"
+
+        def apply_chat_template(self, messages, tokenize, add_generation_prompt):
+            return "".join(
+                f"[{m['role']}:{m.get('reasoning_content') or ''}|{m['content']}]" for m in messages
+            )
+
+    # Without Arrow's null padding nothing else makes these rows need rendering.
+    other = {} if padded else {"thinking": ""}
+    prompt = [
+        {"role": "user", "content": "2+2?", **other},
+        {"role": "assistant", "content": "4", "thinking": "2 and 2"},
+        {"role": "user", "content": "+1?", **other},
+    ]
+    out, rendered = render_grpo_prompts(Dataset.from_list([{"prompt": prompt}]), Tok(), None)
+    assert rendered
+    assert out[0]["prompt"] == "[user:|2+2?][assistant:2 and 2|4][user:|+1?]"
+
+
 def test_preference_rows_render_a_thinking_field_as_reasoning():
     pytest.importorskip("trl")
     from core.training.rl import render_preference_rows

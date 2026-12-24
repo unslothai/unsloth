@@ -589,6 +589,7 @@ def render_grpo_prompts(
     )
     drop = [c for c in ("tools", "chat_template_kwargs") if c in columns]
     from core.training.rewards import PREFILL_COLUMN, TOOLS_COLUMN
+    from utils.datasets.chat_templates import _thinking_as_reasoning_content
 
     keep_tools = (keep_turns if keep_tools is None else keep_tools) and "tools" in drop
     # TRL drops an assistant prefill's continuation, so render it here and keep it for the rewards.
@@ -596,8 +597,18 @@ def render_grpo_prompts(
         isinstance(p, list) and p and isinstance(p[-1], dict) and p[-1].get("role") == "assistant"
         for p in dataset["prompt"]
     )
+    renames_thinking = any(
+        isinstance(p, list) and _thinking_as_reasoning_content(tokenizer, p) is not p
+        for p in dataset["prompt"]
+    )
     if not (
-        thinking or nulls or tools or row_kwargs or prefills or _has_tool_ended_prompts(dataset)
+        thinking
+        or nulls
+        or tools
+        or row_kwargs
+        or prefills
+        or renames_thinking
+        or _has_tool_ended_prompts(dataset)
     ):
         if keep_tools:
             dataset = dataset.map(lambda row: {TOOLS_COLUMN: json.dumps(_row_tools(row))})
@@ -611,6 +622,8 @@ def render_grpo_prompts(
             isinstance(prompt, list) and bool(prompt) and prompt[-1].get("role") == "assistant"
         )
         messages = _without_padded_arguments(_without_nulls(prompt), row_tools)
+        if isinstance(messages, list):
+            messages = _thinking_as_reasoning_content(tokenizer, messages)
         tool_kwargs = {"tools": row_tools} if row_tools else {}
         # The row's own kwargs win over the run's thinking switch, as for preference rows.
         template_kwargs = {**kwargs, **_row_template_kwargs(row)}
