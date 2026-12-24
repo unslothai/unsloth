@@ -53,7 +53,7 @@ ALL = (
     "GGML_HIP_MMVQ_DENSE_UNROLL",
     "GGML_HIP_MMVQ_DENSE_UNROLL",  # gfx1200 row
     "GGML_CUDA_MOE_REDUCE_COL_GRID",
-    # Qwen4 prompt kernels on gfx1200 with the expert cache
+    # gfx1200 with the expert cache
     "GGML_HIP_HC_PROMPT_FUSE",
     "GGML_HIP_GDN_CHUNK16",
     "GGML_HIP_LI_WMMA",

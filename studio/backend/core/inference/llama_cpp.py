@@ -14601,7 +14601,7 @@ def _hip_pin_env(
     return {**env, **added}
 
 
-# Qwen4 prompt hyper-connection fusion on HIP, any placement (#24667); gfx1200 takes it from _PIN_OPT_INS.
+# Qwen4 HC prompt fusion (#24667); gfx1200 takes it from _PIN_OPT_INS, not this set.
 _HIP_HC_PROMPT_FUSE_SWITCH = "UNSLOTH_HIP_HC_PROMPT_FUSE"
 _HIP_HC_PROMPT_FUSE_ENV = "GGML_HIP_HC_PROMPT_FUSE"
 _HIP_HC_PROMPT_FUSE_ARCHS = frozenset({"gfx1151", "gfx1201"})
@@ -15921,8 +15921,7 @@ _HIP_QWEN4_PROMPT_KERNELS = (
     "GGML_HIP_MM_F32_WMMA",
     "GGML_HIP_HC_UPMIX",
 )
-# RX 9060 XT 16 GB, experts behind the cache: 8K / 16K / 32K prompts +12 / +14 / +15%, KLD against fp32 no higher.
-# The expert kernel does not start there, so it stays out.
+# Expert cache: +12/+14/+15% at 8K/16K/32K prompts, KLD vs fp32 no higher; MOE_FFN_WMMA stays out: it does not start there.
 _HIP_PROMPT_KERNELS_CACHED_ARCHS = frozenset({"gfx1200"})
 _HIP_QWEN4_CACHED_PROMPT_KERNELS = (
     _HIP_HC_PROMPT_FUSE_ENV,
@@ -15947,7 +15946,6 @@ def _hip_prompt_kernels_resident(cmd: Sequence[str], env: Mapping[str, str]) -> 
 
 
 def _hip_prompt_kernels_cached(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Measured only with Studio's automatic expert cache."""
     return _hip_prompt_kernels_on() and _argv_moe_cache_auto(cmd)
 
 
@@ -16461,7 +16459,7 @@ _PIN_OPT_INS = (
             hip_archs = archs,
         )
         for names, when, archs in (
-            # First: it names the fusion before HC_UPMIX, which requires it.
+            # Fusion must come first: HC_UPMIX requires it.
             (
                 _HIP_QWEN4_CACHED_PROMPT_KERNELS,
                 _hip_prompt_kernels_cached,
