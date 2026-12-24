@@ -237,6 +237,15 @@ export type ModelPhase =
       tokens: number | null;
     };
 
+/** "2/8" when only some running requests report a rate. Null at zero: every reply starts without one. */
+export function partialRateCoverage(phase: ModelPhase): string | null {
+  return phase.kind === "generating" &&
+    phase.reporting > 0 &&
+    phase.reporting < phase.inFlight
+    ? `${phase.reporting}/${phase.inFlight}`
+    : null;
+}
+
 export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
   if (!response) {
     return { kind: "offline" };

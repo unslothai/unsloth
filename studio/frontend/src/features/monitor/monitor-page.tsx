@@ -55,6 +55,7 @@ import {
   modelPhase,
   modelRows,
   niceCeiling,
+  partialRateCoverage,
   recentRequests,
   requestStatus,
   requestTotals,
@@ -226,13 +227,14 @@ function PhaseReadout({
       phase.tokens != null ? `${formatTokens(phase.tokens)} tokens` : null,
       phase.rate != null ? `${formatTokPerSec(phase.rate)} tok/s` : null,
     ].filter(Boolean);
+    const coverage = partialRateCoverage(phase);
     return (
       <div className="flex w-full max-w-72 flex-col gap-1.5" aria-live="polite">
         <div className="flex items-baseline justify-between gap-3 text-ui-12">
           <span className="flex items-center gap-2 text-foreground">
             <LiveDot tone="busy" />
-            {phase.reporting < phase.inFlight
-              ? `${phase.reporting}/${phase.inFlight} reporting a rate`
+            {coverage
+              ? `${coverage} reporting a rate`
               : phase.streams > 1
                 ? `${phase.streams} replies streaming`
                 : "Streaming a reply"}
@@ -361,6 +363,7 @@ function ModelCard({
   );
   const liveDecode = phase.kind === "generating" ? phase.rate : null;
   const lastDecode = phase.kind === "ready" ? finished?.tok_per_sec : null;
+  const coverage = partialRateCoverage(phase);
   const livePrefill =
     phase.kind === "prefill" ? (latest(prefill) ?? null) : null;
   const queue = api?.queue;
@@ -449,9 +452,9 @@ function ModelCard({
           value={formatTokPerSec(liveDecode ?? lastDecode)}
           unit="tok/s"
           hint={
-            phase.kind === "generating" && liveDecode != null
-              ? phase.reporting < phase.inFlight
-                ? `live · ${phase.reporting}/${phase.inFlight} reporting`
+            liveDecode != null
+              ? coverage
+                ? `live · ${coverage} reporting`
                 : "live"
               : lastDecode != null
                 ? "last reply"

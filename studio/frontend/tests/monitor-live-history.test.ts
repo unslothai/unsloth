@@ -19,6 +19,7 @@ import {
   modelPhase,
   modelRows,
   niceCeiling,
+  partialRateCoverage,
   requestStatus,
   requestTotals,
   throughputAt,
@@ -253,6 +254,22 @@ test("unreported phases need no queue and live rates can be partial", () => {
     assert.equal(partial.reporting, 2);
     assert.equal(partial.inFlight, 9);
   }
+});
+
+test("coverage is named only for a partial live rate", () => {
+  const stream = (rate: number | null) =>
+    entry({
+      status: "running",
+      running_phase: "token_generation",
+      live_tok_per_sec: rate,
+    });
+  const unknown = entry({ status: "running" });
+  const coverage = (entries: ApiMonitorEntry[]) =>
+    partialRateCoverage(modelPhase(response(entries)));
+  assert.equal(coverage([stream(29), stream(29), unknown]), "2/3");
+  assert.equal(coverage([stream(29), stream(29)]), null);
+  assert.equal(coverage([stream(null)]), null);
+  assert.equal(coverage([unknown]), null);
 });
 
 test("unknown phases are independent of aggregate queue depth", () => {
