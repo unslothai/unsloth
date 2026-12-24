@@ -12,6 +12,7 @@ import sys
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 generation_utils = pytest.importorskip("transformers.generation.utils")
 if not hasattr(generation_utils, "DeferredStopCheck"):
@@ -88,6 +89,14 @@ def test_returned_linear_attention_cache_follows_transformers(dg):
         assert _supported("cuda", _Cache(True, [_Linear()]), returned = False)
 
 
+def test_returned_tuple_cache_is_not_deferred(dg):
+    """The fast decode path returns its KV cache as a tuple (PPO rollouts ask for the dict output)."""
+    layer = (torch.zeros(1, 1, 1, 1), torch.zeros(1, 1, 1, 1))
+    with dg.rl_generation():
+        assert not _supported("cuda", (layer,), returned = True)
+        assert _supported("cuda", (layer,), returned = False)
+
+
 def test_studio_and_plain_generate_scopes_unchanged(dg):
     with dg.studio_generation():
         assert not _supported("cuda")
@@ -122,7 +131,7 @@ def test_install_idempotent(dg):
     assert generation_utils.DeferredStopCheck.is_supported is first
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_cuda_generate_same_tokens(dg):
     from transformers import AutoModelForCausalLM, Qwen3Config
 

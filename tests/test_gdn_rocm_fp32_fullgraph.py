@@ -59,6 +59,7 @@ def scan(monkeypatch):
     monkeypatch.setitem(fla_vendor._rocm_fp32_state, "logged", False)
     monkeypatch.setattr(B, "_GDN_OP", [True])
     monkeypatch.setattr(B, "_gdn_fp32_faults", lambda q: q.dtype == torch.float32)
+    monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [frozenset({0})])
     monkeypatch.setattr(B, "_GDN_STATS", dict.fromkeys(B._GDN_STATS, 0))
     # As zoo installs it: behind torch.compiler.disable.
     public = torch.compiler.disable(fla_vendor._make_rocm_fp32_chunk_gated_delta_rule(_fla_kernel))
@@ -227,3 +228,53 @@ def test_fp32_under_nonreentrant_checkpoint(scan):
     from torch.utils.checkpoint import checkpoint
     compiled = torch.compile(_block(scan), backend = "aot_eager", fullgraph = True, dynamic = True)
     _grads_match(compiled, scan, lambda fn, args: checkpoint(fn, *args, use_reentrant = False))
+
+
+def test_no_gfx11_registers_no_callable(monkeypatch):
+    import gc
+    import weakref
+
+    monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [frozenset()])
+    monkeypatch.setattr(B, "_rocm_fp32_fault_devices", lambda: frozenset())
+    layer = torch.nn.Linear(2, 2)
+
+    def scan(
+        q,
+        k,
+        v,
+        g = None,
+        beta = None,
+        **kwargs,
+    ):
+        return layer(v), None
+
+    before = len(G._FP32_FNS)
+    adapter = B._gdn_chunk_adapter(scan)
+    assert len(G._FP32_FNS) == before
+    alive = weakref.ref(layer)
+    del adapter, scan, layer
+    gc.collect()
+    assert alive() is None
+
+
+def test_fp32_first_self_check_uses_bf16_on_gfx11(monkeypatch):
+    class Mixer:
+        num_v_heads = num_k_heads = HEADS
+        head_k_dim = head_v_dim = DIM
+
+    class Hidden:
+        shape = (2, 8, 4)
+        dtype = torch.float32
+        device = torch.device("cuda", 0)
+
+    def dtype_of(make_inputs):
+        cells = dict(zip(make_inputs.__code__.co_freevars, make_inputs.__closure__))
+        return cells["dt"].cell_contents
+
+    monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [frozenset({0})])
+    assert dtype_of(B._gdn_check_inputs(Mixer(), Hidden())) == torch.bfloat16
+    monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [frozenset({1})])
+    assert dtype_of(B._gdn_check_inputs(Mixer(), Hidden())) == torch.float32
+    monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [frozenset({0})])
+    Hidden.dtype = torch.bfloat16
+    assert dtype_of(B._gdn_check_inputs(Mixer(), Hidden())) == torch.bfloat16

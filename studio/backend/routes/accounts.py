@@ -116,6 +116,9 @@ def retire_account_roots(account: AccountContext):
     retire_load_for_account(account.account_id)
     video_module.retire_load_for_account(account.account_id)
     retire_account_loads(account.account_id)
+    from core.inference import page_read_ahead
+
+    page_read_ahead.forget(account.account_id)
     run_as(account, close_mcp_sessions)
     run_as(account, invalidate_tool_cache)
     from storage.studio_db import close_wal_keeper_for

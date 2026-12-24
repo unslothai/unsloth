@@ -1101,6 +1101,38 @@ def test_a_failed_slot_reload_puts_the_previous_version_back(served):
     assert seen[-1][1].lora_path == "/tmp/v1"
 
 
+def test_a_reload_that_fails_after_registering_does_not_leave_the_new_version_in_the_slot(served):
+    server, llm = served
+    engine = llm.llm_engine
+    # Like vLLM's LRU worker manager: the id is registered before its layers are written, and adding an id
+    # that is already registered only touches the registered entry.
+    registry = {}
+    original_add, original_remove = engine.add_lora, engine.remove_lora
+
+    def add_lora(lora):
+        original_add(lora)
+        if lora.lora_int_id in registry:
+            return True
+        registry[lora.lora_int_id] = lora.lora_path
+        if lora.lora_path == "/tmp/v2":
+            raise RuntimeError("layer write failed")
+        return True
+
+    def remove_lora(lora_id):
+        original_remove(lora_id)
+        return registry.pop(lora_id, None) is not None
+
+    engine.add_lora, engine.remove_lora = add_lora, remove_lora
+    _post(server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v1", "lora_path": "/tmp/v1"})
+    with pytest.raises(urllib.error.HTTPError) as error:
+        _post(
+            server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v2", "lora_path": "/tmp/v2"}
+        )
+    assert error.value.code == 400
+    (slot,) = set(engine.added_loras)
+    assert registry == {slot: "/tmp/v1"}
+
+
 def test_unloading_the_newest_version_puts_the_previous_one_back_in_the_slot(served):
     server, llm = served
     engine = llm.llm_engine

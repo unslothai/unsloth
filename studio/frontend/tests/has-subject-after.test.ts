@@ -97,10 +97,6 @@ const ALLOWED_SELECTORS = new Set<string>([
   "[data-sonner-toast][data-styled=true]:has([data-button]):has([data-icon]) [data-content]",
   "[data-sonner-toast][data-styled=true]:has([data-button]) [data-button]",
   "[data-sonner-toast][data-styled=true]:has([data-button]):has([data-icon]) [data-button]",
-  // Sidebar footer fade (index.css): the sidebar never holds the thread.
-  "html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot=sidebar-inner]:has([data-slot=sidebar-footer-fade][data-visible=true]) .sidebar-scroll-fade",
-  "html[data-glass=macos] [data-slot=sidebar-inner]:has([data-slot=sidebar-footer-fade][data-visible=true]) .sidebar-scroll-fade",
-  "html[data-glass-clear] [data-slot=sidebar-inner]:has([data-slot=sidebar-footer-fade][data-visible=true]) .sidebar-scroll-fade",
 ]);
 
 const FUNCTIONAL = new Set([

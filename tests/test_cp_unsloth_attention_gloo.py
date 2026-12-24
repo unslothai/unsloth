@@ -518,7 +518,7 @@ def test_fast_qwen3_attention_dpo_grpo_match_one_process():
 
 
 _REAL_COMPILED = r"""
-import os, sys
+import inspect, os, sys
 os.environ["UNSLOTH_COMPILE_LOCATION"] = sys.argv[1]
 import unsloth
 from unsloth_zoo.compiler import unsloth_compile_transformers
@@ -529,7 +529,8 @@ forward = modeling.Qwen3Attention.forward
 caller = uh._registry_caller(forward)
 # The shape the one-step delegation follow relies on: the class forward only calls the module-level copy.
 assert forward.__module__ == "unsloth_compiled_module_qwen3", forward.__module__
-assert forward.__code__.co_names == ("Qwen3Attention_forward",), forward.__code__.co_names
+names = inspect.unwrap(forward).__code__.co_names
+assert names == ("Qwen3Attention_forward",), names
 assert caller is not None and caller.__name__ == "Qwen3Attention_forward", caller
 assert caller.__module__ == "unsloth_compiled_module_qwen3", caller.__module__
 from tests import test_cp_ulysses_generic_gloo as g

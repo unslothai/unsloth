@@ -305,10 +305,18 @@ def _plain_fp8_scan(header: dict) -> Optional[ComfyQuantScan]:
     return scan if scan.layers else None
 
 
-def scan_comfy_quant(path: Optional[str], *, plain_fp8: bool = False) -> Optional[ComfyQuantScan]:
+def scan_comfy_quant(
+    path: Optional[str],
+    *,
+    plain_fp8: bool = False,
+    resolved_component: bool = False,
+) -> Optional[ComfyQuantScan]:
     """Torch-free header read; None for a plain checkpoint, never raises. ``plain_fp8``: an unscaled fp8 file
     reads as unit-scale fp8 layers instead of None."""
-    if not path or not str(path).lower().endswith(".safetensors") or not os.path.isfile(path):
+    # Cache blobs have no suffix; the component spec was suffix-checked before resolution.
+    if not path or (not resolved_component and not str(path).lower().endswith(".safetensors")):
+        return None
+    if not os.path.isfile(path):
         return None
     try:
         header, base = _read_header(str(path))

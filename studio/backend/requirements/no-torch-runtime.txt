@@ -114,6 +114,8 @@ pillow==11.3.0; python_version < "3.10"
 # "RAG unavailable". Same marker as studio.txt: this file is installed directly on an update.
 sqlite-vec==0.1.9; sys_platform != "win32" or platform_machine != "ARM64"
 # HNSW (usearch + numkong): optional, installed by studio/install_hnsw_prebuilt.py as in studio.txt.
+# Chat PDF export disables code ligatures while preserving the font tables.
+fonttools>=4.22
 # pymupdf publishes a win_arm64 wheel only for 1.28.2 (2.0 has none, so ">=" builds MuPDF from source).
 pymupdf==1.27.2.3; sys_platform != "win32" or platform_machine != "ARM64"
 pymupdf==1.28.2; sys_platform == "win32" and platform_machine == "ARM64"
@@ -122,7 +124,7 @@ pymupdf==1.28.2; sys_platform == "win32" and platform_machine == "ARM64"
 pymupdf4llm==0.3.4
 python-docx==1.2.0
 
-# 6.0.2 is affected by PYSEC-2026-87, fixed in 6.1.0. Pinning the file made the
+# 6.0.2 has a known security bug, fixed in 6.1.0. Pinning the file made the
 # advisory visible to the nightly pip-audit in security-audit.yml, where a bare
 # entry had always resolved to whatever was current and so never reported.
 lxml==6.1.1

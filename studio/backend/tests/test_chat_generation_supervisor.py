@@ -111,7 +111,7 @@ async def test_durable_producer_preserves_monitor_origin(monkeypatch, scope, cal
             "type": "http",
             "method": "POST",
             "path": "/api/inference/chat-runs",
-            "headers": headers,
+            "headers": [*headers, (b"x-unsloth-chat-model", b"1")],
             "app": app,
             "client": ("127.0.0.1", 5000),
             "server": ("127.0.0.1", 8000),
@@ -138,32 +138,36 @@ async def test_durable_producer_preserves_monitor_origin(monkeypatch, scope, cal
                 inference._request_used_api_key(background),
                 runs_db.API_MONITOR_ORIGIN_FIELD in payload.model_extra,
                 "authorization" in background.headers,
+                inference._uses_chat_model(background, payload.cancel_id),
+                runs_db.CHAT_MODEL_FIELD in payload.model_extra,
             )
         )
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
     await ChatGenerationSupervisor(app)._produce("run-1")
-    assert observed == [(expected, False, False)]
+    assert observed == [(expected, False, False, caller == "session", False)]
 
 
-def test_monitor_origin_is_not_part_of_retry_identity():
+@pytest.mark.parametrize("field", [runs_db.API_MONITOR_ORIGIN_FIELD, runs_db.CHAT_MODEL_FIELD])
+def test_server_routing_fields_are_not_part_of_retry_identity(field):
     args = dict(thread_id = "t", user_message_id = "u", assistant_message_id = "a")
     payload = {"model": "local"}
     _, original = runs_db.canonical_request(**args, request_payload = payload)
-    for origin in (False, True):
+    for value in (False, True):
         encoded, identity = runs_db.canonical_request(
-            **args, request_payload = {**payload, runs_db.API_MONITOR_ORIGIN_FIELD: origin}
+            **args, request_payload = {**payload, field: value}
         )
         assert identity == original
-        assert json.loads(encoded)[runs_db.API_MONITOR_ORIGIN_FIELD] is origin
+        assert json.loads(encoded)[field] is value
 
 
-def test_client_cannot_supply_monitor_origin():
+@pytest.mark.parametrize("field", [runs_db.API_MONITOR_ORIGIN_FIELD, runs_db.CHAT_MODEL_FIELD])
+def test_client_cannot_supply_server_routing_fields(field):
     from fastapi import HTTPException
 
     payload = _create_payload()
-    payload.requestPayload[runs_db.API_MONITOR_ORIGIN_FIELD] = False
+    payload.requestPayload[field] = True
     with pytest.raises(HTTPException) as exc:
         run_routes._sanitize_request(payload)
     assert exc.value.status_code == 400
@@ -173,7 +177,7 @@ def test_client_cannot_supply_monitor_origin():
 async def test_public_chat_wrapper_keeps_cancel_on_disconnect(monkeypatch):
     observed = []
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
         observed.append(cancel_on_disconnect)
         return "response"
 
@@ -184,6 +188,44 @@ async def test_public_chat_wrapper_keeps_cancel_on_disconnect(monkeypatch):
     )
     assert await inference.openai_chat_completions(payload, object(), "alice") == "response"
     assert observed == [True]
+
+
+_STREAM_ID = "a" * 32
+_RESUMABLE = {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": _STREAM_ID}
+_PREVIEW = "/p/some-checkpoint/v1/chat/completions"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "headers,path,expected",
+    [
+        (_RESUMABLE, "/v1/chat/completions", False),
+        ({"X-Unsloth-Events": "1"}, "/v1/chat/completions", True),
+        ({"X-Unsloth-Resumable-Stream": _STREAM_ID}, "/v1/chat/completions", True),
+        (
+            {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": "short"},
+            "/v1/chat/completions",
+            True,
+        ),
+        (_RESUMABLE, _PREVIEW, True),
+    ],
+)
+async def test_only_resumable_studio_streams_survive_disconnect(
+    monkeypatch, headers, path, expected
+):
+    observed = []
+
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
+        observed.append(cancel_on_disconnect)
+        return "response"
+
+    monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
+    payload = ChatCompletionRequest(model = "local", messages = [{"role": "user", "content": "Hi"}])
+    request = SimpleNamespace(headers = headers, scope = {"path": path})
+    assert await inference.openai_chat_completions(payload, request, "alice") == "response"
+    assert observed == [expected]
+    leftover = inference.resumable_streams._STREAMS.pop(_STREAM_ID, None)
+    assert leftover is None or leftover.done
 
 
 @pytest.mark.parametrize(

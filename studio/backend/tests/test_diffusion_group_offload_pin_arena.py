@@ -162,3 +162,64 @@ def test_every_up_front_group_offload_apply_goes_through_the_arena():
     from core.inference import diffusion as d
 
     assert "_apply_group_offloading_packed(" in inspect.getsource(d._offload_controlnet_module)
+
+
+@pytest.mark.parametrize(
+    "cap_kib, packed",
+    [(0, ()), (512, (1, 2)), (900, (1, 2, 5)), (1024, (1, 2, 4, 5))],
+)
+def test_klein_stream_pins_prefer_both_streams_then_decode_restore(unpinned_slabs, cap_kib, packed):
+    go = pytest.importorskip("diffusers.hooks.group_offloading")
+    x = torch.randn(2, 256)
+    groups = []
+    for resident in (True, False, False, True, True, False):
+        layer = torch.nn.Linear(256, 256, bias = False)
+        group = go.ModuleGroup(
+            [layer],
+            torch.device("cpu"),
+            torch.device("cpu"),
+            layer,
+            stream = object(),
+            record_stream = True,
+            low_cpu_mem_usage = True,
+        )
+        group._unsloth_resident = resident
+        if resident:
+            layer.weight.data = layer.weight.detach().clone()
+        groups.append(group)
+
+    def pointers(g):
+        param, src = next(iter(g.cpu_param_dict.items()))
+        return param.data_ptr(), src.data_ptr()
+
+    expected = [g.modules[0](x).detach() for g in groups]
+    before = [pointers(g) for g in groups]
+    dm._pin_rocm_klein_groups(groups[:3], groups[3:], cap_kib << 10)
+    assert sum(unpinned_slabs) <= cap_kib << 10
+    for i, g in enumerate(groups):
+        live, host = pointers(g)
+        assert (host != before[i][1]) == (i in packed)
+        assert live == (before[i][0] if g._unsloth_resident else host)
+        g.offload_()
+        assert pointers(g) == (host, host)
+        assert torch.equal(g.modules[0](x), expected[i])
+
+
+def test_klein_stream_pins_scope(monkeypatch):
+    from types import SimpleNamespace
+    from core.inference import rocm_bf16
+
+    dit = type("Flux2Transformer2DModel", (torch.nn.Module,), {"inner_dim": 3072})()
+    enc = type("Qwen3ForCausalLM", (torch.nn.Module,), {"dtype": torch.bfloat16})()
+    pipe = SimpleNamespace(transformer = dit, text_encoder = enc)
+    device = torch.device("cuda:2")
+    monkeypatch.setattr(dm.sys, "platform", "linux")
+    monkeypatch.setattr(dm, "is_rocm_torch", lambda _: True)
+    monkeypatch.setattr(dm, "_denoiser_is_dense_bf16", lambda _: True)
+    monkeypatch.setattr(
+        rocm_bf16, "_device_gfx_arch", lambda _, i: "gfx1200" if i == 2 else "gfx1151"
+    )
+    assert dm._rocm_klein_stream_pins(pipe, device)
+    assert not dm._rocm_klein_stream_pins(pipe, torch.device("cuda:0"))
+    monkeypatch.setenv("UNSLOTH_ROCM_KLEIN_STREAM_PINS", "0")
+    assert not dm._rocm_klein_stream_pins(pipe, device)

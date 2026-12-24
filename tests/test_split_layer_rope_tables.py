@@ -94,6 +94,15 @@ def test_model_on_another_card_than_hidden_states():
     assert model.rotary_emb.calls == [(8, 1)]
 
 
+def test_layers_without_a_published_device_use_the_tables_of_the_hidden_states():
+    model = SimpleNamespace(
+        layers = torch.nn.ModuleList([torch.nn.Linear(2, 2) for _ in range(2)]),
+        rotary_emb = _Rotary(),
+    )
+    assert _split_layer_rope_tables(model, torch.device("cuda:1"), BASE, 8, 8) is None
+    assert model.rotary_emb.calls == []
+
+
 def test_cpu_or_block_swap_layers_fall_back():
     # A CPU layer (offload) keeps the old behaviour: accelerate moves the tables as before.
     model = _model("cuda:0", "cpu")

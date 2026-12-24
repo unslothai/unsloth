@@ -10,7 +10,7 @@ export type PersonalizationProfile = {
   displayName: string;
   nickname: string;
   avatarDataUrl: string | null;
-  avatarShape: "circle" | "rounded";
+  avatarShape: "circle" | "rounded" | "none";
   showGreetingSloth: boolean;
   greetingStyle: "text" | "image";
   greetingIcon: "sloth" | "custom" | "none";
@@ -22,6 +22,7 @@ export type PersonalizationProfile = {
 export type PersonalizationAppearance = {
   theme: "light" | "dark" | "system";
   palette: ColorThemeId;
+  restorePalette?: ColorThemeId | null;
   language: string | null;
   customization: AppearanceCustomization;
 };

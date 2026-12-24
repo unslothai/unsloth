@@ -102,6 +102,7 @@ test("an empty chat has nothing to title", () => {
 
 test("a refresh is as cheap as the automatic title, with its own prompt", async () => {
   const automatic = await buildTitleRequest(LOCAL, "User: hi");
+  assert.equal(automatic?.unsloth_background, true);
   const refresh = await buildTitleRefreshRequest(LOCAL, "User: hi");
   assert.equal(
     automatic?.messages?.[0]?.content,
@@ -269,6 +270,17 @@ test("a thinking model that spends the title budget reasoning is retried with mo
   const cut = titleServer([{ content: "Inverting A Three By Three Matri", finish: "length" }]);
   assert.equal(await requestTitle({ ...request, max_tokens: 24 }, cut.send), null);
   assert.deepEqual(cut.budgets, [24]);
+});
+
+test("an external title refresh keeps the first nonblank line after thinking", async () => {
+  const checkpoint = buildExternalModelId("fixture", "reasoning-model");
+  const request: TitleRequest = { model: checkpoint, stream: true, max_tokens: 1024, messages: [] };
+  const provider = titleServer([
+    { reasoning: "checking topic", finish: "length", throwAfter: true },
+    { content: "<think>Topic found.</think>\n\nMatrix Inversion Basics\nExtra text", finish: "stop" },
+  ]);
+  assert.equal(await requestTitle(request, provider.send), "Matrix Inversion Basics");
+  assert.deepEqual(provider.budgets, [1024, 4096]);
 });
 
 test("a chat on the NPU is titled without asking the NPU model", () => {
