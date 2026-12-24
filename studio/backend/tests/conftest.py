@@ -64,6 +64,10 @@ from torch_config_guard import install_monkeypatch_fix  # noqa: E402
 
 install_monkeypatch_fix()
 
+from mkl_first_call import install as _settle_mkl_vector_math  # noqa: E402
+
+_settle_mkl_vector_math()
+
 if os.environ.get("UNSLOTH_BACKEND_READS"):
     pytest_plugins = ("backend_reads",)
 
