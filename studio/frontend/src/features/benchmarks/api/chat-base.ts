@@ -190,8 +190,8 @@ export function chatSampling(s: ChatState): ChatSampling {
 }
 
 /**
- * Chat's sheet takes the loaded model's settings when Chat opens. A tab opened on Benchmarks never
- * did that, so its rows and the restore would run on defaults.
+ * Chat's sheet takes the loaded model's settings when Chat reads the status. Benchmarks does the
+ * same, for a tab opened here and for a model reloaded elsewhere. Unsaved edits stay.
  */
 export async function adoptLoadedModel(status: InferenceStatusResponse): Promise<void> {
   // Saved settings first, or hydrating them later would overwrite the model's.
@@ -202,8 +202,7 @@ export async function adoptLoadedModel(status: InferenceStatusResponse): Promise
   const variant = status.gguf_variant ?? null;
   if (!id || status.loading?.length || isSpeechOnlyStatus(status)) return;
   if (isExternalModelId(checkpoint)) return;
-  if (id === checkpoint && variant === (s.activeGgufVariant ?? null)) return;
-  s.setCheckpoint(id, variant);
+  if (id !== checkpoint || variant !== (s.activeGgufVariant ?? null)) s.setCheckpoint(id, variant);
   applyActiveModelStatusToStore(status, {
     previousCheckpoint: checkpoint,
     previousGgufVariant: s.activeGgufVariant,

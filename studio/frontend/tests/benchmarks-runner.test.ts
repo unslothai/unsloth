@@ -44,7 +44,7 @@ const chatState = {
   chatTemplateOverride: TEMPLATE as string,
   engramPrecision: "Q8_0",
   loadedLlamaExtraArgs: null as string[] | null,
-  kvCacheDtype: null,
+  kvCacheDtype: null as string | null,
   speculativeType: "auto",
   gpuMemoryMode: "auto",
   gpuLayers: -1,
@@ -74,6 +74,7 @@ const chat = {
   applyActiveModelStatusToStore: (st: Body) => {
     adopted.push(st);
     chatState.chatTemplateOverride = String(st.chat_template_override ?? "");
+    chatState.kvCacheDtype = (st.cache_type_kv ?? null) as string | null;
   },
   getInferenceStatus: async () => ({ ...status }),
   loadModel: async (body: Body, options: { signal?: AbortSignal; headers?: unknown }) => {
@@ -152,7 +153,12 @@ beforeEach(() => {
   chatState.params.checkpoint = MODEL;
   chatState.chatTemplateOverride = TEMPLATE;
   chatState.loadedLlamaExtraArgs = null;
-  status = { active_model: MODEL, gguf_variant: "Q4_K_M", is_gguf: true };
+  status = {
+    active_model: MODEL,
+    gguf_variant: "Q4_K_M",
+    is_gguf: true,
+    chat_template_override: TEMPLATE,
+  };
 });
 
 test("rows and the restore keep chat's custom template and Engram precision", async () => {
@@ -168,10 +174,16 @@ test("rows and the restore keep chat's custom template and Engram precision", as
 test("a tab opened on Benchmarks takes the loaded model's settings before the first row", async () => {
   chatState.params.checkpoint = "";
   chatState.chatTemplateOverride = "";
-  status = { ...status, chat_template_override: TEMPLATE };
   await run();
   assert.equal(adopted.length, 1);
   assert.deepEqual(loads().map((c) => c.body.chat_template_override), [TEMPLATE, TEMPLATE]);
+});
+
+test("a model reloaded elsewhere is restored with its new settings, not the sheet's old ones", async () => {
+  chatState.kvCacheDtype = "f16";
+  status = { ...status, cache_type_kv: "q8_0" };
+  await run({ sweep: "context", variants: [{ label: "4K", load: { max_seq_length: 4096 } }] });
+  assert.deepEqual(loads().map((c) => c.body.cache_type_kv), ["q8_0", "q8_0"]);
 });
 
 test("another model runs without chat's template, and the restore still has it", async () => {

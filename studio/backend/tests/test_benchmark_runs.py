@@ -672,6 +672,34 @@ def test_capabilities_say_which_drafters_can_run_before_any_load(monkeypatch):
     assert "drafters" not in client.get("/api/benchmarks/capabilities").json()
 
 
+def test_a_dflash_sidecar_under_mtp_counts_only_for_qwen4(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from core.inference import llama_cpp as lc
+
+    listing = []
+    monkeypatch.setattr(lc, "_companion_repo_files", lambda repo, token: listing)
+
+    def offered(repo, path = None):
+        backend = SimpleNamespace(_gguf_path = path, _hf_repo = repo)
+        return benchmarks_routes._drafter_offered(backend, "dflash")
+
+    listing[:] = ["MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf"]
+    assert offered("unsloth/Qwen4-35B-A3B-GGUF") is True
+    assert offered("unsloth/gemma-4-E2B-it-GGUF") is False
+    listing[:] = ["dflash-gemma-4-E2B-it-Q8_0.gguf"]
+    assert offered("unsloth/gemma-4-E2B-it-GGUF") is True
+
+    # Already downloaded: found in the snapshot, with nothing in the listing.
+    listing.clear()
+    snap = tmp_path / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / ("a" * 40)
+    (snap / "MTP").mkdir(parents = True)
+    weight = snap / "Qwen4-35B-A3B-Q4_K_M.gguf"
+    for file in (weight, snap / "MTP" / "dflash-Qwen4-35B-A3B-Q8_0.gguf"):
+        file.write_bytes(b"GGUF")
+    assert offered("unsloth/Qwen4-35B-A3B-GGUF", str(weight)) is True
+
+
 def test_api_key_callers_get_saved_settings_without_host_paths():
     run = _run()
     run["base"] = [
