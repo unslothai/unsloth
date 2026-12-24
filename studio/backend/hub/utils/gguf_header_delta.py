@@ -152,7 +152,7 @@ def parse_gguf_layout(buf: bytes) -> GgufLayout:
         offset = u64()
         tensors.append((name, dims, ggml_type, offset))
     data_offset = -(-pos // alignment) * alignment
-    # A re-upload by a newer llama.cpp pads every shape to 4 dimensions; the tensors are still the same.
+    # Newer llama.cpp pads shapes to 4 dims; drop the padding so re-uploads compare equal.
     shapes = drop_padded_dims([dims for _name, dims, _type, _offset in tensors])
     return GgufLayout(
         data_offset,

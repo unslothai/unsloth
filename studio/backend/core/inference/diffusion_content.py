@@ -227,7 +227,6 @@ def _read_gguf_header(path: str) -> Optional[tuple[dict[str, list[int]], dict]]:
             shapes[name.decode("utf-8", "replace")] = struct.unpack(
                 f"<{n_dims}Q", dims_raw[: 8 * n_dims]
             )
-    # GGML lists the innermost dimension first; torch order is the reverse.
     dims = drop_padded_dims(shapes.values())
     return {name: list(reversed(shape)) for name, shape in zip(shapes, dims)}, meta
 

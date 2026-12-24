@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A llama.cpp from December 2026 or later stores 4 dimensions for every tensor of a GGUF: (4096, 2048) became
-(4096, 2048, 1, 1). Every Studio reader must answer the same for the file as it was written before and after."""
-
 import ast
 import os
 import struct
@@ -23,7 +20,6 @@ _SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 
 
 def pad_gguf_dims(raw: bytes) -> bytes:
-    """The same file as a new llama.cpp stores it."""
     pos, alignment = 24, 32
     n_tensors, n_kv = struct.unpack_from("<QQ", raw, 8)
 
@@ -74,7 +70,6 @@ def _write(
     tensors,
     arch = "llama",
 ):
-    """``tensors``: {name: (rows first shape, type)}."""
     rng = np.random.default_rng(0)
     writer = gguf.GGUFWriter(str(path), arch)
     writer.add_block_count(1)
@@ -97,7 +92,6 @@ def _both(
     tensors,
     arch = "llama",
 ):
-    """(the file as older versions wrote it, the padded one)."""
     short = _write(tmp_path / "short.gguf", tensors, arch)
     padded = tmp_path / "padded.gguf"
     padded.write_bytes(pad_gguf_dims(short.read_bytes()))
@@ -156,7 +150,7 @@ def test_language_model_readers(tmp_path, read, arch):
     short, padded = _both(tmp_path, LLM, arch)
     answer = read(short)
     assert answer
-    if read is _training_sizes:  # the vocabulary and LoRA parameters the estimate multiplies
+    if read is _training_sizes:
         assert answer["vocab"] == 96 and answer["lora_in_out"] > 0
     assert read(padded) == answer
 
@@ -171,7 +165,6 @@ def test_qwen4_mtp_head_is_recognised(tmp_path):
 
 
 def test_header_only_update_of_a_requantized_file(tmp_path):
-    """The Hub re-upload differs in its header alone, so only that is downloaded."""
     from hub.utils.gguf_header_delta import _layout_of_local
 
     old, new = (_layout_of_local(Path(path), 1 << 20) for path in _both(tmp_path, LLM))
@@ -208,7 +201,6 @@ def test_image_model_is_recognised(tmp_path, tensors, family):
     )
     inner = diffusion_families.gguf_flux2_inner_dim(short)
     assert diffusion_families.gguf_flux2_inner_dim(padded) == inner
-    # The same file before it is downloaded: its tensor table alone.
     tables = [
         [(t.name, list(t.shape)) for t in diffusion_families._gguf_header_tensors(raw)]
         for raw in (Path(short).read_bytes(), Path(padded).read_bytes())
@@ -228,7 +220,7 @@ def test_a_real_4d_shape_is_kept(tmp_path):
     short, padded = _both(tmp_path, tensors)
     want = {name: list(shape) for name, (shape, _kind) in tensors.items()}
     assert _read_gguf_header(short)[0] == want
-    # What an older llama-quantize wrote for the same weights: it dropped ones at the end as well.
+    # Padded reads match what an older llama-quantize wrote: trailing ones dropped.
     want |= {"one_in.weight": [8, 3, 3], "row.weight": [32]}
     assert _read_gguf_header(padded)[0] == want
 
@@ -255,7 +247,7 @@ def test_diffusers_gets_the_real_shapes(tmp_path, monkeypatch, mapped):
 
     tensors = {**FLUX1, "conv.weight": ((8, 4, 3, 3), T.F16), "bf16.weight": ((8, 32), T.BF16)}
     short, padded = _both(tmp_path, tensors, "flux")
-    monkeypatch.setenv(gm.GGUF_MMAP_ENV, mapped)  # "0" is also what Windows does
+    monkeypatch.setenv(gm.GGUF_MMAP_ENV, mapped)
     gm.install_gguf_mmap()
     try:
         states = [mlu.load_gguf_checkpoint(path) for path in (short, padded)]
@@ -318,7 +310,6 @@ def test_minimax_h3_conditioner_loads(tmp_path):
 
 
 def test_the_npu_converter_process_reads_the_real_shapes(tmp_path):
-    """The Q4NX converter is a download, so a stand-in with its two entry points prints what it is given."""
     from core.export import q4nx
 
     package = tmp_path / "q4nx"
@@ -352,7 +343,7 @@ def test_only_a_file_written_that_way_loses_its_ones(tmp_path):
     read_padded_ggufs()
     patched = gguf.GGUFReader._build_tensors
     read_padded_ggufs()
-    assert gguf.GGUFReader._build_tensors is patched  # once per process
+    assert gguf.GGUFReader._build_tensors is patched
     short, padded = (gguf.GGUFReader(path) for path in _both(tmp_path, LLM))
     for a, b in zip(short.tensors, padded.tensors):
         assert (a.shape.tolist(), a.data.shape) == (b.shape.tolist(), b.data.shape)

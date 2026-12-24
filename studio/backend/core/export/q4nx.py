@@ -112,7 +112,7 @@ def _checked_unpack(self, target):
 
 GGUFTensor.unpack = _checked_unpack
 """
-# The converter runs in its own process and reads shapes with GGUFReader; llama-quantize pads them (utils/gguf_dims.py).
+# The converter runs in its own process: it needs the padded-shape patch too.
 _READ_PADDED = f"exec(open({str(Path(gguf_dims.__file__))!r}, encoding = 'utf-8').read()); read_padded_ggufs()\n"
 # convert.py's __main__ overwrites sys.argv and importing it first is circular. argv[3] names the
 # family: q4k sizes Qwen3.5 by geometry only when general.name says Qwen3.x, a fine-tune's is "Model".
