@@ -3341,9 +3341,11 @@ def render_prompt_with_boundary(
 ) -> str:
     """Processors lacking the kwarg get a manual splice, using the already-swept partial from messages."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
+    from utils.current_date_prompt_settings import date_as_own_turns
 
     for template in _selected_chat_template_strings(processor, tools):
         messages = prepare_image_turn_boundaries(messages, template)
+        messages = date_as_own_turns(messages, template)
     extra = {"tools": tools} if tools else {}
     partial = trailing_assistant_text(messages) if continue_final_message else None
     if not partial:
@@ -3417,9 +3419,11 @@ def apply_chat_template_for_generation(
     """Richest kwargs first, one group dropped per TypeError; continue_final_message resumes partial turn.
     A template that cannot take part lists is retried on flattened content, media as the markers."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
+    from utils.current_date_prompt_settings import date_as_own_turns
 
     for template in _selected_chat_template_strings(tokenizer, tools):
         messages = prepare_image_turn_boundaries(messages, template)
+        messages = date_as_own_turns(messages, template)
     messages, tools, _markup = neutralize_for_render(tokenizer, messages, tools)
     reasoning_kwargs: dict = {}
     if enable_thinking is not None:

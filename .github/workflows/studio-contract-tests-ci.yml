@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+name: Studio contract tests CI
+
+on:
+  pull_request:
+    paths:
+      - 'studio/frontend/**'
+      - 'studio/src-tauri/**'
+      - 'studio/*'
+      - 'studio/scripts/**'
+      - 'tests/studio/**'
+      - '!tests/studio/install/**'
+      - 'tests/_shared/**'
+      - 'tests/conftest.py'
+      - 'tests/__init__.py'
+      - 'install.sh'
+      - 'install.ps1'
+      - 'build.sh'
+      - '.gitignore'
+      - 'pyproject.toml'
+      - '.github/**'
+      - 'docker/jupyter/**'
+      - 'scripts/**'
+      - 'unsloth_cli/**'
+      - 'studio/backend/__init__.py'
+      - 'studio/backend/core/export/export.py'
+      - 'studio/backend/core/inference/media_chat_tools.py'
+      - 'studio/backend/core/inference/stt_ggml_sidecar.py'
+      - 'studio/backend/main.py'
+      - 'studio/backend/models/providers.py'
+      - 'studio/backend/requirements/**'
+      - 'studio/backend/routes/chat_history.py'
+      - 'studio/backend/routes/provider*.py'
+      - 'studio/backend/routes/settings.py'
+      - 'studio/backend/run.py'
+      - 'studio/backend/storage/providers_db.py'
+      - 'studio/backend/utils/__init__.py'
+      - 'studio/backend/utils/auth_safe.py'
+      - 'studio/backend/utils/claude_desktop.py'
+      - 'studio/backend/utils/coding_agents.py'
+      - 'studio/backend/utils/personalization_settings.py'
+      - 'studio/backend/utils/pid_records.py'
+      - 'studio/backend/utils/prebuilt/**'
+      - 'studio/backend/utils/release_notes.py'
+      - 'studio/backend/utils/update_status.py'
+  push:
+    branches: [main]
+    paths:
+      - 'studio/**'
+      - 'unsloth/**'
+      - 'unsloth_cli/**'
+      - 'tests/**'
+      - 'docker/**'
+      - 'scripts/**'
+      - '.github/**'
+      - '.github/scripts/retry-with-apt-lock.sh'
+      - 'install.sh'
+      - 'install.ps1'
+      - 'build.sh'
+      - 'cli.py'
+      - 'unsloth-cli.py'
+      - 'pyproject.toml'
+      - 'README.md'
+      - 'LICENSE*'
+      - 'COPYING'
+      - 'MANIFEST.in'
+      - '.gitignore'
+      - '.gitattributes'
+      - '.pre-commit-config.yaml'
+  schedule:
+    - cron: '27 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  studio-contract-tests:
+    name: Studio contract tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Install uv (for tests/python/* sandboxed venvs)
+        run: pip install uv
+
+      - name: Install deps (shared shape with backend pytest job)
+        env:
+          UV_INDEX_STRATEGY: unsafe-best-match
+          UV_COMPILE_BYTECODE: '1'
+          UV_LINK_MODE: copy
+          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+          UV_NO_CONFIG: '1'
+        run: |
+          python -m pip install --upgrade pip
+          uv pip install --system -r studio/backend/requirements/studio.txt
+          uv pip install --system \
+            python-multipart aiofiles sqlalchemy cryptography psutil \
+            pyyaml jinja2 mammoth unpdf requests typer \
+            'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx
+          # pytest 9.2.0 breaks later torch config reads after a monkeypatch undo.
+          # torchvision: unsloth_zoo.vision_utils imports it at module scope.
+          uv pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+            'torch>=2.4,<2.11' 'torchvision<0.26' 'torchaudio<2.11'
+          # sentence-transformers rides the transformers pin so it cannot raise the ceiling; without it a trust-gate test skips.
+          uv pip install --system 'transformers>=4.51,<=5.27.1' sentence-transformers
+          # bitsandbytes: hard import in unsloth/models/_utils.py; recent versions import on CPU.
+          uv pip install --system 'bitsandbytes>=0.45'
+          # zoo from git main (needed by the conftest preload), with deps so triton is installed.
+          for attempt in 1 2 3; do
+            if uv pip install --system "unsloth_zoo @ git+https://github.com/unslothai/unsloth-zoo"; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && { echo "::error::unsloth_zoo install failed after 3 attempts"; exit 1; }
+            sleep $((5 * attempt))
+          done
+          uv pip install --system -e . --no-deps
+
+      - name: Take read permission from every file whose change does not start this workflow
+        if: github.event_name == 'pull_request'
+        # Permission denied in a test below: list the file above, or name the test in studio-cross-tests-ci.yml.
+        run: python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-contract-tests-ci.yml
+
+      - name: Studio contract tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/studio
+          UNSLOTH_COMPILE_DISABLE: '1'
+        run: |
+          elsewhere=$(python scripts/ci_run_elsewhere.py)
+          timeout --signal=INT --kill-after=60 2100 \
+          python -m pytest -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            tests/studio --ignore=tests/studio/install $elsewhere \
+            -m 'not server and not e2e'
+
+      - name: Why a failure here might already be fixed on the base branch
+        if: failure() && github.event_name == 'pull_request'
+        uses: ./.github/actions/merge-ref-age

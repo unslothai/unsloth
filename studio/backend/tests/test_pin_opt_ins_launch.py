@@ -174,8 +174,12 @@ def test_build_without_the_switches_is_left_alone(plans):
         + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES, SHARE)
     }
     assert on == stock
-    # Same plan (context, batch, fit, cache, spec): the rows only add env.
-    plain = {**plans["g12"], "env_added": {}}
+    # Same plan apart from the added env and the larger --fit-target.
+    argv = list(plans["g12"]["argv"])
+    at = argv.index("--fit-target") + 1
+    assert (argv[at], H.flag(plans["g12_stock"]["argv"], "--fit-target")) == ("832", "512")
+    argv[at] = "512"
+    plain = {**plans["g12"], "argv": argv, "env_added": {}}
     assert H.summary(plain) == H.summary({**plans["g12_stock"], "env_added": {}})
 
 
