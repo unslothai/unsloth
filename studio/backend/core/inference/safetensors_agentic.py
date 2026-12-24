@@ -562,19 +562,8 @@ def _call_single_turn(
     active_tools: list[dict],
     tool_protocol_active: bool = True,
     forced_tools: Optional[dict] = None,
-    resumes: Optional[dict] = None,
 ):
     """Call a single-turn generator with the tool schemas and protocol flag it supports."""
-    if resumes is not None:
-        # No fallback here either: only the orchestrator's turn is asked to go on with a reply.
-        return single_turn(
-            conversation,
-            active_tools = active_tools,
-            tool_protocol_active = tool_protocol_active,
-            # A grammar would begin a call that goes on once more.
-            forced_tools = None if resumes["goes_on"] else forced_tools,
-            resumes = resumes,
-        )
     if forced_tools:
         # No fallback: only the orchestrator's turn is handed forced names, and it declares them.
         return single_turn(
@@ -674,8 +663,6 @@ def run_safetensors_tool_loop(
     client_tool_names: frozenset = frozenset(),
     reset_preview: Optional[Callable[[list, list], Optional[int]]] = None,
     cut_replies: Optional[CutReplies] = None,
-    # Whether the template keeps the thought of a message that also has text.
-    thoughts_shown: Optional[Callable[[], bool]] = None,
     count_prompt: Optional[Callable[[list, list], Optional[int]]] = None,
     # Raises while the model is busy.
     count_text: Optional[Callable[[str], int]] = None,
@@ -887,6 +874,7 @@ def run_safetensors_tool_loop(
         else 0
     )
     cut_replies = cut_replies or CutReplies(None)
+    _calls_freely = not client_tool_names and tool_choice in (None, "auto")
     for iteration in cut_replies.steps(max_tool_iterations + _extra_iters + 1):
         if cancel_event is not None and cancel_event.is_set():
             return
@@ -930,14 +918,7 @@ def run_safetensors_tool_loop(
         # Refit each iteration, since tool results grow the prompt; returns messages and events.
         if context_fitter is not None:
             fit_result = context_fitter(
-                conversation,
-                active_tools,
-                _extend_live_branch(conversation),
-                **(
-                    {"reply_room": cut_replies.room}
-                    if cut_replies.text or cut_replies.stopped
-                    else {}
-                ),
+                conversation, active_tools, _extend_live_branch(conversation)
             )
             conversation = list(fit_result.get("messages") or conversation)
             # What stands in for dropped results is no message of the conversation.
@@ -1022,33 +1003,29 @@ def run_safetensors_tool_loop(
             {"names": _forced_names, "parallel": not disable_parallel_tool_use}
             if _forced_names
             else None,
-            {
-                "max_tokens": None if cut_replies.left is None else max(1, cut_replies.left),
-                "goes_on": bool(_reply_so_far),
-            }
-            if cut_replies.text
-            else None,
         )
         prev_cumulative = ""
 
         def _notes_of_the_thought() -> tuple[str, int]:
             """The model's own notes of the thought that was cut, and the tokens they took."""
+            # Whether the template keeps the thought of a message that also has text.
+            pair = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "x"}]
+            plain = count_prompt(pair, [])
+            pair[1]["reasoning_content"] = "word " * 64
             asked = cut_replies.thought.ask_for_notes(
                 {},
                 tool_controller.messages_to_send(conversation),
-                shown = thoughts_shown is not None and thoughts_shown(),
+                shown = plain is not None and (count_prompt(pair, []) or 0) > plain + 32,
             )
             notes, room = "", asked["max_tokens"]
             if cut_replies.left is not None:
                 room = max(1, min(room, cut_replies.left // 2))
             try:
-                for part in _call_single_turn(
-                    single_turn,
+                for part in single_turn(
                     asked["messages"],
-                    active_tools,
-                    tool_protocol_active,
-                    None,
-                    {"max_tokens": room, "goes_on": True, "notes": True},
+                    active_tools = active_tools,
+                    tool_protocol_active = tool_protocol_active,
+                    notes_tokens = room,
                 ):
                     notes = part if isinstance(part, str) else notes
             except Exception:
@@ -1348,8 +1325,6 @@ def run_safetensors_tool_loop(
         ) and cut_replies.goes_on(
             content_accum,
             turn_stats,
-            prefilled = reasoning_prefilled,
-            calls_begin = TOOL_XML_SIGNALS,
             calls_in = lambda text: parse_tool_calls_from_text(
                 text,
                 allow_incomplete = auto_heal_tool_calls,
@@ -1358,9 +1333,7 @@ def run_safetensors_tool_loop(
             if tool_protocol_active
             else [],
             schemas = _tool_schemas_by_name(active_tools),
-            ends = _CALLS_THAT_WRITE
-            if not client_tool_names and tool_choice in (None, "auto")
-            else (),
+            ends = _CALLS_THAT_WRITE if _calls_freely else (),
         ):
             logger.info(
                 "Safetensors: the window cut the reply after %d characters; going on from it",
@@ -1586,8 +1559,7 @@ def run_safetensors_tool_loop(
             if (
                 turn_stats.get("finish_reason") != "content_filter"
                 and not final_attempt_done
-                and not client_tool_names
-                and tool_choice in (None, "auto")
+                and _calls_freely
             ):
                 from core.inference.tools import save_cut_call
                 _names = {"terminal", "python", "edit_file"} & set(_active_tool_names(active_tools))
@@ -1606,14 +1578,8 @@ def run_safetensors_tool_loop(
                 stopped["tool_calls"] = turn.calls
                 asked = [m for m in conversation if m.get("role") == "user"][-1:]
                 least = [m for m in conversation if m.get("role") == "system"] + asked
-                needed = count_prompt and count_prompt(
-                    [*least, stopped, *turn.results], active_tools
-                )
-                if (
-                    needed
-                    and context_length
-                    and needed + _reply_floor(context_length) > context_length
-                ):
+                needed = count_prompt([*least, stopped, *turn.results], active_tools) or 0
+                if needed + _reply_floor(context_length) > context_length:
                     # The calls that were whole beside it leave no room.
                     turn = None
             if turn:

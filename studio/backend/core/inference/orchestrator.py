@@ -3997,11 +3997,12 @@ class InferenceOrchestrator:
             active_tools: Optional[list[dict]] = None,
             tool_protocol_active: Optional[bool] = None,
             forced_tools: Optional[dict] = None,
-            resumes: Optional[dict] = None,
+            notes_tokens: Optional[int] = None,
         ):
-            """``resumes``: the output cap of the rest of a reply, and whether ``conv`` ends in it."""
+            """``notes_tokens``: ``conv`` ends in notes for the model to write in at most as many."""
             # conv already holds any system message; active_tools drops one-shot tools like render_html later.
-            continues = continue_final_message or bool(resumes and resumes["goes_on"])
+            goes_on = bool(notes_tokens or cut_replies.message)
+            continues = continue_final_message or goes_on
             turn_tools = active_tools if active_tools is not None else tools
             turn_stats.clear()
             common_kwargs = dict(
@@ -4014,7 +4015,7 @@ class InferenceOrchestrator:
                 top_p = top_p,
                 top_k = top_k,
                 min_p = min_p,
-                max_new_tokens = resumes["max_tokens"] if resumes else max_new_tokens,
+                max_new_tokens = notes_tokens or cut_replies.cap(max_new_tokens),
                 repetition_penalty = repetition_penalty,
                 cancel_event = cancel_event,
                 tools = turn_tools,
@@ -4032,12 +4033,13 @@ class InferenceOrchestrator:
                 logit_bias = logit_bias,
                 stop = stop,
                 perf_callback = perf_callback,
-                forced_tools = forced_tools,
+                # A grammar would begin a call that goes on once more.
+                forced_tools = None if goes_on else forced_tools,
                 # The loop does not take up the caller's own partial.
                 thought_goes_on = cut_replies.takes_up_thoughts
                 and not (
                     continue_final_message
-                    and not resumes
+                    and not cut_replies.text
                     and trailing_assistant_resume_kind(conv) is not None
                 ),
             )
@@ -4081,7 +4083,7 @@ class InferenceOrchestrator:
                         ):
                             last = "<think>" + last
                         turn = {**turn, "thought_cut": _thought_left_open(last)}
-                        if resumes and resumes.get("notes"):
+                        if notes_tokens:
                             # The reply they are for is still a thought the window cut.
                             turn.update(finish_reason = "length", thought_cut = True)
                     stats_holder["stats"] = _summed_tool_loop_stats(stats_holder.get("stats"), turn)
@@ -4111,7 +4113,8 @@ class InferenceOrchestrator:
             _model_info.get("context_length")
             if _fits and getattr(self, "_managed_engine", None) is None
             else None,
-            max_tokens = max_new_tokens,
+            max_new_tokens,
+            reasoning_prefilled,
         )
         _request_branch = list(initial)
         _request_ids = {id(message) for message in initial}
@@ -4138,12 +4141,7 @@ class InferenceOrchestrator:
                 _rolling_anchor_ids.add(id(message))
                 break
 
-        def _fit_iteration(
-            conversation: list,
-            active_tools: list,
-            live_branch: list,
-            reply_room = None,
-        ) -> dict:
+        def _fit_iteration(conversation: list, active_tools: list, live_branch: list) -> dict:
             nonlocal _sticky_boundary_applied, _conversation_recall_done, _loop_cut
             nonlocal _live, _current, _recall_released
             _live, _current = live_branch, conversation
@@ -4164,8 +4162,8 @@ class InferenceOrchestrator:
                 context_overflow = context_overflow,
                 context_policy = context_policy,
                 compaction_headroom_ratio = compaction_headroom_ratio,
-                compaction_percent = reply_room.percent(compaction_percent)
-                if reply_room
+                compaction_percent = cut_replies.room.percent(compaction_percent)
+                if cut_replies.text or cut_replies.stopped
                 else compaction_percent,
                 max_tokens = max_new_tokens,
                 thread_id = thread_id,
@@ -4228,13 +4226,6 @@ class InferenceOrchestrator:
             except Exception:
                 logger.debug("Counting the next prompt failed", exc_info = True)
                 return None
-
-        def _thoughts_shown() -> bool:
-            """Whether the template keeps the thought of a message that also has text."""
-            asked, said = {"role": "user", "content": "x"}, {"role": "assistant", "content": "x"}
-            plain = _count_prompt([asked, said], [])
-            thinks = _count_prompt([asked, {**said, "reasoning_content": "word " * 64}], [])
-            return bool(plain and thinks and thinks > plain + 32)
 
         def _reset_preview(conversation: list, active_tools: list) -> Optional[int]:
             nonlocal _current
@@ -4363,7 +4354,6 @@ class InferenceOrchestrator:
             caller_image_indexes = tuple(caller_image_indexes) if loop_images else (),
             context_fitter = _fit_iteration,
             cut_replies = cut_replies,
-            thoughts_shown = _thoughts_shown,
             tool_choice = tool_choice,
             disable_parallel_tool_use = disable_parallel_tool_use,
             mcp_match_exchange = mcp_match_exchange,
