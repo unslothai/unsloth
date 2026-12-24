@@ -49,7 +49,7 @@ async def test_a_stopped_window_turn_is_saved_as_stopped(claw):
     service.lane.request_stop()
     assert await _until(lambda: _inbound_statuses() == ["done"])
     assert _thread_messages()[-1]["metadata"]["generationStatus"] == "cancelled"
-    assert _texts(await _sent(fake, 0, count = 2))[1:] == ["[claw] Stopped."]
+    assert _texts(await _sent(fake, 0, count = 2))[1:] == ["[Agent] Stopped."]
 
 
 async def test_a_refused_token_leaves_the_claw_running_with_telegram_in_error(claw):

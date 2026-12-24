@@ -43,7 +43,7 @@ LEGACY_FORWARD_KEYS = (
 )
 OWNER_LABELS = {"studio": "You, in Unsloth:"}
 CONFLICT_TEXT = (
-    "Another program is reading this bot's updates (Telegram 409). Stop it and restart the claw."
+    "Another program is reading this bot's updates (Telegram 409). Stop it and restart the Agent."
 )
 
 
@@ -196,7 +196,7 @@ class TelegramChannel(Channel):
 
     async def queued_while_busy(self, minutes: int, approval_pending: bool) -> None:
         text = (
-            f"[claw] Got it. I'm still on your previous request ({minutes} min so far) and will "
+            f"[Agent] Got it. I'm still on your previous request ({minutes} min so far) and will "
             "read this right after. /stop cancels the current one."
         )
         if approval_pending:
@@ -281,7 +281,7 @@ class TelegramChannel(Channel):
                     break
                 except Exception:
                     logger.exception("claw: update handling failed")
-                    await self.notice("[claw] A message could not be read. Please send it again.")
+                    await self.notice("[Agent] A message could not be read. Please send it again.")
                 offset = int(update.get("update_id", 0)) + 1
                 await asyncio.to_thread(store.set_state, offset_key, offset)
 
@@ -320,11 +320,13 @@ class TelegramChannel(Channel):
             try:
                 text = await self._written_out(files[-1])
             except VoiceUnavailable as exc:
-                await self.claw.delivery.notify(f"[claw] {exc}", origins = (self.name,), durable = True)
+                await self.claw.delivery.notify(
+                    f"[Agent] {exc}", origins = (self.name,), durable = True
+                )
                 return
         if not text.strip() and not files:
             if message.get("sticker"):
-                await self.notice("[claw] Stickers are not supported.")
+                await self.notice("[Agent] Stickers are not supported.")
             return
         if sender_name is not None:
             text = forwarded(sender_name, text)
@@ -414,7 +416,7 @@ class TelegramChannel(Channel):
             except Exception as exc:
                 error = self.redact(str(exc))
                 await self.claw.delivery.notify(
-                    f"[claw] Could not download a file: {error}",
+                    f"[Agent] Could not download a file: {error}",
                     origins = (self.name,),
                     durable = True,
                 )

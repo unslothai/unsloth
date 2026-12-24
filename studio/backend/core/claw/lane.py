@@ -150,7 +150,7 @@ class ChatLane:
                 )
             if (result.finish_reason or "") == "length":
                 reply += (
-                    "\n\n[claw] The reply hit the length limit and was cut off. "
+                    "\n\n[Agent] The reply hit the length limit and was cut off. "
                     'Send "continue" for the rest.'
                 )
             # From here the answer is durable: a restart sends it instead of answering again.
@@ -197,7 +197,7 @@ class ChatLane:
                 await claw.studio.clear("model")
                 claw.models.notice_state = None
                 await claw.delivery.notify(
-                    "[claw] Stopped.",
+                    "[Agent] Stopped.",
                     origins = reach,
                     kind = "turn",
                     window_text = "" if self.mirror is not None else "Reply stopped.",
@@ -208,7 +208,7 @@ class ChatLane:
                 steps = await self._settle_failed(failure.message, origins)
                 await asyncio.to_thread(store.mark_inbound, ids, "failed")
                 await claw.delivery.notify(
-                    f"[claw] Could not answer ({failure.code}): {failure.message[:300]}. "
+                    f"[Agent] Could not answer ({failure.code}): {failure.message[:300]}. "
                     + (
                         "What it did so far is kept. Send /retry to go on from there."
                         if steps
@@ -233,7 +233,7 @@ class ChatLane:
             await self._settle_failed("interrupted", origins)
             await asyncio.to_thread(store.mark_inbound, ids, "failed")
             await claw.delivery.notify(
-                "[claw] The reply was interrupted. Send /retry to try again.",
+                "[Agent] The reply was interrupted. Send /retry to try again.",
                 origins = reach,
                 durable = True,
                 kind = "turn",
@@ -246,7 +246,7 @@ class ChatLane:
             await self._settle_failed(str(exc)[:200], origins)
             await asyncio.to_thread(store.mark_inbound, ids, "failed")
             await claw.delivery.notify(
-                f"[claw] Internal error: {str(exc)[:200]}. Send /retry to try again.",
+                f"[Agent] Internal error: {str(exc)[:200]}. Send /retry to try again.",
                 origins = reach,
                 durable = True,
                 kind = "turn",
@@ -333,7 +333,7 @@ class ChatLane:
                     servers = ", ".join(unreachable) or "MCP"
                     context.mcp = ()
                     await claw.delivery.notify(
-                        f"[claw] MCP servers unreachable ({servers}): answered without them.",
+                        f"[Agent] MCP servers unreachable ({servers}): answered without them.",
                         origins = self.reach,
                         window_text = (
                             f"Couldn't reach the MCP server {servers}, so this reply doesn't use it."
@@ -467,7 +467,7 @@ class ChatLane:
         self.told_window = window
         await self.claw.studio.clear("window")
         await self.claw.delivery.notify(
-            f"[claw] The model's context length is only {window:,} tokens, so I work without "
+            f"[Agent] The model's context length is only {window:,} tokens, so I work without "
             f"{', '.join(context.missing)}. I see less of my memory and of earlier messages, and "
             "little of what a command, a file or a web page returns. A longer context length in "
             "the model's settings brings all of it back.",

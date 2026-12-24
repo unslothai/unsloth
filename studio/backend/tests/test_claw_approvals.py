@@ -362,7 +362,7 @@ async def test_stop_cancels_a_pending_approval(gated, command):
     assert (await _edited(fake, prompt)).startswith("Cancelled")
     assert service.broker.requests[key].outcome == "cancelled"
     if command == "/stop":
-        assert await _until(lambda: "[claw] Stopped." in _texts(fake.sent))
+        assert await _until(lambda: "[Agent] Stopped." in _texts(fake.sent))
         assert await _until(lambda: _inbound_statuses() == ["done"])
     else:
         assert await _until(lambda: not service.runner.tasks)

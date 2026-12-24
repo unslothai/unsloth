@@ -301,7 +301,7 @@ async def test_a_failed_turn_is_retried_but_not_a_cut_one(claw, monkeypatch, fai
     monkeypatch.setattr(lane, "RETRY_DELAYS_S", (0.1, 0.1))
     script.reply = _answers(failure, "alive")
     (text,) = await _say(fake, "research something huge")
-    assert text == "alive" if tries == 2 else text.startswith("[claw] ")
+    assert text == "alive" if tries == 2 else text.startswith("[Agent] ")
     assert len(script.calls) == tries
     assert await _say(fake, "are you there?") == ["alive"]
 
@@ -360,7 +360,7 @@ async def test_a_failing_job_alerts_once_then_runs_by_hand_while_paused(claw):
     for count in (1, 2):
         await _run(service, "digest", count)
     (notice,) = _texts(await _sent(fake, 0))
-    assert notice.startswith("[claw] Job digest failed (timeout)")
+    assert notice.startswith("[Agent] Job digest failed (timeout)")
 
     jobs.manage({"action": "pause", "name": "digest"}, "UTC")
     with store.connect() as conn:
@@ -375,7 +375,7 @@ async def test_a_failing_job_alerts_once_then_runs_by_hand_while_paused(claw):
 
     script.reply = _reports("Here is the news.")
     out = await _say(fake, "/run digest", count = 3, timeout = 20)
-    assert "[claw] Job digest is working again." in out and "Here is the news." in out[-1]
+    assert "[Agent] Job digest is working again." in out and "Here is the news." in out[-1]
     assert not store.get_job("digest")["enabled"]
 
 
@@ -537,7 +537,7 @@ async def test_a_crash_in_a_turn_or_a_job_is_reported_and_retried(claw, monkeypa
     script.reply = _answers("the answer")
     _fail(monkeypatch, ChatLane, "answer", RuntimeError("disk full"))
     (text,) = await _say(fake, "make a plot")
-    assert text.startswith("[claw] Internal error: disk full")
+    assert text.startswith("[Agent] Internal error: disk full")
     await _settled("failed")
     await _say(fake, "/retry", timeout = 20, predicate = lambda o: "the answer" in _texts(o))
     roles = [m["role"] for m in studio_db.list_chat_messages(_thread())]
@@ -669,7 +669,7 @@ async def test_stop_leaves_the_reply_and_other_jobs_and_says_what_runs(claw):
     assert await _until(lambda: list(service.runner.slugs.values()) == ["watch"])
     (stopped,) = [call for call in script.calls if call["cancel"].is_set()]
     assert _last_text(stopped["messages"]).startswith('[Scheduled job "digest"')
-    assert await _say(fake, "/stop") == ["[claw] Stopped."]
+    assert await _say(fake, "/stop") == ["[Agent] Stopped."]
     await _say(fake, "/pause watch")
     assert service.runner.tasks
 

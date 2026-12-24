@@ -35,7 +35,7 @@ class StudioChannel(Channel):
         kind: str = "info",
         action: Optional[str] = None,
     ) -> None:
-        text = text.removeprefix("[claw] ").strip()
+        text = text.removeprefix("[Agent] ").strip()
         if not text:
             return
         entry = {

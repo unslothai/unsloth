@@ -43,7 +43,7 @@ async def test_a_cancel_of_the_live_run_stops_the_claw_turn(claw, monkeypatch):
     assert await _until(lambda: service.lane.mirror is not None)
     run_id = service.lane.mirror.run_id
     assert runs_db.request_cancel(run_id)["status"] == "cancelling"
-    assert _texts(await _sent(fake, 0)) == ["[claw] Stopped."]
+    assert _texts(await _sent(fake, 0)) == ["[Agent] Stopped."]
     await _settled("done")
     assert runs_db.get_run(run_id)["status"] == "cancelled"
     shown = _branch()[-1]["metadata"]

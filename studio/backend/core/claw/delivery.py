@@ -140,7 +140,7 @@ class Delivery:
             self.claw.last_error = refused[-1]
             label = channel.name.capitalize()
             await self.notify(
-                f"[claw] {label} refused part of a {row['source']}: {'; '.join(refused)}",
+                f"[Agent] {label} refused part of a {row['source']}: {'; '.join(refused)}",
                 origins = (channel.name,),
             )
         return True

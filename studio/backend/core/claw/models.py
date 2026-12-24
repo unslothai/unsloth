@@ -123,7 +123,7 @@ class ModelKeeper:
                 if self.pick_blocked and notify and not told_blocked:
                     told_blocked = True
                     await claw.delivery.notify(
-                        f"[claw] {_blocked_notice(self.picked)} I will reply then, or with the "
+                        f"[Agent] {_blocked_notice(self.picked)} I will reply then, or with the "
                         f"current model after {int(wait_s // 60)} minutes.",
                         origins = origins,
                         kind = "model",
@@ -163,9 +163,9 @@ class ModelKeeper:
                 self.notice_sent = True
                 self.notice_state = waiting
                 if waiting == "loading":
-                    text = f"[claw] {model} is loading. I will reply when it is ready."
+                    text = f"[Agent] {model} is loading. I will reply when it is ready."
                 else:
-                    text = "[claw] No model is loaded in Unsloth. Load one, or send /model ID."
+                    text = "[Agent] No model is loaded in Unsloth. Load one, or send /model ID."
                 await claw.delivery.notify(
                     text,
                     origins = origins,

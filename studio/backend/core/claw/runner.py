@@ -522,7 +522,7 @@ class JobRunner:
         )
 
         async def alert(text: str) -> None:
-            deliveries.append(_delivery("alert", job, text.removeprefix("[claw] "), []))
+            deliveries.append(_delivery("alert", job, text.removeprefix("[Agent] "), []))
             rows = [
                 {"channel": channel.name, "source": "notice", "steps": [{"plain": text}]}
                 | channel.address()
@@ -541,7 +541,7 @@ class JobRunner:
             await asyncio.to_thread(store.update_job, job["id"], consecutiveFailures = failures)
             if failures == 1 and job["deliver"] != "never":
                 await alert(
-                    f"[claw] Job {job['slug']} failed ({error_code}): {(error or '')[:300]}"
+                    f"[Agent] Job {job['slug']} failed ({error_code}): {(error or '')[:300]}"
                 )
             if failures == 5 and fresh.get("enabled"):
                 await asyncio.to_thread(store.update_job, job["id"], enabled = False)
@@ -551,7 +551,7 @@ class JobRunner:
                     await asyncio.to_thread(claw.persist_config)
                     resume = "/heartbeat on"
                 await alert(
-                    f"[claw] Job {job['slug']} failed 5 times in a row and was paused. "
+                    f"[Agent] Job {job['slug']} failed 5 times in a row and was paused. "
                     f"{resume} to try again."
                 )
         elif status != "stopped":
@@ -563,7 +563,7 @@ class JobRunner:
                         _delivery("alert", job, f"Job {job['slug']} is working again.", [])
                     )
                     for channel in claw.delivery.targets(pushed):
-                        await channel.notice(f"[claw] Job {job['slug']} is working again.")
+                        await channel.notice(f"[Agent] Job {job['slug']} is working again.")
             wants = job["deliver"] == "always" or (
                 job["deliver"] == "on_finding" and outcome == "finding"
             )

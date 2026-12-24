@@ -394,7 +394,7 @@ class ClawService:
                 await asyncio.to_thread(self._set_enabled, True)
             if self._given_up:
                 await self.delivery.notify(
-                    "[claw] Unsloth stopped several times while answering your last message, so it was "
+                    "[Agent] Unsloth stopped several times while answering your last message, so it was "
                     "not tried again. Send /retry to try once more.",
                     durable = True,
                     kind = "turn",
