@@ -72,6 +72,9 @@ CREATE TABLE IF NOT EXISTS chat_workdirs(chat_id TEXT NOT NULL, workdir TEXT NOT
 CREATE TABLE IF NOT EXISTS moved_files(
   chat_id TEXT NOT NULL, session_id TEXT NOT NULL, rel_path TEXT NOT NULL, digest TEXT NOT NULL,
   name TEXT NOT NULL, PRIMARY KEY(chat_id, session_id, rel_path));
+CREATE TABLE IF NOT EXISTS trimmed_files(
+  chat_id TEXT NOT NULL, workdir TEXT NOT NULL, rel_path TEXT NOT NULL, before_kind TEXT NOT NULL,
+  ambiguous INTEGER NOT NULL, PRIMARY KEY(chat_id, workdir, rel_path));
 """
 
 
@@ -511,12 +514,15 @@ class FileHistory:
     def created_by(self, chat_id, workdir) -> dict:
         """Files that appeared in ``workdir`` during this chat's calls -> whether someone else may have made them."""
         first: dict = {}
+        workdir = os.path.realpath(workdir)
         with self._lock:
-            for rel, before, unsure in self._db.execute(
-                "SELECT fv.rel_path, fv.before_kind, c.ambiguous FROM file_versions fv"
+            for rel, before, unsure, _id in self._db.execute(
+                "SELECT rel_path, before_kind, ambiguous, 0 AS id FROM trimmed_files"
+                " WHERE chat_id=? AND workdir=? UNION ALL"
+                " SELECT fv.rel_path, fv.before_kind, c.ambiguous, c.id FROM file_versions fv"
                 " JOIN checkpoints c ON c.id=fv.checkpoint_id"
-                " WHERE c.chat_id=? AND c.workdir=? AND c.kind='tool' ORDER BY c.id",
-                (chat_id, os.path.realpath(workdir)),
+                " WHERE c.chat_id=? AND c.workdir=? AND c.kind='tool' ORDER BY id",
+                (chat_id, workdir, chat_id, workdir),
             ):
                 first.setdefault(rel, (before, bool(unsure)))
         return {rel: unsure for rel, (before, unsure) in first.items() if before == "absent"}
@@ -800,16 +806,27 @@ class FileHistory:
                 "SELECT COUNT(*) FROM checkpoints WHERE chat_id=?", (chat_id,)
             ).fetchone()[0]
             if count > CHAT_CAP_CHECKPOINTS:
-                self._db.execute(
-                    "DELETE FROM checkpoints WHERE id IN"
-                    " (SELECT id FROM checkpoints WHERE chat_id=? ORDER BY id LIMIT ?)",
+                for (oldest,) in self._db.execute(
+                    "SELECT id FROM checkpoints WHERE chat_id=? ORDER BY id LIMIT ?",
                     (chat_id, count - CHAT_CAP_CHECKPOINTS),
-                )
+                ).fetchall():
+                    self._drop_checkpoint(oldest)
             self._since_gc += 1
             # By count, or sooner by bytes: a few calls rewriting large files can pass the cap alone.
             if self._since_gc >= 50 or self._added >= GC_AFTER_BYTES:
                 self._since_gc = self._added = 0
                 self.gc()
+
+    def _drop_checkpoint(self, checkpoint) -> None:
+        # A move still needs to know which files the chat created.
+        self._db.execute(
+            "INSERT OR IGNORE INTO trimmed_files"
+            " SELECT c.chat_id, c.workdir, fv.rel_path, fv.before_kind, c.ambiguous FROM file_versions fv"
+            " JOIN checkpoints c ON c.id=fv.checkpoint_id"
+            " WHERE c.id=? AND c.kind='tool' AND c.chat_id IS NOT NULL",
+            (checkpoint,),
+        )
+        self._db.execute("DELETE FROM checkpoints WHERE id=?", (checkpoint,))
 
     def delete_chat(self, chat_id) -> None:
         with self._lock:
@@ -824,6 +841,7 @@ class FileHistory:
             self._db.execute("DELETE FROM checkpoints WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM chat_workdirs WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM moved_files WHERE chat_id=?", (chat_id,))
+            self._db.execute("DELETE FROM trimmed_files WHERE chat_id=?", (chat_id,))
             # A folder no other chat uses keeps no stored images either.
             for workdir in workdirs:
                 if (
@@ -862,7 +880,7 @@ class FileHistory:
                 oldest = self._db.execute("SELECT MIN(id) FROM checkpoints").fetchone()[0]
                 if oldest is None:
                     break
-                self._db.execute("DELETE FROM checkpoints WHERE id=?", (oldest,))
+                self._drop_checkpoint(oldest)
                 self._sweep()
             return self._sweep()
 
@@ -1007,6 +1025,16 @@ def _safe_unlink(workdir: str, rel: str) -> None:
         if not stat_mod.S_ISREG(os.stat(leaf, dir_fd = dir_fd, follow_symlinks = False).st_mode):
             raise OSError("no longer a regular file")
         os.unlink(leaf, dir_fd = dir_fd)
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def rename_beside(workdir: str, rel: str, new: str) -> None:
+    dir_fd, leaf, _ = _open_parent(workdir, new, create_dirs = False)
+    try:
+        spare = os.path.join(os.path.dirname(leaf), os.path.basename(rel))
+        os.replace(spare, leaf, src_dir_fd = dir_fd, dst_dir_fd = dir_fd)
     finally:
         if dir_fd is not None:
             os.close(dir_fd)

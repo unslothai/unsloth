@@ -25173,9 +25173,16 @@ def save_sandbox_upload(
     return {"name": name, "path": os.path.join(workdir, name), "replaced": replaced}
 
 
-def _install_upload(workdir: str, name: str, chunks: "Iterable[bytes]", overwrite: bool) -> bool:
+def _install_upload(
+    workdir: str,
+    name: str,
+    chunks: "Iterable[bytes]",
+    overwrite: bool,
+    keep_as: "str | None" = None,
+) -> bool:
     """Stream into a fresh O_EXCL file, then link it in or, when replacing, rename onto the name. Through a
-    directory descriptor where the platform has one, like the spill writer, so no link is followed."""
+    directory descriptor where the platform has one, like the spill writer, so no link is followed.
+    The replaced file stays next to it as *keep_as*."""
     if "/" in name:
         dir_fd, dest, _path = file_history._open_parent(workdir, name, create_dirs = True)
     elif _DIR_FD_WRITES:
@@ -25219,7 +25226,15 @@ def _install_upload(workdir: str, name: str, chunks: "Iterable[bytes]", overwrit
                     if not overwrite:
                         raise SandboxUploadExists(name) from None
         try:
-            os.replace(tmp, dest, **pair)
+            if keep_as:
+                spare = os.path.join(os.path.dirname(dest), keep_as)
+                os.replace(dest, spare, **pair)
+            try:
+                os.replace(tmp, dest, **pair)
+            except OSError:
+                if keep_as:
+                    os.replace(spare, dest, **pair)
+                raise
         except (IsADirectoryError, NotADirectoryError, PermissionError) as exc:
             # A folder holds the name (Windows reports that as access denied).
             raise SandboxUploadExists(name) from exc

@@ -324,6 +324,68 @@ def test_a_refused_write_takes_the_copies_back(app):
     assert list(app.folder("project-p1").iterdir()) == []
 
 
+@pytest.mark.parametrize("failure", ["refused write", "disk full"])
+def test_a_failed_move_back_restores_the_older_copies(app, monkeypatch, failure):
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "notes/a.md", "a1\n")
+    app.edit("c1", "b.md", "b1 and more\n")
+    app.move("c1", "p1")
+    app.edit("c1", "notes/a.md", "a2", old = "a1")
+    app.edit("c1", "b.md", "b2", old = "b1")
+    own = app.folder("c1")
+    before = (own / "notes/a.md").stat()
+
+    def texts():
+        files = [p for p in own.rglob("*") if p.is_file() and p.name != ".unsloth_sandbox"]
+        return {p.relative_to(own).as_posix(): p.read_text() for p in files}
+
+    install = tools._install_upload
+
+    def disk_full(workdir, name, *args):
+        if name == "b.md":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return install(workdir, name, *args)
+
+    with monkeypatch.context() as patch:
+        if failure == "disk full":
+            patch.setattr(tools, "_install_upload", disk_full)
+        body = {"projectId": None}
+        if failure == "refused write":
+            body["expectedTitle"] = "another title"
+        status = app.client.patch("/api/chat/threads/c1", json = body).status_code
+    assert status == (409 if failure == "refused write" else 500)
+    assert studio_db.get_chat_thread("c1")["projectId"] == "p1"
+    assert texts() == {"notes/a.md": "a1\n", "b.md": "b1 and more\n"}
+    assert (own / "notes/a.md").stat().st_mtime_ns == before.st_mtime_ns
+    app.edit("c1", "notes/a.md", "a3", old = "a2")
+    assert not app.move("c1", None).get("movedFiles")
+    assert texts() == {"notes/a.md": "a3\n", "b.md": "b2 and more\n"}
+
+
+@pytest.mark.parametrize("cap", ["CHAT_CAP_CHECKPOINTS", "GLOBAL_CAP_BYTES"])
+def test_a_long_chat_still_takes_the_files_it_made_first(app, monkeypatch, cap):
+    app.project("p1")
+    app.chat("c2", "p1")
+    app.edit("c2", "shared.md", "theirs\n")
+    app.chat("c1", "p1")
+    app.edit("c1", "first.md", "1\n")
+    app.edit("c1", "shared.md", "ours", old = "theirs")
+    monkeypatch.setattr(file_history, cap, 2 if cap == "CHAT_CAP_CHECKPOINTS" else 1)
+    for n in range(1, 5):
+        app.edit("c1", "log.md", f"{n}\n" if n == 1 else f"{n}", old = "" if n == 1 else f"{n - 1}")
+    store = file_history.store()
+    store.gc()
+    (app.folder("project-p1") / "shared.md").unlink()
+    app.edit("c1", "shared.md", "again\n")
+    kept = store._db.execute("SELECT rel_path FROM file_versions").fetchall()
+    assert ("first.md",) not in kept
+    assert not app.move("c1", None).get("movedFiles")
+    assert sorted(p.name for p in app.folder("c1").glob("*.md")) == ["first.md", "log.md"]
+    app.client.request("DELETE", "/api/chat/threads", json = {"ids": ["c1"]})
+    assert not store.created_by("c1", app.folder("project-p1"))
+
+
 def test_a_project_whose_drive_is_gone_does_not_trap_its_chats(app):
     app.project("p1")
     app.chat("empty")

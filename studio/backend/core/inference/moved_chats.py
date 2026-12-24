@@ -11,6 +11,7 @@ import errno
 import hashlib
 import os
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import BinaryIO, Iterator, Optional
 
@@ -36,6 +37,7 @@ class MovedFiles:
     own_folder: bool = False
     _dest: str = ""
     _made: list[str] = field(default_factory = list)
+    _replaced: dict[str, str] = field(default_factory = dict)
     _rows: list[tuple] = field(default_factory = list)
 
     def undo(self) -> None:
@@ -43,6 +45,15 @@ class MovedFiles:
         for rel in self._made:
             with contextlib.suppress(OSError):
                 file_history._safe_unlink(self._dest, rel)
+        for rel, spare in self._replaced.items():
+            with contextlib.suppress(OSError):
+                file_history.rename_beside(self._dest, spare, rel)
+
+    def finish(self) -> None:
+        from core.inference import file_history
+        for spare in self._replaced.values():
+            with contextlib.suppress(OSError):
+                file_history._safe_unlink(self._dest, spare)
 
 
 @contextlib.contextmanager
@@ -62,6 +73,7 @@ def files_follow(thread_id: str, project_id: Optional[str]) -> Iterator[Optional
     except BaseException:
         moved.undo()
         raise
+    moved.finish()
     _history("note_moved", thread_id, moved._rows)
     if late:
         account_thread(
@@ -87,7 +99,9 @@ def _copy_late_files(thread_id: str, old: Optional[str]) -> None:
         thread = get_chat_thread(thread_id)
         new = (thread or {}).get("projectId") or None
         if thread is not None and new != old:
-            _history("note_moved", thread_id, _copy_files(thread_id, old, new)._rows)
+            moved = _copy_files(thread_id, old, new)
+            moved.finish()
+            _history("note_moved", thread_id, moved._rows)
     except Exception:
         logger.warning("Could not copy the late files of chat %s", thread_id, exc_info = True)
 
@@ -242,10 +256,15 @@ def _copy_file(
                     continue
             try:
                 copied = hashlib.sha256()
-                tools._install_upload(moved._dest, placed, _chunks(source, copied), older)
+                spare = f".tmp-{uuid.uuid4().hex[:12]}"
+                replaced = tools._install_upload(
+                    moved._dest, placed, _chunks(source, copied), older, spare
+                )
             except tools.SandboxUploadExists:
                 continue
-            if not older:
+            if replaced:
+                moved._replaced[placed] = "/".join([*placed.split("/")[:-1], spare])
+            else:
                 moved._made.append(placed)
             _keep_mode_and_time(source, path)
             return placed, copied.hexdigest(), True

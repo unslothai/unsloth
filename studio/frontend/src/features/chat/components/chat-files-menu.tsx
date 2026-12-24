@@ -109,6 +109,7 @@ import {
   type ChatFolder,
   arrangeChatFiles,
   chatFileBytes,
+  filesNamedElsewhere,
   scheduleChatFiles,
   settledMessageCount,
   withoutMovedCopies,
@@ -171,9 +172,7 @@ export function ChatFilesBridge() {
     .filter((id): id is string => Boolean(id))
     .join("\u0000");
   // Projects the chat has left, listed only to recognise the copies it took along.
-  const leftKey = [...new Set(found.flatMap((file) => file.sandbox?.sessionId ?? []))]
-    .filter((id) => !sessionKey.split("\u0000").includes(id))
-    .join("\u0000");
+  const leftKey = JSON.stringify(filesNamedElsewhere(found, sessionKey.split("\u0000")));
   const [listed, setListed] = useState<{
     key: string;
     folders: ChatFolder[];
@@ -202,7 +201,8 @@ export function ChatFilesBridge() {
     }
     let live = true;
     const sessions = sessionKey.split("\u0000");
-    const left = leftKey ? leftKey.split("\u0000") : [];
+    const named: string[] = JSON.parse(leftKey);
+    const left = [...new Set(named.map((file) => file.split("\u0000")[0]))];
     Promise.all(
       [...sessions, ...left].map((sessionId) =>
         listSandboxFiles(sessionId)
@@ -211,13 +211,14 @@ export function ChatFilesBridge() {
       ),
     ).then(([current, ...others]) => {
       if (live) {
-        const earlier = others.filter(({ sessionId }) => !sideSessions.includes(sessionId));
+        const rest = others.slice(0, sessions.length - 1);
+        const earlier = rest.filter(({ sessionId }) => !sideSessions.includes(sessionId));
         listedKey.current = sessionKey;
         setListed({
           key: sessionKey,
           folders: [
-            withoutMovedCopies(current, earlier),
-            ...others.slice(0, sessions.length - 1),
+            withoutMovedCopies(current, earlier, others.slice(rest.length), named),
+            ...rest,
           ],
         });
       }

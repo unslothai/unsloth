@@ -10,7 +10,11 @@ import {
   replySandboxSession,
   sandboxSessionIdFor,
 } from "../src/components/assistant-ui/sandbox-files.ts";
-import { withoutMovedCopies } from "../src/features/chat/lib/chat-files.ts";
+import {
+  collectChatFiles,
+  filesNamedElsewhere,
+  withoutMovedCopies,
+} from "../src/features/chat/lib/chat-files.ts";
 import { en } from "../src/i18n/locales/en.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -52,6 +56,23 @@ test("the Files panel lists a file and its unchanged copy once", () => {
   const { files } = withoutMovedCopies(project, [chat]);
   assert.deepEqual(files, [project.files[1], project.files[2]]);
   assert.deepEqual(withoutMovedCopies(project, []), project);
+});
+
+test("a file only the folder listing knows stays in the Files panel after leaving a project", () => {
+  const files = ["budget.md", "frame-26.csv"].map((name) => ({ name, size: 9, modified: 100 }));
+  const message = { id: "a", role: "assistant", content: [ran("python", "project-p1")] };
+  const named = filesNamedElsewhere(collectChatFiles([message]), ["project-p2", "chat"]);
+  const current = withoutMovedCopies(
+    { sessionId: "project-p2", files },
+    [{ sessionId: "chat", files: [] }],
+    [{ sessionId: "project-p1", files }],
+    named,
+  );
+  const listed = collectChatFiles([message], [current]).map(({ sandbox }) => sandbox);
+  assert.deepEqual(listed, [
+    { sessionId: "project-p1", name: "budget.md" },
+    { sessionId: "project-p2", name: "frame-26.csv" },
+  ]);
 });
 
 type Patch = { id: string; projectId: string | null };
