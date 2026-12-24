@@ -98,29 +98,39 @@ def test_a_flagged_installer_stops_the_release_unless_overridden(
     assert ("--fail-engines Microsoft,BitDefender," in argv) == (override == "false")
 
 
-@pytest.mark.parametrize(
-    "detections, code",
-    [
-        ([], 0),
-        (["DeepInstinct (MALICIOUS)"], 0),  # v0.1.940-beta, which Windows allows
-        (["Microsoft (Trojan:Win32/Wacatac.B!ml)"], 1),
-        (["bitdefender"], 1),
-        (["A", "B", "C"], 0),
-        (["A", "B", "C", "D"], 1),
-    ],
-)
-def test_one_widely_used_engine_or_four_of_any_kind_fail(tmp_path, monkeypatch, detections, code):
-    def scan(_client, path, _deadline):
-        stats = vt.ScanStats(malicious = len(detections), undetected = 60)
-        return vt.FileReport(name = path.name, stats = stats, detections = detections)
-
-    monkeypatch.setattr(vt, "scan_file", scan)
+def _installer(tmp_path, monkeypatch, lookup):
+    monkeypatch.setattr(vt.VirusTotalClient, "lookup_hash", lookup)
     monkeypatch.setenv(vt.API_KEY_ENV, "x")
     bundle = tmp_path / "a.exe"
     bundle.write_bytes(b"MZ")
-    argv = [str(bundle), "--fail-threshold", "4", "--fail-engines", "Microsoft, BitDefender"]
-    assert vt.main(argv) == code
-    assert vt.main([str(bundle)]) == 0, "without the options the scan is advisory"
+    return str(bundle)
+
+
+@pytest.mark.parametrize(
+    "detections, code",
+    [
+        ({}, 0),
+        ({"DeepInstinct": "MALICIOUS"}, 0),  # v0.1.940-beta, which Windows allows
+        ({"Microsoft": "Trojan:Win32/Wacatac.B!ml"}, 1),
+        ({"bitdefender": None}, 1),
+        (dict.fromkeys("ABC"), 0),
+        (dict.fromkeys("ABCD"), 1),
+    ],
+)
+def test_one_widely_used_engine_or_four_of_any_kind_fail(tmp_path, monkeypatch, detections, code):
+    results = {
+        name: {"category": "malicious", "result": label} for name, label in detections.items()
+    }
+    answer = {
+        "last_analysis_stats": {"malicious": len(results), "undetected": 60},
+        "last_analysis_results": results,
+    }
+    bundle = _installer(tmp_path, monkeypatch, lambda *_, **__: {"data": {"attributes": answer}})
+    assert (
+        vt.main([bundle, "--fail-threshold", "4", "--fail-engines", "Microsoft, BitDefender"])
+        == code
+    )
+    assert vt.main([bundle]) == 0, "without the options the scan is advisory"
 
 
 def test_the_summary_names_the_engines_that_stop_a_release():
@@ -135,14 +145,13 @@ def test_a_missing_key_is_a_visible_warning(tmp_path, monkeypatch, capsys):
     assert "::warning" in capsys.readouterr().out
 
 
-def test_an_outage_does_not_hold_a_release_back(tmp_path, monkeypatch):
-    report = vt.FileReport(name = "a.exe", source = "unavailable", note = "HTTP 503")
-    monkeypatch.setattr(vt, "scan_file", lambda *_: report)
-    monkeypatch.setenv(vt.API_KEY_ENV, "x")
-    bundle = tmp_path / "a.exe"
-    bundle.write_bytes(b"MZ")
-    argv = [str(bundle), "--fail-threshold", "4", "--fail-engines", "Microsoft"]
-    assert vt.main(argv) == 0
+def test_an_outage_does_not_hold_a_release_back(tmp_path, monkeypatch, capsys):
+    def outage(*_, **__):
+        raise RuntimeError("HTTP 503")
+
+    bundle = _installer(tmp_path, monkeypatch, outage)
+    assert vt.main([bundle, "--fail-threshold", "4", "--fail-engines", "Microsoft"]) == 0
+    assert "HTTP 503" in capsys.readouterr().out
 
 
 def test_the_flagged_files_are_kept_to_report_them():
