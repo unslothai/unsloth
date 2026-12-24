@@ -986,6 +986,12 @@ def _isolate_xet_health_state():
 
 
 @pytest.fixture(autouse = True)
+def _no_background_whisper_install(monkeypatch):
+    from utils import whisper_cpp_update
+    monkeypatch.setattr(whisper_cpp_update, "_heal_not_before", float("inf"), raising = False)
+
+
+@pytest.fixture(autouse = True)
 def _confine_prequant_registration_memo():
     """Restore diffusion_prequant's memo after each test: a fake torch can cache a False answer."""
     from core.inference import diffusion_prequant

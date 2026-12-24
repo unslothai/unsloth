@@ -1097,6 +1097,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             ("qwen-image-edit-2509", 3),
             ("qwen-image-edit", 1),
         ),
+        # A further picture only lengthens the denoiser's sequence, it is never decoded. Per 1 MP picture: 420-480 MiB,
+        # 1032 in the first render of a shape (GGUF, INT8 and bf16, gfx1151); at most 1264 on NVIDIA (int8, the edit's
+        # streamed peak less text-to-image's: 3824 - 2560). 1264 x 1.2 / 8192.
+        condition_pixel_weight = 0.19,
         prompt_hint = (
             "Write the change you want as an instruction, not a description of the whole picture."
             " With several input images, refer to them as Image 1, Image 2 and so on."
