@@ -1,20 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
+import { AssistantIcon } from "@/lib/hugeicons-derived";
+import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useNativeFileDrop } from "@/features/native-intents";
+import { SortRadio, ToolbarTip } from "@/features/library";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useDragScroll } from "@/hooks/use-drag-scroll";
 import { useT } from "@/i18n";
+import { SortIcon } from "@/lib/sort-icon";
 import { cn } from "@/lib/utils";
-import { PlusSignIcon, Search01Icon, Settings01Icon, StarIcon, Upload01Icon, UserGroupIcon, MaskTheater02Icon } from "@hugeicons/core-free-icons";
+import {
+  DashboardSquare01Icon,
+  MaskTheater02Icon,
+  PlusSignIcon,
+  Search01Icon,
+  Settings01Icon,
+  StarIcon,
+  Upload01Icon,
+  UserGroupIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { CARD_EXTENSIONS, importCards, pickCardFiles, toggleFavorite, useOpenCharacterChat } from "../actions";
+import { CARD_EXTENSIONS, deleteCharacters, importCards, pickCardFiles, toggleFavorite, useOpenCharacterChat } from "../actions";
 import {
   filterCharacters,
   groupTags,
@@ -28,15 +42,19 @@ import {
 import { useCharacterPreferences } from "../preferences-store";
 import { useCharactersStore } from "../store";
 import type { Character } from "../types";
+import { AssistantTemplatesDialog } from "./assistant-templates-dialog";
 import { CharacterCard } from "./character-card";
 import { CharactersPageHeader } from "./characters-page-header";
 import { LoadFailed } from "./load-failed";
 import { GroupSelectBar } from "./group-select-bar";
 
 const TAG_CHIPS = 10;
+const SORTS: SortKey[] = ["recent", "name", "newest"];
 
-export function CharactersLibrary() {
+export function CharactersLibrary({ kind }: { kind: "character" | "assistant" }) {
   const t = useT();
+  const assistants = kind === "assistant";
+  const [browsing, setBrowsing] = useState(false);
   const navigate = useNavigate();
   const status = useCharactersStore((s) => s.status);
   const characters = useCharactersStore((s) => s.characters);
@@ -47,22 +65,36 @@ export function CharactersLibrary() {
   const [tag, setTag] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>(readSort);
   useEffect(() => subscribeSort(setSort), []);
-  const square = useCharacterPreferences((s) => s.cardShape === "square");
+  const square = useCharacterPreferences((s) => s.cardShape === "square") || assistants;
+  const gridCols = assistants
+    ? "grid-cols-[repeat(auto-fill,minmax(190px,1fr))] 4xl:grid-cols-[repeat(auto-fill,minmax(240px,1fr))]"
+    : "grid-cols-[repeat(auto-fill,minmax(168px,1fr))] 4xl:grid-cols-[repeat(auto-fill,minmax(220px,1fr))]";
   const tagStrip = useDragScroll<HTMLDivElement>();
-  const [selecting, setSelecting] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     void refresh().catch(() => undefined);
   }, [refresh]);
 
-  const list = useMemo(() => order.map((id) => characters[id]).filter(Boolean), [order, characters]);
+  const list = useMemo(
+    () => order.map((id) => characters[id]).filter((c) => c && Boolean(c.assistant) === assistants),
+    [order, characters, assistants],
+  );
   const tagChips = useMemo(() => groupTags(list).slice(0, TAG_CHIPS), [list]);
   const shown = useMemo(
     () => sortCharacters(filterCharacters(list, { query, favoritesOnly, tag }), sort),
     [list, query, favoritesOnly, tag, sort],
   );
   const selected = useMemo(() => liveSelection(picked, characters), [picked, characters]);
+  const selecting = selectMode || selected.length > 0;
+  const selectedCharacters = selected.map((id) => characters[id]).filter((c): c is Character => Boolean(c));
+  const clearSelection = () => {
+    setSelectMode(false);
+    setPicked([]);
+  };
 
   // useNativeFileDrop also catches drops in Unsloth Desktop.
   const drop = useNativeFileDrop({
@@ -73,45 +105,57 @@ export function CharactersLibrary() {
 
   const { open: startChat, starting } = useOpenCharacterChat();
 
-  const newCharacter = () => void navigate({ to: "/characters/$characterId/edit", params: { characterId: "new" } });
+  const newCharacter = () =>
+    void navigate({
+      to: "/characters/$characterId/edit",
+      params: { characterId: "new" },
+      search: assistants ? { assistant: true } : {},
+    });
   const loading = status === "idle" || status === "loading";
 
   return (
     <div className="relative min-h-[60vh]" ref={drop.ref} {...drop.dragHandlers}>
       <CharactersPageHeader
-        tab="characters"
-        description={t("characters.description")}
+        tab={assistants ? "assistants" : "characters"}
+        description={assistants ? t("characters.assistants.description") : t("characters.description")}
         actions={
-          <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto sm:flex-1 sm:flex-nowrap">
-            <div className="relative min-w-0 flex-1 max-sm:order-last max-sm:basis-full sm:max-w-xs">
+          <div className="flex min-w-0 items-center justify-end gap-2 max-sm:contents sm:min-w-96 sm:flex-1">
+            <div className="relative min-w-0 flex-1 max-sm:order-2 max-sm:basis-full lg:max-w-xs">
               <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground">
                 <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} className="size-4" />
               </span>
               <Input
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder={t("characters.search")}
-                aria-label={t("characters.search")}
+                placeholder={assistants ? t("characters.assistants.search") : t("characters.search")}
+                aria-label={assistants ? t("characters.assistants.search") : t("characters.search")}
                 className="h-control w-full rounded-full border-none bg-muted pl-10 pr-4 shadow-none dark:bg-card"
               />
             </div>
-            <Button variant="outline" onClick={() => pickCardFiles(t)} title={t("characters.importHint")}>
-              <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.75} className="size-icon" />
-              {t("characters.import")}
-            </Button>
-            <Button variant="dark" onClick={newCharacter}>
+            {assistants ? (
+              <Button variant="outline" className="phone-icon-action" onClick={() => setBrowsing(true)}>
+                <HugeiconsIcon icon={DashboardSquare01Icon} strokeWidth={1.75} className="size-icon" />
+                {t("characters.assistants.templates")}
+              </Button>
+            ) : (
+              <Button variant="outline" className="phone-icon-action" onClick={() => pickCardFiles(t)} title={t("characters.importHint")}>
+                <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.75} className="size-icon" />
+                {t("characters.import")}
+              </Button>
+            )}
+            <Button variant="dark" className="phone-icon-action" onClick={newCharacter}>
               <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
-              {t("characters.newCharacter")}
+              {assistants ? t("characters.assistants.new") : t("characters.newCharacter")}
             </Button>
           </div>
         }
       />
 
       {list.length > 0 ? (
-        <div className="mt-6 flex items-center gap-2">
+        <div className="mt-6 flex items-center gap-2 max-sm:mt-4">
           <div
             ref={tagStrip}
-            className="-mx-1 flex min-w-0 flex-1 select-none items-center gap-2 overflow-x-auto px-1 py-0.5 [mask-image:linear-gradient(to_right,black_calc(100%-4.5rem),transparent)] [scrollbar-width:none]! data-[at-end]:[mask-image:none] [&::-webkit-scrollbar]:hidden!"
+            className="-ml-1 mr-3 flex min-w-0 flex-1 select-none items-center gap-2 overflow-x-auto py-0.5 pl-1 pr-20 [mask-image:linear-gradient(to_right,black_calc(100%-12rem),transparent)] max-sm:mr-0 max-sm:pr-6 max-sm:[mask-image:linear-gradient(to_right,black_calc(100%-2.5rem),transparent)] [scrollbar-width:none]! data-[at-end]:[mask-image:none] [&::-webkit-scrollbar]:hidden!"
           >
             <FilterChip
               active={!favoritesOnly && !tag}
@@ -132,43 +176,49 @@ export function CharactersLibrary() {
               </FilterChip>
             ))}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Select
-              value={sort}
-              onValueChange={(value) => {
-                const next = value as SortKey;
-                setSort(next);
-                writeSort(next);
-              }}
-            >
-              <SelectTrigger size="sm" className="h-8 w-auto gap-2 rounded-full" aria-label={t("characters.sort.label")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                <SelectItem value="recent">{t("characters.sort.recent")}</SelectItem>
-                <SelectItem value="name">{t("characters.sort.name")}</SelectItem>
-                <SelectItem value="newest">{t("characters.sort.newest")}</SelectItem>
-              </SelectContent>
-            </Select>
+          <div className="flex shrink-0 items-center gap-2 max-sm:gap-1">
             <Button
               variant={selecting ? "muted" : "ghost"}
               size="sm"
               className="rounded-full"
-              onClick={() => {
-                setSelecting((value) => !value);
-                setPicked([]);
-              }}
+              onClick={() => (selecting ? clearSelection() : setSelectMode(true))}
             >
               <HugeiconsIcon icon={UserGroupIcon} strokeWidth={1.75} className="size-icon" />
-              {selecting ? t("common.cancel") : t("characters.select")}
+              {selecting ? t("common.cancel") : <span className="max-sm:sr-only">{t("characters.select")}</span>}
             </Button>
+            <DropdownMenu>
+              <ToolbarTip label={t("characters.sort.label")}>
+                <DropdownMenuTrigger asChild={true}>
+                  <button
+                    type="button"
+                    aria-label={`${t("characters.sort.label")}: ${t(`characters.sort.${sort}`)}`}
+                    className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:bg-muted data-open:text-foreground dark:text-foreground/70"
+                  >
+                    <HugeiconsIcon icon={SortIcon} strokeWidth={1.75} className="size-[calc(16px*var(--ui-space-scale,1))]" />
+                  </button>
+                </DropdownMenuTrigger>
+              </ToolbarTip>
+              <DropdownMenuContent align="end" sideOffset={4} className="library-menu w-max min-w-36">
+                {SORTS.map((key) => (
+                  <SortRadio
+                    key={key}
+                    label={t(`characters.sort.${key}`)}
+                    checked={sort === key}
+                    onSelect={() => {
+                      setSort(key);
+                      writeSort(key);
+                    }}
+                  />
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button
               variant="ghost"
               size="icon-sm"
               className="rounded-full text-muted-foreground hover:text-foreground"
-              aria-label={t("characters.settings")}
-              title={t("characters.settings")}
-              onClick={() => useSettingsDialogStore.getState().openDialog("characters")}
+              aria-label={t(assistants ? "characters.assistantSettings" : "characters.settings")}
+              title={t(assistants ? "characters.assistantSettings" : "characters.settings")}
+              onClick={() => useSettingsDialogStore.getState().openDialog(assistants ? "assistants" : "characters")}
             >
               <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.15)]" />
             </Button>
@@ -177,7 +227,7 @@ export function CharactersLibrary() {
       ) : null}
 
       {loading && list.length === 0 ? (
-        <div className="mt-6 grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-4 max-sm:grid-cols-2 max-sm:gap-3">
+        <div className={`mt-6 grid gap-4 ${gridCols} max-sm:grid-cols-2 max-sm:gap-3`}>
           {Array.from({ length: 6 }).map((_, index) => (
             <Skeleton key={index} className={cn("w-full rounded-[22px]", square ? "aspect-square" : "aspect-[2/3]")} />
           ))}
@@ -185,11 +235,15 @@ export function CharactersLibrary() {
       ) : status === "error" && list.length === 0 ? (
         <LoadFailed onRetry={() => void refresh().catch(() => undefined)} />
       ) : list.length === 0 ? (
-        <EmptyLibrary onImport={() => pickCardFiles(t)} onCreate={newCharacter} />
+        assistants ? (
+          <EmptyAssistants onBrowse={() => setBrowsing(true)} onCreate={newCharacter} />
+        ) : (
+          <EmptyLibrary onImport={() => pickCardFiles(t)} onCreate={newCharacter} />
+        )
       ) : shown.length === 0 ? (
         <p className="mt-16 text-center text-ui-15 text-muted-foreground">{t("characters.noMatches")}</p>
       ) : (
-        <div className="mt-5 grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-4 max-sm:grid-cols-2 max-sm:gap-3" data-testid="character-grid">
+        <div className={`mt-5 grid gap-4 ${gridCols} max-sm:grid-cols-2 max-sm:gap-3`} data-testid="character-grid">
           {shown.map((character) => (
             <CharacterCard
               key={character.id}
@@ -198,6 +252,7 @@ export function CharactersLibrary() {
               selected={selected.includes(character.id)}
               onOpen={() => void navigate({ to: "/characters/$characterId", params: { characterId: character.id } })}
               onChat={() => void startChat([character.id])}
+              onTemporaryChat={() => void startChat([character.id], { temporary: true })}
               onToggleSelect={() =>
                 setPicked((current) =>
                   current.includes(character.id)
@@ -214,11 +269,41 @@ export function CharactersLibrary() {
 
       {selecting ? (
         <GroupSelectBar
-          selected={selected.map((id) => characters[id]).filter((c): c is Character => Boolean(c))}
+          selected={selectedCharacters}
           starting={starting}
+          deleting={deleting}
           onStart={() => void startChat(selected)}
+          onDelete={() => setConfirmingDelete(true)}
+          onClear={clearSelection}
         />
       ) : null}
+
+      <ConfirmDestructiveDialog
+        open={confirmingDelete}
+        title={
+          selectedCharacters.length === 1
+            ? t("characters.deleteTitle", { name: selectedCharacters[0].name })
+            : t("characters.deleteManyTitle", { count: selectedCharacters.length })
+        }
+        description={
+          selectedCharacters.length === 1
+            ? t("characters.deleteBody", { name: selectedCharacters[0].name })
+            : t("characters.deleteManyBody")
+        }
+        confirmLabel={t("common.delete")}
+        onOpenChange={setConfirmingDelete}
+        onConfirm={() => {
+          setConfirmingDelete(false);
+          setDeleting(true);
+          void deleteCharacters(selectedCharacters, t).then((gone) => {
+            setDeleting(false);
+            setPicked((current) => current.filter((id) => !gone.includes(id)));
+            if (gone.length === selectedCharacters.length) setSelectMode(false);
+          });
+        }}
+      />
+
+      {assistants ? <AssistantTemplatesDialog open={browsing} onClose={() => setBrowsing(false)} /> : null}
 
       {drop.dragging ? (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/70 backdrop-blur-sm">
@@ -246,6 +331,31 @@ function FilterChip({ active, onClick, children }: { active: boolean; onClick: (
     >
       {children}
     </button>
+  );
+}
+
+function EmptyAssistants({ onBrowse, onCreate }: { onBrowse: () => void; onCreate: () => void }) {
+  const t = useT();
+  return (
+    <div className="mt-14 flex flex-col items-center gap-4 rounded-[28px] bg-muted/60 px-6 py-16 text-center dark:bg-card">
+      <span className="flex size-16 items-center justify-center rounded-2xl bg-background text-foreground shadow-sm">
+        <HugeiconsIcon icon={AssistantIcon} strokeWidth={1.5} className="size-8" />
+      </span>
+      <div className="flex flex-col gap-1.5">
+        <h2 className="text-ui-20 font-semibold text-foreground">{t("characters.assistants.emptyTitle")}</h2>
+        <p className="max-w-md text-ui-15 text-muted-foreground">{t("characters.assistants.emptyBody")}</p>
+      </div>
+      <div className="flex flex-wrap justify-center gap-2">
+        <Button variant="outline" onClick={onBrowse}>
+          <HugeiconsIcon icon={DashboardSquare01Icon} strokeWidth={1.75} className="size-icon" />
+          {t("characters.assistants.templates")}
+        </Button>
+        <Button variant="dark" onClick={onCreate}>
+          <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
+          {t("characters.assistants.new")}
+        </Button>
+      </div>
+    </div>
   );
 }
 

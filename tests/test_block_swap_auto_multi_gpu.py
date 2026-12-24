@@ -90,6 +90,7 @@ def _loader_namespace(
         _extract(
             LOADER_UTILS,
             (
+                "_plan_with_fewest_slots",
                 "resolve_auto_block_swap",
                 "auto_block_swap_spans_gpus",
                 "_map_swapped_layers",
@@ -98,6 +99,7 @@ def _loader_namespace(
                 "_single_device_index",
                 "_as_bytes",
                 "expert_lora_shortfall_note",
+                "expert_lora_rank_cap",
                 "_placement_report",
             ),
             (

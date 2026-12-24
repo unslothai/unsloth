@@ -28,6 +28,7 @@ import platform
 import queue
 import re
 import shutil
+import socket
 import threading
 import time
 import traceback
@@ -48,7 +49,7 @@ from utils.native_path_leases import (
     native_path_secret_removed_for_child_start,
     run_without_native_path_secret,
 )
-from utils.paths import is_local_path, outputs_root
+from utils.paths import is_local_path, outputs_root, resolve_tensorboard_dir, tensorboard_root
 from utils.training_runs import drop_non_finite
 from utils.utils import canonical_model_repo_id
 
@@ -228,6 +229,40 @@ def apply_save_strategy(
     return config
 
 
+def _optimizer_overrides(training_args) -> dict:
+    keys = ("max_grad_norm", "adam_beta1", "adam_beta2")
+    return {k: float(training_args[k]) for k in keys if training_args.get(k) is not None}
+
+
+def _regularization_overrides(training_args) -> dict:
+    """label_smoothing_factor / neftune_noise_alpha for supervised trainers; unset and 0 both mean off."""
+    keys = ("label_smoothing_factor", "neftune_noise_alpha")
+    return {k: float(training_args[k]) for k in keys if training_args.get(k)}
+
+
+def tensorboard_run_dir(training_args) -> Path:
+    root, folder = tensorboard_root(), resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
+    # Every run shares the default folder (<root>/runs for managed accounts), so name one as transformers does.
+    if folder in (root, root / "runs"):
+        folder /= f"{datetime.now():%b%d_%H-%M-%S}_{socket.gethostname()}"
+    return folder
+
+
+def _tensorboard_overrides(training_args) -> dict:
+    """transformers 4 logs to `logging_dir`; 5 reads only the variable, and 5.15 rejects the field."""
+    if not training_args.get("enable_tensorboard", False):
+        return {}
+    from transformers import TrainingArguments
+
+    folder = tensorboard_run_dir(training_args)
+    os.environ["TENSORBOARD_LOGGING_DIR"] = str(folder)
+    return (
+        {"logging_dir": str(folder)}
+        if "logging_dir" in TrainingArguments.__dataclass_fields__
+        else {}
+    )
+
+
 def _coerce_optional_nonneg_float(name: str, value):
     """Reject negatives and non-finite; `ge=0` misses raw callers, and inf never binds."""
     if value is None:
@@ -238,6 +273,13 @@ def _coerce_optional_nonneg_float(name: str, value):
         raise ValueError(f"Unsloth: {name}={value!r} must be a non-negative float or None.")
     if coerced < 0 or not math.isfinite(coerced):
         raise ValueError(f"Unsloth: {name}={coerced} must be finite and >= 0.")
+    return coerced
+
+
+def _coerce_optional_adam_beta(name: str, value):
+    coerced = _coerce_optional_nonneg_float(name, value)
+    if coerced is not None and coerced >= 1:
+        raise ValueError(f"Unsloth: {name}={coerced} must be below 1.")
     return coerced
 
 
@@ -339,6 +381,9 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "is_dataset_audio": values.get("is_dataset_audio", False),
         "is_embedding": values.get("is_embedding", False),
         "is_decision": values.get("is_decision", False),
+        "rl_method": values.get("rl_method"),
+        "grpo": values.get("grpo"),
+        "preference": values.get("preference"),
         "model_subfolder": values.get("model_subfolder"),
         "decision_layout": values.get("decision_layout"),
         "decision_head": values.get("decision_head"),
@@ -356,6 +401,8 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "max_grad_norm": _coerce_optional_nonneg_float(
             "max_grad_norm", values.get("max_grad_norm")
         ),
+        "adam_beta1": _coerce_optional_adam_beta("adam_beta1", values.get("adam_beta1")),
+        "adam_beta2": _coerce_optional_adam_beta("adam_beta2", values.get("adam_beta2")),
         "max_grad_value": _coerce_optional_nonneg_float(
             "max_grad_value", values.get("max_grad_value")
         ),
@@ -381,17 +428,29 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "offload_layers": values.get("offload_layers"),
         "offload_vram_gb": values.get("offload_vram_gb"),
         "offload_vram_gb_per_device": values.get("offload_vram_gb_per_device"),
+        "offload_expert_lora_lower_rank": bool(values.get("offload_expert_lora_lower_rank")),
         "prefetch_depth": values.get("prefetch_depth") or 2,
         "gguf_int8_base": values.get("gguf_int8_base") or "auto",
         "lora_base_precision": values.get("lora_base_precision") or "default",
         "qat_scheme": values.get("qat_scheme") or None,
+        "qat_distill": values.get("qat_distill"),
         "full_finetuning_precision": values.get("full_finetuning_precision") or "default",
         "offload_optimizer_state": bool(values.get("offload_optimizer_state")),
         "async_checkpoint": bool(values.get("async_checkpoint")),
         "nvtx_ranges": bool(values.get("nvtx_ranges")),
+        "fp8_experts_keep_sm80": bool(values.get("fp8_experts_keep_sm80")),
+        "block_cuda_graphs": values.get("block_cuda_graphs") or "auto",
+        "label_smoothing_factor": _coerce_optional_nonneg_float(
+            "label_smoothing_factor", values.get("label_smoothing_factor")
+        ),
+        "neftune_noise_alpha": _coerce_optional_nonneg_float(
+            "neftune_noise_alpha", values.get("neftune_noise_alpha")
+        ),
         "use_rslora": values.get("use_rslora", False),
         "use_loftq": values.get("use_loftq", False),
         "use_dora": values.get("use_dora", False),
+        "use_pissa": bool(values.get("use_pissa")),
+        "loraplus_lr_ratio": values.get("loraplus_lr_ratio"),
         "train_on_completions": values.get(
             "train_on_completions",
             not (
@@ -524,6 +583,30 @@ def _resolve_model_snapshot(model_name: str, local_path: Optional[str]) -> Optio
             if snapshot:
                 return snapshot
     return None
+
+
+def resolve_offline_model_snapshot(
+    model_name: str,
+    local_path: Optional[str],
+    load_in_4bit: bool,
+    *,
+    use_mirror: bool = True,
+) -> Optional[tuple[str, str]]:
+    """``(repo, snapshot)`` a start without the Hub trains from: the picked repo, or the repo Unsloth loads in its
+    place for this load mode when only that one is downloaded (``X`` in 4-bit is ``X-unsloth-bnb-4bit``)."""
+    repo_id = canonical_model_repo_id(model_name)
+    picked = _resolve_model_snapshot(model_name, local_path)
+    if use_mirror:
+        from utils.models.unsloth_mirror import cached_mirror_snapshot
+        from utils.utils import snapshot_is_loadable
+
+        # A 4-bit repo picked for a 16-bit run is loaded from its 16-bit repo.
+        other_mode = not load_in_4bit and repo_id.lower().endswith("-bnb-4bit")
+        if picked is None or other_mode or not snapshot_is_loadable(Path(picked), repo_id):
+            mirrored = cached_mirror_snapshot(repo_id, load_in_4bit)
+            if mirrored is not None:
+                return mirrored
+    return (repo_id, picked) if picked else None
 
 
 def _apply_model_cache_pin(config: dict[str, Any], warnings: list[str]) -> None:
@@ -834,6 +917,8 @@ class TrainingProgress:
     output_dir: Optional[str] = None
     # Run summary has no step loss so the progress filter drops it, yet holds the only full elapsed time.
     is_run_summary: bool = False
+    # GRPO numbers from the last logged step: reward, reward_std, kl, completion_length, rewards {name: mean}.
+    rl_metrics: Optional[dict] = None
     # Drafter phase after the fine-tune: {strategy, step, total_steps, loss, top1, state}. Kept apart
     # from the SFT fields so its step counter never lands in the SFT loss history.
     drafter: Optional[dict] = None
@@ -1348,6 +1433,8 @@ class TrainingBackend:
         self.grad_norm_step_history: list = []
         self.eval_loss_history: list = []
         self.eval_step_history: list = []
+        # GRPO: one {step, reward, reward_std, kl, completion_length, rewards} record per logged step.
+        self.rl_metric_history: list = []
         self.eval_enabled: bool = False
         self.current_theme: str = "light"
 
@@ -1393,6 +1480,7 @@ class TrainingBackend:
             "grad_norm_step_history",
             "eval_loss_history",
             "eval_step_history",
+            "rl_metric_history",
         ):
             getattr(self, name).clear()
         self.current_job_id = self.current_start_request_id = None
@@ -1920,6 +2008,9 @@ class TrainingBackend:
             gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
             optimizer = config.get("optim", DEFAULT_TRAINING_OPTIMIZER),
         )
+        if config.get("fp8_experts_keep_sm80") is True:
+            # The worker sets UNSLOTH_FP8_EXPERTS_KEEP_SM80 for this run; size the experts Core keeps FP8.
+            gpu_selection_kwargs["fp8_experts_keep_sm80"] = True
 
         # A GGUF has no config.json or safetensors to size, so price it from its own header.
         if config.get("gguf_file"):
@@ -2003,6 +2094,13 @@ class TrainingBackend:
             from utils.hf_cache_settings import child_environment_for_spawn, get_hf_cache_paths
 
             cache_env = get_hf_cache_paths().child_env({})
+            # Before the worker imports torch: Windows ROCm reads the BLAS choice only from the env.
+            from .rocm_blas_env import worker_blas_env
+
+            cache_env.update(worker_blas_env(config, hf_token))
+            from utils.rocm_pal_env import training_worker_copy_serialize_env
+
+            cache_env.update(training_worker_copy_serialize_env())
 
             try:
                 with (
@@ -2120,6 +2218,7 @@ class TrainingBackend:
             self.grad_norm_step_history.clear()
             self.eval_loss_history.clear()
             self.eval_step_history.clear()
+            self.rl_metric_history.clear()
             self.eval_enabled = False
             self.parallel_plan = config.get("parallel")
             self._output_dir = config.get("output_dir") if resume_source_run_id else None
@@ -2319,6 +2418,7 @@ class TrainingBackend:
                 self.step_history.clear()
                 self.grad_norm_history.clear()
                 self.grad_norm_step_history.clear()
+                self.rl_metric_history.clear()
                 self._needs_xet_respawn = False
                 self._status_start_request_id = None
                 self.parallel_plan = None
@@ -2703,7 +2803,13 @@ class TrainingBackend:
             cache_env = getattr(self, "_last_hf_cache_env", None)
             if not cache_env:
                 from utils.hf_cache_settings import get_hf_cache_paths
+                from .rocm_blas_env import worker_blas_env
+
                 cache_env = get_hf_cache_paths().child_env({})
+                cache_env.update(worker_blas_env(config))
+            from utils.rocm_pal_env import training_worker_copy_serialize_env
+
+            cache_env = {**cache_env, **training_worker_copy_serialize_env()}
             from utils.hf_cache_settings import child_environment_for_spawn
             from utils.transformers_version import sidecar_swap_in_progress
 
@@ -3382,6 +3488,18 @@ class TrainingBackend:
                     else:
                         gn = None
 
+                rl_metrics = event.get("rl_metrics")
+                if isinstance(rl_metrics, dict) and rl_metrics:
+                    self._progress.rl_metrics = rl_metrics
+                    _last_rl = (
+                        self.rl_metric_history[-1]["step"] if self.rl_metric_history else None
+                    )
+                    if step > 0 and (_last_rl is None or step > _last_rl):
+                        self.rl_metric_history.append({"step": step, **rl_metrics})
+                    elif step > 0 and step == _last_rl:
+                        # An evaluation record logged at the step that just trained adds eval_* numbers.
+                        self.rl_metric_history[-1].update(rl_metrics)
+
                 eval_loss = event.get("eval_loss")
                 if eval_loss is not None:
                     try:
@@ -3406,6 +3524,7 @@ class TrainingBackend:
                         "epoch": event.get("epoch"),
                         "num_tokens": event.get("num_tokens"),
                         "elapsed_seconds": event.get("elapsed_seconds"),
+                        "rl_metrics": rl_metrics if isinstance(rl_metrics, dict) else None,
                     }
                 )
 

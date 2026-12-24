@@ -81,6 +81,8 @@ _FAMILY_BF16_GB: dict[str, tuple[float, float, float]] = {
     "hidream-i1": (34.2, 28.8, 0.2),
     # Ideogram: two ~9.3B DiTs both resident; the vendor stores raw float8, so sizes double at bf16.
     "ideogram-4": (37.2, 16.3, 0.2),
+    # Ideogram 4.6 dev: one 9.3B DiT (18.6 GB bf16 shards) + the same Qwen3-VL-8B (16.3 GB) + FLUX.2 VAE.
+    "ideogram-4.6": (18.6, 16.3, 0.2),
 }
 
 # Hub DOWNLOAD bytes relative to the bf16-resident sizes above, for families whose published checkpoints are not
@@ -107,6 +109,8 @@ _BASE_RESIDENT_FACTORS: dict = {
     "tongyi-mai/z-image": (1.0, 1.0),
     "alpha-vllm/lumina-image-2.0": (2.0, 2.0),
     "ideogram-ai/ideogram-4-fp8": (0.5, 0.5),
+    # Vendor fp8 DiT (9.29 GB) and text encoder (8.78 GB), widened to bf16 at load.
+    "ideogram-ai/ideogram-4.6-dev-fp8": (0.5, 0.54),
     # SDXL defaults are fp32 (12.9 GB vs 6.5 GB loaded), unet/ is a companion: both factors halve. fp16 twins price 1:1.
     "stabilityai/stable-diffusion-xl-base-1.0": (2.0, 2.0),
     "stabilityai/sdxl-turbo": (2.0, 2.0),

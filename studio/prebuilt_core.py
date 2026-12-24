@@ -461,6 +461,41 @@ def make_staging_dir(parent: Path, prefix: str) -> Path:
     raise FileExistsError(f"no free staging name under {parent}")
 
 
+# The random end of a make_staging_dir name: mkdtemp's 8 characters, or 12 hex digits on Windows.
+_STAGING_DIR_TAIL = re.compile(r"[a-z0-9_]{8}|[0-9a-f]{12}")
+
+
+def remove_stale_install_staging(
+    install_dir: Path, staging_root_name: str, log: Callable[[str], None]
+) -> None:
+    """Remove staging dirs of dead installers. Call only under the install lock, before staging."""
+    root = install_dir.parent / staging_root_name
+    prefix = f"{install_dir.name}.staging-"
+    try:
+        found = [
+            path
+            for path in root.iterdir()
+            if path.name.startswith(prefix)
+            and _STAGING_DIR_TAIL.fullmatch(path.name[len(prefix) :])
+            and path.is_dir()
+            and not path.is_symlink()
+        ]
+    except OSError:
+        return
+    for path in found:
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            log(f"could not remove {path}, left by an interrupted install: {exc}")
+        else:
+            log(f"removed {path}, left by an interrupted install")
+    if found:
+        try:
+            root.rmdir()
+        except OSError:
+            pass
+
+
 def atomic_write_bytes(destination: Path, data: bytes) -> None:
     destination.parent.mkdir(parents = True, exist_ok = True)
     with tempfile.NamedTemporaryFile(
@@ -608,8 +643,15 @@ def _progress_percent_step() -> int:
 
 
 class DownloadProgress:
-    def __init__(self, label: str, total_bytes: int | None) -> None:
+    def __init__(
+        self,
+        label: str,
+        total_bytes: int | None,
+        *,
+        initial_bytes: int = 0,
+    ) -> None:
         self.label = label
+        self.initial_bytes = initial_bytes
         self.total_bytes = total_bytes if total_bytes and total_bytes > 0 else None
         self.start_time = time.monotonic()
         self.last_emit = 0.0
@@ -631,7 +673,7 @@ class DownloadProgress:
         final: bool = False,
     ) -> str:
         elapsed = max(time.monotonic() - self.start_time, 1e-6)
-        speed = downloaded_bytes / elapsed
+        speed = max(downloaded_bytes - self.initial_bytes, 0) / elapsed
         speed_text = f"{format_byte_count(speed)}/s"
         if self.total_bytes is not None:
             percent = min(100.0, (downloaded_bytes / self.total_bytes) * 100.0)
@@ -735,12 +777,13 @@ def copy_response_body(
     total_bytes: int | None,
     progress: "DownloadProgress | None" = None,
     chunk_size: int = 1024 * 1024,
+    initial_bytes: int = 0,
 ) -> int:
-    """Byte count; retryable stall/truncation errors; read1 on HTTPResponse, as read(n) blocks."""
+    """Whole-file byte count; read1 on HTTPResponse, as read(n) blocks until n bytes arrive."""
     per_receive = isinstance(response, http.client.HTTPResponse)
     read = response.read1 if per_receive else response.read
-    downloaded = 0
-    next_report = chunk_size
+    downloaded = initial_bytes
+    next_report = initial_bytes + chunk_size
     window_start = time.monotonic()
     window_bytes = 0
     while True:
@@ -857,94 +900,442 @@ def fetch_json(ops: ModuleOps, url: str) -> Any:
     raise last_decode_exc
 
 
-def download_file(ops: ModuleOps, url: str, destination: Path) -> None:
-    destination.parent.mkdir(parents = True, exist_ok = True)
-    attempts = ops.HTTP_FETCH_ATTEMPTS
-    last_exc: Exception | None = None
-    for attempt in range(1, attempts + 1):
-        tmp_path: Path | None = None
+DOWNLOAD_RETRY_RESET_BYTES = 1024 * 1024
+DOWNLOAD_CACHE_SUFFIX = ".downloads"
+DOWNLOAD_CACHE_MAX_AGE_SECONDS = 7 * 24 * 3600
+DOWNLOAD_CACHE_MIN_FREE_BYTES = 2 * 1024**3
+_DISK_FULL_ERRNOS = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+_DISK_FULL_WINERRORS = {39, 112}
+# Paths a DownloadCache handed out: only there may an unfinished download outlive the process.
+_CACHED_DESTINATIONS: set[Path] = set()
+
+
+def _is_private_file(info: os.stat_result) -> bool:
+    """A plain file with one name: not a symlink, nor a hard link to somebody's other file."""
+    return stat.S_ISREG(info.st_mode) and info.st_nlink <= 1
+
+
+def _make_private_dir(path: Path) -> None:
+    try:
+        # Not 0o700 on Windows: that ACL locks out the unelevated user (make_staging_dir).
+        os.mkdir(path, 0o777 if sys.platform == "win32" else 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    reparse = getattr(info, "st_file_attributes", 0) & 0x400  # junctions are not S_ISLNK
+    if not stat.S_ISDIR(info.st_mode) or reparse:
+        raise OSError(f"{path} is not a plain directory")
+    if hasattr(os, "geteuid"):
+        if info.st_uid != os.geteuid():
+            raise OSError(f"{path} belongs to another user")
+        if info.st_mode & 0o077:
+            os.chmod(path, 0o700)
+
+
+def _remove_cache_entry(path: Path) -> None:
+    try:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors = True)
+        else:
+            path.unlink()
+    except OSError:
+        pass
+
+
+class DownloadCache:
+    """Archives kept across runs beside the install; use only under its lock, or two installers append to one file."""
+
+    def __init__(
+        self, install_dir: Path, staging_root_name: str, log: Callable[[str], None]
+    ) -> None:
+        self.path = (
+            install_dir.parent / staging_root_name / (install_dir.name + DOWNLOAD_CACHE_SUFFIX)
+        )
+        self.log = log
+        self.release: str | None = None
+        self._used: set[str] = set()
+        oldest = time.time() - DOWNLOAD_CACHE_MAX_AGE_SECONDS
+        for entry in self._releases():
+            try:
+                newest = max(os.lstat(p).st_mtime for p in (entry, *entry.rglob("*")))
+            except OSError:
+                continue
+            if newest < oldest:
+                _remove_cache_entry(entry)
+
+    def _releases(self) -> list[Path]:
+        if self.path.is_symlink():
+            return []
         try:
-            request = urllib.request.Request(url, headers = ops.auth_headers(url))
-            with tempfile.NamedTemporaryFile(
-                prefix = destination.name + ".tmp-",
-                dir = destination.parent,
-                delete = False,
-            ) as handle:
-                tmp_path = Path(handle.name)
-                with ops._URL_OPENER.open(request, timeout = 120) as response:
-                    total_bytes: int | None = None
-                    content_length = response.headers.get("Content-Length")
-                    if content_length and content_length.isdigit():
-                        total_bytes = int(content_length)
-                    progress = DownloadProgress(f"Downloading {destination.name}", total_bytes)
-                    copy_response_body(
-                        response, handle.write, total_bytes = total_bytes, progress = progress
-                    )
-                handle.flush()
-                os.fsync(handle.fileno())
-            if not tmp_path.exists() or tmp_path.stat().st_size == 0:
-                raise RuntimeError(f"downloaded empty file from {url}")
-            atomic_replace_from_tempfile(tmp_path, destination)
+            return list(self.path.iterdir())
+        except OSError:
+            return []
+
+    def begin(self, release: str) -> None:
+        self.release = re.sub(r"[^A-Za-z0-9._-]", "_", release).strip(".")[:64] or "release"
+        self._used.add(self.release)
+        for entry in self._releases():
+            if entry.name not in self._used:
+                _remove_cache_entry(entry)
+
+    def destination(self, name: str, expected_sha256: str | None, fallback_dir: Path) -> Path:
+        fallback = fallback_dir / name
+        digest = normalize_sha256_digest(expected_sha256)
+        # Without a digest nothing proves that kept bytes belong to this file.
+        if self.release is None or digest is None or name != Path(name).name:
+            return fallback
+        folder = self.path / self.release / digest[:16]
+        try:
+            self.path.parent.mkdir(parents = True, exist_ok = True)
+            for path in (self.path, folder.parent, folder):
+                _make_private_dir(path)
+            free = shutil.disk_usage(folder).free
+            if free < min(DOWNLOAD_CACHE_MIN_FREE_BYTES, shutil.disk_usage(fallback_dir).free):
+                self.log(f"little free space beside the install; downloading to {fallback_dir}")
+                _remove_cache_entry(self.path)
+                return fallback
+        except OSError as exc:
+            self.log(f"an interrupted download will not be resumable: {exc}")
+            return fallback
+        _CACHED_DESTINATIONS.add(folder / name)
+        return folder / name
+
+    def finish(self) -> None:
+        """The install is in service: keep only the partial of a newer release tried before it."""
+        for entry in self._releases():
+            partial = entry.name != self.release and any(entry.glob("*/*.part"))
+            if not partial:
+                _remove_cache_entry(entry)
+
+    def close(self) -> None:
+        if self.path.is_symlink():
             return
-        except Exception as exc:
-            last_exc = exc
-            if tmp_path is not None:
-                try:
-                    tmp_path.unlink(missing_ok = True)
-                except Exception:
-                    pass
-            if attempt >= attempts or not is_retryable_url_error(exc):
-                raise
-            ops.log(f"download failed ({attempt}/{attempts}) for {url}: {exc}; retrying")
-            sleep_backoff(attempt, exc = exc)
-    assert last_exc is not None
-    raise last_exc
+        folders = [p for r in self._releases() if not r.is_symlink() for p in (*r.glob("*"), r)]
+        for path in (*folders, self.path, self.path.parent):
+            try:
+                path.rmdir()
+            except OSError:
+                pass
+
+
+class _PartialFile:
+    def __init__(self, url: str, destination: Path) -> None:
+        self.url = url
+        self.name = destination.name
+        self.kept = destination in _CACHED_DESTINATIONS
+        self.validator: str | None = None
+        self.total: int | None = None
+        self.resumable = False
+        if self.kept:
+            self.path = destination.with_name(destination.name + ".part")
+            self.info_path = destination.with_name(destination.name + ".part.json")
+            self._load()
+        else:
+            fd, name = tempfile.mkstemp(prefix = destination.name + ".tmp-", dir = destination.parent)
+            os.close(fd)
+            self.path = Path(name)
+
+    def _load(self) -> None:
+        try:
+            if _is_private_file(os.lstat(self.info_path)):
+                info = json.loads(self.info_path.read_text(encoding = "utf-8"))
+                if info["url"] == self.url:
+                    total, validator = info["total"], info["validator"]
+                    self.total = total if isinstance(total, int) else None
+                    self.validator = validator if isinstance(validator, str) else None
+                    self.resumable = True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        if not self.size():
+            self.discard()
+
+    def size(self) -> int:
+        if not self.resumable:
+            return 0
+        try:
+            info = os.lstat(self.path)
+        except OSError:
+            return 0
+        return info.st_size if _is_private_file(info) else 0
+
+    def discard(self) -> None:
+        self.validator, self.total, self.resumable = None, None, False
+        for path in (self.path, self.info_path) if self.kept else (self.path,):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _open(path: Path, flags: int) -> int:
+        flags |= (
+            os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        )
+        try:
+            planted = not _is_private_file(os.lstat(path))
+        except OSError:
+            planted = False
+        if planted:
+            path.unlink()
+        fd = os.open(path, flags, 0o600)
+        if not _is_private_file(os.fstat(fd)):
+            os.close(fd)
+            raise OSError(f"refusing to write through a link: {path}")
+        return fd
+
+    def start(self, total: int | None, validator: str | None, *, resumable: bool) -> Any:
+        self.discard()
+        handle = os.fdopen(self._open(self.path, os.O_TRUNC), "wb")
+        self.total, self.validator = total, validator
+        # In the cache the sha256 decides in the end; elsewhere only the server's word links two answers.
+        self.resumable = resumable and (self.kept or validator is not None)
+        if self.kept and self.resumable:
+            info = {"url": self.url, "total": total, "validator": validator}
+            with os.fdopen(self._open(self.info_path, os.O_TRUNC), "w", encoding = "utf-8") as out:
+                json.dump(info, out)
+        return handle
+
+    def append(self) -> Any:
+        return os.fdopen(self._open(self.path, os.O_APPEND), "ab")
+
+
+def _parse_content_range(value: str | None) -> tuple[int | None, int | None]:
+    match = re.fullmatch(r"\s*bytes\s+(?:(\d+)-\d+|\*)/(\d+|\*)\s*", value or "", re.IGNORECASE)
+    if match is None:
+        return None, None
+    start, total = match.groups()
+    return int(start) if start else None, int(total) if total != "*" else None
+
+
+def _response_validator(headers: Any) -> str | None:
+    etag = (headers.get("ETag") or "").strip()
+    return etag if etag.startswith('"') else (headers.get("Last-Modified") or "").strip() or None
+
+
+def _is_disk_full(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and (
+        exc.errno in _DISK_FULL_ERRNOS or getattr(exc, "winerror", None) in _DISK_FULL_WINERRORS
+    )
+
+
+def _receive_body(
+    response: Any,
+    partial: _PartialFile,
+    offset: int,
+    make_progress: Callable[[int | None, int], DownloadProgress],
+    log: Callable[[str], None],
+) -> bool:
+    headers = response.headers
+    plain = (headers.get("Content-Encoding") or "identity").strip().lower() == "identity"
+    length = headers.get("Content-Length")
+    total = int(length) if length and length.isdigit() else None
+    validator = _response_validator(headers)
+    name = partial.name
+    if getattr(response, "status", None) == 206:
+        start, whole = _parse_content_range(headers.get("Content-Range"))
+        etags = [v for v in (partial.validator, validator) if v and v.startswith('"')]
+        if (
+            not offset
+            or start != offset
+            or not plain
+            or (whole is not None and partial.total not in (None, whole))
+            or (len(etags) == 2 and etags[0] != etags[1])
+        ):
+            partial.discard()
+            if not offset:
+                raise RuntimeError(
+                    "the server sent a part of the file although all of it was asked for"
+                )
+            log(f"the server's answer does not continue {name} at byte {offset}; starting again")
+            return False
+        total = whole or partial.total or (offset + total if total is not None else None)
+        log(f"resuming {name} from byte {offset}" + (f" of {total}" if total else ""))
+        partial.total = total
+        handle = partial.append()
+    else:
+        if offset:
+            log(f"the server sent {name} from the beginning; downloading all of it again")
+            offset = 0
+        handle = partial.start(total, validator, resumable = plain)
+    with handle:
+        copy_response_body(
+            response,
+            handle.write,
+            total_bytes = total,
+            progress = make_progress(total, offset),
+            initial_bytes = offset,
+        )
+        handle.flush()
+        os.fsync(handle.fileno())
+    return True
+
+
+def download_resumable(
+    url: str,
+    destination: Path,
+    *,
+    open_url: Callable[[dict[str, str]], Any],
+    attempts: int,
+    is_retryable: Callable[[Exception], bool],
+    backoff: Callable[[int, Exception], None],
+    make_progress: Callable[[int | None, int], DownloadProgress],
+    log: Callable[[str], None],
+) -> bool:
+    """True when the file was joined from more than one answer, so a wrong digest may only mean a wrong join."""
+    destination.parent.mkdir(parents = True, exist_ok = True)
+    partial = _PartialFile(url, destination)
+    attempt, furthest = 1, partial.size()
+    joined = furthest > 0
+    from_zero = False
+    try:
+        while True:
+            offset = 0 if from_zero else partial.size()
+            from_zero = False
+            if partial.total is not None and offset >= partial.total > 0:
+                if offset == partial.total:
+                    break
+                partial.discard()
+                offset = 0
+            headers = {"Range": f"bytes={offset}-"} if offset else {}
+            if offset and partial.validator:
+                headers["If-Range"] = partial.validator
+            try:
+                with open_url(headers) as response:
+                    if not _receive_body(response, partial, offset, make_progress, log):
+                        continue
+                    joined = getattr(response, "status", None) == 206
+                break
+            except Exception as exc:
+                if _is_disk_full(exc):
+                    partial.discard()  # keeping it would keep the disk full
+                    raise
+                if isinstance(exc, urllib.error.HTTPError) and offset and not is_retryable(exc):
+                    if exc.code == 416 and _parse_content_range(
+                        exc.headers.get("Content-Range") if exc.headers else None
+                    ) == (None, offset):
+                        break
+                    log(f"cannot resume {destination.name} ({exc}); starting again")
+                    # Not discarded: a proxy or an outage may refuse the plain request as well.
+                    from_zero = True
+                    continue
+                if not is_retryable(exc):
+                    raise
+                reached = partial.size()
+                if reached >= furthest + DOWNLOAD_RETRY_RESET_BYTES:
+                    furthest, attempt = reached, 1
+                elif attempt >= attempts:
+                    raise
+                log(
+                    f"download failed ({attempt}/{attempts}) for {url}: {exc}; retrying"
+                    + (f" from byte {reached}" if reached else "")
+                )
+                backoff(attempt, exc)
+                attempt += 1
+        if partial.path.stat().st_size == 0:
+            partial.discard()
+            raise RuntimeError(f"downloaded empty file from {url}")
+        atomic_replace_from_tempfile(partial.path, destination)
+        partial.discard()
+        return joined
+    finally:
+        if not partial.kept:
+            partial.discard()
+
+
+def fetch_with_digest(
+    download: Callable[[], Any],
+    digest_of: Callable[[Path], str],
+    destination: Path,
+    expected: str,
+    label: str,
+    log: Callable[[str], None],
+) -> str | None:
+    """None if verified, else the wrong digest; one after a resume is no verdict, so it retries from zero."""
+    if (
+        destination in _CACHED_DESTINATIONS
+        and destination.is_file()
+        and not destination.is_symlink()
+    ):
+        if digest_of(destination) == expected:
+            log(f"verified {label} sha256={expected} (already downloaded by an earlier run)")
+            return None
+        destination.unlink()
+    attempt, joined_before = 1, False
+    while True:
+        joined = download() is True
+        actual = digest_of(destination)
+        if actual == expected:
+            log(f"verified {label} sha256={actual}")
+            return None
+        destination.unlink(missing_ok = True)
+        if joined and not joined_before:
+            joined_before = True
+            log(f"{label} has the wrong checksum after a resume; downloading it from the beginning")
+            continue
+        log(
+            f"{label} checksum mismatch on attempt {attempt}/2: expected={expected} actual={actual}"
+        )
+        if attempt == 2:
+            return actual
+        attempt += 1
+        log(f"retrying {label} download after checksum mismatch")
+
+
+def download_file(ops: ModuleOps, url: str, destination: Path) -> bool:
+    def open_url(extra: dict[str, str]) -> Any:
+        request = urllib.request.Request(url, headers = {**ops.auth_headers(url), **extra})
+        return ops._URL_OPENER.open(request, timeout = 120)
+
+    return download_resumable(
+        url,
+        destination,
+        open_url = open_url,
+        attempts = ops.HTTP_FETCH_ATTEMPTS,
+        is_retryable = is_retryable_url_error,
+        backoff = lambda attempt, exc: sleep_backoff(attempt, exc = exc),
+        make_progress = lambda total, start: DownloadProgress(
+            f"Downloading {destination.name}", total, initial_bytes = start
+        ),
+        log = ops.log,
+    )
 
 
 def download_file_verified(
     ops: ModuleOps, url: str, destination: Path, *, expected_sha256: str | None, label: str
 ) -> None:
-    normalized_expected = normalize_sha256_digest(expected_sha256)
-    if not normalized_expected:
+    expected = normalize_sha256_digest(expected_sha256)
+    if not expected:
         ops.download_file(url, destination)
         ops.log(f"downloaded {label} without a published sha256; relying on install validation")
         return
-
-    for attempt in range(1, 3):
-        ops.download_file(url, destination)
-        actual_sha256 = ops.sha256_file(destination)
-        if actual_sha256 == normalized_expected:
-            ops.log(f"verified {label} sha256={actual_sha256}")
-            return
-
-        ops.log(
-            f"{label} checksum mismatch on attempt {attempt}/2: "
-            f"expected={normalized_expected} actual={actual_sha256}"
+    actual = fetch_with_digest(
+        lambda: ops.download_file(url, destination),
+        ops.sha256_file,
+        destination,
+        expected,
+        label,
+        ops.log,
+    )
+    if actual is not None:
+        raise PrebuiltFallback(
+            f"{label} checksum mismatch after retry: expected={expected} actual={actual}"
         )
-        destination.unlink(missing_ok = True)
-        if attempt == 2:
-            raise PrebuiltFallback(
-                f"{label} checksum mismatch after retry: expected={normalized_expected} actual={actual_sha256}"
-            )
-        ops.log(f"retrying {label} download after checksum mismatch")
 
 
 def download_file_verified_strict(
     ops: ModuleOps, url: str, destination: Path, *, expected_sha256: str, label: str
 ) -> None:
     """Verified download; generic flow fails closed on missing checksum, so None never arrives."""
-    for attempt in range(1, 3):
-        ops.download_file(url, destination)
-        actual = ops.sha256_file(destination)
-        if actual == expected_sha256:
-            ops.log(f"verified {label} sha256={actual}")
-            return
-        ops.log(
-            f"{label} checksum mismatch {attempt}/2: expected={expected_sha256} actual={actual}"
-        )
-        destination.unlink(missing_ok = True)
-        if attempt == 2:
-            raise PrebuiltFallback(f"{label} checksum mismatch after retry")
+    actual = fetch_with_digest(
+        lambda: ops.download_file(url, destination),
+        ops.sha256_file,
+        destination,
+        expected_sha256,
+        label,
+        ops.log,
+    )
+    if actual is not None:
+        raise PrebuiltFallback(f"{label} checksum mismatch after retry")
 
 
 # ── GitHub release primitives ──
@@ -2729,12 +3120,16 @@ def windows_hidden_subprocess_kwargs() -> dict[str, object]:
 def install_from_bundle(
     ops: ModuleOps, install_dir: Path, host: Any, bundle: ReleaseBundle, selection: InstallSelection
 ) -> None:
+    # The caller holds the install lock.
+    remove_stale_install_staging(install_dir, ops.INSTALL_STAGING_ROOT_NAME, ops.log)
     staging_root = install_dir.parent / ops.INSTALL_STAGING_ROOT_NAME
     staging_root.mkdir(parents = True, exist_ok = True)
     staging = make_staging_dir(staging_root, f"{install_dir.name}.staging-")
+    cache = DownloadCache(install_dir, ops.INSTALL_STAGING_ROOT_NAME, ops.log)
     try:
-        archive_path = staging / selection.asset
         url = ops.asset_download_url(bundle, selection.asset)
+        cache.begin(bundle.release_tag)
+        archive_path = cache.destination(selection.asset, selection.asset_sha256, staging)
         ops.log(f"downloading {url}")
         ops.download_file_verified(
             url, archive_path, expected_sha256 = selection.asset_sha256, label = selection.asset
@@ -2754,12 +3149,10 @@ def install_from_bundle(
         ops.validate_staged_server(staged_root, host)
         ops.write_prebuilt_metadata(staged_root, selection)
         ops._swap_into_place(staged_root, install_dir)
+        cache.finish()
     finally:
         shutil.rmtree(staging, ignore_errors = True)
-        try:
-            staging_root.rmdir()
-        except OSError:
-            pass
+        cache.close()
 
 
 def plan_selection(

@@ -1147,6 +1147,19 @@ class TestSixteenBitCheckpointDetection:
     def test_no_config_at_all_is_counted(self):
         assert S._gguf_writes_16bit_checkpoint(_FakeModel()) is True
 
+    def test_a_packed_gguf_model_from_a_local_folder_writes_its_dense_base(self, tmp_path):
+        import torch
+        from unsloth.kernels import gguf_reference as ref
+        from unsloth.models import gguf_packed as gp
+
+        q8_0 = ref.GGML_TYPE_IDS["Q8_0"]
+        model = torch.nn.Module()
+        model.q_proj = gp.UnslothGGUFLinear.from_packed(
+            torch.zeros(32, ref.row_bytes(q8_0, 32), dtype = torch.uint8), q8_0, 32, 32
+        )
+        model.config = type("cfg", (), {"_name_or_path": str(tmp_path)})()
+        assert S._gguf_writes_16bit_checkpoint(model) is True
+
 
 class TestFallbackCheckpointDtype:
     """Non-PEFT fallback writes the model at its own dtype, so fp32 costs twice the 2-byte estimate."""
@@ -1382,7 +1395,7 @@ class TestASuppliedDictIsWhatASixteenBitSaveWrites:
     @staticmethod
     def _dict(numel = 4096):
         import torch
-        return {"model.embed_tokens.weight": torch.zeros(numel, dtype = torch.float32)}
+        return {"model.embed_tokens.weight": torch.zeros(numel, dtype = torch.float32, device = "meta")}
 
     def test_floats_are_charged_at_two_bytes_whatever_they_arrived_as(self):
         """The writer casts every floating entry to bf16/fp16 before saving."""
@@ -2702,7 +2715,7 @@ class TestTheGenericFallbackCopiesWhatItHolds:
     @staticmethod
     def _fp32_dict(numel = 4 * 1024**3 // 4):
         import torch
-        return {"model.embed_tokens.weight": torch.zeros(numel, dtype = torch.float32)}
+        return {"model.embed_tokens.weight": torch.zeros(numel, dtype = torch.float32, device = "meta")}
 
     def test_the_dispositions_split_on_the_layout(self):
         import torch
@@ -2801,7 +2814,9 @@ class TestASpecialExportStagesFromTheSuppliedDict:
     def _dict(gigabytes = 8):
         import torch
         return {
-            "model.embed_tokens.weight": torch.zeros(gigabytes * 1024**3 // 2, dtype = torch.float16)
+            "model.embed_tokens.weight": torch.zeros(
+                gigabytes * 1024**3 // 2, dtype = torch.float16, device = "meta"
+            )
         }
 
     def test_a_compressed_export_measures_the_dict(self, sized):

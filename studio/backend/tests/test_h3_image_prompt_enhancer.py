@@ -575,3 +575,13 @@ def test_off_costs_nothing(routes, monkeypatch):
     assert r.status_code == 200, r.text
     assert backend.calls[-1]["prompt"] == "a cat" and sidecar.calls == []
     assert r.json()["images"][0]["prompt_enhancement"] == "off"
+
+
+def test_caption_cache_separates_upload_orientation_policies(monkeypatch):
+    sidecar = _runnable(monkeypatch, _FakeSidecar(_echo))
+    monkeypatch.setattr(h3pe, "REFERENCE_MEGAPIXELS", 64 * 32 / 1024**2)
+    refs = [_png_url((64, 32))]
+    for setting in ("1", "0", "1"):
+        monkeypatch.setenv("UNSLOTH_H3_IMAGE_UPLOAD_ORIENTATION", setting)
+        h3pe.upsample("keep the top left", reference_images = refs)
+    assert len(sidecar.calls) == 2

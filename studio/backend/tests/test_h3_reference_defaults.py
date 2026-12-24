@@ -277,3 +277,18 @@ def test_status_reports_the_page_default_only_when_it_is_a_preset(monkeypatch):
         ui_default_resolution = (864, 480), resolution_presets = ((1344, 768),)
     )
     assert V._ui_default_resolution(no_480p) is None
+
+
+@pytest.mark.parametrize(
+    "source, canvas, box",
+    [((1, 256), (None, None), (0, 127, 1, 129)), ((256, 1), (480, 864), (127, 0, 129, 1))],
+)
+def test_h3_last_frame_keeps_the_central_pair_for_a_subpixel_crop(monkeypatch, source, canvas, box):
+    from core.inference.video import VideoBackend
+
+    monkeypatch.delenv("UNSLOTH_H3_NONEMPTY_CROP", raising = False)
+    h3 = detect_video_family("", override = "minimax-h3")
+    data, image = _b64(source)
+    _, last, width, height, _ = VideoBackend._resolve_keyframes(h3, "fl2va", None, data, *canvas)
+    expected = image.crop(box).resize((width, height), Image.LANCZOS)
+    assert np.array_equal(np.asarray(last), np.asarray(expected))

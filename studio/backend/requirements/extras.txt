@@ -10,7 +10,6 @@ scikit-learn==1.7.1; sys_platform != "win32" or platform_machine != "ARM64"
 scikit-learn==1.8.0; sys_platform == "win32" and platform_machine == "ARM64"
 
 # Additional extras
-jiwer==4.0.0                     # WER/CER metrics for vision OCR save-merge benchmarks
 omegaconf==2.3.1
 # Imported only by Hub remote code (DeepSeek-OCR and DeepSeek-OCR-2 modeling files), so a
 # grep of this repo finds no user; without them those models fail to load (#8732).
@@ -57,7 +56,12 @@ pystoi==0.4.1
 # 0.14 requires >=3.10.
 soundfile==0.14.0; python_version >= "3.10"
 soundfile==0.13.1; python_version < "3.10"
-tensorboard==2.21.0
+# Windows takes tensorboard from extras-no-deps.txt: it would bring grpcio, which Smart App Control refuses. Studio
+# only writes logs, and that needs absl-py, protobuf and numpy. The viewer still runs with `uvx tensorboard`.
+tensorboard==2.21.0; sys_platform != "win32"
+absl-py==2.5.1; sys_platform == "win32" and python_version >= "3.10"
+absl-py==2.3.1; sys_platform == "win32" and python_version < "3.10"
+protobuf>=6.31.1,<8.0.0; sys_platform == "win32"  # tensorboard's own range
 torch-stoi==0.2.3
 timm==1.0.28
 einops==0.8.2
@@ -79,3 +83,6 @@ tabulate==0.9.0; python_version < "3.10"
 openai==3.2.0; python_version >= "3.10"
 openai==2.48.0; python_version < "3.10"
 websockets>=15.0.1
+# Claude Agent connection. Always built from its 0.4 MB sdist (SDIST_ONLY_PACKAGES): every wheel
+# bundles a ~150 MB copy of the Claude Code CLI, and Studio only ever runs the user's own `claude`.
+claude-agent-sdk==0.2.178; python_version >= "3.10"

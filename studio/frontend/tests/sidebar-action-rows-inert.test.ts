@@ -61,7 +61,7 @@ test("custom titlebar branding centers on the chat header's model picker", async
 test("the smaller logo and shared-size Search are web Studio only; desktop keeps its header", async () => {
   const header = APP_SIDEBAR.split("<SidebarHeader")[1].split("</SidebarHeader>")[0];
   assert.match(header, /usesDesktopTitlebar\s*\?\s*"h-\[calc\(22px\+0\.5rem\*var\(--ui-font-scale,1\)\)\] w-\[calc\(22px\+0\.5rem\*var\(--ui-font-scale,1\)\)\]"\s*:\s*"h-\[calc\(20\.5px/);
-  assert.match(header, /usesDesktopTitlebar && "relative top-px"/);
+  assert.match(header, /usesNativeMacTitlebar && "relative top-px"/);
   assert.match(header, /className=\{usesDesktopTitlebar \? "size-4" : "size-icon"\}/);
 });
 
@@ -140,22 +140,32 @@ test("the sidebar list measures its scroll rail", async () => {
     source,
     /absolute start-0 end-\[var\(--sidebar-rail,0px\)\] bottom-full/,
   );
-  // Only the Windows-wide auto reset may set a width; a width override hid the rail.
   const railWidthDecls = (
     INDEX.match(
       /\.sidebar-scroll-fade[^{]*\{[^}]*scrollbar-width:\s*[^;}]+/g,
     ) ?? []
   ).map((rule) => /scrollbar-width:\s*([^;}]+)/.exec(rule)?.[1].trim());
-  assert.deepEqual(railWidthDecls, []);
+  assert.deepEqual(railWidthDecls, ["auto"]);
   assert.match(
     INDEX,
-    /:root\.client-windows \* \{\s*scrollbar-width: auto;/,
+    /\.sidebar-scroll-fade,\s*:root\.client-windows \* \{\s*scrollbar-width: auto;\s*scrollbar-color: auto !important;/,
   );
   assert.equal(
     /\.sidebar-scroll-fade::-webkit-scrollbar \{/.test(INDEX),
     false,
   );
-  assert.match(INDEX, /\.sidebar-scroll-fade:hover::-webkit-scrollbar-thumb,/);
+  const hoverRules = INDEX.match(
+    /\.sidebar-scroll-fade:hover::-webkit-scrollbar-thumb,[^{]*\{[^}]*\}/g,
+  );
+  assert.ok(hoverRules && hoverRules.length === 2);
+  for (const rule of hoverRules) {
+    // A background shorthand resets the thumb's clip and fills the entire rail.
+    assert.match(rule, /background-color:/);
+  }
+  assert.match(
+    INDEX,
+    /\.sidebar-scroll-fade::-webkit-scrollbar-thumb \{\s*border-inline: 2px solid transparent;\s*border-inline-end-width: 1px;\s*background-clip: padding-box;/,
+  );
   // A mask covers the scrollbar, so the top fade keeps the rail column opaque.
   assert.match(
     INDEX,

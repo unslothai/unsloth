@@ -8,7 +8,7 @@ import { readSrc } from "./helpers/kit.ts";
 test("voice mode takes the mic before the model-bound clip recorder", () => {
   const adapter = readSrc("features/chat/adapters/studio-dictation-adapter.tsx");
   const body = adapter.slice(adapter.indexOf("private createSession()"));
-  const voice = body.indexOf('this.chatId !== null && getVoiceMode() === "active"');
+  const voice = body.indexOf('this.voiceLoop && this.chatId !== null && getVoiceMode() === "active"');
   const clip = body.indexOf("micRecordsForModel(this.chatId)");
   assert.ok(voice > 0 && clip > 0 && voice < clip);
 });
@@ -138,6 +138,16 @@ test("a re-arm strips only the voice fragment after a typed draft", () => {
 test("Compare's read-only threads never mount the voice orb", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /\{voiceRequested && !hideComposer && \(\s*<Suspense fallback=\{null\}>\s*<VoiceOrb \/>/);
+});
+
+test("the side chat never mounts a second voice loop, orb or Voice row, and keeps plain dictation", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.equal((thread.match(/= useVoiceRequested\(\) && !inSideChat;/g) ?? []).length, 2);
+  assert.doesNotMatch(thread, /= useVoiceRequested\(\);/);
+  assert.match(thread, /const voiceAvailable = voiceLoopSupported\(\) && !inSideChat;/);
+  assert.match(thread, /if \(!inSideChat\) noteTypedSend\(\);/);
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  assert.match(provider, /new StudioDictationAdapter\(\{ voiceLoop: !detached \}\)/);
 });
 
 test("the mic re-arms for every reply stream, and a deleted saved voice falls back to the model's own", () => {

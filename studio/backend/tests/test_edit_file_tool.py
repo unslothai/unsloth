@@ -84,6 +84,27 @@ class TestReplacement:
         assert target.read_text() == "v = 2\nv = 2\n"
         assert "2 replacements" in result
 
+    def test_overlapping_candidates_need_more_context(self, workdir):
+        target = workdir / "events.txt"
+        original = "start\nretry\nretry\nretry\ndone\n"
+        target.write_text(original)
+        result = _edit(path = target.name, old_string = "retry\nretry", new_string = "ok")
+        assert target.read_text() == original
+        assert "2 places" in result
+        assert "line 2" in result and "line 3" in result
+
+    def test_ambiguous_edit_can_be_retried_from_bounded_examples(self, workdir):
+        target = workdir / "settings.ini"
+        text = "".join(f"[region-{i}]\nlimit=4\n" for i in range(5000))
+        target.write_text(text)
+        result = _edit(path = target.name, old_string = "limit=4", new_string = "limit=8")
+        assert target.read_text() == text
+        assert len(result) < 600
+        assert "line 4" in result and "[region-1]" in result and "[region-4999]" not in result
+        old = "[region-1]\nlimit=4"
+        _edit(path = target.name, old_string = old, new_string = old.replace("4", "8"))
+        assert target.read_text() == text.replace(old, old.replace("4", "8"))
+
     def test_only_the_first_match_changes_without_replace_all(self, workdir):
         target = workdir / "a.py"
         target.write_text("head\nv = 1\nmid\nv = 1\ntail\n")
@@ -269,6 +290,31 @@ class TestReviewFindings:
         result = _edit(path = "/mnt/data/out.txt", old_string = "", new_string = "hi\n")
         assert not result.startswith("Error:")
         assert (workdir / "out.txt").read_text() == "hi\n"
+
+    @pytest.fixture
+    def mount(self, tmp_path_factory, monkeypatch):
+        root = tmp_path_factory.mktemp("workspace")
+        monkeypatch.setattr(tools, "_MISSING_PATH_PREFIXES", (str(root), "/mnt/data"))
+        return root
+
+    def test_a_new_file_in_a_mounted_folder_is_not_reported_created(self, workdir, mount):
+        path = f"{mount}/host/notes.md"
+        result = _edit(path = path, old_string = "", new_string = "hi\n")
+        assert result.startswith(f"Error: '{path}' is outside")
+        assert "use python or terminal with that same path" in result
+        assert not (workdir / "host").exists()
+
+    def test_a_file_in_a_mounted_folder_is_not_reported_missing(self, workdir, mount):
+        (mount / "README.md").write_text("# A\n")
+        result = _edit(path = f"{mount}/README.md", old_string = "# A", new_string = "# B")
+        assert result.startswith("Error:") and "does not exist" not in result
+        assert (mount / "README.md").read_text() == "# A\n"
+
+    def test_a_mounted_path_names_the_workdir_copy_without_editing_it(self, workdir, mount):
+        (workdir / "a.py").write_text("x = 1\n")
+        result = _edit(path = f"{mount}/a.py", old_string = "x = 1", new_string = "x = 2")
+        assert result.startswith("Error:") and result.endswith("own copy, use 'a.py'.")
+        assert (workdir / "a.py").read_text() == "x = 1\n"
 
     def test_a_concurrent_write_is_not_silently_reverted(self, workdir):
         target = workdir / "s.py"

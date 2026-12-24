@@ -412,6 +412,7 @@ def eager_render(pipe: Any, compiled_ready: bool = False):
             diffusion_cuda_graph.set_bypass(handles, True)
         compiled = any(_compiled(module) for module in _denoisers(pipe))
         stance = contextlib.nullcontext()
+        restore_gate = None
         # set_stance is process wide: never under a background compile (image or video), as diffusion's
         # _batched_dynamo_off; one shared owner (process_stance) so out-of-order exits cannot leave it set.
         if compiled:
@@ -421,10 +422,16 @@ def eager_render(pipe: Any, compiled_ready: bool = False):
                 stance = diffusion_batch_race.process_stance(
                     READY_STANCE if compiled_ready else "force_eager"
                 )
+            else:
+                # The batch shape would compile here: run eager on this thread only (the compile guards' signal).
+                stance = diffusion_bg_compile.force_eager()
+                restore_gate = diffusion_bg_compile.gate_compiled_eager(_compiled_modules(pipe))
         try:
             with stance:
                 yield
         finally:
+            if restore_gate is not None:
+                restore_gate()
             for handle, was in zip(handles, before):
                 try:
                     handle.set_bypass(was)
@@ -432,6 +439,18 @@ def eager_render(pipe: Any, compiled_ready: bool = False):
                     pass
 
     return _ctx()
+
+
+def _compiled_modules(pipe: Any) -> list:
+    """Every denoiser (sub)module serving calls from a ``Module.compile`` slot."""
+    found = []
+    for module in _denoisers(pipe):
+        try:
+            subs = [sub for _name, sub in module.named_modules()]
+        except Exception:  # noqa: BLE001
+            subs = [module]
+        found.extend(sub for sub in subs if getattr(sub, "_compiled_call_impl", None) is not None)
+    return found
 
 
 def _compiled(module: Any) -> bool:
@@ -579,12 +598,13 @@ class AllCancelled:
         self._own = threading.Event()
         self._hard = hard
 
+    def stopped_by_users(self) -> bool:
+        return self._own.is_set() or (
+            self.leader.is_set() and all(event.is_set() for event in self._others())
+        )
+
     def is_set(self) -> bool:
-        if self._own.is_set():
-            return True
-        if self.leader.is_set() and all(event.is_set() for event in self._others()):
-            return True
-        return bool(self._hard is not None and self._hard())
+        return self.stopped_by_users() or bool(self._hard is not None and self._hard())
 
     def set(self) -> None:
         self._own.set()
@@ -859,9 +879,25 @@ def per_row_ltx25_conditions(runner: Any, images: list):
     return _ctx()
 
 
-def _row_split(inner: Any) -> Callable[..., Any]:
+# Kill switch: "0" keeps decoding every row in a batched video wave even after a row cancels mid-denoise.
+SKIP_CANCELLED_DECODE_ENV = "UNSLOTH_VIDEO_BATCH_SKIP_CANCELLED_DECODE"
+
+
+def skip_cancelled_decode_enabled() -> bool:
+    return (os.environ.get(SKIP_CANCELLED_DECODE_ENV) or "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _row_split(
+    inner: Any, row_cancelled: Optional[Callable[[int], bool]] = None
+) -> Callable[..., Any]:
     """``inner`` called one row at a time on a batch (tensor arguments with the batch's leading size are sliced
-    with it, e.g. a per-row decode timestep), the results joined along the batch."""
+    with it, e.g. a per-row decode timestep), the results joined along the batch. Rows ``_cancelled_rows`` skips
+    become zero placeholders the export discards."""
 
     def call(z: Any, *args: Any, **kwargs: Any) -> Any:
         count = int(getattr(z, "shape", (1,))[0] or 1)
@@ -874,27 +910,50 @@ def _row_split(inner: Any) -> Callable[..., Any]:
                 return value[i : i + 1]
             return value
 
+        skipped = _cancelled_rows(row_cancelled, count)
         outputs = [
-            inner(
+            None
+            if skipped[i]
+            else inner(
                 z[i : i + 1],
                 *(row(arg, i) for arg in args),
                 **{key: row(value, i) for key, value in kwargs.items()},
             )
             for i in range(count)
         ]
-        first = outputs[0]
+        first = next(out for out in outputs if out is not None)
+
+        def rows_of(pick: Callable[[Any], Any]) -> list:
+            live = pick(first)
+            return [torch.zeros_like(live) if out is None else pick(out) for out in outputs]
+
         if isinstance(first, tuple):
-            return (torch.cat([out[0] for out in outputs], dim = 0),) + tuple(first[1:])
+            return (torch.cat(rows_of(lambda out: out[0]), dim = 0),) + tuple(first[1:])
         sample = getattr(first, "sample", None)
         if sample is not None:
-            first.sample = torch.cat([out.sample for out in outputs], dim = 0)
+            first.sample = torch.cat(rows_of(lambda out: out.sample), dim = 0)
             return first
-        return torch.cat(outputs, dim = 0)
+        return torch.cat(rows_of(lambda out: out), dim = 0)
 
     return call
 
 
-def per_row_decode(pipe: Any, rows: Callable[[], int]):
+def _cancelled_rows(row_cancelled: Optional[Callable[[int], bool]], count: int) -> list:
+    """Per row, whether its decode is skipped: only when some but not all rows stopped and the kill switch is on."""
+    if row_cancelled is None or count <= 1 or not skip_cancelled_decode_enabled():
+        return [False] * count
+    flags = [bool(row_cancelled(i)) for i in range(count)]
+    if all(flags):
+        return [False] * count
+    return flags
+
+
+def per_row_decode(
+    pipe: Any,
+    rows: Callable[[], int],
+    *,
+    row_cancelled: Optional[Callable[[int], bool]] = None,
+):
     """While active, a ``vae.decode`` of a batch decodes one clip at a time and joins the results, so the
     decode peak stays one clip's (decode is per request) and each clip's pixels come from a one-clip decode.
     A soundtrack's decoders (LTX-2.5's ``audio_vae.decode`` and ``vocoder``) run one clip at a time too."""
@@ -909,7 +968,7 @@ def per_row_decode(pipe: Any, rows: Callable[[], int]):
         from . import decode_layers
 
         layer = decode_layers.wrap(
-            vae, "decode", DECODE_LAYER, lambda inner, _layer: _row_split(inner)
+            vae, "decode", DECODE_LAYER, lambda inner, _layer: _row_split(inner, row_cancelled)
         )
         audio_layers = []
         for owner, attr in (
@@ -919,7 +978,10 @@ def per_row_decode(pipe: Any, rows: Callable[[], int]):
             if owner is not None and callable(getattr(owner, attr, None)):
                 audio_layers.append(
                     decode_layers.wrap(
-                        owner, attr, DECODE_LAYER, lambda inner, _layer: _row_split(inner)
+                        owner,
+                        attr,
+                        DECODE_LAYER,
+                        lambda inner, _layer: _row_split(inner, row_cancelled),
                     )
                 )
         try:

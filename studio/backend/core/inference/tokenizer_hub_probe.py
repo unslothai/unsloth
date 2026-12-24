@@ -31,12 +31,10 @@ def hub_probe_error(exc: BaseException) -> bool:
             return True
     except ImportError:
         pass
-    try:
-        import httpx
-        if isinstance(exc, httpx.HTTPError):
-            return True
-    except ImportError:
-        pass
+    from core.inference.hub_reachability import httpx_modules
+
+    if any(isinstance(exc, httpx.HTTPError) for httpx in httpx_modules()):
+        return True
     try:
         import requests
         if isinstance(exc, requests.RequestException):

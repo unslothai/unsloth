@@ -6,9 +6,11 @@ pressure, discrete GPUs mmap, UNSLOTH_SAFETENSORS_PREAD=auto|pread|mmap wins. Ch
 
 from __future__ import annotations
 
+import ast
 import functools
 import os
 import sys
+from pathlib import Path
 
 import pytest
 from torch.torch_version import TorchVersion
@@ -26,6 +28,8 @@ import safetensors.torch  # noqa: E402
 from safetensors.torch import save_file  # noqa: E402
 
 from core.inference import diffusion  # noqa: E402
+from core.inference import diffusion_anima, diffusion_moss_image  # noqa: E402
+from core.inference.diffusion_families import detect_family  # noqa: E402
 
 GiB = sp.GiB
 MMAP = {None, "mmap"}
@@ -377,3 +381,129 @@ def test_windows_rocm_ample_memory_keeps_the_commit_rule(monkeypatch, tmp_path):
         backends = _open_through_transformers(seen, path)
     assert backends == {"pread"}
     assert "Windows converting loads still read through pread" in sp.last_reader_decision["reason"]
+
+
+CUSTOM_LOADERS = (
+    "load_flux3_pipeline",
+    "load_krea2_pipeline",
+    "load_moss_image_pipeline",
+    "load_anima_pipeline",
+    "load_ideogram4_pipeline",
+    "load_ideogram46_pipeline",
+)
+
+
+def _modular_snapshot(tmp_path):
+    (tmp_path / "modular_model_index.json").write_text("{}", encoding = "utf-8")
+    out = {}
+    for comp in ("vae", "transformer"):
+        d = tmp_path / comp
+        d.mkdir()
+        out[comp] = d / "diffusion_pytorch_model.safetensors"
+        save_file({"a": _expected("a"), "b": _expected("b")}, str(out[comp]))
+    return out
+
+
+def test_checkpoint_bytes_counts_a_modular_snapshot(tmp_path):
+    shards = _modular_snapshot(tmp_path)
+    whole = sum(p.stat().st_size for p in shards.values())
+    assert sp.checkpoint_bytes(shards["vae"]) == whole
+
+
+@requires_backend
+@pytest.mark.parametrize("tight", [True, False])
+def test_rocm_gate_weighs_the_whole_modular_snapshot(monkeypatch, tmp_path, tight):
+    shards = _modular_snapshot(tmp_path)
+    whole = sum(p.stat().st_size for p in shards.values())
+    # one component alone stays above the 16 GiB floor; the snapshot crosses it only when tight
+    available = 16 * GiB + whole - (1 if tight else -1024)
+    _gpu(monkeypatch, "rocm", True, (available, 64 * GiB))
+    seen = _spy(monkeypatch)
+    with diffusion._converted_shards_pread(torch.bfloat16, None, "cuda"):
+        got = [mlu.load_state_dict(str(shards[c])) for c in ("vae", "transformer")]
+    assert all(torch.equal(g[k], _expected(k)) for g in got for k in ("a", "b"))
+    want = "pread" if tight else "mmap"
+    assert sp.last_reader_decision["reader"] == want
+    assert seen and {b or "mmap" for _, b in seen} == {want}
+
+
+def _assemble(monkeypatch, tmp_path, family):
+    shards = _snapshot(tmp_path)
+    seen = _spy(monkeypatch)
+    loaded = []
+
+    class _Pipe:
+        def to(self, *_a, **_kw):
+            return self
+
+    def fake_loader(*_a, **_kw):
+        te, dit = _load(shards)
+        loaded.append(all(torch.equal(d[k], _expected(k)) for d in (te, dit) for k in ("a", "b")))
+        return _Pipe()
+
+    for name in ("load_flux3_pipeline", "load_krea2_pipeline"):
+        monkeypatch.setattr(diffusion, name, fake_loader)
+    monkeypatch.setattr(diffusion_moss_image, "load_moss_image_pipeline", fake_loader)
+    monkeypatch.setattr(diffusion_anima, "load_anima_pipeline", fake_loader)
+    monkeypatch.setattr(diffusion, "supplied_component_pipe_kwargs", lambda *a, **kw: {})
+
+    def run():
+        seen.clear()
+        diffusion.DiffusionBackend._assemble_pipe(
+            _Pipe,
+            str(tmp_path),
+            object(),
+            torch.bfloat16,
+            None,
+            "cuda:0",
+            base_local_dir = str(tmp_path),
+            fam = detect_family("", override = family),
+            fetch_base = str(tmp_path),
+            local_files_only = True,
+        )
+        assert loaded.pop() is True
+        return {b for _, b in seen}
+
+    return run
+
+
+@requires_backend
+@pytest.mark.parametrize("family", ["flux.3-klein", "krea-2", "moss-image", "anima"])
+def test_integrated_cuda_custom_assembly_reads_through_pread(monkeypatch, tmp_path, family):
+    _gpu(monkeypatch, "cuda", True, PLENTY)
+    run = _assemble(monkeypatch, tmp_path, family)
+    assert run() == {"pread"}
+    monkeypatch.setenv(diffusion.CUSTOM_PIPELINE_PREAD_ENV, "0")
+    assert run() <= MMAP
+
+
+@requires_backend
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
+@pytest.mark.parametrize("family", ["flux.3-klein", "krea-2"])
+def test_discrete_hosts_keep_their_reader(monkeypatch, tmp_path, family, platform):
+    _gpu(monkeypatch, "cuda", False, PLENTY, platform = platform)
+    run = _assemble(monkeypatch, tmp_path, family)
+    head = run()
+    monkeypatch.setenv("UNSLOTH_CUSTOM_PIPELINE_PREAD", "0")
+    assert head == run() <= MMAP
+    assert sp._depth == 0
+
+
+def test_every_custom_assembler_call_is_scoped():
+    tree = ast.parse(Path(diffusion.__file__).read_text(encoding = "utf-8"))
+    scoped, bare = set(), []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.With) and any(
+            getattr(getattr(item.context_expr, "func", None), "id", None)
+            == "_custom_pipeline_pread"
+            for item in node.items
+        ):
+            scoped |= {id(n) for n in ast.walk(node)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in CUSTOM_LOADERS:
+            if id(node) not in scoped:
+                bare.append(node.lineno)
+            else:
+                bare.append(None)
+    assert [n for n in bare if n is not None] == [], "unscoped custom assembler calls"
+    assert len(bare) == 14

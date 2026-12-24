@@ -43,7 +43,7 @@ import {
 } from "./studio-backup-import";
 import { parseConversationMarkdownDocument } from "./conversation-markdown-import";
 import { isChatImportName } from "./chat-import-names";
-import { serviceExportToRecord } from "./service-export-import";
+import { SOURCE_TIME, serviceExportToRecord } from "./service-export-import";
 
 const WHOLE_FILE_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -206,6 +206,8 @@ function oaiMessagesToRecords(
   const records: MessageRecord[] = [];
   let prevId: string | null = null;
   let idx = 0;
+  // Stored messages sort by createdAt, so timestamps must strictly increase.
+  let previousTs = 0;
 
   for (const m of oaiMsgs) {
     if (m === null || typeof m !== "object") continue;
@@ -314,14 +316,20 @@ function oaiMessagesToRecords(
 
     if (content.length === 0) continue;
 
+    const sourceTs = (msg as { [SOURCE_TIME]?: number })[SOURCE_TIME];
+    const ts =
+      idx === 0
+        ? (sourceTs ?? baseTs)
+        : Math.max(previousTs + 1, sourceTs ?? 0);
+    previousTs = ts;
     records.push({
       id,
       threadId,
       parentId: prevId,
       role: (role === "developer" ? "system" : role) as MessageRecord["role"],
       content: content as MessageRecord["content"],
-      createdAt: baseTs + idx,
-      metadata: { createdAtEstimated: true },
+      createdAt: ts,
+      ...(ts !== sourceTs && { metadata: { createdAtEstimated: true } }),
     });
     prevId = id;
     idx++;
@@ -346,6 +354,19 @@ const SHAREGPT_ROLES = new Map<string, MessageRecord["role"]>([
   ["developer", "system"],
   ["system", "system"],
 ]);
+
+// ShareGPT's own speaker names; an OpenAI message never uses them.
+const SHAREGPT_ONLY_ROLES = new Set(["human", "gpt", "input", "output"]);
+
+function isShareGptTurn(turn: unknown): boolean {
+  if (typeof turn !== "object" || turn === null) {
+    return false;
+  }
+  const { role, from } = turn as Record<string, unknown>;
+  return typeof role === "string" && role.trim()
+    ? SHAREGPT_ONLY_ROLES.has(role.trim().toLowerCase())
+    : typeof from === "string";
+}
 
 function sharegptToRecords(
   conversations: unknown[],
@@ -388,6 +409,33 @@ function sharegptToRecords(
     idx++;
   }
   return records;
+}
+
+/** Renames a ShareGPT turn's speaker and from/value keys to OpenAI ones; per turn, so rich turns in the same list keep the OpenAI reader. */
+function sharegptTurnToOpenAI(turn: unknown): unknown {
+  if (!isShareGptTurn(turn)) return turn;
+  const msg = turn as Record<string, unknown>;
+  const speaker =
+    typeof msg.role === "string" && msg.role.trim() ? msg.role : (msg.from as string);
+  // Same field order as sharegptToRecords: non-empty content beats value.
+  const content =
+    (typeof msg.content === "string" && msg.content.trim()) ||
+    (Array.isArray(msg.content) && msg.content.length > 0)
+      ? msg.content
+      : msg.value;
+  return {
+    ...msg,
+    role: SHAREGPT_ROLES.get(speaker.trim().toLowerCase()) ?? "assistant",
+    content,
+  };
+}
+
+function messagesListToRecords(
+  list: unknown[],
+  threadId: string,
+  baseTs: number,
+): MessageRecord[] {
+  return oaiMessagesToRecords(list.map(sharegptTurnToOpenAI), threadId, baseTs);
 }
 
 function markdownToRecords(
@@ -691,13 +739,11 @@ export function recordToConversation(
   const createdAt = typeof obj.created_at === "number" ? obj.created_at : NaN;
   const baseTs = Number.isNaN(createdAt)
     ? Date.now()
-    : createdAt < 1e12
-      ? createdAt * 1000
-      : createdAt;
+    : Math.round(createdAt < 1e12 ? createdAt * 1000 : createdAt);
 
   let messages: MessageRecord[] = [];
   if (Array.isArray(obj.messages) && obj.messages.length > 0) {
-    messages = oaiMessagesToRecords(obj.messages, threadId, baseTs);
+    messages = messagesListToRecords(obj.messages, threadId, baseTs);
   }
   if (
     messages.length === 0 &&
@@ -714,7 +760,18 @@ export function recordToConversation(
   }
 
   if (messages.length === 0) return null;
-  return { title, threadId, messages };
+  return {
+    title,
+    threadId,
+    messages,
+    ...(!Number.isNaN(createdAt) && { thread: { createdAt: baseTs } }),
+  };
+}
+
+// Qwen Chat's account export wraps its chats: `{success, data: [chats]}`.
+function wrappedChats(record: unknown): unknown[] {
+  const chats = (record as { data?: unknown } | null)?.data;
+  return Array.isArray(chats) && chats.some(isOpenWebUIRecord) ? chats : [record];
 }
 
 export function parseImportText(
@@ -756,8 +813,10 @@ export function parseImportText(
       messageRecords.push(record);
       continue;
     }
-    const parsed = recordToConversation(record, `${basename} ${index}`);
-    if (parsed) results.push(parsed);
+    for (const chat of wrappedChats(record)) {
+      const parsed = recordToConversation(chat, `${basename} ${index}`);
+      if (parsed) results.push(parsed);
+    }
   }
   const messageConversation = messageJsonlConversationRecord(messageRecords);
   if (messageConversation) {
@@ -923,7 +982,9 @@ export async function importConversationsFromSource(
               ? await restoreBackupProjects(record).catch(() => new Set<string>())
               : undefined,
           )
-        : [recordToConversation(record, `${basename} ${index}`)];
+        : wrappedChats(record).map((chat) =>
+            recordToConversation(chat, `${basename} ${index}`),
+          );
 
       for (const conversation of conversations) {
         if (!conversation) continue;

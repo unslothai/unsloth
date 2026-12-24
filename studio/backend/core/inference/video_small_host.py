@@ -371,7 +371,11 @@ def stage_misses(
         names = {c.component for c in cands}
         narrow = [c for c in narrow or () if c.component not in names] if fit else []
         narrow_cached = set(cached_components(narrow))
-        backable = {c.component: loaded_mib(c) for c in narrow}
+        backable_all = {c.component: loaded_mib(c) for c in narrow}
+        # A cached float16 cast is always mapped (same bits): else a later load prices "fits" and converts it in host
+        # RAM. The caller leaves it out of ``others_mib``.
+        premapped = sorted(n for n in backable_all if n in narrow_cached)
+        backable = {n: v for n, v in backable_all.items() if n not in narrow_cached}
         refuse = fit and not host_ram_check_disabled()
         total, available = host_ram_mib()
         plan = plan_stage(
@@ -398,11 +402,17 @@ def stage_misses(
                 f" skipped={json.dumps(plan.skipped)}" if plan.skipped else "",
                 f" mapped={list(plan.backed)} host={plan.host_mib} MiB" if plan.backed else "",
             )
+        if premapped and logger is not None:
+            logger.info(
+                "video.small_host: mapping cached float16 casts of %s (~%d MiB not converted in host RAM)",
+                premapped,
+                sum(int(backable_all[n] or 0) for n in premapped),
+            )
         if plan.refusal is not None:
             if logger is not None:
                 logger.error("video.small_host: refusing load: %s", plan.refusal)
             raise HostRamRefusal(plan.refusal)
-        done = []
+        done = list(premapped)
         by_name = {c.component: c for c in cands}
         from .diffusion_cast_cache import save_from_source
 
@@ -449,9 +459,6 @@ def stage_misses(
         for name in plan.backed:
             if cancel_check is not None:
                 cancel_check()
-            if name in narrow_cached:
-                done.append(name)
-                continue
             t0 = time.perf_counter()
             if save_from_source(by_narrow[name], logger = logger, check = cancel_check) is not None:
                 done.append(name)

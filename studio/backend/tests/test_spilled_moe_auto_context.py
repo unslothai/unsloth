@@ -645,6 +645,7 @@ def _spilled_arch(
     model_identifier,
     *,
     expert_used = None,
+    avail_mib = 64 * 1024,
     **load_kwargs,
 ):
     backend, gguf = placement._moe_backend(
@@ -655,7 +656,7 @@ def _spilled_arch(
     backend._context_length = 1048576
     backend._can_estimate_kv = lambda: True
     backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * 25 * 1024
-    backend._available_system_memory_mib = lambda: 64 * 1024
+    backend._available_system_memory_mib = avail_mib if callable(avail_mib) else lambda: avail_mib
     backend._gguf_tensor_scan = lambda _path: (arch, dict(_TABLE_TENSORS), int(20 * GIB))
     caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
     caps.update(placement._CACHE_CAPS_ON)
