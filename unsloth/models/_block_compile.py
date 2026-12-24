@@ -6168,6 +6168,19 @@ def _skip_down_eligible(layer, original):
         return False
 
 
+_FORWARD_THREADS = [0]
+
+
+def _keep_forward_thread_count():
+    """Dynamo guards on torch.get_num_threads(). Autograd's CUDA thread starts with the count any thread set last, and
+    the pin-memory thread of a DataLoader with workers sets 1: each layer's recompute then compiled graphs of its own."""
+    threads = torch.get_num_threads()
+    if torch._C._current_graph_task_id() == -1:
+        _FORWARD_THREADS[0] = threads
+    elif _FORWARD_THREADS[0] not in (0, threads):
+        torch.set_num_threads(_FORWARD_THREADS[0])
+
+
 def _replays(layer):
     try:
         return _fast_lora()._replay_module() is layer
@@ -6421,6 +6434,7 @@ def _wrap(
         skip_down = False,
         trial = False,
     ):
+        _keep_forward_thread_count()
         kwargs, shared = _shared_kv_scratch(self, kwargs)
         flag = _kv_flag_of_one_graph(self, shared, kwargs)
         if skip_down:

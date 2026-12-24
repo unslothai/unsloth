@@ -7,6 +7,18 @@ import pytest
 import torch
 
 
+class _Experts(torch.nn.Module):
+    """Transformers 5 picks an experts backend by environment, some of which build the layer as one graph."""
+
+    def __init__(self, size):
+        super().__init__()
+        self.proj = torch.nn.Linear(size, size)
+
+    def forward(self, hidden_states, top_k_index, top_k_weights):
+        torch._dynamo.graph_break()
+        return self.proj(hidden_states) * top_k_weights.sum(-1, keepdim = True)
+
+
 def _model(dropout):
     transformers = pytest.importorskip("transformers")
     config = transformers.MixtralConfig(
@@ -26,6 +38,9 @@ def _model(dropout):
     )
     torch.manual_seed(3407)
     model = transformers.MixtralForCausalLM(config).train()
+    for block in [m for m in model.modules() if hasattr(m, "experts")]:
+        if not isinstance(block.experts, torch.nn.ModuleList):
+            block.experts = _Experts(config.hidden_size)
     with torch.no_grad():
         for name, param in model.named_parameters():
             if name.endswith("gate.weight"):
@@ -75,6 +90,8 @@ def test_a_failed_attempt_does_not_change_the_loss(graphs_that_work, dropout, mo
         layer.forward = stock
         torch._dynamo.reset()
     [stats] = bc.get_block_compile_stats().values()
+    if graphs_that_work == 4 == len(built):
+        pytest.skip("only Transformers 4 builds a fifth graph for this layer")
     assert stats["fallback"] == 3 and ran, stats
     assert len(got.router_logits) == len(want.router_logits) == 3
     assert float(got.loss) == pytest.approx(float(want.loss), abs = 1e-6)

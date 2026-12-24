@@ -27,7 +27,7 @@ from core.inference.llama_cpp import (
 from core.inference.tool_call_parser import NUDGE_TOOL_CALLS_STATUS
 from state import tool_approvals
 from state.tool_approvals import TOOL_REJECTED_MESSAGE, resolve_tool_decision
-from core.inference import llama_cpp
+from core.inference import llama_cpp, prefix_boundary
 from core.inference.llama_cpp import _should_suppress_forced_no_tool_output as suppress
 import httpx
 
@@ -3815,6 +3815,7 @@ def test_tool_loop_refits_each_preflight_path_after_context_shrinking_respawn(mo
                 tools = [{"type": "function", "function": {"name": "python"}}],
                 max_tool_iterations = max_tool_iterations,
                 context_overflow = "truncate_oldest",
+                context_policy = "rolling",
             )
         )
 
@@ -4611,6 +4612,7 @@ def test_a_respawn_refit_archives_what_it_evicts(monkeypatch):
             tools = [{"type": "function", "function": {"name": "python"}}],
             max_tool_iterations = 1,
             context_overflow = "truncate_oldest",
+            context_policy = "rolling",
             thread_id = "t-respawn-archive",
         )
     )
@@ -4668,6 +4670,8 @@ def test_the_respawn_retry_keeps_the_thread(monkeypatch):
 
 def test_rolling_respawn_retry_refits_when_the_effective_context_changes(monkeypatch):
     """A smaller replacement window can evict more without repeating the first eviction."""
+    # An earlier test cuts the same chat.
+    prefix_boundary.clear()
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -4699,6 +4703,7 @@ def test_rolling_respawn_retry_refits_when_the_effective_context_changes(monkeyp
                 {"role": "user", "content": "final"},
             ],
             context_overflow = "truncate_oldest",
+            context_policy = "rolling",
         )
     )
 
