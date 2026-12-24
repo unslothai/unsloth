@@ -2077,12 +2077,13 @@ function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unk
   return { upright: joinDashes(upright), flat: joinDashes(flat) };
 }
 
-type PdfTextItem = { str: string; x: number; y: number; width: number; height: number; dir: string; hasEOL: boolean; forward: boolean };
+type PdfTextItem = { str: string; font: string; x: number; y: number; width: number; height: number; dir: string; hasEOL: boolean; forward: boolean };
 
 // The letters and vowel marks of right-to-left scripts.
 const RTL_TEXT = /(?=[\p{L}\p{M}])[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/gu;
 const LETTER = /\p{L}/gu;
 const NUMBER = /[-+\u2212±#$€£₪]?\p{N}+(?:[-+\u2212±.,:/°′\u00a0\u066b\u066c]+\p{N}+)*[%٪‰°′″]*/u;
+const WHOLE_NUMBER = new RegExp(`^${NUMBER.source}$`, "u");
 const NUMBER_OR_CHAR = new RegExp(`${NUMBER.source}|[^]`, "gu");
 const MIRRORED = "()[]{}<>«»‹›≤≥≦≧⩽⩾≪≫";
 
@@ -2112,6 +2113,12 @@ function rightToLeft(pieces: PdfPiece[], turn: boolean): PdfPiece[] {
   // Where the next right-to-left piece stands, and whether a left-to-right word comes before it.
   let stop = 0;
   let phrase = false;
+  // In the font of its digits, a sign in a piece of its own is one that right-to-left order has moved.
+  const isSign = (sign: number, digits: number, signs: RegExp) =>
+    Math.max(sign, digits) < stop &&
+    signs.test(pieces[sign]!.str) &&
+    WHOLE_NUMBER.test(pieces[digits]!.str) &&
+    pieces[sign]!.font !== pieces[digits]!.font;
   for (let start = 0, end = 0; start < pieces.length; start = end) {
     if (start >= stop) {
       phrase = false;
@@ -2120,14 +2127,18 @@ function rightToLeft(pieces: PdfPiece[], turn: boolean): PdfPiece[] {
     const piece = pieces[start]!;
     end = start + 1;
     if (phrase && !is(start, "other")) for (end = stop; is(end - 1, "other"); ) end--;
-    else if (is(start, "number")) {
-      // One number can be drawn in several pieces.
-      for (let next = end; next < stop; end = ++next) {
-        if (/^[.,:/\u066b\u066c]$/.test(pieces[next]!.str)) next++;
-        if (!is(next, "number")) break;
+    else {
+      const first = isSign(start, end, /^[\u2212±#$€£₪]$/) ? end : start;
+      if (is(first, "number")) {
+        // One number can be drawn in several pieces.
+        for (let next = (end = first + 1); next < stop; end = ++next) {
+          if (/^[.,:/\u066b\u066c]$/.test(pieces[next]!.str) || isSign(next, next - 1, /^[\u2212°′]$/)) next++;
+          if (!is(next, "number")) break;
+        }
+        if (isSign(end, end - 1, /^[%٪‰°′″$€£₪]$/)) end++;
       }
     }
-    if (is(start, "other") || (is(start, "number") && piece.dir === "ltr" && end === start + 1)) {
+    if (end === start + 1 && (is(start, "other") || (is(start, "number") && piece.dir === "ltr"))) {
       const parts = piece.str.match(NUMBER_OR_CHAR) ?? [];
       const str = parts.map((part) => (turn && MIRRORED[MIRRORED.indexOf(part) ^ 1]) || part).reverse().join("");
       words.push([{ ...piece, str }]);
@@ -2378,8 +2389,8 @@ export async function extractPdfAttachmentText(
       const content = await page.getTextContent();
       return pdfReadingOrder(content.items.flatMap((item): PdfTextItem[] => {
         if (!("str" in item)) return [];
-        const { str, width, height, dir, hasEOL, transform } = item;
-        return [{ str, width, height, dir, hasEOL, x: transform[4]!, y: transform[5]!, forward: transform[0]! > 0 }];
+        const { str, fontName: font, width, height, dir, hasEOL, transform } = item;
+        return [{ str, font, width, height, dir, hasEOL, x: transform[4]!, y: transform[5]!, forward: transform[0]! > 0 }];
       }));
     }));
     const text = items.map((page) =>

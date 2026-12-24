@@ -471,6 +471,22 @@ test("a comparison in a right-to-left line keeps its meaning", async () => {
   assert.equal(await readLine([[40, "DC"], [58, "10 > 5", "F2"], [98, "BA"]], signs), "אב 5 ≤ 10 גד");
 });
 
+test("a number keeps the signs drawn in another font, as the ₪ of a web font is", async () => {
+  const signs = HEBREW.replace("/LastChar 70", "/LastChar 74")
+    .replace("600]", "600 600 600 600 600]")
+    .replace("/afii57669]", "/afii57669 /minus /plusminus /degree /Euro]");
+  const number = (...pieces: Word[]) => {
+    const words: Word[] = [[40, "DC"], [52, " ", "F2"], ...pieces, [90, "BA"]];
+    const placed = words.map(([x, text, font]): Placed => (font ? [x, 330, text, font] : [x, 330, text]));
+    return read(pdf(placed, "", { font: [signs, HELVETICA[1]!] }));
+  };
+  assert.equal(await number([58, "12", "F2"], [69.1, "G"], [75.1, "3", "F2"]), "אב 12\u22123 גד");
+  assert.equal(await number([58, "G"], [64, "12", "F2"]), "אב \u221212 גד");
+  assert.equal(await number([58, "H"], [64, "5", "F2"]), "אב ±5 גד");
+  assert.equal(await number([58, "45", "F2"], [69.1, "I"]), "אב 45° גד");
+  assert.equal(await number([58, "J"], [64, "300", "F2"]), "אב €300 גד");
+});
+
 test("on a right-to-left page a mostly English line is read from the side it is aligned to", async () => {
   // Hebrew lines end at x=400, English ones start at x=40.
   const hebrew = (y: number, length: number): Placed => [400 - length * 6, y, "ABCDEF".repeat(10).slice(0, length)];
