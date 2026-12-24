@@ -470,6 +470,35 @@ def test_force_rocm_torch_env_makes_auto_prefer_rocm(monkeypatch):
     assert route.host.has_usable_nvidia is False
 
 
+@pytest.mark.parametrize(
+    "torch_is_rocm, env, follows",
+    [
+        (False, {}, False),
+        (None, {}, True),
+        (True, {}, True),
+        (False, {"HIP_VISIBLE_DEVICES": "0"}, True),
+        (False, {"UNSLOTH_ROCM_GFX_ARCH": "gfx1036"}, True),
+    ],
+)
+def test_forced_rocm_on_a_lone_igpu_follows_the_torch_refusal(
+    monkeypatch, torch_is_rocm, env, follows
+):
+    for name in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "UNSLOTH_ROCM_GFX_ARCH"):
+        monkeypatch.delenv(name, raising = False)
+    for name, value in {"UNSLOTH_FORCE_ROCM_TORCH": "1", **env}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: torch_is_rocm)
+    igpu = ilp.dataclasses_replace(_NVIDIA_ONLY_PROFILE, has_rocm = True, rocm_gfx_target = "gfx1036")
+    monkeypatch.setattr(ilp, "detect_host", lambda **_: igpu)
+
+    assert _route("auto").host.has_usable_nvidia is not follows
+
+    monkeypatch.delenv("UNSLOTH_LLAMA_CPP_BACKEND", raising = False)
+    monkeypatch.delenv("UNSLOTH_FORCE_VULKAN", raising = False)
+    monkeypatch.setattr(ilp.sys, "argv", ["install_llama_prebuilt.py", "--follows-rocm-torch"])
+    assert (ilp.main() == 0) is follows
+
+
 def test_explicit_cuda_ignores_rocm_torch(monkeypatch):
     monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: True)
     probes = _stub_amd_probe(monkeypatch, amd_present = True)

@@ -3023,6 +3023,11 @@ def _amd_hardware_is_corroborated() -> bool:
 _FORCE_IGPU_NOTED = False
 
 
+def _installed_torch_is_rocm() -> bool:
+    _ran, _importable, _version, _hip, _ = _probe_torch_runtime()
+    return _ran and _importable and (bool(_hip) or "rocm" in (_version or "").lower())
+
+
 def _forced_rocm_route_is_viable() -> bool:
     """Forced ROCm swap needs a wheel route (_gfx_has_a_wheel_route), not presence/rocminfo:
     runtime-less AMD cards get per-arch wheels on pure-AMD hosts; rocminfo differs beside NVIDIA."""
@@ -3050,18 +3055,29 @@ def _forced_rocm_route_is_viable() -> bool:
         # Keyed on the SELECTED target: _miscomputing_arch_host needs every arch bad, a mask can pick one.
         if _target in _ROCM_MISCOMPUTING_GFX:
             return False
-        # Forcing ROCm onto an iGPU would take CUDA torch off the NVIDIA card for it (#12248).
+        # Forcing ROCm onto an iGPU would take CUDA torch off the NVIDIA card for it (#12248), unless
+        # the user named it or ROCm torch is already installed for it.
         if (
             _target in _SHADOWING_INTEGRATED_GFX
-            and not (os.environ.get("UNSLOTH_ROCM_GFX_ARCH") or "").strip()
+            and not any(
+                (os.environ.get(_name) or "").strip()
+                for _name in (
+                    "UNSLOTH_ROCM_GFX_ARCH",
+                    "HIP_VISIBLE_DEVICES",
+                    "ROCR_VISIBLE_DEVICES",
+                )
+            )
             and _nvidia_gpu_visible()
+            and not _installed_torch_is_rocm()
         ):
             global _FORCE_IGPU_NOTED
             if not _FORCE_IGPU_NOTED:
                 _FORCE_IGPU_NOTED = True
                 _safe_print(
                     f"   UNSLOTH_FORCE_ROCM_TORCH ignored: its AMD target is the integrated GPU "
-                    f"{_target}, so CUDA PyTorch stays for the NVIDIA GPU."
+                    f"{_target}, so CUDA PyTorch stays for the NVIDIA GPU. Set HIP_VISIBLE_DEVICES "
+                    f"to the AMD GPU to use (it also has to be set at launch), or "
+                    f"UNSLOTH_ROCM_GFX_ARCH={_target} for the integrated one."
                 )
             return False
         # Below ROCm 6.0 no generic tag resolves; ask _ensure_rocm_torch's version-independent arms.
@@ -3254,33 +3270,7 @@ def _nvidia_gpu_visible() -> bool:
     return len({_u for _u in _uuids if _u and _u.startswith(_first)}) == 1
 
 
-@contextlib.contextmanager
-def _cvd_set_aside_for_nvidia():
-    """Forced ROCm beside a visible NVIDIA card: CUDA_VISIBLE_DEVICES is NVIDIA's mask (#12248)."""
-    _cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if (
-        _cvd is None
-        or "HIP_VISIBLE_DEVICES" in os.environ
-        or not _rocm_torch_explicitly_requested()
-        or not _nvidia_gpu_visible()
-    ):
-        yield
-        return
-    del os.environ["CUDA_VISIBLE_DEVICES"]
-    try:
-        yield
-    finally:
-        os.environ["CUDA_VISIBLE_DEVICES"] = _cvd
-
-
 def _runtime_gfx_target(
-    inferred_linux_gfx: "str | None",
-) -> "tuple[str | None, list[str], str | None, list[str]]":
-    with _cvd_set_aside_for_nvidia():
-        return _runtime_gfx_target_for_masks(inferred_linux_gfx)
-
-
-def _runtime_gfx_target_for_masks(
     inferred_linux_gfx: "str | None",
 ) -> "tuple[str | None, list[str], str | None, list[str]]":
     """Return the selected gfx target, detected arches, corrected physical arch, and the

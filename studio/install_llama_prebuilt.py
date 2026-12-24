@@ -11441,11 +11441,27 @@ def _rocm_torch_preferred() -> bool:
     return _installed_torch_is_rocm() is True
 
 
+def _rocm_request_refused_for_igpu(probed: HostInfo) -> bool:
+    """The torch installers keep CUDA when UNSLOTH_FORCE_ROCM_TORCH would only reach an integrated
+    GPU nobody named (_forced_rocm_route_is_viable in install_python_stack.py); llama.cpp follows."""
+    return (
+        probed.is_linux
+        and probed.rocm_gfx_target in SHADOWING_INTEGRATED_GFX
+        and not any(
+            (os.environ.get(_name) or "").strip()
+            for _name in ("UNSLOTH_ROCM_GFX_ARCH", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+        )
+        and _installed_torch_is_rocm() is False
+    )
+
+
 def _auto_host_following_rocm_torch(host: HostInfo) -> HostInfo:
     """Only moves off CUDA on live AMD evidence (stale ROCm torch keeps CUDA)."""
     if not host.has_usable_nvidia:
         return host
     probed = host if host.has_rocm else detect_host(probe_rocm_with_nvidia = True)
+    if _rocm_request_refused_for_igpu(probed):
+        return host
     if not (probed.has_rocm or _normalize_forwarded_gfx(os.environ.get("UNSLOTH_ROCM_GFX_ARCH"))):
         return host
     log(
@@ -12470,7 +12486,12 @@ def main() -> int:
         backend = normalize_backend_request(args.llama_backend) or environment_backend_override(
             os.environ.get("UNSLOTH_LLAMA_CPP_BACKEND"), os.environ.get("UNSLOTH_FORCE_VULKAN")
         )
-        return EXIT_SUCCESS if backend in (None, "auto") and _rocm_torch_preferred() else 1
+        follows = (
+            backend in (None, "auto")
+            and _rocm_torch_preferred()
+            and not _rocm_request_refused_for_igpu(detect_host(probe_rocm_with_nvidia = True))
+        )
+        return EXIT_SUCCESS if follows else 1
 
     if args.check_existing_install is not None:
         install_dir = Path(args.check_existing_install)

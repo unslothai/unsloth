@@ -178,7 +178,6 @@ def _wheel_route_defs(*, arch_family: bool = True, rocminfo: str = _rocminfo_stu
         _shell_function("_amd_generic_tag_carries_gfx"),
         _shell_function("_amd_mask_survivors"),
         _shell_function("_nvidia_gpu_visible"),
-        _shell_function("_amd_cvd_is_nvidia_mask"),
         _shell_function("_amd_runtime_gfx_target"),
         _shell_function("_amd_gfx_is_shadowing_integrated"),
         _shell_function("_amd_prefer_discrete_gfx"),
@@ -2514,7 +2513,7 @@ def _igpu_host(archs: "list[str]", *, nvidia: bool = True) -> str:
 def test_a_forced_swap_onto_a_lone_igpu_keeps_cuda_and_says_why(stack):
     out = _index_url_run("UNSLOTH_FORCE_ROCM_TORCH=1", _igpu_host(["gfx1036"]))
     assert "/whl/cu" in out.stdout, out.stdout
-    assert "integrated GPU gfx1036" in out.stderr, out.stderr
+    assert out.stderr.count("integrated GPU gfx1036") == 1, out.stderr
 
 
 def test_a_forced_swap_beside_an_igpu_still_takes_the_discrete_card(stack):
@@ -2535,27 +2534,21 @@ def _forced_target(env: str, stubs: str) -> str:
     return _bash(script)
 
 
-def test_a_cuda_mask_for_the_nvidia_card_does_not_pick_the_igpu(stack):
-    stubs = _igpu_host(["gfx1036", "gfx1201"])
-    env = "export UNSLOTH_FORCE_ROCM_TORCH=1 CUDA_VISIBLE_DEVICES=0;"
-    assert _forced_target(env, stubs) == "gfx1201"
-    script = "\n".join(
-        [
-            _shell_function("_rocm_torch_explicitly_requested"),
-            stubs,
-            *_wheel_route_defs(arch_family = False),
-            f"{env} _amd_prefer_discrete_gfx 'gfx1036\ngfx1201' gfx1036 torch",
-        ]
-    )
-    assert _bash(script) == "gfx1201"
+def test_a_cuda_mask_selects_the_card_rocm_selects_at_launch(stack):
+    """ROCm reads CUDA_VISIBLE_DEVICES as HIP's mask, so wheels for another card would not run."""
+    env = "export UNSLOTH_FORCE_ROCM_TORCH=1 CUDA_VISIBLE_DEVICES={};"
+    stubs = _igpu_host(["gfx1100", "gfx1201"]).replace("echo 1;", "echo 2;")
+    assert _forced_target(env.format(1), stubs) == "gfx1201"
+    assert _forced_target(env.format(0), stubs) == "gfx1100"
+    assert _forced_target(env.format(0), _igpu_host(["gfx1036", "gfx1201"])) == ""
 
 
-def test_a_cuda_mask_past_the_nvidia_cards_stays_an_amd_pick(stack):
-    """One NVIDIA card: CUDA_VISIBLE_DEVICES=1 exposes no NVIDIA GPU, so it is HIP's mask."""
-    stubs = _igpu_host(["gfx1100", "gfx1201"])
-    env = "export UNSLOTH_FORCE_ROCM_TORCH=1 CUDA_VISIBLE_DEVICES=1;"
-    assert _forced_target(env, stubs) == "gfx1201"
-    assert _forced_target(env.replace("=1;", "=0;"), stubs) == "gfx1100"
+@pytest.mark.parametrize("mask", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"])
+def test_an_amd_mask_naming_the_igpu_is_honored(stack, monkeypatch, mask):
+    env = f"export UNSLOTH_FORCE_ROCM_TORCH=1 {mask}=0;"
+    assert _forced_target(env, _igpu_host(["gfx1036"])) == "gfx1036"
+    _mixed_host(stack, monkeypatch, archs = ["gfx1036"], masks = {mask: "0"})
+    assert stack._forced_rocm_route_is_viable() is True
 
 
 def test_a_cuda_mask_hiding_the_nvidia_card_lets_the_igpu_through(stack):
@@ -2602,19 +2595,26 @@ def test_the_python_route_keeps_every_other_igpu_host(stack, monkeypatch, over):
     assert stack._forced_rocm_route_is_viable() is True
 
 
-def test_the_python_target_reads_a_cuda_mask_as_nvidias(stack, monkeypatch):
+@pytest.mark.parametrize("cvd, target", [("0", "gfx1100"), ("1", "gfx1201")])
+def test_the_python_target_reads_a_cuda_mask_as_rocm_does(stack, monkeypatch, cvd, target):
     _mixed_host(
-        stack, monkeypatch, archs = ["gfx1036", "gfx1201"], masks = {"CUDA_VISIBLE_DEVICES": "0"}
+        stack,
+        monkeypatch,
+        archs = ["gfx1100", "gfx1201"],
+        masks = {"CUDA_VISIBLE_DEVICES": cvd},
+        nvidia_count = 2,
     )
-    assert stack._runtime_gfx_target(None)[0] == "gfx1201"
-    assert os.environ["CUDA_VISIBLE_DEVICES"] == "0"
+    assert stack._runtime_gfx_target(None)[0] == target
 
 
-def test_the_python_target_keeps_a_cuda_mask_past_the_nvidia_cards(stack, monkeypatch):
-    _mixed_host(
-        stack, monkeypatch, archs = ["gfx1032", "gfx1201"], masks = {"CUDA_VISIBLE_DEVICES": "1"}
+def test_an_update_keeps_rocm_torch_already_installed_for_the_igpu(stack, monkeypatch, capsys):
+    monkeypatch.setattr(stack, "_FORCE_IGPU_NOTED", False)
+    _mixed_host(stack, monkeypatch, archs = ["gfx1036"])
+    monkeypatch.setattr(
+        stack, "_probe_torch_runtime", lambda: (True, True, "2.11.0+rocm7.1", "7.1", "")
     )
-    assert stack._runtime_gfx_target(None)[0] == "gfx1201"
+    assert stack._forced_rocm_route_is_viable() is True
+    assert "ignored" not in capsys.readouterr().out
 
 
 def test_the_python_route_lets_the_igpu_through_when_the_mask_hides_nvidia(stack, monkeypatch):
@@ -2646,6 +2646,7 @@ def test_the_shell_count_falls_back_to_the_driver_libraries(stack, cvd, visible)
             "_has_usable_nvidia_gpu() { return 0; }",
             "_nvidia_library_inventory() { echo '13.0 8.9'; }",
             "_run_bounded() { return 1; }",
+            "ls() { :; }",
             _shell_function("_nvidia_gpu_count"),
             _shell_function("_nvidia_gpu_visible"),
             f"export CUDA_VISIBLE_DEVICES={cvd}",
@@ -2684,7 +2685,7 @@ _SMI_L = (
     ],
 )
 def test_a_cuda_mask_uuid_must_name_a_listed_nvidia_card(stack, monkeypatch, cvd, visible):
-    """A stale UUID exposes no CUDA device, so it must not be set aside as NVIDIA's mask."""
+    """A stale UUID exposes no CUDA device, so CUDA torch has nothing to stay for."""
     monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", lambda: True)
     monkeypatch.setattr(stack, "_nvidia_smi_listing", lambda: _SMI_L)
     monkeypatch.setattr(stack, "_nvidia_library_inventory", lambda: None)
