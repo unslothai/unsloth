@@ -6352,6 +6352,22 @@ def get_chat_message(thread_id: str, message_id: str) -> Optional[dict]:
         conn.close()
 
 
+def project_shares_attachment(project_id: str, thread_id: str, sha256: str) -> bool:
+    """Whether another chat of the project has the attachment too."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT 1 FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
+            WHERE t.project_id = ? AND t.id <> ? AND instr(m.attachments_json, ?) LIMIT 1
+            """,
+            (project_id, thread_id, sha256),
+        ).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+
 def _blob_part_base64_len(part: dict) -> int:
     image = part.get("image")
     if isinstance(image, str) and image[:5].lower() == "data:":

@@ -10,13 +10,15 @@ import contextlib
 import errno
 import hashlib
 import os
+import threading
 import time
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from typing import BinaryIO, Iterator, Optional
 
 from loggers import get_logger
-from utils.account_context import account_thread
+from utils.account_context import account_thread, current_account_id
 from utils.upload_limits import SANDBOX_UPLOAD_MAX_BYTES
 
 logger = get_logger(__name__)
@@ -39,6 +41,7 @@ class MovedFiles:
     _made: list[str] = field(default_factory = list)
     _replaced: dict[str, str] = field(default_factory = dict)
     _rows: list[tuple] = field(default_factory = list)
+    _seen: dict[str, Optional[str]] = field(default_factory = dict)
 
     def undo(self) -> None:
         from core.inference import file_history
@@ -56,29 +59,52 @@ class MovedFiles:
                 file_history._safe_unlink(self._dest, spare)
 
 
+@dataclass(eq = False)
+class _Chat:
+    lock: threading.Lock = field(default_factory = threading.Lock)
+    # Folders left while a reply was running, oldest first, and how each file was then.
+    late: list[tuple[Optional[str], dict]] = field(default_factory = list)
+
+
+_chats: "weakref.WeakValueDictionary[tuple, _Chat]" = weakref.WeakValueDictionary()
+_chats_lock = threading.Lock()
+
+
+def _chat(thread_id: str) -> _Chat:
+    with _chats_lock:
+        return _chats.setdefault((current_account_id(), thread_id), _Chat())
+
+
 @contextlib.contextmanager
 def files_follow(thread_id: str, project_id: Optional[str]) -> Iterator[Optional[MovedFiles]]:
     """Wraps the write that changes a chat's project, so the files and the project change together."""
     from storage.studio_db import get_chat_thread
 
-    thread = get_chat_thread(thread_id)
-    old, new = (thread or {}).get("projectId") or None, project_id or None
-    if thread is None or old == new:
-        yield None
-        return
-    late = _busy(thread_id)
-    moved = _copy_files(thread_id, old, new)
-    try:
-        yield moved
-    except BaseException:
-        moved.undo()
-        raise
-    moved.finish()
-    _history("note_moved", thread_id, moved._rows)
-    if late:
-        account_thread(
-            target = _copy_late_files, args = (thread_id, old), name = "moved-chat-files", daemon = True
-        ).start()
+    chat = _chat(thread_id)
+    with chat.lock:
+        thread = get_chat_thread(thread_id)
+        old, new = (thread or {}).get("projectId") or None, project_id or None
+        if thread is None or old == new:
+            yield None
+            return
+        late = _busy(thread_id)
+        moved = _copy_files(thread_id, old, new)
+        try:
+            yield moved
+        except BaseException:
+            moved.undo()
+            raise
+        moved.finish()
+        _history("note_moved", thread_id, moved._rows)
+        if late:
+            chat.late.append((old, moved._seen))
+            if len(chat.late) == 1:
+                account_thread(
+                    target = _copy_late_files,
+                    args = (thread_id, chat),
+                    name = "moved-chat-files",
+                    daemon = True,
+                ).start()
 
 
 def _busy(thread_id: str) -> bool:
@@ -91,19 +117,28 @@ def _busy(thread_id: str) -> bool:
     )
 
 
-def _copy_late_files(thread_id: str, old: Optional[str]) -> None:
+def _copy_late_files(thread_id: str, chat: _Chat) -> None:
     from storage.studio_db import get_chat_thread
-    try:
+    while True:
         while _busy(thread_id):
             time.sleep(_POLL_S)
-        thread = get_chat_thread(thread_id)
-        new = (thread or {}).get("projectId") or None
-        if thread is not None and new != old:
-            moved = _copy_files(thread_id, old, new)
-            moved.finish()
-            _history("note_moved", thread_id, moved._rows)
-    except Exception:
-        logger.warning("Could not copy the late files of chat %s", thread_id, exc_info = True)
+        with chat.lock:
+            if _busy(thread_id):
+                continue
+            folders, chat.late = chat.late, []
+            for old, seen in folders:
+                try:
+                    thread = get_chat_thread(thread_id)
+                    new = (thread or {}).get("projectId") or None
+                    if thread is not None and new != old:
+                        moved = _copy_files(thread_id, old, new, seen)
+                        moved.finish()
+                        _history("note_moved", thread_id, moved._rows)
+                except Exception:
+                    logger.warning(
+                        "Could not copy the late files of chat %s", thread_id, exc_info = True
+                    )
+            return
 
 
 def _history(method: str, *args):
@@ -115,7 +150,13 @@ def _history(method: str, *args):
         return {}
 
 
-def _copy_files(thread_id: str, old: Optional[str], new: Optional[str]) -> MovedFiles:
+def _copy_files(
+    thread_id: str,
+    old: Optional[str],
+    new: Optional[str],
+    seen: Optional[dict] = None,
+) -> MovedFiles:
+    """With *seen*, only what changed in the old folder since: the rest may be older than the copy."""
     from core.inference import tools
     from storage.studio_db import ProjectWorkspaceUnavailableError, get_chat_project
 
@@ -128,10 +169,14 @@ def _copy_files(thread_id: str, old: Optional[str], new: Optional[str]) -> Moved
         if not os.path.isdir(root):
             return MovedFiles()
         files, stays = _chat_files(thread_id, root, old)
+        stamps = {rel: tools._spill_stamp(os.path.join(root, *rel.split("/"))) for rel in files}
+        files = {
+            rel: file for rel, file in files.items() if not seen or stamps[rel] != seen.get(rel)
+        }
         if not files and not stays:
             return MovedFiles()
         own_folder = bool(new and (get_chat_project(new) or {}).get("workingFolder"))
-        moved = MovedFiles(kept = stays, own_folder = own_folder)
+        moved = MovedFiles(kept = stays, own_folder = own_folder, _seen = stamps)
         try:
             dest = os.path.realpath(tools.get_sandbox_workdir(target))
         except ProjectWorkspaceUnavailableError:
@@ -181,6 +226,7 @@ def _chat_files(
 ) -> "tuple[dict[str, tuple[str, int, bool]], list[str]]":
     """This chat's files in *root*, rel -> (name to give it, size, made by this chat), and what stays."""
     from core.inference import compaction_transcript, tools
+    from storage.studio_db import project_shares_attachment
 
     session = tools.project_session_id(project_id) if project_id else thread_id
     brought = _history("moved_files", thread_id, session)
@@ -202,20 +248,27 @@ def _chat_files(
             and entry.name != "__pycache__"
             and (entry.name == ".git" or tools._snapshot_skips_dir(root, entry.name))
         ]
+    attached = {}
     if os.path.isdir(os.path.join(root, tools._ATTACHMENTS_DIR)):
         for sha256 in _attachment_hashes(thread_id):
             folder = f"{tools._ATTACHMENTS_DIR}/{sha256[: tools._ATTACHMENT_PREFIX_LEN]}"
             with contextlib.suppress(OSError):
                 for entry in os.listdir(os.path.join(root, folder)):
+                    attached[f"{folder}/{entry}"] = sha256
                     if f"{folder}/{entry}" not in names.values():
                         names.setdefault(f"{folder}/{entry}", f"{folder}/{entry}")
     names.pop(compaction_transcript.file_name(thread_id), None)
     files = {}
     for rel, name in names.items():
         path = os.path.join(root, *rel.split("/"))
-        ours = not project_id or bool(brought[rel][0] if rel in brought else rel in created)
         # The next turn puts an untouched attachment there from its original.
         if os.path.isfile(path) and not tools._is_attachment_copy(root, *os.path.split(path)):
+            if project_id and rel in brought:
+                ours = bool(brought[rel][0])
+            elif not project_id or rel in created:
+                ours = True
+            else:
+                ours = not project_shares_attachment(project_id, thread_id, attached[rel])
             files[rel] = (name, os.path.getsize(path), ours)
     return files, sorted(stays)
 

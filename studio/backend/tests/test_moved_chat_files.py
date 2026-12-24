@@ -429,6 +429,100 @@ def test_what_a_running_reply_writes_after_the_move_comes_along(app, monkeypatch
     assert (app.folder("project-p1") / "a.md").read_text() == "finished\n"
 
 
+def wait_for_late_copies():
+    for thread in threading.enumerate():
+        if thread.name == "moved-chat-files":
+            thread.join(10)
+            assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("last", [None, "p1"])
+def test_a_folder_passed_through_never_replaces_the_finished_file(app, monkeypatch, last):
+    from state import active_generations
+
+    monkeypatch.setattr(moved_chats, "_POLL_S", 0.01)
+    copy_files, start = moved_chats._copy_files, threading.Event()
+
+    def in_order(thread_id, old, new, *args):
+        # Holds back the late copy from one folder, where each folder has its own.
+        if threading.current_thread().name == "moved-chat-files" and old == last:
+            start.wait(1)
+        try:
+            return copy_files(thread_id, old, new, *args)
+        finally:
+            if threading.current_thread().name == "moved-chat-files" and old != last:
+                start.set()
+
+    monkeypatch.setattr(moved_chats, "_copy_files", in_order)
+    app.project("p1")
+    app.project("p2")
+    app.chat("c1")
+    app.edit("c1", "a.md", "partial\n")
+    with active_generations.ActiveGeneration(threading.Event(), thread_id = "c1"):
+        app.move("c1", "p1")
+        app.move("c1", "p2")
+        (app.folder("c1") / "a.md").write_text("finished\n")
+    wait_for_late_copies()
+    assert [p.name for p in app.folder("project-p2").glob("*.md")] == ["a.md"]
+    assert (app.folder("project-p2") / "a.md").read_text() == "finished\n"
+
+
+def test_replies_in_two_folders_both_bring_their_late_files(app, monkeypatch):
+    from state import active_generations
+
+    monkeypatch.setattr(moved_chats, "_POLL_S", 0.01)
+    app.project("p1")
+    app.project("p2")
+    app.chat("c1")
+    app.edit("c1", "a.md", "first\n")
+    app.edit("c1", "b.md", "partial\n")
+    with active_generations.ActiveGeneration(threading.Event(), thread_id = "c1"):
+        app.move("c1", "p1")
+        (app.folder("c1") / "a.md").write_text("first reply\n")
+        (app.folder("c1") / "b.md").write_text("finished\n")
+        with active_generations.ActiveGeneration(threading.Event(), thread_id = "c1"):
+            app.move("c1", "p2")
+            (app.folder("project-p1") / "a.md").write_text("second reply\n")
+    wait_for_late_copies()
+    folder = app.folder("project-p2")
+    texts = {p.name: p.read_text() for p in folder.glob("*.md")}
+    assert texts == {"a.md": "second reply\n", "b.md": "finished\n"}
+
+
+def test_an_attachment_edited_on_both_sides_is_the_one_the_next_turn_reads(app):
+    app.project("p1")
+    app.chat("c1", "p1")
+    sha256, path = app.attach("c1")
+    app.edit("c1", path, "rent,950", old = "rent,900")
+    app.move("c1", None)
+    app.edit("c1", path, "rent,975", old = "rent,950")
+    assert not app.move("c1", "p1").get("movedFiles")
+    app.next_turn("c1", sha256)
+    assert "rent,975" in (app.folder("project-p1") / path).read_text()
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_an_attachment_another_chat_edited_is_not_replaced(app, when):
+    app.project("p1")
+    app.chat("c1", "p1")
+    _sha256, path = app.attach("c1")
+    if when == "before":
+        app.chat("c2", "p1")
+        app.attach("c2")
+        app.edit("c2", path, "rent,1", old = "rent,900")
+    else:
+        app.edit("c1", path, "rent,950", old = "rent,900")
+    app.move("c1", None)
+    if when == "after":
+        app.chat("c2", "p1")
+        app.attach("c2")
+        app.edit("c2", path, "rent,1", old = "rent,950")
+    app.edit("c1", path, "rent,975", old = "rent,1" if when == "before" else "rent,950")
+    renamed = app.move("c1", "p1")["movedFiles"]["renamed"]
+    assert renamed == {path: path.replace("costs.csv", "costs (2).csv")}
+    assert "rent,1\n" in (app.folder("project-p1") / path).read_text()
+
+
 def test_rewind_after_a_move_leaves_the_projects_other_files_alone(app):
     app.project("p1")
     app.chat("theirs", "p1")
