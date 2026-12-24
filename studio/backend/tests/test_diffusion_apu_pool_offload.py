@@ -1,0 +1,268 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Linux Ryzen AI PCs: the GPU may use half of the RAM. An image model too large for that half keeps its weights in
+the other half instead of being refused."""
+
+from __future__ import annotations
+
+import types
+
+import pytest
+
+import core.inference.diffusion_memory as dm
+from core.inference import diffusion as D
+from core.inference.diffusion_memory import DeviceMemory, UnifiedMemoryShortfallError
+from .test_diffusion_backend import (  # noqa: F401 - fixture
+    _fake_hf_api,
+    _FakeSibling,
+    _load_into,
+    _run_te_load,
+    _stub_te_run_load,
+    fake_runtime,
+)
+from .test_diffusion_predownload_guard_platforms import _plan_probe
+
+GIB = 1024
+SWITCH = "UNSLOTH_DIFFUSION_APU_POOL_OFFLOAD"
+OVERRIDE = "UNSLOTH_DIFFUSION_ALLOW_OVERSIZED_LOAD"
+
+
+def _pc(
+    monkeypatch,
+    *,
+    ram_gib = 32,
+    pool_gib = None,
+    rocm = True,
+    integrated = True,
+    platform = "linux",
+    ram_free_gib = None,
+):
+    """A PC as Studio reads it: ``pool_gib`` for the GPU (half of the RAM by default), the rest beside it."""
+    import torch
+
+    import utils.hardware as hardware
+
+    pool = int((pool_gib or ram_gib / 2) * GIB)
+    props = types.SimpleNamespace(is_integrated = integrated, total_memory = pool << 20)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0, raising = False)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _i = 0: props, raising = False)
+    monkeypatch.setattr(
+        hardware, "trusted_mem_get_info", lambda *_a: ((pool - 300) << 20, pool << 20)
+    )
+    free = int((ram_free_gib if ram_free_gib is not None else ram_gib - 3) * GIB)
+    monkeypatch.setattr(dm.sys, "platform", platform)
+    monkeypatch.setattr(dm, "_torch_is_rocm", lambda torch: rocm)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: free)
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: ram_gib * GIB)
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)  # the test runner's own
+    for name in (SWITCH, OVERRIDE):
+        monkeypatch.delenv(name, raising = False)
+
+
+def _backend(monkeypatch, tmp_path, *, denoiser_gib, encoder_gib):
+    """A real ``load_pipeline`` of a stub checkpoint, priced at the given sizes."""
+    (tmp_path / "model.gguf").write_bytes(b"weights")
+    backend = D.DiffusionBackend()
+    import torch
+
+    monkeypatch.setattr(backend, "_pick_device_and_dtype", lambda: ("cuda", torch.bfloat16))
+    monkeypatch.setattr(D, "estimate_gguf_resident_mib", lambda storage: int(denoiser_gib * GIB))
+    encoder = int(encoder_gib * GIB) << 20
+    monkeypatch.setattr(D.DiffusionBackend, "_companion_cache_bytes", lambda *a, **k: encoder)
+    monkeypatch.setattr(D.DiffusionBackend, "_text_encoder_cache_bytes", lambda *a, **k: encoder)
+    seen = []
+    real = D.apply_memory_plan
+
+    def spy(pipe, plan, *a, **k):
+        seen.append(plan)
+        return real(pipe, plan, *a, **k)
+
+    monkeypatch.setattr(D, "apply_memory_plan", spy)
+    return backend, seen
+
+
+def test_a_model_past_the_gpu_half_loads_from_the_other_half(fake_runtime, monkeypatch, tmp_path):
+    _pc(monkeypatch)
+    backend, plans = _backend(monkeypatch, tmp_path, denoiser_gib = 6, encoder_gib = 8.5)
+    status = _load_into(backend, tmp_path, transformer_quant = "none")
+    assert status["loaded"] is True and status["cpu_offload"] is True
+    assert plans[-1].offload_policy != dm.OFFLOAD_NONE
+    assert plans[-1].device_memory.memory_kind == "discrete_vram"
+
+
+def test_a_model_that_fits_the_gpu_half_is_planned_once_and_stays_there(
+    fake_runtime, monkeypatch, tmp_path
+):
+    _pc(monkeypatch, ram_gib = 64)
+    backend, plans = _backend(monkeypatch, tmp_path, denoiser_gib = 6, encoder_gib = 8.5)
+    status = _load_into(backend, tmp_path, transformer_quant = "none")
+    assert status["loaded"] is True and status["offload_policy"] == "none"
+    assert len(plans) == 1 and plans[0].device_memory.memory_kind == "unified_memory"
+
+
+REFUSED = {
+    "too little RAM for all of it": dict(ram_free_gib = 18),
+    "the whole RAM is the GPU's": dict(ram_gib = 16, pool_gib = 15.5),
+    "Windows": dict(platform = "win32"),
+    "an NVIDIA chip that shares its memory": dict(rocm = False),
+}
+
+
+@pytest.mark.parametrize("why", REFUSED)
+def test_the_refusal_stands(fake_runtime, monkeypatch, tmp_path, why):
+    _pc(monkeypatch, **REFUSED[why])
+    backend, plans = _backend(monkeypatch, tmp_path, denoiser_gib = 6, encoder_gib = 8.5)
+    with pytest.raises(UnifiedMemoryShortfallError, match = "unified memory"):
+        _load_into(backend, tmp_path, transformer_quant = "none")
+    assert backend.status()["loaded"] is False and not plans
+
+
+def test_the_switch_restores_the_refusal(fake_runtime, monkeypatch, tmp_path):
+    _pc(monkeypatch)
+    monkeypatch.setenv(SWITCH, "0")
+    backend, _plans = _backend(monkeypatch, tmp_path, denoiser_gib = 6, encoder_gib = 8.5)
+    with pytest.raises(UnifiedMemoryShortfallError):
+        _load_into(backend, tmp_path, transformer_quant = "none")
+
+
+def test_load_anyway_keeps_todays_way(fake_runtime, monkeypatch, tmp_path):
+    _pc(monkeypatch)
+    monkeypatch.setenv(OVERRIDE, "1")
+    backend, plans = _backend(monkeypatch, tmp_path, denoiser_gib = 6, encoder_gib = 8.5)
+    status = _load_into(backend, tmp_path, transformer_quant = "none")
+    assert status["offload_policy"] == "none"
+    assert plans[-1].device_memory.memory_kind == "unified_memory"
+
+
+def test_the_next_load_does_not_inherit_the_card_view(fake_runtime, monkeypatch, tmp_path):
+    _pc(monkeypatch)
+    backend, _plans = _backend(monkeypatch, tmp_path, denoiser_gib = 6, encoder_gib = 8.5)
+    _load_into(backend, tmp_path, transformer_quant = "none")
+    assert _plan_now(4).device_memory.is_unified
+
+
+def _plan_now(weights_gib):
+    memory = dm.snapshot_device_memory(
+        types.SimpleNamespace(device = "cuda", backend = "cuda", ordinal = None)
+    )
+    return dm.plan_diffusion_memory(
+        target = types.SimpleNamespace(supports_model_cpu_offload = True),
+        device_memory = memory,
+        model_dense_mib = int(weights_gib * GIB),
+        companion_dense_mib = 8 * GIB,
+        runtime_headroom_mib = 3 * GIB,
+    )
+
+
+def _worker(monkeypatch, second_run_gib):
+    """The page's load (``_run_load``) of a model of 15 GB whose second run picks files of ``second_run_gib``."""
+    _pc(monkeypatch)
+    _stub_te_run_load(
+        monkeypatch, base = "Qwen/Qwen-Image-2.1", base_bytes = 0, cache = {}, file_bytes = {}
+    )
+    monkeypatch.setattr(D.DiffusionBackend, "_prefetch_files", lambda self, *a, **k: None)
+    kinds = []
+
+    def load(backend):
+        plan = _plan_now(second_run_gib if kinds else 15)
+        kinds.append(plan.device_memory.memory_kind)
+        dm.raise_on_unified_memory_shortfall(plan, family = "qwen-image-2.1")
+
+    backend = _run_te_load(monkeypatch, load, repo_id = "Qwen/Qwen-Image-2.1", model_kind = "pipeline")
+    return backend, kinds
+
+
+def test_the_pages_load_runs_a_second_time_without_an_error(monkeypatch):
+    backend, kinds = _worker(monkeypatch, 15)
+    assert kinds == ["unified_memory", "discrete_vram"]
+    assert backend._loading is None
+
+
+def test_a_second_run_with_larger_files_is_judged_by_the_ram_again(monkeypatch):
+    backend, kinds = _worker(monkeypatch, 24)
+    assert kinds == ["unified_memory", "discrete_vram"]
+    assert backend._loading.error_code == "unified-memory-load"
+    assert "unified memory" in backend._loading.error
+
+
+@pytest.mark.parametrize("ram_gib, refused", [(64, True), (256, False)])
+def test_the_check_before_the_download_agrees(monkeypatch, ram_gib, refused):
+    # FLUX.2-dev in 16-bit: about 105 GB of weights
+    _pc(monkeypatch, ram_gib = ram_gib, pool_gib = 96 if ram_gib == 256 else None)
+    calls: list = []
+    backend = _plan_probe(monkeypatch, calls)
+    monkeypatch.setattr(D, "snapshot_device_memory", dm.snapshot_device_memory)
+    plan = backend.download_plan("unsloth/FLUX.2-dev", model_kind = "pipeline")
+    assert (plan["incompatible_reason"] is not None) is refused
+
+
+def _gguf_plan(monkeypatch, gguf_gb):
+    """``download_plan`` of a Qwen-Image GGUF (16.9 GB of encoder and VAE) over a canned Hub listing."""
+    gb = 10**9
+    repo, base, name = "unsloth/Qwen-Image-GGUF", "Qwen/Qwen-Image", "qwen-image-Q4_K_M.gguf"
+    _fake_hf_api(
+        monkeypatch,
+        {
+            repo: [_FakeSibling(name, int(gguf_gb * gb))],
+            base: [
+                _FakeSibling("model_index.json", 500),
+                _FakeSibling("text_encoder/model.safetensors", int(16.6 * gb)),
+                _FakeSibling("vae/diffusion_pytorch_model.safetensors", int(0.3 * gb)),
+                _FakeSibling("transformer/diffusion_pytorch_model.safetensors", 41 * gb),
+            ],
+        },
+    )
+    monkeypatch.setattr(D, "_assert_base_repo_accessible", lambda *a, **k: None)
+    monkeypatch.setattr(D.DiffusionBackend, "_te_prequant_plan_files", lambda *a, **k: {})
+    monkeypatch.setattr(D.DiffusionBackend, "_dit_prequant_plan_source", lambda *a, **k: None)
+    monkeypatch.setattr(
+        D.DiffusionBackend, "_dense_quant_prefetch_needed", lambda self, *a, **k: False
+    )
+    backend = D.DiffusionBackend()
+    target = types.SimpleNamespace(
+        device = "cuda",
+        backend = "rocm",
+        vendor = "amd",
+        dtype = "bfloat16",
+        ordinal = None,
+        is_cuda_torch_device = False,
+        supports_model_cpu_offload = True,
+    )
+    monkeypatch.setattr(backend, "_target_for_ordinal", lambda *a, **k: target)
+    return backend.download_plan(repo, gguf_filename = name, base_repo = base, model_kind = "gguf")
+
+
+@pytest.mark.parametrize(
+    "gguf_gb, pc, refused",
+    [
+        (13, dict(ram_gib = 32), True),  # more than the RAM holds
+        (13, dict(ram_gib = 32, platform = "win32"), True),
+        (13, dict(ram_gib = 64), False),  # fits the GPU's half
+        (4, dict(ram_gib = 36), False),  # past that half, fits the RAM
+        (4, dict(ram_gib = 36, platform = "win32"), True),
+        (13, dict(ram_gib = 32, integrated = False), False),
+    ],
+)
+def test_a_gguf_gets_its_answer_before_the_download(monkeypatch, gguf_gb, pc, refused):
+    _pc(monkeypatch, **pc)
+    plan = _gguf_plan(monkeypatch, gguf_gb)
+    assert plan["entries"] and plan["plan_failed"] is False
+    assert (plan["incompatible_reason"] is not None) is refused
+    assert (plan["incompatible_code"] == dm.UNIFIED_OVERSIZE_REFUSAL_CODE) is refused
+
+
+def test_a_gguf_whose_family_has_no_size_table_is_not_judged_early(monkeypatch):
+    _pc(monkeypatch)
+    monkeypatch.setattr(D, "family_bf16_components_gb", lambda *a, **k: None)
+    assert _gguf_plan(monkeypatch, 13)["incompatible_reason"] is None
+
+
+def test_a_request_is_checked_against_the_pool_of_an_offloaded_model():
+    memory = DeviceMemory("rocm", "cuda", "unified_memory", 9_000, 16_000)
+    call = dict(width = 2048, height = 2048, batch_size = 4, family = "z-image")
+    assert dm.image_activation_verdict(device_memory = memory, **call).action == "run"
+    assert dm.request_device_memory(memory, "none") is memory
+    card = dm.request_device_memory(memory, "group")
+    assert card.memory_kind == "discrete_vram" and card.free_mib == 9_000
+    assert dm.image_activation_verdict(device_memory = card, **call).action == "refuse"

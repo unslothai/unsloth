@@ -55,8 +55,13 @@ def _rocm_target(target: Any) -> bool:
 
 
 def _card_discrete(target: Any) -> bool:
-    """True only for a card positively classified discrete (not an APU); unreadable is False."""
+    """True only for a card positively classified discrete (not an APU), or an APU whose pool this load treats as a
+    card; unreadable is False."""
     try:
+        from .diffusion_memory import apu_pool_is_card
+
+        if apu_pool_is_card():
+            return True
         from .diffusion_layer_split_plan import _rocm_card_unified
 
         ordinal = getattr(target, "ordinal", None)
