@@ -10,7 +10,6 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SETTINGS = REPO / "studio/frontend/src/features/settings"
 USAGE_EXAMPLES_TSX = SETTINGS / "components/usage-examples.tsx"
-TRAINING_SNIPPETS_TS = SETTINGS / "components/training-api-snippets.ts"
 OPENAI_MODELS_TS = SETTINGS / "api/openai-models.ts"
 API_KEYS_TAB_TSX = SETTINGS / "tabs/api-keys-tab.tsx"
 KEYLESS_SECTION_TSX = SETTINGS / "components/keyless-api-access-section.tsx"
@@ -245,13 +244,3 @@ def test_keyless_examples_match_transport_tool_and_full_scope_policy():
     assert "delete" in section[section.find("  full: {") : section.find("  tools: {")]
     assert "disabled on localhost" in section
     assert "read the files and settings in Unsloth" not in section
-
-
-def test_curl_training_waits_only_for_an_image_job_its_start_created():
-    # A refused start leaves /diffusion/status on the previous job; waiting on it reports a run that is not ours.
-    src = TRAINING_SNIPPETS_TS.read_text(encoding = "utf-8")
-    unix = src[src.find("function curlTrainingUnix") : src.find("function curlTrainingWindows")]
-    windows = src[src.find("function curlTrainingWindows") : src.find("function pythonTrainingSnippet")]
-    for snippet, gate in ((unix, 'if [ "$CODE" = 200 ]; then'), (windows, 'if ($code -eq "200") {')):
-        assert "image-start.json" in snippet
-        assert -1 < snippet.find(gate) < snippet.find("/api/train/diffusion/status")

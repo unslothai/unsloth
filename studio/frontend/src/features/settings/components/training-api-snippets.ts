@@ -561,106 +561,104 @@ const imageTrainBody = {
   train_steps: TRAIN.imageSteps,
 };
 
+// The scripts stop at the first refused request or failed run, and follow only the jobs they started. Bash runs in
+// a subshell and PowerShell in a script block, so stopping leaves a pasted-into terminal open.
 function curlTrainingUnix(base: string, key: string): string {
-  const auth = `-H "Authorization: Bearer ${key}"`;
-  return `# LLM LoRA fine-tune.
-START=$(curl -s ${base}/api/train/start \\
-  ${auth} \\
+  return `(
+BASE='${shSingle(base)}'
+KEY='${shSingle(key)}'
+JOB=$(curl -sSf "$BASE/api/train/start" \\
+  -H "Authorization: Bearer $KEY" \\
   -H "Content-Type: application/json" \\
-  -d '${shSingle(JSON.stringify(trainBody, null, 2))}')
-echo "$START"
-# No job_id on an HTTP error; "status": "error" means another job is running and its id is not ours.
-JOB_ID=$(echo "$START" | grep -v '"status":"error"' | grep -o '"job_id":"[^"]*"' | cut -d'"' -f4)
-
-# Wait: phase goes loading_model -> training -> completed (or error / stopped).
-PHASE=
-while [ -n "$JOB_ID" ]; do
-  STATUS=$(curl -s ${base}/api/train/status ${auth})
-  PHASE=$(echo "$STATUS" | grep -o '"phase":"[^"]*"' | cut -d'"' -f4)
-  case "$PHASE" in completed|error|stopped) echo "$STATUS"; break ;; esac
+  -d '${shSingle(JSON.stringify(trainBody, null, 2))}') || exit 1
+jq -r .message <<<"$JOB"
+[ "$(jq -r .status <<<"$JOB")" = error ] && exit 1
+JOB_ID=$(jq -r .job_id <<<"$JOB")
+echo "$JOB_ID"
+while :; do
+  STATUS=$(curl -sSf "$BASE/api/train/status" -H "Authorization: Bearer $KEY") || exit 1
+  if [ "$(jq -r .job_id <<<"$STATUS")" != "$JOB_ID" ]; then
+    echo "Another run replaced $JOB_ID" >&2
+    exit 1
+  fi
+  jq -r '"\\(.phase) \\(.error // .message)"' <<<"$STATUS"
+  case "$(jq -r .phase <<<"$STATUS")" in completed|stopped) break ;; error) exit 1 ;; esac
   sleep 10
 done
 
-# Stop early and save a checkpoint (from another terminal, with this JOB_ID):
-# curl ${base}/api/train/stop ${auth} -H "Content-Type: application/json" \\
-#   -d "{\\"expected_job_id\\": \\"$JOB_ID\\", \\"save\\": true}"
-
-# Image (SDXL) LoRA, once the LLM run has finished without an error.
-if [ "$PHASE" = completed ] || [ "$PHASE" = stopped ]; then
-  curl ${base}/api/train/diffusion/dataset \\
-    ${auth} \\
-    -F "name=${TRAIN.imageData}" -F "files=@cat1.png" -F "files=@cat2.png"
-  # The LLM worker exits a few seconds after "completed"; until then start answers 409.
-  for i in $(seq 12); do
-    CODE=$(curl -s -o image-start.json -w '%{http_code}' ${base}/api/train/diffusion/start \\
-      ${auth} \\
-      -H "Content-Type: application/json" \\
-      -d '${shSingle(JSON.stringify(imageTrainBody, null, 2))}')
-    [ "$CODE" != 409 ] && break
-    sleep 5
-  done
-  cat image-start.json
-  # Wait only for a job this start created; its final status is completed, stopped or error.
-  if [ "$CODE" = 200 ]; then
-    while curl -s ${base}/api/train/diffusion/status ${auth} | grep -q '"active":true'; do sleep 10; done
-    curl ${base}/api/train/diffusion/status ${auth}
+curl -sSf "$BASE/api/train/diffusion/dataset" \\
+  -H "Authorization: Bearer $KEY" \\
+  -F name=${TRAIN.imageData} -F files=@cat1.png -F files=@cat2.png || exit 1
+JOB=$(curl -sSf "$BASE/api/train/diffusion/start" \\
+  -H "Authorization: Bearer $KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '${shSingle(JSON.stringify(imageTrainBody, null, 2))}') || exit 1
+JOB_ID=$(jq -r .job_id <<<"$JOB")
+while :; do
+  STATUS=$(curl -sSf "$BASE/api/train/diffusion/status" -H "Authorization: Bearer $KEY") || exit 1
+  if [ "$(jq -r .job_id <<<"$STATUS")" != "$JOB_ID" ]; then
+    echo "Another run replaced $JOB_ID" >&2
+    exit 1
   fi
-fi`;
+  jq -r '"\\(.status) \\(.step)/\\(.total_steps) \\(.message)"' <<<"$STATUS"
+  case "$(jq -r .status <<<"$STATUS")" in completed|stopped) break ;; error) exit 1 ;; esac
+  sleep 10
+done
+)
+
+# Stop the LLM run early and save a checkpoint, from another terminal:
+# curl ${base}/api/train/stop -H "Authorization: Bearer ${key}" \\
+#   -H "Content-Type: application/json" -d '{"expected_job_id": "YOUR_JOB_ID", "save": true}'`;
 }
 
 function curlTrainingWindows(base: string, key: string): string {
-  const auth = `-H "Authorization: Bearer ${key}"`;
-  return `# LLM LoRA fine-tune.
-$body = '${psSingle(JSON.stringify(trainBody, null, 2))}'
-Set-Content -Path train.json -Value $body -Encoding ascii
-$start = curl.exe -s ${base}/api/train/start \`
-  ${auth} \`
-  -H "Content-Type: application/json" \`
-  -d "@train.json" | ConvertFrom-Json
-$start
-# No job_id on an HTTP error; "status": "error" means another job is running and its id is not ours.
-$phase = $null
-if ($start.job_id -and $start.status -ne "error") {
-  # Wait: phase goes loading_model -> training -> completed (or error / stopped).
-  do {
-    Start-Sleep 10
-    $s = curl.exe -s ${base}/api/train/status ${auth} | ConvertFrom-Json
-    "$($s.phase) $($s.message)"
-  } until ($s.phase -in "completed", "error", "stopped")
-  $phase = $s.phase
-}
+  return `& {
+  $base = '${psSingle(base)}'
+  $key = '${psSingle(key)}'
+  $body = '${psSingle(JSON.stringify(trainBody, null, 2))}'
+  Set-Content -Path train.json -Value $body -Encoding ascii
+  $job = curl.exe -sSf "$base/api/train/start" \`
+    -H "Authorization: Bearer $key" \`
+    -H "Content-Type: application/json" \`
+    -d "@train.json" | ConvertFrom-Json
+  if (-not $job) { throw "Training did not start" }
+  if ($job.status -eq "error") { throw $job.message }
+  "$($job.job_id) $($job.message)"
+  while ($true) {
+    $status = curl.exe -sSf "$base/api/train/status" -H "Authorization: Bearer $key" | ConvertFrom-Json
+    if (-not $status) { throw "Could not read the training status" }
+    if ($status.job_id -ne $job.job_id) { throw "Another run replaced $($job.job_id)" }
+    "$($status.phase) $($status.message)"
+    if ($status.phase -eq "error") { throw $status.error }
+    if ($status.phase -in "completed", "stopped") { break }
+    Start-Sleep -Seconds 10
+  }
 
-# Stop early and save a checkpoint (from another window, with this job_id):
-# @{expected_job_id = $start.job_id; save = $true} | ConvertTo-Json | Set-Content stop.json -Encoding ascii
-# curl.exe ${base}/api/train/stop ${auth} -H "Content-Type: application/json" -d "@stop.json"
-
-# Image (SDXL) LoRA, once the LLM run has finished without an error.
-if ($phase -in "completed", "stopped") {
-  curl.exe ${base}/api/train/diffusion/dataset \`
-    ${auth} \`
-    -F "name=${TRAIN.imageData}" -F "files=@cat1.png" -F "files=@cat2.png"
+  $upload = curl.exe -sSf "$base/api/train/diffusion/dataset" \`
+    -H "Authorization: Bearer $key" \`
+    -F "name=${TRAIN.imageData}" -F "files=@cat1.png" -F "files=@cat2.png" | ConvertFrom-Json
+  if (-not $upload) { throw "The images were not uploaded" }
   $body = '${psSingle(JSON.stringify(imageTrainBody, null, 2))}'
   Set-Content -Path image-train.json -Value $body -Encoding ascii
-  # The LLM worker exits a few seconds after "completed"; until then start answers 409.
-  for ($i = 0; $i -lt 12; $i++) {
-    $code = curl.exe -s -o image-start.json -w "%{http_code}" ${base}/api/train/diffusion/start \`
-      ${auth} \`
-      -H "Content-Type: application/json" \`
-      -d "@image-train.json"
-    if ($code -ne "409") { break }
-    Start-Sleep 5
+  $job = curl.exe -sSf "$base/api/train/diffusion/start" \`
+    -H "Authorization: Bearer $key" \`
+    -H "Content-Type: application/json" \`
+    -d "@image-train.json" | ConvertFrom-Json
+  if (-not $job) { throw "Image training did not start" }
+  while ($true) {
+    $status = curl.exe -sSf "$base/api/train/diffusion/status" -H "Authorization: Bearer $key" | ConvertFrom-Json
+    if (-not $status) { throw "Could not read the image training status" }
+    if ($status.job_id -ne $job.job_id) { throw "Another run replaced $($job.job_id)" }
+    "$($status.status) $($status.step)/$($status.total_steps) $($status.message)"
+    if ($status.status -eq "error") { throw $status.message }
+    if ($status.status -in "completed", "stopped") { break }
+    Start-Sleep -Seconds 10
   }
-  Get-Content image-start.json
-  # Wait only for a job this start created; its final status is completed, stopped or error.
-  if ($code -eq "200") {
-    do {
-      Start-Sleep 10
-      $d = curl.exe -s ${base}/api/train/diffusion/status ${auth} | ConvertFrom-Json
-      "$($d.step) / $($d.total_steps) $($d.loss)"
-    } while ($d.active)
-    "$($d.status) $($d.message)"
-  }
-}`;
+}
+
+# Stop the LLM run early and save a checkpoint, from another window:
+# Set-Content stop.json '{"expected_job_id": "YOUR_JOB_ID", "save": true}' -Encoding ascii
+# curl.exe ${base}/api/train/stop -H "Authorization: Bearer ${key}" -H "Content-Type: application/json" -d "@stop.json"`;
 }
 
 // Strings and numbers only, so the JSON text is also a Python dict literal.
@@ -683,9 +681,13 @@ if started["status"] == "error":
 job_id = started["job_id"]
 
 while True:
-    status = requests.get(f"{BASE}/api/train/status", headers=HEADERS).json()
+    r = requests.get(f"{BASE}/api/train/status", headers=HEADERS)
+    r.raise_for_status()
+    status = r.json()
+    if status["job_id"] != job_id:
+        raise SystemExit(f"Another run replaced {job_id}")
     print(status["phase"], status["message"])
-    if status["job_id"] == job_id and status["phase"] in ("completed", "error", "stopped"):
+    if status["phase"] in ("completed", "error", "stopped"):
         break
     time.sleep(10)
 if status["phase"] == "error":
@@ -699,21 +701,22 @@ if status["phase"] == "error":
 files = [("files", open(p, "rb")) for p in ["cat1.png", "cat2.png"]]
 requests.post(f"{BASE}/api/train/diffusion/dataset", headers=HEADERS,
               data={"name": ${j(TRAIN.imageData)}}, files=files).raise_for_status()
-image_job = ${pyDict(imageTrainBody)}
-# The LLM worker exits a few seconds after "completed"; until then start answers 409.
-for _ in range(12):
-    r = requests.post(f"{BASE}/api/train/diffusion/start", headers=HEADERS, json=image_job)
-    if r.status_code != 409:
-        break
-    time.sleep(5)
+r = requests.post(f"{BASE}/api/train/diffusion/start", headers=HEADERS, json=${pyDict(imageTrainBody)})
 r.raise_for_status()
+job_id = r.json()["job_id"]
 
-while (s := requests.get(f"{BASE}/api/train/diffusion/status", headers=HEADERS).json())["active"]:
-    print(s["step"], "/", s["total_steps"], s["loss"])
+while True:
+    r = requests.get(f"{BASE}/api/train/diffusion/status", headers=HEADERS)
+    r.raise_for_status()
+    status = r.json()
+    if status["job_id"] != job_id:
+        raise SystemExit(f"Another run replaced {job_id}")
+    print(status["status"], f'{status["step"]}/{status["total_steps"]}', status["message"])
+    if status["status"] in ("completed", "error", "stopped"):
+        break
     time.sleep(10)
-print(s["status"], s["message"])
-if s["status"] == "error":
-    raise SystemExit(s["message"])`;
+if status["status"] == "error":
+    raise SystemExit(status["message"])`;
 }
 
 /** Languages the `/api/train` example is written in. */
