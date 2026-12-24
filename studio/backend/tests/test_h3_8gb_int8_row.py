@@ -94,6 +94,25 @@ def test_the_switch_hides_the_row_and_keeps_the_12_gb_one(monkeypatch):
     assert _offered(12.0, 54.0)
 
 
+def _switches():
+    from core.inference import video_encode, video_frames, video_nvenc, video_stream_encode
+    return [
+        (SINK, "0"),
+        (video_stream_encode.STREAM_ENCODE_ENV, "0"),
+        (video_encode.FRAME_THREADS_ENV, "0"),
+        (video_frames.NONFINITE_CHECK_ENV, "0"),
+        (video_nvenc.ENCODER_ENV, "nvenc"),
+    ]
+
+
+@pytest.mark.parametrize("name, value", _switches())
+def test_a_switch_that_stops_the_streamed_decode_hides_the_row_too(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    assert not _offered(8.0, 54.0)
+    assert _offered(12.0, 54.0)
+    assert not _render(monkeypatch, RTX_3070_FREE_GB, 864, 480, 124)[0]
+
+
 @pytest.mark.parametrize("system", ["Windows", "WSL2"])
 def test_windows_and_wsl_keep_their_rows(monkeypatch, system):
     _run_on(monkeypatch, system)
@@ -267,9 +286,8 @@ def test_asking_the_encode_session_leaves_nothing_behind(monkeypatch, fails):
     assert made[0]._thread is None and made[0]._container is None
 
 
-@pytest.mark.parametrize("switch", [FLOOR, SINK])
-def test_without_the_streamed_decode_the_refusal_stands(monkeypatch, switch):
-    monkeypatch.setenv(switch, "0")
+def test_with_the_floor_switch_off_the_refusal_stands(monkeypatch):
+    monkeypatch.setenv(FLOOR, "0")
     assert not _render(monkeypatch, RTX_3070_FREE_GB, 864, 480, 124)[0]
 
 

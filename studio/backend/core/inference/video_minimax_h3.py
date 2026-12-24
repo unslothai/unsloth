@@ -542,7 +542,9 @@ def h3_sink_decode_floor_enabled() -> bool:
         return False
     from utils.paths.path_utils import _is_wsl
 
-    return not _is_wsl()
+    from .video_stream_encode import h3_stream_switches_on
+
+    return h3_stream_switches_on() and not _is_wsl()
 
 
 def h3_12gb_tier_applies(laptop: bool = False) -> bool:
