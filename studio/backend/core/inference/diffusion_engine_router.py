@@ -1559,9 +1559,11 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "engine_forced": env_forced_engine(),
         "native_engine_eligible": native_eligible,
-        "gguf_diffusers_allowed": not host_runs_gguf_native_only(),
         "lora_via_native": lora_via_native,
     }
+    if native_eligible:
+        # The Engine select shows only then; asked on an idle poll, this imported torch for every open chat page.
+        out["gguf_diffusers_allowed"] = not host_runs_gguf_native_only()
     if status.get("loaded") and status.get("engine"):
         # The Advanced Engine select's provenance, in the shape of the other resolved controls.
         resolved = dict(status.get("resolved") or {})

@@ -4562,9 +4562,9 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       ggufSettled.status === "rejected" || modelsSettled.status === "rejected";
     if (inventoryIncomplete) hadNonTrustFailure = true;
 
-    // A deferred verdict admits non-GGUF caches a chat-only host refuses; GGUF-only caches skip the probe.
+    // An unmeasured verdict, a running check included, admits non-GGUF caches a chat-only host refuses; GGUF-only skips it.
     if (
-      usePlatformStore.getState().detectionDeferred &&
+      usePlatformStore.getState().capabilitiesUnknown() &&
       (allModelRepos.some(isChattableCachedRepo) ||
         localRows.some(
           (row) =>
