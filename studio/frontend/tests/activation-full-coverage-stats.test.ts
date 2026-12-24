@@ -71,3 +71,8 @@ test("a poll tick in flight when training ends does not reschedule", () => {
   assert.match(hook, /if \(mountedRef\.current && !cancelled\) \{\s*schedule\(\);/);
   assert.match(hook, /return \(\) => \{\s*cancelled = true;/);
 });
+
+test("the heatmap observes its wrapper again whenever the wrapper mounts", () => {
+  const heatmap = readSrc("features/studio/sections/neuron-heatmap-section.tsx");
+  assert.match(heatmap, /ro\.observe\(el\);[\s\S]{0,200}\}, \[hasValues\]\);/);
+});

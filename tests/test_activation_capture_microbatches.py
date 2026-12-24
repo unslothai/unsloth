@@ -209,3 +209,15 @@ def test_a_resumed_run_has_no_step_zero_baseline(tmp_path):
     cb.on_log(None, _state(8), None, logs = {"loss": 1.0})
     cb.on_step_begin(None, _state(8), None)
     assert _records(tmp_path) == []
+
+
+def test_grad_norms_drop_the_fp16_loss_scale(tmp_path):
+    model, cap = _capture(tmp_path, checkpointed = False)
+    cb = ac.ActivationCaptureCallback(cap)
+    optimizer = SimpleNamespace(scaler = SimpleNamespace(get_scale = lambda: 1024.0))
+    cb.on_step_begin(None, _state(0), None, optimizer = optimizer)
+    (model(torch.ones(1, 2, H, requires_grad = True)).sum() * 1024.0).backward()
+    cb.on_step_end(None, _state(1), None)
+    cb.on_log(None, _state(1), None, logs = {"loss": 1.0})
+    record = json.loads((tmp_path / "activation_log.jsonl").read_text().splitlines()[-1])
+    assert record["grad_norms"]["0"] == pytest.approx((2 * H) ** 0.5)

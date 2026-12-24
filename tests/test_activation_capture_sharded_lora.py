@@ -51,3 +51,20 @@ def test_sharded_adapters_are_skipped(mesh):
     norms = ac.ActivationCapture._compute_lora_norms(capture)
     assert list(norms[0]) == ["k_proj"]
     assert norms[0]["k_proj"] == pytest.approx((plain[1].weight @ plain[0].weight).norm().item())
+
+
+@pytest.mark.parametrize("active", [["style"], ["missing"]])
+def test_a_named_adapter_is_measured_and_a_missing_one_skipped(active):
+    layer = torch.nn.Module()
+    layer.q_proj = torch.nn.Module()
+    layer.q_proj.active_adapters = active
+    layer.q_proj.lora_A = torch.nn.ModuleDict({"style": torch.nn.Linear(8, 2, bias = False)})
+    layer.q_proj.lora_B = torch.nn.ModuleDict({"style": torch.nn.Linear(2, 4, bias = False)})
+    capture = SimpleNamespace(_layers = [layer], _lora_modules = {})
+    ac.ActivationCapture._discover_lora_modules(capture)
+    norms = ac.ActivationCapture._compute_lora_norms(capture)
+    expected = (layer.q_proj.lora_B["style"].weight @ layer.q_proj.lora_A["style"].weight).norm()
+    if active == ["missing"]:
+        assert norms == {}
+    else:
+        assert norms[0]["q_proj"] == pytest.approx(expected.item(), rel = 1e-4)

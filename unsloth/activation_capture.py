@@ -233,6 +233,7 @@ class ActivationCapture:
         self._should_capture: bool = False
         self._step: int = 0
         self._loss: Optional[float] = None
+        self._grad_scale: float = 1.0
         self._lora_modules: Dict[int, List[tuple]] = {}
         self._lora_targets: List[str] = []
 
@@ -334,9 +335,12 @@ class ActivationCapture:
                 if lora_A is not None and lora_B is not None:
                     parts = name.split(".")
                     target_name = parts[-1] if parts else name
-                    if hasattr(lora_A, "default"):
-                        lora_A = lora_A.default
-                        lora_B = lora_B.default
+                    if isinstance(lora_A, torch.nn.ModuleDict):
+                        active = getattr(module, "active_adapters", None) or list(lora_A.keys())
+                        adapter = next((a for a in active if a in lora_A and a in lora_B), None)
+                        if adapter is None:
+                            continue
+                        lora_A, lora_B = lora_A[adapter], lora_B[adapter]
                     layer_loras.append((target_name, lora_A, lora_B))
             if layer_loras:
                 self._lora_modules[idx] = layer_loras
@@ -494,7 +498,7 @@ class ActivationCapture:
                 )
                 sq = self._grad_sq.get(layer_idx, 0.0) + float(part)
                 self._grad_sq[layer_idx] = sq
-                self._grad_buffer[layer_idx] = math.sqrt(sq)
+                self._grad_buffer[layer_idx] = math.sqrt(sq) / self._grad_scale
 
         return hook
 
@@ -511,6 +515,7 @@ class ActivationCapture:
         self,
         step: int,
         loss: Optional[float] = None,
+        grad_scale: float = 1.0,
     ):
         """Arm the hooks to capture on the next forward pass.
 
@@ -519,6 +524,7 @@ class ActivationCapture:
         self._should_capture = True
         self._step = step
         self._loss = loss
+        self._grad_scale = grad_scale or 1.0
         self._captured_layers.clear()
         self._act_sums.clear()
         self._grad_sq.clear()
@@ -736,7 +742,10 @@ class ActivationCaptureCallback(TrainerCallback):
         is_last_step = state.max_steps > 0 and step == state.max_steps - 1
 
         if is_on_interval or is_last_step:
-            self.capture.mark_capture(step = step, loss = None)
+            # fp16 backward hooks see gradients of the scaled loss; the scale only changes after the step.
+            scaler = getattr(kwargs.get("optimizer"), "scaler", None)
+            grad_scale = scaler.get_scale() if scaler is not None else 1.0
+            self.capture.mark_capture(step = step, loss = None, grad_scale = grad_scale)
 
     def on_step_end(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs

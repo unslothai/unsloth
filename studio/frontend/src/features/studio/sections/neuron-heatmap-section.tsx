@@ -536,6 +536,7 @@ function HeatmapCanvas({
     draw();
   }, [values, capturedChannels, pinnedChannels, outlierColor, palette, activeOverlays, overlaySets, expanded, axisLabels]);
 
+  const hasValues = values !== null;
   useEffect(() => {
     const el = wrapperRef.current;
     if (!el) return;
@@ -543,7 +544,8 @@ function HeatmapCanvas({
     const ro = new ResizeObserver(() => imperativeDrawRef.current?.());
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+    // The wrapper only exists while there are values, and expanding unmounts it.
+  }, [hasValues]);
 
   const handleMouseMove = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>) => {
