@@ -54,6 +54,25 @@ test("files lost at the start load the page once more, however many are lost", (
   }
 });
 
+test("a lost stylesheet of the app loads the page once more", () => {
+  const tab = load(new Map());
+  assert.deepEqual([tab.send("error", { rel: "stylesheet" }), tab.page.reloads], [true, 1]);
+});
+
+test("a slow reload keeps the mark, so it stays the only one", () => {
+  const stored = new Map<string, string>();
+  const tab = load(stored);
+  tab.loseAppFile();
+  tab.page.inUse();
+  assert.equal(stored.size, 1);
+});
+
+test("a page someone types in is not reloaded", () => {
+  const tab = load(new Map());
+  tab.send("input");
+  assert.deepEqual([tab.loseLazyPart(), tab.page.reloads], [false, 0]);
+});
+
 test("a file that is missing for good does not reload the page again", () => {
   const stored = new Map<string, string>();
   load(stored).loseAppFile();
@@ -65,7 +84,7 @@ test("a file that is missing for good does not reload the page again", () => {
 
 test("a page in use, an error in code and a script of a browser extension reload nothing", () => {
   const tab = load(new Map());
-  for (const target of [undefined, {}, { type: "" }]) tab.send("error", target);
+  for (const target of [undefined, {}, { type: "" }, { rel: "modulepreload" }]) tab.send("error", target);
   tab.page.inUse();
   assert.deepEqual([tab.loseLazyPart(), tab.loseAppFile(), tab.page.reloads], [false, false, 0]);
 });

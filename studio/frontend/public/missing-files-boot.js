@@ -22,17 +22,27 @@
   }
 
   setTimeout(function () {
+    if (reloading) return;
     starting = false;
     try {
       sessionStorage.removeItem(key);
     } catch (error) {}
   }, 30000);
+  // Someone who types already uses the page.
+  addEventListener(
+    "input",
+    function () {
+      starting = false;
+    },
+    true,
+  );
   addEventListener("vite:preloadError", lost);
-  // A file the app itself starts with fails its module script. That event does not bubble.
+  // A file the app itself starts with fails its module script or stylesheet. That event does not bubble.
   addEventListener(
     "error",
     function (event) {
-      if (event.target && event.target.type === "module") lost(event);
+      var file = event.target;
+      if (file && (file.type === "module" || file.rel === "stylesheet")) lost(event);
     },
     true,
   );
