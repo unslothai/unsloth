@@ -47,6 +47,7 @@ class OAICompatTransport:
     heals_text_tool_calls = True
     # The client already sanitized upstream lines; what remains here is our own synthesized frames.
     sanitizes_provider_frames = True
+    grammar_tools: list[dict[str, Any]] | None = None
     before_send: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None
 
     def __init__(
@@ -193,6 +194,8 @@ class OAICompatTransport:
                         self.prefilled_thought_closers = self._thought_closers_for(body)
 
                 request_kwargs = {**request_kwargs, "on_prompt": on_prompt}
+            if tools and self.grammar_tools:
+                request_kwargs = {**request_kwargs, "grammar_tools": self.grammar_tools}
             lines = self._client.stream_chat_completion(
                 messages = messages,
                 model = self._model,

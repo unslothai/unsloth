@@ -228,7 +228,11 @@ def test_research_presentation_is_integrated() -> None:
         "const GeneratingIndicator:", 1
     )[0]
     assert "!researchRunId &&" in message_error
-    assert "ResearchActivityPanel" in page
+    surfaces = source("features/chat/workspace-surfaces.tsx")
+    research_surface = surfaces.split('registerSurface("research", {', 1)[1].split("\n});\n", 1)[0]
+    assert "<ResearchActivityPanel" in research_surface
+    assert "key={entry.runId}" in research_surface
+    assert 'openSurface({ surface: "research", runId: openResearchRunId })' in page
     assert "ResearchActivitySheet" in page
     assert "ResearchActivityPanel" in chat_index
     assert 'role="log"' in activity
@@ -275,13 +279,12 @@ def test_research_presentation_is_integrated() -> None:
     assert "[overflow-anchor:none]" in activity
     assert 'behavior: "smooth"' not in activity
     # Off WebKitGTK the panel collapses with the browser; WebKitGTK keeps it registered (#16854). The editor
-    # preview is a browser tab since #22785, so the browser panel alone decides.
-    assert "collapsible={IMMEDIATE_CONTEXT_PANEL ? !showResearchPanel : showBrowserPanel}" in page
+    # preview (#22785) and research (#24570) are browser tabs, so the browser panel alone decides.
+    assert "collapsible={IMMEDIATE_CONTEXT_PANEL || showBrowserPanel}" in page
     assert "showEditorPreview" not in page
     assert "(!artifactLayoutActive || browserFullView) &&" in page
     assert '? "30%"' in page
-    assert '? "58%"' in page
-    assert "key={openResearchRunId}" in page
+    assert '? "70%"' in page
     assert "effectiveDeepResearchEnabled ? (" in thread
     assert "replayFrom: session?.lastAppliedSeq ?? 0" in coordinator
     assert "loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false)" in store
@@ -365,7 +368,8 @@ def test_research_is_one_shot_per_thread_without_disabling_normal_chat() -> None
     assert "threadAlreadyResearched" in adapter
     assert "runtime.setDeepResearchEnabled(false, { remember: false })" in adapter
     assert "effectiveDeepResearchEnabled" in thread
-    assert "researchAvailable={!researchUsed}" in thread
+    assert re.search(r"const researchOff = researchUsed \|\| inSideChat;", thread)
+    assert "researchAvailable={!researchOff}" in thread
     # #13679: the + menu is a keyed list.
     assert "deepResearch: researchAvailable ? (" in thread
     assert "setToolsEnabled" in thread

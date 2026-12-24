@@ -31,10 +31,10 @@ test("deep research and browser use are menu items, shown by default", () => {
   assert.equal(pins.browserUse, true);
 });
 
-test("the default Tools order: files, skills, browser, MCP, create image, research, computer", () => {
+test("the default Tools order: files, browser, apps and skills, create image, research, computer", () => {
   const { order } = usePlusMenuPrefsStore.getInitialState();
   assert.deepEqual(section(order, "heading:tools"), [
-    "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp", "createImage", "deepResearch", "computerUse",
+    "webSearch", "tools", "chatWithFiles", "browserUse", "mcp", "createImage", "deepResearch", "computerUse",
   ]);
   assert.deepEqual(section(order, "heading:add"), ["addFiles", "library", "projects"]);
   const saved = PLUS_MENU_ORDER.filter((id) => id !== "memory").reverse();
@@ -44,7 +44,7 @@ test("the default Tools order: files, skills, browser, MCP, create image, resear
 
 test("a saved order drops unknown ids and slots new ones after their default neighbour", () => {
   // Saved before this release: no deep research or browser use, one retired id.
-  const saved = ["skills", "chatWithFiles", "retired", "mcp", "skills"];
+  const saved = ["memory", "chatWithFiles", "retired", "mcp", "memory"];
   const order = normalizePlusMenuOrder(saved);
   assert.equal(order.length, PLUS_MENU_ORDER.length - 3);
   assert.ok(!order.some((id) => id.startsWith("heading:")));
@@ -55,17 +55,17 @@ test("a saved order drops unknown ids and slots new ones after their default nei
   assert.equal(new Set(order).size, order.length);
   assert.ok(!order.includes("retired" as never));
   // The user's own items keep their relative order.
-  const mine = order.filter((id) => ["skills", "chatWithFiles", "mcp"].includes(id));
-  assert.deepEqual(mine, ["skills", "chatWithFiles", "mcp"]);
+  const mine = order.filter((id) => ["memory", "chatWithFiles", "mcp"].includes(id));
+  assert.deepEqual(mine, ["memory", "chatWithFiles", "mcp"]);
   const fresh = normalizePlusMenuOrder(PLUS_MENU_ORDER.filter((id) => id !== "browserUse"));
-  assert.equal(fresh[fresh.indexOf("skills") + 1], "browserUse");
+  assert.equal(fresh[fresh.indexOf("chatWithFiles") + 1], "browserUse");
   assert.deepEqual(normalizePlusMenuOrder(undefined), PLUS_MENU_ORDER);
 });
 
 test("the panel lists every item in the saved order, cut at its headings", () => {
-  const order = normalizePlusMenuOrder(["skills", "mcp", "deepResearch"]);
-  const mine = section(order, "heading:tools").filter((id) => ["skills", "mcp", "deepResearch"].includes(id));
-  assert.deepEqual(mine, ["skills", "mcp", "deepResearch"]);
+  const order = normalizePlusMenuOrder(["browserUse", "mcp", "deepResearch"]);
+  const mine = section(order, "heading:tools").filter((id) => ["browserUse", "mcp", "deepResearch"].includes(id));
+  assert.deepEqual(mine, ["browserUse", "mcp", "deepResearch"]);
   const groups = plusMenuGroups(order);
   assert.equal(groups.reduce((n, group) => n + group.items.length, 0) + 3, PLUS_MENU_ORDER.length);
 });
@@ -245,12 +245,13 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   assert.match(parts, /flushSync\(\(\) => setTextRef\.current\(before\)\)/);
   assert.match(parts, /const onPick = restoreDraft;/);
   // Restoring the draft must not empty the query before the picked row's onSelect reads it.
-  assert.match(parts, /picked\.current = \(atBase\.current === null \? typed : typed\.replace\(\/\^@\/, ""\)\)\.trim\(\);\s*flushSync/);
-  assert.match(parts, /\? \(picked\.current \?\? \(viaAt \? typed\.replace\(\/\^@\/, ""\) : typed\)\.trim\(\)\)/);
-  // An @ opens the panel only at a word start at the end of the text, and deleting it closes the panel.
-  assert.match(parts, /if \(inputType !== "insertText" \|\| data !== "@" \|\| isComposing\) return;/);
-  assert.match(parts, /if \(before && !\/\\s\$\/\.test\(before\)\) return;/);
+  assert.match(parts, /picked\.current = \(opened \? typed\.slice\(1\) : typed\)\.trim\(\);\s*flushSync/);
+  assert.match(parts, /\? \(picked\.current \?\? \(viaAt \? untriggered : typed\)\.trim\(\)\)/);
+  assert.match(parts, /if \(data !== "@" && data !== "\/"\) return;/);
+  assert.match(parts, /const PASTE_SKILL = \/\(\?:\^\|\\s\)\(:\[a-z\]\{2\}\)\$\/;/);
+  assert.match(parts, /if \(before && \(data === "\/" \|\| !\/\\s\$\/\.test\(before\)\)\) return;/);
   assert.match(parts, /if \(atGone\) onCloseRef\.current\(\);/);
+  assert.match(parts, /if \(COMMAND\.test\(textRef\.current\)\) return onCloseRef\.current\(\);/);
   // On the document, checked against the current node: dictation remounts the textarea.
   assert.match(parts, /document\.addEventListener\("input", onInput, true\);/);
   assert.match(parts, /if \(!input \|\| event\.target !== input\) return;/);
@@ -327,14 +328,14 @@ test("a + menu still on the v2 default order moves to the panel's; a reordered o
 
 test("a + menu still on the layout 4 order moves Create image above Deep research; a reordered one stays", async () => {
   const { migrateV4Order } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
-  const v4Order: Order = [
+  const v4Order = [
     "heading:add", "addFiles", "library", "projects",
     "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse",
     "heading:chat", "enhancePrompt", "savedPrompts", "memory", "characters", "assistants", "compareChat", "exportChat", "connectedApps", "skillList",
   ];
   assert.deepEqual(migrateV4Order({ order: v4Order }).order, PLUS_MENU_ORDER);
   assert.deepEqual(migrateV4Order({ order: v4Order.filter((id) => id !== "skillList") }).order, PLUS_MENU_ORDER);
-  const reordered = ["skills", ...v4Order.filter((id) => id !== "skills")];
+  const reordered = ["mcp", ...v4Order.filter((id) => id !== "mcp" && id !== "skills")] as Order;
   assert.deepEqual(migrateV4Order({ order: reordered }).order, reordered);
 });
 
@@ -408,17 +409,17 @@ test("Memory sits in Chat, with Character and Assistant Chat above Compare chat;
   assert.deepEqual(section(PLUS_MENU_ORDER, "heading:chat"), [
     "enhancePrompt", "savedPrompts", "memory", "characters", "assistants", "compareChat", "exportChat", "connectedApps", "skillList",
   ]);
-  const headedV1: Order = [
+  const headedV1 = [
     "heading:add", "addFiles", "library", "projects",
     "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
     "heading:chat", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
-  ];
+  ] as Order;
   assert.deepEqual(normalizePlusMenuOrder(headedV1), PLUS_MENU_ORDER);
   assert.deepEqual(normalizePlusMenuOrder(headedV1.filter((id) => id !== "assistants")), PLUS_MENU_ORDER);
   const moved = [...headedV1.slice(1, 4), headedV1[0], ...headedV1.slice(4)];
   // An arrangement of its own keeps it; entries added since slot in after their default predecessor.
   const exportAt = moved.indexOf("exportChat") + 1;
-  assert.deepEqual(normalizePlusMenuOrder(moved), [...moved.slice(0, exportAt), "connectedApps", "skillList", ...moved.slice(exportAt)]);
+  assert.deepEqual(normalizePlusMenuOrder(moved), [...moved.slice(0, exportAt), "connectedApps", "skillList", ...moved.slice(exportAt)].filter((id) => (id as string) !== "skills"));
 });
 
 test("+ menu search also matches each row's label in the UI language, in both composers", async () => {
@@ -489,8 +490,7 @@ test("Connected apps and the skill list are menu entries: ordered and pinned lik
     assert.match(src, /\(!!query \|\| plusPins\[key as PlusMenuItemId\] !== false\) &&\s*\(key === "connectedApps" \? connectors != null : skillMatches\.length > 0 \|\| addSkillShown\);/, file);
     assert.match(src, /PLUS_MENU_SECTIONS\.has\(key\) \? sectionShown\(key\) :/, file);
     assert.match(src, /<PlusMenuGroup key=\{segment\.keys\[0\]\}>\{sectionNode\(segment\.keys\[0\]\)\}<\/PlusMenuGroup>/, file);
-    assert.match(src, /<PlusAddSkillRow onAdd=\{\(\) => afterPlusPanelCloses\(\(\) => \{ setSkillsDialogNew\(true\); setSkillsDialogOpen\(true\); \}\)\} \/>/, file);
-    assert.match(src, /if \(!open\) setSkillsDialogNew\(false\);\s*\}\}\s*startNew=\{skillsDialogNew\}/, file);
+    assert.match(src, /<PlusAddSkillRow onAdd=\{\(\) => afterPlusPanelCloses\(\(\) => openAppsPage\(\{ add: true, tab: "skills" \}\)\)\} \/>/, file);
   }
   const settings = readSrc("features/settings/tabs/chat-tab.tsx");
   assert.match(settings, /id: "connectedApps",\s*labelKey: "settings\.chat\.menu\.connectedApps",/);
@@ -522,6 +522,6 @@ test("the normal chat + menu flushes assistant-ui tap state synchronously on dra
     /const\s+setPlusText\s*=\s*\(next:\s*string\)\s*=>\s*flushResourcesSync\(\(\)\s*=>\s*aui\.composer\(\)\.setText\(next\)\)/,
   );
   assert.match(menu, /usePlusMenuSearch\(\s*plusOpen,\s*plusText,\s*setPlusText,/);
-  assert.match(menu, /<PlusSkillRows\s+skills=\{skillMatches\}\s+inputRef=\{inputRef\}\s+setText=\{setPlusText\}\s*\/>/);
+  assert.match(menu, /<PlusSkillRows\s+skills=\{skillMatches\}\s+inputRef=\{inputRef\}\s+setText=\{setPlusText\}\s+pasting=\{search\.pasting\}\s*\/>/);
   assert.match(menu, /insertSavedPrompt\(inputRef\.current,\s*p\.text,\s*setPlusText\)/);
 });

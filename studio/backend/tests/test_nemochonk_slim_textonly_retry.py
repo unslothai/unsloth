@@ -15,7 +15,10 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness"),
+    pytest.mark.xdist_group("nemochonk_slim_textonly_retry"),
+]
 
 HERE = Path(__file__).resolve().parent
 for _p in (str(HERE), str(HERE.parent)):

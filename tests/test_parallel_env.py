@@ -813,9 +813,11 @@ def test_every_cell_carries_three_kinds_of_evidence_that_exist():
             if ref.startswith("eager:"):
                 assert cell.match["compile"] == ("eager",), cell.name
                 continue
-            path, name = re.match(r"(tests/[\w.]+\.py)::(\w+)", ref).groups()
-            with open(os.path.join(os.path.dirname(here), path), encoding = "utf-8") as f:
-                assert f"def {name}(" in f.read(), ref
+            tests = re.findall(r"(tests/[\w.]+\.py)::(\w+)", ref)
+            assert tests and ref.startswith("tests/"), ref
+            for path, name in tests:
+                with open(os.path.join(os.path.dirname(here), path), encoding = "utf-8") as f:
+                    assert f"def {name}(" in f.read(), ref
     assert caps.markdown_table("cells").count("\n") == len(caps.CELLS) + 1
 
 
@@ -824,9 +826,9 @@ def test_every_cell_carries_three_kinds_of_evidence_that_exist():
     [
         # unsloth_offload (Unsloth's checkpoint) is measured in the cp x tp cells; the legacy shim is not.
         (dict(memory = "unsloth_gc"), "memory='unsloth_gc'"),
-        (dict(mode = "qlora"), "mode='qlora'"),
-        (dict(kernels = True), "kernels=True"),
-        (dict(family = "qwen3"), "family='qwen3'"),
+        (dict(mode = "qlora", dp = 2), "mode='qlora'"),
+        (dict(loss = "chunked_ce"), "loss='chunked_ce'"),
+        (dict(family = "mistral"), "family='mistral'"),
         (dict(dp = 4), "dp=4"),
     ],
 )
@@ -849,6 +851,21 @@ def test_supported_cells_and_legacy_layouts(clean_env):
         _q(tp = 2, cp = 2, cp_backend = "ulysses"),
         _q(tp = 2, cp = 2, dp = 2, cp_backend = "ulysses", memory = "gc"),
         _q(tp = 2, cp = 2, dp = 2, fsdp2 = True, cp_backend = "ulysses", compile = "block"),
+        *(
+            _q(
+                tp = 2,
+                cp = 2,
+                cp_backend = "ulysses",
+                compile = "block",
+                kernels = True,
+                loss = "fused_ce",
+                memory = "unsloth_offload",
+                family = family,
+                mode = mode,
+            )
+            for family in ("llama", "qwen3")
+            for mode in ("lora", "qlora")
+        ),
     ):
         assert caps.cell_status(query)[0] == "supported", query
         caps.check(query)
@@ -860,6 +877,18 @@ def test_supported_cells_and_legacy_layouts(clean_env):
     with pytest.raises(NotImplementedError, match = "composition"):
         caps.check(legacy)
     caps.check(legacy, cells = False)  # the layout-only check at from_pretrained
+
+
+@pytest.mark.parametrize("mode, eager_runs", [("lora", True), ("qlora", False)])
+def test_an_older_torch_refusal_offers_eager_only_where_eager_runs(mode, eager_runs):
+    from unsloth import parallel_capabilities as caps
+
+    query = _q(tp = 2, cp = 2, cp_backend = "ulysses", mode = mode, compile = "block", torch = (2, 12))
+    status, why = caps.cell_status(query)
+    assert status == "unverified" and "torch 2.12 < 2.13" in why
+    assert ("UNSLOTH_BLOCK_COMPILE_LEGACY=0" in why) == eager_runs, why
+    eager = caps.cell_status(dataclasses.replace(query, compile = "eager"))[0]
+    assert (eager == "supported") == eager_runs
 
 
 @pytest.mark.parametrize(
@@ -1107,6 +1136,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         for c in caps.CELLS
         if c.name.startswith("MoE ")
         and not c.name.endswith((", block compile", ", Unsloth checkpoint", ", multimodal"))
+        and ", two stages" not in c.name
     ]
     assert len(moe) == len(caps.MOE_FAMILIES) * 4 * 2 * 8
     proven = sorted(c.name for c in moe if not c.missing())
@@ -1194,7 +1224,8 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     finally:
         del os.environ["UNSLOTH_CP_ROUTER_AUX"]
     # Pipeline parallel carries the Qwen3-MoE router auxiliary loss (tests/test_pp_moe_aux_gloo.py): gpipe /
-    # 1f1b, one stage per rank, aux on or off; other families, full finetuning and checkpointing stay refused.
+    # 1f1b, one stage per rank, aux on or off; other families, full finetuning and checkpointing over more than two
+    # stages stay refused.
     for aux in (True, False):
         for schedule in ("gpipe", "1f1b"):
             pp_q = _q(pp = 2, pp_schedule = schedule, router_aux_loss = aux, **moe_q)
@@ -1236,7 +1267,8 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     with pytest.raises(NotImplementedError, match = r"^Unsloth: pp x mode"):
         caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**moe_q, "mode": "full"}))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
-        caps.check(_q(pp = 2, pp_schedule = "gpipe", memory = "gc", **moe_q))
+        caps.check(_q(pp = 4, pp_schedule = "gpipe", memory = "gc", **moe_q))
+    caps.check(_q(pp = 2, pp_schedule = "gpipe", memory = "gc", **moe_q))  # two stages: proven
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
         caps.check(_q(pp = 2, dp = 2, pp_schedule = "gpipe", **moe_q))
     # Tensor parallel MoE runs (main's tp_native support): reported, not refused.

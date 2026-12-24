@@ -461,6 +461,41 @@ def make_staging_dir(parent: Path, prefix: str) -> Path:
     raise FileExistsError(f"no free staging name under {parent}")
 
 
+# The random end of a make_staging_dir name: mkdtemp's 8 characters, or 12 hex digits on Windows.
+_STAGING_DIR_TAIL = re.compile(r"[a-z0-9_]{8}|[0-9a-f]{12}")
+
+
+def remove_stale_install_staging(
+    install_dir: Path, staging_root_name: str, log: Callable[[str], None]
+) -> None:
+    """Remove staging dirs of dead installers. Call only under the install lock, before staging."""
+    root = install_dir.parent / staging_root_name
+    prefix = f"{install_dir.name}.staging-"
+    try:
+        found = [
+            path
+            for path in root.iterdir()
+            if path.name.startswith(prefix)
+            and _STAGING_DIR_TAIL.fullmatch(path.name[len(prefix) :])
+            and path.is_dir()
+            and not path.is_symlink()
+        ]
+    except OSError:
+        return
+    for path in found:
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            log(f"could not remove {path}, left by an interrupted install: {exc}")
+        else:
+            log(f"removed {path}, left by an interrupted install")
+    if found:
+        try:
+            root.rmdir()
+        except OSError:
+            pass
+
+
 def atomic_write_bytes(destination: Path, data: bytes) -> None:
     destination.parent.mkdir(parents = True, exist_ok = True)
     with tempfile.NamedTemporaryFile(
@@ -2729,6 +2764,8 @@ def windows_hidden_subprocess_kwargs() -> dict[str, object]:
 def install_from_bundle(
     ops: ModuleOps, install_dir: Path, host: Any, bundle: ReleaseBundle, selection: InstallSelection
 ) -> None:
+    # The caller holds the install lock.
+    remove_stale_install_staging(install_dir, ops.INSTALL_STAGING_ROOT_NAME, ops.log)
     staging_root = install_dir.parent / ops.INSTALL_STAGING_ROOT_NAME
     staging_root.mkdir(parents = True, exist_ok = True)
     staging = make_staging_dir(staging_root, f"{install_dir.name}.staging-")

@@ -132,9 +132,7 @@ VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151", "gfx1152", "gfx1
 # Linux only: the r14.2 HIP bundle beats Vulkan on Strix Halo (pp8k +24%); gfx1150 / 1152 / 1153 unmeasured.
 LINUX_ROCM_PREFERRED_IGPU_GFX_TARGETS = frozenset({"gfx1151"})
 
-# Linux discrete RDNA 4: Vulkan (RADV) decodes faster than ROCm on a 32 GB R9700. The VRAM floor
-# exists because 16 GB cards spill MoE experts to RAM, where ROCm won and the MoE expert cache is
-# CUDA / ROCm only. Windows unmeasured. UNSLOTH_RDNA4_VULKAN=0 keeps ROCm, =1 skips the floor.
+# 24 GB+ RDNA 4: one card on ROCm (r14.2 R9700: decode +13%, 8K +12%, MoE cache); several cards on Vulkan, unmeasured.
 LINUX_VULKAN_PREFERRED_DGPU_GFX_TARGETS = frozenset({"gfx1200", "gfx1201"})
 RDNA4_VULKAN_MIN_VRAM_BYTES = 24 * 1024**3
 _KFD_TOPOLOGY_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
@@ -305,6 +303,7 @@ DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES = env_int(
     5,
     minimum = 1,
 )
+MAX_FAILED_BUNDLE_DOWNLOADS = 3
 SERVER_PORT_BIND_ATTEMPTS = 3
 SERVER_BIND_RETRY_WINDOW_SECONDS = 5.0
 TTY_PROGRESS_START_DELAY_SECONDS = 0.5
@@ -517,6 +516,10 @@ class ExistingInstallSatisfied(RuntimeError):
         super().__init__(f"existing install already matches candidate {choice.name}")
         self.choice = choice
         self.used_fallback = used_fallback
+
+
+class BundleDownloadFailed(PrebuiltFallback):
+    count = 1
 
 
 class BackendUnavailable(PrebuiltFallback):
@@ -1865,10 +1868,15 @@ def load_approved_release_checksums(
 def iter_published_release_bundles(
     repo: str, published_release_tag: str = ""
 ) -> Iterable[PublishedReleaseBundle]:
+    # Sorted here: GitHub does not list releases of one base build by date.
     releases = (
         [github_release(repo, published_release_tag)]
         if published_release_tag
-        else github_releases(repo, max_pages = DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES)
+        else sorted(
+            github_releases(repo, max_pages = DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES),
+            key = release_time_sort_key,
+            reverse = True,
+        )
     )
     for release in releases:
         if not published_release_tag and (release.get("draft") or release.get("prerelease")):
@@ -4660,12 +4668,13 @@ def hydrate_source_tree(
     try:
         log(f"downloading {label}")
         last_exc: Exception | None = None
+        broken: BundleDownloadFailed | None = None
         downloaded = False
         for index, source_url in enumerate(source_urls):
             try:
                 if index > 0:
                     log(f"retrying source tree download from fallback URL: {source_url}")
-                download_file_verified(
+                download_bundle_archive(
                     source_url,
                     archive_path,
                     expected_sha256 = expected_sha256,
@@ -4675,8 +4684,15 @@ def hydrate_source_tree(
                 break
             except Exception as exc:
                 last_exc = exc
+                if isinstance(exc, BundleDownloadFailed):
+                    broken = broken or exc
                 # A full disk fails every mirror; stop so a later 404 cannot mask it.
-                if _environment_fatal_reason(exc) or index == len(source_urls) - 1:
+                if _environment_fatal_reason(exc):
+                    raise
+                if index == len(source_urls) - 1:
+                    # Mirrors answer 404 for a mix build; that must not hide an earlier broken connection.
+                    if broken is not None and broken is not exc:
+                        raise broken
                     raise
                 log(f"source tree download failed from {source_url}: {exc}")
         if not downloaded:
@@ -5700,12 +5716,24 @@ def ensure_fit_params_executable(install_dir: Path) -> None:
         pass
 
 
+def download_bundle_archive(
+    url: str, destination: Path, *, expected_sha256: str | None, label: str
+) -> None:
+    try:
+        download_file_verified(url, destination, expected_sha256 = expected_sha256, label = label)
+    except Exception as exc:
+        # A checksum wrong after the retry or a retryable URL error is a failed download; a 404 or full disk is not.
+        if not isinstance(exc, PrebuiltFallback) and not _core.is_retryable_url_error(exc):
+            raise
+        raise BundleDownloadFailed(f"{label} could not be downloaded: {exc}") from exc
+
+
 def install_from_archives(
     choice: AssetChoice, host: HostInfo, install_dir: Path, work_dir: Path
 ) -> tuple[Path, Path]:
     main_archive = work_dir / choice.name
     log(f"downloading {choice.name} from {choice.source_label} release")
-    download_file_verified(
+    download_bundle_archive(
         choice.url,
         main_archive,
         expected_sha256 = choice.expected_sha256,
@@ -5725,7 +5753,7 @@ def install_from_archives(
                 f"downloading paired runtime archive {choice.runtime_name} "
                 f"from {choice.source_label} release"
             )
-            download_file_verified(
+            download_bundle_archive(
                 choice.runtime_url,
                 runtime_archive,
                 expected_sha256 = choice.runtime_sha256,
@@ -9965,6 +9993,7 @@ def validate_prebuilt_attempts(
     backend_request: str | None = None,
     rocm_gfx: str | None = None,
     walk_back: "_core.WalkBack | None" = None,
+    failed_downloads: int = 0,
 ) -> tuple[AssetChoice, Path, bool]:
     attempt_list = list(attempts)
     if not attempt_list:
@@ -10041,7 +10070,16 @@ def validate_prebuilt_attempts(
                 attempt_error = PrebuiltFallback(
                     f"candidate attempt failed before activation for {attempt.name}: {exc}"
                 )
-            if _environment_fatal_reason(exc) or index == len(attempt_list) - 1:
+            if isinstance(exc, BundleDownloadFailed):
+                failed_downloads += 1
+                exc.count = failed_downloads
+            else:
+                failed_downloads = 0
+            if (
+                _environment_fatal_reason(exc)
+                or index == len(attempt_list) - 1
+                or failed_downloads >= MAX_FAILED_BUNDLE_DOWNLOADS
+            ):
                 if attempt_error is exc:
                     raise
                 raise attempt_error from exc
@@ -10772,7 +10810,6 @@ def _kfd_usable() -> bool:
 
 
 def _rdna4_vulkan_setting() -> bool | None:
-    """UNSLOTH_RDNA4_VULKAN: False keeps ROCm, True skips the VRAM floor, None (unset) decides."""
     raw = (os.environ.get("UNSLOTH_RDNA4_VULKAN") or "").strip().lower()
     if raw in {"0", "false", "no", "off"}:
         return False
@@ -10782,7 +10819,12 @@ def _rdna4_vulkan_setting() -> bool | None:
 
 
 def _kfd_rdna4_min_vram_bytes() -> int | None:
-    """Smallest VRAM of the RDNA 4 GPUs in the amdkfd topology, None when unreadable.
+    sizes = _kfd_rdna4_vram_sizes()
+    return min(sizes) if sizes else None
+
+
+def _kfd_rdna4_vram_sizes() -> list[int] | None:
+    """VRAM of each RDNA 4 GPU in the amdkfd topology, None when unreadable.
 
     A node's gfx_target_version is major*10000 + minor*100 + stepping (gfx1201 = 120001);
     its VRAM is the sum of its framebuffer banks (heap_type 1 public, 2 private).
@@ -10816,7 +10858,7 @@ def _kfd_rdna4_min_vram_bytes() -> int | None:
         except (OSError, ValueError):
             return None
         sizes.append(vram)
-    return min(sizes) if sizes else None
+    return sizes
 
 
 def _should_prefer_vulkan_for_amd_rdna4_linux(host: HostInfo) -> bool:
@@ -10848,6 +10890,8 @@ def _should_prefer_vulkan_for_amd_rdna4_linux(host: HostInfo) -> bool:
     if setting is None:
         vram = _kfd_rdna4_min_vram_bytes()
         if vram is None or vram < RDNA4_VULKAN_MIN_VRAM_BYTES:
+            return False
+        if len(_kfd_rdna4_vram_sizes() or ()) == 1 and _kfd_usable():
             return False
     return _amd_vulkan_icd_present()
 
@@ -11020,8 +11064,7 @@ def _route_to_vulkan_prebuilt(
         log(
             "AMD RDNA 4 GPU detected "
             f"({_active_rocm_gfx_target(host) or 'unknown'}); installing the Vulkan "
-            "Unsloth optimized llama.cpp prebuilt, which decodes faster on these cards than ROCm "
-            "(UNSLOTH_RDNA4_VULKAN=0 keeps ROCm)"
+            "Unsloth optimized llama.cpp prebuilt (UNSLOTH_RDNA4_VULKAN=0 keeps ROCm)"
         )
         host = _vulkan_only_host(host)
         persist_backend = "auto"
@@ -11610,6 +11653,7 @@ def install_prebuilt(
     cleanup_root = install_dir if instruction_cleanup_root is None else instruction_cleanup_root
     try:
         with install_lock(install_lock_path(install_dir)):
+            _core.remove_stale_install_staging(install_dir, INSTALL_STAGING_ROOT_NAME, log)
             # Under the install lock so a waiting update cannot undo a concurrent backend switch.
             backend, backend_mandatory = effective_backend_request(
                 llama_backend, install_dir = install_dir
@@ -11772,6 +11816,7 @@ def install_prebuilt(
                 )
                 probe_resolved = False
                 last_failure: PrebuiltFallback | None = None
+                failed_downloads = 0
                 for release_index, plan in enumerate(
                     iter_release_plans(release_plans, published_repo)
                 ):
@@ -11819,6 +11864,7 @@ def install_prebuilt(
                             backend_request = persist_backend_request,
                             rocm_gfx = persist_rocm_gfx,
                             walk_back = plan.walk_back,
+                            failed_downloads = failed_downloads,
                         )
                     except ExistingInstallSatisfied as satisfied:
                         _record_reused_selection(plan, satisfied.choice, satisfied.used_fallback)
@@ -11826,6 +11872,13 @@ def install_prebuilt(
                     except PrebuiltFallback as exc:
                         if _environment_fatal_reason(exc):
                             raise
+                        failed_downloads = exc.count if isinstance(exc, BundleDownloadFailed) else 0
+                        if failed_downloads >= MAX_FAILED_BUNDLE_DOWNLOADS:
+                            raise PrebuiltFallback(
+                                f"{failed_downloads} llama.cpp downloads in a row failed, so older "
+                                "releases are not tried. Check the internet connection, then run "
+                                f"the install again. Last error: {exc}"
+                            ) from exc
                         last_failure = exc
                         log(
                             "published release "

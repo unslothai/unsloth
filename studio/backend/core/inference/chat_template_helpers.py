@@ -1653,6 +1653,36 @@ def _evaluated_spans(template: str) -> tuple:
 _NUMERIC_MEMBER = re.compile(r"([A-Za-z_]\w*|\)|\])((?:\s*\.\s*\d+)+)")
 
 
+# The GGUF copy has no generation prefix; the safetensors repo's ends with the bare model header.
+_INKLING_EFFORT_MACRO = "emit_thinking_effort()"
+_INKLING_HEADER_PREFIX = re.compile(
+    r"\{%-?\s*if add_generation_prompt\s*-?%\}\s*\{\{-?\s*\""
+    + re.escape(_INKLING_ROLE_OPEN)
+    + r"\"\s*-?\}\}\s*\{%-?\s*endif\s*-?%\}\s*\Z"
+)
+
+
+def open_inkling_answer_without_thinking(template: Optional[str]) -> Optional[str]:
+    """Inkling 2 Mini's template with the answer opened at effort "none", else None. Not with tools: the model then says it can call one instead of calling it."""
+    if not template or not (
+        _INKLING_EFFORT_MACRO in template and _INKLING_THOUGHT_OPEN in template
+    ):
+        return None
+    if _INKLING_HEADER_PREFIX.search(template):
+        opening = _INKLING_TEXT_OPEN
+    elif "add_generation_prompt" not in template:
+        opening = _INKLING_ROLE_OPEN + _INKLING_TEXT_OPEN
+    else:
+        return None
+    return (
+        template.rstrip()
+        + '\n{%- if add_generation_prompt and not tools and reasoning_effort is defined and reasoning_effort == "none" -%}'
+        + '{{- "'
+        + opening
+        + '" -}}{%- endif -%}'
+    )
+
+
 def repair_numeric_member_access(template) -> Optional[str]:
     """llama.cpp's Jinja rejects x.0 and silently disables object arguments; a chain is rewritten whole."""
     if not isinstance(template, str) or not template:
@@ -3311,9 +3341,11 @@ def render_prompt_with_boundary(
 ) -> str:
     """Processors lacking the kwarg get a manual splice, using the already-swept partial from messages."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
+    from utils.current_date_prompt_settings import date_as_own_turns
 
     for template in _selected_chat_template_strings(processor, tools):
         messages = prepare_image_turn_boundaries(messages, template)
+        messages = date_as_own_turns(messages, template)
     extra = {"tools": tools} if tools else {}
     partial = trailing_assistant_text(messages) if continue_final_message else None
     if not partial:
@@ -3387,9 +3419,11 @@ def apply_chat_template_for_generation(
     """Richest kwargs first, one group dropped per TypeError; continue_final_message resumes partial turn.
     A template that cannot take part lists is retried on flattened content, media as the markers."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
+    from utils.current_date_prompt_settings import date_as_own_turns
 
     for template in _selected_chat_template_strings(tokenizer, tools):
         messages = prepare_image_turn_boundaries(messages, template)
+        messages = date_as_own_turns(messages, template)
     messages, tools, _markup = neutralize_for_render(tokenizer, messages, tools)
     reasoning_kwargs: dict = {}
     if enable_thinking is not None:

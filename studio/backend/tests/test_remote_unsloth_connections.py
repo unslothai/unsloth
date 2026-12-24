@@ -318,11 +318,11 @@ def test_skill_approvals_are_forwarded_like_tool_approvals():
 
 
 def test_handshake_requires_a_versioned_explicit_tools_flag():
-    assert remote_unsloth.handshake_runs_tools(HANDSHAKE)
-    assert not remote_unsloth.handshake_runs_tools({**HANDSHAKE, "protocol_version": 0})
-    assert not remote_unsloth.handshake_runs_tools({**HANDSHAKE, "object": "list"})
-    assert not remote_unsloth.handshake_runs_tools({**HANDSHAKE, "capabilities": {"tools": 1}})
-    assert not remote_unsloth.handshake_runs_tools("<html>")
+    assert remote_unsloth.handshake_problem(HANDSHAKE) is None
+    assert remote_unsloth.handshake_problem({**HANDSHAKE, "protocol_version": 0})
+    assert remote_unsloth.handshake_problem({**HANDSHAKE, "object": "list"})
+    assert remote_unsloth.handshake_problem({**HANDSHAKE, "capabilities": {"tools": 1}})
+    assert remote_unsloth.handshake_problem("<html>")
 
 
 def test_urls_accept_a_base_with_or_without_v1():
@@ -763,10 +763,10 @@ def test_a_peer_redirect_is_not_followed_with_our_credential():
 
         async def go() -> None:
             async with httpx.AsyncClient() as http:
-                runs = await remote_unsloth.remote_runs_tools(
+                problem = await remote_unsloth.remote_tools_problem(
                     http, server.base_url, {"Authorization": "Bearer k"}
                 )
-            assert runs is False, "a redirect must not read as a peer that runs tools"
+            assert problem, "a redirect must not read as a peer that runs tools"
 
         _run(go)
 
@@ -791,14 +791,15 @@ def test_a_probe_forgives_a_peer_that_cannot_answer_but_not_our_own_bug(monkeypa
         async def go() -> None:
             async with httpx.AsyncClient() as http:
                 try:
-                    runs = await remote_unsloth.remote_runs_tools(http, "http://x/v1", {})
-                    outcomes.append(runs)
+                    outcomes.append(
+                        await remote_unsloth.remote_tools_problem(http, "http://x/v1", {})
+                    )
                 except TypeError:
                     outcomes.append("escaped")
 
         _run(go)
 
-    assert outcomes == [False, False, False, "escaped"]
+    assert outcomes == ["unreachable", "unreachable", "unsupported", "escaped"]
 
 
 def test_deferred_learned_memory_reaches_a_relayed_peer(monkeypatch):

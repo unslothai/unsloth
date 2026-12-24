@@ -246,7 +246,9 @@ export function CharacterChatPanel({ threadId }: { threadId: string }) {
         variant="outline"
         size="sm"
         disabled={starting}
-        onClick={() => void openChat(cast.map((c) => c.id))}
+        onClick={() =>
+          void openChat(cast.map((c) => c.id), { temporary: useChatRuntimeStore.getState().incognito })
+        }
       >
         {t("characters.chat.newChatSameCast")}
       </Button>

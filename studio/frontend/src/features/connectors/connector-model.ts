@@ -32,6 +32,42 @@ export function isRemoteServer(server: McpServerConfig): boolean {
   return /^https?:\/\//i.test(server.url.trim());
 }
 
+export function isLocalServer(server: McpServerConfig): boolean {
+  return !server.builtin_id && !isRemoteServer(server) && !normalizeMcpUrl(server.url).startsWith("studio:");
+}
+
+export function isAddedServer(server: McpServerConfig): boolean {
+  return isRemoteServer(server) || isLocalServer(server);
+}
+
+export function serverLabel(server: McpServerConfig): string {
+  return isLocalServer(server) ? server.program ?? "" : serverHost(server.url);
+}
+
+export function serverTab(
+  server: McpServerConfig,
+  catalog: readonly ConnectorEntry[],
+): "apps" | "servers" {
+  const isApp = catalog.length === 0 ? Boolean(server.connector_id) : Boolean(connectorForServer(server, catalog));
+  return isApp ? "apps" : "servers";
+}
+
+export function anotherAccountName(name: string, servers: readonly McpServerConfig[]): string {
+  const taken = new Set(servers.map((server) => server.display_name));
+  let count = 2;
+  while (taken.has(`${name} ${count}`)) count += 1;
+  return `${name} ${count}`;
+}
+
+export type ToolChoice = "allow" | "ask" | "off";
+
+export function toolChoice(server: McpServerConfig, tool: Pick<McpServerToolInfo, "name" | "changes">): ToolChoice {
+  if (server.disabled_tools?.includes(tool.name)) return "off";
+  const saved = server.tool_permissions ?? {};
+  const choice = saved[tool.name] ?? saved["*"] ?? "changes";
+  return choice === "changes" ? (tool.changes === false ? "allow" : "ask") : choice;
+}
+
 export function connectorForServer(
   server: McpServerConfig,
   catalog: readonly ConnectorEntry[],
@@ -62,14 +98,15 @@ export function signInKeyFor(
 
 export type ConnectorView =
   | { kind: "list" }
-  | { kind: "connect"; entryId: string | null; editId?: string }
+  | { kind: "connect"; entryId: string | null; editId?: string; anotherOf?: string; local?: boolean }
+  | { kind: "settings"; serverId: string }
   | { kind: "detail"; serverId: string; fromGoogle?: boolean }
   | { kind: "google" };
 
 export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
-  if (a.kind === "detail" && b.kind === "detail") return a.serverId === b.serverId;
+  if ((a.kind === "detail" || a.kind === "settings") && a.kind === b.kind) return a.serverId === b.serverId;
   if (a.kind === "connect" && b.kind === "connect") {
-    return a.entryId === b.entryId && (a.editId ?? null) === (b.editId ?? null);
+    return a.entryId === b.entryId && (a.editId ?? null) === (b.editId ?? null) && (a.anotherOf ?? null) === (b.anotherOf ?? null);
   }
   return a.kind === b.kind;
 }
@@ -120,7 +157,7 @@ export function matchesConnector(
 ): boolean {
   const haystack = [
     server.display_name,
-    serverHost(server.url),
+    serverLabel(server),
     entry && searchable(entry),
     entry?.category === "google" && "google workspace",
   ].filter(Boolean).join(" ").toLowerCase();
@@ -161,6 +198,15 @@ export function rankMenuConnectors<T extends { server: McpServerConfig }>(
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .slice(0, MENU_CONNECTOR_ROWS)
     .map(({ row }) => row);
+}
+
+export function hiddenActiveConnectors<T extends { server: McpServerConfig }>(
+  rows: readonly T[],
+  shown: readonly T[],
+  isActive: (server: McpServerConfig) => boolean,
+  revealed: readonly string[] = [],
+): T[] {
+  return rows.filter((row) => !shown.includes(row) && (revealed.includes(row.server.id) || isActive(row.server)));
 }
 
 const MENU_DEFAULT_IDS = ["gmail", "google-drive", "telegram", "google-calendar", "google-docs", "slack", "discord"];
@@ -372,8 +418,8 @@ export function connectorEdits(
   if (input.slackPermissions && slackPermissionsChanged(server, input.slackPermissions)) {
     patch.slackPermissions = input.slackPermissions;
   }
+  if (input.name && server.display_name !== input.name) patch.displayName = input.name;
   if (!input.catalog) {
-    if (server.display_name !== input.name) patch.displayName = input.name;
     if (server.url !== input.url) patch.url = input.url;
   }
   if (oauth !== server.use_oauth) {

@@ -9,19 +9,21 @@ export type ClaudeDesktopStatus = {
   local: boolean;
 };
 
+export type DesktopIntent = "connect" | "disconnect" | "open";
+
 export function desktopAction(
-  wasConnected: boolean,
+  intent: DesktopIntent,
   current: ClaudeDesktopStatus,
   quitConfirmed: boolean,
 ) {
-  if (
-    !(current.local && current.installed) ||
-    current.connected !== wasConnected
-  ) {
+  if (!(current.local && current.installed)) {
     return null;
   }
-  if (current.running && !quitConfirmed) {
+  if (current.connected !== (intent !== "connect")) {
+    return "changed";
+  }
+  if (intent !== "open" && current.running && !quitConfirmed) {
     return "confirm";
   }
-  return current.connected ? "/disconnect" : "/connect";
+  return `/${intent}` as const;
 }

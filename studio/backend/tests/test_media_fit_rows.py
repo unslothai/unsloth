@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""The model picker offers a model on the cards it was run on."""
+
+from __future__ import annotations
+
+import ast
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_BACKEND = Path(__file__).resolve().parents[1]
+_MAIN = (_BACKEND / "main.py").read_text(encoding = "utf-8")
+_GIB = 2**30 / 1e9
+_IMAGE = "minimaxai/minimax-h3-image"
+_LTX = "lightricks/ltx-2.5-diffusers"
+_TURBO = "qwen/qwen-image-2.1-turbo"
+
+
+def _route(nvidia: bool = True) -> dict:
+    node = next(
+        n
+        for n in ast.walk(ast.parse(_MAIN))
+        if isinstance(n, ast.FunctionDef) and n.name == "_diffusers_offload_tiers"
+    )
+    namespace: dict = {"_nvidia_backend": lambda: nvidia}
+    exec(ast.get_source_segment(_MAIN, node), namespace)  # noqa: S102 -- the real body
+    return namespace["_diffusers_offload_tiers"]()
+
+
+@pytest.fixture(autouse = True)
+def _linux(monkeypatch):
+    import utils.paths.path_utils as paths
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(paths, "_is_wsl", lambda: False)
+    monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", raising = False)
+
+
+def test_the_system_route_publishes_the_measured_rows():
+    tiers = _route()
+    assert [(t["gpu_gb"], t["system_ram_gb"]) for t in tiers[_IMAGE]] == [
+        (11.5, 28.0),
+        (15.5, 24.0),
+    ]
+    assert [(t["gpu_gb"], t["system_ram_gb"]) for t in tiers[_LTX]] == [(22.0, 50.0)]
+    assert all(t["requires_dense_quant"] for t in tiers[_IMAGE] + tiers[_LTX])
+    assert tiers[_LTX][0]["requires_quantised_streaming"] is True
+
+
+@pytest.mark.parametrize("used_gib", [0.3, 1.0, 1.5])
+def test_the_load_admits_every_card_the_image_rows_offer(used_gib):
+    import core.inference.diffusion_minimax_h3_image as h3i
+    for tier in _route()[_IMAGE]:
+        cards = [
+            c
+            for c in (11.94, 12.0, 15.93, 16.0, 22.5, 24.0, 32.0, 40.0, 48.0, 80.0)
+            if c >= tier["gpu_gb"]
+        ]
+        for card in cards:
+            host = tier["system_ram_gb"] * _GIB
+            plan = h3i.plan_placement(
+                vram_gb = (card - used_gib) * _GIB,
+                host_gb = host,
+                dit_gb = h3i.dit_gb_for("int8"),
+                te_gb = h3i.te_gb_for("int8"),
+                inflight = h3i.stream_inflight(),
+                te_mapped = True,
+            )
+            assert plan.te_mapped or plan.te_kept_on_host, card
+            assert plan.host_need_gb <= host, card
+
+
+def test_unmeasured_hosts_keep_the_catalog_rows(monkeypatch):
+    import utils.paths.path_utils as paths
+
+    assert _IMAGE not in _route(nvidia = False)
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        assert _IMAGE not in _route() and _LTX not in _route()
+    with monkeypatch.context() as m:
+        m.setattr(paths, "_is_wsl", lambda: True)
+        assert _IMAGE not in _route() and _LTX not in _route()
+    monkeypatch.setenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", "0")
+    assert _route() == {}
+
+
+def test_radeon_cards_get_the_rows_of_their_own_chip(monkeypatch):
+    import utils.hardware.amd as amd
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    for chips, expected in (
+        (["gfx1200", "gfx1036"], {_IMAGE: (15.5, 27.0), _TURBO: (15.5, 27.0)}),
+        (["gfx1201"], {_IMAGE: (31.0, 29.0), _LTX: (31.0, 110.0)}),
+        (["gfx1036", "gfx1201", "gfx1201"], {_IMAGE: (31.0, 29.0), _LTX: (31.0, 110.0)}),
+        (["gfx1100"], {}),
+        (["gfx1100", "gfx1200"], {}),
+        (["gfx1200", "gfx1201"], {}),
+        (["gfx1200", ""], {}),
+        ([], {}),
+        (None, {}),
+    ):
+        monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda chips = chips: chips)
+        tiers = {k: v for k, v in _route(nvidia = False).items() if k in (_IMAGE, _TURBO, _LTX)}
+        assert {k: (t["gpu_gb"], t["system_ram_gb"]) for k, (t,) in tiers.items()} == expected
+        for (tier,) in tiers.values():
+            assert tier["requires_dense_quant"] is False
+            assert tier["requires_quantised_streaming"] is False
+
+
+def test_a_failing_row_reader_keeps_the_video_rows(monkeypatch):
+    import core.inference.media_fit_rows as rows
+
+    def broken(nvidia = False):
+        raise OSError
+
+    monkeypatch.setattr(rows, "measured_fit_tiers", broken)
+    assert list(_route()) == ["minimaxai/minimax-h3"]
+
+
+def test_the_polled_route_never_imports_torch():
+    code = (
+        "import sys; from core.inference.media_fit_rows import measured_fit_tiers as f;"
+        "f(nvidia = True); assert 'torch' not in sys.modules"
+    )
+    subprocess.run([sys.executable, "-c", code], cwd = _BACKEND, check = True, timeout = 120)

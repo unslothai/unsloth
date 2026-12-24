@@ -14,6 +14,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.xdist_group("launch_plan_single_map")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # One card size per backend, with the Inkling-2 (CUDA Windows) and Qwen4 (ROCm) launches that

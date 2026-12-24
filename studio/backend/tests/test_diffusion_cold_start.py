@@ -371,7 +371,19 @@ class _UNet2DConditionModel(torch.nn.Module):
         ({"speed_optims": ("cuda_graph",)}, False),
         ({"transformer_cache": "fbcache"}, False),
         ({"cache_auto": True}, False),
-        ({"target": types.SimpleNamespace(device = "cuda", backend = "rocm")}, False),
+        ({"target": types.SimpleNamespace(device = "cuda", backend = "rocm")}, True),
+        (
+            {
+                "target": types.SimpleNamespace(device = "cuda", backend = "rocm"),
+                "offload_policy": "group",
+                "_hooked": True,
+            },
+            False,
+        ),
+        (
+            {"target": types.SimpleNamespace(device = "cuda", backend = "rocm"), "_rocm_off": True},
+            False,
+        ),
         ({"target": types.SimpleNamespace(device = "mps", backend = "mps")}, False),
     ],
 )
@@ -382,6 +394,10 @@ def test_only_dense_default_tier_cuda_loads_compile_in_the_background(
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_BG_COMPILE", raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_BG_COMPILE_OFFLOADED", raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_ROCM_BG_COMPILE", raising = False)
+    override = dict(override)
+    if override.pop("_rocm_off", False):
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_ROCM_BG_COMPILE", "0")
     if override.pop("_offloaded_off", False):
         monkeypatch.setenv("UNSLOTH_DIFFUSION_BG_COMPILE_OFFLOADED", "0")
     monkeypatch.setattr(

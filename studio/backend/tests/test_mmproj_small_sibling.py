@@ -23,6 +23,8 @@ for _p in (str(_BACKEND_DIR), str(_TESTS_DIR)):
 import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("mmproj_small_sibling")
+
 SWITCH = "UNSLOTH_MMPROJ_SMALL_SIBLING"
 BF16 = "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"
 Q8 = "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf"
@@ -129,7 +131,8 @@ def plans(tmp_path_factory):
         (cdir / "cells.json").write_text(json.dumps(cells), encoding = "utf-8")
         env = dict(os.environ)
         env.pop(SWITCH, None)
-        env.pop("LAUNCH_PLAN_ENV", None)
+        # Chain off: its 64 verify rows would move cuda-linux 24 GB onto the cuda-win path, which the golden table covers.
+        env["LAUNCH_PLAN_ENV"] = json.dumps({"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"})
         res = subprocess.run(
             [
                 sys.executable,
