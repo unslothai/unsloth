@@ -758,7 +758,6 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     else if (!pausedRef.current) void ctx.resume().catch(() => {});
   }, [ledger]);
 
-  // Audible position, not scheduled: same latency correction as the stream end.
   const playbackPosition = useCallback((): number => {
     const ctx = getVoicePlayContext();
     return ctx ? ctx.currentTime - ((ctx.outputLatency ?? 0) + (ctx.baseLatency ?? 0)) : 0;

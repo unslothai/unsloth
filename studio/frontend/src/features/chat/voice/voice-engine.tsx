@@ -250,7 +250,6 @@ export const VoiceEngine: FC = () => {
   const firstTurnHeldRef = useRef<string | null>(null);
   const firstTurnAudioRef = useRef<string | null>(null);
   const firstSendRef = useRef<FirstSend | null>(null);
-  // Bumped per armed coalesced run: a start still settling after a newer utterance must not fire.
   const coalesceSeqRef = useRef(0);
   const voiceModeRef = useRef(getVoiceMode());
   const isSpeakingRef = useRef(false);
@@ -391,7 +390,7 @@ export const VoiceEngine: FC = () => {
   beginStreamRef.current = beginStream;
   const continueStreamRef = useRef(continueStream);
   continueStreamRef.current = continueStream;
-  // Read out by an earlier stream: this one speaks only what the reply adds to it.
+  // Already read out by an earlier stream.
   const spokenBeforeRef = useRef("");
   const feedTextRef = useRef(feedText);
   feedTextRef.current = feedText;
@@ -884,7 +883,6 @@ export const VoiceEngine: FC = () => {
   const submitTranscript = useCallback((spoken?: string, typed?: boolean, meta?: VoiceSubmitMeta) => {
     if (voiceModeRef.current !== "active") return;
     const composer = auiRef.current.composer();
-    // A typed send is the whole box already, draft included.
     const draft = spoken && !typed ? takeTypedDraft(composer.getState().text) : "";
     if (composer.getState().dictation) composer.stopDictation();
     let text = (spoken ?? composer.getState().text).trim();

@@ -121,7 +121,6 @@ export async function askTurnEnd(
   return { finished: body.finished === true, p: body.p_complete ?? null };
 }
 
-/** An answer counts only for the key it was asked for. */
 export function createTurnEndCheck(
   ask: (wav: Blob, signal: AbortSignal) => Promise<TurnEndAnswer>,
   onAnswer: (answer: TurnEndAnswer, ms: number) => void = () => {},

@@ -324,7 +324,7 @@ const openMicOnce = createSingleFlight();
 const micLive = (stream: MediaStream) =>
   stream.getAudioTracks().some((track) => track.readyState === "live");
 
-// The mic graph between two sessions: words said while the last clip is in VAD and STT open the next one.
+// Mic graph kept between sessions: words said during VAD and STT open the next one.
 type Capture = {
   stream: MediaStream;
   audioCtx: AudioContext;
@@ -885,7 +885,6 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       const session = openSttLive(sampleRate, modelId, (text) => {
         // Words over a reply may be its echo or an "mm-hm".
         if (ended || bargedIn || !heldEdit.autoSend()) return;
-        // A restarted transcript catches up before adding anything.
         if (text.length < liveShown.length) return;
         liveShown = text;
         emitSpeech(heldTurn ? joinTurn(heldTurn.text, text) : text, false);
@@ -938,7 +937,6 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         live = null;
         liveTaken = true;
       }
-      // A clip dropped before transcription is never sent; one in flight finishes.
       const text = vad.then(async (v) => {
         if (v?.kept === false || dropped) return "";
         if (heard) {
@@ -1633,7 +1631,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           onFrame(() => event.inputBuffer.getChannelData(0), performance.now());
         for (const [i, frame] of backlog.entries()) {
           if (finalizing) {
-            // A whole phrase was in the backlog: the rest belongs to the session after this one.
+            // The backlog held a whole phrase: the rest goes to the session after this one.
             carried?.frames.push(...backlog.slice(i));
             break;
           }

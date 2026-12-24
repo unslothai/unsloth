@@ -100,7 +100,6 @@ def detectors() -> list[dict]:
 
 def _builtin_model(detector: BuiltinDetector) -> AudioCppModel:
     binary = find_audio_cpp_server_binary()
-    # An unknown release (a custom build) is not an old one.
     release = runtime_release_key(binary) if binary else None
     if detector.min_runtime and release is not None and release < detector.min_runtime:
         raise ClipUnavailableError(

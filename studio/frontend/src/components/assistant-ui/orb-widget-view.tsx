@@ -238,7 +238,6 @@ const ApprovalPopup: FC<{
   approval: OrbWidgetApproval;
   place: PopupPlacement;
 }> = ({ approval, place }) => (
-  // Not a dialog: it takes no focus.
   <div
     role="group"
     aria-label={approval.line}
@@ -335,7 +334,6 @@ export const OrbWidgetView: FC = () => {
       }
     });
     void listen<OrbWidgetSnapshot>(ORB_WIDGET_STATE_EVENT, ({ payload }) =>
-      // Only a real change re-renders; the pulse and the wave never go through React.
       setState((prev) =>
         prev &&
         prev.orbState === payload.orbState &&

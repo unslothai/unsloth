@@ -210,7 +210,6 @@ function loadTauri(): Promise<Tauri> {
 const mode: WidgetReturn = { floating: false };
 let warm: Promise<boolean> | null = null;
 
-// Call-time read: the store is touched only once the widget hands back.
 const collapseOrb = (collapsed: boolean) => useChatRuntimeStore.getState().setVoiceOrbCollapsed(collapsed);
 
 function showMain(t: Tauri): void {

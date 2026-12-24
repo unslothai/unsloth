@@ -972,7 +972,6 @@ class VoiceModels:
                 self.fenced(since, self.judge, "hello")
                 return
             except voice_decisions.DecisionUnavailable as exc:
-                # Voice mode ended while it waited: nothing to warm, and not an error.
                 if self.release_generation != since:
                     return
                 loading = laya_runtime.status()["loading_model"]

@@ -105,7 +105,6 @@ const BLOB_RELEASE = 0.2;
 const BLOB_EASE_FRAME_MS = 1000 / 30;
 const BLOB_KERNEL = Float32Array.from({ length: 7 }, (_, k) => Math.exp(-((k - 3) ** 2) / 4));
 const BLOB_KERNEL_SUM = BLOB_KERNEL.reduce((a, b) => a + b, 0);
-// One orb on screen at a time, so the per-frame buffers live for the module.
 const blobRaw = new Float32Array(SPECTRUM_BANDS);
 const blobEased = new Float32Array(SPECTRUM_BANDS);
 const blobControls = createBlobControls();

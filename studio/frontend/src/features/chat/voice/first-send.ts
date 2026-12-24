@@ -13,7 +13,6 @@ export interface FirstSend {
   threadId: string | null;
 }
 
-/** Joins a fragment heard while the first message attaches; false once that send can't take it. */
 export function foldIntoFirstSend(
   pending: FirstSend | null,
   said: string,

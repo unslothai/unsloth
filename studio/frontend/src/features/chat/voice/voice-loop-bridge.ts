@@ -168,7 +168,6 @@ export function registerVoiceToggle(fn: (() => void) | null): void {
   if (replay) fn();
 }
 
-// The orb's End control: the composer toggle's turn-off, never a turn-on.
 export function requestVoiceEnd(): void {
   if (voiceMode !== "off") voiceToggle?.();
 }

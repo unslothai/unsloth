@@ -168,7 +168,6 @@ class AudioCppClipSidecar:
         hf_token: Optional[str] = None,
     ) -> str:
         if audio_cpp_server.UPDATE_IN_PROGRESS.is_set():
-            # The tree is being replaced; the next check after the update reloads it.
             raise ClipUnavailableError("The audio runtime is being updated. Try again in a moment.")
         known = self._known_cpu_id(model)
         with self._lock:

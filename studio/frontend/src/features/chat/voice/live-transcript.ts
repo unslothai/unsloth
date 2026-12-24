@@ -7,7 +7,6 @@ export type LiveTranscript = {
   feed(samples: Float32Array): void;
   /** Rejects on failure: callers fall back to the recording. */
   finish(): Promise<string>;
-  /** Settles once the server has let the session go. */
   drop(): Promise<void>;
 };
 

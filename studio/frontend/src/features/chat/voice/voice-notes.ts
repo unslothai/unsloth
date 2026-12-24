@@ -62,7 +62,6 @@ export function setPendingFiller(
   if (pendingFiller) pendingThreadId = threadId;
 }
 
-/** Whether a run on `runThreadId` is the voice turn the notes were set for. */
 export function voiceNotesFor(
   runThreadId: string | undefined,
   onActiveThread: boolean,
