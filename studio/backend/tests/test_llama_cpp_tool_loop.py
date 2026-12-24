@@ -8928,7 +8928,7 @@ def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resum
     chat = [{"role": "user", "content": "How many orders are there?"}]
     if room == "long_history":
         chat[:0] = [
-            {"role": "user", "content": "Hi"},
+            {"role": "user", "content": "word " * 40_000},
             {"role": "assistant", "content": "word " * 40_000},
         ]
     call = {"id": "c0", "type": "function"}

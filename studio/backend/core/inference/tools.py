@@ -17517,16 +17517,21 @@ def _document_chunks(text: str) -> list[tuple[str, str]]:
 
 def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | None) -> str:
     """The passages a search finds in a sent document, under the numbers already cited."""
-    # The search must fit beside the question, not beside turns the prompt has dropped.
-    questions = [message for message in conversation if message.get("role") == "user"]
-    found = build_rag_autoinject(questions, rag_scope, passages_only = True)
+    # On, the search has no budget of its own, which would charge turns the prompt has dropped.
+    scope = {**(rag_scope or {}), "autoinject": True}
+    found = build_rag_autoinject(conversation, scope, passages_only = True)
     if not found:
         return ""
     chunks = _document_chunks(document)
     kept: dict[int, str] = {}
-    for _, passage in _document_chunks(found["messages"][1]["content"]):
+    for head, passage in _document_chunks(found["messages"][1]["content"]):
+        place = head.partition(" source=")[2]
         # The document leaves out what a chunk repeats from the one before it.
-        same = [i for i, (_, body) in enumerate(chunks) if body and passage.endswith(body)]
+        same = [
+            i
+            for i, (at, body) in enumerate(chunks)
+            if body and passage.endswith(body) and at.partition(" source=")[2] == place
+        ]
         if same:
             kept[max(same, key = lambda i: len(chunks[i][1]))] = passage
     return "\n\n".join(f"{chunks[i][0]}>\n{kept[i]}\n</chunk>" for i in sorted(kept))
