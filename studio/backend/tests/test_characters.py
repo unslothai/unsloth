@@ -1885,7 +1885,7 @@ def test_an_unchanged_library_answers_304_and_any_change_sends_it_again(client):
     for change in changes:
         assert tag(current) is None
         assert tag(f'"other", W/{current}') is None
-        time.sleep(0.002)
+        time.sleep(0.02)  # Windows' clock ticks every 16 ms.
         change()
         newer = tag(current)
         assert newer is not None and newer != current
