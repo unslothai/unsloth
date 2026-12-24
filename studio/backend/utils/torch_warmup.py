@@ -843,8 +843,6 @@ MEDIA_PAGE_WARM_ENV_VAR = "UNSLOTH_STUDIO_MEDIA_PAGE_WARM"
 _MEDIA_PAGE_WARM_MIN_FREE_MIB = 4096
 _media_page_warm_lock = threading.Lock()
 _media_page_warm_thread: Optional[threading.Thread] = None
-# Its second step (``_warm_first_load_imports``): apart, so that who waits for the first one does not wait for this.
-_media_page_rest_thread: Optional[threading.Thread] = None
 _media_load_started = False
 
 
@@ -887,15 +885,11 @@ def hand_media_imports_to_load(reason: str, log = None) -> None:
     install_lean_media_imports()
     with _media_page_warm_lock:
         _media_load_started = True
-        # the first starts the second under this lock and only while no load has started
-        threads = [
-            t for t in (_media_page_warm_thread, _media_page_rest_thread) if t and t.is_alive()
-        ]
-    if not threads:
+        thread = _media_page_warm_thread
+    if thread is None or not thread.is_alive():
         return
     waited = time.perf_counter()
-    for thread in threads:
-        thread.join(_dynamo_gate_timeout())
+    thread.join(_dynamo_gate_timeout())
     (log or logger).info(
         "%s: waited %.1fs for the import the page started", reason, time.perf_counter() - waited
     )
@@ -903,29 +897,6 @@ def hand_media_imports_to_load(reason: str, log = None) -> None:
 
 def _media_stack_installed() -> bool:
     return all(importlib.util.find_spec(name) for name in ("torch", "diffusers"))
-
-
-def _warm_first_load_imports() -> None:
-    """The rest of what a first load imports, in the same window. A load that arrives waits for one step, not for all."""
-    try:
-        with background_media_import() as window_open:
-            if not window_open:
-                return
-            from core.inference.diffusion_bg_compile import (  # noqa: PLC0415
-                warm_first_load_imports,
-            )
-
-            started = time.perf_counter()
-            done = warm_first_load_imports(
-                lambda: _media_load_started or _media_import_claimed, logger
-            )
-        logger.info(
-            "media page: %d import steps of a first load done in %.0fms",
-            done,
-            (time.perf_counter() - started) * 1000,
-        )
-    except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
-        logger.debug("media page: later imports skipped: %r", exc)
 
 
 def _warm_media_page() -> None:
@@ -946,18 +917,8 @@ def _warm_media_page() -> None:
         install_lean_media_imports()
         if _media_load_started or not gate_torch_stack_import("media page", logger):
             return
-        if _media_load_started or not prewarm_diffusers_if_image_models_exist(
-            warm_quantization = False
-        ):
-            return
-        global _media_page_rest_thread
-        with _media_page_warm_lock:
-            if _media_load_started:
-                return
-            _media_page_rest_thread = threading.Thread(
-                target = _warm_first_load_imports, name = "media-page-rest", daemon = True
-            )
-            _media_page_rest_thread.start()
+        if not _media_load_started:
+            prewarm_diffusers_if_image_models_exist(warm_quantization = False)
     except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
         logger.debug("media page warm skipped: %r", exc)
 

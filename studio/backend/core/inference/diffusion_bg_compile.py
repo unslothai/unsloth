@@ -186,48 +186,6 @@ def warm_engage_imports(logger: Any = None) -> int:
     return done
 
 
-def _first_load_imports() -> list:
-    """What the first load on a card still imports, hashes or defines after the pipeline classes, in that order."""
-    import importlib
-
-    from . import diffusion_patch_backend, diffusion_upscalers
-
-    def module(name: str) -> Callable[[], Any]:
-        return lambda: importlib.import_module(name)
-
-    return [
-        diffusion_patch_backend._helpers,  # unsloth_zoo
-        module("sympy.tensor.tensor"),
-        module("torch.utils.cpp_extension"),
-        module("torch._inductor.loop_body"),
-        warm_triton_key,
-        warm_inductor_key,
-        warm_engage_imports,
-        diffusion_upscalers.spandrel_available,
-        module("sympy.physics.units"),
-    ]
-
-
-def warm_first_load_imports(stop: Callable[[], bool], logger: Any = None) -> int:
-    """Do ``_first_load_imports`` ahead of the load, until ``stop()``; returns how many ran. Nothing here is put on a card
-    or starts a process. Without a card PyTorch can compile for, a load skips most of it, and so does this."""
-    import torch
-
-    if not torch.cuda.is_available():
-        return 0
-    done = 0
-    for step in _first_load_imports():
-        if stop():
-            break
-        try:
-            step()
-            done += 1
-        except Exception as exc:  # noqa: BLE001 - the load does this step itself and reports
-            if logger is not None:
-                logger.debug("diffusion.bg_compile: import ahead of the load skipped: %s", exc)
-    return done
-
-
 def warm_fx_interpreter_shim(logger: Any = None, *, import_missing: bool = True) -> bool:
     """Fill inductor's cached ``InterpreterShim._dummy_gm()`` on the calling thread, before a compile thread exists.
 
