@@ -740,6 +740,29 @@ def test_imports_on_other_threads_never_miss_a_module_while_the_lazy_import_runs
     assert _child(code, tmp_path).split() == ["0", "True"]
 
 
+@pytest.mark.parametrize("font", ["", "Malgun Gothic"])
+@pytest.mark.parametrize(
+    "title", ["月度支出", "月別の売上", "월별 매출", "函数 $y=x^2$ 的图像", "Größe in €"]
+)
+def test_a_chart_has_every_character_of_its_title(monkeypatch, tmp_path, title, font):
+    import json
+
+    pytest.importorskip("matplotlib")
+    from core.inference import tools
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "sandbox"))
+    monkeypatch.setattr(tools, "_workdirs", {})
+    code = (
+        "import matplotlib.pyplot as plt\n"
+        f"plt.rcParams['font.family'] = {font!r} or plt.rcParams['font.family']\n"
+        f"plt.bar(['a'], [1]); plt.title({title!r}); plt.savefig('chart.png')\n"
+    )
+    result = tools._python_exec(code, session_id = "chart", timeout = 120)
+    assert "missing from font" not in result and "does not have a glyph" not in result
+    files = json.loads(result.split("\n__FILES__:")[1].split("\n__IMAGES__:")[0])
+    assert [file["name"] for file in files] == ["chart.png"]
+
+
 def test_the_sidecar_round_trips_in_a_child_without_json_preloaded(tmp_path):
     code = (
         "with open('/no/such/dir/healed.txt', 'w') as fh: fh.write('x')\n"
