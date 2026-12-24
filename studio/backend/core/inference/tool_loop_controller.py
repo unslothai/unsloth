@@ -1944,8 +1944,12 @@ class ToolLoopController:
             self._successful_keys.add(decision.key)
             self._results[decision.key] = completion.model_message()
             address = decision.arguments.get("url") if decision.tool_name == "web_search" else None
-            if address and not _CUT_RESULT.search(result_text):
-                self._whole_pages[address] = decision.key
+            # The end of a page read on from "start" is not all of it.
+            if address and "start" not in decision.arguments:
+                if _CUT_RESULT.search(result_text):
+                    self._whole_pages.pop(address, None)
+                else:
+                    self._whole_pages[address] = decision.key
             if self._mcp_search and decision.tool_name == MCP_TOOL_SEARCH_NAME:
                 names = {
                     _tool_name_from_schema(spec)

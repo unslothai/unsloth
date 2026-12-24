@@ -292,6 +292,35 @@ def test_a_page_that_was_cut_can_be_read_for_other_words(cut):
     assert again.action == "execute"
 
 
+def test_the_end_of_a_cut_page_is_not_all_of_it():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    page = {"url": "https://example.com/page"}
+
+    def read(call_id, **more):
+        return controller.prepare_call(_call("web_search", {**page, **more}, call_id))
+
+    cut = "Page" + _PAGE_READ_ON_NOTICE.format(9000, 4000)
+    controller.record_result(read("call_a", query = "opening hours"), cut)
+    controller.record_result(read("call_b", start = 4000), "The end of the page")
+    assert read("call_c", query = "ticket prices").action == "execute"
+    assert read("call_d", query = "opening hours").action == "duplicate"
+
+
+def test_a_whole_page_that_comes_back_cut_can_be_read_for_other_words():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+
+    def read(call_id, query):
+        arguments = {"url": "https://example.com/page", "query": query}
+        return controller.prepare_call(_call("web_search", arguments, call_id))
+
+    controller.record_result(read("call_a", "opening hours"), "All of the page")
+    controller.messages_to_send([])
+    again = read("call_b", "ticket prices")
+    assert again.action == "execute"
+    controller.record_result(again, "Page" + _PAGE_READ_ON_NOTICE.format(9000, 4000))
+    assert read("call_c", "parking").action == "execute"
+
+
 def test_reading_on_from_the_same_place_is_a_duplicate_whatever_is_looked_for():
     controller = ToolLoopController(tools = [_tool("web_search")])
     page = {"url": "https://example.com/page", "start": 4000}
