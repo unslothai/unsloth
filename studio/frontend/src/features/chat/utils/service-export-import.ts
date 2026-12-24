@@ -51,7 +51,7 @@ const CONTAINER_PREFIX = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*
 
 // Not brackets: the page reads \[ as the start of a formula.
 const plainMarkdown = (text: string): string =>
-  text.replace(/[\\*`<|]/g, "\\$&");
+  text.replace(/[\\*`<|$]/g, "\\$&");
 
 function markerJson(payload: string): unknown {
   try {

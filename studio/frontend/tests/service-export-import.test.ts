@@ -120,6 +120,14 @@ test("a ChatGPT answer keeps the names its markers show", () => {
   );
 });
 
+test("dollar signs in a ChatGPT answer's names do not start a formula", () => {
+  const name = (value: string) => marker("entity", ["musician", value]);
+  assert.equal(
+    chatGPTAnswer(`${name("A$AP Rocky")} and ${marker("url", name("Joey Bada$$"), "https://a.example/")} on $x$`),
+    "A\\$AP Rocky and [Joey Bada\\$\\$](<https://a.example/>) on $x$",
+  );
+});
+
 test("a ChatGPT answer keeps its inline links, for web addresses only", () => {
   assert.equal(
     chatGPTAnswer(`See ${marker("url", "[PDF] guide", "https://a.example/x_(y)|z")}.`),
