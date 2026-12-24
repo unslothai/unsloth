@@ -18,8 +18,10 @@ from pathlib import Path
 
 _OTHER = {"cuda": "rocm", "rocm": "cuda"}
 _MARKER = ".unsloth-second-torch"
-# The main venv's choices, which must not steer the second one.
-_MAIN_ONLY_ENV = (
+# The main venv's choices and the caller's import path, which must not steer the second venv.
+_DROPPED_ENV = (
+    "PYTHONPATH",
+    "PYTHONHOME",
     "UNSLOTH_TORCH_INDEX_URL",
     "UNSLOTH_TORCH_INDEX_FAMILY",
     "UNSLOTH_ROCM_TORCH_INSTALLED",
@@ -46,6 +48,8 @@ def _torch_vendor(python: "str | Path") -> str:
 
 def _install_torch(vendor: str) -> None:
     """Runs inside the second venv."""
+    # PYTHONSAFEPATH keeps the script's directory off sys.path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     import install_python_stack as stack
 
     stack.USE_UV = stack._bootstrap_uv()
@@ -81,11 +85,15 @@ def build(root: Path) -> int:
     fresh = not venv.exists()
     if fresh:
         # --seed: the ROCm bitsandbytes wheel needs pip.
-        subprocess.run(
-            ["uv", "venv", "-q", "--seed", "--python", sys.executable, str(venv)], check = True
-        )
+        cmd = ["uv", "venv", "-q", "--seed", "--python", sys.executable, str(venv)]
+        try:
+            subprocess.run(cmd, check = True)
+        except BaseException:
+            # Unmarked, it would read as somebody else's directory on the next run.
+            shutil.rmtree(venv, ignore_errors = True)
+            raise
         (venv / _MARKER).touch()
-    env = {k: v for k, v in os.environ.items() if k not in _MAIN_ONLY_ENV}
+    env = {k: v for k, v in os.environ.items() if k not in _DROPPED_ENV}
     env["UNSLOTH_TORCH_BACKEND"] = vendor
     env["UNSLOTH_FORCE_ROCM_TORCH"] = "1" if vendor == "rocm" else "0"
     subprocess.run([str(python), str(Path(__file__).resolve()), "--install", vendor], env = env)

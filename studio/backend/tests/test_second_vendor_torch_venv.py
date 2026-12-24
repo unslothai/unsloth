@@ -24,7 +24,10 @@ _SCRIPT = _REPO / "studio" / "install_second_torch.py"
 
 _UV = r"""#!/bin/bash
 echo "$*" >> "$STUB_LOG"
-if [ "$1" = venv ]; then exec "$STUB_PYTHON" -m venv --without-pip "${@: -1}"; fi
+if [ "$1" = venv ]; then
+    "$STUB_PYTHON" -m venv --without-pip "${@: -1}"
+    [ -z "$STUB_SEED_FAIL" ]; exit
+fi
 [ "$2" = install ] || exit 0
 [ -z "$STUB_FAIL" ] || exit 1
 index="" python=""
@@ -168,6 +171,23 @@ def test_a_failed_update_keeps_the_working_venv(host):
     out = host.run(STUB_FAIL = "1")
     assert out.returncode == 0, out
     assert (host.root / "unsloth_studio_rocm" / ".unsloth-second-torch").is_file()
+
+
+def test_a_failed_venv_creation_can_be_retried(host):
+    """uv leaves the directory behind when --seed cannot fetch pip."""
+    host.main_torch("cuda")
+    assert host.run(STUB_SEED_FAIL = "1").returncode == 1
+    assert not (host.root / "unsloth_studio_rocm").exists()
+    assert host.run().returncode == 0
+
+
+def test_the_callers_python_settings_do_not_reach_the_second_venv(host):
+    host.main_torch("rocm")
+    assert host.run(PYTHONSAFEPATH = "1").returncode == 0
+    host.log.write_text("")
+    site = next((host.main / "lib").glob("python*/site-packages"))
+    assert host.run(PYTHONPATH = str(site)).returncode == 0
+    assert not host.torch_installs(), "the main venv's ROCm torch was read as the second venv's"
 
 
 def test_a_vendor_switch_removes_the_old_second_venv(host):
