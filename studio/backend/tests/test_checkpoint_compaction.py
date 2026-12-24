@@ -3681,132 +3681,83 @@ def test_a_carried_fact_that_fits_only_after_reselection_still_needs_its_change(
                 assert fact not in block or change in block
 
 
-def _temporary_chat(*said, pad = 40):
+_BOAT = ("Remember that my boat is called Marigold.", "The boat has a new name: Clementine.")
+
+
+def _temporary_chat(newest = "What is my boat called?"):
     turns = [{"role": "system", "content": "You are helpful."}]
-    for text in said:
-        turns += [
-            {"role": "user", "content": text},
-            {"role": "assistant", "content": "Sure. " + "word " * pad},
-        ]
-    return turns
+    for text in [_BOAT[0], *_SMALL_TALK[:3], _BOAT[1], *_SMALL_TALK, *_SMALL_TALK]:
+        turns.append({"role": "user", "content": text})
+        turns.append({"role": "assistant", "content": "Sure. " + "word " * 40})
+    return [*turns, {"role": "user", "content": newest}]
 
 
 def _fit_temporary(messages, **overrides):
     from core.inference import llama_cpp
+
     kwargs = {"context_length": 1200, "max_tokens": 200, "count_tokens": count, **overrides}
-    return llama_cpp._fit_context(messages, **kwargs)
-
-
-_BOAT = ("Remember that my boat is called Marigold.", "The boat has a new name: Clementine.")
-_LONG_CHAT = [_BOAT[0], *_SMALL_TALK[:3], _BOAT[1], *_SMALL_TALK, *_SMALL_TALK]
+    fitted, truncation = llama_cpp._fit_context(messages, **kwargs)
+    assert truncation["fits"] and truncation["dropped_messages"] > 0
+    assert truncation["prompt_tokens_after"] == count(fitted) <= 1000
+    return fitted, truncation
 
 
 def test_a_chat_without_an_archive_keeps_what_the_user_said_in_dropped_turns():
-    messages = _temporary_chat(*_LONG_CHAT) + [
-        {"role": "user", "content": "What is my boat called?"}
-    ]
+    messages = _temporary_chat()
 
     fitted, truncation = _fit_temporary(messages)
 
-    assert truncation["fits"] and truncation["dropped_messages"] > 0
-    assert truncation["prompt_tokens_after"] == count(fitted) <= 1000
     system = fitted[0]["content"]
     assert system.startswith("You are helpful.") and all(text in system for text in _BOAT)
     assert checkpoint._NOT_KEPT in system
     assert "stored" not in system and "search_conversation" not in system
     assert fitted[1:] == messages[-len(fitted) + 1 :]
 
+    dropped = truncation["dropped_messages"]
+    replay = {"sticky_dropped": dropped, "sticky_is_checkpoint": False, "replay_only": True}
+    assert _fit_temporary(messages, **replay)[0] == fitted
 
-def test_a_second_cut_without_an_archive_keeps_the_first_ones_requests():
-    messages = _temporary_chat(*_LONG_CHAT) + [{"role": "user", "content": "And now?"}]
-    first, _ = _fit_temporary(messages)
-    longer = [*first, {"role": "assistant", "content": "x"}, *_temporary_chat(*_SMALL_TALK)[1:]]
+    # The block, and with it the prompt cache, holds until the next cut.
+    answered = [{"role": "assistant", "content": "Yes."}, {"role": "user", "content": "Why?"}]
+    later, again = _fit_temporary([*messages, *answered])
+    assert again["dropped_messages"] == dropped and later[: len(fitted)] == fitted
 
-    second, truncation = _fit_temporary([*longer, {"role": "user", "content": "And then?"}])
-
-    assert truncation["fits"]
+    second, _ = _fit_temporary([*fitted, answered[0], *_temporary_chat()[11:]])
     assert second[0]["content"].count("<carried_forward>") == 1
     assert all(text in second[0]["content"] for text in _BOAT)
 
 
-def test_the_kept_requests_do_not_change_until_the_next_cut():
-    messages = _temporary_chat(*_LONG_CHAT) + [{"role": "user", "content": "And now?"}]
-    first, truncation = _fit_temporary(messages)
+@pytest.mark.parametrize("request_kwargs", [{"context_policy": "rolling"}, {"thread_id": "saved"}])
+def test_a_chosen_rolling_window_and_an_archived_chat_get_no_kept_requests(
+    monkeypatch, request_kwargs
+):
+    from core.rag import conversation_archive
 
-    more = [
-        *messages,
-        {"role": "assistant", "content": "Yes."},
-        {"role": "user", "content": "Why?"},
-    ]
-    second, again = _fit_temporary(more)
+    monkeypatch.setattr(conversation_archive, "can_archive", lambda thread_id: thread_id == "saved")
+    messages = _temporary_chat()
 
-    assert again["dropped_messages"] == truncation["dropped_messages"]
-    assert second[: len(first)] == first
-
-
-def test_the_rolling_window_a_user_chose_stays_as_it_was():
-    messages = _temporary_chat(*_LONG_CHAT) + [
-        {"role": "user", "content": "What is my boat called?"}
-    ]
-
-    fitted, truncation = _fit_temporary(messages, context_policy = "rolling")
-
-    assert truncation["dropped_messages"] > 0
-    assert fitted[0] is messages[0]
+    assert _fit_temporary(messages, **request_kwargs)[0][0] is messages[0]
+    assert checkpoint._NOT_KEPT in _fit_temporary(messages, thread_id = "other")[0][0]["content"]
 
 
 @pytest.mark.parametrize("newest, kept", [(760, True), (995, False)])
 def test_kept_requests_never_push_a_prompt_over_its_budget(newest, kept):
-    messages = _temporary_chat(*_LONG_CHAT)
-    room = newest - count(messages[:1])
-    messages.append({"role": "user", "content": "x" * room * 4})
-
-    fitted, truncation = _fit_temporary(messages)
-
-    assert truncation["fits"]
-    assert truncation["prompt_tokens_after"] == count(fitted) <= 1000
+    room = newest - count(_temporary_chat()[:1])
+    fitted, _ = _fit_temporary(_temporary_chat("x" * room * 4))
     assert ("<carried_forward>" in fitted[0]["content"]) is kept
 
 
-def test_a_saved_chat_with_an_archive_is_never_told_that_nothing_is_kept(monkeypatch):
-    from core.rag import conversation_archive
-
-    monkeypatch.setattr(conversation_archive, "can_archive", lambda thread_id: thread_id == "saved")
-    messages = _temporary_chat(*_LONG_CHAT) + [{"role": "user", "content": "And now?"}]
-
-    saved, truncation = _fit_temporary(messages, thread_id = "saved")
-    temporary, _ = _fit_temporary(messages, thread_id = "temporary")
-
-    assert truncation["dropped_messages"] > 0 and saved[0] is messages[0]
-    assert checkpoint._NOT_KEPT in temporary[0]["content"]
-
-
 def test_a_template_without_a_system_role_still_gets_the_plain_cut():
-    messages = _temporary_chat(*_LONG_CHAT)[1:] + [{"role": "user", "content": "And now?"}]
+    messages = _temporary_chat()[1:]
 
     def strict_count(fitted):
         if fitted and fitted[0]["role"] == "system":
             raise RuntimeError("System role not supported")
         return count(fitted)
 
-    fitted, truncation = _fit_temporary(messages, count_tokens = strict_count)
+    fitted, _ = _fit_temporary(messages, count_tokens = strict_count)
 
-    assert truncation["fits"] and truncation["dropped_messages"] > 0
     assert fitted == messages[-len(fitted) :]
-
-
-def test_a_replayed_cut_is_counted_with_the_kept_requests():
-    messages = _temporary_chat(*_LONG_CHAT) + [{"role": "user", "content": "And now?"}]
-    fitted, truncation = _fit_temporary(messages)
-
-    _, replayed = _fit_temporary(
-        messages,
-        sticky_dropped = truncation["dropped_messages"],
-        sticky_is_checkpoint = False,
-        replay_only = True,
-    )
-
-    assert replayed["prompt_tokens_after"] == count(fitted)
 
 
 def test_an_unrelated_mention_of_instead_gets_no_special_priority():

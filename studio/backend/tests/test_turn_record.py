@@ -906,18 +906,13 @@ def test_without_a_reset_a_prompt_that_fits_is_left_alone():
 def test_a_temporary_chat_keeps_the_users_words_and_the_dropped_results(policy, kept):
     from core.inference import llama_cpp
 
-    asked = [
-        {"role": "user", "content": "Remember that my boat is called Marigold."},
-        {"role": "assistant", "content": "Noted. " + FILLER * 40},
-        {"role": "user", "content": "Thanks."},
-        {"role": "assistant", "content": FILLER * 40},
-    ]
     request = [
         {"role": "system", "content": "Be helpful."},
-        *asked,
+        {"role": "user", "content": "Remember that my boat is called Marigold."},
+        {"role": "assistant", "content": FILLER * 40},
         {"role": "user", "content": "What is the harbour fee for my boat?"},
     ]
-    branch, messages, cuts = list(request), list(request), 0
+    branch, messages, cuts = list(request), request, 0
     record = TurnRecord(lambda: branch)
     for exchange in reads(9, {0: "Harbour fee: 412 euros"}):
         branch += exchange
@@ -934,8 +929,7 @@ def test_a_temporary_chat_keeps_the_users_words_and_the_dropped_results(policy, 
         )
         assert count(messages) <= 4096
         cuts += bool(report)
-        blocks = messages[0]["content"].count("<carried_forward>")
-        if report:
-            assert blocks == kept and ("Marigold" in messages[0]["content"]) == kept
+        system = messages[0]["content"]
+        assert system.count("<carried_forward>") == ("Marigold" in system) == (kept and cuts > 0)
     assert cuts >= 2
     assert "Harbour fee: 412 euros" in left(record, messages)

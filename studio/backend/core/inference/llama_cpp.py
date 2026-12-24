@@ -393,7 +393,7 @@ def _fit_context(messages, **kwargs):
                 replay_only = True,
                 **kwargs,
             )
-        fit = _rolling_fit(requested_policy, thread_id)
+        fit = _rolling_fit(fit_rolling_context, requested_policy, thread_id)
         return fit(messages, replay_only = True, **kwargs)
     try:
         from core.inference import checkpoint
@@ -449,27 +449,21 @@ def _fit_context(messages, **kwargs):
     except Exception:  # noqa: BLE001 -- a policy failure must never break a chat
         logger.warning("Checkpoint fit failed; falling back to the rolling window", exc_info = True)
     if turn_record is not None:
-        fitted = _fit_without_reset(
+        fitted = _rolling_fit(_fit_without_reset, requested_policy, thread_id)(
             messages,
-            turn_record,
-            requested_policy,
-            thread_id,
+            turn_record = turn_record,
             source = checkpoint_source,
             searchable = can_reset and recall_offered and not _archive_write_failed(),
             **kwargs,
         )
         if fitted is not None:
             return fitted
-    return _fit_rolling_remembered(messages, kwargs, _rolling_fit(requested_policy, thread_id))
+    fit = _rolling_fit(fit_rolling_context, requested_policy, thread_id)
+    return _fit_rolling_remembered(messages, kwargs, fit)
 
 
-def _rolling_fit(
-    requested_policy,
-    thread_id,
-    fit = None,
-):
+def _rolling_fit(fit, requested_policy, thread_id):
     """``fit`` only drops turns; without an archive, what the user said in them stays."""
-    fit = fit or fit_rolling_context
     if not _request_uses_checkpoint(requested_policy):
         return fit
     from core.inference import checkpoint
@@ -484,38 +478,21 @@ def _rolling_fit(
 
 
 def _fit_without_reset(
-    messages,
-    turn_record,
-    requested_policy = None,
-    thread_id = None,
-    **kwargs,
+    messages, turn_record, *, context_length, max_tokens, count_tokens, **kwargs
 ):
     from core.inference.turn_record import fit_without_reset
-
-    known = (
-        "protected_message_ids",
-        "sticky_dropped",
-        "headroom_ratio",
-        "on_evict",
-        "force",
-        "source",
+    known = ("protected_message_ids", "sticky_dropped", "headroom_ratio", "on_evict", "force")
+    return fit_without_reset(
+        messages,
+        turn_record,
+        context_length = context_length,
+        max_tokens = max_tokens,
+        count_tokens = count_tokens,
+        estimate_message = kwargs["estimate_message"],
+        source = kwargs.get("source"),
+        searchable = bool(kwargs.get("searchable")),
+        **{name: kwargs[name] for name in known if kwargs.get(name) is not None},
     )
-
-    def fit(messages, *, context_length, max_tokens, count_tokens, estimate_message, **kwargs):
-        fitted = fit_without_reset(
-            messages,
-            turn_record,
-            context_length = context_length,
-            max_tokens = max_tokens,
-            count_tokens = count_tokens,
-            estimate_message = estimate_message,
-            searchable = bool(kwargs.get("searchable")),
-            **{name: kwargs[name] for name in known if kwargs.get(name) is not None},
-        )
-        return fitted or (messages, {"fits": False})
-
-    fitted, truncation = _rolling_fit(requested_policy, thread_id, fit)(messages, **kwargs)
-    return (fitted, truncation) if truncation is None or truncation["fits"] else None
 
 
 def _fit_rolling_remembered(messages, kwargs, fit):
@@ -71359,11 +71336,9 @@ class LlamaCppBackend:
                         )
 
                     def _drop_preview(pending, headroom):
-                        return _fit_without_reset(
+                        return _rolling_fit(_fit_without_reset, context_policy, thread_id)(
                             pending,
-                            _turn_record.preview(),
-                            context_policy,
-                            thread_id,
+                            turn_record = _turn_record.preview(),
                             source = _request_branch,
                             context_length = self._effective_context_length,
                             max_tokens = _iteration_max_tokens,

@@ -775,11 +775,10 @@ def _with_block(
     messages: list[dict],
     kept: list[dict],
     budget: int,
-    *,
-    restated: frozenset[int] | set[int] = frozenset(),
-    searchable = None,
+    searchable,
+    estimate_message: Callable[[dict], int],
+    restated: set[int] = frozenset(),
     client_history: bool = False,
-    estimate_message: Callable[[dict], int] = estimate_message_tokens,
 ) -> tuple[list[dict], str]:
     alive = {id(message) for message in kept} | restated
     evicted = [message for message in messages if id(message) not in alive]
@@ -807,40 +806,34 @@ def _with_block(
     return _append_to_system(kept, text), text
 
 
-def fit_keeping_requests(
-    fit: Callable[..., tuple[list[dict], Optional[dict[str, Any]]]], messages: list[dict], **kwargs
-) -> tuple[list[dict], Optional[dict[str, Any]]]:
+def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
     """``fit`` only drops turns; what the user said in them stays in the system turn."""
+    fitted = fit(messages, **kwargs)
+    kept, truncation = fitted or (messages, None)
+    if not truncation or not truncation["fits"] or not truncation["dropped_messages"]:
+        return fitted
     count_tokens = kwargs["count_tokens"]
-    estimate_message = kwargs.get("estimate_message") or estimate_message_tokens
+    estimate_message = kwargs.get("estimate_message", estimate_message_tokens)
     prompt_target = prompt_budget(kwargs["context_length"], kwargs.get("max_tokens"))
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
-    fitted, truncation = fit(messages, **kwargs)
-    if not truncation or not truncation["fits"] or not truncation["dropped_messages"]:
-        return fitted, truncation
 
-    def kept_with(kept: list[dict]) -> list[dict]:
-        projected, block = _with_block(messages, kept, budget, estimate_message = estimate_message)
+    def with_requests(kept: list[dict]) -> list[dict]:
+        projected, block = _with_block(messages, kept, budget, None, estimate_message)
         return projected if block else kept
 
     try:
-        projected = kept_with(fitted)
+        projected = with_requests(kept)
         tokens = count_tokens(projected)
         if tokens <= prompt_target:
             return projected, {**truncation, "prompt_tokens_after": tokens}
-        shorter, truncated = fit(
-            messages,
-            **{
-                **kwargs,
-                "count_tokens": lambda kept: count_tokens(kept_with(kept)),
-                "sticky_dropped": truncation["dropped_messages"],
-            },
-        )
+        kwargs["count_tokens"] = lambda kept: count_tokens(with_requests(kept))
+        kwargs["sticky_dropped"] = truncation["dropped_messages"]
+        shorter, truncated = fit(messages, **kwargs) or (messages, None)
         if truncated and truncated["fits"]:
-            return kept_with(shorter), truncated
+            return with_requests(shorter), truncated
     except Exception:  # noqa: BLE001 -- e.g. a template without a system role
         logger.warning("Keeping the dropped requests failed", exc_info = True)
-    return fitted, truncation
+    return fitted
 
 
 def fit_checkpoint_context(
@@ -929,10 +922,10 @@ def fit_checkpoint_context(
             messages,
             kept,
             budget,
-            restated = {id(messages[index]) for span in spans for index in span},
-            searchable = searchable,
-            client_history = client_history,
-            estimate_message = estimate_message,
+            searchable,
+            estimate_message,
+            {id(messages[index]) for span in spans for index in span},
+            client_history,
         )
 
     def _settle(
