@@ -112,7 +112,7 @@ def _refuse_network_share_adapter_base(model: str, base: Optional[str]) -> None:
 
 
 def _keep_onednn_off_broken_amx() -> None:
-    """The hf backend never imports unsloth, and importing it here would change the evaluation: load the file by path."""
+    """Load by path: importing unsloth here would change the hf-backend evaluation."""
     path = Path(__file__).resolve().parents[2] / "unsloth" / "_onednn_amx_env.py"
     if sys.platform != "win32" or not path.is_file():
         return
