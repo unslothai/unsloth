@@ -1,0 +1,159 @@
+name: Prebuilt Triton helper
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'release tag to publish under'
+        type: string
+        default: 'prebuilt-wheels-cu13'
+      publish:
+        description: 'upload to the release (otherwise artifacts only)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prebuilt-triton-helper-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: studio/native_kernels/triton_helper
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Build both wheels
+        run: |
+          set -euo pipefail
+          echo 'ziglang==0.17.1 --hash=sha256:ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54' > zig.txt
+          python -m pip install --quiet --require-hashes --only-binary :all: -r zig.txt
+          python studio/native_kernels/triton_helper/build.py --out dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: unsigned-wheel-triton-helper
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sign-windows:
+    name: Sign the Windows libraries
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/sign-windows-wheels
+            .github/scripts/sign_wheel_binaries.py
+            studio/src-tauri/windows/sign-with-trusted-signing.ps1
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: unsigned-wheel-triton-helper
+          path: wheels
+
+      - uses: ./.github/actions/sign-windows-wheels
+        with:
+          wheels: wheels
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          azure-profile-name: ${{ secrets.AZURE_CERTIFICATE_PROFILE_NAME }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: wheel-triton-helper
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  sign:
+    name: Sign
+    needs: sign-windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release-signing
+    permissions:
+      id-token: write
+      attestations: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/sign_wheel_binaries.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: wheel-triton-helper
+          path: wheels
+
+      - name: Both platforms arrived, every library signed
+        run: |
+          set -euo pipefail
+          test "$(find wheels -name '*.whl' | wc -l)" -eq 2
+          python3 .github/scripts/sign_wheel_binaries.py --check wheels/*.whl
+          cd wheels && sha256sum -- *.whl | sort -k2 > SHA256SUMS && cat SHA256SUMS
+
+      - name: Sign every wheel with Sigstore
+        uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9  # v3.5.0
+        with:
+          inputs: ./wheels/*.whl
+          verify: true
+          verify-cert-identity: https://github.com/${{ github.repository }}/.github/workflows/prebuilt-triton-helper.yml@${{ github.ref }}
+          verify-oidc-issuer: https://token.actions.githubusercontent.com
+          upload-signing-artifacts: false
+          release-signing-artifacts: false
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-checksums: wheels/SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: prebuilt-triton-helper-signed
+          path: |
+            wheels/*.whl
+            wheels/*.sigstore.json
+            wheels/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish to the release
+    needs: sign
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: prebuilt-triton-helper-signed
+          path: wheels
+
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber wheels/*.whl wheels/*.sigstore.json

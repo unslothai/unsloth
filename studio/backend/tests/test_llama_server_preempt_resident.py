@@ -654,6 +654,7 @@ def _keys():
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("kv_resident")
     out = root / "plan.json"
     ids = {_cid(m, p, g, v): (g, m, v, p) for g, m, v, p in _keys()}

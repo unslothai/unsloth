@@ -1928,7 +1928,6 @@ export const de = {
       fromAppsDescription:
         "Diese Apps wurden auf diesem Computer gefunden. Prüfe vor dem Import, welche Inhalte du übernehmen möchtest.",
       lastImported: "Zuletzt importiert: {when}",
-      reviewFirst: "Verfügbare Inhalte vor dem Import prüfen",
       recents: "Chats außerhalb von Projekten",
       chatCount: "{count} Chats",
       chatCountOne: "1 Chat",
@@ -1964,7 +1963,27 @@ export const de = {
       addedInstructions: "Anweisungen zum Gedächtnis hinzugefügt.",
       addedMcpServer: "1 MCP-Server wurde deaktiviert hinzugefügt.",
       addedMcpServers: "{count} MCP-Server wurden deaktiviert hinzugefügt.",
-      notFound: "Auf diesem Computer wurden keine Chats aus {source} gefunden.",
+      notFound:
+        "Auf diesem Computer wurden keine anderen Apps mit Chats gefunden.",
+      unreadable:
+        "{source} ist vorhanden, aber die Chats konnten nicht gelesen werden. Schließe die App und versuche es erneut.",
+      checkingApps: "Apps auf diesem Computer werden gesucht…",
+      llamaCppDescription:
+        "Die Chats liegen in deinem Browser, exportiere sie zuerst",
+      llamaCppTitle: "Aus llama.cpp importieren",
+      llamaCppIntro:
+        "llama.cpp speichert Chats in dem Browser, in dem du es nutzt. Andere Apps können sie dort nicht lesen. Der Export dauert nur einen Moment.",
+      llamaCppOpen: "Öffne llama.cpp in dem Browser, in dem du chattest.",
+      llamaCppExport:
+        "Gehe zu Settings > Data, wähle Everything und klicke auf Export.",
+      llamaCppChoose:
+        "Wähle hier die heruntergeladene Datei aus. Wenn du das später wiederholst, kommt nur Neues hinzu.",
+      chooseFile: "Datei auswählen…",
+      importAlreadyHere: "Bereits in Unsloth, nichts Neues: {count}.",
+      importKnown:
+        "Bereits in Unsloth: {updated} mit neuen Nachrichten, {unchanged} ohne Änderungen.",
+      skippedChats:
+        "Ausgelassen: {count} ohne Nachrichten oder bereits aus Unsloth gelöscht.",
       fromFileSection: "Aus Dateien importieren",
       importFiles: "Dateien…",
       importFolder: "Ordner…",
@@ -4957,6 +4976,11 @@ export const de = {
         dockerUpdateCommand: "Docker-Update-Befehl",
         dockerPullThenRecreate: "Um auf das neueste Image zu wechseln, laden Sie es herunter, entfernen Sie dann den Container und starten Sie ihn mit demselben docker run-Befehl und denselben Volumes neu. Die Volumes behalten die Daten von Unsloth:",
         dockerPullCommand: "docker pull-Befehl",
+        dockerDataNotKept: "Die Daten von Unsloth liegen weder auf einem benannten Volume noch in einem Ordner des Hosts. Wenn dieser Container entfernt wird, gehen Ihr Konto, Ihre Chats, Projekte und trainierten Modelle verloren.",
+        dockerCopyData: "Um sie zu behalten, kopieren Sie sie in ein neues Volume, bevor Sie auf das neueste Image wechseln. Der Befehl stoppt Unsloth zuerst. Dateien in anderen Ordnern des Containers werden nicht kopiert. Führen Sie ihn unter Windows in der Eingabeaufforderung (cmd) aus, weil PowerShell die Kopie beschädigen kann:",
+        dockerCopyDataCommand: "Docker-Kopierbefehl",
+        dockerPullThenAddVolume: "Laden Sie dann das neueste Image herunter, entfernen Sie den Container und starten Sie ihn mit demselben docker run-Befehl neu, ergänzt um die folgende Volume-Option:",
+        dockerVolumeOption: "Volume-Option für docker run",
         desktopReady: "Updates für die Desktop-App",
         desktopReadyDescription:
           "Prüfen Sie, ob eine neuere Version der Desktop-App verfügbar ist.",
@@ -7653,18 +7677,11 @@ export const de = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Backend wird aktualisiert...",
-    updatingUnslothAndBackend: "Unsloth und Backend werden aktualisiert...",
-    downloadingApp: "App-Update wird heruntergeladen...",
-    installing: "Update wird installiert...",
+    updatingUnslothAndBackend: "Unsloth und Backend werden aktualisiert",
+    installing: "Update wird installiert",
+    restartWhenDone: "Unsloth startet neu, sobald die Installation abgeschlossen ist.",
     failed: "Update fehlgeschlagen",
-    updating: "Wird aktualisiert...",
-    updatingBackendDetail: "Dies kann einige Minuten dauern. Schließen Sie die App nicht.",
-    percentDownloaded: "{percent} % heruntergeladen",
-    restartShortly: "Die App wird in Kürze neu gestartet.",
     failedDetail: "Beim Update ist etwas schiefgelaufen.",
-    downloadingFile: "{file} wird heruntergeladen",
-    downloadingAppLabel: "App-Update wird heruntergeladen",
     skipRestart: "Überspringen und neu starten",
     banner: {
       dismiss: "Benachrichtigung zum App-Update schließen",
@@ -7842,6 +7859,16 @@ export const de = {
       title: "Willkommen bei Unsloth",
       titleName: "Willkommen, {name}",
       body: "Offene Modelle ausführen und trainieren, direkt auf deinem Computer.",
+    },
+    import: {
+      title: "Bring deine Chats mit",
+      body: "Auf diesem Computer gefunden. Die Originale bleiben, wo sie sind.",
+      doneTitle: "Importiert",
+      doneBody: "Deine Chats sind in der Seitenleiste",
+      failed:
+        "Import aus {sources} fehlgeschlagen. Du kannst es in den Einstellungen erneut versuchen.",
+      partial:
+        "Einige Chats aus {sources} konnten nicht importiert werden. Du kannst es in den Einstellungen erneut versuchen.",
     },
     profile: {
       label: "Dein Name",

@@ -42,6 +42,7 @@ NEMOCHONK_STATS = {
     "delta_kernel": 0,
     "delta_torch": 0,
     "experts_mxfp4": 0,
+    "experts_packed": 0,
     "experts_grouped": 0,
     "experts_loop": 0,
     "sparse_topk": 0,
@@ -465,6 +466,10 @@ class NemoChonkExperts(nn.Module):
             from unsloth_zoo.mxfp4_stacked_experts import mxfp4_grouped_linear
             _count("experts_mxfp4")
             out = mxfp4_grouped_linear(rows, param, counts)
+        elif getattr(param, "packed_format", None):
+            from unsloth_zoo.packed_experts import packed_expert_grouped_linear
+            _count("experts_packed")
+            out = packed_expert_grouped_linear(rows, param, counts, True)
         elif rows.is_cuda and rows.dtype != torch.float64:
             # Not torch._grouped_mm: torch 2.8 raises on non-sm90 cards, and older torch lacks it.
             from unsloth_zoo.temporary_patches.moe_utils import native_moe_grouped_mm

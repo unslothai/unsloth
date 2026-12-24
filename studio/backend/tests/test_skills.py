@@ -1092,6 +1092,41 @@ def test_read_skill_tool_keeps_pagination_consistent_with_tight_room(isolated_sk
     assert "truncated to" not in result
 
 
+def _skill_room(isolated_skills, monkeypatch, body):
+    """Reads the skill to its end with little room, page after page."""
+    from core.inference import tools as tools_module
+
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "steps", body = body)
+    monkeypatch.setattr(
+        skills, "_skill_roots", lambda home_ = None: (("agents", home / ".agents" / "skills"),)
+    )
+    pages, offset = [], 0
+    while offset is not None and len(pages) < 40:
+        page = tools_module.execute_tool(
+            "read_skill",
+            {"name": "steps", "offset": offset},
+            context_tokens = 4096,
+            result_budget_tokens = 700,
+        )
+        text, _, more = page.partition("\n\nResource continues.")
+        pages.append(text.split("\n\n", 1)[1])
+        offset = int(re.search(r"offset=(\d+)", more)[1]) if more else None
+    return pages
+
+
+def test_a_long_skill_is_read_whole_lines_at_a_time(isolated_skills, monkeypatch):
+    steps = [f"{n}. Check gate {n * 37 + 100} before the train leaves." for n in range(1, 160)]
+
+    pages = _skill_room(isolated_skills, monkeypatch, "\n".join(steps))
+
+    # Windows writes the skill file with \r\n.
+    assert "\n".join(steps) in "".join(pages).replace("\r\n", "\n")
+    assert all(page.endswith("\n") for page in pages[:-1])
+    # Halved until it fitted, each page took 1,000 characters.
+    assert min(map(len, pages[:-1])) > 1100
+
+
 _ALICE_ID = "a" * 32
 _BOB_ID = "b" * 32
 

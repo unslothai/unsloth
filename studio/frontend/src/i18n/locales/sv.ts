@@ -1997,7 +1997,6 @@ export const sv = {
       fromAppsDescription:
         "De här apparna hittades på datorn. Granska vad du vill ta med innan du importerar.",
       lastImported: "Senast importerat: {when}",
-      reviewFirst: "Granska tillgängliga objekt före import",
       recents: "Chattar utanför projekt",
       chatCount: "{count} chattar",
       chatCountOne: "1 chatt",
@@ -2033,7 +2032,26 @@ export const sv = {
       addedInstructions: "Instruktionerna lades till i minnet.",
       addedMcpServer: "1 MCP-server lades till i avstängt läge.",
       addedMcpServers: "{count} MCP-servrar lades till i avstängt läge.",
-      notFound: "Inga chattar från {source} hittades på den här datorn.",
+      notFound: "Inga andra appar med chattar hittades på den här datorn.",
+      unreadable:
+        "{source} finns här, men chattarna kunde inte läsas. Stäng appen och försök igen.",
+      checkingApps: "Letar efter appar på den här datorn…",
+      llamaCppDescription:
+        "Chattarna ligger i din webbläsare, så exportera dem först",
+      llamaCppTitle: "Importera från llama.cpp",
+      llamaCppIntro:
+        "llama.cpp sparar chattar i webbläsaren där du använder det, och andra appar kan inte läsa dem där. Exporten tar bara en stund.",
+      llamaCppOpen: "Öppna llama.cpp i webbläsaren där du chattar.",
+      llamaCppExport:
+        "Gå till Settings > Data, välj Everything och klicka på Export.",
+      llamaCppChoose:
+        "Välj den nedladdade filen här. Gör du om det senare läggs bara det nya till.",
+      chooseFile: "Välj fil…",
+      importAlreadyHere: "Finns redan i Unsloth, inget nytt: {count}.",
+      importKnown:
+        "Finns redan i Unsloth: {updated} fick nya meddelanden, {unchanged} hade inget nytt.",
+      skippedChats:
+        "Utelämnade: {count} utan meddelanden eller tidigare raderade från Unsloth.",
       fromFileSection: "Importera från filer",
       importFiles: "Filer…",
       importFolder: "Mapp…",
@@ -5089,6 +5107,11 @@ export const sv = {
         dockerUpdateCommand: "Docker-uppdateringskommando",
         dockerPullThenRecreate: "För att byta till den senaste imagen, hämta den, ta sedan bort containern och starta den igen med samma docker run-kommando och samma volymer. Volymerna behåller Unsloths data:",
         dockerPullCommand: "docker pull-kommando",
+        dockerDataNotKept: "Unsloths data ligger inte på en namngiven volym eller i en mapp på värden, så ditt konto, dina chattar, projekt och tränade modeller går förlorade när den här containern tas bort.",
+        dockerCopyData: "Kopiera dem till en ny volym innan du byter till den senaste imagen om du vill behålla dem. Kommandot stoppar Unsloth först. Filer i andra mappar i containern kopieras inte. Kör det i Kommandotolken (cmd) i Windows, eftersom PowerShell kan skada kopian:",
+        dockerCopyDataCommand: "Docker-kommando för kopiering",
+        dockerPullThenAddVolume: "Hämta sedan den senaste imagen, ta bort containern och starta den igen med samma docker run-kommando och volymalternativet nedan:",
+        dockerVolumeOption: "Volymalternativ för docker run",
         desktopReady: "Uppdateringar för skrivbordsappen",
         desktopReadyDescription:
           "Kontrollera om en nyare version av skrivbordsappen är tillgänglig.",
@@ -7813,18 +7836,11 @@ export const sv = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Uppdaterar bakänden...",
-    updatingUnslothAndBackend: "Uppdaterar Unsloth och bakänden...",
-    downloadingApp: "Laddar ned appuppdatering...",
-    installing: "Installerar uppdatering...",
+    updatingUnslothAndBackend: "Uppdaterar Unsloth och bakänden",
+    installing: "Installerar uppdatering",
+    restartWhenDone: "Unsloth startar om när installationen är klar.",
     failed: "Uppdateringen misslyckades",
-    updating: "Uppdaterar...",
-    updatingBackendDetail: "Det här kan ta några minuter. Stäng inte appen.",
-    percentDownloaded: "{percent} % nedladdat",
-    restartShortly: "Appen startas om inom kort.",
     failedDetail: "Något gick fel under uppdateringen.",
-    downloadingFile: "Laddar ned {file}",
-    downloadingAppLabel: "Laddar ned appuppdatering",
     skipRestart: "Hoppa över och starta om",
     banner: {
       dismiss: "Stäng aviseringen om appuppdatering",
@@ -8002,6 +8018,16 @@ export const sv = {
       title: "Välkommen till Unsloth",
       titleName: "Välkommen, {name}",
       body: "Kör och träna öppna modeller, direkt på din dator.",
+    },
+    import: {
+      title: "Ta med dina chattar",
+      body: "Hittades på den här datorn. Originalen ligger kvar.",
+      doneTitle: "Importerat",
+      doneBody: "Dina chattar finns i sidofältet",
+      failed:
+        "Det gick inte att importera från {sources}. Du kan försöka igen i Inställningar.",
+      partial:
+        "Vissa chattar från {sources} kunde inte importeras. Du kan försöka igen i Inställningar.",
     },
     profile: {
       label: "Ditt namn",

@@ -230,10 +230,26 @@ def group_turns(messages: list[dict]) -> list[list[dict]]:
     return groups
 
 
+class Shortened(dict):
+    """A message shown shorter than the model wrote it. ``source`` is that message: what tracks
+    messages by identity must not take it for dropped."""
+
+    def __init__(self, message: dict, **shown):
+        super().__init__(message, **shown)
+        self.source = source_of(message)
+
+    def __reduce__(self):
+        return dict, (dict(self),)
+
+
+def source_of(message: dict) -> dict:
+    return message.source if isinstance(message, Shortened) else message
+
+
 def evicted_messages(before: list[dict], after: list[dict]) -> list[dict]:
     """Messages in ``before`` but not ``after``, by identity: two turns can be byte-identical."""
-    kept = {id(message) for message in after}
-    return [message for message in before if id(message) not in kept]
+    kept = {id(source_of(message)) for message in after}
+    return [message for message in before if id(source_of(message)) not in kept]
 
 
 def truncate_oldest_messages(
@@ -600,7 +616,12 @@ def compaction_receipt_field(
 _FAILED_REPLY_MARKERS = ("error", "failed", "not found", "no such file", "traceback")
 
 # `_fit_result_to_room` swaps even an `Error: ...` for a stub without the markers above.
-_INCONCLUSIVE_REPLY_MARKERS = ("no context room left", "chars for the model;")
+_INCONCLUSIVE_REPLY_MARKERS = (
+    "no context room left",
+    "chars for the model;",
+    # A creation whose other edits were left out.
+    "edit(s) of this call were not made",
+)
 
 
 def _reply_proves_a_write(name: str, content: object) -> bool:
@@ -623,6 +644,24 @@ def _completed_phrase_for(name: str, reply: object = None) -> str:
 def compact_executed_call_arguments(messages: list[dict], call_id: str) -> list[dict]:
     """Compacts arguments of one just-run call even if protected; None, not the receipt: it is per tool."""
     return _compact_one_call(messages, call_id, None)
+
+
+_THOUGHT_END_CHARS = 600
+
+
+def without_own_text(messages: list[dict], call_id: str) -> list[dict]:
+    """One just-run call with its arguments compacted, and of a long thought before it only the end:
+    both give way to its result, which is what the model asked for."""
+    shortened = compact_executed_call_arguments(messages, call_id)
+    at = _last_index_with_call(shortened, call_id) if call_id else -1
+    thought = shortened[at].get("reasoning_content") if at >= 0 else None
+    if not isinstance(thought, str) or len(thought) <= 2 * _THOUGHT_END_CHARS:
+        return shortened
+    end = thought[-_THOUGHT_END_CHARS:]
+    end = end.partition(" ")[2] or end
+    # Its own list of calls: later calls of the batch join the copy and its source.
+    cut = Shortened(shortened[at], reasoning_content = end, tool_calls = [*shortened[at]["tool_calls"]])
+    return [*shortened[:at], cut, *shortened[at + 1 :]]
 
 
 def compact_refused_tool_arguments(messages: list[dict], call_id: str) -> list[dict]:
@@ -688,7 +727,7 @@ def _compact_one_call(
                 continue
             new_calls.append({**call, "function": {**function, "arguments": replacement}})
             changed = True
-        out.append({**message, "tool_calls": new_calls} if changed else message)
+        out.append(Shortened(message, tool_calls = new_calls) if changed else message)
     return out
 
 
@@ -791,7 +830,7 @@ def _with_receipts(
                 continue
             function = call["function"]
             new_calls.append({**call, "function": {**function, "arguments": replacement}})
-        out.append({**message, "tool_calls": new_calls})
+        out.append(Shortened(message, tool_calls = new_calls))
     return out, len(replacements)
 
 

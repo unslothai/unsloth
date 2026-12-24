@@ -153,7 +153,7 @@ _H3_VIDEO = (
 
 
 @pytest.mark.parametrize(
-    "name", ["geforce_rtx_3090_24g_20ea20f3c8.json", "geforce_rtx_4090_24g_212a6a8a8c.json"]
+    "name", ["geforce_rtx_3090_24g_f51609535f.json", "geforce_rtx_4090_24g_0a8ba44476.json"]
 )
 def test_rtx_3090_4090_tables_carry_the_minimax_h3_video_shapes(name):
     import ast

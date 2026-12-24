@@ -45,6 +45,8 @@ def may_change_something(raw_name: str, tool: Optional[Mapping[str, Any]]) -> bo
     from core.inference import tools
 
     name = tools._CAMEL_CASE_RE.sub("_", tools._MCP_TERM_SEPARATOR_RE.sub("_", raw_name))
+    if _hint(tool, "readOnlyHint", "read_only_hint") is False:
+        return True
     if _hint(tool, "destructiveHint", "destructive_hint") is True:
         # Servers that never think about hints leave it true beside readOnlyHint.
         if _hint(tool, "readOnlyHint", "read_only_hint") is not True:

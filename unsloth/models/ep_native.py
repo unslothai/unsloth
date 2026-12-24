@@ -1389,6 +1389,12 @@ def _apply_expert_parallel(model, mesh, preflight):
     tpn._drop_remote_device_map(model, ep, rank)
     if sharded or fused_lists:  # both dispatch through _ep_experts, which reads the mask
         _install_padding_mask(model)
+    from . import shard_axes
+    from .adafactor_sharded import install_sharded_adafactor
+
+    shard_axes.EXPERT_MESH = mesh
+
+    install_sharded_adafactor()
     for level in _levels(model):
         level.__dict__[_EP] = ep_mesh
         level.__dict__[_EP_REP] = rep_mesh
@@ -2626,6 +2632,9 @@ def ep_trainer_setup(trainer):
         """ "rank" (the saved layout: per-rank state) or "portable" (another layout: the 1-GPU adapter and
         optimizer.pt resharded); collective, every rank decides alike."""
         if checkpoint not in resume_mode:
+            from .adafactor_sharded import refuse_adafactor_on_another_layout
+
+            refuse_adafactor_on_another_layout(trainer, checkpoint)
             payload, error = stage(checkpoint)
             if portable_resume._agree(error is None):
                 resume_mode[checkpoint] = "rank"

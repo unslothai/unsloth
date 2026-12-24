@@ -626,6 +626,26 @@ def test_packed_load_matches_the_dense_reference(fixture):
     torch.testing.assert_close(exact, want, rtol = 1e-5, atol = 1e-5)
 
 
+def test_the_table_of_a_gguf_names_the_rows_of_a_later_batch(fixture, monkeypatch):
+    from unsloth_zoo import frozen_table_store as fts
+
+    if not hasattr(fts, "frozen_table_read_ahead"):
+        pytest.skip(reason = "this unsloth_zoo reads no rows ahead")
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "disk")
+    model = _gguf_load(fixture[1])
+    ((_, table),) = fts.iter_frozen_table_modules(model)
+    assert fts.frozen_table_read_ahead(model) is not None
+    seen, gather = [], table.frozen_table_store.gather
+    monkeypatch.setattr(
+        table.frozen_table_store,
+        "gather",
+        lambda ids, **kw: seen.append(ids.clone()) or gather(ids, **kw),
+    )
+    with torch.no_grad():
+        model(input_ids = _ids())
+    assert torch.equal(table._unsloth_ids_of_tokens(_ids()), seen[0])
+
+
 def test_mixed_halves_stay_packed_beside_an_unpacked_stack(fixture, tmp_path):
     tmp, paths, config, model, state, tensors, kv = fixture
     # Layer 1's float gate unpacks that layer, so the loader's shared Dequantize op also sees layer 0's halves.
@@ -1172,6 +1192,7 @@ def test_lora_merges_into_a_copy_of_the_gguf(fixture, tmp_path, monkeypatch, wid
 
     from unsloth.models import gguf_requant as rq
     from unsloth.models import gguf_stream_merge as sm
+    from unsloth.models import lora_rounding
 
     monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9 if wide else 0)
     torch.manual_seed(3)
@@ -1204,17 +1225,23 @@ def test_lora_merges_into_a_copy_of_the_gguf(fixture, tmp_path, monkeypatch, wid
     out.parent.mkdir()
     sm.write_stream_merged_gguf(plan, out)
     merged = dict(_gguf_load([str(out)]).named_modules())
+    names = {name: info["name"] for info, name, *_ in plan["targets"]}
     for name, layer in sm._lora_layers(trained):
         base = layer.get_base_layer()
-        want = base.dequantize_weight(torch.float32) + sm._lora_delta(
-            layer, list(layer.active_adapters), "cpu"
-        )
+        delta = sm._lora_delta(layer, list(layer.active_adapters), "cpu")
+        want = base.dequantize_weight(torch.float32) + delta
         if wide:
             got = merged[name].weight
             assert torch.equal(got.float(), want.half().float().to(got.dtype).float()), name
             continue
         columns = base.input_permutation
-        want = want if columns is None else want[:, columns]
+        if columns is not None:
+            want, delta = want[:, columns], delta[:, columns]
         assert merged[name].ggml_type == base.ggml_type
-        assert torch.equal(merged[name].weight_packed, rq.quantize_rows(want, base.ggml_type)), name
+        blocks = lora_rounding.merge_gguf_rows(
+            base.weight_packed, base.ggml_type, delta, names[name]
+        )
+        if lora_rounding.nearest_keeps_gguf(base.weight_packed, base.ggml_type, delta):
+            blocks = rq.quantize_rows(want, base.ggml_type)
+        assert torch.equal(merged[name].weight_packed, blocks), name
         assert not torch.equal(merged[name].weight_packed, base.weight_packed), name
