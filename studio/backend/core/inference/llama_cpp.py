@@ -13169,9 +13169,9 @@ _MOE_CACHE_MAPPING_ENVS = (_MOE_CACHE_DEVICE_ENV, _MOE_CACHE_MATERIALIZE_ENV)
 # llama.cpp checks the expert copy against free RAM only at load, not the prompt cache that grows later.
 _MOE_CACHE_COPY_RAM_ENV = "UNSLOTH_MOE_CACHE_COPY_RAM"
 _CUDA_REGISTER_HOST_ENV = "GGML_CUDA_REGISTER_HOST"
-# Windows lets CUDA map ~95% of the shared GPU memory, all mappings together: with 16235 MiB shared
-# (half the RAM) an RTX 5070 Laptop mapped 15392 MiB and no more.
-_CUDA_SHARED_MAP_SHARE = 0.94
+# Windows lets CUDA map the shared GPU memory less 768 MiB, all mappings together, however much RAM is
+# free: with 16235 MiB shared an RTX 5070 Laptop mapped 15392 MiB beside its 74 MiB context.
+_CUDA_SHARED_MAP_RESERVE = 768 * 1024**2
 # llama.cpp loads a MoE whose files take at most this share of the available RAM without mmap, so it
 # has nothing to copy (common.cpp common_moe_cache_load_mode).
 _MOE_CACHE_NO_MMAP_SHARE = 0.8
@@ -15352,8 +15352,11 @@ def _cuda_maps_expert_copy(expert_bytes: int, total_mib: Optional[int]) -> bool:
     # Records outlive their cards, so the largest counts: it never refuses a copy that would map.
     records = _windows_amd_adapter_records_by_luid(0x10DE)
     shared = max((r.get("shared_memory_bytes", 0) for r in records.values()), default = 0)
-    shared = shared or (total_mib or 0) * 1024**2 // 2
-    return not shared or expert_bytes <= shared * _CUDA_SHARED_MAP_SHARE
+    if not shared:
+        # Microsoft's formula for current Windows. Windows 10 shares half.
+        total = (total_mib or 0) * 1024**2
+        shared = min(total * 8 // 10, max(total - 16 * 1024**3, total // 2))
+    return not shared or expert_bytes <= shared - _CUDA_SHARED_MAP_RESERVE
 
 
 def _skip_mapped_experts_copy(cmd: Sequence[str], env: dict, name: Optional[str]) -> bool:
@@ -32875,6 +32878,9 @@ class LlamaCppBackend:
             return False
         if not self._cuda_copies_mapped_experts(binary, rocm):
             return True
+        # A copy Windows cannot map leaves the lookups on the host, like no copy.
+        if not _cuda_maps_expert_copy(expert_bytes, self._host_memory_capacity_mib()):
+            return False
         server = min(
             ckpt_bytes + _LLAMA_SERVER_HOST_MIB * 1024**2, _MOE_CACHE_COPY_SERVER_MIB * 1024**2
         )
@@ -55974,7 +55980,7 @@ class LlamaCppBackend:
                             > _MOE_CACHE_NO_MMAP_SHARE * (_copy_budget or 0) * 1024**2
                         ):
                             # llama.cpp would copy, fail to map the copy too, and keep host lookups.
-                            _copy_allowed, _sized_cache = False, []
+                            _copy_allowed, _sized_cache, _copy_extra = False, [], 0
                             logger.info(
                                 "MoE cache: no copy of the routed experts; Windows cannot map their "
                                 "%.1f GB for the GPU lookups.",
