@@ -102,6 +102,8 @@ const channel =
 (channel as { unref?: () => void } | null)?.unref?.();
 
 const inDatabase = new Map<string, SideChatSession>();
+// Deleted here, not yet in the database: its messages are read first, for Undo.
+const undoable = new Map<string, { session: SideChatSession }>();
 let connected = false;
 let leaving = false;
 let received: SideChatSession[] | undefined;
@@ -308,15 +310,18 @@ async function readSaved(ids?: string[]): Promise<SideChatSession[]> {
   });
 }
 
-const change = (run: () => Promise<void>) =>
+const change = <T>(run: () => Promise<T>) =>
   database.transaction("rw", database.sessions, database.repos, () => {
     // Checked in here: a write that waited for the switch would recreate the database.
     if (accountSwitched()) throw new Error("Another account signed in.");
     return run();
   });
 
+// False when another window has saved a newer version, which stays.
 const put = (session: SideChatSession) =>
   change(async () => {
+    const there = await database.sessions.get(session.id);
+    if (there && there.updatedAt > session.updatedAt) return false;
     const { repo, ...row } = session;
     if (repo !== undefined) {
       row.fileSessions = sideChatFileSessions(repo);
@@ -327,6 +332,7 @@ const put = (session: SideChatSession) =>
         });
     }
     await database.sessions.put(row);
+    return true;
   });
 
 const remove = (ids: string[]) =>
@@ -342,8 +348,6 @@ async function moveIn(): Promise<string[]> {
     await change(async () => {
       await remove(gone);
       for (const session of sessions) {
-        const there = await database.sessions.get(session.id);
-        if (there && there.updatedAt > session.updatedAt) continue;
         const found = isWhole(session)
           ? undefined
           : await database.repos.get(session.id);
@@ -357,19 +361,30 @@ async function moveIn(): Promise<string[]> {
 
 async function save(): Promise<void> {
   const changed: string[] = [];
+  for (const id of deletedSideChats()) {
+    const entry = undoable.get(id);
+    if (entry && entry.session.repo === undefined)
+      entry.session = { ...entry.session, repo: await readRepo(id) };
+  }
+  // Only now: Undo may have been clicked during the reads.
   const gone = deletedSideChats();
   try {
     if (gone.length > 0) await remove(gone);
-    for (const id of gone) inDatabase.delete(id);
+    for (const id of gone) {
+      inDatabase.delete(id);
+      undoable.delete(id);
+    }
     changed.push(...gone);
   } catch {
     // Tried again with the next save.
   }
   for (const session of unsavedSideChats()) {
     try {
-      await put(session);
-      inDatabase.set(session.id, session);
-      changed.push(session.id);
+      const { id } = session;
+      const saved = await put(session);
+      inDatabase.set(id, session);
+      if (saved) changed.push(id);
+      else receiveSaved(await readSaved([id]), [id]);
     } catch {
       // Storage full: these last this page, and the next save tries again.
     }
@@ -569,28 +584,24 @@ export function deleteSideChat(id: string): () => void {
   const gone = useSideChatHistory
     .getState()
     .sessions.find((session) => session.id === id);
-  let repo = gone?.repo;
-  // Queued ahead of the delete, so Undo has all of it to put back.
-  if (gone && repo === undefined)
-    afterWrites(async () => {
-      repo = await readRepo(id);
-    });
+  const entry = gone && { session: gone };
+  if (entry) undoable.set(id, entry);
   useSideChatHistory.setState((state) => ({
     sessions: state.sessions.filter((session) => session.id !== id),
   }));
-  const undo = async () => {
-    if (!gone) return;
+  return () => {
+    if (!entry) return;
+    undoable.delete(id);
     useSideChatHistory.setState((state) =>
       state.sessions.some((session) => session.id === id)
         ? state
         : {
-            sessions: [...state.sessions, { ...gone, repo }].sort(
+            sessions: [...state.sessions, entry.session].sort(
               (a, b) => b.updatedAt - a.updatedAt,
             ),
           },
     );
   };
-  return () => void (repo === undefined ? afterWrites(undo) : undo());
 }
 
 export function forgetSideChats(chat: string): void {

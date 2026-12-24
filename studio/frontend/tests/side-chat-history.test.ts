@@ -442,3 +442,50 @@ test("side chats are shown only once the backup is merged in, and wait no longer
   const next = await start(tabs());
   assert.deepEqual([shown(next)[1], local.has(KEY)], [whole[0], false]);
 });
+
+test("an older version still waiting its turn never replaces a newer one from another window", async () => {
+  const { disk, start } = browser();
+  const [one, two] = [await start(), await start()];
+  one.add("shared", { repo: { messages: [text("q", "Hi")] } });
+  await settle();
+  one.add("shared", { repo: { messages: [text("q", "Hi"), text("old", "Old")] }, updatedAt: 2 });
+  for (let index = 0; index < 5; index++) one.add(`busy${index}`, { updatedAt: 1, repo: photo("busy", 10) });
+  two.add("shared", { repo: { messages: [text("q", "Hi"), text("new", "New")] }, updatedAt: 3 });
+  await settle();
+  const newer = [["q", "Hi"], ["new", "New"]];
+  assert.equal((disk.sessions.get("shared") as unknown as Session).updatedAt, 3);
+  for (const window of [one, two, await start()]) assert.deepEqual(said((await window.loadSideChat("shared"))?.repo), newer);
+  one.add("shared", { repo: { messages: [text("q", "Hi"), text("last", "Last")] }, updatedAt: 4 });
+  await settle();
+  assert.deepEqual(said((await two.loadSideChat("shared"))?.repo), [["q", "Hi"], ["last", "Last"]]);
+});
+
+test("Undo brings a side chat back at once, whenever it is clicked and even if the page closes", async () => {
+  const { local, state, start } = browser();
+  const page = await start();
+  page.add("photo", { repo: photo("mine") });
+  await settle();
+  const kept = async () => (await (await start()).loadSideChat("photo"))?.repo;
+
+  const slow = await start();
+  let release = () => {};
+  state.reading = new Promise((resolve) => (release = resolve));
+  const undoSlow = slow.deleteSideChat("photo");
+  await settle();
+  undoSlow();
+  assert.deepEqual(slow.ids(), ["photo"]);
+  slow.fire("pagehide");
+  assert.equal(local.has(KEY), false);
+  release();
+  await settle();
+  assert.deepEqual(await kept(), photo("mine"));
+
+  const busy = await start();
+  for (const id of ["one", "two"]) busy.add(id, { chat: "single:b" });
+  const undoBusy = busy.deleteSideChat("photo");
+  await settle();
+  assert.deepEqual((await start()).ids().sort(), ["one", "two"]);
+  undoBusy();
+  await settle();
+  assert.deepEqual(await kept(), photo("mine"));
+});
