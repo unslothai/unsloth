@@ -4,6 +4,7 @@
 """The LoRA precision probe (a child importing torch and Unsloth) runs for training, never for chat alone."""
 
 import asyncio
+import sys
 import threading
 import types
 
@@ -137,6 +138,30 @@ def test_the_wait_is_bounded_and_an_unknown_verdict_is_no_refusal(probe):
     probe.answer = {}
     probe.release.set()
     _admit(_request(lora_base_precision = "fp8_lora"), {})
+
+
+def test_the_probe_asks_core_per_gpu_without_selecting_it(monkeypatch, capsys):
+    """torch.cuda.set_device opens a CUDA context, which fails on a GPU a chat model has filled."""
+
+    def _full(_index):
+        raise RuntimeError("CUDA error: out of memory")
+
+    cuda = types.SimpleNamespace(
+        is_available = lambda: True, device_count = lambda: 2, set_device = _full
+    )
+    precision = types.ModuleType("unsloth.precision")
+    precision.fp8_lora_available = lambda device = None: (device == 1, "sm80 lacks fp8")
+    precision.int8_lora_available = lambda device = None: (False, f"no int8 on GPU {device}")
+    core = types.ModuleType("unsloth")
+    core.precision = precision
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda = cuda))
+    monkeypatch.setitem(sys.modules, "unsloth", core)
+    monkeypatch.setitem(sys.modules, "unsloth.precision", precision)
+    lp._probe_main()
+    assert lp.parse_probe_output(capsys.readouterr().out) == {
+        "fp8_lora": {"supported": True, "reason": None},
+        "gguf_int8_base": {"supported": False, "reason": "no int8 on GPU 0"},
+    }
 
 
 def test_the_start_route_waits_before_it_checks():

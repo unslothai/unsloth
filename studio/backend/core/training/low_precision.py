@@ -213,14 +213,17 @@ def _verdict(ok: Any, reason: Any) -> dict[str, Any]:
 
 
 def core_lora_precision_verdicts(
-    precision: Any, legacy_fp8: Any, legacy_int8: Any
+    precision: Any,
+    legacy_fp8: Any,
+    legacy_int8: Any,
+    device: Optional[int] = None,
 ) -> dict[str, dict[str, Any]]:
-    """unsloth.precision's fp8_lora_available / int8_lora_available when Core ships them, else Core's load-time
-    checks: ``legacy_fp8()`` raises its ValueError refusal, ``legacy_int8()`` returns None or why not."""
+    """unsloth.precision's fp8_lora_available / int8_lora_available for ``device`` when Core ships them, else Core's
+    load-time checks: ``legacy_fp8()`` raises its ValueError refusal, ``legacy_int8()`` returns None or why not."""
     out: dict[str, dict[str, Any]] = {}
     fp8 = getattr(precision, "fp8_lora_available", None)
     if callable(fp8):
-        out["fp8_lora"] = _verdict(*fp8())
+        out["fp8_lora"] = _verdict(*fp8(device))
     else:
         try:
             legacy_fp8()
@@ -229,7 +232,7 @@ def core_lora_precision_verdicts(
             out["fp8_lora"] = _verdict(False, exc)
     int8 = getattr(precision, "int8_lora_available", None)
     if callable(int8):
-        out["gguf_int8_base"] = _verdict(*int8())
+        out["gguf_int8_base"] = _verdict(*int8(device))
     else:
         reason = legacy_int8()
         out["gguf_int8_base"] = _verdict(reason is None, reason)
@@ -259,16 +262,19 @@ def _probe_main() -> None:
 
             def legacy_fp8():
                 from unsloth.models.float8_training import resolve_fp8_lora
+                torch.cuda.set_device(index)
                 resolve_fp8_lora("fp8_lora")
 
             def legacy_int8():
                 from unsloth.kernels.int8_lora import int8_lora_supported
-                return int8_lora_supported(torch.device("cuda", torch.cuda.current_device()))
+                return int8_lora_supported(torch.device("cuda", index))
 
             per_gpu = []
             for index in range(torch.cuda.device_count()):
-                torch.cuda.set_device(index)
-                per_gpu.append(core_lora_precision_verdicts(precision, legacy_fp8, legacy_int8))
+                # By index, not set_device: that opens a CUDA context, which fails on a GPU a chat model has filled.
+                per_gpu.append(
+                    core_lora_precision_verdicts(precision, legacy_fp8, legacy_int8, index)
+                )
             result = merge_gpu_verdicts(per_gpu)
     except Exception as exc:  # noqa: BLE001 -- unknown, never a refusal
         result = {"_error": f"{type(exc).__name__}: {exc}"[:500]}
