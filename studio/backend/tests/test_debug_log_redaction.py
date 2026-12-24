@@ -50,6 +50,9 @@ SECRETS = [
     # The host starts after the last "@", so a password may hold one unescaped.
     ("No vLLM version from http://dan:pa@ss99word@gpu.local:8000/v1", "ss99word"),
     ("No vLLM version from http://dan@example.com:pass99word@gpu.local:8000/v1", "pass99word"),
+    ("GET http://:tok3nvalue@gpu.local/v1", "tok3nvalue"),
+    ("GET http://:pa@ss77word@gpu.local/v1", "ss77word"),
+    ("GET http://key88value:@gpu.local/v1", "key88value"),
     ("password: hunter2hunter2", "hunter2hunter2"),
     # "_" is a word character, so a \b before the key name never fires inside an env-style name.
     ("OPENAI_API_KEY=opaquevalue123456", "opaquevalue123456"),
@@ -168,8 +171,10 @@ def test_an_unterminated_quote_does_not_mask_the_next_line():
         ("GET http://dan:pa@ss@gpu.local?m=a@b", "GET http://<redacted>@gpu.local?m=a@b"),
         ("GET http://dan:pa@ss@[::1]:8000/a@b", "GET http://<redacted>@[::1]:8000/a@b"),
         ("GET http://gpu.local/v1/a@b", "GET http://gpu.local/v1/a@b"),
+        ("GET http://gpu.local:8000/v1", "GET http://gpu.local:8000/v1"),
+        ("GET http://[::1]:8000/a@b", "GET http://[::1]:8000/a@b"),
     ],
-    ids = ["json", "query", "ipv6", "no-login"],
+    ids = ["json", "query", "ipv6", "no-login", "no-login-port", "no-login-ipv6"],
 )
 def test_an_at_sign_after_the_host_does_not_hide_the_host(line, expected):
     assert redact_log_text(line) == expected
