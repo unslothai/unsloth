@@ -2199,16 +2199,33 @@ def mmproj_f16_unsafe(name: Optional[str]) -> bool:
     return bool(name) and _F16_UNSAFE_MMPROJ_RE.search(str(name)) is not None
 
 
-def cached_f16_mmproj_unsafe(name: Optional[str]) -> bool:
+def nemochonk_mmproj(name: Optional[str]) -> bool:
+    return "nemochonk" in str(name or "").lower()
+
+
+def _llama_backend() -> Optional[str]:
+    """Read from the install marker: no llama-server is started."""
+    try:
+        from utils.hardware.hardware import _installed_llama_backend
+        return _installed_llama_backend()
+    except Exception as e:
+        logger.debug(f"llama.cpp backend lookup failed: {e}")
+        return None
+
+
+def cached_f16_mmproj_unsafe(name: Optional[str], vision_on_cpu: bool = False) -> bool:
     """Whether an F16 projector already on disk is replaced, not just ranked last."""
     if not mmproj_f16_unsafe(name):
         return False
-    if "nemochonk" in str(name).lower():
+    if not nemochonk_mmproj(name):
+        return True
+    backend = _llama_backend()
+    if vision_on_cpu or backend == "cpu":
+        return False
+    if backend in ("cuda", "rocm"):
         try:
             from core.inference.llama_cpp import LlamaCppBackend
-            from utils.hardware.hardware import _installed_llama_backend
-            if _installed_llama_backend() in ("cuda", "rocm"):
-                return (LlamaCppBackend.probe_build_number() or 0) < _NEMOCHONK_F16_CUDA_BUILD
+            return (LlamaCppBackend.probe_build_number() or 0) < _NEMOCHONK_F16_CUDA_BUILD
         except Exception as e:
             logger.debug(f"cached_f16_mmproj_unsafe probe failed: {e}")
     return True
@@ -2237,7 +2254,9 @@ def device_mmproj_precision() -> str:
 
 def mmproj_order(*model_names: Optional[str]) -> Optional[tuple]:
     """None keeps the F16-first default."""
-    if any(mmproj_f16_unsafe(n) for n in model_names):
+    unsafe = [n for n in model_names if mmproj_f16_unsafe(n)]
+    # The CPU backend keeps activations in F32, so NemoChonk's F16 cannot overflow there and is more exact.
+    if unsafe and not (all(map(nemochonk_mmproj, unsafe)) and _llama_backend() == "cpu"):
         return MMPROJ_ORDER_NO_F16
     return MMPROJ_ORDER_BF16 if device_mmproj_precision() == "bf16" else None
 

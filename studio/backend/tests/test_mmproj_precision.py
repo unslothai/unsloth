@@ -334,6 +334,7 @@ def test_mimo_vl_does_not_reuse_a_cached_f16_projector(device, monkeypatch, tmp_
         ("rocm", 13559, True),
         ("vulkan", 13656, False),
         ("metal", 13656, False),
+        ("cpu", None, True),
         (None, 13656, False),
     ],
 )
@@ -348,7 +349,81 @@ def test_nemochonk_keeps_a_cached_f16_projector_only_where_it_works(
         monkeypatch, tmp_path, "mmproj-F16.gguf", "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"
     )
     assert got is None and seen["reuse_snapshot_sibling"] is reused
-    assert seen["pick"](NEMOCHONK_LISTING) == "mmproj-BF16.gguf"
+    picked = "mmproj-F16.gguf" if installed == "cpu" else "mmproj-BF16.gguf"
+    assert seen["pick"](NEMOCHONK_LISTING) == picked
+
+
+def test_nemochonk_on_a_cpu_build_picks_f16_everywhere(device, monkeypatch, tmp_path):
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "_installed_llama_backend", lambda: "cpu")
+    monkeypatch.setattr(
+        LlamaCppBackend, "probe_build_number", staticmethod(lambda: pytest.fail("probed"))
+    )
+    assert preferred_mmproj_sibling(_siblings(NEMOCHONK_LISTING)).rfilename == "mmproj-F16.gguf"
+    assert _local_pick(tmp_path, NEMOCHONK_LISTING) == "mmproj-F16.gguf"
+    assert mmproj_order("unsloth/MiMo-VL-7B-RL-GGUF") == MMPROJ_ORDER_NO_F16
+
+
+def _snapshot_with_f16(tmp_path, repo):
+    snap = tmp_path / f"models--{repo.replace('/', '--')}" / "snapshots" / "abc"
+    _touch(snap / "mmproj-F16.gguf")
+    return snap, str(_touch(snap / "model-UD-IQ2_XXS.gguf"))
+
+
+@pytest.mark.parametrize(
+    "repo, kwargs, reused",
+    [
+        ("unsloth/NemoChonk-GGUF", {}, "mmproj-F16.gguf"),
+        ("unsloth/NemoChonk-GGUF", {"skip_fetch": lambda name: True}, None),
+        ("unsloth/MiMo-VL-7B-RL-GGUF", {}, None),
+    ],
+)
+def test_a_failed_bf16_download_keeps_nemochonks_cached_f16(
+    device, monkeypatch, tmp_path, repo, kwargs, reused
+):
+    from core.inference import llama_cpp
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "_installed_llama_backend", lambda: "vulkan")
+    monkeypatch.setattr(llama_cpp, "_companion_repo_files", lambda *a: list(NEMOCHONK_LISTING))
+    fetched = []
+
+    def drop(hf_repo, filename, *a, **k):
+        fetched.append(filename)
+        raise ConnectionError("dropped")
+
+    monkeypatch.setattr(llama_cpp, "hf_hub_download_with_xet_fallback", drop)
+    _, weight = _snapshot_with_f16(tmp_path, repo)
+    backend = object.__new__(LlamaCppBackend)
+    backend._cancel_event = threading.Event()
+    got = backend._download_mmproj(hf_repo = repo, near_path = weight, **kwargs)
+    assert (got and Path(got).name) == reused
+    assert fetched == ([] if kwargs else ["mmproj-BF16.gguf"])
+
+
+def test_nemochonk_vision_on_the_cpu_keeps_the_cached_f16(device, monkeypatch, tmp_path):
+    from core.inference import llama_cpp
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "_installed_llama_backend", lambda: "vulkan")
+    monkeypatch.setattr(llama_cpp, "_companion_repo_files", lambda *a: pytest.fail("listed"))
+    snap, weight = _snapshot_with_f16(tmp_path, "unsloth/NemoChonk-GGUF")
+    backend = object.__new__(LlamaCppBackend)
+    backend._cancel_event = threading.Event()
+    got = backend._download_mmproj(
+        hf_repo = "unsloth/NemoChonk-GGUF", near_path = weight, vision_on_cpu = True
+    )
+    assert got == str(snap / "mmproj-F16.gguf")
+
+
+@pytest.mark.parametrize("header", [b"", b"GGUF", b"GGUF" + b"\xff" * 64])
+def test_a_broken_weight_header_still_finds_a_projector(device, tmp_path, header):
+    weight = tmp_path / "my-model.gguf"
+    weight.write_bytes(header)
+    for n in ("mmproj-F16.gguf", "mmproj-BF16.gguf"):
+        _touch(tmp_path / n)
+    assert Path(detect_mmproj_file(str(weight))).name == "mmproj-F16.gguf"
 
 
 def test_renamed_nemochonk_is_read_from_the_weight_header(device, tmp_path):
