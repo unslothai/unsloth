@@ -21,6 +21,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Callable, Optional
 
+from core.inference.mcp_images import without_image_names, without_image_notes
 from core.inference.message_content import is_injected, with_attachments
 from storage import rag_db
 
@@ -2802,7 +2803,7 @@ def _transcript_records(messages):
         record = 0
         for message in _archivable(group):
             role = message["role"]
-            text = _text_of(message.get("content"))
+            text = _text_of(without_image_notes(message).get("content"))
             if text:
                 record += 1
                 yield (
@@ -2914,7 +2915,7 @@ def recall(
 ) -> Optional[tuple[str, list[dict]]]:
     """Lexical first, since recall is mostly exact match; no relevance floor, as weak matches beat none."""
     with retrieval.query_vector_memo(), recall_session():
-        return _recall(
+        found = _recall(
             thread_id,
             query,
             top_k = top_k,
@@ -2922,6 +2923,13 @@ def recall(
             extra_queries = extra_queries,
             forced = forced,
         )
+    if not found:
+        return None
+    # Cleaned here and not where a turn is stored: another stored text would archive old chats again.
+    text, sources = found
+    return without_image_names(text), [
+        {**source, "text": without_image_names(source.get("text") or "")} for source in sources
+    ]
 
 
 def _recall(

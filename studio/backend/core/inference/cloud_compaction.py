@@ -21,6 +21,8 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 import structlog
 
+from core.inference.mcp_images import without_image_notes
+
 logger = structlog.get_logger(__name__)
 
 # The newest turns stay verbatim up to this many tokens, or this share of the prompt budget.
@@ -383,7 +385,7 @@ def render_transcript(messages: list[dict]) -> str:
     for message in messages:
         role = str(message.get("role") or "user")
         limit = _TRANSCRIPT_TOOL_CHARS if role == "tool" else _TRANSCRIPT_MESSAGE_CHARS
-        text = message_text(message).strip()
+        text = message_text(without_image_notes(message)).strip()
         if len(text) > limit:
             text = text[: limit // 2] + "\n[...]\n" + text[-limit // 2 :]
         calls = _tool_call_text(message)
