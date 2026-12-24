@@ -8,10 +8,12 @@ import { test } from "node:test";
 import ts from "./helpers/typescript.mjs";
 import { userActionGate } from "../src/features/browser/frame-message.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { loadWithStubs, type StubElement, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
-const { chatTabs, currentEntry, useBrowserStore } = await import("../src/features/browser/store.ts");
-const { isEditorPreviewTab } = await import("../src/features/browser/editor-preview-tab.ts");
+const browserStore = await import("../src/features/browser/store.ts");
+const { chatTabs, currentEntry, useBrowserStore } = browserStore;
+const { isEditorPreviewTab, threadOfChatKey } = await import("../src/features/browser/editor-preview-tab.ts");
 type Tab = ReturnType<typeof chatTabs>[number];
 
 function sourceCode(file: string, names: string[], globals: Record<string, unknown>): Record<string, unknown> {
@@ -60,6 +62,121 @@ function visit(ids: string[]): readonly string[] {
   for (const id of ids) mounted = mountedTabIds(mounted, tabs(), id);
   return mounted;
 }
+
+// Renders the panel over the real store; every other import does nothing.
+function browserPanel() {
+  const nothing: unknown = new Proxy(() => {}, {
+    get: (_, name) => (name === Symbol.toPrimitive ? () => "" : nothing),
+    apply: () => nothing,
+  });
+  const opened: unknown[] = [];
+  const cells: unknown[] = [];
+  let at = 0;
+  let settled = false;
+  const useState = (initial: unknown) => {
+    const cell = at++;
+    if (!(cell in cells)) cells[cell] = typeof initial === "function" ? initial() : initial;
+    const set = (next: unknown) => {
+      settled = false;
+      cells[cell] = next;
+    };
+    return [cells[cell], set];
+  };
+  const specifiers = [...readSrc("features/browser/browser-panel.tsx").matchAll(/from "([^"]+)";/g)].map((match) => match[1]);
+  const { BrowserPanel } = loadWithStubs<{ BrowserPanel: (props: object) => StubElement }>(
+    new URL("../src/features/browser/browser-panel.tsx", import.meta.url),
+    {
+      ...Object.fromEntries(specifiers.map((name) => [name, nothing])),
+      react: { ...(nothing as object), createContext: () => ({}), memo: (component: unknown) => component, useEffect() {}, useRef: () => ({}), useState },
+      "react/jsx-runtime": stubJsxRuntime(),
+      "zustand/shallow": { useShallow: (selector: unknown) => selector },
+      "@tanstack/react-router": { useNavigate: () => (to: unknown) => opened.push(to) },
+      "@/components/ui/alert-dialog": { AlertDialog: "question" },
+      "./editor-preview-tab": { isEditorPreviewTab, threadOfChatKey },
+      "./store": {
+        ...browserStore,
+        useBrowserStore: Object.assign((select: (state: unknown) => unknown) => select(useBrowserStore.getState()), useBrowserStore),
+      },
+      "./tab-view": { TabView: "page" },
+    },
+  );
+  const render = (type: string, props: object = {}) => {
+    let tree: StubElement | undefined;
+    for (settled = false; !settled; ) {
+      settled = true;
+      at = 0;
+      tree = BrowserPanel(props);
+    }
+    const found: Record<string, unknown>[] = [];
+    const walk = (node: unknown) => {
+      if (Array.isArray(node)) node.forEach(walk);
+      else if (node && typeof node === "object") {
+        const { type: of, props: own } = node as StubElement;
+        if (of === type) found.push(own);
+        walk(own?.children);
+      }
+    };
+    walk(tree);
+    return found;
+  };
+  return {
+    opened,
+    pages: (props?: object) => render("page", props).map((page) => `${(page.tab as Tab).id}${page.active ? " front" : ""}`),
+    question: () => render("question")[0] as { open: boolean; onOpenChange: (open: boolean) => void },
+  };
+}
+
+test("a page typed into keeps running while another chat is shown, and is back with its chat", () => {
+  const store = useBrowserStore.getState();
+  store.showChat("single:a");
+  const [form] = openTabs(["https://a.example/"]);
+  const panel = browserPanel();
+  assert.deepEqual(panel.pages(), [`${form} front`]);
+  type(form);
+  store.showChat("single:b");
+  const front = useBrowserStore.getState().activeTabId;
+  assert.deepEqual(panel.pages(), [form, `${front} front`]);
+  store.closePanel();
+  assert.deepEqual(panel.pages({ open: false }), [form]);
+  store.showChat("single:a");
+  assert.deepEqual(panel.pages(), [`${form} front`]);
+  store.closePanel();
+  assert.deepEqual(panel.pages({ open: false }), []);
+});
+
+test("Cancel goes back to the chat whose page would be unloaded", () => {
+  const store = useBrowserStore.getState();
+  for (const [chat, address] of [["single:a", { thread: "a" }], ["compare:pair", { compare: "pair" }]] as const) {
+    store.showChat(chat);
+    const ids = openTabs(["1", "2", "3", "4", "5"].map((name) => `https://${name}.example/`));
+    const panel = browserPanel();
+    for (const id of ids) {
+      store.activateTab(id);
+      store.updateTab(id, { loading: false });
+      panel.pages();
+      type(id);
+    }
+    assert.equal(panel.question().open, false);
+    store.showChat("single:b");
+    assert.equal(panel.question().open, true);
+    panel.question().onOpenChange(false);
+    assert.deepEqual(panel.opened, [{ to: "/chat", search: address }]);
+    store.showChat(chat);
+    assert.equal(panel.question().open, false);
+    assert.deepEqual(panel.pages(), [...ids.slice(0, 4), `${ids[4]} front`]);
+    openTabs([]);
+  }
+});
+
+test("a chat that was never saved does not keep its page running", async () => {
+  const store = useBrowserStore.getState();
+  store.showChat("project:p:draft");
+  const [form] = openTabs(["https://a.example/"]);
+  type(form);
+  store.showChat("single:b");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(useBrowserStore.getState().tabs.find((tab) => tab.id === form)?.typedAt, undefined);
+});
 
 test("a page typed into stays live when two more tabs are opened", () => {
   const [form, example, banana] = openTabs([
