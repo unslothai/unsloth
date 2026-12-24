@@ -1025,6 +1025,7 @@ Environment:
             } else {
                 _RemovePath $childPath
             }
+            # What an interrupted update keeps for its next run.
             _RemovePath (Join-Path $masterRoot ".staging\$childName.downloads")
         }
         foreach ($lockName in @(".llama.cpp.install.lock", ".node.install.lock",

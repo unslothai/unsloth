@@ -795,6 +795,7 @@ _unsloth_uninstall_main() {
                 else
                     _remove_path "$_mr_path"
                 fi
+                # What an interrupted update keeps for its next run.
                 _remove_path "$_mr_root/.staging/$_mr_child.downloads"
             done
             for _mr_lock in .llama.cpp.install.lock .node.install.lock \
