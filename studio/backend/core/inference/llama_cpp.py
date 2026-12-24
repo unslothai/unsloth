@@ -66853,6 +66853,7 @@ class LlamaCppBackend:
             mcp_image_share,
             mcp_image_targets,
             never_needs_approval,
+            with_shorter_copies,
         )
         from core.inference.mcp_image import note_attached_image
 
@@ -67026,9 +67027,14 @@ class LlamaCppBackend:
                 if has_unpriced_media(conversation)
                 else lambda messages: _document_room(messages, _first_prompt_tokens),
             )
-        if _auto:
-            for message, content in _auto.get("earlier_copies", ()):
+
+        def _shorten_earlier_copies(exchange) -> None:
+            # In place: a new dict would read as an evicted turn and be archived.
+            for message, content in exchange.get("earlier_copies", ()):
                 message["content"] = content
+
+        if _auto:
+            _shorten_earlier_copies(_auto)
             conversation.extend(_auto["messages"])
         _auto_satisfies_forced_choice = bool(_auto) and (
             tool_choice == "required" or forced_tool_name(tool_choice) == "search_knowledge_base"
@@ -67772,7 +67778,10 @@ class LlamaCppBackend:
                                         ),
                                         len(base),
                                     )
-                                    candidate = base[:at] + refreshed["messages"] + base[at:]
+                                    accepted = base[:at] + refreshed["messages"] + base[at:]
+                                    candidate = with_shorter_copies(
+                                        accepted, refreshed.get("earlier_copies", ())
+                                    )
                                     measured = _fit_count_tokens(
                                         candidate, safe_tools, _reasoning_kw
                                     )
@@ -67813,7 +67822,8 @@ class LlamaCppBackend:
                                                 - sent_tokens,
                                             )
                                         _auto = refreshed
-                                        conversation = candidate
+                                        _shorten_earlier_copies(refreshed)
+                                        conversation = accepted
                                         truncation["prompt_tokens_after"] = measured
                                         # A forced name stays forced: this fit priced and worded the prompt for that one tool.
                                         if tool_choice == "required":

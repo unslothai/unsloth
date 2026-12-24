@@ -8588,6 +8588,62 @@ def test_a_long_document_leaves_room_for_a_tool_result(
     assert all(budget >= 32_768 * tools._PAGE_CONTEXT_SHARE for budget in budgets)
 
 
+@pytest.mark.parametrize("accepted", [True, False])
+def test_a_document_sent_after_compaction_replaces_its_earlier_copy(
+    rag_conn, monkeypatch, accepted
+):
+    from core.inference import tools
+    from core.rag.tool import whole_document_context
+
+    from .test_rag_whole_document import _add_orders, _passages
+
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    backend._effective_context_length = 32_768
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: int(len(json.dumps(messages)) / 2.5),
+    )
+    archived = []
+
+    def archive_and_recall(conversation, before, **_kw):
+        archived.extend(m["content"] for m in llama_cpp.evicted_messages(before, conversation))
+        return dict(conversation = conversation, counts = {}, recalled = False)
+
+    monkeypatch.setattr(llama_cpp, "_archive_and_recall", archive_and_recall)
+    if not accepted:
+        monkeypatch.setattr(llama_cpp, "_effective_headroom_ratio", lambda _ratio: 1.0)
+    _add_orders(rag_conn, 215)
+    _passages(monkeypatch)
+    whole, _ = whole_document_context(scope_thread_id = "t1", max_tokens = 100_000)
+    earlier = tools.build_synthetic_search_exchange(
+        tool_name = "search_knowledge_base",
+        call_prefix = "rag_auto_",
+        status_label = "Searching documents",
+        query = "first",
+        text = whole,
+        sources = None,
+    )
+    _run_tool_loop(
+        backend,
+        [
+            {"role": "user", "content": "unrelated " * 5000},
+            {"role": "assistant", "content": "Noted"},
+            {"role": "user", "content": "How many orders are there?"},
+            *earlier["messages"],
+            {"role": "assistant", "content": "215"},
+            {"role": "user", "content": "And the last one?"},
+        ],
+        [{"type": "function", "function": {"name": "search_knowledge_base"}}],
+        context_overflow = "truncate_oldest",
+        context_policy = "rolling",
+        rag_scope = {"thread_id": "t1", "context_length": 32_768},
+    )
+    sent = [m["content"] for m in payloads[0]["messages"] if m["role"] == "tool"]
+    assert sent == ([tools._DOCUMENT_MOVED_NOTE, whole] if accepted else [whole, "PASSAGES"])
+    assert whole not in archived and tools._DOCUMENT_MOVED_NOTE not in archived
+
+
 def test_a_document_the_fit_takes_out_leaves_its_passages(monkeypatch):
     from core.inference import tools
 

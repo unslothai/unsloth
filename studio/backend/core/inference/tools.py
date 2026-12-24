@@ -17305,6 +17305,12 @@ def _document_copies(conversation: list[dict], thread_id: str) -> list[tuple[dic
     ]
 
 
+def with_shorter_copies(messages: list[dict], copies: list[tuple[dict, str]]) -> list[dict]:
+    """The messages as sent once the earlier copies give way; the originals are left alone."""
+    shorter = {id(msg): content for msg, content in copies}
+    return [{**msg, "content": shorter[id(msg)]} if id(msg) in shorter else msg for msg in messages]
+
+
 def _last_searchable_text(messages):
     """The most recent EARLIER user turn that names something to search for, or None."""
     try:
@@ -17721,11 +17727,7 @@ def _build_rag_autoinject(
             ):
                 # Only the newest copy is kept, so the earlier ones do not use up the room.
                 copies = _document_copies(conversation, thread_id)
-                shorter = {id(msg): content for msg, content in copies}
-                rest = [
-                    {**msg, "content": shorter[id(msg)]} if id(msg) in shorter else msg
-                    for msg in conversation
-                ]
+                rest = with_shorter_copies(conversation, copies)
                 free = prompt_room(rest)
 
                 def price_in_prompt(text) -> float:
