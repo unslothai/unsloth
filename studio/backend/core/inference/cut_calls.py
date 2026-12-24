@@ -46,6 +46,11 @@ _FOLD_WRITTEN = re.compile(r"\s\s\[(?:…|\\u2026)\d+ lines(?:…|\\u2026)\]")
 _HEAD_ALONE = re.compile(r'(?<=\\n)(?:def|class) (?:[^\\"]|\\[^n])*:\\n(?=(?:def|class) )')
 # A line of a command that opens a file or script of its own: `cat > a.py <<'EOF'`.
 _HEREDOC = re.compile(r"(?!.* = )\S.*<<-?\s*['\"\\]?[A-Za-z_]")
+# Two parts of one program can share these, unlike the lines that define something.
+_FLOW = re.compile(
+    r"(?:async |\}\s*)?"
+    r"(?:for|if|elif|else|while|until|with|try|except|catch|finally|switch|case|match|select)\b"
+)
 # Where a line starts in the text of a JSON string: behind a break, or with the string.
 _LINE_START = re.compile(r'(?<!\\)(?:\\\\)*(?:\\n|")')
 _DANGLING_ESCAPE = re.compile(r"\\(?:u[0-9a-fA-F]{0,3})?\Z")
@@ -364,7 +369,7 @@ def _before_a_new_start(text: str) -> Optional[str]:
         if _HEREDOC.match(line):
             seen, again = files.setdefault(line, set()), []
         inside = ""
-        if len(line.strip()) >= 8 and not line[0].isspace():
+        if len(line.strip()) >= 8 and not line[0].isspace() and not _FLOW.match(line):
             inside = next((after for after in lines[position + 1 :] if after.strip()), "")
         if inside[:1].isspace():
             if line not in seen:

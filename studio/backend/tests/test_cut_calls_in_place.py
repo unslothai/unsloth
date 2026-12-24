@@ -834,3 +834,16 @@ def test_a_call_that_hardly_grows_ends_the_run(monkeypatch, tmp_path, brings, re
     noted = [p for p in payloads if "This call did not run" in str(p["messages"][-1]["content"])]
     # However long it went on, its text is kept.
     assert noted and not ran and "row 1 " in _saved(tmp_path, noted[0]["messages"][-1]["content"])
+
+
+def test_a_second_part_with_the_same_loops_is_no_new_start(monkeypatch, tmp_path):
+    code = "".join(
+        f"for row in rows:\n    {part}(row)\nif errors:\n    print('{part}', errors)\n"
+        f"while warnings:\n    print('{part}', warnings.pop())\n"
+        for part in ("load", "check")
+    )
+    raw = json.dumps({"code": code + "print('all done')\n"})
+    ran = []
+    streams = [*_pieces("python", raw, [raw.index("all done")]), _ANSWER]
+    _run(monkeypatch, tmp_path, streams, offered = (tools.PYTHON_TOOL,), ran = ran)
+    assert ran == [json.loads(raw)]
