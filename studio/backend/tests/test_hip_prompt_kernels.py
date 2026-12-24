@@ -1,0 +1,276 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Qwen4 prompt kernels of the ROCm library: set on Linux for a model that sits whole on one gfx1201 card, only when the
+installed libraries read each switch; 2048 prompt batches only where the one-bit selection mask pays for them."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import core.inference.llama_cpp as lc  # noqa: E402
+from utils import binary_scan  # noqa: E402
+
+KERNELS = {
+    "GGML_HIP_MOE_FFN_WMMA": "1",
+    "GGML_HIP_GDN_CHUNK16": "1",
+    "GGML_HIP_LI_WMMA": "1",
+    "GGML_HIP_MM_F32_WMMA": "1",
+}
+FUSE = {"GGML_HIP_HC_PROMPT_FUSE": "1"}
+UPMIX = {"GGML_HIP_HC_UPMIX": "1"}
+MASK = {"LLAMA_QSA_BIT_MASK": "1", "LLAMA_QSA_COMPACT_INDEXER": "1", "GGML_HIP_FA_256_GROUP": "1"}
+ALL = {**KERNELS, **UPMIX, **MASK}
+HIP = (*KERNELS, *UPMIX, "GGML_HIP_FA_256_GROUP")
+LLAMA = ("LLAMA_QSA_BIT_MASK", "LLAMA_QSA_COMPACT_ALLFIT")
+GROUP = "UNSLOTH_HIP_PROMPT_KERNELS"
+RESIDENT = ["--parallel", "1", "--flash-attn", "on", "-c", "243456", "-ngl", "-1", "--fit", "off"]
+
+
+@pytest.fixture(autouse = True)
+def _fresh(monkeypatch):
+    for row in lc._PIN_OPT_INS:
+        monkeypatch.delenv(row.switch, raising = False)
+        monkeypatch.delenv(row.env, raising = False)
+    for name in (GROUP, "LLAMA_QSA_COMPACT_INDEXER", "UNSLOTH_QWEN4_QSA_COMPACT"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    binary_scan.clear()
+    yield
+    binary_scan.clear()
+
+
+def _build(
+    path,
+    hip = HIP,
+    llama = LLAMA,
+    hip_name = "libggml-hip.so",
+    llama_name = "libllama.so",
+):
+    path.mkdir(parents = True, exist_ok = True)
+    for name, keys in ((hip_name, hip), (llama_name, llama)):
+        (path / name).write_bytes(b"x\0" + b"".join(k.encode() + b"\0" for k in keys))
+    (path / "llama-server").write_bytes(b"\x7fELF" + b"\0" * 64)
+    return str(path / "llama-server")
+
+
+def _run(
+    binary,
+    args = RESIDENT,
+    env = FUSE,
+    arch = "qwen4exp",
+    backend = "rocm",
+    gfx = "gfx1201",
+    n_gpus = 1,
+):
+    env = dict(env)
+    before = dict(env)
+    lc._pin_opt_in_env(
+        [binary, "-m", "m.gguf", *args],
+        env,
+        architecture = arch,
+        backend = backend,
+        n_gpus = n_gpus,
+        hip_arch = gfx,
+    )
+    assert all(env[k] == v for k, v in before.items())
+    return {k: v for k, v in env.items() if k not in before}
+
+
+def test_whole_qwen4_on_one_rdna4_card(tmp_path):
+    binary = _build(tmp_path)
+    assert _run(binary) == ALL
+    assert _run(binary, gfx = "GFX1201:sramecc-:xnack-") == ALL
+    assert _run(binary, [*RESIDENT, "--spec-type", "draft-mtp"]) == ALL
+
+
+def test_the_read_kernel_needs_the_fusion(tmp_path):
+    assert _run(_build(tmp_path), env = {}) == {**KERNELS, **MASK}
+
+
+@pytest.mark.parametrize("gfx", ["gfx1200", "gfx1100", "gfx1151", "gfx1030", "gfx942", "", None])
+def test_unmeasured_cards_stay_off(tmp_path, gfx):
+    assert _run(_build(tmp_path), gfx = gfx) == {}
+
+
+@pytest.mark.parametrize("backend", ["cuda", "vulkan", "unified", "cpu", "unknown"])
+def test_only_the_rocm_backend(tmp_path, backend):
+    assert _run(_build(tmp_path), backend = backend) == {}
+
+
+@pytest.mark.parametrize("arch", ["gemma4", "inkling2", "nemochonk", "qwen35"])
+def test_only_qwen4(tmp_path, arch):
+    assert _run(_build(tmp_path), arch = arch) == {}
+
+
+def test_two_gpus_stay_off(tmp_path):
+    assert _run(_build(tmp_path), n_gpus = 2) == {}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--fit", "on"],
+        ["--moe-cache-mib", "auto"],
+        ["-ngl", "20"],
+        ["-ot", "exps=CPU"],
+        ["--n-cpu-moe", "4"],
+        ["--no-kv-offload"],
+    ],
+)
+def test_a_split_model_stays_off(tmp_path, extra):
+    assert _run(_build(tmp_path), [*RESIDENT, *extra]) == {}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--parallel", "2"],
+        ["--flash-attn", "off"],
+        ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"],
+        ["--cache-type-v", "q8_0"],
+    ],
+)
+def test_the_mask_needs_one_slot_flash_attention_and_f16_kv(tmp_path, extra):
+    assert _run(_build(tmp_path), [*RESIDENT, *extra]) == {**KERNELS, **UPMIX}
+
+
+@pytest.mark.parametrize("missing", HIP)
+def test_each_kernel_waits_for_its_own_switch(tmp_path, missing):
+    got = _run(_build(tmp_path, hip = [k for k in HIP if k != missing]))
+    gone = set(MASK) if missing == "GGML_HIP_FA_256_GROUP" else {missing}
+    assert got == {k: v for k, v in ALL.items() if k not in gone}
+
+
+@pytest.mark.parametrize("missing", LLAMA)
+def test_the_mask_needs_both_libraries(tmp_path, missing):
+    got = _run(_build(tmp_path, llama = [k for k in LLAMA if k != missing]))
+    assert got == {**KERNELS, **UPMIX}
+
+
+def test_a_release_without_the_pins_is_left_alone(tmp_path):
+    assert _run(_build(tmp_path, hip = ("GGML_HIP_HC_PROMPT_FUSE",), llama = ())) == {}
+
+
+def test_the_switch_must_sit_in_the_rocm_library(tmp_path):
+    assert _run(_build(tmp_path, hip_name = "libggml-cuda.so")) == {}
+
+
+def test_windows_stays_off(tmp_path, monkeypatch):
+    binary = _build(tmp_path, hip_name = "ggml-hip.dll", llama_name = "llama.dll")
+    assert _run(binary) == ALL
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary) == {} and not _raise(binary, monkeypatch)
+
+
+def test_kill_switches(tmp_path, monkeypatch):
+    binary = _build(tmp_path)
+    monkeypatch.setenv(GROUP, "0")
+    assert _run(binary) == {}
+    monkeypatch.delenv(GROUP)
+    monkeypatch.setenv("UNSLOTH_HIP_MOE_FFN_WMMA", "off")
+    assert _run(binary) == {k: v for k, v in ALL.items() if k != "GGML_HIP_MOE_FFN_WMMA"}
+    monkeypatch.setenv("UNSLOTH_QSA_BIT_MASK", "0")
+    assert not set(MASK) & set(_run(binary))
+
+
+@pytest.mark.parametrize("name", [*KERNELS, *UPMIX, "GGML_HIP_FA_256_GROUP"])
+def test_a_user_value_wins(tmp_path, name):
+    got = _run(_build(tmp_path), env = {**FUSE, name: "0"})
+    assert got == {k: v for k, v in ALL.items() if k != name}
+
+
+@pytest.mark.parametrize("name", ["LLAMA_QSA_BIT_MASK", "LLAMA_QSA_COMPACT_INDEXER"])
+def test_a_user_value_turns_the_mask_off(tmp_path, name):
+    got = _run(_build(tmp_path), env = {**FUSE, name: "0"})
+    assert got == {**KERNELS, **UPMIX}
+
+
+def test_the_compact_indexer_switch_keeps_the_mask_off(tmp_path, monkeypatch):
+    binary = _build(tmp_path)
+    monkeypatch.setenv("UNSLOTH_QWEN4_QSA_COMPACT", "off")
+    assert _run(binary) == {**KERNELS, **UPMIX}
+    assert not _raise(binary, monkeypatch)
+    explicit = {"LLAMA_QSA_COMPACT_INDEXER": "1"}
+    assert set(MASK) - set(explicit) <= set(_run(binary, env = {**FUSE, **explicit}))
+    assert _raise(binary, monkeypatch, env = explicit)
+
+
+def _raise(
+    binary,
+    monkeypatch,
+    gfx = "gfx1201",
+    backend = "rocm",
+    **kw,
+):
+    b = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda _b: backend, raising = False)
+    monkeypatch.setattr(
+        b, "_rocm_arch_by_physical_id", lambda: {0: gfx} if gfx else {}, raising = False
+    )
+    args = dict(
+        gpu_ids = [0],
+        gpu_count = 1,
+        n_ctx = 243456,
+        n_parallel = 1,
+        flash_attn = True,
+        extra_args = None,
+        cache_type_kv = None,
+        env = {},
+    )
+    args.update(kw)
+    return b._hip_bit_mask_raise(binary, **args)
+
+
+def test_the_larger_prompt_batch_follows_the_mask(tmp_path, monkeypatch):
+    binary = _build(tmp_path)
+    assert _raise(binary, monkeypatch)
+    assert _raise(binary, monkeypatch, cache_type_kv = "f16")
+    assert _raise(binary, monkeypatch, extra_args = ["--top-k", "20"])
+    assert _raise(binary, monkeypatch, n_ctx = lc._HIP_BIT_MASK_UBATCH_MIN_CTX)
+    for bad in (
+        {"n_ctx": lc._HIP_BIT_MASK_UBATCH_MIN_CTX - 1},
+        {"n_parallel": 2},
+        {"flash_attn": False},
+        {"cache_type_kv": "q8_0"},
+        {"extra_args": ["--cache-type-k", "q8_0"]},
+        {"extra_args": ["-c", "262144"]},
+        {"extra_args": ["--parallel", "2"]},
+        {"extra_args": ["-np", "2"]},
+        {"extra_args": ["--flash-attn", "off"]},
+        {"extra_args": ["--no-kv-offload"]},
+        {"extra_args": ["--fit", "on"]},
+        {"extra_args": ["-ngl", "99"]},
+        {"extra_args": ["-ot", "exps=ROCm0"]},
+        {"extra_args": ["--spec-draft-ngl", "0"]},
+        {"env": {"LLAMA_ARG_NO_KV_OFFLOAD": "1"}},
+        {"env": {"LLAMA_ARG_CACHE_TYPE_V": "q8_0"}},
+        {"env": {"LLAMA_ARG_CTX_SIZE": "262144"}},
+        {"env": {"LLAMA_QSA_BIT_MASK": "0"}},
+        {"env": {"LLAMA_QSA_BIT_MASK": "1"}},
+        {"env": {"LLAMA_QSA_COMPACT_INDEXER": "0"}},
+        {"gpu_ids": []},
+        {"gpu_ids": [0, 1]},
+        {"gpu_count": 2},
+        {"gfx": "gfx1200"},
+        {"gfx": None},
+        {"backend": "vulkan"},
+    ):
+        assert not _raise(binary, monkeypatch, **bad), bad
+    for name in (GROUP, "UNSLOTH_QSA_BIT_MASK"):
+        monkeypatch.setenv(name, "0")
+        assert not _raise(binary, monkeypatch), name
+        monkeypatch.delenv(name)
+
+
+@pytest.mark.parametrize("missing", ["GGML_HIP_FA_256_GROUP", *LLAMA])
+def test_no_larger_batch_without_the_mask_in_both_libraries(tmp_path, monkeypatch, missing):
+    binary = _build(
+        tmp_path, hip = [k for k in HIP if k != missing], llama = [k for k in LLAMA if k != missing]
+    )
+    assert not _raise(binary, monkeypatch)

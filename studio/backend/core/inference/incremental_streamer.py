@@ -28,6 +28,8 @@ def _line_decoder(tokenizer, decode_kwargs):
 
 
 class IncrementalTextIteratorStreamer(TextIteratorStreamer):
+    # The reply goes on inside a text of the prompt, so the space it starts with belongs to it.
+    continued = False
     _decoder = False  # False = unresolved, None = never splits
     _line_ids = None  # token_cache list _decoder consumed; upstream rebinds it on every flush
 
@@ -52,6 +54,10 @@ class IncrementalTextIteratorStreamer(TextIteratorStreamer):
 
         if self.skip_prompt and self.next_tokens_are_prompt:
             self.next_tokens_are_prompt = False
+            if self.continued:
+                # As after a newline: the first piece decodes after the last id before it.
+                self.token_cache = value.tolist()[-1:]
+                self.print_len = len(self.tokenizer.decode(self.token_cache, **self.decode_kwargs))
             return
 
         new_ids = value.tolist()

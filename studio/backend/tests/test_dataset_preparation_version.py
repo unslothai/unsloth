@@ -322,3 +322,19 @@ def test_every_route_applies_the_version_once(monkeypatch, load):
     monkeypatch.setattr(datasets, "load_from_disk", same_dataset)
     keys = {load(route)._fingerprint for route in ("file", "saved", "snapshot", "processed")}
     assert len(keys) == 1 and keys != {"a" * 16}
+
+
+@pytest.mark.parametrize("fmt", ["torch", "numpy", "pandas", "arrow", None])
+def test_a_saved_dataset_reads_as_plain_rows_whatever_format_it_was_saved_with(
+    monkeypatch, tmp_path, fmt
+):
+    """save_to_disk keeps with_format("torch"): format detection then saw tensors and refused the dataset."""
+    if fmt == "torch":
+        pytest.importorskip("torch")
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    rows = datasets.Dataset.from_dict({"input_ids": [[1, 2], [3, 4]], "labels": [[1, 2], [3, 4]]})
+    rows.with_format(fmt).save_to_disk(str(tmp_path / "saved"))
+    loaded = load_saved_dataset(tmp_path / "saved")
+    assert loaded[0] == {"input_ids": [1, 2], "labels": [1, 2]}
+    rows.with_format(fmt, columns = ["input_ids"]).save_to_disk(str(tmp_path / "hidden"))
+    assert load_saved_dataset(tmp_path / "hidden")[0] == {"input_ids": [1, 2]}

@@ -1450,6 +1450,125 @@ def test_every_prompt_over_budget_is_a_clear_error():
         grpo.drop_overlong_prompts(ds, _WordTokenizer(), 2)
 
 
+class _Processor:
+    """As a vision model's processor: images come first in a call, and the text tokenizer sits inside.
+    With `typed_only` its chat template skips content that is plain text, as LLaVA's does."""
+
+    chat_template = "{% if content['type'] == 'text' %}"
+
+    def __init__(self, typed_only = False):
+        self.tokenizer = _WordTokenizer()
+        self.typed_only = typed_only
+
+    def apply_chat_template(
+        self,
+        conversation,
+        tokenize = False,
+        add_generation_prompt = False,
+    ):
+        if isinstance(conversation[0], list):
+            return [self.apply_chat_template(turns) for turns in conversation]
+        words = []
+        for turn in conversation:
+            content = turn["content"]
+            if isinstance(content, list):
+                words += [part["text"] for part in content if part["type"] == "text"]
+            elif not self.typed_only:
+                words.append(content)
+        return " ".join(words + ["<assistant>"] * add_generation_prompt)
+
+    def __call__(
+        self,
+        images = None,
+        text = None,
+    ):
+        return {"input_ids": [text[0].split()]}
+
+
+def test_prompts_are_counted_with_the_tokenizer_inside_a_processor():
+    grpo = _grpo_module()
+    chat = [{"role": "user", "content": "a b c"}]
+    assert grpo.prompt_token_count(_Processor(), chat) == 4
+    ds = _dataset([{"prompt": chat}, {"prompt": [{"role": "user", "content": "a b c d e f"}]}])
+    kept, dropped = grpo.drop_overlong_prompts(ds, _Processor(), 5)
+    assert dropped == 1 and kept[0]["prompt"] == chat
+
+
+def test_a_template_without_a_tool_role_is_named_in_the_error():
+    class NoTools(_WordTokenizer):
+        def apply_chat_template(self, messages, **kwargs):
+            raise ValueError("Conversation roles must alternate")
+
+    count = _grpo_module().prompt_token_count
+    chat = [{"role": "user", "content": "a"}, {"role": "tool", "content": "3"}]
+    with pytest.raises(_grpo_module().GRPOConfigError, match = "cannot show tool results.*alternate"):
+        count(NoTools(), chat)
+    with pytest.raises(ValueError, match = "^Conversation roles must alternate$"):
+        count(NoTools(), chat[:1])
+
+
+def test_a_batched_tokenizer_result_counts_its_tokens_not_its_rows():
+    class Batched(_WordTokenizer):
+        def __call__(
+            self,
+            text,
+            add_special_tokens = True,
+        ):
+            return {"input_ids": [text.split()]}
+
+    chat = [{"role": "user", "content": "a b c"}]
+    assert _grpo_module().prompt_token_count(Batched(), chat) == 4
+
+
+@pytest.mark.parametrize("typed_only", [False, True])
+def test_train_grpo_with_a_processor_shows_the_model_every_prompt(
+    monkeypatch, tmp_path, typed_only
+):
+    host, dataset, recorded, finalized = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host.tokenizer = processor = _Processor(typed_only)
+
+    def rollout(self, resume_from_checkpoint = None):
+        render = recorded["trainer"]["processing_class"].apply_chat_template
+        prompts = recorded["trainer"]["train_dataset"]["prompt"][:]
+        recorded["batch"] = render(conversation = prompts)  # TRL 1.x
+        recorded["single"] = [render(prompt) for prompt in prompts]
+
+    monkeypatch.setattr(sys.modules["trl"].GRPOTrainer, "train", rollout)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 1,
+        max_steps = 1,
+        max_seq_length = 1024,
+        eval_dataset = dataset,
+        eval_steps = 1,
+    )
+    assert finalized, host.progress[-1]
+    assert recorded["batch"] == recorded["single"] == [f"q{i}" for i in range(6)]
+    assert "apply_chat_template" not in vars(processor)
+
+
+def test_a_processor_whose_template_shows_plain_text_renders_the_same_ids():
+    from core.training.preference import tool_call_rendering
+
+    chats = [[{"role": "user", "content": f"a b {i}"}] for i in range(3)]
+    processor, seen = _Processor(), []
+    render = processor.apply_chat_template
+    ids = lambda: [
+        processor.tokenizer(processor.apply_chat_template(c))["input_ids"] for c in chats
+    ]
+    before = ids()
+    processor.apply_chat_template = lambda turns, **kw: seen.append(turns) or render(turns, **kw)
+    own = processor.apply_chat_template
+    with tool_call_rendering(processor, _dataset([{"prompt": c} for c in chats])):
+        assert processor.apply_chat_template is own
+        assert len(seen) == 1  # one probe for the whole run, not one per batch
+        assert ids() == before
+        assert seen[1:] == chats
+
+
 # ---------------------------------------------------------------- held-out reward evaluation
 
 
@@ -1651,6 +1770,50 @@ def test_prepare_grpo_dataset_keeps_qa_context():
     assert g.build_prompt_dataset(structured)[1] == "question"
     with pytest.raises(g.GRPOConfigError, match = "context and question"):
         g.build_prompt_dataset(held.remove_columns("context"), g.build_prompt_dataset(train)[1])
+
+
+def test_prepare_grpo_dataset_keeps_boolq_and_race_reading_material():
+    dataset = pytest.importorskip("datasets").Dataset.from_list
+    g = _grpo_module()
+    rewards = [{"type": "exact_match"}]
+    for source, extra, suffix in (
+        ("passage", {}, ""),
+        ("article", {"options": ["yes", "no"]}, "\n\nA. yes\nB. no"),
+    ):
+        rows = dataset(
+            [
+                {source: text, "question": "Did it rain?", "answer": key, **extra}
+                for text, key in [("It rained.", "A"), ("It was dry.", "B")]
+            ]
+        )
+        info, held = _prepare_harness()._prepare_grpo_dataset(
+            rows, _grpo(rewards = rewards), eval_dataset = rows.select([1, 0])
+        )
+        expected = [f"{text}\n\nDid it rain?{suffix}" for text in ("It rained.", "It was dry.")]
+        for data, order in ((info["dataset"], 1), (held, -1)):
+            assert [p[-1]["content"] for p in data["prompt"]] == expected[::order]
+            assert list(data["answer"]) == ["A", "B"][::order]
+        assert g.build_prompt_dataset(rows, "question")[1] == "question"
+        _, selector, answer = g.build_prompt_dataset(rows)
+        with pytest.raises(g.GRPOConfigError, match = source):
+            g.build_prompt_dataset(rows.remove_columns(source), selector, answer)
+
+    for row, expected in (
+        ({"passage": "Read.", "context": "Original."}, "Original.\n\nWho?"),
+        ({"passage": ["metadata"]}, "Who?"),
+        ({"passage": "Read.", "article": "Other."}, "Who?"),
+        ({"article": "Read.", "question": "Read. Who?"}, "Read. Who?"),
+    ):
+        source = dataset([{"question": "Who?", "answer": "B", **row}])
+        assert g.build_prompt_dataset(source)[0][0]["prompt"][-1]["content"] == expected
+    urls = dataset(
+        [{"article": "one\ntwo", "question": "Which?", "options": ["one", "two"], "answer": "A"}]
+    )
+    assert g.build_prompt_dataset(urls)[0][0]["prompt"][-1]["content"] == (
+        "one\ntwo\n\nWhich?\n\nA. one\nB. two"
+    )
+    source = dataset([{"question": "Who?", "passage": "B"}])
+    assert g.build_prompt_dataset(source, answer_column = "passage")[1] == "question"
 
 
 def test_prepare_grpo_dataset_keeps_the_passage_of_nested_answers():

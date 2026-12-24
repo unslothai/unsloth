@@ -309,3 +309,21 @@ def test_streamed_text_keeps_indentation(real_tokenizer, mode):
             assert source.decode(ids[:index], skip_special_tokens = True).startswith(printed)
         streamer.end()
         assert "".join(text for text, _ in streamer.chunks) == full
+
+
+@pytest.mark.parametrize("name", sorted(_TOKENIZERS))
+@pytest.mark.parametrize("cut", [1, 2, 5])
+def test_a_continued_reply_decodes_after_the_end_of_the_prompt(name, cut):
+    """SentencePiece decoders drop the space of a first piece, which here is not a first piece."""
+    source = _TOKENIZERS[name]()
+    ids = source.encode("for cell in rows: print(cell)")
+    before, after = ids[:cut], ids[cut:]
+    streamer = _Incremental(source, skip_prompt = True)
+    streamer.continued = True
+    streamer.put(torch.tensor([before]))
+    for token_id in after:
+        streamer.put(torch.tensor([token_id]))
+    streamer.end()
+    assert source.decode(before) + "".join(text for text, _ in streamer.chunks) == source.decode(
+        ids
+    )

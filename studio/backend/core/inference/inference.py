@@ -525,6 +525,7 @@ class ReasoningTextIteratorStreamer(IncrementalTextIteratorStreamer):
         self._normalizer = make_reasoning_normalizer(
             markers, in_reasoning = in_reasoning, continued = continued
         )
+        self.continued = continued
         # The raw decode keeps the markers, so a stop filter over it can skip the thought.
         self.reply_thought = _mlx_reply_thought(markers = markers, opened = in_reasoning)
         self._cancel_event = cancel_event
@@ -2797,7 +2798,7 @@ class InferenceBackend:
                         if not thread.is_alive():
                             generation_complete = True
                             output = yield from self._drain_streamer_tail(
-                                stop_streamer, output, active_stop_token_ids
+                                stop_streamer, output, active_stop_token_ids, bool(continue_partial)
                             )
                             break
                         if cancel_deadline is not None:
@@ -2809,13 +2810,13 @@ class InferenceBackend:
                                 break
                             generation_complete = True
                             output = yield from self._drain_streamer_tail(
-                                stop_streamer, output, active_stop_token_ids
+                                stop_streamer, output, active_stop_token_ids, bool(continue_partial)
                             )
                             break
                         continue
                     if new_token:
                         output, cleaned = self._append_stream_delta(
-                            output, new_token, active_stop_token_ids
+                            output, new_token, active_stop_token_ids, bool(continue_partial)
                         )
                         yield cleaned
             finally:
@@ -3273,28 +3274,36 @@ class InferenceBackend:
                 continued = continued,
             )
         stream_tokenizer = NativeToolTokenDecoder(tokenizer) if preserve_tool_tokens else tokenizer
-        return IncrementalTextIteratorStreamer(
+        streamer = IncrementalTextIteratorStreamer(
             stream_tokenizer,
             skip_prompt = skip_prompt,
             skip_special_tokens = not preserve_tool_tokens,
             timeout = timeout,
         )
+        streamer.continued = continued
+        return streamer
 
     def _append_stream_delta(
         self,
         output: str,
         new_token: str,
         stop_token_ids = None,
+        continued: bool = False,
     ):
         """Append a streamer delta and apply response-boundary cleanup."""
         output += new_token
-        return output, self._clean_generated_text(output, stop_token_ids = stop_token_ids)
+        cleaned = self._clean_generated_text(output, stop_token_ids = stop_token_ids)
+        if continued and cleaned:
+            # "for" goes on with " word": stripped, the joined reply reads "forword".
+            cleaned = output[: len(output) - len(output.lstrip())] + cleaned
+        return output, cleaned
 
     def _drain_streamer_tail(
         self,
         streamer,
         output: str,
         stop_token_ids = None,
+        continued: bool = False,
     ):
         """Drain queued streamer text after the producer exits."""
         while True:
@@ -3306,7 +3315,7 @@ class InferenceBackend:
                 return output
             if new_token:
                 output, cleaned = self._append_stream_delta(
-                    output, new_token, stop_token_ids = stop_token_ids
+                    output, new_token, stop_token_ids = stop_token_ids, continued = continued
                 )
                 yield cleaned
 
@@ -3554,7 +3563,7 @@ class InferenceBackend:
                         if not thread.is_alive():
                             generation_complete = True
                             output = yield from self._drain_streamer_tail(
-                                stop_streamer, output, active_stop_token_ids
+                                stop_streamer, output, active_stop_token_ids, continued
                             )
                             break
                         if cancel_deadline is not None:
@@ -3566,13 +3575,13 @@ class InferenceBackend:
                                 break
                             generation_complete = True
                             output = yield from self._drain_streamer_tail(
-                                stop_streamer, output, active_stop_token_ids
+                                stop_streamer, output, active_stop_token_ids, continued
                             )
                             break
                         continue
                     if new_token:
                         output, cleaned = self._append_stream_delta(
-                            output, new_token, active_stop_token_ids
+                            output, new_token, active_stop_token_ids, continued
                         )
                         yield cleaned
             finally:

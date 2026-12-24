@@ -552,7 +552,7 @@ def test_eager_decisions_are_cached_per_signature(card, monkeypatch):
 def test_long_verdict_thresholds(monkeypatch):
     times = {}
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         return dict(times[current[0]])
 
     current = [None]
@@ -568,7 +568,7 @@ def test_long_verdict_thresholds(monkeypatch):
         current[0] = tokens
         return (None, None, None)
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", probe)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
@@ -600,11 +600,11 @@ def test_extra_races_time_on_the_probed_card(monkeypatch):
         finally:
             current[0] = prev
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         seen.append(current[0])
         return {"incumbent": 10.0, "int8": 5.0}
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", lambda *a, **k: (None, None, None))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "device", device_ctx)
@@ -888,12 +888,43 @@ def test_rocm_shipped_table_routes_on_r9700_linux(monkeypatch, name, routes):
     assert D.install(_Pipe(dits[1]), _TARGET) == 0 and not seen
 
 
+def test_a_clear_int8_win_settles_the_load_without_flash(monkeypatch):
+    pipe = _Pipe(_wan_dit())
+
+    def ms(int8):
+        return {"ok": True, "min_tokens": 1024, "ms": {4096: {"incumbent": 20.0, "int8": int8}}}
+
+    seen = _fake_cuda(monkeypatch, found = ms(9.0), impl = "triton")
+    _rocm_arch(monkeypatch, "gfx1151")
+    _rocm_table(monkeypatch, "WanTransformer3DModel")
+    assert D.settles_without_flash(pipe, _TARGET)
+    settled = {(s["heads"], s["head_dim"], s["name"], s["timed"]) for s in seen}
+    seen.clear()
+    assert D.install(pipe, _TARGET) == 4
+    assert {(s["heads"], s["head_dim"], s["name"], s["timed"]) for s in seen} == settled
+    D.remove(pipe)
+    for off in ({"policy": I.Int8Policy(request = "off")}, {"speed_active": False}):
+        assert not D.settles_without_flash(pipe, _TARGET, **off), off
+    _rocm_arch(monkeypatch, "gfx1201")
+    assert not D.settles_without_flash(pipe, _TARGET)
+    _rocm_arch(monkeypatch, "gfx1151")
+    for found in (ms(12.5), {**ms(9.0), "ok": False}, {"ok": True, "min_tokens": 0}):
+        _fake_cuda(monkeypatch, found = found, impl = "triton")
+        _rocm_arch(monkeypatch, "gfx1151")
+        assert not D.settles_without_flash(pipe, _TARGET), found
+    _fake_cuda(monkeypatch, found = ms(9.0), impl = "triton")
+    _rocm_arch(monkeypatch, "gfx1151")
+    _rocm_table(monkeypatch, "QwenImage21Transformer2DModel")
+    assert not D.settles_without_flash(pipe, _TARGET)
+
+
 def test_rocm_auto_table_is_the_measured_one():
     """ROCM_AUTO_DITS as measured per (gfx arch, OS)."""
     assert D.ROCM_AUTO_DITS == {
         ("gfx1100", "linux"): {"QwenImage21Transformer2DModel", "Flux3Transformer2DModel"},
         ("gfx1200", "linux"): {"QwenImage21Transformer2DModel", "Flux3Transformer2DModel"},
         ("gfx1151", "linux"): {
+            "Krea2Transformer2DModel",
             "MOSSImageTransformer",
             "QwenImage21Transformer2DModel",
             "WanTransformer3DModel",

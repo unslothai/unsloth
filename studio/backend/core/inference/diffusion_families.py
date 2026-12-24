@@ -415,7 +415,8 @@ _ZIMAGE_RDNA_AUTO_W8A8 = (
     "compiled int8 W8A8 ConvRot g256 (hosted file) measured 16.97 vs 17.30 s/image (Linux) and 17.91 vs 18.61 "
     "(Windows) against compiled bf16 on gfx1151 (1024^2, 8 steps), peak VRAM 6-10 GiB lower"
 )
-# rdna_auto_w8a8 for FLUX.3 Klein: gfx1151 and gfx1200 (ROCM_HOSTED_INT8_EXTRA_ARCHS).
+# rdna_auto_w8a8 for FLUX.3 Klein: gfx1151, gfx1200 (ROCM_HOSTED_INT8_EXTRA_ARCHS), 16 GB gfx1201
+# (ROCM_HOSTED_INT8_SMALL_CARD_ARCHS).
 # gfx1151, ROCm 7.13, 1024^2 edit, compiled,
 # AMD CI Dec 13 (runs 49145791700 Linux, 49145796052 Windows): AUTO reads the hosted INT8-ConvRot file, and cold start
 # (load + first image) is no slower than bf16 AUTO (Linux median 82.8 vs 86.1 s, Windows 95.9 vs 97.5 s), LPIPS 0.005.
@@ -1415,6 +1416,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # No te_quant_auto: 3 of 4 ComfyUI templates keep this encoder bf16; int8/fp8 explicit.
         # Measured closer to fp32 encode; not FLUX.3 klein base or Krea 2.
         te_fp32_compute = True,
+        te_fp16_weights = (2560,),
         aliases = ("zimage", "z_image"),
         # LoRA training via the DiT trainer (bf16); defaults to the prequant nf4 repo for QLoRA
         trainable = True,
@@ -3879,6 +3881,8 @@ def _gguf_header_tensors(header: bytes) -> Optional[list]:
         import numpy as np
         from gguf import GGUFReader
 
+        from utils.gguf_dims import drop_padded_dims
+
         class _HeaderOnlyGGUFReader(GGUFReader):  # type: ignore[misc, valid-type]
             """``GGUFReader`` over a file that holds only the header."""
 
@@ -3896,7 +3900,8 @@ def _gguf_header_tensors(header: bytes) -> Optional[list]:
 
             def _build_tensors(self, start_offs, fields):
                 # Belt and braces over the refusing _get: data_offset marks where the table ends, so a table past the prefix gives no shape; header-only files lack padding
-                self.tensors = [_HeaderTensor(field.name, field.parts[3]) for field in fields]
+                shapes = drop_padded_dims([field.parts[3] for field in fields])
+                self.tensors = [_HeaderTensor(f.name, shape) for f, shape in zip(fields, shapes)]
 
         # GGUFReader memory-maps a path, so the prefix must land on disk.
         fd, tmp_path = tempfile.mkstemp(suffix = ".gguf-header")
