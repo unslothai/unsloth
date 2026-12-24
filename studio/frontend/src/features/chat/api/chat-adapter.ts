@@ -493,6 +493,7 @@ import {
   createStreamPublishGate,
   withTrailingPublish,
 } from "../utils/stream-pacing";
+import { createToolOutputBuffer } from "../utils/tool-output-buffer";
 import {
   countReasoningGroups,
   createReasoningDurationTracker,
@@ -5525,6 +5526,11 @@ export function createOpenAIStreamAdapter(
       const scopedToolOutputKey = (id: string) =>
         toolOutputKey(toolOutputPaneScope, id);
       const runToolLiveOutputKeys = new Set<string>();
+      const toolOutputBuffer = createToolOutputBuffer({
+        has: (key) => key in useChatRuntimeStore.getState().toolLiveOutput,
+        append: (key, text) =>
+          useChatRuntimeStore.getState().appendToolLiveOutput(key, text),
+      });
       const resolvedThreadKey = resolvedThreadId ?? null;
       // Which conversation was on screen when this run started; a first turn has no id yet.
       const activeThreadIdAtRunStart =
@@ -8635,9 +8641,7 @@ export function createOpenAIStreamAdapter(
                   if (liveId && liveText) {
                     const liveKey = scopedToolOutputKey(liveId);
                     runToolLiveOutputKeys.add(liveKey);
-                    useChatRuntimeStore
-                      .getState()
-                      .appendToolLiveOutput(liveKey, liveText);
+                    toolOutputBuffer.append(liveKey, liveText);
                   }
                   continue;
                 }
@@ -8793,6 +8797,7 @@ export function createOpenAIStreamAdapter(
                   useChatRuntimeStore.getState().clearToolConfirmation(id);
                   // Use the shared predicate, not length: a footer or __IMAGES__ tail can lengthen the result.
                   const liveKey = scopedToolOutputKey(id);
+                  toolOutputBuffer.flush();
                   const liveOutput =
                     useChatRuntimeStore.getState().toolLiveOutput[liveKey] ??
                     "";
@@ -10207,6 +10212,7 @@ export function createOpenAIStreamAdapter(
         // Scoped by thread AND by run: a global clear wiped every other running chat's badge.
         runtime.setToolStatus(cleanupKey, null, serverCancel);
         // Promote stdout of keys that never reached tool_end before clearing, or diagnostics vanish.
+        toolOutputBuffer.flush();
         for (const liveKey of runToolLiveOutputKeys) {
           const store = useChatRuntimeStore.getState();
           const liveOutput = store.toolLiveOutput[liveKey] ?? "";
