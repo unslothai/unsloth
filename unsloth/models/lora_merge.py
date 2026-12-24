@@ -190,9 +190,10 @@ def patch_peft_lora_merge() -> bool:
             and _densify_fp8(base, torch.float32 if key is not None else dtype, dtype)
         )
         weight = _plain_weight(base) if key is not None else None
+        safe_merge = kwargs.get("safe_merge", args[0] if args else False)
+        merged_before, half = list(self.merged_adapters), None
         if weight is not None and not densified and weight.dtype in _HALF:
             wanted = kwargs.get("adapter_names", args[1] if len(args) > 1 else None)
-            safe_merge = kwargs.get("safe_merge", args[0] if args else False)
             if _peft_rounding_keeps_lora(self, weight.data, wanted, safe_merge):
                 weight = None
         if weight is not None:
@@ -206,22 +207,37 @@ def patch_peft_lora_merge() -> bool:
                         weight = None
                     else:
                         dtype = weight.dtype
+                        half = weight.data if safe_merge else None
                         weight.data = upcast
         # A copy: PEFT adds to the float32 weight in place.
         before = None if weight is None else sample_rows(weight.data).clone()
         bias = base._parameters.get("bias") if weight is not None else None
         bias_dtype = None if bias is None else bias.dtype
+        old_bias = bias.data.clone() if bias is not None and safe_merge else None
+        rounded = None
         try:
             out = original_merge(self, *args, **kwargs)
+            if weight is not None and base.weight is weight and weight.dtype == torch.float32:
+                rounded = round_16bit(weight.data, before, dtype, key)
+                # PEFT's safe_merge saw float32 values, which can overflow float16.
+                if safe_merge and not torch.isfinite(rounded).all():
+                    raise ValueError(
+                        f"NaNs detected in the merged weights. The adapters {self.merged_adapters} seem to be broken"
+                    )
         except BaseException:
-            if weight is not None and weight.dtype == torch.float32:
+            if rounded is not None or half is not None:
+                self.merged_adapters[:] = merged_before
+                if old_bias is not None:
+                    base.bias.data = old_bias
+            if half is not None:
+                weight.data = half
+            elif weight is not None and weight.dtype == torch.float32:
                 weight.data = weight.data.to(dtype)
             if densified and not self.merged_adapters:
                 _restore_fp8(base)
             raise
-        if weight is not None and base.weight is weight and weight.dtype == torch.float32:
-            with torch.no_grad():
-                weight.data = round_16bit(weight.data, before, dtype, key)
+        if rounded is not None:
+            weight.data = rounded
         elif densified and base.weight.dtype == torch.float32:
             base.weight.data = base.weight.data.to(dtype)
         if bias_dtype is not None and base.bias is not None and base.bias.dtype != bias_dtype:

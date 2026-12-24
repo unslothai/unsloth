@@ -134,6 +134,42 @@ def test_a_lora_is_not_lost_by_rounding_its_delta_first(monkeypatch, safe_merge)
     assert (merged.float() - 1).mean().item() > 0.85 * 2.0**-8
 
 
+@pytest.mark.parametrize("kind", ["dora", "two_adapters", "second_nan", "lora_bias"])
+def test_safe_merge_refuses_a_broken_lora_and_leaves_the_layer(monkeypatch, kind):
+    from peft import LoraConfig, get_peft_model
+
+    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    torch.manual_seed(1)
+    layer = nn.Linear(512, 64, bias = kind == "lora_bias", dtype = torch.float16)
+    config = LoraConfig(
+        r = 8,
+        target_modules = ["q_proj"],
+        init_lora_weights = False,
+        use_dora = kind == "dora",
+        lora_bias = kind == "lora_bias",
+    )
+    model = get_peft_model(_Tiny(layer), config)
+    names = ["default"]
+    if kind in ("two_adapters", "second_nan"):
+        model.add_adapter("second", config)
+        names.append("second")
+    wrapped = model.base_model.model.q_proj
+    with torch.no_grad():
+        for name in names:
+            wrapped.lora_B[name].weight[0] = 1e6
+        if kind == "second_nan":
+            wrapped.lora_B["default"].weight[0] = 0.0
+            wrapped.lora_B["second"].weight[0] = float("nan")
+        if kind == "dora":
+            wrapped.lora_magnitude_vector["default"].weight[0] = 1e7
+    before = {name: value.clone() for name, value in layer.state_dict().items()}
+    with pytest.raises(ValueError, match = "NaNs detected"):
+        model.merge_and_unload(safe_merge = True, adapter_names = names)
+    assert wrapped.merged_adapters == []
+    after = layer.state_dict()
+    assert all(after[k].dtype == v.dtype and torch.equal(after[k], v) for k, v in before.items())
+
+
 _CPU_PROBE = r"""
 import json
 import torch
