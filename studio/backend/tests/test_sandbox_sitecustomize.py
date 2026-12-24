@@ -767,3 +767,80 @@ def test_the_sidecar_is_skipped_when_a_planted_json_is_already_loaded(monkeypatc
     assert mod._load_sidecar(str(tmp_path)) == {}
     mod._record_sidecar(str(tmp_path), "/a/b.txt", str(tmp_path / "b.txt"))
     assert not (tmp_path / ".unsloth_sandbox_remap.json").exists()
+
+
+def _pictures(
+    monkeypatch,
+    tmp_path,
+    code,
+    files = (),
+):
+    """What the tool card draws, and what the model reads, for matplotlib *code* run by the Python tool."""
+    import json
+
+    pytest.importorskip("matplotlib")
+    from core.inference import tools
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "sandbox"))
+    monkeypatch.setattr(tools, "_workdirs", {})
+    folder = Path(tools._get_workdir("charts"))
+    for name in files:
+        (folder / name).write_text("mine")
+    result = tools._python_exec(
+        "import matplotlib.pyplot as plt\n" + code, session_id = "charts", timeout = 120
+    )
+    text, _, images = result.partition("\n__IMAGES__:")
+    return json.loads(images or "[]"), text, folder
+
+
+@pytest.mark.parametrize(
+    "code, pictures",
+    [
+        ("plt.bar(['a'], [1]); plt.show()", ["chart-1.png"]),
+        ("fig, ax = plt.subplots(); ax.plot([1, 2]); fig.show()", ["chart-1.png"]),
+        ("plt.plot([1, 2]); plt.show(); plt.show()", ["chart-1.png"]),
+        ("plt.plot([1]); plt.show(); plt.plot([2]); plt.show()", ["chart-1.png", "chart-2.png"]),
+        (
+            "plt.figure(); plt.plot([1]); plt.figure(); plt.plot([2]); plt.show()",
+            ["chart-1.png", "chart-2.png"],
+        ),
+        ("plt.figure(); plt.show()", []),
+        ("plt.show()", []),
+    ],
+)
+def test_a_shown_chart_reaches_the_chat(monkeypatch, tmp_path, code, pictures):
+    images, text, _ = _pictures(monkeypatch, tmp_path, code)
+    assert images == pictures
+    assert all(name in text.split("\n__FILES__:")[0] for name in pictures)
+
+
+@pytest.mark.parametrize(
+    "code, pictures",
+    [
+        ("plt.plot([1, 2]); plt.savefig('x.png'); plt.show()", ["x.png"]),
+        ("plt.plot([1, 2]); plt.gcf().savefig('x.png', dpi=300); plt.show()", ["x.png"]),
+        ("plt.plot([1, 2]); plt.show(); plt.savefig('x.png')", ["x.png"]),
+        ("plt.plot([1, 2]); plt.show(); plt.savefig('chart-1.png')", ["chart-1.png"]),
+        ("plt.plot([1, 2]); plt.savefig('x.pdf'); plt.show()", ["chart-1.png"]),
+    ],
+)
+def test_a_chart_the_code_saves_and_shows_appears_once(monkeypatch, tmp_path, code, pictures):
+    drawn = "\nfrom PIL import Image; print(Image.open(%r).convert('L').getextrema()[0] < 128)"
+    images, text, _ = _pictures(monkeypatch, tmp_path, code + drawn % pictures[0])
+    assert images == pictures
+    assert text.startswith("True")
+
+
+def test_a_shown_chart_never_replaces_a_file(monkeypatch, tmp_path):
+    images, _, folder = _pictures(
+        monkeypatch, tmp_path, "plt.plot([1, 2]); plt.show()", files = ["chart-1.png"]
+    )
+    assert images == ["chart-2.png"]
+    assert (folder / "chart-1.png").read_text() == "mine"
+
+
+def test_a_chart_that_cannot_be_drawn_leaves_the_code_running(monkeypatch, tmp_path):
+    code = "plt.plot([1]); plt.title(r'$\\frac{1$'); plt.show(); print('went on')"
+    images, text, _ = _pictures(monkeypatch, tmp_path, code)
+    assert images == []
+    assert "could not save the chart" in text and "went on" in text
