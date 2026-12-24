@@ -676,6 +676,20 @@ def test_a_policy_blocked_launcher_falls_back_to_the_interpreter(
     assert calls[1][1]["timeout"] > calls[0][1]["timeout"]
 
 
+def test_smart_app_control_does_not_start_the_launcher(monkeypatch, studio, tmp_path):
+    """Each refused start shows the user a Windows notification, so the interpreter is asked at once."""
+    scripts, launcher = _configure_windows(monkeypatch, studio, tmp_path)
+    monkeypatch.setattr(studio, "_run_setup_script", lambda **_kwargs: None)
+    monkeypatch.setattr(studio, "smart_app_control_is_on", lambda: True)
+    calls = []
+    monkeypatch.setattr(studio.subprocess, "run", _successful_version_run(calls))
+
+    _update(studio)
+
+    assert launcher.read_bytes() == ORIGINAL_LAUNCHER
+    assert calls and {argv[0] for argv, _ in calls} == {str(scripts / "python.exe")}
+
+
 @pytest.mark.parametrize("winerror", POLICY_WINERRORS)
 def test_installer_setup_survives_a_policy_blocked_launcher(
     monkeypatch, studio, tmp_path, winerror

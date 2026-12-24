@@ -4919,8 +4919,8 @@ function Install-UnslothStudio {
     }
 
     # Does Application Control deny this launcher here? Windows cannot be asked without
-    # trying: AppLocker's cmdlets need the policy and an admin token, WDAC and Smart App
-    # Control expose nothing. A denial is free (CreateProcess fails synchronously, no
+    # trying: AppLocker's cmdlets need the policy and an admin token, WDAC exposes nothing.
+    # A denial is free (CreateProcess fails synchronously, no
     # child, the policy code straight back); an unaffected machine pays one `--version`,
     # measured at a quarter second. A process that started is not blocked whatever it does next,
     # so the timeout path still answers "not blocked" and just stops waiting.
@@ -4928,6 +4928,8 @@ function Install-UnslothStudio {
         param([Parameter(Mandatory = $true)][string]$Path)
 
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+        # Not tried here: each refused start shows the user a Windows notification.
+        if (Test-SmartAppControlOn) { return $true }
         # Both the PATH-shadow warning and the launch instructions ask, and the answer
         # cannot change between them.
         if ($null -ne $script:ShimLaunchBlockedCache -and
@@ -11690,11 +11692,14 @@ sys.exit(2 if conflict else (0 if installed else 1))
     $shimUpdated = $false
     try {
         if (Test-Path -LiteralPath $ShimExe) { Remove-Item -LiteralPath $ShimExe -Force -ErrorAction Stop }
-        try {
-            # New-Item -ItemType HardLink takes no -LiteralPath, so brackets in $ShimExe glob-expand.
-            New-Item -ItemType HardLink -Path $ShimExe -Target $UnslothExe -ErrorAction Stop | Out-Null
-        } catch {
-            Copy-Item -LiteralPath $UnslothExe -Destination $ShimExe -Force -ErrorAction Stop # fallback: copy
+        # With Smart App Control on only unsloth.cmd: beside an .exe, typing "unsloth" would start the .exe.
+        if (-not (Test-SmartAppControlOn)) {
+            try {
+                # New-Item -ItemType HardLink takes no -LiteralPath, so brackets in $ShimExe glob-expand.
+                New-Item -ItemType HardLink -Path $ShimExe -Target $UnslothExe -ErrorAction Stop | Out-Null
+            } catch {
+                Copy-Item -LiteralPath $UnslothExe -Destination $ShimExe -Force -ErrorAction Stop # fallback: copy
+            }
         }
         $shimUpdated = $true
     } catch {

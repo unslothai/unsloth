@@ -64,6 +64,8 @@ $writeFn    = Get-FunctionText $install "Write-UnslothCmdShim"
 $probeFn    = Get-FunctionText $install "Test-ShimLaunchBlocked"
 $shimFileFn = Get-FunctionText $install "Test-UnslothCmdShimFile"
 $preferFn   = Get-FunctionText $install "Test-UnslothCmdShimPreferred"
+$sacOff     = 'function Test-SmartAppControlOn { $false }'
+$sacOn      = 'function Test-SmartAppControlOn { $true }'
 
 # An empty extraction would make every case below pass vacuously.
 Check "extraction kept the policy code"    ($blockFn -match '1260')
@@ -482,6 +484,7 @@ try {
     $sb = [scriptblock]::Create(@"
 param(`$Path)
 $blockFn
+$sacOff
 $probeFn
 Test-ShimLaunchBlocked -Path `$Path
 "@)
@@ -507,6 +510,7 @@ try {
     $prefSb = [scriptblock]::Create(@"
 param(`$ShimExe, `$ShimCmd)
 $blockFn
+$sacOff
 $probeFn
 $preferFn
 Test-UnslothCmdShimPreferred -ShimExe `$ShimExe -ShimCmd `$ShimCmd
@@ -522,6 +526,17 @@ Test-UnslothCmdShimPreferred -ShimExe `$ShimExe -ShimCmd `$ShimCmd
     if (Test-Path -LiteralPath $exe) {
         Check "a runnable .exe keeps it"   (-not (& $prefSb $exe $cmd))
     }
+    $started = Join-Path $prefTmp "started"
+    $sacSb = [scriptblock]::Create(@"
+param(`$Path)
+$blockFn
+$sacOn
+$($probeFn -replace '\[System\.Diagnostics\.Process\]::Start', "New-Item '$started' #")
+Test-ShimLaunchBlocked -Path `$Path
+"@)
+    [System.IO.File]::WriteAllText($exe, "MZ")
+    Check "Smart App Control names the .cmd" (& $sacSb $exe)
+    Check "without starting the .exe"  (-not (Test-Path -LiteralPath $started))
 } finally {
     Remove-Item -LiteralPath $prefTmp -Recurse -Force -ErrorAction SilentlyContinue
 }

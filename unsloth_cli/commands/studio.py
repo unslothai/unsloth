@@ -34,6 +34,7 @@ from unsloth_cli import _studio_deps, _studio_runtime_gate, _studio_stage
 from unsloth_cli._argv import _expand_attached_np_short as _expand_attached_np_short
 from unsloth_cli._inference import SpeculativeType
 from unsloth_cli.commands import _password_prompt
+from studio.backend.utils.code_integrity import smart_app_control_is_on
 from studio.backend.utils.pid_records import (
     RecordedStart,
     pid_reuse_proven,
@@ -4876,6 +4877,9 @@ class _WindowsLauncherUpdateTransaction:
             return self._LAUNCHER_ABSENT
         if not self._is_valid_pe(self.launcher):
             return "the updated launcher is not a non-empty PE file"
+        if smart_app_control_is_on():
+            # Not tried: each refused start shows the user a Windows notification.
+            return self._POLICY_BLOCKED
         try:
             result = subprocess.run(
                 [str(self.launcher), "--version"],
