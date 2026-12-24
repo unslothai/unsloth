@@ -101,7 +101,10 @@ def _run_with_the_default(
     monkeypatch.setattr(
         tools, "execute_tool", lambda _name, arguments, **_: result.format(arguments["query"])
     )
-    events = _make_backend(monkeypatch, streams, payloads).generate_chat_completion_with_tools(
+    backend = _make_backend(monkeypatch, streams, payloads)
+    # No server to ask: on Windows each refused connection takes two seconds.
+    monkeypatch.setattr(backend, "count_chat_tokens", lambda *_args, **_kwargs: 100)
+    events = backend.generate_chat_completion_with_tools(
         messages = [{"role": "user", "content": "Read every page"}], tools = [_WEB_SEARCH_TOOL]
     )
     return payloads, [event["text"] for event in events if event.get("type") == "content"]

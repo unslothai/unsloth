@@ -11735,7 +11735,7 @@ def _open_script(text: str, workdir: str, prefix: str, suffix: str) -> tuple[int
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
     try:
         return os.open(path, flags, 0o600), path
-    except FileExistsError:
+    except (FileExistsError, PermissionError):  # Windows refuses the name of a file being deleted.
         return tempfile.mkstemp(suffix = suffix, prefix = prefix, dir = workdir)
 
 
