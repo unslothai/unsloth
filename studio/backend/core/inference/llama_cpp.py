@@ -4612,6 +4612,71 @@ def _fit_reasoning_effort_to_template(
     return _clamp_reasoning_effort_to_levels("none" if effort_off else effort, allowed) or effort
 
 
+# Runs of this many Unicode letters without a separator trigger regex_error(error_stack) in the
+# MSVC std::regex pre-tokenizer used by llama.cpp b13171's GEMMA4/GPT4O-style patterns (the exact
+# cutoff measured on Windows is 198 letters: 197 tokenizes, 198 fails). Wrap with safety margin.
+_LONG_LETTER_RUN_CHUNK = 120
+_LONG_LETTER_RUN_RE = re.compile(r"[^\W\d_]{180,}")
+_TEXT_CONTENT_PART_TYPES = frozenset({"text", "input_text", "output_text"})
+
+
+def _wrap_long_letter_runs(text):
+    def _wrap(match):
+        s = match.group(0)
+        return "\n".join(
+            s[i : i + _LONG_LETTER_RUN_CHUNK] for i in range(0, len(s), _LONG_LETTER_RUN_CHUNK)
+        )
+
+    return _LONG_LETTER_RUN_RE.sub(_wrap, text)
+
+
+def _tame_message_content(content):
+    if isinstance(content, str):
+        return _wrap_long_letter_runs(content)
+    if isinstance(content, list):
+        out = []
+        for part in content:
+            if isinstance(part, str):
+                out.append(_wrap_long_letter_runs(part))
+            elif (
+                isinstance(part, dict)
+                and (part.get("type") is None or part.get("type") in _TEXT_CONTENT_PART_TYPES)
+                and isinstance(part.get("text"), str)
+            ):
+                out.append({**part, "text": _wrap_long_letter_runs(part["text"])})
+            else:
+                out.append(part)
+        return out
+    return content
+
+
+def _tame_long_letter_runs(value):
+    """Break long unbroken runs of Unicode letters so llama-server's pre-tokenizer survives.
+
+    llama.cpp's MSVC std::regex pre-tokenizer throws regex_error(error_stack) on a single
+    continuous run of roughly 200+ letters (long DNA sequences, unspaced CJK, long identifiers),
+    failing the whole prompt with 400 "Failed to tokenize prompt". Inserting newlines every 120
+    letters keeps the text readable and tokenizable. Normal text and strings without such runs
+    are returned unchanged.
+
+    Only natural-language message text is rewritten: ``content`` (string or text parts) and
+    ``reasoning_content``. Structured fields such as ``tool_calls[].function.arguments`` stay
+    byte-for-byte intact because inserting raw newlines into serialized JSON would invalidate it.
+    """
+    if isinstance(value, str):
+        return _wrap_long_letter_runs(value)
+    if isinstance(value, list):
+        return [_tame_long_letter_runs(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out = dict(value)
+    if "content" in out:
+        out["content"] = _tame_message_content(out["content"])
+    if isinstance(out.get("reasoning_content"), str):
+        out["reasoning_content"] = _wrap_long_letter_runs(out["reasoning_content"])
+    return out
+
+
 def _thinking_off_effort(chat_template: Optional[str]) -> str:
     """Inkling ignores enable_thinking and starts its effort ladder at an off level; others keep the smallest budget."""
     from core.inference.chat_template_helpers import replays_reasoning_content
@@ -67238,7 +67303,7 @@ class LlamaCppBackend:
             trailing_assistant_resume_kind,
         )
 
-        openai_messages = self._build_openai_messages(messages, image_b64)
+        openai_messages = _tame_long_letter_runs(self._build_openai_messages(messages, image_b64))
         _resume_kind = (
             trailing_assistant_resume_kind(openai_messages) if continue_final_message else None
         )
@@ -68508,8 +68573,10 @@ class LlamaCppBackend:
         def _sendable(messages, markup_cache):
             if _live_turn is not None:
                 _live_turn["sent"] = list(messages)
-            return neutralize_control_markup_in_messages(
-                tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
+            return _tame_long_letter_runs(
+                neutralize_control_markup_in_messages(
+                    tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
+                )
             )
 
         def _recovery_turn(rows):
