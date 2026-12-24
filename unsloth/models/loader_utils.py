@@ -3023,6 +3023,27 @@ def _private_fp8_cache_dir():
     return directory
 
 
+def _fp8_block_skips(auto_model, config, trust_remote_code):
+    """Modules to leave in 16 bit under load_in_fp8 = "block", or None: torchao scales blocks of 128 x 128 and refuses a
+    weight of another width (the vision MLPs of Qwen VL models, Qwen3.8-Flash-Next's hyper connections). A list replaces
+    Transformers' own skips (lm_head), so it holds them too."""
+    from accelerate import init_empty_weights
+
+    try:
+        from transformers.quantizers.base import get_keys_to_not_convert
+    except ImportError:  # Transformers 4
+        from transformers.integrations import get_keys_to_not_convert
+
+    with init_empty_weights():
+        model = auto_model.from_config(config, trust_remote_code = trust_remote_code)
+    odd = [
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, torch.nn.Linear) and any(size % 128 for size in module.weight.shape)
+    ]
+    return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
+
+
 def _offline_quantize_to_fp8(
     model_name: str,
     fp8_mode: str,
@@ -3089,8 +3110,6 @@ def _offline_quantize_to_fp8(
     if not os.path.isdir(new_model_name):
         from ._utils import _apply_text_only_key_mapping
 
-        qconfig = _get_torchao_fp8_config(fp8_mode)
-        qconfig = TorchAoConfig(qconfig)
         # Under torchrun every rank converts: keep each on its own GPU, not all of them on "auto".
         local_rank = os.environ.get("LOCAL_RANK")
         device_map = (
@@ -3101,7 +3120,6 @@ def _offline_quantize_to_fp8(
         load_kwargs = dict(
             torch_dtype = "auto",
             device_map = device_map,
-            quantization_config = qconfig,
             trust_remote_code = trust_remote_code,
         )
         if text_config is not None:
@@ -3109,6 +3127,14 @@ def _offline_quantize_to_fp8(
             config = text_config
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
+        skips = (
+            _fp8_block_skips(auto_model, config, trust_remote_code) if fp8_mode == "block" else None
+        )
+        qconfig = TorchAoConfig(
+            _get_torchao_fp8_config(fp8_mode),
+            **({"modules_to_not_convert": skips} if skips else {}),
+        )
+        load_kwargs["quantization_config"] = qconfig
         with keep_compile_settings(), sync_load_when_quantizing(qconfig, config):
             model = auto_model.from_pretrained(
                 model_name,
