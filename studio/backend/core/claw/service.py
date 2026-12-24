@@ -793,6 +793,7 @@ class ClawService:
                 trusted,
                 lowered = context.lowered(),
                 known_url = context.knows_url,
+                copies_outside = context.copies_outside,
             )(name, arguments)
 
         return rule
@@ -859,6 +860,7 @@ class ClawService:
             tool = event.get("_toolEvent") or event
             if context is not None and tool.get("type") == "tool_end":
                 context.saw(tool.get("result"))
+                context.brought_in(tool.get("tool_name"), tool.get("result"))
             try:
                 self.broker.on_frame(event, turn)
                 self.hosts.on_frame(event, turn)

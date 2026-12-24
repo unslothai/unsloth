@@ -24,6 +24,11 @@ MAX_SEND_BYTES = 50 * 1024 * 1024
 SENT_DIR = "sent"
 MAX_SEEN = 400
 MAX_SEEN_CHARS = 200_000
+MAX_OUTSIDE = 60
+MAX_OUTSIDE_CHARS = 50_000
+OUTSIDE_TOOLS = ("web_search", "browser_", "mcp__")
+# Letters and digits in a row that a note shares with a page: longer than a name, an address or a time.
+COPIED_CHARS = 32
 
 
 @dataclass
@@ -58,6 +63,7 @@ class ClawContext:
     live: Any = None
     find_model: Optional[Callable[[str], Optional[str]]] = None
     seen: list[str] = field(default_factory = list)
+    outside: list[str] = field(default_factory = list)
     # Full access was taken back after this turn started with it.
     lowered: Callable[[], bool] = lambda: False
 
@@ -66,9 +72,37 @@ class ClawContext:
             self.seen.append(text[:MAX_SEEN_CHARS])
             del self.seen[:-MAX_SEEN]
 
+    def brought_in(self, tool: Any, text: Any) -> None:
+        if str(tool).startswith(OUTSIDE_TOOLS) and isinstance(text, str):
+            self.outside.append(_letters(text[:MAX_OUTSIDE_CHARS]))
+            del self.outside[:-MAX_OUTSIDE]
+
+    def copies_outside(self, text: str) -> bool:
+        """Whether the text repeats a passage of a page or a mail: not one the owner wrote or a file holds."""
+        if not self.outside:
+            return False
+        from core.claw import workspace
+
+        known = _letters("\n".join([self.said, *workspace.shown_files().values()]))
+        half = COPIED_CHARS // 2
+        for line in map(_letters, text.splitlines()):
+            # A copied passage holds at least one whole block of half its least length.
+            blocks = [line[at : at + half] for at in range(0, len(line) - half + 1, half)]
+            if not any(block in page for block in blocks for page in self.outside):
+                continue
+            for at in range(len(line) - COPIED_CHARS + 1):
+                piece = line[at : at + COPIED_CHARS]
+                if piece not in known and any(piece in page for page in self.outside):
+                    return True
+        return False
+
     def knows_url(self, url: str) -> bool:
         wanted = re.compile(re.escape(url.rstrip("/")) + r"/?(?![\w%&=?#/.-]*[\w%&=?#/-])")
         return any(wanted.search(text) for text in self.seen)
+
+
+def _letters(text: str) -> str:
+    return "".join(re.findall(r"[^\W_]+", text.lower()))
 
 
 # Set around the claw's own completion only; tasks and tool threads inherit it, no request field can.

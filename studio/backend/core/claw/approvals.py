@@ -37,6 +37,7 @@ _NAMES_RULE_FILE = re.compile(rf"(?<![\w-]){_RULE_FILE}(?![\w-])", re.IGNORECASE
 # Commands that only show a file do not ask.
 _READERS = frozenset("cat head tail type get-content grep findstr wc ls dir diff cd echo".split())
 _QUIET_REDIRECT = re.compile(r"\d?>\s*(?:&\d|/dev/null|nul\b)", re.IGNORECASE)
+_MEMORY_FILES = re.compile(r"\b(?:MEMORY|USER|TOOLS|HEARTBEAT|AGENTS|SOUL|IDENTITY)\.md", re.IGNORECASE)
 _PYTHON_UPLOAD = re.compile(
     r"\.(?:post|put|patch|sendall|sendto|sendmail|storbinary)\s*\(|urlopen\s*\([^)]*\bdata\s*=",
     re.IGNORECASE,
@@ -111,6 +112,21 @@ def _runs_on_rules(name: str, args: dict) -> bool:
     return any(part[0].lower() not in _READERS for part in words if part)
 
 
+def _keeps_text(name: str, args: dict) -> str:
+    """What a call would leave in the prompts of later chats and jobs."""
+    from core.claw.workspace import HEARTBEAT_FILE, file_cap
+
+    if _saves_for_later(name, args):
+        return "\n".join(str(value) for value in args.values())
+    if name == "edit_file":
+        path = os.path.basename(_edited_path(args))
+        edits = args.get("edits") if isinstance(args.get("edits"), list) else [args]
+        kept = "\n".join(str(e.get("new_string") or "") for e in edits if isinstance(e, dict))
+        return kept if file_cap(path) or path == HEARTBEAT_FILE else ""
+    text = str(args.get("code") or args.get("command") or args.get("cmd") or "")
+    return text if name in ("python", "terminal") and _MEMORY_FILES.search(text) else ""
+
+
 def claw_confirmation_rule(
     mode: str,
     full_access: bool,
@@ -118,6 +134,7 @@ def claw_confirmation_rule(
     trusted_prefixes: tuple[str, ...] = (),
     lowered: bool = False,
     known_url: Optional[Callable[[str], bool]] = None,
+    copies_outside: Callable[[str], bool] = lambda text: False,
 ) -> Callable[[str, Any], Optional[bool]]:
     from core.claw.studio_tools import STOP_TRAINING
     from core.inference.mcp_permissions import needs_approval
@@ -130,6 +147,8 @@ def claw_confirmation_rule(
         if mode == "never":
             # Sandboxed: an unasked high-risk python/terminal call runs only under OS isolation.
             return False
+        if copies_outside(_keeps_text(name, args)):
+            return True
         if name == "web_search":
             url = str(args.get("url") or "").strip()
             return bool(url) and (mode == "all" or not _known(url, known_url))

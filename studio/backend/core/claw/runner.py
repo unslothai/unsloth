@@ -478,6 +478,7 @@ class JobRunner:
         model = self.turn_model(job)
         for message in messages:
             context.saw(message.get("content"))
+            context.brought_in(message.get("name"), message.get("content"))
         effort = job.get("reasoningEffort") or claw.config.get("reasoning_effort")
         return await engine.run_turn(
             claw.app,

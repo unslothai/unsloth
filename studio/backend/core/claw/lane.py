@@ -423,6 +423,7 @@ class ChatLane:
         messages = [{"role": "system", "content": system}, *history, *steps]
         for message in messages:
             context.saw(message.get("content"))
+            context.brought_in(message.get("name"), message.get("content"))
         model = claw.models.turn_model()
         self.live_count = 0
         if self.mirror is None:
