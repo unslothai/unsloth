@@ -109,6 +109,83 @@ def test_long_chats_span_pages():
     assert "line 399" in _text(response.content)
 
 
+def _message(role: str, content: str) -> str:
+    return (
+        f'<section class="message {role}"><h3 class="role">{role}</h3>'
+        f'<div class="content">{content}</div></section>'
+    )
+
+
+def test_every_question_and_answer_is_exported():
+    from core.chat_pdf import render_chat_pdf
+    for length in range(50, 80, 6):
+        body = "".join(
+            _message("user", f"question{index}?")
+            + _message("assistant", f"<p>answer{index}: {'word ' * length}end{index}.</p>")
+            for index in range(6)
+        )
+        text = _text(render_chat_pdf("Six questions", body))
+        for index in range(6):
+            assert {f"question{index}?", f"answer{index}:", f"end{index}."} <= set(text.split())
+
+
+@pytest.mark.parametrize(
+    "block, gap",
+    [
+        ("<p>one</p>", 525),
+        ("<p>one</p>\n&lt;div&gt;two&lt;/div&gt;\n", 525),
+        ("<p>one</p><details><summary>two</summary><p>three</p></details>", 525),
+        ("<ul><li>one<pre><code>two\n</code></pre>three</li><li>four</li></ul>", 495),
+        ("<ul><li>one<ul><li>two</li></ul>three</li></ul>", 500),
+        ("<ul><li>one<table><tr><td>two</td></tr></table>three</li></ul>", 497),
+        ("<ul><li>one</li><li></li></ul>", 515),
+    ],
+    ids = ["text", "raw-html", "details", "code", "nested-list", "table", "empty-item"],
+)
+def test_nothing_after_a_block_at_the_end_of_a_page_is_lost(block, gap):
+    from core.chat_pdf import render_chat_pdf
+    for margin in (gap - 6, gap, gap + 6):
+        body = (
+            _message("assistant", f'<p style="margin-bottom: {margin}pt">start</p>{block}')
+            + _message("user", "question")
+            + _message("assistant", "<p>last answer</p>")
+        )
+        text = _text(render_chat_pdf("x", body))
+        for word in ("one", "two", "three", "four", "question", "last answer"):
+            assert (word in text) == (word in body), (margin, word)
+
+
+def test_a_line_that_ends_exactly_with_the_page_does_not_hide_the_rest():
+    from core.chat_pdf import render_chat_pdf
+    body = _message(
+        "assistant", '<p style="margin-bottom: 488.98pt">start</p><p>one</p>'
+    ) + _message("user", "question")
+    assert "question" in _text(render_chat_pdf("x", body))
+
+
+def test_a_table_that_fills_a_page_is_exported_once(monkeypatch):
+    import core.chat_pdf as chat_pdf
+    monkeypatch.setattr(chat_pdf, "MAX_EXPORT_PAGES", 5)
+    for lead in range(18, 24):
+        cells = ["one line"] * lead + ["two<br>lines"] * 6 + ["one line"] * 16
+        rows = "".join(f"<tr><td>{cell}</td></tr>" for cell in cells)
+        body = _message("assistant", f"<table>{rows}</table><p>after</p>")
+        assert _text(chat_pdf.render_chat_pdf("x", body)).count("one line") == lead + 16
+
+
+def test_a_table_row_longer_than_a_page_keeps_its_end():
+    from core.chat_pdf import render_chat_pdf
+
+    cell = " ".join(f"word{index}" for index in range(500))
+    body = (
+        _message("assistant", f"<table><tr><td>{cell}</td><td>b</td><td>c</td></tr></table>")
+        + _message("user", "question")
+        + _message("assistant", "<p>last answer</p>")
+    )
+    words = _text(render_chat_pdf("x", body)).split()
+    assert {f"word{index}" for index in range(500)} | {"question", "last"} <= set(words)
+
+
 @pytest.mark.parametrize(
     "run",
     ["ภาษาไทยไม่เว้นวรรคระหว่างคำ" * 6, "a" * 200],
