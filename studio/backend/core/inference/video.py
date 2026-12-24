@@ -416,6 +416,7 @@ from .video_encode import encode_x264
 from .video_nvenc import encode_nvenc, nvenc_gpu, nvenc_requested
 from .video_stream_encode import (
     claim_stream,
+    h3_decode_streams_to_host,
     offer_stream,
     open_h3_stream_encode,
     open_stream_encode,
@@ -4620,6 +4621,33 @@ def _h3_request_vae_gb(state: Any) -> Optional[float]:
     return _h3_vae_device_gb(getattr(state, "pipe", None))
 
 
+def _h3_sink_decode_vae_gb(
+    state: Any,
+    fps: int,
+    *,
+    references: Any = None,
+    rows: int = 1,
+) -> Optional[float]:
+    """Built VAE GB when this request's decode streams into a host uint8 clip (its length then costs the card nothing),
+    else None, which keeps the full-clip price. So do references, as the denoise price does not count their rows."""
+    from .video_minimax_h3 import h3_sink_decode_floor_enabled
+
+    pipe = getattr(state, "pipe", None)
+    if rows != 1 or references or pipe is None or not h3_sink_decode_floor_enabled():
+        return None
+    try:
+        import torch
+
+        from .diffusion_memory import _torch_is_rocm
+
+        # Measured on NVIDIA only.
+        if _torch_is_rocm(torch) or not h3_decode_streams_to_host(pipe, fps):
+            return None
+    except Exception:  # noqa: BLE001 - unknown keeps the full-clip price
+        return None
+    return _h3_vae_device_gb(pipe)
+
+
 def _h3_dense_denoiser_resident_bytes(
     fam: Any,
     *,
@@ -5226,6 +5254,7 @@ def _h3_residency_budget_bytes(
     fragmentation: bool = True,
     top_gb: float = 0.0,
     pipe: Any = None,
+    sink_vae_gb: Optional[float] = None,
 ) -> int:
     """Device bytes the resident set may occupy for this request."""
     try:
@@ -5258,6 +5287,7 @@ def _h3_residency_budget_bytes(
             te_streamed_gb = te_gb,
             fragmentation = fragmentation,
             top_gb = top_gb,
+            sink_vae_gb = sink_vae_gb,
         )
         return available - int(need * 1e9)
     except Exception:  # noqa: BLE001
@@ -20240,6 +20270,9 @@ class VideoBackend:
                         available_vram_gb = (
                             _request_available_bytes(device_obj, device_module) / 1_000_000_000
                         )
+                        sink_vae_gb = _h3_sink_decode_vae_gb(
+                            state, out_fps, references = references, rows = batch_rows
+                        )
                         # Size the floor from the components this load ACTUALLY holds, not from the released bfloat16
                         # pair. Both fields are the ENGAGED schemes (a declined or failed request is recorded as None at
                         # load), so a dense fallback keeps the dense floor.
@@ -20256,6 +20289,7 @@ class VideoBackend:
                             transformer_streamed = bool(getattr(state, "denoiser_streamed", False)),
                             text_encoder_streamed = bool(getattr(state, "te_streamed", False)),
                             vae_gb = _h3_request_vae_gb(state),
+                            sink_vae_gb = sink_vae_gb,
                         )
 
                         def check_host_ram(released_bytes: int) -> None:
@@ -20307,6 +20341,7 @@ class VideoBackend:
                                 state.device,
                                 fragmentation = False,
                                 top_gb = residency.top_bytes / 1_000_000_000,
+                                sink_vae_gb = sink_vae_gb,
                                 **fit_kwargs,
                             )
                             available_vram_gb += residency.resident_bytes() / 1_000_000_000

@@ -1041,3 +1041,14 @@ def open_h3_stream_encode(
         )
     except Exception:  # noqa: BLE001 - no PyAV, no CUDA or no parameters: encode afterwards
         return None
+
+
+def h3_decode_streams_to_host(pipe: Any, fps: int) -> bool:
+    """Whether a MiniMax-H3 render of ``pipe`` decodes into a host uint8 clip: asks the session the render opens."""
+    session = open_h3_stream_encode(pipe, fps, engage = True)
+    if session is None:
+        return False
+    try:
+        return bool(session._sink) and _h3_sink_ready(session.vae, session.processor)
+    finally:
+        session.close()
