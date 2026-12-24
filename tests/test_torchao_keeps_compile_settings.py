@@ -42,6 +42,18 @@ def test_settings_come_back_also_after_an_error():
         inductor.fx_graph_cache = not cache
 
 
+def test_float32_matmuls_stay_as_exact_as_before():
+    # Older torchao versions (0.16) also set the precision of float32 matmuls to "high" for the whole process.
+    before = torch.get_float32_matmul_precision()
+    try:
+        torch.set_float32_matmul_precision("highest")
+        with loader_utils.keep_compile_settings():
+            torch.set_float32_matmul_precision("high")
+        assert torch.get_float32_matmul_precision() == "highest"
+    finally:
+        torch.set_float32_matmul_precision(before)
+
+
 def test_every_quantizing_load_keeps_them_also_when_it_fails():
     # The one context manager around the from_pretrained calls that quantize: load_in_fp8, a TorchAoConfig from the
     # user, and the reloads of both torchao exports.

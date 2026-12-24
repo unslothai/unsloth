@@ -5876,9 +5876,14 @@ def keep_compile_settings():
         "fx_graph_cache",
     )
     before = {name: getattr(config, name) for name in names if hasattr(config, name)}
+    precision = (
+        torch.get_float32_matmul_precision()
+    )  # older torchao (0.16) lowers it to "high" as well
     try:
         yield
     finally:
+        if torch.get_float32_matmul_precision() != precision:
+            torch.set_float32_matmul_precision(precision)
         for name, value in before.items():
             if getattr(config, name) != value:
                 setattr(config, name, value)
