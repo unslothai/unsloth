@@ -126,10 +126,13 @@ def test_pp2_multimodal_checkpoints_train_on_text(trainer, family, tmp_path):
     checkpoint(family, str(tmp_path / "model"))
     path = str(tmp_path / "model")
     args = dict(GRPO, max_completion_length = 8) if trainer == "grpo" else {}
-    [one] = train(str(tmp_path), "one", path, trainer = trainer, args = args)
-    two = train(str(tmp_path), "two", path, "pp=2", 2, trainer = trainer, args = args)
+    # The tiny Gemma 4's norms amplify rounding: fp32 differs by up to 9e-3 there, fp64 by 2e-4.
+    kw = dict(trainer = trainer, args = args, double = family.startswith("gemma4"))
+    [one] = train(str(tmp_path), "one", path, **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
+    if kw["double"]:
+        assert {g.dtype for g in one["grads"][1].values() if g is not None} == {torch.float64}
     assert trainer == "dpo" or two[1]["driver"]["decode_steps"] > 0, two[1]["driver"]
-    # The tiny Gemma 4's norms amplify fp32 rounding between the sampled steps.
     same_training(two, one, limit = 1e-3 if family == "gemma4_unified" else 3e-4, loss = 1e-4)
 
 

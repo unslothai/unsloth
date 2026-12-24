@@ -62,6 +62,8 @@ if not cfg.get("full"):
         model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
         target_modules = cfg["targets"].split(","), **gc,
     )
+if cfg.get("double"):
+    model.double()
 if cfg.get("words"):  # some model types pick a tokenizer class that does not read a word level file
     from transformers import PreTrainedTokenizerFast
     tok = PreTrainedTokenizerFast.from_pretrained(path)
