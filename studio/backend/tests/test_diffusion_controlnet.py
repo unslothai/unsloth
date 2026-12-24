@@ -722,6 +722,10 @@ def test_the_streamed_window_is_the_two_largest_neighbouring_blocks():
     net.controlnet_blocks = torch.nn.ModuleList([layer(9)])
     assert _controlnet_window_mib(types.SimpleNamespace(controlnet = net)) == 7
     assert _controlnet_window_mib(object()) == 0
+    from core.inference.diffusion_offload_prefetch import PREFETCHER_ATTR
+
+    setattr(net, PREFETCHER_ATTR, types.SimpleNamespace(window = 12 << 20))
+    assert _controlnet_window_mib(types.SimpleNamespace(controlnet = net)) == 12
 
 
 @pytest.mark.parametrize("family", ["qwen-image", "flux.1"])

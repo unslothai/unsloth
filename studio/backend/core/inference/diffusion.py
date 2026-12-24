@@ -4107,8 +4107,13 @@ def _controlnet_fits_beside(state: Any, target: Any, size_mib: int, request: tup
 
 
 def _controlnet_window_mib(pipe: Any) -> int:
-    """Card memory a streamed ControlNet holds at once: its two largest neighbouring blocks (one runs, one arrives)."""
+    """Card memory a streamed ControlNet holds at once: its prefetcher's window, else its two largest
+    neighbouring blocks (one runs, one arrives)."""
+    from .diffusion_offload_prefetch import PREFETCHER_ATTR
     try:
+        prefetcher = getattr(pipe.controlnet, PREFETCHER_ATTR, None)
+        if prefetcher is not None:
+            return int(prefetcher.window) >> 20
         sizes = [
             sum(p.nbytes for p in block.parameters())
             for name, blocks in pipe.controlnet.named_children()
