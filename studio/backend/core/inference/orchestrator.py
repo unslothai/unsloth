@@ -2967,7 +2967,6 @@ class InferenceOrchestrator:
                     "engine_mtp": (options or {}).get("mtp", "auto"),
                     "engine_parallel_requests": (options or {}).get("parallel_requests"),
                     "engine_vram_reserve_mib": (options or {}).get("vram_reserve_mib"),
-                    "engine_yarn_factor": (options or {}).get("yarn_factor"),
                     "is_vision": (options or {}).get("is_vision", config.is_vision),
                     "chat_template_info": {
                         "accepts_multiple_images": bool(

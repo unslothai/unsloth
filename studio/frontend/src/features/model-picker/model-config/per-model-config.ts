@@ -37,8 +37,6 @@ export interface PerModelConfig {
   engineParallelRequests?: number | null;
   /** Strata only: GPU memory (MiB) it keeps free for other programs; null keeps Strata's default. */
   engineVramReserveMib?: number | null;
-  /** Strata only: YaRN context extension factor; null keeps the model's own RoPE. */
-  engineYarnFactor?: number | null;
   engine?: InferenceEngineId;
   /** Default engine only; optional so older blobs parse, and anything but false is the 4-bit default. */
   loadIn4bit?: boolean;
@@ -102,7 +100,6 @@ export const DEFAULT_PER_MODEL_CONFIG: PerModelConfig = {
   engineMtp: "auto",
   engineParallelRequests: null,
   engineVramReserveMib: null,
-  engineYarnFactor: null,
   loadIn4bit: true,
   customContextLength: null,
   maxSeqLength: null,
@@ -153,12 +150,6 @@ export function normalizeEngineParallelRequests(value: unknown): number | null {
 
 export function normalizeEngineVramReserveMib(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 131072
-    ? value
-    : null;
-}
-
-export function normalizeEngineYarnFactor(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 1 && value <= 8
     ? value
     : null;
 }
@@ -547,10 +538,10 @@ const LEGACY_MIGRATION_FLAG = "unsloth_model_configs_migrated";
 // v2 added nBatch/nUbatch, v3 llamaExtraArgs, v4 disableVision, v5 the llama-server tuning group
 // (loadMode / specDraftCacheDtype / ctxCheckpoints / cacheRam), v6 the reasoning budget pair,
 // v7 mlxKvQuant, v9 mlxInt8Prefill, v10 the per-GPU split, v11 the MLX drafter, v12 the MLX offload pair, v13 mlxAnePrefill, v14 mlxFastVerify, v15 engramPrecision, v16 the NPU trio, v17 mlxPreserveDtype,
-// v18 an explicit f16 KV or draft KV type (older clients fold "f16" back to Auto), v19 the Strata VRAM reserve / YaRN pair. v8 is skipped: nightly builds stamped it for the reverted custom
+// v18 an explicit f16 KV or draft KV type (older clients fold "f16" back to Auto), v19 the Strata VRAM reserve. v8 is skipped: nightly builds stamped it for the reverted custom
 // llama.cpp config (#12725), so a v8 client must not claim to understand an int8 prefill record.
 const STORAGE_SCHEMA_VERSION = 19;
-const PRE_STRATA_TUNING_SCHEMA_VERSION = 18;
+const PRE_STRATA_RESERVE_SCHEMA_VERSION = 18;
 const PRE_KV_F16_PIN_SCHEMA_VERSION = 17;
 const PRE_MLX_PRESERVE_DTYPE_SCHEMA_VERSION = 16;
 const PRE_NPU_FLM_SCHEMA_VERSION = 15;
@@ -1244,8 +1235,6 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
       engine === "strata" ? normalizeEngineParallelRequests(partial.engineParallelRequests) : null,
     engineVramReserveMib:
       engine === "strata" ? normalizeEngineVramReserveMib(partial.engineVramReserveMib) : null,
-    engineYarnFactor:
-      engine === "strata" ? normalizeEngineYarnFactor(partial.engineYarnFactor) : null,
     loadIn4bit: partial.loadIn4bit !== false,
     customContextLength:
       typeof partial.customContextLength === "number" &&
@@ -1349,11 +1338,11 @@ function storedSchemaVersion(normalized: PerModelConfig): number {
   const mode = normalized.speculativeType;
   // A kept Auto and the MLX-only modes are values an older client folds back to unset.
   const mlxMode = mode === "auto" || (MLX_ONLY_SPEC_TYPES as readonly string[]).includes(mode ?? "");
-  if (normalized.engineVramReserveMib != null || normalized.engineYarnFactor != null) {
+  if (normalized.engineVramReserveMib != null) {
     return STORAGE_SCHEMA_VERSION;
   }
   if (normalized.kvCacheDtype === "f16" || normalized.specDraftCacheDtype === "f16") {
-    return PRE_STRATA_TUNING_SCHEMA_VERSION;
+    return PRE_STRATA_RESERVE_SCHEMA_VERSION;
   }
   if (normalized.mlxPreserveDtype) {
     return PRE_KV_F16_PIN_SCHEMA_VERSION;
@@ -1565,7 +1554,6 @@ export function isDefaultConfig(config: PerModelConfig): boolean {
     (config.engineMtp ?? "auto") === "auto" &&
     config.engineParallelRequests == null &&
     config.engineVramReserveMib == null &&
-    config.engineYarnFactor == null &&
     config.loadIn4bit !== false &&
     config.customContextLength == null &&
     config.maxSeqLength == null &&

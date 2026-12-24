@@ -197,7 +197,6 @@ test("only vLLM and SGLang take the stack load options", () => {
     engine_mtp: "auto",
     engine_parallel_requests: null,
     engine_vram_reserve_mib: null,
-    engine_yarn_factor: null,
   });
   assert.deepEqual(nonStackEngineFields("strata"), {
     engine_precision: "auto",
@@ -211,7 +210,6 @@ test("only vLLM and SGLang take the stack load options", () => {
       engine_mtp: "auto",
       engine_parallel_requests: null,
       engine_vram_reserve_mib: null,
-      engine_yarn_factor: null,
     });
   }
 });

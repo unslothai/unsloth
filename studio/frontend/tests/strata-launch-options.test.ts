@@ -58,7 +58,6 @@ test("a Strata load sends the picks and every other engine sends the defaults", 
       engine_mtp: "on",
       engine_parallel_requests: 8,
       engine_vram_reserve_mib: null,
-      engine_yarn_factor: null,
     },
   );
   for (const engine of ["auto", "vllm", "tabbyapi"]) {
@@ -75,7 +74,6 @@ test("a Strata load sends the picks and every other engine sends the defaults", 
       engine_mtp: "off",
       engine_parallel_requests: 2,
       engine_vram_reserve_mib: null,
-      engine_yarn_factor: null,
     },
   );
 });

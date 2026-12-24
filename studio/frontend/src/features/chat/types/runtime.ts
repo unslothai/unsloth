@@ -14,7 +14,6 @@ export interface InferenceParams {
   engineMtp?: "auto" | "on" | "off";
   engineParallelRequests?: number | null;
   engineVramReserveMib?: number | null;
-  engineYarnFactor?: number | null;
   engine?: InferenceEngineId;
   /** Default engine only: quantize an unquantized Hugging Face checkpoint to 4 bits on load. Unset means on. */
   loadIn4bit?: boolean;
@@ -76,7 +75,6 @@ export type PersistedInferenceParams = Partial<
     | "engineMtp"
     | "engineParallelRequests"
     | "engineVramReserveMib"
-    | "engineYarnFactor"
     | "loadIn4bit"
   >
 >;

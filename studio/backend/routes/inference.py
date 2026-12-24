@@ -21178,7 +21178,6 @@ _MANAGED_ENGINE_LAUNCH_DEFAULTS = {
     "engine_mtp": "auto",
     "engine_parallel_requests": None,
     "engine_vram_reserve_mib": None,
-    "engine_yarn_factor": None,
 }
 
 
@@ -22796,7 +22795,6 @@ async def _managed_engine_options(request, config, hf_token) -> dict:
             mtp = getattr(request, "engine_mtp", "auto"),
             parallel_requests = getattr(request, "engine_parallel_requests", None),
             vram_reserve_mib = getattr(request, "engine_vram_reserve_mib", None),
-            yarn_factor = getattr(request, "engine_yarn_factor", None),
         )
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc

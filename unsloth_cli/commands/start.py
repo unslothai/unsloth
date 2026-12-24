@@ -2534,7 +2534,6 @@ _RESIDENT_ENGINE_FIELDS = (
     "engine_mtp",
     "engine_parallel_requests",
     "engine_vram_reserve_mib",
-    "engine_yarn_factor",
 )
 
 

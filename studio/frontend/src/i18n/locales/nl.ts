@@ -881,9 +881,7 @@ export const nl = {
     strataParallelHelp: "Hoeveel verzoeken Strata tegelijk beantwoordt. Automatisch stemt dit af op de GPU. Sommige modellen beantwoorden één verzoek tegelijk.",
     strataVramReserve: "Vrij te houden GPU-geheugen (MiB)",
     strataVramReserveHelp: "Hoeveel GPU-geheugen Strata vrijlaat voor andere programma's. Automatisch gebruikt de standaardwaarde van Strata.",
-    strataYarn: "Contextuitbreiding (YaRN)",
-    strataYarnOff: "Uit",
-    strataYarnHelp: "Rekt de context op waarop het model is getraind, zodat je een langere context kunt instellen. Uit houdt de instelling van het model aan. Voorbij de getrainde lengte kunnen antwoorden minder betrouwbaar worden.",
+    strataPastTrained: "Voorbij de getrainde lengte kunnen antwoorden minder betrouwbaar worden.",
     default: "Standaard",
     installRequired: "installatie vereist",
     ownerRequired:

@@ -177,7 +177,6 @@ def test_seed_and_memory_ceiling_share_the_compile_cache():
         ("engine_mtp", "off"),
         ("engine_parallel_requests", 4),
         ("engine_vram_reserve_mib", 2048),
-        ("engine_yarn_factor", 2.0),
     ],
 )
 def test_a_changed_launch_option_reloads_the_resident_engine(field, value):
@@ -337,7 +336,7 @@ def test_strata_options_reach_only_strata_and_only_when_set(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("system", ["Linux", "Windows"])
-def test_strata_launches_with_the_vram_reserve_and_yarn_picked(tmp_path, monkeypatch, system):
+def test_strata_launches_with_the_vram_reserve_picked(tmp_path, monkeypatch, system):
     default = _strata_argv(tmp_path, monkeypatch, system, {})
     assert "--set" not in default
     argv = _strata_argv(tmp_path, monkeypatch, system, {"vram_reserve_mib": 2048})
@@ -345,23 +344,9 @@ def test_strata_launches_with_the_vram_reserve_and_yarn_picked(tmp_path, monkeyp
     # 0 is a real reserve, not "unset".
     argv = _strata_argv(tmp_path, monkeypatch, system, {"vram_reserve_mib": 0})
     assert argv[len(default) :] == ["--set", "vram-reserve-mib=0"]
-    argv = _strata_argv(
-        tmp_path, monkeypatch, system, {"vram_reserve_mib": 1536, "yarn_factor": 4.0}
-    )
-    assert argv[: len(default)] == default
-    assert argv[len(default) :] == [
-        "--set",
-        "vram-reserve-mib=1536",
-        "--set",
-        "rope-scaling=yarn",
-        "--set",
-        "rope-scale=4",
-    ]
-    argv = _strata_argv(tmp_path, monkeypatch, system, {"yarn_factor": 1.5})
-    assert argv[len(default) :] == ["--set", "rope-scaling=yarn", "--set", "rope-scale=1.5"]
 
 
-def test_strata_vram_reserve_and_yarn_reach_only_strata(tmp_path, monkeypatch):
+def test_strata_vram_reserve_reaches_only_strata(tmp_path, monkeypatch):
     from core.inference.engine_specs import SERVER_ENGINES
     from core.inference.managed_engine import validate_model
 
@@ -377,13 +362,11 @@ def test_strata_vram_reserve_and_yarn_reach_only_strata(tmp_path, monkeypatch):
         is_vision = False,
     )
     options = validate_model(config, engine = "strata")
-    assert not {"vram_reserve_mib", "yarn_factor"} & set(options)
-    options = validate_model(config, engine = "strata", vram_reserve_mib = 0, yarn_factor = 2.0)
-    assert (options["vram_reserve_mib"], options["yarn_factor"]) == (0, 2.0)
-    options = validate_model(
-        _config(tmp_path), engine = "vllm", vram_reserve_mib = 512, yarn_factor = 2.0
-    )
-    assert not {"vram_reserve_mib", "yarn_factor"} & set(options)
+    assert "vram_reserve_mib" not in options
+    options = validate_model(config, engine = "strata", vram_reserve_mib = 0)
+    assert options["vram_reserve_mib"] == 0
+    options = validate_model(_config(tmp_path), engine = "vllm", vram_reserve_mib = 512)
+    assert "vram_reserve_mib" not in options
 
 
 @pytest.mark.parametrize(
@@ -394,8 +377,6 @@ def test_strata_vram_reserve_and_yarn_reach_only_strata(tmp_path, monkeypatch):
         ("engine_mtp", "yes"),
         ("engine_vram_reserve_mib", -1),
         ("engine_vram_reserve_mib", 131073),
-        ("engine_yarn_factor", 1),
-        ("engine_yarn_factor", 8.5),
     ],
 )
 def test_out_of_range_strata_options_are_refused(field, value):
@@ -424,30 +405,18 @@ def test_saved_strata_options_load_back():
     assert (kwargs["engine_mtp"], kwargs["engine_parallel_requests"]) == ("off", 8)
 
 
-def test_saved_strata_vram_reserve_and_yarn_load_back():
+def test_saved_strata_vram_reserve_loads_back():
     from utils.openai_auto_switch_settings import (
         model_override_load_kwargs,
         normalize_model_override,
     )
 
-    assert normalize_model_override(
-        {"engine": "strata", "engine_vram_reserve_mib": None, "engine_yarn_factor": None}
-    ) == {"engine": "strata"}
-    entry = normalize_model_override(
-        {"engine": "strata", "engine_vram_reserve_mib": 2048, "engine_yarn_factor": 2}
-    )
-    assert entry == {
-        "engine": "strata",
-        "engine_vram_reserve_mib": 2048,
-        "engine_yarn_factor": 2.0,
+    assert normalize_model_override({"engine": "strata", "engine_vram_reserve_mib": None}) == {
+        "engine": "strata"
     }
-    for bad in (
-        {"engine_vram_reserve_mib": -1},
-        {"engine_vram_reserve_mib": 1.5},
-        {"engine_yarn_factor": 1},
-        {"engine_yarn_factor": True},
-        {"engine_yarn_factor": 9},
-    ):
-        assert normalize_model_override(bad) == {}
+    entry = normalize_model_override({"engine": "strata", "engine_vram_reserve_mib": 2048})
+    assert entry == {"engine": "strata", "engine_vram_reserve_mib": 2048}
+    for bad in (-1, 1.5):
+        assert normalize_model_override({"engine_vram_reserve_mib": bad}) == {}
     kwargs = model_override_load_kwargs(entry, is_gguf = True)
-    assert (kwargs["engine_vram_reserve_mib"], kwargs["engine_yarn_factor"]) == (2048, 2.0)
+    assert kwargs["engine_vram_reserve_mib"] == 2048

@@ -45,7 +45,6 @@ export function applyPerModelConfigToRuntime(
   const engineMtp = config.engineMtp ?? "auto";
   const engineParallelRequests = config.engineParallelRequests ?? null;
   const engineVramReserveMib = config.engineVramReserveMib ?? null;
-  const engineYarnFactor = config.engineYarnFactor ?? null;
   const loadIn4bit = config.loadIn4bit !== false;
   if (
     maxSeqLength !== store.params.maxSeqLength ||
@@ -59,7 +58,6 @@ export function applyPerModelConfigToRuntime(
     engineMtp !== (store.params.engineMtp ?? "auto") ||
     engineParallelRequests !== (store.params.engineParallelRequests ?? null) ||
     engineVramReserveMib !== (store.params.engineVramReserveMib ?? null) ||
-    engineYarnFactor !== (store.params.engineYarnFactor ?? null) ||
     loadIn4bit !== (store.params.loadIn4bit !== false)
   ) {
     store.setParams({
@@ -74,7 +72,6 @@ export function applyPerModelConfigToRuntime(
       engineMtp,
       engineParallelRequests,
       engineVramReserveMib,
-      engineYarnFactor,
       loadIn4bit,
     });
   }
@@ -166,7 +163,6 @@ export function currentRuntimePerModelConfig(
     engineMtp: s.params.engineMtp ?? "auto",
     engineParallelRequests: s.params.engineParallelRequests ?? null,
     engineVramReserveMib: s.params.engineVramReserveMib ?? null,
-    engineYarnFactor: s.params.engineYarnFactor ?? null,
     loadIn4bit: s.params.loadIn4bit !== false,
     customContextLength: s.customContextLength ?? null,
     maxSeqLength: options.includeMaxSeqLength
@@ -236,7 +232,6 @@ export function perModelConfigsEqual(
     (a.engineMtp ?? "auto") === (b.engineMtp ?? "auto") &&
     (a.engineParallelRequests ?? null) === (b.engineParallelRequests ?? null) &&
     (a.engineVramReserveMib ?? null) === (b.engineVramReserveMib ?? null) &&
-    (a.engineYarnFactor ?? null) === (b.engineYarnFactor ?? null) &&
     (a.loadIn4bit !== false) === (b.loadIn4bit !== false) &&
     (a.customContextLength ?? null) === (b.customContextLength ?? null) &&
     normalizeMaxSeqLength(a.maxSeqLength) ===

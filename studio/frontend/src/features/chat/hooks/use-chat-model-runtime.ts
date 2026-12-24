@@ -2070,7 +2070,6 @@ export function useChatModelRuntime() {
           engineMtp: "auto",
           engineParallelRequests: null,
           engineVramReserveMib: null,
-          engineYarnFactor: null,
           loadIn4bit: true,
         });
       }

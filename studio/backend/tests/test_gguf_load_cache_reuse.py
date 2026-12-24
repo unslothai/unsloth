@@ -1183,7 +1183,6 @@ class TestLoadHubDownloadExclusion:
             "engine_mtp",
             "engine_parallel_requests",
             "engine_vram_reserve_mib",
-            "engine_yarn_factor",
             "requires_trust_remote_code",
             "speculative_type",
             "requested_parallel_slots",

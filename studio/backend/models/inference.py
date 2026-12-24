@@ -138,13 +138,6 @@ class LoadRequest(BaseModel):
         description = "GPU memory (MiB) Strata keeps free for other programs (its --vram-reserve-mib). "
         "Unset keeps Strata's default.",
     )
-    engine_yarn_factor: Optional[float] = Field(
-        None,
-        gt = 1,
-        le = 8,
-        description = "Strata YaRN context extension factor (its --rope-scaling yarn --rope-scale). "
-        "Unset keeps the model's own RoPE.",
-    )
     engine: EngineChoice = Field(
         "auto",
         description = "Inference engine to use. 'auto' selects Unsloth's default backend; "
@@ -834,13 +827,6 @@ class ValidateModelRequest(BaseModel):
         le = 131072,
         description = "GPU memory (MiB) Strata keeps free for other programs (its --vram-reserve-mib). "
         "Unset keeps Strata's default.",
-    )
-    engine_yarn_factor: Optional[float] = Field(
-        None,
-        gt = 1,
-        le = 8,
-        description = "Strata YaRN context extension factor (its --rope-scaling yarn --rope-scale). "
-        "Unset keeps the model's own RoPE.",
     )
     engine: EngineChoice = "auto"
     model_path: str = Field(..., description = "Model identifier or local path")
@@ -1885,7 +1871,6 @@ class _InferenceRuntimeFields(BaseModel):
     engine_mtp: Literal["auto", "on", "off"] = "auto"
     engine_parallel_requests: Optional[int] = None
     engine_vram_reserve_mib: Optional[int] = None
-    engine_yarn_factor: Optional[float] = None
     engine: EngineChoice = Field(
         "auto",
         description = "Active inference engine. 'auto' denotes Unsloth's default backend; "

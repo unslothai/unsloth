@@ -12893,7 +12893,7 @@ _VLLM_LAUNCH = {
     "engram_precision": "Q8_0",
 }
 _VLLM_ON = {"engine": "vllm", "engine_precision": "auto"}
-_STRATA_LAUNCH = {"engine": "strata", "engine_vram_reserve_mib": 2048, "engine_yarn_factor": 2.0}
+_STRATA_LAUNCH = {"engine": "strata", "engine_vram_reserve_mib": 2048}
 
 
 @pytest.mark.parametrize(

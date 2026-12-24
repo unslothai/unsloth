@@ -424,16 +424,6 @@ FULL_INSTALL_REQUIRED = (
 )
 
 
-def _engine_settings(options: dict) -> list:
-    # `launch --set` reaches the engine for this start only; Strata does not keep it.
-    settings = []
-    if options.get("vram_reserve_mib") is not None:
-        settings.append(f"vram-reserve-mib={int(options['vram_reserve_mib'])}")
-    if options.get("yarn_factor") is not None:
-        settings += ["rope-scaling=yarn", f"rope-scale={float(options['yarn_factor']):g}"]
-    return [arg for setting in settings for arg in ("--set", setting)]
-
-
 class Strata(ServerEngine):
     id = "strata"
     name = "Strata"
@@ -632,7 +622,12 @@ class Strata(ServerEngine):
                     if "parallel_requests" in launch.options
                     else []
                 ),
-                *_engine_settings(launch.options),
+                *(
+                    # Lasts for this start only; Strata does not keep it.
+                    ["--set", f"vram-reserve-mib={launch.options['vram_reserve_mib']}"]
+                    if "vram_reserve_mib" in launch.options
+                    else []
+                ),
             ],
             env = {**env, "STRATA_API_KEY": launch.key, "PYTHONIOENCODING": "utf-8"},
         )

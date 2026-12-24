@@ -473,7 +473,6 @@ def validate_model(
     mtp = "auto",
     parallel_requests = None,
     vram_reserve_mib = None,
-    yarn_factor = None,
 ) -> dict:
     """Check plain metadata before releasing the previous resident model."""
     if engine in SERVER_ENGINES:
@@ -485,8 +484,6 @@ def validate_model(
                 options["parallel_requests"] = parallel_requests
             if vram_reserve_mib is not None:
                 options["vram_reserve_mib"] = vram_reserve_mib
-            if yarn_factor is not None:
-                options["yarn_factor"] = yarn_factor
         return options
     if config.is_local:
         path = Path(config.path) / "config.json"
