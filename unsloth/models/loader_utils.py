@@ -2675,6 +2675,22 @@ def get_model_name(
     _note_16bit_redirect(model_name, new_model_name, load_in_4bit)
 
     if (
+        load_in_fp8 != False
+        and type(new_model_name) is str
+        and new_model_name.lower() != str(model_name).lower()
+        and (
+            os.path.isdir(model_name)
+            or (
+                (local_files_only or _env_says_offline())
+                and _complete_in_cache(model_name, cache_dir)
+                and not _complete_in_cache(new_model_name, cache_dir)
+            )
+        )
+    ):
+        # A local folder of that name, or an offline machine that holds only the 16bit repo: convert those weights.
+        new_model_name = str(model_name)
+
+    if (
         load_in_4bit
         and type(new_model_name) is str
         and new_model_name.lower() in _BARE_4BIT_EXPERT_REPOS
