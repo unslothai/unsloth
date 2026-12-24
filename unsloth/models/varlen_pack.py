@@ -173,6 +173,7 @@ PER_ROW_KWARGS = ("token_type_ids", "mm_token_type_ids")
 # last batch that ran so; the longest one that worked with gradients.
 ALONE_FROM = "_unsloth_rows_alone_from"
 TOGETHER, LONGEST_TOGETHER = "_unsloth_rows_together", "_unsloth_rows_longest_together"
+_SAID = "_unsloth_rows_alone_said"
 
 
 def rows_alone_mode() -> str:
@@ -225,6 +226,15 @@ def rows_alone_wanted(
     )
     if not alone and trainer is not None:
         held[TOGETHER] = (tokens, grads)
+    elif (
+        alone and ALONE_FROM not in held and _SAID not in held
+    ):  # after a failure the retry has said it
+        held[_SAID] = True
+        print(
+            f"Unsloth: A batch of {tokens} tokens may not fit into the free GPU memory in one forward. Running such "
+            "batches one answer at a time: same loss and gradients, less memory. UNSLOTH_PREFERENCE_ROWS_ALONE = 1 "
+            "always does this, 0 never."
+        )
     return alone
 
 

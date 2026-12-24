@@ -191,7 +191,7 @@ def test_a_step_that_runs_out_of_memory_is_run_again_one_row_at_a_time(
         alone = [(1, n) for n in LENGTHS]
         first = micro_batches == 1  # only then has nothing been added to earlier gradients
         assert trainer.shapes == [(4, 3)] * (micro_batches - 1) + [(4, WIDTH)] * first + alone
-        assert capsys.readouterr().out.count("one answer at a time") == first
+        assert capsys.readouterr().out.count("one answer at a time") == 1
         trainer.shapes.clear()
         trainer.state.global_step = 1
         grads(step, trainer)
