@@ -35,6 +35,7 @@ TOOL_SERVER = "studio"
 TOOL_PREFIX = f"mcp__{TOOL_SERVER}__"
 FALLBACK_CONTEXT_WINDOW = 200_000
 _DISCOVERY_BUDGET_S = 20.0
+_MISS_TTL_S = 60.0
 _RUNTIME_NOTE = (
     "<runtime_info>You are running in Unsloth Studio through the Claude Agent SDK. "
     "No tools are available in this chat. Mention this only when asked.</runtime_info>"
@@ -61,13 +62,20 @@ _SIGNED_OUT = ("not logged in", "/login", "oauth token has expired", "invalid ap
 
 _catalog: dict[str, Any] = {"version": None, "models": {}}
 _cli_versions: dict[tuple[str, float], Optional[str]] = {}
+# Lookups that found nothing: model (None: no listing at all) -> (expiry, CLI and listing it saw).
+_misses: dict[Optional[str], tuple[float, tuple]] = {}
+_probing: dict[tuple[asyncio.AbstractEventLoop, Optional[str]], asyncio.Future] = {}
+
+
+def _cli_key(cli: str) -> tuple[str, float]:
+    try:
+        return cli, os.path.getmtime(cli)
+    except OSError:
+        return cli, 0.0
 
 
 def _read_cli_version(cli: str) -> Optional[str]:
-    try:
-        key = (cli, os.path.getmtime(cli))
-    except OSError:
-        key = (cli, 0.0)
+    key = _cli_key(cli)
     if key not in _cli_versions:
         try:
             out = subprocess.run(
@@ -201,6 +209,7 @@ def thinking_config(model: str, enable_thinking: Optional[bool]) -> dict[str, An
 
 
 async def _discover_windows(client, entries: list[dict[str, Any]]) -> None:
+    version = _catalog["version"]
     deadline = time.monotonic() + _DISCOVERY_BUDGET_S
     for entry in entries:
         try:
@@ -218,6 +227,10 @@ async def _discover_windows(client, entries: list[dict[str, Any]]) -> None:
         window = usage.get("rawMaxTokens") if isinstance(usage, dict) else None
         if isinstance(window, int) and window > 0:
             entry["context_window"] = window
+            # Another connection may have replaced the listing while this one was asking.
+            current = _catalog["models"].get(entry["value"])
+            if current is not None and _catalog["version"] == version:
+                current["context_window"] = window
 
 
 async def _probe(
@@ -233,13 +246,14 @@ async def _probe(
             return info
         remember_models(info)
         if discover is not None:
+            wanted = {(_model_entry(model) or {}).get("value") for model in discover}
             await _discover_windows(
                 client,
                 [
                     entry
                     for value, entry in _catalog["models"].items()
                     if entry.get("context_window") is None
-                    and (value in discover if discover else entry.get("resolvedModel") != value)
+                    and (value in wanted if discover else entry.get("resolvedModel") != value)
                 ],
             )
         return info
@@ -247,12 +261,58 @@ async def _probe(
         await client.disconnect()
 
 
+def _miss_state(cli: str) -> tuple:
+    """What a miss depends on: a CLI update, a sign-in or a new listing makes it stale."""
+    listing = tuple(
+        (value, entry.get("resolvedModel")) for value, entry in _catalog["models"].items()
+    )
+    return _cli_key(cli), _catalog["version"], listing
+
+
+def _missed(cli: str, model: Optional[str]) -> bool:
+    now, state = time.monotonic(), _miss_state(cli)
+    return any(
+        name in _misses and _misses[name][0] > now and _misses[name][1] == state
+        for name in (None, model)
+    )
+
+
+async def _look_up(sdk, cli: str, model: Optional[str]) -> None:
+    try:
+        await _probe(sdk, cli, discover = None if model is None else [model])
+    except Exception:
+        pass
+    if _catalog["models"]:
+        if model is None or (_model_entry(model) or {}).get("context_window"):
+            return
+    else:
+        model = None
+    now = time.monotonic()
+    for stale in [name for name, (expiry, _) in _misses.items() if expiry <= now]:
+        del _misses[stale]
+    _misses[model] = (now + _MISS_TTL_S, _miss_state(cli))
+
+
+async def _look_up_once(
+    sdk,
+    cli: str,
+    model: Optional[str] = None,
+) -> None:
+    """Each probe starts a CLI: concurrent callers share one, and a miss is not retried at once."""
+    key = (asyncio.get_running_loop(), model)
+    task = _probing.get(key)
+    if task is None:
+        if _missed(cli, model):
+            return
+        task = _probing[key] = asyncio.ensure_future(_look_up(sdk, cli, model))
+        task.add_done_callback(lambda _: _probing.pop(key, None))
+    # A caller that is cancelled must not end the probe the others wait for.
+    await asyncio.shield(task)
+
+
 async def ensure_catalog(sdk, cli: str) -> None:
     if not _catalog["models"]:
-        try:
-            await _probe(sdk, cli)
-        except Exception:
-            pass
+        await _look_up_once(sdk, cli)
 
 
 def _account_label(account: dict[str, Any]) -> Optional[str]:
@@ -298,6 +358,7 @@ async def claude_agent_status() -> dict[str, Any]:
     status["account"] = _account_label(account)
     status["ready"] = bool(status["account"])
     if status["ready"]:
+        _misses.clear()
         status["models"] = [_model_object(entry) for entry in _catalog["models"].values()]
     else:
         status.update(message = SIGN_IN, problem = "signed_out")
@@ -316,10 +377,7 @@ async def claude_agent_context_window(model: str) -> int:
         sdk = _sdk()
         cli = find_cli()
         if sdk is not None and cli is not None:
-            try:
-                await _probe(sdk, cli, discover = [model])
-            except Exception:
-                pass
+            await _look_up_once(sdk, cli, model)
         entry = _model_entry(model)
     return (entry or {}).get("context_window") or FALLBACK_CONTEXT_WINDOW
 

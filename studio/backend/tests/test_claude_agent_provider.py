@@ -294,6 +294,7 @@ def _tool_turn(
 @pytest.fixture(autouse = True)
 def _fresh_catalog(monkeypatch):
     monkeypatch.setattr(claude_agent, "_catalog", {"version": None, "models": {}})
+    monkeypatch.setattr(claude_agent, "_misses", {}, raising = False)
 
 
 _CLI = "claude.exe" if sys.platform == "win32" else "claude"
@@ -1281,7 +1282,11 @@ def executed(monkeypatch):
     return calls
 
 
-def _loop(transport, max_calls = 25):
+def _loop(
+    transport,
+    max_calls = 25,
+    served_window = None,
+):
     async def run():
         lines = close_after(
             stream_with_studio_tools(
@@ -1291,6 +1296,7 @@ def _loop(transport, max_calls = 25):
                     session_id = "s1",
                     thread_id = "t1",
                     model = "haiku",
+                    served_window = served_window,
                 ),
                 policy = ToolLoopPolicy(
                     tools = TOOLS,
@@ -1719,3 +1725,131 @@ def test_a_second_request_on_a_busy_thread_runs_without_touching_its_session(mon
     record = _record()
     assert record["claude_session_id"] == one.options.session_id
     assert len(record["checkpoints"]) == 1
+
+
+WINDOWS = {"opus": 1_000_000}
+
+
+def _window(model):
+    return ExternalProviderClient("claude_agent", "", "").served_context_window(model)
+
+
+@pytest.mark.parametrize(
+    ("model", "window"),
+    [("opus", 1_000_000), ("claude-opus-5-5", 1_000_000), ("sonnet", 200_000)],
+)
+def test_a_tool_turn_looks_the_window_up_once(monkeypatch, tmp_path, executed, model, window):
+    turn = [
+        step
+        for i in range(5)
+        for step in _tool_turn([(f"toolu_{i}", "get_time", {"city": f"City {i}"})])
+    ]
+    sdk = _install(
+        monkeypatch, tmp_path, turns = [turn + [_text("Done."), _result()]], windows = WINDOWS
+    )
+    seen = []
+
+    async def served_window():
+        seen.append(await _window(model))
+        return seen[-1]
+
+    lines = _loop(ClaudeAgentTransport(model = model), served_window = served_window)
+
+    assert len(executed) == 5
+    assert "Done." in _content(lines)
+    assert len(seen) > 5 and set(seen) == {window}
+    probe, chat = sdk.clients
+    assert probe.sent == [] and probe.disconnected
+    assert len(chat.results) == 5
+
+
+def test_a_cli_that_does_not_start_is_not_started_for_every_lookup(monkeypatch, tmp_path):
+    sdk = _install(monkeypatch, tmp_path, connect_error = "boom")
+
+    async def run():
+        windows = [await _window("opus") for _ in range(5)]
+        windows.append(await _window("claude-sonnet-4-6"))
+        for _ in range(3):
+            await claude_agent.ensure_catalog(sdk, claude_agent.find_cli())
+        return windows
+
+    assert set(asyncio.run(run())) == {claude_agent.FALLBACK_CONTEXT_WINDOW}
+    assert len(sdk.clients) == 1
+    # Only the lookup is remembered: a reply still asks the CLI itself.
+    assert "boom" in _error(_stream([U1], reasoning_effort = "high"))["message"]
+    assert len(sdk.clients) == 2
+
+
+@pytest.mark.parametrize("change", ["cli update", "sign in", "new listing", "status", "expiry"])
+def test_a_missed_window_is_looked_up_again_after_a_change(monkeypatch, tmp_path, change):
+    windows = {}
+    info = dict(INFO)
+    if change == "sign in":
+        info["account"] = {"tokenSource": "none"}
+    sdk = _install(monkeypatch, tmp_path, server_info = info, windows = windows)
+    first = [asyncio.run(_window("opus")) for _ in range(2)]
+    assert first == [claude_agent.FALLBACK_CONTEXT_WINDOW] * 2
+    assert len(sdk.clients) == 1
+
+    windows["opus"] = 1_000_000
+    if change == "cli update":
+        os.utime(tmp_path / "bin" / _CLI, (1, 1))
+    elif change == "sign in":
+        info["account"] = INFO["account"]
+        # What a reply does once its own connection is signed in.
+        claude_agent.remember_models(info)
+    elif change == "new listing":
+        claude_agent.remember_models({**INFO, "models": MODELS[:3]})
+    elif change == "status":
+        windows.clear()
+        assert asyncio.run(claude_agent.claude_agent_status())["ready"]
+        windows["opus"] = 1_000_000
+    else:
+        clock = claude_agent.time.monotonic
+        monkeypatch.setattr(
+            claude_agent,
+            "time",
+            types.SimpleNamespace(monotonic = lambda: clock() + claude_agent._MISS_TTL_S + 1),
+        )
+    assert asyncio.run(_window("opus")) == 1_000_000
+
+
+def test_concurrent_lookups_share_one_probe(monkeypatch, tmp_path):
+    sdk = _install(monkeypatch, tmp_path, windows = WINDOWS)
+    connect = sdk.ClaudeSDKClient.connect
+
+    async def run():
+        gate = asyncio.Event()
+
+        async def slow_connect(self):
+            await gate.wait()
+            await connect(self)
+
+        monkeypatch.setattr(sdk.ClaudeSDKClient, "connect", slow_connect)
+        calls = [asyncio.ensure_future(_window("opus")) for _ in range(4)]
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        # The first caller started it; its cancel must not end it for the others.
+        calls[0].cancel()
+        await asyncio.sleep(0)
+        gate.set()
+        return await asyncio.gather(*calls, return_exceptions = True)
+
+    first, *others = asyncio.run(run())
+    assert isinstance(first, asyncio.CancelledError)
+    assert others == [1_000_000] * 3
+    (probe,) = sdk.clients
+    assert probe.disconnected
+
+
+def test_a_window_found_while_a_reply_refreshed_the_listing_is_kept(monkeypatch, tmp_path):
+    sdk = _install(monkeypatch, tmp_path, windows = WINDOWS)
+    usage = sdk.ClaudeSDKClient.get_context_usage
+
+    async def slow_usage(self):
+        claude_agent.remember_models(INFO)
+        return await usage(self)
+
+    monkeypatch.setattr(sdk.ClaudeSDKClient, "get_context_usage", slow_usage)
+    assert asyncio.run(_window("opus")) == 1_000_000
+    assert len(sdk.clients) == 1
