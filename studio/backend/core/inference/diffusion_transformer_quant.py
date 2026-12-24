@@ -2004,14 +2004,22 @@ def rdna_compiles_after_load(target: Any, engaged: Optional[str]) -> bool:
         return False
 
 
-def rdna_explicit_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+def rdna_explicit_w8a8_reason(
+    target: Any,
+    family: Optional[str],
+    *,
+    picked: bool = True,
+) -> Optional[str]:
     """Measured reason an explicit int8 request runs W8A8 for ``family`` on ROCm RDNA, else None (weight-only).
     Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``, plus the family's own cards in
-    ``rocm_hosted_int8_card_measured``)."""
-    reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(str(family or "").strip().lower())
+    ``rocm_hosted_int8_card_measured``). ``picked`` False: int8 is AUTO's own choice, so a card measured only for
+    the hosted file a user's pick reads keeps the weight-only build."""
+    name = str(family or "").strip().lower()
+    reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(name)
     if reason is None or rdna_explicit_int8_reason(target, family) is None:
         return None
-    if not _rdna_explicit_w8a8_arch_measured(target, family):
+    picked = picked or name in RDNA_EXPLICIT_W8A8_FAMILY_ARCHS
+    if not _rdna_explicit_w8a8_arch_measured(target, family, picked = picked):
         return None
     return reason
 

@@ -30,9 +30,13 @@ def _auto_reason(
     pair = KREA,
     arch = "gfx1201",
     total_mib = R9700_MIB,
+    used_mib = 0,
 ):
     """What the load's own rule answers for an Auto pipeline load, through the real memory planner."""
     _card(monkeypatch, arch, total_mib)
+    memory = D.DeviceMemory("rocm", "cuda", "discrete_vram", total_mib - 70 - used_mib, total_mib)
+    for name in ("snapshot_device_memory", "settled_snapshot_device_memory"):
+        monkeypatch.setattr(D, name, lambda target, *a, **k: memory)
     fam, target = _fam(pair), _target()
     backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
     bf16 = backend._bf16_table_plan(
@@ -51,19 +55,21 @@ def _auto_reason(
     )
 
 
-def _built_as_w8a8(family):
+def _built_as_w8a8(family, discrete_auto = None):
     return D._native_build_act_int8(
         _target(),
         tq.TQ_INT8,
         family,
         rdna_auto_w8a8 = tq.rdna_auto_w8a8_reason(_target(), family),
         rdna_explicit_int8 = tq.rdna_explicit_int8_reason(_target(), family),
+        discrete_auto_int8 = discrete_auto,
     )
 
 
 def test_krea_auto_takes_int8_on_the_r9700(monkeypatch):
-    assert "bf16 denoiser would stream" in (_auto_reason(monkeypatch) or "")
-    assert _built_as_w8a8("krea-2")
+    reason = _auto_reason(monkeypatch)
+    assert "bf16 denoiser would stream" in (reason or "")
+    assert _built_as_w8a8("krea-2", reason)
     assert tq.rdna_w8a8_host_quant_device(_target(), "krea-2", True) is None  # no card in this test
     monkeypatch.setattr("torch.cuda.is_available", lambda: True)
     assert tq.rdna_w8a8_host_quant_device(_target(), "krea-2", True) is not None
@@ -94,6 +100,14 @@ def test_a_picked_int8_reads_kleins_hosted_file_and_auto_keeps_bf16(monkeypatch)
     assert D._rocm_hosted_int8_route_reason(_fam(), _target(), None, **ARGS) is None
     assert tq.rdna_auto_w8a8_reason(_target(), KLEIN[1]) is None
     assert _auto_reason(monkeypatch, KLEIN) is None
+    assert _built_as_w8a8(KLEIN[1])
+
+
+def test_klein_auto_on_a_busy_card_keeps_its_weight_only_int8(monkeypatch):
+    """Other programs hold 16 GB: AUTO already took int8 there, built from the dense shards without rotation."""
+    reason = _auto_reason(monkeypatch, KLEIN, used_mib = 16_000)
+    assert reason is not None
+    assert not _built_as_w8a8(KLEIN[1], reason)
     assert _built_as_w8a8(KLEIN[1])
 
 
