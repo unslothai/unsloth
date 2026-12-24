@@ -16,6 +16,7 @@ def build_gguf_kwargs(
     batch_size: str,
     max_tokens: Optional[int] = None,
     num_fewshot: Optional[int] = None,
+    has_projector: bool = False,
 ) -> dict:
     """lm_eval kwargs for ``gguf_client.StudioGGUFLM``, which tokenizes and scores through
     this server's llama-server, so no HF tokenizer is needed."""
@@ -30,6 +31,7 @@ def build_gguf_kwargs(
             # None: one request per llama-server slot.
             "parallel": int(batch_size) if batch_size != "auto" else None,
             "timeout": 1200,
+            "has_projector": has_projector,
         },
         "tasks": [task],
         "batch_size": 1,
@@ -48,6 +50,7 @@ def resolve_model_details(
     batch_size: str = "auto",
     num_fewshot: Optional[int] = None,
     max_tokens: Optional[int] = None,
+    has_projector: bool = False,
 ) -> dict:
     """lm_eval kwargs for a run against the model llama-server already holds."""
     identifier = checkpoint_path.strip()
@@ -63,4 +66,5 @@ def resolve_model_details(
         batch_size,
         max_tokens = max_tokens,
         num_fewshot = num_fewshot,
+        has_projector = has_projector,
     )

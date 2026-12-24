@@ -52,6 +52,7 @@ from core.benchmark import (
     parse_run_summary,
     extract_samples,
     get_benchmark_backend,
+    EvalRefused,
 )
 
 
@@ -149,13 +150,17 @@ _CURATED_TASKS: list[BenchmarkTaskInfo] = [
 ]
 
 _task_cache: list[BenchmarkTaskInfo] | None = None
+_task_cache_lock = threading.Lock()
 
 
 def _build_task_cache() -> list[BenchmarkTaskInfo]:
     curated_map = {t.id: t for t in _CURATED_TASKS}
     try:
         if _lm_eval_available:
-            all_names = _get_task_manager().all_tasks
+            manager = _get_task_manager()
+            # A tag only selects tasks and has no score of its own to store.
+            tags = set(manager.all_tags)
+            all_names = [n for n in manager.all_tasks if n not in tags]
             logger.debug("Loaded %d tasks from lm_eval", len(all_names))
         else:
             logger.warning("lm_eval not available, using curated tasks only")
@@ -190,14 +195,20 @@ def _build_task_cache() -> list[BenchmarkTaskInfo]:
 
 def _get_task_cache() -> list[BenchmarkTaskInfo]:
     global _task_cache
-    if _task_cache is None:
-        try:
-            _task_cache = _build_task_cache()
-            logger.debug("Task cache built: %d tasks", len(_task_cache))
-        except Exception as e:
-            logger.error(f"Task cache build failed: {e}", exc_info = True)
-            _task_cache = [t for t in _CURATED_TASKS]
-    return _task_cache
+    with _task_cache_lock:
+        if _task_cache is None:
+            try:
+                _task_cache = _build_task_cache()
+                logger.debug("Task cache built: %d tasks", len(_task_cache))
+            except Exception as e:
+                logger.error(f"Task cache build failed: {e}", exc_info = True)
+                _task_cache = [t for t in _CURATED_TASKS]
+        return _task_cache
+
+
+def _is_registered_task(task: str) -> bool:
+    """lm_eval also takes a path to a task YAML, which can import Python: only known names may run."""
+    return any(t.id == task for t in _get_task_cache())
 
 
 _task_mgr_cache = None
@@ -227,7 +238,7 @@ threading.Thread(target = _get_task_cache, daemon = True).start()
 async def list_benchmark_tasks(current_subject: str = Depends(get_current_subject)):
     """The curated shortlist merged with every lm_eval task."""
     try:
-        tasks = _get_task_cache()
+        tasks = await asyncio.to_thread(_get_task_cache)
         return BenchmarkTasksResponse(tasks = tasks)
     except Exception as e:
         logger.error(f"Error listing benchmark tasks: {e}", exc_info = True)
@@ -383,6 +394,15 @@ def _run_model_label(model: str) -> str:
     return model
 
 
+def _projector_loaded() -> bool:
+    try:
+        from routes.inference import get_llama_cpp_backend
+        return bool(getattr(get_llama_cpp_backend(), "_is_vision", False))
+    except Exception as e:
+        logger.debug("Could not read the loaded GGUF's projector: %s", e)
+        return False
+
+
 def _studio_base_url(http_request: Request) -> Optional[str]:
     """The address this server listens on, for lm_eval's requests back to it."""
     state = http_request.app.state
@@ -416,6 +436,8 @@ async def run_benchmark(
                 status_code = 400,
                 detail = _LM_EVAL_INSTALL_HINT,
             )
+        if not await asyncio.to_thread(_is_registered_task, request.task):
+            raise HTTPException(status_code = 400, detail = "Unknown benchmark task.")
         if not _gguf_model_loaded():
             raise HTTPException(
                 status_code = 400,
@@ -434,9 +456,9 @@ async def run_benchmark(
         if run_seq is None:
             raise HTTPException(
                 status_code = 409,
-                detail = "The stopped benchmark is still finishing. Try again in a moment."
-                if backend.is_draining()
-                else "A benchmark is already running.",
+                detail = "A benchmark is already running."
+                if backend.is_active()
+                else "The stopped benchmark is still finishing. Try again in a moment.",
             )
         # A sweep or llama-bench reloads the one llama-server: the Eval would score its variants.
         from routes.benchmarks import claim_run_lease
@@ -463,6 +485,7 @@ async def run_benchmark(
             batch_size = request.batch_size,
             num_fewshot = request.num_fewshot,
             max_tokens = request.max_tokens,
+            has_projector = _projector_loaded(),
         )
         logger.debug(
             "lm_eval.simple_evaluate kwargs:\n%s", json.dumps(lm_eval_kwargs, indent = 2, default = str)
@@ -537,12 +560,21 @@ async def run_benchmark(
                     duration_seconds = time.monotonic() - _run_start,
                     num_fewshot = run_summary.get("num_fewshot"),
                 )
+                backend._append_log("stdout", "Results stored in database")
+        except Exception as e:
+            logger.error(f"Failed to store benchmark results in DB: {e}", exc_info = True)
+            raise HTTPException(
+                status_code = 500,
+                detail = "The eval finished, but its result could not be saved to History.",
+            )
+        if run_summary is not None:
+            # The score is saved by now; without its samples the run is still worth keeping.
+            try:
                 samples = extract_samples(results, run_summary["task"])
                 if samples:
                     insert_benchmark_samples(run_summary["id"], samples)
-                backend._append_log("stdout", "Results stored in database")
-        except Exception as e:
-            logger.warning(f"Failed to store benchmark results in DB: {e}")
+            except Exception as e:
+                logger.warning(f"Failed to store benchmark samples in DB: {e}")
 
         task_results = results.get("results", {})
         backend._append_log("stdout", "Results:")
@@ -564,6 +596,9 @@ async def run_benchmark(
         )
     except HTTPException:
         raise
+    except EvalRefused as e:
+        backend._append_log("stderr", f"Error: {e}")
+        raise HTTPException(status_code = 400, detail = str(e))
     except Exception as e:
         backend._append_log("stderr", f"Error: {safe_error_detail(e)}")
         logger.error(f"Error running benchmark: {e}", exc_info = True)
@@ -840,7 +875,9 @@ def _format_sse(
 
 @router.post("/graph")
 async def generate_benchmark_graph(
-    request: BenchmarkGraphRequest, current_subject: str = Depends(get_current_subject)
+    request: BenchmarkGraphRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """Generate a benchmark comparison chart as a PNG image."""
     from fastapi.responses import Response
@@ -886,7 +923,7 @@ async def generate_benchmark_graph(
                     status_code = 404,
                     detail = f"Benchmark run not found: {run_id}",
                 )
-            runs.append(run)
+            runs.append(_redact_eval_run(run, via_api_key = via_api_key))
 
         if request.chart_type == "radar":
             # generate_chart raises for this, and the catch-all below would hide why.

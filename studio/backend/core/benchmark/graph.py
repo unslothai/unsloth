@@ -102,11 +102,15 @@ def _resolve_palette(theme: str, n: int) -> list[str]:
     return [colors[i % len(colors)] for i in range(n)]
 
 
+def _base_name(model: str) -> str:
+    """The last part of a Hub id or a host path, Windows separators included."""
+    return model.replace("\\", "/").rstrip("/").split("/")[-1] or model
+
+
 def _make_label(run: dict[str, Any]) -> str:
     """Create a short label from a run summary."""
     task = run.get("task", "???")
-    model = run.get("model", "???")
-    short_model = model.split("/")[-1] if "/" in model else model
+    short_model = _base_name(run.get("model", "???"))
     if len(short_model) > 20:
         short_model = f"{short_model[:18]}…"
     created = run.get("created_at", "")
@@ -276,7 +280,7 @@ def generate_line_chart(
 
 def _short_model(model: str) -> str:
     """Short model name for legend labels."""
-    short = model.split("/")[-1] if "/" in model else model
+    short = _base_name(model)
     return short if len(short) <= 25 else f"{short[:23]}…"
 
 
@@ -287,7 +291,7 @@ def _legend_labels(models: list[str]) -> dict[str, str]:
     taken = [labels[m] for m in models]
     for m in models:
         if taken.count(labels[m]) > 1:
-            base = m.split("/")[-1]
+            base = _base_name(m)
             labels[m] = base if len(base) <= 25 else f"…{base[-23:]}"
     seen: dict[str, int] = {}
     for m in models:

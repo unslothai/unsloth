@@ -139,6 +139,10 @@ def worker_cancelled() -> bool:
     return ev is not None and ev.is_set()
 
 
+class EvalRefused(RuntimeError):
+    """An eval that cannot run as set up; the message is written for the user."""
+
+
 class BenchmarkOrchestrator:
     def __init__(self):
         self._lock = threading.Lock()
@@ -215,6 +219,11 @@ class BenchmarkOrchestrator:
             callback()
         else:
             worker.add_done_callback(lambda _f: callback())
+
+    def _forget_worker(self, worker) -> None:
+        with self._lock:
+            if self._worker is worker:
+                self._worker = None
 
     def is_draining(self) -> bool:
         """A stopped run's worker is still finishing; a new run would queue behind it."""
@@ -332,11 +341,14 @@ class BenchmarkOrchestrator:
             _worker_cancel = cancel_event
             future = self._executor.submit(_run_benchmark_task, params)
             self._worker = future
+        # A finished future keeps every logged sample alive until the next run.
+        future.add_done_callback(self._forget_worker)
         my_seq = op_seq
         self._append_log("stdout", "Starting benchmark run...")
 
         result: Any = None
         error: Optional[str] = None
+        refused: Optional[EvalRefused] = None
         while True:
             # Checked again after a result arrives: Stop wins over a run that
             # happened to finish inside the same poll.
@@ -356,6 +368,7 @@ class BenchmarkOrchestrator:
                 continue
             except Exception as e:
                 error = str(e) or type(e).__name__
+                refused = e if isinstance(e, EvalRefused) else None
                 break
 
         if error is None and result is None:
@@ -365,7 +378,7 @@ class BenchmarkOrchestrator:
                 self._last_error = error
                 self._last_op_status = "error"
                 self._active = False
-            raise RuntimeError(error)
+            raise refused or RuntimeError(error)
 
         self._last_error = None
         return result

@@ -9,7 +9,7 @@ from .parse import (
     parse_run_summary,
     extract_samples,
 )
-from .orchestrator import BenchmarkOrchestrator, get_benchmark_backend
+from .orchestrator import BenchmarkOrchestrator, EvalRefused, get_benchmark_backend
 
 __all__ = [
     "build_gguf_kwargs",
@@ -17,5 +17,6 @@ __all__ = [
     "parse_run_summary",
     "extract_samples",
     "BenchmarkOrchestrator",
+    "EvalRefused",
     "get_benchmark_backend",
 ]

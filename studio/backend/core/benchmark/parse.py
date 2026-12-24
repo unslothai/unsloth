@@ -86,7 +86,8 @@ def parse_run_summary(
         return None
 
     task_name = task if task in groups or task in results else next(iter(results))
-    task_results = groups.get(task_name) or results[task_name]
+    # A group that defines no aggregate has no row of its own.
+    task_results = groups.get(task_name) or results.get(task_name) or {}
     leaves = _leaf_tasks(data, task_name)
     task_config = configs.get(task_name) or configs.get(leaves[0], {})
     metadata = task_config.get("metadata", {}) if isinstance(task_config, dict) else {}

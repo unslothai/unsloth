@@ -17,6 +17,13 @@ from routes import benchmark as benchmark_routes
 from utils.account_context import AccountContext, run_as
 
 
+@pytest.fixture(autouse = True)
+def _known_tasks(monkeypatch):
+    # The real index needs lm_eval installed.
+    tasks = [benchmark_routes.BenchmarkTaskInfo(id = t, name = t) for t in ("arc_easy", "gsm8k")]
+    monkeypatch.setattr(benchmark_routes, "_task_cache", tasks)
+
+
 # Shapes as lm_eval 0.4.x writes them: "<metric>,<filter>" plus "<metric>_stderr,<filter>".
 ARC_RESULTS = {
     "results": {
@@ -729,12 +736,10 @@ def test_an_eval_and_a_sweep_never_share_the_server(monkeypatch):
     with pytest.raises(benchmark_routes.HTTPException) as exc:
         asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
     assert exc.value.status_code == 409 and not backend.is_active()
-    # Even while an Eval is active, the lease holder's own loads go through.
-    seq = backend.try_begin()
+    # The lease holder's own loads go through, others don't.
     own = client.post("/api/inference/load", headers = {"X-Unsloth-Bench-Lease": sweep["holder"]})
     assert own.status_code == 200
     assert client.post("/api/inference/load").status_code == 409
-    backend.release(seq)
     client.delete("/api/benchmarks/lease", params = {"holder": sweep["holder"]})
 
     # An Eval holds the lease for its whole run, however long, and lets go after.
@@ -755,11 +760,9 @@ def test_an_eval_and_a_sweep_never_share_the_server(monkeypatch):
     assert lease_routes.claim_run_lease("evals-test", "evals")
 
 
-def test_a_stopped_eval_stops_its_requests_and_keeps_loads_fenced_until_it_returns(monkeypatch):
+def test_a_stopped_eval_stops_its_requests_and_drains_until_it_returns(monkeypatch):
     # lm_eval can't be interrupted: the Studio backend checks Stop before every request, and
     # until the worker returns its last requests can still reach the server.
-    from routes import benchmarks as lease_routes
-
     left = threading.Event()
 
     def task(params):
@@ -779,13 +782,13 @@ def test_a_stopped_eval_stops_its_requests_and_keeps_loads_fenced_until_it_retur
     assert backend.is_draining() and not orch.worker_cancelled()
     assert backend.cancel()
     assert orch.worker_cancelled() and not backend.is_active()
-    assert lease_routes._eval_running()
+    assert backend.is_draining()
     left.set()
     worker.join(5)
     deadline = time.monotonic() + 5
     while backend.is_draining() and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert not lease_routes._eval_running()
+    assert not backend.is_draining()
 
 
 def test_a_stopped_eval_keeps_the_lease_until_its_worker_returns(monkeypatch):
@@ -920,22 +923,23 @@ def test_an_eval_refuses_internal_model_swaps(monkeypatch):
 
     monkeypatch.setattr(lease_routes, "_lease", None)
     monkeypatch.setattr(lease_routes, "_loads_in_flight", {})
-    backend = _orchestrator(monkeypatch, lambda params: {"results": {}})
-    monkeypatch.setattr(orch, "_orchestrator", backend)
     request = SimpleNamespace(headers = {})
     # A swap admitted before the Eval stays counted until it ends, so the Eval cannot claim under it.
-    release = lease_routes.refuse_if_sweep_holds(request)
+    release = lease_routes.admit_swap(request)
     assert not lease_routes.claim_run_lease("evals-test", "evals")
     release()
-    release()
     assert lease_routes._loads_in_flight == {}
-    seq = backend.try_begin()
+    assert lease_routes.claim_run_lease("evals-test", "evals")
     with pytest.raises(benchmark_routes.HTTPException) as exc:
-        lease_routes.refuse_if_sweep_holds(request)
+        lease_routes.admit_swap(request)
     assert exc.value.status_code == 409 and exc.value.detail == lease_routes.EVAL_BUSY_DETAIL
+    # An image or video load evicts chat without going through either.
+    with pytest.raises(RuntimeError, match = "An eval is running"):
+        lease_routes.refuse_chat_eviction()
     assert lease_routes._loads_in_flight == {}
-    backend.release(seq)
-    lease_routes.refuse_if_sweep_holds(request)()
+    lease_routes.release_run_lease("evals-test")
+    lease_routes.refuse_chat_eviction()
+    lease_routes.admit_swap(request)()
 
 
 def test_refused_run_keeps_the_previous_outcome(monkeypatch):
@@ -981,6 +985,201 @@ def test_radar_export_with_too_few_tasks_is_a_400_that_says_why(monkeypatch):
     monkeypatch.setattr(studio_db, "get_benchmark_run_detail", runs.get)
     request = BenchmarkGraphRequest(run_ids = ["a", "b"], chart_type = "radar", metric = "acc,none")
     with pytest.raises(HTTPException) as refused:
-        asyncio.run(benchmark_routes.generate_benchmark_graph(request, current_subject = "u"))
+        asyncio.run(
+            benchmark_routes.generate_benchmark_graph(
+                request, current_subject = "u", via_api_key = False
+            )
+        )
     assert refused.value.status_code == 400
     assert "at least 3" in refused.value.detail
+
+
+def _runnable(monkeypatch, task):
+    """The /run route with lm_eval and the loaded GGUF stubbed; returns (backend, call)."""
+    import asyncio
+
+    from routes import benchmarks as lease_routes
+
+    monkeypatch.setattr(lease_routes, "_lease", None)
+    monkeypatch.setattr(lease_routes, "_loads_in_flight", {})
+    backend = _orchestrator(monkeypatch, task)
+    monkeypatch.setattr(benchmark_routes, "get_benchmark_backend", lambda: backend)
+    monkeypatch.setattr(benchmark_routes, "_lm_eval_available", True)
+    monkeypatch.setattr(benchmark_routes, "_gguf_backend_supported", lambda: True)
+    monkeypatch.setattr(benchmark_routes, "_gguf_model_loaded", lambda: True)
+    monkeypatch.setattr(benchmark_routes, "_requested_model_resident", lambda model: True)
+    monkeypatch.setattr(
+        benchmark_routes,
+        "resolve_model_details",
+        lambda *a, **k: {"model": "stub", "model_args": {}, "tasks": ["arc_easy"]},
+    )
+    http = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace(server_port = 1)))
+
+    def call(name = "arc_easy"):
+        req = benchmark_routes.BenchmarkRunRequest(checkpoint_path = "m.gguf", task = name)
+        return asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
+
+    return backend, call
+
+
+def test_only_registered_task_names_run(monkeypatch, tmp_path):
+    # lm_eval takes a path to a task YAML too, and its !function tags import Python files.
+    calls = []
+    backend, call = _runnable(monkeypatch, lambda params: calls.append(params) or {"results": {}})
+    evil = tmp_path / "evil.yaml"
+    evil.write_text("task: evil\n")
+    for name in (str(evil), "../evil.yaml", "arc_easy/../evil", ""):
+        with pytest.raises(benchmark_routes.HTTPException) as exc:
+            call(name)
+        assert exc.value.status_code == 400
+    assert calls == [] and not backend.is_active()
+
+
+def test_a_second_run_is_told_one_is_running(monkeypatch):
+    release = threading.Event()
+    backend, call = _runnable(monkeypatch, lambda params: (release.wait(5), {"results": {}})[1])
+    worker = threading.Thread(target = backend.run, args = ({},))
+    worker.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not backend.is_draining() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        with pytest.raises(benchmark_routes.HTTPException) as exc:
+            call()
+        assert exc.value.detail == "A benchmark is already running."
+        backend.cancel()
+        with pytest.raises(benchmark_routes.HTTPException) as exc:
+            call()
+        assert "still finishing" in exc.value.detail
+    finally:
+        release.set()
+        worker.join(5)
+
+
+def test_a_finished_run_does_not_keep_its_samples_in_memory(monkeypatch):
+    import gc
+    import weakref
+
+    class _Results(dict):
+        pass
+
+    refs = []
+
+    def task(params):
+        results = _Results(results = {"t": {}})
+        refs.append(weakref.ref(results))
+        return results
+
+    backend = _orchestrator(monkeypatch, task)
+    backend.run({})
+    backend.finish()
+    deadline = time.monotonic() + 5
+    while refs[0]() is not None and time.monotonic() < deadline:
+        gc.collect()
+        time.sleep(0.01)
+    assert refs[0]() is None
+
+
+def test_a_result_that_cannot_be_saved_is_an_error(monkeypatch, tmp_path):
+    from storage import studio_db
+
+    def broken(**kwargs):
+        raise sqlite3.OperationalError("disk full")
+
+    monkeypatch.setattr(benchmark_routes, "outputs_root", lambda: tmp_path)
+    monkeypatch.setattr(studio_db, "insert_benchmark_run", broken)
+    backend, call = _runnable(monkeypatch, lambda params: ARC_RESULTS)
+    with pytest.raises(benchmark_routes.HTTPException) as exc:
+        call()
+    assert exc.value.status_code == 500 and "History" in exc.value.detail
+    assert backend.get_last_op_status() == "error" and not backend.is_active()
+
+
+def test_a_refusal_from_the_harness_reaches_the_user(monkeypatch):
+    def task(params):
+        raise orch.EvalRefused("Turn on Disable vision")
+
+    backend, call = _runnable(monkeypatch, task)
+    with pytest.raises(benchmark_routes.HTTPException) as exc:
+        call()
+    assert (exc.value.status_code, exc.value.detail) == (400, "Turn on Disable vision")
+    assert backend.get_last_error() == "Turn on Disable vision"
+
+
+def test_choice_scoring_is_refused_with_a_projector_loaded(monkeypatch):
+    pytest.importorskip("lm_eval.models.gguf")
+    from core.benchmark.gguf_client import StudioGGUFLM
+
+    kwargs = resolve_model_details("m.gguf", has_projector = True)["model_args"]
+    lm = StudioGGUFLM(**{**kwargs, "parallel": 1})
+    monkeypatch.setattr(lm._session, "post", lambda *a, **k: pytest.fail("no request expected"))
+    with pytest.raises(orch.EvalRefused, match = "Disable vision"):
+        lm.loglikelihood([SimpleNamespace(args = ("a", " b"))])
+
+
+def test_a_tasks_own_sampling_reaches_the_server(monkeypatch):
+    pytest.importorskip("lm_eval.models.gguf")
+    from core.benchmark.gguf_client import StudioGGUFLM
+
+    lm = StudioGGUFLM(base_url = "http://localhost:8888", parallel = 1)
+    seen = []
+
+    def post(url, *, json, timeout):
+        seen.append(json)
+        return SimpleNamespace(
+            raise_for_status = lambda: None, json = lambda: {"choices": [{"text": "x"}]}
+        )
+
+    monkeypatch.setattr(lm._session, "post", post)
+    lm._generate_one(("q", {"do_sample": True, "temperature": 0.2, "top_p": 0.95}))
+    assert (seen[-1]["temperature"], seen[-1]["top_p"], seen[-1]["top_k"]) == (0.2, 0.95, 0)
+    lm._generate_one(("q", {"do_sample": False, "temperature": 0.7}))
+    assert (seen[-1]["temperature"], seen[-1]["top_p"]) == (0.0, 1.0)
+
+
+def test_api_key_charts_get_redacted_models(monkeypatch):
+    import asyncio
+
+    from core.benchmark import graph
+    from models.benchmark import BenchmarkGraphRequest
+    from storage import studio_db
+
+    path = "C:\\Users\\me\\models\\m-Q8_0.gguf"
+    run = {"id": "a", "task": "arc_easy", "model": path, "metrics": []}
+    monkeypatch.setattr(studio_db, "get_benchmark_run_detail", lambda run_id: dict(run))
+    drawn = []
+    monkeypatch.setattr(graph, "generate_chart", lambda runs, **k: drawn.append(runs) or b"")
+    request = BenchmarkGraphRequest(run_ids = ["a"], metric = "acc,none")
+    for via_api_key in (True, False):
+        asyncio.run(
+            benchmark_routes.generate_benchmark_graph(
+                request, current_subject = "u", via_api_key = via_api_key
+            )
+        )
+    assert "Users" not in drawn[0][0]["model"]
+    assert drawn[1][0]["model"] == path
+    assert graph._make_label(run).splitlines()[1] == "m-Q8_0.gguf"
+
+
+def test_tags_are_not_offered_as_tasks(monkeypatch):
+    # A tag's run holds several unrelated scores, and only one would reach History.
+    manager = SimpleNamespace(
+        all_tasks = ["ai2_arc", "arc_challenge", "arc_easy", "mmlu"], all_tags = ["ai2_arc"]
+    )
+    monkeypatch.setattr(benchmark_routes, "_lm_eval_available", True)
+    monkeypatch.setattr(benchmark_routes, "_get_task_manager", lambda: manager)
+    ids = [t.id for t in benchmark_routes._build_task_cache()]
+    assert "ai2_arc" not in ids
+    assert ids[:3] == ["arc_challenge", "arc_easy", "mmlu"]
+    assert "ai2_arc" in manager.all_tasks
+
+
+def test_a_group_without_an_aggregate_still_saves():
+    data = {
+        "results": {"sub_a": {"acc,none": 0.5}},
+        "groups": {"grp": {}},
+        "group_subtasks": {"grp": ["sub_a"]},
+        "n-samples": {"sub_a": {"original": 4, "effective": 4}},
+    }
+    summary = parse_run_summary("benchmark_grp_20261224_120000", data, task = "grp")
+    assert (summary["task"], summary["metrics"], summary["n_samples"]) == ("grp", [], 4)

@@ -10,6 +10,7 @@ import type {
   ModelSelectorChangeMeta,
 } from "@/features/model-picker/components/model-selector/types";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { pickNeedsLoad } from "./lib/needs-load";
 
 export interface EvalsModel {
   /** On-device GGUFs: evals score through llama-server. */
@@ -76,7 +77,12 @@ export function useEvalsModel(active = true): EvalsModel {
     (value: string, meta: ModelSelectorChangeMeta) => {
       setSelectedModel(value);
       setSelectedGgufVariant(meta.ggufVariant ?? null);
-      if (value && value !== (inferenceParams.checkpoint ?? undefined)) {
+      if (
+        pickNeedsLoad(
+          { model: value, variant: meta.ggufVariant },
+          { model: inferenceParams.checkpoint, variant: activeGgufVariant },
+        )
+      ) {
         void selectModel({
           id: value,
           source: meta.source,
@@ -90,7 +96,7 @@ export function useEvalsModel(active = true): EvalsModel {
         });
       }
     },
-    [inferenceParams.checkpoint, selectModel],
+    [inferenceParams.checkpoint, activeGgufVariant, selectModel],
   );
 
   return {
