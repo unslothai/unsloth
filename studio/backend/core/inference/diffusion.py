@@ -13097,6 +13097,7 @@ class DiffusionBackend:
                         turing_auto_int8,
                     )
                     transformer_quant = transformer_quant_pinned = TQ_INT8
+                # With a LoRA too: the build at load takes it, and the 16-bit model would stream in every step.
                 rocm_discrete_auto_int8 = (
                     self._rocm_discrete_auto_int8(
                         plan,
@@ -13116,7 +13117,6 @@ class DiffusionBackend:
                     and transformer_quant == TQ_AUTO
                     and kind == "pipeline"
                     and pipeline_seed_scheme is None
-                    and not _has_active_lora(loras)
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)
                     else None
                 )
