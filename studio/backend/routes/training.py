@@ -3430,6 +3430,10 @@ async def start_training(
 
         # before_spawn hook: runs only after start_training's guards pass.
         def _free_vram_for_training() -> None:
+            from core.inference.gpu_arbiter import refuse_during_benchmark
+
+            # This start is reserved by now, so llama-bench either sees it or is seen here.
+            refuse_during_benchmark()
             _refuse_a_foreign_export()
             try:
                 from core.export import get_export_backend
@@ -3525,11 +3529,7 @@ async def start_training(
                 logger.warning("Inference/training memory coordination failed; proceeding: %s", e)
 
         # The hook runs only once start guards pass -> VRAM freed iff training starts.
-        from core.inference.gpu_arbiter import (
-            BenchmarkRunningError,
-            SegmenterStillRunningError,
-            refuse_during_benchmark,
-        )
+        from core.inference.gpu_arbiter import BenchmarkRunningError, SegmenterStillRunningError
         from core.training.provenance import ExactResumeResourcesUnavailable
         from routes.training_vram import ManagedEngineStillRunning
         from utils.transformers_version import SidecarSwapInProgress
@@ -3583,7 +3583,6 @@ async def start_training(
             try:
                 # Hold the admission across the spawn: a disconnect must not release it mid VRAM free.
                 with _diffusion_gpu_admission():
-                    refuse_during_benchmark()
                     return _run_backend_start_without_admission()
             except _DiffusionStartInFlight as exc:
                 log_job_error("training start", str(exc), job_id)

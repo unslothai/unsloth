@@ -587,8 +587,10 @@ def holds(owner: str) -> bool:
 
 
 def residents() -> dict[str, Optional[frozenset[int]]]:
-    """Every resident owner and its physical GPU ids (None when unknown). Lock-free like ``holds``."""
-    return _view(current_owner())
+    """Every resident owner and its physical GPU ids (None when unknown). Lock-free like ``holds``.
+    A running llama-bench counts as one, so whatever places work by this stays off its GPU."""
+    view = _view(current_owner())
+    return {**view, LLAMA_BENCH: None} if _benchmark_running else view
 
 
 class GpuOwnerBusyError(RuntimeError):
@@ -646,12 +648,15 @@ class RestyleRunningError(GpuOwnerBusyError):
 
 
 class BenchmarkRunningError(GpuOwnerBusyError):
-    """llama-bench is measuring on the GPU with chat's model unloaded; loads wait for it (409)."""
+    """llama-bench is measuring on the GPU with chat's model unloaded; loads wait for it (409).
+    ``blocks_training`` as on SegmenterStillRunningError."""
+
+    blocks_training = True
 
     MESSAGE = "llama-bench is using the GPU. Try again when it finishes, or stop it on the Benchmarks page."
 
     def __init__(self):
-        super().__init__("llama-bench")
+        super().__init__(LLAMA_BENCH)
         self.args = (self.MESSAGE,)
 
     def as_http_exception(self, path: Optional[str] = None):
@@ -659,20 +664,25 @@ class BenchmarkRunningError(GpuOwnerBusyError):
         return HTTPException(status_code = 409, detail = self.MESSAGE, headers = {"Retry-After": "30"})
 
 
+LLAMA_BENCH = "llama-bench"
 _benchmark_running = False
 
 
 def begin_benchmark() -> None:
     """Keep every load off the GPU until ``end_benchmark``. Only chat, which the caller unloads
-    next, may be resident; checked under the lock, so a load is either seen here or refused."""
+    next, may be resident; checked under the lock, so a load is either seen here or refused.
+    Idle helpers leave the GPU as they do for a load."""
     global _benchmark_running
-    with _lock:
+    with _lock, _handover_fence():
         _refuse_beside_a_running_restyle()
-        _release_idle_decision_worker()
         _sync_from_view()
         for owner in _residents:
             if owner != CHAT:
                 raise GpuOwnerBusyError(owner)
+        _release_idle_restyle_server()
+        _release_idle_video_servers("llama-bench")
+        _release_idle_decision_worker()
+        _release_mask_segmenter("llama-bench", handover = True)
         _benchmark_running = True
 
 

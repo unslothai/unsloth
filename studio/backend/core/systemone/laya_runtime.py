@@ -608,11 +608,9 @@ def _select_gguf(checkpoint: Checkpoint, questions, preference: str) -> Checkpoi
 
 
 def _gpu_taken() -> bool:
-    """A chat, image or video model or llama-bench is on the GPU (a decision server does not count)."""
+    """A chat, image or video model is resident on the GPU (a decision server does not count)."""
     from core.inference import gpu_arbiter
-    return gpu_arbiter._benchmark_running or any(
-        owner != gpu_arbiter.DECISIONS for owner in gpu_arbiter.residents()
-    )
+    return any(owner != gpu_arbiter.DECISIONS for owner in gpu_arbiter.residents())
 
 
 def _torch_gpu(checkpoint: Checkpoint) -> bool:

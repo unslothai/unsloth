@@ -378,6 +378,8 @@ def _take_gpu() -> None:
             "Another model is loaded beside chat's. Unload it first, so llama-bench has the GPU "
             "to itself."
         ) from exc
+    except gpu_arbiter.SegmenterStillRunningError as exc:
+        raise _conflict("An image mask is still being made. Try again when it finishes.") from exc
     if model_slots.resident():
         raise _conflict(
             "Several chat models are loaded. Unload the others first, so llama-bench has the GPU "

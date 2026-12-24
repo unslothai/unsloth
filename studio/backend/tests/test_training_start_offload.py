@@ -79,6 +79,52 @@ def test_start_route_offloads_blocking_start(monkeypatch):
     assert fake.start_thread is not loop_thread
 
 
+def test_a_benchmark_that_began_after_the_start_was_reserved_refuses_it(monkeypatch):
+    from fastapi import HTTPException
+
+    from core.inference import gpu_arbiter
+
+    freed = []
+
+    class _Backend(_FakeBackend):
+        def start_training(
+            self,
+            job_id,
+            *,
+            before_spawn = None,
+            **kwargs,
+        ):
+            monkeypatch.setattr(gpu_arbiter, "_benchmark_running", True)
+            before_spawn()
+            return True
+
+    monkeypatch.setattr(tr, "get_training_backend", lambda: _Backend())
+    monkeypatch.setattr(tr, "_diffusion_training_active", lambda: False)
+    monkeypatch.setattr(tr, "_diffusion_gpu_admission", contextlib.nullcontext)
+    monkeypatch.setattr(tr, "_refuse_a_foreign_export", lambda: freed.append(1))
+    monkeypatch.setattr(
+        tr,
+        "_reject_untrainable_model_request",
+        lambda request, *_args: tr._ModelPreflightResult(
+            model_name = request.model_name,
+            model_local_path = None,
+            cached_model_pin = None,
+        ),
+    )
+    monkeypatch.setattr(tr, "_preflight_hf_dataset_request", lambda *_args: None)
+    monkeypatch.setattr("utils.hardware.ensure_hardware_detected", lambda: None)
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(
+            tr.start_training(request = _request(), current_subject = "test-user", via_api_key = False)
+        )
+    assert refused.value.status_code == 409
+    assert refused.value.detail == gpu_arbiter.BenchmarkRunningError.MESSAGE
+    assert freed == []
+    # The core trainer re-raises it instead of starting anyway.
+    assert gpu_arbiter.BenchmarkRunningError.blocks_training is True
+
+
 def test_backend_start_guard_blocks_overlapping_starts():
     # Offloaded routes can overlap start_training; the reservation lets exactly one proceed.
     from core.training.training import TrainingBackend

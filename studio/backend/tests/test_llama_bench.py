@@ -511,6 +511,7 @@ def test_other_gpu_work_is_refused_during_a_run(bench, monkeypatch):
     from fastapi import HTTPException
 
     from core.export.orchestrator import ExportOrchestrator
+    from core.inference import diffusion_segment
     from core.systemone import laya_runtime
     from routes import openai_fine_tuning
 
@@ -530,7 +531,9 @@ def test_other_gpu_work_is_refused_during_a_run(bench, monkeypatch):
         assert refused.value.status_code == 409
     with pytest.raises(gpu_arbiter.GpuOwnerBusyError):
         gpu_arbiter.acquire_for(gpu_arbiter.DECISIONS, allow_evict = False)
+    # Decision models and image masks place themselves by what is resident.
     assert laya_runtime._gpu_taken()
+    assert diffusion_segment._other_owner_on(0) == gpu_arbiter.LLAMA_BENCH
 
     export = ExportOrchestrator()
     spawned = []
