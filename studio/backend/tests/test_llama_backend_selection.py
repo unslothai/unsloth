@@ -528,6 +528,17 @@ def test_forced_rocm_reads_the_physical_igpu_from_kfd(monkeypatch, kfd, keeps_cu
     assert _route("auto").host.has_usable_nvidia is keeps_cuda
 
 
+@pytest.mark.parametrize("cvd, keeps_cuda", [("1", False), ("2", True)])
+def test_a_mask_ordinal_counts_every_kfd_card(monkeypatch, cvd, keeps_cuda):
+    for name in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "UNSLOTH_ROCM_GFX_ARCH"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", cvd)
+    monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: False)
+    monkeypatch.setattr(ilp, "_kfd_rocm_gfx_targets", lambda: ["gfx1100", "gfx1100", "gfx1036"])
+    probed = ilp.dataclasses_replace(_MIXED_PROFILE, physical_compute_caps = ["86"])
+    assert ilp._rocm_request_refused_for_igpu(probed) is keeps_cuda
+
+
 @pytest.mark.parametrize(
     "node, caps, keeps_cuda", [(False, [], False), (True, [], True), (False, ["86"], True)]
 )

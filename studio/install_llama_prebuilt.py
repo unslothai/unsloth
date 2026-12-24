@@ -11461,7 +11461,9 @@ def _rocm_request_refused_for_igpu(probed: HostInfo) -> bool:
     ):
         return False
     # KFD first: rocminfo repeats an HSA_OVERRIDE_GFX_VERSION spoof and amd-smi may name no arch.
-    target = _pick_rocm_gfx_target("\n".join(_kfd_rocm_gfx_targets())) or probed.rocm_gfx_target
+    # The headers keep same-arch cards apart, so a mask ordinal names the right one.
+    kfd = "\n".join(f"device# {i} {gfx}" for i, gfx in enumerate(_kfd_rocm_gfx_targets()))
+    target = _pick_rocm_gfx_target(kfd) or probed.rocm_gfx_target
     return target in SHADOWING_INTEGRATED_GFX
 
 
