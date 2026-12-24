@@ -4,7 +4,7 @@
 import "@/i18n/en/surfaces";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import {
@@ -36,7 +36,9 @@ import {
   type LoraCollectionEntry,
   loadLoraShelf,
   loraCollection,
+  loraShelfSnapshot,
   saveLoraShelf,
+  subscribeLoraShelf,
 } from "../model-config/lora-shelf";
 import type { PerModelConfig } from "../model-config/per-model-config";
 
@@ -109,7 +111,7 @@ function ScaleInput({
   );
 }
 
-/** Edits the same extra args the load sends. Key it by modelKey: the list is read once. */
+/** Edits the same extra args the load sends. */
 export function LoraManager({
   config,
   update,
@@ -130,7 +132,9 @@ export function LoraManager({
     [loras, downloaded],
   );
   const args = config.llamaExtraArgs;
-  const [shelf, setShelf] = useState(() => loadLoraShelf(modelKey));
+  // The sidebar and the composer can both show this list.
+  useSyncExternalStore(subscribeLoraShelf, loraShelfSnapshot);
+  const shelf = loadLoraShelf(modelKey);
   const collection = loraCollection(shelf, args);
   const inCollection = new Set(collection.map((e) => e.path));
   const { matching, other } = splitLoraChoicesByBase(
@@ -149,18 +153,13 @@ export function LoraManager({
     ? t("modelConfigPage.lora.otherPath")
     : t("modelConfigPage.lora.path");
 
-  // Re-read first: another open editor may have changed the saved list.
-  const remember = (edit: (entries: LoraCollectionEntry[]) => LoraCollectionEntry[]) => {
-    const next = edit(loraCollection(loadLoraShelf(modelKey), args)).map(({ path, scale }) => ({ path, scale }));
-    saveLoraShelf(modelKey, next);
-    setShelf(next);
-  };
   const setEntry = (entry: LoraCollectionEntry) => {
     const { path, scale, enabled } = entry;
-    remember((entries) =>
-      entries.some((e) => e.path === path)
-        ? entries.map((e) => (e.path === path ? entry : e))
-        : [...entries, entry],
+    saveLoraShelf(
+      modelKey,
+      collection.some((e) => e.path === path)
+        ? collection.map((e) => (e.path === path ? entry : e))
+        : [...collection, entry],
     );
     if (enabled) {
       update({ llamaExtraArgs: withLoraScale(args, path, scale) });
@@ -182,7 +181,7 @@ export function LoraManager({
     setOtherOpen(false);
   };
   const remove = ({ path, enabled }: LoraCollectionEntry) => {
-    remember((entries) => entries.filter((e) => e.path !== path));
+    saveLoraShelf(modelKey, collection.filter((e) => e.path !== path));
     if (enabled) {
       update({ llamaExtraArgs: withoutLoraAdapter(args, path) });
     }

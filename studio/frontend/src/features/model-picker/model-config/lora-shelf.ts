@@ -17,9 +17,29 @@ export interface LoraCollectionEntry extends ShelvedLora {
   enabled: boolean;
 }
 
+const listeners = new Set<() => void>();
+
+export function subscribeLoraShelf(listener: () => void): () => void {
+  listeners.add(listener);
+  globalThis.addEventListener?.("storage", listener);
+  return () => {
+    listeners.delete(listener);
+    globalThis.removeEventListener?.("storage", listener);
+  };
+}
+
+/** Every model's stored list as text, so an unchanged list is an equal snapshot. */
+export function loraShelfSnapshot(): string | null {
+  try {
+    return globalThis.localStorage?.getItem(STORAGE_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function readAll(): Record<string, unknown> {
   try {
-    const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
+    const raw = loraShelfSnapshot();
     const parsed: unknown = raw ? JSON.parse(raw) : null;
     return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
   } catch {
@@ -57,6 +77,9 @@ export function saveLoraShelf(modelKey: string, shelf: readonly ShelvedLora[]): 
     globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(all));
   } catch {
     // Storage full or blocked: only switched-off adapters are forgotten.
+  }
+  for (const listener of listeners) {
+    listener();
   }
 }
 

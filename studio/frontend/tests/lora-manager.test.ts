@@ -17,7 +17,7 @@ installLocalStorageFake();
 const { loraBaseKey, splitLoraChoicesByBase } = await import(
   "../src/features/model-picker/model-config/lora-base-match.ts"
 );
-const { loadLoraShelf, loraCollection, normalizeShelf, saveLoraShelf } = await import(
+const { loadLoraShelf, loraCollection, loraShelfSnapshot, normalizeShelf, saveLoraShelf, subscribeLoraShelf } = await import(
   "../src/features/model-picker/model-config/lora-shelf.ts"
 );
 
@@ -118,6 +118,21 @@ test("the list is kept per model across a page reload", () => {
   assert.deepEqual(loadLoraShelf("Org/Two"), [{ path: B, scale: 1 }]);
   saveLoraShelf("C:\\models\\Qwen3.gguf", [{ path: A, scale: 1 }]);
   assert.deepEqual(loadLoraShelf("C:/models/Qwen3.gguf"), [{ path: A, scale: 1 }]);
+});
+
+test("a save reaches every open editor", () => {
+  const seen: (string | null)[] = [];
+  const stop = [1, 2].map(() => subscribeLoraShelf(() => seen.push(loraShelfSnapshot())));
+  saveLoraShelf("org/shared", [{ path: A, scale: 0.25 }]);
+  assert.equal(seen.length, 2);
+  assert.match(seen[0] ?? "", /"scale":0\.25/);
+  for (const unsubscribe of stop) {
+    unsubscribe();
+  }
+  saveLoraShelf("org/shared", []);
+  assert.equal(seen.length, 2);
+  const manager = readSrc("features/model-picker/components/lora-manager.tsx");
+  assert.match(manager, /useSyncExternalStore\(subscribeLoraShelf, loraShelfSnapshot\)/);
 });
 
 test("the args signature ignores order and spelling, not scale", () => {
