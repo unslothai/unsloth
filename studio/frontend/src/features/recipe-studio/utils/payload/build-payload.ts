@@ -93,7 +93,11 @@ function collectAdvancedOpenByNode(
   return out;
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: payload build
+// The endpoint also reads a number sent as text.
+function readImageNumber(value: unknown): unknown {
+  return typeof value === "string" && value.trim() ? Number(value) : value;
+}
+
 // Studio's /v1/images/generations bounds; a remote image provider keeps its own.
 function validateLocalImageOptions(
   name: string,
@@ -102,14 +106,17 @@ function validateLocalImageOptions(
 ): void {
   const params = built.inference_parameters as
     { extra_body?: Record<string, unknown> } | undefined;
-  const { size: rawSize, steps, guidance } = params?.extra_body ?? {};
-  // The endpoint trims and lowercases the size before parsing it.
+  const options = params?.extra_body ?? {};
+  // The endpoint reads null as unset, and an empty size as auto.
+  const rawSize = options.size ?? "auto";
   const size =
     typeof rawSize === "string" ? rawSize.trim().toLowerCase() : rawSize;
-  if (size !== undefined && size !== "auto") {
+  const steps = readImageNumber(options.steps) ?? undefined;
+  const guidance = readImageNumber(options.guidance) ?? undefined;
+  if (size !== "" && size !== "auto") {
     const shape = `Model ${name}: image size must look like 1024x1024.`;
     const sides =
-      typeof size === "string" && /^\d+x\d+$/.test(size)
+      typeof size === "string" && /^\d+\s*x\s*\d+$/.test(size)
         ? size.split("x").map(Number)
         : null;
     if (!sides) {
@@ -146,6 +153,7 @@ function validateLocalImageOptions(
   }
 }
 
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: payload build
 export function buildRecipePayload(
   configs: Record<string, NodeConfig>,
   nodes: RecipeNode[],
@@ -319,7 +327,6 @@ export function buildRecipePayload(
     modelAliases,
   );
   // A local image preset runs the loaded image model, so a chat model kept from Text mode doesn't go out.
-  // Data Designer sends a preset with no provider to the first connection.
   modelConfigConfigs.forEach((config, index) => {
     if (
       config.generation === "image" &&

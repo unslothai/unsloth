@@ -288,6 +288,45 @@ test("an image preset accepts the endpoint's auto size, in any case", () => {
   }
 });
 
+test("values the image endpoint accepts in extra_body pass Check", () => {
+  const imported = importRecipePayload(PRODUCT_PHOTOS);
+  assert.ok(imported.snapshot);
+  const { configs, nodes, edges, processors, layoutDirection } =
+    imported.snapshot;
+  const preset = Object.values(configs).find(
+    (config) => config.kind === "model_config",
+  );
+  assert.ok(preset?.kind === "model_config");
+  const check = (extraBody: Record<string, unknown>) =>
+    buildRecipePayload(
+      {
+        ...configs,
+        [preset.id]: {
+          ...preset,
+          inference_extra_body: JSON.stringify(extraBody),
+        },
+      },
+      nodes,
+      edges,
+      processors,
+      layoutDirection,
+    ).errors;
+
+  for (const extraBody of [
+    { size: null, steps: null, guidance: null },
+    { size: "" },
+    { size: "1024 x 1024" },
+    { steps: "30", guidance: "7.5" },
+  ]) {
+    assert.deepEqual(check(extraBody), [], JSON.stringify(extraBody));
+  }
+  assert.deepEqual(check({ size: "128 x 1024", steps: "150", guidance: "" }), [
+    "Model image_model: image size must be 256 to 2048 on each side, in steps of 16.",
+    "Model image_model: image steps must be a whole number from 1 to 100.",
+    "Model image_model: image guidance must be 0 to 20.",
+  ]);
+});
+
 test("fractional steps in a local image preset's extra_body are reported", () => {
   const recipe = JSON.parse(PRODUCT_PHOTOS);
   recipe.recipe.model_configs[0].inference_parameters.extra_body = {

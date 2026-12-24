@@ -325,7 +325,6 @@ def test_an_image_only_local_recipe_gets_a_key_and_the_image_route(inject):
 
 
 def test_the_image_timeout_covers_the_requests_queued_ahead(inject):
-    # Requests queue on the loaded model, so the last of N parallel ones waits for N images.
     recipe = _local_recipe()
     recipe["model_configs"][0]["inference_parameters"]["max_parallel_requests"] = 2
     inject(recipe, chat_loaded = False)
