@@ -639,6 +639,10 @@ def test_parts_of_a_cpu_weight_are_kept_after_the_second_decode():
         got["second"] = torch.equal(part(1), whole[1]) and len(F._CPU_DENSE)
         kept = part(1)
         kept.zero_()  # the caller's own copy
+        for write in (lambda x: x.view(-1)[3:9].fill_(9), lambda x: x.addmm_(torch.ones(16, 2), torch.ones(2, 128)),
+                      lambda x: x.data.add_(1), lambda x: x.numpy().fill(5), lambda x: torch.from_dlpack(x).fill_(8),
+                      lambda x: x.untyped_storage().fill_(3), lambda x: torch.add(x.clone(), 1, out = x)):
+            write(part(1))
         got["third"] = torch.equal(part(1), whole[1]) and len(F._CPU_DENSE)
         got["scales"] = torch.equal(part(1, 2 * state.absmax[32:64]), 2 * whole[1])
         with torch.no_grad():
