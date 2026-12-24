@@ -58,6 +58,42 @@ def test_dense_intervals_are_the_causal_mask(window):
         assert torch.equal(got, _keep((40,), window))
 
 
+def _padding(kinds, total = 40):
+    """Rows of a 2D padding mask: (left pads, right pads)."""
+    mask = torch.ones(len(kinds), total, dtype = torch.long)
+    for row, (left, right) in enumerate(kinds):
+        mask[row, :left] = 0
+        mask[row, total - right :] = 0
+    return mask
+
+
+def _padded_keep(mask, window = None):
+    """What the SDPA route builds: causal, real keys only, and a row that would see nothing sees itself."""
+    total = mask.shape[-1]
+    keep = _keep((total,), window)[None] & (mask != 0)[:, None, :]
+    return keep | (~keep.any(-1, keepdim = True) & torch.eye(total, dtype = torch.bool))
+
+
+@pytest.mark.parametrize("window", [None, 6])
+def test_padding_mask_intervals_are_the_sdpa_mask(window):
+    mask = _padding([(0, 0), (9, 0), (0, 13), (4, 21)])
+    want = _padded_keep(mask, window)
+    lo, hi = ra._mask_intervals(mask, 4, 40, window)
+    cols = torch.arange(40)
+    got = (cols >= lo[..., None]) & (cols <= hi[..., None])
+    assert torch.equal(got, want)
+    assert (lo.diff() >= 0).all() and (hi.diff() >= 0).all()
+    assert ra._mask_intervals(mask, 4, 40, window)[0] is lo
+    lo4, hi4 = ra._mask_intervals(want[:, None], 4, 40, window)
+    assert torch.equal(lo4, lo) and torch.equal(hi4, hi)
+
+
+def test_a_mask_with_a_hole_is_refused():
+    mask = _padding([(0, 0), (3, 0)])
+    mask[0, 17] = 0
+    assert ra._mask_intervals(mask, 2, 40, None) is None
+
+
 def _call(Q, K, V, **changes):
     config = {"backend": ad.SDPA, "n_kv_heads": K.shape[1], "n_groups": Q.shape[1] // K.shape[1]}
     config.update({k: changes.pop(k) for k in ("sdpa_kwargs",) if k in changes})
@@ -103,7 +139,7 @@ def _qkv(
 def test_route_is_rocm_only_and_only_for_calls_it_can_serve(monkeypatch):
     seen = []
 
-    def fake(Q, K, V, *, cu_seqlens, sliding_window, scale):
+    def fake(Q, K, V, *, cu_seqlens, attention_mask, sliding_window, scale):
         seen.append((cu_seqlens, sliding_window, scale))
         return "tiled"
 
@@ -122,7 +158,6 @@ def test_route_is_rocm_only_and_only_for_calls_it_can_serve(monkeypatch):
     assert _call(q, k, v, sdpa_kwargs = {"scale": 0.5}) == "tiled" and seen[-1][2] == 0.5
 
     count = len(seen)
-    assert _call(q, k, v, attention_mask = torch.ones(1, 40)) != "tiled"
     assert _call(q, k, v, is_causal = False) != "tiled"
     assert _call(q, k, v, sdpa_kwargs = {"dropout_p": 0.1}) != "tiled"
     monkeypatch.setattr(ad, "_compiling", lambda: True)
@@ -182,6 +217,23 @@ def test_output_and_gradients_match_fp32(dtype, head_dim, heads, lengths, window
     want = (ref, *torch.autograd.grad(ref, (qf, kf, vf), grad.float()))
     for a, b in zip(got, want):
         assert torch.isfinite(a).all()
+        assert (a.float() - b).norm() <= 0.01 * b.norm()
+
+
+@gpu
+@pytest.mark.parametrize("window", [None, 50])
+@pytest.mark.parametrize("kinds", [[(0, 0), (90, 0)], [(0, 170), (0, 0)], [(33, 40), (0, 299)]])
+def test_padded_batches_match_fp32(kinds, window):
+    q, k, v = _qkv(300, 2, torch.bfloat16, "cuda", 128, (16, 8))
+    mask = _padding(kinds, 300)
+    grad = torch.randn(2, 300, 16, 128, device = "cuda", dtype = torch.bfloat16)
+    before = ra.ROCM_TILED_STATS["calls"]
+    out = _call(q, k, v, attention_mask = mask.cuda(), sliding_window = window)
+    got = (out, *torch.autograd.grad(out, (q, k, v), grad))
+    assert ra.ROCM_TILED_STATS["calls"] == before + 1
+    x = [t.detach().float().requires_grad_() for t in (q, k, v)]
+    ref = _reference(*x, _padded_keep(mask, window)[:, None].cuda())
+    for a, b in zip(got, (ref, *torch.autograd.grad(ref, x, grad.float()))):
         assert (a.float() - b).norm() <= 0.01 * b.norm()
 
 

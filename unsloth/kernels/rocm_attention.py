@@ -77,6 +77,40 @@ def _dense_intervals(batch, total, sliding_window, device):
     return lo.expand(batch, total).contiguous(), hi.expand(batch, total).contiguous()
 
 
+def _mask_intervals(mask, batch, total, sliding_window):
+    """The keys each row of a padded causal batch may see as one range [lo, hi], int32 [batch, total],
+    or None where they are not one. 2D: a padding mask [batch, total] (1 = real token); 4D: a boolean
+    or additive mask. As the SDPA route does, a row that may see nothing sees itself."""
+    if mask.dim() == 4:
+        from .large_head_attention import intervals_from_mask
+
+        # The window is part of a 4D mask already.
+        return intervals_from_mask(mask, batch, total)
+    if mask.dim() != 2 or mask.shape != (batch, total):
+        return None
+    keep = mask != 0
+    kept = None if mask.is_inference() else getattr(mask, "_unsloth_rocm_intervals", None)
+    key = None if mask.is_inference() else (mask._version, sliding_window)
+    if kept is not None and kept[0] == key:
+        return kept[1]
+    rows = torch.arange(total, device = mask.device, dtype = torch.int32)
+    first = torch.where(keep, rows, total).amin(-1, keepdim = True)
+    last = torch.where(keep, rows, -1).amax(-1, keepdim = True)
+    lo, hi = first.expand(batch, total), torch.minimum(rows, last)
+    if sliding_window is not None:
+        lo = torch.maximum(lo, rows - (sliding_window - 1))
+    alone = lo > hi
+    lo, hi = (torch.where(alone, rows, x).to(torch.int32).contiguous() for x in (lo, hi))
+    # One host read per batch: the layers share the mask.
+    result = (lo, hi) if bool((keep.sum(-1) == (last - first)[:, 0] + 1).all()) else None
+    if key is not None:
+        try:
+            mask._unsloth_rocm_intervals = (key, result)
+        except Exception:
+            pass
+    return result
+
+
 def _self_check(device, dtype, head_dim):
     """Two packed documents with grouped heads, output and Q / K / V gradients against fp32 math."""
     key = (device.index, dtype, head_dim)
@@ -132,11 +166,12 @@ def rocm_tiled_attention(
     V,
     *,
     cu_seqlens = None,
+    attention_mask = None,
     sliding_window = None,
     scale = None,
 ):
     """Causal attention, Q [B, H, T, D], K / V [B, H_kv, T, D] -> [B, T, H, D]; cu_seqlens packs one
-    row into documents. None when this call has to run through torch's attention."""
+    row into documents, attention_mask pads a batch. None when this call has to run through torch's attention."""
     if not (Q.is_cuda and Q.dim() == 4 and Q.shape[-1] in _HEAD_DIMS and _arch_ok(Q.device.index)):
         return None
     B, H, T, D = Q.shape
@@ -165,7 +200,12 @@ def rocm_tiled_attention(
     if sliding_window is not None and not 0 < sliding_window < T:
         sliding_window = None
     try:
-        if cu_seqlens is None:
+        if attention_mask is not None:
+            intervals = _mask_intervals(attention_mask.to(Q.device), B, T, sliding_window)
+            if intervals is None:
+                return None
+            lo, hi = intervals
+        elif cu_seqlens is None:
             lo, hi = _dense_intervals(B, T, sliding_window, Q.device)
         else:
             lo, hi = _packed_intervals(cu_seqlens, T, sliding_window)

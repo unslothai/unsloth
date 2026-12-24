@@ -2606,7 +2606,6 @@ def _rocm_tiled(config, context, Q, K, V):
         config.backend != SDPA
         or _compiling()
         or not context.is_causal
-        or context.attention_mask is not None
         or context.prefix_seg_info is not None
         or isinstance(context.seq_info, PackedVarlen)
         or context.kv_seq_len != context.q_len
@@ -2617,7 +2616,11 @@ def _rocm_tiled(config, context, Q, K, V):
         return None
     from ..kernels.rocm_attention import rocm_tiled_attention
 
-    cu_seqlens = None
+    cu_seqlens, mask = None, context.attention_mask
+    if mask is not None and (
+        not isinstance(mask, Tensor) or mask.requires_grad or context.seq_info is not None
+    ):
+        return None
     if context.seq_info is not None:
         if Q.shape[0] != 1:
             return None
@@ -2627,6 +2630,7 @@ def _rocm_tiled(config, context, Q, K, V):
         K,
         V,
         cu_seqlens = cu_seqlens,
+        attention_mask = mask,
         sliding_window = context.sliding_window,
         scale = sdpa_kwargs.get("scale"),
     )
