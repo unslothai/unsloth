@@ -44,6 +44,14 @@ _FAKE = textwrap.dedent(
         error: object = None
 
 
+    class Pipe:
+        def __init__(self):
+            import torch
+
+            # 64 MiB that an unload gives back.
+            self.components = {"vae": torch.nn.Linear(4096, 4096, bias=False)}
+
+
     class State:
         def __init__(self):
             self.placed_ordinal = 1
@@ -93,6 +101,9 @@ _FAKE = textwrap.dedent(
             sys.stderr.write("worker fell over\\n")
             sys.stderr.flush()
             os._exit(3)
+
+        def offload(self):
+            self._state.pipe = Pipe()
 
         def swap_state(self):
             # The old one is freed first, so the new one may take its address.
@@ -186,6 +197,11 @@ _FAKE = textwrap.dedent(
 
             now = time.monotonic()
             return cached_family(repo_id, filename), preview_watched("image", now - 60, now)
+
+        def redact(self, text):
+            from utils.native_path_leases import redact_native_paths
+
+            return redact_native_paths(text)
 
         def cache_only(self):
             from core.inference.diffusion_lora import _CACHE_ONLY
@@ -521,6 +537,12 @@ def test_what_the_routes_noted_reaches_the_worker(backend, monkeypatch):
     assert backend.notes(*pick) == ("sdxl", False)
 
 
+def test_the_worker_redacts_the_servers_private_paths(backend, monkeypatch):
+    from utils import native_path_leases
+    monkeypatch.setattr(native_path_leases, "_NATIVE_PATH_REDACTIONS", ["/home/someone/model"])
+    assert backend.redact("no such file: /home/someone/model") == "no such file: <native_path>"
+
+
 def test_cached_only_loras_reach_the_worker(backend):
     from core.inference.diffusion_lora import cache_only_loras
     with cache_only_loras():
@@ -701,6 +723,46 @@ def test_a_follow_up_pass_jumps_the_workers_queue(backend):
     while backend.jumped and time.monotonic() < deadline:
         time.sleep(0.02)
     assert backend.jumped is False
+
+
+def test_host_ram_of_the_workers_model_is_sized_in_the_worker(backend):
+    pytest.importorskip("torch")
+    assert backend.resident_host_mib() == 0
+    assert backend._client.pid is None
+    backend.offload()
+    assert backend.resident_host_mib() == 64
+
+
+def test_rocm_dll_directories_are_registered_and_kept(monkeypatch):
+    from core.inference import diffusion_worker
+    from utils import cpu_threads, happy_eyeballs, meta_init, native_tls, sentencepiece_guard
+    from utils import torch_device_probe
+
+    for module, name in (
+        (native_tls, "activate_native_tls"),
+        (happy_eyeballs, "activate_happy_eyeballs"),
+        (meta_init, "install_on_import"),
+        (sentencepiece_guard, "disable_sentencepiece_on_windows"),
+        (cpu_threads, "install_openblas_runtime_cap"),
+    ):
+        monkeypatch.setattr(module, name, lambda: None)
+    monkeypatch.setattr(torch_device_probe, "_rocm_dll_directories", lambda: ["a", "gone", "b"])
+    monkeypatch.setattr(diffusion_worker, "_dll_handles", [])
+
+    def add(directory):
+        if directory == "gone":
+            raise OSError(directory)
+        return f"handle-{directory}"
+
+    monkeypatch.setattr(os, "add_dll_directory", add, raising = False)
+    diffusion_worker._bootstrap()
+    assert diffusion_worker._dll_handles == ["handle-a", "handle-b"]
+
+
+def test_the_worker_does_not_get_the_file_grant_secret(fake_dir, monkeypatch):
+    from utils.native_path_leases import LEASE_SECRET_ENV
+    monkeypatch.setenv(LEASE_SECRET_ENV, "secret")
+    assert LEASE_SECRET_ENV not in _client(fake_dir)._child_env()
 
 
 def test_idle_checks_do_not_start_a_worker(backend):

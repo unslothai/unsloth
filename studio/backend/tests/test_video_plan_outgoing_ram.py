@@ -237,6 +237,30 @@ def test_an_image_models_own_ram_is_not_counted_twice(pc):
     assert residency.outgoing_server_host_bytes() == 0
 
 
+def test_an_image_model_in_the_worker_process_counts_like_one_in_this_process(pc, monkeypatch):
+    class Worker:
+        _state = types.SimpleNamespace()
+
+        def resident_host_mib(self):
+            return 8 * GIB
+
+    pc.idle = 1
+    monkeypatch.setattr(
+        residency, "_media_engine", lambda owner: Worker() if owner == arb.DIFFUSION else None
+    )
+    assert residency.media_load_frees_host_mib() == 0
+    _image(pc, None)
+    assert residency.media_load_frees_host_mib() == 8 * GIB
+    # The staging pool taken off for a video caller is this process' own, not the worker's.
+    assert residency.outgoing_host_mib(_pipe(1), owner = "video") == 8 * GIB
+    # This process' RSS does not show it.
+    assert residency.outgoing_server_host_bytes() == 8 << 30
+    pc.mode = "fit"
+    assert residency.media_load_frees_host_mib() == 0
+    assert residency.outgoing_host_mib(owner = "video") == 0
+    assert residency.outgoing_server_host_bytes() == 0
+
+
 def test_a_container_limit_caps_what_comes_back(pc, monkeypatch):
     from utils import host_memory
 

@@ -161,8 +161,11 @@ def _enter_hub_env(env: dict[str, Optional[str]]) -> None:
         reset_hf_reachability_cache()
 
 
-def _server_notes() -> tuple[dict, dict]:
-    """What the routes noted for the backend: checkpoint headers read, previews watched. As ages, not clock values."""
+def _server_notes() -> tuple[dict, dict, list[str]]:
+    """What the routes noted for the backend: checkpoint headers read, previews watched (as ages, not clock values)
+    and private paths to redact from its messages."""
+    from utils import native_path_leases
+
     now = time.monotonic()
     evidence = sys.modules.get("core.inference.diffusion_hub_evidence")
     preview = sys.modules.get("core.inference.diffusion_preview")
@@ -172,7 +175,7 @@ def _server_notes() -> tuple[dict, dict]:
             verdicts = {k: (now - at, fam) for k, (at, fam) in evidence._HEADER_VERDICTS.items()}
     if preview is not None:
         watched = {kind: now - at for kind, at in dict(preview._last_watch).items()}
-    return verdicts, watched
+    return verdicts, watched, list(native_path_leases._NATIVE_PATH_REDACTIONS)
 
 
 def _server_activity() -> tuple[bool, float]:
@@ -184,7 +187,7 @@ def _server_activity() -> tuple[bool, float]:
     return busy, time.monotonic() - idle._last_request()
 
 
-def _enter_server_notes(verdicts: dict, watched: dict) -> None:
+def _enter_server_notes(verdicts: dict, watched: dict, private_paths: list[str]) -> None:
     now = time.monotonic()
     if verdicts:
         from core.inference import diffusion_hub_evidence as evidence
@@ -196,6 +199,10 @@ def _enter_server_notes(verdicts: dict, watched: dict) -> None:
         from core.inference.diffusion_preview import note_preview_watch
         for kind, age in watched.items():
             note_preview_watch(kind, now - age)
+    if private_paths:
+        from utils import native_path_leases
+        with native_path_leases._REDACTION_LOCK:
+            native_path_leases._NATIVE_PATH_REDACTIONS[:] = private_paths
 
 
 def _write_frame(stream, lock: threading.Lock, message: Any) -> None:
@@ -290,9 +297,12 @@ class DiffusionWorkerClient:
 
     def _child_env(self) -> dict[str, str]:
         from utils.hf_cache_settings import get_hf_cache_paths
+        from utils.native_path_leases import LEASE_SECRET_ENV
 
         # Not a plain copy: an offline guard open now would keep the worker offline for life.
         env = get_hf_cache_paths().child_env(self._env)
+        # It signs the desktop app's file grants, which only the server checks.
+        env.pop(LEASE_SECRET_ENV, None)
         env[_CHILD_ENV] = "1"
         env.pop("UNSLOTH_DIFFUSION_WORKER", None)
         env["PYTHONPATH"] = os.pathsep.join(
@@ -733,6 +743,12 @@ class DiffusionWorkerBackend:
         """Bytes the worker's allocator holds on each device it sees."""
         return self._client.result(self._client.submit("memory_reserved")[1])
 
+    def resident_host_mib(self) -> int:
+        """Host RAM an unload of the worker's model gives back."""
+        if self._client.pid is None:
+            return 0
+        return self._client.result(self._client.submit("host_mib")[1])
+
     def generation_holder(self) -> Optional[object]:
         with self._local_lock:
             return self._holders[0] if self._holders else None
@@ -903,6 +919,10 @@ class _FinishedImages:
         self._offered = len(images)
 
 
+# A collected handle takes its directory off the search path.
+_dll_handles: list = []
+
+
 def _bootstrap() -> None:
     """What main.py and run.py install per process; the rest of their setup is environment."""
     import _platform_compat  # noqa: F401
@@ -911,7 +931,13 @@ def _bootstrap() -> None:
     from utils.meta_init import install_on_import
     from utils.native_tls import activate_native_tls
     from utils.sentencepiece_guard import disable_sentencepiece_on_windows
+    from utils.torch_device_probe import _rocm_dll_directories
 
+    for directory in _rocm_dll_directories():
+        try:
+            _dll_handles.append(os.add_dll_directory(directory))
+        except OSError:
+            pass
     activate_native_tls()
     activate_happy_eyeballs()
     install_on_import()
@@ -1160,6 +1186,13 @@ def serve(target: Any, stdin, stdout) -> None:
                 value = getattr(target, payload[0]).locked()
             elif op == "memory_reserved":
                 value = _memory_reserved()
+            elif op == "host_mib":
+                from core.inference import gpu_residency
+                from core.inference.diffusion_memory import pipeline_host_mib
+
+                # An unload in this process waits for this lock before it empties the cache.
+                with gpu_residency._sizing_lock:
+                    value = pipeline_host_mib(getattr(target._state, "pipe", None))
             else:
                 if op == "generate":
                     from core.inference import finished_images

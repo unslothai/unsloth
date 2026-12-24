@@ -167,9 +167,12 @@ def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> in
         other = arb.VIDEO if owner == arb.DIFFUSION else arb.DIFFUSION
         if other in held:
             from core.inference.diffusion_memory import _idle_pinned_pool_mib, pipeline_host_mib
+
             total += pipeline_host_mib(_media_pipe(other))
             if own_pipe is not None:
                 total = max(0, total - _idle_pinned_pool_mib())
+            if other == arb.DIFFUSION:
+                total += _worker_host_mib()
         if owner == arb.DIFFUSION:
             # An idle H3 server ends as well when an image model loads.
             return total + server_host_mib({*held, owner}, idle_h3 = True)
@@ -200,8 +203,10 @@ def _media_load_frees_host_mib() -> int:
     try:
         own = _media_pipe(arb.DIFFUSION) if arb.DIFFUSION in arb.residents() else None
         others = outgoing_host_mib(own)
-        if own is None or current_policy() != "off":
+        if current_policy() != "off":
             return others
+        if own is None:
+            return others + _worker_host_mib()
         from core.inference.diffusion_memory import pipeline_host_mib
 
         return others + pipeline_host_mib(own)
@@ -216,7 +221,8 @@ def outgoing_server_host_bytes() -> int:
     added: it is in this process's RSS (RssShmem, measured on an RTX 3090) already."""
     alone = current_policy() == "off"
     try:
-        return server_host_mib({arb.VIDEO, *(arb.residents() if alone else ())}) << 20
+        servers = server_host_mib({arb.VIDEO, *(arb.residents() if alone else ())})
+        return (servers + (_worker_host_mib() if alone else 0)) << 20
     except Exception as exc:  # noqa: BLE001 - unsized: judge with what is free now, as before
         logger.debug("gpu_residency: could not size the outgoing models' RAM: %s", exc)
         return 0
@@ -224,6 +230,14 @@ def outgoing_server_host_bytes() -> int:
 
 def _media_pipe(owner: str) -> Any:
     return getattr(getattr(_media_engine(owner), "_state", None), "pipe", None)
+
+
+def _worker_host_mib() -> int:
+    """Host RAM of an image model loaded in the worker process, where ``_media_pipe`` cannot reach it."""
+    engine = _media_engine(arb.DIFFUSION) if arb.DIFFUSION in arb.residents() else None
+    if not hasattr(type(engine), "resident_host_mib"):
+        return 0
+    return engine.resident_host_mib()
 
 
 def server_host_mib(owners: Iterable[str], *, idle_h3: bool = False) -> int:
