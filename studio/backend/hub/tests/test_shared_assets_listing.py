@@ -9,7 +9,7 @@ from hub.tests.test_companion_assets import _install, _isolated_state_root, _rep
 GGUF = "unsloth/Qwen-Image-2.1-Turbo-GGUF"
 TURBO_FP8 = "unsloth/Qwen-Image-2.1-Turbo-FP8"
 FP8 = "unsloth/Qwen-Image-2.1-FP8"
-# The Turbo base's folders as cached from unsloth/Qwen-Image-2.1-Turbo-FP8, without its FP8 checkpoint.
+# The Turbo base's folders as unsloth/Qwen-Image-2.1-Turbo-FP8 caches them, without its FP8 checkpoint.
 TURBO_FOLDERS = [
     ("model_index.json", 578),
     ("processor/tokenizer.json", 11_422_650),
