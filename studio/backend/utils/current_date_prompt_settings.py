@@ -310,6 +310,22 @@ def template_system_text(
     return False, False
 
 
+def _server_date() -> date:
+    return date.today()
+
+
+def template_dates_itself(
+    chat_template: str | None,
+    today: date,
+    tools: bool = False,
+    controls: tuple = (),
+) -> bool:
+    """The engine fills the date in from the server's clock, so it only counts when the user's day is the same."""
+    return (
+        today == _server_date() and template_system_text(chat_template, today, tools, controls)[0]
+    )
+
+
 def leading_date_turn(messages: list) -> str | None:
     """The ISO date when the chat opens with a system turn that is only the date line, before a user turn."""
     if len(messages) < 2:

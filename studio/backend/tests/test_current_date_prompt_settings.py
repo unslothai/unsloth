@@ -897,6 +897,8 @@ class TestDateLineWithRealTemplates:
             current_date_settings, "get_current_date_prompt_enabled", lambda: self.enabled
         )
         monkeypatch.setattr(current_date_settings, "_request_local_date", lambda _request: _DAY)
+        self.server_day = _DAY
+        monkeypatch.setattr(current_date_settings, "_server_date", lambda: self.server_day)
         monkeypatch.setattr(inference, "_request_has_api_key", lambda _request: False)
         monkeypatch.setattr(inference, "_local_managed_engine", lambda: False)
         monkeypatch.setattr(inference, "_local_extra_args_pick_the_template", lambda: False)
@@ -930,6 +932,13 @@ class TestDateLineWithRealTemplates:
         prompt = self._prompt(_LLAMA32, system)
         assert "Today Date: 04 Oct 2026" in prompt and system in prompt
         assert "2026-10-04" not in prompt
+
+    def test_the_users_date_is_stated_when_the_server_is_on_another_day(self):
+        self.server_day = date(2026, 10, 5)
+        assert _LINE in self._prompt(_LLAMA32)
+        assert self.inference._prepend_current_date_to_messages(
+            [_HELLO], object(), provider_type = "llama_cpp", served_template = _LLAMA32
+        ) == [{"role": "system", "content": _LINE}, _HELLO]
 
     def test_qwen3_keeps_the_date_line_byte_for_byte(self):
         assert self._prompt(_QWEN3).startswith(

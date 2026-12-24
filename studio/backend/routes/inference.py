@@ -4370,7 +4370,7 @@ from utils.current_date_prompt_settings import (
     contains_current_date_prompt_line,
     current_date_prompt_line,
     date_as_own_turns,
-    template_system_text,
+    template_dates_itself,
     template_system_turn,
     replace_current_date_prompt_lines,
 )
@@ -7655,7 +7655,7 @@ def _local_template_system_turn(
 def _local_template_dates_itself(today: Any, image: bool, tools: bool, controls: tuple) -> bool:
     if _local_managed_engine() or _local_extra_args_pick_the_template():
         return False
-    return template_system_text(_local_chat_template(image, tools), today, tools, controls)[0]
+    return template_dates_itself(_local_chat_template(image, tools), today, tools, controls)
 
 
 def _template_controls(payload: Any) -> tuple:
@@ -7795,7 +7795,7 @@ def _prepend_current_date_to_messages(
         takes_turn, default = template_system_turn(served_template, today, tools, controls)
         if not takes_turn or default is None:
             return messages
-        if template_system_text(served_template, today, tools, controls)[0]:
+        if template_dates_itself(served_template, today, tools, controls):
             return messages
         if default:
             date_line = f"{date_line}\n\n{default}"
