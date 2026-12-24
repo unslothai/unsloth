@@ -24,7 +24,8 @@ DENSE = {
 }
 
 RUN = r"""
-import json, os, sys
+import faulthandler, json, os, sys
+faulthandler.enable()  # an abort shows its Python stack
 import torch
 torch.set_num_threads(1)
 import unsloth
@@ -52,7 +53,28 @@ if not cfg.get("full"):
 grads = {}
 def named():
     return {n: p for n, p in model.named_parameters() if p.requires_grad}
+layer_runs = {"asked": 0, "ran": 0}  # checkpointed decoder layers: a recompute runs the function again
+def counted(checkpoint):
+    def call(fn, *args, **kwargs):
+        def run(*a, **k):
+            layer_runs["ran"] += 1
+            return fn(*a, **k)
+        layer_runs["asked"] += 1
+        return checkpoint(run, *args, **kwargs)
+    return call
 class Record(TrainerCallback):
+    def on_train_begin(self, args, state, control, **kwargs):
+        import torch.utils.checkpoint as tc
+        from unsloth.models.pp_schedules import non_reentrant_checkpointing_only
+        plain = non_reentrant_checkpointing_only(model)
+        original = getattr(tc, "_old_checkpoint", None) or tc.checkpoint
+        original = getattr(original, "_unsloth_original", original)
+        for m in model.modules():
+            if getattr(m, "gradient_checkpointing", False) and "_gradient_checkpointing_func" in m.__dict__:
+                m._gradient_checkpointing_func = counted(m._gradient_checkpointing_func)
+                if plain:
+                    m._gradient_checkpointing_func._unsloth_original = original
+        assert non_reentrant_checkpointing_only(model) is plain  # the pipeline reads it
     def on_pre_optimizer_step(self, args, state, control, **kwargs):
         grads[state.global_step] = {n: None if p.grad is None else p.grad.cpu().clone() for n, p in named().items()}
 def words(start, n):
@@ -120,6 +142,7 @@ stage = getattr(trainer, "_unsloth_pipeline_parallel", None)
 log = [x for x in trainer.state.log_history if "loss" in x]
 torch.save(
     dict(
+        layer_runs = layer_runs,
         loss = [x["loss"] for x in log], log = log, grads = grads, evals = evals, seen = seen,
         weights = {n: p.detach().cpu().clone() for n, p in named().items()},
         stage = str(stage), fold = dict(getattr(stage, "__dict__", {}).get("_unsloth_fold_stats") or {}),
@@ -196,6 +219,7 @@ def train(
         PYTHONPATH = os.pathsep.join([REPO, *filter(None, [os.environ.get("PYTHONPATH")])]),
         UNSLOTH_CPU_LOAD_IN_4BIT = "1",
         UNSLOTH_CPU_THREADS = "1",
+        UNSLOTH_CPU_AUTO_GC = "0",  # a tiny model fits in RAM, and checkpointing would be turned off
         UNSLOTH_DISABLE_STATISTICS = "1",
         HF_HUB_OFFLINE = "1",
         TOKENIZERS_PARALLELISM = "false",
@@ -216,6 +240,7 @@ def train(
     script, out = os.path.join(tmp, "run.py"), os.path.join(tmp, name)
     with open(script, "w") as f:
         f.write(RUN)
+    asked_gc = cfg.get("gc") in (True, "unsloth")
     cfg = json.dumps(
         {
             "path": path,
@@ -252,8 +277,15 @@ def train(
             log.seek(0)
             text.append(log.read()[-6000:])
             log.close()
-    assert codes == [0] * world, f"{codes}\n" + "\n=== next rank\n".join(text)
-    return [torch.load(f"{out}.{rank}", weights_only = False) for rank in range(world)]
+    written = [os.path.exists(f"{out}.{rank}") for rank in range(world)]
+    assert codes == [0] * world, f"{codes}, results written {written}\n" + "\n=== next rank\n".join(
+        text
+    )
+    results = [torch.load(f"{out}.{rank}", weights_only = False) for rank in range(world)]
+    if asked_gc:
+        for res in results:  # every layer really ran again in the backward
+            assert res["layer_runs"]["ran"] > res["layer_runs"]["asked"] > 0, res["layer_runs"]
+    return results
 
 
 def close(
