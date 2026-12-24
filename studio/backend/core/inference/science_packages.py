@@ -109,6 +109,7 @@ def _install(names: list[str]) -> None:
                 os.unlink(constraints)
             except OSError:
                 pass
+    # On disk, not by exit code: _add asks again until a name is there or has failed.
     absent = [name for name in names if not _installed(name)]
     if absent:
         _failed.update(dict.fromkeys(absent, time.monotonic()))
