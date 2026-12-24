@@ -67311,15 +67311,17 @@ class LlamaCppBackend:
                 call_id = _auto["messages"][1]["tool_call_id"]
             # By id: the final pass fits copies.
             copy = next((m for m in messages if call_id and m.get("tool_call_id") == call_id), None)
-            if copy is None or any(m.get("tool_call_id") == call_id for m in fitted):
+            kept = any(m.get("tool_call_id") == call_id for m in fitted)
+            if copy is None or (kept and (not truncation or truncation.get("fits"))):
                 return fitted, truncation
-            # Older results make room before the file this turn was asked about.
             fit.pop("on_compacting", None)
             anchors = {*(fit.pop("anchor_ids", None) or ()), id(copy)}
-            refitted = _fit_with_instruction_pins(messages, anchor_ids = anchors, **fit)
-            # No details means it fits the window, past the user's auto-compact point.
-            if not refitted[1] or refitted[1].get("fits"):
-                return refitted
+            if not kept:
+                # Older results make room before the file this turn was asked about.
+                refitted = _fit_with_instruction_pins(messages, anchor_ids = anchors, **fit)
+                # No details means it fits the window, past the user's auto-compact point.
+                if not refitted[1] or refitted[1].get("fits"):
+                    return refitted
             # The first fit has its own way back to passages.
             whole = copy["content"]
             excerpt = _initial_searches_sent and document_excerpt(whole, _request_branch, rag_scope)
