@@ -8,7 +8,7 @@ import math
 import re
 import sqlite3
 import threading
-from typing import Optional
+from typing import Callable, Optional
 
 TOOL_NAME = "search_past_conversations"
 SEARCH_SNIPPETS = (4, 3, 1, 1, 1)
@@ -415,7 +415,13 @@ def search(query: str, current: Optional[str], tz: str) -> str:
     return "\n".join(lines)
 
 
-def related(text: str, current: Optional[str], tz: str, seen: str = "") -> str:
+def related(
+    text: str,
+    current: Optional[str],
+    tz: str,
+    seen: str = "",
+    outdated: Callable[[str], bool] = lambda text: False,
+) -> str:
     """What the owner said about this in earlier conversations, found without asking the model."""
     asked = _words(text[:RELATED_QUERY_CHARS])
     if not asked:
@@ -437,20 +443,28 @@ def related(text: str, current: Optional[str], tz: str, seen: str = "") -> str:
             for key in at:
                 hits[key] = hits.get(key, 0.0) + weights[-1]
     least = RELATED_SHARE * sum(weights)
+    found = [(weight, rows[i][n]) for (i, n), weight in hits.items() if weight >= least]
+    found.sort(key = lambda item: item[1][1], reverse = True)
     best: list[tuple[float, Row]] = []
-    for (thread_id, number), weight in hits.items():
-        row = rows[thread_id][number]
+    said_later = 0.0
+    for weight, row in found:
         # A message that only repeats this one, such as the same question, says nothing new.
-        if weight >= least and len(set(_words(row[3])) - set(asked)) >= RELATED_NEW_WORDS:
+        if len(set(_words(row[3])) - set(asked)) < RELATED_NEW_WORDS:
+            continue
+        # Out of the memory files alone proves nothing (an edit may have hit the wrong line): the
+        # owner must also have come back to the subject.
+        if said_later < weight or not outdated(row[3]):
             best.append((weight, row))
-    best.sort(key = lambda item: (-item[0], -item[1][1]))
+        said_later = max(said_later, weight)
+    best.sort(key = lambda item: -item[0])
     kept = sorted((row for _, row in best[:RELATED_COUNT]), key = lambda row: row[1])
     lines = [f"- {_stamp(row[1], tz)}: {_snippet(row[3], asked, RELATED_CHARS)}" for row in kept]
     lines = [line for line in lines if line not in seen]
     if not lines:
         return ""
     head = "[From earlier conversations, found by the words of this message. The owner said:"
-    return "\n".join([head, *lines]) + "]"
+    later = "\nWhere two differ, the one said later holds." if len(lines) > 1 else ""
+    return "\n".join([head, *lines]) + later + "]"
 
 
 def resolve(raw: str, current: Optional[str]) -> tuple[Optional[dict], str]:

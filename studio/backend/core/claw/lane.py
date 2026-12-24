@@ -485,7 +485,10 @@ class ChatLane:
 
     def earlier(self, text: str, thread_id: str, seen: str) -> str:
         try:
-            return history_search.related(text, thread_id, self.claw.timezone, seen)
+            gone = memory_view.gone()
+            return history_search.related(
+                text, thread_id, self.claw.timezone, seen, lambda said: bool(memory_view._names(said) & gone)
+            )
         except Exception:
             logger.exception("claw: could not search the earlier conversations")
             return ""

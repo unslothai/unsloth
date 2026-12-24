@@ -7,6 +7,8 @@ the whole conversation again."""
 
 from __future__ import annotations
 
+import hashlib
+import re
 from typing import Optional
 
 from core.claw import store, workspace
@@ -15,6 +17,8 @@ STATE_KEY = "memory_views"
 KEPT_CONVERSATIONS = 8
 NOTE_CHARS = 1600
 LINE_CHARS = 300
+GONE_KEY = "memory_gone"
+KEPT_GONE = 1000
 
 
 def _compacted_at(thread_id: str) -> Optional[list]:
@@ -47,6 +51,24 @@ def _changes(before: dict[str, str], after: dict[str, str]) -> str:
             out += [f"  no longer there: {line[:LINE_CHARS]}" for line in old if line in gone]
             out += [f"  there now: {line[:LINE_CHARS]}" for line in new if line in added]
     return "\n".join(out)
+
+
+def _names(text: str) -> set[str]:
+    """Numbers and names: what a note says about its subject. Hashed, so a forgotten one is not kept."""
+    words = (w for w in re.findall(r"\w{3,}", text) if not w.islower() or not w.isalpha())
+    return {hashlib.sha256(word.encode()).hexdigest()[:16] for word in words}
+
+
+def gone() -> set[str]:
+    """Names and numbers that were corrected or deleted in the memory files, by whoever did it."""
+    text = "\n".join(workspace.shown_files().values())
+    known = store.get_state(GONE_KEY) or {}
+    now, before = _names(text), set(known.get("now") or [])
+    words = known.get("gone") or []
+    if now != before:
+        words = [w for w in words if w not in now] + sorted(before - now)
+        store.set_state(GONE_KEY, {"now": sorted(now), "gone": words[-KEPT_GONE:]})
+    return set(words)
 
 
 def held(thread_id: Optional[str]) -> Optional[dict[str, str]]:

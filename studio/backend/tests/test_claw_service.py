@@ -830,3 +830,18 @@ async def test_the_record_of_a_chat_quotes_only_the_owner(tmp_path):
         assert checkpoint.carried_forward_items(turns) == [said]
     finally:
         tools.deactivate(token)
+
+
+async def test_a_corrected_or_forgotten_fact_is_not_brought_back(claw):
+    service, script, _ = claw
+    await _send_in_window(service, "My home address is Tulpstraat 14 in Delft.")
+    await _send_in_window(service, "The phone number of my sister is 06-55512347.")
+    workspace._write("USER.md", "- Home address: Tulpstraat 14, Delft\n- Sister: 06-55512347\n")
+    await _send_in_window(service, "I moved, my home address is Kanaalweg 82 in Utrecht now.")
+    workspace._write("USER.md", "- Home address: Kanaalweg 82, Utrecht\n")
+    service.conversation.new_thread()
+    await _send_in_window(service, "What is my home address?")
+    asked = script.calls[-1]["messages"][-1]["content"]
+    assert "Kanaalweg" in asked and "Tulpstraat" not in asked
+    await _send_in_window(service, "What is the phone number of my sister?")
+    assert "55512347" not in script.calls[-1]["messages"][-1]["content"]
