@@ -5,6 +5,7 @@
 
 import os
 import shlex
+import sys
 import time
 import uuid
 
@@ -1144,7 +1145,8 @@ def test_terminal_high_risk_classifier(command, high_risk):
         "ps 2>/dev/null auxe",
     ],
 )
-def test_listing_other_processes_environment_asks(command):
+def test_listing_other_processes_environment_asks(monkeypatch, command):
+    monkeypatch.setattr(sys, "platform", "linux")
     assert is_high_risk_tool_call("terminal", {"command": command}) is True
     code = f"import subprocess\nprint(subprocess.check_output({command!r}, shell=True))"
     assert is_high_risk_tool_call("python", {"code": code}) is True
@@ -1181,7 +1183,7 @@ def test_listing_other_processes_environment_asks(command):
         "ps -u steve",
         "ps --user steve",
         "ps -p 1 -o comm=",
-        "ps aux > processes.txt",
+        "ps aux > here.txt",
         "ps -ef | grep -E 'node|deno'",
         "echo ps e",
         "docker ps",
@@ -1189,8 +1191,34 @@ def test_listing_other_processes_environment_asks(command):
         "free -h",
     ],
 )
-def test_plain_process_listings_stay_silent(command):
+def test_plain_process_listings_stay_silent(monkeypatch, command):
+    monkeypatch.setattr(sys, "platform", "linux")
     assert is_high_risk_tool_call("terminal", {"command": command}) is False
+
+
+@pytest.mark.parametrize(
+    "command, high_risk",
+    [
+        ("ps -E", True),
+        ("ps auxe", True),
+        ("ps axEww", True),
+        ("ps eww -p 1", True),
+        ("ps aux -e", True),
+        ("ps ax -eo pid,command", True),
+        ("ps ax -u -E", True),
+        ("ps -C -E", True),
+        ("ps -u Eve -o etime", False),
+        ("ps aux", False),
+        ("ps ax -o etime", False),
+        ("ps -ef", False),
+        ("ps -ex", False),
+        ("ps -ceo pid,comm", False),
+        ("ps -eo pid,rss,comm -r", False),
+    ],
+)
+def test_macos_process_listings(monkeypatch, command, high_risk):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert is_high_risk_tool_call("terminal", {"command": command}) is high_risk
 
 
 @pytest.mark.parametrize(

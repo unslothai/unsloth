@@ -8713,7 +8713,9 @@ _PS_FORCE_BSD_RE = re.compile(
 )
 
 
-def _ps_options(words: "list[str]", all_bsd: bool) -> "list[tuple[bool, str, str]]":
+def _ps_options(
+    words: "list[str]", dashed_value_letters: "frozenset[str]"
+) -> "list[tuple[bool, str, str]]":
     options: "list[tuple[bool, str, str]]" = []
     rest = iter(words)
     for word in rest:
@@ -8722,9 +8724,7 @@ def _ps_options(words: "list[str]", all_bsd: bool) -> "list[tuple[bool, str, str
             options.append((True, re.split("[=:]", word)[0], value))
             continue
         dashed = word.startswith("-")
-        value_letters = (
-            _PS_DASHED_VALUE_LETTERS if dashed and not all_bsd else _PS_BSD_VALUE_LETTERS
-        )
+        value_letters = dashed_value_letters if dashed else _PS_BSD_VALUE_LETTERS
         letters = word.removeprefix("-")
         for i, letter in enumerate(letters, 1):
             if not letter.isalpha():
@@ -8749,11 +8749,17 @@ def _ps_shows_environment(tokens: "list[str]", start: int) -> bool:
             skip_value = redirection.end() == len(token)
         else:
             words.append(token)
-    options = _ps_options(words, all_bsd = False)
+    if sys.platform == "darwin":
+        # A first word without a dash gives the dashed options after it their BSD meaning too.
+        bsd = bool(words) and not words[0].startswith("-")
+        value_letters = frozenset("GOUopt" if bsd else "GOUgoptu")
+        names = {name for _, name, _ in _ps_options(words, value_letters)}
+        return "E" in names or (bsd and "e" in names)
+    options = _ps_options(words, _PS_DASHED_VALUE_LETTERS)
     if any(letter == ("E" if dashed else "e") for dashed, letter, _ in options):
         return True
     if any(map(_PS_FORCE_BSD_RE.match, tokens[:start])):
-        return any(name == "e" for _, name, _ in _ps_options(words, all_bsd = True))
+        return any(name == "e" for _, name, _ in _ps_options(words, _PS_BSD_VALUE_LETTERS))
     # procps rereads rejected dashed options as BSD ones, where `e` shows the environment.
     names = {name for _, name, _ in options}
     rejected = (
@@ -8771,7 +8777,7 @@ def _ps_shows_environment(tokens: "list[str]", start: int) -> bool:
     )
     if not rejected:
         return False
-    reread = _ps_options(words, all_bsd = True)
+    reread = _ps_options(words, _PS_BSD_VALUE_LETTERS)
     letters = {name for _, name, _ in reread if not name.startswith("--")}
     # The reread fails too on a word without a dash, an unknown letter or two output formats.
     return (
