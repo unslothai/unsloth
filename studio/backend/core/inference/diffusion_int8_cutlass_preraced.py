@@ -680,8 +680,8 @@ def key_code() -> str:
 
 def stale_reasons(doc: dict) -> list:
     """Why a shipped table can no longer match this code (CPU only): its race code digest, its key code, the library
-    version Studio installs, or the Triton tiles its key names for a listed arch. [] = current. A card's library bytes,
-    torch and Triton are checked only at run time, by the exact key match."""
+    version Studio installs, or the Triton tiles its key names for a listed arch. [] = current. A card's library bytes
+    are checked only at run time, by the key match."""
     from . import diffusion_int8_gemm as g8
     from utils.wheel_utils import I8GEMM_VERSION
 
