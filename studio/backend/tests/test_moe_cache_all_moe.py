@@ -264,6 +264,8 @@ def test_a_refused_band_load_keeps_its_plan_when_ram_cannot_hold_the_expert_copy
 def test_the_expert_copy_needs_available_ram_and_commit(monkeypatch):
     mib = 1024**2
     monkeypatch.setattr(LlamaCppBackend, "_cuda_copies_mapped_experts", lambda *a: True)
+    # What a Windows PC running the tests can map is not the question here.
+    monkeypatch.setattr(lc, "_cuda_maps_expert_copy", lambda *a: True)
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._architecture = "nemochonk"
     fit = {"host_only_bytes": (816 + 3251) * mib, "mmproj_pinned_bytes": 3184 * mib}

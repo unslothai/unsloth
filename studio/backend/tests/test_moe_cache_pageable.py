@@ -26,6 +26,7 @@ from test_llama_cpp_placement import (  # noqa: F401, E402 -- fixtures by name
 from test_spilled_moe_auto_context import (  # noqa: E402
     _flag,
     _rocm_without_torch,
+    _spilled_arch,
     _spilled_qwen4,
 )
 
@@ -343,7 +344,29 @@ def _cuda_cache_env(_moe_cache_host, monkeypatch):
     )
     monkeypatch.setattr(lc, "_ggml_cuda_toolkit", lambda *a, **k: (13, 0))
     _reuse_build(monkeypatch, True)
+    # The pinned RAM decides what Windows maps, not the PC running the tests.
+    _shares(monkeypatch)
     return _child_env(monkeypatch)
+
+
+def _plans_on(monkeypatch, platform):
+    """Fakes the platform for the launch alone: setting a backend up needs the real one (shutil.which)."""
+    launch = placement._launch
+
+    def on_platform(*a, **k):
+        with monkeypatch.context() as launching:
+            launching.setattr(lc.sys, "platform", platform)
+            return launch(*a, **k)
+
+    monkeypatch.setattr(placement, "_launch", on_platform)
+
+
+def _shares(monkeypatch, *gib):
+    """The shared GPU memory of each NVIDIA adapter in the Windows registry."""
+    import utils.hardware.hardware as hw
+
+    records = {luid: {"shared_memory_bytes": int(g * GIB)} for luid, g in enumerate(gib)}
+    monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda *_a, **_k: records)
 
 
 def test_cuda_lowers_the_prompt_cache_so_ram_holds_the_expert_copy(
@@ -354,6 +377,102 @@ def test_cuda_lowers_the_prompt_cache_so_ram_holds_the_expert_copy(
     backend, cmd, lowered = _planned(tmp_path, "tight", avail_mib = avail_mib)
     _copy_kept_within(backend, cmd, _cuda_cache_env, avail_mib)
     assert full_mib // 2 - 64 <= int(lowered) <= full_mib // 2, (full_mib, lowered)
+
+
+@pytest.mark.parametrize(
+    ("platform", "total_gib", "shared", "copied"),
+    [
+        pytest.param("win32", 32, (), False, id = "half_of_32"),
+        pytest.param("win32", 32, (8, 26), True, id = "windows_shares_more"),
+        pytest.param("win32", 64, (), True, id = "48_of_64"),
+        pytest.param(
+            "linux",
+            32,
+            (),
+            True,
+            id = "linux",
+            marks = pytest.mark.skipif(sys.platform == "win32", reason = "the plan reads os.uname"),
+        ),
+    ],
+)
+def test_cuda_copies_only_experts_windows_can_map(
+    tmp_path, _cuda_cache_env, monkeypatch, platform, total_gib, shared, copied
+):
+    # RTX 5070 Laptop, 32 GB: llama.cpp copied 16640 MiB of experts for 42 s, could not map the copy
+    # either ("out of memory") and used host lookups. Here 20 GiB, with room for half the cache.
+    avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_host_memory_capacity_mib", staticmethod(lambda: total_gib * 1024)
+    )
+    _plans_on(monkeypatch, platform)
+    _shares(monkeypatch, *shared)
+    _cuda_cache_env.clear()
+    _backend, cmd, cache = _planned(tmp_path, "tight", avail_mib = avail_mib)
+    assert placement._has_moe_cache(cmd), cmd
+    assert _cuda_cache_env.get(lc._MOE_CACHE_DEVICE_ENV) == (None if copied else "0")
+    # Only a copy that gets mapped is worth prompt cache.
+    assert (int(cache) <= full_mib // 2) is copied, (full_mib, cache)
+
+
+@pytest.mark.parametrize(("avail_gib", "device"), [(41, "0"), (42, None)])
+def test_cuda_keeps_the_plan_llama_cpp_loads_without_mmap(
+    tmp_path, _cuda_cache_env, monkeypatch, avail_gib, device
+):
+    # llama.cpp reads files within 80% of the available RAM (here 33 GiB) into buffers of its own:
+    # no copy to skip, and turning the device lookup off would bring the mmap load back.
+    _plans_on(monkeypatch, "win32")
+    _shares(monkeypatch, 16)
+    _backend, cmd, _cache = _planned(tmp_path, "roomy", avail_mib = avail_gib * 1024)
+    assert placement._has_moe_cache(cmd), cmd
+    assert _cuda_cache_env.get(lc._MOE_CACHE_DEVICE_ENV) == device
+
+
+@pytest.mark.parametrize(
+    ("experts_mib", "total_mib", "shared_mib", "mapped"),
+    [
+        pytest.param(15_392, 32_470, 16_235, True, id = "rtx_5070_laptop_limit"),
+        pytest.param(16_640, 32_470, 16_235, False, id = "rtx_5070_laptop_qwen4"),
+        pytest.param(45_696, 65_330, 32_665, False, id = "64_gb_windows_10_nemochonk"),
+        pytest.param(45_696, 65_330, 48_946, True, id = "64_gb_windows_11_nemochonk"),
+        pytest.param(45_696, 65_330, None, True, id = "64_gb_no_number"),
+        pytest.param(45_696, 49_000, None, False, id = "48_gb_no_number"),
+        pytest.param(45_696, 130_560, None, True, id = "128_gb_no_number"),
+    ],
+)
+def test_the_shared_gpu_memory_decides_which_copy_windows_maps(
+    monkeypatch, experts_mib, total_mib, shared_mib, mapped
+):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    _shares(monkeypatch, *([] if shared_mib is None else [shared_mib / 1024]))
+    assert lc._cuda_maps_expert_copy(experts_mib * MIB, total_mib) is mapped
+
+
+@pytest.mark.parametrize(("shared", "cached"), [(16, False), (26, True)])
+def test_a_refused_band_load_gets_the_cache_only_where_windows_maps_the_copy(
+    tmp_path, _cuda_cache_env, monkeypatch, shared, cached
+):
+    # The cache on host lookups was never measured against this load's plan without it.
+    fit, cap = LlamaCppBackend._fit_derived_load_mode, 30 * GIB
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_fit_derived_load_mode",
+        lambda self, **kw: None if kw.get("host_only_bytes", 0) > cap else fit(self, **kw),
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_pinned_load_mode_keeps",
+        lambda self, kw, growth, *, announce = True: kw.get("host_only_bytes", 0)
+        + int(kw.get("_avail_host_expert_extra", 0) or 0)
+        + growth
+        <= cap,
+    )
+    monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: None)
+    _plans_on(monkeypatch, "win32")
+    _shares(monkeypatch, shared)
+    _backend, cmd = _spilled_arch(tmp_path, "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8)
+    assert placement._has_moe_cache(cmd) is cached, cmd
+    assert (_flag(cmd, "--load-mode") == "none") is not cached, cmd
+    assert lc._MOE_CACHE_DEVICE_ENV not in _cuda_cache_env
 
 
 @pytest.mark.parametrize("switch", [None, "off"])
@@ -463,6 +582,23 @@ def test_the_extra_server_ram_never_costs_a_load_its_expert_copy(
     )
     assert lc._MOE_CACHE_DEVICE_ENV not in _cuda_cache_env
     assert int(after) == (int(before) if extra_args else lc._MOE_CACHE_COPY_MIN_CACHE_RAM_MIB)
+
+
+@pytest.mark.parametrize(("shared", "device"), [(16, "0"), (26, None)])
+def test_the_extra_server_ram_never_brings_back_a_copy_windows_cannot_map(
+    tmp_path, _cuda_cache_env, monkeypatch, shared, device
+):
+    # Without the extra RAM the copy fits beside this small prompt cache, so RAM allows it again.
+    named = {"extra_args": ["--cache-ram", "1024"]}
+    avail_mib, _full_mib = _room_for_half_the_cache(tmp_path, monkeypatch, **named)
+    backend, _cmd, _cache = _planned(tmp_path, "before", avail_mib = avail_mib + 640, **named)
+    monkeypatch.setitem(lc._MOE_CACHE_COPY_SERVER_EXTRA_MIB, backend._architecture or "", 64 * 1024)
+    _plans_on(monkeypatch, "win32")
+    _shares(monkeypatch, shared)
+    _cuda_cache_env.clear()
+    _backend, cmd, cache = _planned(tmp_path, "named", avail_mib = avail_mib + 640, **named)
+    assert placement._has_moe_cache(cmd) and cache == "1024", cmd
+    assert _cuda_cache_env.get(lc._MOE_CACHE_DEVICE_ENV) == device
 
 
 def test_cuda_keeps_room_for_one_saved_chat_or_skips_the_copy(monkeypatch):
