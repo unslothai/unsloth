@@ -329,6 +329,7 @@ def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
         )
         for res in two:
             assert res["memory"] == "gc" and res["compiled"] == "block"
+            assert (res["packed"] > 0) == (bool(four) and family != "qwen3")  # really 4-bit experts
             [blocks] = res["blocks"].values()
             assert blocks["compiled"] == 2 and not blocks["fallback"], blocks
             assert not blocks["recompile_limit"] + blocks["compile_error"], blocks
