@@ -300,7 +300,7 @@ def runtime_env(binary: str, base_env: Optional[dict[str, str]] = None) -> dict[
     bindir = str(Path(binary).resolve().parent)
     dirs = [bindir]
     if _needs_host_cuda_runtime(bindir):
-        dirs.extend(d for d in host_cuda_runtime_dirs() if d not in dirs)
+        dirs.extend(d for d in host_cuda_runtime_dirs(binary) if d not in dirs)
     existing = env.get(var, "")
     # After the caller's PATH, so an SDK the user put on PATH still wins.
     env[var] = os.pathsep.join(
@@ -335,12 +335,11 @@ def _llama_server_binary() -> Optional[str]:
         return None
 
 
-def host_cuda_runtime_dirs() -> list[str]:
-    """llama-server's CUDA runtime dirs. Its build dir is dropped off Windows: its libggml*.so share
-    sonames with the bundle's (Windows searches the executable's dir first)."""
-    binary = _llama_server_binary()
-    if not binary:
-        return []
+def host_cuda_runtime_dirs(sd_binary: str) -> list[str]:
+    """llama-server's CUDA runtime dirs; without a llama.cpp, those it would get here (torch's CUDA libraries and the
+    toolkit's). Its build dir is dropped off Windows: its libggml*.so share sonames with the bundle's (Windows
+    searches the executable's dir first)."""
+    binary = _llama_server_binary() or sd_binary
     try:
         from core.inference.llama_cpp import LlamaCppBackend, _llama_lib_dir
 
