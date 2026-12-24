@@ -5253,6 +5253,16 @@ def _activation_guard_batch(chunks: Sequence[Sequence[Any]]) -> int:
     return max((len(chunk) for chunk in chunks), default = 1)
 
 
+def _only_one_image_fits(batch_kwargs: dict, solo_kwargs: dict) -> bool:
+    """The guard would refuse the batch but not one image of it."""
+
+    def refused(kwargs: dict) -> bool:
+        verdict = image_activation_verdict(**{k: v for k, v in kwargs.items() if k != "logger"})
+        return verdict.action == ACTIVATION_REFUSE
+
+    return refused(batch_kwargs) and not refused(solo_kwargs)
+
+
 def _inplace_torchao_placement(
     plan: Any,
     scheme: Optional[str],
@@ -22095,6 +22105,35 @@ class DiffusionBackend:
                     guard_kwargs = _release_graphs_for_guard(
                         state, guard_kwargs, _guard_kwargs, logger
                     )
+                    if guard_batch > 1 and not batch_idle_race.racing():
+                        solo_kwargs = {
+                            **guard_kwargs,
+                            "batch_size": 1,
+                            "persistent_mib": reference_kv_cache_mib(
+                                pipe, [init_pil, *ref_extra], batch_size = 1
+                            )
+                            if guard_kv_mib
+                            else 0,
+                        }
+                        if guard_controlnet_mib is not None:
+                            solo_kwargs["controlnet_mib"] = _controlnet_request_mib(
+                                pipe,
+                                guard_width,
+                                guard_height,
+                                1,
+                                streams = self._cn_streams,
+                                quadratic = guard_quadratic,
+                            )
+                        if _only_one_image_fits(guard_kwargs, solo_kwargs):
+                            logger.info(
+                                "diffusion.generate: %d images of %dx%d do not fit in one call; rendering them one "
+                                "after the other",
+                                guard_batch,
+                                guard_width,
+                                guard_height,
+                            )
+                            guard_batch, guard_kwargs = 1, solo_kwargs
+                            chunks = [[job] for chunk in chunks for job in chunk]
                     try:
                         verdict = raise_on_image_activation_shortfall(**guard_kwargs)
                     except ImageActivationShortfallError:

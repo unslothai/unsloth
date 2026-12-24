@@ -12332,6 +12332,61 @@ def test_generate_guard_leaves_a_large_batch_to_the_oom_backoff(
     assert len(out["images"]) == 8
 
 
+def _windows_16g(tmp_path, monkeypatch):
+    """A 16 GB card on Windows, where the guard budgets a whole call; (backend, images per pipeline call)."""
+    from core.inference import diffusion as dmod
+
+    backend = _loaded_backend_on_a_16g_card(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        dmod, "_activation_guard_batch", lambda chunks: max((len(c) for c in chunks), default = 1)
+    )
+    calls = []
+    pipe_cls = type(backend._state.pipe)
+    stock = pipe_cls.__call__
+
+    def call(self, *args, **kwargs):
+        calls.append(kwargs.get("num_images_per_prompt", 1))
+        return stock(self, *args, **kwargs)
+
+    monkeypatch.setattr(pipe_cls, "__call__", call)
+    return backend, calls
+
+
+def test_windows_renders_a_batch_that_does_not_fit_one_after_the_other(
+    fake_runtime, tmp_path, monkeypatch
+):
+    backend, calls = _windows_16g(tmp_path, monkeypatch)
+    out = backend.generate(prompt = "a sloth", width = 1024, height = 1024, steps = 4, batch_size = 8, seed = 5)
+    assert len(out["images"]) == 8 and calls == [1] * 8
+    # The same seeds as the one call would have used.
+    assert out["seeds"] == list(range(5, 13))
+
+
+def test_windows_keeps_a_batch_that_fits_in_one_call(fake_runtime, tmp_path, monkeypatch):
+    backend, calls = _windows_16g(tmp_path, monkeypatch)
+    out = backend.generate(prompt = "a sloth", width = 512, height = 512, steps = 4, batch_size = 2)
+    assert len(out["images"]) == 2 and calls == [2]
+
+
+def test_windows_still_refuses_a_batch_of_images_that_do_not_fit_alone(
+    fake_runtime, tmp_path, monkeypatch
+):
+    backend, calls = _windows_16g(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match = "1088x1920"):
+        backend.generate(prompt = "a sloth", width = 1088, height = 1920, steps = 4, batch_size = 4)
+    assert not calls
+
+
+def test_windows_batch_runs_whole_when_the_user_allows_oversized(
+    fake_runtime, tmp_path, monkeypatch
+):
+    backend, calls = _windows_16g(tmp_path, monkeypatch)
+    backend.generate(
+        prompt = "a sloth", width = 1024, height = 1024, steps = 4, batch_size = 8, allow_oversized = True
+    )
+    assert calls == [8]
+
+
 def test_dense_quant_candidate_replan_prices_the_streamed_encoder_tier(
     fake_runtime, tmp_path, monkeypatch
 ):
