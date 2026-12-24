@@ -130,7 +130,7 @@ def _multiply_refusal(index: int) -> Optional[str]:
     if rdna is not None:
         import torch
         with torch.inference_mode(False):
-            ready = rdna.prepare(torch.device("cuda", index))
+            ready = rdna.prepare(torch.device("cuda", index)) and not rdna._STATE.get("broken")
         return None if ready else "no INT8 kernels on this card"
     from . import diffusion_native_w8a8_cuda as cuda_rotq
 

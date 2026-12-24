@@ -86,12 +86,14 @@ def test_rx_9000_cards_take_the_int8_multiply(w8, radeon, arch):  # noqa: F811
         dict(arch = "gfx1100"),
         dict(arch = ""),
         dict(ready = False),
+        dict(broken = "a launch failed in an earlier model"),
         dict(requested = "off"),
         dict(env = "0"),
     ],
 )
 def test_other_radeon_loads_keep_the_bf16_multiply(w8, radeon, monkeypatch, case):  # noqa: F811
     vars(radeon).update({k: v for k, v in case.items() if k in ("arch", "ready")})
+    rdna._STATE["broken"] = case.get("broken")
     if "env" in case:
         monkeypatch.setenv(w8.GGUF_W8A8_ENV, case["env"])
     dit = _dit()
