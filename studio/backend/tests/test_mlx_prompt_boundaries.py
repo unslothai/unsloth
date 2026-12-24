@@ -240,14 +240,16 @@ def test_resumed_logits_are_those_of_the_same_chunks_read_cold(kind):
     prompt, tail = _ids(500, 1), _ids(30, 2)
     _alone(backend, prompt, n = 100)
     warm, rest = backend._prompt_cache_history.fetch(backend._model, f"{kind}|None", prompt + tail)
-    assert rest == [prompt[-1], *tail] or kind == "llama"
     covered = len(prompt) + len(tail) - len(rest)
+    assert covered == (len(prompt) if kind == "llama" else len(prompt) - 1)
 
     cold = mlx_cache.make_prompt_cache(backend._model)
-    for start in range(0, covered, STEP):
-        chunk = prompt[start : min(start + STEP, covered)]
-        backend._model(mx.array([chunk]), cache = cold)
-        mx.eval([entry.state for entry in cold])
+    # The last prompt token is a step of its own. Metal rounds by chunk size, so read it alone too.
+    ends = [*range(STEP, len(prompt) - 1, STEP), len(prompt) - 1, len(prompt)]
+    for start, end in zip([0, *ends], ends):
+        if end <= covered:
+            backend._model(mx.array([prompt[start:end]]), cache = cold)
+            mx.eval([entry.state for entry in cold])
     ids = mx.array([rest])
     assert mx.array_equal(backend._model(ids, cache = warm), backend._model(ids, cache = cold)).item()
 
