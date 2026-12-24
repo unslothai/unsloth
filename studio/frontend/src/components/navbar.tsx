@@ -9,23 +9,44 @@ import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { useRouterState } from "@tanstack/react-router";
 import { type RefObject, useEffect, useRef, useState } from "react";
 
-/** The page's heading once it has scrolled under the phone bar; null while the page still shows it. */
+// They scroll inside themselves under a header of their own, and Chat's thread is too big to search per scroll.
+const OWN_HEADER = new Set(["/chat", "/images", "/video", "/audio"]);
+
+/**
+ * The page's title once it has scrolled under the phone bar; null while the page still shows it.
+ * A first row that is no heading (a back link, a breadcrumb) gives its title in data-phone-title.
+ */
 function useCoveredPageTitle(
   bar: RefObject<HTMLElement | null>,
 ): string | null {
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  // The whole address: the Model hub opens a model over its list by search param alone.
+  const href = useRouterState({ select: (s) => s.location.href });
+  const ownHeader = useRouterState({
+    select: (s) => OWN_HEADER.has(s.location.pathname),
+  });
   const [title, setTitle] = useState<string | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new route brings a new heading.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new address brings a new heading.
   useEffect(() => {
     const inset = bar.current?.parentElement;
-    if (!inset) return;
+    if (!inset || ownHeader) {
+      setTitle(null);
+      return;
+    }
     const measure = () => {
-      const headings = inset.getElementsByClassName("page-title");
-      const heading = headings[headings.length - 1];
-      const covered =
-        heading &&
-        heading.getBoundingClientRect().top < inset.getBoundingClientRect().top;
-      setTitle(covered ? heading.textContent : null);
+      const top = inset.getBoundingClientRect().top;
+      const covered = [
+        ...inset.querySelectorAll<HTMLElement>(
+          ".page-title, [data-phone-title]",
+        ),
+      ].find(
+        (el) =>
+          el.getBoundingClientRect().top < top &&
+          // The hub's list, scrolled, stays behind an open model.
+          getComputedStyle(el).visibility !== "hidden",
+      );
+      setTitle(
+        covered ? covered.dataset.phoneTitle || covered.textContent : null,
+      );
     };
     const frame = requestAnimationFrame(measure);
     // Captured: the Model hub scrolls a pane of its own.
@@ -34,7 +55,7 @@ function useCoveredPageTitle(
       cancelAnimationFrame(frame);
       inset.removeEventListener("scroll", measure, { capture: true });
     };
-  }, [bar, pathname]);
+  }, [bar, href, ownHeader]);
   return title;
 }
 

@@ -629,6 +629,12 @@ export function SettingsDialog() {
   const listShown = !stacked || browsing;
   const panelShown = !stacked || !browsing;
   const backRef = useRef<HTMLButtonElement | null>(null);
+  // Beside the rail a panel is already up, so a window that narrows (a turned phone) keeps it.
+  useEffect(() => {
+    if (open && browsing && !stacked) {
+      setActiveTab(activeTab);
+    }
+  }, [open, browsing, stacked, activeTab, setActiveTab]);
   const opener = useSettingsDialogStore((s) => s.opener);
   const openerFallback = useSettingsDialogStore((s) => s.openerFallback);
   const reduced = useReducedMotion();

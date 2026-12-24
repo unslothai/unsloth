@@ -767,7 +767,7 @@ function LibraryView({
   }
 
   const title = folderId ? (
-    <nav className="flex min-w-0 items-center gap-2 phone:pl-9 phone:text-ui-21 text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold tracking-[-0.028em]" aria-label={t("library.breadcrumb")}>
+    <nav className="flex min-w-0 items-center gap-2 phone:gap-1 phone:pl-9 phone:text-ui-17 text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold tracking-[-0.028em]" aria-label={t("library.breadcrumb")} data-phone-title={currentFolder?.name}>
       <button
         type="button"
         onClick={() => go({ show: "folders" })}

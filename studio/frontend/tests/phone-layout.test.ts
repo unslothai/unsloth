@@ -33,7 +33,7 @@ test("Settings opens on the tab list unless something asked for a tab", () => {
 test("every page heading the phone bar pins carries the class it looks for", () => {
   assert.match(
     readSrc("components/navbar.tsx"),
-    /getElementsByClassName\("page-title"\)/,
+    /"\.page-title, \[data-phone-title\]"/,
   );
   for (const page of [
     "features/chat/projects-page.tsx",
@@ -56,4 +56,22 @@ test("the compare pill keeps its width in a collapsed row, as it keeps its label
     readSrc("index.css"),
     /\.unsloth-composer-left\[data-pill-compact="true"\] > button\.composer-pill-btn:not\(\[data-keep-label\]\)/,
   );
+});
+
+test("the phone bar never covers an open model's Back button, and leaves Chat's thread alone", () => {
+  const navbar = readSrc("components/navbar.tsx");
+  // The hub's scrolled list stays mounted, hidden, behind the model.
+  assert.match(navbar, /getComputedStyle\(el\)\.visibility !== "hidden"/);
+  assert.match(navbar, /select: \(s\) => s\.location\.href/);
+  assert.match(navbar, /OWN_HEADER = new Set\(\["\/chat"/);
+});
+
+test("rows that stand in for a heading name themselves to the phone bar", () => {
+  for (const page of [
+    "features/library/library-page.tsx",
+    "features/characters/pages/character-profile-page.tsx",
+    "features/characters/pages/assistant-settings-page.tsx",
+  ]) {
+    assert.match(readSrc(page), /data-phone-title=\{/, page);
+  }
 });

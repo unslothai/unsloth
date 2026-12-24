@@ -79,7 +79,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
 
   if (missing || loadFailed) {
     return (
-      <main className="mx-auto w-full max-w-3xl px-6 pt-8 font-heading sm:px-10">
+      <main className="mx-auto w-full max-w-3xl px-6 pt-8 phone:pt-1.5 font-heading max-sm:px-4 sm:px-10">
         <BackLink characterId={characterId} />
         {loadFailed ? <LoadFailed onRetry={() => setAttempt((n) => n + 1)} /> : null}
       </main>
@@ -87,7 +87,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   }
   if (!character || (!draft && !fresh)) {
     return (
-      <main className="mx-auto w-full max-w-3xl px-6 pt-8 font-heading sm:px-10">
+      <main className="mx-auto w-full max-w-3xl px-6 pt-8 phone:pt-14 font-heading max-sm:px-4 sm:px-10">
         <Skeleton className="h-9 w-64 rounded-xl" />
         <Skeleton className="mt-6 h-40 w-full rounded-[24px]" />
       </main>
@@ -95,7 +95,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   }
   if (!character.assistant || !draft) {
     return (
-      <main className="mx-auto w-full max-w-3xl px-6 pt-8 font-heading sm:px-10">
+      <main className="mx-auto w-full max-w-3xl px-6 pt-8 phone:pt-1.5 font-heading max-sm:px-4 sm:px-10">
         <BackLink characterId={characterId} />
         <p className="mt-6 text-ui-14 text-muted-foreground">{t("characters.assistants.settingsNotAssistant")}</p>
       </main>
@@ -126,7 +126,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
 
   return (
     <main className="mx-auto w-full max-w-3xl page-top px-6 pb-16 max-sm:px-4 sm:px-10" data-testid="assistant-settings">
-      <BackLink characterId={characterId} />
+      <BackLink characterId={characterId} phoneTitle={t("characters.assistants.settingsTitle", { name: character.name })} />
       <AssistantSettingsLayout.Provider value="settings">
         <div className="settings-page mt-5">
           <header className="flex flex-wrap items-start justify-between gap-4">
@@ -185,12 +185,13 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   );
 }
 
-function BackLink({ characterId }: { characterId: string }) {
+function BackLink({ characterId, phoneTitle }: { characterId: string; phoneTitle?: string }) {
   const t = useT();
   return (
     <Link
       to="/characters/$characterId"
       params={{ characterId }}
+      data-phone-title={phoneTitle}
       className="inline-flex items-center gap-1 phone:ml-9 phone:h-9 text-ui-14 text-muted-foreground transition-colors hover:text-foreground"
     >
       <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-4" />
