@@ -25195,16 +25195,10 @@ def result_reader_for(tools, client_tools = ()):
 
 
 def _save_reader_output(text, session_id, thread_id):
-    if _spill_scope(session_id, thread_id) is None:
-        return None, True
-    return save_beside_output(text, session_id)
-
-
-def save_beside_output(text, session_id):
-    """Also in a project, where output is not saved: for text the chat was writing there itself."""
     from .tool_loop_controller import redact_studio_credentials
 
-    if not session_id:
+    scope = _spill_scope(session_id, thread_id)
+    if scope is None:
         return None, True
     with _session_in_flight(session_id):
         try:
@@ -25212,10 +25206,7 @@ def save_beside_output(text, session_id):
         except Exception:
             logger.debug("tool text spill: no workdir", exc_info = True)
             return None, True
-        saved = _spill_full_output(redact_studio_credentials(text), workdir)
-        if saved[0] and _is_user_project_folder(session_id, workdir):
-            _git_ignore_dir(os.path.join(workdir, _SPILL_DIR))
-        return saved
+        return _spill_full_output(redact_studio_credentials(text), workdir, scope)
 
 
 def cap_tool_text(

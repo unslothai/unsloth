@@ -751,13 +751,18 @@ def test_calls_before_the_cut_one_keep_their_arguments():
     assert "make te" in turn.results[1]["content"]
 
 
-def test_the_saved_text_holds_no_keys_and_stays_out_of_git(monkeypatch, tmp_path, go):
+def test_the_saved_text_holds_no_keys(monkeypatch, tmp_path, go):
     _speak(monkeypatch, "tagged", refuses = True)
-    monkeypatch.setattr(tools, "_is_user_project_folder", lambda *_: True)
     key = "sk-unsloth-" + "b" * 32
     raw = json.dumps({"command": f"export KEY={key}\n{_PAGE[:2500]}{key}\n"})[:-2]
     payloads, _, _ = go([_reply("terminal", raw, "length"), _ANSWER])
     result = payloads[1]["messages"][-1]["content"]
     assert key not in str(payloads[1]["messages"]) and key not in _saved(tmp_path, result)
-    folder = tmp_path / tools._SPILL_DIR
-    assert (folder / ".gitignore").read_text() == "*\n" and len(list(folder.glob("*.txt"))) == 1
+
+
+def test_other_chats_of_a_project_cannot_read_what_a_cut_call_wrote(monkeypatch, tmp_path, go):
+    _speak(monkeypatch, "tagged", refuses = True)
+    cut = _reply("terminal", _RAW[:3000], "length")
+    payloads, _, _ = go([cut, _ANSWER], session_id = "project-7")
+    said = payloads[1]["messages"][-1]["content"]
+    assert "saved to" not in said and "ends with:" in said and not list(tmp_path.iterdir())

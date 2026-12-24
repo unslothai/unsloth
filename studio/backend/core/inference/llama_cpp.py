@@ -68529,7 +68529,7 @@ class LlamaCppBackend:
         )
         from core.inference.edit_draft import EditDraft, SUBMIT_LINES
         from core.inference.tool_loop_controller import redact_studio_credentials
-        from core.inference.tools import save_beside_output
+        from core.inference.tools import _save_reader_output
 
         _open_reply = OpenReply()
         _outlined = True
@@ -69180,8 +69180,11 @@ class LlamaCppBackend:
             def _turn(room):
                 turn = cut_turn(
                     calls,
+                    # Where a long tool output is kept: in a project nowhere, its other chats read there.
                     save = lambda body: (
-                        save_beside_output(body, session_id) if reads_files else (None, True)
+                        _save_reader_output(body, session_id, thread_id)
+                        if reads_files
+                        else (None, True)
                     ),
                     room_chars = int(float(f"{room * written / spent:.2g}")) if spent else 0,
                 )
