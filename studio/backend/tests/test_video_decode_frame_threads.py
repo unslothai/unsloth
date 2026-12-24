@@ -301,3 +301,12 @@ def test_only_codecs_that_report_their_damage_get_frame_threads(name, threads, o
     )
     video_frames.frame_threads_first(lambda: list(video_frames.packet_frames(packet)))()
     assert codec.thread_count == threads
+
+
+def test_a_stream_without_a_decoder_keeps_its_own_refusal():
+    def refuse():
+        raise av.error.DecoderNotFoundError(1, "Decoder not found")
+
+    packet = types.SimpleNamespace(stream = types.SimpleNamespace(codec_context = None), decode = refuse)
+    with pytest.raises(av.error.DecoderNotFoundError):
+        video_frames.frame_threads_first(lambda: list(video_frames.packet_frames(packet)))()

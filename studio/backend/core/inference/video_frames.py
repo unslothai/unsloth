@@ -72,14 +72,17 @@ def decoded_frames(container: Any, stream: Any) -> Iterator[Any]:
 def packet_frames(packet: Any) -> Iterator[Any]:
     state = _threaded_decode.get()
     codec = packet.stream.codec_context
-    if state is not None and not codec.is_open:
+    if state is None or codec is None:  # PyAV 19: no decoder for this stream, decode() says so
+        yield from packet.decode()
+        return
+    if not codec.is_open:
         state.engaged = (
             state.threads > 1
             and packet.is_keyframe
             and codec.name in _FRAME_THREADED_CODECS
             and codec.width * codec.height <= _DECODE_THREADS_MAX_PIXELS
         )
-    if state is None or not state.engaged:
+    if not state.engaged:
         yield from packet.decode()
         return
     from av.error import FFmpegError
