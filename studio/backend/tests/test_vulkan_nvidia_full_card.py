@@ -149,3 +149,20 @@ def test_each_card_needs_its_own_room(tmp_path, monkeypatch, free_gib, used_gib,
     rows = [{"index": i, "name": NVIDIA, "is_igpu": False} for i in range(len(free_gib))]
 
     assert backend._vulkan_nvidia_card_is_full(cmd, {}, memory, rows) is full
+
+
+@pytest.mark.parametrize("layers, full", [("10", True), ("40", False)])
+def test_a_partial_offload_discounts_its_share_of_the_embeddings(
+    tmp_path, monkeypatch, layers, full
+):
+    backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, 12 * 1024, 32 * 1024)])
+    backend._n_layers = backend._n_weight_layers = 40
+    monkeypatch.setattr(
+        LlamaCppBackend, "_windows_launch_commit_bytes", lambda *_a, **_kw: (0, 10 * GIB)
+    )
+    named = {"token_embd.weight": 4 * GIB, "output.weight": 4 * GIB}
+    monkeypatch.setattr(LlamaCppBackend, "_gguf_tensor_scan", lambda *_a: ("qwen4exp", named, 0))
+    cmd = ["llama-server", "-m", str(gguf), "-ngl", layers]
+    rows = [{"index": 0, "name": NVIDIA, "is_igpu": False}]
+
+    assert backend._vulkan_nvidia_card_is_full(cmd, {}, [(0, 12 * 1024)], rows) is full
