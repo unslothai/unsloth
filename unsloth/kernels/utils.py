@@ -843,6 +843,12 @@ if (
             _ROCM_SKINNY_LINEAR = True
     except Exception:
         pass
+_nf4_lora_linear = None
+if _is_rocm_torch(torch):
+    try:
+        from .nf4_lora_rows_hip import nf4_lora_linear as _nf4_lora_linear
+    except Exception:
+        pass
 _INT8_DECODE = False
 try:
     from . import int8_decode as _int8_decode_mod
@@ -2551,6 +2557,24 @@ def fast_linear_forward(
         if fused is not None:
             if bias is not None:
                 fused += bias
+            return fused
+    if (
+        _nf4_lora_linear is not None
+        and lora_A is not None
+        and lora_B is not None
+        and temp_lora is None
+        and bsz <= 16
+        and not _is_compiling()
+        and _dequant_cache._is_bnb_nf4(W_quant)
+        and not (
+            torch.is_grad_enabled()
+            and (X.requires_grad or lora_A.requires_grad or lora_B.requires_grad)
+        )
+    ):
+        # Radeon: 4-bit base + LoRA in one launch; a launch costs more than the arithmetic of a few rows.
+        A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
+        fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
+        if fused is not None:
             return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():
         # gfx11 ROCm / L4: base GEMM + LoRA in one launch (rocBLAS skinny GEMMs, cuBLAS rank-r GEMMs are slow

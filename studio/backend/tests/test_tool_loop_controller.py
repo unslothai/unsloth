@@ -45,6 +45,7 @@ from core.inference.tool_call_parser import (
     repeated_result_message,
 )
 from core.inference.tools import (
+    _PAGE_READ_ON_NOTICE,
     _timed_out_result,
     _truncate,
     ALL_TOOLS,
@@ -247,7 +248,7 @@ def test_a_page_read_again_for_the_same_thing_is_a_duplicate():
         )
     )
     assert first.arguments == {"url": page, "query": looked_for}
-    controller.record_result(first, "page")
+    controller.record_result(first, "page" + _PAGE_READ_ON_NOTICE.format(90_000, 4000))
 
     def again(query):
         arguments = {"href": page, "query": query, "image_queries": ["different"]}
@@ -259,6 +260,86 @@ def test_a_page_read_again_for_the_same_thing_is_a_duplicate():
     assert duplicate.key == first.key
     # A page that was cut shows other passages for other words.
     assert again("ticket prices").action == "execute"
+
+
+def test_a_page_shown_whole_is_not_shown_again_for_other_words():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    page = {"url": "https://example.com/page"}
+
+    def read(call_id, **more):
+        return controller.prepare_call(_call("web_search", {**page, **more}, call_id))
+
+    controller.record_result(read("call_a", query = "opening hours"), "All of a short page")
+    assert read("call_b", query = "ticket prices").action == "duplicate"
+    assert read("call_c").action == "duplicate"
+    assert read("call_d", start = 4000).action == "execute"
+
+
+@pytest.mark.parametrize(
+    "cut",
+    [
+        _PAGE_READ_ON_NOTICE.format(90_000, 4000),
+        "\n\n... (truncated, 90000 chars total)",
+        "\n\n... (truncated to 400 chars for the model; 90000 chars total.)",
+        "(output omitted: 90000 chars, no context room left)",
+    ],
+)
+def test_a_page_that_was_cut_can_be_read_for_other_words(cut):
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    first = {"url": "https://example.com/page", "query": "opening hours"}
+    controller.record_result(controller.prepare_call(_call("web_search", first, "a")), "Page" + cut)
+    again = controller.prepare_call(_call("web_search", {**first, "query": "prices"}, "b"))
+    assert again.action == "execute"
+
+
+def test_the_end_of_a_cut_page_is_not_all_of_it():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    page = {"url": "https://example.com/page"}
+
+    def read(call_id, **more):
+        return controller.prepare_call(_call("web_search", {**page, **more}, call_id))
+
+    cut = "Page" + _PAGE_READ_ON_NOTICE.format(9000, 4000)
+    controller.record_result(read("call_a", query = "opening hours"), cut)
+    controller.record_result(read("call_b", start = 4000), "The end of the page")
+    assert read("call_c", query = "ticket prices").action == "execute"
+    assert read("call_d", query = "opening hours").action == "duplicate"
+
+
+def test_a_whole_page_that_comes_back_cut_can_be_read_for_other_words():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+
+    def read(call_id, query):
+        arguments = {"url": "https://example.com/page", "query": query}
+        return controller.prepare_call(_call("web_search", arguments, call_id))
+
+    controller.record_result(read("call_a", "opening hours"), "All of the page")
+    controller.messages_to_send([])
+    again = read("call_b", "ticket prices")
+    assert again.action == "execute"
+    cut = controller.record_result(again, "Page" + _PAGE_READ_ON_NOTICE.format(9000, 4000))
+    assert read("call_c", "parking").action == "execute"
+    assert read("call_d", "ticket prices").action == "duplicate"
+    # Its own result is gone and the new one quotes the page for other words.
+    controller.messages_to_send([cut.model_message()])
+    assert read("call_e", "opening hours").action == "execute"
+
+
+def test_a_whole_page_clipped_to_fit_the_prompt_can_be_read_for_other_words():
+    from routes.inference import _clip_text, _shorten_tool_result
+    text = "All of the page. " * 100
+    for clipped, action in (
+        (text, "duplicate"),
+        (_clip_text(text, 400), "execute"),
+        (_shorten_tool_result(text), "execute"),
+    ):
+        controller = ToolLoopController(tools = [_tool("web_search")])
+        page = {"url": "https://example.com/page", "query": "opening hours"}
+        first = controller.prepare_call(_call("web_search", page, "call_a"))
+        shown = controller.record_result(first, text).model_message()
+        controller.messages_to_send([{**shown, "content": clipped}])
+        again = _call("web_search", {**page, "query": "ticket prices"}, "call_b")
+        assert controller.prepare_call(again).action == action
 
 
 def test_reading_on_from_the_same_place_is_a_duplicate_whatever_is_looked_for():

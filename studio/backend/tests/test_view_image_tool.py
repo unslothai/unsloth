@@ -516,3 +516,26 @@ def test_the_name_of_a_picture_is_not_searched_for():
     opened = promote_history(history[:-1], vision = True)
     assert is_synthetic_image_turn(opened[-1])
     assert tools._last_user_text(opened) == "Open the picture on that page please."
+
+
+def test_a_summary_and_the_transcript_do_not_tell_a_file_name_as_the_users_words(
+    monkeypatch, tmp_path
+):
+    from core.inference import cloud_compaction, compaction_transcript
+
+    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(tmp_path))
+    history = _named_history("view_image")
+    answered = [*history[:3], {"role": "assistant", "content": "A red square."}, history[3]]
+    for messages in (history, answered):
+        sent = promote_history(messages, vision = True)
+        assert NAMED in json.dumps(sent)
+        asked = cloud_compaction.summary_request_messages(None, sent)[-1]["content"]
+        with open(compaction_transcript.write("named", sent), encoding = "utf-8") as file:
+            for told in (asked, file.read()):
+                assert NAMED not in told and "summary for my colleagues in Berlin." in told
+    mixed = promote_history(history, vision = True)[-1]
+    kept = cloud_compaction.apply_summary([mixed], "Done.", 1, keep_ids = {id(mixed)})
+    assert NAMED not in kept[0]["content"]
+    assert "summary for my colleagues in Berlin." in kept[0]["content"]
+    # A stored summary is found by this digest: it has to stay the same.
+    assert NAMED in cloud_compaction.message_text(mixed)
