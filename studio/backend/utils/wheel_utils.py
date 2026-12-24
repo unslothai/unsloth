@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import http.client
+import importlib.metadata
 import json
 import logging
 import os
@@ -202,6 +203,16 @@ def mamba_ssm_pure_wheel_url(env: dict[str, str] | None = None) -> str:
 # Keyed on the torch minor, and exact rather than a floor: a wheel is built against one minor and there is no evidence any future one will load it, which is exactly the assumption that made the upstream wheels stop working here. A new torch minor adds a row only after the workflow has built and smoke-tested it.
 _UNSLOTH_PREBUILT_TORCH_MM = frozenset({"2.13", "2.14"})
 
+# Reuse only where measured on a GPU; measure a platform before adding its row.
+_UNSLOTH_PREBUILT_REUSED_TORCH_MM: dict[tuple[str, str], str] = {
+    ("linux_x86_64", "2.15"): "2.14",
+    ("linux_x86_64", "2.16"): "2.14",
+    ("win_amd64", "2.15"): "2.14",
+    ("win_amd64", "2.16"): "2.14",
+    ("linux_aarch64", "2.15"): "2.14",
+    ("linux_aarch64", "2.16"): "2.14",
+}
+
 # The package version published on that tag, which is not the version the upstream branches resolve: the builds are newer because they had to be cut from a source revision that compiles against torch 2.13 at all. flash-attn 2.8.4 in particular exists only as a commit upstream, carrying the c++20 switch from Dao-AILab/flash-attention#2899.
 _UNSLOTH_PREBUILT_VERSIONS = {
     "flash_attn": "2.8.4",
@@ -318,8 +329,10 @@ def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | No
     if env is None:
         return None
     platform_tag = str(env.get("platform_tag") or "")
-    extra_pythons = _UNSLOTH_PREBUILT_EXTRA_CELLS.get((platform_tag, str(env.get("torch_mm"))))
-    if env.get("torch_mm") not in _UNSLOTH_PREBUILT_TORCH_MM and extra_pythons is None:
+    torch_mm = str(env.get("torch_mm"))
+    asset_torch_mm = _UNSLOTH_PREBUILT_REUSED_TORCH_MM.get((platform_tag, torch_mm), torch_mm)
+    extra_pythons = _UNSLOTH_PREBUILT_EXTRA_CELLS.get((platform_tag, asset_torch_mm))
+    if asset_torch_mm not in _UNSLOTH_PREBUILT_TORCH_MM and extra_pythons is None:
         return None
     # cu13 only. The workflow builds against the CUDA 13 toolkit and nothing else.
     if env.get("cuda_major") != "13":
@@ -356,7 +369,7 @@ def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | No
 
     filename = (
         f"{filename_prefix}-{package_version}"
-        f"+cu{env['cuda_major']}torch{env['torch_mm']}"
+        f"+cu{env['cuda_major']}torch{asset_torch_mm}"
         f"cxx11abi{env['cxx11abi']}-{python_tag}-{python_tag}"
         f"-{env['platform_tag']}.whl"
     )
@@ -460,6 +473,8 @@ _XFORMERS_WHEEL_VERSIONS: dict[str, dict[str, str]] = {
     "2.11.0": {"cu126": "0.0.35", "cu128": "0.0.35", "cu130": "0.0.35"},
     "2.12.0": {"cu126": "0.0.35", "cu128": "0.0.35", "cu130": "0.0.35"},
     "2.13.0": {"cu126": "0.0.35", "cu128": "0.0.35", "cu130": "0.0.35"},
+    # 0.0.36 needs MSLK, which has no torch 2.14 build.
+    "2.14.0": {"cu126": "0.0.35", "cu128": "0.0.35", "cu130": "0.0.35"},
 }
 
 # The stable-ABI floor and what serves it: every torch STRICTLY ABOVE this maps to this release, per CUDA family, with exact rows above still winning. An exact-key table alone refused the patch releases (2.10.1, 2.11.1, 2.12.1), which cannot be enumerated because they ship after this code; 0.0.35 targets 2.10.0 and upstream states later versions stay compatible. Below the floor there is no stable ABI, so an unlisted pair must keep resolving to nothing.
@@ -620,6 +635,24 @@ def xformers_torch_requirement_unmet() -> tuple[str, str, str] | None:
         if not requirement.specifier.contains(installed, prereleases = True):
             return xformers_version, str(requirement.specifier), torch_version
     return None
+
+
+def xformers_requires_mslk() -> bool:
+    """Whether the installed xFormers declares mslk, which PyPI's empty 0.0.0 or --no-deps omits."""
+    try:
+        declared = importlib.metadata.requires("xformers") or []
+    except Exception:
+        return False
+    for line in declared:
+        requirement, _, marker = line.partition(";")
+        if "extra" in marker:
+            continue
+        head = requirement.strip()
+        for stop in "<>=!~[( ":
+            head = head.split(stop, 1)[0]
+        if head.lower() == "mslk":
+            return True
+    return False
 
 
 def join_wheel_url(base: str, path: str) -> str:

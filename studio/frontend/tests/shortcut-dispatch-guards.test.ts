@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import {
   readSrc,
@@ -446,7 +446,7 @@ test("a tool call cannot be answered from behind a dialog", async () => {
   }
   assert.match(
     source,
-    /const chatUncovered = \(\) => !isSurfaceBackgrounded\(COMPOSER_INPUT_SELECTOR\);/,
+    /const chatUncovered = \(\) =>\s*claimsShortcut\(\) && !isSurfaceBackgrounded\(COMPOSER_INPUT_SELECTOR\);/,
   );
 });
 

@@ -58,19 +58,16 @@ export function codeToolCanRun(input: {
 export function selectedToolsRunInStudio(input: {
   toolsEnabled: boolean;
   codeToolsEnabled: boolean;
+  mcpEnabledForChat: boolean;
+  enabledMcpServers: number;
   deepResearchEnabled: boolean;
   external: boolean;
   supportsStudioTools: boolean;
   hostedCodeExecutionForThisTurn: boolean;
   providerHostsCodeExecution: boolean;
 }): boolean {
-  if (!input.external) {
-    return input.toolsEnabled || input.codeToolsEnabled || input.deepResearchEnabled;
-  }
-  if (!input.supportsStudioTools) return false;
-  return (
-    input.toolsEnabled ||
-    input.deepResearchEnabled ||
-    selectCodeToolNames(input).local.length > 0
-  );
+  if (input.external && !input.supportsStudioTools) return false;
+  const mcpOn = input.mcpEnabledForChat && input.enabledMcpServers > 0;
+  if (mcpOn || input.toolsEnabled || input.deepResearchEnabled) return true;
+  return input.external ? selectCodeToolNames(input).local.length > 0 : input.codeToolsEnabled;
 }

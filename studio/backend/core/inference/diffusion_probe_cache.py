@@ -619,10 +619,75 @@ def race_clear(
     return abs(a - b) >= margin * max(a, b)
 
 
+# Host CPU load can lose a first-call race the exact fast path would win: a loss is re-timed at RACE_RECHECK_DELAYS,
+# with the fast path serving meanwhile; stock is stored only once every race loses.
+RACE_RECHECK_ENV = "UNSLOTH_DIFFUSION_RACE_RECHECK"
+RACE_RECHECK_DELAYS = (1.0, 4.0, 15.0)
+
+
+def race_recheck_enabled() -> bool:
+    return (os.environ.get(RACE_RECHECK_ENV) or "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+class RaceRecheck:
+    """Callers hold their own lock around ``arm`` / ``lost_again`` / ``clear``; ``due`` is a lock-free read."""
+
+    def __init__(self, delays: tuple = RACE_RECHECK_DELAYS) -> None:
+        self.delays = tuple(float(d) for d in delays)
+        self._pending: dict = {}
+
+    def __bool__(self) -> bool:
+        return bool(self._pending)
+
+    def arm(
+        self,
+        key: Any,
+        now: Optional[float] = None,
+    ) -> bool:
+        if not self.delays or not race_recheck_enabled():
+            return False
+        now = time.monotonic() if now is None else now
+        self._pending[key] = (now + self.delays[0], 1, now)
+        return True
+
+    def pending(self, key: Any) -> bool:
+        return key in self._pending
+
+    def due(
+        self,
+        key: Any,
+        now: Optional[float] = None,
+    ) -> bool:
+        got = self._pending.get(key)
+        if got is None:
+            return False
+        return (time.monotonic() if now is None else now) >= got[0]
+
+    def lost_again(self, key: Any) -> bool:
+        got = self._pending.get(key)
+        if got is None:
+            return False
+        _due, n, first = got
+        if n >= len(self.delays):
+            self._pending.pop(key, None)
+            return False
+        self._pending[key] = (first + self.delays[n], n + 1, first)
+        return True
+
+    def clear(self, key: Any = None) -> None:
+        if key is None:
+            self._pending.clear()
+        else:
+            self._pending.pop(key, None)
+
+
 class CardStore:
-    """A module's on-device check verdicts, per CUDA card, in a lazily built ``Namespace`` keyed by the probe
-    fingerprint (card, driver, torch, CUDA, Triton, torchao, env) plus the digest of ``sources``. ``get`` is a miss
-    and ``put`` a skipped write on any error: a check is then run as if nothing were stored."""
+    """Any error in ``get`` is a miss and in ``put`` a skipped write: the check then runs as if nothing were stored."""
 
     def __init__(
         self,

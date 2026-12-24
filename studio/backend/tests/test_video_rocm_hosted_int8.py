@@ -34,6 +34,9 @@ RESIDENT = types.SimpleNamespace(offload_policy = OFFLOAD_NONE)
 STREAMED = types.SimpleNamespace(offload_policy = OFFLOAD_GROUP, stream_transformer = True)
 ENVS = (
     tq.ROCM_VIDEO_HOSTED_INT8_ENV,
+    tq.ROCM_VIDEO_DISCRETE_W8A8_ENV,
+    tq.ROCM_VIDEO_OFFLOAD_HOSTED_AUTO_ENV,
+    V.OFFLOAD_HOSTED_READ_ENV,
     NH.NATIVE_HOSTED_ENV,
     "UNSLOTH_NATIVE_INT8_ACT",
     "UNSLOTH_NATIVE_INT8_ROT",
@@ -61,6 +64,8 @@ def _host(
         return arch
 
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", gfx_arch)
+    card = types.SimpleNamespace(total_memory = 32 * 2**30)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _ordinal = None: card)
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: rocm)
     monkeypatch.setattr(tq, "is_stubbed", lambda name: False)
     monkeypatch.setattr(tq, "rocm_rdna_w8a8_ready", lambda ordinal = None: ready)
@@ -124,15 +129,26 @@ def test_rocm_without_the_measured_w8a8_tier_keeps_weight_only(monkeypatch, read
 
 @pytest.mark.parametrize(
     "arch, engaged",
-    [("gfx1151", True), ("gfx1100", False), ("gfx1101", False), ("gfx1201", False), ("", False)],
+    [
+        ("gfx1151", True),
+        ("gfx1100", False),
+        ("gfx1200", False),
+        ("gfx1201", True),
+        ("gfx1101", False),
+        ("gfx1030", False),
+        ("gfx942", False),
+        ("", False),
+    ],
 )
 def test_rocm_only_measured_archs_run_explicit_w8a8(monkeypatch, arch, engaged):
-    # W8A8 measured on gfx1151 only: other RDNA archs keep the weight-only build, resident and offloaded.
+    # gfx1151, and gfx1201 with 32 GB when it reads the hosted file; others keep weight-only.
     asked = _host(monkeypatch, rocm = True, arch = arch)
     card = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16, ordinal = 1)
-    assert (tq.rdna_video_explicit_w8a8_reason(card, "ltx-2.5", "int8") is not None) is engaged
+    from_dense = arch == "gfx1151"
+    assert (tq.rdna_video_explicit_w8a8_reason(card, "ltx-2.5", "int8") is not None) is from_dense
     assert (V._video_rocm_hosted_scheme(_fam(), "int8", card) == "int8") is engaged
-    assert V._video_int8_act(card, _fam(), "int8") is engaged
+    assert V._video_int8_act(card, _fam(), "int8") is from_dense
+    assert V._video_int8_act(card, _fam(), "int8", hosted_read = True) is engaged
     resident = V._video_rocm_hosted_spec(
         _fam(),
         target = card,
@@ -148,6 +164,7 @@ def test_rocm_only_measured_archs_run_explicit_w8a8(monkeypatch, arch, engaged):
         plan = STREAMED,
         kind = "pipeline",
         source_dir = None,
+        hosted_read = True,
     )
     assert (resident is not None) is engaged
     assert offloaded is None or bool(offloaded.get("act_int8")) is engaged

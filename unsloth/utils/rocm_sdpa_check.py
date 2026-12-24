@@ -11,7 +11,9 @@ runs in a child process: the GQA shapes Unsloth's attention sends (per-segment s
 views, expanded K/V, a boolean block mask), forward and backward, against an fp32 reference.
 A backend that errors, faults, hangs or disagrees is not used by Unsloth's attention on that GPU;
 one whose check ran out of memory (the model is often resident already) is kept, with a warning.
-CDNA (gfx9xx) is AOTriton's release target and is trusted. UNSLOTH_ROCM_SDPA_CHECK=0 skips the check.
+CDNA (gfx9xx) is AOTriton's release target and is trusted. gfx1200 is refused without a check: on
+torch 2.14 + ROCm 7.2 both kernels pass it, yet padding-free training still faults on them (#18403).
+UNSLOTH_ROCM_SDPA_CHECK=0 skips the check (and the gfx1200 refusal).
 
 Passing checks are cached on disk: run in every process, the first training step took ~110 s, not ~2 s (7900 XTX).
 Cache: $XDG_CACHE_HOME (else ~/.cache)/unsloth/rocm_sdpa_check.json; UNSLOTH_ROCM_SDPA_CHECK_CACHE=0 turns it off.
@@ -42,6 +44,7 @@ _CACHE_MAX_ENTRIES = 32
 _CACHE_ENV_PREFIXES = ("TORCH_ROCM_AOTRITON_", "HSA_OVERRIDE_GFX_VERSION", "AMD_SERIALIZE_KERNEL")
 _CHECK_TIMEOUT_S = 240
 _VERDICTS = {}
+_REFUSED_ARCHS = ("gfx1200",)
 
 # Runs in a fresh interpreter: argv = device index, backend ("flash" | "efficient").
 _CHILD = r"""
@@ -402,7 +405,9 @@ def _child_result(returncode, stdout, stderr):
 
 
 def rocm_sdpa_verdict(device_index = 0) -> dict:
-    """{"flash", "efficient": usable, "arch", "source", "detail"} for this device, computed once."""
+    """{"flash", "efficient": usable, "arch", "source", "detail"} for this device, computed once.
+    source: "not_rocm" (both usable), "env" (check skipped), "cdna" (trusted), "arch" (both refused),
+    "cache" (an earlier passing check), "check" (child result)."""
     index = 0 if device_index is None else int(device_index)
     verdict = _VERDICTS.get(index)
     if verdict is not None:
@@ -415,6 +420,13 @@ def rocm_sdpa_verdict(device_index = 0) -> dict:
             verdict["source"] = "env"
         elif arch.startswith("gfx9"):
             verdict["source"] = "cdna"
+        elif arch in _REFUSED_ARCHS:
+            verdict.update(flash = False, efficient = False, source = "arch", detail = "arch refused")
+            print(
+                f"Unsloth: ROCm {arch} {index}: AOTriton flash and efficient attention fault in "
+                f"training on this GPU even when they pass a self-check, so Unsloth's attention will "
+                f"not use them. {ROCM_SDPA_CHECK_ENV}=0 uses them anyway."
+            )
         else:
             verdict["source"] = "check"
             key = _cache_key(index, arch) if _cache_enabled() else None

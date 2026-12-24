@@ -117,6 +117,9 @@ def _record_hub(monkeypatch, tmp_path) -> list[tuple[str, str]]:
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
     monkeypatch.setattr(huggingface_hub.file_download, "hf_hub_download", hf_hub_download)
 
+    # huggingface_hub >= 1.33 telemetry (detect_agent -> /api/agent-harnesses) would land in whichever test hits the Hub first.
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_TELEMETRY", True)
+
     def _refuse(request):
         asked.append(("http", f"{request.url.host}{request.url.path}"))
         return httpx.Response(503)

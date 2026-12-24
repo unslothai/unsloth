@@ -97,6 +97,15 @@ def _case(rank, root):
             torch.load(os.path.join(out, "optimizer.pt"), weights_only = True, map_location = "cpu"),
         )
     A._dequantize_4bit = decode
+    shared, hooked = files["shared"][0], files["hooked"][0]
+    assert shared["layout"].pop("packed_adam_shards", None) == 1
+    fresh = A.AdamW4bit(model.parameters(), lr = 2e-3, min_4bit_numel = 256)
+    trainer.optimizer = fresh
+    tp._tp_load_optimizer_and_scheduler(trainer, os.path.join(root, "shared"))
+    assert all(_equal(fresh.state[p], optimizer.state[p]) for p in model.parameters())
+    saved = tp._tp_unpack_adam_shards(torch.optim.AdamW(model.parameters()), shared["optimizer"])
+    assert len(saved.pop("packed_shapes")) == len(_SHAPES)
+    shared["optimizer"] = saved
     res["files_equal"] = _equal(files["shared"], files["hooked"])
     res["rank_dtensors"] = len(files["shared"][0]["optimizer"]["dtensor"])
     res["portable_entries"] = len(files["shared"][1]["state"])

@@ -435,6 +435,40 @@ def _memo_forward(quantizer, w, forward):
     return out
 
 
+_RECOMPUTE_ENV = "UNSLOTH_QAT_TRAINABLE_RECOMPUTE"
+_RECOMPUTED = "_unsloth_qat_trainable_recompute"
+
+
+def _headroom(device):
+    """Bytes this process can still allocate on device (host: available RAM), None if unknown."""
+    if device.type == "cpu":
+        try:
+            import psutil
+            return psutil.virtual_memory().available
+        except Exception:
+            return None
+    stats = _device_stats(device)
+    if stats is None:
+        return None
+    free, _, reserved, allocated, _ = stats
+    return free + reserved - allocated
+
+
+def _recompute_trainable(quantizer, w):
+    """Recompute a trainable weight's fake quantization per row block in backward? auto: once torchao's four
+    saved float32 temporaries would not fit twice over, then for the rest of the run (the replay costs time)."""
+    mode = os.environ.get(_RECOMPUTE_ENV, "auto").strip().lower()
+    if mode in ("0", "false", "off"):
+        return False
+    if mode in ("1", "true", "on") or quantizer.__dict__.get(_RECOMPUTED, False):
+        return True
+    headroom = _headroom(w.device)
+    if headroom is None or headroom >= 2 * 4 * 4 * w.numel():
+        return False
+    quantizer.__dict__[_RECOMPUTED] = True
+    return True
+
+
 def _patch_quantizer_class(cls):
     """Class-level forward wrapper: one function for every instance, so a torch.compile trace sees the
     original forward (no per-instance guard or recompile) and eager calls of uncached instances pass through."""
@@ -447,9 +481,10 @@ def _patch_quantizer_class(cls):
     # On a memo miss torchao's bf16 INT4 fake quantizer widens the whole weight to several float32 temporaries
     # (lm_head sized ones set the step peak). Groups never cross a row, so row blocks are bitwise the same.
     def weight_forward(self, w):
+        trainable = w.requires_grad
         if (
             type(w) not in _PLAIN_TENSOR_TYPES
-            or w.requires_grad
+            or (trainable and not torch.is_grad_enabled())
             or w.ndim != 2
             or w.shape[0] < 32768
             or w.numel() < 1 << 23
@@ -468,6 +503,25 @@ def _patch_quantizer_class(cls):
         ):
             return forward(self, w)
         rows = max(1, min(w.shape[0] // 4, (1 << 24) // w.shape[1]))
+        if trainable and not _recompute_trainable(self, w):
+            return forward(self, w)
+        if trainable:
+            # Autograd would keep those float32 temporaries until backward: recompute them per row block.
+            from copy import copy
+            from .tp_native import _torch_checkpoint
+
+            # Backward replays with the enabled flag and config of this forward (QAT distillation toggles it).
+            quantizer = copy(self)
+            quantizer.config = copy(self.config)
+            checkpoint = _torch_checkpoint()
+            return torch.cat(
+                [
+                    checkpoint(
+                        forward, quantizer, part, use_reentrant = False, preserve_rng_state = False
+                    )
+                    for part in w.split(rows)
+                ]
+            )
         out = torch.empty_like(w)
         for start in range(0, w.shape[0], rows):
             part = slice(start, start + rows)

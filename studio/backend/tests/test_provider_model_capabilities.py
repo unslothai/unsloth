@@ -235,6 +235,53 @@ def test_none_effort_on_a_mandatory_route_sends_no_reasoning_field():
     assert "reasoning" not in body
 
 
+@pytest.mark.parametrize(
+    "model",
+    [
+        "mistralai/mistral-5-nano-20261217",
+        "mistralai/mistral-5-flash-20261217",
+        "mistralai/mistral-5-nano",
+        "mistralai/mistral-5-flash",
+        "~mistralai/mistral-5-nano:floor",
+    ],
+)
+def test_openrouter_mistral_5_with_thinking_off_uses_provider_defaults(model):
+    body = _openrouter_body(
+        model = model,
+        enable_thinking = False,
+        temperature = 0.7,
+        top_k = 20,
+        min_p = 0.01,
+        repetition_penalty = 1.1,
+        top_p = 0.9,
+        presence_penalty = 0.1,
+    )
+    assert body["model"] == model
+    assert not {"reasoning", "temperature", "top_k", "min_p", "repetition_penalty"} & body.keys()
+    assert body["top_p"] == 0.9
+    assert body["presence_penalty"] == 0.1
+
+
+@pytest.mark.parametrize("effort", ["none", "minimal", "low", "medium", "high", "xhigh", "max"])
+def test_openrouter_mistral_5_only_sends_supported_efforts(effort):
+    body = _openrouter_body(
+        model = "mistralai/mistral-5-flash", enable_thinking = True, reasoning_effort = effort
+    )
+    assert "temperature" not in body
+    if effort in {"low", "high", "max"}:
+        assert body["reasoning"] == {"effort": effort}
+    else:
+        assert "reasoning" not in body
+
+
+def test_openrouter_other_mistral_models_keep_sampling_and_toggle():
+    body = _openrouter_body(
+        model = "mistralai/mistral-small-3.2-24b-instruct", enable_thinking = False, temperature = 0.3
+    )
+    assert body["temperature"] == 0.3
+    assert body["reasoning"] == {"enabled": False}
+
+
 def test_a_bare_toggle_still_maps_to_enabled():
     assert _openrouter_body(enable_thinking = True)["reasoning"] == {"enabled": True}
     assert _openrouter_body(enable_thinking = False)["reasoning"] == {"enabled": False}
@@ -485,7 +532,8 @@ def test_the_registry_never_fetches_and_is_never_empty_before_a_catalog_exists(l
     rows = asyncio.run(providers_route.list_registry(current_subject = "tester"))
     listed = {row["provider_type"] for row in rows if row["default_models"]}
     # Perplexity ships a fixed list: its /models names Agent API ids that /chat/completions does not take.
-    assert listed == set(MODELS_DEV_MODEL_LIST_SOURCES) | {"perplexity"}
+    # Claude Agent ships the CLI's own aliases.
+    assert listed == set(MODELS_DEV_MODEL_LIST_SOURCES) | {"perplexity", "claude_agent"}
     assert _FakeCatalogClient.calls == 0
 
 

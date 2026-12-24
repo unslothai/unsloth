@@ -66,14 +66,18 @@ import torch.nn.functional as F
 
 
 def _resume_torch_load(path, **kwargs):
-    """Refused on torch < 2.6 like Trainer's check_torch_load_is_safe (CVE-2025-32434)."""
     from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
-
     refuse_pickle_checkpoint_on_old_torch(path)
     return torch.load(path, weights_only = True, **kwargs)
 
 
-def _load_portable_optimizer(model, optimizer, checkpoint):
+def _load_portable_optimizer(
+    model,
+    optimizer,
+    checkpoint,
+    *,
+    trainer = None,
+):
     """Reshards the 1-GPU optimizer.pt into this rank's optimizer, read memory-mapped (an eager read costs
     ranks x file size of host RAM). Host-resident state is copied out of the mapping after: a later save
     rewrites the file, and Windows refuses to replace a mapped one."""
@@ -85,6 +89,12 @@ def _load_portable_optimizer(model, optimizer, checkpoint):
     state = _load_full_optimizer_state(os.path.join(checkpoint, PORTABLE_OPTIMIZER))
     read = _storage_spans(state)
     try:
+        inner = _inner_optimizer(optimizer)
+        if trainer is not None and getattr(inner, "_embedding_numels", ()):
+            from .portable_resume import _is_named, _remap_embedding_bits
+            from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+            if isinstance(inner, AdamW4bitFromTrainer) and not _is_named(state):
+                state = _remap_embedding_bits(trainer, inner, state, portable = True)
         portable_load_optimizer(model, optimizer, state)
     finally:
         del state
@@ -93,6 +103,8 @@ def _load_portable_optimizer(model, optimizer, checkpoint):
 
 def _storage_spans(obj):
     """(start, end) addresses of every CPU tensor storage in a nested dict / list / tuple."""
+    from ._async_checkpoint import _inner_tensors
+
     spans, stack = set(), [obj]
     while stack:
         item = stack.pop()
@@ -101,6 +113,10 @@ def _storage_spans(obj):
         elif isinstance(item, (list, tuple)):
             stack.extend(item)
         elif torch.is_tensor(item) and item.device.type == "cpu":
+            parts = _inner_tensors(item)
+            if parts is not None:
+                stack.extend(parts[0].values())
+                continue
             storage = item.untyped_storage()
             if storage.nbytes():
                 spans.add((storage.data_ptr(), storage.data_ptr() + storage.nbytes()))
@@ -111,6 +127,7 @@ def _copy_out_of(optimizer, spans):
     """Copies in place every optimizer state tensor still inside `spans`; the tensor objects are kept, an
     offloader may hold them."""
     import bisect
+    from ._async_checkpoint import _inner_tensors
 
     if not spans:
         return
@@ -119,6 +136,11 @@ def _copy_out_of(optimizer, spans):
     def copy_out(t):
         local = t._local_tensor if _is_dtensor(t) else t
         if not torch.is_tensor(local) or local.device.type != "cpu":
+            return
+        parts = _inner_tensors(local)
+        if parts is not None:
+            for part in parts[0].values():
+                copy_out(part)
             return
         ptr = local.untyped_storage().data_ptr()
         i = bisect.bisect_right(starts, ptr) - 1
@@ -153,6 +175,7 @@ __all__ = [
 ]
 
 _TP_FLAG = "_unsloth_tp"
+_ACCELERATOR_TYPES = ("cuda", "xpu")
 COLWISE = "colwise"
 ROWWISE = "rowwise"
 HEAD_NORM = "replicated_with_grad_allreduce"
@@ -1346,12 +1369,7 @@ def _zoo_tiled_inner(module):
     return functools.partial(inner, module) if isinstance(inner, types.FunctionType) else inner
 
 
-def _forward_source(module):
-    forward = module.forward
-    if _zoo_tiled(module):
-        forward = _zoo_tiled_inner(module)
-        while isinstance(forward, functools.partial):
-            forward = forward.func
+def _unwrap_forward(forward):
     for _ in range(4):
         forward = getattr(forward, "__func__", forward)
         forward = inspect.unwrap(forward)
@@ -1360,7 +1378,69 @@ def _forward_source(module):
         if inner is None:
             break
         forward = inner
-    return inspect.getsource(forward)
+    return forward
+
+
+def _delegate_target(forward, source):
+    try:
+        tree = ast.parse(textwrap.dedent(source))
+    except SyntaxError:
+        return None
+    if len(tree.body) != 1 or not isinstance(tree.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    body = tree.body[0].body
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(getattr(body[0], "value", None), ast.Constant)
+    ):
+        body = body[1:]
+    if len(body) != 1 or not isinstance(body[0], ast.Return):
+        return None
+    call = body[0].value
+    if not (
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.args
+        and isinstance(call.args[0], ast.Name)
+        and call.args[0].id == "self"
+    ):
+        return None
+    # Only pure forwarding of the forward's own parameters: computation in an argument would vanish from the source.
+    a = tree.body[0].args
+    params = {x.arg for x in a.posonlyargs + a.args + a.kwonlyargs}
+    params.update(x.arg for x in (a.vararg, a.kwarg) if x is not None)
+    values = [x.value if isinstance(x, ast.Starred) else x for x in call.args[1:]]
+    values += [k.value for k in call.keywords]
+    if not all(isinstance(v, ast.Name) and v.id in params for v in values):
+        return None
+    code = getattr(forward, "__code__", None)
+    if code is not None and call.func.id in code.co_varnames + code.co_freevars:
+        return None  # a local or closure name, not the module-level function of that name
+    target = (getattr(forward, "__globals__", None) or {}).get(call.func.id)
+    return target if callable(target) and not isinstance(target, type) else None
+
+
+def _forward_source(module):
+    forward = module.forward
+    if _zoo_tiled(module):
+        forward = _zoo_tiled_inner(module)
+        while isinstance(forward, functools.partial):
+            forward = forward.func
+    forward = _unwrap_forward(forward)
+    source = inspect.getsource(forward)
+    # Compiled CUDA forwards only delegate; read the function that holds the math.
+    for _ in range(4):
+        target = _delegate_target(forward, source)
+        if target is None:
+            break
+        target = _unwrap_forward(target)
+        try:
+            source = inspect.getsource(target)
+        except (OSError, TypeError):
+            break
+        forward = target
+    return source
 
 
 def _drop_init(source):
@@ -3086,6 +3166,8 @@ def _slot_weights(shard, index, weights):
     return weights.gather(1, index.clamp(max = shard.experts - 1))
 
 
+# Per-layer row counts recompile it; a checkpoint recompute then runs a later layer's graph (CheckpointError).
+@torch.compiler.disable
 def _sharded_experts(shard, prior, hidden, index, weights):
     dense = weights.dim() == 2
     if dense:
@@ -3808,6 +3890,21 @@ def _tp_chain(model):
     return chain
 
 
+def _tp_export_active():
+    from . import tp_replica
+    return bool(tp_replica._ACTIVE)
+
+
+def _refuse_peft_unload(model):
+    from .peft_unload_guard import refuse_peft_unload
+    refuse_peft_unload(
+        model,
+        "tensor parallel",
+        _tp_export_active,
+        advice = ", or generate with `model.generate(...)` on the tensor parallel model directly",
+    )
+
+
 def is_tensor_parallel(model) -> bool:
     """True when apply_tensor_parallel sharded `model`, a wrapper level below it, or any module inside it."""
     if not isinstance(model, nn.Module):
@@ -3886,7 +3983,7 @@ def _host_load_embedding(model, mesh, device):
     fraction = TPConfig.host_input_embedding
     if forced is False or (forced is None and (not fraction or fraction <= 0)):
         return None
-    if device.type != "cuda" or mesh.device_type != "cuda":
+    if device.type not in _ACCELERATOR_TYPES or mesh.device_type != device.type:
         return None
     if dist.is_initialized() and mesh.size() != dist.get_world_size():
         return None
@@ -3909,7 +4006,7 @@ def _host_load_embedding(model, mesh, device):
     if owners != 1:
         return None
     if forced is None:
-        total = torch.cuda.get_device_properties(device).total_memory
+        total = getattr(torch, device.type).get_device_properties(device).total_memory
         if weight.numel() * weight.element_size() < fraction * total:
             return None
     return embed
@@ -4063,9 +4160,11 @@ def _host_input_embedding(model, tp_mesh, fraction):
     if dist.is_initialized() and tp_mesh.size() != dist.get_world_size():
         return None
     pick = _host_embedding_candidate(model, forced, fraction)
-    if tp_mesh.device_type == "cuda" and tp_mesh.size() > 1:
+    if tp_mesh.device_type in _ACCELERATOR_TYPES and tp_mesh.size() > 1:
+        backend = getattr(torch, tp_mesh.device_type)
         flag = torch.tensor(
-            [int(pick is not None)], device = torch.device("cuda", torch.cuda.current_device())
+            [int(pick is not None)],
+            device = torch.device(tp_mesh.device_type, backend.current_device()),
         )
         dist.all_reduce(flag, op = dist.ReduceOp.MIN, group = tp_mesh.get_group())
         if not flag.item():
@@ -4093,7 +4192,8 @@ def _host_embedding_candidate(model, forced, fraction):
         weight.requires_grad
         or type(weight) is not nn.Parameter
         or not weight.is_floating_point()
-        or weight.device.type not in (("cuda", "cpu") if forced or host_loaded else ("cuda",))
+        or weight.device.type
+        not in ((*_ACCELERATOR_TYPES, "cpu") if forced or host_loaded else _ACCELERATOR_TYPES)
         or getattr(weight, "_unsloth_tp_full_shape", None) is not None
     ):
         return None
@@ -4106,9 +4206,9 @@ def _host_embedding_candidate(model, forced, fraction):
         return None
     if forced is None:
         device = _host_table_home(model) if host_loaded else weight.device
-        if device is None or device.type != "cuda":
+        if device is None or device.type not in _ACCELERATOR_TYPES:
             return None
-        total = torch.cuda.get_device_properties(device).total_memory
+        total = getattr(torch, device.type).get_device_properties(device).total_memory
         if weight.numel() * weight.element_size() < fraction * total:
             return None
     return embed
@@ -4226,13 +4326,17 @@ def _global_rank0(group):
 def _sync_rng(group, dist_rank0):
     import torch.distributed as dist
 
+    from ..parallel_env import _local_accelerator
+
+    accelerator = _local_accelerator(torch)
+    backend = getattr(torch, accelerator) if accelerator is not None else None
     states = [torch.get_rng_state()]
-    if torch.cuda.is_available() and torch.cuda.is_initialized():
-        states.append(torch.cuda.get_rng_state())
+    if backend is not None and backend.is_initialized():
+        states.append(backend.get_rng_state())
     dist.broadcast_object_list(states, src = dist_rank0, group = group)
     torch.set_rng_state(states[0])
-    if len(states) > 1 and torch.cuda.is_available():
-        torch.cuda.set_rng_state(states[1].cpu())
+    if len(states) > 1 and backend is not None:
+        backend.set_rng_state(states[1].cpu())
 
 
 def _sync_trainable(model, group, src):
@@ -4564,6 +4668,25 @@ def _check_vocab_labels(labels, vocab):
         )
 
 
+class _VocabCELocal(torch.autograd.Function):
+    """Row sum of exp(logits - m) and the target logit share one dense gradient; autograd would add a second tile."""
+
+    @staticmethod
+    def forward(ctx, logits, m, index):
+        mass = (logits - m.unsqueeze(-1)).exp_()
+        ctx.save_for_backward(mass, index)
+        return mass.sum(-1), logits.gather(-1, index).squeeze(-1)
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, grad_sum, grad_picked):
+        mass, index = ctx.saved_tensors
+        # A fresh tile: the saved mass stays intact for a retained graph.
+        grad = mass * grad_sum.unsqueeze(-1)
+        grad.scatter_add_(-1, index, grad_picked.unsqueeze(-1))
+        return grad, None, None
+
+
 def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width, max_cache):
     """Checkpoint the projection and local statistics, retaining only the global row maxima for replay."""
     logits = _vocab_head_local(head, x).float()
@@ -4581,8 +4704,8 @@ def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width, max_cache
     valid = labels != -100
     local = labels - lo
     owned = valid & (local >= 0) & (local < width)
-    picked = logits.gather(-1, torch.where(owned, local, 0).unsqueeze(-1)).squeeze(-1)
-    return m, torch.exp(logits - m.unsqueeze(-1)).sum(-1), torch.where(owned, picked, 0.0), valid
+    mass, picked = _VocabCELocal.apply(logits, m, torch.where(owned, local, 0).unsqueeze(-1))
+    return m, mass, torch.where(owned, picked, 0.0), valid
 
 
 def vocab_parallel_active(head) -> bool:
@@ -4616,11 +4739,12 @@ def vocab_parallel_cross_entropy(
     logit_scale_divide = 0,
     shift = True,
     chunk_tokens = None,
+    recompute = True,
 ):
     """Vocab-parallel CE, no full logits: max, log-sum-exp, target logit all-reduced over tp; chunks
     recomputed in backward (one 1/tp chunk per rank); returns sum over valid tokens / n_items
-    (mean if None), same on all tp ranks; hidden_states [..., hidden], labels [...]; shift=True
-    shifts labels here."""
+    (mean if None), same on all tp ranks; hidden_states [..., hidden], labels [...]; shift=True shifts
+    labels here. recompute=False keeps local logits: one fp32 tile per chunk, two with softcapping."""
     checkpoint = _torch_checkpoint()
 
     group = head.__dict__["_unsloth_tp_group"]
@@ -4658,19 +4782,24 @@ def vocab_parallel_cross_entropy(
     total = None
     for start in range(0, x.shape[0], chunk_tokens):
         xs, ls = x[start : start + chunk_tokens], labels[start : start + chunk_tokens]
-        m, mass, picked, valid = checkpoint(
-            _vocab_ce_chunk,
-            head,
-            xs,
-            ls,
-            logit_softcapping or 0,
-            scale,
-            group,
-            lo,
-            width,
-            None if torch.compiler.is_compiling() else [],
-            use_reentrant = False,
-        )
+        if recompute:
+            m, mass, picked, valid = checkpoint(
+                _vocab_ce_chunk,
+                head,
+                xs,
+                ls,
+                logit_softcapping or 0,
+                scale,
+                group,
+                lo,
+                width,
+                None if torch.compiler.is_compiling() else [],
+                use_reentrant = False,
+            )
+        else:
+            m, mass, picked, valid = _vocab_ce_chunk(
+                head, xs, ls, logit_softcapping or 0, scale, group, lo, width, None
+            )
         # Keep the small SUM reductions outside checkpoint replay. Only local logits need recomputing.
         if _vocab_ce_compact():
             sum_exp, target = reduce_from_tp(torch.stack((mass, picked)), group).unbind(0)
@@ -5143,6 +5272,37 @@ def vocab_parallel_masked_logprobs(
         )
         if on
     )
+    rows = None
+    if (
+        hidden.device.type == "cpu"
+        and not torch.compiler.is_compiling()
+        and _vocab_ce_compact()
+        and hidden.shape[:-1] == keep.shape
+    ):
+        # TP ranks share the mask, so they drop the same rows; never compact to zero rows (collectives need them).
+        flat = keep.reshape(-1)
+        kept = int(flat.sum())
+        if 0 < kept < flat.numel():
+            rows = flat.nonzero().squeeze(-1)
+    if rows is not None:
+        out = vocab_parallel_log_probs_and_entropy(
+            head,
+            hidden.reshape(-1, hidden.shape[-1]).index_select(0, rows),
+            targets.reshape(-1).index_select(0, rows),
+            temperature = temperature,
+            logit_scale_multiply = logit_scale_multiply,
+            logit_scale_divide = logit_scale_divide,
+            logit_softcapping = logit_softcapping,
+            entropy_requires_grad = entropy_requires_grad is not False,
+            dtype = _vocab_scorer_dtype(head, weight),
+            return_stats = stats or ("logps",),
+            top1_dtype = top1_dtype,
+        )
+        result = [
+            out[name].reshape(-1).new_zeros(keep.shape).masked_scatter(keep, out[name].reshape(-1))
+            for name in ("logps",) + stats
+        ]
+        return result[0] if len(result) == 1 else tuple(result)
     out = vocab_parallel_log_probs_and_entropy(
         head,
         hidden,
@@ -5454,6 +5614,12 @@ def install_vocab_parallel_rl_scorers():
     _VOCAB_RL_INSTALLED.append(True)
 
 
+def _unsloth_imported():
+    """Whether `import unsloth` ran; importing _utils without it would run the device detection the package sets up."""
+    import sys
+    return getattr(sys.modules.get(__name__.split(".")[0]), "__version__", None) is not None
+
+
 def apply_tensor_parallel(
     model,
     tp_mesh = None,
@@ -5495,6 +5661,12 @@ def apply_tensor_parallel(
 
     vllm_views = prepare_vllm_tp_views(model, tp_mesh)
     tp_plan = derive_tp_plan(model, tp, plan)
+    if tp > 1 and tp_mesh.device_type == "cpu" and _unsloth_imported():
+        # CPU loads and explicit meshes get no import-time Trainer patch; otherwise Accelerate wraps tp ranks in DDP.
+        from transformers import Trainer
+        if not getattr(Trainer, "_unsloth_init_wrapped_for_accelerate_gas", False):
+            from ._utils import patch_gradient_accumulation_fix
+            patch_gradient_accumulation_fix(Trainer)
     head = None
     if tp > 1 and _vocab_parallel_requested(config):
         head = _vocab_head_check(model, tp, _tp_chain(model))
@@ -5687,6 +5859,7 @@ def apply_tensor_parallel(
         if level is inner or level is decoder:
             _refuse_cached_forward(level)
     _mark_tokenizers(chain)
+    _refuse_peft_unload(model)
     if rank == 0:
         print(
             f"Unsloth: tensor parallel over {tp} ranks: {len(tp_plan.regions)} attention / MLP regions "
@@ -6061,7 +6234,9 @@ def tp_clip_grad_norm_(
     params = [p for p in parameters if p.grad is not None]
     if not params:
         return torch.tensor(0.0)
-    if any(_is_dtensor(p.grad) and p.grad.device_mesh.ndim > 1 for p in params):
+    # One tp group can't reduce 2-D grads or grads spread over several meshes.
+    meshes = {p.grad.device_mesh for p in params if _is_dtensor(p.grad)}
+    if len(meshes) > 1 or any(m.ndim > 1 for m in meshes):
         return _clip_over_world(params, max_norm, eps)
     sharded = replicated = None
     group = mesh.get_group() if mesh is not None else None
@@ -6203,8 +6378,8 @@ def _full_layout(full, tensor, param, layout):
 
 
 def _local_free_bytes(device):
-    if device.type == "cuda":
-        return torch.cuda.mem_get_info(device)[0]
+    if device.type in _ACCELERATOR_TYPES:
+        return getattr(torch, device.type).mem_get_info(device)[0]
     try:
         import psutil
         free = psutil.virtual_memory().available
@@ -6241,13 +6416,13 @@ def _coalesce_agreed(sharded):
     meshes = {id(t.device_mesh): t.device_mesh for t in sharded}
     groups = [m.get_group(d) for m in meshes.values() for d in range(m.ndim)]
     groups = [g for g in groups if dist.get_rank(g) >= 0]
-    vote = [float(ok), float(limit), -float(limit)]
+    vote = [int(ok), int(limit), -int(limit)]
     for group in groups:
         backend = str(dist.get_backend(group))
         comm = (
             device if any(b in backend for b in ("nccl", "xccl", "hccl")) else torch.device("cpu")
         )
-        t = torch.tensor(vote, dtype = torch.float64, device = comm)
+        t = torch.tensor(vote, dtype = torch.int64, device = comm)
         dist.all_reduce(t, op = dist.ReduceOp.MIN, group = group)
         vote = t.tolist()
     return vote[0] == 1 and vote[1] == -vote[2]
@@ -6312,7 +6487,12 @@ def _peft_state_dict(model, **kwargs):
     from peft import get_peft_model_state_dict
 
     # Wrappers (zoo's expert factor swap) return new tensors the id match cannot find; save_pretrained converts.
-    get_peft_model_state_dict = inspect.unwrap(get_peft_model_state_dict)
+    # The unwrap just peeled off the lora_only bias fix; re-apply it so those biases are gathered too.
+    from ..import_fixes import peft_lora_only_bias_selector
+
+    get_peft_model_state_dict = peft_lora_only_bias_selector(
+        inspect.unwrap(get_peft_model_state_dict)
+    )
     raw = model.state_dict(keep_vars = True)
     adapters = kwargs.get("selected_adapters") or list(model.peft_config)
     # PEFT >= 0.22 gathers DTensors into new tensors, so identity matching drops every shard.
@@ -7015,7 +7195,9 @@ def _fill_from_checkpoint(
                 raise ValueError(f"Unsloth: sharded loading cannot rebuild the buffer '{key}'.")
         module._buffers[bname] = value.to(device = device, dtype = buf.dtype)
     if isinstance(getattr(model, "hf_device_map", None), dict):
-        model.hf_device_map = {"": device.index if device.type == "cuda" else device.type}
+        model.hf_device_map = {
+            "": device.index if device.type in _ACCELERATOR_TYPES else device.type
+        }
     return reader, sharded_numel, full_numel
 
 
@@ -7825,17 +8007,24 @@ def _ep_lists_load_4x(original, cls, name, args, kwargs, mesh, state):
 
 
 def _load_device(device_map, mesh):
-    if mesh.device_type != "cuda":
-        return torch.device(mesh.device_type)
+    device_type = mesh.device_type
+    if device_type not in _ACCELERATOR_TYPES:
+        return torch.device(device_type)
+    device = None
     if isinstance(device_map, dict) and len(device_map) == 1:
         (value,) = device_map.values()
-        if isinstance(value, int) or (isinstance(value, str) and value.startswith("cuda")):
-            return torch.device(value if isinstance(value, str) else f"cuda:{value}")
-    if isinstance(device_map, (int, torch.device)) or (
-        isinstance(device_map, str) and device_map.startswith("cuda")
+        if isinstance(value, int) or (isinstance(value, str) and value.startswith(device_type)):
+            device = torch.device(value if isinstance(value, str) else f"{device_type}:{value}")
+    elif isinstance(device_map, (int, torch.device)) or (
+        isinstance(device_map, str) and device_map.startswith(device_type)
     ):
-        return torch.device(f"cuda:{device_map}" if isinstance(device_map, int) else device_map)
-    return torch.device("cuda", torch.cuda.current_device())
+        device = torch.device(
+            f"{device_type}:{device_map}" if isinstance(device_map, int) else device_map
+        )
+    # A bare "cuda" / "xpu" would leave hf_device_map {"": None}, which the Trainer cannot place.
+    if device is None or (device.type == device_type and device.index is None):
+        return torch.device(device_type, getattr(torch, device_type).current_device())
+    return device
 
 
 def _text_config_quantized(config):
@@ -7867,7 +8056,13 @@ def _block_fp8_quantization(config):
         get = qc.get if isinstance(qc, dict) else lambda k, d = None: getattr(qc, k, d)
         method = get("quant_method", None)
         method = getattr(method, "value", method)
-        if method == "fp8" and get("expert_dtype", "fp8") in (None, "fp8"):
+        # transformers < 5.22 leaves DeepSeek-V4's expert_dtype on the model config, not in quantization_config.
+        experts = (
+            get("expert_dtype", None)
+            or getattr(c, "expert_dtype", None)
+            or getattr(config, "expert_dtype", None)
+        )
+        if method == "fp8" and experts in (None, "fp8"):
             return True
     return False
 
@@ -7883,14 +8078,14 @@ def _whole_load_exceeds_device(
     exceed 90% of the free memory of some rank's GPU (a whole load there would not fit)."""
     import os
 
-    if device.type != "cuda":
+    if device.type not in _ACCELERATOR_TYPES:
         return False
     if nbytes is None:
         try:
             nbytes = sum(os.path.getsize(p) for p in set(_checkpoint_index(name, kwargs).values()))
         except Exception:
             nbytes = 0
-    free = torch.cuda.mem_get_info(device)[0]
+    free = getattr(torch, device.type).mem_get_info(device)[0]
     flag = torch.tensor([int(nbytes > 0.9 * free)], device = device)
     import torch.distributed as dist
 
@@ -8167,7 +8362,9 @@ def _world_mesh():
         raise RuntimeError(
             "Unsloth: sharded loading needs an initialized process group (torchrun) or a mesh."
         )
-    device_type = "cuda" if torch.cuda.is_available() else "cpu"
+    from ..parallel_env import _local_accelerator
+
+    device_type = _local_accelerator(torch) or "cpu"
     return init_device_mesh(device_type, (dist.get_world_size(),), mesh_dim_names = ("tp",))
 
 
@@ -8254,6 +8451,7 @@ _SCALE_DIVISOR = "_unsloth_scaler_dp"
 _DDP_MESH = "_unsloth_tp_ddp_mesh"
 _DP_SYNC = "_unsloth_tp_dp_sync"
 _TP_GATHER = "_unsloth_tp_gather_mesh"
+_TP_ROLLOUT_COPIES = "_unsloth_tp_rollout_copies"
 _UNSUPPORTED_OPTIMIZERS = (
     "8bit",
     "bnb",
@@ -8383,9 +8581,12 @@ def _refuse_tp_trainer_args(
         problems.append(
             "evaluation during training with context parallel x tensor parallel (set eval_strategy = 'no')"
         )
-    for flag in ("load_best_model_at_end", "push_to_hub"):
-        if getattr(args, flag, False):
-            problems.append(flag)
+    if getattr(args, "load_best_model_at_end", False) and getattr(args, "save_only_model", False):
+        problems.append(
+            "load_best_model_at_end with save_only_model = True (no per-rank checkpoints)"
+        )
+    if getattr(args, "push_to_hub", False):
+        problems.append("push_to_hub")
     optim = _optim_name(args)
     if (
         any(key in optim for key in _UNSUPPORTED_OPTIMIZERS)
@@ -8420,9 +8621,31 @@ def _refuse_full_finetuning_fsdp2(model):
         )
 
 
+def _tp_repeat_sampler_set_epoch(sampler, epoch):
+    """Advance from the last recorded epoch and never rewind: Accelerate < 1.15 sends set_epoch(0) late."""
+    previous, state = sampler._unsloth_epoch_state
+    epoch = max(int(epoch), previous)
+    sampler.generator.set_state(state)
+    for _ in range(epoch - previous):
+        torch.randperm(sampler.num_samples, generator = sampler.generator)
+    sampler._unsloth_epoch_state = (epoch, sampler.generator.get_state())
+
+
 def _tp_fix_train_sampler(sampler, args, dp_size, dp_rank):
     """Make a Trainer train sampler identical on the tp ranks of one data parallel replica."""
     from transformers import trainer_pt_utils
+
+    if (
+        type(sampler).__name__ == "RepeatSampler"
+        and type(sampler).__module__.startswith("trl.")
+        and not hasattr(sampler, "set_epoch")
+        and getattr(sampler, "shuffle", False)
+        and getattr(sampler, "seed", None) is not None
+        and isinstance(getattr(sampler, "generator", None), torch.Generator)
+    ):
+        sampler._unsloth_epoch_state = (0, torch.Generator().manual_seed(sampler.seed).get_state())
+        # Not a public set_epoch: accelerate would then skip the dataset's own; _tp_forward_set_epoch delivers it.
+        sampler._unsloth_tp_set_epoch = functools.partial(_tp_repeat_sampler_set_epoch, sampler)
 
     rebalance = getattr(trainer_pt_utils, "BatchRebalanceSampler", None)
     if rebalance is not None and type(sampler) is rebalance:
@@ -8476,36 +8699,273 @@ def _tp_length_grouped_sampler_class(base):
 def _tp_forward_set_epoch(data_loader):
     """BatchSamplerShard has no set_epoch, so on resume the inner sampler would replay epoch 0: forward it."""
     shard = getattr(data_loader, "batch_sampler", None)
+    if shard is None or hasattr(shard, "set_epoch"):
+        return
     inner = getattr(shard, "batch_sampler", None)
-    if shard is None or inner is None or hasattr(shard, "set_epoch"):
+    if inner is None:
+        # dp 1: on resume a SkipBatchSampler hides the RepeatSampler from accelerate < 1.7; hook the batch sampler.
+        hook = getattr(getattr(shard, "sampler", None), "_unsloth_tp_set_epoch", None)
+        if callable(hook):
+            _tp_install_batch_set_epoch(shard, hook, through_skip = True)
         return
     from transformers import trainer_pt_utils
 
     rebalance = getattr(trainer_pt_utils, "BatchRebalanceSampler", None)
-    targets = [
-        x
-        for x in (inner, getattr(inner, "sampler", None))
-        if getattr(type(x), "_unsloth_tp_epoch_seeded", False)
-        or (rebalance is not None and type(x) is rebalance)
-    ]
+    targets, monotone = [], True
+    for x in (inner, getattr(inner, "sampler", None)):
+        if getattr(type(x), "_unsloth_tp_epoch_seeded", False) or (
+            rebalance is not None and type(x) is rebalance
+        ):
+            targets.append(x.set_epoch)
+            monotone = False
+        elif callable(getattr(x, "_unsloth_tp_set_epoch", None)):
+            targets.append(x._unsloth_tp_set_epoch)
     if not targets:
         return
 
     def set_epoch(epoch):
         for target in targets:
-            target.set_epoch(epoch)
+            target(epoch)
 
-    shard.set_epoch = set_epoch
+    # Only monotone hooks go through the skip loader: accelerate < 1.15 sends it set_epoch(0) after the real epoch.
+    _tp_install_batch_set_epoch(shard, set_epoch, through_skip = monotone)
+
+
+def _tp_install_batch_set_epoch(batch_sampler, set_epoch, through_skip):
+    batch_sampler.set_epoch = set_epoch
+    if not through_skip:
+        return
+    batch_sampler._unsloth_tp_set_epoch_forward = True
+    try:
+        from accelerate.data_loader import SkipBatchSampler
+    except Exception:
+        return
+    if hasattr(SkipBatchSampler, "set_epoch"):
+        return
+
+    # Transformers 5.0-5.16 call set_epoch only on the skipped loader: forward to the marked batch samplers only.
+    def _unsloth_skip_set_epoch(self, epoch):
+        inner = getattr(self, "batch_sampler", None)
+        if getattr(inner, "_unsloth_tp_set_epoch_forward", False):
+            inner.set_epoch(epoch)
+
+    SkipBatchSampler.set_epoch = _unsloth_skip_set_epoch
+
+
+def _tp_rollout_copies(data_size, data_rank):
+    import torch.distributed as dist
+
+    if not dist.is_initialized():
+        return 1
+    world = dist.get_world_size()
+    ranks = [None] * world
+    dist.all_gather_object(ranks, data_rank)
+    copies = world // data_size if data_size and world % data_size == 0 else 1
+    return copies if ranks == [r // copies for r in range(world)] else 1
+
+
+def _tp_explicit_generation_batch(config):
+    """Size the batch by data replicas, not the world: TP peers share completions, and split_batches already divides one batch among replicas."""
+    import os
+
+    from ..parallel_env import read_layout
+
+    layout = read_layout()
+    if layout is None or layout.tp <= 1 or layout.cp > 1 or layout.pp > 1:
+        return None
+    accelerator = config.get("accelerator_config")
+    if isinstance(accelerator, (str, os.PathLike)):
+        from transformers.trainer_pt_utils import AcceleratorConfig
+        accelerator = AcceleratorConfig.from_json_file(accelerator)
+        config["accelerator_config"] = accelerator
+    split = (
+        accelerator.get("split_batches", False)
+        if isinstance(accelerator, dict)
+        else getattr(accelerator, "split_batches", False)
+    )
+    batch = config["per_device_train_batch_size"] * (1 if split else layout.dp)
+    requested = config["generation_batch_size"]
+    if requested <= 0 or batch <= 0 or requested % batch:
+        raise ValueError(
+            f"Unsloth: generation_batch_size ({requested}) must be a positive multiple of the "
+            f"data-parallel batch size ({batch}). Tensor parallel peers share completions."
+        )
+    if requested % config["num_generations"]:
+        raise ValueError("Unsloth: generation_batch_size must be divisible by num_generations.")
+    config["steps_per_generation"] = requested // batch
+    config["generation_batch_size"] = None
+    return requested
+
+
+def _tp_share_grpo_rollout(trainer, tp_mesh, copies):
+    """All shards must score the same response, including when generation runs outside the TP model."""
+    rollout = getattr(trainer, "rollout_func", None)
+    if (
+        not callable(rollout)
+        or getattr(trainer, "use_vllm", False)
+        or copies <= 1
+        or copies != tp_mesh.size()
+        or not any(c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__)
+        or getattr(rollout, "_unsloth_tp_shared", False)
+    ):
+        return
+    from ..context_parallel import _broadcast_from_group_root
+    from .tp_replica import sync_generation_rng
+
+    manager = types.SimpleNamespace(group = tp_mesh.get_group())
+
+    @functools.wraps(rollout)
+    def shared(*args, **kwargs):
+        # The callback may call trainer.model.generate(), which requires every shard. Share the
+        # entire result before TRL unpacks IDs, logprobs, environment masks and reward metadata.
+        result = rollout(*args, **kwargs)
+        result = _broadcast_from_group_root(result, manager, trainer.accelerator.device)
+        # Independent samplers can leave different RNG states for TRL's shuffle_sequence_dict.
+        sync_generation_rng(trainer.model)
+        return result
+
+    shared._unsloth_tp_shared = True
+    trainer.rollout_func = shared
+
+
+def _tp_grpo_independent_rollout(trainer):
+    rollout = getattr(trainer, "rollout_func", None)
+    return getattr(trainer, "use_vllm", False) or (
+        rollout is not None and not getattr(rollout, "_unsloth_tp_shared", False)
+    )
+
+
+def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
+    """Resize TRL's GRPO / RLOO RepeatSampler, which counts each tp rank as a data rank (context parallel keeps its block)."""
+    args = trainer.args
+    num_generations = getattr(args, "num_generations", None)
+    steps = getattr(args, "steps_per_generation", None)
+    # Group-advantage trainers only (Unsloth's generated subclasses included): SDFT shares the sampler, not the group mean.
+    if (
+        not any(
+            c.__name__ == "RepeatSampler" and c.__module__.startswith("trl.")
+            for c in type(sampler).__mro__
+        )
+        or not any(
+            c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
+        )
+        or not num_generations
+        or not steps
+        or _tp_grpo_independent_rollout(trainer)
+        or getattr(sampler, "mini_repeat_count", None) != num_generations
+        or sampler.batch_size * num_generations != getattr(args, "generation_batch_size", None)
+        or _env_data_layout() is not None
+    ):
+        return sampler
+    rows = (getattr(trainer, "_train_batch_size", None) or args.per_device_train_batch_size) * steps
+    # split_batches deals each batch over the dp replicas instead of one whole batch per replica.
+    split = dp_size > 1 and bool(getattr(trainer.accelerator, "split_batches", False))
+    local = rows // dp_size if split else rows
+    if local % num_generations or (split and rows % dp_size):
+        # The group mean would pair a completion with its own tp copy or another prompt's rows.
+        raise ValueError(
+            f"Unsloth: tensor parallel ranks share their completions, so each rank's local generation batch "
+            f"(per_device_train_batch_size * steps_per_generation{' / dp' if split else ''} = {rows}"
+            f"{f' / {dp_size}' if split else ''}) must be a multiple of num_generations ({num_generations}). Raise "
+            "gradient_accumulation_steps / steps_per_generation or per_device_train_batch_size."
+        )
+    sampler.batch_size = local * dp_size // num_generations
+    return sampler
+
+
+def _tp_grpo_eval_batch(trainer, dp_size):
+    """TRL checks eval batches against world size, but tp peers share rows: each rank's batch must hold whole groups."""
+    args = trainer.args
+    if (
+        getattr(trainer, "_get_eval_sampler", None) is None
+        or not any(
+            c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
+        )
+        or _tp_grpo_independent_rollout(trainer)
+        or _env_data_layout() is not None
+    ):
+        return
+    generations = getattr(args, "num_generations_eval", None) or getattr(
+        args, "num_generations", None
+    )
+    if not generations:
+        return
+    # split_batches deals each eval batch over the dp replicas.
+    split = dp_size > 1 and bool(getattr(trainer.accelerator, "split_batches", False))
+    group = generations * dp_size if split else generations
+    # transformers 4.x loads the deprecated per_gpu_eval_batch_size over per_device_eval_batch_size.
+    field = (
+        "per_gpu_eval_batch_size"
+        if getattr(args, "per_gpu_eval_batch_size", None)
+        else "per_device_eval_batch_size"
+    )
+    if getattr(args, field) % group == 0:
+        return
+    # Trainer shrank a requested eval batch to the train batch; round up to whole groups if within the request.
+    requested = (
+        trainer.__dict__.get("_unsloth_eval_batch_before_shrink")
+        if field == "per_device_eval_batch_size"
+        else None
+    )
+    whole = -(-getattr(args, field) // group) * group
+    if requested and whole <= requested:
+        setattr(args, field, whole)
+        return
+
+    def message():
+        size = getattr(args, field)
+        shrunk = f", shrunk from the requested {requested}" if requested else ""
+        return (
+            f"Unsloth: tensor parallel ranks share their completions, so {field} ({size}{shrunk}) "
+            f"must be a multiple of {group} (num_generations_eval or num_generations"
+            f"{' * dp under split_batches' if split else ''}) to keep whole prompt groups on each rank."
+        )
+
+    strategy = getattr(args, "eval_strategy", "no")
+    if (
+        getattr(trainer, "eval_dataset", None) is not None
+        and getattr(strategy, "value", strategy) != "no"
+    ):
+        raise ValueError(message())
+    get_sampler = trainer._get_eval_sampler
+
+    @functools.wraps(get_sampler)
+    def _get_eval_sampler(*args_, **kwargs):
+        sampler = get_sampler(*args_, **kwargs)
+        if getattr(args, field) % group and any(
+            c.__name__ == "RepeatSampler" and c.__module__.startswith("trl.")
+            for c in type(sampler).__mro__
+        ):
+            raise ValueError(message())
+        return sampler
+
+    trainer.__dict__["_get_eval_sampler"] = _get_eval_sampler
 
 
 def _tp_train_sampler(trainer, dp_size, dp_rank):
+    # Trainer can't see native TP/PP; the loader shards over data ranks only, so the step size must too.
+    total = getattr(trainer, "get_total_train_batch_size", None)
+    if getattr(total, "__module__", None) == "transformers.trainer":
+
+        @functools.wraps(total)
+        def total_batch_size(
+            args = None,
+            *_,
+            **__,
+        ):
+            args = trainer.args if args is None else args
+            replicas = 1 if trainer.accelerator.split_batches else dp_size
+            return trainer._train_batch_size * args.gradient_accumulation_steps * replicas
+
+        trainer.__dict__["get_total_train_batch_size"] = total_batch_size
     get_sampler = getattr(trainer, "_get_train_sampler", None)
     if get_sampler is None:
         return
 
     @functools.wraps(get_sampler)
     def _get_train_sampler(*args, **kwargs):
-        return _tp_fix_train_sampler(get_sampler(*args, **kwargs), trainer.args, dp_size, dp_rank)
+        sampler = _tp_grpo_repeat_sampler(trainer, get_sampler(*args, **kwargs), dp_size)
+        return _tp_fix_train_sampler(sampler, trainer.args, dp_size, dp_rank)
 
     trainer.__dict__["_get_train_sampler"] = _get_train_sampler
 
@@ -8551,9 +9011,30 @@ def tp_trainer_setup(
     cp_data = _env_data_layout()
     data_size, data_rank = cp_data or (dp_size, dp_rank)
     trainer.accelerator.__dict__[_TP_DATA] = (data_size, data_rank)
+    if not pipeline and cp_data is None:
+        copies = _tp_rollout_copies(data_size, data_rank)
+        trainer.accelerator.__dict__[_TP_ROLLOUT_COPIES] = copies
+        _tp_share_grpo_rollout(trainer, tp_mesh, copies)
     if not pipeline:  # pp_env gathers over its own dp group (pp_env._dp_gather)
         trainer.accelerator.__dict__[_TP_GATHER] = dp_mesh
+        # Trainer's counter gathers over world, not dp (tp-fold): fix only the new increment, not restored counts.
+        track = getattr(trainer, "_track_num_input_tokens", None)
+        if getattr(track, "__module__", None) == "transformers.trainer" and "gather" in getattr(
+            getattr(track, "__code__", None), "co_names", ()
+        ):
+            tp = tp_mesh.size()
+
+            @functools.wraps(track)
+            def track_tokens(*args, **kwargs):
+                before = trainer.state.num_input_tokens_seen
+                result = track(*args, **kwargs)
+                added = trainer.state.num_input_tokens_seen - before
+                trainer.state.num_input_tokens_seen = before + added // tp
+                return result
+
+            trainer.__dict__["_track_num_input_tokens"] = track_tokens
     _tp_train_sampler(trainer, data_size, data_rank)
+    _tp_grpo_eval_batch(trainer, data_size)
     trainer.__dict__["_unsloth_tensor_parallel"] = (
         True  # the generated TRL trainers skip for_inference()
     )
@@ -8569,6 +9050,7 @@ def tp_trainer_setup(
         ("_save_optimizer_and_scheduler", _tp_save_optimizer_and_scheduler),
         ("_load_optimizer_and_scheduler", _tp_load_optimizer_and_scheduler),
         ("_load_from_checkpoint", _tp_load_from_checkpoint),
+        ("_load_best_model", _tp_load_best_model),
     ):
         trainer.__dict__[name] = types.MethodType(method, trainer)
     sync = None
@@ -8643,8 +9125,8 @@ def _dp_average(params, mesh):
         return
     group, n = mesh.get_group(), mesh.size()
     device = (
-        torch.device("cuda", torch.cuda.current_device())
-        if mesh.device_type == "cuda"
+        torch.device(mesh.device_type, getattr(torch, mesh.device_type).current_device())
+        if mesh.device_type in _ACCELERATOR_TYPES
         else torch.device(mesh.device_type)
     )
     has = torch.tensor([p.grad is not None for p in params], dtype = torch.int32, device = device)
@@ -8877,11 +9359,62 @@ def _optimizer_local_state(optimizer, state_dict = None):
     return {"state": state, "param_groups": state_dict["param_groups"], "dtensor": dtensors}
 
 
+def _tp_pack_adam_shards(optimizer, payload):
+    from .fsdp2_native import _inner_optimizer
+    from ..optimizers.adamw_4bit import AdamW4bit
+
+    inner = _inner_optimizer(optimizer)
+    if not isinstance(inner, AdamW4bit) or type(inner).state_dict is not AdamW4bit.state_dict:
+        return
+    saved = payload["optimizer"]
+    slots = inner._slots()
+    shapes = {}
+    for i, key in saved["dtensor"]:
+        if key != "exp_avg":
+            continue
+        p, _ = slots[i]
+        raw = inner.state.get(p, {})
+        if "m_codes" in raw:
+            shapes[i] = tuple(p._local_tensor.shape)
+            saved["state"][i] = {k: v.detach() if torch.is_tensor(v) else v for k, v in raw.items()}
+    if shapes:
+        # Older readers see a layout mismatch and use the portable fallback.
+        saved["packed_shapes"] = shapes
+        payload["layout"]["packed_adam_shards"] = 1
+
+
+def _tp_unpack_adam_shards(inner, saved):
+    from ..optimizers.adamw_4bit import AdamW4bit
+
+    if isinstance(inner, AdamW4bit):
+        return saved  # load_state_dict imports local codes directly, including precision changes.
+    from ..optimizers.cpu_offload_step import float_moments
+
+    eps = {i: g["eps"] for g in saved["param_groups"] for i in g["params"]}
+    state = dict(saved["state"])
+    for i, shape in saved["packed_shapes"].items():
+        state[i] = float_moments(state[i], shape, eps[i])
+    return dict(saved, state = state)
+
+
 def _load_optimizer_local_state(optimizer, saved):
     from .fsdp2_native import _inner_optimizer
 
+    from .portable_resume import _adapt_torchao_adam
+
     DTensor = _dtensor_api()[0]
     inner = _inner_optimizer(optimizer)
+    from .portable_resume import _adam_backend_switch
+
+    # An older embedding_learning_rate group layout is remapped by the instance loader, which a backend switch
+    # bypasses (or reads after the keys are aligned): migrate the positional checkpoint once, first.
+    migrate = inner.__dict__.get("_unsloth_migrate_legacy_state")
+    migrated = bool(
+        migrate is not None and not saved["dtensor"] and _adam_backend_switch(inner, saved)
+    )
+    if migrated:
+        saved = {**migrate(saved), "dtensor": []}
+    saved = _adapt_torchao_adam(inner, saved)
     params = [p for group in inner.param_groups for p in group["params"]]
     saved_ids = [i for group in saved["param_groups"] for i in group["params"]]
     if len(params) != len(saved_ids):
@@ -8900,16 +9433,26 @@ def _load_optimizer_local_state(optimizer, saved):
     from .portable_resume import _is_bnb
 
     host = callable(on_host) and not _is_bnb(inner)  # bitsandbytes state: loaded as before
-    # A bitsandbytes Adam checkpoint resumed by torch Adam / AdamW (Studio steps sharded full finetunes with torch
-    # AdamW): its moments become exp_avg / exp_avg_sq, 8-bit codes dequantized on this rank's shard.
-    to_torch_adam = isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+    from .portable_resume import _is_adamw_bf16
+
+    is_bf16_adam = _is_adamw_bf16(inner)
+    to_torch_adam = isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)) or is_bf16_adam
+    saved_eps = {i: g.get("eps", 1e-8) for g in param_groups for i in g["params"]}
     state, converted_any = {}, False
     for index, entry in saved["state"].items():
         p = param_of[index]
         origin = {}
         from .portable_resume import _BNB_WRAPPED, _TORCH_ADAM_KEYS, _normalize_entry
 
-        if to_torch_adam and ("state1" in entry or _BNB_WRAPPED in entry):
+        if to_torch_adam and "m_codes" in entry and "v_codes" in entry:
+            # AdamW4bit keeps a plain param's packed 4-bit codes (DTensor params export dense moments): decode
+            # with the saved eps, which the 4-bit first moment depends on.
+            from ..optimizers.cpu_offload_step import float_moments
+
+            local = p._local_tensor if _is_dtensor(p) else p
+            origin = {"exp_avg": "m_codes", "exp_avg_sq": "v_codes"}
+            entry = float_moments(entry, local.shape, saved_eps[index])
+        elif to_torch_adam and ("state1" in entry or _BNB_WRAPPED in entry):
             converted = _normalize_entry(entry)
             if converted is None:
                 raise RuntimeError(
@@ -8937,17 +9480,56 @@ def _load_optimizer_local_state(optimizer, saved):
             out[key] = value
         state[index] = out
         converted_any = converted_any or bool(origin)
-    if converted_any:
+    # AdamW4bit / cross-backend groups lack the live optimizer's own keys (amsgrad/fused for AdamW, seed for AdamWBF16).
+    if converted_any or (
+        to_torch_adam
+        and (
+            any(
+                set(g) - {"params"} != set(live) - {"params"}
+                for g, live in zip(param_groups, inner.param_groups)
+            )
+            if is_bf16_adam
+            else any("amsgrad" not in g for g in param_groups)
+        )
+    ):
         from .fsdp2_bnb_optim import _align_param_group_keys
 
         # bitsandbytes' group keys (optim_bits, ...) out, torch AdamW's (foreach, fused, ...) in.
         param_groups = [dict(group) for group in param_groups]
         _align_param_group_keys(inner, {"param_groups": param_groups})
+        # An amsgrad receiver skips its state init for a non-empty entry: seed the running max with the decoded
+        # second moment (the saved optimizer kept no history of it).
+        for group in param_groups:
+            if group.get("amsgrad"):
+                for i in group["params"]:
+                    entry = state.get(i, {})
+                    if "exp_avg_sq" in entry and "max_exp_avg_sq" not in entry:
+                        entry["max_exp_avg_sq"] = entry["exp_avg_sq"].clone()
     loaded = {"state": state, "param_groups": param_groups}
     if host:
         # The class method: the instance's load_state_dict is the offloader's override.
         return on_host(functools.partial(type(inner).load_state_dict, inner), loaded)
-    inner.load_state_dict(loaded)
+    if not wrap and _is_bnb(inner) and _adam_backend_switch(inner, loaded):
+        # Plain-param (PP/EP) stock bnb Adam: its own loader keeps exp_avg/exp_avg_sq and fails at step() without state1.
+        from .fsdp2_bnb_optim import _align_param_group_keys
+        from .portable_resume import _bnb_import
+
+        # _bnb_import reads state keys as positions in the group order.
+        position = {i: k for k, i in enumerate(saved_ids)}
+        loaded = {
+            "state": {position[k]: v for k, v in state.items() if v},
+            "param_groups": [
+                dict(group, params = [position[i] for i in group["params"]]) for group in param_groups
+            ],
+        }
+        _align_param_group_keys(inner, loaded)
+        load = functools.partial(_bnb_import, inner)
+        # UNSLOTH_OFFLOAD_OPTIMIZER_STATE: keep the imported state on the host, as portable_resume._load_named does.
+        return on_host(load, loaded) if callable(on_host) else load(loaded)
+    load = inner.load_state_dict
+    if migrated:
+        load = getattr(load, "__wrapped__", load)  # skip a second legacy migration
+    load(loaded)
 
 
 def _release_inference_replica(*models):
@@ -8957,6 +9539,55 @@ def _release_inference_replica(*models):
     for model in models:
         if model is not None:
             release_replica(model)
+
+
+def _pp_merge_group_lists(states, active, groups):
+    """Per-group lists take entry gi from the first stage with params in group gi (frozen stages keep base lr)."""
+    import copy
+
+    merged = copy.deepcopy(states[0])
+    for key, value in merged.items():
+        if key == "_schedulers" and isinstance(value, list):
+            nested = [state.get(key) for state in states]
+            if all(isinstance(x, list) and len(x) == len(value) for x in nested):
+                merged[key] = [
+                    _pp_merge_group_lists([x[i] for x in nested], active, groups)
+                    if all(isinstance(x[i], dict) for x in nested)
+                    else value[i]
+                    for i in range(len(value))
+                ]
+            continue
+        if not isinstance(value, list) or len(value) != groups:
+            continue
+        lists = [state.get(key) for state in states]
+        if not all(isinstance(x, list) and len(x) == groups for x in lists):
+            continue
+        merged[key] = [
+            copy.deepcopy(
+                next((lists[r][gi] for r in range(len(states)) if active[r][gi]), value[gi])
+            )
+            for gi in range(groups)
+        ]
+    return merged
+
+
+def _pp_whole_scheduler_state(optimizer, scheduler):
+    """Collective: the 1-GPU scheduler.pt state, or None when a stage failed or the group counts differ."""
+    from .portable_resume import _all_gather_object
+
+    try:
+        mine = (scheduler.state_dict(), [bool(group["params"]) for group in optimizer.param_groups])
+    except Exception:
+        mine = (None, None)
+    every = _all_gather_object(mine)
+    if any(state is None or active is None for state, active in every):
+        return None
+    groups = {len(active) for _, active in every}
+    if len(groups) != 1:
+        return None
+    return _pp_merge_group_lists(
+        [state for state, _ in every], [active for _, active in every], groups.pop()
+    )
 
 
 def _tp_save_optimizer_and_scheduler(self, output_dir):
@@ -8982,6 +9613,8 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         "ownership": _tp_ownership(self),
         "optimizer": _optimizer_local_state(optimizer, shared) if optimizer is not None else None,
     }
+    if shared is not None and payload["layout"]["tp"] > 1:
+        _tp_pack_adam_shards(optimizer, payload)
     scheduler = getattr(self, "lr_scheduler", None)
     # The same optimizer state in the 1-GPU form (collective, rank 0 holds it): resumes on another layout.
     from .portable_resume import portable_optimizer_state, write_portable_optimizer
@@ -8992,19 +9625,44 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         else (None, None)
     )
 
+    whole_scheduler = (
+        _pp_whole_scheduler_state(optimizer, scheduler)
+        if scheduler is not None and optimizer is not None and payload["layout"].get("pp", 1) > 1
+        else None
+    )
+
     def write():
         os.makedirs(os.path.dirname(path), exist_ok = True)
+        # Stages can have different param groups: each rank keeps its own scheduler for a same-layout resume.
+        if scheduler is not None and payload["layout"].get("pp", 1) > 1:
+            payload["pp_scheduler"] = scheduler.state_dict()
         _atomic_torch_save(payload, path)
         write_portable_optimizer(output_dir, portable, why)
         if self.args.should_save and scheduler is not None:
             from transformers.trainer import SCHEDULER_NAME
-            _atomic_torch_save(scheduler.state_dict(), os.path.join(output_dir, SCHEDULER_NAME))
+            state = (
+                whole_scheduler
+                if whole_scheduler is not None
+                else payload["pp_scheduler"]
+                if "pp_scheduler" in payload
+                else scheduler.state_dict()
+            )
+            _atomic_torch_save(state, os.path.join(output_dir, SCHEDULER_NAME))
         _write_rank_inventory(output_dir, _CKPT_DIR)
 
     _agree_write(write)
 
 
 _PORTABLE = object()  # _tp_resume_payload: resume from the 1-GPU adapter + optimizer.pt
+
+
+def _load_payload_mapped(path):
+    try:
+        return _resume_torch_load(path, map_location = "cpu", mmap = True)
+    except RuntimeError as e:
+        if "mmap can only be used" not in str(e):
+            raise
+    return _resume_torch_load(path, map_location = "cpu")
 
 
 def _tp_resume_payload(self, checkpoint):
@@ -9031,8 +9689,14 @@ def _tp_resume_payload(self, checkpoint):
         refuse_pickle_checkpoint_on_old_torch(path)  # Not voted: every rank refuses alike.
         try:
             # Voted on below, never raised: raising here would leave the peers waiting in the vote.
-            payload = _resume_torch_load(path, map_location = "cpu")
+            if self.__dict__.get("_unsloth_tp_best_load"):
+                # Best model: only the trainables are read; map the file so the optimizer state stays on disk.
+                payload = _load_payload_mapped(path)
+            else:
+                payload = _resume_torch_load(path, map_location = "cpu")
             got = payload["layout"]
+            if got.get("packed_adam_shards") == 1:
+                got = {k: v for k, v in got.items() if k != "packed_adam_shards"}
         except Exception as exc:
             payload, got = None, None
             error = RuntimeError(
@@ -9119,6 +9783,30 @@ def _tp_load_from_checkpoint(
     )
 
 
+def _tp_load_best_model(self):
+    import os
+
+    import torch.distributed as dist
+
+    best = self.state.best_model_checkpoint
+    if dist.is_initialized():
+        names = [None] * dist.get_world_size()
+        dist.all_gather_object(names, os.path.basename(os.path.normpath(best)))
+        if len(set(names)) != 1:
+            raise RuntimeError(
+                f"Unsloth: load_best_model_at_end: the ranks picked different best checkpoints {sorted(set(names))} "
+                "(their evaluation metrics differ), so no single checkpoint can be restored. Return the same "
+                "metric on every rank, or set load_best_model_at_end = False."
+            )
+    self.__dict__["_unsloth_tp_best_load"] = True
+    try:
+        self._load_from_checkpoint(best)
+    finally:
+        # No optimizer load follows (unlike a resume) to drop the cached rank payload.
+        self.__dict__.pop("_unsloth_tp_resume", None)
+        self.__dict__.pop("_unsloth_tp_best_load", None)
+
+
 def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     import os
 
@@ -9127,17 +9815,45 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     _release_inference_replica(self.model)
     payload = _tp_resume_payload(self, checkpoint)
     if payload is _PORTABLE:
-        _load_portable_optimizer(self.model, self.optimizer, checkpoint)
+        _load_portable_optimizer(self.model, self.optimizer, checkpoint, trainer = self)
     elif payload.get("optimizer") is not None:
-        _load_optimizer_local_state(self.optimizer, payload["optimizer"])
+        from .fsdp2_native import _inner_optimizer, split_param_groups
+
+        saved = payload["optimizer"]
+        inner = _inner_optimizer(self.optimizer)
+        if "packed_shapes" in saved:
+            saved = _tp_unpack_adam_shards(inner, saved)
+        groups = saved.get("param_groups", ())
+        # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
+        from .portable_resume import _is_adamw_bf16, _is_bnb_adam, _torchao_low_bit
+
+        torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW) or _is_adamw_bf16(inner)
+        dense_reader = torch_adam or _torchao_low_bit(inner) or _is_bnb_adam(inner)
+        if dense_reader and (
+            any(g.get("optim_bits") == 32 for g in groups) or len(groups) != len(inner.param_groups)
+        ):
+            from .portable_resume import _adamw_4bit, _remap_embedding_bits
+            numels = _adamw_4bit().embedding_numels(self.model)
+            saved = _remap_embedding_bits(self, inner, saved, split_param_groups, numels = numels)
+        if getattr(inner, "_embedding_numels", ()):
+            from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+            from .portable_resume import _remap_embedding_bits
+            if isinstance(inner, AdamW4bitFromTrainer):
+                saved = _remap_embedding_bits(self, inner, saved, split_param_groups)
+        from .portable_resume import _prepare_packed_adam
+
+        _load_optimizer_local_state(self.optimizer, _prepare_packed_adam(self, inner, saved))
     from transformers.trainer import SCHEDULER_NAME
 
     path = os.path.join(checkpoint, SCHEDULER_NAME)
-    if getattr(self, "lr_scheduler", None) is not None and os.path.isfile(path):
+    # Older shards and portable resumes still use the shared file.
+    local = None if payload is _PORTABLE else payload.get("pp_scheduler")
+    if getattr(self, "lr_scheduler", None) is not None and (
+        local is not None or os.path.isfile(path)
+    ):
         from .portable_resume import remap_scheduler_state
-        self.lr_scheduler.load_state_dict(
-            remap_scheduler_state(self.optimizer, _resume_torch_load(path))
-        )
+        state = local if local is not None else _resume_torch_load(path)
+        self.lr_scheduler.load_state_dict(remap_scheduler_state(self.optimizer, state))
     self.__dict__.pop("_unsloth_tp_resume", None)
     return None
 

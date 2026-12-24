@@ -7,7 +7,7 @@ import test from "node:test";
 import { DOMParser } from "@xmldom/xmldom";
 import { strToU8, zipSync } from "fflate";
 
-import { formatNumber, readDelimited, readPptx, readXlsx } from "../src/components/file-viewer/office.ts";
+import { cellsText, formatNumber, readDelimited, readPptx, readXlsx, withDelimiter } from "../src/components/file-viewer/office.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -571,4 +571,14 @@ test("thumbnails render no nested controls: sheet tabs as labels, Word links wit
   assert.match(view, /sanitizeDocxHtml\(value, THUMBNAIL_DOCX_ELEMENTS, \{ links: false \}\)/);
   assert.match(view, /attr\.name === "href" && \(!links \|\|/);
   assert.match(view, /thumbnail=\{thumbnail\}\n\s*\/>/);
+});
+
+test("a .csv is split by what its own rows use", () => {
+  for (const [text, delimiter] of [["a,b\n1;2,3\n", ","], ["N;B\nA;1.234,50\nB;99,00\n", ";"], ['"x;y",1\n"p;q",2\n', ","]]) assert.equal(withDelimiter(text!).delimiter, delimiter);
+});
+
+test("a marked column includes the rows not drawn, and says what it leaves out", () => {
+  const sheet = readDelimited(Array.from({ length: 4000 }, (_, row) => `x,${1000 + row}`).join("\n"), ",", "a.csv");
+  assert.equal(cellsText(sheet, [2, 3], null), "x\t1001\nx\t1002");
+  assert.match(cellsText(sheet, null, ["B", "B"]), /^1000\n[\d\n]+\n\[\d+ more rows not included\]$/);
 });

@@ -182,6 +182,36 @@ def test_running_stream_reports_a_live_rate_until_it_finishes(monkeypatch):
     assert monitor.get(entry_id)["live_completion_tokens"] is None
 
 
+def test_engine_rate_replaces_the_delta_count_across_tool_rounds(monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(api_monitor_module.time, "monotonic", lambda: clock["now"])
+    monitor = ApiMonitor()
+    entry_id = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "hi")
+
+    for step in range(10):
+        monitor.append_reply(entry_id, "b")
+        clock["now"] += 0.1
+        monitor.set_perf(entry_id, tok_per_sec = 120.0, decode_ms = (step + 1) * 100.0)
+    assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(120.0)
+
+    clock["now"] += 5.0
+    monitor.set_prompt_progress(entry_id, total = 500, processed = 100, cached = 0, time_ms = 50)
+    monitor.set_perf(entry_id, tok_per_sec = 0.0, decode_ms = 0.0)
+    assert monitor.get(entry_id)["live_tok_per_sec"] is None
+
+    monitor.append_reply(entry_id, "c")
+    clock["now"] += 0.1
+    monitor.set_perf(entry_id, tok_per_sec = 900.0, decode_ms = 10.0)
+    assert monitor.get(entry_id)["live_tok_per_sec"] is None
+    monitor.set_perf(entry_id, tok_per_sec = 115.0, decode_ms = 400.0)
+    assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(115.0)
+
+    monitor.finish(entry_id)
+    snapshot = monitor.get(entry_id)
+    assert snapshot["live_tok_per_sec"] is None
+    assert snapshot["tok_per_sec"] == pytest.approx(115.0)
+
+
 def test_reasoning_deltas_count_toward_the_live_rate(monkeypatch):
     clock = {"now": 100.0}
     monkeypatch.setattr(api_monitor_module.time, "monotonic", lambda: clock["now"])

@@ -540,7 +540,7 @@ test("library card columns widen with the interface zoom and text size", () => {
   assert.match(hooks, /const scale = baseGap && gap > 0 \? gap \/ baseGap : 1;/);
   assert.match(hooks, /\(width \* scale \+ gap\)/);
   assert.match(hooks, /Math\.max\(2, Math\.min\(maxColumns, fits\(minColumnWidth\)\), wide\)/);
-  assert.match(readSrc("features/library/settings-store.ts"), /medium: \{ minWidth: 170, max: 5, wideMinWidth: 225 \}/);
+  assert.match(readSrc("features/library/settings-store.ts"), /medium: \{ minWidth: 150, max: 5, wideMinWidth: 225 \}/);
   assert.match(hooks, /subscribeLayoutScale\(measure\)/);
 });
 
@@ -697,10 +697,10 @@ test("a chat's menu has no Open chat, and its folder sits under Export", () => {
   assert.ok(projects.indexOf("<OpenChatFolderItem item={chat} />") > projects.indexOf("Export all chats…"));
 });
 
-test("the Library's New chat is a saved chat, like the sidebar's", () => {
+test("the Library's New chat never inherits an open temporary chat, like the sidebar's", () => {
   const library = readSrc("features/library/chats/chats-library.tsx");
   const newChatIn = library.slice(library.indexOf("const newChatIn = "), library.indexOf("async function run("));
-  assert.match(newChatIn, /runtime\.setIncognito\(false\);/);
+  assert.match(newChatIn, /runtime\.setIncognito\(!id && newChatsStartTemporary\(\)\);/);
 });
 
 test("a chat among Favorites files dates from its last edit, as the Chats view does", () => {

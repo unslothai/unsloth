@@ -30,6 +30,7 @@ import {
   type ModelInventoryFormat,
   classifyUnslothSupport,
   hfApiToken,
+  isTextDiffusionLm,
   looksLikeLocalPath,
   matchTokens,
   modelSearchTerms,
@@ -50,6 +51,7 @@ import {
   isTrainingModelTypeSupportedOnDevice,
   trainingModelMatchesTypeConstraint,
   trainingModelTypeFlagsFromMetadata,
+  useAutoOffload,
   useTrainingConfigStore,
   validateTrainingModelCandidate,
 } from "@/features/training";
@@ -96,6 +98,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { NonModalDropdownMenu } from "@/components/ui/non-modal-dropdown-menu";
 import {
+  AiMagicIcon,
   ArrowDown01Icon,
   ArrowUp01Icon,
   FilterMailIcon,
@@ -129,7 +132,8 @@ function buildTrainModelVramViews(
   ids: readonly string[],
   resultsById: ReadonlyMap<string, HfModelResult>,
   trainingMethod: TrainingMethod,
-  gpu: { available: boolean; memoryTotalGb: number },
+  gpu: { available: boolean; memoryTotalGb: number; systemRamTotalGb: number },
+  autoOffloads: (model: ModelTypeCapabilityFlags) => boolean,
 ): Map<string, TrainModelVramView> {
   const models = ids.map((id) => {
     const result = resultsById.get(id.toLowerCase());
@@ -139,6 +143,14 @@ function buildTrainModelVramViews(
       totalParams:
         result?.totalParams ??
         (parsedParamCount === null ? undefined : parsedParamCount * 1e9),
+      // The text-diffusion loader cannot offload layers.
+      offloadRamGb:
+        !isTextDiffusionLm(id, result?.tags) &&
+        autoOffloads(
+          hubTrainingModelTypeFlags(id, result, undefined, undefined),
+        )
+          ? gpu.systemRamTotalGb
+          : 0,
     };
   });
   const fitMap = buildModelVramMap(models, trainingMethod, gpu);
@@ -611,10 +623,17 @@ export function TrainModelSelector({
     return map;
   }, [hfResults]);
 
+  const autoOffloads = useAutoOffload();
   const vramMap = useMemo(
     () =>
-      buildTrainModelVramViews(hubResultIds, hfResultById, trainingMethod, gpu),
-    [gpu, hfResultById, hubResultIds, trainingMethod],
+      buildTrainModelVramViews(
+        hubResultIds,
+        hfResultById,
+        trainingMethod,
+        gpu,
+        autoOffloads,
+      ),
+    [autoOffloads, gpu, hfResultById, hubResultIds, trainingMethod],
   );
 
   const sortedHubResultIds = useMemo(
@@ -935,7 +954,7 @@ export function TrainModelSelector({
         >
           <span className="flex min-w-0 items-center gap-1.5">
             <HugeiconsIcon
-              icon={ChipIcon}
+              icon={AiMagicIcon}
               strokeWidth={1.75}
               className="size-3.5 shrink-0"
             />

@@ -80,6 +80,7 @@ def _arch(
     n_ctx = 0,
     caps_extra = None,
     sidecar_bytes = None,
+    ram_mib = 64 * 1024,
     **load_kwargs,
 ):
     tmp_path.mkdir(parents = True, exist_ok = True)
@@ -94,7 +95,7 @@ def _arch(
     backend._context_length = 1048576
     backend._can_estimate_kv = lambda: True
     backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * 25 * 1024
-    backend._available_system_memory_mib = lambda: 64 * 1024
+    backend._available_system_memory_mib = lambda: ram_mib
     backend._gguf_tensor_scan = lambda _path: ("qwen4exp", dict(_TABLE_TENSORS), int(20 * GIB))
     caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
     caps.update(placement._CACHE_CAPS_ON)
@@ -308,4 +309,56 @@ def test_a_chosen_dflash_keeps_the_context(
     assert _flag(on, "--spec-type") == "draft-dflash", on
     monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
     off = _auto_dflash_spill(tmp_path / "off", monkeypatch, speculative_type = "dflash")
+    assert _ctx(on) == _ctx(off), (on, off)
+
+
+def _never_called():
+    raise AssertionError("lazy bytes priced although the whole GGUF fits")
+
+
+def test_the_host_ram_gate_discounts_the_streamed_lookup_tables(monkeypatch):
+    monkeypatch.delenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, raising = False)
+    ok = lc._spill_cache_cap_host_ram_ok
+    assert ok(64 * GIB, 33 * GIB, _never_called)
+    assert ok(int(27.5 * GIB), 33 * GIB, lambda: int(11.65 * GIB))
+    assert not ok(int(27.5 * GIB), 33 * GIB, lambda: 0)
+    assert not ok(int(27.5 * GIB), 33 * GIB, lambda: 4 * GIB)
+    assert not ok(int(27.5 * GIB), 33 * GIB, lambda: 1 / 0)
+    assert not ok(int(11.5 * GIB), 33 * GIB, lambda: int(11.65 * GIB))
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, "off")
+    assert not ok(int(27.5 * GIB), 33 * GIB, lambda: int(11.65 * GIB))
+    assert ok(64 * GIB, 33 * GIB, _never_called)
+
+
+def test_a_32gb_host_trades_context_for_the_cache_on_a_mapped_load(
+    tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch
+):
+    monkeypatch.delenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, raising = False)
+    _, capped = _spilled_qwen4(tmp_path / "on", ram_mib = 28 * 1024)
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, "off")
+    _, wide = _spilled_qwen4(tmp_path / "off", ram_mib = 28 * 1024)
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
+    _, uncapped = _spilled_qwen4(tmp_path / "ctx_off", ram_mib = 28 * 1024)
+    assert placement._has_moe_cache(capped), capped
+    assert lc._REASONING_SLOT_CTX_FLOOR <= _ctx(capped) < _ctx(wide), (capped, wide)
+    # Mapped gate off: the cap never fires, so this is the pre-change Auto context.
+    assert _ctx(wide) == _ctx(uncapped), (wide, uncapped)
+
+
+def test_a_16gb_host_keeps_the_context(tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch):
+    monkeypatch.delenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, raising = False)
+    _, on = _spilled_qwen4(tmp_path / "on", ram_mib = 12 * 1024)
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
+    _, off = _spilled_qwen4(tmp_path / "off", ram_mib = 12 * 1024)
+    assert _ctx(on) == _ctx(off), (on, off)
+
+
+def test_rocm_keeps_the_whole_gguf_gate(tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch):
+    monkeypatch.delenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_llama_server_runs_on_rocm", staticmethod(lambda *a, **k: True)
+    )
+    _, on = _spilled_qwen4(tmp_path / "on", ram_mib = 28 * 1024)
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, "off")
+    _, off = _spilled_qwen4(tmp_path / "off", ram_mib = 28 * 1024)
     assert _ctx(on) == _ctx(off), (on, off)

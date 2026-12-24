@@ -79,6 +79,7 @@ export function buildAgentCommand(
 
 export interface AgentShellCommands {
   primary: string;
+  doctor: string;
   subagent: string;
   remoteSetup: string;
   passThrough: string[];
@@ -109,6 +110,7 @@ export function buildAgentShellCommands(
   const primaryBase = buildAgentCommand(base, freshKey, os, agent);
   return {
     primary: appendCommand(primaryBase, modelArgs),
+    doctor: buildAgentCommand(base, null, os, `doctor ${agent} --json`),
     subagent: appendCommand(
       `${primaryBase} --as-subagent`,
       modelArgs,
