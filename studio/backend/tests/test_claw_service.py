@@ -815,3 +815,17 @@ async def test_a_long_job_state_leaves_room_for_the_run(claw, window, most):
     shown = jobs.run_user_message(store.get_job("disks"), store.now_ms(), None, None, window)
     state = shown.split("PREVIOUS STATE:\n")[1].split("\n\nJOB DIRECTORY")[0]
     assert len(state) < most + 250 and "first line" in state and "last line" in state
+
+
+async def test_the_record_of_a_chat_quotes_only_the_owner(tmp_path):
+    from core.inference import checkpoint
+
+    said = "[Thu 2026-12-24 06:10 Europe/Berlin (UTC+01:00); first message]\nThe plumber comes on 14 March."
+    note = "[Your memory files have changed since you were shown them:\nUSER.md:\n  there now: - Tea]"
+    turns = [{"role": "user", "content": f"{note}\n\n{said}"}, {"role": "assistant", "content": "Ok"}]
+    assert checkpoint.carried_forward_items(turns) == [f"{note}\n\n{said}"]
+    token = tools.activate(tools.ClawContext("chat", str(tmp_path), False, "UTC"))
+    try:
+        assert checkpoint.carried_forward_items(turns) == [said]
+    finally:
+        tools.deactivate(token)

@@ -428,6 +428,16 @@ def search_words(query: str) -> str:
     return prompt.asked(query)
 
 
+def owner_text(text: str) -> str:
+    """Without the reports and notes put before the owner's words: a record of the chat quotes the owner."""
+    if current() is None:
+        return text
+    from core.claw import prompt
+
+    said = prompt._PREFIX_LINE.search(text)
+    return text[said.start() :] if said else text
+
+
 def after_media(result: str) -> str:
     context = current()
     if context is None or "\n__FILES__:" not in result:

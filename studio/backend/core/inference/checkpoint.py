@@ -361,11 +361,13 @@ def _select_items(
 ) -> list[str]:
     """The instruction turns out of `evicted`, oldest first, under both caps."""
 
+    from core.claw.tools import owner_text
+
     def _entry(group: list[dict]) -> Optional[tuple[str, int]]:
         head = group[0]
         if not is_substantive(head, min_chars = min_chars):
             return None
-        text = strip_current_date_update_note(_text_of(head))
+        text = owner_text(strip_current_date_update_note(_text_of(head)))
         attachment = _ATTACHMENT.search(text)
         text = (text[: attachment.start()] if attachment else text).strip()
         if not text:
