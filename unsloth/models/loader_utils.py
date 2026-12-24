@@ -6089,7 +6089,6 @@ def _load_commit(
     token = None,
     cache_dir = None,
 ):
-    """The commit this load reads `revision` at; None outside a load, offline or if unknown."""
     memo = _LOAD_PROBE_MEMO.get()
     if memo is None or _env_says_offline():
         return None
@@ -6112,7 +6111,6 @@ def _cached_safetensors_repo_dtypes(
     token = None,
     cache_dir = None,
 ):
-    """get_safetensors_metadata's dtypes from the local cache of `commit`; None unless every file is there."""
     from huggingface_hub import _CACHED_NO_EXIST, file_exists, try_to_load_from_cache
 
     def cached(filename):

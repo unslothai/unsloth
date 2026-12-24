@@ -14,8 +14,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""A gpt-oss load asks for the checkpoint's tensor dtypes twice: read cached shards locally, and the Hub at most once."""
-
 import json
 import os
 from types import SimpleNamespace
@@ -59,8 +57,6 @@ def _hub_metadata(files):
 
 
 class _Hub:
-    """A fake Hub of commits plus a real on-disk cache."""
-
     def __init__(self, monkeypatch, tmp_path):
         self.cache = str(tmp_path / "hub")
         self.commits, self.head, self.requests, self.down = {}, NEW, [], False
