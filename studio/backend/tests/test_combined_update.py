@@ -420,7 +420,9 @@ def test_whisper_plan_skips_when_not_installed(monkeypatch):
     assert plan["phase"] is None
 
 
-def test_whisper_plan_eligible_when_behind(monkeypatch, tmp_path):
+@pytest.mark.parametrize("platform, pin", [("linux", "v1.9.2-unsloth.1"), ("darwin", None)])
+def test_whisper_plan_eligible_when_behind(monkeypatch, tmp_path, platform, pin):
+    monkeypatch.setattr(wupd.sys, "platform", platform)
     install_dir = _setup_whisper(monkeypatch, tmp_path)
     script = tmp_path / "install_whisper_prebuilt.py"
     script.write_text("stub")
@@ -430,8 +432,9 @@ def test_whisper_plan_eligible_when_behind(monkeypatch, tmp_path):
     assert plan["phase"]["install_dir"] == install_dir
     assert plan["phase"]["repo"] == "unslothai/whisper.cpp"
     assert plan["phase"]["backend"] == "cpu"
-    # Unpinned, the installer's /releases/latest can lag and reinstall an older build in a loop.
-    assert plan["phase"]["pin_release_tag"] == "v1.9.2-unsloth.1"
+    # Unpinned, the installer's /releases/latest can lag and reinstall an older build in a loop. A Mac stays
+    # unpinned: it may need an older release that still has a build for it.
+    assert plan["phase"]["pin_release_tag"] == pin
 
 
 def test_whisper_plan_requires_a_repairable_pair_for_slim_installs(monkeypatch, tmp_path):

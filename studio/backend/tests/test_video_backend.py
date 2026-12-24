@@ -157,8 +157,7 @@ def _pin_video_fetch_to_the_named_repo(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
 
 
-@pytest.fixture(autouse = True)
-def _roomy_host_ram(monkeypatch):
+def roomy_host_ram(monkeypatch):
     """Native H3 loads fit against the host's available RAM, which a CI runner may not have (macos-15: about 3 GiB).
     Tests that need a tight host stub usable_host_ram_mib themselves, after this. CPU-only loads (no GPU here) are
     also sized against host RAM before downloading (video_cpu_host), so a 16 GB runner refused cosmos3-nano / Wan."""
@@ -167,6 +166,11 @@ def _roomy_host_ram(monkeypatch):
 
     monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda *a, **k: 1 << 30)
     monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (1 << 30, 1 << 30))
+
+
+@pytest.fixture(autouse = True)
+def _roomy_host_ram(monkeypatch):
+    roomy_host_ram(monkeypatch)
 
 
 @pytest.fixture(autouse = True)
@@ -6010,6 +6014,13 @@ def _bin_404_only() -> BaseException:
     return error
 
 
+@pytest.fixture
+def _processor_classes():
+    """The load compares component types with these; Transformers imports them on first use, which needs the real torch."""
+    transformers = pytest.importorskip("transformers")
+    return transformers.PreTrainedTokenizerBase, transformers.ProcessorMixin
+
+
 @pytest.mark.parametrize(
     "error, kind, text",
     [
@@ -6019,7 +6030,7 @@ def _bin_404_only() -> BaseException:
     ],
 )
 def test_h3_modular_load_fails_when_the_vae_cannot_be_fetched(
-    fake_runtime, monkeypatch, error, kind, text
+    _processor_classes, fake_runtime, monkeypatch, error, kind, text
 ):
     from core.inference.diffusion_component_fetch import ComponentFetchError
 
