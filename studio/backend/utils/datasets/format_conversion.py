@@ -1417,7 +1417,15 @@ def convert_video_to_vlm_format(
     return converted
 
 
-_KEPT_TURN_FIELDS = ("name", "tool_calls", "tool_call_id", "reasoning_content", "thinking")
+_KEPT_TURN_FIELDS = (
+    "name",
+    "tool_calls",
+    "tool_call_id",
+    "tool_responses",
+    "reasoning",
+    "reasoning_content",
+    "thinking",
+)
 
 
 def _kept_turn_fields(msg):
@@ -1489,6 +1497,7 @@ def convert_sharegpt_with_images_to_vlm_format(
         "gpt": "assistant",
         "assistant": "assistant",
         "system": "system",
+        **{role: role for role in ("tool", "function_call", "observation")},
     }
 
     def _notify(msg):
@@ -1562,8 +1571,9 @@ def convert_sharegpt_with_images_to_vlm_format(
         new_messages = []
         next_images = iter(pil_images) if is_image_list else repeat(pil_images[0])
         for msg, text in zip(conversation, texts):
-            role_raw = msg.get("from") or msg.get("role", "user")
-            role = _ROLE_MAP.get(role_raw.lower(), role_raw.lower())
+            role_raw = str(msg.get("from") or msg.get("role") or "")
+            # Blank is the user, an unknown name stays as written.
+            role = _ROLE_MAP.get(_normalize_role_alias(role_raw) or "user", role_raw.lower())
 
             if "<image>" in text:
                 content = _content_at_markers(text, next_images)
@@ -1571,6 +1581,7 @@ def convert_sharegpt_with_images_to_vlm_format(
                 content = [{"type": "text", "text": text}]
 
             new_messages.append({"role": role, "content": content, **_kept_turn_fields(msg)})
+        new_messages = _rename_turns(new_messages)
 
         # The text may already place the picture with the model's own token.
         placed = max(
@@ -1583,7 +1594,7 @@ def convert_sharegpt_with_images_to_vlm_format(
         if not marker_count and placed not in (0, len(pil_images)):
             raise ValueError(f"The row has {len(pil_images)} images but its text places {placed}")
         if not marker_count and not placed:
-            roles = [turn["role"] for turn in _rename_turns(new_messages)]
+            roles = [turn["role"] for turn in new_messages]
             if "user" not in roles:
                 raise ValueError("The chat has no user turn to put the image in")
             new_messages[roles.index("user")]["content"][:0] = [
@@ -1593,7 +1604,11 @@ def convert_sharegpt_with_images_to_vlm_format(
         messages = _with_system_column(new_messages, sample.get(system_column))
         tools = _row_tools(sample.get("tools"))
         if tokenizer is not None and (
-            tools or any(len(turn) > 2 or turn["role"] == "tool" for turn in messages)
+            tools
+            or any(
+                len(turn) > 2 or turn["role"] not in ("system", "user", "assistant")
+                for turn in messages
+            )
         ):
             plain = [{key: turn[key] for key in ("role", "content")} for turn in messages]
             messages, tools = accepted_tool_turns(tokenizer, messages, tools) or (plain, None)

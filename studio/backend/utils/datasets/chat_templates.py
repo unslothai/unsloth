@@ -655,15 +655,29 @@ def accepted_tool_turns(tokenizer, messages, tools = None):
     from core.inference.chat_template_helpers import _normalize_tool_call_arguments
 
     tokenizer = _with_template(tokenizer)
-    parsed = _normalize_tool_call_arguments(messages)
-    for schemas in (tools, None) if tools else (None,):
-        for turns in (parsed, messages, _one_call_per_message(parsed)):
-            for shown in (turns, [_flatten_text_parts(turn) for turn in turns]):
-                try:
-                    text = tokenizer.apply_chat_template(shown, tokenize = False, tools = schemas)
-                except Exception:
+
+    def _forms(turns):
+        parsed = _normalize_tool_call_arguments(turns)
+        for form in (parsed, turns, _one_call_per_message(parsed)):
+            yield form
+            yield [_flatten_text_parts(turn) for turn in form]
+
+    def _render(turns, schemas):
+        try:
+            return tokenizer.apply_chat_template(turns, tokenize = False, tools = schemas)
+        except Exception:
+            return None
+
+    # ShareGPT function_call and observation turns as calls first, where the template shows those.
+    called, _ = _sharegpt_tool_turns(messages)
+    probe, markers = _sharegpt_tool_turns(messages, probe = True)
+    for turns, probed in ((called, probe), (messages, None)) if markers else ((messages, None),):
+        for schemas in (tools, None) if tools else (None,):
+            for shown, marked in zip(_forms(turns), _forms(probed or turns)):
+                text = _render(shown, schemas)
+                if text is None or _prints_parts(text, shown):
                     continue
-                if not _prints_parts(text, shown):
+                if probed is None or all(m in (_render(marked, schemas) or "") for m in markers):
                     return shown, schemas
     return None
 

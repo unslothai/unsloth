@@ -272,6 +272,71 @@ def test_mlx_training_gets_the_tool_calls():
         assert rows[0]["images"].getpixel((0, 0)) == RED
 
 
+def _rendered(turns, family):
+    tokenizer = family_tokenizer(family)
+    (converted,) = _run([{"image": _image(), "messages": turns}], tokenizer = tokenizer)["dataset"]
+    return tokenizer.apply_chat_template(converted["messages"], tokenize = False)
+
+
+@pytest.mark.parametrize("roles", [("input", "output", "tool"), (" Human ", "GPT ", " Tool ")])
+def test_calls_are_kept_whatever_the_roles_are_called(roles):
+    call = _zoom("call00001")
+    turns = [
+        {"role": roles[0], "content": "Look."},
+        {"role": roles[1], "content": "", "tool_calls": [call]},
+        {"role": roles[2], "content": "Rust.", "tool_call_id": "call00001"},
+        {"role": roles[1], "content": "It rusts."},
+    ]
+
+    text = _rendered(turns, "unsloth/Ministral-3-3B-Instruct-2512")
+
+    assert text.count("zoom") == 1 and "Rust." in text and text.count("[IMG]") == 1
+
+
+@pytest.mark.parametrize(
+    "family", ["unsloth/Ministral-3-3B-Instruct-2512", "unsloth/gemma-4-E2B-it"]
+)
+def test_sharegpt_function_call_turns_are_calls(family):
+    turns = [
+        {"role": "user", "content": "Look."},
+        {"role": "Function_Call", "content": '{"name": "zoom", "arguments": {"x": 1}}'},
+        {"role": "observation", "content": "Rust."},
+        {"role": "assistant", "content": "It rusts."},
+    ]
+
+    text = _rendered(turns, family)
+
+    assert "zoom" in text and "Rust." in text and "It rusts." in text and "'type'" not in text
+    assert "function_call" not in text and "observation" not in text
+
+
+@pytest.mark.parametrize("role", ["", None, " User "])
+def test_a_blank_or_padded_role_is_the_user(role):
+    row = {"image": _image(), "messages": _messages()}
+    row["messages"][0]["role"] = role
+
+    assert _format([row]) == [CHAT]
+
+
+def test_reasoning_and_tool_responses_reach_gemma_4():
+    responses = [{"name": "zoom", "response": "Rust."}]
+    turns = [
+        *_messages("Look.", "It rusts."),
+        {"role": "user", "content": "Again."},
+        {
+            "role": "assistant",
+            "content": "",
+            "reasoning": "Brown spots.",
+            "tool_calls": [_zoom("c1")],
+        },
+    ]
+    turns[-1]["tool_responses"] = responses
+
+    text = _rendered(turns, "unsloth/gemma-4-E2B-it")
+
+    assert "Brown spots." in text and "Rust." in text
+
+
 def test_ministral_3_gets_tool_results_as_text():
     tokenizer = family_tokenizer("unsloth/Ministral-3-3B-Instruct-2512")
 
