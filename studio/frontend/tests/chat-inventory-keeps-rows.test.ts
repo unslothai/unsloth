@@ -231,6 +231,17 @@ test("a host with its own fine-tune list is not read again by the chat store's r
   assert.deepEqual(picker.count.reads, []);
 });
 
+test("a row is drawn again when only its interrupted downloads change", () => {
+  // Its on-disk quants keep their array then, and a Favorites row keeps its wrapper, so nothing else redraws it.
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const deps = /<MemoRow\s+key=\{row\.key\}\s+deps=\{\[([\s\S]*?)\]\}/.exec(picker);
+  assert.ok(deps, "the row's deps moved");
+  const listed = deps[1].split(",").map((dep) => dep.trim());
+  assert.ok(listed.includes("onDisk") && listed.includes("partials"));
+});
+
 test("every host that lists the chat store's fine-tunes passes its mark on", () => {
   for (const [file, hosts] of [
     ["features/chat/chat-page.tsx", 2],

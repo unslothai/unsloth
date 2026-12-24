@@ -5131,6 +5131,7 @@ export function ComposerModelPicker({
           favorite,
           rowActive,
           offerOpen,
+          partials,
           onDisk,
           updateCandidates,
           resolving === row.key,
