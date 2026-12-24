@@ -599,7 +599,8 @@ class ActivationCapture:
         sums = [self._merged_sums(i) for i in ids]
         if len({s[1].shape for s in sums}) != 1:
             return None  # layers of different widths; the sampled path below still covers them
-        dev = sums[0][1].device  # a sharded model keeps each layer's sums on its own GPU
+        # A sharded model keeps each layer's sums on its own GPU, and DataParallel replicas finish in any order.
+        dev = sums[0][1].device if self._run is None else self._run["max"].device
         mean_abs = torch.stack([(a / n).to(dev) for n, a, _ in sums])  # [L, H]
         mean = torch.stack([(t / n).to(dev) for n, _, t in sums])
         h = mean_abs.shape[1]

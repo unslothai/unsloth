@@ -269,3 +269,16 @@ def test_an_averaged_log_is_not_stored_as_the_step_loss(tmp_path):
         json.loads(line) for line in (tmp_path / "activation_log.jsonl").read_text().splitlines()
     ]
     assert [(r["step"], r["loss"]) for r in records] == [(0, None), (1, None), (2, 7.0)]
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason = "needs two GPUs")
+def test_replicas_may_finish_in_a_different_order_each_capture(tmp_path):
+    model, cap = _capture(tmp_path, checkpointed = False)
+    for step, order in enumerate(((0, 1), (1, 0))):
+        cap.mark_capture(step = step)
+        for gpu in order:
+            ones = torch.ones(H, device = gpu)
+            cap._add_sums(0, ones.device, 1, ones, ones)
+        cap.flush()
+    records = (tmp_path / "activation_log.jsonl").read_text().splitlines()
+    assert [json.loads(r)["layers"]["0"]["mean_abs"] for r in records] == [[1.0] * H] * 2
