@@ -3582,6 +3582,8 @@ async def start_training(
             try:
                 # Hold the admission across the spawn: a disconnect must not release it mid VRAM free.
                 with _diffusion_gpu_admission():
+                    # Again: a benchmark may have started while the request was being validated.
+                    refuse_if_sweep_holds()
                     return _run_backend_start_without_admission()
             except _DiffusionStartInFlight as exc:
                 log_job_error("training start", str(exc), job_id)
@@ -5012,6 +5014,8 @@ async def start_diffusion_training(
             except ResumeError as e:
                 raise HTTPException(status_code = 400, detail = str(e))
         # Offloaded: teardown blocks on generation locks and a subprocess join.
+        # Again: a benchmark may have started while the request was being validated.
+        refuse_if_sweep_holds()
         await asyncio.to_thread(_free_gpu_for_diffusion_training)
         job_id = service.start(config)
     except ValueError as e:

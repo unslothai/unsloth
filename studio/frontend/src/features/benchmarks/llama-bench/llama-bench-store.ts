@@ -80,9 +80,9 @@ async function putChatBack(
   get: () => LlamaBenchState,
 ): Promise<void> {
   const pending = get().pendingRestore;
-  // The server keeps the run's lease (the job id) until this load, so no other run gets in first.
-  const holder = get().job?.id;
   if (!pending) return;
+  // The server keeps the run's lease (the job id) until this load, so no other run gets in first.
+  const holder = pending.jobId;
   set({ phase: "restoring", pendingRestore: null });
   try {
     const now = await getInferenceStatus();
@@ -105,7 +105,7 @@ async function putChatBack(
       }`,
     });
   } finally {
-    if (holder) await releaseBenchLease(holder);
+    await releaseBenchLease(holder);
   }
 }
 
@@ -123,11 +123,14 @@ async function readJob(): Promise<LlamaBenchJob | null> {
 
 async function pollUntilDone(
   set: (s: Partial<LlamaBenchState>) => void,
+  id: string,
 ): Promise<LlamaBenchJob | null> {
   for (;;) {
     const job = await readJob();
-    if (job) set({ job });
-    if (!job || TERMINAL.has(job.status)) return job;
+    // A suspended tab can wake up to a later run, which belongs to whoever started it.
+    if (job?.id !== id) return null;
+    set({ job });
+    if (TERMINAL.has(job.status)) return job;
     await sleep(1000);
   }
 }
@@ -159,7 +162,10 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
         if (!running && !owned) return;
         set({ phase: "running" });
         try {
-          const job = running ? await pollUntilDone(set) : status.job;
+          const job =
+            status.job && running
+              ? await pollUntilDone(set, status.job.id)
+              : status.job;
           if (job?.status === "error")
             set({ error: job.error ?? "llama-bench failed" });
           // Another device's run keeps its lease until that device has put chat's model back.
@@ -251,7 +257,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
           set({ job, phase: "running" });
           let done: LlamaBenchJob | null;
           try {
-            done = await pollUntilDone(set);
+            done = await pollUntilDone(set, runId);
           } catch (err) {
             throw lostContact(err);
           }

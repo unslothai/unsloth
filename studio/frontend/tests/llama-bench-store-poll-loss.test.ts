@@ -166,7 +166,7 @@ test("a refused start does not adopt another tab's run", async () => {
   });
   await store.getState().start(null, null);
   assert.match(store.getState().error ?? "", /already going/);
-  assert.deepEqual(calls.release, []);
+  assert.ok(!calls.release.includes(JOB.id));
 });
 
 test("a lost start on an unreachable server leaves the restore owed to that run", async () => {
@@ -206,4 +206,11 @@ test("a run that failed after a reload shows why", async () => {
   );
   await store.getState().refresh();
   assert.equal(store.getState().error, "failed to load model");
+});
+
+test("a tab that wakes up to another device's run does not follow it or free its lease", async () => {
+  const { store, calls } = world(async () => JOB);
+  await store.getState().start(null, null);
+  assert.equal((calls.restore[0] as unknown[])[2], calls.runIds[0]);
+  assert.deepEqual(calls.release, [calls.runIds[0]]);
 });
