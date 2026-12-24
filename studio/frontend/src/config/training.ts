@@ -274,8 +274,7 @@ export const CPT_LORA_HYPERPARAMS = {
 export const GRPO_DEFAULT_SYSTEM_PROMPT =
   "Respond in the following format:\n<reasoning>\n...\n</reasoning>\n<answer>\n...\n</answer>";
 
-// Matches SYSTEM_PROMPT in studio/backend/core/training/rl_format.py (Qwen3 (4B) GRPO notebook).
-// The notebooks' pre fine-tune length; the backend's WARMUP_MIN_SEQ_LENGTH is the context floor.
+// These mirror studio/backend/core/training/rl_format.py.
 export const GRPO_FORMAT_WARMUP_STEPS = 100;
 export const GRPO_FORMAT_WARMUP_MIN_CONTEXT = 2048;
 
@@ -295,7 +294,6 @@ export function grpoWarmupFightsKl(config: {
   );
 }
 
-/** Matches warmup_completion_floor in rl_format.py: its answers fit half the context. */
 export function grpoWarmupCompletionFloor(contextLength: number): number {
   return Math.floor(Math.max(contextLength || 2048, 64) / 2);
 }

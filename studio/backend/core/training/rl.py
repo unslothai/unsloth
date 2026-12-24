@@ -698,7 +698,6 @@ def reasoning_format_refusal(dataset) -> Optional[str]:
             "The reasoning format renders only user and assistant text, so this dataset's tool "
             "schemas and tool turns would be lost. Turn the reasoning format off for it."
         )
-    # The template renders a leading system turn, then user and assistant turns only.
     dropped = sorted(
         {
             str(m.get("role"))
@@ -1243,7 +1242,6 @@ def build_rl_trainer(
         if not reward_specs:
             raise ValueError("GRPO needs at least one reward selected.")
         if settings.get("reasoning_format"):
-            # The eval rows are rendered with the same template, so they lose the same turns.
             for rows in (train_dataset, eval_dataset):
                 refusal = reasoning_format_refusal(rows) if rows is not None else None
                 if refusal:

@@ -348,7 +348,6 @@ def test_start_reward_worker_skips_rule_only_runs_and_uses_the_one_handed_in():
     ],
 )
 def test_solution_numeric_reads_the_leading_number_like_the_notebooks(reply, reference, numeric):
-    # A correct answer with a unit or a box scores full, above a wrong bare number.
     from core.training.rewards import get_reward, make_reward_func
 
     reward = make_reward_func(get_reward("solution-numeric"))

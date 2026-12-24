@@ -300,7 +300,6 @@ function parseRlSection(
   }
   set(
     "grpoFormatWarmupSteps",
-    // The backend's range: anything else would only fail at Start.
     intInRange(r.format_warmup_steps, 0, 1000) ?? undefined,
   );
   // An omitted count gets the backend's default, not the store's 0, when the context is known

@@ -80,7 +80,6 @@ export function PromptFormatSection(): ReactElement {
   const preset = presetOf(configured, notebookPrompt);
   const showEditor = preset === "custom" || editing;
   const active: Preset = showEditor ? "custom" : preset;
-  // The preset is the reasoning format's prompt while that is on.
   const presetLabel = (option: Preset) =>
     t(
       option === "notebook" && s.reasoning

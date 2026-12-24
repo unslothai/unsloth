@@ -499,7 +499,6 @@ export function RewardsSection(): ReactElement {
           rewards.map((r) => byName.get(r.name)?.rule?.compare_to),
         ),
       mapping,
-      // An empty prompt can survive turning the reasoning format on; training adds its prompt.
       systemPrompt: configuredSystemPrompt(
         grpoSystemPrompt,
         reasoning,

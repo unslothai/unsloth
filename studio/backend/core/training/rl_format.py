@@ -27,10 +27,8 @@ SYSTEM_PROMPT = (
 WARMUP_DATASET = "unsloth/OpenMathReasoning-mini"
 WARMUP_SPLIT = "cot"
 WARMUP_LEARNING_RATE = 2e-4
-# Its shortest examples are ~800 tokens and only those under half the context are kept.
+# Its shortest examples are ~800 tokens; only those under half the context are kept.
 WARMUP_MIN_SEQ_LENGTH = 2048
-# The notebooks pre fine-tune for about this many steps before GRPO, one example per step
-# whatever the GRPO batch is.
 WARMUP_DEFAULT_STEPS = 100
 WARMUP_BATCH = 1
 
@@ -67,7 +65,6 @@ CHAT_TEMPLATE = (
 
 
 def apply_reasoning_template(tokenizer) -> None:
-    """Sets the notebook template on the tokenizer (and the inner tokenizer of a processor)."""
     for tok in {
         id(t): t for t in (tokenizer, getattr(tokenizer, "tokenizer", None)) if t is not None
     }.values():
@@ -152,7 +149,7 @@ def _token_count(tokenizer, text: str) -> int:
 
 
 def warmup_steps_to_run(rl_settings: Optional[dict], objective: str, resuming: bool) -> int:
-    """SFT warm-up steps before GRPO; none on a resume, whose checkpoint already has them."""
+    # A resumed checkpoint already has the warm-up.
     if objective != "grpo" or resuming:
         return 0
     return int((rl_settings or {}).get("format_warmup_steps") or 0)
@@ -163,7 +160,6 @@ def warmup_callback(
     should_stop: Callable[[], bool],
     on_step: Optional[Callable[[int, int], None]] = None,
 ):
-    """Stops the warm-up on cancel and reports each finished step as (step, steps)."""
     from transformers import TrainerCallback
 
     class _WarmupProgress(TrainerCallback):
@@ -202,7 +198,6 @@ def run_format_warmup(
     on_step: Optional[Callable[[int, int], None]] = None,
     max_completion_length: Optional[int] = None,
 ) -> Optional[dict]:
-    """Runs ``steps`` SFT steps on the warm-up set before GRPO. Returns the trainer's final metrics."""
     from trl import SFTConfig, SFTTrainer
 
     from core.training.rl import _config_kwargs
@@ -288,7 +283,6 @@ def warmup_then_build(
 
     settings = rl_settings or {}
     if objective == "grpo" and settings.get("reasoning_format"):
-        # Before the warm-up, so rows the format can't render (train or eval) cost no SFT steps.
         for rows in (train_dataset, eval_dataset):
             refusal = rl.reasoning_format_refusal(rows) if rows is not None else None
             if refusal:
@@ -296,7 +290,6 @@ def warmup_then_build(
     steps = warmup_steps_to_run(rl_settings, objective, resuming)
     reward_worker = None
     if objective == "grpo" and steps > 0:
-        # Before the warm-up too: a Python reward that can't load costs no SFT steps.
         reward_worker = rl.start_reward_worker(reward_specs, rl_settings)
     try:
         source = None
