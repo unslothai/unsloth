@@ -102,6 +102,7 @@ def test_only_a_marked_key_may_search_the_web(monkeypatch, purpose):
         )
         before = tool_policy.get_tool_policy()
         tool_policy.allow_web_search_for_request()
+        assert not tool_policy.conversation_recall_allowed()
         return before, tool_policy.get_tool_policy()
 
     assert asyncio.run(policy()) == (False, None if purpose else False)

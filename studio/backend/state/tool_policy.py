@@ -289,7 +289,7 @@ def get_tool_policy_default() -> Optional[bool]:
 
 def conversation_recall_allowed() -> bool:
     """Recall reads only this thread's archive: `--disable-tools` keeps it, `tools_force_disabled` does not."""
-    return not _force_disabled.get()
+    return not (_force_disabled.get() or _web_search_kept.get())
 
 
 def force_disable_tools_for_request(*, keep_web_search: bool = False) -> None:

@@ -811,7 +811,7 @@ def _key_account_scope() -> "str | None":
 
 
 def _reserved_purpose(name: str) -> Optional[str]:
-    """For a key the CLI mints with its local token. The same name typed in Settings gets none."""
+    """For a key minted with the local desktop token (CLI, desktop app). The name alone gets none."""
     from utils.claude_desktop import KEY_NAME
     return {
         storage.UNSLOTH_START_API_KEY_NAME: storage.UNSLOTH_START_API_KEY_PURPOSE,
