@@ -79,7 +79,6 @@ def test_the_trainer_asks_once():
 
 
 def _hinted_run(monkeypatch, prefetched):
-    """Batches, hints and the order of both, for a table model whose batches go through the length buckets."""
     import threading
 
     from accelerate.data_loader import DataLoaderShard
@@ -89,9 +88,7 @@ def _hinted_run(monkeypatch, prefetched):
 
     events, padded_on, state = [], [], {"extra": 0}
 
-    def pad(
-        model, batch, **kwargs
-    ):  # the padding follows the trainer's state, as the CUDA graph verdict does
+    def pad(model, batch, **kwargs):
         padded_on.append(threading.current_thread() is threading.main_thread())
         return {k: torch.nn.functional.pad(v, (0, state["extra"])) for k, v in batch.items()}
 
@@ -121,7 +118,7 @@ def _hinted_run(monkeypatch, prefetched):
     if prefetched:
         assert prefetch.attach(loader, run)
     batches, window = [], iter(loader)
-    for step in range(4):  # 3 accumulation steps
+    for step in range(4):
         for batch in [next(window) for _ in range(3)]:
             events.append(("train", int(batch["input_ids"][0, 0]), batch["input_ids"].shape[1]))
             batches.append(batch["input_ids"])

@@ -8584,8 +8584,7 @@ def _read_tables_ahead(loader, model):
     @functools.wraps(collate, updated = ())
     def collate_and_read_ahead(features):
         batch = collate(features)
-        # The prefetch thread leaves the hint to the moment the trainer takes the batch: a whole step earlier,
-        # its rows would push those of the current step out of the table's read-ahead memory.
+        # The prefetch thread leaves the hint to the trainer: a step early, its rows would evict the current step's.
         prefetch = sys.modules.get("unsloth.models._batch_prefetch")
         if prefetch is not None and prefetch.finished_by_trainer(collate_and_read_ahead):
             return batch

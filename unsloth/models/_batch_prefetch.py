@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Prepares the next step's batches on a background thread while the GPU trains the current step.
-
-It replaces the iterator of the train dataloader's inner torch DataLoader, so everything around it (accelerate's
-end-of-epoch flags, device placement, collectives across ranks) stays on the main thread, in the same order.
-The thread takes over only once a step was measured to wait for its batch; until then, and for text that is
-tokenized already, nothing changes. UNSLOTH_BATCH_PREFETCH=0 turns it off, 1 starts it at the second batch."""
+"""Builds the next batches on a background thread; accelerate, devices and collectives stay on the main thread."""
 
 import functools
 import os
@@ -18,11 +13,11 @@ from collections import deque
 
 import torch
 
-MIN_WAIT_SHARE = 0.01  # of an optimizer step
+MIN_WAIT_SHARE = 0.01
 MIN_WAIT_SECONDS = 0.005
-MAX_RAM_SHARE = 0.1  # of the free host RAM, for all batches prepared ahead
-IDLE_SECONDS = 30.0  # an idle thread ends; the next batch taken starts a new one
-_WATCHED_BATCHES = 64  # checked for draws from the global random generators
+MAX_RAM_SHARE = 0.1
+IDLE_SECONDS = 30.0
+_WATCHED_BATCHES = 64
 _POLL_SECONDS = 0.5  # timed waits: on Windows an untimed one cannot be interrupted by Ctrl+C
 
 STATS = {"ahead": 0, "inline": 0, "threads": 0, "verdict": None}
@@ -30,8 +25,6 @@ _THREAD = threading.local()
 
 
 def finished_by_trainer(collator):
-    """True on the thread for a collator that must leave its last part to its `_unsloth_finish_batch`, which then runs
-    on the main thread as the trainer takes the batch: at the same moment as without the thread."""
     return any(owner is collator for owner in getattr(_THREAD, "owners", ()))
 
 
@@ -43,7 +36,6 @@ def _mode():
 
 
 def _rng_marks():
-    """Cheap fingerprint of the global CPU generators a dataset or collator may draw from."""
     marks = [hash(random.getstate()), hash(torch.get_rng_state().numpy().tobytes())]
     numpy = sys.modules.get("numpy")
     if numpy is not None:
@@ -66,11 +58,8 @@ _TOKENIZER_LOCK = threading.RLock()
 
 
 def guard_tokenizers():
-    """A fast tokenizer keeps its padding and truncation settings between calls: when a loss tokenizes with other
-    settings while the thread does, one of them gets the other's rows. One call at a time, settings included."""
+    """A fast tokenizer keeps its settings between calls: threads must not interleave them, so one call at a time."""
     from transformers import PreTrainedTokenizerFast as cls
-
-    # Transformers 4 has both encoders, 5 the second. Decoding fails while another thread changes the settings.
     for name in ("_batch_encode_plus", "_encode_plus", "_decode"):
         original = getattr(cls, name, None)
         if original is None or getattr(original, "_unsloth_one_at_a_time", False):
@@ -91,8 +80,6 @@ def guard_tokenizers():
 
 
 class _Run:
-    """One training run: decides whether to prefetch, how many batches, and owns the live iterator."""
-
     def __init__(self, mode, depth):
         self.mode = mode
         self.depth = max(1, depth)
@@ -132,10 +119,7 @@ class _Run:
         self.engaged = True
 
     def step_end(self, state):
-        """End of an optimizer step: the thread is idle afterwards, so callbacks, logging, evaluation and
-        saving may use the processor. The next thing the trainer does is take these batches, so it costs no time."""
         now = time.perf_counter()
-        # The last step takes what is ready; nothing is prepared for a step that never comes.
         self.last_step = 0 < state.max_steps <= state.global_step + 1
         if self.iterator is not None:
             self.iterator.wait_idle()
@@ -162,8 +146,6 @@ class _Raised:
 
 
 class BatchesAhead:
-    """Iterator over a DataLoader iterator: inline until its run engages, then up to run.depth batches ahead."""
-
     def __init__(
         self,
         source,
@@ -173,15 +155,15 @@ class BatchesAhead:
     ):
         self._source = source
         self._run = run
-        self._owners = owners  # collators with a last part, innermost first
+        self._owners = owners
         self._pin = pin
         self._ready = deque()
         self._changed = threading.Condition()
-        self._working = False  # the thread is collating, or will without another signal
+        self._working = False
         self._thread = None
-        self._began = False  # the first batch is out
+        self._began = False
         self._stop = False
-        self._ended = False  # the source raised (StopIteration included): it is never asked again
+        self._ended = False
 
     def __iter__(self):
         return self
@@ -197,7 +179,7 @@ class BatchesAhead:
             item = self._ready.popleft() if self._ready else None
             self._start()
         if item is None:
-            return self._inline()  # the thread is idle
+            return self._inline()
         if isinstance(item, _Raised):
             raise item.error
         STATS["ahead"] += 1
@@ -226,7 +208,6 @@ class BatchesAhead:
         return batch
 
     def _start(self):
-        """Holding the lock: let the thread fill the free places."""
         run = self._run
         if not run.engaged or run.last_step or self._ended or self._stop or not self._began:
             return
@@ -234,7 +215,7 @@ class BatchesAhead:
             return
         self._working = True
         if self._thread is None:
-            # A new thread starts on device 0: on another rank, pinning would open a context there.
+            # A new thread would start on device 0 and open a context there: pin it to this rank's device.
             device = torch.cuda.current_device() if torch.cuda.is_initialized() else None
             self._thread = threading.Thread(
                 target = self._produce, args = (device,), name = "unsloth-batch-prefetch", daemon = True
@@ -274,7 +255,6 @@ class BatchesAhead:
                 self._changed.wait(_POLL_SECONDS)
 
     def close(self, timeout = 10.0):
-        """The thread ends after the batch it is on; a source that hangs is not waited for."""
         with self._changed:
             self._stop = True
             self._ready.clear()
@@ -297,7 +277,6 @@ def _torch_loader(loader):
 
 
 def _inner_loader(loader):
-    """The torch DataLoader that builds the batches in this process, or None."""
     from torch.utils.data import DataLoader
 
     inner = _torch_loader(loader)
@@ -307,15 +286,13 @@ def _inner_loader(loader):
         or hasattr(
             inner, "state_dict"
         )  # a stateful loader saves its position, which would be ahead
-        or getattr(loader, "prefetched_batches", None)
-        is not None  # FastSentenceTransformer's own thread
+        or getattr(loader, "prefetched_batches", None) is not None
     ):
         return None
     return inner
 
 
 def _collators_with_a_last_part(collator):
-    """Innermost first. Wrappers hold the next one as `__wrapped__` (functools.wraps) or `data_collator` (transformers)."""
     owners = []
     for _ in range(8):
         if collator is None:
@@ -387,12 +364,11 @@ def _wanted(trainer):
     if mode == "off" or args is None or getattr(args, "dataloader_num_workers", 0):
         return None
     if mode == "auto" and getattr(getattr(args, "device", None), "type", "cpu") == "cpu":
-        return None  # nothing to hide the work behind: both would compete for the same cores
+        return None
     return mode
 
 
 def install(Trainer = None):
-    """Wraps Trainer.train and the resume helper once."""
     import transformers.trainer as module
 
     Trainer = Trainer or module.Trainer
@@ -427,7 +403,6 @@ def install(Trainer = None):
 
     @functools.wraps(skip)
     def skip_first_batches(dataloader, num_batches = 0):
-        """Resuming inside an epoch builds a new loader: it keeps the prefetch of the one it replaces."""
         resumed = skip(dataloader, num_batches)
         run = getattr(dataloader, "_unsloth_prefetch_run", None)
         if run is not None and resumed is not dataloader:

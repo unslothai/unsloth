@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Batches prepared on a background thread (unsloth/models/_batch_prefetch.py): same batches, losses, errors, resume."""
-
 import importlib.util
 import pathlib
 import random
@@ -54,7 +52,7 @@ class Net(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.layer = torch.nn.Linear(4, 1)
-        self.drop = torch.nn.Dropout(0.3)  # draws from the CPU generator during the step
+        self.drop = torch.nn.Dropout(0.3)
 
     def forward(
         self,
@@ -107,7 +105,7 @@ def make(tmp_path, monkeypatch):
     class Prefetching(Trainer):
         pass
 
-    # In a session that imported unsloth, Trainer is wrapped already: switch that copy off and test this one.
+    # unsloth may have wrapped Trainer already: switch that wrapper off.
     installed_by_unsloth = sys.modules.get("unsloth.models._batch_prefetch")
     if installed_by_unsloth is not None:
         monkeypatch.setattr(installed_by_unsloth, "_mode", lambda: "off")
@@ -115,7 +113,7 @@ def make(tmp_path, monkeypatch):
     prefetch.install(Prefetching)
     installed = Prefetching.train
 
-    def train_in_mode(self, *args, **kwargs):  # the switch is read when training starts
+    def train_in_mode(self, *args, **kwargs):
         monkeypatch.setenv("UNSLOTH_BATCH_PREFETCH", self.mode)
         return installed(self, *args, **kwargs)
 
@@ -188,7 +186,7 @@ def same(a, b):
 @pytest.mark.parametrize("limit", [{}, {"max_steps": 5}])
 def test_same_batches_losses_and_weights(make, accumulation, data, limit):
     if data is Stream:
-        limit = {"max_steps": 5}  # a stream has no length
+        limit = {"max_steps": 5}
     base, head = (
         make(mode, data(), gradient_accumulation_steps = accumulation, **limit) for mode in ("0", "1")
     )
@@ -297,7 +295,6 @@ def test_only_one_step_ahead_and_nothing_for_a_step_that_never_comes(make):
     log.after = lambda state: taken.append((state.global_step, len(collator.seen)))
     trainer = make("1", Rows(200), collator, log, max_steps = 6)
     trainer.train()
-    # 3 micro batches a step, 1 that accelerate always holds, 3 ahead.
     assert all(built <= 3 * step + 1 + 3 for step, built in taken)
     assert max(built - 3 * step for step, built in taken) == 4
     assert len(collator.seen) == 3 * 6 + 1
@@ -366,7 +363,7 @@ def test_the_last_part_of_a_collator_runs_when_the_batch_is_taken():
 
     collator = Finishing()
 
-    class Outer:  # as transformers' RemoveColumnsCollator
+    class Outer:
         data_collator = collator
 
         def __call__(self, rows):
@@ -383,7 +380,6 @@ def test_the_last_part_of_a_collator_runs_when_the_batch_is_taken():
 
 
 def _mixed_up_rows(tokenizer):
-    """Calls that fail or return rows of the wrong length while a second thread pads and this one does not."""
     texts, wrong, stop = ["a b c", "a"], [], threading.Event()
 
     def call(lengths, **options):
@@ -392,7 +388,7 @@ def _mixed_up_rows(tokenizer):
             tokenizer.decode(rows[0])
             if tuple(map(len, rows)) != lengths:
                 wrong.append(rows)
-        except RuntimeError as error:  # "Already borrowed"
+        except RuntimeError as error:
             wrong.append(error)
 
     def other():
@@ -425,7 +421,7 @@ def test_a_tokenizer_shared_with_the_thread_keeps_each_calls_settings(monkeypatc
 
     def slow(self, *args, **kwargs):
         original(self, *args, **kwargs)
-        time.sleep(0.001)  # between the settings and the call that uses them
+        time.sleep(0.001)
 
     monkeypatch.setattr(cls, "set_truncation_and_padding", slow)
     model = tokenizers.models.WordLevel({"[PAD]": 0, "a": 1, "b": 2, "c": 3}, unk_token = "[PAD]")
@@ -434,5 +430,5 @@ def test_a_tokenizer_shared_with_the_thread_keeps_each_calls_settings(monkeypatc
     tokenizer = cls(tokenizer_object = inner, pad_token = "[PAD]")
     assert _mixed_up_rows(tokenizer) > 0
     prefetch.guard_tokenizers()
-    prefetch.guard_tokenizers()  # wraps once
+    prefetch.guard_tokenizers()
     assert _mixed_up_rows(tokenizer) == 0
