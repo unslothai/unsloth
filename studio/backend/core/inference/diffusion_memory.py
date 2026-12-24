@@ -2696,6 +2696,24 @@ def _streamed_part_pinnable(streamed_mib: Optional[int], reclaimable_host_mib: i
     return budget is not None and int(streamed_mib) <= budget
 
 
+# "0": only a load planned that way pins just the streamed part of a torchao denoiser.
+LATE_PARTIAL_PIN_ENV = "UNSLOTH_DIFFUSION_LATE_PARTIAL_DENOISER_PIN"
+
+
+# What the first pictures take on top of the loaded model (about 2 GiB, Qwen-Image int8).
+_FIRST_RENDER_HOST_MIB = 2560
+_LATE_PARTIAL_PIN_ATTR = "_unsloth_late_partial_denoiser_pin"
+
+
+def _late_partial_pin_enabled() -> bool:
+    return not _env_off(LATE_PARTIAL_PIN_ENV)
+
+
+def _first_render_reserve_mib(pipe: Any) -> int:
+    """MiB a load that found less RAM than planned leaves unpinned beside the reserve, for its first picture."""
+    return _FIRST_RENDER_HOST_MIB if getattr(pipe, _LATE_PARTIAL_PIN_ATTR, False) else 0
+
+
 def _partial_pin_plan(plan: Any) -> Any:
     return replace(
         plan,
@@ -2711,15 +2729,27 @@ def plan_pins_streamed_part(plan: Any) -> bool:
     return bool((getattr(plan, "estimates", None) or {}).get(_PARTIAL_PIN_ESTIMATE))
 
 
-def _mark_partial_denoiser_pins(pipe: Any, modules: Iterable[Any], device: Any) -> bool:
-    """Mark the torchao denoisers of a load planned that way (``plan_pins_streamed_part``) for a late pin of their
-    streamed groups, unless host RAM can pin them whole by now. Decided once per apply: the unstreamed fallback of
-    ``_torchao_group_offload_kwargs`` is ~35x slower."""
+def _mark_partial_denoiser_pins(
+    pipe: Any,
+    modules: Iterable[Any],
+    device: Any,
+    resident_mib: Optional[int] = None,
+) -> bool:
+    """Mark torchao denoisers that host RAM cannot pin whole by now for a late pin of their streamed groups. The plan
+    may have promised a whole pin: int8 weights built during the load then hold RAM themselves. RAM must then pin
+    the part beyond ``resident_mib``, and there must be one. Decided once per apply: the unstreamed fallback of
+    ``_torchao_group_offload_kwargs`` took about twice as long per picture (Qwen-Image, 16 GB card)."""
     modules = list(modules)
+    planned = getattr(pipe, _PARTIAL_PIN_ATTR, False)
+    # the retry after an out-of-memory error applies again with other sizes
+    for module in modules:
+        module.__dict__.pop(_PARTIAL_PIN_ATTR, None)
+    if getattr(pipe, _LATE_PARTIAL_PIN_ATTR, False):
+        setattr(pipe, _LATE_PARTIAL_PIN_ATTR, False)
     if (
-        not getattr(pipe, _PARTIAL_PIN_ATTR, False)
-        or not modules
+        not modules
         or not (_partial_denoiser_pin_supported(device) or torchao_stream_unpinned(device))
+        or not (planned or _late_partial_pin_enabled())
     ):
         return False
     if not all(
@@ -2730,9 +2760,20 @@ def _mark_partial_denoiser_pins(pipe: Any, modules: Iterable[Any], device: Any) 
     budget = _pin_budget_mib()
     if budget is None or sum(_module_pin_mib(m) for m in modules) <= budget:
         return False
+    if not planned and (
+        _partial_pin_share_mib(modules, resident_mib) > budget
+        or int(resident_mib or 0) >= sum(_module_weight_mib(m) for m in modules)
+    ):
+        return False
     for module in modules:
         module.__dict__[_PARTIAL_PIN_ATTR] = True
+    if not planned:
+        setattr(pipe, _LATE_PARTIAL_PIN_ATTR, True)
     return True
+
+
+def _module_weight_mib(module: Any) -> int:
+    return sum(n for t in _unique_tensors(module) for n in _storage_nbytes(t)) >> 20
 
 
 def _partial_pin_share_mib(modules: Iterable[Any], resident_mib: Optional[int]) -> int:
@@ -8937,6 +8978,7 @@ def apply_memory_plan(
     try:
         pipe._unsloth_applied_plan = None
         setattr(pipe, _PARTIAL_PIN_ATTR, plan_pins_streamed_part(plan))
+        setattr(pipe, _LATE_PARTIAL_PIN_ATTR, False)
     except Exception:  # noqa: BLE001
         pass
     # Before any hook keeps a host copy: ROCm turns copies from private file mappings into anonymous memory.
@@ -11009,7 +11051,7 @@ def _late_image_encoder_pin_cap(
 
     def cap() -> int:
         trim_host_heap_after_load(None)
-        return late()
+        return max(0, late() - (_first_render_reserve_mib(pipe) << 20))
 
     return cap
 
@@ -12678,10 +12720,13 @@ def _apply_group_offload(
             partial_dits = (
                 use_stream
                 and not defer
-                and _mark_partial_denoiser_pins(pipe, streamed.values(), onload)
+                and _mark_partial_denoiser_pins(
+                    pipe, streamed.values(), onload, resident_transformer_mib
+                )
             )
             if partial_dits:
                 dit_pin_mib = _partial_pin_share_mib(streamed.values(), resident_transformer_mib)
+                dit_pin_mib += _first_render_reserve_mib(pipe)
             pin_streamed = _streamed_pin_plan(
                 dit_pin_mib,
                 sum(enc_pin_mib(m) for m in streamed_encoders.values()),
@@ -12690,7 +12735,9 @@ def _apply_group_offload(
                 commit_credit_mib = 0 if streamed_encoders else _mapped_commit_mib(streamed.values()),
             )
             if partial_dits:
-                pin_streamed = (False, pin_streamed[1])
+                # an encoder pinned whole has no cap: without room for the first picture too it pins a capped prefix
+                room = pin_streamed[0] or not _first_render_reserve_mib(pipe)
+                pin_streamed = (False, pin_streamed[1] and room)
             gkwargs["low_cpu_mem_usage"] = not pin_streamed[0]
         small_host = bool(getattr(pipe, "_unsloth_small_host", None))
         if small_host and "low_cpu_mem_usage" in _params:
@@ -12786,6 +12833,7 @@ def _apply_group_offload(
             if stream_text_encoders and pin_streamed[1]
             else encoder_cap_mib
         ]
+        pinned_mib[0] += _first_render_reserve_mib(pipe)
         defer_dit_pin = False
         for module in streamed.values():
             # torchao weights need their up-front pin (lazy pinning refuses them), so they never defer.
@@ -13734,9 +13782,14 @@ def _apply_streaming_offload(
             ):
                 module.to(onload)
         dits = [m for m, t in streamed.values() if t == "block_level"]
-        partial_dits = prefetch and not defer and _mark_partial_denoiser_pins(pipe, dits, onload)
+        partial_dits = (
+            prefetch
+            and not defer
+            and _mark_partial_denoiser_pins(pipe, dits, onload, resident_transformer_mib)
+        )
         if partial_dits:
             dit_pin_mib = _partial_pin_share_mib(dits, resident_transformer_mib)
+            dit_pin_mib += _first_render_reserve_mib(pipe)
         if prefetch:
             pin_dits, pin_encoders = _streamed_pin_plan(
                 dit_pin_mib, leaf_mib, logger, device = onload
@@ -13760,6 +13813,8 @@ def _apply_streaming_offload(
         # image loads: a plan-time miss re-reads the budget at pin start; denoiser prefix first, then encoders
         late_dits = prefetch and not defer and (not pin_dits or partial_dits)
         if partial_dits:
+            # an encoder pinned whole has no cap: without room for the first picture too it pins a capped prefix
+            pin_encoders = pin_encoders and (pin_dits or not _first_render_reserve_mib(pipe))
             pin_dits = False  # the streamed groups pin once the resident ones are on the card
         late_image = False
         if encoder_prefixes and not pin_encoders:
@@ -13786,6 +13841,7 @@ def _apply_streaming_offload(
             pinned_mib[0] = leaf_mib
         else:
             pinned_mib[0] = encoder_left_mib
+        pinned_mib[0] += _first_render_reserve_mib(pipe)
 
         for comp_name, (module, offload_type) in streamed.items():
             kwargs: dict[str, Any] = {
