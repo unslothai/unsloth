@@ -159,20 +159,24 @@ def _streamed_titles(streamed: str) -> list[str]:
     return titles
 
 
-def _next_unused_seed_action(plan: dict, used_queries: set[str]) -> dict[str, str] | None:
+def _unused_seed_actions(plan: dict, used_queries: set[str]) -> list[dict[str, str]]:
+    actions: dict[str, dict[str, str]] = {}
     for seed in plan.get("steps") or []:
         try:
             query = _sanitize_public_query(str(seed.get("query") or seed.get("title") or ""))
         except ValueError:
             continue
-        if query in used_queries:
-            continue
-        return {
-            "action": "search",
-            "title": str(seed.get("title") or "Plan follow-up")[:200],
-            "query": query,
-        }
-    return None
+        if query not in used_queries and query not in actions:
+            actions[query] = {
+                "action": "search",
+                "title": str(seed.get("title") or "Plan follow-up")[:200],
+                "query": query,
+            }
+    return list(actions.values())
+
+
+def _next_unused_seed_action(plan: dict, used_queries: set[str]) -> dict[str, str] | None:
+    return next(iter(_unused_seed_actions(plan, used_queries)), None)
 
 
 def _parse_and_validate_action(

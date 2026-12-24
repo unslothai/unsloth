@@ -60,6 +60,7 @@ from core.research.parsing import (
     _recover_report_from_reasoning,
     _report_after_boundary,
     _streamed_titles,
+    _unused_seed_actions,
 )
 from core.research.citations import (
     _allowed_document_citations,
@@ -1100,6 +1101,21 @@ def _mark_page_read(unread: dict[str, tuple[int, int]], url: str, read_to: int, 
         unread[url] = (read, total)
     else:
         unread.pop(url, None)
+
+
+def _add_page_note(
+    notes: list[str | tuple[str, ...]],
+    page_notes: dict[str, int],
+    url: str,
+    heading: str,
+    web_part: str,
+) -> None:
+    """Every part of a page goes in one note, so a long page takes one share of the evidence."""
+    if url in page_notes:
+        notes[page_notes[url]] += (f"{heading}\n{web_part}",)
+    else:
+        page_notes[url] = len(notes)
+        notes.append((heading, web_part))
 
 
 def _merge_scraped_evidence(raw_result: str, scraped_section: str) -> str:
@@ -2671,6 +2687,7 @@ class ResearchSupervisor:
         fetched: set[tuple[str, int]] = set()
         failed_fetches: set[tuple[str, int]] = set()
         unread: dict[str, tuple[int, int]] = {}
+        page_notes: dict[str, int] = {}
         completed_steps = 0
         step_error = ""
         question, conversation_context, user_text = await asyncio.to_thread(
@@ -2781,15 +2798,18 @@ class ResearchSupervisor:
                 completed_steps += 1
             title = str(step.get("title") or "Recovered research step")
             heading = f"### {title} ({action})\nInput: {argument}"
-            notes.append(
-                (
-                    heading,
-                    f"Result:\n{web_evidence}",
-                    f"Knowledge base:\n{rag_evidence}{mcp_evidence}",
+            if action == "fetch":
+                _add_page_note(notes, page_notes, argument, heading, f"Result:\n{web_evidence}")
+            else:
+                notes.append(
+                    (
+                        heading,
+                        f"Result:\n{web_evidence}",
+                        f"Knowledge base:\n{rag_evidence}{mcp_evidence}",
+                    )
+                    if rag_evidence or mcp_evidence
+                    else f"{heading}\nResult:\n{web_evidence}"
                 )
-                if rag_evidence or mcp_evidence
-                else f"{heading}\nResult:\n{web_evidence}"
-            )
             decision_notes.append(f"{heading}\nResult:\n{web_evidence}")
 
         start_position = (
@@ -2947,7 +2967,10 @@ class ResearchSupervisor:
             read_to = unread.get(argument, (0, 0))[0]
             start = action.get("start", 0)
             # Never past the unread part: a skipped gap would lead back to a start already fetched.
-            if start > read_to or (argument, start) in fetched:
+            start = min(start, read_to)
+            # A repeated fetch reads on only while every planned search still has a step.
+            planned = len(_unused_seed_actions(run["plan"], used_queries))
+            if (argument, start) in fetched and max_steps - position > planned:
                 start = read_to
             duplicate = (action["action"] == "search" and argument in used_queries) or (
                 action["action"] == "fetch" and (argument, start) in fetched
@@ -3182,13 +3205,16 @@ class ResearchSupervisor:
             web_part = f"Result:\n{result}"
             rag_part = f"Knowledge base:\n{_truncate_evidence(rag_result, 6000)}{mcp_evidence}"
             # Text-only replies such as "No matching chunks" stay behind the web results, cut first.
-            notes.append(
-                (heading, web_part, rag_part)
-                if rag_sources
-                else f"{heading}\n{web_part}\n\n{rag_part}"
-                if rag_result
-                else f"{heading}\n{web_part}"
-            )
+            if action["action"] == "fetch" and not step_failed:
+                _add_page_note(notes, page_notes, argument, heading, web_part)
+            else:
+                notes.append(
+                    (heading, web_part, rag_part)
+                    if rag_sources
+                    else f"{heading}\n{web_part}\n\n{rag_part}"
+                    if rag_result
+                    else f"{heading}\n{web_part}"
+                )
             decision_notes.append(f"{heading}\nResult:\n{result}")
             clean_result = strip_result_for_model(result, "web_search")
             if step_failed:

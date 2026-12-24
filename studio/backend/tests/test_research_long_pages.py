@@ -54,7 +54,11 @@ def research_home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _create(rag_scope = None, **budgets):
+def _create(
+    rag_scope = None,
+    queries = ("similar tools",),
+    **budgets,
+):
     research_db.create_run(
         run_id = "run-1",
         owner_subject = "alice",
@@ -78,7 +82,7 @@ def _create(rag_scope = None, **budgets):
     )
     planned = research_db.set_plan(
         "run-1",
-        {"title": "Plan", "steps": [{"title": "Similar", "query": "similar tools"}]},
+        {"title": "Plan", "steps": [{"title": query, "query": query} for query in queries]},
     )
     research_db.approve("run-1", planned["planRevision"], planned["planHash"])
 
@@ -373,3 +377,34 @@ def test_a_long_scraped_page_can_be_read_on(research_home, monkeypatch):
     assert all("web_search" not in text for text in seen)
     assert f"[Characters 0 to 16000 of {len(BODY)} on {other}]" in prompts["synthesis"][0][1]
     assert calls[-1] == {"url": other, "start": 16000}
+
+
+def test_a_model_repeating_one_fetch_still_runs_the_planned_searches(research_home, monkeypatch):
+    planned = ["first topic", "second topic", "third topic"]
+    _create(queries = planned, maxSteps = 6)
+    finished, calls, _ = _process(monkeypatch, [_fetch()] * 6)
+
+    assert finished["status"] == "completed"
+    assert [call["query"] for call in calls if "query" in call] == planned
+    assert [call.get("start", 0) for call in calls if "url" in call] == [0, 12000, 24000]
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_a_long_page_does_not_crowd_other_pages_out_of_the_report(
+    research_home, monkeypatch, resumed
+):
+    other = "https://other.test/tools"
+    short = BODY[:9000] + "The answer is on the shorter page."
+    pages = [("text", LINKED, BODY), ("text", other, short), ("text", LINKED, BODY)]
+    search = {"action": "search", "title": "Find", "query": "similar tools"}
+    decisions = [search, _fetch(url = other), *(_fetch(start = s) for s in (12000, 24000, 36000))]
+    _create()
+    _, _, prompts = _process(monkeypatch, decisions, pages = pages)
+    if resumed:
+        _resume()
+        _, _, prompts = _process(monkeypatch, [FINISH])
+
+    for phase in ("synthesis_audit", "synthesis"):
+        prompt = prompts[phase][0][1]
+        assert "The answer is on the shorter page." in prompt
+        assert len(_parts(prompt)) == 4
