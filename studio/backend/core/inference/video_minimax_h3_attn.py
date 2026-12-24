@@ -759,11 +759,16 @@ def install_gfx1151_video_auto(
             if not _GFX1151_VIDEO_RACES[key]:
                 return 0
 
-        # The speed and accuracy checks cover only the attention kernel. Keep
-        # stock QKV, normalization, RoPE and the original dispatch on exact steps.
+        # The checks cover only the attention kernel: stock normalization, RoPE and, on exact steps, original dispatch.
+        # RDNA4's shared Q / K / V rotation + rounding gives the same bytes.
         saved = {m: m.processor for m in modules}
+        shared = (
+            rdna4
+            and _enabled(SHARED_QKV_ENV)
+            and all(rdna_native_rotated(p) for m in modules for p in (m.to_q, m.to_k, m.to_v))
+        )
         if install_strided_attention(
-            torch.nn.ModuleList(modules), qk_rope = False, shared_qkv = False, stock_dispatch = True
+            torch.nn.ModuleList(modules), qk_rope = False, shared_qkv = shared, stock_dispatch = True
         ) != len(modules):
             return 0
         count = _i8.install_int8_attention(

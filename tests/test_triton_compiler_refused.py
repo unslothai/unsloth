@@ -195,6 +195,7 @@ def test_a_refused_helper_keeps_triton_for_training(monkeypatch, known):
     monkeypatch.setattr(refused, "_spent", 0.0)
     monkeypatch.setattr(refused, "_still_refused", [])
     monkeypatch.setitem(fallback._DRIVER, "ready", None)
+    monkeypatch.setenv(fallback.REFUSED_ENV, "")
     monkeypatch.setitem(
         fallback._DRIVER,
         "log",
@@ -203,6 +204,7 @@ def test_a_refused_helper_keeps_triton_for_training(monkeypatch, known):
     monkeypatch.setattr(off, "sys", types.SimpleNamespace(platform = "win32", modules = sys.modules))
     off._go_around_refused_helper()
     assert off._driver_ready() is known
+    assert os.environ[fallback.REFUSED_ENV] == ("" if known else "1")
     if known:
         assert now[0] == 0 and warned == []
     else:
@@ -254,3 +256,4 @@ def test_such_a_triton_compiles_nothing(monkeypatch):
     monkeypatch.setattr(off, "sys", types.SimpleNamespace(platform = "win32", modules = modules))
     assert off.switch_off() and modules["triton"] is None and off._DRIVER["ready"] is False
     assert len(said) == 1 and "Triton 3.6 is too old." in said[0]
+    assert off.REFUSED_ENV not in off.os.environ

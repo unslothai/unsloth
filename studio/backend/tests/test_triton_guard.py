@@ -415,12 +415,14 @@ code_integrity.smart_app_control_is_on = lambda: {enforced}
 guard.importlib.metadata.version = lambda name: {{"triton-windows": {version!r}}}[name]
 def build():
     return healthy
+planned = guard.triton_off_reason() is None  # a load is planned before the check runs
 verdicts = [guard.ensure_triton_builds(), guard.ensure_triton_builds()]
-out(verdicts = verdicts, off = sys.modules["triton"] is None, builds = len(builds),
+out(planned = planned, verdicts = verdicts, off = sys.modules["triton"] is None, builds = len(builds),
     disabled = bool(torch._dynamo.config.disable), warnings = records)
 """
     )
     assert got["verdicts"] == [not off, not off]
+    assert got["planned"] is not off
     assert got["off"] is off and got["disabled"] is off
     assert got["builds"] == (0 if off else 1)
     assert len(got["warnings"]) == (1 if off else 0)
@@ -506,7 +508,8 @@ sys.modules["triton.backends"], sys.modules["triton.backends.nvidia"] = backends
 on = guard.ensure_triton_builds()
 guard.ensure_triton_builds()
 out(on = on, builds = len(builds), waited = sum(waited), records = records, said = said, asked = asked,
-    reason = guard.triton_off_reason(), triton = sys.modules["triton"] is not None)
+    reason = guard.triton_off_reason(), triton = sys.modules["triton"] is not None,
+    told = os.environ.get("UNSLOTH_TRITON_REFUSED"))
 """
 
 
@@ -538,6 +541,7 @@ def test_a_refused_helper_is_replaced_by_python_without_waiting(tmp_path):
     )
     assert (got["on"], got["triton"], got["reason"]) == (True, True, None)
     assert got["builds"] == 2 and got["waited"] == 0
+    assert got["told"] is None  # or every process Studio starts would leave Triton off
     assert got["records"] == [] and len(got["said"]) == 2 and "without that file" in got["said"][1]
 
 
@@ -567,7 +571,7 @@ def test_a_refused_ptxas_turns_triton_off_and_the_next_start_does_not_wait(tmp_p
     for got in (first, second):
         assert (got["on"], got["triton"]) == (False, False)
         (message,) = got["records"]
-        assert "ptxas" in message and "Smart App Control" in message
+        assert "ptxas" in message and "Smart App Control" in message and got["told"] == "1"
     assert 0 < first["waited"] <= 30 and second["waited"] == 0
     allowed = _refused(tmp_path, body)
     assert allowed["on"] and allowed["records"] == [] and allowed["asked"] == [120]
@@ -665,3 +669,125 @@ def test_studio_itself_goes_on_without_a_refused_helper(tmp_path):
         {"TRITON_CACHE_DIR": str(tmp_path), "PYTHONPATH": str(_BACKEND.parents[1])},
     )
     assert got == {"on": True, "asked": True, "quick": True, "records": [], "python": "function"}
+
+
+_REFUSED_TRITON = (
+    _STUB_TRITON
+    + """
+def build():
+    raise ImportError("DLL load failed while importing cuda_utils: Windows Smart App Control blocked cuda_utils.pyd "
+        "(or a library it loads).")
+"""
+)
+_WORKER = """
+import json, logging, sys, types
+sys.path.insert(0, {backend!r})
+said = []
+log = logging.getLogger("worker")
+log.info = log.warning = lambda text, *a: said.append(text % a)
+from core import _msvc_env, _triton_guard
+sys.platform = "win32"
+_msvc_env._torch_is_rocm_build = lambda: False
+_msvc_env.crt_headers_reachable = lambda: True
+sys.modules["triton"] = types.ModuleType("triton")
+_msvc_env.gate_torch_compile_on_windows(log)
+print("SAID " + json.dumps([said, sys.modules["triton"] is None]))
+"""
+
+
+def test_a_worker_keeps_what_windows_refused_in_the_main_process():
+    """Smart App Control blocks the helper in Studio's process; a worker then said "torch.compile enabled"."""
+    worker = _WORKER.format(backend = str(_BACKEND))
+    got = _run(
+        _REFUSED_TRITON
+        + f"""
+import subprocess
+verdict = guard.ensure_triton_builds()
+done = subprocess.run([sys.executable, "-c", {worker!r}], capture_output = True, text = True)
+print(done.stderr, file = sys.stderr)
+said, hidden = json.loads(done.stdout.split("SAID ")[-1])
+out(verdict = verdict, builds = len(builds), warnings = records, said = said, hidden = hidden)
+"""
+    )
+    assert got["verdict"] is False and got["builds"] == 1
+    # Nothing to install: the advice for a missing compiler would send the user the wrong way.
+    assert len(got["warnings"]) == 1 and "Smart App Control" in got["warnings"][0]
+    assert "Visual Studio" not in got["warnings"][0] and "restart Studio" in got["warnings"][0]
+    assert got["hidden"] is True and len(got["said"]) == 1
+    assert "enabled" not in got["said"][0] and "refused Triton earlier" in got["said"][0]
+
+
+@pytest.mark.parametrize("first", ["parent", "unsloth"])
+def test_a_refusal_found_elsewhere_is_not_asked_again(first):
+    found = """
+os.environ["UNSLOTH_TRITON_REFUSED"] = "1"
+"""
+    if first == "unsloth":
+        found = """
+sys.modules["unsloth._triton_off"] = types.SimpleNamespace(IS_OFF = True)
+sys.modules["triton"] = sys.modules["triton.runtime"] = None
+"""
+    got = _run(
+        _REFUSED_TRITON
+        + """
+held = types.ModuleType("core.inference.held")
+held.triton, held._HAVE_TRITON = stub, True
+sys.modules[held.__name__] = held
+"""
+        + found
+        + """
+verdicts = [guard.ensure_triton_builds(), guard.ensure_triton_builds()]
+from core.inference.diffusion_speed import torch_compile_runtime_available
+out(verdicts = verdicts, builds = len(builds), held = [held.triton is None, held._HAVE_TRITON],
+    compile = torch_compile_runtime_available())
+"""
+    )
+    assert got["verdicts"] == [False, False] and got["builds"] == 0
+    assert got["held"] == [True, False] and got["compile"] is False
+
+
+@pytest.mark.parametrize("text", ["cuda_utils", "libtriton"])
+def test_a_refusal_in_windows_own_words_is_one(text):
+    raise_it = f"""raise ImportError("DLL load failed while importing {text}: "
+        "An Application Control policy has blocked this file.")"""
+    refuse = f"def build():\n    {raise_it}\n"
+    if text == "libtriton":
+        refuse = f"""
+class Refuse:
+    def find_spec(self, name, path = None, target = None):
+        if name == "triton":
+            {raise_it}
+sys.meta_path.insert(0, Refuse())
+del sys.modules["triton"], sys.modules["triton.runtime"]
+"""
+    got = _run(
+        _STUB_TRITON
+        + refuse
+        + """
+out(verdicts = [guard.ensure_triton_builds(), guard.ensure_triton_builds()], warnings = records,
+    told = os.environ.get("UNSLOTH_TRITON_REFUSED"), hidden = sys.modules["triton"] is None)
+""",
+        {"UNSLOTH_TRITON_REFUSED": ""},
+    )
+    assert got["verdicts"] == [False, False] and got["told"] == "1" and got["hidden"]
+    assert len(got["warnings"]) == 1 and "Smart App Control" in got["warnings"][0]
+    assert "Visual Studio" not in got["warnings"][0]
+
+
+def test_image_training_asks_before_its_first_step():
+    got = _run(
+        _REFUSED_TRITON
+        + """
+import queue
+from core.training import diffusion_lora_trainer as mod
+seen = []
+mod._config_from_dict = lambda c: types.SimpleNamespace(
+    normalized = lambda: types.SimpleNamespace(resolved_family = "sdxl", num_gpus = 1))
+mod.get_trainer = lambda family: lambda cfg, **kw: seen.append(
+    [sys.modules["triton"] is None, torch._dynamo.config.disable])
+events = queue.Queue()
+mod.run_diffusion_training_process(event_queue = events, stop_queue = queue.Queue(), config = {})
+out(seen = seen, events = [str(events.get()) for _ in range(events.qsize())])
+"""
+    )
+    assert got["seen"] == [[True, True]], got["events"]

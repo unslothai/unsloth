@@ -463,6 +463,7 @@ def launch(
     if enter_hook is not None:
         enter_hook(launch_metadata)
     config, config_address, attributes, attributes_address = _launch_memory()
+    # kept: the driver reads the tensor maps during the launch
     parameters, kept = _parameters(annotations, signature, args, global_scratch, profile_scratch)
     if grid_x * grid_y * grid_z > 0:
         warps, ctas, shared = kernel_metadata

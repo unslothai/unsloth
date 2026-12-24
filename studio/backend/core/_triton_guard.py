@@ -20,10 +20,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 
 logger = logging.getLogger(__name__)
 
 GUARD_ENV = "UNSLOTH_TRITON_GUARD"
+# Set where Windows refused Triton (here or in unsloth/torch_native_fallback.py); child processes inherit it.
+REFUSED_ENV = "UNSLOTH_TRITON_REFUSED"
+_BLOCKED = "Windows Smart App Control blocked"  # must match unsloth/_windows_refused_libraries.py
 
 _LOCK = threading.Lock()
 _CHECKED = False
@@ -37,11 +41,44 @@ _ALSO_ASKED = ("torch.utils._triton", "transformers.utils.import_utils")
 
 def triton_off_reason() -> str | None:
     """Why Triton is off in this process, or None while it is on."""
-    return _OFF_REASON
+    if _OFF_REASON is not None or not _enabled():
+        return _OFF_REASON
+    return _too_old_for_smart_app_control() or _off_already()
 
 
 def _enabled() -> bool:
     return (os.environ.get(GUARD_ENV) or "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def refused_before() -> bool:
+    return os.environ.get(REFUSED_ENV) == "1"
+
+
+def is_refusal(exc: BaseException | None) -> bool:
+    from utils.code_integrity import is_policy_refusal  # noqa: PLC0415
+    for _ in range(20):
+        if exc is None:
+            return False
+        if _BLOCKED in str(exc) or is_policy_refusal(exc):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def note_refusal(exc: BaseException) -> bool:
+    if not is_refusal(exc):
+        return False
+    os.environ[REFUSED_ENV] = "1"
+    return True
+
+
+def _off_already() -> str | None:
+    if refused_before():
+        return "Windows Smart App Control refused it earlier in this session"
+    # `import unsloth` may have hidden Triton already; only its IS_OFF flag says so.
+    if getattr(sys.modules.get("unsloth._triton_off"), "IS_OFF", False):
+        return "Unsloth found that it cannot start here"
+    return None
 
 
 def _is_out_of_memory(exc: BaseException) -> bool:
@@ -129,11 +166,6 @@ def _refusals():
         if sys.modules.get(name) is not None:
             return sys.modules[name]
     return None
-
-
-def was_refused(exc: BaseException) -> bool:
-    refusals = _refusals()
-    return refusals is not None and refusals.came_from_refusal(exc)
 
 
 def _helper():
@@ -242,8 +274,13 @@ def _kernel_compiler_refused() -> BaseException | None:
 
 def _explain(exc: BaseException) -> tuple[str, str]:
     """(what is missing, how to fix it)."""
-    if was_refused(exc):
-        return str(exc).rstrip("."), "Windows may allow the file later: wait a while"
+    if _BLOCKED in str(exc):  # names the file
+        return str(exc).rstrip("."), "Wait a while (Windows may allow the file later)"
+    if refused_before() or is_refusal(exc):
+        return (
+            "Windows Smart App Control blocked one of its files",
+            "Wait a while (Windows may allow the file later)",
+        )
     if sys.platform.startswith("linux"):
         missing = _missing_tool()
         if missing is not None:
@@ -266,7 +303,6 @@ def _switch_off(reason: str) -> None:
     global _OFF_REASON
     _OFF_REASON = reason
     # ``import triton`` now raises ImportError, the case every Triton path already handles.
-    held = sys.modules.get("triton")
     saved = {n: m for n, m in sys.modules.items() if n == "triton" or n.startswith("triton.")}
     sys.modules.update(dict.fromkeys(("triton", *saved)))  # type: ignore[arg-type]
     # Back at exit, or Triton's library prints leak notices.
@@ -275,7 +311,8 @@ def _switch_off(reason: str) -> None:
         if module is None or not (name.startswith("core.") or name in _ALSO_ASKED):
             continue
         space = vars(module)
-        if held is not None and space.get("triton") is held:
+        held = space.get("triton")
+        if isinstance(held, types.ModuleType) and held.__name__ == "triton":
             space["triton"] = None
         if "_HAVE_TRITON" in space:
             space["_HAVE_TRITON"] = False
@@ -305,18 +342,6 @@ def _switch_off(reason: str) -> None:
         logger.debug("torch.compile could not be switched off", exc_info = True)
 
 
-def _go_without(exc: BaseException, log: logging.Logger) -> None:
-    reason, fix = _explain(exc)
-    _switch_off(reason)
-    log.warning(
-        "Triton cannot build GPU kernels on this machine: %s. Pictures and videos still render, only "
-        "slower. %s, then restart Studio.",
-        reason,
-        fix,
-    )
-    log.debug("Triton's driver could not be created", exc_info = exc)
-
-
 def _too_old_for_smart_app_control() -> str | None:
     """Same rule as unsloth/_triton_off.py, which this process never imports."""
     from utils.code_integrity import smart_app_control_is_on  # noqa: PLC0415
@@ -333,6 +358,18 @@ def _too_old_for_smart_app_control() -> str | None:
         f"Triton {version} compiles a new library for each kernel, and Windows Smart App Control refuses some of "
         "them (PyTorch 2.12 or newer with triton-windows 3.7 or newer works)"
     )
+
+
+def _give_up(exc: BaseException, log: logging.Logger) -> None:
+    reason, fix = _explain(exc)
+    _switch_off(reason)
+    log.warning(
+        "Triton cannot build GPU kernels on this machine: %s. Pictures and videos still work, only "
+        "slower. %s, then restart Studio.",
+        reason,
+        fix,
+    )
+    log.debug("Triton could not start", exc_info = exc)
 
 
 def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
@@ -361,18 +398,29 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
                     "Triton stays off: %s. Pictures and videos still render, only slower.", refused
                 )
                 return False
-            import triton  # noqa: PLC0415
+            off = _off_already()
+            if off is not None:
+                _switch_off(off)
+                log.info("Triton stays off: %s. Restart Studio to try again.", off)
+                _CHECKED = True
+                return False
+            try:
+                import triton  # noqa: PLC0415
+            except Exception as exc:  # noqa: BLE001
+                if not note_refusal(exc):
+                    raise
+                _give_up(exc, log)
+                _CHECKED = True
+                return False
 
             usable = callable(getattr(triton, "jit", None))
         except Exception as exc:  # noqa: BLE001 - no Triton: every path has handled that already
             if _is_out_of_memory(exc):
                 raise
             usable = False
-            if was_refused(exc):
-                _go_without(exc, log)  # or every kernel module would ask Windows again
         if not usable:
             _CHECKED = True
-            return _OFF_REASON is None
+            return True
         if sys.platform.startswith("linux"):
             from ._linux_cc import ensure_linux_c_compiler  # noqa: PLC0415
 
@@ -382,13 +430,13 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
             _start_driver()
             refused = _kernel_compiler_refused()
             if refused is not None:
-                _go_without(refused, log)
+                note_refusal(refused)
+                _give_up(refused, log)
         except Exception as exc:  # noqa: BLE001
             if _is_out_of_memory(exc):
                 raise
-            # A refused library is no broken toolchain: another build is refused as well.
-            if was_refused(exc) or not _repaired_on_windows():
-                _go_without(exc, log)
+            if note_refusal(exc) or not _repaired_on_windows():
+                _give_up(exc, log)
         _CHECKED = True
         return _OFF_REASON is None
 
@@ -407,4 +455,5 @@ def _repaired_on_windows() -> bool:
     except Exception as exc:  # noqa: BLE001
         if _is_out_of_memory(exc):
             raise
+        note_refusal(exc)
         return False
