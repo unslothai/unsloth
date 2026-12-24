@@ -1534,6 +1534,11 @@ export const ko = {
       failedToDeleteRun: "실행 삭제에 실패했습니다",
       failedToRenameChat: "채팅 이름 변경에 실패했습니다",
       failedToRenameRun: "실행 이름 변경에 실패했습니다",
+      filesKept: "복사되지 않음: {names}",
+      filesKeptDescription: "파일은 채팅의 이전 폴더에 남아 있으며 모델은 더 이상 열 수 없습니다.",
+      filesKeptOwnFolder: "이 프로젝트는 사용자의 폴더에서 작업하므로 그 폴더에는 아무것도 추가하지 않았습니다. 파일은 채팅의 이전 폴더에 남아 있으며 모델은 더 이상 열 수 없습니다.",
+      filesRenamed: "새 이름으로 복사됨: {names}",
+      filesRenamedDescription: "다른 파일이 이미 이전 이름을 쓰고 있습니다.",
     },
   },
   settings: {
@@ -4882,6 +4887,11 @@ export const ko = {
         dockerUpdateCommand: "Docker 업데이트 명령",
         dockerPullThenRecreate: "최신 이미지로 옮기려면 이미지를 pull한 다음 컨테이너를 삭제하고 같은 docker run 명령과 같은 볼륨으로 다시 시작하세요. 볼륨에 Unsloth 데이터가 남아 있습니다:",
         dockerPullCommand: "docker pull 명령",
+        dockerDataNotKept: "Unsloth 데이터가 이름 있는 볼륨이나 호스트 폴더에 있지 않으므로, 이 컨테이너를 삭제하면 계정, 채팅, 프로젝트, 학습한 모델이 사라집니다.",
+        dockerCopyData: "보관하려면 최신 이미지로 옮기기 전에 새 볼륨으로 복사하세요. 이 명령은 먼저 Unsloth를 중지합니다. 컨테이너의 다른 폴더에 저장한 파일은 복사되지 않습니다. Windows에서는 PowerShell이 복사본을 손상시킬 수 있으므로 명령 프롬프트(cmd)에서 실행하세요:",
+        dockerCopyDataCommand: "Docker 복사 명령",
+        dockerPullThenAddVolume: "그런 다음 최신 이미지를 pull하고 컨테이너를 삭제한 뒤, 같은 docker run 명령에 아래 볼륨 옵션을 추가해 다시 시작하세요:",
+        dockerVolumeOption: "docker run 볼륨 옵션",
         desktopReady: "데스크톱 앱 업데이트",
         desktopReadyDescription:
           "새로운 데스크톱 앱 버전이 있는지 확인합니다.",

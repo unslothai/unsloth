@@ -154,6 +154,7 @@ from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_lim
 from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
+from core.inference.tool_time_zone import time_zone_env
 from integrations.blender import hosted as hosted_blender
 from core.research.redaction import _sanitize_public_query
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
@@ -10400,6 +10401,7 @@ def _build_safe_env(
         "HOME": workdir,
         "TMPDIR": temp_dir,
         "LANG": os.environ.get("LANG", "C.UTF-8"),
+        **time_zone_env(),
         "TERM": "dumb",
         "PYTHONIOENCODING": "utf-8",
         "PYTHONUNBUFFERED": "1",
@@ -10586,6 +10588,7 @@ def _build_bypass_env(workdir: str, *, private_temp_dir: "str | None" = None) ->
             env[var] = workdir
     env.setdefault("MPLBACKEND", "Agg")
     env["PYTHONUNBUFFERED"] = "1"
+    env.update(time_zone_env())
     return env
 
 
@@ -13492,10 +13495,14 @@ def _edit_file_resolve(
     candidate = raw
     # An absolute path already inside the workdir is real, not a habit to strip.
     already_inside = os.path.isabs(raw) and not _is_outside_workdir(raw, workdir)
+    mounted = False
     if not disable_sandbox and not already_inside:
         for prefix in _MISSING_PATH_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                candidate = candidate[len(prefix) :].lstrip("/")
+                inner = candidate[len(prefix) :].lstrip("/")
+                mounted = os.path.exists(prefix)
+                if not mounted:
+                    candidate = inner
                 break
     if not candidate:
         return None, "Error: 'path' is required."
@@ -13506,10 +13513,15 @@ def _edit_file_resolve(
         return None, f"Error: cannot resolve path '{raw}'."
     # Full access runs python/terminal unsandboxed already; confining this one only pushes models to cat.
     if not disable_sandbox and _is_outside_workdir(target, workdir):
+        advice = f"Use a relative path (for example '{os.path.basename(raw) or 'file.py'}')."
+        if mounted:
+            advice = "To write there, use python or terminal with that same path."
+            local = os.path.join(workdir, inner)
+            if os.path.isfile(local) and not _is_outside_workdir(local, workdir):
+                advice += f" To edit the working directory's own copy, use '{inner}'."
         return None, (
             f"Error: '{raw}' is outside this conversation's working directory, "
-            "which is the only place edit_file can write. Use a relative path "
-            f"(for example '{os.path.basename(raw) or 'file.py'}')."
+            f"which is the only place edit_file can write. {advice}"
         )
     return target, ""
 
@@ -17030,16 +17042,16 @@ def execute_tool(
             from .generate_image_tool import run_generate_image as run_media_tool
         else:
             from .generate_video_tool import run_generate_video as run_media_tool
+        from .moved_chats import note_generated
         with _session_in_flight(session_id):
-            return _fit_result_to_room(
-                run_media_tool(
-                    arguments,
-                    workdir = _get_workdir(session_id),
-                    cancel_event = cancel_event,
-                    timeout = effective_timeout,
-                ),
-                name,
+            result = run_media_tool(
+                arguments,
+                workdir = _get_workdir(session_id),
+                cancel_event = cancel_event,
+                timeout = effective_timeout,
             )
+            note_generated(session_id, result)
+            return _fit_result_to_room(result, name)
     return f"Unknown tool: {name}"
 
 
@@ -20155,6 +20167,23 @@ _PAGE_READ_ON_NOTICE = '\n\n... (truncated, {} chars total. To read the rest, ca
 _PAGE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)") + r"\Z")
 
 
+_BREAKS = (re.compile(r"\n"), re.compile(r"[.!?。！？](?=\s)|[。！？]"), re.compile(r"\s"))
+
+
+def _between_lines(text: str, cut: int) -> int:
+    """``cut``, or a little before it where a line, a sentence or at least a word ends: a fact split
+    over two reads is whole in neither."""
+    if not 0 < cut < len(text) or text[cut] == "\n":
+        return cut
+    since = cut - min(cut // 8, 400)
+    for ends in _BREAKS:
+        # One further, to see the space after a sentence that ends at the cut.
+        found = [m.end() for m in ends.finditer(text, since, cut + 1) if m.end() <= cut]
+        if found:
+            return found[-1]
+    return cut
+
+
 def _truncate_page_text(
     text: str,
     max_chars: int,
@@ -20168,6 +20197,7 @@ def _truncate_page_text(
     cut = _dense_char_limit(window, max_chars)
     if len(window) <= cut:
         return window
+    cut = _between_lines(window, cut)
     return window[:cut] + _PAGE_READ_ON_NOTICE.format(len(text), start + cut)
 
 
@@ -24877,7 +24907,8 @@ def _fit_result_to_room(
         )
         total, next_start = int(read_on.group(1)), int(read_on.group(2))
         if limit:
-            next_start = max(0, next_start - (len(page) - min(limit, len(page))))
+            limit = _between_lines(page, min(limit, len(page)))
+            next_start = max(0, next_start - (len(page) - limit))
             return page[:limit] + _PAGE_READ_ON_NOTICE.format(total, next_start) + suffix
         # No room for the notice: the short form, cut as any other result.
         body = page + f"\n\n... (truncated, {total} chars total)"
@@ -25326,15 +25357,40 @@ def save_sandbox_upload(
     return {"name": name, "path": os.path.join(workdir, name), "replaced": replaced}
 
 
-def _install_upload(workdir: str, name: str, chunks: "Iterable[bytes]", overwrite: bool) -> bool:
+def _link_in(source: str, name: str, dir_fd: "int | None") -> None:
+    """Gives the file its name, never over one a tool put there: FileExistsError."""
+    at = {} if dir_fd is None else {"dir_fd": dir_fd}
+    pair = {} if dir_fd is None else {"src_dir_fd": dir_fd, "dst_dir_fd": dir_fd}
+    try:
+        os.link(source, name, **pair, **_LINK_NOFOLLOW)
+    except (FileExistsError, FileNotFoundError):
+        raise
+    except OSError:
+        # A volume without hard links: claim the name exclusively, then rename onto the claim.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        os.close(os.open(name, flags, 0o600, **at))
+        os.replace(source, name, **pair)
+    else:
+        _quiet_unlink(source, dir_fd = dir_fd)
+
+
+def _install_upload(
+    workdir: str,
+    name: str,
+    chunks: "Iterable[bytes]",
+    overwrite: bool,
+    keep_as: "str | None" = None,
+) -> bool:
     """Stream into a fresh O_EXCL file, then link it in or, when replacing, rename onto the name. Through a
-    directory descriptor where the platform has one, like the spill writer, so no link is followed."""
-    dir_fd = (
-        os.open(workdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW) if _DIR_FD_WRITES else None
-    )
-    tmp, dest = f".tmp-{uuid.uuid4().hex[:12]}", name
-    if dir_fd is None:
-        tmp, dest = os.path.join(workdir, tmp), os.path.join(workdir, name)
+    directory descriptor where the platform has one, like the spill writer, so no link is followed.
+    The replaced file stays next to it as *keep_as*."""
+    if "/" in name:
+        dir_fd, dest, _path = file_history._open_parent(workdir, name, create_dirs = True)
+    elif _DIR_FD_WRITES:
+        dir_fd, dest = os.open(workdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW), name
+    else:
+        dir_fd, dest = None, os.path.join(workdir, name)
+    tmp = os.path.join(os.path.dirname(dest), f".tmp-{uuid.uuid4().hex[:12]}")
     at = {} if dir_fd is None else {"dir_fd": dir_fd}
     pair = {} if dir_fd is None else {"src_dir_fd": dir_fd, "dst_dir_fd": dir_fd}
     flags = (
@@ -25355,22 +25411,18 @@ def _install_upload(workdir: str, name: str, chunks: "Iterable[bytes]", overwrit
             existed = False
         if existed and not overwrite:
             raise SandboxUploadExists(name)
-        if not existed:
-            try:
-                # link, not rename: it fails when a tool took the name since the check.
-                os.link(tmp, dest, **pair, **_LINK_NOFOLLOW)
-                return False
-            except FileExistsError:
-                if not overwrite:
-                    raise SandboxUploadExists(name) from None
-            except OSError:
-                # A volume without hard links: claim the name exclusively, then rename onto the claim.
+        try:
+            if existed and keep_as:
+                # Out of the way first: what takes the name from here on is another file.
+                os.replace(dest, os.path.join(os.path.dirname(dest), keep_as), **pair)
+                overwrite = False
+            if not (existed and overwrite):
                 try:
-                    os.close(os.open(dest, flags, 0o600, **at))
+                    _link_in(tmp, dest, dir_fd)
+                    return existed
                 except FileExistsError:
                     if not overwrite:
                         raise SandboxUploadExists(name) from None
-        try:
             os.replace(tmp, dest, **pair)
         except (IsADirectoryError, NotADirectoryError, PermissionError) as exc:
             # A folder holds the name (Windows reports that as access denied).

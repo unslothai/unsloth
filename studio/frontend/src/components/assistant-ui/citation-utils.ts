@@ -49,6 +49,20 @@ function parseSentinelSources(result: unknown): Citation[] | null {
   });
 }
 
+export function withoutRagSources(result: unknown): unknown {
+  if (typeof result !== "string") return result;
+  const marker = `\n${RAG_SOURCES_SENTINEL}`;
+  const tail = result.lastIndexOf(marker);
+  if (tail < 0) return result;
+  // A recalled message can quote the marker, so only a whole trailing list is the block.
+  try {
+    const sources: unknown = JSON.parse(result.slice(tail + marker.length));
+    return Array.isArray(sources) ? result.slice(0, tail) : result;
+  } catch {
+    return result;
+  }
+}
+
 export function parseCitations(result: unknown): Citation[] {
   const sentinel = parseSentinelSources(result);
   if (sentinel !== null) return sentinel;

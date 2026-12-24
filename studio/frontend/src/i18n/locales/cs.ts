@@ -1641,6 +1641,11 @@ export const cs = {
       failedToDeleteRun: "Běh se nepodařilo smazat",
       failedToRenameChat: "Chat se nepodařilo přejmenovat",
       failedToRenameRun: "Běh se nepodařilo přejmenovat",
+      filesKept: "Nezkopírováno: {names}",
+      filesKeptDescription: "Zůstávají v předchozí složce chatu, kde je model už nemůže otevřít.",
+      filesKeptOwnFolder: "Tento projekt pracuje ve vaší vlastní složce, proto do ní nebylo nic přidáno. Soubory zůstávají v předchozí složce chatu, kde je model už nemůže otevřít.",
+      filesRenamed: "Zkopírováno pod novým názvem: {names}",
+      filesRenamedDescription: "Původní název už měl jiný soubor.",
     },
   },
   settings: {
@@ -5225,6 +5230,11 @@ export const cs = {
         dockerUpdateCommand: "Příkaz pro aktualizaci v Dockeru",
         dockerPullThenRecreate: "Chcete-li přejít na nejnovější image, stáhněte ji, pak kontejner odstraňte a spusťte znovu stejným příkazem docker run se stejnými svazky. Svazky uchovají data Unsloth:",
         dockerPullCommand: "Příkaz docker pull",
+        dockerDataNotKept: "Data Unsloth nejsou na pojmenovaném svazku ani ve složce na hostiteli, takže po odstranění tohoto kontejneru přijdete o účet, chaty, projekty i natrénované modely.",
+        dockerCopyData: "Chcete-li je zachovat, zkopírujte je před přechodem na nejnovější image do nového svazku. Příkaz nejdřív zastaví Unsloth. Soubory uložené v jiných složkách kontejneru se nezkopírují. Ve Windows ho spusťte v Příkazovém řádku (cmd), protože PowerShell může kopii poškodit:",
+        dockerCopyDataCommand: "Příkaz Dockeru pro kopírování",
+        dockerPullThenAddVolume: "Potom stáhněte nejnovější image, kontejner odstraňte a spusťte znovu stejným příkazem docker run, do kterého přidáte volbu svazku níže:",
+        dockerVolumeOption: "Volba svazku pro docker run",
         desktopReady: "Aktualizace desktopové aplikace",
         desktopReadyDescription:
           "Zkontrolujte, zda je k dispozici novější verze desktopové aplikace.",

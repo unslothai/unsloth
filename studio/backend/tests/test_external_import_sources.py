@@ -216,6 +216,26 @@ def test_a_reimport_moves_chats_out_of_the_folders_an_earlier_build_made(claude_
     assert studio_db.get_chat_project(old_s2) is not None
 
 
+def test_a_reimport_that_moves_a_chat_brings_its_files(claude_home, monkeypatch):
+    from core.inference import file_history, tools
+
+    _cwd_session(claude_home, "s1", SCRATCH)
+    with monkeypatch.context() as old:
+        old.setattr(claude, "_session_cwd", lambda path: "")
+        run_import(claude.SOURCE)
+    before, after = (
+        tools.project_session_id(project_id_for(claude.SOURCE, slug))
+        for slug in (claude.dashed(SCRATCH), claude.NO_FOLDER_SLUG)
+    )
+    chat = thread_id_for(claude.SOURCE, "s1")
+    file_history.set_turn(chat, "turn")
+    edit = {"path": "notes.md", "edits": [{"old_string": "", "new_string": "kept"}]}
+    tools.execute_tool("edit_file", edit, session_id = before, thread_id = chat)
+    file_history.set_turn(None, None)
+    run_import(claude.SOURCE)
+    assert (Path(tools.get_sandbox_workdir(after)) / "notes.md").read_text() == "kept"
+
+
 def test_project_root_follows_a_linked_worktree(tmp_path, monkeypatch):
     import core.external_import as external_import
 

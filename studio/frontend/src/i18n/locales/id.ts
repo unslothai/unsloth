@@ -1640,6 +1640,11 @@ export const id = {
       failedToDeleteRun: "Gagal menghapus proses",
       failedToRenameChat: "Gagal mengganti nama chat",
       failedToRenameRun: "Gagal mengganti nama proses",
+      filesKept: "Tidak disalin: {names}",
+      filesKeptDescription: "File tetap di folder chat sebelumnya, dan model tidak bisa lagi membukanya di sana.",
+      filesKeptOwnFolder: "Proyek ini bekerja di folder Anda sendiri, jadi tidak ada yang ditambahkan ke sana. File tetap di folder chat sebelumnya, dan model tidak bisa lagi membukanya di sana.",
+      filesRenamed: "Disalin dengan nama baru: {names}",
+      filesRenamedDescription: "File lain sudah memakai nama lamanya.",
     },
   },
   settings: {
@@ -5206,6 +5211,11 @@ export const id = {
         dockerUpdateCommand: "Perintah pembaruan Docker",
         dockerPullThenRecreate: "Untuk pindah ke image terbaru, tarik image tersebut, lalu hapus container dan jalankan lagi dengan perintah docker run dan volume yang sama. Volume menyimpan data Unsloth:",
         dockerPullCommand: "Perintah docker pull",
+        dockerDataNotKept: "Data Unsloth tidak berada di volume bernama atau folder host, sehingga akun, obrolan, proyek, dan model terlatih Anda akan hilang saat container ini dihapus.",
+        dockerCopyData: "Untuk menyimpannya, salin ke volume baru sebelum pindah ke image terbaru. Perintah ini menghentikan Unsloth terlebih dahulu. File yang disimpan di folder lain dalam container tidak disalin. Di Windows, jalankan di Prompt Perintah (cmd), karena PowerShell dapat merusak salinannya:",
+        dockerCopyDataCommand: "Perintah salin Docker",
+        dockerPullThenAddVolume: "Lalu tarik image terbaru, hapus container dan jalankan lagi dengan perintah docker run yang sama, ditambah opsi volume di bawah ini:",
+        dockerVolumeOption: "Opsi volume docker run",
         desktopReady: "Pembaruan aplikasi desktop",
         desktopReadyDescription:
           "Periksa apakah versi aplikasi desktop yang lebih baru tersedia.",

@@ -1542,6 +1542,11 @@ export const fr = {
       failedToDeleteRun: "Échec de la suppression de l'entraînement",
       failedToRenameChat: "Échec du renommage de la discussion",
       failedToRenameRun: "Échec du renommage de l'entraînement",
+      filesKept: "Non copiés : {names}",
+      filesKeptDescription: "Ils restent dans l'ancien dossier du chat, où le modèle ne peut plus les ouvrir.",
+      filesKeptOwnFolder: "Ce projet travaille dans votre propre dossier, rien n'y a donc été ajouté. Les fichiers restent dans l'ancien dossier du chat, où le modèle ne peut plus les ouvrir.",
+      filesRenamed: "Copiés sous un nouveau nom : {names}",
+      filesRenamedDescription: "Un autre fichier portait déjà l'ancien nom.",
     },
   },
   settings: {
@@ -4969,6 +4974,11 @@ export const fr = {
         dockerUpdateCommand: "Commande de mise à jour Docker",
         dockerPullThenRecreate: "Pour passer à l'image la plus récente, téléchargez-la, puis supprimez le conteneur et relancez-le avec la même commande docker run et les mêmes volumes. Les volumes conservent les données d'Unsloth :",
         dockerPullCommand: "Commande docker pull",
+        dockerDataNotKept: "Les données d'Unsloth ne sont ni sur un volume nommé ni dans un dossier de l'hôte : votre compte, vos discussions, vos projets et vos modèles entraînés seront perdus à la suppression de ce conteneur.",
+        dockerCopyData: "Pour les conserver, copiez-les dans un nouveau volume avant de passer à l'image la plus récente. La commande arrête d'abord Unsloth. Les fichiers enregistrés dans d'autres dossiers du conteneur ne sont pas copiés. Sous Windows, exécutez-la dans l'Invite de commandes (cmd), car PowerShell peut corrompre la copie :",
+        dockerCopyDataCommand: "Commande de copie Docker",
+        dockerPullThenAddVolume: "Téléchargez ensuite l'image la plus récente, supprimez le conteneur et relancez-le avec la même commande docker run, en ajoutant l'option de volume ci-dessous :",
+        dockerVolumeOption: "Option de volume de docker run",
         desktopReady: "Mises à jour de l’application de bureau",
         desktopReadyDescription:
           "Vérifiez si une version plus récente de l’application de bureau est disponible.",
