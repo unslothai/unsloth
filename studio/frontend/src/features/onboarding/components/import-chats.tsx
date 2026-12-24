@@ -12,9 +12,9 @@ import { Spinner } from "@/components/ui/spinner";
 import { EXTERNAL_IMPORT_LABELS } from "@/features/settings/api/external-import";
 import { ImportSourceLogo } from "@/features/settings/components/import-source-logo";
 import { useT } from "@/i18n";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
-import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion } from "motion/react";
 import type { ChatImport } from "../use-chat-import";
@@ -67,7 +67,7 @@ export function ImportChats({ state }: { state: ChatImport }) {
         ) : null}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-base font-semibold">
+        <span className="block text-base font-medium">
           {done
             ? t("onboarding.import.doneTitle")
             : t("onboarding.import.title")}
@@ -76,15 +76,15 @@ export function ImportChats({ state }: { state: ChatImport }) {
           aria-live="polite"
           className={cn(
             "mt-0.5 flex items-center gap-1 text-sm",
-            problem ? "text-destructive" : "text-muted-foreground",
+            problem ? "text-destructive" : "text-foreground/75",
           )}
         >
           {problem ?? detail}
           {choosable ? (
             <HugeiconsIcon
-              icon={ArrowDown01Icon}
-              className="size-4 shrink-0"
-              strokeWidth={2}
+              icon={ChevronDownStandardIcon}
+              className="size-3.5 shrink-0"
+              strokeWidth={1.75}
             />
           ) : null}
         </span>
@@ -100,7 +100,7 @@ export function ImportChats({ state }: { state: ChatImport }) {
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.3 }}
-      className="bg-muted/50 ring-border mx-auto mt-8 flex max-w-[calc(30rem*var(--ui-space-scale,1))] items-center gap-3 rounded-lg px-4 py-3.5 ring-1"
+      className="mx-auto mt-8 flex max-w-[calc(30rem*var(--ui-space-scale,1))] items-center gap-3 rounded-2xl px-4 py-4 bg-white shadow-[0_2px_8px_-2px_rgba(0,0,0,0.07),0_4px_22px_rgba(0,0,0,0.04)] dark:bg-white/10 dark:shadow-[var(--composer-shadow)]"
     >
       {choosable ? (
         <DropdownMenu>
@@ -113,11 +113,12 @@ export function ImportChats({ state }: { state: ChatImport }) {
             {summary}
           </DropdownMenuTrigger>
           <DropdownMenuContent
+            data-pill-menu=""
             sideOffset={20}
             alignOffset={-16}
-            className="w-[calc(30rem*var(--ui-space-scale,1))] data-[align=start]:ml-0"
+            className="w-[calc(30rem*var(--ui-space-scale,1))] bg-white p-1.5 dark:bg-popover data-[align=start]:ml-0"
             outside={
-              <p className="text-muted-foreground px-3 pt-1.5 pb-2 text-xs leading-relaxed">
+              <p className="text-muted-foreground px-3.5 pt-2 pb-2 text-xs leading-relaxed">
                 {t("onboarding.import.body")}
               </p>
             }
@@ -125,6 +126,7 @@ export function ImportChats({ state }: { state: ChatImport }) {
             {apps.map(({ source, chats }) => (
               <DropdownMenuCheckboxItem
                 key={source}
+                className="pl-3.5"
                 checked={!left.has(source)}
                 onCheckedChange={() => toggle(source)}
                 onSelect={(event) => event.preventDefault()}
@@ -152,7 +154,7 @@ export function ImportChats({ state }: { state: ChatImport }) {
           type="button"
           variant="dark"
           size="lg"
-          className="shrink-0 rounded-full px-5 font-semibold"
+          className="shrink-0 rounded-full px-5 font-medium"
           disabled={phase === "importing" || chosen.length === 0}
           onClick={start}
         >
