@@ -106,7 +106,7 @@ def _split_images(result: str) -> tuple[str, list[dict]]:
         return result, []
     if not all(_is_image(image) for image in images):
         return result, []
-    # Only Studio marks an image as taken, and only where it knows the tool (mark_as_taken).
+    # Only Studio marks an image as taken or names it, and only where it knows the tool (mark_as_taken).
     return head.rstrip(), [
         {k: v for k, v in image.items() if k != _AS_TAKEN} if _AS_TAKEN in image else image
         for image in images
@@ -114,6 +114,9 @@ def _split_images(result: str) -> tuple[str, list[dict]]:
 
 
 def mark_as_taken(images: list[dict], tool_name: Any) -> list[dict]:
+    if tool_name != "view_image":
+        # The name is shown in a user turn, so a server or the page it read must not write it.
+        images = [{k: v for k, v in image.items() if k != "name"} for image in images]
     if tool_name not in AS_TAKEN_TOOLS:
         return images
     return [{**image, _AS_TAKEN: True} for image in images]
