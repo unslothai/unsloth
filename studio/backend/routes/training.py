@@ -1676,11 +1676,14 @@ def _validate_lora_init_and_loraplus(request: TrainingStartRequest, training_kwa
                 "cannot train on a 4-bit (QLoRA) load. Set load_in_4bit to false (LoRA 16-bit), or "
                 "choose another LoRA variant.",
             )
-    if request.objective == "dpo" and (request.use_pissa or request.use_loftq):
+    kl_grpo = request.objective == "grpo" and bool(request.rl_beta)
+    if (request.objective == "dpo" or kl_grpo) and (request.use_pissa or request.use_loftq):
+        method = "GRPO with KL beta above 0" if kl_grpo else "DPO"
+        fix = "Set beta to 0, or choose" if kl_grpo else "Choose"
         raise HTTPException(
             status_code = 400,
-            detail = "DPO scores its reference with the adapter turned off, and PiSSA / LoftQ rewrite the base "
-            "weights into a residual, so that reference would not be the original model. Choose LoRA, "
+            detail = f"{method} scores its reference with the adapter turned off, and PiSSA / LoftQ rewrite the base "
+            f"weights into a residual, so that reference would not be the original model. {fix} LoRA, "
             "rsLoRA or DoRA.",
         )
     if request.loraplus_lr_ratio is not None and (request.is_embedding or request.is_decision):

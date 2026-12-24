@@ -38,6 +38,15 @@ test("SFT payload is unchanged: objective sft, chat mapping, no GRPO rewards", (
   assert.equal(payload.rl_system_prompt, null);
 });
 
+test("a raw text format left over from SFT is not sent with an RL objective", () => {
+  const raw = { ...BASE, datasetFormat: "raw" as const };
+  assert.equal(buildTrainingStartPayload(raw, null).format_type, "raw");
+  for (const trainingObjective of ["dpo", "orpo", "grpo"] as const) {
+    const payload = buildTrainingStartPayload({ ...raw, trainingObjective }, null);
+    assert.equal(payload.format_type, "auto");
+  }
+});
+
 test("GRPO sends RL roles instead of chat roles, plus its rewards", () => {
   const payload = buildTrainingStartPayload(
     {

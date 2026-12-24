@@ -835,6 +835,49 @@ def test_grpo_refuses_a_dataset_smaller_than_one_generation_batch(monkeypatch):
     with pytest.raises(ValueError, match = "at least 4 prompts"):
         build_rl_trainer("grpo", train_dataset = [{"prompt": "x"}] * 3, **args)
     assert build_rl_trainer("grpo", train_dataset = [{"prompt": "x"}] * 4, **args)
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setenv("UNSLOTH_STUDIO_PARALLEL_WORLD", "2")
+    monkeypatch.setenv("UNSLOTH_PARALLEL", "dp=2")
+    with pytest.raises(ValueError, match = "at least 8 prompts"):
+        build_rl_trainer("grpo", train_dataset = [{"prompt": "x"}] * 4, **args)
+    # Tensor-parallel ranks share their prompts.
+    monkeypatch.setenv("UNSLOTH_PARALLEL", "tp=2")
+    assert build_rl_trainer("grpo", train_dataset = [{"prompt": "x"}] * 4, **args)
+
+
+@pytest.mark.parametrize(
+    "objective, beta, variant, refused",
+    [
+        ("grpo", 0.04, "use_pissa", True),
+        ("grpo", 0.04, "use_loftq", True),
+        ("grpo", 0.0, "use_pissa", False),
+        ("grpo", None, "use_pissa", False),
+        ("grpo", 0.04, "use_dora", False),
+        ("dpo", None, "use_pissa", True),
+        ("orpo", None, "use_pissa", False),
+    ],
+)
+def test_residual_inits_are_refused_when_the_reference_is_the_base(
+    objective, beta, variant, refused
+):
+    from fastapi import HTTPException
+
+    from routes.training import _validate_lora_init_and_loraplus
+
+    request = types.SimpleNamespace(
+        objective = objective,
+        rl_beta = beta,
+        use_pissa = variant == "use_pissa",
+        use_loftq = variant == "use_loftq",
+        is_embedding = False,
+        is_decision = False,
+        loraplus_lr_ratio = None,
+    )
+    if refused:
+        with pytest.raises(HTTPException, match = "would not be the original model"):
+            _validate_lora_init_and_loraplus(request, {})
+    else:
+        _validate_lora_init_and_loraplus(request, {})
 
 
 def test_grpo_epoch_rows_drop_the_partial_prompt_group():

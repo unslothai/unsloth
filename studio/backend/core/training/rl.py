@@ -1366,7 +1366,8 @@ def build_rl_trainer(
         from core.training.parallel_launch import data_parallel_size
 
         # Tensor-parallel ranks hold the same completions, so each needs whole groups on its own.
-        shared_rows = data_parallel_size() < world
+        replicas = min(data_parallel_size(), world)
+        shared_rows = replicas < world
         if shared_rows and (device_batch * accumulation) % num_generations:
             device_batch = -(-device_batch // num_generations) * num_generations
             grpo_base["per_device_train_batch_size"] = device_batch
@@ -1382,6 +1383,8 @@ def build_rl_trainer(
             group = batch * num_generations // math.gcd(batch, num_generations)
             grpo_base["generation_batch_size"] = -(-per_step // group) * group
         prompts = grpo_base.get("generation_batch_size", per_step) // num_generations
+        if shared_rows:
+            prompts = device_batch * accumulation * replicas // num_generations
         try:
             rows = len(train_dataset)
         except TypeError:

@@ -482,7 +482,8 @@ export function buildTrainingStartPayload(
         ? [config.uploadedEvalFile]
         : [],
     s3_config: s3Config,
-    format_type: config.datasetFormat,
+    // The backend refuses raw text for RL, which reads rows through its own column roles.
+    format_type: isRl && isRawText ? "auto" : config.datasetFormat,
     custom_format_mapping: customFormatMapping,
     num_epochs: config.epochs,
     learning_rate: String(config.learningRate),
