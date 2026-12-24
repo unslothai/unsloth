@@ -505,6 +505,31 @@ test("a table drawn from left to right on a right-to-left page keeps its heading
   assert.equal(await readLines(rows), "אב גד הו\n2021 100 50\n2022 240 75");
 });
 
+test("one row of numbers is enough to keep the headings of a table over it", async () => {
+  const head: Word[] = [[40, "BA"], [76, "DC"], [112, "FE"]];
+  const table = (...row: string[]) => readLines([head, row.map((text, i): Word => [40 + 36 * i, text, "F2"])]);
+  assert.equal(await table("2021", "100", "50"), "אב גד הו\n2021 100 50");
+  assert.equal(await table("2021", "EUR", "50"), "אב גד הו\n2021 EUR 50");
+  assert.equal(await table("2021", "-", "50"), "אב גד הו\n2021 - 50");
+  const wide: Word[][] = [[[40, "BADCFE"], [106, "DCBAFE"]], [[40, "1", "F2"], [106, "2", "F2"]]];
+  assert.equal(await readLines(wide), "הוגדאב הואבגד\n1 2");
+});
+
+test("numbers in two corners of a right-to-left page are not a row of a table", async () => {
+  const rows: Word[][] = [[[40, "BA"], [76, "DC"], [112, "FE"]], [[40, "3/30", "F2"], [400, "20-09967", "F2"]]];
+  assert.equal(await readLines(rows), "הו גד אב\n3/30 20-09967");
+});
+
+test("brackets of every kind face the words they hold, however the file lists them", async () => {
+  for (const [open, close] of ["()", "[]", "{}"]) {
+    assert.equal(await readLine([[40, "DC"], [58, close!, "F2"], [62, "BA"], [74, open!, "F2"]]), `${open}אב${close} גד`);
+    assert.equal(await readLine([[40, "DC"], [58, open!, "F2"], [62, "BA"], [74, close!, "F2"]]), `${open}אב${close} גד`);
+  }
+  // Two notes with words between them, listed as they look: "] words [" is not a pair.
+  const notes: Word[] = [[40, "[2]", "F2"], [54, "DC"], [70, "[1]", "F2"], [84, "BA"]];
+  assert.equal(await readLine(notes), "אב [1] גד [2]");
+});
+
 test("a list of right-to-left words keeps the order its commas show", async () => {
   const line: Word[] = [[40, "before", "F2"], [76, "A"], [82, ",", "F2"], [88, "B"], [94, ",", "F2"], [100, "C"], [109, "respectively", "F2"]];
   assert.equal(await readLine(line), "before א, ב, ג respectively");

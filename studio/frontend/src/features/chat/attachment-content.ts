@@ -2143,13 +2143,15 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
   const letters = all.match(RTL_TEXT)?.length ?? 0;
   if (!letters) return page;
   const rtlPage = letters * 2 > (all.match(LETTER)?.length ?? 0);
-  // Justified words can stand as far apart as the columns of a table, which rows of numbers side by side give away.
-  const drawn = page.map(pdfPiece).filter(({ str }) => str.trim());
-  const rows = drawn.filter((word, index) => {
-    const left = drawn[index - 1];
-    return left?.kind === "number" && word.kind === "number" && drawnAfter(left, word, 4) && !drawnAfter(left, word, 1);
-  });
-  const table = rows.some(({ y }) => y !== rows[0]!.y);
+  // Justified words can stand as far apart as the columns of a table, which a line without right-to-left words gives away.
+  // Words further apart than that are no row: a page number and a date in two corners.
+  const lines: PdfPiece[][] = [[]];
+  for (const item of page) {
+    if (item.str.trim()) lines.at(-1)!.push(pdfPiece(item));
+    if (item.hasEOL) lines.push([]);
+  }
+  const isColumn = (word: PdfPiece, next?: PdfPiece) => next && !drawnAfter(word, next, 0.75) && drawnAfter(word, next, 12);
+  const table = lines.some((line) => line.every(({ kind }) => kind !== "rtl") && line.some((word, i) => isColumn(word, line[i + 1])));
   const reach = rtlPage && !table ? 4 : 0.75;
   // Runs drawn from left to right, each from its first word to its last, and between them the gaps and line ends.
   const runs: PdfPiece[][] = [];
@@ -2211,11 +2213,14 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
       }
       return pieces;
     });
-  // Some files list a bracket as it looks on the page, others as it was typed. Right-to-left text shows which.
-  const plain = read(false);
-  const text = plain.map(({ str, hasEOL }) => str + (hasEOL ? "\n" : "")).join("");
-  const around = (pair: RegExp) => (text.match(pair) ?? []).filter((words) => words.search(RTL_TEXT) >= 0).length;
-  return around(/\([^()\n]*\)/g) > around(/\)[^()\n]*\(/g) ? plain : read(true);
+  // Some files list a bracket as it looks on the page, others as it was typed. It faces the words it holds.
+  const facing = (pieces: PdfPiece[]) =>
+    pieces
+      .map(({ str, hasEOL }) => str + (hasEOL ? "\n" : ""))
+      .join("")
+      .match(/(?<![\p{L}\p{N}])[([{<«‹]\S|\S[)\]}>»›](?![\p{L}\p{N}])/gu)?.length ?? 0;
+  const [plain, turned] = [read(false), read(true)];
+  return facing(plain) > facing(turned) ? plain : turned;
 }
 
 /** A printed line as a row of a ruled table: each piece of its text in the cell whose four rules enclose it.
