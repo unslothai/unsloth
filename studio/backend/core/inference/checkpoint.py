@@ -705,10 +705,8 @@ def _with_turns(
 def _first_fit(
     count: Callable[[int], int], first: int, sizes: list[int], total: int, line: int
 ) -> int:
-    """The first release from ``first`` on whose prompt is within ``line``, else the last one.
-
-    ``sizes`` estimates what each later release takes out of the ``total`` that ``first`` keeps. Counts only
-    fall, so guess the crossing from them and check the release before it, not every release in between."""
+    """The first release from ``first`` on whose prompt is within ``line``, else the last one. Counts only fall, so
+    guess the crossing (``sizes``: estimates of what each later release takes from ``total``) and check the one before."""
     low, high = first, first + len(sizes)
     opening = low_tokens = count(low)
     if low_tokens <= line:
@@ -1051,7 +1049,7 @@ def fit_checkpoint_context(
             opening = _release(first)[0]
             line = hold_target
             if restate:
-                # A recap turn can take its own words, and a filler, back out: their bytes bound their tokens.
+                # A recap turn can take its own words and a filler back out: bytes bound their tokens.
                 quoted = _project(opening)[1] + _OMITTED_TOOL_EXCHANGE
                 line += len(quoted.encode("utf-8", "surrogatepass"))
             first = _first_fit(

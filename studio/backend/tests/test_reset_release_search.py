@@ -115,7 +115,6 @@ def test_a_recap_turn_smaller_than_its_own_record_still_keeps_the_exchange():
         fitted, report, _ = _fit(messages)
         assert report["kept_turns"] == 1
         assert report["prompt_tokens_after"] == _tokens(fitted) <= LINE
-        # One more exchange would not have fitted.
         assert _tokens([*fitted, *_exchange(0, 1200)]) > LINE, spare
 
 
