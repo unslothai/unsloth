@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Projector precision: BF16 on ROCm and older NVIDIA, else F16; MiMo-VL and NemoChonk F16 last."""
 
 from __future__ import annotations
 

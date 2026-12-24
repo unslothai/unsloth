@@ -38332,7 +38332,6 @@ class LlamaCppBackend:
         f16_unsafe = any(cached_f16_mmproj_unsafe(n, vision_on_cpu) for n in names)
         cached_f16: Optional[str] = None
         if f16_unsafe and near_path:
-            # Only a cached F16 projector is broken; a cached BF16 / F32 one is reused as usual.
             cached = _companion_snapshot_sibling(near_path, pick)
             with contextlib.suppress(OSError):
                 if cached and Path(cached).stat().st_size > 0:

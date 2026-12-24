@@ -2184,8 +2184,7 @@ def mmproj_matches_model_family(model_path: str, mmproj_path: str) -> bool:
 # MiMo-VL's F16 projector overflows to NaN on GPU: every image, then the rest of the chat, answers "!!!!".
 # NemoChonk's does in its last vision layer, and the reply ends in "corrupted output".
 _F16_UNSAFE_MMPROJ_RE = _re.compile(r"mimo[-_ ]?vl|nemochonk", _re.IGNORECASE)
-# From this llama.cpp build on, NemoChonk's works on CUDA and ROCm, which run it in BF16. Vulkan and
-# Metal still overflow on some images.
+# From this llama.cpp build on, NemoChonk's F16 works on CUDA/ROCm; Vulkan and Metal overflow on some images.
 _NEMOCHONK_F16_CUDA_BUILD = 13559
 _MMPROJ_PRECISION_RE = _re.compile(r"[-_.](bf16|f16|f32)(?:[-_.]mmproj)?\.gguf$", _re.IGNORECASE)
 _NAME_DELIMS = "-_. "
@@ -2204,7 +2203,6 @@ def nemochonk_mmproj(name: Optional[str]) -> bool:
 
 
 def _llama_backend() -> Optional[str]:
-    """Read from the install marker: no llama-server is started."""
     try:
         from utils.hardware.hardware import _installed_llama_backend
         return _installed_llama_backend()
@@ -2214,7 +2212,6 @@ def _llama_backend() -> Optional[str]:
 
 
 def cached_f16_mmproj_unsafe(name: Optional[str], vision_on_cpu: bool = False) -> bool:
-    """Whether an F16 projector already on disk is replaced, not just ranked last."""
     if not mmproj_f16_unsafe(name):
         return False
     if not nemochonk_mmproj(name):
@@ -2257,7 +2254,7 @@ def device_mmproj_precision() -> str:
 def mmproj_order(*model_names: Optional[str], vision_on_cpu: bool = False) -> Optional[tuple]:
     """None keeps the F16-first default."""
     unsafe = [n for n in model_names if mmproj_f16_unsafe(n)]
-    # The CPU backend keeps activations in F32, so NemoChonk's F16 cannot overflow there and is more exact.
+    # On CPU, activations stay in F32, so NemoChonk's F16 cannot overflow there and is more exact.
     if unsafe and not (
         all(map(nemochonk_mmproj, unsafe)) and (vision_on_cpu or _llama_backend() == "cpu")
     ):
