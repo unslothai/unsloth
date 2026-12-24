@@ -44,7 +44,6 @@ const ICON = "size-icon";
 export const ROUND_BUTTON =
   "flex size-9 shrink-0 items-center justify-center rounded-full text-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-white data-[active=true]:shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:data-[active=true]:bg-card dark:data-[active=true]:shadow-none data-open:bg-muted";
 
-/** Phones lift these to LibraryHeader's title row: 36px tall, 12px above the toolbar. */
 export const TITLE_ROW_ACTIONS =
   "flex shrink-0 items-center gap-2 max-md:absolute max-md:right-0 max-md:-top-12 max-md:flex-row-reverse max-md:gap-1";
 

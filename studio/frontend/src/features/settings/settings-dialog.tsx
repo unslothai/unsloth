@@ -625,11 +625,10 @@ export function SettingsDialog() {
   const closeDialog = useSettingsDialogStore((s) => s.closeDialog);
   const browsing = useSettingsDialogStore((s) => s.browsing);
   const browseTabs = useSettingsDialogStore((s) => s.browseTabs);
-  // Stacked, one of the two shows at a time: the tab list, or the panel with a way back to it.
   const listShown = !stacked || browsing;
   const panelShown = !stacked || !browsing;
   const backRef = useRef<HTMLButtonElement | null>(null);
-  // Beside the rail a panel is already up, so a window that narrows (a turned phone) keeps it.
+  // A window that narrows (a turned phone) keeps its open panel.
   useEffect(() => {
     if (open && browsing && !stacked) {
       setActiveTab(activeTab);

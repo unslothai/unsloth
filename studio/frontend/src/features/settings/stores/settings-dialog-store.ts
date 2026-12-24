@@ -105,7 +105,6 @@ interface OpenDialogOptions {
 
 interface SettingsDialogState {
   open: boolean;
-  /** Opened without naming a tab: a phone, which has no room for the rail, starts at the tab list. */
   browsing: boolean;
   activeTab: SettingsTab;
   scrollTarget: SettingsScrollTarget | null;

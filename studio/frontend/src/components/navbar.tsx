@@ -9,17 +9,13 @@ import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { useRouterState } from "@tanstack/react-router";
 import { type RefObject, useEffect, useRef, useState } from "react";
 
-// They scroll inside themselves under a header of their own, and Chat's thread is too big to search per scroll.
+// Own headers, and Chat's thread is too big to query on every scroll.
 const OWN_HEADER = new Set(["/chat", "/images", "/video", "/audio"]);
 
-/**
- * The page's title once it has scrolled under the phone bar; null while the page still shows it.
- * A first row that is no heading (a back link, a breadcrumb) gives its title in data-phone-title.
- */
 function useCoveredPageTitle(
   bar: RefObject<HTMLElement | null>,
 ): string | null {
-  // The whole address: the Model hub opens a model over its list by search param alone.
+  // Not pathname: the hub opens a model by search param alone.
   const href = useRouterState({ select: (s) => s.location.href });
   const ownHeader = useRouterState({
     select: (s) => OWN_HEADER.has(s.location.pathname),
@@ -41,7 +37,7 @@ function useCoveredPageTitle(
       ].find(
         (el) =>
           el.getBoundingClientRect().top < top &&
-          // The hub's list, scrolled, stays behind an open model.
+          // The hub's list stays mounted behind an open model.
           getComputedStyle(el).visibility !== "hidden",
       );
       setTitle(
@@ -49,7 +45,6 @@ function useCoveredPageTitle(
       );
     };
     const frame = requestAnimationFrame(measure);
-    // Captured: the Model hub scrolls a pane of its own.
     inset.addEventListener("scroll", measure, { capture: true, passive: true });
     return () => {
       cancelAnimationFrame(frame);
@@ -70,7 +65,6 @@ function PhoneBar() {
     >
       <SidebarTrigger className="pointer-events-auto !size-[calc(40px*var(--ui-space-scale,1))]" />
       {title !== null && (
-        // The page's own <h1> stays the one screen readers hear.
         <span
           aria-hidden="true"
           className="min-w-0 flex-1 truncate pl-1 pr-4 font-heading text-ui-17 font-semibold tracking-[-0.02em]"
