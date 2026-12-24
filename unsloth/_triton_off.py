@@ -61,9 +61,8 @@ def _load_compiler():
         from triton.backends.nvidia.compiler import get_ptxas, get_ptxas_version
         try:
             get_ptxas_version()
-        except (
-            OSError
-        ) as error:  # a program; a refused library (AMD's) is tried again where it loads
+        except OSError as error:
+            # A program: a refused library (AMD's) is tried again where it loads.
             if not is_refusal(error):
                 raise
             _try_again(get_ptxas_version, error, "triton", str(get_ptxas(80).path))
