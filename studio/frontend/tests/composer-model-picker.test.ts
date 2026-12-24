@@ -1150,6 +1150,22 @@ test("Compare panes pick through the composer picker, each with its own thinking
   );
 });
 
+test("the chip shows an effort level but never a plain Thinking label", () => {
+  const hook = readSrc(
+    "components/assistant-ui/composer-model-picker/use-composer-reasoning.ts",
+  );
+  assert.match(
+    hook,
+    /const chipLabel =\s*isEffort && modelLoaded && value !== OFF_LEVEL \? effortText\(value\) : null;/,
+  );
+  assert.doesNotMatch(hook, /composerModelPicker\.chip\.thinking/);
+  // The on/off switch stays in the panel.
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /<SwitchRow\s+label=\{t\("composerModelPicker\.chip\.thinking"\)\}/);
+});
+
 test("a plain Compare pick runs with the model's saved settings", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   const header = page.slice(
