@@ -7735,6 +7735,8 @@ def _video_offload_vram_floor_mib(
 _VIDEO_SIDECAR_ENCODER_FAMILIES = frozenset({"ltx-2.5"})
 # "0" keeps LTX-2.5 on one card under a multi-GPU selection.
 LTX25_MULTI_GPU_ENV = "UNSLOTH_LTX25_MULTI_GPU"
+# "0" keeps LTX-2.5's text encoder beside the denoiser when a second card is free.
+LTX25_TE_OWN_CARD_ENV = "UNSLOTH_LTX25_TE_OWN_CARD"
 
 
 def _video_sidecar_multigpu(fam: Any) -> bool:
@@ -7753,6 +7755,33 @@ def _video_sidecar_worker_card(fam: Any, plan: Any) -> Optional[int]:
     if secondary is None or not _video_sidecar_multigpu(fam):
         return None
     return int(secondary)
+
+
+def _video_spare_worker_card(fam: Any, pipe: Any, plan: Any) -> Optional[int]:
+    """The card the encoder worker may hold between prompts: of the primary's model, and one no part of the placed
+    pipeline uses. Asked last, after every split was refused, so the encoder never takes a card a split could use."""
+    if not _video_sidecar_multigpu(fam):
+        return None
+    if (os.environ.get(LTX25_TE_OWN_CARD_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return None
+    from .diffusion_multigpu import (
+        best_secondary,
+        current_selection,
+        placement_decision,
+        same_model_secondaries,
+    )
+    from .video_ltx25 import encoder_resident_for_plan
+
+    try:
+        decision = placement_decision(pipe)
+        if encoder_resident_for_plan(plan) or getattr(decision, "chosen", None) != "offload":
+            return None
+        selection = current_selection()
+        cards = same_model_secondaries(selection)
+        return best_secondary(dataclasses.replace(selection, secondaries = cards)) if cards else None
+    except Exception as exc:  # noqa: BLE001 - the encoder then stays beside the denoiser
+        logger.warning("video.ltx25_te: no own card for the text encoder: %s", exc)
+        return None
 
 
 def _video_single_card_for_sidecar(
@@ -16457,6 +16486,8 @@ class VideoBackend:
                         del pipe
                         clear_gpu_cache()
                         raise RuntimeError(shortfall)
+            if getattr(pipe, "_unsloth_ltx25_encoder", None) is not None:
+                pipe._unsloth_ltx25_encoder.own_card = _video_spare_worker_card(fam, pipe, plan)
             # apply_memory_plan covers every DiT; a second pass would duplicate-hook.
             if not vae_tiling:
                 try:
