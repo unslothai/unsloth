@@ -72,3 +72,27 @@ export function desktopUpdatePercent(
       return 0;
   }
 }
+
+const COUNT_LINE = /^ {2}\S+ +\[[=-]+\] +(\d+\/\d+) +(.*)$/;
+const STAGE_TEXT = /^ {2}(\S+) {2,}(\S.*)$/;
+
+/** The installer's output without its terminal layout: drawn bars, columns, and a line per download tick. */
+export function readableUpdateLog(logs: readonly string[]): string[] {
+  const shown: string[] = [];
+  let file: string | null = null;
+  for (const line of logs) {
+    if (!line.trim()) continue;
+    const download = parseBackendDownloadProgress(line);
+    const name = download && line.trim().split(": ")[0];
+    if (name && name === file) shown.pop();
+    file = name;
+    shown.push(
+      line
+        .replace(COUNT_LINE, "$1  $2")
+        .replace(STAGE_TEXT, "$1: $2")
+        .replace(/^ {10,}/, "")
+        .replace(/([0-9a-f]{7})[0-9a-f]{25,}/g, "$1"),
+    );
+  }
+  return shown;
+}

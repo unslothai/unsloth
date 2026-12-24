@@ -1496,15 +1496,13 @@ export function AppSidebar() {
   );
   const imagesPageMode = useImageWorkflowStore((s) => s.pageMode);
 
-  const webUpdate = useWebUpdateOffer((s) => (s.cardOpen ? null : s.offer));
+  const webUpdate = useWebUpdateOffer((s) => s.offer);
   const desktopUpdate = useTauriUpdateController();
 
   const closeMobileIfOpen = () => {
     if (isMobile) setOpenMobile(false);
   };
-  const updateVersion =
-    webUpdate?.latestVersion ??
-    (desktopUpdate?.cardClosed ? desktopUpdate.info?.version : null);
+  const updateVersion = webUpdate?.latestVersion ?? desktopUpdate?.info?.version;
   const updateButton = desktopUpdate?.updating
     ? { label: t("desktopUpdate.installing"), updating: true, onClick: () => undefined }
     : updateVersion

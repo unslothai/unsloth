@@ -7,7 +7,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 
 const ICON_SIZE = "size-[calc(16px*var(--ui-space-scale,1))]";
 
-/** What is left of an update card once it is closed. */
+/** Shows from when an update is found until it is installed. */
 export function SidebarUpdateButton({
   label,
   updating,

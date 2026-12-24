@@ -45,10 +45,10 @@ export interface WebUpdateStatus {
   checkedAt: string;
 }
 
-export const useWebUpdateOffer = create<{
-  offer: WebUpdateStatus | null;
-  cardOpen: boolean;
-}>(() => ({ offer: null, cardOpen: false }));
+/** For the sidebar button, which stays until the update is installed even if its card is dismissed. */
+export const useWebUpdateOffer = create<{ offer: WebUpdateStatus | null }>(
+  () => ({ offer: null }),
+);
 
 interface UseWebUpdateCheckOptions {
   enabled?: boolean;
@@ -146,9 +146,9 @@ export function useWebUpdateCheck({
     const timer = window.setTimeout(() => {
       fetchDisplayableUpdateStatus()
         .then((next) => {
-          if (!canceled && next && !isDismissed(next)) {
-            setStatus(next);
-          }
+          if (canceled) return;
+          useWebUpdateOffer.setState({ offer: next });
+          if (next && !isDismissed(next)) setStatus(next);
         })
         .catch(() => {});
       // Wins over delayMs too; the only caller passing one is a unit test not setting the global.

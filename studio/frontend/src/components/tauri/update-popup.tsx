@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { DiagnosticsCopyActions } from "@/components/tauri/diagnostics-copy-actions";
+import { isFollowingTail } from "@/components/tauri/log-follow";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -12,13 +13,22 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import type { UpdateStatus } from "@/hooks/use-tauri-update";
 import { useT } from "@/i18n";
-import { desktopUpdatePercent } from "@/lib/desktop-update-progress";
+import {
+  desktopUpdatePercent,
+  readableUpdateLog,
+} from "@/lib/desktop-update-progress";
 import type { CopySupportDiagnosticsResult } from "@/lib/tauri-diagnostics";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-import { type CSSProperties, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 interface UpdatePopupProps {
   status: UpdateStatus;
@@ -30,6 +40,32 @@ interface UpdatePopupProps {
   onRetry: () => void;
   onSkipRestart: () => void;
   onCopyDiagnostics: () => Promise<CopySupportDiagnosticsResult>;
+}
+
+/** Stays on the newest line until scrolled up. */
+function LogTail({ text, className }: { text: string; className: string }) {
+  const log = useRef<HTMLPreElement>(null);
+  const following = useRef(true);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: new text is what there is to follow
+  useLayoutEffect(() => {
+    if (following.current) log.current?.scrollTo(0, log.current.scrollHeight);
+  }, [text]);
+  return (
+    <pre
+      ref={log}
+      onScroll={(event) => {
+        following.current = isFollowingTail(event.currentTarget);
+      }}
+      className={cn(
+        "log-details-log max-h-40 overflow-auto whitespace-pre-wrap wrap-anywhere px-4 pt-3 font-sans leading-relaxed text-muted-foreground",
+        // Lines fade out under the panel's edge rather than being cut by it.
+        "mask-[linear-gradient(to_bottom,transparent,black_20px)]",
+        className,
+      )}
+    >
+      {text}
+    </pre>
+  );
 }
 
 /** The server is stopped, so the page behind is only to look at. */
@@ -117,60 +153,68 @@ export function UpdatePopup({
             indicatorClassName="w-(--filled)! flex-none transform-none! rounded-full bg-primary supports-[color:oklch(from_white_l_c_h)]:bg-[linear-gradient(90deg_in_oklch,oklch(from_var(--primary)_calc(l-0.04)_c_h),oklch(from_var(--primary)_calc(l+0.11)_calc(c*1.1)_calc(h-12)))] transition-[width] duration-500 ease-out motion-reduce:transition-none"
           />
         )}
-        {failed && (
-          <>
-            {detailsOpen && (
-              <div
-                id="update-failure-details"
-                className="log-details mt-4 rounded-2xl bg-muted/50 pt-3 dark:bg-background/50"
-              >
-                {logs.length > 0 && (
-                  <pre
-                    // The reason is at the end.
-                    ref={(log) => log?.scrollTo(0, log.scrollHeight)}
-                    className="log-details-log max-h-40 overflow-auto whitespace-pre-wrap break-words px-4 font-mono text-ui-10 leading-relaxed text-muted-foreground"
-                  >
-                    {logs.join("\n")}
-                  </pre>
-                )}
-                <DiagnosticsCopyActions
-                  compact={true}
-                  onCopyDiagnostics={onCopyDiagnostics}
-                />
-              </div>
-            )}
-            <div className="mt-6 flex flex-wrap items-center justify-end gap-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-expanded={detailsOpen}
-                aria-controls="update-failure-details"
-                onClick={() => setDetailsOpen((open) => !open)}
-                className="-ml-3 mr-auto gap-0.5 text-xs font-normal text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
-              >
-                {detailsOpen
-                  ? t("desktopStartup.details.hideUpdate")
-                  : t("desktopStartup.details.showUpdate")}
-                <HugeiconsIcon
-                  icon={ChevronRightStandardIcon}
-                  aria-hidden="true"
-                  strokeWidth={1.5}
-                  className={cn(
-                    "size-3.5 transition-transform duration-200 motion-reduce:transition-none",
-                    detailsOpen && "rotate-90",
-                  )}
-                />
+        <div
+          className={cn(
+            "flex flex-wrap items-center justify-end gap-1",
+            failed ? "mt-6" : "mt-3",
+            !failed && !detailsOpen && "-mb-3",
+          )}
+        >
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-expanded={detailsOpen}
+            aria-controls="update-details"
+            onClick={() => setDetailsOpen((open) => !open)}
+            className="-ml-3 mr-auto gap-0.5 text-xs font-normal text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
+          >
+            {detailsOpen
+              ? t("desktopStartup.details.hideUpdate")
+              : t("desktopStartup.details.showUpdate")}
+            <HugeiconsIcon
+              icon={ChevronRightStandardIcon}
+              aria-hidden="true"
+              strokeWidth={1.5}
+              className={cn(
+                "size-3.5 transition-transform duration-200 motion-reduce:transition-none",
+                detailsOpen && "rotate-90",
+              )}
+            />
+          </Button>
+          {failed && (
+            <div className="flex flex-wrap items-center justify-end gap-1">
+              <Button variant="ghost" size="sm" onClick={onSkipRestart}>
+                {t("desktopUpdate.skipRestart")}
               </Button>
-              <div className="flex flex-wrap items-center justify-end gap-1">
-                <Button variant="ghost" size="sm" onClick={onSkipRestart}>
-                  {t("desktopUpdate.skipRestart")}
-                </Button>
-                <Button variant="primary" size="sm" onClick={onRetry}>
-                  {t("desktopStartup.retry")}
-                </Button>
-              </div>
+              <Button variant="primary" size="sm" onClick={onRetry}>
+                {t("desktopStartup.retry")}
+              </Button>
             </div>
-          </>
+          )}
+        </div>
+        {detailsOpen && (
+          <div
+            id="update-details"
+            className="log-details mt-4 min-w-0 rounded-2xl bg-muted/50 dark:bg-background/50"
+          >
+            {logs.length > 0 && (
+              <LogTail
+                text={(failed ? logs : readableUpdateLog(logs)).join("\n")}
+                // A failure is read for its exact output.
+                className={
+                  failed ? "font-mono text-ui-10" : "text-ui-11p5 tabular-nums"
+                }
+              />
+            )}
+            {failed ? (
+              <DiagnosticsCopyActions
+                compact={true}
+                onCopyDiagnostics={onCopyDiagnostics}
+              />
+            ) : (
+              <div className="h-3" />
+            )}
+          </div>
         )}
       </AlertDialogContent>
     </AlertDialog>

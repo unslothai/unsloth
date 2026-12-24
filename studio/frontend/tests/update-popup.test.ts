@@ -121,6 +121,7 @@ const { UpdatePopup } = loadWithStubs<typeof Popup>(
       AlertDialogDescription: pass,
       AlertDialogTitle: pass,
     },
+    "@/components/tauri/log-follow": {},
     "@/components/ui/button": { Button: pass },
     "@/components/ui/progress": {
       Progress: ({ value }: { value: number }) => `BAR=${value};`,
@@ -167,7 +168,7 @@ test("while updating: a title, what happens next, one bar with its number, and n
         `desktopUpdate\\.installing ${percent}% desktopUpdate\\.restartWhenDone BAR=${percent};`,
       ),
     );
-    assert.doesNotMatch(html, /showUpdate|desktopStartup\.retry/);
+    assert.doesNotMatch(html, /node_modules|skipRestart|desktopStartup\.retry/);
   }
 });
 
@@ -181,11 +182,34 @@ test("a failure says why and offers a way out instead of the bar", () => {
   assert.doesNotMatch(html, /BAR=/);
 });
 
-test("the log and Copy Diagnostics open together, even with nothing logged", () => {
-  const popup = readSrc("components/tauri/update-popup.tsx");
+test("the log shown while updating drops the installer's terminal layout", () => {
+  assert.deepEqual(
+    progress.readableUpdateLog([
+      "  deps           [=====---------------]  5/18  unsloth extras",
+      "",
+      "Downloading a.tar.gz:  42.9% (5.0 MiB/11.7 MiB) at 2.4 MiB/s",
+      "Downloading a.tar.gz: 100.0% (11.7 MiB/11.7 MiB) at 2.4 MiB/s",
+      "Downloading b.tar.gz:  10.0% (1.0 MiB/10.0 MiB) at 2.4 MiB/s",
+      "  llama.cpp      prebuilt installed and validated",
+      "                 installed release: c23748fe3bd2903f88ca774529bf166c5e1644ab",
+      '  File "x.py", line 1',
+    ]),
+    [
+      "5/18  unsloth extras",
+      "Downloading a.tar.gz: 100.0% (11.7 MiB/11.7 MiB) at 2.4 MiB/s",
+      "Downloading b.tar.gz:  10.0% (1.0 MiB/10.0 MiB) at 2.4 MiB/s",
+      "llama.cpp: prebuilt installed and validated",
+      "installed release: c23748f",
+      '  File "x.py", line 1',
+    ],
+  );
+});
+
+test("the log can be opened while updating, and Copy Diagnostics joins it on a failure", () => {
+  assert.match(render({ status: "updating-backend" }), /details\.showUpdate/);
   assert.match(
-    popup,
-    /\{detailsOpen && \([\s\S]*\{logs\.length > 0 && \([\s\S]*<\/pre>\s*\)\}\s*<DiagnosticsCopyActions/,
+    readSrc("components/tauri/update-popup.tsx"),
+    /aria-controls="update-details"[\s\S]*\{detailsOpen && \([\s\S]*\{logs\.length > 0 && \(\s*<LogTail[\s\S]*\{failed \? \(\s*<DiagnosticsCopyActions/,
   );
 });
 
@@ -224,81 +248,60 @@ test("the app stays in view during an update, without Settings or an image over 
   );
 });
 
-function shown(
+function cardOpen(
   over: Partial<TauriUpdateController>,
-  {
-    due = true,
-    frequency = "always",
-  }: { due?: boolean; frequency?: string } = {},
+  { due = true }: { due?: boolean } = {},
 ) {
   const { useDesktopUpdate } = loadWithStubs<typeof Context>(
     src("hooks/tauri-update-context.ts"),
     {
       react: React,
       "@/hooks/use-notification-frequency": {
-        useNotificationFrequency: () => frequency,
         useNotificationGate: (_channel: string, wanted: boolean) =>
-          wanted && due && frequency !== "off",
+          wanted && due,
       },
     },
   );
-  const { cardOpen, cardClosed, updating } = useDesktopUpdate({
+  return useDesktopUpdate({
     status: "available",
     info: { version: "2", currentVersion: "1" },
     dismissed: false,
     reopened: false,
     lastFailure: null,
     ...over,
-  } as TauriUpdateController);
-  return [
-    cardOpen && "card",
-    cardClosed && "button",
-    updating && "updating",
-  ].filter(Boolean);
+  } as TauriUpdateController).cardOpen;
 }
 
-test("an update shows as its card, or once that is closed as the sidebar button, never both", () => {
-  assert.deepEqual(shown({}), ["card"]);
-  assert.deepEqual(shown({ dismissed: true }), ["button"]);
-  assert.deepEqual(shown({}, { due: false }), ["button"], "not due a reminder");
-  assert.deepEqual(
-    shown({ reopened: true }, { due: false }),
-    ["card"],
-    "asked for",
-  );
-  assert.deepEqual(shown({ dismissed: true, status: "checking" }), ["button"]);
-  assert.deepEqual(
-    shown({ status: "checking" }),
-    [],
-    "the card is only away for a moment",
-  );
-  assert.deepEqual(shown({ status: "downloading" }), ["updating"]);
-  assert.deepEqual(shown({ info: null, status: "idle" }), []);
-  assert.deepEqual(
-    shown({ dismissed: true }, { frequency: "off" }),
-    [],
-    "reminders are off",
-  );
-});
-
-test("a failed update stays reachable after its card is closed", () => {
+test("the card follows reminders and dismissal, unless asked for or a failure", () => {
+  assert.equal(cardOpen({}), true);
+  assert.equal(cardOpen({ dismissed: true }), false);
+  assert.equal(cardOpen({}, { due: false }), false, "not due a reminder");
+  assert.equal(cardOpen({ reopened: true }, { due: false }), true, "asked for");
+  assert.equal(cardOpen({ status: "downloading" }), false);
   const lastFailure = {
     error: "x",
     phase: "backend",
     progress: 0,
     logs: [],
   } as const;
-  assert.deepEqual(
-    shown({ status: "idle", lastFailure: { ...lastFailure, logs: [] } }),
-    ["card"],
+  const failure = {
+    status: "idle",
+    lastFailure,
+  } as unknown as Partial<TauriUpdateController>;
+  assert.equal(cardOpen(failure, { due: false }), true);
+});
+
+test("the sidebar button stays until the update is installed", () => {
+  const sidebar = readSrc("components/app-sidebar.tsx");
+  assert.match(sidebar, /useWebUpdateOffer\(\(s\) => s\.offer\)/);
+  assert.match(
+    sidebar,
+    /webUpdate\?\.latestVersion \?\? desktopUpdate\?\.info\?\.version/,
   );
-  assert.deepEqual(
-    shown({
-      status: "idle",
-      dismissed: true,
-      lastFailure: { ...lastFailure, logs: [] },
-    }),
-    ["button"],
+  // Offered before the dismissal check, so closing the card for good keeps the button.
+  assert.match(
+    readSrc("hooks/use-web-update-check.ts"),
+    /setState\(\{ offer: next \}\);\s*if \(next && !isDismissed\(next\)\) setStatus\(next\);/,
   );
 });
 
@@ -312,18 +315,6 @@ test("the sidebar button brings the card back, or opens the update section on th
     sidebar.match(/<SidebarUpdateButton/g)?.length,
     2,
     "beside the cog, and in the rail",
-  );
-});
-
-test("the web keeps the button back until its card is gone", () => {
-  const banner = readSrc("components/web/update-banner.tsx");
-  assert.match(
-    banner,
-    /offer: status \?\? current\.offer,\s*cardOpen: status != null && open,/,
-  );
-  assert.match(
-    readSrc("components/app-sidebar.tsx"),
-    /useWebUpdateOffer\(\(s\) => \(s\.cardOpen \? null : s\.offer\)\)/,
   );
 });
 

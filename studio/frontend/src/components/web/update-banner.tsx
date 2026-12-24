@@ -5,10 +5,7 @@ import { Button } from "@/components/ui/button";
 import { ReleaseNotesPanel } from "@/components/update/release-notes-panel";
 import { type DeviceType, usePlatformStore } from "@/config/env";
 import { useNotificationGate } from "@/hooks/use-notification-frequency";
-import {
-  useWebUpdateCheck,
-  useWebUpdateOffer,
-} from "@/hooks/use-web-update-check";
+import { useWebUpdateCheck } from "@/hooks/use-web-update-check";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
@@ -41,12 +38,6 @@ export function WebUpdateBanner({
 }: WebUpdateBannerProps): ReactElement | null {
   const { status, dismiss, snooze } = useWebUpdateCheck({ enabled });
   const open = useNotificationGate("unsloth", status != null && !isTauri);
-  useEffect(() => {
-    useWebUpdateOffer.setState((current) => ({
-      offer: status ?? current.offer,
-      cardOpen: status != null && open,
-    }));
-  }, [status, open]);
   const deviceType = usePlatformStore((s) => s.deviceType);
   const installCmd = installCommandForDevice(deviceType);
   const [copiedVersion, setCopiedVersion] = useState<string | null>(null);
