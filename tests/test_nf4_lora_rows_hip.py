@@ -99,6 +99,19 @@ def test_the_result_lands_in_the_callers_buffer(taken, rows):
     assert (out == 1).all() and (buffer[:, :, 128:] == 0).all()
 
 
+def test_a_result_in_a_wider_buffer_is_the_next_input(taken):
+    """The MLP leaves its result in a wider buffer, so from two rows on the next layer's rows lie apart."""
+    W = torch.zeros(1, dtype = torch.uint8)
+    X, A, B = _tensors(256, 256, 16, 4)
+    for width in (512, 300):
+        out = torch.zeros(4, 1, width, dtype = X.dtype)[:, :, :256]
+        assert L.nf4_lora_linear(X, W, _state(256, 256), A, B, 1.0, None, out) is out
+        assert not out.is_contiguous()
+        assert L.nf4_lora_linear(out, W, _state(256, 256), A, B, 1.0) is not None
+    assert len(taken) == 4
+    assert L.nf4_lora_linear(X[:1].expand(4, 1, 256), W, _state(256, 256), A, B, 1.0) is None
+
+
 def test_a_failure_turns_it_off(monkeypatch, taken, capsys):
     def broken(*args):
         raise RuntimeError("HIP error 98")
@@ -181,6 +194,12 @@ def test_products_match_float64(monkeypatch, N, K, R, nested, dtype):
                 X, packed.cuda(), *parts, levels.cuda(), N, A, B, 0.5, bias, wide[:, :N]
             )
             assert torch.equal(wide[:, :N], got) and (wide[:, N:] == 7).all()
+            apart = torch.full((rows, K + 64), 7.0, dtype = dtype, device = "cuda")
+            apart[:, :K] = X
+            again = L.nf4_lora_rows(
+                apart[:, :K], packed.cuda(), *parts, levels.cuda(), N, A, B, 0.5, bias
+            )
+            assert torch.equal(again, got)
 
 
 @gpu
@@ -210,3 +229,39 @@ def test_a_layer_is_as_close_to_float32_as_one_by_one(monkeypatch):
             assert L.STATS["calls"] - before == (kernel is not None)
             errors.append(((out.double() - want).norm() / want.norm()).item())
     assert errors[0] <= 1.1 * errors[1], errors
+
+
+@gpu
+@pytest.mark.parametrize("rows", [1, 2, 4])
+def test_every_layer_of_a_decode_step_takes_it(monkeypatch, tmp_path, rows):
+    pytest.importorskip("bitsandbytes")
+    from transformers import AutoTokenizer, Qwen2Config, Qwen2ForCausalLM
+
+    import unsloth.models._decode_graphs as G
+    from unsloth import FastLanguageModel
+
+    config = Qwen2Config(
+        vocab_size = 1000, hidden_size = 512, intermediate_size = 1536, num_hidden_layers = 3,
+        num_attention_heads = 8, num_key_value_heads = 2, tie_word_embeddings = True,
+    )  # fmt: skip
+    torch.manual_seed(0)
+    Qwen2ForCausalLM(config).to(torch.bfloat16).save_pretrained(tmp_path)
+    AutoTokenizer.from_pretrained(
+        "trl-internal-testing/tiny-Qwen2ForCausalLM-2.5-Coder"
+    ).save_pretrained(tmp_path)
+    model, _ = FastLanguageModel.from_pretrained(
+        str(tmp_path), max_seq_length = 128, load_in_4bit = True, dtype = torch.bfloat16
+    )
+    names = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+    model = FastLanguageModel.get_peft_model(model, r = 16, target_modules = names)
+    FastLanguageModel.for_inference(model)
+    monkeypatch.setattr(L, "_ENV", "all")
+    monkeypatch.setattr(G, "ENABLED", False)
+    ids = torch.randint(5, 900, (rows, 9), device = "cuda")
+    before = L.STATS["calls"]
+    with torch.no_grad():
+        model.generate(
+            input_ids = ids, attention_mask = torch.ones_like(ids), max_new_tokens = 9,
+            min_new_tokens = 9, do_sample = False, pad_token_id = 0,
+        )  # fmt: skip
+    assert L.STATS["calls"] - before == 8 * 3 * len(names)
