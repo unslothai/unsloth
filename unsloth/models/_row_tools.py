@@ -10,6 +10,8 @@ import importlib
 import json
 import sys
 
+import torch
+
 __all__ = ["row_tools", "patch_trl_row_tools", "grpo_batch_tools", "grpo_chat_template"]
 
 _PREFERENCE_TRAINERS = ("dpo", "kto", "orpo", "cpo", "bco", "reward", "rloo")
@@ -91,10 +93,15 @@ def grpo_chat_template(trainer, prompts):
         tools = None,
         **kwargs,
     ):
-        out = {}
+        parts = {}
         for prompt, menu in zip(conversation, menus):
             for key, value in render(conversation = [prompt], tools = menu, **kwargs).items():
-                out.setdefault(key, []).extend(value)
-        return out
+                parts.setdefault(key, []).append(value)
+        return {
+            key: torch.cat(values)
+            if torch.is_tensor(values[0])
+            else [row for value in values for row in value]
+            for key, values in parts.items()
+        }
 
     return each

@@ -3707,11 +3707,6 @@ def grpo_trainer__tokenize_prompts(function_name, function):
         r"**_unsloth_prompt_no_padding_kwargs(self.processing_class, self.chat_template_kwargs, needs_padding_workaround),",
         function,
     )
-    function = re.sub(
-        r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompts,",
-        r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=prompts,",
-        function,
-    )
     function = function.replace(
         'self.processing_class(text=prompts, return_tensors=None)["input_ids"]',
         'self.processing_class(text=prompts, return_tensors=None, padding=False)["input_ids"]',
@@ -3725,7 +3720,21 @@ def grpo_trainer__tokenize_prompts(function_name, function):
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tokenize_prompts)
 RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__tokenize_prompts)
+
+
+def rl_trainer_row_tools_prompts(function_name, function):
+    """TRL 1.x renders a batch of prompts in one call, without the rows' own `tools`."""
+    if function_name != "_tokenize_prompts":
+        return function
+    return re.sub(
+        r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompts,",
+        r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=prompts,",
+        function,
+    )
+
+
 for _row_tools_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
+    RL_FUNCTIONS[_row_tools_trainer].append(rl_trainer_row_tools_prompts)
     RL_PRE_ITEMS[_row_tools_trainer].append(
         "from unsloth.models._row_tools import (\n"
         "    grpo_batch_tools as _unsloth_grpo_batch_tools,\n"
