@@ -110,7 +110,7 @@ import {
 import { FIND_SCOPE_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { loadAudioPage, loadImagesPage, loadVideoPage } from "../media-page-loaders";
 import { AppProvider } from "../provider";
-import { useDesktopShellReady } from "../desktop-shell-ready";
+import { useDesktopShellReady, useUpdatePopupOpen } from "../desktop-shell-ready";
 import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
 import { type HelpAction, helpActionAvailable, runHelpAction } from "@/components/help-actions";
 import type { SettingsMenuAction } from "../app-menu-chords";
@@ -569,6 +569,7 @@ function RootLayout() {
 
   // Desktop mounts this root before the port exists; authFetch retries keep the URL it started with.
   const desktopShellReady = useDesktopShellReady();
+  const updatePopupOpen = useUpdatePopupOpen();
 
   useEffect(() => {
     if (isAuthFlowRoute || !desktopShellReady) {
@@ -701,7 +702,7 @@ function RootLayout() {
     "go-audio": goAction(routeShortcutEnabled, goTo("/audio")),
     "go-export": goAction(routeShortcutEnabled, goTo("/export")),
     ...settingsActions,
-  }, desktopShellReady);
+  }, desktopShellReady && !updatePopupOpen);
 
   useShortcut(
     "switchToChat",

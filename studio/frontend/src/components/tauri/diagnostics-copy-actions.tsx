@@ -4,15 +4,19 @@
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n";
 import type { CopySupportDiagnosticsResult } from "@/lib/tauri-diagnostics";
+import { cn } from "@/lib/utils";
 
 import { useState } from "react";
 
 /** Falls back to a selectable textarea when the clipboard refuses. */
 export function DiagnosticsCopyActions({
   onCopyDiagnostics,
+  compact = false,
   children,
 }: {
   onCopyDiagnostics: () => Promise<CopySupportDiagnosticsResult>;
+  /** For a popup: small buttons in a row at its end, not a screen's centered ones. */
+  compact?: boolean;
   children: React.ReactNode;
 }) {
   const t = useT();
@@ -41,10 +45,15 @@ export function DiagnosticsCopyActions({
 
   return (
     <div className="mt-4 flex w-full flex-col items-center gap-3">
-      <div className="flex flex-wrap items-center justify-center gap-3">
+      <div
+        className={cn(
+          "flex flex-wrap items-center",
+          compact ? "w-full justify-end gap-2" : "justify-center gap-3",
+        )}
+      >
         <Button
           variant="muted"
-          size="hero"
+          size={compact ? "sm" : "hero"}
           onClick={() => void handleCopyDiagnostics()}
         >
           {copying ? t("desktopStartup.diagnostics.copying") : t("desktopStartup.diagnostics.copy")}

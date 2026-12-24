@@ -8008,19 +8008,11 @@ export const uk = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Оновлення серверної частини...",
-    updatingUnslothAndBackend: "Оновлення Unsloth і серверної частини...",
-    downloadingApp: "Завантаження оновлення застосунку...",
-    installing: "Інсталяція оновлення...",
+    updatingUnslothAndBackend: "Оновлення Unsloth і серверної частини",
+    installing: "Інсталяція оновлення",
+    restartWhenDone: "Unsloth перезапуститься після завершення встановлення.",
     failed: "Не вдалося оновити",
-    updating: "Оновлення...",
-    updatingBackendDetail:
-      "Це може тривати кілька хвилин. Не закривайте застосунок.",
-    percentDownloaded: "Завантажено: {percent}%",
-    restartShortly: "Застосунок незабаром перезапуститься.",
     failedDetail: "Під час оновлення сталася помилка.",
-    downloadingFile: "Завантаження: {file}",
-    downloadingAppLabel: "Завантаження оновлення застосунку",
     skipRestart: "Пропустити й перезапустити",
     banner: {
       dismiss: "Закрити сповіщення про оновлення застосунку",

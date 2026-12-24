@@ -4,6 +4,7 @@
 import { getAuthToken } from "@/features/auth";
 import { apiUrl, isTauri } from "@/lib/api-base";
 import { useCallback, useEffect, useState } from "react";
+import { create } from "zustand";
 
 // Once per launch, no polling.
 const WEB_UPDATE_CHECK_DELAY_MS = 5000;
@@ -43,6 +44,11 @@ export interface WebUpdateStatus {
   installSource: "pypi";
   checkedAt: string;
 }
+
+export const useWebUpdateOffer = create<{
+  offer: WebUpdateStatus | null;
+  cardOpen: boolean;
+}>(() => ({ offer: null, cardOpen: false }));
 
 interface UseWebUpdateCheckOptions {
   enabled?: boolean;

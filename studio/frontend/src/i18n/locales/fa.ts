@@ -7936,19 +7936,11 @@ export const fa = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "در حال به‌روزرسانی بک‌اند...",
-    updatingUnslothAndBackend: "در حال به‌روزرسانی Unsloth و بک‌اند...",
-    downloadingApp: "در حال دانلود به‌روزرسانی برنامه...",
-    installing: "در حال نصب به‌روزرسانی...",
+    updatingUnslothAndBackend: "در حال به‌روزرسانی Unsloth و بک‌اند",
+    installing: "در حال نصب به‌روزرسانی",
+    restartWhenDone: "پس از پایان نصب، Unsloth دوباره راه‌اندازی می‌شود.",
     failed: "به‌روزرسانی ناموفق بود",
-    updating: "در حال به‌روزرسانی...",
-    updatingBackendDetail:
-      "این کار ممکن است چند دقیقه طول بکشد. برنامه را نبندید.",
-    percentDownloaded: "{percent}% دانلود شد",
-    restartShortly: "برنامه به‌زودی دوباره راه‌اندازی می‌شود.",
     failedDetail: "هنگام به‌روزرسانی مشکلی پیش آمد.",
-    downloadingFile: "در حال دانلود {file}",
-    downloadingAppLabel: "در حال دانلود به‌روزرسانی برنامه",
     skipRestart: "رد کردن و راه‌اندازی دوباره",
     banner: {
       dismiss: "بستن اعلان به‌روزرسانی برنامه",

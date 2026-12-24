@@ -38,7 +38,7 @@ test("the shared detail toggle puts a custom right chevron after its label, turn
 
 test("every Tauri screen names its logs through the shared toggle", async () => {
   const startup = await source("startup-screen.tsx");
-  const update = await source("update-screen.tsx");
+  const update = await source("update-popup.tsx");
 
   for (const [sourceText, kind] of [
     [startup, "Install"],
