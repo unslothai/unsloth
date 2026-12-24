@@ -69191,7 +69191,7 @@ class LlamaCppBackend:
                 "stop_sequence": _stop_sequence,
             }
 
-        _going_on_at = 0  # Where a round's text goes on without llama-server's parser
+        _going_on_at = None  # Where a round's text goes on without llama-server's parser
 
         def _flush_reasoning_and_buffer():
             """Close a live-streamed <think> block (or emit buffered reasoning as one block if it
@@ -69201,7 +69201,7 @@ class LlamaCppBackend:
                 cumulative_display += "</think>"
                 in_thinking = False
                 _prov_entry = None
-            elif reasoning_accum and not _going_on_at:
+            elif reasoning_accum and _going_on_at is None:
                 if reasoning_provenance is not None and not cumulative_display:
                     wrap = {"len": len(reasoning_accum)}
                     if _suppress_visible_output:
@@ -70021,7 +70021,7 @@ class LlamaCppBackend:
                 content_buffer = ""  # Raw content held during BUFFERING
                 _buffer_in_display = False
                 content_accum = ""  # All content tokens (for tool parsing)
-                _going_on_at = 0
+                _going_on_at = None
                 reasoning_accum = ""
                 _prov_entry = _lead_wrap = None
                 _withheld_wraps = []
@@ -70222,19 +70222,19 @@ class LlamaCppBackend:
                                         detect_state = _S_BUFFERING
                                         content_buffer, _buffer_in_display = "", False
                                         _going_on_at = len(content_accum)
-                                    has_structured_tc = False
-                                    tool_calls_open_key.clear()
-                                    tool_calls_synthetic_ids.clear()
-                                    for _pid, _pname in provisional_started_tool_calls.items():
-                                        yield {
-                                            "type": "tool_end",
-                                            "tool_name": _pname,
-                                            "tool_call_id": _pid,
-                                            "result": "",
-                                            "provenance": provisional_tool_provenance(_pname),
-                                        }
-                                    provisional_started_tool_calls.clear()
-                                    arg_streamed_tool_call_ids.clear()
+                                        has_structured_tc = False
+                                        tool_calls_open_key.clear()
+                                        tool_calls_synthetic_ids.clear()
+                                        for _pid, _pname in provisional_started_tool_calls.items():
+                                            yield {
+                                                "type": "tool_end",
+                                                "tool_name": _pname,
+                                                "tool_call_id": _pid,
+                                                "result": "",
+                                                "provenance": provisional_tool_provenance(_pname),
+                                            }
+                                        provisional_started_tool_calls.clear()
+                                        arg_streamed_tool_call_ids.clear()
                                 if on_decode_slot is not None:
                                     slot = self.decode_slot_from_chunk(chunk_data)
                                     if slot is not None:

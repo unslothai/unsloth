@@ -220,6 +220,44 @@ def test_an_incomplete_streamed_call_is_taken_back(monkeypatch, before):
     assert started == ["c1"] == [e["tool_call_id"] for e in events if e.get("type") == "tool_end"]
 
 
+def test_a_thought_before_a_taken_back_call_is_shown_once(monkeypatch):
+    streams = [
+        [_sse({"reasoning_content": "Hmm."}), _open_call('{"query": "a'), _error(_PEG)],
+        _content_stream("The answer is 14."),
+    ]
+    backend = _make_backend(monkeypatch, streams, [])
+    _record_tool_calls(monkeypatch, "RESULT_OK")
+
+    events = _run_tool_loop(backend, [{"role": "user", "content": "5 + 9?"}], [_web_search_tool()])
+
+    assert _shown(events)[-1] == "<think>Hmm.</think>The answer is 14."
+
+
+def test_a_text_call_cut_at_a_brace_keeps_its_card(monkeypatch):
+    streams = [
+        [
+            _sse({"content": '<tool_call>{"name": "web_search", "arguments": {"query": "'}),
+            _sse({"content": "ab" * 1500}),
+            _error(_PEG),
+        ],
+        _content_stream('{b}"}}</tool_call>'),
+        _content_stream("Done."),
+    ]
+    backend = _make_backend(monkeypatch, streams, [])
+    calls = _record_tool_calls(monkeypatch, "RESULT_OK")
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Search."}],
+        [_web_search_tool()],
+        max_tool_iterations = 2,
+    )
+
+    assert calls == [("web_search", {"query": "ab" * 1500 + "{b}"})]
+    card = [e["type"] for e in events if e["type"] in ("tool_args", "tool_end")]
+    assert card.count("tool_end") == 1 and card[-1] == "tool_end"
+
+
 def test_the_step_is_asked_again_at_most_once(monkeypatch):
     payloads: list[dict] = []
     rejected = [_sse({"content": _ANSWER}), _error(_PEG)]
