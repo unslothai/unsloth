@@ -14604,7 +14604,7 @@ def _hip_pin_env(
     return {**env, **added}
 
 
-# Qwen4 prompt hyper-connection fusion on HIP: only gfx1201 / gfx1151 were measured faster (#24667); others stay off.
+# Qwen4 HC prompt fusion (#24667); gfx1200 takes it from _PIN_OPT_INS, not this set.
 _HIP_HC_PROMPT_FUSE_SWITCH = "UNSLOTH_HIP_HC_PROMPT_FUSE"
 _HIP_HC_PROMPT_FUSE_ENV = "GGML_HIP_HC_PROMPT_FUSE"
 _HIP_HC_PROMPT_FUSE_ARCHS = frozenset({"gfx1151", "gfx1201"})
@@ -15922,6 +15922,16 @@ _HIP_QWEN4_PROMPT_KERNELS = (
     "GGML_HIP_GDN_CHUNK16",
     "GGML_HIP_LI_WMMA",
     "GGML_HIP_MM_F32_WMMA",
+    "GGML_HIP_HC_UPMIX",
+)
+# Expert cache: +12/+14/+15% at 8K/16K/32K prompts, KLD vs fp32 no higher; MOE_FFN_WMMA stays out: it does not start there.
+_HIP_PROMPT_KERNELS_CACHED_ARCHS = frozenset({"gfx1200"})
+_HIP_QWEN4_CACHED_PROMPT_KERNELS = (
+    _HIP_HC_PROMPT_FUSE_ENV,
+    "GGML_HIP_GDN_CHUNK16",
+    "GGML_HIP_LI_WMMA",
+    "GGML_HIP_MM_F32_WMMA",
+    "GGML_HIP_HC_UPMIX",
 )
 _QSA_BIT_MASK_ENV = "LLAMA_QSA_BIT_MASK"
 _QSA_BIT_MASK_SWITCH = "UNSLOTH_QSA_BIT_MASK"
@@ -15936,6 +15946,10 @@ def _hip_prompt_kernels_on() -> bool:
 def _hip_prompt_kernels_resident(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Measured only with the whole model on the card."""
     return _hip_prompt_kernels_on() and _argv_fully_gpu_resident(cmd, env)
+
+
+def _hip_prompt_kernels_cached(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _hip_prompt_kernels_on() and _argv_moe_cache_auto(cmd)
 
 
 def _hip_prompt_fa_512_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -16442,22 +16456,21 @@ _PIN_OPT_INS = (
             _GGML_GPU_LIB_GLOBS["hip"],
             _QWEN4_ARCHS,
             backends = frozenset({"rocm"}),
-            when = _hip_prompt_kernels_resident,
+            requires = (_HIP_HC_PROMPT_FUSE_ENV,) if name == "GGML_HIP_HC_UPMIX" else (),
+            when = when,
             gpu_only = True,
-            hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
+            hip_archs = archs,
         )
-        for name in _HIP_QWEN4_PROMPT_KERNELS
-    ),
-    _PinOptIn(
-        "GGML_HIP_HC_UPMIX",
-        "UNSLOTH_HIP_HC_UPMIX",
-        _GGML_GPU_LIB_GLOBS["hip"],
-        _QWEN4_ARCHS,
-        backends = frozenset({"rocm"}),
-        requires = ("GGML_HIP_HC_PROMPT_FUSE",),
-        when = _hip_prompt_kernels_resident,
-        gpu_only = True,
-        hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
+        for names, when, archs in (
+            # Fusion must come first: HC_UPMIX requires it.
+            (
+                _HIP_QWEN4_CACHED_PROMPT_KERNELS,
+                _hip_prompt_kernels_cached,
+                _HIP_PROMPT_KERNELS_CACHED_ARCHS,
+            ),
+            (_HIP_QWEN4_PROMPT_KERNELS, _hip_prompt_kernels_resident, _HIP_PROMPT_KERNELS_ARCHS),
+        )
+        for name in names
     ),
     _PinOptIn(
         _QSA_BIT_MASK_ENV,
