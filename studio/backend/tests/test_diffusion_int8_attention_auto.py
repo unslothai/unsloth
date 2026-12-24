@@ -232,7 +232,7 @@ _R9700_AUTO = ("Flux3Transformer2DModel", "Krea2Transformer2DModel", "ZImageTran
         for dit in _R9700_AUTO
         for arch, platform, races in (
             ("gfx1201", "win32", False),
-            ("gfx1151", "linux", False),
+            ("gfx1151", "linux", dit == "Krea2Transformer2DModel"),
             ("gfx1151", "win32", False),
             # the RX 7900 XTX / RX 9060 XT race FLUX.3 Klein only of these three
             ("gfx1100", "linux", dit == "Flux3Transformer2DModel"),

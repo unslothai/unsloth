@@ -1174,6 +1174,23 @@ def _is_adamw_bf16(inner):
     return type(inner).__name__ == "AdamWBF16"
 
 
+def _keep_adafactor_precision(inner, state_dict):
+    """transformers' Adafactor keeps float32 row / column means for bf16 weights too, and torch's load casts every
+    state tensor to the dtype of its weight: put the saved values back, or the resumed run drifts."""
+    from transformers.optimization import Adafactor
+
+    if not isinstance(inner, Adafactor):
+        return
+    params = [p for g in inner.param_groups for p in g["params"]]
+    keys = [i for g in state_dict["param_groups"] for i in g["params"]]
+    for p, key in zip(params, keys):
+        live = inner.state.get(p) or {}
+        for name, value in (state_dict["state"].get(key) or {}).items():
+            now = live.get(name)
+            if type(value) is type(now) is torch.Tensor and value.dtype != now.dtype:
+                live[name] = value.detach().to(now.device, copy = True)
+
+
 def _adapt_torchao_adam(inner, saved):
     quantized = _torchao_low_bit(inner)
     state = saved.get("state", {})
@@ -1813,7 +1830,8 @@ def _adapt_bnb_moment_precision(inner, saved):
     ):
         return saved
     if any(
-        len(g.get("betas", ())) != (3 if stacked else 2) or len(g["params"]) != len(live["params"])
+        len(g.get("betas") or ()) != (3 if stacked else 2)
+        or len(g["params"]) != len(live["params"])
         for g, live in zip(groups, inner.param_groups)
     ):
         return saved
@@ -1963,7 +1981,9 @@ def _prepare_packed_adam(trainer, inner, saved):
 def _adam_backend_switch(inner, state_dict):
     # Empty entries (an optimizer.state[p] lookup on a parameter that never stepped) carry no backend.
     state = {k: v for k, v in state_dict["state"].items() if not (isinstance(v, dict) and not v)}
-    if not state or any(len(g.get("betas", ())) != 2 for g in state_dict.get("param_groups") or []):
+    if not state or any(
+        len(g.get("betas") or ()) != 2 for g in state_dict.get("param_groups") or []
+    ):
         return False
     if _is_bnb(inner):
         return _is_bnb_adam(inner) and all(
@@ -2135,7 +2155,9 @@ def install_portable_resume(trainer):
                 )
                 state_dict = dict(state_dict, state = state)
                 state_dict = _adapt_torchao_adam(inner, state_dict)
-            return (own or type(inner).load_state_dict.__get__(inner))(state_dict, *a, **k)
+            result = (own or type(inner).load_state_dict.__get__(inner))(state_dict, *a, **k)
+            _keep_adafactor_precision(inner, state_dict)
+            return result
 
         scheduler = getattr(trainer, "lr_scheduler", None)
         scheduler_load = (

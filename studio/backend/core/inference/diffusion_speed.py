@@ -1201,11 +1201,17 @@ def _vae_input_nonfinite_skips_fp32() -> bool:
 
 
 def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> bool:
-    """fp16 channels_last(_3d) decode for fp32-pinned video VAEs (Wan) on NVIDIA sm75+; non-finite output reruns fp32.
-
-    fp16, not bf16: bf16 is 9 dB further from fp32. ``UNSLOTH_VIDEO_VAE_HALF=0`` keeps fp32."""
-    if not getattr(family, "vae_force_fp32", False) or getattr(target, "device", None) != "cuda":
+    """fp16 decode for Wan, and LTX-2.x without bf16, where fp32 would run. bf16 is 9 dB further from fp32."""
+    if getattr(target, "device", None) != "cuda":
         return False
+    ltx2 = not getattr(family, "vae_force_fp32", False)
+    if ltx2:
+        from .video_ltx2 import ltx2_decoder_wants_fp16, prepare_ltx2_fp16_decoder
+
+        # already fp16 fails the wants check; a dual-DiT's second expert must still pass
+        done = getattr(getattr(pipe, "vae", None), "_unsloth_half_decode", False) is True
+        if not done and not ltx2_decoder_wants_fp16(getattr(pipe, "vae", None), target):
+            return False
     if os.environ.get(VIDEO_VAE_HALF_ENV, "").strip().lower() in _VAE_FALSE_TOKENS:
         if logger is not None:
             logger.info("diffusion.speed: video VAE decode kept in fp32 (%s=0)", VIDEO_VAE_HALF_ENV)
@@ -1226,6 +1232,8 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
         import torch
 
         parts = [m for m in (getattr(vae, "post_quant_conv", None), decoder) if m is not None]
+        if ltx2:
+            prepare_ltx2_fp16_decoder(decoder)
         for part in parts:
             part.to(torch.float16)
             for module in part.modules():
@@ -1235,10 +1243,17 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
                     weight.data = weight.data.contiguous(memory_format = fmt)
         fell_back: list = []
 
+        def in_fp32(z: Any, *args: Any, **kwargs: Any) -> Any:
+            for part in parts:
+                part.to(torch.float32)  # every call: an OOM mid-move leaves a part half-converted
+            return original(z.to(torch.float32), *args, **kwargs)
+
         @functools.wraps(original)
         def decode(z: Any, *args: Any, **kwargs: Any) -> Any:
-            if fell_back or not torch.is_tensor(z):
+            if not torch.is_tensor(z):
                 return original(z, *args, **kwargs)
+            if fell_back:
+                return in_fp32(z, *args, **kwargs)
             out = original(z.to(torch.float16), *args, **kwargs)
             sample = out[0] if isinstance(out, tuple) else getattr(out, "sample", out)
             if not torch.is_tensor(sample) or bool(torch.isfinite(sample).all()):
@@ -1254,13 +1269,18 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
                 logger.warning(
                     "diffusion.speed: fp16 VAE decode was not finite; decoding in fp32 from now on"
                 )
-            for part in parts:
-                part.to(torch.float32)
             fell_back.append(True)
-            return original(z, *args, **kwargs)
+            del out, sample
+            return in_fp32(z, *args, **kwargs)
 
         vae.decode = decode
         vae._unsloth_half_decode = True
+        if logger is not None:
+            logger.info(
+                "diffusion.speed: %s decodes in fp16 (%s=0 keeps fp32)",
+                type(vae).__name__,
+                VIDEO_VAE_HALF_ENV,
+            )
         return True
     except Exception as exc:  # noqa: BLE001 - optimisation only
         try:
@@ -1414,6 +1434,31 @@ def _dits_merge_streams(dits: list) -> bool:
             if _class_merges_streams(cls, broad):
                 return True
     return False
+
+
+@contextmanager
+def _once_per_prompt_blocks_eager(transformer: Any, logger: Any, *, offloaded: bool) -> Any:
+    """Leaves ``_once_per_prompt_blocks`` uncompiled, unless offloaded: those run every step, so they compile there."""
+    once = set(getattr(transformer, "_once_per_prompt_blocks", None) or ())
+    names = list(getattr(transformer, "_repeated_blocks", None) or ())
+    kept = [name for name in names if name not in once]
+    if offloaded or not kept or len(kept) == len(names):
+        yield
+        return
+    own = "_repeated_blocks" in vars(transformer)
+    transformer._repeated_blocks = kept
+    try:
+        yield
+    finally:
+        if own:
+            transformer._repeated_blocks = names
+        else:
+            del transformer._repeated_blocks
+    if logger is not None:
+        logger.info(
+            "diffusion.speed: %s stays uncompiled (runs once per prompt)",
+            ", ".join(name for name in names if name in once),
+        )
 
 
 def _compile_repeated_blocks(
@@ -1595,7 +1640,9 @@ def _compile_repeated_blocks(
             denoiser_offloaded = denoiser_offloaded,
         )
         try:
-            transformer.compile_repeated_blocks(**dit_kwargs)
+            offloaded = offload_active if denoiser_offloaded is None else denoiser_offloaded
+            with _once_per_prompt_blocks_eager(transformer, logger, offloaded = bool(offloaded)):
+                transformer.compile_repeated_blocks(**dit_kwargs)
             from .diffusion_tp2 import stages_uncompiled
 
             if stages_uncompiled(transformer):
