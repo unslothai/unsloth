@@ -12,6 +12,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import { useBrowserStore } from "@/features/browser";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
@@ -74,6 +75,23 @@ export function useGitState(
     return () => clearInterval(timer);
   }, [waiting]);
   return found;
+}
+
+export function LoadFailed() {
+  const t = useT();
+  return (
+    <div data-load-failed="" className="flex flex-col items-center gap-2">
+      {t("auth.loadFailed")}
+      <Button
+        type="button"
+        variant="secondary"
+        size="xs"
+        onClick={rereadProject}
+      >
+        {t("browser.reload")}
+      </Button>
+    </div>
+  );
 }
 
 export function useReplyElsewhere(replying: string[] | undefined): boolean {
