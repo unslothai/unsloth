@@ -1853,6 +1853,28 @@ def test_slim_install_wires_links_and_marker(tmp_path, monkeypatch):
     assert marker["linked_runtime_directories"] == []
 
 
+@pytest.mark.parametrize("custom_root", [True, False])
+def test_an_install_shares_the_owner_marker_of_the_llama_beside_it(
+    tmp_path, monkeypatch, custom_root
+):
+    host = _cuda_host()
+    archive, sha256 = _build_slim_bundle(tmp_path, host)
+    monkeypatch.setattr(M, "detect_host", lambda: host)
+    monkeypatch.setattr(
+        M, "download_file", lambda url, destination: destination.write_bytes(archive.read_bytes())
+    )
+    _slim_install_env(monkeypatch, tmp_path, host, sha256 = sha256)
+    llama_dir = tmp_path / "llama.cpp"
+    llama_dir.mkdir(exist_ok = True)
+    if custom_root:
+        (llama_dir / ".unsloth-studio-owned").touch()
+
+    install_dir = tmp_path / "whisper.cpp"
+    for force in (False, True):
+        assert M.install_prebuilt(install_dir, backend = "cuda", force = force) == M.EXIT_SUCCESS
+        assert (install_dir / ".unsloth-studio-owned").is_file() is custom_root
+
+
 def test_slim_rocm_install_pairs_a_runtime_without_a_hipblaslt_catalog(tmp_path, monkeypatch):
     host = _host("linux", "x64", has_rocm = True, rocm_gfx = "gfx1030")
     archive, sha256 = _build_slim_bundle(tmp_path, host)

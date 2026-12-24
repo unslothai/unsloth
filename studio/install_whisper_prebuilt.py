@@ -1685,6 +1685,13 @@ def _install_from_bundle(
     install_dir: Path, host: HostInfo, bundle: ReleaseBundle, selection: InstallSelection
 ) -> None:
     core.install_from_bundle(_OPS, install_dir, host, bundle, selection)
+    # Setup marks both engines in a custom root; uninstall keeps an unmarked one there.
+    marker = llama.STUDIO_OWNED_MARKER
+    if (install_dir.parent / "llama.cpp" / marker).is_file():
+        try:
+            (install_dir / marker).touch()
+        except OSError as exc:
+            log(f"could not mark {install_dir} as Unsloth-owned: {exc}")
 
 
 def plan_selection(
