@@ -49,7 +49,7 @@ def test_client_builds_stdio_with_encoded_arguments_without_shell(monkeypatch):
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
-    monkeypatch.setattr(fastmcp, "Client", lambda transport: transport)
+    monkeypatch.setattr(fastmcp, "Client", lambda transport, **_: transport)
     monkeypatch.setattr(transports, "StdioTransport", CapturingStdioTransport)
     monkeypatch.setattr(mcp_client, "_stdio_argv", lambda parts, env: parts)
 

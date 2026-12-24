@@ -371,6 +371,32 @@ def test_not_cached_after_a_nested_step_returns():
     assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
 
 
+@torch.no_grad()
+def test_hooks_first_installed_inside_a_step(monkeypatch):
+    # The first cache read happens inside a wrapper step, before the step hooks exist.
+    for handle in cache._HOOK:
+        handle.remove()
+    cache._HOOK.clear()  # the handles installed below stay with the cache after the test
+    monkeypatch.setattr(cache, "_STEPPING", [0])
+    amax = fused.nvfp4_expert_amax
+    p = torch.nn.Parameter(torch.randn(E, 16, 32))
+    seen = []
+
+    class Wrapper(torch.optim.Optimizer):
+        def __init__(self, params):
+            super().__init__(params, {})
+
+        def step(self):
+            cache.cached_weight_amax(p, amax)
+            p.data.mul_(2)  # no version bump on p
+            seen.append(cache.cached_weight_amax(p, amax))
+
+    Wrapper([p]).step()
+    assert torch.equal(seen[0], amax(p))
+    assert cache._STEPPING[0] == 0
+    assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "CUDA graph replay needs a GPU")
 @pytest.mark.skipif(
     not hasattr(torch.cuda.graphs, "register_graph_replay_start_hook"),
@@ -519,7 +545,7 @@ def test_torchao_fallback_stack_matches_base_and_exports(monkeypatch, dtype):
     from packaging.version import Version
 
     if Version(torchao.__version__.split("+")[0]) < Version("0.18.0"):
-        stacked = qes._qdq_2d_or_3d(w, qz)  # per expert, eager only
+        stacked = qes._qdq_2d_or_3d(w, qz)  # per expert
         assert stacked.shape == w.shape
         return
     from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor, per_tensor_amax_to_scale
@@ -531,3 +557,41 @@ def test_torchao_fallback_stack_matches_base_and_exports(monkeypatch, dtype):
     ep = torch.export.export(Qdq(), (w,), dynamic_shapes = {"x": {0: dim}})
     w2 = torch.cat([w, w.flip(0)])
     assert torch.equal(ep.module()(w2), qes._qdq_2d_or_3d(w2, qz))
+
+
+@pytest.mark.parametrize("use_per_tensor_scale", [True, False])
+def test_torchao_fallback_stack_compiles_per_expert(monkeypatch, use_per_tensor_scale):
+    from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor
+    from torchao.prototype.qat import NVFP4FakeQuantizeConfig
+
+    real = NVFP4Tensor.to_nvfp4
+
+    def old_to_nvfp4(data_hp, *args, **kwargs):
+        if data_hp.dim() != 2:
+            raise ValueError("torchao < 0.18 takes a 2-D tensor here")
+        return real(data_hp, *args, **kwargs)
+
+    monkeypatch.setattr(NVFP4Tensor, "to_nvfp4", staticmethod(old_to_nvfp4))
+    monkeypatch.setattr(qes, "_torchao_rejects_3d_scale", lambda: True)
+    monkeypatch.setattr(fused, "nvfp4_fake_quantize_fused", lambda *a, **k: None)
+    monkeypatch.setattr(fused, "to_nvfp4_fused", lambda *a, **k: None)
+    qz = NVFP4FakeQuantizeConfig(use_per_tensor_scale = use_per_tensor_scale)
+    torch.manual_seed(0)
+    stack = (
+        torch.randn(E, 64, 32) * torch.tensor([0.01, 1, 10, 100]).view(E, 1, 1)
+    ).requires_grad_()
+    want = qes.fake_quantize_expert_stack(stack, qz, transposed = True)
+    assert torch.equal(want, qes.fake_quantize_expert_stack_per_expert(stack, qz, transposed = True))
+    for options in ({"fullgraph": True}, {"fullgraph": True, "dynamic": True}):
+        torch._dynamo.reset()
+        fn = torch.compile(
+            lambda w: qes.fake_quantize_expert_stack(w, qz, transposed = True),
+            backend = "aot_eager",
+            **options,
+        )
+        got = fn(stack)
+        assert torch.equal(got, want), options
+        g = torch.randn_like(got)
+        (grad,) = torch.autograd.grad(got, stack, g)
+        assert torch.equal(grad, g)
+    torch._dynamo.reset()

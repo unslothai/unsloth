@@ -90,7 +90,7 @@ test("the Sampling section ends with the footer, not a lone Save button", () => 
     new URL("../src/features/chat/chat-settings-sheet.tsx", import.meta.url),
     "utf8",
   );
-  const start = sheet.indexOf('<CollapsibleSection label="Sampling"');
+  const start = sheet.indexOf('<CollapsibleSection label={t("runSettings.sections.sampling")}');
   const sampling = sheet.slice(
     start,
     sheet.indexOf("<CollapsibleSection", start + 1),

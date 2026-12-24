@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { memo } from "react";
 
@@ -17,6 +19,7 @@ export const SidebarRunSettingsRow = memo(function SidebarRunSettingsRow({
   failed = false,
   onEdit,
 }: SidebarRunSettingsRowProps) {
+  const t = useT();
   return (
     <div
       className={cn(
@@ -33,7 +36,7 @@ export const SidebarRunSettingsRow = memo(function SidebarRunSettingsRow({
         </p>
         {failed && (
           <p className="mt-0.5 text-ui-11 text-muted-foreground">
-            Last load failed. Adjust its settings and load again.
+            {t("runSettings.modelRow.loadFailed")}
           </p>
         )}
       </div>
@@ -44,7 +47,7 @@ export const SidebarRunSettingsRow = memo(function SidebarRunSettingsRow({
         data-test-id="sidebar-edit-run-settings"
         onClick={onEdit}
       >
-        {failed ? "Edit and load" : "Edit run settings"}
+        {t(failed ? "runSettings.modelRow.editAndLoad" : "runSettings.modelRow.edit")}
       </Button>
     </div>
   );

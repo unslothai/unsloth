@@ -35,13 +35,12 @@ def _tokenizer(extra_vocab = 0, keep_init_state = True):
 
 @pytest.fixture
 def restore_reducer():
-    # Earlier tests may have installed the fingerprint; start each from datasets' own reducer.
     current = datasets_dill._save_transformersPreTrainedTokenizerBase
     dispatch = dict(datasets_dill.Pickler.dispatch)
     original = getattr(current, "__wrapped__", current)
     datasets_dill._save_transformersPreTrainedTokenizerBase = original
     for obj_type, reducer in dispatch.items():
-        if reducer is current:
+        if getattr(reducer, "__wrapped__", reducer) is original:
             datasets_dill.Pickler.dispatch[obj_type] = original
     yield original
     datasets_dill._save_transformersPreTrainedTokenizerBase = current
@@ -74,6 +73,19 @@ def test_init_only_state_is_left_out_of_the_hash(restore_reducer):
     tok._merges.append(("b", "a"))
     assert _hash(tok) == before
     assert "_vocab" in tok.__dict__ and "_merges" in tok.__dict__
+
+
+def test_only_known_v1_wrapper_with_rust_backend_qualifies(monkeypatch):
+    from types import SimpleNamespace
+
+    wrapped = SimpleNamespace(_unsloth_base = _tokenizer()._tokenizer)
+    assert not tokenizer_fingerprint._is_rust_tokenizer(wrapped)
+    monkeypatch.setitem(
+        sys.modules, "unsloth.tokenizers_v1", SimpleNamespace(TokenizersV1Backend = SimpleNamespace)
+    )
+    assert tokenizer_fingerprint._is_rust_tokenizer(wrapped)
+    wrapped._unsloth_base = object()
+    assert not tokenizer_fingerprint._is_rust_tokenizer(wrapped)
 
 
 def test_hash_still_follows_vocab_added_tokens_and_template(restore_reducer):

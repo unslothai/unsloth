@@ -17,6 +17,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'studio/src-tauri/**'
+      # Compile and run parts of the installer template on Windows.
+      - 'tests/studio/test_windows_reinstall_page.py'
+      - 'tests/studio/test_windows_uninstall_hf_cache.py'
+      - '.github/scripts/prefetch-tauri-windows-tools.ps1'
       # Tauri spawns `unsloth studio`; the Rust tests read unsloth_cli/_system_dir_guard.py.
       - 'unsloth_cli/**'
       - '.github/workflows/studio-tauri-native-ci.yml'
@@ -37,6 +41,12 @@ on:
       - 'studio/frontend/tsconfig*.json'
       # Imported by vite-plugin-locale-preload.ts, so it runs in `vite build`.
       - 'studio/frontend/src/i18n/locale-tags.ts'
+      # Imported by vite-plugin-english-split.ts, so they run in `vite build`.
+      - 'studio/frontend/src/i18n/en/split.ts'
+      - 'studio/frontend/src/i18n/locales/en.ts'
+      - 'studio/frontend/src/i18n/types.ts'
+      # Imported by vite-plugin-pdf-data.ts, so it runs in `vite build`.
+      - 'studio/frontend/src/lib/pdf-data-dir.ts'
       # Frontend files the Rust tests embed with include_str!.
       - 'studio/frontend/src/features/auth/api.ts'
       - 'studio/frontend/src/features/settings/api/debug-logs.ts'
@@ -53,6 +63,9 @@ on:
     # Same list as the PR filter, to spare the account-wide macOS slots.
     paths:
       - 'studio/src-tauri/**'
+      - 'tests/studio/test_windows_reinstall_page.py'
+      - 'tests/studio/test_windows_uninstall_hf_cache.py'
+      - '.github/scripts/prefetch-tauri-windows-tools.ps1'
       # Tauri spawns `unsloth studio`; the Rust tests read unsloth_cli/_system_dir_guard.py.
       - 'unsloth_cli/**'
       - '.github/workflows/studio-tauri-native-ci.yml'
@@ -74,6 +87,12 @@ on:
       - 'studio/frontend/tsconfig*.json'
       # Imported by vite-plugin-locale-preload.ts, so it runs in `vite build`.
       - 'studio/frontend/src/i18n/locale-tags.ts'
+      # Imported by vite-plugin-english-split.ts, so they run in `vite build`.
+      - 'studio/frontend/src/i18n/en/split.ts'
+      - 'studio/frontend/src/i18n/locales/en.ts'
+      - 'studio/frontend/src/i18n/types.ts'
+      # Imported by vite-plugin-pdf-data.ts, so it runs in `vite build`.
+      - 'studio/frontend/src/lib/pdf-data-dir.ts'
       # Frontend files the Rust tests embed with include_str!.
       - 'studio/frontend/src/features/auth/api.ts'
       - 'studio/frontend/src/features/settings/api/debug-logs.ts'
@@ -106,7 +125,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '24'
 
@@ -121,6 +140,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
+
+      # The runner image has no NSIS, and without one these tests skip: use the one Tauri bundles with.
+      - name: Installer and uninstaller page tests (NSIS)
+        shell: pwsh
+        run: |
+          .github/scripts/prefetch-tauri-windows-tools.ps1 -TauriCliVersion 'tauri-cli 2.10.1'
+          $env:PATH = "$env:LOCALAPPDATA\tauri\NSIS;$env:PATH"
+          Get-Command makensis -ErrorAction Stop
+          python -m pip install --quiet pytest
+          python -m pytest tests/studio/test_windows_reinstall_page.py tests/studio/test_windows_uninstall_hf_cache.py -q -rs
 
       - name: Lockfile supply-chain audit (pre-install scan)
         run: python scripts/lockfile_supply_chain_audit.py
@@ -240,7 +269,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '24'
 

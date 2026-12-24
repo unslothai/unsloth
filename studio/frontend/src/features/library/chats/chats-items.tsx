@@ -38,7 +38,7 @@ import {
   ChevronDownStandardIcon,
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
-import { MessageCircleIcon, Settings01Icon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { MessageCircleIcon, PinSolidIcon, Settings01Icon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import {
   ArchiveIcon,
@@ -388,10 +388,10 @@ function MenuTrigger({ variant }: { variant: "row" | "card" }) {
         className={cn(
           "flex size-8 shrink-0 items-center justify-center rounded-full outline-none transition-opacity focus-visible:opacity-100 data-[state=open]:opacity-100",
           variant === "row"
-            ? "text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover/chat:opacity-100"
+            ? "text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover/chat:opacity-100 pointer-coarse:opacity-100"
             : cn(
                 OVERLAY_CONTROL,
-                "text-muted-foreground opacity-0 hover:text-foreground group-hover/chat:opacity-100 dark:text-white dark:hover:bg-neutral-600",
+                "text-muted-foreground opacity-0 hover:text-foreground group-hover/chat:opacity-100 pointer-coarse:opacity-100 dark:text-white dark:hover:bg-neutral-600",
               ),
         )}
       >
@@ -603,7 +603,7 @@ function PinMark() {
   const t = useT();
   return (
     <HugeiconsIcon
-      icon={PinIcon}
+      icon={PinSolidIcon}
       role="img"
       aria-label={t("library.chats.badges.pinned")}
       strokeWidth={1.75}
@@ -1506,7 +1506,7 @@ export function ProjectRow({
             {actions.favoriteProjects.has(project.id) && <FavoriteMark />}
             {pinned && (
               <HugeiconsIcon
-                icon={PinIcon}
+                icon={PinSolidIcon}
                 role="img"
                 aria-label={t("library.chats.badges.pinned")}
                 strokeWidth={1.75}

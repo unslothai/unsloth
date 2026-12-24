@@ -15,39 +15,43 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { Switch } from "@/components/ui/switch";
+import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { useT } from "@/i18n";
-import { AiSpeechIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { FolderExportIcon } from "@/lib/folder-icons";
+import {
+  AiSpeechIcon,
+  FileSearchIcon,
+  MessageCircleIcon,
+  Settings01Icon,
+  TestTubeOutlineIcon,
+} from "@/lib/hugeicons-derived";
+import { MicIcon } from "@/lib/mic-icon";
+import { PlayIcon } from "@/lib/play-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import {
-  AiBrain01Icon,
-  Album02Icon,
-  Cancel01Icon,
+  ActivityIcon,
+  AiMagicIcon,
   ChartLineData01Icon,
-  CheckmarkSquare02Icon,
   ChefHatIcon,
-  DashboardSpeed01Icon,
-  Database01Icon,
+  Database02Icon,
   Download01Icon,
   FlimSlateIcon,
   HeadphonesIcon,
-  Image03Icon,
-  LayersIcon,
+  ImageIcon,
+  LibrariesIcon,
   McpServerIcon,
-  Message01Icon,
-  Mic01Icon,
-  PackageIcon,
-  PlayCircleIcon,
-  SlidersHorizontalIcon,
+  RemoveCircleIcon,
   SpeechToTextIcon,
-  StopIcon,
+  StopCircleIcon,
+  Task01Icon,
   TaskDone01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
+  type ComponentType,
   type ReactElement,
-  useEffect,
-  useState,
 } from "react";
 import type { McpToolSetting } from "../api/mcp-access";
 import {
@@ -56,89 +60,111 @@ import {
   mcpToolLabelKey,
 } from "./mcp-tool-labels";
 
-const TOOL_ICONS: Readonly<Record<string, IconSvgElement>> = {
-  studio_status: DashboardSpeed01Icon,
-  list_models: AiBrain01Icon,
-  load_model: PlayCircleIcon,
-  unload_model: StopIcon,
-  plan_load: SlidersHorizontalIcon,
+type ToolIcon = IconSvgElement | ComponentType<{ className?: string; strokeWidth?: number }>;
+
+// The icon each feature already has elsewhere in the app (sidebar, composer, settings).
+const TOOL_ICONS: Readonly<Record<string, ToolIcon>> = {
+  studio_status: ActivityIcon,
+  list_models: AiMagicIcon,
+  load_model: PlayIcon,
+  unload_model: RemoveCircleIcon,
+  plan_load: Settings01Icon,
   download_model: Download01Icon,
-  chat: Message01Icon,
-  embed: LayersIcon,
-  system_one: CheckmarkSquare02Icon,
-  generate_image: Image03Icon,
+  chat: MessageCircleIcon,
+  embed: FileSearchIcon,
+  system_one: TaskDone01Icon,
+  generate_image: ImageIcon,
   generate_audio: AiSpeechIcon,
   transcribe: SpeechToTextIcon,
   analyze_audio: HeadphonesIcon,
   generate_video: FlimSlateIcon,
   run_recipe: ChefHatIcon,
-  get_job: TaskDone01Icon,
-  datasets: Database01Icon,
+  get_job: Task01Icon,
+  datasets: Database02Icon,
   start_training: TestTubeOutlineIcon,
   list_training_runs: ChartLineData01Icon,
-  export_model: PackageIcon,
-  list_media: Album02Icon,
-  voices: Mic01Icon,
-  cancel: Cancel01Icon,
+  export_model: FolderExportIcon,
+  list_media: LibrariesIcon,
+  voices: MicIcon,
+  cancel: StopCircleIcon,
 };
 
-function toolIcon(name: string): IconSvgElement {
-  return Object.hasOwn(TOOL_ICONS, name) ? TOOL_ICONS[name] : McpServerIcon;
+function ToolGlyph({ name }: { name: string }): ReactElement {
+  const icon = Object.hasOwn(TOOL_ICONS, name) ? TOOL_ICONS[name] : McpServerIcon;
+  if (Array.isArray(icon)) {
+    return <HugeiconsIcon icon={icon} strokeWidth={1.75} />;
+  }
+  // Lucide-style components (PlayIcon) are forwardRef objects, not functions.
+  const Icon = icon as ComponentType<{ className?: string; strokeWidth?: number }>;
+  return <Icon strokeWidth={1.75} />;
 }
 
-/** One row for many tools: the whole row is the button, and its right side says what a click does. */
-function GroupToggle({
+function namesToFlip(tools: readonly McpToolSetting[], on: boolean): string[] {
+  return tools.filter((tool) => tool.enabled !== on).map((tool) => tool.name);
+}
+
+/** The master switch, styled as a settings row: on only while every tool is on. */
+function AllToolsRow({
+  tools,
+  onSet,
+}: {
+  tools: readonly McpToolSetting[];
+  onSet: (names: readonly string[], on: boolean) => void;
+}): ReactElement {
+  const t = useT();
+  const on = tools.filter((tool) => tool.enabled).length;
+  const label = t("settings.mcp.tools.allTools");
+  return (
+    <div className="flex items-center justify-between gap-4 border-b border-border/60 pb-4">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-sm font-medium text-foreground">{label}</span>
+        <span className="text-xs tabular-nums text-muted-foreground">
+          {t("settings.mcp.tools.count", { on, total: tools.length })}
+        </span>
+      </div>
+      <Switch
+        checked={on === tools.length}
+        onCheckedChange={(next) => onSet(namesToFlip(tools, next), next)}
+        aria-label={label}
+      />
+    </div>
+  );
+}
+
+function GroupHeader({
   tools,
   label,
-  prominent = false,
   onSet,
 }: {
   tools: readonly McpToolSetting[];
   label: string;
-  prominent?: boolean;
   onSet: (names: readonly string[], on: boolean) => void;
 }): ReactElement {
   const t = useT();
   const on = tools.filter((tool) => tool.enabled).length;
   const allOn = on === tools.length;
   return (
-    <button
-      type="button"
-      // Some or none on turns every tool on; only an all-on group turns off.
-      onClick={() =>
-        onSet(
-          tools
-            .filter((tool) => tool.enabled === allOn)
-            .map((tool) => tool.name),
-          !allOn,
-        )
-      }
-      className={cn(
-        "group/toggle flex shrink-0 cursor-pointer items-center gap-2 rounded-full pe-3 text-start outline-none transition-colors duration-150 focus-visible:ring-3 focus-visible:ring-ring/40 motion-reduce:transition-none",
-        prominent
-          ? "min-h-11 gap-2.5 bg-wash-4 ps-4 hover:bg-wash-6"
-          : "min-h-8 ps-3 hover:bg-wash-4",
-      )}
-    >
-      <span
-        className={cn(
-          "text-ui-14 text-foreground",
-          prominent ? "font-medium" : "font-semibold",
-        )}
-      >
+    <div className="flex items-center justify-between gap-3">
+      <h3 className="flex min-w-0 items-baseline gap-2 font-heading text-sm font-semibold text-foreground">
         {label}
-      </span>
-      <span className="text-ui-12 tabular-nums text-muted-foreground">
-        {t("settings.mcp.tools.count", { on, total: tools.length })}
-      </span>
-      <span className="ms-auto text-ui-13 text-muted-foreground transition-colors duration-150 group-hover/toggle:text-foreground motion-reduce:transition-none">
+        <span className="text-xs font-normal tabular-nums text-muted-foreground">
+          {t("settings.mcp.tools.count", { on, total: tools.length })}
+        </span>
+      </h3>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="-me-2.5 h-7 shrink-0 rounded-full px-2.5 text-ui-13 text-muted-foreground hover:text-foreground"
+        // Some or none on turns every tool on; only an all-on group turns off.
+        onClick={() => onSet(namesToFlip(tools, !allOn), !allOn)}
+      >
         {t(
           allOn
             ? "settings.mcp.tools.selectNone"
             : "settings.mcp.tools.selectAll",
         )}
-      </span>
-    </button>
+      </Button>
+    </div>
   );
 }
 
@@ -169,7 +195,7 @@ function ToolChip({
       )}
     >
       <span className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-4">
-        <HugeiconsIcon icon={toolIcon(tool.name)} strokeWidth={1.75} />
+        <ToolGlyph name={tool.name} />
       </span>
       <span
         className={cn(
@@ -204,28 +230,6 @@ function ToolChip({
   );
 }
 
-function useMoreBelow(): [(el: HTMLDivElement | null) => void, boolean] {
-  // A callback ref: the dialog content mounts after this component's first effect.
-  const [el, setEl] = useState<HTMLDivElement | null>(null);
-  const [more, setMore] = useState(false);
-  useEffect(() => {
-    if (!el) {
-      return;
-    }
-    const update = () =>
-      setMore(el.scrollTop + el.clientHeight < el.scrollHeight - 1);
-    update();
-    el.addEventListener("scroll", update, { passive: true });
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => {
-      el.removeEventListener("scroll", update);
-      observer.disconnect();
-    };
-  }, [el]);
-  return [setEl, more];
-}
-
 /** Grouped tool chips for the tools served at /mcp/. Saves each change at once. */
 export function McpToolsDialog({
   open,
@@ -245,7 +249,7 @@ export function McpToolsDialog({
 }): ReactElement {
   const t = useT();
   const groups = groupMcpTools(tools);
-  const [listRef, moreBelow] = useMoreBelow();
+  const { attach, onScroll, className: fades } = useScrollFades();
 
   // Send only the tools that change, so a toggle elsewhere at the same time still lands.
   const setEnabled = (names: readonly string[], on: boolean) => {
@@ -256,9 +260,9 @@ export function McpToolsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {/* Header and footer stay put; only the tool list scrolls, and only on short windows. */}
+      {/* Header and footer stay put; only the tool list scrolls, its edges fading as it goes. */}
       <DialogContent
-        className="flex flex-col gap-5 overflow-hidden outline-none sm:max-w-2xl"
+        className="flex flex-col gap-0 overflow-hidden px-0 pb-6 outline-none sm:max-w-2xl"
         // Focus the dialog itself: Enter on "All tools" would flip every tool, and a focused
         // chip would pop its tooltip. Tab still lands on the first control.
         onOpenAutoFocus={(event) => {
@@ -266,7 +270,7 @@ export function McpToolsDialog({
           (event.currentTarget as HTMLElement).focus();
         }}
       >
-        <DialogHeader className="pe-8">
+        <DialogHeader className="px-7 pe-15 pb-4">
           <DialogTitle>{t("settings.mcp.tools.dialogTitle")}</DialogTitle>
           <DialogDescription>
             {t("settings.mcp.tools.description")}
@@ -274,28 +278,27 @@ export function McpToolsDialog({
         </DialogHeader>
 
         {error ? (
-          <p className="text-xs leading-snug text-destructive">{error}</p>
+          <p className="px-7 pb-2 text-xs leading-snug text-destructive">{error}</p>
         ) : null}
 
         <div
-          ref={listRef}
+          ref={attach}
+          onScroll={onScroll}
           data-testid="mcp-tools"
-          className="@container -mx-7 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto scroll-rounded px-7"
+          className={cn(
+            "@container panel-scroll-fade-action flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-7 pt-4 pb-5",
+            fades,
+          )}
         >
-          <GroupToggle
-            tools={tools}
-            label={t("settings.mcp.tools.allTools")}
-            prominent={true}
-            onSet={setEnabled}
-          />
+          <AllToolsRow tools={tools} onSet={setEnabled} />
           {groups.map((group) => (
               <section
                 key={group.id}
                 data-mcp-tool-group={group.id}
                 aria-label={t(group.labelKey)}
-                className="flex flex-col gap-1.5"
+                className="flex flex-col gap-2"
               >
-                <GroupToggle
+                <GroupHeader
                   tools={group.tools}
                   label={t(group.labelKey)}
                   onSet={setEnabled}
@@ -312,19 +315,13 @@ export function McpToolsDialog({
               </section>
           ))}
           {footnote ? (
-            <p className="px-3 text-xs leading-snug text-muted-foreground">
+            <p className="text-xs leading-snug text-muted-foreground">
               {footnote}
             </p>
           ) : null}
         </div>
 
-        {/* A rule shows only while more of the list is below, so nothing hides behind the footer. */}
-        <DialogFooter
-          className={cn(
-            "-mx-7 -mt-5 flex-row justify-end border-t px-7 pt-5",
-            moreBelow ? "border-border" : "border-transparent",
-          )}
-        >
+        <DialogFooter className="flex-row justify-end px-7 pt-5">
           <Button variant="dark" onClick={() => onOpenChange(false)}>
             {t("common.done")}
           </Button>

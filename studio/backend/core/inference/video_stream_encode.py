@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from .host_pinning import host_pinning_allowed
+from .video_encode import bt709_export_enabled
 
 STREAM_ENCODE_ENV = "UNSLOTH_STUDIO_VIDEO_STREAM_ENCODE"
 # Kill switch: "0" hides the decode below the session's wrapper from chain walkers again (as before).
@@ -128,6 +129,8 @@ class StreamEncode:
         self.audio_sample_rate = int(audio_sample_rate) if audio_sample_rate else None
         # encode_x264's reference=True file (MiniMax-H3): CRF 18, BT.709, float AAC
         self.reference = False
+        # every family's frames are BT.709 and tagged, as encode_x264 writes them
+        self.color = bt709_export_enabled()
         # the last frames may come from the final clip at take() (H3 finishes its tail only when the decode ends)
         self._tail_ok = False
         self._container = None
@@ -220,11 +223,8 @@ class StreamEncode:
             host = x.cpu() if device.type != "cpu" else x
         chunk = _Chunk(host, done, int(x.shape[0]))
         self.chunks.append(chunk)
-        if self._thread is None:
-            self._thread = threading.Thread(
-                target = self._encode, name = "video-stream-encode", daemon = True
-            )
-            self._thread.start()
+        if not self._start_encoder():
+            return
         self._queue.put(chunk)
 
     @contextlib.contextmanager
@@ -311,15 +311,15 @@ class StreamEncode:
                     container = av.open(self.path, mode = "w", format = "mp4")
                     from .video_encode import add_x264_stream, x264_frame, x264_reformatter
 
-                    reformatter = x264_reformatter(av, reference = self.reference)
-
-                    # the flag only for H3, so every other family opens the stream exactly as encode_x264 does
+                    color = self.reference or self.color
+                    reformatter = x264_reformatter(av, reference = color)
                     stream = add_x264_stream(
                         container,
                         self.fps,
                         frames.shape[2],
                         frames.shape[1],
-                        **({"reference": True} if self.reference else {}),
+                        reference = self.reference,
+                        reference_color = color,
                     )
                     if self.audio_sample_rate is not None:
                         from diffusers.utils.export_utils import _prepare_audio_stream
@@ -328,7 +328,7 @@ class StreamEncode:
                         )
                 for frame in frames:
                     for packet in stream.encode(
-                        x264_frame(av, frame, reference = self.reference, reformatter = reformatter)
+                        x264_frame(av, frame, reference = color, reformatter = reformatter)
                     ):
                         container.mux(packet)
                 # the last ``frame`` is a view that would pin the whole chunk
@@ -406,6 +406,19 @@ class StreamEncode:
                 if not same:
                     return False
                 pos += part.size
+        return True
+
+    def _start_encoder(self) -> bool:
+        """Publish the thread only once started: close() must never join a thread that never ran."""
+        if self._thread is not None:
+            return True
+        thread = threading.Thread(target = self._encode, name = "video-stream-encode", daemon = True)
+        try:
+            thread.start()
+        except Exception as exc:  # noqa: BLE001
+            self.invalidate(f"encoder start failed: {type(exc).__name__}")
+            return False
+        self._thread = thread
         return True
 
     def _join(self) -> None:
@@ -508,14 +521,18 @@ class StreamEncode:
                 if audio is not None and not self._failed and self.valid:
                     try:
                         import av
-                        from diffusers.utils.export_utils import _write_audio
 
-                        from .video_encode import write_reference_audio
+                        from .video_encode import write_audio
 
                         if self._container is None or self._audio_stream is None:
                             raise RuntimeError("no open container")
-                        (write_reference_audio if self.reference else _write_audio)(
-                            self._container, self._audio_stream, audio, self.audio_sample_rate, av
+                        write_audio(
+                            self._container,
+                            self._audio_stream,
+                            audio,
+                            self.audio_sample_rate,
+                            av,
+                            reference = self.reference,
                         )
                     except Exception as exc:  # noqa: BLE001 - the stock exporter writes the clip instead
                         self.invalidate(f"audio mux failed: {type(exc).__name__}")
@@ -646,11 +663,8 @@ class H3StreamEncode(StreamEncode):
         # a view of the final frames: never spooled, never compared
         item = _Chunk(dst, done, count, spool = False)
         self.chunks.append(item)
-        if self._thread is None:
-            self._thread = threading.Thread(
-                target = self._encode, name = "video-stream-encode", daemon = True
-            )
-            self._thread.start()
+        if not self._start_encoder():
+            return
         self._queue.put(item)
 
     def finish(self) -> None:
@@ -690,7 +704,10 @@ class H3StreamEncode(StreamEncode):
             for values in self._pixel:
                 host = torch.tensor(values, dtype = torch.float32)
                 if device.type == "cuda" and host_pinning_allowed(device):
-                    host = host.pin_memory()
+                    try:
+                        host = host.pin_memory()
+                    except Exception:  # noqa: BLE001 - pin refused: the pageable constants are the same values
+                        pass
                 pair.append(host.to(device, non_blocking = True).view(1, -1, 1, 1, 1))
             held = (device, tuple(pair))
             self._pixel_on = held

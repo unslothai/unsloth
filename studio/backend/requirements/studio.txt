@@ -32,12 +32,9 @@ hf-xet>=1.5.2,<2.0; python_version >= "3.10" and (platform_machine == "x86_64" o
 # way, so this is defence in depth, not the bound itself.
 urllib3>=2.8.0; python_version >= "3.10"
 urllib3>=2.3.0; python_version < "3.10"
-# The safetensors reasoning-prefill probe renders chat templates in a Jinja sandbox. Transitive
-# via torch and transformers, declared because the route imports it directly and this set is
-# installed in every mode: without it the probe cannot render, falls back to always-prefill,
-# and every reasoning model returns blank content. 3.1.0 is the floor -- the |items filter
-# arrives there, and Hermes-3's tool_use branch fails to compile below it.
-jinja2>=3.1.0
+# Declared though transitive: without it the reasoning-prefill probe cannot render and reasoning
+# models return blank content. Hub chat templates are untrusted; below 3.1.6 they can escape the sandbox.
+jinja2>=3.1.6
 structlog>=24.1.0
 json5>=0.9.25
 diceware==1.0.1
@@ -74,6 +71,8 @@ av>=12.3.0
 sqlite-vec==0.1.9; sys_platform != "win32" or platform_machine != "ARM64"
 # HNSW (usearch + numkong) is optional: the backend installs the hash-pinned pair (hnsw_prebuilt.txt) on
 # demand through studio/install_hnsw_prebuilt.py, so a target with no wheel never fails this file.
+# Chat PDF export disables code ligatures while preserving the font tables.
+fonttools>=4.22
 # pymupdf publishes a win_arm64 wheel only for 1.28.2 (2.0 has none, so ">=" builds MuPDF from source).
 pymupdf==1.27.2.3; sys_platform != "win32" or platform_machine != "ARM64"
 pymupdf==1.28.2; sys_platform == "win32" and platform_machine == "ARM64"

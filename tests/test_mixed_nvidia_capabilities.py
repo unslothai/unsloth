@@ -8,6 +8,7 @@ cache must also follow torch.cuda.set_device."""
 
 import functools
 import inspect
+import sys
 import types
 from pathlib import Path
 
@@ -457,19 +458,23 @@ def _check_placement(
     current = 0,
     model = None,
     at_train_start = False,
+    archs = None,
+    device_type = "cuda",
+    amp_bf16 = False,
+    n_gpu = 1,
 ):
     import torch
 
     import unsloth.models._utils as model_utils
 
-    fake = _fake_torch(caps)
+    fake = _fake_torch(caps, archs)
     fake.cuda.set_device(current)
     fake.cuda.get_device_name = lambda i: f"card{i}"
     fake.device = torch.device
     fake.bfloat16, fake.float16 = torch.bfloat16, torch.float16
     disabled = []
     monkeypatch.setattr(model_utils, "torch", fake)
-    monkeypatch.setattr(model_utils, "DEVICE_TYPE", "cuda")
+    monkeypatch.setattr(model_utils, "DEVICE_TYPE", device_type)
     monkeypatch.setattr(model_utils, "DEVICE_COUNT", len(caps))
     monkeypatch.setattr(
         model_utils,
@@ -479,7 +484,11 @@ def _check_placement(
     model = _Placed(device_map) if model is None else model
     if at_train_start:
         # The once-per-train() hook every Unsloth trainer path runs (plain Trainer loop, SFT, RL).
-        model_utils._unsloth_reset_stray_compile_cache(types.SimpleNamespace(model = model))
+        model_utils._unsloth_reset_stray_compile_cache(
+            types.SimpleNamespace(
+                model = model, args = types.SimpleNamespace(bf16 = amp_bf16, n_gpu = n_gpu)
+            )
+        )
     else:
         model_utils.check_mixed_gpu_placement(model, dtype)
     return disabled
@@ -913,3 +922,358 @@ def test_an_unreadable_peer_keeps_the_cards_that_were_read(monkeypatch):
     fake.cuda.get_device_capability = get_device_capability
     namespace = _run_model_utils_chain(fake, monkeypatch)
     assert namespace["_BF16_BY_DEVICE"] == {0: True, 2: False}
+
+
+R9700_AND_IGPU = ["gfx1201", "gfx1201", "gfx1036"]
+
+
+def test_bf16_layers_on_a_gfx10_igpu_refuse_the_load(monkeypatch):
+    import torch
+    with pytest.raises(RuntimeError, match = "bfloat16 layers on GPU 2"):
+        _check_placement(
+            monkeypatch,
+            [(12, 0)] * 3,
+            {"model.layers.0": 0, "model.layers.1": 2},
+            torch.bfloat16,
+            archs = R9700_AND_IGPU,
+            device_type = "hip",
+        )
+
+
+@pytest.mark.parametrize(
+    "device_map,dtype",
+    [
+        ({"model.layers.0": 0, "model.layers.1": 1}, "bfloat16"),
+        ({"model.layers.0": 0, "model.layers.1": 2}, "float16"),
+    ],
+)
+def test_hip_placement_without_bf16_on_gfx10_loads(monkeypatch, capsys, device_map, dtype):
+    import torch
+    _check_placement(
+        monkeypatch,
+        [(12, 0)] * 3,
+        device_map,
+        getattr(torch, dtype),
+        archs = R9700_AND_IGPU,
+        device_type = "hip",
+    )
+    assert "bfloat16" not in capsys.readouterr().out
+
+
+def test_an_unreadable_card_does_not_hide_a_gfx10_beside_it(monkeypatch):
+    import torch
+
+    import unsloth.models._utils as model_utils
+
+    real = _fake_torch
+
+    def flaky(caps, archs = None):
+        fake = real(caps, archs)
+        props = fake.cuda.get_device_properties
+
+        def get_device_properties(device = None):
+            if device == 1:
+                raise RuntimeError("device wedged")
+            return props(device)
+
+        fake.cuda.get_device_properties = get_device_properties
+        return fake
+
+    monkeypatch.setattr(sys.modules[__name__], "_fake_torch", flaky)
+    with pytest.raises(RuntimeError, match = "bfloat16 layers on GPU 2"):
+        _check_placement(
+            monkeypatch,
+            [(12, 0)] * 3,
+            {"model.layers.0": 0, "model.layers.1": 1, "model.layers.2": 2},
+            torch.bfloat16,
+            archs = R9700_AND_IGPU,
+            device_type = "hip",
+        )
+
+
+def test_a_gfx10_placement_found_at_train_start_stops_training(monkeypatch):
+    import torch
+
+    import unsloth.models._utils as model_utils
+    with pytest.raises(model_utils.UnsupportedBf16PlacementError):
+        _check_placement(
+            monkeypatch,
+            [(12, 0)] * 3,
+            None,
+            None,
+            archs = R9700_AND_IGPU,
+            device_type = "hip",
+            model = _ParamsOn("cuda:0", "cuda:2", dtype = torch.bfloat16),
+            at_train_start = True,
+        )
+
+
+def test_a_lone_gfx10_still_refuses_bf16_layers_at_train_start(monkeypatch):
+    import torch
+
+    import unsloth.models._utils as model_utils
+    with pytest.raises(model_utils.UnsupportedBf16PlacementError):
+        _check_placement(
+            monkeypatch,
+            [(10, 3)],
+            None,
+            None,
+            archs = ["gfx1032"],
+            device_type = "hip",
+            model = _ParamsOn("cuda:0", dtype = torch.bfloat16),
+            at_train_start = True,
+        )
+
+
+@pytest.mark.parametrize(
+    "device_type, amp_bf16, raises",
+    [
+        ("hip", True, True),
+        ("hip", False, False),
+        ("cuda", True, False),
+    ],
+)
+def test_bf16_autocast_over_fp32_layers_on_a_gfx10_stops_training(
+    monkeypatch, device_type, amp_bf16, raises
+):
+    import torch
+
+    import unsloth.models._utils as model_utils
+
+    kwargs = dict(
+        archs = R9700_AND_IGPU if device_type == "hip" else None,
+        device_type = device_type,
+        model = _ParamsOn("cuda:0", "cuda:2", dtype = torch.float32),
+        at_train_start = True,
+        amp_bf16 = amp_bf16,
+    )
+    caps = [(12, 0)] * 3 if device_type == "hip" else [SM90, SM90, (7, 5)]
+    if raises:
+        with pytest.raises(model_utils.UnsupportedBf16PlacementError):
+            _check_placement(monkeypatch, caps, None, None, **kwargs)
+    else:
+        _check_placement(monkeypatch, caps, None, None, **kwargs)
+
+
+@pytest.mark.parametrize("n_gpu, raises", [(3, True), (2, False), (1, False)])
+def test_dataparallel_replicas_onto_a_gfx10_stop_training(monkeypatch, n_gpu, raises):
+    import torch
+
+    import unsloth.models._utils as model_utils
+
+    kwargs = dict(
+        archs = R9700_AND_IGPU,
+        device_type = "hip",
+        model = _ParamsOn("cuda:0", dtype = torch.bfloat16),
+        at_train_start = True,
+        n_gpu = n_gpu,
+    )
+    if raises:
+        with pytest.raises(model_utils.UnsupportedBf16PlacementError):
+            _check_placement(monkeypatch, [(12, 0)] * 3, None, None, **kwargs)
+    else:
+        _check_placement(monkeypatch, [(12, 0)] * 3, None, None, **kwargs)
+
+
+def test_bf16_autocast_ignores_a_stale_gfx10_map_entry(monkeypatch):
+    import torch
+
+    model = _ParamsOn("cuda:0", dtype = torch.float32)
+    model.hf_device_map = {"": 2}
+    _check_placement(
+        monkeypatch,
+        [(12, 0)] * 3,
+        None,
+        None,
+        archs = R9700_AND_IGPU,
+        device_type = "hip",
+        model = model,
+        at_train_start = True,
+        amp_bf16 = True,
+    )
+
+
+def test_an_8bit_model_is_never_replicated(monkeypatch):
+    import torch
+
+    model = _ParamsOn("cuda:0", dtype = torch.bfloat16)
+    model.is_loaded_in_8bit = True
+    _check_placement(
+        monkeypatch,
+        [(12, 0)] * 3,
+        None,
+        None,
+        archs = R9700_AND_IGPU,
+        device_type = "hip",
+        model = model,
+        at_train_start = True,
+        n_gpu = 3,
+    )
+
+
+def test_a_forced_float32_load_is_not_judged_on_its_temporary_bf16():
+    import ast
+
+    src = (Path(__file__).resolve().parents[1] / "unsloth" / "models" / "vision.py").read_text(
+        encoding = "utf-8"
+    )
+    calls = [
+        node
+        for node in ast.walk(ast.parse(src))
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", None) == "check_mixed_gpu_placement"
+    ]
+    assert calls
+    for call in calls:
+        dtype_arg = call.args[1]
+        assert isinstance(dtype_arg, ast.IfExp)
+        assert ast.unparse(dtype_arg.test) == "do_forced_float32"
+        assert isinstance(dtype_arg.body, ast.Constant) and dtype_arg.body.value is None
+
+
+@pytest.mark.parametrize(
+    "args_bf16, accelerator, expected",
+    [
+        (True, None, True),
+        (False, "bf16", True),
+        (False, "fp16", False),
+        (False, None, False),
+    ],
+)
+def test_trainer_bf16_autocast_reads_the_accelerator_too(args_bf16, accelerator, expected):
+    import unsloth.models._utils as model_utils
+
+    trainer = types.SimpleNamespace(args = types.SimpleNamespace(bf16 = args_bf16))
+    if accelerator is not None:
+        trainer.accelerator = types.SimpleNamespace(mixed_precision = accelerator)
+    assert model_utils._trainer_amp_bf16(trainer) is expected
+
+
+@pytest.mark.parametrize(
+    "device_type, index, expected",
+    [
+        ("hip", 2, False),
+        ("hip", 0, True),
+        ("hip", None, True),
+        ("cuda", 2, True),  # CUDA keeps its per-device answer from is_bfloat16_supported()
+    ],
+)
+def test_inference_dtype_consumers_judge_the_models_gpu(monkeypatch, device_type, index, expected):
+    import torch
+
+    import unsloth.models._utils as model_utils
+    import unsloth.models.decision as decision
+
+    monkeypatch.setattr(model_utils, "DEVICE_TYPE", device_type)
+    monkeypatch.setattr(model_utils, "_BF16_LACKING_DEVICES", frozenset({2}))
+    monkeypatch.setattr(decision, "is_bfloat16_supported", lambda: True)
+    if index is None:
+        monkeypatch.setattr(model_utils.torch.cuda, "current_device", lambda: 0)
+    device = types.SimpleNamespace(type = "cuda", index = index)
+    assert model_utils._gpu_lacks_bf16(device) is (not expected)
+    assert decision._amp_dtype(device) == (torch.bfloat16 if expected else torch.float16)
+
+
+def test_an_automatic_dtype_inference_load_on_a_gfx10_card_gets_the_upcast_check():
+    import ast
+
+    src = (
+        Path(__file__).resolve().parents[1] / "unsloth" / "models" / "sentence_transformer.py"
+    ).read_text(encoding = "utf-8")
+    guards = [
+        node
+        for node in ast.walk(ast.parse(src))
+        if isinstance(node, ast.If)
+        and any(
+            isinstance(stmt, ast.Expr)
+            and getattr(getattr(stmt.value, "func", None), "id", None)
+            == "_maybe_upcast_force_float32_inference"
+            for stmt in node.body
+        )
+    ]
+    assert guards
+    assert all("_gpu_lacks_bf16" in ast.unparse(g.test) for g in guards)
+
+
+@pytest.mark.parametrize("is_in_train, raises", [(False, True), (True, False)])
+def test_standalone_evaluation_checks_the_gfx10_placement(monkeypatch, is_in_train, raises):
+    import ast
+    import torch
+
+    import unsloth.models._utils as model_utils
+
+    _check_placement(
+        monkeypatch, [(12, 0)] * 3, None, None, archs = R9700_AND_IGPU, device_type = "hip"
+    )
+    src_path = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl.py"
+    tree = ast.parse(src_path.read_text(encoding = "utf-8"))
+    found = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_wrap_full_eval_keeps_trainable_dtype"
+    ]
+    namespace = {"torch": torch, "logger": None}
+    exec(compile(ast.Module(body = found, type_ignores = []), str(src_path), "exec"), namespace)
+    ran = []
+
+    class _Trainer:
+        def evaluation_loop(self, *a, **k):
+            ran.append(True)
+
+    namespace["_wrap_full_eval_keeps_trainable_dtype"](_Trainer)
+    trainer = _Trainer()
+    trainer.is_in_train = is_in_train
+    trainer.model = _ParamsOn("cuda:0", "cuda:2", dtype = torch.float32)
+    trainer.args = types.SimpleNamespace(
+        bf16 = True, n_gpu = 1, fp16_full_eval = False, bf16_full_eval = False
+    )
+    if raises:
+        with pytest.raises(model_utils.UnsupportedBf16PlacementError):
+            trainer.evaluation_loop()
+        assert not ran
+    else:
+        trainer.evaluation_loop()
+        assert ran
+
+
+def test_full_eval_rechecks_the_placement_after_moving_the_model(monkeypatch):
+    import ast
+    import torch
+
+    import unsloth.models._utils as model_utils
+
+    _check_placement(
+        monkeypatch, [(12, 0)] * 3, None, None, archs = R9700_AND_IGPU, device_type = "hip"
+    )
+    src_path = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl.py"
+    tree = ast.parse(src_path.read_text(encoding = "utf-8"))
+    found = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_wrap_full_eval_keeps_trainable_dtype"
+    ]
+    model = torch.nn.Linear(1, 1)
+    moved = _ParamsOn("cuda:2", dtype = torch.bfloat16)
+
+    def _place_for_full_eval(m, device):
+        m.parameters = moved.parameters
+
+    namespace = {"torch": torch, "logger": None, "_place_for_full_eval": _place_for_full_eval}
+    exec(compile(ast.Module(body = found, type_ignores = []), str(src_path), "exec"), namespace)
+    ran = []
+
+    class _Trainer:
+        def evaluation_loop(self, *a, **k):
+            ran.append(True)
+
+    namespace["_wrap_full_eval_keeps_trainable_dtype"](_Trainer)
+    trainer = _Trainer()
+    trainer.is_in_train = False
+    trainer.model = model
+    trainer.args = types.SimpleNamespace(
+        bf16 = False, n_gpu = 1, fp16_full_eval = False, bf16_full_eval = True, device = "cuda:2"
+    )
+    with pytest.raises(model_utils.UnsupportedBf16PlacementError):
+        trainer.evaluation_loop()
+    assert not ran
+    assert trainer.args.bf16_full_eval is True

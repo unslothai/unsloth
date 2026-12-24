@@ -38,6 +38,16 @@ CASES = {
         "_grouped_gemm_dW_per_expert_kernel": ("NUM_TOKENS",),
     },
     "rope_embedding.py": {"_rope_embedding_QK": ("seqlen",)},
+    # Token rows only mask rows of the DoRA scale / GLU kernels; N is the contiguous axis.
+    "dora.py": {
+        name: ("M",)
+        for name in (
+            "_dora_scale_backward_kernel",
+            "_dora_scale_forward_kernel",
+            "_dora_glu_forward_kernel",
+            "_dora_glu_backward_kernel",
+        )
+    },
     # Element / byte / block counts only bound masks of the bitsandbytes stand-in's quantizer.
     "nf4_quantize.py": {
         "_quant4_kernel": ("n", "n_bytes", "n_blocks"),

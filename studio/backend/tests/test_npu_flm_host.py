@@ -360,7 +360,8 @@ def test_the_direct_install_puts_flm_where_lemond_would_and_is_reused(installer,
     assert host == installer.FLM_HOST and host.is_file()
     flm_dir = installer.flm_dir(root)
     assert (flm_dir / "llama_npu.dll").is_file() and (flm_dir / installer.FLM_MARKER_NAME).is_file()
-    assert "ROCm/FastFlowLM/releases/download/v1.0.13/" in installer.downloads[0]
+    version = installer.load_pins(installer.test_pins)["fastflowlm"]["version"]
+    assert f"ROCm/FastFlowLM/releases/download/{version}/" in installer.downloads[0]
     assert (
         installer.install(root, pins_path = installer.test_pins) == host
         and len(installer.downloads) == 1

@@ -115,7 +115,7 @@ def test_rocm_config_is_keyed_by_measured_gfx_arch(monkeypatch):
     assert I.device_config(0, 128) == I.ROCM_KERNEL_CONFIGS["gfx1151"][128]
     assert I.device_config(0, 64) == I.ROCM_KERNEL_CONFIGS["gfx1151"][64]
     assert I.device_config(0, 96) is None
-    for arch in ("gfx1100", "gfx1150", "gfx1200", "gfx942:sramecc+:xnack-", "gfx950", ""):
+    for arch in ("gfx1101", "gfx1150", "gfx942:sramecc+:xnack-", "gfx950", ""):
         _fake_rocm(monkeypatch, arch = arch)
         assert I.device_config(0, 128) is None, arch
     assert (11, 5) not in I.KERNEL_CONFIGS
@@ -168,7 +168,7 @@ def test_install_on_rocm_engages_only_the_measured_arch(monkeypatch):
     assert I.install_int8_attention(dit, device = "cuda", dtype = torch.bfloat16, force = True) == 3
     assert [m.processor._unsloth_int8 for m in dit.blocks] == [True, True, True, False]
     assert {s[1] for s in seen} == {128, 64}
-    _fake_rocm(monkeypatch, arch = "gfx1100", found = {"ok": True, "min_tokens": 0})
+    _fake_rocm(monkeypatch, arch = "gfx1101", found = {"ok": True, "min_tokens": 0})
     assert (
         I.install_int8_attention(_fake_dit(), device = "cuda", dtype = torch.bfloat16, force = True) == 0
     )

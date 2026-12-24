@@ -581,6 +581,20 @@ class StanceOverridden(WouldRecord):
     eager and could not raise its recompile, so that size is skipped and nothing is stored."""
 
 
+def _block_misses() -> int:
+    try:
+        from .diffusion_block_graph import race_misses
+        return race_misses()
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _refuse_block_misses(before: int) -> None:
+    """Block / segment graphs ran eager in this idle-race render where a user's render would warm or record one."""
+    if _block_misses() != before:
+        raise WouldRecord("its render would warm up or record a block CUDA graph")
+
+
 def would_compile(exc: BaseException) -> bool:
     text = f"{type(exc).__name__}: {exc}"
     return "fail_on_recompile" in text or "RecompileError" in text
@@ -728,6 +742,7 @@ def run_race(
     ) -> tuple[float, Any]:
         if not idle():
             raise _Aborted()
+        misses = _block_misses()
         start = clock()
         # ``eager``: the solo render on the batched-eager arm's own path, so a replay check compares like for like.
         with (
@@ -740,7 +755,9 @@ def run_race(
             prompt_cache.fresh_encodes(),
         ):
             out = generate(prompt = prompt, seed = seed_, **common)
-        return clock() - start, (out.get("images") or [None])[0]
+        elapsed = clock() - start
+        _refuse_block_misses(misses)
+        return elapsed, (out.get("images") or [None])[0]
 
     def batch(
         prompts: list,
@@ -755,6 +772,7 @@ def run_race(
         if dynamo_off is None:
             dynamo_off = path_dynamo_off[0]
         before = _pipe_rows()
+        misses = _block_misses()
         start = clock()
         with (
             dynamo_eager() if dynamo_off else _nullctx(),
@@ -775,6 +793,7 @@ def run_race(
                 **common,
             )
         elapsed = clock() - start
+        _refuse_block_misses(misses)
         # A split call is not measured; a generate that records no pipe call makes no claim either way.
         rows = _rows_since(before)
         if rows and rows != {len(prompts): 1}:
@@ -814,12 +833,14 @@ def run_race(
             )
             if handles and not (graph_ok and compiled_ok):
                 arms, unraced = ["batched_eager"], "graph"
+            if compiled_load and not stance_supported():
+                # Without torch.compiler.set_stance nothing stops a recompile (a size compiled before can recompile
+                # after its guards fail), and nothing runs a compiled module eager.
+                report["sizes"][str(size)] = {
+                    "skipped": "this torch has no torch.compiler.set_stance, so a compiled load's step could compile"
+                }
+                continue
             if not compiled_ok:
-                if not stance_supported():
-                    report["sizes"][str(size)] = {
-                        "skipped": "its first batched step would compile, and this torch cannot run it eager"
-                    }
-                    continue
                 dynamo_off = True
                 unraced = unraced or "compiled"
         # The graph arm records only outside the idle race; in it, it replays a graph this process already holds.
