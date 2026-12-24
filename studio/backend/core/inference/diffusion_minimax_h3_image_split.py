@@ -207,17 +207,15 @@ class _Swap:
 
     def __call__(self, proc: Any, query: Any, key: Any, value: Any, kernel: Any) -> Any:
         import torch.nn.functional as F
-        from torch.nn.attention import sdpa_kernel
 
         from .diffusion_int8_attention import card_floor
+        from .diffusion_sdpa_pin import pinned_sdpa
         from .diffusion_sequence_parallel import _ulysses
 
         def attend(q: Any, k: Any, v: Any) -> Any:
             pin = kernel is not None and not proc._unsloth_native_kernel
-            with sdpa_kernel(kernel) if pin else contextlib.nullcontext():
-                out = F.scaled_dot_product_attention(
-                    q.permute(0, 2, 1, 3), k.permute(0, 2, 1, 3), v.permute(0, 2, 1, 3)
-                )
+            q, k, v = (x.permute(0, 2, 1, 3) for x in (q, k, v))
+            out = pinned_sdpa(kernel, q, k, v) if pin else F.scaled_dot_product_attention(q, k, v)
             return out.permute(0, 2, 1, 3)
 
         self.calls += 1
@@ -396,8 +394,7 @@ def arm(pipe: Any, transformer: Any, jobs: Sequence[dict]) -> None:
             transformer.__dict__[SPLIT_ATTR] = pipe._unsloth_h3_split
     except RuntimeError as exc:  # also StepSplitError and an out-of-memory error
         why = f"{type(exc).__name__}: {str(exc)[:200]}"
-        drop(pipe)
-        pipe._unsloth_h3_split_card = None
+        _give_up(pipe)
     for job in jobs:
         job["stats"]["split"] = why or "on"
     logger.info(
@@ -465,15 +462,24 @@ def _refusal(
 def drop(pipe: Any) -> None:
     from .diffusion_minimax_h3_image import _empty_cache
 
-    split, pipe._unsloth_h3_split = pipe._unsloth_h3_split, None
+    split = pipe.__dict__.get("_unsloth_h3_split")
     if split is None:
         return
+    pipe._unsloth_h3_split = None
     if pipe.transformer is not None:
         pipe.transformer.__dict__.pop(SPLIT_ATTR, None)
     split.close()
     del split
     gc.collect()
     _empty_cache()
+
+
+def _give_up(pipe: Any) -> None:
+    from .diffusion_minimax_h3_image_cards import record_again
+
+    drop(pipe)
+    pipe._unsloth_h3_split_card = None
+    record_again(pipe)
 
 
 def step(pipe: Any, transformer: Any, **inputs: Any) -> Any:
@@ -486,6 +492,5 @@ def step(pipe: Any, transformer: Any, **inputs: Any) -> Any:
         "diffusion.minimax_h3_image: h3_split failed (%s): this and later steps run on one card",
         why,
     )
-    drop(pipe)
-    pipe._unsloth_h3_split_card = None
+    _give_up(pipe)
     return transformer(**inputs)

@@ -3257,9 +3257,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                 return False
         plan.te_card = None
         plan.te_resident_layers = 0
-        from .diffusion_minimax_h3_image_cards import forget
+        from .diffusion_minimax_h3_image_cards import record_again
 
-        forget(self)
+        record_again(self)
         logger.warning("diffusion.minimax_h3_image: text encoder back on one card (%s)", why)
         return True
 
@@ -7064,6 +7064,7 @@ def demote_dit_blocks(
         )
         pipe.__dict__["_unsloth_h3_demotion_refusal"] = refusal
         return False
+    h3_split.drop(pipe)  # it holds the card copies of the blocks that leave
     transformer = pipe.transformer
     device = pipe._device()
     blocks = transformer.transformer_blocks

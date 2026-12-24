@@ -24,6 +24,7 @@ pytest.importorskip("accelerate")
 
 import _minimax_h3_image_tiny as tiny  # noqa: E402
 from core.inference import diffusion_minimax_h3_image as h3i  # noqa: E402
+from core.inference import diffusion_minimax_h3_image_cards as cards  # noqa: E402
 from core.inference import diffusion_minimax_h3_image_split as split  # noqa: E402
 from core.inference import diffusion_multigpu as mg  # noqa: E402
 from core.inference import video_minimax_h3_attn as attn  # noqa: E402
@@ -138,6 +139,36 @@ def test_a_split_step_equals_the_one_card_step(int8):
     assert torch.equal(model(**inputs[0])[0], want[0])
 
 
+@torch.no_grad()
+def test_a_pinned_kernel_is_used_on_both_halves_without_the_process_wide_switch(monkeypatch):
+    from core.inference import diffusion_sdpa_pin as pin
+
+    model = _model(int8 = False)
+    blocks = model.transformer_blocks
+    inputs = _inputs(model)
+    want = model(**inputs)[0]
+    kinds = []
+
+    def pinned(kind, q, k, v):
+        kinds.append(kind)
+        return torch.nn.functional.scaled_dot_product_attention(q, k, v)
+
+    monkeypatch.setattr(pin, "pinned_sdpa", pinned)
+    for block in blocks:
+        block.attn.processor._attention_backend = attn._FLASH
+        block.attn.processor._unsloth_native_default = False
+        block.attn.processor._unsloth_native_kernel = False
+    assert split.block_refusal(list(blocks)) is None
+    two = split.StepSplit(model, _streamer(blocks, (1,)), CPU, CPU)
+    model.__dict__[split.SPLIT_ATTR] = two
+    try:
+        assert float((model(**inputs)[0] - want).abs().max()) <= 1e-4
+    finally:
+        model.__dict__.pop(split.SPLIT_ATTR)
+        two.close()
+    assert kinds == [pin.FLASH] * (2 * len(blocks))
+
+
 def test_blocks_that_are_not_alike_are_not_split():
     model = _model(blocks = 3)
     blocks = list(model.transformer_blocks)
@@ -238,9 +269,12 @@ def test_a_failing_second_card_finishes_the_image_on_one(pipe, monkeypatch):
         return real(self, i)
 
     monkeypatch.setattr(split.BlockFeeder, "take", broken)
+    recorded = []
+    monkeypatch.setattr(cards, "record", lambda p, _plan: recorded.append(p._unsloth_h3_split_card))
     got = _render(pipe)
     assert torch.equal(got[0], want[0])
     assert pipe._unsloth_h3_split_card is None and pipe._unsloth_h3_split is None
+    assert recorded == [None]  # the page no longer says that both cards share the steps
     failures = split.STATS["failures"]
     assert torch.equal(_render(pipe)[0], want[0]) and split.STATS["failures"] == failures
 
@@ -335,6 +369,28 @@ def test_emptying_the_cache_waits_for_the_other_card_first(monkeypatch):
     monkeypatch.setattr(graphs, "sync_other_cards", lambda *a, **k: order.append("wait"))
     h3i._empty_cache()
     assert order == ["wait", "empty"]
+
+
+def test_blocks_that_leave_the_first_card_are_not_kept_by_the_split(monkeypatch, tmp_path):
+    root = tmp_path / "rel"
+    ref = tiny.make_tiny_release(root)
+    p = h3i.load_minimax_h3_image_pipeline(
+        str(root), device = "cpu", text_encoder = tiny.make_text_encoder(ref["tokenizer"])
+    )
+    try:
+        plan = p._unsloth_h3_plan
+        blocks = p.transformer.transformer_blocks
+        plan.placement, plan.dit_resident_blocks = h3i.PLACE_STREAM, len(blocks)
+        old = h3i.ModuleListStreamer(blocks, CPU, len(blocks))
+        old._unsloth_role, old._unsloth_resident = "transformer", len(blocks)
+        p._unsloth_h3_streamers.append(old)
+        monkeypatch.setattr(h3i, "demotion_host_refusal", lambda *a, **k: None)
+        p._unsloth_h3_split = split.StepSplit(p.transformer, _streamer(blocks, ()), CPU, CPU)
+        feeder = p._unsloth_h3_split.feeder
+        assert h3i.demote_dit_blocks(p, 0, "out of memory")
+        assert p._unsloth_h3_split is None and feeder.sources == []
+    finally:
+        p.release()
 
 
 def test_a_new_prompt_gets_the_room_of_the_shells_on_the_encoders_card(pipe, monkeypatch):

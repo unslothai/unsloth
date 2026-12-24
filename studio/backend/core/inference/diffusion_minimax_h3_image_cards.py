@@ -420,6 +420,7 @@ def record(pipe: Any, plan: Any) -> None:
     )
 
 
-def forget(pipe: Any) -> None:
+def record_again(pipe: Any) -> None:
     from . import diffusion_multigpu as mg
     mg.forget_placement_decision(pipe)
+    record(pipe, pipe._unsloth_h3_plan)
