@@ -322,10 +322,14 @@ def _cached_steps(
 def test_the_card_holds_no_block_after_it_stored_the_pictures(fast_forward, monkeypatch):
     from core.inference import diffusion_q21_host_prefix as hp
     from core.inference.diffusion_multigpu import _walk_cache
+    from core.inference.diffusion_prefix_kv import install_prefix_kv_compaction
 
     from .test_diffusion_qwenimage21 import _inputs, _model
 
     model = _model()
+    assert install_prefix_kv_compaction(
+        model
+    )  # compiled loads: copies out what lies in a larger buffer
     model.__dict__[hp._ACTIVE_ATTR] = hp.Store()
     cache = qmod.QwenImage21KVCache(len(model.transformer_blocks))
     seen, originals, offload = [], [], hp.offload
@@ -339,6 +343,8 @@ def test_the_card_holds_no_block_after_it_stored_the_pictures(fast_forward, monk
     _cached_steps(model, cache, _inputs(cond = (4, 4)))
     assert len(originals) == 2 and all(ref() is None for ref in originals)
     assert all(hp.on_host(cache.get_layer(i)) for i in range(2))
+    stored = [t for i in range(2) for t in (cache.get_layer(i).k, cache.get_layer(i).v)]
+    assert len({t.untyped_storage().data_ptr() for t in stored}) == 1
     assert seen == [False] * 6  # every block got its entry on its own device
     # a second card's copy of the store (the guidance branch it computes) is read where it lies
     mirror = _walk_cache(cache, lambda t: t.to("meta"), []).get_layer(0)
