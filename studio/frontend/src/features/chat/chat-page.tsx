@@ -398,6 +398,7 @@ import {
   isExpectedBackgroundChatStorageError,
   listStoredChatMessages,
   listStoredChatThreads,
+  isThreadIncognito,
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
@@ -4025,6 +4026,23 @@ export function ChatPage({
       setIncognito(false);
     }
   }, [view, incognito, setIncognito]);
+  // Leaving a chat resets the flag for the next new one; a temporary chat shown again is still temporary.
+  useEffect(() => {
+    if (view.mode !== "single" || view.threadId || !activeThreadId) return;
+    // While a new chat opens, the last one's id can still be set.
+    if (view.newThreadNonce && view.newThreadNonce !== newChatRef.current?.nonce) return;
+    if (isThreadIncognito(activeThreadId)) setIncognito(true);
+  }, [activeThreadId, setIncognito, view]);
+  // Studio can open on a temporary chat, and only an address of its own leads back to it.
+  const openedRef = useRef(false);
+  useEffect(() => {
+    if (openedRef.current) return;
+    openedRef.current = true;
+    const { new: draft, thread, compare, project } = search;
+    if (incognito && !draft && !thread && !compare && !project) {
+      void navigate({ to: "/chat", search: { new: crypto.randomUUID() }, replace: true });
+    }
+  }, [incognito, navigate, search]);
 
   // A comparison first renders with the last chat's tabs, whose pages must not be drawn in both panels.
   const browserOpen = useBrowserStore(

@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
+import test from "node:test";
+
+import { readSrc } from "./helpers/kit.ts";
+
+type Search = { thread?: string; compare?: string; new?: string; project?: string };
+
+const page = readSrc("features/chat/chat-page.tsx");
+const between = (from: string, to: string, source = page) => {
+  const start = source.indexOf(from);
+  const end = source.indexOf(to, start);
+  assert.ok(start >= 0 && end > start, from);
+  return source.slice(start, end);
+};
+const shown = stripTypeScriptTypes(
+  [
+    between("const newChatIdentityBlankedRef", "const modelOperationInProgress"),
+    `useEffect(() => {\n    ${between("const onFreshSingleChat", "const browserOpen = useBrowserStore")}`,
+  ].join("\n"),
+);
+const root = readSrc("app/routes/__root.tsx");
+const leaveChat = `${stripTypeScriptTypes(
+  `function leave() {${between("if (isChatRoute) return;\n    const chatRuntime", "}, [isChatRoute]);", root)}}`,
+)}\nleave();`;
+
+function openChat(first: Search, temporary: string[], startsTemporary = false) {
+  const state = { incognito: startsTemporary, activeThreadId: null as string | null, runningByThreadId: {} };
+  let search = first;
+  let view: { of: string; mode: string; threadId?: string; newThreadNonce?: string } | null = null;
+  const slots: { current: unknown }[] = [];
+  const deps: unknown[][] = [];
+  const setIncognito = (on: boolean) => {
+    state.incognito = on;
+  };
+  const render = () => {
+    for (let pass = 0; pass < 9; pass++) {
+      const before = JSON.stringify([state, search]);
+      let ref = 0;
+      let effect = 0;
+      const due: (() => void)[] = [];
+      const of = JSON.stringify(search);
+      if (view?.of !== of) {
+        view = { of, mode: search.compare ? "compare" : "single", threadId: search.thread, newThreadNonce: search.new };
+      }
+      const scope = {
+        useRef: (value: unknown) => (slots[ref++] ??= { current: value }),
+        useEffect: (run: () => void, next: unknown[]) => {
+          const at = effect++;
+          if (deps[at] && next.every((dep, i) => Object.is(dep, deps[at][i]))) return;
+          deps[at] = next;
+          due.push(run);
+        },
+        navigate: (to: { search: Search }) => {
+          search = to.search;
+        },
+        search,
+        view,
+        incognito: state.incognito,
+        activeThreadId: state.activeThreadId,
+        setIncognito,
+        isThreadIncognito: (id: string) => temporary.includes(id),
+      };
+      new Function(...Object.keys(scope), shown)(...Object.values(scope));
+      for (const run of due) run();
+      if (JSON.stringify([state, search]) === before) return;
+    }
+    assert.fail("the page did not settle");
+  };
+  const show = (threadId: string | null, to: Search = search) => {
+    search = to;
+    render();
+    state.activeThreadId = null;
+    render();
+    state.activeThreadId = threadId;
+    render();
+  };
+  render();
+  return {
+    show,
+    // Opened from the list: its id is known before the address changes.
+    open(id: string) {
+      state.activeThreadId = id;
+      search = { thread: id };
+      render();
+    },
+    compare() {
+      search = { compare: "pair" };
+      state.activeThreadId = null;
+      render();
+    },
+    leave() {
+      const store = {
+        getState: () => ({
+          ...state,
+          setActiveProjectId() {},
+          setActiveThreadId: (id: string | null) => {
+            state.activeThreadId = id;
+          },
+          setIncognito,
+        }),
+      };
+      new Function("isChatRoute", "useChatRuntimeStore", "newChatsStartTemporary", leaveChat)(false, store, () => false);
+      render();
+    },
+    newChat(nonce: string) {
+      state.activeThreadId = null;
+      setIncognito(false);
+      show(null, { new: nonce });
+    },
+    set: setIncognito,
+    render,
+    read: () => state.incognito,
+    address: () => search,
+  };
+}
+
+const chats: [string, Search][] = [["a new chat", { new: "n" }], ["the first page", {}]];
+for (const [name, address] of chats) {
+  test(`a temporary chat on ${name} is temporary again after every way back`, () => {
+    const chat = openChat(address, ["t"]);
+    chat.set(true);
+    chat.show("t");
+    const ways: [string, () => void][] = [
+      ["another page", () => chat.leave()],
+      ["an older chat", () => chat.open("older")],
+      ["Compare", () => chat.compare()],
+      ["another page again", () => chat.leave()],
+    ];
+    for (const [way, go] of ways) {
+      go();
+      assert.equal(chat.read(), false, `${way} starts new chats as ordinary ones`);
+      chat.show("t", { ...address });
+      assert.equal(chat.read(), true, `Back from ${way}`);
+    }
+  });
+
+  test(`an ordinary chat on ${name} stays ordinary`, () => {
+    const chat = openChat(address, ["t"]);
+    chat.show("plain");
+    for (const go of [() => chat.leave(), () => chat.open("older"), () => chat.compare()]) {
+      go();
+      chat.show("plain", { ...address });
+      assert.equal(chat.read(), false);
+    }
+  });
+}
+
+test("a new chat opened from a temporary one is ordinary, also while the last id is still set", () => {
+  const chat = openChat({ new: "n" }, ["t"]);
+  chat.set(true);
+  chat.show("t");
+  chat.newChat("n2");
+  assert.equal(chat.read(), false);
+  chat.show("t", { new: "n" });
+  assert.equal(chat.read(), true);
+  chat.leave();
+  chat.newChat("n3");
+  assert.equal(chat.read(), false);
+});
+
+test("a chat Studio opens as temporary gets an address to come back to, and a saved chat keeps its own", () => {
+  assert.ok(openChat({}, [], true).address().new);
+  assert.equal(openChat({}, []).address().new, undefined);
+  assert.deepEqual(openChat({ new: "n" }, [], true).address(), { new: "n" });
+  assert.deepEqual(openChat({ thread: "older" }, [], true).address(), { thread: "older" });
+});
+
+const provider = readSrc("features/chat/runtime-provider.tsx");
+const fn = (name: string) => `${between(`function ${name}(`, "\n}\n", provider)}\n}\n`;
+const switching = stripTypeScriptTypes(
+  ["getAttachmentDraft", "createStudioDbAdapter", "ThreadAutoSwitch", "ThreadNewChatSwitch"].map(fn).join("\n"),
+);
+
+function chatThreads() {
+  const sent = new Set(["older"]);
+  let main = "unsent-1";
+  let made = 1;
+  const store = {
+    params: {},
+    activeThreadId: null,
+    contextUsage: null,
+    draftMemoryOff: [],
+    setActiveThreadId() {},
+    resetDraftChatSettings() {},
+    adoptDefaultThreadRun() {},
+  };
+  const threads = {
+    getState: () => ({ mainThreadId: main, isLoading: false }),
+    switchToThread: async (id: string) => void (main = id),
+    // assistant-ui keeps the thread when it is still unsent.
+    switchToNewThread: async () => void (sent.has(main) && (main = `unsent-${++made}`)),
+    __internal_getAssistantRuntime: () => ({
+      threads: {
+        getItemById: (id: string) => ({ getState: () => ({ remoteId: sent.has(id) ? id : undefined }) }),
+      },
+    }),
+  };
+  const aui = { threads: () => threads, composer: () => ({ clearAttachments: async () => {} }) };
+  let deps: unknown[][] = [];
+  let effect = 0;
+  const scope = {
+    useAui: () => aui,
+    useAuiState: (select: (state: object) => unknown) => select({ threads: threads.getState() }),
+    useChatActive: () => true,
+    useChatRuntimeStore: Object.assign((select: (state: object) => unknown) => select({ ...store, runningByThreadId: {} }), {
+      getState: () => store,
+    }),
+    useEffect: (run: () => void, next: unknown[]) => {
+      const at = effect++;
+      if (deps[at] && next.every((dep, i) => Object.is(dep, deps[at][i]))) return;
+      deps[at] = next;
+      run();
+    },
+    requestTemporaryPromptQueueStop() {},
+    isChatThreadDeleted: () => false,
+    takeCarriedDraft: () => false,
+    openTemporaryCharacterChat: async () => {},
+    refreshContextUsage: async () => {},
+    readThreadCreationClaim: () => undefined,
+    trackStoredChatThreadRecord() {},
+    MAX_PENDING_SAVED_THREAD_SWITCHES: 16,
+  };
+  const { ThreadAutoSwitch, ThreadNewChatSwitch, createStudioDbAdapter } = new Function(
+    ...Object.keys(scope),
+    `${switching}\nreturn { ThreadAutoSwitch, ThreadNewChatSwitch, createStudioDbAdapter };`,
+  )(...Object.values(scope));
+  const newThreadSwitchStateRef = {
+    current: {
+      activeNonce: null, hasSwitched: false, attempt: 0, draftAttempt: 0,
+      pendingSavedThreadIds: [], nonceThread: null, landedAttempt: 0,
+    },
+  };
+  const adapter = createStudioDbAdapter("base", undefined, null, false, newThreadSwitchStateRef);
+  let last = "";
+  const go = async (search: Search) => {
+    if (last !== (search.thread ? "saved" : "new")) deps = [];
+    last = search.thread ? "saved" : "new";
+    for (let pass = 0; pass < 4; pass++) {
+      effect = 0;
+      if (search.thread) ThreadAutoSwitch({ threadId: search.thread, paused: false, newThreadSwitchStateRef });
+      else ThreadNewChatSwitch({ nonce: search.new, projectId: null, paused: false, newThreadSwitchStateRef });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    return main;
+  };
+  return {
+    go,
+    async send() {
+      await adapter.initialize(main);
+      sent.add(main);
+      return main;
+    },
+  };
+}
+
+test("Back finds a temporary chat again when its address came after its thread", async () => {
+  for (const addresses of [["n1"], ["n1", "n2"]]) {
+    const chats = chatThreads();
+    for (const nonce of addresses) await chats.go({ new: nonce });
+    const chat = await chats.send();
+    const address = { new: addresses.at(-1) };
+    for (let visit = 0; visit < 2; visit++) {
+      assert.equal(await chats.go({ thread: "older" }), "older");
+      assert.equal(await chats.go(address), chat);
+    }
+    assert.notEqual(await chats.go({ new: "n9" }), chat, "a new chat is another one");
+  }
+});
