@@ -442,6 +442,8 @@ def test_numeric_match_rejects_malformed_thousands_separators_in_fractions():
         ("-2 1/4", "-2.25", "0.25"),
         (r"−2\tfrac{1}{4}", "-2.25", "0.25"),
         ("1,000 1/2", "1000.5", "0.5"),
+        (r"x \approx3\frac{1}{2}", "3.5", "0.5"),
+        (r"x \ge-3\frac{1}{2}", "-3.5", "0.5"),
     ],
 )
 def test_numeric_match_reads_mixed_numbers(mode, mixed, value, fraction):

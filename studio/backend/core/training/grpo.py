@@ -243,7 +243,10 @@ def _trailing_fraction(text: str, number_end: int):
             value = numerator / denominator
             # A signed or improper fraction ("3 -1/2", "3 5/2") is not part of a mixed number.
             if not sign and top[0] not in "+-" and 0 < numerator < denominator:
-                whole = _MIXED_WHOLE.search(text[: match.start()])
+                before = _TEX_RELATION.sub(
+                    lambda relation: "=" * len(relation.group()), text[: match.start()]
+                )
+                whole = _MIXED_WHOLE.search(before)
                 if whole:
                     sign, value = whole[1], int(whole[2].replace(",", "")) + value
             return -value if sign == "-" else value
