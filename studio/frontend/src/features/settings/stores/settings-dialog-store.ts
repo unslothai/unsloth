@@ -105,6 +105,8 @@ interface OpenDialogOptions {
 
 interface SettingsDialogState {
   open: boolean;
+  /** Opened without naming a tab: a phone, which has no room for the rail, starts at the tab list. */
+  browsing: boolean;
   activeTab: SettingsTab;
   scrollTarget: SettingsScrollTarget | null;
   // The rAF focus in settings-dialog.tsx races Radix's previous-focus capture, so restore it
@@ -145,6 +147,7 @@ interface SettingsDialogState {
   consumeScrollTarget: (target: SettingsScrollTarget) => void;
   closeDialog: () => void;
   setActiveTab: (tab: SettingsTab) => void;
+  browseTabs: () => void;
 }
 
 function captureOpener(): HTMLElement | null {
@@ -277,6 +280,7 @@ export function pendingLogRequestKey(state: {
 
 export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   open: false,
+  browsing: false,
   activeTab: loadInitialTab(),
   scrollTarget: null,
   memoryScopeRequested: null,
@@ -298,6 +302,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       const pending = requestsFor(state, next);
       return {
         open: true,
+        browsing: requestedTab === undefined && (!state.open || state.browsing),
         activeTab: next,
         // A caller that names a target replaces whatever was still pending.
         scrollTarget: target ?? pending.scrollTarget,
@@ -316,6 +321,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openArchivedChats: () =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "data",
       scrollTarget: null,
       memoryScopeRequested: null,
@@ -329,6 +335,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openArchivedMedia: (shelf) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "data",
       scrollTarget: null,
       memoryScopeRequested: null,
@@ -342,6 +349,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openConnectionSettings: (providerId, scrollTarget) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "connections",
       scrollTarget: scrollTarget ?? null,
       memoryScopeRequested: null,
@@ -355,6 +363,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openAudioApi: (request) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "api-keys",
       scrollTarget: "api-keys-audio-api",
       memoryScopeRequested: null,
@@ -370,6 +379,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openLogs: (family, sourcePath) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "debugging",
       scrollTarget: null,
       memoryScopeRequested: null,
@@ -387,6 +397,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openDecisionTry: (model) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "api-keys",
       scrollTarget: "api-keys-decision-api",
       memoryScopeRequested: null,
@@ -401,6 +412,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openMediaApi: (request) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "api-keys",
       scrollTarget: "api-keys-media-api",
       memoryScopeRequested: null,
@@ -417,6 +429,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   openTrainingApi: (request) =>
     set((state) => ({
       open: true,
+      browsing: false,
       activeTab: "api-keys",
       scrollTarget: "api-keys-training-api",
       memoryScopeRequested: null,
@@ -450,12 +463,13 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       mediaApiRequested: null,
       trainingApiRequested: null,
     }),
+  browseTabs: () => set({ browsing: true }),
   setActiveTab: (tab) => {
     try {
       window.localStorage.setItem(ACTIVE_TAB_KEY, tab);
     } catch {
       // ignore storage failures
     }
-    set((state) => ({ activeTab: tab, ...requestsFor(state, tab) }));
+    set((state) => ({ activeTab: tab, browsing: false, ...requestsFor(state, tab) }));
   },
 }));

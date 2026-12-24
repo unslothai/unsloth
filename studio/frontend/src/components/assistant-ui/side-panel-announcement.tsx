@@ -755,6 +755,8 @@ export const SidePanelAnnouncement: FC<{ className?: string }> = ({
         <div
           className={cn(
             "flex justify-center px-2 fade-in slide-in-from-bottom-2 animate-in duration-500",
+            // A phone on its side has no height for it under the composer.
+            "[@media(max-height:34rem)]:hidden",
             className,
           )}
           data-composer-announcement=""

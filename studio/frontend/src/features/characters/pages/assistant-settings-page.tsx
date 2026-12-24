@@ -125,7 +125,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   const props = { assistant: draft.assistant, onChange: setAssistant };
 
   return (
-    <main className="mx-auto w-full max-w-3xl px-6 pb-16 pt-8 max-sm:px-4 sm:px-10" data-testid="assistant-settings">
+    <main className="mx-auto w-full max-w-3xl page-top px-6 pb-16 max-sm:px-4 sm:px-10" data-testid="assistant-settings">
       <BackLink characterId={characterId} />
       <AssistantSettingsLayout.Provider value="settings">
         <div className="settings-page mt-5">
@@ -191,7 +191,7 @@ function BackLink({ characterId }: { characterId: string }) {
     <Link
       to="/characters/$characterId"
       params={{ characterId }}
-      className="inline-flex items-center gap-1 text-ui-14 text-muted-foreground transition-colors hover:text-foreground"
+      className="inline-flex items-center gap-1 phone:ml-9 phone:h-9 text-ui-14 text-muted-foreground transition-colors hover:text-foreground"
     >
       <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-4" />
       {t("characters.assistants.title")}
