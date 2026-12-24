@@ -434,7 +434,8 @@ class Strata(ServerEngine):
     exact_token_count = True
     # --gpu takes nvidia-smi rows (KFD order on AMD), and Strata masks its engine to them.
     sets_device_mask = True
-    # The HIP builds in Strata's release feed; it has no CPU or Vulkan runtime to fall back on.
+    # The HIP targets in the feed of `version`, across its models: recheck them when it changes.
+    # Qwen4 35B has no gfx1103 or gfx1150 build in 0.2.28, other models do.
     rocm_gfx = (
         "gfx1030",
         "gfx1031",

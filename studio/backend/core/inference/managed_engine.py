@@ -239,9 +239,14 @@ def validate_load(engine: str, request) -> list[int]:
     if server is not None and server.sets_device_mask and profile(engine)["platform"] == "rocm":
         # Before the support checks below, so they read the card the engine will run on.
         usable = _windows_rows_matching_hip()
-        if usable and not request.gpu_ids:
-            picks = [i for i in resolve_requested_gpu_ids(None) if i in usable]
-            gpu_ids = sorted(picks, key = lambda i: not usable[i])[:1] or gpu_ids
+        if not request.gpu_ids:
+            picks = resolve_requested_gpu_ids(None)
+            if usable:
+                picks = sorted((i for i in picks if i in usable), key = lambda i: not usable[i])
+            if len(picks) > 1:
+                # The first GPU may be an integrated one the engine has no build for.
+                picks = [i for i in picks if support_reason(engine, i) is None] or picks
+            gpu_ids = picks[:1] or gpu_ids
         elif usable and not usable.keys() >= set(gpu_ids):
             refused = next(gpu_id for gpu_id in gpu_ids if gpu_id not in usable)
             raise ValueError(
