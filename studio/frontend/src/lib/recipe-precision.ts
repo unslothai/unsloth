@@ -17,12 +17,12 @@ interface ResidentBuild {
 }
 
 function norm(value: string | null | undefined): string {
-  return (value ?? "").trim().toLowerCase();
+  return (value ?? "").trim().replace(/\\/g, "/").toLowerCase();
 }
 
 function basename(path: string): string {
-  const p = path.replace(/\\/g, "/");
-  return norm(p.slice(p.lastIndexOf("/") + 1));
+  const p = norm(path);
+  return p.slice(p.lastIndexOf("/") + 1);
 }
 
 function residentRunsRecipe(
@@ -53,6 +53,37 @@ export function recipeModelToReload(
   if (!model || recipe.model_kind === "connection") return null;
   if (status && residentRunsRecipe(model, recipe, status, variantOf)) return null;
   return model;
+}
+
+/** A restored recipe whose model is not loaded: a pick of that model keeps the restored values, once. */
+export interface RestoredRecipe<Recipe> {
+  recipe: Recipe;
+  step: "waiting" | "loading" | "passed";
+}
+
+/** Whether the picked `id` is the build the recipe names. A local file is picked by its full path but recorded as
+ *  its folder and its name, and a cached repo is recorded by the snapshot (`loadId`) it loads from. */
+export function pickRunsRecipe(
+  recipe: RecipeBuild,
+  id: string,
+  filename?: string | null,
+  loadId?: string | null,
+): boolean {
+  const model = norm(recipe.model);
+  const made = norm(recipe.gguf_filename);
+  if (made && norm(id) === `${model}/${made}`) return true;
+  if (norm(id) !== model && norm(loadId) !== model) return false;
+  const picked = basename(filename ?? "");
+  if (made && picked) return basename(made) === picked;
+  return !recipe.model_kind || (norm(recipe.model_kind) === "gguf") === picked.endsWith(".gguf");
+}
+
+export function restoredModelLanded(
+  restored: RestoredRecipe<RecipeBuild>,
+  status: ResidentBuild | null,
+  variantOf?: (filename: string) => string,
+): boolean {
+  return restored.step !== "passed" && recipeModelToReload(restored.recipe, status, variantOf) === null;
 }
 
 export function recipeModelReloadNote(recipe: RecipeBuild, what: "image" | "clip"): string {
