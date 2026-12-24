@@ -161,11 +161,12 @@ test("the chat load failure panel releases the startup screen", () => {
   );
 });
 
-test("a hidden part of the root that fails to load leaves the page standing", () => {
-  const root = readSrc("app/routes/__root.tsx");
-  const hidden = root.split("<Suspense fallback={null}>");
-  assert.ok(hidden.length > 1);
-  for (const before of hidden.slice(0, -1)) {
-    assert.match(before, /<LazyImportBoundary fallback=\{null\}>\s*$/);
+test("a hidden part of the root or the sidebar that fails to load leaves the page standing", () => {
+  for (const file of ["app/routes/__root.tsx", "components/app-sidebar.tsx"]) {
+    const hidden = readSrc(file).split("<Suspense fallback={null}>");
+    assert.ok(hidden.length > 1);
+    for (const before of hidden.slice(0, -1)) {
+      assert.match(before, /<LazyImportBoundary fallback=\{null\}>\s*$/, file);
+    }
   }
 });

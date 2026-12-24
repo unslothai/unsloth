@@ -55,12 +55,10 @@ import { watchMacStrayKeyText } from "./lib/mac-stray-key-text";
 import { watchModalPointerLock } from "./lib/modal-pointer-lock";
 import { watchOverlayScrollbarGutter } from "./lib/overlay-scrollbar";
 import { pinPointerListenerRegions } from "./lib/pointer-listener-pin";
-import { reloadOnceForMissingFiles } from "./lib/reload-missing-files";
 import { watchSpellCheck } from "./lib/spellcheck";
 import { trustSurfaceRegistry } from "./lib/surface-registry";
 import { watchTimeFormat } from "./lib/time-format";
 
-reloadOnceForMissingFiles();
 markAppSessionStart();
 syncBrowserThemeColor();
 setHubSessionRefresh(refreshSession);
