@@ -5337,6 +5337,19 @@ def _ungated_hosted_tools(payload, model: str, names: list[str] | None) -> list[
     ]
 
 
+def _hosted_tool_kwargs(payload, model: str, names: list[str] | None) -> dict:
+    """The hosted tools one provider request may use. Read again for each request, so a rule saved while an
+    approval card was open applies to the next one."""
+    kwargs = {"enabled_tools": _ungated_hosted_tools(payload, model, names)}
+    # A paused hosted call in the history is declared again whatever enabled_tools says.
+    withheld = HOSTED_TOOL_NAMES - set(
+        _ungated_hosted_tools(payload, model, sorted(HOSTED_TOOL_NAMES))
+    )
+    if withheld:
+        kwargs["withheld_hosted_tools"] = withheld
+    return kwargs
+
+
 def _selects_only_provider_hosted_tools(
     payload,
     provider_type: str | None,
@@ -36571,12 +36584,6 @@ async def _proxy_to_external_provider(
             thread_id = _claude_thread if provider_type == "claude_agent" else payload.thread_id,
             prompt_progress = bool(payload.stream),
         )
-        # A paused hosted call in the history is declared again whatever enabled_tools says.
-        withheld_hosted = HOSTED_TOOL_NAMES - set(
-            _ungated_hosted_tools(payload, model, sorted(HOSTED_TOOL_NAMES))
-        )
-        if withheld_hosted:
-            _provider_kwargs["withheld_hosted_tools"] = withheld_hosted
         # A managed runtime that drops a reply still closes with [DONE]; it is cut short, not done.
         managed_finish = _TurnFinish()
         if run_studio_tool_loop:
@@ -36642,7 +36649,8 @@ async def _proxy_to_external_provider(
                     overflow_refitter = _external_overflow_refit if _overflow_recovery else None,
                     tools_refused_refitter = _recall_refused_refit if _recall_only_loop else None,
                     reply_limit = _reply_room,
-                    enabled_tools = _ungated_hosted_tools(payload, model, loop_hosted_tools) or None,
+                    enabled_tools = loop_hosted_tools or None,
+                    hosted_tool_kwargs = lambda names: _hosted_tool_kwargs(payload, model, names),
                     stream = True,
                     native_tool_format = native,
                     thought_closers_for = thought_closers_for,
@@ -36724,11 +36732,11 @@ async def _proxy_to_external_provider(
                 lines = client.stream_chat_completion(
                     messages = messages,
                     model = model,
-                    enabled_tools = _ungated_hosted_tools(payload, model, payload.enabled_tools),
                     tools = payload.tools,
                     tool_choice = payload.tool_choice,
                     continue_final_message = continuing,
                     stream = payload.stream,
+                    **_hosted_tool_kwargs(payload, model, payload.enabled_tools),
                     **{**_provider_kwargs, **overrides},
                 )
                 # Managed FastFlowLM reports its own speeds; Anthropic and Copilot usage cannot split thinking from the reply.
