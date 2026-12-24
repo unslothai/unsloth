@@ -7,6 +7,7 @@ import {
   type DetailerRecord,
 } from "./detailer.ts";
 import { xyGridCellSize } from "../image-size.ts";
+import { isCloudRun } from "./connection-run.ts";
 import { parseHiresInfotext } from "./hires-choice.ts";
 import { SAMPLER_LABELS, SCHEDULE_LABELS } from "./sampler-choice.ts";
 import type { SdControlsCapability } from "./sd-controls.ts";
@@ -942,7 +943,7 @@ export interface RestorableRecipe {
   reference_image_count?: number;
   reference_resolution?: number;
   localized_edit?: string | null;
-  // Only "connection" matters here: those runs never sent steps, guidance or a seed.
+  // Only a provider's "connection" matters here: those runs never sent steps, guidance or a seed.
   model_kind?: string;
   sampler?: string;
   schedule_type?: string;
@@ -1022,6 +1023,8 @@ export const APPLIED_RECIPE_KEYS = [
 export const INFO_RECIPE_KEYS = [
   "model",
   "model_kind",
+  "provider_name",
+  "provider_type",
   "gguf_filename",
   "transformer_quant",
   "text_encoder_quant",
@@ -1298,7 +1301,7 @@ export function recipeSettings(
     reference_image_count: clamp(int(r.reference_image_count), 0, 9),
     reference_resolution: clamp(int(r.reference_resolution), 256, 2048),
     localized_edit: str(r.localized_edit) ?? null,
-    model_kind: r.model_kind === "connection" ? "connection" : undefined,
+    model_kind: isCloudRun({ model_kind: str(r.model_kind), provider_type: str(r.provider_type) }) ? "connection" : undefined,
     sampler: str(r.sampler),
     schedule_type: str(r.schedule_type),
     prompt_weighting: r.prompt_weighting === false ? false : undefined,

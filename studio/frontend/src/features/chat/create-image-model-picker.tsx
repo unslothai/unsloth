@@ -16,8 +16,8 @@ import {
   listGgufVariants,
 } from "@/features/hub";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
+import { useImageCatalog } from "@/features/media-catalog/use-media-catalog";
 import {
-  IMAGE_CATALOG,
   catalogToModelOptions,
   curatedRowLabelFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
@@ -50,7 +50,7 @@ import {
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import { deviceImageModels, loadedImageInfo, turnOnCreateImage } from "./create-image-ready";
 import { useConnectedImageModels } from "@/features/images/connected-models-api";
-import { type ConnectedImageModel, billingNote, connectedModelId } from "@/features/images/lib/connected-models";
+import { type ConnectedImageModel, connectedModelId, runNote } from "@/features/images/lib/connected-models";
 import { isAccountOwner } from "@/features/auth/account-session";
 import { ApiProviderLogo } from "./api-provider-logo";
 import { CreateImageEject } from "./create-image-toggle";
@@ -210,7 +210,7 @@ function ConnectedModelRow({
   return (
     <DropdownMenuItem
       className="create-image-row"
-      title={`${model.note} ${billingNote(model)}`}
+      title={runNote(model)}
       onSelect={(event) => {
         event.preventDefault();
         onPick();
@@ -322,6 +322,7 @@ function quantPick(
 export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const host = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
+  const catalog = useImageCatalog();
   const navigate = useNavigate();
   const [downloaded, setDownloaded] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -340,17 +341,17 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const [deviceModels, setDeviceModels] = useState<Awaited<ReturnType<typeof deviceImageModels>>>([]);
   const choices = useMemo(() => {
     const offerable = new Set(
-      catalogToModelOptions(IMAGE_CATALOG, host, denseQuantSchemes).map(
+      catalogToModelOptions(catalog, host, denseQuantSchemes).map(
         (option) => option.id,
       ),
     );
     return [
-      ...deviceModelChoices(deviceModels, IMAGE_CATALOG),
-      ...imageModelChoices(IMAGE_CATALOG, offerable, (id) =>
-        curatedRowLabelFor(id, IMAGE_CATALOG, host, denseQuantSchemes),
+      ...deviceModelChoices(deviceModels, catalog),
+      ...imageModelChoices(catalog, offerable, (id) =>
+        curatedRowLabelFor(id, catalog, host, denseQuantSchemes),
       ),
     ];
-  }, [host, denseQuantSchemes, deviceModels]);
+  }, [catalog, host, denseQuantSchemes, deviceModels]);
   const isLoaded = (c: ImageModelChoice) =>
     loaded !== null &&
     (c.localLoaded ?? loaded.repoId.toLowerCase() === c.repoId.toLowerCase());

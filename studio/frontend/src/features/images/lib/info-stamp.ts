@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { type ConnectionRun, isCloudRun } from "./connection-run.ts";
+
 /** `Model | date time | Seed: N` bar on the exported copy only, so the stored file stays clean and
  *  re-exporting never stacks. */
 
-export interface StampSource {
+export interface StampSource extends ConnectionRun {
   model: string | null;
   seed: number;
   created_at: number;
-  // A Connection run sends no seed to its provider, so none is stamped.
-  model_kind?: string | null;
 }
 
 const BRAND = "Unsloth";
@@ -37,7 +37,7 @@ export function infoStampText(image: StampSource): string {
   const parts = [
     stampModelName(image.model),
     stampDateTime(image.created_at),
-    image.model_kind === "connection" ? "" : `Seed: ${image.seed}`,
+    isCloudRun(image) ? "" : `Seed: ${image.seed}`,
   ];
   return parts.filter(Boolean).join(" | ");
 }

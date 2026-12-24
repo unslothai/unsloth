@@ -8,11 +8,14 @@ import {
 } from "@/features/model-picker/components/model-selector/host-artifact-policy";
 import { useMemo } from "react";
 import { useGpuInfo } from "./use-gpu-info";
+import { useHardwareInfo } from "./use-hardware-info";
 
 export function useHostClass(): HostClass {
   const gpu = useGpuInfo();
   const deviceType = usePlatformStore((s) => s.deviceType);
   const appleSilicon = usePlatformStore((s) => s.appleSilicon);
+  const hardware = useHardwareInfo();
+  const torchInstalled = hardware.loaded ? hardware.torch !== null : undefined;
   return useMemo(
     () =>
       classifyHost({
@@ -21,8 +24,16 @@ export function useHostClass(): HostClass {
         budgetKnown: gpu.budgetKnown,
         denseQuantSupported: gpu.denseQuantSupported,
         appleSilicon,
+        torchInstalled,
       }),
-    [deviceType, appleSilicon, gpu.backend, gpu.budgetKnown, gpu.denseQuantSupported],
+    [
+      deviceType,
+      appleSilicon,
+      gpu.backend,
+      gpu.budgetKnown,
+      gpu.denseQuantSupported,
+      torchInstalled,
+    ],
   );
 }
 

@@ -62,8 +62,12 @@ test("the Images prompt Field shows the loaded model's tip, but not for an exter
   assert.equal(evaluate(hint, { external: null, status: { prompt_hint: null } }), undefined);
   assert.equal(evaluate(hint, { external: null, status: null }), undefined);
   assert.equal(
-    evaluate(hint, { external: { provider: "x" }, status: { prompt_hint: TIP } }),
+    evaluate(hint, { external: { provider: "x" }, remote: null, status: { prompt_hint: TIP } }),
     undefined,
+  );
+  assert.equal(
+    evaluate(hint, { external: { provider: "x" }, remote: { prompt_hint: TIP }, status: null }),
+    TIP,
   );
 });
 

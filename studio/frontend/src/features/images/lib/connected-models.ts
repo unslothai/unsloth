@@ -12,6 +12,24 @@ export interface ConnectedImageChoice {
   hint?: string;
 }
 
+export interface RemoteImageModel {
+  family: string | null;
+  workflows: string[];
+  defaults: { steps: number; guidance: number; width: number; height: number };
+  conditioning: DiffusionConditioning;
+  supports_negative_prompt: boolean;
+  negative_prompt_min_guidance: number | null;
+  supports_guidance: boolean;
+  supports_inpaint_only_masked: boolean;
+  prompt_hint?: string | null;
+}
+
+export interface UnreachableComputer {
+  provider_id: string;
+  provider_name: string;
+  problem: string;
+}
+
 export interface ConnectedImageModel {
   provider_id: string;
   provider_name: string;
@@ -23,6 +41,7 @@ export interface ConnectedImageModel {
   max_inputs: number;
   choices: ConnectedImageChoice[];
   size_limits?: { multiple: number; max_side: number; max_pixels: number } | null;
+  remote?: RemoteImageModel | null;
 }
 
 export function connectedModelId(model: Pick<ConnectedImageModel, "provider_id" | "id">): string {
@@ -40,6 +59,7 @@ export function findConnectedModel(
 
 export function connectedConditioning(model: ConnectedImageModel | null): DiffusionConditioning | null {
   if (!model) return null;
+  if (model.remote) return model.remote.conditioning;
   return {
     max_condition_images: model.max_inputs,
     multi_image_edit: model.max_inputs > 1,
@@ -83,6 +103,30 @@ export function choiceOptionLabel(option: string): string {
   return OPTION_LABELS[option] ?? option.charAt(0).toUpperCase() + option.slice(1);
 }
 
-export function billingNote(model: Pick<ConnectedImageModel, "provider_name">): string {
+/** The picked computer when it cannot draw now: running here instead would be a surprise. */
+export function lostComputer(
+  unreachable: readonly UnreachableComputer[],
+  picked: string | null,
+): UnreachableComputer | null {
+  const providerId = picked ? parseExternalModelId(picked)?.providerId : null;
+  return unreachable.find((computer) => computer.provider_id === providerId) ?? null;
+}
+
+export function replacedOnComputer(
+  models: readonly ConnectedImageModel[],
+  picked: string | null,
+): ConnectedImageModel | null {
+  const parsed = picked ? parseExternalModelId(picked) : null;
+  if (!parsed || findConnectedModel(models, picked)) return null;
+  return models.find((model) => model.remote && model.provider_id === parsed.providerId) ?? null;
+}
+
+export function runNote(model: ConnectedImageModel): string {
+  if (model.remote)
+    return `Runs on ${model.provider_name}. Your prompt and images are sent to that computer.`;
+  return `${model.note} ${billingNote(model)}`;
+}
+
+function billingNote(model: Pick<ConnectedImageModel, "provider_name">): string {
   return `Your prompt and images go to ${model.provider_name}, which bills your account for each image.`;
 }

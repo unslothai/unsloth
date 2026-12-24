@@ -363,7 +363,7 @@ def connected_image_schema(model: str) -> dict:
         "function": {
             "name": GENERATE_IMAGE_TOOL_NAME,
             "description": (
-                f"Generate one image with {model} on the user's own account. Write the full prompt yourself from "
+                f"Generate one image with {model}, which the user connected. Write the full prompt yourself from "
                 "the user's request: subject, setting, style, lighting and composition."
                 + _CREATE_IMAGE_NOTE
             ),
@@ -651,11 +651,11 @@ def _run_connected(
         value = 1024 if value is None else int(value)
         return min(_CONNECTED_MAX_SIDE, max(_MIN_SIDE, round(value / 16) * 16))
 
+    sized = arguments.get("width") is not None or arguments.get("height") is not None
     try:
         request = DiffusionGenerateRequest(
             prompt = prompt,
-            width = side("width"),
-            height = side("height"),
+            **({"width": side("width"), "height": side("height")} if sized else {}),
             provider_id = provider_id,
             model = model,
             **_edit_fields(arguments, workdir),

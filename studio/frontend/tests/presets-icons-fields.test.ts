@@ -15,7 +15,7 @@ const PRESETS = readSrc(
 test("preset menu actions use Hugeicons' upload and clipboard-paste", () => {
   assert.match(
     PRESETS,
-    /<HugeiconsIcon icon=\{Upload01Icon\}[^>]*\/>\s*Load settings from an image/,
+    /<HugeiconsIcon icon=\{Upload01Icon\}[^>]*\/>\s*\{importLabel\}/,
   );
   assert.match(
     PRESETS,

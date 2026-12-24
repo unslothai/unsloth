@@ -131,7 +131,7 @@ test("a plan's repo renames the pick toast, and later phases keep it", () => {
 
 test("both pages name the pick toast for the downloaded repo, not the picked id", () => {
   for (const [page, catalog] of [
-    ["features/images/images-page.tsx", "IMAGE_CATALOG"],
+    ["features/images/images-page.tsx", "currentMediaCatalog\\(\\)\\.image"],
     ["features/video/video-page.tsx", "VIDEO_CATALOG"],
   ]) {
     const src = readSrc(page);
