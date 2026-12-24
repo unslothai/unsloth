@@ -1784,6 +1784,8 @@ def test_chat_preset_accepts_persona_avatar_and_display_name():
     )
     assert preset.avatarDataUrl == avatar
     assert preset.displayName == "Gemma 4"
+
+
 def test_project_memory_mode_is_set_at_create_and_changed_only_by_patch():
     from storage import studio_db
 
