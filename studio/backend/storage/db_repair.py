@@ -247,7 +247,7 @@ def _readable_rows(
     source = f"FROM {_quoted(table)} NOT INDEXED"
     lower: Optional[tuple] = None
     skipped = False
-    for upper in chain(_leaf_bounds(file, page_size, root, len(key)), (None,)):
+    for upper in chain(_leaf_bounds(file, page_size, root, len(key), set()), (None,)):
         wheres = [after] * (lower is not None)
         wheres += [f"({columns}) <= ({marks})"] * (upper is not None)
         where = f"WHERE {' AND '.join(wheres)}" if wheres else ""
@@ -295,17 +295,22 @@ def _leaf_bounds(
     page_size: int,
     page: int,
     key_columns: int,
+    seen: set[int],
     depth: int = 0,
 ) -> Iterator[tuple]:
     """The keys in a b-tree's interior pages (https://www.sqlite.org/fileformat2.html#b_tree_pages)."""
+    # A damaged pointer can be zero, or lead back up and loop without end.
+    if page < 1 or depth > 20 or page in seen:
+        return
+    seen.add(page)
     file.seek((page - 1) * page_size)
     data = file.read(page_size)
-    if page < 1 or depth > 20 or len(data) < page_size or data[0] not in (2, 5):
+    if len(data) < page_size or data[0] not in (2, 5):
         return
     for i in range(min(int.from_bytes(data[3:5], "big"), (page_size - 12) // 2)):
         cell = int.from_bytes(data[12 + 2 * i : 14 + 2 * i], "big")
         child = int.from_bytes(data[cell : cell + 4], "big")
-        yield from _leaf_bounds(file, page_size, child, key_columns, depth + 1)
+        yield from _leaf_bounds(file, page_size, child, key_columns, seen, depth + 1)
         try:
             value, at = _varint(data, cell + 4)
             if data[0] == 5:
@@ -315,7 +320,7 @@ def _leaf_bounds(
         except (IndexError, ValueError):
             continue
     last = int.from_bytes(data[8:12], "big")
-    yield from _leaf_bounds(file, page_size, last, key_columns, depth + 1)
+    yield from _leaf_bounds(file, page_size, last, key_columns, seen, depth + 1)
 
 
 def _local_bytes(payload: int, page_size: int) -> int:

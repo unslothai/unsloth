@@ -184,6 +184,35 @@ def test_every_row_that_can_still_be_read_survives(tmp_path, keyed, dead):
     conn.close()
 
 
+@pytest.mark.parametrize("target", ["nowhere", "back to the root"])
+def test_a_damaged_page_pointer_costs_only_its_branch(tmp_path, target):
+    path = tmp_path / "studio.db"
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA page_size=512")
+    conn.execute("CREATE TABLE t (k INTEGER NOT NULL, v TEXT)")
+    conn.executemany("INSERT INTO t VALUES (?, ?)", [(i, "x" * 40) for i in range(1, 1201)])
+    conn.commit()
+    conn.close()
+    root, size = _root(path, "t")
+    data = bytearray(path.read_bytes())
+    pointer = {"nowhere": 0, "back to the root": root}[target].to_bytes(4, "big")
+    branches = [
+        p for p in range(2, len(data) // size + 1) if data[(p - 1) * size] == 5 and p != root
+    ]
+    assert len(branches) > 1
+    at = (branches[0] - 1) * size
+    for i in range(int.from_bytes(data[at + 3 : at + 5], "big")):
+        cell = at + int.from_bytes(data[at + 12 + 2 * i : at + 14 + 2 * i], "big")
+        data[cell : cell + 4] = pointer
+    path.write_bytes(data)
+
+    assert db_repair.repair_if_damaged(path)
+
+    conn = sqlite3.connect(path)
+    assert conn.execute("SELECT count(*) FROM t WHERE k > 600").fetchone()[0] == 600
+    conn.close()
+
+
 def test_a_large_row_with_a_dead_overflow_page_costs_only_itself(tmp_path):
     path = tmp_path / "studio.db"
     conn = sqlite3.connect(path)
