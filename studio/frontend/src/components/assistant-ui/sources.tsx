@@ -104,7 +104,7 @@ function Source({
       variant={variant}
       size={size}
       className={cn(
-        "btn-fill rounded-full cursor-pointer border-transparent outline-none hover:text-chat-icon-fg-hover! focus-visible:border-ring",
+        "btn-fill rounded-full cursor-pointer border-transparent bg-transparent px-0 outline-none hover:bg-transparent! hover:text-chat-icon-fg-hover! focus-visible:border-ring",
         className,
       )}
     >

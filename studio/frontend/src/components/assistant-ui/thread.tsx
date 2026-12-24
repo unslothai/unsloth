@@ -9244,7 +9244,7 @@ const AssistantMessage: FC = () => {
                     unstable_showEmptyOnNonTextEnd={false}
                   />
                 </PartsWithRoundTail>
-                <SourcesGroup />
+                <FoldedSourcesGroup />
                 <MessageHtmlArtifacts />
                 <ContinueMessageBar />
               </>
@@ -9963,6 +9963,7 @@ const AssistantActionBar: FC = () => {
           </ActionBarMorePrimitive.Content>
         </ActionBarMorePrimitive.Root>
         <MessageTiming side="top" className="h-8 px-2" />
+        <MessageResponseModelBadge className="ml-auto min-w-0 max-w-[min(14rem,40%)] self-center" />
       </ActionBarPrimitive.Root>
       <MessageResponseDetailsSheet
         open={detailsOpen}
@@ -9972,7 +9973,7 @@ const AssistantActionBar: FC = () => {
   );
 };
 
-// A character reply shows the model in its name line instead; the folded tools row owns it otherwise.
+// The folded tools row carries the model badge; this is the fallback for replies without one.
 const FloatingResponseModelBadge: FC = () => {
   const fold = useChatPreferencesStore((s) => s.foldToolActivityIntoThinking);
   const visibility = useChatPreferencesStore((s) => s.toolVisibility);
@@ -9987,6 +9988,17 @@ const FloatingResponseModelBadge: FC = () => {
       <MessageResponseModelBadge className="absolute -top-6 left-0 max-w-[min(22rem,100%)]" />
     </div>
   );
+};
+
+// With the fold on, search sources already live inside the working group, not after the answer.
+const FoldedSourcesGroup: FC = () => {
+  const fold = useChatPreferencesStore((s) => s.foldToolActivityIntoThinking);
+  const visibility = useChatPreferencesStore((s) => s.toolVisibility);
+  const hasToolCalls = useAuiState(({ message }) =>
+    message.parts.some((part) => part.type === "tool-call"),
+  );
+  if (fold && visibility !== "expanded" && hasToolCalls) return null;
+  return <SourcesGroup />;
 };
 
 const UserMessageAudio: FC<{ align?: SentMessageAlign }> = ({ align = "end" }) => {

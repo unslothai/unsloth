@@ -53,8 +53,6 @@ import {
   reasoningRoundKey,
 } from "@/components/assistant-ui/thinking-fold";
 import { toolRunIsExempt } from "@/components/assistant-ui/tool-fold-exemptions";
-import { SourcesGroup } from "@/components/assistant-ui/sources";
-import { MessageResponseModelBadge } from "@/components/assistant-ui/message-response-details-sheet";
 import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { useCollapseScrollLock } from "@/hooks/use-collapse-scroll-lock";
 import { formatWorkedFor } from "@/lib/format-worked-for";
@@ -884,7 +882,10 @@ const ReasoningGroupBlock = ({
     <ReasoningRoot open={isOpen} onOpenChange={handleOpenChange}>
       <div
         data-slot="reasoning-header"
-        className="flex min-w-0 items-center gap-2"
+        className={cn(
+          "flex min-w-0 items-center gap-2",
+          foldLead && isOpen && "sticky top-0 z-10 bg-background py-1",
+        )}
       >
         <ReasoningTrigger
           className="min-w-0"
@@ -919,12 +920,12 @@ const ReasoningGroupBlock = ({
             )}
           </span>
         )}
-        <MessageResponseModelBadge className="ml-auto min-w-0 max-w-[min(14rem,40%)] shrink" />
       </div>
       <ReasoningContent
         aria-busy={isReasoningStreaming}
         streaming={isReasoningStreaming}
         ref={reasoningContentRef}
+        className={cn(foldLead && isOpen && "max-h-[min(60vh,36rem)] overflow-y-auto")}
       >
         <ReasoningTail
           capped={capped && !tailExpanded}
@@ -944,11 +945,6 @@ const ReasoningGroupBlock = ({
           >
             {children}
           </ReasoningBody>
-          {foldLead && isOpen && foldedToolCount > 0 ? (
-            <div className="mt-2">
-              <SourcesGroup />
-            </div>
-          ) : null}
         </ReasoningTail>
         {closesTrace && <ReasoningEndRule capped={capped} />}
       </ReasoningContent>

@@ -399,10 +399,13 @@ test("the preference ships on and survives a reload", () => {
   );
 });
 
-test("the folded tools row carries the model name and web sources", () => {
+test("the folded tools row stays scrollable under its sticky header", () => {
   const reasoning = readSrc("components/assistant-ui/reasoning.tsx");
-  assert.match(reasoning, /MessageResponseModelBadge className="ml-auto/);
-  assert.match(reasoning, /foldLead && isOpen && foldedToolCount > 0 \? \(\s*<div className="mt-2">\s*<SourcesGroup \/>/);
+  assert.match(reasoning, /foldLead && isOpen && "sticky top-0 z-10 bg-background py-1"/);
+  assert.match(reasoning, /foldLead && isOpen && "max-h-\[min\(60vh,36rem\)\] overflow-y-auto"/);
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /MessageResponseModelBadge className="ml-auto/);
+  assert.match(thread, /const FoldedSourcesGroup: FC =/);
 });
 
 test("the setting is in the Chat tab and findable", () => {
