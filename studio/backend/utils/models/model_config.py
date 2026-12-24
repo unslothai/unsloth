@@ -2219,8 +2219,10 @@ def cached_f16_mmproj_unsafe(name: Optional[str], vision_on_cpu: bool = False) -
         return False
     if not nemochonk_mmproj(name):
         return True
+    if vision_on_cpu:
+        return False
     backend = _llama_backend()
-    if vision_on_cpu or backend == "cpu":
+    if backend == "cpu":
         return False
     if backend in ("cuda", "rocm"):
         try:
@@ -2252,11 +2254,13 @@ def device_mmproj_precision() -> str:
     return "f16"
 
 
-def mmproj_order(*model_names: Optional[str]) -> Optional[tuple]:
+def mmproj_order(*model_names: Optional[str], vision_on_cpu: bool = False) -> Optional[tuple]:
     """None keeps the F16-first default."""
     unsafe = [n for n in model_names if mmproj_f16_unsafe(n)]
     # The CPU backend keeps activations in F32, so NemoChonk's F16 cannot overflow there and is more exact.
-    if unsafe and not (all(map(nemochonk_mmproj, unsafe)) and _llama_backend() == "cpu"):
+    if unsafe and not (
+        all(map(nemochonk_mmproj, unsafe)) and (vision_on_cpu or _llama_backend() == "cpu")
+    ):
         return MMPROJ_ORDER_NO_F16
     return MMPROJ_ORDER_BF16 if device_mmproj_precision() == "bf16" else None
 

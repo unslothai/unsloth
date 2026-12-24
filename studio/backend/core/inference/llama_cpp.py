@@ -5463,11 +5463,13 @@ def _pick_mmproj(
 
 
 def _mmproj_picker(
-    model: Optional[str], weight_path: Optional[str] = None
+    model: Optional[str],
+    weight_path: Optional[str] = None,
+    vision_on_cpu: bool = False,
 ) -> Callable[[list[str]], Optional[str]]:
     from utils.models.model_config import mmproj_order
 
-    order = mmproj_order(model, weight_path)
+    order = mmproj_order(model, weight_path, vision_on_cpu = vision_on_cpu)
     if not order:
         return _pick_mmproj
     weight = Path(weight_path).name if weight_path else None
@@ -38326,7 +38328,7 @@ class LlamaCppBackend:
         )
 
         names = (hf_repo, near_path)
-        pick = _mmproj_picker(hf_repo, near_path)
+        pick = _mmproj_picker(hf_repo, near_path, vision_on_cpu)
         f16_unsafe = any(cached_f16_mmproj_unsafe(n, vision_on_cpu) for n in names)
         cached_f16: Optional[str] = None
         if f16_unsafe and near_path:

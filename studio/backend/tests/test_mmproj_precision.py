@@ -415,6 +415,9 @@ def test_nemochonk_vision_on_the_cpu_keeps_the_cached_f16(device, monkeypatch, t
         hf_repo = "unsloth/NemoChonk-GGUF", near_path = weight, vision_on_cpu = True
     )
     assert got == str(snap / "mmproj-F16.gguf")
+    pick = llama_cpp._mmproj_picker("unsloth/NemoChonk-GGUF", weight, True)
+    assert pick(NEMOCHONK_LISTING) == "mmproj-F16.gguf"
+    assert pick(["mmproj-BF16.gguf"]) == "mmproj-BF16.gguf"
 
 
 @pytest.mark.parametrize("header", [b"", b"GGUF", b"GGUF" + b"\xff" * 64])
