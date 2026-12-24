@@ -45,6 +45,7 @@ def resident(hub, monkeypatch):  # noqa: F811
         (inf, "_llama_cpp_backend", FakeLlama()),
         (orchestrator, "_inference_backend", backend),
         (model_slots, "slots", []),
+        (inf, "_preview_resident_ident", None),  # a switch marks the model as a preview's; undo it
         (inf, "InferenceOrchestrator", FakeOrchestrator),
         (inf, "_load_model_impl", load),
         (inf, "_target_audio_workflows", lambda *_a: {"separate"}),
