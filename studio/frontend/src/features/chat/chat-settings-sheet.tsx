@@ -1899,7 +1899,7 @@ export function ChatSettingsPanel({
   if (isCompact) {
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side="right" data-chat-settings-sheet="" className="w-[min(calc(18rem*var(--ui-space-scale,1)),100vw)] p-0 font-heading">
+        <SheetContent side="right" data-chat-settings-sheet="" className="w-[min(calc(18rem*var(--ui-space-scale,1)),100vw)] max-sm:data-[side=right]:w-[min(calc(24rem*var(--ui-space-scale,1)),90vw)] p-0 font-heading *:data-[slot=sheet-close]:top-2.5">
           <SheetHeader className="sr-only">
             <SheetTitle>{t("runSettings.title")}</SheetTitle>
             <SheetDescription>{t("runSettings.description")}</SheetDescription>
