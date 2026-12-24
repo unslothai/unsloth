@@ -203,7 +203,7 @@ def test_text_row_dropping_mrope_keeps_packing_with_text_prepended_ids(name, pac
     "build,verdict",
     [
         (lambda: _qwen_vl("qwen3_vl"), "as_is"),
-        (_llama, None),
+        (_llama, "as_is"),
         (lambda: _RemoteForCausalLM(True), "as_is"),
     ],
     ids = ["qwen3_vl", "llama", "remote_segments"],

@@ -1,0 +1,301 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Packed rows are checked on every model class, not only on mRoPE and unknown ones. Gemma 3 under flash_attention_2
+kept its transformers class where Triton cannot load, was trusted by name, and its attention read the whole packed
+row. CPU, tiny models, flash-attn simulated: the mask is missing as under flash_attention_2."""
+
+from types import SimpleNamespace
+
+import pytest
+
+torch = pytest.importorskip("torch")
+datasets = pytest.importorskip("datasets")
+transformers = pytest.importorskip("transformers")
+import torch.nn.functional as F  # noqa: E402
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS  # noqa: E402
+
+try:
+    import unsloth.trainer as trainer_module  # noqa: E402
+except ImportError:
+    import unsloth
+    if getattr(unsloth, "DEVICE_TYPE", None) != "mlx":
+        raise
+    pytest.skip("unsloth.trainer is the MLX shim here", allow_module_level = True)
+
+VOCAB = 160
+TEXT = dict(
+    vocab_size = VOCAB,
+    hidden_size = 64,
+    intermediate_size = 128,
+    num_hidden_layers = 2,
+    num_attention_heads = 4,
+    num_key_value_heads = 2,
+    head_dim = 16,
+)
+
+
+def _attention(
+    module,
+    query,
+    key,
+    value,
+    attention_mask,
+    documents = None,
+    **kwargs,
+):
+    """Causal attention without a mask, over the whole row or inside each document."""
+    groups = query.shape[1] // key.shape[1]
+    key, value = (x.repeat_interleave(groups, dim = 1) for x in (key, value))
+    size = query.shape[2]
+    keep = torch.ones(size, size, dtype = torch.bool).tril()
+    if documents is not None:
+        keep = keep & (documents[:, None] == documents[None])
+    out = F.scaled_dot_product_attention(query, key, value, attn_mask = keep)
+    return out.transpose(1, 2).contiguous(), None
+
+
+def _blind_flash(module, query, key, value, attention_mask, **kwargs):
+    return _attention(module, query, key, value, attention_mask)
+
+
+def _varlen_flash(
+    module,
+    query,
+    key,
+    value,
+    attention_mask,
+    position_ids = None,
+    **kwargs,
+):
+    documents = None if position_ids is None else (position_ids[0] == 0).cumsum(0)
+    return _attention(module, query, key, value, attention_mask, documents)
+
+
+def _use_flash(model):
+    for module in model.modules():
+        config = getattr(module, "config", None)
+        if config is not None:
+            config._attn_implementation_internal = "flash_attention_2"
+    return model
+
+
+def _llama(**kwargs):
+    torch.manual_seed(0)
+    config = transformers.LlamaConfig(**TEXT, attn_implementation = "sdpa", **kwargs)
+    return transformers.LlamaForCausalLM(config).float()
+
+
+def _gemma3():
+    torch.manual_seed(0)
+    config = transformers.Gemma3TextConfig(
+        **TEXT, query_pre_attn_scalar = 16, sliding_window = 512, attn_implementation = "sdpa"
+    )
+    return transformers.Gemma3ForCausalLM(config).float()
+
+
+@pytest.fixture(autouse = True)
+def _clean_env(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RETURN_LOGITS", raising = False)
+    for name in ("enable_padding_free_metadata", "enable_sample_packing"):
+        monkeypatch.setattr(trainer_module, name, lambda model, trainer: None)
+
+
+def _trainer(
+    model,
+    loaded = None,
+    data_collator = None,
+    **args,
+):
+    class _Stub:
+        def __init__(
+            self,
+            model = None,
+            args = None,
+            data_collator = None,
+            **kwargs,
+        ):
+            self.model, self.args, self.data_collator = loaded or model, args, data_collator
+
+    module = SimpleNamespace(SFTTrainer = _Stub)
+    trainer_module._patch_sft_trainer_auto_packing(module)
+    args = SimpleNamespace(**{"packing": False, "padding_free": None, "max_length": 512, **args})
+    ds = datasets.Dataset.from_dict({"input_ids": [[11, 12, 13], [14, 15]]})
+    return module.SFTTrainer(
+        model = model,
+        args = args,
+        train_dataset = ds,
+        processing_class = object(),
+        data_collator = data_collator,
+    )
+
+
+def _second_document_moves(model):
+    """How far the second document's logits move when only the first one changes."""
+    generator = torch.Generator().manual_seed(1)
+    a, a2, b = (torch.randint(10, VOCAB, (n,), generator = generator) for n in (12, 12, 9))
+    position_ids = torch.cat([torch.arange(12), torch.arange(9)])[None]
+    lengths = torch.tensor([12, 9], dtype = torch.int32)
+    with torch.no_grad():
+        first, second = (
+            model(
+                input_ids = torch.cat([x, b])[None],
+                position_ids = position_ids,
+                packed_seq_lengths = lengths,
+                use_cache = False,
+            ).logits[0, 12:]
+            for x in (a, a2)
+        )
+    return float((first - second).abs().max())
+
+
+@pytest.mark.parametrize(
+    "asked", [{"packing": True}, {"padding_free": True}, {"padding_free": None}]
+)
+def test_a_known_class_whose_attention_ignores_documents_trains_on_padded_rows(monkeypatch, asked):
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", _blind_flash)
+    model = _use_flash(_llama())
+    assert _second_document_moves(model) > 1e-3
+    trainer = _trainer(model, **asked)
+    assert not trainer.args.packing and not trainer.args.padding_free
+
+
+@pytest.mark.parametrize(
+    "asked", [{"packing": True}, {"padding_free": True}, {"padding_free": None}]
+)
+def test_a_known_class_that_keeps_documents_apart_stays_packed(monkeypatch, asked):
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", _varlen_flash)
+    model = _use_flash(_llama(attention_dropout = 0.5))
+    trainer = _trainer(model, **asked)
+    assert trainer.args.padding_free is True or trainer.args.packing
+    assert all(layer.self_attn.attention_dropout == 0.5 for layer in model.model.layers)
+    for layer in model.model.layers:
+        layer.self_attn.attention_dropout = 0.0
+    assert _second_document_moves(model) < 1e-5
+
+
+@pytest.mark.parametrize("compiled", [False, True], ids = ["transformers_class", "recompiled_class"])
+@pytest.mark.parametrize("impl", ["flash_attention_2", "sdpa", "eager"])
+def test_gemma3_never_trains_on_packed_rows_that_mix(monkeypatch, impl, compiled):
+    from unsloth_zoo.temporary_patches import gemma
+
+    monkeypatch.setenv("UNSLOTH_FORCE_FLOAT32", "0")
+    monkeypatch.setenv("UNSLOTH_MODEL_NAME", "gemma3")
+    attention = transformers.models.gemma3.modeling_gemma3.Gemma3Attention
+    monkeypatch.setattr(attention, "forward", attention.forward)
+    gemma.patch_Gemma3Attention_generic()
+    model = _gemma3()
+    if impl == "flash_attention_2":
+        _use_flash(model)
+    else:
+        model.set_attn_implementation(impl)
+    if compiled:
+        cls = type(model)
+        model.__class__ = type(
+            cls.__name__, (cls,), {"__module__": "unsloth_compiled_module_gemma3"}
+        )
+    args = _trainer(model, packing = True).args
+    mixes = _second_document_moves(model) > 1e-5
+    assert bool(args.packing) is not mixes
+    assert impl == "flash_attention_2" or args.packing
+
+
+def test_packed_evaluation_alone_is_checked_too(monkeypatch):
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", _blind_flash)
+    args = _trainer(_use_flash(_llama()), padding_free = False, eval_packing = True).args
+    assert not args.eval_packing
+
+
+def test_a_model_given_by_name_is_checked_once_it_is_loaded(monkeypatch):
+    monkeypatch.setattr(trainer_module, "_resolve_string_model_config", lambda *a: _llama().config)
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", _varlen_flash)
+    assert _trainer("name", loaded = _use_flash(_llama()), packing = True).args.packing
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", _blind_flash)
+    with pytest.raises(ValueError, match = "mixes tokens across packed documents"):
+        _trainer("name", loaded = _use_flash(_llama()), packing = True)
+
+
+def test_the_verdict_follows_the_attention_implementation(monkeypatch):
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", _blind_flash)
+    model = _llama()
+    assert trainer_module._packed_rows_verdict(model, model.config) == "as_is"
+    _use_flash(model)
+    assert trainer_module._packed_rows_verdict(model, model.config) == "mixes"
+
+
+def test_dpo_padding_free_is_checked_with_position_ids_alone(monkeypatch):
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", _varlen_flash)
+    assert trainer_module._dpo_padding_free_allowed(_use_flash(_llama()))
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", _blind_flash)
+    assert not trainer_module._dpo_padding_free_allowed(_use_flash(_llama()))
+
+
+def test_residual_dropout_does_not_read_as_mixing():
+    if not hasattr(transformers, "SeedOssConfig"):
+        pytest.skip("transformers has no Seed-OSS")
+    torch.manual_seed(0)
+    config = transformers.SeedOssConfig(
+        **TEXT, residual_dropout = 0.1, attention_dropout = 0.1, attn_implementation = "sdpa"
+    )
+    model = transformers.SeedOssForCausalLM(config).float()
+    assert trainer_module._packed_rows_verdict(model, model.config) == "as_is"
+    assert model.model.layers[0].self_attn.residual_dropout == 0.1
+
+
+def test_float32_weights_are_checked_in_float16_on_a_card_without_bfloat16(monkeypatch):
+    import inspect
+
+    import unsloth.models.rl as rl
+
+    asked = []
+
+    class Parameter:
+        dtype, device = torch.float32, SimpleNamespace(type = "cuda")
+
+    class Stop(Exception):
+        pass
+
+    class Backbone:
+        config = SimpleNamespace(vocab_size = VOCAB)
+
+        def parameters(self):
+            return iter([Parameter()])
+
+        def modules(self):
+            return iter(())
+
+        def train(self):
+            pass
+
+        def __call__(self, **kwargs):
+            raise Stop
+
+    def autocast(
+        device_type,
+        dtype = None,
+        enabled = True,
+    ):
+        asked.append((device_type, dtype))
+        raise Stop
+
+    monkeypatch.setattr(torch, "autocast", autocast)
+    monkeypatch.setattr(torch.Tensor, "to", lambda self, *args, **kwargs: self)
+    real_arange, real_tensor = torch.arange, torch.tensor
+    drop = lambda kwargs: {k: v for k, v in kwargs.items() if k != "device"}
+    monkeypatch.setattr(torch, "arange", lambda *a, **k: real_arange(*a, **drop(k)))
+    monkeypatch.setattr(torch, "tensor", lambda *a, **k: real_tensor(*a, **drop(k)))
+    for supported, dtype in ((False, torch.float16), (True, torch.bfloat16)):
+        monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, _s = supported, **k: _s)
+        with pytest.raises(Stop):
+            inspect.unwrap(rl._packing_honored)(Backbone(), packed_lengths = True)
+        assert asked.pop() == ("cuda", dtype)
+
+
+def test_weights_that_are_not_here_are_not_probed():
+    with torch.device("meta"):
+        model = _llama()
+    assert trainer_module._packed_rows_verdict(model, model.config) is None
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))
