@@ -315,12 +315,12 @@ def _receipt_line(
     window: int, max_tokens: Optional[int], compacts: bool, percent: Optional[int]
 ) -> int:
     """Prompt tokens past which finished calls give up their arguments: never below the point where
-    compaction starts, and only the reply floor when auto-compaction is off (#25533)."""
+    compaction starts, and with it off just before the pre-execution gate, which frees per call (#25533)."""
     line = prompt_budget(window, max_tokens)
     if compacts:
         return max(line, prompt_budget(*local_fit_limits(window, max_tokens, percent)))
     requested = max_tokens if max_tokens and max_tokens > 0 else window
-    return max(line, window - min(requested, _reply_floor(window)))
+    return max(line, window - min(requested, 2 * _reply_floor(window)))
 
 
 def _request_uses_checkpoint(requested_policy: Optional[str] = None) -> bool:
@@ -67603,15 +67603,21 @@ class LlamaCppBackend:
                 # Compact when the prompt eats the reply room, not only when it doesn't fit. Never refuses.
                 if self._effective_context_length and conversation:
                     # Same remainder as preflight; whole-cap pricing compacts turns with room.
-                    _reply_target = _receipt_line(
+                    _receipts_past = _receipt_line(
                         self._effective_context_length,
                         _iteration_max_tokens,
                         context_overflow == "truncate_oldest",
                         compaction_percent,
                     )
+                    # Auto-compaction off frees a chunk, so the cached prompt changes less often.
+                    _reply_target = (
+                        _receipts_past
+                        if context_overflow == "truncate_oldest"
+                        else prompt_budget(self._effective_context_length, _iteration_max_tokens)
+                    )
                     if (
                         estimate_messages_tokens_dense(self._countable_messages(conversation))
-                        > 0.7 * _reply_target
+                        > 0.7 * _receipts_past
                     ):
                         try:
                             _prompt_now = self.count_chat_tokens(
@@ -67628,7 +67634,7 @@ class LlamaCppBackend:
                         except Exception:
                             logger.debug("reply-room fit: prompt count failed", exc_info = True)
                             _prompt_now = None
-                        if _prompt_now is not None and _prompt_now > _reply_target:
+                        if _prompt_now is not None and _prompt_now > _receipts_past:
                             _roomy, _n_roomy = compact_newest_tool_arguments(
                                 conversation,
                                 protect_last = 1,
