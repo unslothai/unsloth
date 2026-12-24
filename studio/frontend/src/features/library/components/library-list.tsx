@@ -8,11 +8,12 @@ import { cn } from "@/lib/utils";
 import { FolderClosedIcon } from "@/lib/folder-icons";
 import { StarPointedIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { ReactNode } from "react";
+import { type ReactNode, memo, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { LibraryFolder, LibraryItem } from "../api";
 import { audioSummary } from "../audio-items";
 import { modelLabelKey } from "../file-kind";
-import { formatActivityTime, formatCardTime, formatItemCount, formatSize } from "../format";
+import { useBuilt } from "../build-later";
+import { currentDay, formatActivityTime, formatCardTime, formatItemCount, formatSize } from "../format";
 import type { LibrarySortKey, LibrarySortState } from "../settings-store";
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
 import { type LibraryTarget, useLibraryActions } from "../actions-context";
@@ -116,7 +117,6 @@ function Row({
   tile,
   name,
   modified,
-  opened,
   size,
   activity,
 }: {
@@ -128,9 +128,9 @@ function Row({
   tile: ReactNode;
   name: ReactNode;
   modified: number;
-  opened?: number | null;
   size?: number | null;
-  activity: boolean;
+  /** When it was last used, in words; null shows the date and size columns instead. */
+  activity: string | null;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -161,12 +161,8 @@ function Row({
       >
         {tile}
         <span className="flex min-w-0 items-center gap-2 text-ui-14 text-foreground">{name}</span>
-        {activity ? (
-          <span className={cn(ACTIVITY_COLUMN, CELL, "ml-auto")}>
-            {(opened ?? 0) > modified
-              ? t("library.list.opened", { time: formatActivityTime(opened!, locale, t) })
-              : t("library.list.modified", { time: formatActivityTime(modified, locale, t) })}
-          </span>
+        {activity !== null ? (
+          <span className={cn(ACTIVITY_COLUMN, CELL, "ml-auto")}>{activity}</span>
         ) : (
           <>
             <span className={cn(MODIFIED_COLUMN, CELL, "ml-auto")}>{formatCardTime(modified, locale)}</span>
@@ -178,6 +174,85 @@ function Row({
     </div>
   );
 }
+
+const ItemRow = memo(
+  function ItemRow({
+    item,
+    selected,
+    selecting,
+    onToggle,
+    activity,
+    favoriteMarks,
+    order,
+  }: {
+    item: LibraryItem;
+    selected: boolean;
+    selecting: boolean;
+    onToggle: (key: string, range: boolean) => void;
+    activity: string | null;
+    favoriteMarks: boolean;
+    /** Where the row starts in a long list; only decides when it is built. */
+    order: number;
+    /** `currentDay()`, so a row drawn yesterday is dated again. */
+    day: string;
+  }) {
+    const t = useT();
+    const actions = useLibraryActions();
+    const target = useMemo<LibraryTarget>(() => ({ kind: "item", item }), [item]);
+    const placeholder = useRef<HTMLDivElement>(null);
+    if (!useBuilt(placeholder, order)) {
+      return (
+        <div ref={placeholder} className="py-2">
+          <div className="size-9" />
+        </div>
+      );
+    }
+    return (
+      <Row
+        target={target}
+        selected={selected}
+        selecting={selecting}
+        onToggle={(range) => onToggle(`item:${item.id}`, range)}
+        onOpen={() => actions.openItem(item)}
+        tile={<ItemTile item={item} />}
+        name={
+          <>
+            <span className="truncate">{item.name}</span>
+            {item.model && (
+              <span className="shrink-0 text-muted-foreground text-sm">
+                {t(modelLabelKey(item)!)}
+              </span>
+            )}
+            {item.audio && (
+              <span className="shrink-0 text-muted-foreground text-sm tabular-nums">
+                {audioSummary(item).join(" · ")}
+              </span>
+            )}
+            {favoriteMarks && item.favorite && (
+              <HugeiconsIcon
+                icon={StarPointedIcon}
+                aria-label={t("library.list.favorite")}
+                strokeWidth={1.75}
+                className="size-3.5 shrink-0 text-muted-foreground [&_path]:fill-current"
+              />
+            )}
+          </>
+        }
+        modified={item.updatedAt}
+        size={item.sizeBytes}
+        activity={activity}
+      />
+    );
+  },
+  (before, after) =>
+    before.item === after.item &&
+    before.selected === after.selected &&
+    before.selecting === after.selecting &&
+    before.onToggle === after.onToggle &&
+    before.activity === after.activity &&
+    before.favoriteMarks === after.favoriteMarks &&
+    before.day === after.day,
+);
 
 export function LibraryList({
   folders,
@@ -206,7 +281,20 @@ export function LibraryList({
   favoriteMarks?: boolean;
 }) {
   const t = useT();
+  const locale = useLocale();
+  useTimeFormat();
   const actions = useLibraryActions();
+  const latestToggle = useRef(onToggle);
+  useLayoutEffect(() => {
+    latestToggle.current = onToggle;
+  }, [onToggle]);
+  const toggleRow = useCallback((key: string, range: boolean) => latestToggle.current(key, range), []);
+  const lastUsed = (modified: number, opened?: number | null) =>
+    !activity
+      ? null
+      : (opened ?? 0) > modified
+        ? t("library.list.opened", { time: formatActivityTime(opened!, locale, t) })
+        : t("library.list.modified", { time: formatActivityTime(modified, locale, t) });
   const targets: LibraryTarget[] = [
     ...folders.map((folder) => ({ kind: "folder" as const, folder })),
     ...items.map((item) => ({ kind: "item" as const, item })),
@@ -272,45 +360,20 @@ export function LibraryList({
               </>
             }
             modified={folder.updatedAt}
-            activity={activity}
+            activity={lastUsed(folder.updatedAt)}
           />
         ))}
-        {items.map((item) => (
-          <Row
+        {items.map((item, index) => (
+          <ItemRow
             key={item.id}
-            target={{ kind: "item", item }}
+            item={item}
             selected={selection.has(`item:${item.id}`)}
             selecting={selecting}
-            onToggle={(range) => onToggle(`item:${item.id}`, range)}
-            onOpen={() => actions.openItem(item)}
-            tile={<ItemTile item={item} />}
-            name={
-              <>
-                <span className="truncate">{item.name}</span>
-                {item.model && (
-                  <span className="shrink-0 text-muted-foreground text-sm">
-                    {t(modelLabelKey(item)!)}
-                  </span>
-                )}
-                {item.audio && (
-                  <span className="shrink-0 text-muted-foreground text-sm tabular-nums">
-                    {audioSummary(item).join(" · ")}
-                  </span>
-                )}
-                {favoriteMarks && item.favorite && (
-                  <HugeiconsIcon
-                    icon={StarPointedIcon}
-                    aria-label={t("library.list.favorite")}
-                    strokeWidth={1.75}
-                    className="size-3.5 shrink-0 text-muted-foreground [&_path]:fill-current"
-                  />
-                )}
-              </>
-            }
-            modified={item.updatedAt}
-            opened={item.openedAt}
-            size={item.sizeBytes}
-            activity={activity}
+            onToggle={toggleRow}
+            activity={lastUsed(item.updatedAt, item.openedAt)}
+            favoriteMarks={favoriteMarks}
+            order={index}
+            day={currentDay()}
           />
         ))}
       </div>
