@@ -151,6 +151,30 @@ def test_an_unattended_run_is_refused(monkeypatch):
         _send(monkeypatch)
 
 
+def test_a_restricting_tool_rule_keeps_tools_on_this_computer(monkeypatch):
+    from state import tool_hooks
+
+    monkeypatch.setattr(ri, "_connection_recall_opens_loop", lambda *a: True)
+    stored = []
+    monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: tool_hooks.normalize_rules(stored))
+
+    def rule(**fields):
+        stored[:] = [{"tool": "terminal", **fields}]
+        tool_hooks.invalidate()
+
+    try:
+        for action in ("ask", "deny"):
+            rule(action = action)
+            with pytest.raises(HTTPException, match = "tool rules"):
+                _send(monkeypatch)
+            with pytest.raises(_RanHere):
+                _send(monkeypatch, row = {"remote_tools_only": False})
+        rule(project_id = "other")
+        assert _send(monkeypatch)[0]["enable_tools"]
+    finally:
+        tool_hooks.invalidate()
+
+
 def test_tool_chats_run_on_the_peer(monkeypatch):
     # 11 makes the fake peer send a deep_research card, which would start a run here.
     assert not _send(monkeypatch, enabled_tools = None, max_tokens = 11)[1]

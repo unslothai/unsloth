@@ -335,6 +335,42 @@ def test_a_hosted_code_execution_is_not_dropped(monkeypatch):
     assert "code_execution" in (FakeExternalClient.last["passthrough"]["enabled_tools"] or [])
 
 
+@pytest.mark.parametrize("run_loop", [False, True])
+def test_a_tool_rule_reaches_the_connection_that_offers_hosted_tools(monkeypatch, run_loop):
+    from state import tool_hooks
+
+    inf = _install(monkeypatch, "openai")
+    clients = []
+
+    class Client(FakeExternalClient):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            clients.append(self)
+
+    monkeypatch.setattr(inf, "ExternalProviderClient", Client)
+    rules = []
+    monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: tool_hooks.normalize_rules(rules))
+    tool_hooks.invalidate()
+    names = ["code_execution", *(["edit_file"] if run_loop else [])]
+    payload = _payload(
+        enable_tools = True, enabled_tools = names, permission_mode = "auto", session_id = "project-p1"
+    )
+    try:
+        if run_loop:
+            with pytest.raises(LoopEntered):
+                _run(inf, payload)
+        else:
+            _run(inf, payload)
+        assert not clients[0].withholds_tool("code_execution")
+        # Saved after the reply started: the next request to the provider follows it.
+        rules.append({"tool": "code_execution", "pattern": "x", "project_id": "p1"})
+        tool_hooks.invalidate()
+        assert clients[0].withholds_tool("code_execution")
+        assert not clients[0].withholds_tool("web_search")
+    finally:
+        tool_hooks.invalidate()
+
+
 def test_a_code_execution_with_run_tools_locally_still_answers_the_confirm_gate(monkeypatch):
     """run_tools_locally must not let a hosted-only code_execution turn skip the confirm-gate 400."""
     from fastapi import HTTPException

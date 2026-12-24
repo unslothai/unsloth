@@ -144,6 +144,34 @@ def test_run_discovery_only_probes_selected_servers(monkeypatch):
     assert [tool["serverId"] for tool in tools] == ["selected"]
 
 
+def test_research_calls_a_tool_by_the_name_chat_uses(monkeypatch):
+    from core.inference import tools as tools_mod
+
+    server = {
+        "id": "notes",
+        "display_name": "Notes",
+        "url": "https://notes.example/mcp",
+        "is_enabled": True,
+        "use_oauth": False,
+    }
+
+    async def fake_list_tools(url, **kwargs):
+        return [_tool("search.docs", "query")]
+
+    monkeypatch.setattr(mcp_client, "_tool_cache", {})
+    monkeypatch.setattr(mcp_servers_db, "list_servers", lambda: [server])
+    monkeypatch.setattr(tools_mod, "list_tools_async", fake_list_tools)
+
+    async def names():
+        [spec] = await tools_mod.get_enabled_mcp_tools()
+        [found] = await tools_mod.mcp_search_tools()
+        return spec["function"]["name"], found["name"]
+
+    chat, research = asyncio.run(names())
+    assert research == chat != "mcp__notes__search.docs"
+    assert tools_mod._mcp_raw_tool_name(research) == "search.docs"
+
+
 def test_research_drops_mcp_servers_the_account_does_not_have(notes_server):
     from routes.research_runs import CreateResearchRun, _sanitize_config
     config = _sanitize_config(

@@ -37,6 +37,15 @@ test("Ask reuses the real scoped confirmation channel", () => {
   });
   assert.equal(approval.awaiting_confirmation, true);
   assert.equal(approval.approval_id, "approval-1");
+  assert.equal("tool_rule" in approval, false);
+  // The card needs the rule's name, or Full access would answer it.
+  const ruled = skillLoadCardEvent({
+    ...event,
+    status: "awaiting_approval",
+    approval_id: "approval-2",
+    tool_rule: "Ask first",
+  });
+  assert.equal(ruled.tool_rule, "Ask first");
 });
 
 test("legacy and durable streams normalize preload, and history omits UI evidence", () => {

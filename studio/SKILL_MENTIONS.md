@@ -70,6 +70,8 @@ GGUF), still counting toward the budget; on later turns that mention is rebuilt
 into the system prompt, since a tool result may be compacted away. Under Ask,
 earlier mentions are not rebuilt, since their approval is not on record; under
 Auto, which permits the read, they are, including one denied earlier under Ask.
+Tool rules on `read_skill` apply to the load in every permission mode: Block refuses
+it for all mentions, and Ask behaves as Ask mode does for the skills it matches.
 A saved UI card is never taken as proof that instructions survived compaction.
 
 The Unsloth chat-completions path covers local GGUF, safetensors, managed engines,

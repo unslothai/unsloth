@@ -15889,6 +15889,13 @@ def _mcp_tool_names(server: dict, mcp_tools: list[dict]) -> dict[str, str]:
     return names
 
 
+def mcp_catalog_name(server: dict, tool_name: str) -> str:
+    """The name chat calls this tool by; an app-only tool has none, so its name is composed."""
+    names = _mcp_tool_names(server, get_cached_tools(server["id"]) or [])
+    composed = f"{_mcp_tool_prefix(server)}{tool_name}"
+    return next((name for name, raw_name in names.items() if raw_name == tool_name), composed)
+
+
 # Kept apart from the tool cache so an in-flight call still resolves after eviction.
 _MCP_TOOL_ALIASES: dict[str, str] = {}
 
@@ -16458,7 +16465,8 @@ async def mcp_search_tools(
             if argument:
                 found.append(
                     {
-                        "name": name,
+                        # The name chat uses, so a tool rule on it also covers research.
+                        "name": mcp_catalog_name(server, raw_name),
                         "serverId": server["id"],
                         "serverName": server.get("display_name") or server["id"],
                         "tool": raw_name,
@@ -16691,6 +16699,13 @@ def execute_tool(
             "arguments to save room, not content, so nothing ran. Write the actual content "
             "out in full."
         )
+    from state.tool_hooks import execution_refusal
+
+    refusal = execution_refusal(
+        name, arguments, session_id = session_id, approved = host_access_approved
+    )
+    if refusal is not None:
+        return f"Error: {refusal}"
     # By type, not `is _TIMEOUT_UNSET`: see `_request_context_tokens`.
     effective_timeout = (
         timeout if timeout is None or isinstance(timeout, (int, float)) else _EXEC_TIMEOUT

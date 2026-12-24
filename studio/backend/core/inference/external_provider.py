@@ -2119,6 +2119,9 @@ class _StreamBounds:
 class ExternalProviderClient:
     """Async proxy for OpenAI-compatible external APIs."""
 
+    # Whether a tool rule may stop this hosted tool: the provider runs it, so no single call can be asked about.
+    withholds_tool: Callable[[str], bool] = staticmethod(lambda _name: False)
+
     def __init__(
         self,
         provider_type: str,
@@ -2327,6 +2330,9 @@ class ExternalProviderClient:
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in; prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
         self.set_header_context(thread_id, model)
+        enabled_tools = enabled_tools and [
+            name for name in enabled_tools if not self.withholds_tool(name)
+        ]
 
         if self.provider_type == "github_copilot":
             from core.inference.github_copilot import stream_chat
@@ -3637,6 +3643,16 @@ class ExternalProviderClient:
         pending_hosted_tools = set(pending_server_calls.values())
         if pending_hosted_tools & {"bash_code_execution", "text_editor_code_execution"}:
             pending_hosted_tools.add("code_execution")
+        withheld = sorted(filter(self.withholds_tool, pending_hosted_tools))
+        if withheld:
+            # Anthropic resumes an unfinished hosted call once its tool is declared, and rejects the chat without it.
+            yield _error_sse_line(
+                403,
+                f"This chat has an unfinished {withheld[0]} call that your tool rules now cover. "
+                "Turn off the rule or start a new chat.",
+                self.provider_type,
+            )
+            return
 
         # Newer Claude models 400 on temperature/top_p/top_k, including the thinking override.
         sampling_removed = _anthropic_sampling_params_removed(model)

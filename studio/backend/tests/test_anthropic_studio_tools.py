@@ -288,6 +288,39 @@ def test_loop_executes_fragmented_calls_and_replays_signed_and_hosted_blocks(
         )
 
 
+def test_a_withheld_hosted_tool_is_not_offered(monkeypatch):
+    bodies = []
+    client = _client(
+        monkeypatch,
+        lambda request: (
+            bodies.append(json.loads(request.content)) or _response(_finish("end_turn"))
+        ),
+    )
+    client.withholds_tool = lambda name: name == "code_execution"
+    _collect(client, enabled_tools = ["web_fetch", "code_execution"])
+    assert [tool["name"] for tool in bodies[0]["tools"]] == ["web_fetch"]
+
+
+@pytest.mark.parametrize("name", ["web_fetch", "bash_code_execution"])
+def test_an_unfinished_hosted_call_a_rule_now_covers_is_not_resumed(monkeypatch, name):
+    client = _client(monkeypatch, lambda request: pytest.fail("the provider was called"))
+    client.withholds_tool = lambda tool: tool in ("web_fetch", "code_execution")
+    call = {"type": "server_tool_use", "id": "srv_1", "name": name, "input": {}}
+    lines = _collect(
+        client,
+        messages = [
+            {"role": "user", "content": "Read it"},
+            {
+                "role": "assistant",
+                "content": "",
+                "extra_content": {"anthropic": {"content": [call]}},
+            },
+            {"role": "user", "content": "Go on"},
+        ],
+    )
+    assert "your tool rules now cover" in "".join(lines)
+
+
 def test_tool_result_images_survive_translation(monkeypatch):
     bodies = []
     client = _client(

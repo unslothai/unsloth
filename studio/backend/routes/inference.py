@@ -4123,6 +4123,10 @@ from auth.authentication import (
 )
 from state import active_generations, resumable_streams
 from state.resumable_streams import RESUMABLE_STREAM_HEADER
+from state.tool_hooks import (
+    may_restrict,
+    set_card_channel as set_tool_hook_card_channel,
+)
 
 
 def _request_api_key_token(request: Any) -> Optional[str]:
@@ -35220,6 +35224,7 @@ async def _proxy_to_external_provider(
     )
     codex_studio_tool_loop = studio_tool_loop and provider_type == "openai_codex"
     _ui_events = _ui_stream_events_enabled(request)
+    set_tool_hook_card_channel(bool(_ui_events) and bool(getattr(payload, "stream", False)))
     _recall_only_loop = (
         not studio_tool_loop
         and not tools_only_there
@@ -36018,6 +36023,7 @@ async def _proxy_to_external_provider(
         **({"managed_loopback": True} if managed is not None else {}),
         **_first_token_override(timeout_source, provider_type),
     )
+    client.withholds_tool = lambda name: may_restrict(name, session_id = payload.session_id)
     from core.inference.tools import set_local_tokenizer_applies
 
     set_local_tokenizer_applies(False)
@@ -37077,6 +37083,11 @@ def _only_this_machine_reason(payload, *, ui_events: bool, shared_by_owner: bool
         )
     if _sandbox_has_user_files(payload.session_id):
         return "This chat or project has files kept on this computer. Start a new chat to use tools there."
+    if may_restrict(None, session_id = payload.session_id):
+        return (
+            "Your Ask and Block tool rules are checked only on this computer. Turn off the ones that "
+            "apply to this chat to use tools there."
+        )
     return None
 
 
@@ -38712,6 +38723,7 @@ async def produce_openai_chat_completions(
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
     _ui_events = _ui_stream_events_enabled(request)
+    set_tool_hook_card_channel(bool(_ui_events) and bool(getattr(payload, "stream", False)))
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
 

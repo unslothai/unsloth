@@ -16,7 +16,7 @@ export async function applyRememberedToolApproval(toolCallId: string): Promise<v
   const { approvalId, sessionId, autoAllowKey, threadId, toolName, runId, mcpConnection } = confirmation;
   if (
     !approvalId || !threadId || !toolName || toolName === COMPUTER_USE_TOOL ||
-    confirmation.imageDisclosure || confirmation.rememberedApproval ||
+    confirmation.imageDisclosure || confirmation.toolRule || confirmation.rememberedApproval ||
     autoAllowKey !== `${sessionId || "_default"}:${threadId}` ||
     runtime.alwaysAllowToolsBySession.get(autoAllowKey)?.get(toolName) !== (mcpConnection ?? "") ||
     hasChatFullAccess(runtime.chatFullAccessGrants, threadId, runId)

@@ -72,6 +72,7 @@ test("a different chat, unmatched tool, unscoped call, or consent-only tool stay
     { toolName: "terminal" },
     { toolName: "computer" },
     { imageDisclosure: { size_bytes: 1, server: "remote", tool: "view", destination: "remote" } },
+    { toolRule: "Ask before pushing upstream" },
   ]) {
     const { apply, requests, runtime } = harness(overrides);
     await apply();

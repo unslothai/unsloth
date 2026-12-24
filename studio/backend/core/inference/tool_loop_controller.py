@@ -287,14 +287,22 @@ class ToolCallDecision:
             "approval_id": approval_id,
         }
 
-    def tool_denied_event(self, reason: str | None) -> dict[str, Any]:
+    def tool_denied_event(
+        self,
+        reason: str | None,
+        blocked: str | None = None,
+    ) -> dict[str, Any]:
+        """``blocked`` is a tool rule's refusal; it replaces the user-declined text."""
         from state.tool_approvals import DECISION_ANSWERED, denied_tool_message
-        outcome = "denied" if reason in (None, DECISION_ANSWERED) else reason
+
+        outcome = (
+            "blocked" if blocked else "denied" if reason in (None, DECISION_ANSWERED) else reason
+        )
         return {
             "type": "tool_end",
             "tool_name": self.tool_name,
             "tool_call_id": self.card_id,
-            "result": denied_tool_message(reason),
+            "result": blocked or denied_tool_message(reason),
             "provenance": {**self.provenance, "approval_outcome": outcome},
         }
 

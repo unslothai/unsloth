@@ -1450,6 +1450,7 @@ class ResearchSupervisor:
         limit: int,
         tool_timeout: int,
         website_policy: dict | None,
+        session_id: str | None = None,
         unread: dict[str, tuple[int, int]] | None = None,
     ) -> tuple[str, list[str]]:
         """Reads up to limit URLs concurrently, dropping failures; the caller enforces cancellation."""
@@ -1476,6 +1477,7 @@ class ResearchSupervisor:
                     cancel_event = cancel_event,
                     timeout = tool_timeout,
                     website_policy = website_policy,
+                    session_id = session_id,
                     page_out = page_out,
                 )
                 for source, page_out in zip(targets, page_outs)
@@ -2671,10 +2673,10 @@ class ResearchSupervisor:
         selected_mcp = {
             (item["serverId"], item["tool"]) for item in run["config"].get("mcpSources") or ()
         }
-        if selected_mcp:
-            allowed_servers = (await asyncio.to_thread(mcp_thread_scope, run["threadId"]))[1]
-            if allowed_servers is not None:
-                selected_mcp = {item for item in selected_mcp if item[0] in allowed_servers}
+        # execute_tool refuses what a tool rule covers, by the session this project's chats use.
+        session_id, allowed_servers = await asyncio.to_thread(mcp_thread_scope, run["threadId"])
+        if allowed_servers is not None:
+            selected_mcp = {item for item in selected_mcp if item[0] in allowed_servers}
         mcp_tools = (
             [
                 tool
@@ -3030,6 +3032,7 @@ class ResearchSupervisor:
                     cancel_event = self._cancel_event(run["id"]),
                     timeout = tool_timeout,
                     website_policy = website_policy,
+                    session_id = session_id,
                     page_chars = _MAX_STEP_RESULT_CHARS,
                     page_out = page_out,
                 )
@@ -3046,6 +3049,7 @@ class ResearchSupervisor:
                             cancel_event = self._cancel_event(run["id"]),
                             timeout = tool_timeout,
                             rag_scope = run["config"]["ragScope"],
+                            session_id = session_id,
                         )
                     )
                     if run["config"].get("ragScope")
@@ -3067,6 +3071,7 @@ class ResearchSupervisor:
                         cancel_event = self._cancel_event(run["id"]),
                         timeout = tool_timeout,
                         website_policy = website_policy,
+                        session_id = session_id,
                     )
                     rag_result = await rag_task if rag_task is not None else ""
                     if mcp_task is not None:
@@ -3197,6 +3202,7 @@ class ResearchSupervisor:
                     limit = max_auto_scrape,
                     tool_timeout = tool_timeout,
                     website_policy = website_policy,
+                    session_id = session_id,
                     unread = unread,
                 )
                 fetched.update((url, 0) for url in scraped_urls)

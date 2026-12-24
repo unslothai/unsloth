@@ -132,6 +132,10 @@ def tool_call_may_prompt(
     session_id: Optional[str] = None,
 ) -> bool:
     """Before the arguments are known: whether a call to ``name`` could stop and ask."""
+    from state.tool_hooks import may_restrict
+
+    if may_restrict(name, session_id = session_id):
+        return True
     if not confirm_tool_calls or bypass_permissions:
         return False
     if permission_mode == "off":
@@ -156,6 +160,11 @@ def needs_tool_confirmation(
     thread_id: Optional[str] = None,
     python_analyses = None,
 ) -> bool:
+    from state.tool_hooks import evaluate as evaluate_tool_hooks
+
+    # The owner's rules hold under Full access too; callers turn a deny into a refusal.
+    if evaluate_tool_hooks(name, arguments, session_id = session_id) is not None:
+        return True
     if is_high_risk is None or never_needs is None:
         from core.inference import tools
         is_high_risk = is_high_risk or tools.is_high_risk_tool_call

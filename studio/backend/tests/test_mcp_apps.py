@@ -412,6 +412,76 @@ def test_a_widget_cannot_call_what_it_is_not_allowed_to(routes, monkeypatch, fie
     assert _status(_call, routes, **fields) == status
 
 
+def test_a_widget_call_obeys_the_owners_tool_rules(routes, monkeypatch):
+    from state import tool_hooks
+    from state.tool_approvals import connection_token
+
+    routes.warm([_APP])
+    stored = []
+    monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: tool_hooks.normalize_rules(stored))
+    calls = []
+    monkeypatch.setattr(
+        routes,
+        "call_tool_structured_sync",
+        lambda **k: (
+            calls.append(k["name"])
+            or {"content": [], "is_error": False, "structured_content": None}
+        ),
+    )
+
+    def rule(action):
+        stored[:] = [{"tool": "mcp__s1__*", "action": action}]
+        tool_hooks.invalidate()
+
+    call = {"tool_name": "get_stats", "permission_mode": "full"}
+    try:
+        rule("deny")
+        assert _status(_call, routes, **call, approved = True) == 403
+        rule("ask")
+        assert _status(_call, routes, **call) == 409
+        remembered = connection_token(
+            mcp_servers_db.approval_identity(mcp_servers_db.get_server("s1"))
+        )
+        assert _status(_call, routes, **call, approved = True, connection = remembered) == 409
+        assert calls == []
+        _call(routes, **call, approved = True)
+        assert calls == ["get_stats"]
+        stored[:] = [{"action": "deny", "project_id": "p1"}]
+        tool_hooks.invalidate()
+        assert _status(_call, routes, **call, session_id = "project-p1") == 403
+    finally:
+        tool_hooks.invalidate()
+
+
+def test_a_widget_call_is_matched_by_the_name_chat_uses(routes, monkeypatch):
+    from core.inference.tools import _mcp_tool_names
+    from state import tool_hooks
+
+    dotted = {"name": "stats.get", "meta": {"ui": {"visibility": ["app", "model"]}}}
+    routes.warm([dotted, _APP])
+    monkeypatch.setattr(routes, "call_tool_structured_sync", lambda **k: pytest.fail("dispatched"))
+    server = mcp_servers_db.get_server("s1")
+    [alias] = _mcp_tool_names(server, [dotted])
+    assert alias != "mcp__s1__stats.get"
+    stored = []
+    monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: tool_hooks.normalize_rules(stored))
+
+    def refused(tool, name):
+        stored[:] = [{"tool": tool, "action": "deny"}]
+        tool_hooks.invalidate()
+        return _status(_call, routes, tool_name = name, permission_mode = "full") == 403
+
+    try:
+        assert refused(alias, "stats.get")
+        monkeypatch.setattr(mcp_servers_db, "MANAGED_MCP_IDS", {"blender"})
+        monkeypatch.setattr(
+            routes, "_ui_server_or_404", lambda *_: {**server, "builtin_id": "blender"}
+        )
+        assert refused("mcp__blender__*", "get_stats")
+    finally:
+        tool_hooks.invalidate()
+
+
 def test_a_widget_call_respects_the_tools_off_switch(routes, monkeypatch):
     from state import tool_policy
 
