@@ -17282,6 +17282,30 @@ _DOCUMENT_ABOVE_NOTE = (
 )
 
 
+_DOCUMENT_GONE_NOTE = "The attached files no longer fit in this chat. Use search_knowledge_base to read parts of them."
+
+
+def carry_document(
+    exchange: dict,
+    messages: list[dict],
+    fits: bool = True,
+) -> dict | None:
+    """Puts the file a turn points to into that turn, in place so the fit's ids hold."""
+    note, document = _DOCUMENT_ABOVE_NOTE, exchange["document"]
+    if not fits:
+        note, document = document, _DOCUMENT_GONE_NOTE
+    exchange["document_holder"] = None
+    end = next(event for event in exchange["events"] if event["type"] == "tool_end")
+    end["result"] = end["result"].replace(note, document, 1)
+    carrier = next(
+        (m for m in messages if m.get("tool_call_id") == end["tool_call_id"]),
+        None,
+    )
+    if carrier is not None:
+        carrier["content"] = carrier["content"].replace(note, document, 1)
+    return carrier
+
+
 def _document_holder(conversation: list[dict], document: str) -> dict | None:
     return next(
         (
@@ -17936,6 +17960,7 @@ def _build_rag_autoinject(
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
     built["whole_document"] = whole_document
     built["document_holder"] = holder if whole_document else None
+    built["document"] = held
     return built
 
 

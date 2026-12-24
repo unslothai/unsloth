@@ -8489,15 +8489,69 @@ def test_a_long_document_is_sent_once_and_keeps_the_cached_prompt(rag_conn, monk
     assert len(sent) == (3 if later == "tool_results" else 1)
     for prompt in sent:
         found = [m["content"] for m in prompt if m.get("name") == "search_knowledge_base"]
-        assert sum(lines[-1] in text for text in found) == 1
+        whole = sum(lines[-1] in text for text in found)
         if later == "evicted":
-            assert prompt[0]["content"] == "And the last one?" and len(found) == 1
+            assert prompt[0]["content"] == "And the last one?" and len(found) == whole == 1
+        elif whole:
+            assert whole == 1 and prompt[: len(first)] == first
         else:
-            assert prompt[: len(first)] == first
+            # Two results took the file's room: the turn says so instead of pointing at nothing.
+            assert prompt is sent[-1] and found == [tools._DOCUMENT_GONE_NOTE]
     if later != "evicted":
         assert [m["content"] for m in sent[0] if m["role"] == "tool"][1:] == [
             tools._DOCUMENT_ABOVE_NOTE
         ]
+
+
+def test_a_long_answer_beside_the_document_does_not_block_a_later_fit(rag_conn, monkeypatch):
+    from core.inference import tools
+
+    from .test_rag_whole_document import _add_orders, _passages
+
+    lines = _add_orders(rag_conn, 215)
+    _passages(monkeypatch)
+    monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_kw: "result " * 3500)
+    whole = tools.build_rag_autoinject(
+        [{"role": "user", "content": "How many orders are there?"}],
+        {"thread_id": "t1", "context_length": 32_768},
+        prompt_room = lambda messages: 24_576 - len(json.dumps(messages)) // 3,
+    )
+    streams = []
+    for i in range(2):
+        call = {"index": 0, "id": f"c{i}", "type": "function"}
+        call["function"] = {"name": "web_search", "arguments": json.dumps({"query": f"q{i}"})}
+        streams.append([_sse({"tool_calls": [call]}), _finish("tool_calls"), _done()])
+    streams.append([_sse({"content": "OK"}), _done()])
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._effective_context_length = 32_768
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: int(len(json.dumps(messages)) / 3.5),
+    )
+    events = _run_tool_loop(
+        backend,
+        [
+            {"role": "user", "content": "How many orders are there?"},
+            *whole["messages"],
+            {"role": "assistant", "content": "long " * 4600},
+            {"role": "user", "content": "And the last one?"},
+        ],
+        [
+            {"type": "function", "function": {"name": name}}
+            for name in ("search_knowledge_base", "web_search")
+        ],
+        max_tool_iterations = 4,
+        context_overflow = "truncate_oldest",
+        context_policy = "rolling",
+        rag_scope = {"thread_id": "t1", "context_length": 32_768},
+    )
+    assert any(e.get("text") == "OK" for e in events if e["type"] == "content")
+    last = payloads[-1]["messages"]
+    assert last[0]["content"] == "And the last one?"
+    assert [lines[-1] in m["content"] for m in last if m["role"] == "tool"] == [True, False, False]
+    first = [m["content"] for m in payloads[0]["messages"] if m["role"] == "tool"]
+    assert first[1] == tools._DOCUMENT_ABOVE_NOTE
 
 
 @pytest.mark.parametrize("policy", ["checkpoint", "rolling"])

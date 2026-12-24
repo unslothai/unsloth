@@ -67076,6 +67076,7 @@ class LlamaCppBackend:
             _PAGE_CONTEXT_SHARE,
             StartedUrlRead,
             build_rag_autoinject,
+            carry_document,
             compaction_receipt_field,
             execute_tool,
             result_reader_for,
@@ -67278,6 +67279,21 @@ class LlamaCppBackend:
         ):
             _mcp_auto = _mcp_pending
             conversation.extend(_mcp_auto["messages"])
+
+        def _fit_with_document(messages, **fit):
+            fitted, truncation = _fit_with_instruction_pins(messages, **fit)
+            holder = (_auto or {}).get("document_holder")
+            if holder is None or any(message is holder for message in fitted):
+                return fitted, truncation
+            # The fit took the turn holding the file, so this turn carries it and is fitted again.
+            carried = carry_document(_auto, messages)
+            refitted = _fit_with_instruction_pins(messages, **fit)
+            if (refitted[1] or {"fits": True}).get("fits") and any(
+                message is carried for message in refitted[0]
+            ):
+                return refitted
+            carry_document(_auto, messages, fits = False)
+            return fitted, truncation
 
         _initial_searches_sent = False
 
@@ -67920,7 +67936,7 @@ class LlamaCppBackend:
                     # Join before the fit: it cuts oversized attachments in place.
                     if _fit_count_prefetch is not None:
                         _fit_count_prefetch.join()
-                    conversation, truncation = _fit_with_instruction_pins(
+                    conversation, truncation = _fit_with_document(
                         conversation,
                         continue_final_message = continue_final_message,
                         on_compacting = _compaction_reporter(perf_callback),
@@ -67971,13 +67987,7 @@ class LlamaCppBackend:
                         try:
                             old_ids = {id(message) for message in (_auto or {}).get("messages", ())}
                             live_ids = {id(message) for message in conversation}
-                            holder = (_auto or {}).get("document_holder")
-                            if not (
-                                _auto
-                                and _auto.get("whole_document")
-                                and old_ids <= live_ids
-                                and (holder is None or id(holder) in live_ids)
-                            ):
+                            if not (_auto and _auto.get("whole_document") and old_ids <= live_ids):
                                 base = [
                                     message
                                     for message in conversation
@@ -68060,16 +68070,10 @@ class LlamaCppBackend:
                                             _forced_choice_resolved = True
                                             requested_choice = "auto"
                                         break
-                                else:
-                                    if holder is not None:
-                                        conversation, _auto = base, None
                         except Exception:
                             logger.debug(
                                 "Whole-document retry after compaction failed", exc_info = True
                             )
-                    if not _initial_searches_sent and _auto and _auto.get("document_holder"):
-                        # A later fit in this reply must not take the file this turn points to.
-                        _rolling_anchor_ids.add(id(_auto["document_holder"]))
                     yield from _initial_search_events()
                     if truncation and truncation.get("fits"):
                         # Before recall injection, so both sides describe the same messages.
@@ -68273,7 +68277,7 @@ class LlamaCppBackend:
                 if max_tokens is None:
                     payload["max_tokens"] = self._effective_context_length
                 try:
-                    conversation, truncation = _fit_with_instruction_pins(
+                    conversation, truncation = _fit_with_document(
                         conversation,
                         continue_final_message = continue_final_message,
                         on_compacting = _compaction_reporter(perf_callback),
@@ -71218,13 +71222,11 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
-                conversation, truncation = _fit_with_instruction_pins(conversation, **final_fit)
+                conversation, truncation = _fit_with_document(conversation, **final_fit)
                 # The final pass keeps schemas only for prefix reuse.
                 if _final_tools and _window_exhausted(truncation, self._effective_context_length):
                     _final_tools = None
-                    conversation, truncation = _fit_with_instruction_pins(
-                        _before_final_fit, **final_fit
-                    )
+                    conversation, truncation = _fit_with_document(_before_final_fit, **final_fit)
                 _sticky_boundary_applied = True
                 if truncation:
                     _recalled = _archive_and_recall(
@@ -71402,14 +71404,12 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
-                conversation, truncation = _fit_with_instruction_pins(conversation, **retry_fit)
+                conversation, truncation = _fit_with_document(conversation, **retry_fit)
                 if _final_tools and _window_exhausted(truncation, self._effective_context_length):
                     _final_tools = None
                     stream_payload.pop("tools", None)
                     stream_payload.pop("tool_choice", None)
-                    conversation, truncation = _fit_with_instruction_pins(
-                        _before_respawn_fit, **retry_fit
-                    )
+                    conversation, truncation = _fit_with_document(_before_respawn_fit, **retry_fit)
                 if truncation:
                     truncation.update(
                         _archive_and_recall(
