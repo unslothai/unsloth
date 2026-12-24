@@ -138,7 +138,8 @@ logger = get_logger(__name__)
 _STEP_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
 
 # Serialises the one-time binary install so concurrent first-loads don't race.
-_install_lock = threading.Lock()
+# Reentrant: _usable_or_discard_managed also runs inside an install.
+_install_lock = threading.RLock()
 
 # Installs are writers, one-shot sd-cli runs readers: admission must be one decision.
 # Held only across the state change; readers never take _install_lock, so no lock cycle.
@@ -611,18 +612,26 @@ def _usable_or_discard_managed(binary: str) -> bool:
             binary,
         )
         return True  # not ours to replace; the router's own probe still refuses it
-    if refused_build_reason(_installed_accelerator_of(binary)):
-        # The same build again would not start either. Kept on disk, so a repaired PC runs it without a download.
-        logger.warning(
-            "sd.cpp binary %s still cannot start on this PC; not downloading it again", binary
-        )
-        return True
-    logger.warning("managed sd.cpp binary %s is not runnable; removing it so it reinstalls", binary)
+    if not _install_lock.acquire(blocking = False):
+        return False  # another load is installing: it may just have written this file and not recorded it yet
     try:
+        if refused_build_reason(_installed_accelerator_of(binary)):
+            # The same build again would not start either. Kept on disk, so a repaired PC runs it without a download.
+            logger.warning(
+                "sd.cpp binary %s still cannot start on this PC; not downloading it again", binary
+            )
+            return True
+        if _server_binary_runnable(binary):
+            return True  # an install replaced it since the check above
+        logger.warning(
+            "managed sd.cpp binary %s is not runnable; removing it so it reinstalls", binary
+        )
         Path(binary).unlink()
     except OSError as exc:
         logger.warning("could not remove the unusable managed binary %s: %s", binary, exc)
         return True  # cannot repair it; don't spin on a reinstall that will find it again
+    finally:
+        _install_lock.release()
     return False
 
 
@@ -1486,7 +1495,9 @@ def _read_library_fingerprint() -> str:
                 for entry in entries:
                     name = entry.name.lower()
                     if name.endswith((".dll", ".dylib", ".so")) or ".so." in name:
-                        stat = entry.stat()
+                        stat = entry.stat(
+                            follow_symlinks = False
+                        )  # a dangling link must not end the scan
                         seen.add((name, stat.st_size, stat.st_mtime_ns))
         except OSError:
             continue
@@ -1588,23 +1599,21 @@ def refused_build_reason(accelerator: Optional[str]) -> Optional[str]:
 
 def _forget_refused_build(binary: str) -> None:
     """``binary`` starts: drop its record, unless that is about a newer build this one was kept over."""
-    records = _stored_refused_builds()
-    if not records:
-        return
-    root = owning_managed_root(binary)
-    klass = _installed_accelerator_of(binary)
-    record = records.get(klass or "")
-    if root is None or record is None:
-        return
-    if record.get("binary") not in (None, os.path.basename(binary)):
-        return
+    if not _install_lock.acquire(blocking = False):
+        return  # an install may be writing a record; the next load drops this one
     try:
-        if _installer_module().install_is_stale(root):
+        records = _stored_refused_builds()
+        root = owning_managed_root(binary) if records else None
+        record = records.get(_installed_accelerator_of(binary) or "") if root else None
+        if record is None or record.get("binary") not in (None, os.path.basename(binary)):
             return
-    except Exception:  # noqa: BLE001 -- cannot tell: keep the record
-        return
-    del records[klass]
-    _persist_refused_builds(records)
+        if not _installer_module().install_is_stale(root):
+            del records[_installed_accelerator_of(binary)]
+            _persist_refused_builds(records)
+    except Exception as exc:  # noqa: BLE001 -- cannot tell: keep the record
+        logger.debug("could not check the refused sd.cpp builds: %s", exc)
+    finally:
+        _install_lock.release()
 
 
 def _needs_reinstall(binary: str, accelerator: str) -> bool:
@@ -3145,7 +3154,14 @@ def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> 
                 _note_refused(_pin_fingerprint())
                 raise
             current = nxt
-            continue
+            path = find_sd_cpp_binary()
+            if (
+                _installed_accelerator_of(path) != _accelerator_class_of(nxt)
+                or _pin_moved(path, nxt)
+                or not _server_binary_runnable(path)
+            ):
+                continue
+            # The retried build was refused again and the step below it is still installed: nothing to fetch.
         # Keyed on the installed build: a fallback may carry a tag other than the pin.
         if refused:
             _note_refused(_accelerator_fingerprint(path) if path else _pin_fingerprint())

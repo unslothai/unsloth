@@ -304,10 +304,13 @@ def test_a_library_update_also_ends_the_step_down_the_loader_caused(host):
     host.image()
     host.image()
     assert host.downloads == ["vulkan", "cpu"]
-    host.payload["vulkan"] = _starting()
+    # Still refused: the CPU build that already runs is kept, not fetched again.
     host.libraries = "libs-2"
+    assert _requests(host, host.image) == [1, 0, 0]
+    host.payload["vulkan"] = _starting()
+    host.libraries = "libs-3"
     assert host.image() == "sd_cpp"
-    assert host.downloads == ["vulkan", "cpu", "vulkan"]
+    assert host.downloads == ["vulkan", "cpu", "vulkan", "vulkan"]
 
 
 # --- what must stay as it was ------------------------------------------------------------------
@@ -358,6 +361,60 @@ def test_a_failed_download_is_not_taken_for_a_dead_build(host, monkeypatch):
     assert host.image() == "sd_cpp"
 
 
+def test_a_healthy_pc_never_scans_its_libraries(host, monkeypatch):
+    monkeypatch.setattr(bk, "_library_fingerprint", lambda: pytest.fail("scanned"), raising = False)
+    assert _requests(host, host.image) == [1, 0, 0]
+    assert r.native_binary_installed()
+
+
+# --- two loads at once -------------------------------------------------------------------------
+
+
+def test_a_second_load_does_not_delete_a_build_whose_install_is_not_finished(host, monkeypatch):
+    host.payload["cuda"] = _dies()
+    note, seen = bk._note_if_installed_build_is_dead, []
+
+    def _second_load_first(binary, accelerator):
+        def _load():
+            bk.ensure_sd_server_binary(allow_install = False, accelerator = "cuda")
+            seen.append(Path(binary).is_file())
+
+        other = threading.Thread(target = _load)
+        other.start()
+        other.join(60)
+        note(binary, accelerator)
+
+    monkeypatch.setattr(bk, "_note_if_installed_build_is_dead", _second_load_first)
+    host.image()
+    assert seen == [True]
+    assert host.downloads == ["cuda"]
+
+
+def test_loads_at_once_download_a_dead_build_once(host):
+    host.payload["cuda"] = _dies()
+    loads = [threading.Thread(target = host.image) for _ in range(4)]
+    for load in loads:
+        load.start()
+    for load in loads:
+        load.join(120)
+    assert host.downloads == ["cuda"]
+    assert bk._stored_refused_builds()["cuda"]["binary"]
+
+
+def test_dropping_a_record_never_loses_one_written_at_the_same_time(host, monkeypatch):
+    host.torch("cpu")
+    host.image()
+    bk._note_refused_build("cpu", "did not start")
+    with bk._install_lock:  # an install that is about to note another build
+        drop = threading.Thread(target = bk._forget_refused_build, args = (str(host.root / _CLI),))
+        drop.start()
+        drop.join(60)
+        bk._note_refused_build("cuda", "did not start")
+    assert set(bk._stored_refused_builds()) == {"cpu", "cuda"}
+    bk._forget_refused_build(str(host.root / _CLI))
+    assert set(bk._stored_refused_builds()) == {"cuda"}
+
+
 # --- what counts as a library change -----------------------------------------------------------
 
 
@@ -377,3 +434,13 @@ def test_the_library_fingerprint_follows_libraries_and_nothing_else(host, tmp_pa
     assert added != before
     (libs / "libcudart.so.13").write_bytes(b"22")
     assert bk._read_library_fingerprint() != added
+
+
+@pytest.mark.skipif(_WIN, reason = "symlinks need a privilege on Windows")
+def test_a_dangling_link_does_not_hide_the_other_libraries(host, tmp_path, monkeypatch):
+    for index in range(20):
+        (tmp_path / f"libgone{index}.so").symlink_to(tmp_path / "nowhere")
+    monkeypatch.setattr(sd_cpp_engine, "host_cuda_runtime_dirs", lambda _b: [str(tmp_path)])
+    before = bk._read_library_fingerprint()
+    (tmp_path / "libcudart.so.13").write_bytes(b"1")
+    assert bk._read_library_fingerprint() != before
