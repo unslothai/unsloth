@@ -494,7 +494,9 @@ def test_connectors_not_streamed_are_priced_as_stored(monkeypatch, policy):
     floors = []
     for switch in ("0", "1"):
         monkeypatch.setenv(lr.LOWRAM_CONNECTORS_HOST_ENV, switch)
-        floors.append(v._video_offload_vram_floor_mib(_lowram_pipe(), plan))
+        pipe = _lowram_pipe()
+        del pipe.components["transformer"]  # larger than the connectors: it would hide their price
+        floors.append(v._video_offload_vram_floor_mib(pipe, plan))
     assert floors[0] is not None and floors[0] == floors[1]
 
 
