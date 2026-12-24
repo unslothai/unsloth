@@ -1238,11 +1238,25 @@ test("a closed code block after some words does not hide what follows it", () =>
   assert.deepEqual(answerWith({ content: `${code}It works [1].\n\n~~~\nrow[1]`, sources }), [
     { type: "text", text: `${code}It works [[1]](<https://a.example/1>).\n\n~~~\nrow[1]` },
   ]);
+  const quoted = ["```js\nconst fence = '```';\nrow[1]\n```", "````md\n```\nrow[1]\n```\nrow[1]\n````", "- ```py\n  row[1]\n  ```", "> ```py\n> row[1]\n> ```"];
+  for (const block of quoted) {
+    assert.deepEqual(answerWith({ content: `So:\n${block}\nIt works [1].`, sources }), [
+      { type: "text", text: `So:\n${block}\nIt works [[1]](<https://a.example/1>).` },
+    ]);
+  }
   const thought = '<details type="reasoning"><summary>Thought</summary>\n> Hm.\n</details>';
   assert.deepEqual(answerWith({ content: `${code}${thought}\nDone.` }), [
     { type: "text", text: code.trim() },
     { type: "reasoning", text: "Hm." },
     { type: "text", text: "Done." },
+  ]);
+});
+
+test("a source number inside a bare address is part of it", () => {
+  const sources = [webSource("https://a.example/1")];
+  const kept = "<https://api.example/?v[1]> and https://api.example/?v[1][name]=x&w[1]=y or https://b.example/2";
+  assert.deepEqual(answerWith({ content: `${kept}[1].`, sources }), [
+    { type: "text", text: `${kept}[[1]](<https://a.example/1>).` },
   ]);
 });
 

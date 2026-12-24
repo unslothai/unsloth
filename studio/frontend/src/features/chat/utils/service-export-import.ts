@@ -4,6 +4,7 @@
 /** Data exports' `conversations.json` records, in the `{title, created_at, messages}` shape the JSON importer reads. */
 
 import {
+  FENCED_CODE,
   isSafeNavigableSourceUrl,
   webLinkMarkdown,
 } from "./document-citation-source.ts";
@@ -264,8 +265,10 @@ function toolResultText(content: unknown): string {
 }
 
 // Code, formulas and links, which a link inside would break.
-const UNLINKABLE =
-  /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|\$\$[\s\S]*?(?:\$\$|$)|(`+)(?!`)[^\n]*?[^`\n]\2(?!`)|\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/g;
+const UNLINKABLE = new RegExp(
+  `${FENCED_CODE.source}|${/\$\$[\s\S]*?(?:\$\$|$)|(?<ticks>`+)(?!`)[^\n]*?[^`\n]\k<ticks>(?!`)|\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/.source}`,
+  "g",
+);
 
 function withCitedLinks(text: string, citations: unknown): string {
   if (objects(citations).length === 0) return text;

@@ -411,6 +411,7 @@ test("a Claude link never lands inside a table bar, code or another link", () =>
   assert.equal(cite("| Shop | Price |\n|---|---|\n| Corner | 12 |\n\nCheap.", "| Corner | 12 |"), `| Shop | Price |\n|---|---|\n| Corner | 12 ${link} |\n\nCheap.`);
   assert.equal(cite("```bash\nnpm i\n```\n\nDone.", "npm i\n```"), `\`\`\`bash\nnpm i\n\`\`\`\n\n${link}\n\nDone.`);
   assert.equal(cite("````md\n```\nnpm i\n```\n````\n\nDone.", "npm i"), `\`\`\`\`md\n\`\`\`\nnpm i\n\`\`\`\n\`\`\`\`\n\n${link}\n\nDone.`);
+  assert.equal(cite("```js\nconst f = '```';\nrun()\n```\n\nDone.", "run()"), `\`\`\`js\nconst f = '\`\`\`';\nrun()\n\`\`\`\n\n${link}\n\nDone.`);
   assert.equal(cite("Run `npm i` now.", "Run `npm"), `Run \`npm i\` ${link} now.`);
   assert.equal(cite("See [the docs](https://b.example) first.", "the docs"), `See [the docs](https://b.example) ${link} first.`);
   assert.equal(cite("See [Lisp](https://b.example/Lisp_(language)) first.", "Lisp"), `See [Lisp](https://b.example/Lisp_(language)) ${link} first.`);

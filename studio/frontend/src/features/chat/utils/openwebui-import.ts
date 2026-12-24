@@ -5,6 +5,7 @@
 
 import type { MessageRecord, ParsedConversation } from "../types";
 import {
+  FENCED_CODE,
   isSafeNavigableSourceUrl,
   webLinkMarkdown,
 } from "./document-citation-source.ts";
@@ -88,9 +89,6 @@ export function isOpenWebUIRecord(value: unknown): boolean {
   return blob.messages.some(looksLikeOpenWebUIMessage);
 }
 
-// Unclosed fences are anchored to line start; unanchored, a stray ``` swallowed the message.
-const FENCED_CODE =
-  /```[\s\S]*?```|~~~[\s\S]*?~~~|(?:^|\n)[ \t]{0,3}(?:```(?![\s\S]*?```)|~~~(?![\s\S]*?~~~))[\s\S]*$/g;
 const DETAILS_BLOCK = /<details\b([^>]*)>([\s\S]*?)<\/details>/gi;
 const ATTRIBUTE = /([\w-]+)="([^"]*)"/g;
 
@@ -161,11 +159,8 @@ function pushText(parts: unknown[], text: string): void {
 
 function fencedRanges(content: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
-  FENCED_CODE.lastIndex = 0;
-  let match = FENCED_CODE.exec(content);
-  while (match !== null) {
-    ranges.push([match.index, match.index + match[0].length]);
-    match = FENCED_CODE.exec(content);
+  for (const { index, 0: code } of content.matchAll(new RegExp(FENCED_CODE, "g"))) {
+    ranges.push([index, index + code.length]);
   }
   return ranges;
 }
@@ -428,9 +423,9 @@ function arrayContentToParts(raw: unknown[]): unknown[] {
   });
 }
 
-// Formulas and a link's address. A price is no formula: $5 [1] and $6 [2].
+// Formulas, a link's address and a bare one with [1] inside: ?v[1]=x. A price is no formula: $5 [1] and $6 [2].
 const KEPT_WHOLE =
-  /\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$(?!\s|\d[\d,.]*[KMBkmb]?[\s[])[^$\n]*[^\s$\\]\$(?!\d)|\]\((?:[^()\n]|\([^()\n]*\))*\)/;
+  /\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$(?!\s|\d[\d,.]*[KMBkmb]?[\s[])[^$\n]*[^\s$\\]\$(?!\d)|\]\((?:[^()\n]|\([^()\n]*\))*\)|<https?:[^\s<>]*>|https?:\/\/[^\s<>[\]]*(?:(?:\[[^\s\]]*\])+[=&/][^\s<>[\]]*)+/;
 // Code comes back whole: [1] in it is an index, not a source.
 const SOURCE_MARKS = new RegExp(
   `(${FENCED_CODE.source}|${KEPT_WHOLE.source}|(?<ticks>\`+)(?!\`)[^\\n]*?[^\`\\n]\\k<ticks>(?!\`))|\\[(\\d+(?:#[^,\\]\\s]+)?(?:,\\s*\\d+(?:#[^,\\]\\s]+)?)*)\\](?![(\\]])`,
@@ -512,7 +507,7 @@ function linkSources(parts: unknown[], { documents, earlier }: SourcedTurn): voi
     );
     part.text = (part.text as string).replace(
       SOURCE_MARKS,
-      (whole, code: string | undefined, _ticks: string | undefined, marks: string) => {
+      (whole, code: string | undefined, _fence: string | undefined, _ticks: string | undefined, marks: string) => {
         const cited = code ? [] : marks.split(/,\s*/).map((mark) => Number.parseInt(mark, 10));
         if (!cited.some(urlOf) || cited.some((number) => defined.has(number))) return whole;
         return cited
