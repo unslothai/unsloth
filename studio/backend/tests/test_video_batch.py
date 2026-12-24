@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import gc
 import pickle
 import threading
 import time
 import types
+import weakref
 
 import pytest
 
@@ -1715,3 +1717,46 @@ def test_batch_mates_key_on_the_frames_and_fps_the_clip_renders(
         entries.append(entry)
     head, mate = entries[::-1] if reverse else entries
     assert routes._batch_mates(head, [head, mate]) == ([mate] if together else [])
+
+
+@pytest.mark.parametrize("step", [1, 3])
+def test_unload_during_a_clip_frees_both_wan_experts(monkeypatch, step):
+    """The stopped job writes its outcome to disk while its error still holds the render's frames."""
+    backend = _backend(monkeypatch, two_experts = True, family = "Wan-AI/Wan2.2-T2V-A14B-Diffusers")
+    torn_down = threading.Event()
+    monkeypatch.setattr(video_gallery, "record_job_outcome", lambda *_a, **_k: torn_down.wait(60))
+    in_step, go_on, steps = threading.Event(), threading.Event(), []
+
+    def at_a_step(_module, _args):
+        steps.append(1)
+        if len(steps) == step:
+            in_step.set()
+            assert go_on.wait(60)
+
+    pipe = backend._state.pipe
+    held = {}
+    for name in ("transformer", "transformer_2", "vae", "text_encoder"):
+        held[name] = weakref.ref(next(getattr(pipe, name).parameters()))
+    for name in ("transformer", "transformer_2"):
+        getattr(pipe, name).register_forward_pre_hook(at_a_step)
+    del pipe
+    gc.collect()
+    gc.disable()
+    try:
+        clip = dict(width = 32, height = 32, num_frames = 5, steps = 4, guidance = 1.0, seed = 1)
+        backend.begin_generate(prompt = "a boat", video_id = "clip", **clip)
+        assert in_step.wait(60)
+        unload = threading.Thread(target = backend.unload)
+        unload.start()
+        while not backend._active_generate_cancel.is_set():
+            time.sleep(0.001)
+        go_on.set()
+        unload.join(60)
+        assert not unload.is_alive()
+        torn_down.set()
+        _wait_idle(backend)
+        assert [name for name, ref in held.items() if ref() is not None] == []
+    finally:
+        go_on.set()
+        torn_down.set()
+        gc.enable()

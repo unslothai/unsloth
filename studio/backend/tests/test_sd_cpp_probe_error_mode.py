@@ -33,6 +33,7 @@ def error_mode(monkeypatch):
             previous, state["value"] = state["value"], value
             return previous
 
+    bk._installer_module()  # its first import loads the CA certificates, which fails under a fake win32
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(ctypes, "WinDLL", lambda _name: _Kernel32(), raising = False)
     yield state

@@ -6715,6 +6715,57 @@ def _undo_partial_resident_move(
             pass
 
 
+def _groups_that_fit(ordered: list, tied: dict, left: int, only: Optional[set]) -> list:
+    """``(tied groups, bytes)`` of every group of ``ordered`` that ``left`` bytes still hold."""
+    chosen: list = []
+    done: set = set()
+    for group in ordered:
+        if getattr(group, "offload_to_disk_path", None):
+            break
+        if id(group) in done:
+            continue
+        closure = tied.get(id(group)) or [group]
+        done.update(id(g) for g in closure)
+        tensors = {id(t): t for member in closure for t in _resident_tensors(member)}
+        need = sum(sum(_storage_nbytes(t)) for t in tensors.values())
+        if all(getattr(g, "_unsloth_resident", False) for g in closure):
+            left -= need
+            continue
+        if (
+            need > left
+            or any(getattr(g, "offload_to_disk_path", None) for g in closure)
+            or (only is not None and any(id(g) not in only for g in closure))
+        ):
+            # too large (a later, smaller group may still fit), or another release's group
+            continue
+        chosen.append((closure, need))
+        left -= need
+    return chosen
+
+
+def _uncast_hosts(closure: list, cast_to: dict, placed: Callable[[Any], bool]) -> list:
+    """The host tensors of ``closure`` that still go to the card, in the dtype they have."""
+    out: list = []
+    for member in closure:
+        cpu = getattr(member, "cpu_param_dict", None) or {}
+        for t in _resident_tensors(member):
+            src = cpu.get(t, t)
+            if cast_to.get(id(t)) in (None, src.dtype) and not placed(t):
+                out.append(src)
+    return out
+
+
+def _copy_with_room(copy: Callable[[], Any], uploaded: dict) -> Any:
+    """``copy()``; if it fails while copies for later groups wait on the card, once more without them."""
+    try:
+        return copy()
+    except Exception:  # noqa: BLE001
+        if not uploaded:
+            raise
+        uploaded.clear()
+    return copy()
+
+
 def _keep_groups_resident(
     module: Any,
     room_mib: int,
@@ -6804,30 +6855,22 @@ def _keep_groups_resident(
         # one stored-dtype staging buffer for every cast copy, freed whole after: per-tensor staging left a ~100 MiB
         # split block among live weights that the cache could not return (FLUX.3 Klein on a T4)
         staging: list = [None]
-        done: set = set()
-        for group in ordered:
-            if getattr(group, "offload_to_disk_path", None):
-                break
-            if id(group) in done:
-                continue
-            closure = tied.get(id(group)) or [group]
-            done.update(id(g) for g in closure)
-            unique: dict = {}
-            for member in closure:
-                for t in _tensors(member):
-                    unique.setdefault(id(t), t)
-            tensors = list(unique.values())
-            need = sum(sum(_storage_nbytes(t)) for t in tensors)
-            if all(getattr(g, "_unsloth_resident", False) for g in closure):
-                left -= need
-                continue
-            if (
-                need > left
-                or any(getattr(g, "offload_to_disk_path", None) for g in closure)
-                or (only is not None and any(id(g) not in only for g in closure))
-            ):
-                # too large (a later, smaller group may still fit), or another release's group
-                continue
+        chosen = _groups_that_fit(ordered, tied, left, only)
+        uploaded: dict = {}
+        if onload.type == "cuda" and not stable:
+            from .diffusion_fast_load import upload_mapped
+            uploaded = upload_mapped(
+                [
+                    host
+                    for closure, _ in chosen
+                    for host in _uncast_hosts(
+                        closure, cast_to, lambda t: _placed_on(t, onload.type, is_torchao)
+                    )
+                ],
+                onload,
+                logger,
+            )
+        for closure, need in chosen:
             undo: list = []
             arena: list = []
             try:
@@ -6872,10 +6915,19 @@ def _keep_groups_resident(
                         src = cpu.get(t, t)
                         want = cast_to.get(id(t))
                         if want is not None and src.dtype != want:
-                            moved = _resident_cast_copy(src, onload, want, staging, cast_to, module)
+                            moved = _copy_with_room(
+                                lambda src = src, want = want: _resident_cast_copy(
+                                    src, onload, want, staging, cast_to, module
+                                ),
+                                uploaded,
+                            )
                             cast_bytes += moved.numel() * moved.element_size()
                         else:
-                            moved = _resident_device_copy(src, onload)
+                            moved = uploaded.pop(id(src), None)
+                            if moved is None:
+                                moved = _copy_with_room(
+                                    lambda src = src: _resident_device_copy(src, onload), uploaded
+                                )
                         if is_torchao(t):
                             go_compat.swap(
                                 t, moved, go
@@ -6905,9 +6957,9 @@ def _keep_groups_resident(
                 member._unsloth_resident = True
                 member._unsloth_resident_bytes = need if i == 0 else 0
                 member._unsloth_tied_groups = [g for g in closure if g is not member]
-            left -= need
             kept += need
         staging[0] = None
+        uploaded.clear()
         state["streamed"] = _streamed_group_count(ordered)
         if kept:
             _bump_placement_epoch()
