@@ -3382,7 +3382,7 @@ function VideoGenerator({
       setBusy((prev) => (prev === "generating" ? null : prev));
       return;
     }
-    setStopping(false);
+    setStopping(next.stopping === true);
     storeVideoJob(next.videoId);
     startQueuePollRef.current({ videoId: next.videoId, position: next.position, etaSeconds: next.etaSeconds });
   }, [storeVideoJob, takeNextClip]);

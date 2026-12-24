@@ -43,7 +43,7 @@ export function VideoQueuePanel({
                   {clip.prompt || "Untitled clip"}
                 </div>
                 <div className="text-muted-foreground tabular-nums">
-                  {clip.status === "rendering" ? "Rendering" : queuedVideoLabel(clip.position, clip.etaSeconds)}
+                  {clip.stopping ? "Stopping…" : clip.status === "rendering" ? "Rendering" : queuedVideoLabel(clip.position, clip.etaSeconds)}
                 </div>
               </div>
               <Button
@@ -52,6 +52,7 @@ export function VideoQueuePanel({
                 className="size-6 shrink-0"
                 aria-label={label}
                 title={label}
+                disabled={clip.stopping}
                 onClick={() => onCancel(clip)}
               >
                 <X className="size-3.5" />

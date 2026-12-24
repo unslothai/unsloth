@@ -40,15 +40,13 @@ export function useMoreClips({
   }, [drop]);
   const cancel = useCallback(
     async (videoId: string) => {
-      try {
-        await cancelVideoGeneration(videoId);
-      } catch {
-        // 409: it started or ended meanwhile, so the next poll says which.
-        return;
-      }
-      drop(videoId);
+      const mark = (stopping: boolean) =>
+        put(held.current.map((c) => (c.videoId === videoId ? { ...c, stopping } : c)));
+      mark(true);
+      // Followed to its outcome: a provider that cannot stop a clip may still charge for it.
+      await cancelVideoGeneration(videoId).catch(() => mark(false));
     },
-    [drop],
+    [put],
   );
 
   const waiting = clips.length > 0;

@@ -10,6 +10,7 @@ export interface MoreClip {
   position: number | null;
   etaSeconds: number | null;
   missed: number;
+  stopping?: boolean;
 }
 
 export type ClipReading =
