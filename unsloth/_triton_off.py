@@ -130,7 +130,9 @@ def _say_refused(error):
         error,
     )
     _DRIVER["ready"] = False  # torch 2.13 / 2.14's overrides ask later: said already
-    if isinstance(error, Exception):  # too old a Triton: each process sees that by itself, a restart changes nothing
+    if isinstance(
+        error, Exception
+    ):  # too old a Triton: each process sees that by itself, a restart changes nothing
         os.environ[REFUSED_ENV] = "1"
 
 
