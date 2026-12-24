@@ -37,6 +37,7 @@ CELLS = {
     "g16_no_keep": "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib_no_keep",
     "q4_16": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q4_16_nomark": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
+    "q38_16": "cuda-linux|qwen38_27b_q4kxl|v16|g4|r64|pin_oi_lib",
     "ink": "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r32|pin_oi_lib",
     "q4": "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g12_stock": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|auto",
@@ -70,6 +71,10 @@ HIP_MULTI = "GGML_HIP_MMVQ_MULTI"
 HIP_UNROLL = "GGML_HIP_MMVQ_DENSE_UNROLL"
 EARLY_RES = "LLAMA_MOE_CACHE_EARLY_RESIDENT"
 SHARE = "LLAMA_SHARE_COMPUTE_BUFFERS"
+BSUM = "LLAMA_LOGITS_BSUM"
+HOST_FAST = "LLAMA_LM_HOST_FAST"
+FREE_FLOOR = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB"
+HEADROOM = "GGML_SCHED_PREFETCH_HEADROOM_MIB"
 FA_TILES = "GGML_CPU_FA_QUERY_TILES"
 FA_PACK8 = "GGML_CPU_FA_PACK_K8"
 PINS = (
@@ -299,6 +304,19 @@ def test_early_resident_reaches_spilled_cuda_gemma4_launches_only(plans):
         "g12_stock",
     ):
         assert _env(plans[key], EARLY_RES) is None, key
+
+
+def test_draw_and_prompt_memory_rows_reach_the_cuda_launches_they_help(plans):
+    want = {
+        **{k: {BSUM: "1"} for k in ("ink", "ink12", "ink12_ot", "ink16", "ink24")},
+        **{k: {HOST_FAST: "1"} for k in ("g16", "g16_no_keep")},
+        **{k: {FREE_FLOOR: "192"} for k in ("q4_16", "q4_16_nomark")},
+        "q38_16": {HEADROOM: "128"},
+    }
+    for key, cell in CELLS.items():
+        names = (BSUM, FREE_FLOOR, HEADROOM) + (() if cell.startswith("rocm") else (HOST_FAST,))
+        got = {n: _env(plans[key], n) for n in names if _env(plans[key], n) is not None}
+        assert got == want.get(key, {}), key
 
 
 def test_cpu_fa_tiles_and_pack_k8_reach_cpu_only_gemma4_launches_only(plans):
