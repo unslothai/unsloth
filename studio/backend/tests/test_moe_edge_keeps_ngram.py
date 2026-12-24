@@ -26,7 +26,11 @@ CELLS = [
 ]
 
 
-def _flag(argv, name, default = ""):
+def _flag(
+    argv,
+    name,
+    default = "",
+):
     return argv[argv.index(name) + 1] if name in argv else default
 
 
