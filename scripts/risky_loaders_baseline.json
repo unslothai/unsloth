@@ -723,6 +723,14 @@
       "reason": "Loads unsloth/dataprep/pretokenized.py from a fixed path derived from this package's __file__ on MLX to avoid importing torch through dataprep; never a dataset-provided or downloaded code path."
     },
     {
+      "file": "unsloth/_compressed_quantize.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "f899abbca58d16e7",
+      "count": 1,
+      "reason": "Loads unsloth/models/lora_rounding.py from a fixed path next to this file, so the quantizing process does not import unsloth; never a downloaded or user-supplied path."
+    },
+    {
       "file": "unsloth/_cpu_init.py",
       "rule": "dynamic-import",
       "sink": "import_module",
