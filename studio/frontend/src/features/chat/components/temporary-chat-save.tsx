@@ -23,9 +23,8 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useAui, useAuiState } from "@assistant-ui/react";
+import { BookmarkIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
-  Bookmark02Icon,
-  Delete02Icon,
   MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -33,10 +32,9 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { useEffect, useId, useState } from "react";
 import { create } from "zustand";
-import { persistTemporaryThread } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { usePromptQueueUI } from "../stores/prompt-queue-ui-store";
-import { isThreadIncognito } from "../utils/chat-history-storage";
+import { saveTemporaryChat } from "../utils/save-temporary-chat";
 import {
   buildConversationMarkdown,
   contentBlocksToMarkdownBlocks,
@@ -90,17 +88,7 @@ export function TemporaryChatSaveBridge() {
         hasMessages: hasMessages && Boolean(remoteId),
         running,
         queued,
-        save: async () => {
-          const threadId = aui.threadListItem().getState().remoteId;
-          if (!threadId || !isThreadIncognito(threadId)) return;
-          await persistTemporaryThread({
-            threadId,
-            modelType: "base",
-            messages: aui.thread().export().messages,
-          });
-          useChatRuntimeStore.getState().setIncognito(false);
-          aui.threadListItem().generateTitle();
-        },
+        save: () => saveTemporaryChat(aui),
         markdown: () =>
           buildConversationMarkdown(
             aui
@@ -205,7 +193,7 @@ export function SaveTemporaryChatMenu({
                 }}
               >
                 <HugeiconsIcon
-                  icon={Bookmark02Icon}
+                  icon={BookmarkIcon}
                   strokeWidth={1.75}
                   className="size-icon"
                 />
@@ -225,7 +213,7 @@ export function SaveTemporaryChatMenu({
             <DropdownMenuSeparator className="mx-3" />
             <DropdownMenuItem variant="destructive" onSelect={onDiscard}>
               <HugeiconsIcon
-                icon={Delete02Icon}
+                icon={TrashIcon}
                 strokeWidth={1.75}
                 className="size-icon"
               />
@@ -248,7 +236,7 @@ export function SaveTemporaryChatMenu({
           <DialogHeader className="gap-3">
             <DialogTitle className="flex items-center gap-2">
               <HugeiconsIcon
-                icon={Bookmark02Icon}
+                icon={BookmarkIcon}
                 strokeWidth={2}
                 className="text-foreground/80 size-4.5 shrink-0"
               />

@@ -6,6 +6,12 @@
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any, Literal
 
+from hub.schemas.inventory import (
+    AddScanFolderRequest as HubAddScanFolderRequest,
+    GgufVariantDetail as HubGgufVariantDetail,
+    GgufVariantsResponse as HubGgufVariantsResponse,
+)
+
 ModelType = Literal["text", "vision", "audio", "embeddings", "decision"]
 
 
@@ -37,6 +43,14 @@ class ModelCheckpoints(BaseModel):
         None,
         description = "LoRA rank (r) if applicable",
     )
+    adapter_params: Optional[int] = Field(
+        None,
+        description = "Parameter count of the adapter weights (safetensors header); None if unknown",
+    )
+    adapter_bytes: Optional[int] = Field(
+        None,
+        description = "On-disk size of the adapter weights file; None if unknown",
+    )
     is_quantized: bool = Field(
         False,
         description = "Whether the model uses BNB quantization (e.g. bnb-4bit)",
@@ -47,6 +61,16 @@ class ModelCheckpoints(BaseModel):
         "config (dora / full_state / moe_target_parameters / non_uniform); "
         "None for non-adapter runs. A None VALUE means unverified (e.g. "
         "full_state without a weight-header probe).",
+    )
+    gguf_base: Optional[Dict[str, Optional[str]]] = Field(
+        None,
+        description = "For a run trained on a GGUF: the GGUF's repo (None outside the HF cache), file name "
+        "and quant; None otherwise.",
+    )
+    qat_scheme: Optional[str] = Field(
+        None,
+        description = "QAT scheme a Studio LoRA run trained with (e.g. 'int4'); its checkpoints can be "
+        "exported quantized in it. None otherwise.",
     )
 
 
@@ -126,6 +150,20 @@ class ModelDetails(BaseModel):
     model_size_bytes: Optional[int] = Field(
         None, description = "Total size of model weight files in bytes"
     )
+    bnb_4bit: bool = Field(
+        False, description = "Whether the checkpoint the worker loads is bitsandbytes 4-bit"
+    )
+    load_repo_4bit: Optional[str] = Field(
+        None, description = "Repo Unsloth loads in place of this one in 4-bit (None: this one)"
+    )
+    load_repo_16bit: Optional[str] = Field(
+        None, description = "Repo Unsloth loads in place of this one in 16-bit (None: this one)"
+    )
+    training_gguf_file: Optional[str] = Field(
+        None,
+        description = "For a cached GGUF repo: the .gguf (path inside the snapshot) a LoRA run would train",
+    )
+    training_gguf_quant: Optional[str] = Field(None, description = "That GGUF's quant, e.g. Q4_K_M")
 
 
 class LoRAInfo(BaseModel):
@@ -155,6 +193,22 @@ class LoRAInfo(BaseModel):
         "None when no adapter config was found. A None VALUE means "
         "unverified.",
     )
+    is_decision: bool = Field(
+        False,
+        description = "A Decision API model (Clef or Laya), served from Settings > API, not a chat model",
+    )
+    gguf_base: Optional[str] = Field(
+        None,
+        description = "Set when adapter_path is a LoRA adapter GGUF whose base GGUF was found: "
+        "that base's path. Chat loads adapter_path directly and llama.cpp applies the adapter "
+        "to this base.",
+    )
+    gguf_adapter: Optional[str] = Field(
+        None,
+        description = "Absolute path of the LoRA adapter GGUF this row holds (a GGUF training "
+        "run or a LoRA Only > GGUF export), whether or not its base was found. Chat can attach "
+        "it to a matching base GGUF with llama-server --lora.",
+    )
 
 
 class LoRAScanResponse(BaseModel):
@@ -171,100 +225,24 @@ class ModelListResponse(BaseModel):
     default_models: List[str] = Field(default_factory = list, description = "List of default model IDs")
 
 
-class GgufVariantDetail(BaseModel):
+# Subclassed so a new hub listing field reaches the model picker, which reads /api/models/gguf-variants.
+class GgufVariantDetail(HubGgufVariantDetail):
     """A single GGUF quantization variant in a HuggingFace repo."""
 
-    filename: str = Field(..., description = "GGUF filename (e.g., 'gemma-3-4b-it-Q4_K_M.gguf')")
-    quant: str = Field(..., description = "Quantization label or internal GGUF variant key")
-    cache_path: Optional[str] = Field(
-        None, description = "Owning cache repository for this complete variant"
-    )
-    # FastAPI serializes through THIS model; undeclared fields are dropped.
-    cache_ref: Optional[str] = Field(
-        None, description = "Opaque stand-in for cache_path, stable for the server's life"
-    )
     context_length: Optional[int] = Field(
         None, description = "Native context limit from this variant's cached source"
     )
-    # Mirrors hub GgufVariantDetail; fields only on the hub twin get dropped.
-    display_label: Optional[str] = Field(
-        None, description = "Optional user-facing label when quant is an internal key"
-    )
-    size_bytes: int = Field(0, description = "File size in bytes")
-    download_size_bytes: int = Field(0, description = "Total bytes needed to download this variant")
-    lookup_table_bytes: int = Field(
-        0,
-        description = "Bytes of lazily read lookup tables (per-layer embeddings / Engram) "
-        "llama.cpp streams from disk by default. Part of size_bytes; 0 when none or unknown.",
-    )
-    # Mirrors hub.schemas.inventory.GgufVariantDetail; see display_label above.
-    pending_drafter_filename: Optional[str] = Field(
-        None, description = "Missing separate drafter when the main GGUF is already cached"
-    )
-    pending_drafter_size_bytes: int = Field(
-        0, description = "Remote size of pending_drafter_filename"
-    )
-    downloaded: bool = Field(
-        False, description = "Whether this variant is already in the local HF cache"
-    )
-    update_available: bool = Field(
-        False, description = "Whether a newer version of this variant is available on HF"
-    )
-    partial: bool = Field(
-        False,
-        description = "Whether this variant is an interrupted download. The hub service "
-        "already computes it; carry it through so callers can hide a quant whose shards "
-        "are incomplete instead of offering one that cannot load.",
-    )
-    cleanable: bool = Field(
-        False,
-        description = "Row exists only to offer deleting an empty leftover <quant>/ folder; "
-        "the listing has no such weights, so it never proves a load would find any.",
-    )
 
 
-class GgufVariantsResponse(BaseModel):
+class GgufVariantsResponse(HubGgufVariantsResponse):
     """Response for listing GGUF quantization variants in a HuggingFace repo."""
 
-    repo_id: str = Field(..., description = "HuggingFace repo ID")
     variants: List[GgufVariantDetail] = Field(
         default_factory = list, description = "Available GGUF variants"
-    )
-    has_vision: bool = Field(
-        False, description = "Whether the model has vision support (mmproj files)"
-    )
-    default_variant: Optional[str] = Field(
-        None, description = "Recommended default quantization variant"
     )
     context_length: Optional[int] = Field(
         None,
         description = "Native max context from GGUF metadata; set once a variant is downloaded",
-    )
-    resolved_locally: bool = Field(
-        False,
-        description = "Whether this answer came from resolving repo_id as a local path",
-    )
-    dependencies_resolved: bool = Field(
-        False,
-        description = "Whether Hub metadata was available to resolve the variant's required companion files",
-    )
-    loadable_variants: Optional[List[str]] = Field(
-        None,
-        description = (
-            "Quants the load resolver resolves for this identifier; None when unanswered "
-            "(remote answers, or a server that predates the field)"
-        ),
-    )
-    loadable: Optional[bool] = Field(
-        None,
-        description = "Whether a variantless load resolves GGUF weights; None when unanswered",
-    )
-    variant_format: Optional[str] = Field(
-        None,
-        description = (
-            "'mlx' when the variants are precision folders of an MLX repo rather than GGUF "
-            "quants; None for GGUF"
-        ),
     )
 
 
@@ -276,6 +254,7 @@ LocalModelSource = Literal[
 class LocalModelInfo(BaseModel):
     """Discovered local model candidate."""
 
+    is_strata_ple: bool = False
     id: str = Field(..., description = "Identifier to use for loading/training")
     display_name: str = Field(..., description = "Display label")
     path: str = Field(..., description = "Local path where model data was discovered")
@@ -338,27 +317,11 @@ class LocalModelListResponse(BaseModel):
     )
 
 
-class AddScanFolderRequest(BaseModel):
+class AddScanFolderRequest(HubAddScanFolderRequest):
     """Request body for adding a custom scan folder."""
 
+    # /api/hub/scan-folders reduces a weight file to its folder; /api/models/scan-folders rejects it.
     path: str = Field(..., description = "Absolute or relative directory path to scan for models")
-    recursive: Optional[bool] = Field(
-        None,
-        description = "Also scan sub-folders. Omitted keeps the stored setting of an already registered folder.",
-    )
-
-
-class ScanFolderInfo(BaseModel):
-    """A registered custom model scan folder."""
-
-    id: int = Field(..., description = "Database row ID")
-    path: str = Field(..., description = "Normalized absolute path")
-    created_at: str = Field(..., description = "ISO 8601 creation timestamp")
-    recursive: bool = Field(False, description = "Sub-folders are scanned too")
-    status: str = Field(
-        default = "ok",
-        description = "Last scan result: ok, permission_denied, missing, or unreadable",
-    )
 
 
 class BrowseEntry(BaseModel):
@@ -377,6 +340,14 @@ class BrowseEntry(BaseModel):
     hidden: bool = Field(
         False,
         description = "Name starts with a dot (e.g. `.cache`)",
+    )
+
+
+class BrowsePlace(BaseModel):
+    path: str
+    label: str
+    kind: str = Field(
+        ..., description = "`home`, `user`, `drive` or `models`: picks the icon and group"
     )
 
 
@@ -405,6 +376,10 @@ class BrowseFoldersResponse(BaseModel):
             "Handy starting points (home, HF cache, already-registered "
             "scan folders). Rendered as quick-pick chips above the list."
         ),
+    )
+    places: List[BrowsePlace] = Field(
+        default_factory = list,
+        description = "The suggestions again, each with a short label and a kind.",
     )
     truncated: bool = Field(
         False,

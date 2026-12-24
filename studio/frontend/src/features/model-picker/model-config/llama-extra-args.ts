@@ -8,6 +8,8 @@ const NEEDS_QUOTING = /[\s"'\\]/;
 const DOUBLE_QUOTE_ESCAPES = /(["\\$`])/g;
 const DIGIT = /[0-9]/;
 const UNDERSCORE = /_/g;
+/** What an unquoted backslash can usefully escape: parseExtraArgs's separators, quotes, itself. */
+const ESCAPABLE_UNQUOTED = /[ \t\r\n"'\\]/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: mirroring the backend's own check
 // Same rule as CONTROL_IN_ARGV below and the backend's check.
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b-\u001f]/;
@@ -56,6 +58,8 @@ export type ExtraArgsParse = {
   unterminatedQuote: '"' | "'" | null;
   /** Quoted token indices: `--chat-template '- hello'` must not read the value as a flag. */
   quotedIndices: ReadonlySet<number>;
+  /** Tokens that lost an unquoted backslash before an ordinary character, as `C:\Users` does. */
+  droppedBackslashIndices: ReadonlySet<number>;
 };
 
 /** Port of CPython list2cmdline (used by Popen): backslash runs before a quote double. */
@@ -218,6 +222,7 @@ function dropUnusableValues(tokens: readonly string[]): string[] {
       (RATIO_VALUE_FLAGS.has(flag) &&
         ratioValueProblem(flag, value, false) !== null) ||
       (INTEGER_VALUE_FLAGS.has(flag) &&
+        !isGpuLayersKeyword(flag, value) &&
         (!INTEGER.test(value.trim()) ||
           (minimum !== undefined && Number(value.trim()) < minimum)));
     if (!unusable) {
@@ -320,10 +325,73 @@ export function dropManagedExtraArgs(
   return kept;
 }
 
+const CONTEXT_FLAGS = ["--ctx-size", "-c"];
+const SETTING_FLAGS: [(keyof PerModelConfig)[], string[]][] = [
+  [["kvCacheDtype"], ["--cache-type-k", "-ctk", "--cache-type-v", "-ctv"]],
+  [["nBatch"], ["--batch-size", "-b"]],
+  [["nUbatch"], ["--ubatch-size", "-ub"]],
+  [["ctxCheckpoints"], ["--ctx-checkpoints", "-ctxcp", "--swa-checkpoints"]],
+  [["cacheRam"], ["--cache-ram", "-cram"]],
+  [["tensorParallel"], ["--split-mode", "-sm", "--tensor-split", "-ts"]],
+  [["reasoningBudget"], ["--reasoning-budget"]],
+  [["reasoningBudgetMessage"], ["--reasoning-budget-message"]],
+  [
+    ["chatTemplateOverride"],
+    ["--chat-template", "--chat-template-file", "--chat-template-kwargs", "--reasoning", "-rea", "--jinja", "--no-jinja"],
+  ],
+  [
+    ["speculativeType", "specDraftNMax"],
+    [
+      "--spec-default",
+      "--spec-type",
+      "--spec-ngram-size-n",
+      "--spec-ngram-size",
+      "--draft-min",
+      "--draft-max",
+      "--spec-draft-n-max",
+      "--spec-draft-n-min",
+      "--spec-draft-p-min",
+      "--spec-draft-p-split",
+      "--spec-ngram-mod-n-match",
+      "--spec-ngram-mod-n-min",
+      "--spec-ngram-mod-n-max",
+    ],
+  ],
+  [
+    ["specDraftCacheDtype"],
+    ["--cache-type-k-draft", "-ctkd", "--spec-draft-type-k", "--cache-type-v-draft", "-ctvd", "--spec-draft-type-v"],
+  ],
+];
+
+// Unset values that are not null; a flag is then the only way the setting was saved.
+const SETTING_DEFAULTS: Partial<PerModelConfig> = {
+  tensorParallel: false,
+  reasoningBudget: -1,
+  reasoningBudgetMessage: "",
+};
+
+/** Mirrors strip_args_shadowed_by: llama-server is last-wins, so these flags would beat the saved
+ *  setting. A context flag equal to the setting stays: it opts out of the memory fit. */
+export function dropShadowedExtraArgs(
+  tokens: readonly string[],
+  config: PerModelConfig,
+): string[] {
+  const shadowed = SETTING_FLAGS.filter(([fields]) =>
+    fields.some((field) => config[field] != null && config[field] !== SETTING_DEFAULTS[field]),
+  ).flatMap(([, names]) => names);
+  const context = config.customContextLength ?? config.maxSeqLength;
+  const flags = tokens.map((token) => extraArgFlagName(token));
+  const at = Math.max(...CONTEXT_FLAGS.map((flag) => flags.lastIndexOf(flag)));
+  const asked = tokens[at]?.split("=")[1] ?? tokens[at + 1];
+  if (context != null && Number(asked) !== context) shadowed.push(...CONTEXT_FLAGS);
+  return dropManagedExtraArgs(tokens, new Set(shadowed));
+}
+
 /** Newlines separate like spaces, so each flag may sit on its own line. */
 export function parseExtraArgs(input: string): ExtraArgsParse {
   const tokens: string[] = [];
   const quotedIndices = new Set<number>();
+  const droppedBackslashIndices = new Set<number>();
   let current = "";
   let started = false;
   let currentQuoted = false;
@@ -361,6 +429,9 @@ export function parseExtraArgs(input: string): ExtraArgsParse {
         i += 1;
         continue;
       }
+      if (quote === null && !ESCAPABLE_UNQUOTED.test(next)) {
+        droppedBackslashIndices.add(tokens.length);
+      }
       current += next;
       started = true;
       i += 1;
@@ -390,7 +461,12 @@ export function parseExtraArgs(input: string): ExtraArgsParse {
     }
     tokens.push(current);
   }
-  return { tokens, unterminatedQuote: quote, quotedIndices };
+  return {
+    tokens,
+    unterminatedQuote: quote,
+    quotedIndices,
+    droppedBackslashIndices,
+  };
 }
 
 /** Must round-trip: quote only what needs it, or each reopen adds escaping. */
@@ -457,58 +533,87 @@ export function extraArgFlags(tokens: readonly string[]): string[] {
 // Kept here: the node test harness has no bundler, so a tested helper cannot import a sibling.
 
 import type { LlamaFlagCatalog } from "../api/llama-flags";
+import type { PerModelConfig } from "./per-model-config";
+import { currentEnglishMessages } from "../../../i18n/english.ts";
+import type { TranslationKey } from "../../../i18n/messages.ts";
+import type { InterpolationValues } from "../../../i18n/types.ts";
+
+export type ExtraArgsTranslate = (
+  key: TranslationKey,
+  values?: InterpolationValues,
+) => string;
+
+const enTranslate: ExtraArgsTranslate = (key, values = {}) => {
+  let node: unknown = currentEnglishMessages();
+  for (const part of key.split(".")) {
+    node = (node as Record<string, unknown>)[part];
+  }
+  return String(node).replace(/\{(\w+)\}/g, (match, name: string) =>
+    Object.hasOwn(values, name) ? String(values[name] ?? "") : match,
+  );
+};
 
 /** `error` blocks the load, `warning` is unverifiable, `note` is correct usage worth stating. */
 export type ExtraArgsDiagnostic = {
   level: "error" | "warning" | "note";
   message: string;
+  format: (tr: ExtraArgsTranslate) => string;
 };
 
+type ExtraArgsMessage = ExtraArgsDiagnostic["format"];
+
+function diagnostic(
+  level: ExtraArgsDiagnostic["level"],
+  format: ExtraArgsMessage,
+): ExtraArgsDiagnostic {
+  return { level, message: format(enTranslate), format };
+}
+
 /** Hard-coded since the backend always denies these, even before the async catalogue loads. */
-const MANAGED_CONTROL_FLAGS: Record<string, string> = {
-  "--parallel": "Parallel Slots",
-  "--n-parallel": "Parallel Slots",
-  "-np": "Parallel Slots",
+const MANAGED_CONTROL_FLAGS: Record<string, TranslationKey> = {
+  "--parallel": "modelConfigPage.parallel.label",
+  "--n-parallel": "modelConfigPage.parallel.label",
+  "-np": "modelConfigPage.parallel.label",
 };
 
 /** The backend appends these last and reconciles sizing ones, so this explains which value wins. */
-const CONTROL_OWNED_FLAGS: Record<string, string> = {
-  "--ctx-size": "Context Length",
-  "-c": "Context Length",
-  "--batch-size": "Batch Size",
-  "-b": "Batch Size",
-  "--ubatch-size": "Micro-batch Size",
-  "-ub": "Micro-batch Size",
-  "--cache-type-k": "KV Cache Dtype",
-  "-ctk": "KV Cache Dtype",
-  "--cache-type-v": "KV Cache Dtype",
-  "-ctv": "KV Cache Dtype",
-  "--gpu-layers": "GPU Layers",
-  "--n-gpu-layers": "GPU Layers",
-  "-ngl": "GPU Layers",
-  "--n-cpu-moe": "MoE Layers on CPU",
-  "-ncmoe": "MoE Layers on CPU",
-  "--split-mode": "Tensor Parallelism",
-  "-sm": "Tensor Parallelism",
-  "--spec-type": "Speculative Decoding",
-  "--spec-draft-n-max": "Draft Tokens",
-  "--chat-template": "Chat Template",
-  "--chat-template-file": "Chat Template",
-  "--load-mode": "Mmap/Mlock",
-  "-lm": "Mmap/Mlock",
+const CONTROL_OWNED_FLAGS: Record<string, TranslationKey> = {
+  "--ctx-size": "modelConfigPage.context.label",
+  "-c": "modelConfigPage.context.label",
+  "--batch-size": "modelConfigPage.batch.batchSize",
+  "-b": "modelConfigPage.batch.batchSize",
+  "--ubatch-size": "modelConfigPage.batch.microBatchSize",
+  "-ub": "modelConfigPage.batch.microBatchSize",
+  "--cache-type-k": "modelConfigPage.kvCache.label",
+  "-ctk": "modelConfigPage.kvCache.label",
+  "--cache-type-v": "modelConfigPage.kvCache.label",
+  "-ctv": "modelConfigPage.kvCache.label",
+  "--gpu-layers": "modelConfigPage.gpuMemory.gpuLayers",
+  "--n-gpu-layers": "modelConfigPage.gpuMemory.gpuLayers",
+  "-ngl": "modelConfigPage.gpuMemory.gpuLayers",
+  "--n-cpu-moe": "modelConfigPage.gpuMemory.moeLayers",
+  "-ncmoe": "modelConfigPage.gpuMemory.moeLayers",
+  "--split-mode": "modelConfigPage.tensorParallel.label",
+  "-sm": "modelConfigPage.tensorParallel.label",
+  "--spec-type": "modelConfigPage.speculative.label",
+  "--spec-draft-n-max": "modelConfigPage.speculative.draftTokens",
+  "--chat-template": "modelConfigPage.chatTemplate.label",
+  "--chat-template-file": "modelConfigPage.chatTemplate.label",
+  "--load-mode": "modelConfigPage.loadMode.label",
+  "-lm": "modelConfigPage.loadMode.label",
   // Both halves and both spellings, since builds differ.
-  "--spec-draft-type-k": "Spec Decoding KV Cache Dtype",
-  "-ctkd": "Spec Decoding KV Cache Dtype",
-  "--cache-type-k-draft": "Spec Decoding KV Cache Dtype",
-  "--spec-draft-type-v": "Spec Decoding KV Cache Dtype",
-  "-ctvd": "Spec Decoding KV Cache Dtype",
-  "--cache-type-v-draft": "Spec Decoding KV Cache Dtype",
-  "--ctx-checkpoints": "Checkpoints",
-  "-ctxcp": "Checkpoints",
+  "--spec-draft-type-k": "modelConfigPage.kvCache.draftLabel",
+  "-ctkd": "modelConfigPage.kvCache.draftLabel",
+  "--cache-type-k-draft": "modelConfigPage.kvCache.draftLabel",
+  "--spec-draft-type-v": "modelConfigPage.kvCache.draftLabel",
+  "-ctvd": "modelConfigPage.kvCache.draftLabel",
+  "--cache-type-v-draft": "modelConfigPage.kvCache.draftLabel",
+  "--ctx-checkpoints": "modelConfigPage.checkpoints.label",
+  "-ctxcp": "modelConfigPage.checkpoints.label",
   // Older upstream spelling.
-  "--swa-checkpoints": "Checkpoints",
-  "--cache-ram": "Cache RAM",
-  "-cram": "Cache RAM",
+  "--swa-checkpoints": "modelConfigPage.checkpoints.label",
+  "--cache-ram": "modelConfigPage.batch.cacheRam",
+  "-cram": "modelConfigPage.batch.cacheRam",
 };
 
 /** `_strip_device_extra_args` deletes these whenever gpu_ids is set. */
@@ -530,28 +635,28 @@ const MANUAL_OFFLOAD_STRIPPED_FLAGS: Record<string, string> = {
 };
 
 /** apply_model_memory_policy strips these: keep-resident owns the load mode. */
-const KEEP_RESIDENT_STRIPPED_FLAGS: Record<string, string> = {
-  "--mlock": "Keep model in GPU memory",
-  "-mlock": "Keep model in GPU memory",
-  "--load-mode": "Keep model in GPU memory",
-  "-lm": "Keep model in GPU memory",
-  "--no-mmap": "Keep model in GPU memory",
-  "-no-mmap": "Keep model in GPU memory",
-  "--mmap": "Keep model in GPU memory",
-  "--direct-io": "Keep model in GPU memory",
-  "-dio": "Keep model in GPU memory",
-  "--no-direct-io": "Keep model in GPU memory",
-  "-ndio": "Keep model in GPU memory",
+const KEEP_RESIDENT_STRIPPED_FLAGS: Record<string, TranslationKey> = {
+  "--mlock": "settings.resources.modelMemory.keepResident",
+  "-mlock": "settings.resources.modelMemory.keepResident",
+  "--load-mode": "settings.resources.modelMemory.keepResident",
+  "-lm": "settings.resources.modelMemory.keepResident",
+  "--no-mmap": "settings.resources.modelMemory.keepResident",
+  "-no-mmap": "settings.resources.modelMemory.keepResident",
+  "--mmap": "settings.resources.modelMemory.keepResident",
+  "--direct-io": "settings.resources.modelMemory.keepResident",
+  "-dio": "settings.resources.modelMemory.keepResident",
+  "--no-direct-io": "settings.resources.modelMemory.keepResident",
+  "-ndio": "settings.resources.modelMemory.keepResident",
 };
 
 /** mmap and dio hold no full host copy, so they stay. */
-const NO_RAM_RESERVE_STRIPPED_FLAGS: Record<string, string> = {
-  "--mlock": "Don't reserve system RAM",
-  "-mlock": "Don't reserve system RAM",
-  "--no-mmap": "Don't reserve system RAM",
-  "-no-mmap": "Don't reserve system RAM",
-  "--no-direct-io": "Don't reserve system RAM",
-  "-ndio": "Don't reserve system RAM",
+const NO_RAM_RESERVE_STRIPPED_FLAGS: Record<string, TranslationKey> = {
+  "--mlock": "modelConfigPage.extraArgs.diag.noRamReserveSetting",
+  "-mlock": "modelConfigPage.extraArgs.diag.noRamReserveSetting",
+  "--no-mmap": "modelConfigPage.extraArgs.diag.noRamReserveSetting",
+  "-no-mmap": "modelConfigPage.extraArgs.diag.noRamReserveSetting",
+  "--no-direct-io": "modelConfigPage.extraArgs.diag.noRamReserveSetting",
+  "-ndio": "modelConfigPage.extraArgs.diag.noRamReserveSetting",
 };
 
 /** Mirrors parse_ctx_override / parse_gpu_layers_override minimums. */
@@ -587,20 +692,24 @@ const VALUE_REQUIRED_FLAGS = new Set([
 
 const GPU_LAYERS_FLAGS = new Set(["--gpu-layers", "--n-gpu-layers", "-ngl"]);
 
-/** Mirrors parse_gpu_layers_override only for: is the resolved count non-negative. */
-function lastIntegerFlagValue(
-  tokens: readonly string[],
-  flags: ReadonlySet<string>,
-): number | null {
+function isGpuLayersKeyword(flag: string, value: string | undefined): boolean {
+  return GPU_LAYERS_FLAGS.has(flag) && (value === "auto" || value === "all");
+}
+
+function lastGpuLayersValue(tokens: readonly string[]): number | null {
   let found: number | null = null;
   for (const [index, token] of tokens.entries()) {
     const flag = extraArgFlagName(token);
-    if (flag === null || !flags.has(flag)) {
+    if (flag === null || !GPU_LAYERS_FLAGS.has(flag)) {
       continue;
     }
     const attached = valueIsAttached(token, flag);
     const raw = attached ? token.split("=")[1] : tokens[index + 1];
-    if (raw !== undefined && INTEGER.test(raw.trim())) {
+    if (raw === "auto") {
+      found = -1;
+    } else if (raw === "all") {
+      found = 2147483647;
+    } else if (raw !== undefined && INTEGER.test(raw.trim())) {
       found = Number(raw.trim());
     }
   }
@@ -612,6 +721,16 @@ const RATIO_VALUE_FLAGS = new Set(["--tensor-split", "-ts"]);
 
 /** llama.cpp splits on this class, so "3/1" is "3,1". */
 const RATIO_DELIMITER = /[,/]+/;
+
+export function tensorSplitOverrideCount(tokens: readonly string[]): number | null {
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const flag = extraArgFlagName(tokens[i]);
+    if (flag === null || !RATIO_VALUE_FLAGS.has(flag)) continue;
+    const value = valueIsAttached(tokens[i], flag) ? tokens[i].split("=")[1] : tokens[i + 1];
+    return value?.split(RATIO_DELIMITER).filter((part) => part.trim() !== "").length ?? 0;
+  }
+  return null;
+}
 
 const NON_FINITE = /^[+-]?(nan|inf(inity)?)$/i;
 
@@ -634,45 +753,47 @@ function ratioValueProblem(
   flag: string,
   value: string,
   reserialized: boolean,
-): string | null {
+): ExtraArgsMessage | null {
   const parts = value
     .split(RATIO_DELIMITER)
     .filter((part) => part.trim() !== "");
   if (parts.length === 0) {
-    return `${flag} takes a comma- or slash-separated list of numbers.`;
+    return (tr) => tr("modelConfigPage.extraArgs.diag.ratioList", { flag });
   }
   const trimmed = parts.map((part) => part.trim());
   // Readability follows Python's grammar, never Number().
   if (trimmed.some((part) => !PY_FLOAT.test(part) && !NON_FINITE.test(part))) {
-    return `${flag} takes a comma- or slash-separated list of numbers, and "${value}" is not one.`;
+    return (tr) => tr("modelConfigPage.extraArgs.diag.ratioListInvalid", { flag, value });
   }
   const numbers = trimmed.map((part) => Number(part.replace(/_/g, "")));
   if (numbers.some((entry) => !Number.isFinite(entry) || entry < 0)) {
-    return `${flag} entries must be finite and non-negative.`;
+    return (tr) => tr("modelConfigPage.extraArgs.diag.ratioNonNegative", { flag });
   }
   if (numbers.reduce((total, entry) => total + entry, 0) <= 0) {
-    return `${flag} must have a positive total.`;
+    return (tr) => tr("modelConfigPage.extraArgs.diag.ratioPositiveTotal", { flag });
   }
   // Pass-through keeps the user's text; only manual mode rewrites to six digits.
   const shares = numbers.map((entry) =>
     toFloat32(reserialized ? asEmitted(entry) : entry),
   );
   if (shares.some((share) => !Number.isFinite(share))) {
-    return `${flag} entries must fit in a 32-bit float (at most ${FLOAT32_MAX.toExponential(4)}).`;
+    return (tr) =>
+      tr("modelConfigPage.extraArgs.diag.ratioFloatMax", { flag, max: FLOAT32_MAX.toExponential(4) });
   }
   if (
     shares.some(
       (share, at) => numbers[at] !== 0 && share < FLOAT32_MIN_NORMAL,
     )
   ) {
-    return `${flag} entries must be 0 or at least ${FLOAT32_MIN_NORMAL.toExponential(4)}.`;
+    return (tr) =>
+      tr("modelConfigPage.extraArgs.diag.ratioFloatMin", { flag, min: FLOAT32_MIN_NORMAL.toExponential(4) });
   }
   // Float32 step-by-step prefix sum, as llama.cpp does; a float64 reduction disagrees near the top.
   let running = 0;
   for (const share of shares) {
     running = toFloat32(running + share);
     if (!Number.isFinite(running)) {
-      return `${flag} adds up past the 32-bit float range.`;
+      return (tr) => tr("modelConfigPage.extraArgs.diag.ratioFloatSum", { flag });
     }
   }
   return null;
@@ -714,6 +835,8 @@ const REQUEST_SCOPED_FLAGS = new Set([
   "--predict",
   "--n-predict",
 ]);
+// The only request-scoped flags the server doesn't read back as the API default (inference_config.py).
+const TOKEN_LIMIT_FLAGS = new Set(["-n", "--predict", "--n-predict"]);
 
 export type ExtraArgsContext = {
   gpuSelectionActive?: boolean;
@@ -736,57 +859,67 @@ export function diagnoseExtraArgs(
   const keepResident = context.keepResident ?? false;
   const noRamReserve = context.noRamReserve ?? false;
   const out: ExtraArgsDiagnostic[] = [];
-  const { tokens, unterminatedQuote, quotedIndices } = parseExtraArgs(input);
+  const { tokens, unterminatedQuote, quotedIndices, droppedBackslashIndices } =
+    parseExtraArgs(input);
   // Mirrors _should_strip_tensor_split: an extras -ngl is promoted first.
-  const nglOverride = lastIntegerFlagValue(tokens, GPU_LAYERS_FLAGS);
+  const nglOverride = lastGpuLayersValue(tokens);
   const resolvedGpuLayers = nglOverride ?? context.gpuLayers ?? -1;
   const reserializesSplit = manualGpuMemory && resolvedGpuLayers >= 0;
   // A token in value position is a value whatever it starts with; llama.cpp takes the next argv blindly.
   const valueIndices = new Set<number>();
 
   if (unterminatedQuote) {
-    out.push({
-      level: "error",
-      message: `Unclosed ${unterminatedQuote === '"' ? "double" : "single"} quote.`,
-    });
+    out.push(
+      diagnostic("error", (tr) =>
+        unterminatedQuote === '"'
+          ? tr("modelConfigPage.extraArgs.diag.unclosedDouble")
+          : tr("modelConfigPage.extraArgs.diag.unclosedSingle"),
+      ),
+    );
+  }
+  if (droppedBackslashIndices.size > 0) {
+    // Usually a Windows path, and llama-server would only report a missing file.
+    const passed = [...droppedBackslashIndices]
+      .map((index) => `"${tokens[index]}"`)
+      .join(", ");
+    out.push(
+      // Single, not double: double quotes still fold the \\ of a UNC path into one backslash.
+      diagnostic("warning", (tr) =>
+        tr("modelConfigPage.extraArgs.diag.droppedBackslash", { passed }),
+      ),
+    );
   }
   if (tokens.length > EXTRA_ARGS_MAX_TOKENS) {
-    out.push({
-      level: "error",
-      message: `Too many arguments: ${tokens.length}, limit ${EXTRA_ARGS_MAX_TOKENS}.`,
-    });
+    out.push(
+      diagnostic("error", (tr) =>
+        tr("modelConfigPage.extraArgs.diag.tooMany", { count: tokens.length, limit: EXTRA_ARGS_MAX_TOKENS }),
+      ),
+    );
   }
   // A grammar or schema can fit the token cap yet exceed the byte cap (smaller on Windows).
   const maxBytes = catalog?.maxBytes || EXTRA_ARGS_MAX_BYTES;
   const bytes = TEXT_ENCODER.encode(tokens.join("")).length;
   if (bytes > maxBytes) {
-    out.push({
-      level: "error",
-      message: `Arguments are too large: ${bytes} bytes, limit ${maxBytes}.`,
-    });
+    out.push(
+      diagnostic("error", (tr) => tr("modelConfigPage.extraArgs.diag.tooLarge", { bytes, limit: maxBytes })),
+    );
   }
   // Windows quoting doubles backslash runs, so bytes alone do not say whether it fits.
   if (catalog?.windowsCommandBudget) {
     const quoted = windowsCommandLength(tokens);
     if (quoted > catalog.windowsCommandBudget) {
-      out.push({
-        level: "error",
-        message: `Arguments are too long for a Windows command line: ${quoted} characters after quoting, limit ${catalog.windowsCommandBudget}.`,
-      });
+      const limit = catalog.windowsCommandBudget;
+      out.push(
+        diagnostic("error", (tr) => tr("modelConfigPage.extraArgs.diag.tooLongWindows", { quoted, limit })),
+      );
     }
   }
 
   if (tokens.some((token) => CONTROL_CHARACTERS.test(token))) {
-    out.push({
-      level: "error",
-      message: "Arguments cannot contain control characters.",
-    });
+    out.push(diagnostic("error", (tr) => tr("modelConfigPage.extraArgs.diag.controlCharacters")));
   } else if (tokens.some((token) => isUnusableInArgv(token))) {
     // Unpaired surrogate (truncated paste): Popen raises encoding argv. Emoji pairs are fine.
-    out.push({
-      level: "error",
-      message: "Arguments contain an incomplete character.",
-    });
+    out.push(diagnostic("error", (tr) => tr("modelConfigPage.extraArgs.diag.incompleteCharacter")));
   }
 
   // Ownerless tokens: llama-server refuses to start and validate_extra_args refuses them.
@@ -812,10 +945,9 @@ export function diagnoseExtraArgs(
     const flag = quotedValue ? null : extraArgFlagName(token);
     if (flag === null) {
       if (pendingValues <= 0) {
-        out.push({
-          level: "error",
-          message: `"${token}" belongs to no flag. Every value has to follow its flag.`,
-        });
+        out.push(
+          diagnostic("error", (tr) => tr("modelConfigPage.extraArgs.diag.orphanValue", { token })),
+        );
         break;
       }
       valueIndices.add(index);
@@ -852,10 +984,10 @@ export function diagnoseExtraArgs(
 
   const seen = new Set<string>();
   const unknown: string[] = [];
-  const shadowed: string[] = [];
+  const shadowed: [string, TranslationKey][] = [];
   const stripped: string[] = [];
   const manualStripped: string[] = [];
-  const memoryStripped: [string, string][] = [];
+  const memoryStripped: [string, TranslationKey][] = [];
   const reportedValues = new Set<string>();
   for (const [index, token] of tokens.entries()) {
     // Judged as the walk above did, or a quoted hyphen value reads as an unknown flag.
@@ -876,22 +1008,22 @@ export function diagnoseExtraArgs(
           extraArgFlagName(value) !== null);
       const minimum = INTEGER_VALUE_MINIMUM[flag];
       const numeric = INTEGER_VALUE_FLAGS.has(flag);
-      let message: string | null = null;
+      let message: ExtraArgsMessage | null = null;
       if (missing) {
         message = numeric
-          ? `${flag} needs a number after it.`
-          : `${flag} needs a value after it.`;
+          ? (tr) => tr("modelConfigPage.extraArgs.diag.needsNumber", { flag })
+          : (tr) => tr("modelConfigPage.extraArgs.diag.needsValue", { flag });
       } else if (RATIO_VALUE_FLAGS.has(flag)) {
         message = ratioValueProblem(flag, value, reserializesSplit);
-      } else if (!numeric) {
+      } else if (!numeric || isGpuLayersKeyword(flag, value)) {
         message = null;
       } else if (!INTEGER.test(value.trim())) {
-        message = `${flag} takes a number, and "${value}" is not one.`;
+        message = (tr) => tr("modelConfigPage.extraArgs.diag.notANumber", { flag, value });
       } else if (minimum !== undefined && Number(value.trim()) < minimum) {
         message =
           minimum === 0
-            ? `${flag} cannot be negative.`
-            : `${flag} takes ${minimum} or more.`;
+            ? (tr) => tr("modelConfigPage.extraArgs.diag.notNegative", { flag })
+            : (tr) => tr("modelConfigPage.extraArgs.diag.atLeast", { flag, minimum });
       } else if (
         BATCH_SIZE_FLAGS.has(flag) &&
         Number(value.trim()) < Math.max(2, batchFloor)
@@ -900,12 +1032,15 @@ export function diagnoseExtraArgs(
         const floor = Math.max(2, batchFloor);
         message =
           floor > 2
-            ? `${flag} takes ${floor} or more here: llama-server aborts on a batch below the ${floor} parallel slot(s) it serves.`
-            : `${flag} takes 2 or more: llama-server aborts on a batch of 1.`;
+            ? (tr) => tr("modelConfigPage.extraArgs.diag.batchBelowSlots", { flag, floor })
+            : (tr) => tr("modelConfigPage.extraArgs.diag.batchBelowTwo", { flag });
       }
-      if (message !== null && !reportedValues.has(message)) {
-        reportedValues.add(message);
-        out.push({ level: "error", message });
+      if (message !== null) {
+        const entry = diagnostic("error", message);
+        if (!reportedValues.has(entry.message)) {
+          reportedValues.add(entry.message);
+          out.push(entry);
+        }
       }
     }
     if (seen.has(flag)) {
@@ -918,26 +1053,25 @@ export function diagnoseExtraArgs(
 
     if (token !== token.trim()) {
       // Padding is part of the looked-up token, so a quoted "--top-k " fails as an invalid argument.
-      out.push({
-        level: "error",
-        message: `Remove the spaces around "${token}". llama-server reads them as part of the flag.`,
-      });
+      out.push(
+        diagnostic("error", (tr) => tr("modelConfigPage.extraArgs.diag.spacesAround", { token })),
+      );
     } else if (token.includes("=") && !isManaged) {
       // llama.cpp rejects "--flag=value" as an invalid argument (e.g. "--top-k=20").
-      out.push({
-        level: "error",
-        message: `llama-server does not read "${flag}=value". Write ${flag} and its value as two arguments.`,
-      });
+      out.push(
+        diagnostic("error", (tr) => tr("modelConfigPage.extraArgs.diag.equalsForm", { flag })),
+      );
     }
 
     if (isManaged) {
       const control = managedControl ?? CONTROL_OWNED_FLAGS[flag];
-      out.push({
-        level: "error",
-        message: control
-          ? `${flag} is set by ${control} above and cannot be passed here.`
-          : `${flag} is managed by Unsloth and cannot be passed here.`,
-      });
+      out.push(
+        diagnostic("error", (tr) =>
+          control
+            ? tr("modelConfigPage.extraArgs.diag.setByControl", { flag, control: tr(control) })
+            : tr("modelConfigPage.extraArgs.diag.managed", { flag }),
+        ),
+      );
       continue;
     }
     if (gpuSelectionActive && GPU_SELECTION_STRIPPED_FLAGS[flag]) {
@@ -959,14 +1093,20 @@ export function diagnoseExtraArgs(
     }
     const control = CONTROL_OWNED_FLAGS[flag];
     if (control) {
-      shadowed.push(`${flag} (${control})`);
+      shadowed.push([flag, control]);
       continue;
     }
     if (REQUEST_SCOPED_FLAGS.has(flag)) {
-      out.push({
-        level: "note",
-        message: `${flag} only sets a default here. Sampling for a conversation lives in its chat settings.`,
-      });
+      out.push(
+        diagnostic("note", (tr) =>
+          tr(
+            TOKEN_LIMIT_FLAGS.has(flag)
+              ? "modelConfigPage.extraArgs.diag.requestScoped"
+              : "modelConfigPage.extraArgs.diag.requestScopedApi",
+            { flag },
+          ),
+        ),
+      );
       continue;
     }
     // Only when the catalogue was read, so an unprobed build's flags are not all called typos.
@@ -976,50 +1116,62 @@ export function diagnoseExtraArgs(
   }
 
   if (stripped.length > 0) {
-    out.push({
-      level: "warning",
-      message: `${stripped.join(", ")} will be removed: the GPU selection above owns placement. Set GPU Memory to Default to pass it yourself.`,
-    });
+    out.push(
+      diagnostic("warning", (tr) =>
+        tr("modelConfigPage.extraArgs.diag.strippedGpuSelection", { flags: stripped.join(", ") }),
+      ),
+    );
   }
   for (const owner of owedValues) {
-    const message = TWO_VALUE_FLAGS.has(owner)
-      ? `${owner} needs two values, a start and an end layer.`
-      : INTEGER_VALUE_FLAGS.has(owner)
-        ? `${owner} needs a number after it.`
-        : `${owner} needs a value after it.`;
-    if (!reportedValues.has(message)) {
-      reportedValues.add(message);
-      out.push({ level: "error", message });
+    const entry = diagnostic(
+      "error",
+      TWO_VALUE_FLAGS.has(owner)
+        ? (tr) => tr("modelConfigPage.extraArgs.diag.needsTwoValues", { flag: owner })
+        : INTEGER_VALUE_FLAGS.has(owner)
+          ? (tr) => tr("modelConfigPage.extraArgs.diag.needsNumber", { flag: owner })
+          : (tr) => tr("modelConfigPage.extraArgs.diag.needsValue", { flag: owner }),
+    );
+    if (!reportedValues.has(entry.message)) {
+      reportedValues.add(entry.message);
+      out.push(entry);
     }
   }
 
   if (memoryStripped.length > 0) {
     const setting = memoryStripped[0][1];
-    out.push({
-      level: "warning",
-      message: `${memoryStripped.map(([flag]) => flag).join(", ")} will be removed: ${setting} in Settings owns how the weights are held.`,
-    });
+    const flags = memoryStripped.map(([flag]) => flag).join(", ");
+    out.push(
+      diagnostic("warning", (tr) =>
+        tr("modelConfigPage.extraArgs.diag.strippedMemory", { flags, setting: tr(setting) }),
+      ),
+    );
   }
   if (manualStripped.length > 0) {
-    out.push({
-      level: "warning",
-      message: `${manualStripped.join(", ")} will be removed: GPU Memory is Manual, and its controls own offload. Set GPU Memory to Default to pass it yourself.`,
-    });
+    out.push(
+      diagnostic("warning", (tr) =>
+        tr("modelConfigPage.extraArgs.diag.strippedManual", { flags: manualStripped.join(", ") }),
+      ),
+    );
   }
   if (shadowed.length > 0) {
-    out.push({
-      level: "note",
-      message: `Passed after the controls above, so ${shadowed.join(", ")} wins.`,
-    });
+    out.push(
+      diagnostic("note", (tr) =>
+        tr("modelConfigPage.extraArgs.diag.shadowed", {
+          flags: shadowed
+            .map(([flag, control]) => tr("modelConfigPage.extraArgs.diag.shadowedFlag", { flag, control: tr(control) }))
+            .join(", "),
+        }),
+      ),
+    );
   }
   if (unknown.length > 0) {
-    out.push({
-      level: "warning",
-      message:
+    out.push(
+      diagnostic("warning", (tr) =>
         unknown.length === 1
-          ? `${unknown[0]} is not in this llama-server's --help. It will still be passed.`
-          : `${unknown.join(", ")} are not in this llama-server's --help. They will still be passed.`,
-    });
+          ? tr("modelConfigPage.extraArgs.diag.unknownOne", { flag: unknown[0] })
+          : tr("modelConfigPage.extraArgs.diag.unknownOther", { flags: unknown.join(", ") }),
+      ),
+    );
   }
   return out;
 }

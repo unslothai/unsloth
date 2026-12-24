@@ -3,27 +3,26 @@
 
 import { Button } from "@/components/ui/button";
 import { ReleaseNotesPanel } from "@/components/update/release-notes-panel";
-import { useNotificationGate } from "@/hooks/use-notification-frequency";
 import type {
   DesktopUpdatePolicyMode,
   RetainedUpdateFailure,
   UpdateInfo,
-  UpdateStatus,
 } from "@/hooks/use-tauri-update";
 import type { CopySupportDiagnosticsResult } from "@/lib/tauri-diagnostics";
 import { cn } from "@/lib/utils";
 import { useT } from "@/i18n";
-import { AlertCircleIcon, Download01Icon } from "@hugeicons/core-free-icons";
+import { Alert02Icon, Download01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
 
 interface UpdateBannerProps {
-  status: UpdateStatus;
+  open: boolean;
   info: UpdateInfo | null;
   dismissed: boolean;
   lastFailure: RetainedUpdateFailure | null;
-  isExternalServer?: boolean;
+  // Set while attached to a server this app did not start; updating stops it first.
+  externalServerPort?: number | null;
   updatePolicyMode: DesktopUpdatePolicyMode;
   manualReleaseUrl: string | null;
   // Release page for this version, preferred over the generic changelog.
@@ -44,11 +43,11 @@ function formatVersion(version: string | null | undefined): string {
 }
 
 export function UpdateBanner({
-  status,
+  open,
   info,
   dismissed,
   lastFailure,
-  isExternalServer = false,
+  externalServerPort = null,
   updatePolicyMode,
   manualReleaseUrl,
   releasePageUrl = null,
@@ -64,20 +63,12 @@ export function UpdateBanner({
   // Version whose notes are expanded; a new offer collapses the panel.
   const [notesVersion, setNotesVersion] = useState<string | null>(null);
   const showFailure = Boolean(lastFailure) && !dismissed;
-  const showAvailable = status === "available" && !dismissed && !showFailure;
-  // Failures always show; only the offer follows the notification frequency.
-  const offerOpen = useNotificationGate(
-    "unsloth",
-    showAvailable && Boolean(info),
-  );
-  const show = showFailure || offerOpen;
   const isManualLinuxPackage = updatePolicyMode === "manual_linux_package";
-  const installDisabled = isManualLinuxPackage
-    ? manualReleaseUrl === null
-    : isExternalServer;
+  const isExternalServer = externalServerPort !== null;
+  const installDisabled = isManualLinuxPackage && manualReleaseUrl === null;
   const currentVersion = formatVersion(info?.currentVersion);
   const latestVersion = formatVersion(info?.version);
-  const icon = showFailure ? AlertCircleIcon : Download01Icon;
+  const icon = showFailure ? Alert02Icon : Download01Icon;
   const notesTargetVersion = info?.version?.replace(LEADING_V, "") ?? null;
   const notesOpen =
     notesTargetVersion !== null && notesVersion === notesTargetVersion;
@@ -105,7 +96,7 @@ export function UpdateBanner({
 
   return (
     <AnimatePresence>
-      {show && (
+      {open && (
         <motion.div
           initial={{ opacity: 0, y: 12, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -123,7 +114,7 @@ export function UpdateBanner({
           data-testid="tauri-update-banner"
         >
           {/* Paint the full floor even when the notes are short. */}
-          <div className="relative flex max-h-[calc(100dvh_-_2rem_-_var(--studio-window-chrome-top,0px))] min-h-0 grow flex-col overflow-hidden rounded-2xl bg-white px-5 pb-4 pt-5 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
+          <div className="toast-surface relative flex max-h-[calc(100dvh_-_2rem_-_var(--studio-window-chrome-top,0px))] min-h-0 grow flex-col overflow-hidden rounded-2xl bg-white px-5 pb-4 pt-5 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
             <button
               type="button"
               onClick={onDismiss}
@@ -172,7 +163,9 @@ export function UpdateBanner({
                     : isManualLinuxPackage
                       ? t("desktopUpdate.banner.linuxManual")
                       : isExternalServer
-                        ? t("settings.about.update.desktopExternalServer")
+                        ? t("settings.about.update.desktopExternalServer", {
+                            port: externalServerPort,
+                          })
                         : t("desktopUpdate.banner.available")}
                 </p>
               </div>
@@ -247,7 +240,7 @@ export function UpdateBanner({
                   </Button>
                 </>
               ) : (
-                <div className="flex flex-wrap items-center justify-end gap-x-1 gap-y-2">
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-x-1 gap-y-2">
                   <Button
                     size="sm"
                     variant="ghost"
@@ -264,7 +257,11 @@ export function UpdateBanner({
                     disabled={installDisabled}
                     data-testid="tauri-update-install"
                   >
-                    {isManualLinuxPackage ? t("desktopUpdate.banner.openReleasePage") : t("desktopUpdate.banner.update")}
+                    {isManualLinuxPackage
+                      ? t("desktopUpdate.banner.openReleasePage")
+                      : isExternalServer
+                        ? t("settings.about.update.stopServerAndUpdate")
+                        : t("desktopUpdate.banner.update")}
                   </Button>
                 </div>
               )}

@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { ResearchHandoffSettings } from "../types/research";
+import type { CharacterReplyMeta } from "@/features/characters";
 // eslint-disable-next-line no-restricted-imports -- Avoid the auth barrel's React login page.
 import { authFetch } from "@/features/auth/api";
+import { isTauri } from "@/lib/api-base";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
+import { watchStreamSilence } from "@/lib/stream-silence";
 import type {
   OpenAIChatChunk,
   OpenAIChatCompletionsRequest,
 } from "../types/api";
 
 import { skillLoadCardEvent } from "./skill-load-event";
+import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 export type ChatGenerationStatus =
   | "queued"
   | "running"
@@ -23,7 +29,9 @@ export interface ChatGenerationRun {
   userMessageId: string;
   assistantMessageId: string;
   requestHash: string;
-  requestPayload: OpenAIChatCompletionsRequest;
+  requestPayload: OpenAIChatCompletionsRequest & {
+    research_handoff?: ResearchHandoffSettings;
+  };
   status: ChatGenerationStatus;
   cancelRequested: boolean;
   lastEventSeq: number;
@@ -37,6 +45,7 @@ export interface ChatGenerationRun {
 }
 
 export interface CreateChatGenerationRunInput {
+  researchSettings?: ResearchHandoffSettings;
   runId: string;
   threadId: string;
   userMessageId: string;
@@ -44,6 +53,8 @@ export interface CreateChatGenerationRunInput {
   requestPayload: OpenAIChatCompletionsRequest;
   /** Stop the run once no tab follows it, instead of finishing in the background. Sent only when set. */
   stopWhenUnattended?: boolean;
+  /** A character chat's speaker for this reply, stored on the reply when the run is made. */
+  assistantRoleplay?: CharacterReplyMeta;
 }
 
 export interface ChatGenerationEvent {
@@ -75,6 +86,9 @@ export function normalizeChatGenerationChunkPayload(
     }
     // Persisted control frames arrive as plain chunks (the decoder drops the SSE event field); re-tag
     // them as chat-api.ts does or a resumed run loses tool activity.
+    if (frameType === "admission_status") {
+      return { _admissionStatus: payload } as unknown as OpenAIChatChunk;
+    }
     if (frameType === "tool_status") {
       return {
         _toolStatus: (payload as { content?: unknown }).content ?? "",
@@ -122,8 +136,11 @@ export class ChatGenerationStalledError extends Error {
 export class ChatGenerationApiError extends Error {
   readonly status: number;
 
-  constructor(message: string, status: number) {
+  readonly unsupportedResearchSettings: boolean;
+
+  constructor(message: string, status: number, unsupportedResearchSettings = false) {
     super(message);
+    this.unsupportedResearchSettings = unsupportedResearchSettings;
     this.name = "ChatGenerationApiError";
     this.status = status;
   }
@@ -144,9 +161,13 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 ): boolean {
   return (
     isToolEnabledChatGenerationAdmissionError(error) ||
+    (error instanceof ChatGenerationApiError && error.unsupportedResearchSettings) ||
     (error instanceof ChatGenerationApiError &&
       error.status === 400 &&
       error.message === "Credentials cannot be persisted") ||
+    (error instanceof ChatGenerationApiError &&
+      error.status === 400 &&
+      error.message === "This connection's chat runs use the legacy streaming path") ||
     // A media payload rejection is a policy signal to use the legacy stream, not an error.
     (error instanceof ChatGenerationApiError &&
       error.status === 400 &&
@@ -168,16 +189,17 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    const detail = (body as { detail?: unknown; message?: unknown } | null)
-      ?.detail;
-    const message = (body as { message?: unknown } | null)?.message;
+    // Older run schemas reject the researchSettings envelope; only that 422 falls back.
+    const issue = Array.isArray(body?.detail) && body.detail.length === 1 ? body.detail[0] : null;
     throw new ChatGenerationApiError(
-      typeof detail === "string"
-        ? detail
-        : typeof message === "string"
-          ? message
-          : `Chat generation request failed (${response.status})`,
+      formatApiErrorBody(body) ??
+        `Chat generation request failed (${response.status})`,
       response.status,
+      response.status === 422 &&
+        issue?.type === "extra_forbidden" &&
+        issue.loc?.length === 2 &&
+        issue.loc[0] === "body" &&
+        issue.loc[1] === "researchSettings",
     );
   }
   return body as T;
@@ -247,18 +269,51 @@ export function explicitStopSignal(signal: AbortSignal): {
   };
 }
 
+// Failures while hidden (a locked phone) do not count.
+const ADMISSION_VISIBLE_ATTEMPTS = 4;
+
+function pageIsHidden(): boolean {
+  return (
+    typeof document !== "undefined" && document.visibilityState === "hidden"
+  );
+}
+
 export async function supportsChatGenerationRuns(
   threadId: string,
   signal?: AbortSignal,
+  options: {
+    isHidden?: () => boolean;
+    delay?: (failures: number) => number;
+  } = {},
 ): Promise<boolean> {
   const query = new URLSearchParams({ threadId });
-  const response = await authFetch(
-    `/api/inference/chat-runs/active?${query.toString()}`,
-    { signal },
-  );
-  if (response.status === 404 || response.status === 405) return false;
-  await json<{ runs: ChatGenerationRun[] }>(response);
-  return true;
+  const isHidden = options.isHidden ?? pageIsHidden;
+  let failures = 0;
+  let visibleFailures = 0;
+  while (true) {
+    try {
+      const response = await authFetch(
+        `/api/inference/chat-runs/active?${query.toString()}`,
+        { signal },
+        { retryNetworkErrors: isTauri },
+      );
+      if (response.status === 404 || response.status === 405) return false;
+      await json<{ runs: ChatGenerationRun[] }>(response);
+      return true;
+    } catch (error) {
+      if (signal?.aborted || isPermanent(error)) throw error;
+      failures += 1;
+      if (!isHidden()) visibleFailures += 1;
+      if (visibleFailures >= ADMISSION_VISIBLE_ATTEMPTS) throw error;
+      await waitForReconnect(
+        (options.delay ?? reconnectDelay)(failures),
+        signal,
+      );
+      if (signal?.aborted) {
+        throw signal.reason ?? new DOMException("Aborted", "AbortError");
+      }
+    }
+  }
 }
 
 export async function getActiveChatGenerationRuns(
@@ -294,13 +349,19 @@ export async function toolApprovalIsPending(
 export async function createChatGenerationRun(
   input: CreateChatGenerationRunInput,
 ): Promise<ChatGenerationRun> {
+  const { provider_id, provider_type, external_model } = input.requestPayload;
   let failures = 0;
   while (true) {
     try {
       return await json<ChatGenerationRun>(
         await authFetch("/api/inference/chat-runs", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(!provider_id && !provider_type && !external_model
+              ? { "X-Unsloth-Chat-Model": "1" }
+              : {}),
+          },
           body: JSON.stringify(input),
         }),
       );
@@ -380,6 +441,7 @@ async function* streamChatGenerationEvents(
   signal?: AbortSignal,
   /** A keep-alive is progress only if its stamp MOVED, judged by the caller across reconnects. */
   onActivity?: (keepAliveStamp?: string) => void,
+  silenceTimeoutMs?: number,
 ): AsyncGenerator<ChatGenerationEvent> {
   const response = await authFetch(
     `/api/inference/chat-runs/${encodeURIComponent(id)}/events?after=${Math.max(0, after)}`,
@@ -391,9 +453,11 @@ async function* streamChatGenerationEvents(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  const silence = watchStreamSilence(reader, silenceTimeoutMs);
   try {
     while (true) {
       const { done, value } = await reader.read();
+      silence.touch();
       buffer += decoder.decode(value, { stream: !done });
       buffer = buffer.replace(/\r\n/g, "\n");
       let boundary = buffer.indexOf("\n\n");
@@ -412,6 +476,7 @@ async function* streamChatGenerationEvents(
         if (data.length > 0) {
           const event = JSON.parse(data.join("\n")) as ChatGenerationEvent;
           if (event.type === "chunk") {
+            notifyChatImageToolSettled(event.payload);
             event.payload = normalizeChatGenerationChunkPayload(event.payload);
           }
           onActivity?.();
@@ -422,6 +487,7 @@ async function* streamChatGenerationEvents(
       if (done) return;
     }
   } finally {
+    silence.stop();
     await reader.cancel().catch(() => undefined);
   }
 }
@@ -438,6 +504,7 @@ export async function* followChatGenerationRun(
     signal?: AbortSignal;
     /** Overridable so a test can reach the deadline without waiting out the default. */
     stallTimeoutMs?: number;
+    silenceTimeoutMs?: number;
   } = {},
 ): AsyncGenerator<ChatGenerationRunUpdate> {
   const { replayFrom } = options;
@@ -488,7 +555,9 @@ export async function* followChatGenerationRun(
     }
     if (!run || signal.aborted) return;
     let currentRun = run;
-    let cursor = replayFrom ?? run.lastEventSeq;
+    let cursor = replayFrom !== undefined && run.requestPayload?.research_handoff
+      ? 0
+      : replayFrom ?? run.lastEventSeq;
     yield { run, source: "snapshot" };
     if (isTerminalChatGenerationRun(run) && replayFrom === undefined) {
       settled = true;
@@ -502,6 +571,7 @@ export async function* followChatGenerationRun(
           cursor,
           signal,
           noteProgress,
+          options.silenceTimeoutMs,
         )) {
           if (event.seq <= cursor) continue;
           cursor = event.seq;

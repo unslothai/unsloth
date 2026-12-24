@@ -3,21 +3,28 @@
 
 // Keep the background settings UI in this lazy tab, outside the chat startup barrel.
 // eslint-disable-next-line no-restricted-imports
-import { ChatBackgroundControls } from "@/features/chat-background/controls";
+import { HolidaySettingsRow } from "@/features/holiday";
+import {
+  ChatBackgroundControls,
+  GlassControls,
+} from "@/features/chat-background/controls";
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { ModelPickerSizeSection } from "../components/model-picker-size-controls";
 import { useSidebarPin } from "@/hooks/use-sidebar-pin";
-import { TrickOrTreatSettingsRow } from "@/features/halloween/trick-or-treat-settings-row";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import {
   ActiveColorControl,
   ChatFontRow,
   ChatWidthSelect,
-  SentAttachmentsSelect,
+  CodeDisplaySwitch,
   CodeFontRow,
   CodeFontSizeRow,
+  ElementOutlineSliderRow,
+  ComposerOutlineSliderRow,
+  ComposerPositionSliderRow,
   ContrastSliderRow,
   FontSmoothingSwitch,
   HeadingFontRow,
@@ -28,12 +35,19 @@ import {
   UiFontRow,
   UiFontSizeRow,
 } from "../components/appearance-custom-controls";
-import { ColorThemeSelect } from "../components/color-theme-select";
+import { CodeDisplayPreview } from "../components/code-display-preview";
+import {
+  ColorThemeSelect,
+  usePaletteName,
+} from "../components/color-theme-select";
+import { GreetingSettingsRows } from "../components/greeting-controls";
 import { GpuRenderingSegmented } from "../components/gpu-rendering-segmented";
+import { NvidiaVideoMemoryRow } from "../components/nvidia-video-memory-row";
 import { SettingsRow } from "../components/settings-row";
 import { SidebarMenuCustomizer } from "../components/sidebar-menu-customizer";
 import { SidebarNavCustomizer } from "../components/sidebar-nav-customizer";
 import { SettingsSection } from "../components/settings-section";
+import { ThemeCodeActions } from "../appearance-theme/theme-file-section";
 import { ThemeSegmented } from "../components/theme-segmented";
 import { gpuRenderingNotes } from "../gpu-rendering-notes";
 import { useGpuRenderingSetting } from "../hooks/use-gpu-rendering-setting";
@@ -41,6 +55,11 @@ import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 const FONT_CONTROL_CLASS = "flex w-76 max-w-full items-center gap-2";
 const FONT_SELECT_CLASS = "w-auto min-w-0 flex-1";
+const CODE_SWITCHES = [
+  { field: "codeLineNumbers", key: "lineNumbers" },
+  { field: "codeWordWrap", key: "wordWrap" },
+  { field: "codeLigatures", key: "ligatures" },
+] as const;
 const NOTE_CLASS =
   "max-w-[calc(280px*var(--ui-space-scale,1))] text-right text-xs";
 
@@ -150,32 +169,46 @@ function GpuRenderingRow() {
 
 export function AppearanceTab() {
   const t = useT();
+  const paletteName = usePaletteName();
   const { pinned, setPinned } = useSidebarPin();
   const sidebarNavSectionRef = useRef<HTMLDivElement | null>(null);
+  const profileMenuSectionRef = useRef<HTMLDivElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
   const consumeScrollTarget = useSettingsDialogStore(
     (s) => s.consumeScrollTarget,
   );
   useEffect(() => {
-    if (scrollTarget !== "appearance-sidebar-nav") return;
+    if (
+      scrollTarget !== "appearance-sidebar-nav" &&
+      scrollTarget !== "appearance-profile-menu"
+    ) {
+      return;
+    }
+    const section =
+      scrollTarget === "appearance-sidebar-nav"
+        ? sidebarNavSectionRef
+        : profileMenuSectionRef;
     const frame = window.requestAnimationFrame(() => {
-      sidebarNavSectionRef.current?.scrollIntoView({
+      section.current?.scrollIntoView({
         block: "start",
         behavior: "smooth",
       });
-      consumeScrollTarget("appearance-sidebar-nav");
+      consumeScrollTarget(scrollTarget);
     });
     return () => window.cancelAnimationFrame(frame);
   }, [consumeScrollTarget, scrollTarget]);
   return (
     <div className="settings-page">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold font-heading">
-          {t("settings.appearance.title")}
-        </h1>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.appearance.description")}
-        </p>
+      <header className="flex items-start justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h1 className="text-xl font-semibold font-heading">
+            {t("settings.appearance.title")}
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            {t("settings.appearance.description")}
+          </p>
+        </div>
+        <ResetCustomizationButton />
       </header>
 
       <SettingsSection title={t("settings.appearance.theme.title")}>
@@ -183,9 +216,12 @@ export function AppearanceTab() {
           <ThemeSegmented />
         </SettingsRow>
         <SettingsRow label={t("settings.appearance.palette.label")}>
-          <ColorThemeSelect />
+          <div className="flex items-center gap-1">
+            <ThemeCodeActions themeName={paletteName} />
+            <ColorThemeSelect />
+          </div>
         </SettingsRow>
-        <TrickOrTreatSettingsRow />
+        <HolidaySettingsRow />
         <SettingsRow label={t("settings.appearance.custom.colors.accent")}>
           <ActiveColorControl
             colorKey="accent"
@@ -209,6 +245,7 @@ export function AppearanceTab() {
         </SettingsRow>
       </SettingsSection>
 
+      <GlassControls />
       <ChatBackgroundControls />
       <SettingsSection title={t("settings.appearance.custom.preferencesTitle")}>
         <SettingsRow label={t("settings.appearance.custom.uiFont.label")}>
@@ -227,12 +264,6 @@ export function AppearanceTab() {
             <ChatFontRow className={FONT_SELECT_CLASS} />
           </div>
         </SettingsRow>
-        <SettingsRow label={t("settings.appearance.custom.codeFont.label")}>
-          <div className={FONT_CONTROL_CLASS}>
-            <CodeFontRow className={FONT_SELECT_CLASS} />
-            <CodeFontSizeRow />
-          </div>
-        </SettingsRow>
         <SettingsRow
           label={t("settings.appearance.custom.interfaceScale.label")}
           description={t(
@@ -242,19 +273,12 @@ export function AppearanceTab() {
           <InterfaceScaleRow />
         </SettingsRow>
         <SettingsRow
-          label={t("settings.appearance.custom.chatWidth.label")}
-          description={t("settings.appearance.custom.chatWidth.description")}
+          label={t("settings.appearance.custom.elementOutline.label")}
+          description={t("settings.appearance.custom.elementOutline.description")}
         >
-          <ChatWidthSelect />
+          <ElementOutlineSliderRow />
         </SettingsRow>
-        <SettingsRow
-          label={t("settings.appearance.custom.sentAttachments.label")}
-          description={t(
-            "settings.appearance.custom.sentAttachments.description",
-          )}
-        >
-          <SentAttachmentsSelect />
-        </SettingsRow>
+        <GreetingSettingsRows />
         <SettingsRow
           label={t("settings.appearance.custom.pointerCursors.label")}
           description={t(
@@ -279,9 +303,57 @@ export function AppearanceTab() {
         </SettingsRow>
       </SettingsSection>
 
+      <SettingsSection title={t("settings.appearance.composer.title")}>
+        <SettingsRow
+          label={t("settings.appearance.custom.chatWidth.label")}
+          description={t("settings.appearance.custom.chatWidth.description")}
+        >
+          <ChatWidthSelect />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.composerPosition")}
+          description={t("settings.chat.composerPositionDescription")}
+        >
+          <ComposerPositionSliderRow />
+        </SettingsRow>
+        <SettingsRow label={t("chatBackground.outline")}>
+          <ComposerOutlineSliderRow />
+        </SettingsRow>
+      </SettingsSection>
+
+      <ModelPickerSizeSection />
+
+      <SettingsSection title={t("settings.appearance.code.title")}>
+        <SettingsRow
+          label={t("settings.appearance.custom.codeFont.label")}
+          description={t("settings.appearance.code.fontDescription")}
+        >
+          <div className={FONT_CONTROL_CLASS}>
+            <CodeFontRow className={FONT_SELECT_CLASS} />
+            <CodeFontSizeRow />
+          </div>
+        </SettingsRow>
+        <div className="pb-3">
+          <CodeDisplayPreview />
+        </div>
+        {CODE_SWITCHES.map(({ field, key }) => (
+          <SettingsRow
+            key={field}
+            label={t(`settings.appearance.code.${key}.label`)}
+            description={t(`settings.appearance.code.${key}.description`)}
+          >
+            <CodeDisplaySwitch
+              field={field}
+              label={t(`settings.appearance.code.${key}.label`)}
+            />
+          </SettingsRow>
+        ))}
+      </SettingsSection>
+
       {isTauri ? (
         <SettingsSection title={t("settings.appearance.gpuRendering.sectionTitle")}>
           <GpuRenderingRow />
+          <NvidiaVideoMemoryRow />
         </SettingsSection>
       ) : null}
 
@@ -304,17 +376,15 @@ export function AppearanceTab() {
         </SettingsSection>
       </div>
 
-      <SettingsSection
-        title={t("settings.appearance.sidebarMenu.title")}
-        description={t("settings.appearance.sidebarMenu.description")}
-      >
-        <div className="pt-3">
-          <SidebarMenuCustomizer />
-        </div>
-      </SettingsSection>
-
-      <div className="flex justify-end border-t border-border/60 pt-4">
-        <ResetCustomizationButton />
+      <div ref={profileMenuSectionRef} className="scroll-mt-4">
+        <SettingsSection
+          title={t("settings.appearance.sidebarMenu.title")}
+          description={t("settings.appearance.sidebarMenu.description")}
+        >
+          <div className="pt-3">
+            <SidebarMenuCustomizer />
+          </div>
+        </SettingsSection>
       </div>
     </div>
   );

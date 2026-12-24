@@ -12,6 +12,7 @@ export interface StudioAccount {
   role: "owner" | "user";
   is_active: boolean;
   created_at: string;
+  setup_status?: "pending" | "expired" | "password_not_set" | null;
   // null = every model; set by the owner per account.
   model_allowlist?: string[] | null;
   login_alias?: string | null;
@@ -93,6 +94,16 @@ export async function setAccountActive(
 export async function deleteAccount(accountId: string): Promise<void> {
   await accountsRequest(accountPath(accountId), { method: "DELETE" });
   await refreshAccountPolicy();
+}
+export async function renameAccount(
+  accountId: string,
+  username: string,
+): Promise<void> {
+  await accountsRequest(`${accountPath(accountId)}/username`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: normalizeAccountUsername(username) }),
+  });
 }
 export async function setAccountModelAllowlist(
   accountId: string,

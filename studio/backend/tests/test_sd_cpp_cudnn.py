@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from core.inference import sd_cpp_cudnn as cd
+from utils import binary_scan
 
 RT = cd.CUDNN_RUNTIMES[12]
 
@@ -66,7 +67,7 @@ def _clean(monkeypatch):
     for var in (cd.CUDNN_INSTALL_ENV, cd.GGML_CUDNN_LIB_ENV, cd.GGML_CUDNN_ATTN_ENV):
         monkeypatch.delenv(var, raising = False)
     cd._FAILED.clear()
-    cd._SCAN_MEMO.clear()
+    binary_scan.clear()
     yield
     cd._FAILED.clear()
 
@@ -99,8 +100,7 @@ def test_binary_scan_reads_a_shared_ggml_beside_the_binary(tmp_path):
     ],
 )
 def test_inert_off_linux_below_sm80_and_unknown_card(monkeypatch, tmp_path, platform, cc):
-    """Windows, macOS, a T4 (sm75) and a card whose capability the build did not report (AMD, Vulkan, CPU):
-    no install, no env, no status."""
+    """Windows, macOS, T4 (sm75) and unreported-capability cards get no install, env or status."""
     monkeypatch.setattr(cd, "ensure_library", _no_install)
     plan = cd.plan_cudnn_attention(
         _binary(tmp_path, cudnn = True), cc, platform = platform, root = tmp_path
@@ -303,6 +303,25 @@ def test_cancel_kills_the_install_and_is_not_remembered(monkeypatch, tmp_path):
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".staging-")]
 
 
+def test_the_next_install_removes_what_a_killed_one_left(monkeypatch, tmp_path):
+    left = tmp_path / ".staging-ylpvo_h0" / "nvidia"
+    left.mkdir(parents = True)
+    (left / "part.so").write_bytes(b"half a download")
+    _fake_installer(monkeypatch)
+    lib, reason = cd.ensure_library(RT, root = tmp_path)
+    assert reason is None and lib
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_dir()) == [RT.dirname]
+
+
+def test_without_a_lock_file_another_process_keeps_its_staging_dir(monkeypatch, tmp_path):
+    other = tmp_path / ".staging-ylpvo_h0"
+    other.mkdir()
+    monkeypatch.setattr(cd, "_file_lock", lambda _path: None)
+    _fake_installer(monkeypatch)
+    lib, _reason = cd.ensure_library(RT, root = tmp_path)
+    assert lib and other.is_dir()
+
+
 def test_low_disk_refuses(monkeypatch, tmp_path):
     monkeypatch.setattr(cd.shutil, "disk_usage", lambda _p: type("U", (), {"free": 1 << 30})())
     monkeypatch.setattr(cd, "_run", _no_install)
@@ -351,6 +370,7 @@ def _h3_load(
 ):
     import test_video_backend as tvb
 
+    tvb.roomy_host_ram(monkeypatch)
     monkeypatch.setattr(cd, "binary_cudnn_build", lambda _b: (carries, 12))
     root = tmp_path / "cudnn_root"
     lib = _preinstall(root)
@@ -363,6 +383,7 @@ def _h3_load(
     return state, lib
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "cuDNN attention is Linux only")
 def test_h3_load_on_sm100_names_the_library_and_reports_ready(monkeypatch, tmp_path):
     import test_video_backend as tvb
     from core.inference.video import _sd_cpp_cudnn_status

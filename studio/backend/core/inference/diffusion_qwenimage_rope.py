@@ -14,8 +14,8 @@ QWEN_REAL_ROPE_ENV = "UNSLOTH_DIFFUSION_QWEN_REAL_ROPE"
 _MODULE = "diffusers.models.transformers.transformer_qwenimage"
 _FINGERPRINT = frozenset({"ba81dd3fc907c23a"})  # apply_rotary_emb_qwen, shared with Qwen-Image-2.1
 # QwenDoubleStreamAttnProcessor2_0.__call__ sources that call the module global apply_rotary_emb_qwen(..., use_real=False)
-# directly (no ROPE_PER_DEVICE table): main d42ebf9c.
-_PROCESSOR_FINGERPRINT = frozenset({"98406ca5a85151f8"})
+# directly (no ROPE_PER_DEVICE table): main d42ebf9c and 0.42.1; 0.43.0 (#15089) changes only the return annotation.
+_PROCESSOR_FINGERPRINT = frozenset({"98406ca5a85151f8", "e42c8eda9a55d8cd"})
 _PROCESSOR = "QwenDoubleStreamAttnProcessor2_0"
 _LOCK = threading.Lock()
 _STOCK: dict = {}

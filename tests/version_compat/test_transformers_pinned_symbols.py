@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""CPU-only checks against transformers GitHub source; anchors 4.57.6, 5.5.0 and 5.17.0."""
+"""CPU-only checks against transformers GitHub source; anchors 4.57.6, 5.5.0 and 5.18.0."""
 
 from __future__ import annotations
 
@@ -8,19 +8,19 @@ import json
 import os
 import re
 import tempfile
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
 
 from tests.version_compat._fetch import (
+    NETWORK_ERRORS,
     fetch_text,
     first_match,
     function_params,
     has_def,
     is_bound,
+    read_url,
 )
 
 
@@ -45,7 +45,7 @@ def _declared_floor() -> tuple[int, ...]:
 _FLOOR = _declared_floor()
 
 # 4.57.6 old floor, 5.5.0 the Apple Silicon cap, 5.16.0 the tokenizers>=0.23.1 break.
-_ALWAYS = ("v4.57.6", "v5.5.0", "v5.16.0", "v5.10.1", "v5.15.1")
+_ALWAYS = ("v4.57.6", "v5.5.0", "v5.16.0", "v5.10.1", "v5.15.1", "v5.18.0")
 
 # Exact pins notebooks use; one-tag-per-minor would evict them.
 
@@ -95,6 +95,7 @@ _TAGS_FALLBACK = (
     "v5.15.1",
     "v5.16.1",
     "v5.17.0",
+    "v5.18.0",
 )
 
 
@@ -146,12 +147,9 @@ def _resolved_tags() -> list[str]:
 def _release_tags() -> list[str]:
     """Reads versions from PyPI rather than a pinned list; yanked and rc/dev/post builds are skipped."""
     try:
-        with urllib.request.urlopen(
-            "https://pypi.org/pypi/transformers/json",
-            timeout = 20,
-        ) as response:
-            releases = json.loads(response.read().decode("utf-8"))["releases"]
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
+        body = read_url("https://pypi.org/pypi/transformers/json", 20)
+        releases = json.loads(body.decode("utf-8"))["releases"]
+    except (*NETWORK_ERRORS, ValueError, KeyError):
         return _with_always(_TAGS_FALLBACK)
 
     latest_by_minor: dict[tuple[int, int], tuple[int, ...]] = {}

@@ -1,0 +1,300 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""An MTP llama-server stopped from outside respawns as planned; one that crashed reloads without
+speculation but keeps the context and slots it served with."""
+
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+from dataclasses import replace
+
+from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
+
+IDLE_TAIL = ["39.33.587.864 I srv  update_slots: all slots are idle"] * 3
+
+
+class _Proc:
+    def __init__(
+        self,
+        code,
+        alive_for = 0.0,
+    ):
+        self._code = code
+        self.returncode = code
+        self._dies_at = time.monotonic() + alive_for
+
+    def poll(self):
+        return None if time.monotonic() < self._dies_at else self._code
+
+    def terminate(self):
+        pass
+
+    def kill(self):
+        pass
+
+    def wait(self, timeout = None):
+        return self._code
+
+
+def _backend(proc, tail = IDLE_TAIL):
+    b = LlamaCppBackend()
+    b._speculative_type = "draft-mtp"
+    b._mtp_runtime_fallback_active = True
+    b._process = proc
+    b._stdout_lines = list(tail)
+    # Auto asked for the native context and 4 default slots; with the drafter it served 1 x 104,192.
+    b._last_load_intent = GgufLoadIntent(
+        model_identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+        n_ctx = 1048576,
+        max_seq_length_auto_derived = True,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+        speculative_type = "auto",
+    )
+    b._kv_cache_context_total = 104192
+    b._requested_n_ctx = 1048576
+    b._requested_n_parallel = 4
+    b._commit_effective_parallel_slots(1)
+    b._slots_cut_for_drafter = True
+    return b
+
+
+def _record_loads(monkeypatch, b):
+    loads, done = [], threading.Event()
+
+    def load_model(intent):
+        loads.append(intent)
+        b._last_load_intent = intent
+        b._crash_pinned_ask_n_ctx = None
+        # A pinned load cuts nothing, so the real commit clears both flags.
+        b._slots_cut_for_drafter = b._slots_cut_for_host_ram = False
+        done.set()
+        return True
+
+    monkeypatch.setattr(b, "load_model", load_model)
+    return loads, done
+
+
+def _settle(b):
+    deadline = time.monotonic() + 5
+    while b._mtp_runtime_fallback_in_progress and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        0xFFFFFFFF,  # Stop-Process on Windows: the 09:09 kill on GR33N
+        1,  # Popen.terminate / taskkill /F
+        -15,  # SIGTERM
+        0,  # llama-server's own graceful SIGTERM / SIGINT exit
+    ],
+)
+def test_a_stop_from_outside_is_not_an_mtp_crash(code):
+    assert _backend(_Proc(code))._exit_shows_a_crash(_Proc(code)) is False
+
+
+@pytest.mark.parametrize(
+    "code, tail",
+    [
+        (-6, IDLE_TAIL),  # SIGABRT
+        (3, IDLE_TAIL),  # MSVC abort()
+        (0xC0000005, IDLE_TAIL),  # access violation
+        (-9, IDLE_TAIL),  # SIGKILL: an OOM kill, so the drafter may be why
+        (1, IDLE_TAIL + ["12.03.340.052 E llama_decode: failed to decode, ret = -3"]),
+        (
+            1,
+            IDLE_TAIL + ["\x1b[31m12.03.340.052 \x1b[0mE llama_decode: failed, ret = -3"],
+        ),  # coloured
+        (0xFFFFFFFF, IDLE_TAIL + ["GGML_ASSERT(n_tokens <= n_batch) failed"]),
+    ],
+)
+def test_a_crash_exit_or_an_error_in_the_log_still_counts(code, tail):
+    proc = _Proc(code)
+    assert _backend(proc, tail)._exit_shows_a_crash(proc) is True
+
+
+def test_a_stopped_server_is_left_to_the_respawn_with_mtp(monkeypatch):
+    b = _backend(_Proc(0xFFFFFFFF))
+    loads, _ = _record_loads(monkeypatch, b)
+    assert b._maybe_recover_from_mtp_crash() is False  # the watchdog then calls _respawn_if_dead
+    assert loads == []
+    assert b._mtp_runtime_fallback_in_progress is False
+
+
+def test_a_server_stopped_while_the_request_was_failing_respawns_as_planned(monkeypatch):
+    # Socket already closed, exit status lands a beat later: the async path decides.
+    # Alive at the gate even on a loaded host, dead well inside _recover's 5 s wait.
+    b = _backend(_Proc(0xFFFFFFFF, alive_for = 2.0))
+    monkeypatch.setattr(b, "_server_socket_is_open", lambda: False)
+    loads, _ = _record_loads(monkeypatch, b)
+    respawned = threading.Event()
+    monkeypatch.setattr(b, "_respawn_if_dead", lambda: respawned.set() or True)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert respawned.wait(timeout = 10)
+    _settle(b)
+    assert loads == []
+
+
+@pytest.mark.parametrize("cut_by", ["drafter", "host_ram"])
+def test_the_crash_reload_keeps_the_served_context_and_slots(monkeypatch, cut_by):
+    b = _backend(_Proc(-6))
+    b._slots_cut_for_drafter = cut_by == "drafter"
+    b._slots_cut_for_host_ram = cut_by == "host_ram"
+    loads, done = _record_loads(monkeypatch, b)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    (fallback,) = loads
+    assert fallback.speculative_type == "off"
+    # Auto provenance kept: the OOM halving retry still applies to the pinned size.
+    assert (fallback.n_ctx, fallback.max_seq_length_auto_derived) == (104192, True)
+    assert (fallback.n_parallel, fallback.n_parallel_from_default) == (1, False)
+    # The user's own ask stays recorded, so their next request matches this server.
+    assert b._requested_n_ctx == 1048576
+    assert b._requested_n_parallel == 4
+    # Either cut keeps an explicit 4-slot ask from matching this 1-slot server.
+    assert (b._slots_cut_for_drafter, b._slots_cut_for_host_ram) == (
+        cut_by == "drafter",
+        cut_by == "host_ram",
+    )
+    assert b._spec_fallback_reason == "runtime_error"
+
+
+def test_a_quiet_crash_loop_falls_back_after_two_respawns(monkeypatch):
+    # Exit 1 with an idle tail every time: past the cap it is treated as an MTP failure.
+    b = _backend(_Proc(1))
+    loads, done = _record_loads(monkeypatch, b)
+    for _ in range(2):
+        b._process = _Proc(1)
+        assert b._maybe_recover_from_mtp_crash() is False
+    b._process = _Proc(1)
+    assert b._maybe_recover_from_mtp_crash() is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    (fallback,) = loads
+    assert fallback.speculative_type == "off"
+
+
+def test_the_same_dead_child_counts_once(monkeypatch):
+    b = _backend(_Proc(1))
+    _record_loads(monkeypatch, b)
+    for _ in range(5):
+        assert b._maybe_recover_from_mtp_crash() is False
+
+
+def test_the_crash_reload_restores_the_requested_ctx_as_it_was(monkeypatch):
+    # A refit replay records what launched as the request; the reload must not swap in the intent's.
+    b = _backend(_Proc(-6))
+    b._requested_n_ctx = 104192
+    loads, done = _record_loads(monkeypatch, b)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    assert b._requested_n_ctx == 104192
+
+
+def test_oom_strikes_and_the_asked_context_follow_the_pinned_reload(monkeypatch):
+    b = _backend(_Proc(-6))
+    snapshot = b._last_load_intent
+    b._metal_oom_strikes = (b._metal_oom_key(snapshot), 1)
+    b._gpu_oom_strikes = (b._metal_oom_key(snapshot), 1)
+    loads, done = _record_loads(monkeypatch, b)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    pinned = b._metal_oom_key(b._last_load_intent)
+    # A second Metal OOM on the pinned server is the terminal strike, not a fresh first one.
+    assert b._metal_oom_strikes == (pinned, 1)
+    assert b._gpu_oom_strikes == (pinned, 1)
+    # API aliases compare against the ask, not the pinned served context.
+    assert b._last_load_intent.n_ctx == 104192
+    assert b.asked_n_ctx == 1048576
+
+
+def test_the_pinned_reload_fits_with_the_earned_gpu_oom_headroom(monkeypatch):
+    b = _backend(_Proc(-6))
+    b._gpu_oom_strikes = (b._metal_oom_key(b._last_load_intent), 2)
+    seen, done = [], threading.Event()
+
+    def load_model(intent):
+        seen.append(b._gpu_oom_headroom_mib(intent))
+        done.set()
+        return False
+
+    monkeypatch.setattr(b, "load_model", load_model)
+    snapshot_key = b._metal_oom_key(b._last_load_intent)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    assert seen and seen[0] > 0
+    # A reload that never started hands the strikes back to the load that earned them.
+    assert b._gpu_oom_strikes == (snapshot_key, 2)
+
+
+def test_a_later_respawn_of_the_pinned_server_keeps_the_original_ask(monkeypatch):
+    b = _backend(_Proc(-6))
+    b._requested_n_ctx = 0  # Auto
+    loads, done = _record_loads(monkeypatch, b)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    pinned = b._last_load_intent
+
+    def commit(intent):
+        # What a real commit does to the requested state of the replayed pinned intent.
+        b._last_load_intent = intent
+        b._requested_n_ctx = int(intent.n_ctx)
+        b._requested_n_parallel = int(intent.n_parallel)
+        b._slots_cut_for_drafter = b._slots_cut_for_host_ram = False
+        b._crash_pinned_ask_n_ctx = None
+        b._process = _Proc(None, alive_for = 60)
+        return True
+
+    monkeypatch.setattr(b, "load_model", commit)
+    # A compatible GPU request rewrites the committed intent's pin; the ask must still come back.
+    b._last_load_intent = pinned = replace(pinned, gpu_ids = (0,))
+    b._process = _Proc(-9)
+    b._mtp_runtime_fallback_active = False
+    assert b._respawn_if_dead() is True
+    assert b._last_load_intent is pinned
+    assert (b._requested_n_ctx, b._requested_n_parallel) == (0, 4)
+    assert b._slots_cut_for_drafter is True
+    assert b.asked_n_ctx == 1048576
+    assert b._spec_fallback_reason == "runtime_error"
+
+
+def test_the_restored_ask_keeps_slot_saves_working(monkeypatch):
+    b = _backend(_Proc(-6))
+    loads, done = [], threading.Event()
+
+    def load_model(intent):
+        loads.append(intent)
+        b._last_load_intent = intent
+        b._requested_n_ctx = int(intent.n_ctx)
+        b._slot_loaded_identity = ("gguf", b._slot_launch_fingerprint())
+        done.set()
+        return True
+
+    monkeypatch.setattr(b, "load_model", load_model)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    assert b._requested_n_ctx == 1048576
+    assert b._slot_loaded_identity == ("gguf", b._slot_launch_fingerprint())
+
+
+def test_a_typed_context_stays_typed_on_the_crash_reload(monkeypatch):
+    b = _backend(_Proc(-6))
+    b._last_load_intent = replace(
+        b._last_load_intent, n_ctx = 131072, max_seq_length_auto_derived = False
+    )
+    loads, done = _record_loads(monkeypatch, b)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    assert (loads[0].n_ctx, loads[0].max_seq_length_auto_derived) == (104192, False)

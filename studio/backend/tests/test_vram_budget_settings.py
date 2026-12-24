@@ -5,9 +5,18 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 
 import utils.vram_budget_settings as vb
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+import _fit_calls  # noqa: E402
 
 
 def _shared_setup_1():
@@ -304,6 +313,33 @@ class TestRouteContract:
         assert rs._vram_budget_reload_required(0.85)
         assert not rs._vram_budget_reload_required(0.97)
 
+    @pytest.mark.parametrize(
+        "platform, cuda, reserve, want",
+        [
+            ("win32", True, None, 2048),
+            ("win32", True, "3000", 3000),
+            # The loader keeps llama.cpp's own 1024 for every model there, so MoE is no special case.
+            ("win32", True, "0", None),
+            ("win32", False, None, None),
+            ("linux", True, None, None),
+        ],
+    )
+    def test_the_response_names_the_margin_a_windows_moe_load_keeps(
+        self, monkeypatch, platform, cuda, reserve, want
+    ):
+        import core.inference.llama_cpp as lc
+
+        rs = self._settings_module()
+        monkeypatch.delenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", raising = False)
+        if reserve is not None:
+            monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", reserve)
+        monkeypatch.setattr(rs.sys, "platform", platform)
+        monkeypatch.setattr(
+            lc.LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda binary = None: cuda)
+        )
+        monkeypatch.setattr(rs, "_vram_budget_reload_required", lambda _fraction: False)
+        assert rs._vram_budget_response().moe_reserve_mib == want
+
     def test_reload_not_required_when_no_load_is_in_flight(self, monkeypatch):
         rs = self._settings_module()
 
@@ -499,11 +535,16 @@ class TestFloorReserve:
         assert lc._vram_usable_mib(12_000, None, 1.0, pooled = True) == pytest.approx(12_000)
 
     def test_every_pooled_caller_says_so(self):
-        # Six call sites hand _fit_context_to_vram an absolute pool budget (the sixth is
-        # the drafter probe's one-slot fit, #8872); each has to be marked, since the flag
-        # is what keeps them from double-paying.
-        compact = _shared_setup_1()
-        assert compact.count("budget_frac=1.0,pooled=True,total_mib=None,") == 6
+        # Every fit load_model runs passes an absolute pool budget; an unmarked one double-pays.
+        fits = _fit_calls.load_model_calls().fits
+        assert fits and _fit_calls.unpooled(fits) == []
+
+    def test_an_unmarked_pooled_caller_is_caught(self):
+        fits = _fit_calls.scan(
+            "self._fit_context_to_vram(1, budget_frac = 1.0, pooled = True, total_mib = None)\n"
+            "self._fit_context_to_vram(1, budget_frac = 1.0, total_mib = None)\n"
+        ).fits
+        assert _fit_calls.unpooled(fits) == fits[1:]
 
 
 class TestRetriesAndDedup:
@@ -602,12 +643,8 @@ class TestFitTarget:
 
 
 class TestPerDeviceFitTarget:
-    """On mixed cards a lowered budget's margin is spelled per device.
-
-    One broadcast margin is sized by the largest card when lowering, so on a 48 GB +
-    24 GB host at 30% it asked the 24 GB card to keep about 33 GiB free: more than
-    the card has, so llama.cpp's fitter put nothing on it.
-    """
+    """On mixed cards the margin must be per device: a broadcast one made the 24 GB card keep 33 GiB
+    free."""
 
     _ENV = {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"}
     # 48 GB and 24 GB cards at a 30% budget, legacy path (1024 MiB base).
@@ -685,8 +722,7 @@ class TestPerDeviceFitTarget:
         assert self._spell(cmd = cmd) == cmd
 
     def test_a_raised_budget_gives_each_card_its_own_smaller_margin(self):
-        # Above the default the delta is negative: at 98% the larger card may pack
-        # closer than the smaller one, where broadcast held both to the smaller's.
+        # Above the default, delta is negative: a larger card may pack closer than the smaller.
         import core.inference.llama_cpp as lc
 
         margins = lc.LlamaCppBackend._fit_target_margins_mib(
@@ -734,8 +770,7 @@ class TestPerDeviceFitTarget:
         backend = lc.LlamaCppBackend()
         rows = [(0, 47000, 49140), (1, 24000, 24576)]
         gib = 1024**3
-        # 20 GiB of weights and 4 GiB of RAM. Broadcast credits 12.7 GiB of VRAM (a
-        # 7.3 GiB spill); per card adds the 24 GB card's 6.4 GiB (a 0.9 GiB spill).
+        # Broadcast spills 7.3 GiB to RAM; per-card margins spill only 0.9 GiB.
         kwargs = dict(avail_mib = 4 * 1024, headroom_mib = 0)
         broadcast = backend._fits_without_paging(20 * gib, rows, vram_margin_mib = 33947.0, **kwargs)
         per_card = backend._fits_without_paging(

@@ -53,11 +53,8 @@ def _reclaimable_file_bytes(
     v1: bool,
     credit_mapped: bool = False,
 ) -> int:
-    """Droppable page cache in bytes: inactive_file + (active_file - mapped - dirty - writeback, conservative).
-
-    shmem/tmpfs is on the anon LRU, never counted. Not crediting active_file counted twice-read models as used.
-    ``credit_mapped``: count clean mapped pages too, as MemAvailable does; without it the reading flips as MGLRU
-    moves the same mapped pages between the lists."""
+    """Droppable cache: inactive_file + active_file minus mapped/dirty/writeback (conservative);
+    shmem excluded; credit_mapped adds clean mapped pages like MemAvailable, else MGLRU flips."""
     values: dict[str, int] = {}
     try:
         with open(path, "r", encoding = "utf-8") as f:
@@ -155,11 +152,18 @@ def cgroup_memory_budgets(
     return budgets
 
 
-def _v1_reclaimable_usage(directory: str, raw: Optional[int]) -> Optional[int]:
+def _v1_reclaimable_usage(
+    directory: str,
+    raw: Optional[int],
+    *,
+    credit_mapped: bool = False,
+) -> Optional[int]:
     """A v1 ``*.usage_in_bytes`` reading less reclaimable file cache, as ``cgroup_memory_budgets`` reads it."""
     if raw is None:
         return None
-    reclaimable = _reclaimable_file_bytes(os.path.join(directory, "memory.stat"), v1 = True)
+    reclaimable = _reclaimable_file_bytes(
+        os.path.join(directory, "memory.stat"), v1 = True, credit_mapped = credit_mapped
+    )
     return max(raw - reclaimable, 0)
 
 
@@ -263,11 +267,13 @@ def cgroup_swap_allowance_bytes(
 
 
 def cgroup_v1_memsw_headroom_bytes(
-    cgroup_root: Optional[str] = None, proc_self_cgroup: Optional[str] = None
+    cgroup_root: Optional[str] = None,
+    proc_self_cgroup: Optional[str] = None,
+    *,
+    credit_mapped: bool = False,
 ) -> Optional[int]:
-    """The tightest cgroup v1 RAM+swap (``memsw``) headroom on this cgroup and its ancestors, the most RAM and swap
-    together this process can still charge; None without a finite memsw limit. Unreadable membership is read as
-    the namespace root; a finite limit whose usage cannot be read yields 0."""
+    """Tightest cgroup v1 memsw headroom (RAM plus swap) up the cgroup chain; None without a finite
+    limit, 0 if its usage is unreadable; unreadable membership uses the root."""
     cgroup_root = CGROUP_ROOT if cgroup_root is None else cgroup_root
     proc_self_cgroup = PROC_SELF_CGROUP if proc_self_cgroup is None else proc_self_cgroup
     try:
@@ -291,7 +297,9 @@ def cgroup_v1_memsw_headroom_bytes(
         if limit is None:
             continue
         used = _v1_reclaimable_usage(
-            directory, _integer(_first_line(os.path.join(directory, "memory.memsw.usage_in_bytes")))
+            directory,
+            _integer(_first_line(os.path.join(directory, "memory.memsw.usage_in_bytes"))),
+            credit_mapped = credit_mapped,
         )
         room = 0 if used is None else max(limit - used, 0)
         best = room if best is None else min(best, room)
@@ -367,3 +375,41 @@ def credited_cgroup_headroom_mib() -> Optional[int]:
 def host_ram_capacity_mib() -> Optional[int]:
     """Host RAM this process may ever charge, in MiB: min(system total, cgroup limit)."""
     return usable_mib(system_total_mib(), cgroup_limit_mib())
+
+
+def windows_commit_mib() -> Optional[tuple[int, int]]:
+    """(commit available, commit limit) MiB; ullAvailPageFile / ullTotalPageFile are system commit, not the page file."""
+    import sys
+
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD)] + [
+                (name, ctypes.c_ulonglong)
+                for name in (
+                    "ullTotalPhys",
+                    "ullAvailPhys",
+                    "ullTotalPageFile",
+                    "ullAvailPageFile",
+                    "ullTotalVirtual",
+                    "ullAvailVirtual",
+                    "ullAvailExtendedVirtual",
+                )
+            ]
+
+        status = _MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(status)
+        if not ctypes.WinDLL("kernel32", use_last_error = True).GlobalMemoryStatusEx(
+            ctypes.byref(status)
+        ):
+            return None
+        avail, limit = int(status.ullAvailPageFile) // _MIB, int(status.ullTotalPageFile) // _MIB
+    except Exception:  # noqa: BLE001
+        return None
+    if limit <= 0 or avail < 0:
+        return None
+    return avail, limit

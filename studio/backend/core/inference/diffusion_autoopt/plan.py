@@ -231,7 +231,23 @@ def build_plan(
         if not is_gguf
         else ("UNSLOTH_DIFFUSION_ROCM_COMPILE=0" if rocm_off else None),
     )
-    add("tf32", mode == SPEED_MAX and on_cuda, None if mode == SPEED_MAX else "max tier only")
+    tf32_tier = mode in (SPEED_DEFAULT, SPEED_MAX)
+    tf32_on = ds.tf32_wanted(family)
+    add(
+        "tf32",
+        tf32_tier and on_cuda and tf32_on,
+        None
+        if tf32_tier and tf32_on
+        else (
+            (
+                f"{ds.TF32_ENV}=0"
+                if not ds.tf32_enabled()
+                else "family keeps its fp32 layers strict (UNSLOTH_DIFFUSION_TF32=1 turns TF32 on)"
+            )
+            if tf32_tier
+            else "compiled tiers only"
+        ),
+    )
     if not getattr(family, "cudnn_benchmark", True):
         add(
             "cudnn_benchmark",
@@ -253,8 +269,7 @@ def compile_cache_kwargs(
     offload_below_hooks: bool,
     deferred: bool = False,
 ) -> dict[str, Any]:
-    """The compile kwargs the compile cache fingerprints. ``deferred``: the image backend's 3rd-image profile, which
-    always compiles the ``default`` tier with explicit ``dynamic=True``."""
+    """Compile kwargs the cache fingerprints; deferred forces default tier with dynamic=True."""
     from .. import diffusion_speed as ds  # noqa: PLC0415
 
     mode = SPEED_DEFAULT if deferred else ds.normalize_speed_mode(speed_mode)

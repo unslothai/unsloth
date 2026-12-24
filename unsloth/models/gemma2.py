@@ -19,6 +19,7 @@ from .llama import (
     _LazyDeviceScratch,
 )
 from .._gc_passes import collect_garbage
+from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from ._utils import move_to_device, per_layer_device, refresh_moved_layer_devices, DEVICE_TYPE
 from unsloth_zoo.utils import _get_dtype, Version
@@ -31,6 +32,7 @@ from ..utils.attention_dispatch import (
     run_attention,
     select_attention_backend,
     resolve_prefix_seg_info,
+    applies_prefix_seg_info,
     SDPA,
 )
 from .gemma import (
@@ -108,6 +110,8 @@ def _gemma2_flash_decode(Q, K_cache, V_cache, kv_seq_len, leftpad, scale, softca
 def _flash_decode_usable(config, hidden_states, attention_mask):
     if not _FLASH_DECODE or hidden_states.dtype not in (torch.float16, torch.bfloat16):
         return False
+    if hidden_states.is_cpu:
+        return False
     if attention_mask is not None and attention_mask.dim() != 2:
         return False
     head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
@@ -134,6 +138,7 @@ def _flash_decode_usable(config, hidden_states, attention_mask):
 
 
 # Logit softcapping.
+@applies_prefix_seg_info
 def Gemma2Attention_fast_forward(
     self,
     hidden_states: torch.Tensor,
@@ -201,7 +206,7 @@ def Gemma2Attention_fast_forward(
         else isinstance(causal_mask, bool) and causal_mask is True
     )
 
-    use_flash = HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None
+    use_flash = HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None and not Q.is_cpu
 
     if use_flash:
         window = (-1, -1)
@@ -282,7 +287,7 @@ def Gemma2DecoderLayer_fast_forward(
         out_weight = torch.empty(
             self.input_layernorm.weight.shape,
             dtype = torch.float32,
-            device = f"{DEVICE_TYPE_TORCH}:0",
+            device = hidden_states.device,
         )
 
         residual = hidden_states
@@ -529,7 +534,9 @@ def Gemma2Model_fast_forward_inference(
     norm_weight = self.model.layers[0].input_layernorm.weight
     out_weights = _LazyDeviceScratch(
         DEVICE_COUNT,
-        lambda device: torch.empty_like(norm_weight, dtype = torch.float32, device = device),
+        # Shape only: under FSDP2 block streaming this is still a DTensor; empty_like would copy that.
+        lambda device: torch.empty(norm_weight.shape, dtype = torch.float32, device = device),
+        self.model.layers,
     )
     input_ids = input_ids[:, : self.max_seq_length]
     hidden_states = self.model.embed_tokens(input_ids)
@@ -584,6 +591,7 @@ def Gemma2Model_fast_forward_inference(
     for idx, decoder_layer in enumerate(self.model.layers):
         if block_swap is not None:
             block_swap.enter(idx)
+        onloaded = onload_offloaded(decoder_layer)
         # For pipeline parallelism every tensor must be on the same device; this movement happens once per GPU in PP.
         layer_device, device_index = per_layer_device(decoder_layer)
         hidden_states, position_ids = move_to_device(layer_device, hidden_states, position_ids)
@@ -633,6 +641,7 @@ def Gemma2Model_fast_forward_inference(
         )
         hidden_states += residual
 
+        release_offloaded(onloaded)
         if block_swap is not None:
             block_swap.leave(idx)
         next_decoder_cache.append(present_key_value)
@@ -682,7 +691,9 @@ class FastGemma2Model(FastLlamaModel):
         correct_dtype = None,
     ):
         # Gemma does not downcast RoPE.
-        model, tokenizer = patch_model_and_tokenizer(
+        from .fsdp2_load import patch_loaded_model
+
+        model, tokenizer = patch_loaded_model(
             model, tokenizer, downcast_rope = False, correct_dtype = correct_dtype
         )
 

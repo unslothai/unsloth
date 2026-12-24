@@ -765,7 +765,9 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
                 f"the {OWN_TURN_RESERVE_MS}ms it then takes to start, stop and remove a turn of "
                 "our own. Stopping it would permanently truncate the reply the rest of the film "
                 "and the final census measure, so nothing was stopped. Lower --stream-tail-chars "
-                "or move this slot past the drain"
+                "or move this slot past the drain",
+                # No wait at all: the slot opened too late for any reply to drain in it.
+                slot_missed = drain_ms <= 0,
             )
         # Re-check the reserve: once Enter is pressed the turn cannot be abandoned.
         if remaining_ms() < OWN_TURN_RESERVE_MS:
@@ -782,6 +784,15 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
     messages_before = _ev(ctx, "() => window.__sb.dom.threadTotal()")
     ctx.page.fill('textarea[aria-label="Message input"]', OWN_TURN_TEXT)
     ctx.page.wait_for_timeout(80)
+    needed_ms = OWN_TURN_FIXED_AFTER_SEND_MS + OWN_TURN_POLL_MS
+    left_ms = remaining_ms()
+    if left_ms < needed_ms:
+        ctx.page.fill('textarea[aria-label="Message input"]', "")
+        return not_run(
+            f"this machine reached the send with {max(0.0, left_ms):.0f}ms of the slot left, and "
+            f"starting, stopping and removing a turn takes at least {needed_ms}ms, so nothing was sent",
+            slot_missed = True,
+        )
     ctx.page.keyboard.press("Enter")
     own_generation = True
     sent_at = time.monotonic()
@@ -948,13 +959,19 @@ def settings(ctx: ActionContext) -> ActionResult:
 @register_action(name = "model_change", default_budget_ms = 10000)
 def model_change(ctx: ActionContext) -> ActionResult:
     """Open the model picker and select a row marked with data-model-picker-option."""
-    trigger = ctx.page.query_selector("button.unsloth-model-selector-trigger")
+    trigger = ctx.page.query_selector(
+        'button[data-tour="chat-model-selector"], button.unsloth-model-selector-trigger'
+    )
     if trigger is None:
         return not_run("no model selector trigger on the page")
     before = _ev(ctx, "() => window.__sb.dom.currentModelLabel()")
     started = time.monotonic()
-    # Click the label: a `span[data-eject-hit]` at the right edge ejects the model.
-    trigger.click(position = {"x": 8, "y": 8})
+    # Click the name: the composer chip's logo (left) and the header trigger's right edge eject.
+    name = trigger.query_selector(".composer-model-chip-name")
+    if name is not None:
+        name.click()
+    else:
+        trigger.click(position = {"x": 8, "y": 8})
     opened_ms = None
     deadline = started + SETTLE_TIMEOUT_MS / 1000
     while time.monotonic() < deadline:
@@ -971,7 +988,11 @@ def model_change(ctx: ActionContext) -> ActionResult:
         """
       (name) => {
         const opts = window.__sb.dom.modelOptions();
-        const target = opts.find(b => (b.textContent || '').trim() === name) || opts[0];
+        // aria-expanded marks a Discover row, which opens its quants instead of loading.
+        const target =
+          opts.find(b => (b.textContent || '').trim() === name) ||
+          opts.find(b => !b.hasAttribute('aria-expanded')) ||
+          opts[0];
         if (!target) return null;
         target.click();
         return (target.textContent || '').trim();
@@ -982,6 +1003,10 @@ def model_change(ctx: ActionContext) -> ActionResult:
     ctx.page.wait_for_timeout(300)
     select_ms = (time.monotonic() - select_started) * 1000
     after = _ev(ctx, "() => window.__sb.dom.currentModelLabel()")
+    # The composer picker stays open on its reasoning controls after a pick; Escape closes it.
+    if _ev(ctx, "() => Boolean(document.querySelector('[data-composer-model-picker]'))"):
+        ctx.page.keyboard.press("Escape")
+        ctx.page.wait_for_timeout(200)
     closed = not _ev(ctx, "() => Boolean(window.__sb.dom.modelMenu())")
     ok = picked is not None and closed
     return ActionResult(
@@ -1506,9 +1531,8 @@ def image_upload(ctx: ActionContext) -> ActionResult:
     try:
         plus.click(timeout = max(500, min(ctx.budget_ms // 3, 5000)))
     except Exception as exc:  # noqa: BLE001
-        # Radix opens the menu on pointerdown, so the click can time out on the modal open after it
-        # took effect (that open grows with DOM size). The menu this attempt opened is the click's
-        # effect: carry on with it.
+        # Radix opens the menu on pointerdown, so the click can time out after its open took effect
+        # (the open grows with DOM size); an open menu is the click's effect, so carry on.
         if _ev(ctx, _NEW_MENU_OPEN_JS) is True:
             click_overran = True
         else:

@@ -249,6 +249,12 @@ const FIELDS: FieldCase[] = [
     different: false,
   },
   {
+    key: "engramPrecision",
+    statusKey: "engram_precision",
+    same: "Q8_0",
+    different: "BF16",
+  },
+  {
     key: "mlxInt8Prefill",
     statusKey: "mlx_int8_prefill_requested",
     same: true,
@@ -257,6 +263,18 @@ const FIELDS: FieldCase[] = [
   {
     key: "mlxAnePrefill",
     statusKey: "mlx_ane_prefill_requested",
+    same: true,
+    different: false,
+  },
+  {
+    key: "mlxFastVerify",
+    statusKey: "mlx_fast_verify_requested",
+    same: true,
+    different: false,
+  },
+  {
+    key: "mlxPreserveDtype",
+    statusKey: "mlx_preserve_dtype",
     same: true,
     different: false,
   },
@@ -473,6 +491,9 @@ test("every PerModelConfig field is either compared or deliberately excluded", (
     "engineKvCacheDtype",
     "engineSeed",
     "engineGpuMemoryUtilization",
+    // Compared ahead of the table for a Strata resident.
+    "engineMtp",
+    "engineParallelRequests",
     // Compared ahead of the table, against the status's requested load_in_4bit.
     "loadIn4bit",
     // Qualifies selectedGpuIds rather than adding a dimension of its own: it is read, as
@@ -480,6 +501,10 @@ test("every PerModelConfig field is either compared or deliberately excluded", (
     "selectedGpuIndexKind",
     // Compared through standing.splitRatio, which the caller seeds from it.
     "tensorSplit",
+    // NPU picks never adopt a resident: loadNpuModel always reaches /load, which compares them.
+    "npuPowerMode",
+    "npuPrefillChunkLen",
+    "npuImgPreResize",
   ]);
   const unclassified = [...declared].filter(
     (field) => !compared.has(field) && !excluded.has(field),

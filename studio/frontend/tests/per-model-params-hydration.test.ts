@@ -9,6 +9,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
 // Skip the legacy import path: it would look for settings this test never wrote.
@@ -53,6 +54,7 @@ function applyStatus(
       response: STATUS,
       modelId,
       presetSource: store.activePresetSource,
+      presetEditedKeys: store.presetEditedKeys,
       loadedContextLength: STATUS_CONTEXT_LENGTH,
     }),
     {
@@ -62,9 +64,8 @@ function applyStatus(
   );
 }
 
-async function settled(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 600));
-}
+const elapse = mockElapsedTime();
+const settled = () => elapse(600);
 
 test("a status response that beats hydration keeps the model's settings", async () => {
   settingsHttp.settings = {
@@ -530,7 +531,7 @@ test("a remembered budget is capped by a non-GGUF load", () => {
   const composer = readSrc("features/chat/shared-composer.tsx");
   assert.match(
     composer,
-    /maxTokensCap: replayMaxTokensCap\(\s*loadedContextFields\(resp\)\.loadedContextLength \?\?\s*\(!resp\.is_gguf && effectiveMaxSeqLength > 0/,
+    /const paneMaxTokensCap = replayMaxTokensCap\(\s*loadedContextFields\(resp\)\.loadedContextLength \?\?\s*\(!resp\.is_gguf && effectiveMaxSeqLength > 0/,
   );
 
   const status = readSrc("features/chat/lib/apply-inference-status-to-store.ts");

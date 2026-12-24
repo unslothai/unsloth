@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { DisclosureSummary } from "@/components/context-summary";
 import { useHubDownloadQueue, useQueuedHubEntries } from "./use-hub-download-queue";
 import {
   Tooltip,
@@ -33,12 +34,15 @@ import {
 } from "./download-manager-controller";
 import { DownloadProgressBar } from "./download-progress-bar";
 import { presentedProgress } from "./download-presentation";
+import { isRetryableDownload } from "./retry-download";
+import { ReloadIcon } from "@/lib/reload-icon";
+import { retryDownload } from "./retry-start";
 import {
   type PendingStart,
   usePendingStarts,
   visiblePendingStarts,
 } from "./pending-starts";
-import { assetLabel } from "./required-assets";
+import { assetLabel, isRequiredAssetJob } from "./required-assets";
 import { queuedStagedEntries, useStagedDownloadQueues } from "./staged-download-queue";
 import { isTrainingDownloadVariant } from "./training-downloads";
 import { useTrainingDownloads } from "./use-training-downloads";
@@ -97,43 +101,28 @@ function repoLabel(repoId: string): string {
   return isAudioCppFolderId(repoId) ? audioCppDisplayName(repoId) : repoId;
 }
 
-function isRequiredAssetJob(job: RowSubject): boolean {
-  if (!job.variant?.startsWith("@")) return false;
-  // The staging page tagged the entry it picked, which is the only reliable answer: a checkpoint
-  // can be a curated single .safetensors and companion repos carry .safetensors too, so the
-  // extension decides nothing. The old guess stays for jobs persisted before the flag existed,
-  // which would otherwise change label mid-download after a restart.
-  const isModelFile =
-    job.checkpoint ??
-    job.scopedFiles?.some((file) => file.toLowerCase().endsWith(".gguf"));
-  return !isModelFile;
-}
-
 // Only staged media picks set checkpoint=false; other scoped jobs (Decision API model) carry no flag.
 const REQUIRED_ASSET_NOTE =
   "Required to run this model. Downloaded once, shared across compatible variants.";
 
 function variantSuffix(job: RowSubject): string {
   if (isTrainingDownloadVariant(job.variant)) return " · Training model";
-  if (job.variant?.startsWith("@")) {
-    return ` · ${
-      isRequiredAssetJob(job)
-        ? assetLabel(
-            { repoId: job.repoId, files: job.scopedFiles, bytes: 0 },
-            "Required assets",
-          )
-        : "Model file"
-    }`;
-  }
+  if (job.variant?.startsWith("@")) return " · Model files";
   return job.variant ? ` · ${job.variant}` : "";
 }
 
 function RowTitle({ job }: { job: RowSubject }) {
+  // Put the component first so a long repository name can't hide its precision.
+  const label = job.presentation?.label ?? (
+    isRequiredAssetJob(job)
+      ? assetLabel({ repoId: job.repoId, files: job.scopedFiles, bytes: 0 }, "Required assets")
+      : null
+  );
   return (
     <span className="min-w-0 flex-1 truncate text-ui-12p5 font-medium text-foreground">
-      {job.presentation?.label ?? repoLabel(job.repoId)}
+      {label ?? repoLabel(job.repoId)}
       <span className="text-muted-foreground">
-        {job.presentation ? ` · ${repoLabel(job.repoId)}` : variantSuffix(job)}
+        {label ? ` · ${repoLabel(job.repoId)}` : variantSuffix(job)}
       </span>
     </span>
   );
@@ -207,6 +196,10 @@ function DownloadRow({
     job.state === "complete" ||
     job.state === "cancelled" ||
     job.state === "error";
+  const canRetry =
+    (job.state === "error" || job.state === "cancelled") &&
+    !starting &&
+    isRetryableDownload(job);
   const progress = presentedProgress(job);
   return (
     <li className="flex flex-col gap-1.5 py-2.5 pl-4 pr-3">
@@ -225,6 +218,30 @@ function DownloadRow({
             strokeWidth={2}
             className="size-4 shrink-0 text-destructive"
           />
+        )}
+        {canRetry && (
+          <Tooltip>
+            <TooltipTrigger asChild={true}>
+              <button
+                type="button"
+                aria-label="Retry download"
+                onClick={() => void retryDownload(job)}
+                className={cn(
+                  "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors",
+                  "hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]",
+                )}
+              >
+                <HugeiconsIcon
+                  icon={ReloadIcon}
+                  strokeWidth={1.75}
+                  className="size-3.5"
+                />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top" sideOffset={4}>
+              Retry download
+            </TooltipContent>
+          </Tooltip>
         )}
         <Tooltip>
           <TooltipTrigger asChild={true}>
@@ -266,7 +283,7 @@ function DownloadRow({
       ) : null}
       {!starting && job.details?.length ? (
         <details className="text-ui-11">
-          <summary>Installation details</summary>
+          <DisclosureSummary className="w-fit">Installation details</DisclosureSummary>
           <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all">
             {job.details.join("\n")}
           </pre>
@@ -342,7 +359,7 @@ export function DownloadManagerPanel({
               type="button"
               aria-label={headerLabel}
               onClick={() => setCollapsed(false)}
-              className="hub-download-fab pointer-events-auto"
+              className="hub-download-fab pointer-events-auto modal-pe-live glass-card"
             >
               <HugeiconsIcon
                 icon={Download01Icon}
@@ -359,7 +376,7 @@ export function DownloadManagerPanel({
           </TooltipContent>
         </Tooltip>
       ) : (
-        <div className="hub-download-panel pointer-events-auto flex min-h-0 w-[min(400px,calc(100vw-2rem))] flex-col overflow-hidden">
+        <div className="hub-download-panel pointer-events-auto modal-pe-live glass-card relative flex min-h-0 w-[min(400px,calc(100vw-2rem))] flex-col overflow-hidden">
           <div className="flex items-center gap-2 border-b border-[color-mix(in_oklab,var(--foreground)_calc(7%*var(--contrast-edge-gain,1)),transparent)] py-2 pl-4 pr-3">
             <span className="min-w-0 flex-1 truncate text-ui-12p5 font-semibold text-foreground">
               {headerLabel}
@@ -386,7 +403,12 @@ export function DownloadManagerPanel({
               />
             ))}
             {queued.map((entry, i) => <li key={`${entry.planId}:${i}`} className="flex flex-col gap-1.5 py-2.5 pl-4 pr-3">
-              <span className="truncate text-ui-12p5 font-medium">{entry.repoId}<span className="text-muted-foreground"> · {entry.checkpoint !== false ? "Model file" : assetLabel(entry, "Required assets")}</span></span>
+              <span className="truncate text-ui-12p5 font-medium">
+                {entry.checkpoint !== false ? entry.repoId : assetLabel(entry, "Required assets")}
+                <span className="text-muted-foreground">
+                  {" · "}{entry.checkpoint !== false ? "Model files" : entry.repoId}
+                </span>
+              </span>
               <span className="text-ui-11 text-muted-foreground">{entry.checkpoint !== false ? "Queued" : `Queued · ${REQUIRED_ASSET_NOTE}`}</span>
             </li>)}
             {unlistedStarts.map((start) => (

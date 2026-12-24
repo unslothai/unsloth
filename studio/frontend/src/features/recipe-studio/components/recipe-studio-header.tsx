@@ -14,7 +14,6 @@ import {
   Alert02Icon,
   CookBookIcon,
   FloppyDiskIcon,
-  AlertCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type KeyboardEvent, type ReactElement, useState } from "react";
@@ -85,10 +84,10 @@ export function RecipeStudioHeader({
   }
 
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-4 border-b px-4 py-3 max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-x-2 max-sm:gap-y-2.5 max-sm:px-3">
-      <div className="flex min-w-0 items-center gap-3">
+    <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-4 border-b px-4 py-3 max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-x-2 max-sm:gap-y-2.5 max-sm:px-3 phone:pt-1.5">
+      <div className="flex min-w-0 items-center gap-3 phone:min-h-9 phone:pl-10">
         <div
-          className="flex size-8 shrink-0 items-center justify-center rounded-md corner-squircle border border-border/70 bg-muted/20"
+          className="flex phone:hidden size-8 shrink-0 items-center justify-center rounded-md corner-squircle border border-border/70 bg-muted/20"
           aria-hidden={true}
         >
           <HugeiconsIcon
@@ -168,7 +167,7 @@ export function RecipeStudioHeader({
                   >
                     <HugeiconsIcon
                       icon={
-                        w.severity === "error" ? AlertCircleIcon : Alert02Icon
+                        w.severity === "error" ? Alert02Icon : Alert02Icon
                       }
                       className={`mt-0.5 size-3 shrink-0 ${w.severity === "error" ? "text-destructive" : RECIPE_STUDIO_WARNING_ICON_TONE}`}
                     />

@@ -21,7 +21,6 @@ import {
 import {
   exportConversationByFormat,
   DeleteChatFilesSwitch,
-  EditProjectDialog,
   NewProjectDialog,
   type ProjectRecord,
   SectionNameDialog,
@@ -37,6 +36,7 @@ import {
   normalizeSectionName,
   notifyChatHistoryUpdated,
   rangeBetween,
+  newChatsStartTemporary,
   regenerateChatTitleWithToast,
   removeCustomSectionWithUndo,
   renameChatItem,
@@ -53,16 +53,17 @@ import {
   useSidebarOrganizationStore,
   useFileProjectInSection,
 } from "@/features/chat";
+import { openProjectSettings } from "@/features/chat/stores/project-settings-dialog-store";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
-import { MessageCircleIcon, StarPointedIcon } from "@/lib/hugeicons-derived";
+import { useTimeZone } from "@/lib/time-format";
+import { MessageCircleIcon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
-  Archive03Icon,
+  ArchiveIcon,
   ArchiveRestoreIcon,
   Cancel01Icon,
-  Delete02Icon,
   LayerIcon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
@@ -193,7 +194,7 @@ const SECTION_ICONS: Partial<Record<ChatsSection, IconSvgElement>> = {
   chats: MessageCircleIcon,
   projects: ProjectIcon,
   sections: LayerIcon,
-  archived: Archive03Icon,
+  archived: ArchiveIcon,
 };
 
 const SECTION_SORTS: SortChoice<SectionSortKey>[] = [
@@ -334,7 +335,6 @@ export function ChatsLibrary({
   }, []);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [renaming, setRenaming] = useState<SidebarItem | null>(null);
-  const [editing, setEditing] = useState<ProjectRecord | null>(null);
   const [creatingProject, setCreatingProject] = useState(false);
   const [newProjectSection, setNewProjectSection] = useState<string | null>(null);
   const newProjectInSection = (sectionId: string) => {
@@ -423,12 +423,12 @@ export function ChatsLibrary({
     return { projectChatCounts: byProject, sectionChatCounts: bySection };
   }, [items, sectionOf]);
   const visibleProjects = useMemo(() => {
-    const terms = searchTerms(query);
+    const terms = searchTerms(listQuery);
     const matched = projects.filter(
       (p) => (!embedded || favoriteProjects.has(p.id)) && matchesTerms(terms, p.name, p.instructions),
     );
     return sortProjects(matched, prefs.projectSort, stats, pinnedProjects, locale);
-  }, [projects, query, prefs.projectSort, stats, pinnedProjects, locale, embedded, favoriteProjects]);
+  }, [projects, listQuery, prefs.projectSort, stats, pinnedProjects, locale, embedded, favoriteProjects]);
 
   const projectIdSet = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
   const projectSectionOf = useMemo(
@@ -440,12 +440,12 @@ export function ChatsLibrary({
     [sections, items, sectionOf, projectSectionOf, projectIdSet],
   );
   const visibleSections = useMemo(() => {
-    const terms = searchTerms(query);
+    const terms = searchTerms(listQuery);
     const matched = sections.filter(
       (entry) => (!embedded || favoriteSections.has(entry.id)) && matchesTerms(terms, entry.name),
     );
     return sortSections(matched, prefs.sectionSort, sectionStatsById, locale);
-  }, [sections, query, prefs.sectionSort, sectionStatsById, locale, embedded, favoriteSections]);
+  }, [sections, listQuery, prefs.sectionSort, sectionStatsById, locale, embedded, favoriteSections]);
   const mixed = section === "all" && !embedded;
   const allEntries = useMemo(
     () =>
@@ -486,6 +486,8 @@ export function ChatsLibrary({
     [shownEntries, visibleChats, visibleCount],
   );
   const groupTime = prefs.dateField;
+  const zone = useTimeZone();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: zone moves the date buckets.
   const groupingOptions = useMemo(
     () => ({
       time: groupTime,
@@ -493,7 +495,7 @@ export function ChatsLibrary({
       pinned: pinnedFirst && !ungrouped ? pinned : undefined,
       sectionOf,
     }),
-    [groupTime, prefs.sort, pinnedFirst, ungrouped, pinned, sectionOf],
+    [groupTime, prefs.sort, pinnedFirst, ungrouped, pinned, sectionOf, zone],
   );
   const groups = useMemo(
     () => groupChats(shownChats, groupBy, groupingOptions),
@@ -515,7 +517,7 @@ export function ChatsLibrary({
 
   const sectionProjects = useMemo(() => {
     if (!openSectionId) return [];
-    const terms = searchTerms(query);
+    const terms = searchTerms(listQuery);
     return sortProjects(
       projects.filter(
         (p) => projectSectionOf.get(p.id) === openSectionId && matchesTerms(terms, p.name, p.instructions),
@@ -525,7 +527,7 @@ export function ChatsLibrary({
       pinnedProjects,
       locale,
     );
-  }, [openSectionId, projects, projectSectionOf, query, prefs.projectSort, stats, pinnedProjects, locale]);
+  }, [openSectionId, projects, projectSectionOf, listQuery, prefs.projectSort, stats, pinnedProjects, locale]);
 
   const allModelFacets = useMemo(() => modelFacets(scoped, models), [scoped, models]);
   const facets = useMemo(
@@ -619,7 +621,7 @@ export function ChatsLibrary({
     const runtime = useChatRuntimeStore.getState();
     runtime.setActiveThreadId(null);
     runtime.setActiveProjectId(id);
-    runtime.setIncognito(false);
+    runtime.setIncognito(!id && newChatsStartTemporary());
     void navigate({
       to: "/chat",
       search: id ? { project: id } : { new: crypto.randomUUID() },
@@ -658,10 +660,9 @@ export function ChatsLibrary({
     setSelection(new Set());
     setChatsSection(ids, sectionId);
     if (sectionId) {
-      setPinned(
-        ids.filter((id) => pinned.has(id)),
-        false,
-      );
+      const unpinned = ids.filter((id) => pinned.has(id));
+      setPinned(unpinned, false);
+      useSidebarOrganizationStore.getState().recordUnpinFilings("chat", sectionId, unpinned);
       setSectionHidden(sectionId, false);
     }
     toast.success(
@@ -919,7 +920,7 @@ export function ChatsLibrary({
         `section-${entry.name}`,
       ),
     newChatIn,
-    editProject: setEditing,
+    editProject: (project) => openProjectSettings(project.id),
     togglePinProject,
     projectChatCounts,
     sectionChatCounts,
@@ -978,7 +979,7 @@ export function ChatsLibrary({
       if (archived) {
         return (
           <EmptyState
-            icon={Archive03Icon}
+            icon={ArchiveIcon}
             title={t("library.chats.empty.archivedTitle")}
             description={t("library.chats.empty.archivedDescription")}
           />
@@ -1020,7 +1021,9 @@ export function ChatsLibrary({
         {filedProjects}
         {filedProjects && (
           <div className="mt-2">
-            <GroupHeading count={visibleChats.length}>{t("library.chats.sections.chats")}</GroupHeading>
+            <GroupHeading count={visibleChats.length} divider={view === "list"}>
+              {t("library.chats.sections.chats")}
+            </GroupHeading>
           </div>
         )}
         {chatListing()}
@@ -1109,7 +1112,7 @@ export function ChatsLibrary({
           groups.map((group) => (
             <section key={group.key} aria-label={groupBy === "none" ? undefined : groupLabel(group)} className="not-first:mt-6">
               {groupBy !== "none" && (
-                <GroupHeading count={groupTotals.get(group.key) ?? group.items.length}>
+                <GroupHeading count={groupTotals.get(group.key) ?? group.items.length} divider={list}>
                   {groupLabel(group)}
                 </GroupHeading>
               )}
@@ -1141,7 +1144,7 @@ export function ChatsLibrary({
   function renderSections() {
     if (!loaded) return null;
     if (visibleSections.length === 0) {
-      return query.trim() ? (
+      return listQuery.trim() ? (
         <EmptyState
           icon={LayerIcon}
           title={t("library.empty.noMatchesTitle")}
@@ -1211,6 +1214,7 @@ export function ChatsLibrary({
       <div className="@container mt-6">
         <GroupHeading
           count={sectionProjects.length}
+          divider={view === "list"}
           countLabel={t(
             sectionProjects.length === 1
               ? "library.chats.project.oneProject"
@@ -1238,7 +1242,7 @@ export function ChatsLibrary({
   }
 
   const sectionPills = (
-    <nav aria-label={t("library.chats.sections.ariaLabel")} className="flex flex-wrap items-center gap-x-8 gap-y-2 pl-3.5">
+    <nav aria-label={t("library.chats.sections.ariaLabel")} className="flex flex-wrap items-center gap-x-8 gap-y-2 pl-3.5 max-md:-mx-4 max-md:flex-nowrap max-md:gap-x-6 max-md:overflow-x-auto max-md:px-4 [scrollbar-width:none]! [&::-webkit-scrollbar]:hidden!">
       {CHATS_SECTIONS.map((entry) => {
         const active = openSectionId ? entry === "sections" : entry === section;
         return (
@@ -1248,7 +1252,7 @@ export function ChatsLibrary({
             aria-current={active ? "page" : undefined}
             onClick={() => go(entry === "all" ? {} : { chatView: entry })}
             className={cn(
-              "flex h-8 items-center gap-2 rounded-full font-heading text-ui-14 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+              "flex h-8 shrink-0 items-center gap-2 rounded-full font-heading text-ui-14 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
               active && "font-medium text-foreground",
             )}
           >
@@ -1439,7 +1443,7 @@ export function ChatsLibrary({
       {embedded ? (
         embedded.render(favoriteEntries())
       ) : (
-        <main className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] px-6 pb-24 pt-8 font-heading sm:px-10">
+        <main className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] 4xl:page-wide page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10">
           <LibraryHeader
             title={title}
             controls={
@@ -1463,11 +1467,11 @@ export function ChatsLibrary({
             }
             tabs={tabs ?? null}
           />
-          <div className="flex flex-col gap-5 pl-3 font-sans">
+          <div className="flex flex-col gap-5 pl-3 max-md:pl-0 font-sans">
             {sectionPills}
             {sectionHeader && <div className="mt-3">{sectionHeader}</div>}
           </div>
-          <div className="pl-3 font-sans">
+          <div className="pl-3 max-md:pl-0 font-sans">
             {section === "all"
               ? renderAll()
               : section === "projects"
@@ -1496,7 +1500,7 @@ export function ChatsLibrary({
             <div
               role="toolbar"
               aria-label={t("shell.selection.countSelected", { count: selectedChats.length })}
-              className="fixed bottom-8 left-1/2 z-30 flex font-sans -translate-x-1/2 items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]"
+              className="glass-card fixed bottom-8 left-1/2 z-30 flex font-sans -translate-x-1/2 items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]"
             >
               <span aria-live="polite" className="mr-4 whitespace-nowrap text-sm font-medium">
                 {t("shell.selection.countSelected", { count: selectedChats.length })}
@@ -1525,7 +1529,7 @@ export function ChatsLibrary({
                     onClick={() => archiveChats(selectedChats)}
                     className={cn(BAR_PILL, BAR_OUTLINE)}
                   >
-                    <HugeiconsIcon icon={Archive03Icon} strokeWidth={1.75} className="size-4" />
+                    <HugeiconsIcon icon={ArchiveIcon} strokeWidth={1.75} className="size-4" />
                     {t("settings.data.library.archive")}
                   </button>
                 </>
@@ -1538,7 +1542,7 @@ export function ChatsLibrary({
                   "bg-destructive/10 text-destructive transition-colors hover:bg-destructive/15",
                 )}
               >
-                <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} className="size-4" />
+                <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-4" />
                 {t("common.delete")}
               </button>
               <DropdownMenu>
@@ -1612,14 +1616,6 @@ export function ChatsLibrary({
           }
         }}
         onOpenChange={(open) => !open && setRenaming(null)}
-      />
-      <EditProjectDialog
-        project={editing}
-        onOpenChange={(open) => !open && setEditing(null)}
-        onDelete={(project) => {
-          setEditing(null);
-          actions.deleteProject(project);
-        }}
       />
       <NewProjectDialog
         open={creatingProject}

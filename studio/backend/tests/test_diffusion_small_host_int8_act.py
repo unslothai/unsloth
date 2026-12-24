@@ -55,10 +55,13 @@ def test_family_allowlist_and_kill_switch(monkeypatch):
     assert sh.int8_act_family(types.SimpleNamespace(name = "qwen-image"))
     assert sh.int8_act_family(types.SimpleNamespace(name = "Qwen-Image"))
     assert sh.int8_act_family("qwen-image")
-    for other in ("qwen-image-edit", "flux.1", "z-image", "hidream-i1", "qwen-image-2.1", None):
+    assert sh.int8_act_family(types.SimpleNamespace(name = "qwen-image-edit"))
+    assert sh.int8_act_family("Qwen-Image-Edit")
+    for other in ("qwen-image-layered", "flux.1", "z-image", "hidream-i1", "qwen-image-2.1", None):
         assert not sh.int8_act_family(types.SimpleNamespace(name = other))
     monkeypatch.setenv(sh.INT8_ACT_ENV, "0")
     assert not sh.int8_act_family(types.SimpleNamespace(name = "qwen-image"))
+    assert not sh.int8_act_family(types.SimpleNamespace(name = "qwen-image-edit"))
 
 
 def test_quantize_sets_the_flag_only_when_asked():
@@ -97,6 +100,29 @@ def test_device_gate_turing_only(monkeypatch):
         sh._INT8_ACT_DEVICE_OK.clear()
         _fake_cuda(monkeypatch, cap = cap)
         assert not sh.int8_act_device_ok("cuda"), cap
+
+
+@pytest.mark.parametrize("cap", [(7, 5), (7, 0), (8, 0), (8, 6), (8, 9), (9, 0), (12, 0)])
+def test_only_turing_shares_the_prepared_input(monkeypatch, cap):
+    class OnCard(torch.Tensor):
+        is_cuda = property(lambda self: True)
+
+    torch.manual_seed(0)
+    monkeypatch.setattr(sh, "_INT8_MIN_ELEMENTS", 1)
+    block = torch.nn.ModuleList(torch.nn.Linear(256, 128) for _ in range(2))
+    sh.quantize_int8_weight_(
+        block, compute_dtype = torch.float32, work_device = "cpu", act_int8 = True, rot_group = 16
+    )
+    x = torch.randn(1, 20, 256)
+    want = [layer._forward_int8_act(x) for layer in block] if cap == (7, 5) else None
+    device_ok = sh.int8_act_device_ok
+    monkeypatch.setattr(sh, "int8_act_device_ok", lambda device: device_ok("cuda"))
+    _fake_cuda(monkeypatch, cap = cap)
+    got = sh.shared_int8_linears(x.as_subclass(OnCard), tuple(block))
+    if want is None:
+        assert got is None
+    else:
+        assert all(torch.equal(a, b) for a, b in zip(got, want))
 
 
 def test_device_gate_refuses_rocm_cpu_and_a_wrong_or_failing_kernel(monkeypatch):
@@ -166,3 +192,27 @@ def test_forward_routes_by_dtype_rows_alignment_and_device(monkeypatch):
     off, _ = _layer(k = 256, n = 128, act_int8 = False)
     assert torch.equal(layer(x), off(x))
     assert calls == []
+
+
+def test_armed_layer_compiles_once_and_still_counts_eager_calls():
+    """Counting under a trace used to recompile per call (recompile limit, then eager fallback or fullgraph failure)."""
+    from torch._dynamo.testing import CompileCounter
+
+    layer, _ = _layer(k = 64, n = 64)
+    assert layer.act_int8
+    x = torch.randn(17, 64, dtype = torch.float16)
+    layer = layer.half()
+    before = sh.int8_act_counts()["dequant"]
+    with torch.no_grad():
+        ref = layer(x)
+    assert sh.int8_act_counts()["dequant"] == before + 1
+    counter = CompileCounter()
+    torch._dynamo.reset()
+    try:
+        fn = torch.compile(layer, backend = counter, fullgraph = True)
+        with torch.no_grad():
+            outs = [fn(x) for _ in range(12)]
+    finally:
+        torch._dynamo.reset()
+    assert counter.frame_count == 1
+    assert all(torch.equal(o, ref) for o in outs)

@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import copy
 import errno
+import hashlib
 import io
+import itertools
 import json
 import logging
 import os
@@ -15,8 +18,13 @@ import tempfile
 import threading
 import unicodedata
 import zipfile
+from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
+from datetime import date
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Optional
+from typing import Iterable, Optional
 
 import yaml
 
@@ -32,13 +40,17 @@ MAX_SKILL_PAGE_CHARS = 8_000
 MIN_SKILL_PAGE_CHARS = 64
 MAX_SKILL_CATALOG_BYTES = 1_536
 LARGE_SKILL_CATALOG_BYTES = 4_096
+SKILL_CATALOG_NAMES_PREFIX = "- Also enabled (read_skill for details): "
 MAX_SKILL_RESOURCE_PATH_BYTES = 400
 MAX_SKILL_PATH_COMPONENTS = 256
 MAX_SKILLS_PER_ROOT = 1_000
 MAX_SKILL_INSTRUCTIONS_BYTES = 256 * 1024
 MAX_SKILL_ARCHIVE_BYTES = 20 * 1024 * 1024
 MAX_SKILL_ARCHIVE_FILES = 200
+MAX_SKILLS_PER_ARCHIVE = 300
+SKILL_FILES_HINT = " Files in this skill: "
 MAX_SKILL_FRONTMATTER_PAIRS = 10_000
+MAX_SKILL_DESCRIPTION_CHARS = 1024
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +60,7 @@ _OVERRIDES_NAME = "skill-overrides.json"
 _DIR_FD_OPENS = (
     hasattr(os, "O_DIRECTORY") and os.open in os.supports_dir_fd and os.stat in os.supports_dir_fd
 )
+_SCANDIR_FD = _DIR_FD_OPENS and os.scandir in os.supports_fd
 _WINDOWS_RESERVED_STEMS = frozenset(
     {"con", "prn", "aux", "nul", "conin$", "conout$"}
     | {f"com{index}" for index in range(1, 10)}
@@ -66,6 +79,7 @@ class _FrontmatterLoader(yaml.SafeLoader):
     def __init__(self, stream):
         super().__init__(stream)
         self._pairs_left = MAX_SKILL_FRONTMATTER_PAIRS
+        self._expanded = {}
 
     def construct_mapping(
         self,
@@ -79,18 +93,25 @@ class _FrontmatterLoader(yaml.SafeLoader):
                 raise yaml.YAMLError("YAML frontmatter has too many keys.")
         return super().construct_mapping(node, deep = deep)
 
-    def flatten_mapping(self, node):
+    def expanded_pairs(self, node):
+        # Counted on the composed nodes, not on what flatten_mapping leaves: PyYAML 6.0.4
+        # de-duplicates repeated merges, and the same frontmatter must be refused on every version.
+        if id(node) in self._expanded:
+            return self._expanded[id(node)]
         total = len(node.value)
         for key, value in node.value:
             if key.tag != "tag:yaml.org,2002:merge":
                 continue
             for merged in value.value if isinstance(value, yaml.SequenceNode) else (value,):
                 if isinstance(merged, yaml.MappingNode):
-                    self.flatten_mapping(merged)
-                    total += len(merged.value)
+                    total += self.expanded_pairs(merged)
                 if total > MAX_SKILL_FRONTMATTER_PAIRS:
                     raise yaml.YAMLError("YAML merge keys expand too far.")
-        if total > MAX_SKILL_FRONTMATTER_PAIRS:
+        self._expanded[id(node)] = total
+        return total
+
+    def flatten_mapping(self, node):
+        if self.expanded_pairs(node) > MAX_SKILL_FRONTMATTER_PAIRS:
             raise yaml.YAMLError("YAML frontmatter has too many keys.")
         super().flatten_mapping(node)
 
@@ -403,30 +424,42 @@ def _split_skill_markdown(raw: bytes) -> tuple[dict, str]:
     return frontmatter, "".join(lines[closing + 1 :])
 
 
-def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict:
+def _readable_metadata(metadata) -> Optional[dict[str, str]]:
+    if not isinstance(metadata, dict):
+        return None
+    plain = {}
+    for key, value in metadata.items():
+        if isinstance(value, bool):
+            value = str(value).lower()
+        elif isinstance(value, (int, float, date)):
+            value = str(value)
+        if isinstance(key, str) and isinstance(value, str):
+            plain[key] = value
+    return plain or None
+
+
+def _parse_skill_markdown(
+    raw: bytes,
+    parent_name: Optional[str] = None,
+    *,
+    default_name: Optional[str] = None,
+) -> dict:
     frontmatter, _ = _split_skill_markdown(raw)
 
-    name = _normalize_skill_name(frontmatter.get("name"))
+    name = _normalize_skill_name(frontmatter.get("name") or parent_name or default_name)
     if parent_name is not None and name != parent_name:
         raise SkillError(f"Skill name '{name}' must match its parent directory '{parent_name}'.")
     description = frontmatter.get("description")
-    if not isinstance(description, str) or not description.strip() or len(description) > 1024:
+    if not isinstance(description, str) or not description.strip():
         raise SkillError("Skill description must be 1-1024 characters.")
+    description = description.strip()[:MAX_SKILL_DESCRIPTION_CHARS].rstrip()
 
     compatibility = frontmatter.get("compatibility")
     if compatibility is not None and (
         not isinstance(compatibility, str) or not compatibility or len(compatibility) > 500
     ):
         raise SkillError("Skill compatibility must be 1-500 characters when provided.")
-    metadata = frontmatter.get("metadata")
-    if metadata is not None and (
-        not isinstance(metadata, dict)
-        or any(
-            not isinstance(key, str) or not isinstance(value, str)
-            for key, value in metadata.items()
-        )
-    ):
-        raise SkillError("Skill metadata keys and values must be strings.")
+    metadata = _readable_metadata(frontmatter.get("metadata"))
     # Aliases let a small file expand on serialisation; bound the expanded size.
     if (
         metadata is not None
@@ -434,6 +467,8 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
     ):
         raise SkillError("Skill metadata exceeds the 16 KB limit.")
     allowed_tools = frontmatter.get("allowed-tools")
+    if isinstance(allowed_tools, list) and all(isinstance(tool, str) for tool in allowed_tools):
+        allowed_tools = " ".join(allowed_tools)
     if allowed_tools is not None and (
         not isinstance(allowed_tools, str) or len(allowed_tools) > 1024
     ):
@@ -445,19 +480,50 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         not isinstance(license_value, str) or len(license_value) > 1024
     ):
         raise SkillError("Skill license must be a string of at most 1024 characters.")
+    # Claude Code extensions, outside the Agent Skills spec: an unreadable value falls
+    # back to the default rather than invalidating the skill.
+    flags = {}
+    for key in ("user-invocable", "disable-model-invocation"):
+        value = frontmatter.get(key)
+        if isinstance(value, str):
+            value = {"true": True, "false": False}.get(value.strip().lower())
+        if isinstance(value, bool):
+            flags[key.replace("-", "_")] = value
 
     parsed = {
         "name": name,
-        "description": description.strip(),
+        "description": description,
         **({"license": license_value} if license_value is not None else {}),
         **({"compatibility": compatibility} if compatibility is not None else {}),
         **({"metadata": metadata} if metadata is not None else {}),
         **({"allowed_tools": allowed_tools} if allowed_tools is not None else {}),
+        **flags,
     }
     try:
         json.dumps(parsed, ensure_ascii = False).encode("utf-8")
     except UnicodeEncodeError as exc:
         raise SkillError("Skill fields must contain valid Unicode.") from exc
+    return parsed
+
+
+# Memoizes the pure parse only: output may depend on raw bytes and parent_name alone.
+_PARSE_CACHE: OrderedDict[tuple[bytes, Optional[str]], dict] = OrderedDict()
+_PARSE_CACHE_MAX = 1024
+_PARSE_LOCK = threading.Lock()
+
+
+def _parse_skill_markdown_cached(raw: bytes, parent_name: Optional[str]) -> dict:
+    key = (hashlib.sha256(raw).digest(), parent_name)
+    with _PARSE_LOCK:
+        parsed = _PARSE_CACHE.get(key)
+        if parsed is not None:
+            _PARSE_CACHE.move_to_end(key)
+            return copy.deepcopy(parsed)
+    parsed = _parse_skill_markdown(raw, parent_name)
+    with _PARSE_LOCK:
+        _PARSE_CACHE[key] = copy.deepcopy(parsed)
+        while len(_PARSE_CACHE) > _PARSE_CACHE_MAX:
+            _PARSE_CACHE.popitem(last = False)
     return parsed
 
 
@@ -475,11 +541,20 @@ def _validate_skill_dir(skill_dir: Path) -> tuple[dict, Path]:
     manifest = target / "SKILL.md"
     if _is_linked_path(manifest) or not manifest.is_file():
         raise SkillError("Skill directory must contain a regular SKILL.md file.")
-    metadata = _parse_skill_markdown(
+    metadata = _parse_skill_markdown_cached(
         _read_limited(manifest, MAX_SKILL_MD_BYTES, contained_in = target),
         skill_dir.name,
     )
     return metadata, target
+
+
+_SCRIPT_SUFFIXES = frozenset(
+    {".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".ps1", ".bat"}
+)
+
+
+def _is_script(path: str) -> bool:
+    return PurePosixPath(path).suffix.lower() in _SCRIPT_SUFFIXES
 
 
 _BUNDLED_ROOT = ("bundled", Path(__file__).with_name("bundled_skills"))
@@ -515,6 +590,73 @@ def _skill_roots(home: Optional[Path] = None) -> tuple[tuple[str, Path], ...]:
         ("claude", base / ".claude" / "skills"),
         _BUNDLED_ROOT,
     )
+
+
+PROJECT_SOURCE = "project"
+
+
+@dataclass(frozen = True)
+class ProjectSkills:
+    choices: tuple[tuple[str, bool], ...] = ()
+    folder: Optional[str] = None
+
+
+_PROJECT_SKILLS: ContextVar[Optional[ProjectSkills]] = ContextVar("project_skills", default = None)
+
+
+def project_skills(project: Optional[dict]) -> Optional[ProjectSkills]:
+    if not project:
+        return None
+    from storage.studio_db import available_project_working_folder
+
+    folder = available_project_working_folder(project) if project.get("folderSkills") else None
+    choices = tuple(sorted((project.get("skillChoices") or {}).items()))
+    return ProjectSkills(choices, folder) if choices or folder else None
+
+
+def session_project_skills(session_id: Optional[str]) -> Optional[ProjectSkills]:
+    prefix = "project-"
+    if not session_id or not session_id.startswith(prefix):
+        return None
+    from storage.studio_db import get_chat_project
+
+    return project_skills(get_chat_project(session_id[len(prefix) :]))
+
+
+def current_project_skills() -> Optional[ProjectSkills]:
+    return _PROJECT_SKILLS.get()
+
+
+def set_project_skills(project: Optional[ProjectSkills]) -> None:
+    _PROJECT_SKILLS.set(project)
+
+
+@contextmanager
+def project_skills_scope(project: Optional[ProjectSkills]):
+    token = _PROJECT_SKILLS.set(project)
+    try:
+        yield
+    finally:
+        _PROJECT_SKILLS.reset(token)
+
+
+def _folder_roots(folder: str) -> tuple[tuple[str, Path], ...]:
+    return tuple(
+        (PROJECT_SOURCE, Path(folder) / name / "skills") for name in (".agents", ".claude")
+    )
+
+
+def _leaves_folder(path: Path, folder: str) -> bool:
+    """The folder may be someone else's repository: no link in it may point at the rest of the disk."""
+    try:
+        return not path.resolve().is_relative_to(Path(folder).resolve())
+    except (OSError, RuntimeError):
+        return True
+
+
+def folder_skills(folder: str) -> list[dict]:
+    with project_skills_scope(ProjectSkills(folder = folder)), _LOCK:
+        return [record for record, _, _ in _discover(None) if record["source"] == PROJECT_SOURCE]
 
 
 def _default_enabled(source: str) -> bool:
@@ -611,9 +753,15 @@ def _discover(home: Optional[Path]) -> list[tuple[dict, Optional[Path], Optional
     overrides = _load_overrides()
     found: list[tuple[dict, Optional[Path], Optional[os.stat_result]]] = []
     selected: dict[str, dict] = {}
+    project = _PROJECT_SKILLS.get() if home is None else None
+    choices = dict(project.choices) if project else {}
+    folder = project.folder if project else None
+    roots = _skill_roots(home)
+    if folder:
+        roots = (*(r for r in _folder_roots(folder) if not _leaves_folder(r[1], folder)), *roots)
     # A linked Agents root makes every skill under it read-only, like a linked entry.
     agents_linked = _agents_root_linked(home)
-    for source, root in _skill_roots(home):
+    for source, root in roots:
         try:
             candidates = _candidate_dirs(root)
         except SkillError as exc:
@@ -646,6 +794,8 @@ def _discover(home: Optional[Path]) -> list[tuple[dict, Optional[Path], Optional
                 "linked": _is_linked_path(candidate) or (source == "agents" and agents_linked),
             }
             try:
+                if source == PROJECT_SOURCE and _leaves_folder(candidate, folder):
+                    raise SkillError("This skill links to a place outside the project's folder.")
                 metadata, skill_dir = _validate_skill_dir(candidate)
                 identity = os.stat(skill_dir, follow_symlinks = False)
             except OSError:
@@ -675,7 +825,12 @@ def _discover(home: Optional[Path]) -> list[tuple[dict, Optional[Path], Optional
             record = {
                 **base,
                 **metadata,
-                "enabled": overrides.get(name, _default_enabled(source)),
+                "enabled": choices.get(
+                    name,
+                    True
+                    if source == PROJECT_SOURCE
+                    else overrides.get(name, _default_enabled(source)),
+                ),
                 "valid": True,
             }
             selected[name] = record
@@ -906,12 +1061,25 @@ def read_skill_manifest(name: str, *, home: Optional[Path] = None) -> dict:
         display = {
             "agents": _agents_display(),
             "claude": "~/.claude/skills",
+            PROJECT_SOURCE: str(skill_dir.parent),
         }.get(record["source"])
         return {
             **record,
             "instructions": body.strip(),
+            "markdown": raw.decode("utf-8-sig", errors = "replace"),
             **({"path": f"{display}/{record['name']}/SKILL.md"} if display else {}),
         }
+
+
+def skill_file(name: str, *, home: Optional[Path] = None) -> tuple[Path, str]:
+    with _LOCK:
+        record, skill_dir, identity = _selected_skill(name, home = home)
+        manifest = skill_dir / "SKILL.md"
+        _read_limited(manifest, MAX_SKILL_MD_BYTES, contained_in = skill_dir, identity = identity)
+        path = manifest.resolve()
+        if path.name != "SKILL.md":
+            raise SkillError("This skill's SKILL.md is a link to another file.")
+        return path, record["source"]
 
 
 def update_skill(
@@ -928,6 +1096,8 @@ def update_skill(
             skill_dir / "SKILL.md", MAX_SKILL_MD_BYTES, contained_in = skill_dir, identity = identity
         )
         frontmatter, _ = _split_skill_markdown(raw)
+        if description == record["description"]:
+            description = frontmatter["description"]
         manifest = _render_manifest(
             {**frontmatter, "name": record["name"], "description": description}, instructions
         )
@@ -1004,130 +1174,378 @@ def export_skill(name: str, *, home: Optional[Path] = None) -> tuple[str, bytes]
         return record["name"], output.getvalue()
 
 
-def _archive_skill_folders(names: list[str]) -> list[str]:
-    """Skill roots in a ZIP; a lone folder without SKILL.md is a skills folder."""
-    if "SKILL.md" in names:
-        return [""]
-    wrapper = ""
-    tops = {name.split("/", 1)[0] for name in names}
-    if len(tops) == 1 and all("/" in name for name in names):
-        (top,) = tops
-        if f"{top}/SKILL.md" not in names:
-            wrapper = f"{top}/"
-            tops = {name[len(wrapper) :].split("/", 1)[0] for name in names}
-    folders = sorted(f"{wrapper}{top}/" for top in tops)
-    if not folders:
+def _archive_skill_folders(names: Iterable[str]) -> list[str]:
+    folders: list[str] = []
+    for name in sorted(names):
+        parts = name.split("/")
+        if parts[-1] != "SKILL.md" or "__MACOSX" in parts:
+            continue
+        folders.append(name[: -len("SKILL.md")])
+    # Shortest first, so a skill's own nested SKILL.md examples stay part of it.
+    roots: list[str] = []
+    for folder in sorted(folders, key = len):
+        if not any(folder.startswith(root) for root in roots):
+            roots.append(folder)
+    if not roots:
         raise SkillError("Skill archive must contain a skill folder with a SKILL.md at its top.")
-    for folder in folders:
-        if f"{folder}SKILL.md" not in names:
-            raise SkillError(
-                f"Skill archive must hold only skill folders with a SKILL.md at their top; "
-                f"'{folder.rstrip('/')}' has none."
-            )
-    return folders
+    if len(roots) > MAX_SKILLS_PER_ARCHIVE:
+        raise SkillError(f"Skill archive exceeds the {MAX_SKILLS_PER_ARCHIVE}-skill limit.")
+    return sorted(roots)
 
 
-def import_skill_archive(data: bytes, *, home: Optional[Path] = None) -> dict:
-    """Unsafe archives are refused whole; otherwise each skill lands in imported or failed."""
-    if len(data) > MAX_SKILL_ARCHIVE_BYTES:
-        raise SkillError("Skill archive exceeds the 20 MB limit.")
+def _read_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, label: str, limit: int) -> bytes:
+    if info.flag_bits & 0x1:
+        raise SkillError("Skill archive cannot contain encrypted files.")
+    if stat.S_ISLNK(info.external_attr >> 16):
+        raise SkillError("Skill archive cannot contain symbolic links.")
+    # LZMA/BZIP2 decoders allocate what the member header asks for, before any limit applies.
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise SkillError("Skill archive must use stored or deflated entries.")
     try:
-        archive = zipfile.ZipFile(io.BytesIO(data))
-    except (zipfile.BadZipFile, NotImplementedError, OSError, ValueError) as exc:
-        raise SkillError("Skill archive must be a ZIP file.") from exc
-    with archive:
-        members: list[tuple[str, zipfile.ZipInfo]] = []
-        for info in archive.infolist():
-            name = info.filename.replace("\\", "/")
-            parts = PurePosixPath(name).parts
-            # ".." survives so the path check refuses it.
-            if (
-                name.endswith("/")
-                or parts[:1] == ("__MACOSX",)
-                or any(part.startswith(".") and part != ".." for part in parts)
-            ):
-                continue
-            if info.flag_bits & 0x1:
-                raise SkillError("Skill archive cannot contain encrypted files.")
-            if stat.S_ISLNK(info.external_attr >> 16):
-                raise SkillError("Skill archive cannot contain symbolic links.")
-            # LZMA/BZIP2 decoders allocate what the member header asks for, before any limit applies.
-            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-                raise SkillError("Skill archive must use stored or deflated entries.")
-            members.append((name, info))
-        if len(members) > MAX_SKILL_ARCHIVE_FILES:
-            raise SkillError(f"Skill archive exceeds the {MAX_SKILL_ARCHIVE_FILES}-file limit.")
+        with archive.open(info) as handle:
+            content = handle.read(limit + 1)
+    except Exception as exc:
+        raise SkillError("Skill archive is damaged.") from exc
+    if len(content) > limit:
+        raise SkillError(f"{label} exceeds the {limit // 1024} KB limit.")
+    return content
 
-        bundles: list[tuple[str, bytes, list[tuple[PurePosixPath, bytes, bool]]]] = []
-        total = 0
-        for folder in _archive_skill_folders([name for name, _ in members]):
-            manifest = b""
+
+def _archive_members(
+    archive: zipfile.ZipFile, within: str
+) -> dict[str, list[tuple[str, zipfile.ZipInfo]]]:
+    members = {}
+    for info in archive.infolist():
+        name = info.filename.replace("\\", "/")
+        if not name.endswith("/"):
+            members.setdefault(name, []).append(info)
+    if within:
+        members = {
+            name: infos
+            for name, infos in members.items()
+            if f"{name.partition('/')[2]}/".startswith(f"{within}/")
+        }
+    folders = _archive_skill_folders(members)
+    grouped: dict[str, list[tuple[str, zipfile.ZipInfo]]] = {folder: [] for folder in folders}
+    for name, infos in members.items():
+        folder = next((folder for folder in folders if name.startswith(folder)), None)
+        if folder is None:
+            continue
+        relative = name[len(folder) :]
+        parts = PurePosixPath(relative).parts
+        # ".." survives so the path check refuses it.
+        if parts[:1] == ("__MACOSX",) or any(p.startswith(".") and p != ".." for p in parts):
+            continue
+        grouped[folder].extend((relative, info) for info in infos)
+        if len(grouped[folder]) > MAX_SKILL_ARCHIVE_FILES:
+            raise SkillError(f"Skill archive exceeds the {MAX_SKILL_ARCHIVE_FILES}-file limit.")
+    return grouped
+
+
+def _open_skill_archive(data: bytes, limit: Optional[int] = None) -> zipfile.ZipFile:
+    if len(data) > (limit or MAX_SKILL_ARCHIVE_BYTES):
+        raise SkillError("Skill archive exceeds the 20 MB limit.")
+    if data.removeprefix(b"\xef\xbb\xbf").startswith(b"---"):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as archive:
+            archive.writestr("SKILL.md", data)
+        data = packed.getvalue()
+    try:
+        return zipfile.ZipFile(io.BytesIO(data))
+    except (zipfile.BadZipFile, NotImplementedError, OSError, ValueError) as exc:
+        raise SkillError("Import a ZIP file or a SKILL.md.") from exc
+
+
+def _folder_label(folder: str) -> str:
+    return folder.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _bundle_metadata(manifest: bytes, folder: str) -> dict:
+    return _parse_skill_markdown(manifest, default_name = _folder_label(folder) or None)
+
+
+def preview_skill_archive(
+    data: bytes,
+    *,
+    within: str = "",
+    limit: Optional[int] = None,
+    home: Optional[Path] = None,
+) -> list[dict]:
+    mine = {r["name"] for r in list_skills(home = home) if r["source"] == "agents"}
+    found: dict[str, dict] = {}
+    with _open_skill_archive(data, limit) as archive:
+        for folder, members in _archive_members(archive, within).items():
+            manifest = next(info for path, info in members if path == "SKILL.md")
+            row = {
+                "name": _folder_label(folder) or "SKILL.md",
+                "description": "",
+                "files": len(members) - 1,
+                "scripts": sum(_is_script(path) for path, _ in members),
+                "exists": False,
+                "error": None,
+            }
+            try:
+                metadata = _bundle_metadata(
+                    _read_member(archive, manifest, "SKILL.md", MAX_SKILL_MD_BYTES), folder
+                )
+                row.update(name = metadata["name"], description = metadata["description"])
+                row["exists"] = row["name"] in mine
+            except SkillError as exc:
+                row["error"] = str(exc)
+            found.setdefault(row["name"], row)
+    return sorted(found.values(), key = lambda row: row["name"])
+
+
+def import_skill_archive(
+    data: bytes,
+    *,
+    names: Optional[Iterable[str]] = None,
+    replace: bool = False,
+    within: str = "",
+    limit: Optional[int] = None,
+    home: Optional[Path] = None,
+) -> dict:
+    """Unsafe archives are refused whole; otherwise a bad skill only fails itself."""
+    wanted = None if names is None else set(names)
+    imported: list[dict] = []
+    failed: list[dict] = []
+    bundles: list[tuple[dict, bytes, list[tuple[PurePosixPath, bytes, bool]]]] = []
+    total = 0
+    with _open_skill_archive(data, limit) as archive:
+        for folder, members in _archive_members(archive, within).items():
+            manifest_info = next(info for path, info in members if path == "SKILL.md")
+            manifest = _read_member(archive, manifest_info, "SKILL.md", MAX_SKILL_MD_BYTES)
+            metadata = error = None
+            try:
+                metadata = _bundle_metadata(manifest, folder)
+            except SkillError as exc:
+                error = {"name": _folder_label(folder) or "SKILL.md", "error": str(exc)}
+            if wanted is not None:
+                if metadata is None or metadata["name"] not in wanted:
+                    continue
+                wanted.discard(metadata["name"])
             files: list[tuple[PurePosixPath, bytes, bool]] = []
             seen: set[str] = set()
-            for name, info in members:
-                if not name.startswith(folder):
-                    continue
-                path = _normalize_resource_path(name[len(folder) :])
+            for relative, info in members:
+                path = _normalize_resource_path(relative)
                 key = path.as_posix().casefold()
                 if key in seen:
                     raise SkillError(f"Skill archive contains '{path.as_posix()}' more than once.")
                 seen.add(key)
-                limit = MAX_SKILL_MD_BYTES if key == "skill.md" else MAX_SKILL_FILE_BYTES
-                # Declared sizes are untrusted; any decoder or CRC error is the archive's.
-                try:
-                    with archive.open(info) as handle:
-                        content = handle.read(limit + 1)
-                except Exception as exc:
-                    raise SkillError("Skill archive is damaged.") from exc
-                if len(content) > limit:
-                    raise SkillError(f"{path.as_posix()} exceeds the {limit // 1024} KB limit.")
+                if path.as_posix() == "SKILL.md":
+                    content = manifest
+                else:
+                    cap = MAX_SKILL_MD_BYTES if key == "skill.md" else MAX_SKILL_FILE_BYTES
+                    content = _read_member(archive, info, path.as_posix(), cap)
+                    files.append((path, content, bool((info.external_attr >> 16) & 0o111)))
                 total += len(content)
                 if total > MAX_SKILL_ARCHIVE_BYTES:
                     raise SkillError("Skill archive exceeds the 20 MB limit.")
-                if path.as_posix() == "SKILL.md":
-                    manifest = content
-                else:
-                    files.append((path, content, bool((info.external_attr >> 16) & 0o111)))
-            bundles.append((folder.rstrip("/").rsplit("/", 1)[-1], manifest, files))
+            if error:
+                failed.append(error)
+            else:
+                bundles.append((metadata, manifest, files))
+    failed.extend({"name": name, "error": "Not found in the archive."} for name in wanted or ())
 
-    imported: list[dict] = []
-    failed: list[dict] = []
-    for name, manifest, files in bundles:
+    for metadata, manifest, files in bundles:
+        name = metadata["name"]
         try:
-            metadata = _parse_skill_markdown(manifest)
-            name = metadata["name"]
-            imported.append(_install_new_skill(name, manifest, metadata, files = files, home = home))
+            install = _replace_skill if replace else _install_new_skill
+            imported.append(install(name, manifest, metadata, files = files, home = home))
         except SkillError as exc:
-            failed.append({"name": name or "SKILL.md", "error": str(exc)})
-    return {"imported": imported, "failed": failed}
+            failed.append({"name": name, "error": str(exc)})
+    return {"imported": imported, "failed": sorted(failed, key = lambda row: row["name"])}
+
+
+def _replace_skill(
+    name: str,
+    manifest: bytes,
+    metadata: dict,
+    *,
+    files = (),
+    home: Optional[Path] = None,
+) -> dict:
+    with _LOCK:
+        entry = _agents_entry(name, home = home)
+        if not os.path.lexists(entry):
+            return _install_new_skill(name, manifest, metadata, files = files, home = home)
+        _require_plain_skill_folder(entry, name)
+        overrides = _load_overrides()
+        # Hidden, so a scan in between never lists the old copy.
+        aside = entry.with_name(f".{name}.{os.urandom(4).hex()}")
+        try:
+            os.rename(entry, aside)
+        except OSError as exc:
+            raise SkillError(f"Could not update skill '{name}'.") from exc
+        try:
+            record = _install_new_skill(name, manifest, metadata, files = files, home = home)
+        except Exception:
+            shutil.rmtree(entry, ignore_errors = True)
+            os.rename(aside, entry)
+            raise
+        shutil.rmtree(aside, ignore_errors = True)
+        if overrides.get(name) is False:
+            _save_overrides({**_load_overrides(), name: False})
+            record["enabled"] = False
+        return record
+
+
+def _agents_entry(folder: str, *, home: Optional[Path]) -> Path:
+    if (
+        not isinstance(folder, str)
+        or not folder
+        or folder.startswith(".")
+        or any(character in folder for character in "/\\\0")
+        or PureWindowsPath(folder).drive
+    ):
+        raise SkillNotFoundError("Skill folder was not found.")
+    base, root = _agents_base(home)
+    try:
+        base = base.resolve(strict = True)
+    except OSError as exc:
+        raise SkillNotFoundError("Skill folder was not found.") from exc
+    ancestors = _agents_ancestors(base, root)
+    _require_unlinked_agent_path(base, *ancestors)
+    return ancestors[-1] / folder
+
+
+def _require_plain_skill_folder(entry: Path, name: str) -> None:
+    if _is_linked_path(entry):
+        raise SkillError(f"Skill '{name}' is a link, so it cannot be changed here.")
+    manifest = entry / "SKILL.md"
+    if not entry.is_dir() or _is_linked_path(manifest) or not manifest.is_file():
+        raise SkillError(f"'{name}' has no regular SKILL.md, so it cannot be changed here.")
+
+
+def read_skill_source(folder: str, *, home: Optional[Path] = None) -> dict:
+    with _LOCK:
+        entry = _agents_entry(folder, home = home)
+        if not os.path.lexists(entry):
+            raise SkillNotFoundError(f"Skill '{folder}' was not found.")
+        _require_plain_skill_folder(entry, folder)
+        raw = _read_limited(entry / "SKILL.md", MAX_SKILL_MD_BYTES, contained_in = entry)
+        return {
+            "name": folder,
+            "content": raw.decode("utf-8-sig", errors = "replace"),
+            "path": f"{_agents_display() if home is None else '~/.agents/skills'}/{folder}/SKILL.md",
+        }
+
+
+def save_skill_source(
+    folder: str,
+    content: str,
+    *,
+    home: Optional[Path] = None,
+) -> dict:
+    if not isinstance(content, str):
+        raise SkillError("SKILL.md must be text.")
+    try:
+        manifest = content.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise SkillError("SKILL.md must be UTF-8 text.") from exc
+    with _LOCK:
+        entry = _agents_entry(folder, home = home)
+        if not os.path.lexists(entry):
+            raise SkillNotFoundError(f"Skill '{folder}' was not found.")
+        _require_plain_skill_folder(entry, folder)
+        _parse_skill_markdown(manifest, folder)
+        try:
+            _replace_skill_manifest(entry, manifest, os.stat(entry, follow_symlinks = False))
+        except OSError as exc:
+            raise SkillError(f"Could not save skill '{folder}'.") from exc
+        return _selected_skill(folder, home = home)[0]
+
+
+def delete_broken_skill(folder: str, *, home: Optional[Path] = None) -> None:
+    with _LOCK:
+        entry = _agents_entry(folder, home = home)
+        if not os.path.lexists(entry):
+            raise SkillNotFoundError(f"Skill '{folder}' was not found.")
+        _require_plain_skill_folder(entry, folder)
+        try:
+            _validate_skill_dir(entry)
+        except SkillError:
+            pass
+        else:
+            raise SkillError(f"Skill '{folder}' works; delete it as a normal skill.")
+        try:
+            shutil.rmtree(entry)
+        except OSError as exc:
+            raise SkillError(f"Could not delete skill '{folder}'.") from exc
 
 
 def format_skill_catalog(
     skills: Optional[list[dict]] = None, *, budget: int = MAX_SKILL_CATALOG_BYTES
 ) -> str:
-    candidates = enabled_skills() if skills is None else skills
-    lines: list[str] = []
-    size = 0
-    dropped = 0
-    for skill in candidates:
-        line = f"- {skill['name']}: {' '.join(skill['description'].split())}"
-        encoded = line.encode("utf-8")
-        separator = 1 if lines else 0
-        if size + separator + len(encoded) > budget:
-            dropped += 1
-            continue
-        lines.append(line)
-        size += separator + len(encoded)
-    if dropped:
-        # read_skill accepts any enabled name, so the model must know the list is cut.
-        lines.append(f"- {dropped} more enabled skills not listed; mention one as @skill-name.")
-    return "\n".join(lines)
+    candidates = [
+        skill
+        for skill in (enabled_skills() if skills is None else skills)
+        if skill.get("disable_model_invocation") is not True
+    ]
+    names = [skill["name"] for skill in candidates]
+    entries = [
+        f"- {skill['name']}: {' '.join(skill['description'].split())}" for skill in candidates
+    ]
+
+    marker = "- {} more enabled skills not listed; mention one as @skill-name."
+
+    def fit_names(limit: int) -> list[int]:
+        fitted: list[int] = []
+        size = len(SKILL_CATALOG_NAMES_PREFIX.encode("utf-8")) - 2
+        for index, name in enumerate(names):
+            cost = 2 + len(name.encode("utf-8"))
+            if size + cost <= limit:
+                fitted.append(index)
+                size += cost
+        return fitted
+
+    # A skill the model can't name can't be read, so every name that fits is placed
+    # before any description.
+    named = fit_names(budget)
+    if len(named) < len(names):
+        # Reserve the count marker at each width it could print; the fit is not monotonic.
+        widths = range(1, len(str(len(names))) + 1)
+        options = [
+            fit_names(budget - 1 - len(marker.format("9" * width).encode("utf-8")))
+            for width in widths
+        ]
+        named = max(
+            (fit for w, fit in zip(widths, options) if len(str(len(names) - len(fit))) <= w),
+            key = len,
+        )
+    dropped = len(names) - len(named)
+
+    def render(described: set[int]) -> str:
+        lines = [entries[i] for i in named if i in described]
+        rest = [names[i] for i in named if i not in described]
+        if rest:
+            lines.append(SKILL_CATALOG_NAMES_PREFIX + ", ".join(rest))
+        if dropped:
+            # read_skill accepts any enabled name, so the model must know the list is cut.
+            lines.append(marker.format(dropped))
+        return "\n".join(lines)
+
+    def fits(described: set[int]) -> bool:
+        return len(render(described).encode("utf-8")) <= budget
+
+    described = set(named)
+    if not fits(described):
+        described = set()
+        # A description costs its length over the name's names-line entry; cheapest first.
+        for index in sorted(
+            named, key = lambda i: len(entries[i].encode("utf-8")) - len(names[i].encode("utf-8"))
+        ):
+            if fits(described | {index}):
+                described.add(index)
+    return render(described)
 
 
 def _normalize_resource_path(resource: str) -> PurePosixPath:
     if not isinstance(resource, str):
         raise SkillError("Skill resource path must be a string.")
-    normalized = resource.replace("\\", "/").strip() or "SKILL.md"
+    # Whitespace can be part of a filename. Preserve it for reads and ZIP round trips;
+    # invalid trailing spaces and control characters are rejected below, not trimmed.
+    normalized = resource.replace("\\", "/") or "SKILL.md"
     path = PurePosixPath(normalized)
     if (
         normalized.startswith("/")
@@ -1157,6 +1575,163 @@ def _normalize_resource_path(resource: str) -> PurePosixPath:
     return path
 
 
+def _list_skill_files(
+    skill_dir: Path,
+    identity,
+    limit: int = 20,
+    max_chars: int = 1000,
+    max_entries: int = 1000,
+) -> list[str]:
+    """Best-effort names for a not-found hint; never reads content or follows links."""
+
+    def pinned() -> bool:
+        return not _is_linked_path(skill_dir) and (
+            identity is None
+            or os.path.samestat(os.stat(skill_dir, follow_symlinks = False), identity)
+        )
+
+    def classify(scan, parts: tuple[str, ...]) -> list[tuple[str, bool]]:
+        # Types are read while the scan is open: DT_UNKNOWN entries stat through its descriptor.
+        nonlocal max_entries
+        listed = []
+        for entry in itertools.islice(scan, max_entries):
+            max_entries -= 1
+            if entry.name.startswith(".") or entry.is_symlink():
+                continue
+            if os.name == "nt":
+                attributes = entry.stat(follow_symlinks = False).st_file_attributes
+                if attributes & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    continue
+            elif not _SCANDIR_FD and _is_linked_path(skill_dir.joinpath(*parts, entry.name)):
+                continue
+            is_dir = entry.is_dir(follow_symlinks = False)
+            if is_dir or entry.is_file(follow_symlinks = False):
+                listed.append((entry.name, is_dir))
+        return sorted(listed)
+
+    def entries(parts: tuple[str, ...]) -> list[tuple[str, bool]]:
+        # Same pinning as resource reads: no-follow descriptors, else per-component link checks.
+        if _SCANDIR_FD:
+            descriptor = _open_within(skill_dir, identity, parts)
+            try:
+                with os.scandir(descriptor) as scan:
+                    return classify(scan, parts)
+            finally:
+                os.close(descriptor)
+        chain = [skill_dir.joinpath(*parts[: index + 1]) for index in range(len(parts))]
+
+        def unlinked() -> bool:
+            return not any(map(_is_linked_path, chain)) and pinned()
+
+        if not unlinked():
+            raise SkillError("Skill folder changed while it was listed.")
+        with os.scandir(skill_dir.joinpath(*parts)) as scan:
+            listed = classify(scan, parts)
+        if not unlinked():
+            raise SkillError("Skill folder changed while it was listed.")
+        return listed
+
+    found: list[str] = []
+    pending: list[tuple[str, ...]] = [()]
+    try:
+        if not pinned():
+            return []
+        while pending and max_entries > 0:
+            parts = pending.pop(0)
+            for name, is_dir in entries(parts):
+                relative = "/".join((*parts, name))
+                try:
+                    if _normalize_resource_path(relative).as_posix() != relative:
+                        continue
+                except SkillError:
+                    continue
+                if is_dir:
+                    pending.append((*parts, name))
+                    continue
+                if len(found) == limit or sum(map(len, found)) + len(relative) > max_chars:
+                    return found + ["..."] if pinned() else []
+                found.append(relative)
+        # At the entry cap we cannot establish completeness without reading another entry.
+        if found and max_entries == 0:
+            found.append("...")
+        return found if pinned() else []
+    except SkillError:
+        return []
+    except (OSError, ValueError):
+        return []
+
+
+_SKILL_SCOPE: ContextVar[Optional[frozenset[str]]] = ContextVar("skill_scope", default = None)
+
+
+def set_skill_scope(names: Optional[Iterable[str]]) -> Token:
+    return _SKILL_SCOPE.set(None if names is None else frozenset(names))
+
+
+def reset_skill_scope(token: Token) -> None:
+    try:
+        _SKILL_SCOPE.reset(token)
+    except ValueError:
+        # A stream body can end in another context than the one that set the scope.
+        _SKILL_SCOPE.set(None)
+
+
+def skill_in_scope(name: str) -> bool:
+    scope = _SKILL_SCOPE.get()
+    return scope is None or name in scope
+
+
+def enabled_skill_folders() -> tuple[str, ...]:
+    """An API key or a managed account gets none, as with trusted folders."""
+    from utils.account_context import via_api_key_context
+
+    if not is_owner_context() or via_api_key_context():
+        return ()
+    with _LOCK:
+        return tuple(
+            str(skill_dir)
+            for record, skill_dir, _ in _discover(None)
+            if skill_dir is not None
+            and record["enabled"]
+            and record["source"] != "bundled"
+            and skill_in_scope(record["name"])
+        )
+
+
+_SKILL_FOLDER_PLACEHOLDER = re.compile(r"\$\{CLAUDE_SKILL_DIR\}|\{baseDir\}")
+_CODE_SPAN = re.compile(
+    r"^(?P<fence>`{3,}|~{3,})[^\n]*\n.*?^(?P=fence)[ \t]*$|`[^`\n]+`", re.M | re.S
+)
+
+
+def _with_skill_folder(content: str, skill_dir: Path, identity) -> str:
+    """Small models run a relative script path as written, from the chat's own folder."""
+    files = [name for name in _list_skill_files(skill_dir, identity) if name != "SKILL.md"]
+    if not files:
+        return content
+    from core.inference.os_sandbox import trusted_tool_folder_roots
+
+    listing = f"Files in this skill: {', '.join(files)}."
+    folder = str(skill_dir)
+    if folder not in trusted_tool_folder_roots():
+        return f"{listing} Read them with read_skill.\n\n{content}"
+    content = _SKILL_FOLDER_PLACEHOLDER.sub(lambda _: folder, content)
+    scripts = [name for name in files if _is_script(name)]
+    if scripts and not re.search(r"\s", folder):
+        script = re.compile(
+            r"(?<![\w./\\-])(?:\./)?("
+            + "|".join(re.escape(name) for name in sorted(scripts, key = len, reverse = True))
+            + r")(?![\w/\\-])"
+        )
+        content = _CODE_SPAN.sub(
+            lambda span: script.sub(lambda m: str(skill_dir.joinpath(m[1])), span[0]), content
+        )
+    return (
+        f"Skill folder: {folder}\n{listing} Read them with read_skill; run scripts by their full "
+        f"path.\n\n{content}"
+    )
+
+
 def _read_enabled_skill_text(
     name: str,
     resource: str,
@@ -1167,6 +1742,8 @@ def _read_enabled_skill_text(
         record, skill_dir, identity = _selected_skill(name, home = home)
         if not record["enabled"]:
             raise SkillError(f"Skill '{record['name']}' is disabled.")
+        if not skill_in_scope(record["name"]):
+            raise SkillError(f"Skill '{record['name']}' is not one of this task's skills.")
         path = _normalize_resource_path(resource)
         try:
             if _is_linked_path(skill_dir):
@@ -1186,7 +1763,13 @@ def _read_enabled_skill_text(
         except SkillError:
             raise
         except (FileNotFoundError, NotADirectoryError) as exc:
-            raise SkillError(f"Skill resource '{path.as_posix()}' was not found.") from exc
+            # Small models retry attachment names or guessed names until shown the real files.
+            files = _list_skill_files(skill_dir, identity)
+            listing = f"{SKILL_FILES_HINT}{', '.join(files)}." if files else ""
+            raise SkillError(
+                f"Skill resource '{path.as_posix()}' was not found in the skill's folder. "
+                f"Chat attachments are not skill resources.{listing}"
+            ) from exc
         except (OSError, ValueError) as exc:
             raise SkillError("Skill resource path must stay inside the skill directory.") from exc
         raw = _read_limited(
@@ -1198,6 +1781,8 @@ def _read_enabled_skill_text(
             raise SkillError("Skill resources must be UTF-8 text.") from exc
         if "\x00" in content:
             raise SkillError("Skill resources must be UTF-8 text, not binary data.")
+        if path.as_posix() == "SKILL.md":
+            content = _with_skill_folder(content, skill_dir, identity)
         return record, path.as_posix(), content
 
 
@@ -1224,7 +1809,11 @@ def read_skill_resource(
     record, normalized, content = _read_enabled_skill_text(name, resource, home = home)
     if offset > len(content):
         raise SkillError("Skill resource offset is past the end of the file.")
-    end = min(offset + min(page_chars, MAX_SKILL_PAGE_CHARS), len(content))
+    from core.inference.tools import _between_lines
+
+    end = offset + _between_lines(
+        content[offset:], min(page_chars, MAX_SKILL_PAGE_CHARS, len(content) - offset)
+    )
     result = (
         f"Skill: {record['name']}\nResource: {normalized}\n"
         f"Characters: {offset}-{end} of {len(content)}\n\n{content[offset:end]}"

@@ -656,7 +656,7 @@ def test_managed_transport_and_oauth_use_public_http_factory(monkeypatch):
         "getaddrinfo",
         lambda *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))],
     )
-    monkeypatch.setattr(fastmcp, "Client", lambda transport: transport)
+    monkeypatch.setattr(fastmcp, "Client", lambda transport, **_: transport)
     monkeypatch.setattr(transports, "StreamableHttpTransport", lambda **kwargs: kwargs)
     oauth = SimpleNamespace(httpx_client_factory = None)
     monkeypatch.setattr(mcp_client, "_oauth", lambda url: oauth)

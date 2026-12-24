@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { SegmentedPill } from "@/components/segmented-control";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useT } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
@@ -13,7 +13,7 @@ import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { ReactElement } from "react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 
 const STUDIO_INSTALL_UNIX_CMD =
   "curl -fsSL https://unsloth.ai/install.sh | sh";
@@ -21,6 +21,47 @@ const STUDIO_INSTALL_WINDOWS_CMD = "irm https://unsloth.ai/install.ps1 | iex";
 const STUDIO_LOCAL_PULL_CMD = "git pull --ff-only";
 const STUDIO_LOCAL_INSTALL_UNIX_CMD = "./install.sh --local";
 const STUDIO_LOCAL_INSTALL_WINDOWS_CMD = ".\\install.ps1 --local";
+const STUDIO_DOCKER_UPDATE_CMD =
+  "docker exec <container> unsloth-studio-update";
+
+const STUDIO_DOCKER_VOLUME = "unsloth-studio";
+const projectsDockerVolume = (index: number) =>
+  `unsloth-projects${index ? `-${index + 1}` : ""}`;
+
+const inContainerShell = (path: string) =>
+  /^[\w./-]+$/.test(path) ? path : `'${path}'`;
+
+// exec, not docker cp after a stop: a --rm container is gone once stopped, and cp skips a tmpfs.
+function dockerCopyCommand(image: string, read: string, volume: string): string {
+  // A used volume is refused, not merged: a -wal file landing beside its databases replaces their rows.
+  const write = `if ls -A /data | grep -q .; then echo Nothing copied: volume ${volume} already has data. Use another volume name here and in docker run. >&2; exit 1; fi; tar -x -C /data`;
+  return `docker exec <container> sh -c "supervisorctl stop studio >&2; ${read}" | docker run --rm -i -v ${volume}:/data --entrypoint sh ${image} -c "${write}"`;
+}
+
+function dockerCopyDataCommands(docker: DockerInstall, home: string): string[] {
+  const { image, ephemeralProjects = [], ephemeralSkills: skills } = docker;
+  const readHome = `tar -c -C ${inContainerShell(home)} .`;
+  const readSkills = skills
+    ? ` -C ${inContainerShell(skills.slice(0, skills.lastIndexOf("/")))} skills`
+    : "";
+  return [
+    dockerCopyCommand(image, readHome + readSkills, STUDIO_DOCKER_VOLUME),
+    ...ephemeralProjects.map((folder, index) => {
+      const readProjects = `tar -c -C ${inContainerShell(folder)} .`;
+      return dockerCopyCommand(image, readProjects, projectsDockerVolume(index));
+    }),
+  ];
+}
+
+function dockerVolumeOptions(home: string, projects: string[] = []): string {
+  // Chats know a project by its full path, so it goes back where it was.
+  return [
+    `${STUDIO_DOCKER_VOLUME}:${home}`,
+    ...projects.map((folder, index) => `${projectsDockerVolume(index)}:${folder}`),
+  ]
+    .map((volume) => (/^[\w.:/-]+$/.test(volume) ? `-v ${volume}` : `-v "${volume}"`))
+    .join(" ");
+}
 
 const DOCS_INSTALL_URL = "https://unsloth.ai/docs/get-started/install";
 const DOCS_UPDATING_URL =
@@ -39,7 +80,15 @@ export type UpdateInstallSource =
   | "local_path"
   | "vcs"
   | "local_repo"
+  | "docker"
   | "unknown";
+export type DockerInstall = {
+  image: string;
+  updater: boolean;
+  ephemeralHome?: string;
+  ephemeralProjects?: string[];
+  ephemeralSkills?: string;
+};
 type UpdateInstallSourceState = UpdateInstallSource | "loading";
 
 function isLocalInstallSource(
@@ -48,6 +97,7 @@ function isLocalInstallSource(
   return Boolean(
     installSource &&
       installSource !== "pypi" &&
+      installSource !== "docker" &&
       installSource !== "unknown" &&
       installSource !== "loading",
   );
@@ -67,27 +117,7 @@ function CopyableCommand({
   copyLabel: string;
 }): ReactElement {
   const t = useT();
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-      }
-    };
-  }, []);
-
-  const handleCopy = async () => {
-    if (!(await copyToClipboard(command))) {
-      return;
-    }
-    setCopied(true);
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-    }
-    timerRef.current = setTimeout(() => setCopied(false), 2000);
-  };
+  const { copied, copy } = useCopyFeedback(2000);
 
   return (
     <div className="flex min-w-0 items-stretch overflow-hidden rounded-full border border-border bg-muted/40">
@@ -103,7 +133,7 @@ function CopyableCommand({
       />
       <button
         type="button"
-        onClick={handleCopy}
+        onClick={() => void copy(command)}
         className="flex shrink-0 items-center justify-center border-l border-border px-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         title={
           copied
@@ -222,11 +252,13 @@ export function UpdateStudioInstructions({
   className,
   defaultShell,
   installSource,
+  docker,
   showTitle = true,
 }: {
   className?: string;
   defaultShell: UpdateShell;
   installSource?: UpdateInstallSourceState | null;
+  docker?: DockerInstall | null;
   showTitle?: boolean;
 }): ReactElement {
   const t = useT();
@@ -255,6 +287,70 @@ export function UpdateStudioInstructions({
     ? { opacity: 1 }
     : { opacity: 0, y: -2 };
 
+  if (installSource === "docker" && docker) {
+    return (
+      <div className={cn("flex flex-col gap-3", className)}>
+        {showTitle ? (
+          <p className="shrink-0 whitespace-nowrap text-sm font-semibold font-heading">
+            {t("settings.about.update.title")}
+          </p>
+        ) : null}
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          {t("settings.about.update.dockerInstallDetected")}
+        </p>
+        {docker.updater ? (
+          <>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              {t("settings.about.update.dockerUpdateInPlace")}
+            </p>
+            <CopyableCommand
+              command={STUDIO_DOCKER_UPDATE_CMD}
+              copyLabel={t("settings.about.update.dockerUpdateCommand")}
+            />
+          </>
+        ) : null}
+        {docker.ephemeralHome ? (
+          <>
+            <p className="text-xs text-amber-600 dark:text-amber-400 leading-relaxed">
+              {t("settings.about.update.dockerDataNotKept")}
+            </p>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              {t("settings.about.update.dockerCopyData")}
+            </p>
+            {dockerCopyDataCommands(docker, docker.ephemeralHome).map((command) => (
+              <CopyableCommand
+                key={command}
+                command={command}
+                copyLabel={t("settings.about.update.dockerCopyDataCommand")}
+              />
+            ))}
+          </>
+        ) : null}
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          {t(
+            docker.ephemeralHome
+              ? "settings.about.update.dockerPullThenAddVolume"
+              : "settings.about.update.dockerPullThenRecreate",
+          )}
+        </p>
+        <CopyableCommand
+          command={`docker pull ${docker.image}`}
+          copyLabel={t("settings.about.update.dockerPullCommand")}
+        />
+        {docker.ephemeralHome ? (
+          <CopyableCommand
+            command={dockerVolumeOptions(
+              docker.ephemeralHome,
+              docker.ephemeralProjects,
+            )}
+            copyLabel={t("settings.about.update.dockerVolumeOption")}
+          />
+        ) : null}
+        <UpdateDocsLinks />
+      </div>
+    );
+  }
+
   if (desktopManaged) {
     return (
       <div className={cn("flex flex-col gap-3", className)}>
@@ -263,8 +359,8 @@ export function UpdateStudioInstructions({
             {t("settings.about.update.title")}
           </p>
         ) : null}
-        {/* The check/update control and its explanation live in General, next
-            to the version rows, so there is exactly one place to update from. */}
+        {/* The check/update control lives in General, next to the version
+            rows, so there is exactly one place to update from. */}
         <UpdateDocsLinks />
       </div>
     );

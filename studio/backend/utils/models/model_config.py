@@ -3,6 +3,9 @@
 
 """Model and LoRA configuration handling."""
 
+from __future__ import annotations
+
+
 from dataclasses import dataclass, replace as _dataclass_replace
 from typing import Optional, Dict, Any
 from utils import gguf_names as _gguf_names
@@ -30,34 +33,40 @@ from hub.utils.hf_tokens import (
     cache_reads_authorized,
     call_with_anonymous_retry,
     collecting_hub_token_rejections,
+    note_saved_token_rejected,
+    saved_token_rejected,
     HUB_TOKEN_REJECTED_ERROR,
     hf_token_arg,
     is_rejected_credential_error,
     is_anonymous,
     normalize_token,
 )
-from utils.utils import without_hf_auth
+from utils.utils import hf_env_offline, without_hf_auth
 from utils.training_runs import (
     base_model_from_run_dir_name as _base_model_from_dir_name,
 )
 from utils.audio_tokens import (
     AUDIO_TOKENIZER_CONFIG_PATHS as _AUDIO_TOKENIZER_CONFIG_PATHS,
     classify_audio_tokens as _check_token_patterns,
+    declares_audio_token as _declares_audio_token,
     is_audio_input_type,
     may_hold_audio_tokens as _may_hold_audio_tokens,
 )
 from utils.models.gguf_metadata import (
+    _model_size_tokens,
     is_mmproj_by_metadata,
     mmproj_accepts_image,
     mmproj_functional_match,
     pairing_score,
     read_gguf_general_metadata,
     read_gguf_nextn_predict_layers,
+    read_gguf_split_count,
 )
+from glob import escape as _glob_escape
 import structlog
 from loggers import get_logger
 import contextlib as _contextlib
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 import functools
 import os
 import platform
@@ -81,22 +90,6 @@ from utils.subprocess_compat import (
 )
 
 logger = get_logger(__name__)
-
-
-_OFFLINE_TRUE_VALUES = {"1", "true", "yes", "on"}
-
-
-def _env_offline() -> bool:
-    """Open force_hf_offline window wins over the env; raw requests.get ignores the hub constant."""
-    try:
-        from utils.utils import hf_env_offline
-        return hf_env_offline()
-    except Exception:
-        pass
-    return (
-        os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in _OFFLINE_TRUE_VALUES
-        or os.environ.get("TRANSFORMERS_OFFLINE", "").strip().lower() in _OFFLINE_TRUE_VALUES
-    )
 
 
 @_contextlib.contextmanager
@@ -286,6 +279,13 @@ MODEL_NAME_MAPPING = {
         "unsloth/LFM2-1.2B",
         "LiquidAI/LFM2-1.2B",
         "unsloth/LFM2-1.2B-unsloth-bnb-4bit",
+    ],
+    "LiquidAI_LFM3-Omni-2B.yaml": [
+        "LiquidAI/LFM3-Omni-2B",
+        "LiquidAI/LFM3-1.7B",
+        "LiquidAI/LFM3-1.7B-Base",
+        "LiquidAI/LFM3-VL-2B",
+        "LiquidAI/LFM3-Audio-2B",
     ],
     "unsloth_llama-3-8b-bnb-4bit.yaml": [
         "unsloth/llama-3-8b",
@@ -683,9 +683,8 @@ def _modeling_auto_source_path() -> Optional[str]:
 
 
 def _transformers_enables_torch() -> bool:
-    """True only when transformers surely enables torch (installed, USE_TORCH / USE_TF, declared
-    floor), decided from metadata. False keeps the import path, so no-torch installs still get the
-    curated fallback."""
+    """True only when transformers surely enables torch (installed, USE_TORCH/USE_TF, declared
+    floor); False keeps the import path, so no-torch installs get the curated fallback."""
     import importlib.metadata
     import importlib.util
 
@@ -865,16 +864,28 @@ _VENV_T5_DIR = str(_studio_root() / ".venv_t5_550")
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent.parent)
 
 
+_VISION_FIELDS = ("vision_config", "img_processor", "image_token_index", "projector_config")
+# Empty vision fields mean no vision only for the suffixes below; Qwen3-Omni and Molmo2 ship them too.
+_NO_VISION_ARCH_SUFFIXES = ("ForCausalLM", "AudioForConditionalGeneration")
+
+
+def _has_explicit_vision(config) -> bool:
+    architectures = getattr(config, "architectures", None) or []
+    no_vision = any(
+        isinstance(x, str) and x.endswith(_NO_VISION_ARCH_SUFFIXES) for x in architectures
+    )
+    return any(
+        getattr(config, key) not in (None, {}) or not no_vision
+        for key in _VISION_FIELDS
+        if hasattr(config, key)
+    )
+
+
 def _is_vlm(config) -> bool:
     vlm_types, vlm_classes, audio_types = _detection_sets()
     architectures = getattr(config, "architectures", None) or []
     model_type = getattr(config, "model_type", None)
-    explicit_vision = (
-        hasattr(config, "vision_config")
-        or hasattr(config, "img_processor")
-        or hasattr(config, "image_token_index")
-        or hasattr(config, "projector_config")
-    )
+    explicit_vision = _has_explicit_vision(config)
     # Audio-only models are vision only if they carry an explicit vision sub-config.
     if model_type in audio_types and not explicit_vision:
         return False
@@ -926,20 +937,65 @@ def _read_raw_config_json(
     revision: Optional[str] = None,
 ) -> Optional[dict]:
     """config.json as a dict, read without executing any repo code; None when the repo publishes none.
+    On MLX, a Mistral 5 release that ships params.json instead reads as its converted config.
     Raises on read errors: callers decide what an unreadable config means."""
+    from huggingface_hub.errors import EntryNotFoundError
+
+    args = (model_name, hf_token, local_files_only, revision)
+    try:
+        path = _repo_json_path("config.json", *args)
+        if path is not None:
+            return json.loads(path.read_text(encoding = "utf-8-sig"))
+    except (FileNotFoundError, EntryNotFoundError):  # absent on disk, or a 404 the probe missed
+        if release := read_mistral_release_config(*args):
+            return release
+        raise
+    return read_mistral_release_config(*args)
+
+
+def read_mistral_release_config(
+    model_name: str,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+    revision: Optional[str] = None,
+) -> Optional[dict]:
+    """The converted config of a folder or repo that is a Mistral 5 release this host can load, else None."""
+    from huggingface_hub.errors import EntryNotFoundError
+    from utils import checkpoint_config
+
+    if not checkpoint_config.reads_mistral_releases():
+        return None
+    try:
+        path = _repo_json_path(
+            checkpoint_config.RELEASE_PARAMS, model_name, hf_token, local_files_only, revision
+        )
+    except (FileNotFoundError, EntryNotFoundError):
+        return None
+    return (path and checkpoint_config.mistral_release_config(path.parent)) or None
+
+
+def _repo_json_path(
+    filename: str,
+    model_name: str,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+    revision: Optional[str] = None,
+) -> Optional[Path]:
+    """Where a root JSON file of a folder or repo is on disk, downloaded if need be; None when the repo
+    publishes none or this caller may not read the cached one."""
     current = (
         None
         if revision is not None
         else _current_cached_snapshot(model_name, hf_token, local_files_only)
     )
     if is_local_path(model_name):
-        config_path = Path(normalize_path(model_name)).expanduser() / "config.json"
-    elif current is not None and (current[0] / "config.json").is_file():
+        return Path(normalize_path(model_name)).expanduser() / filename
+    elif current is not None and (current[0] / filename).is_file():
         # The current commit's own copy: skips the absence probe and the freshness check.
-        config_path = current[0] / "config.json"
-    elif current is not None and "config.json" not in current[1]:
+        return current[0] / filename
+    elif current is not None and filename not in current[1]:
         # The document just said the repo publishes none; the probe below re-asks.
-        logger.debug("'%s' has no config.json on the Hub", model_name)
+        logger.debug("'%s' has no %s on the Hub", model_name, filename)
         return None
     else:
         from huggingface_hub import hf_hub_download
@@ -948,15 +1004,15 @@ def _read_raw_config_json(
         # Avoid caching the expected 404 for GGUF repos without config.json.
         if not local_files_only and hf_file_definitely_absent(
             model_name,
-            "config.json",
+            filename,
             revision = revision,
             token = hf_token,
         ):
-            logger.debug("'%s' has no config.json on the Hub", model_name)
+            logger.debug("'%s' has no %s on the Hub", model_name, filename)
             return None
         download_kwargs = {
             "repo_id": model_name,
-            "filename": "config.json",
+            "filename": filename,
             "token": hf_token,
             "local_files_only": local_files_only,
             "cache_dir": active_hf_hub_cache(),
@@ -969,16 +1025,15 @@ def _read_raw_config_json(
         if cached_read_refused(
             hf_token,
             repo_id = model_name,
-            is_cached = lambda: _config_json_already_cached(model_name, revision),
+            is_cached = lambda: _config_json_already_cached(model_name, revision, filename),
         ):
             return None
-        config_path = Path(
+        return Path(
             call_with_anonymous_retry(
                 lambda token: hf_hub_download(**{**download_kwargs, "token": token}),
                 hf_token,
             )
         )
-    return json.loads(config_path.read_text(encoding = "utf-8-sig"))
 
 
 def _raw_config_has_vision_config(
@@ -993,11 +1048,13 @@ def _raw_config_has_vision_config(
             return None
         architectures = config.get("architectures") or []
         model_type = config.get("model_type")
-        explicit_vision = (
-            "vision_config" in config
-            or "img_processor" in config
-            or "image_token_index" in config
-            or "projector_config" in config
+        no_vision = any(
+            isinstance(x, str) and x.endswith(_NO_VISION_ARCH_SUFFIXES) for x in architectures
+        )
+        explicit_vision = any(
+            config[key] not in (None, {}) or not no_vision
+            for key in _VISION_FIELDS
+            if key in config
         )
         vlm_types, vlm_classes, audio_types = _detection_sets()
         # Audio-only models are vision only if they carry an explicit vision sub-config.
@@ -1024,13 +1081,17 @@ def _offline_cache_read_refused(hf_token, model_name: str, repo_id: str, offline
     )
 
 
-def _config_json_already_cached(model_name: str, revision: Optional[str] = None) -> bool:
-    """True if this repo's config.json is on disk, so an unauthorized read could be served it."""
+def _config_json_already_cached(
+    model_name: str,
+    revision: Optional[str] = None,
+    filename: str = "config.json",
+) -> bool:
+    """True if this repo's root JSON file is on disk, so an unauthorized read could be served it."""
     try:
         from huggingface_hub import try_to_load_from_cache
         hit = try_to_load_from_cache(
             repo_id = model_name,
-            filename = "config.json",
+            filename = filename,
             revision = revision,
             cache_dir = active_hf_hub_cache(),
         )
@@ -1038,8 +1099,26 @@ def _config_json_already_cached(model_name: str, revision: Optional[str] = None)
         return isinstance(hit, str)
     except Exception as exc:
         # Never let the guard's own failure open the path it guards.
-        logger.debug("Could not check cached config.json for '%s': %s", model_name, exc)
+        logger.debug("Could not check cached %s for '%s': %s", filename, model_name, exc)
         return True
+
+
+def _offline_metadata_target(model_name: str, hf_token = None) -> str:
+    """What to read ``model_name``'s config and tokenizer from offline: itself, or the snapshot folder of the
+    downloaded copy Unsloth loads in its place (either load mode) when this caller may read that copy."""
+    if is_local_path(model_name) or _config_json_already_cached(model_name):
+        return model_name
+    try:
+        from utils.models.unsloth_mirror import cached_mirror_snapshot
+        found = cached_mirror_snapshot(model_name, True) or cached_mirror_snapshot(
+            model_name, False
+        )
+    except Exception as exc:
+        logger.debug("Could not look for a downloaded copy of '%s': %s", model_name, exc)
+        return model_name
+    if not found or _offline_cache_read_refused(hf_token, found[0], found[0], True):
+        return model_name
+    return found[1]
 
 
 def _build_vision_check_inline_helpers() -> str:
@@ -1052,11 +1131,13 @@ def _build_vision_check_inline_helpers() -> str:
         "def _is_vlm(config):\n"
         "    architectures = getattr(config, 'architectures', None) or []\n"
         "    model_type = getattr(config, 'model_type', None)\n"
-        "    explicit_vision = (\n"
-        "        hasattr(config, 'vision_config')\n"
-        "        or hasattr(config, 'img_processor')\n"
-        "        or hasattr(config, 'image_token_index')\n"
-        "        or hasattr(config, 'projector_config')\n"
+        "    no_vision = any(isinstance(x, str) and x.endswith("
+        + repr(_NO_VISION_ARCH_SUFFIXES)
+        + ") for x in architectures)\n"
+        "    explicit_vision = any(\n"
+        "        getattr(config, key) not in (None, {}) or not no_vision\n"
+        "        for key in " + repr(_VISION_FIELDS) + "\n"
+        "        if hasattr(config, key)\n"
         "    )\n"
         "    if model_type in _AUDIO_ONLY_MODEL_TYPES and not explicit_vision:\n"
         "        return False\n"
@@ -1145,8 +1226,7 @@ except Exception as exc:
     )
 
 
-# PEP 562 keeps the two script strings and three detection sets reachable under their
-# original module-level names. Memoised so access doesn't rebuild the ~40 KB script.
+# PEP 562 keeps old module-level names reachable; memoised so the ~40 KB script isn't rebuilt.
 _LAZY_MODULE_ATTRS = {
     "_VLM_MODEL_TYPES": lambda: _detection_sets()[0],
     "_VLM_CLASS_NAMES": lambda: _detection_sets()[1],
@@ -1159,8 +1239,7 @@ _LAZY_MODULE_LOCK = threading.Lock()
 
 
 def _lazy_module_attr(name: str) -> Any:
-    """Build-once accessor. Also for in-module callers, where a bare global read would
-    not reach PEP 562."""
+    """Build-once accessor for in-module callers too; a bare global read would skip PEP 562."""
     with _LAZY_MODULE_LOCK:
         if name not in _LAZY_MODULE_CACHE:
             _LAZY_MODULE_CACHE[name] = _LAZY_MODULE_ATTRS[name]()
@@ -1288,8 +1367,9 @@ _GGUF_LISTING_TIMEOUTS = (_HUB_MODEL_INFO_TIMEOUT, 30.0, 60.0)
 
 @_contextlib.contextmanager
 def shared_hub_model_info():
-    """Share a ``model_info`` response between the Hub probes here, per repo and credential."""
-    token = _hub_model_info_scope.set({})
+    """Share a ``model_info`` response between the Hub probes here, per repo and credential. A nested block joins the open one."""
+    open_scope = _hub_model_info_scope.get()
+    token = _hub_model_info_scope.set({} if open_scope is None else open_scope)
     try:
         yield
     finally:
@@ -1306,12 +1386,16 @@ def _hub_model_info(
     from huggingface_hub import model_info as hf_model_info
 
     # from_identifier's remote-LoRA probe needs this to raise; _offline_while_reading can force offline.
-    scope = None if _env_offline() else _hub_model_info_scope.get()
+    scope = None if hf_env_offline() else _hub_model_info_scope.get()
     # The forced-anonymous sentinel is a credential of its own, so key on its fingerprint.
     key = (repo_id, _token_fingerprint(hf_token))
     if scope is not None:
         if key in scope:
-            return scope[key]
+            info, rejected = scope[key]
+            if rejected:
+                # The read may have run before the caller's rejection scope opened.
+                note_saved_token_rejected(hf_token)
+            return info
         # Asked unconditionally so one response serves every probe; the listing needs sizes.
         files_metadata = True
 
@@ -1321,13 +1405,38 @@ def _hub_model_info(
         # Shared, so whichever probe reads first fixes the bound the rest inherit.
         "timeout": _HUB_MODEL_INFO_TIMEOUT if timeout is None else timeout,
     }
-    info = call_with_anonymous_retry(
-        lambda token: hf_model_info(repo_id, **{**kwargs, "token": token}), hf_token
-    )
+    with collecting_hub_token_rejections():
+        info = call_with_anonymous_retry(
+            lambda token: hf_model_info(repo_id, **{**kwargs, "token": token}), hf_token
+        )
+        rejected = saved_token_rejected(hf_token)
 
     if scope is not None:
-        scope[key] = info
+        scope[key] = (info, rejected)
     return info
+
+
+def read_hub_model_info_ahead(repo_id: str, hf_token: HfTokenArg) -> Optional[threading.Thread]:
+    """Fill the open scope from a thread. Join it before the first probe; a failed read leaves the answer to that probe."""
+    if is_local_path(repo_id):
+        return None
+
+    # Resolve the lazy import before the thread can race the MLX hardware probe's Hub imports.
+    try:
+        from huggingface_hub import model_info  # noqa: F401
+    except Exception as exc:
+        logger.debug("model_info import for read ahead failed for %s: %s", repo_id, exc)
+        return None
+
+    def read():
+        try:
+            _hub_model_info(repo_id, hf_token)
+        except Exception as exc:
+            logger.debug("model_info read ahead failed for %s: %s", repo_id, exc)
+
+    thread = threading.Thread(target = copy_context().run, args = (read,), daemon = True)
+    thread.start()
+    return thread
 
 
 def _is_timeout_error(exc: BaseException) -> bool:
@@ -1359,6 +1468,25 @@ _vision_detection_cache: Dict[_CapabilityCacheKey, bool] = {}
 _vision_cache_lock = threading.Lock()
 
 
+def local_gguf_projector(
+    gguf_file: str,
+    selected_path: str,
+    companion_roots: Optional[Tuple[str, ...]] = None,
+    accept: Optional[Callable[[str], bool]] = None,
+) -> Optional[str]:
+    roots = companion_roots or (_local_gguf_companion_search_root(selected_path, gguf_file),)
+    for root in roots:
+        found = detect_mmproj_file(
+            gguf_file,
+            search_root = root,
+            allow_disjoint_search_root = companion_roots is not None,
+            accept = accept,
+        )
+        if found:
+            return found
+    return _detect_split_quant_root_mmproj(gguf_file, accept) if companion_roots is None else None
+
+
 def _is_vision_model_or_none(
     model_name: str,
     hf_token: Optional[str] = None,
@@ -1376,9 +1504,7 @@ def _is_vision_model_or_none(
     ``gguf_variant`` picks the quant out of a directory, so the probe reads the weight
     file the load will open. ``require_image=False`` asks only for a companion projector,
     which is what an audio request needs: audio input rides the same file."""
-    # Local GGUF models are served by llama-server, so multimodal capability comes from a
-    # companion mmproj, not a Transformers config. Do not cache: a projector may be added
-    # beside an existing weight file after it was first inspected.
+    # Local GGUF multimodal support is a companion mmproj; never cache, one may appear later.
     if is_local_path(model_name):
         local_path = normalize_path(model_name)
         # Same rule as ModelConfig.from_identifier: variant lookup is directory-only, and
@@ -1389,22 +1515,7 @@ def _is_vision_model_or_none(
         else:
             gguf_file = detect_gguf_model(local_path)
         if gguf_file:
-            companion_root = _local_gguf_companion_search_root(local_path, gguf_file)
-            companion_roots = gguf_companion_roots or (companion_root,)
-            mmproj_file = next(
-                (
-                    found
-                    for root in companion_roots
-                    if (
-                        found := detect_mmproj_file(
-                            gguf_file,
-                            search_root = root,
-                            allow_disjoint_search_root = gguf_companion_roots is not None,
-                        )
-                    )
-                ),
-                None,
-            )
+            mmproj_file = local_gguf_projector(gguf_file, local_path, gguf_companion_roots)
             # An audio-only projector serves this model's audio input, never an image.
             is_vision = mmproj_file is not None and (
                 not require_image or mmproj_accepts_image(mmproj_file)
@@ -1431,7 +1542,10 @@ def _is_vision_model_or_none(
         )
         resolved_name = model_name
     # Key on effective offline (kwarg OR env) so an offline probe can't poison a later lookup.
-    effective_offline = bool(local_files_only or _env_offline())
+    effective_offline = bool(local_files_only or hf_env_offline())
+    if hf_env_offline() and revision is None:
+        resolved_name = _offline_metadata_target(resolved_name, hf_token)
+        model_name = resolved_name
     # Uncached, so use is_vision_model(); None marks a transient failure the caller must not cache, and the code-free raw-config reader runs first.
     if _offline_cache_read_refused(hf_token, model_name, resolved_name, effective_offline):
         return False
@@ -1485,6 +1599,33 @@ def is_vision_model(
     )
 
 
+def audio_vlm_multimodal_lm_checked(
+    model_name: str,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+    revision: Optional[str] = None,
+) -> Tuple[bool, bool]:
+    """(loads through AutoModelForMultimodalLM, config.json readable): no vision tower and a class registered there,
+    natively or by auto_map. AudioFlamingo3 has none and keeps FastModel's resolver. Raw config: no repo code runs."""
+    vision = _raw_config_has_vision_config(model_name, hf_token, local_files_only, revision)
+    if vision is None:
+        return False, False
+    if vision:
+        return False, True
+    try:
+        config = _read_raw_config_json(model_name, hf_token, local_files_only, revision) or {}
+    except Exception:
+        return False, False
+    auto_map = config.get("auto_map")
+    if isinstance(auto_map, dict) and "AutoModelForMultimodalLM" in auto_map:
+        return True, True
+    try:
+        from transformers.models.auto.modeling_auto import MODEL_FOR_MULTIMODAL_LM_MAPPING_NAMES
+    except ImportError:
+        return False, True
+    return config.get("model_type") in MODEL_FOR_MULTIMODAL_LM_MAPPING_NAMES, True
+
+
 def is_vision_model_checked(
     model_name: str,
     hf_token: Optional[str] = None,
@@ -1507,8 +1648,7 @@ def _is_vision_model_uncached(
     Returns True/False for definitive results, or None on transient errors
     (network, timeout, subprocess failure) so the caller knows not to cache.
     """
-    # Try the raw-config reader FIRST (code-free, version-independent): it classifies repo-code
-    # VLMs like DeepSeek-OCR via declarative vision_config, with no remote code or subprocess.
+    # Raw-config reader first (code-free, version-independent); it classifies repo-code VLMs.
     raw_kwargs = {
         "hf_token": hf_token,
         "local_files_only": local_files_only,
@@ -1692,7 +1832,9 @@ def detect_audio_type_checked(
         return curated_type, True
 
     # Key on effective offline (kwarg OR env) so an offline negative can't poison a later probe.
-    effective_offline = bool(local_files_only or _env_offline())
+    effective_offline = bool(local_files_only or hf_env_offline())
+    if hf_env_offline() and revision is None:
+        model_name = _offline_metadata_target(model_name, hf_token)
     audio_cpp_type = _audio_cpp_repo_audio_type(str(model_name), hf_token, effective_offline)
     if audio_cpp_type is not None:
         return audio_cpp_type or None, True
@@ -1788,6 +1930,36 @@ def _detect_audio_from_config(
         return None
 
 
+def _read_local_model_config(root: Path, missing_is_absent: bool) -> Optional[dict]:
+    """None when config.json is unreadable; a missing file counts as absent only with
+    missing_is_absent or an adapter repo, since tokenizer-only snapshots lack it."""
+    config_file = root / "config.json"
+    if not config_file.is_file():
+        return {} if missing_is_absent or (root / "adapter_config.json").is_file() else None
+    try:
+        config = json.loads(config_file.read_text(encoding = "utf-8-sig"))
+    except Exception:
+        return None
+    return config if isinstance(config, dict) else {}
+
+
+def _classify_audio_tokenizer(tok_config: dict, read_model_config) -> Tuple[Optional[str], bool]:
+    """Declared audio_token needs an encoder; Gemma 4 26B/31B lack one, so config.json decides."""
+    result = _check_token_patterns(tok_config)
+    if result or not _declares_audio_token(tok_config):
+        return result, True
+    model_config = read_model_config()
+    if model_config is None:
+        return None, False
+    from core.inference.local_model_resolver import _host_serves_mlx
+
+    thinker = model_config.get("thinker_config")
+    mlx_hears_thinker = (
+        isinstance(thinker, dict) and thinker.get("audio_config") and _host_serves_mlx()
+    )
+    return ("audio_vlm" if model_config.get("audio_config") or mlx_hears_thinker else None), True
+
+
 def _detect_audio_from_tokenizer(
     model_name: str,
     hf_token: Optional[str] = None,
@@ -1797,6 +1969,8 @@ def _detect_audio_from_tokenizer(
     """Returns definitive False only on a transient read failure, so callers retry instead of caching."""
 
     read_any = False  # parsed at least one tokenizer_config -> a None is definitive
+    # A declared audio_token whose encoder config could not be read keeps every negative unknown.
+    unresolved = False
 
     # 1) Selected local directory or local HF cache first (works for gated/offline models)
     try:
@@ -1832,7 +2006,8 @@ def _detect_audio_from_tokenizer(
 
         current: list = []  # resolved lazily: only a negative answer needs it
         # Only a read standing in for the Hub copy has to prove the file whole.
-        may_answer_for_hub = not local_files_only and not is_local_path(model_name)
+        local_model = is_local_path(model_name)
+        may_answer_for_hub = not local_files_only and not local_model
         for root in roots:
             root_read: set = set()
             for tok_path in _AUDIO_TOKENIZER_CONFIG_PATHS:
@@ -1849,20 +2024,29 @@ def _detect_audio_from_tokenizer(
                             except Exception:
                                 continue
                             # Raw scan misses escaped markers (Go's encoding/json writes them), so decode first.
-                            result = _check_token_patterns(decoded)
+                            result, known = _classify_audio_tokenizer(
+                                decoded, lambda: _read_local_model_config(root, local_model)
+                            )
                             if result:
                                 return result, True
+                            if not known:
+                                unresolved = True
+                                continue
                         elif not raw.rstrip().endswith("}"):
                             continue
                         read_any = True
                         root_read.add(tok_path)
                         continue
-                    tok_config = json.loads(raw)
-                    read_any = True
-                    root_read.add(tok_path)
-                    result = _check_token_patterns(tok_config)
+                    result, known = _classify_audio_tokenizer(
+                        json.loads(raw), lambda: _read_local_model_config(root, local_model)
+                    )
                     if result:
                         return result, True
+                    if not known:
+                        unresolved = True
+                        continue
+                    read_any = True
+                    root_read.add(tok_path)
                 except Exception as e:
                     logger.debug(f"Could not read {tok_file} for {model_name}: {e}")
             # Negatives are cached for the process, so only answer negatively after reading every path.
@@ -1884,18 +2068,18 @@ def _detect_audio_from_tokenizer(
         logger.debug(f"Could not check local cache for {model_name}: {e}")
 
     # This raw requests.get ignores HF offline flags, so gate it explicitly.
-    if local_files_only or _env_offline():
-        return None, read_any
+    if local_files_only or hf_env_offline():
+        return None, read_any and not unresolved
 
     # A filesystem path is not a repo id, so no Hub URL; the local read is the whole answer, or /loras blocks the event loop on timeouts.
     if is_local_path(model_name):
-        return None, read_any
+        return None, read_any and not unresolved
 
     try:
         import requests
         import os
     except Exception:
-        return None, read_any
+        return None, read_any and not unresolved
 
     # `False` is falsy, so `or` would reach past it to the ambient credential.
     token = None if is_anonymous(hf_token) else (hf_token or os.environ.get("HF_TOKEN"))
@@ -1908,6 +2092,21 @@ def _detect_audio_from_tokenizer(
     from utils.hf_endpoint import get_hf_endpoint
 
     hf_endpoint = get_hf_endpoint()
+
+    def _fetch_model_config() -> Optional[dict]:
+        url = f"{hf_endpoint}/{model_name}/resolve/{revision_path}/config.json"
+        try:
+            resp = requests.get(url, headers = headers, timeout = 15)
+            if resp.status_code == 404:
+                return {}
+            if not resp.ok:
+                return None
+            config = resp.json()
+        except Exception as e:
+            logger.debug(f"Could not fetch config.json for {model_name}: {e}")
+            return None
+        return config if isinstance(config, dict) else {}
+
     for tok_path in _AUDIO_TOKENIZER_CONFIG_PATHS:
         url = f"{hf_endpoint}/{model_name}/resolve/{revision_path}/{tok_path}"
         try:
@@ -1927,13 +2126,16 @@ def _detect_audio_from_tokenizer(
             logger.debug(f"Bad tokenizer_config for {model_name}/{tok_path}: {e}")
             transient = True
             continue
-        read_any = True
-        result = _check_token_patterns(tok_config)
+        result, known = _classify_audio_tokenizer(tok_config, _fetch_model_config)
         if result:
             return result, True
+        if not known:
+            unresolved = True
+            continue
+        read_any = True
 
     # No audio tokens: definitive unless every attempt failed transiently.
-    return None, (read_any or not transient)
+    return None, (read_any or not transient) and not unresolved
 
 
 def _is_mmproj(filename: str) -> bool:
@@ -2028,7 +2230,10 @@ def mmproj_matches_model_family(model_path: str, mmproj_path: str) -> bool:
 
 
 # MiMo-VL's F16 projector overflows to NaN on GPU: every image, then the rest of the chat, answers "!!!!".
-_F16_UNSAFE_MMPROJ_RE = _re.compile(r"mimo[-_ ]?vl", _re.IGNORECASE)
+# NemoChonk's does in its last vision layer, and the reply ends in "corrupted output".
+_F16_UNSAFE_MMPROJ_RE = _re.compile(r"mimo[-_ ]?vl|nemochonk", _re.IGNORECASE)
+# From this llama.cpp build on, NemoChonk's F16 works on CUDA/ROCm; Vulkan and Metal overflow on some images.
+_NEMOCHONK_F16_CUDA_BUILD = 13559
 _MMPROJ_PRECISION_RE = _re.compile(r"[-_.](bf16|f16|f32)(?:[-_.]mmproj)?\.gguf$", _re.IGNORECASE)
 _NAME_DELIMS = "-_. "
 _MMPROJ_PRECISION_TAIL_RE = _re.compile(r"(?:[-_.](?:bf16|f16|f32))?(?:[-_.]mmproj)?$")
@@ -2039,6 +2244,38 @@ MMPROJ_ORDER_NO_F16 = ("bf16", "f32", None, "f16")
 
 def mmproj_f16_unsafe(name: Optional[str]) -> bool:
     return bool(name) and _F16_UNSAFE_MMPROJ_RE.search(str(name)) is not None
+
+
+def nemochonk_mmproj(name: Optional[str]) -> bool:
+    return "nemochonk" in str(name or "").lower()
+
+
+def _llama_backend() -> Optional[str]:
+    try:
+        from utils.hardware.hardware import _installed_llama_backend
+        return _installed_llama_backend()
+    except Exception as e:
+        logger.debug(f"llama.cpp backend lookup failed: {e}")
+        return None
+
+
+def cached_f16_mmproj_unsafe(name: Optional[str], vision_on_cpu: bool = False) -> bool:
+    if not mmproj_f16_unsafe(name):
+        return False
+    if not nemochonk_mmproj(name):
+        return True
+    if vision_on_cpu:
+        return False
+    backend = _llama_backend()
+    if backend == "cpu":
+        return False
+    if backend in ("cuda", "rocm"):
+        try:
+            from core.inference.llama_cpp import LlamaCppBackend
+            return (LlamaCppBackend.probe_build_number() or 0) < _NEMOCHONK_F16_CUDA_BUILD
+        except Exception as e:
+            logger.debug(f"cached_f16_mmproj_unsafe probe failed: {e}")
+    return True
 
 
 @functools.lru_cache(maxsize = 1)
@@ -2062,9 +2299,13 @@ def device_mmproj_precision() -> str:
     return "f16"
 
 
-def mmproj_order(*model_names: Optional[str]) -> Optional[tuple]:
+def mmproj_order(*model_names: Optional[str], vision_on_cpu: bool = False) -> Optional[tuple]:
     """None keeps the F16-first default."""
-    if any(mmproj_f16_unsafe(n) for n in model_names):
+    unsafe = [n for n in model_names if mmproj_f16_unsafe(n)]
+    # On CPU, activations stay in F32, so NemoChonk's F16 cannot overflow there and is more exact.
+    if unsafe and not (
+        all(map(nemochonk_mmproj, unsafe)) and (vision_on_cpu or _llama_backend() == "cpu")
+    ):
         return MMPROJ_ORDER_NO_F16
     return MMPROJ_ORDER_BF16 if device_mmproj_precision() == "bf16" else None
 
@@ -2203,13 +2444,58 @@ def colocated_split_shards(path: Path) -> tuple[list[Path], bool]:
     return [found[i] for i in sorted(found)], len(found) == total
 
 
+def split_set_is_loadable(path: Path) -> bool:
+    """Whether every shard of the set _local_gguf_load_path opens is present and non-empty: the
+    local set when it is complete or short only of a --ple table shard, else what a shard symlink
+    points to: its split set, or a GGUF whose split.count says it is whole (an HF blob has no name)."""
+    shards, complete = colocated_split_shards(path)
+    try:
+        if not complete and _engram_table_shard_skipped(path):
+            complete = True
+        elif not complete and path.is_symlink():
+            target = path.resolve()
+            if _GGUF_SPLIT_FILE_RE.match(target.name) is not None:
+                shards, complete = colocated_split_shards(target)
+            else:
+                split_count = read_gguf_split_count(str(target))
+                shards, complete = [target], split_count is not None and split_count <= 1
+        if not complete or not shards:
+            return False
+        first = shards[0]
+        match = _GGUF_SPLIT_FILE_RE.match(first.name)
+        if match is not None and match.group("index") == "00001":
+            prefix, total = match.group("prefix", "total")
+            shards = [
+                first.with_name(
+                    f"{prefix}-{_GGUF_SPLIT_FILE_RE.match(shard.name).group('index')}-of-{total}.gguf"
+                )
+                for shard in shards
+            ]
+        return all(shard.is_file() and shard.stat().st_size > 0 for shard in shards)
+    except OSError:
+        return False
+
+
+def _engram_table_shard_skipped(path: Path) -> bool:
+    """A split set short only of the table shard a --ple download skips loads from its snapshot."""
+    from core.inference.engram_tables import table_shard_skipped
+
+    match = _GGUF_SPLIT_FILE_RE.match(path.name)
+    if match is None:
+        return False
+    shards, _ = colocated_split_shards(path)
+    total = int(match.group("total"))
+    by_index = sorted(shards, key = lambda p: int(_GGUF_SPLIT_FILE_RE.match(p.name).group("index")))
+    return table_shard_skipped(by_index, total)
+
+
 def _local_gguf_load_path(path: Path) -> Path:
     """Choose a loadable local path while preserving complete symlink sets."""
     if _GGUF_SPLIT_FILE_RE.match(path.name) is None:
         return path.absolute()
 
     first, complete = _colocated_first_split_shard(path)
-    if complete and first is not None:
+    if first is not None and (complete or _engram_table_shard_skipped(path)):
         return first.absolute()
 
     try:
@@ -2294,7 +2580,8 @@ def detect_mmproj_file(
     seen_resolved: set[Path] = set()
     for d in scan_order:
         try:
-            files = list(_iter_gguf_files(d, recursive = d == recursive_root))
+            # Sorted: ties below keep the first candidate, so directory order must not pick it (BF16 vs Q8_0).
+            files = sorted(_iter_gguf_files(d, recursive = d == recursive_root))
         except OSError:
             continue
         for f in files:
@@ -2365,9 +2652,8 @@ def detect_mmproj_file(
     if not scored:
         return None
 
-    # Score first, then longest shared prefix, then shorter stem. The prefix is read past
-    # the ``mmproj-`` marker, or every projector in a shared pool ties at zero.
-    order = mmproj_order(str(p))
+    # Score, longest shared prefix past mmproj- (else all tie at zero), then shorter stem.
+    order = mmproj_order(str(p), (weight_meta or {}).get("general.architecture"))
     best = max(
         scored,
         key = lambda sc: (
@@ -2391,6 +2677,7 @@ from utils.models.drafters import (  # noqa: E402
     _drafter_total_size,
     detect_dflash_file,
     dspark_precision_rank,
+    dspark_preferred_first,
     is_published_drafter_filename,
 )
 from utils.models.drafters import (  # noqa: E402
@@ -2399,7 +2686,7 @@ from utils.models.drafters import (  # noqa: E402
 from utils.paths.path_utils import is_appledouble_metadata
 
 
-def dspark_preference_key(name: str) -> Tuple[int, str]:
+def dspark_preference_key(name: str) -> Tuple[int, int, str]:
     """Delegates instead of re-exporting: repointing routes/inference.py's import trips the lint rule."""
     return _drafters_dspark_preference_key(name)
 
@@ -2532,9 +2819,10 @@ def detect_dspark_file(
 ) -> Optional[str]:
     """Requires a published drafter name even in dspark/, so a parked weight never loads as --model-draft."""
 
-    def _rank(candidate: Path) -> tuple[int, int, int, str]:
-        # Most specific family, then precision, then total size, then name.
+    def _rank(candidate: Path) -> tuple[int, int, int, int, str]:
+        # A model's preferred published drafter, then most specific family, then precision, then total size, then name.
         return (
+            dspark_preferred_first(candidate.name),
             _drafter_stem_rank(candidate.name, kind = "dspark"),
             dspark_precision_rank(candidate.name),
             _drafter_total_size(candidate),
@@ -2748,7 +3036,6 @@ def _extract_quant_label(filename: str) -> str:
     import re
 
     basename = filename.rsplit("/", 1)[-1]
-    # Strip .gguf and any shard suffix (-00001-of-00010)
     stem = re.sub(r"-\d{3,}-of-\d{3,}", "", basename.rsplit(".", 1)[0])
     quant_re = (
         r"(UD-)?"  # Optional UD- prefix (Ultra Discrete)
@@ -2844,8 +3131,7 @@ def _gguf_shard_set(filename: str) -> tuple[str, int]:
     return _gguf_variant_family(filename), int(split.group(1)) if split else 0
 
 
-# MIRROR of hub.utils.gguf._GGUF_BPW_SUFFIX_RE. Use match, not search: only a modifier right
-# after the quant qualifies it.
+# Mirrors hub.utils.gguf._GGUF_BPW_SUFFIX_RE; match, not search: a bpw must follow the quant.
 _GGUF_BPW_SUFFIX_RE = re.compile(r"-[0-9]+(?:\.[0-9]+)?bpw", re.IGNORECASE)
 
 # MIRROR of hub.utils.gguf._GGUF_BPW_TRAILING_RE, for basenames under a quant directory.
@@ -2934,6 +3220,64 @@ def _local_gguf_companion_search_root(selected_path: str, gguf_file: str) -> str
     if re.fullmatch(quant_dir_re, search_dir.name, re.IGNORECASE):
         return str(search_dir.parent)
     return str(search_dir)
+
+
+def _detect_split_quant_root_mmproj(
+    gguf_file: str, accept: Optional[Callable[[str], bool]] = None
+) -> Optional[str]:
+    """Projector beside a named split-quant folder (``X-Q4_K_M/X-Q4_K_M-00001-of-N.gguf``) in a scan
+    folder, admitted only when its name or metadata identifies the weight."""
+    # Shard 1 carries the identity metadata and is the file load opens.
+    gguf_path = _local_gguf_load_path(Path(gguf_file))
+    gguf_file = str(gguf_path)
+    shard_dir = gguf_path.parent
+    shard = re.fullmatch(rf"(.+){_GGUF_SPLIT_SUFFIX_RE.pattern}", gguf_path.stem, re.IGNORECASE)
+    if (
+        shard is None
+        or shard.group(1).lower() != shard_dir.name.lower()
+        or not _GGUF_KNOWN_QUANT_RE.search(shard_dir.name)
+    ):
+        return None
+    scan_folder = _registered_custom_model_root(str(shard_dir))
+    if scan_folder is None:
+        return None
+    try:
+        # Resolved, so a symlink or ``..`` cannot reach outside the scan folder.
+        scan_root = scan_folder.resolve()
+        model_dir = shard_dir.resolve().parent
+        if not (
+            model_dir.is_relative_to(scan_root) and gguf_path.resolve().is_relative_to(scan_root)
+        ):
+            return None
+    except OSError:
+        return None
+    weight = gguf_path.name.lower()
+    weight_meta = read_gguf_general_metadata(gguf_file)
+    weight_sizes = _model_size_tokens(gguf_file)
+
+    def _pairs(projector: str) -> bool:
+        # By name first: the parent can hold other quants' weights, whose headers stay unread.
+        if not _is_mmproj(Path(projector).name) or (accept is not None and not accept(projector)):
+            return False
+        try:
+            if not Path(projector).resolve().is_relative_to(scan_root):
+                return False
+        except OSError:
+            return False
+        # Identity, not width: sibling releases share projector widths. Basenames omit the size,
+        # so another size of the same family is refused by its size tokens.
+        score = pairing_score(weight_meta, read_gguf_general_metadata(projector))
+        sizes = _model_size_tokens(projector)
+        if score < 0 or (weight_sizes and sizes and weight_sizes.isdisjoint(sizes)):
+            return False
+        if score >= 80:
+            return True
+        # Suffix-style names (``Model-mmproj-f16``) keep ``-mmproj`` in the pairing stem.
+        stem = re.sub(r"[-_.]mmproj$", "", _pairing_stem(projector))
+        named = 0 < len(stem) < len(weight) and weight.startswith(stem)
+        return named and weight[len(stem)] in _NAME_DELIMS
+
+    return detect_mmproj_file(gguf_file, search_root = str(model_dir), accept = _pairs)
 
 
 def _hf_cache_repo_dir(weight_path: str) -> Optional[str]:
@@ -3030,7 +3374,7 @@ def list_gguf_variants(
     repo_id: str, hf_token: Optional[str] = None
 ) -> tuple[list[GgufVariantInfo], bool]:
     """Returns (variants, has_vision); the mmproj projector in the repo is what flags vision."""
-    if _env_offline():
+    if hf_env_offline():
         cached = _list_gguf_variants_from_hf_cache(repo_id)
         return cached if cached is not None else ([], False)
 
@@ -3288,10 +3632,24 @@ def _detect_gguf_from_hf_cache(repo_id: str) -> Optional[str]:
     return _pick_best_gguf(rel_files) if rel_files else None
 
 
+def _main_gguf_rel_files(folder: Path) -> list[str]:
+    rel_files = []
+    for f in _iter_gguf_files(folder, recursive = True):
+        rel = f.relative_to(folder).as_posix()
+        if (
+            _is_mmproj(f.name)
+            or _is_mtp_drafter(rel)
+            or _is_imatrix_path(f.name)
+            or _is_big_endian_gguf_path(rel, _extract_quant_label(rel))
+        ):
+            continue
+        rel_files.append(rel)
+    return rel_files
+
+
 def _hf_cache_main_gguf_files(repo_id: str, *, every_snapshot: bool = False) -> list[str]:
-    """Main GGUF paths of the first cached snapshot of *repo_id* that holds any, or with
-    *every_snapshot* of all of them (newest first, each path once), remembered caches included
-    as the strict load lookup includes them."""
+    """Main GGUF paths of repo_id's first cached snapshot holding any, or of all snapshots with
+    every_snapshot (newest first, unique), incl. remembered caches as the strict load lookup."""
     found: list[str] = []
     if every_snapshot:
         from core.inference.llama_cpp import _cached_gguf_snapshots
@@ -3299,18 +3657,7 @@ def _hf_cache_main_gguf_files(repo_id: str, *, every_snapshot: bool = False) -> 
     else:
         snapshots = _iter_hf_cache_snapshots(repo_id)
     for snap in snapshots:
-        rel_files = []
-        for f in _iter_gguf_files(snap, recursive = True):
-            rel = f.relative_to(snap).as_posix()
-            quant = _extract_quant_label(rel)
-            if (
-                _is_mmproj(f.name)
-                or _is_mtp_drafter(rel)
-                or _is_imatrix_path(f.name)
-                or _is_big_endian_gguf_path(rel, quant)
-            ):
-                continue
-            rel_files.append(rel)
+        rel_files = _main_gguf_rel_files(snap)
         if rel_files and not every_snapshot:
             return rel_files
         found += [rel for rel in rel_files if rel not in found]
@@ -3336,13 +3683,15 @@ _GGUF_REPO_NAME_RE = _re.compile(r"(?:^|[-_.])gguf(?:$|[-_.])", _re.IGNORECASE)
 
 
 def _looks_like_gguf_repo(repo_id: str, gguf_variant: Optional[str] = None) -> bool:
-    from hub.utils.mlx_variants import is_precision_folder
+    from hub.utils.mlx_variants import cached_precision_folder, is_precision_folder
 
     # A cached Transformers, diffusers, adapter or MLX precision-folder checkpoint can still load.
     names = ["config.json", "model_index.json", "adapter_config.json"]
     if is_precision_folder(gguf_variant):
         names.append(f"{gguf_variant.strip()}/config.json")
     if any((snap / name).is_file() for snap in _iter_hf_cache_snapshots(repo_id) for name in names):
+        return False
+    if gguf_variant and cached_precision_folder(repo_id, gguf_variant) is not None:
         return False
     return bool(gguf_variant) or bool(
         _GGUF_REPO_NAME_RE.search(repo_id.rstrip("/").rsplit("/", 1)[-1])
@@ -3471,7 +3820,7 @@ def _refused_repo_cached_gguf(
 
 def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Optional[str]:
     """Retries transient Hub failures, since a silent None would send a GGUF-only repo down the MLX path."""
-    if _env_offline():
+    if hf_env_offline():
         return _detect_gguf_from_hf_cache(repo_id)
 
     last_err: Optional[Exception] = None
@@ -3548,8 +3897,7 @@ _embedding_detection_cache: Dict[tuple, bool] = {}
 
 
 def _embedding_marker_in_hf_cache(model_name: str) -> bool:
-    """True when model_name's cached snapshot carries a modules.json (the ST marker).
-    Cache-only, no network; used offline and as a fallback when the Hub lookup times out."""
+    """True if the cache has modules.json (ST marker); cache-only, used offline or on timeout."""
     from utils.utils import hf_cache_snapshot_dir
 
     snapshot = hf_cache_snapshot_dir(model_name)
@@ -3632,8 +3980,25 @@ def clef_files_kind(has) -> Optional[str]:
     return None
 
 
+def is_d1_folder(folder: Path) -> bool:
+    try:
+        config = json.loads((folder / "config.json").read_text(encoding = "utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(config, dict):
+        return False
+    # Markers unsloth-zoo's d1 loader reads: d1-3B only in auto_map, d1-omni by model_type.
+    automodel = str((config.get("auto_map") or {}).get("AutoModel", ""))
+    return (
+        config.get("model_type") == "d1_omni"
+        or "D1Model" in (config.get("architectures") or ())
+        or automodel.endswith("D1Model")
+    )
+
+
 def clef_folder_kind(folder: Path) -> Optional[str]:
-    return clef_files_kind(lambda name: (folder / name).is_file())
+    kind = clef_files_kind(lambda name: (folder / name).is_file())
+    return kind or ("merged" if is_d1_folder(folder) else None)
 
 
 def _folder_decision_layout(folder: Path) -> Optional[str]:
@@ -3765,7 +4130,7 @@ def scan_trained_models(outputs_dir: Optional[str] = None) -> List[Tuple[str, st
     outputs_path = resolve_output_dir(outputs_dir)
 
     if not outputs_path.exists():
-        logger.warning(f"Outputs directory not found: {outputs_dir}")
+        logger.warning(f"Outputs directory not found: {outputs_path}")
         return trained_models
 
     try:
@@ -3794,10 +4159,157 @@ def scan_trained_models(outputs_dir: Optional[str] = None) -> List[Tuple[str, st
         return []
 
 
+def _primary_export_gguf(gguf_files):
+    """A LoRA GGUF export also holds its base's GGUF: list the adapter, else the lowest name."""
+    if len(gguf_files) == 1:
+        return gguf_files[0]
+    from utils.models.gguf_lora import is_adapter_gguf
+
+    return min(gguf_files, key = lambda f: (not is_adapter_gguf(f), f.name))
+
+
+_HUB_UPLOAD_STAGING_PREFIX = "unsloth-hub-upload-"
+_EAGLE3_DIRNAME = "eagle3"
+_WEIGHT_SHARD_RE = re.compile(r".+-\d{5}-of-\d{5}\.(safetensors|bin)$")
+
+
+def _export_weight_files(directory: Path) -> List[Path]:
+    return [
+        f
+        for f in (*directory.glob("*.safetensors"), *directory.glob("*.bin"))
+        if own_entry(f) and not is_appledouble_metadata(f)
+    ]
+
+
+def _has_complete_merged_weights(directory: Path) -> bool:
+    """Every shard an index names is present; shards without their index are still being written
+    (transformers writes the index last)."""
+    # Loader order: a standalone file wins over an index, which a later unsharded save leaves behind.
+    for standalone, index_name in (
+        ("model.safetensors", "model.safetensors.index.json"),
+        ("pytorch_model.bin", "pytorch_model.bin.index.json"),
+    ):
+        weight_file = directory / standalone
+        if own_entry(weight_file) and weight_file.is_file():
+            return True
+        index_file = directory / index_name
+        if not index_file.exists():
+            continue
+        if not own_entry(index_file):
+            return False
+        try:
+            weight_map = json.loads(index_file.read_text(encoding = "utf-8-sig")).get("weight_map")
+        except Exception:
+            return False
+        if not isinstance(weight_map, dict) or not weight_map:
+            return False
+        shards = list(weight_map.values())
+        if not all(
+            isinstance(shard, str) and shard and Path(shard).name == shard for shard in shards
+        ):
+            return False
+        for shard in set(shards):
+            shard_path = directory / shard
+            if not own_entry(shard_path) or not shard_path.is_file():
+                return False
+            if is_appledouble_metadata(shard_path):
+                return False
+        return True
+    weights = _export_weight_files(directory)
+    return bool(weights) and not any(_WEIGHT_SHARD_RE.fullmatch(f.name) for f in weights)
+
+
+def _is_eagle3_drafter_child(child_dir: Path, parent_export_type: Optional[str]) -> bool:
+    # By name alone: package_merged copies eagle3/ before it writes drafter.json.
+    return parent_export_type == "merged" and child_dir.name == _EAGLE3_DIRNAME
+
+
+def _classify_export_dir(
+    directory: Path, *, require_complete_merged: bool = False
+) -> Tuple[Optional[str], Optional[str], Optional[List[Path]]]:
+    from core.inference.diffusion_lora import is_image_lora_file
+
+    if not directory.is_dir() or not within_account(directory):
+        return None, None, None
+
+    adapter_config = directory / "adapter_config.json"
+    if own_entry(adapter_config):
+        base_model = None
+        try:
+            cfg = json.loads(adapter_config.read_text(encoding = "utf-8-sig"))
+            base_model = cfg.get("base_model_name_or_path")
+        except Exception:
+            pass
+        return "lora", base_model, None
+
+    if own_entry(directory / "config.json") and (
+        _has_complete_merged_weights(directory)
+        if require_complete_merged
+        else _export_weight_files(directory)
+    ):
+        base_model = None
+        export_meta = directory / "export_metadata.json"
+        try:
+            if own_entry(export_meta):
+                meta = json.loads(export_meta.read_text(encoding = "utf-8-sig"))
+                base_model = meta.get("base_model")
+        except Exception:
+            pass
+        return "merged", base_model, None
+
+    # Same filter as the flat layout: mmproj and imatrix files are not main models.
+    gguf_list = [
+        f
+        for f in _iter_gguf_files(directory)
+        if not _is_mmproj(f.name) and not _is_imatrix_path(f.name) and not is_image_lora_file(f)
+    ]
+    if gguf_list:
+        return "gguf", None, gguf_list
+
+    return None, None, None
+
+
+def _holds_model_files(directory: Path) -> bool:
+    # Loose on purpose: an export still being written (weights before its config) counts too.
+    if own_entry(directory / "config.json") or own_entry(directory / "adapter_config.json"):
+        return True
+    return bool(_export_weight_files(directory)) or any(True for _ in _iter_gguf_files(directory))
+
+
+def has_nested_export(directory: Path, *, listable: bool = False) -> bool:
+    """A subfolder holds a model of its own (an EAGLE-3 drafter of a merged export does not count),
+    so removing ``directory`` would take it too. ``listable``: only a subfolder the scan lists."""
+    parent_type = _classify_export_dir(directory)[0]
+    try:
+        children = [c for c in directory.iterdir() if c.is_dir() and within_account(c)]
+    except OSError:
+        return False
+    for child in children:
+        if _is_eagle3_drafter_child(child, parent_type):
+            continue
+        if listable:
+            if not child.name.startswith(".") and _classify_export_dir(child)[0] is not None:
+                return True
+        elif _holds_model_files(child):
+            return True
+    return False
+
+
+def _fallback_export_base_model(run_name: str) -> Optional[str]:
+    try:
+        outputs_adapter_cfg = resolve_output_dir(run_name) / "adapter_config.json"
+        if own_entry(outputs_adapter_cfg):
+            cfg = json.loads(outputs_adapter_cfg.read_text(encoding = "utf-8-sig"))
+            return cfg.get("base_model_name_or_path")
+    except Exception:
+        pass
+    return None
+
+
 def scan_exported_models(
     exports_dir: Optional[str] = None,
 ) -> List[Tuple[str, str, str, Optional[str]]]:
-    """Scans run/checkpoint and flat *-finetune-gguf layouts; export_type is lora, merged, or gguf."""
+    """Scans run/checkpoint and flat exports; export_type is lora, merged, or gguf."""
     if exports_dir is None:
         exports_dir = str(exports_root())
 
@@ -3811,7 +4323,7 @@ def scan_exported_models(
 
     try:
         for run_dir in exports_path.iterdir():
-            if not run_dir.is_dir() or not within_account(run_dir):
+            if run_dir.name.startswith(".") or not run_dir.is_dir() or not within_account(run_dir):
                 continue
 
             # mmproj and imatrix files beside the weights are not main models.
@@ -3833,53 +4345,42 @@ def scan_exported_models(
                     pass
 
                 display_name = run_dir.name
-                model_path = str(gguf_files[0])
+                model_path = str(_primary_export_gguf(gguf_files))
                 results.append((display_name, model_path, "gguf", base_model))
                 logger.debug(f"Found GGUF export: {display_name}")
                 continue
+
+            # One-level: {name}/ merged or LoRA export; a folder holding other exports is not a row.
+            run_export_type = None
+            if not run_dir.name.startswith(_HUB_UPLOAD_STAGING_PREFIX):
+                run_export_type, base_model, _ = _classify_export_dir(
+                    run_dir, require_complete_merged = True
+                )
+                if run_export_type in ("lora", "merged") and not has_nested_export(
+                    run_dir, listable = True
+                ):
+                    results.append(
+                        (
+                            run_dir.name,
+                            str(run_dir),
+                            run_export_type,
+                            base_model or _fallback_export_base_model(run_dir.name),
+                        )
+                    )
+                    continue
 
             # Two-level: {run}/{checkpoint}/
             for checkpoint_dir in run_dir.iterdir():
                 if not checkpoint_dir.is_dir() or not within_account(checkpoint_dir):
                     continue
+                if _is_eagle3_drafter_child(checkpoint_dir, run_export_type):
+                    continue
 
-                adapter_config = checkpoint_dir / "adapter_config.json"
-                config_file = checkpoint_dir / "config.json"
-                has_weights = any(
-                    not is_appledouble_metadata(f)
-                    for f in (*checkpoint_dir.glob("*.safetensors"), *checkpoint_dir.glob("*.bin"))
-                )
-                # Same filter as the flat layout: mmproj and imatrix files are not main models.
-                gguf_list = [
-                    f
-                    for f in _iter_gguf_files(checkpoint_dir)
-                    if not _is_mmproj(f.name)
-                    and not _is_imatrix_path(f.name)
-                    and not is_image_lora_file(f)
-                ]
-                has_gguf = bool(gguf_list)
+                export_type, base_model, gguf_list = _classify_export_dir(checkpoint_dir)
+                if export_type is None:
+                    continue
 
-                base_model = None
-                export_type = None
-
-                if own_entry(adapter_config):
-                    export_type = "lora"
-                    try:
-                        cfg = json.loads(adapter_config.read_text(encoding = "utf-8-sig"))
-                        base_model = cfg.get("base_model_name_or_path")
-                    except Exception:
-                        pass
-                elif own_entry(config_file) and has_weights:
-                    export_type = "merged"
-                    export_meta = checkpoint_dir / "export_metadata.json"
-                    try:
-                        if own_entry(export_meta):
-                            meta = json.loads(export_meta.read_text(encoding = "utf-8-sig"))
-                            base_model = meta.get("base_model")
-                    except Exception:
-                        pass
-                elif has_gguf:
-                    export_type = "gguf"
+                if export_type == "gguf":
                     # checkpoint_dir first, then run_dir (export.py writes metadata to the top-level dir)
                     for meta_dir in (checkpoint_dir, run_dir):
                         export_meta = meta_dir / "export_metadata.json"
@@ -3893,22 +4394,14 @@ def scan_exported_models(
                             pass
 
                     display_name = f"{run_dir.name} / {checkpoint_dir.name}"
-                    model_path = str(gguf_list[0])
+                    model_path = str(_primary_export_gguf(gguf_list))
                     results.append((display_name, model_path, export_type, base_model))
                     logger.debug(f"Found GGUF export: {display_name}")
-                    continue
-                else:
                     continue
 
                 # Fallback: base model from ./outputs/{run_name}/adapter_config.json
                 if not base_model:
-                    outputs_adapter_cfg = resolve_output_dir(run_dir.name) / "adapter_config.json"
-                    try:
-                        if own_entry(outputs_adapter_cfg):
-                            cfg = json.loads(outputs_adapter_cfg.read_text(encoding = "utf-8-sig"))
-                            base_model = cfg.get("base_model_name_or_path")
-                    except Exception:
-                        pass
+                    base_model = _fallback_export_base_model(run_dir.name)
 
                 display_name = f"{run_dir.name} / {checkpoint_dir.name}"
                 model_path = str(checkpoint_dir)
@@ -4122,6 +4615,14 @@ def get_base_model_from_lora_identifier(
         except Exception as exc:
             logger.warning("Could not parse adapter_config.json for '%s': %s", identifier, exc)
             return None
+        from utils.datasets.remote_images import is_network_share
+
+        if isinstance(base_model, str) and is_network_share(base_model):
+            # Touching a share path makes Windows sign in to its host (NTLM); the Hub repo picked it.
+            logger.warning(
+                "Ignoring a network share base in adapter_config.json of '%s'", identifier
+            )
+            return None
         if base_model:
             logger.info(
                 "Detected base model from remote adapter_config.json (%s): %s",
@@ -4203,7 +4704,7 @@ def load_model_defaults(model_name: str) -> Dict[str, Any]:
 
         # Runs after the registry so an alias never loses to a filename.
         for name in lookup_names:
-            for config_path in defaults_dir.rglob(name.replace("/", "_") + ".yaml"):
+            for config_path in defaults_dir.rglob(_glob_escape(name.replace("/", "_")) + ".yaml"):
                 if config_path.is_file():
                     with open(config_path, "r", encoding = "utf-8") as f:
                         config = yaml.safe_load(f) or {}
@@ -4235,6 +4736,16 @@ def load_model_defaults(model_name: str) -> Dict[str, Any]:
         return {}
 
 
+def _require_llama_server_for_remote_gguf() -> None:
+    from core.inference.llama_cpp import (
+        LLAMA_SERVER_NOT_FOUND_DETAIL,
+        LlamaCppBackend,
+        LlamaServerNotFoundError,
+    )
+    if not LlamaCppBackend._find_llama_server_binary(include_denied = True):
+        raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
+
+
 @dataclass
 class ModelConfig:
     """Configuration for a model to load."""
@@ -4259,12 +4770,17 @@ class ModelConfig:
     gguf_mtp_file: Optional[str] = None  # Full path to the separate MTP drafter (local mode)
     gguf_dspark_file: Optional[str] = None  # Full path to a DSpark sidecar (local mode)
     gguf_dflash_file: Optional[str] = None  # Full path to a DFlash sidecar (local mode)
+    # LoRA GGUF applied to gguf_file (--lora); gguf_file is then the base.
+    gguf_lora_file: Optional[str] = None
     gguf_hf_repo: Optional[str] = (
         None  # HF repo ID for -hf mode (e.g. "unsloth/gemma-3-4b-it-GGUF")
     )
     # Repo a refused-Hub cached GGUF came from, for the download interlock.
     gguf_cache_repo: Optional[str] = None
     gguf_variant: Optional[str] = None  # Quantization variant (e.g. "Q4_K_M")
+    # A picked MLX precision folder's config, for route checks only (sizing needs the folder's
+    # weights); or the root checkpoint a precision-folder download left off refs/main, which loads.
+    config_dir: Optional[str] = None
     base_model: Optional[str] = None  # Base model (for LoRAs)
     # Set for a GGUF only audio.cpp runs; loads via the native-audio worker, never llama-server.
     audio_cpp: Optional[Any] = None
@@ -4313,6 +4829,48 @@ class ModelConfig:
             return None
 
     @classmethod
+    def _from_gguf_lora(
+        cls,
+        identifier: str,
+        path: str,
+        gguf_file: Optional[str],
+        *,
+        hf_token: Optional[str],
+        native_grant: bool,
+        owner_session: bool,
+    ) -> Optional["ModelConfig"]:
+        # A native grant covers one directory; a base elsewhere is outside it.
+        if native_grant:
+            return None
+        from utils.models.gguf_lora import resolve_gguf_lora
+
+        target = resolve_gguf_lora(path, gguf_file)
+        if target is None or not target.base_gguf:
+            return None
+        base_config = cls.from_identifier(
+            model_id = target.base_gguf,
+            hf_token = hf_token,
+            owner_session = owner_session,
+        )
+        if (
+            base_config is None
+            or not base_config.is_gguf
+            or base_config.audio_cpp is not None
+            or base_config.gguf_lora_file
+        ):
+            return None
+        logger.info(
+            "Detected LoRA GGUF %s on base GGUF %s", target.lora_gguf, base_config.gguf_file
+        )
+        return _dataclass_replace(
+            base_config,
+            identifier = identifier,
+            display_name = f"{base_config.display_name} + {Path(target.lora_gguf).stem}",
+            path = path,
+            gguf_lora_file = target.lora_gguf,
+        )
+
+    @classmethod
     def from_identifier(
         cls,
         model_id: str,
@@ -4323,6 +4881,8 @@ class ModelConfig:
         gguf_companion_roots: Optional[Tuple[str, ...]] = None,
         mmproj_accept: Optional[Callable[[str, str], bool]] = None,
         owner_session: bool = False,
+        *,
+        require_llama_server: bool = True,
     ) -> Optional["ModelConfig"]:
         """Create ModelConfig from a clean model identifier (HF repo or local
         path), for FastAPI routes that send sanitized paths.
@@ -4350,6 +4910,8 @@ class ModelConfig:
                 applied before reading projector metadata for native loads.
             owner_session: the caller is the machine owner's own UI session, which may
                 run a GGUF it already downloaded when the Hub refuses the repo.
+            require_llama_server: preflight the default runtime for remote GGUFs unless
+                the caller has selected a different engine that loads GGUF.
 
         Returns:
             ModelConfig or None if it cannot be created.
@@ -4364,7 +4926,6 @@ class ModelConfig:
         is_local = is_local_path(identifier)
         path = normalize_path(identifier) if is_local else identifier
 
-        # Add unsloth/ prefix for shorthand HF models
         if not is_local and "/" not in identifier:
             identifier = f"unsloth/{identifier}"
             path = identifier
@@ -4383,12 +4944,32 @@ class ModelConfig:
 
         # Auto-detect GGUF models (check before LoRA/vision detection)
         if is_local:
+            gguf_lora_config = cls._from_gguf_lora(
+                identifier,
+                path,
+                None,
+                hf_token = hf_token,
+                native_grant = drafter_accept is not None or mmproj_accept is not None,
+                owner_session = owner_session,
+            )
+            if gguf_lora_config is not None:
+                return gguf_lora_config
             # Variant lookup is directory-only: a loose GGUF echoing its quant would fall to Transformers.
             if gguf_variant and Path(path).is_dir():
                 gguf_file = _find_local_gguf_by_variant(path, gguf_variant)
             else:
                 gguf_file = detect_gguf_model(path)
             if gguf_file:
+                gguf_lora_config = cls._from_gguf_lora(
+                    identifier,
+                    path,
+                    gguf_file,
+                    hf_token = hf_token,
+                    native_grant = drafter_accept is not None or mmproj_accept is not None,
+                    owner_session = owner_session,
+                )
+                if gguf_lora_config is not None:
+                    return gguf_lora_config
                 audio_cpp_config = cls._from_audio_cpp_identifier(
                     identifier, gguf_variant, hf_token, gguf_file = gguf_file
                 )
@@ -4448,6 +5029,9 @@ class ModelConfig:
                     ),
                     None,
                 )
+                # Not for a native grant: listing the parent opens files before its gate runs.
+                if mmproj_file is None and gguf_companion_roots is None and mmproj_accept is None:
+                    mmproj_file = _detect_split_quant_root_mmproj(gguf_file)
                 if mmproj_file:
                     gguf_is_vision = True
                     logger.info(f"Detected mmproj for vision: {mmproj_file}")
@@ -4531,15 +5115,8 @@ class ModelConfig:
                         mmproj_accept = mmproj_accept,
                     )
                     if local_config is not None and local_config.is_gguf:
-                        # Preflight, so /load never unloads the resident model for nothing.
-                        from core.inference.llama_cpp import (
-                            LLAMA_SERVER_NOT_FOUND_DETAIL,
-                            LlamaCppBackend,
-                            LlamaServerNotFoundError,
-                        )
-
-                        if not LlamaCppBackend._find_llama_server_binary(include_denied = True):
-                            raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
+                        if require_llama_server:
+                            _require_llama_server_for_remote_gguf()
                         token_rejections.served_from_cache.append(identifier)
                         return _dataclass_replace(
                             local_config,
@@ -4558,7 +5135,7 @@ class ModelConfig:
                             and is_rejected_credential_error(detect_failures[-1], hf_token),
                         )
                     ) from None
-                if _env_offline():
+                if hf_env_offline():
                     raise GgufRepoUnreadableError(_gguf_repo_unreadable_message(identifier, None))
             if gguf_filename:
                 # A GGUF only audio.cpp reads never reaches llama-server; its header reveals this before download.
@@ -4567,15 +5144,8 @@ class ModelConfig:
                 )
                 if audio_cpp_config is not None:
                     return audio_cpp_config
-                # Verify the llama-server binary exists before a multi-GB download. include_denied: a locked binary still exists.
-                from core.inference.llama_cpp import (
-                    LLAMA_SERVER_NOT_FOUND_DETAIL,
-                    LlamaCppBackend,
-                    LlamaServerNotFoundError,
-                )
-
-                if not LlamaCppBackend._find_llama_server_binary(include_denied = True):
-                    raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
+                if require_llama_server:
+                    _require_llama_server_for_remote_gguf()
 
                 # list_gguf_variants() detects vision & resolves the variant
                 variants, has_vision = list_gguf_variants(identifier, hf_token = hf_token)
@@ -4592,8 +5162,7 @@ class ModelConfig:
                         identifier, variant, verify_sizes = True, hf_token = hf_token
                     )
                     if verified_file is None:
-                        # Reject before the load unloads the resident model; only a live, complete listing proves
-                        # absence.
+                        # Only a complete live listing proves absence; reject before unloading.
                         try:
                             from huggingface_hub import list_repo_files
                             repo_files = call_with_anonymous_retry(
@@ -4739,12 +5308,26 @@ class ModelConfig:
             check_model = identifier
 
         precision_folder = None
+        from utils.hardware.hardware import is_apple_silicon
+
+        # Only an MLX load opens a precision folder; elsewhere the cache scan is pure cost.
+        mlx_id = not is_local and not is_lora and is_apple_silicon()
+        if not gguf_variant and mlx_id:
+            from hub.utils.mlx_variants import bare_load_precision_folder
+            gguf_variant = bare_load_precision_folder(identifier)
         if gguf_variant and not is_local and not is_lora:
             from hub.utils.mlx_variants import precision_folder_config_dir
             folder_config = precision_folder_config_dir(identifier, gguf_variant.strip(), hf_token)
             if folder_config is not None:
                 precision_folder = gguf_variant.strip()
                 check_model = str(folder_config)
+        stranded_root = None
+        if not precision_folder and mlx_id:
+            from hub.utils import mlx_variants
+
+            # Classify the root checkpoint the load opens, not refs/main's folder-only snapshot.
+            if (stranded_root := mlx_variants.stranded_root(identifier)) is not None:
+                check_model = str(stranded_root)
 
         with _offline_while_reading(check_model):
             vision = is_vision_model(check_model, hf_token = hf_token)
@@ -4755,6 +5338,7 @@ class ModelConfig:
 
         return cls(
             gguf_variant = precision_folder,
+            config_dir = check_model if precision_folder or stranded_root else None,
             identifier = identifier,
             display_name = display_name,
             path = path,
@@ -4789,7 +5373,12 @@ class ModelConfig:
                 return None
             target = gguf_file
             resolved_variant = Path(gguf_file).name
-        elif gguf_hint is None and not audio_cpp_models.is_umbrella_id(identifier):
+        elif (
+            gguf_hint is None
+            and not audio_cpp_models.is_umbrella_id(identifier)
+            # A repo the runtime's own spec names is audio.cpp's whatever its GGUF headers say.
+            and not audio_cpp_models.is_spec_vouched_id(identifier)
+        ):
             return None
         else:
             target = identifier
@@ -4798,7 +5387,7 @@ class ModelConfig:
             target,
             resolved_variant,
             hf_token,
-            network = not _env_offline(),
+            network = not hf_env_offline(),
             gguf_hint = gguf_hint,
         )
         if model is None:
@@ -4895,7 +5484,6 @@ class ModelConfig:
             # A LoRA's vision capability comes from its base model.
             is_vision = is_vision_model(base_model, hf_token = hf_token)
         else:
-            # Base model: check its own vision status.
             is_vision = is_vision_model(identifier, hf_token = hf_token)
 
         from utils.paths import is_model_cached

@@ -22,9 +22,7 @@ class _Q:
 
 
 def _mlx_entry_for(mc):
-    """The entry MLXInferenceBackend.load_model records for a non-vision
-    checkpoint, built from the real classifier rather than a hand-written
-    expectation."""
+    """Expected from the real classifier, not hand-written: what MLXInferenceBackend.load_model records."""
     resolved = _classify_mlx_audio_type(
         SimpleNamespace(),
         None,
@@ -44,6 +42,7 @@ def _drive_handle_load(
     entry = None,
     device = "mlx",
     load_model = lambda **kw: True,
+    **worker_config,
 ):
     """Run _handle_load against a stub MLX backend, return the emitted model_info."""
     backend = SimpleNamespace(
@@ -63,7 +62,7 @@ def _drive_handle_load(
     monkeypatch.setitem(sys.modules, "utils.hf_xet_fallback", fake_xet)
 
     q = _Q()
-    worker._handle_load(backend, {"model_name": mc.identifier}, q)
+    worker._handle_load(backend, {"model_name": mc.identifier, **worker_config}, q)
 
     loaded = [m for m in q.sent if m.get("type") == "loaded"]
     assert loaded, f"no loaded response: {q.sent}"
@@ -86,11 +85,33 @@ def _mc(audio_type, is_audio, has_audio_input):
     )
 
 
+@pytest.mark.parametrize(
+    ("audio_type", "is_lora", "preserved"),
+    [(None, False, True), ("snac", False, False), ("audio_vlm", False, False), (None, True, False)],
+)
+def test_saved_mlx_dtype_only_reaches_standalone_chat_models(
+    monkeypatch, audio_type, is_lora, preserved
+):
+    config = _mc(
+        audio_type, is_audio = audio_type == "snac", has_audio_input = audio_type == "audio_vlm"
+    )
+    config.identifier = "/models/local"
+    config.is_lora = is_lora
+    captured = {}
+
+    def load_model(**kwargs):
+        captured.update(kwargs)
+        return True
+
+    _drive_handle_load(
+        monkeypatch, config, load_model = load_model, load_in_4bit = False, preserve_mlx_dtype = True
+    )
+    assert captured.get("preserve_dtype", False) is preserved
+
+
 @pytest.mark.parametrize("codec", ["snac", "csm", "bicodec", "dac"])
 def test_tts_classification_survives_the_mlx_post_load_mirror(monkeypatch, codec):
-    """A TTS checkpoint is never a vision model, so the audio_vlm probe never
-    ran. Mirroring its silence over the config would drop the TTS redirect and
-    serve raw codec tokens as chat text."""
+    """A TTS checkpoint is never a vision model, so mirroring the probe's silence drops the TTS redirect."""
     info = _drive_handle_load(monkeypatch, _mc(codec, is_audio = True, has_audio_input = False))
 
     assert info["audio_type"] == codec, (

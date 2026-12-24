@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,7 +38,7 @@ def test_protocol_lists_and_calls_local_agent():
     assert tool["name"] == "unsloth_agent"
     assert "spawn an Unsloth or local agent" in tool["description"]
     assert tool["inputSchema"]["required"] == ["task"]
-    assert tool["_meta"]["anthropic/maxResultSizeChars"] == 100_000
+    assert tool["_meta"]["anthropic/maxResultSizeChars"] == 500_000
 
     called = bridge._response(
         {
@@ -108,6 +109,113 @@ def test_failed_local_run_unblocks_the_parent_until_the_next_success(tmp_path):
     assert not marker.exists()
 
 
+def _child_returning(monkeypatch, tmp_path, payload):
+    _stub_env(monkeypatch, tmp_path)
+
+    class Process:
+        pid = 1234
+        returncode = 0
+
+        def communicate(
+            self,
+            input = None,
+            timeout = None,
+        ):
+            return json.dumps(payload), ""
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(bridge.subprocess, "Popen", lambda *a, **k: Process())
+
+
+def test_denied_shell_command_unblocks_the_parent(monkeypatch, tmp_path):
+    marker = tmp_path / "local-agent-failed"
+    _child_returning(
+        monkeypatch,
+        tmp_path,
+        {
+            "type": "result",
+            "is_error": False,
+            "result": "could not run pytest",
+            "permission_denials": [
+                {"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {"command": "pytest"}},
+                {"tool_name": "Bash", "tool_use_id": "t2", "tool_input": {"command": "pytest"}},
+            ],
+        },
+    )
+    run = bridge._with_fallback(bridge.run_local_agent, str(marker))
+    text = run("run the tests", threading.Event())
+    assert marker.exists()
+    assert text.startswith("could not run pytest")
+    assert text.count("- Bash: pytest") == 1
+    assert "unblocked" in text
+
+    _child_returning(monkeypatch, tmp_path, {"is_error": False, "result": "tests passed"})
+    assert run("run the tests", threading.Event()) == "tests passed"
+    assert not marker.exists()
+
+
+def test_denied_read_outside_the_project_unblocks_the_parent(monkeypatch, tmp_path):
+    marker = tmp_path / "local-agent-failed"
+    _child_returning(
+        monkeypatch,
+        tmp_path,
+        {
+            "is_error": False,
+            "result": "could not read it",
+            "permission_denials": [
+                {"tool_name": "Read", "tool_input": {"file_path": "/etc/hostname"}},
+                {"tool_name": "Grep", "tool_input": {"pattern": "root", "path": "/etc"}},
+            ],
+        },
+    )
+    text = bridge._with_fallback(bridge.run_local_agent, str(marker))("read", threading.Event())
+    assert marker.exists()
+    assert "- Read: /etc/hostname" in text
+    assert "- Grep: root" in text
+    assert "unblocked" in text
+
+
+def test_denied_non_shell_tool_is_reported_without_unblocking(monkeypatch, tmp_path):
+    marker = tmp_path / "local-agent-failed"
+    marker.touch()
+    _child_returning(
+        monkeypatch,
+        tmp_path,
+        {
+            "is_error": False,
+            "result": "could not edit",
+            "permission_denials": [
+                {"tool_name": "Edit", "tool_use_id": "t1", "tool_input": {"file_path": "/etc/x"}},
+                "garbage",
+            ],
+        },
+    )
+    text = bridge._with_fallback(bridge.run_local_agent, str(marker))("edit", threading.Event())
+    assert not marker.exists()
+    assert "- Edit: /etc/x" in text
+    assert "unblocked" not in text
+
+
+def test_denials_are_reported_without_auto_route(monkeypatch, tmp_path):
+    _child_returning(
+        monkeypatch,
+        tmp_path,
+        {
+            "is_error": False,
+            "result": "could not run it",
+            "permission_denials": [{"tool_name": "PowerShell", "tool_input": {"command": "make"}}],
+        },
+    )
+    text = bridge.run_local_agent("run make")
+    assert "- PowerShell: make" in text
+    assert "unblocked" not in text
+    for denials in (None, "Bash", [{"tool_input": {"command": "pytest"}}]):
+        output = json.dumps({"is_error": False, "result": "OK", "permission_denials": denials})
+        assert bridge._result_text(output) == "OK"
+
+
 def test_main_wraps_both_tools_only_with_auto_route(monkeypatch, tmp_path):
     captured = {}
     monkeypatch.setattr(bridge, "serve", lambda **kwargs: captured.update(kwargs))
@@ -155,6 +263,99 @@ def test_protocol_exposes_read_only_agent_for_claude_plan_mode():
         "content": [{"type": "text", "text": "plan: inspect this"}],
         "isError": False,
     }
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_worker_reports_observed_tool_results(failed):
+    events = [
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "a",
+                        "name": "Read",
+                        "input": {"file_path": "notes.txt"},
+                    }
+                ]
+            },
+        },
+        {
+            "type": "user",
+            "message": {
+                "content": [{"type": "tool_result", "tool_use_id": "a", "is_error": failed}]
+            },
+        },
+        {"type": "result", "result": "Read notes", "usage": {"input_tokens": 42}},
+    ]
+    response = bridge._response(
+        {
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "unsloth_agent", "arguments": {"task": "inspect"}},
+        },
+        run_agent = lambda _: bridge._result_text("\n".join(map(json.dumps, events))),
+    )["result"]
+    assert response["isError"] == failed
+    evidence = response["structuredContent"]
+    if failed:
+        assert evidence["status"] == "failed"
+    else:
+        assert evidence["reads"] == ["notes.txt"]
+        assert evidence["usage"] == {"input_tokens": 42}
+
+
+def _call_worker(run_agent):
+    return bridge._response(
+        {
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "unsloth_agent", "arguments": {"task": "list"}},
+        },
+        run_agent = run_agent,
+    )["result"]
+
+
+@pytest.mark.parametrize("denials", [[], [{"tool_name": "Bash", "tool_input": {"command": "ls"}}]])
+def test_long_answers_reach_the_parent_whole(denials):
+    answer = "\n".join(f"{i:03d}. stored in bin {i}" for i in range(1, 1001))
+    stdout = json.dumps({"type": "result", "result": answer, "permission_denials": denials})
+    result = _call_worker(lambda _: bridge._result_text(stdout))
+    assert result["structuredContent"]["answer"] == result["content"][0]["text"]
+    assert result["structuredContent"]["answer"].startswith(answer)
+    assert ("Run them yourself." in result["structuredContent"]["answer"]) == bool(denials)
+
+
+def test_an_answer_past_the_limit_says_it_was_truncated():
+    stdout = json.dumps({"type": "result", "result": "x" * 200_000})
+    answer = _call_worker(lambda _: bridge._result_text(stdout))["structuredContent"]["answer"]
+    assert len(answer) == bridge._MAX_RESULT_CHARACTERS
+    assert answer.endswith("[Local agent output truncated]")
+
+
+def test_a_full_answer_fits_the_size_claude_code_is_told():
+    stdout = json.dumps({"type": "result", "result": '"a"\n\t' * 40_000})
+    evidence = _call_worker(lambda _: bridge._result_text(stdout))["structuredContent"]
+    tools = bridge._response({"id": 1, "method": "tools/list"})["result"]["tools"]
+    assert len(json.dumps(evidence)) <= tools[0]["_meta"]["anthropic/maxResultSizeChars"]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_the_parent_is_told_its_tools_are_unblocked(tmp_path, failed):
+    denied = {
+        "type": "result",
+        "result": "could not run it",
+        "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "pytest"}}],
+    }
+    agent = (
+        _failing_agent("e" * 5000)
+        if failed
+        else lambda task, event: bridge._result_text(json.dumps(denied))
+    )
+    run = bridge._with_fallback(agent, str(tmp_path / "local-agent-failed"))
+    evidence = _call_worker(lambda task: run(task, threading.Event()))["structuredContent"]
+    assert "unblocked" in evidence["error" if failed else "answer"]
 
 
 def test_protocol_returns_tool_errors_to_parent():
@@ -269,7 +470,7 @@ def test_stdio_sigint_stops_the_running_local_agent(monkeypatch):
 
 @pytest.mark.parametrize(
     ("bypass", "permission"),
-    [("0", "acceptEdits"), ("1", "bypassPermissions")],
+    [("0", "default"), ("1", "bypassPermissions")],
 )
 def test_local_child_uses_unsloth_without_overwriting_parent_auth(
     monkeypatch, tmp_path, bypass, permission
@@ -283,6 +484,7 @@ def test_local_child_uses_unsloth_without_overwriting_parent_auth(
     settings_path = tmp_path / "settings-private.json"
     monkeypatch.setenv(bridge._CLAUDE_SUBAGENT_SETTINGS_ENV, str(settings_path))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "cloud-key")
+    monkeypatch.setenv("GH_TOKEN", "parent-only")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "cloud-oauth")
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
     monkeypatch.setattr(bridge.shutil, "which", lambda _: "/usr/local/bin/claude")
@@ -301,7 +503,7 @@ def test_local_child_uses_unsloth_without_overwriting_parent_auth(
             input = None,
             timeout = None,
         ):
-            captured["timeout"] = timeout
+            captured.update(timeout = timeout, input = input)
             return json.dumps({"is_error": False, "result": "LOCAL_OK"}), ""
 
         def poll(self):
@@ -319,8 +521,11 @@ def test_local_child_uses_unsloth_without_overwriting_parent_auth(
     assert command[command.index("--settings") + 1] == str(settings_path)
     assert command[command.index("--permission-mode") + 1] == permission
     assert "--no-session-persistence" in command
-    assert command[command.index("--tools") + 1] == "Bash,Read,Edit,Write,Grep,Glob,NotebookEdit"
-    assert "--disallowedTools" not in command
+    tools = command[command.index("--tools") + 1].split(",")
+    assert ("Edit" in tools) == (permission != "default")
+    assert any(a.startswith("--allowedTools") for a in command) == (permission == "default")
+    assert (bridge._SUBAGENT_READ_ONLY_NOTE in captured["input"]) == (permission == "default")
+    assert "GH_TOKEN" not in captured["env"]
     assert captured["cwd"] == str(tmp_path)
     assert captured["stdin"] is bridge.subprocess.PIPE
     assert captured["stdout"] is bridge.subprocess.PIPE
@@ -395,7 +600,24 @@ def test_local_child_sheds_inherited_provider_routing(monkeypatch, tmp_path):
         assert child_env.get(name, "") == "", name
 
 
-def test_read_only_local_child_uses_plan_mode(monkeypatch, tmp_path):
+@pytest.mark.parametrize("bypass", ["0", "1"])
+def test_an_editing_child_is_told_not_to_work_around_a_refusal(monkeypatch, tmp_path, bypass):
+    monkeypatch.setenv("UNSLOTH_CLAUDE_SUBAGENT_SANDBOX", "workspace-write")
+    _stub_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("UNSLOTH_CLAUDE_SUBAGENT_BYPASS_PERMISSIONS", bypass)
+    sent = []
+
+    def worker(executable, command, env, unset, prompt, *rest):
+        sent.append(prompt)
+        return SimpleNamespace(returncode = 0), json.dumps({"result": "OK"}), ""
+
+    monkeypatch.setattr(bridge, "_run_worker", worker)
+    bridge.run_local_agent("run the tests")
+    note = "" if bypass == "1" else f"\n\n{bridge._SUBAGENT_REFUSED_NOTE}"
+    assert sent == [f"Task: run the tests{note}"]
+
+
+def test_read_only_local_child_only_gets_read_tools(monkeypatch, tmp_path):
     captured = {}
     monkeypatch.setenv("UNSLOTH_CLAUDE_SUBAGENT_BASE_URL", "http://127.0.0.1:8888")
     monkeypatch.setenv("UNSLOTH_CLAUDE_SUBAGENT_API_KEY", "sk-unsloth-test")
@@ -426,10 +648,10 @@ def test_read_only_local_child_uses_plan_mode(monkeypatch, tmp_path):
     monkeypatch.setattr(bridge.subprocess, "Popen", popen)
     assert bridge.run_local_agent("plan this", read_only = True) == "PLAN_OK"
     command = captured["command"]
-    assert command[command.index("--permission-mode") + 1] == "plan"
-    assert command[command.index("--tools") + 1] == "Read,Grep,Glob,ExitPlanMode"
-    # No Bash: plan mode routes it through a classifier served by this same local model, so a
-    # "read-only" child with Bash can still write files.
+    # Plan mode asks for a plan file, which these tools cannot write.
+    assert command[command.index("--permission-mode") + 1] == "default"
+    assert command[command.index("--tools") + 1] == "Read,Grep,Glob"
+    assert "--allowedTools=Read,Grep,Glob" in command
     prompt = command[command.index("--append-system-prompt") + 1]
     assert "read-only local coding subagent" in prompt
 
@@ -673,7 +895,7 @@ def test_local_child_is_spawned_through_the_shim_resolver(monkeypatch, tmp_path)
     assert not any("multi\nline\ntask" in argument for argument in arguments)
     assert environment is not None
     assert captured["command"][0] == "C:\\nodejs\\node.exe"
-    assert captured["input"] == "Task: multi\nline\ntask"
+    assert captured["input"] == f"Task: multi\nline\ntask\n\n{bridge._SUBAGENT_READ_ONLY_NOTE}"
 
 
 def test_task_reaches_the_child_over_stdin_not_argv(monkeypatch, tmp_path):
@@ -705,7 +927,7 @@ def test_task_reaches_the_child_over_stdin_not_argv(monkeypatch, tmp_path):
     assert bridge.run_local_agent(task) == "LOCAL_OK"
     assert not any(task in part for part in captured["command"])
     assert captured["stdin"] is subprocess.PIPE
-    assert captured["inputs"] == [f"Task: {task}"]
+    assert captured["inputs"] == [f"Task: {task}\n\n{bridge._SUBAGENT_READ_ONLY_NOTE}"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason = "cmd.exe shim parsing is Windows-only")

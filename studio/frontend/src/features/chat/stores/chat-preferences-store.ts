@@ -2,7 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
+import { adoptCurrentDraft } from "../utils/composer-draft.ts";
 import { persist } from "zustand/middleware";
+import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
+import { isTauri } from "../../../lib/api-base.ts";
 import {
   type ComposerSendShortcut,
   type ComposerFollowUpBehavior,
@@ -18,23 +21,15 @@ import {
   type DisplayVisibility,
   migrateVisibility,
 } from "../utils/display-visibility.ts";
+import {
+  DEFAULT_GENERATION_STATS_UPDATES,
+  type GenerationStatsUpdates,
+  normaliseGenerationStatsUpdates,
+} from "../lib/live-generation-stats.ts";
 
-// Client-side chat UI prefs kept in localStorage, not the chat DB. confirmDeleteChats: off skips
-// the delete confirm dialog. alwaysDeleteChatFiles: on also removes the sandbox folder.
-// showResponseModel: on shows
-// the producing model on responses. thinkingVisibility / toolVisibility: collapsed, auto or
-// expanded, see display-visibility.ts. foldToolActivityIntoThinking: on hides a round's tool calls
-// until its thinking block is opened, and has no effect while toolVisibility is "expanded".
-// pastedTextMinChars: paste length that becomes a .txt attachment; 0 is off.
-// showInlineEditResponse: on keeps Edit response in each response's action bar instead of its
-// More menu. notifyWhenReplyFinishes: on sends a system notification when a reply ends while the
-// window is hidden or unfocused. showReplyTimes: on shows when each reply finished under it.
-// showGenerationDetails: on shows live prefill / decode figures while a reply streams and where
-// a local model's layers ended up after it loads.
-// filesPanelCollapsed: on shrinks Chat with files to a header and
-// a row of pills. newChatComposerAtBottom: on docks a new chat's composer at the bottom, as once
-// the chat has messages, instead of under the greeting mid-page.
 export interface ChatPreferencesState {
+  shareComposerDraft: boolean;
+  setShareComposerDraft: (value: boolean) => void;
   plainTextComposer: boolean;
   setPlainTextComposer: (value: boolean) => void;
   showContextWindowUsage: boolean;
@@ -49,10 +44,14 @@ export interface ChatPreferencesState {
   setAlwaysDeleteChatFiles: (value: boolean) => void;
   showResponseModel: boolean;
   setShowResponseModel: (value: boolean) => void;
+  showLinkPreviews: boolean;
+  setShowLinkPreviews: (value: boolean) => void;
   showReplyTimes: boolean;
   setShowReplyTimes: (value: boolean) => void;
   showGenerationDetails: boolean;
   setShowGenerationDetails: (value: boolean) => void;
+  generationStatsUpdates: GenerationStatsUpdates;
+  setGenerationStatsUpdates: (value: GenerationStatsUpdates) => void;
   showInlineEditResponse: boolean;
   setShowInlineEditResponse: (value: boolean) => void;
   thinkingVisibility: DisplayVisibility;
@@ -61,6 +60,8 @@ export interface ChatPreferencesState {
   setToolVisibility: (value: DisplayVisibility) => void;
   foldToolActivityIntoThinking: boolean;
   setFoldToolActivityIntoThinking: (value: boolean) => void;
+  followUpQuestions: boolean;
+  setFollowUpQuestions: (value: boolean) => void;
   pastedTextMinChars: number;
   setPastedTextMinChars: (value: number) => void;
   autoScrollWhileGenerating: boolean;
@@ -69,8 +70,30 @@ export interface ChatPreferencesState {
   setNotifyWhenReplyFinishes: (value: boolean) => void;
   filesPanelCollapsed: boolean;
   setFilesPanelCollapsed: (value: boolean) => void;
-  newChatComposerAtBottom: boolean;
-  setNewChatComposerAtBottom: (value: boolean) => void;
+  /** New chat composer height, 0 (top) to 100 (docked at the bottom). */
+  newChatComposerPosition: number;
+  setNewChatComposerPosition: (value: number) => void;
+  showTurnNavigation: boolean;
+  setShowTurnNavigation: (value: boolean) => void;
+  richTextPaste: boolean;
+  setRichTextPaste: (value: boolean) => void;
+  temporaryChatByDefault: boolean;
+  setTemporaryChatByDefault: (value: boolean) => void;
+}
+
+export const COMPOSER_POSITION_MIDDLE = 50;
+// Above the middle so a picker opening down fits; higher on the web, where browser chrome takes height.
+export const COMPOSER_POSITION_DEFAULT = isTauri ? 45 : 40;
+/** Either platform's default: settings sync between them, and web records from before 40 hold 45. */
+export function isDefaultComposerPosition(value: number): boolean {
+  return value === 45 || value === 40;
+}
+export const COMPOSER_POSITION_BOTTOM = 100;
+// Records from the old on/off setting carry only newChatComposerAtBottom.
+export function normaliseComposerPosition(value: unknown, legacyBottom = false): number {
+  if (typeof value === "number" && Number.isFinite(value))
+    return Math.max(0, Math.min(COMPOSER_POSITION_BOTTOM, Math.round(value)));
+  return legacyBottom ? COMPOSER_POSITION_BOTTOM : COMPOSER_POSITION_DEFAULT;
 }
 
 // A stale stored value would leave the dropdown blank and unfixable.
@@ -86,6 +109,8 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
   persist(
     (set) => ({
       ...normalizeComposerPreferences(null),
+      shareComposerDraft: false,
+      setShareComposerDraft: (shareComposerDraft) => set({ shareComposerDraft }),
       setPlainTextComposer: (plainTextComposer) => set({ plainTextComposer }),
       setShowContextWindowUsage: (showContextWindowUsage) =>
         set({ showContextWindowUsage }),
@@ -99,13 +124,16 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
         set({ alwaysDeleteChatFiles }),
       showResponseModel: false,
       setShowResponseModel: (showResponseModel) => set({ showResponseModel }),
-      // Off by default: it adds text under every reply, so it stays opt in.
+      showLinkPreviews: true,
+      setShowLinkPreviews: (showLinkPreviews) => set({ showLinkPreviews }),
       showReplyTimes: false,
       setShowReplyTimes: (showReplyTimes) => set({ showReplyTimes }),
-      // Off by default: it adds a line of numbers under streaming replies, so it stays opt in.
       showGenerationDetails: false,
       setShowGenerationDetails: (showGenerationDetails) =>
         set({ showGenerationDetails }),
+      generationStatsUpdates: DEFAULT_GENERATION_STATS_UPDATES,
+      setGenerationStatsUpdates: (value) =>
+        set({ generationStatsUpdates: normaliseGenerationStatsUpdates(value) }),
       showInlineEditResponse: true,
       setShowInlineEditResponse: (showInlineEditResponse) =>
         set({ showInlineEditResponse }),
@@ -117,22 +145,30 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       foldToolActivityIntoThinking: false,
       setFoldToolActivityIntoThinking: (foldToolActivityIntoThinking) =>
         set({ foldToolActivityIntoThinking }),
+      followUpQuestions: false,
+      setFollowUpQuestions: (followUpQuestions) => set({ followUpQuestions }),
       pastedTextMinChars: PASTED_TEXT_DEFAULT_MIN_CHARS,
       setPastedTextMinChars: (pastedTextMinChars) =>
         set({ pastedTextMinChars }),
       autoScrollWhileGenerating: true,
       setAutoScrollWhileGenerating: (autoScrollWhileGenerating) =>
         set({ autoScrollWhileGenerating }),
-      // Off by default: it asks for notification permission, so it stays opt in.
       notifyWhenReplyFinishes: false,
       setNotifyWhenReplyFinishes: (notifyWhenReplyFinishes) =>
         set({ notifyWhenReplyFinishes }),
       filesPanelCollapsed: false,
       setFilesPanelCollapsed: (filesPanelCollapsed) =>
         set({ filesPanelCollapsed }),
-      newChatComposerAtBottom: false,
-      setNewChatComposerAtBottom: (newChatComposerAtBottom) =>
-        set({ newChatComposerAtBottom }),
+      newChatComposerPosition: COMPOSER_POSITION_DEFAULT,
+      setNewChatComposerPosition: (value) =>
+        set({ newChatComposerPosition: normaliseComposerPosition(value) }),
+      showTurnNavigation: true,
+      setShowTurnNavigation: (showTurnNavigation) => set({ showTurnNavigation }),
+      richTextPaste: true,
+      setRichTextPaste: (richTextPaste) => set({ richTextPaste }),
+      temporaryChatByDefault: false,
+      setTemporaryChatByDefault: (temporaryChatByDefault) =>
+        set({ temporaryChatByDefault }),
     }),
     {
       name: "unsloth_chat_preferences",
@@ -154,11 +190,16 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
         return {
           ...current,
           ...normalizeComposerPreferences(saved),
+          shareComposerDraft: saved?.shareComposerDraft === true,
           confirmDeleteChats: saved?.confirmDeleteChats ?? true,
           alwaysDeleteChatFiles: saved?.alwaysDeleteChatFiles ?? false,
           showResponseModel: saved?.showResponseModel ?? false,
+          showLinkPreviews: saved?.showLinkPreviews !== false,
           showReplyTimes: saved?.showReplyTimes === true,
           showGenerationDetails: saved?.showGenerationDetails === true,
+          generationStatsUpdates: normaliseGenerationStatsUpdates(
+            saved?.generationStatsUpdates,
+          ),
           showInlineEditResponse: saved?.showInlineEditResponse ?? true,
           thinkingVisibility: migrateVisibility(
             saved?.thinkingVisibility,
@@ -172,15 +213,29 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           ),
           foldToolActivityIntoThinking:
             saved?.foldToolActivityIntoThinking ?? false,
+          followUpQuestions: saved?.followUpQuestions === true,
           pastedTextMinChars: normalisePastedTextMinChars(
             saved?.pastedTextMinChars,
           ),
           autoScrollWhileGenerating: saved?.autoScrollWhileGenerating ?? true,
           notifyWhenReplyFinishes: saved?.notifyWhenReplyFinishes === true,
           filesPanelCollapsed: saved?.filesPanelCollapsed === true,
-          newChatComposerAtBottom: saved?.newChatComposerAtBottom === true,
+          showTurnNavigation: saved?.showTurnNavigation !== false,
+          richTextPaste: saved?.richTextPaste !== false,
+          temporaryChatByDefault: saved?.temporaryChatByDefault === true,
+          newChatComposerPosition: normaliseComposerPosition(
+            saved?.newChatComposerPosition,
+            (persisted as { newChatComposerAtBottom?: unknown } | undefined)
+              ?.newChatComposerAtBottom === true,
+          ),
         };
       },
     },
   ),
 );
+
+syncAcrossWindows(useChatPreferencesStore);
+// Here, not in the setter: another window's switch arrives as a rehydrate, which skips setters.
+useChatPreferencesStore.subscribe((state, prev) => {
+  if (state.shareComposerDraft && !prev.shareComposerDraft) adoptCurrentDraft();
+});

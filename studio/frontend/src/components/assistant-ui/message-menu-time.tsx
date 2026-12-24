@@ -10,7 +10,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useLocale, useT } from "@/i18n";
-import { formatMessageDate } from "@/lib/format-message-date";
+import {
+  formatFullMessageDate,
+  formatMessageDate,
+} from "@/lib/format-message-date";
 import { messageTimestamp } from "@/lib/message-timestamp";
 import type { FC } from "react";
 
@@ -55,7 +58,7 @@ export const MessageMenuTime: FC<{ onShowDetails: () => void }> = ({
       </TooltipTrigger>
       <TooltipContent side="top" className="tooltip-compact">
         {date
-          ? `${date.toLocaleString(locale, { dateStyle: "full", timeStyle: "short" })} · See response details`
+          ? `${formatFullMessageDate(date.getTime(), locale)} · See response details`
           : "See response details"}
       </TooltipContent>
     </Tooltip>

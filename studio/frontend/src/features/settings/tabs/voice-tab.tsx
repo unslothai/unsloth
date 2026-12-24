@@ -19,10 +19,7 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import {
-  audioCppSizeLabel,
-  isAudioCppFolderId,
-} from "@/features/audio/audio-cpp-catalog";
+import { isAudioCppFolderId } from "@/features/audio/audio-cpp-catalog";
 import { useAudioVoicesStore } from "@/features/audio/stores/audio-voices-store";
 import { useIsAccountOwner } from "@/features/auth";
 import { audioModelLabel } from "../../audio/audio-workspace-utils";
@@ -30,12 +27,11 @@ import {
   type SttDownloadStatus,
   StudioModelDictationAdapter,
   StudioSpeechSynthesisAdapter,
-  createConfiguredUtterance,
   curateSystemVoices,
   fetchSttStatus,
   generateCustomTtsAudio,
   generateStudioTtsAudio,
-  isDecisionConnection,
+  servesMediaRequests,
   loadSttModel,
   syncKeepModelsLoaded,
   releaseTtsAudioUrl,
@@ -43,11 +39,13 @@ import {
   sttEngineFor,
   sttEngineStatusFor,
   unloadSttModel,
+  useChatRuntimeStore,
   useExternalProvidersStore,
   validateSttModel,
 } from "@/features/chat";
 import {
   type GgufVariantsResponse,
+  formatBytes,
   ggufVariantDisplayLabel,
   hfApiToken,
   invalidateGgufVariantsCache,
@@ -70,6 +68,7 @@ import { Volume02Icon } from "@/lib/volume-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { canProbeLinuxVoice, linuxVoiceAvailable } from "@/features/chat/voice/linux-system-voice";
 import { resetMicrophonePermission } from "../api/microphone-permission";
 import {
   type MultiModelMode,
@@ -78,9 +77,14 @@ import {
 } from "../api/multi-model";
 import {
   type AudioApiModel,
+  applyStudioVoicePick,
+  builtinVoiceFor,
+  builtinVoiceTarget,
   loadedSpeechModelId,
+  studioVoiceValue,
   watchAudioModels,
 } from "../api/openai-model-catalog";
+import { audioVoiceLabel } from "../../audio/audio-options";
 import { listOpenAIAudioModels } from "../api/openai-models";
 import { DictationDictionaryView } from "../components/dictation-dictionary-view";
 import { RecentDictationsView } from "../components/recent-dictations-view";
@@ -96,16 +100,18 @@ import {
   AUDIO_CPP_STT_MODELS,
   MTMD_STT_MODELS,
   RECOMMENDED_STT_MODELS,
-  STT_PICKER_MODELS,
+  STT_CONTEXT_LENGTHS,
   type SttModel,
   getSttModelRepo,
   isCuratedSttModel,
   isSttModelId,
   isSttModelLanguageCompatible,
+  normalizeSttContextLength,
   sttModelName,
   sttModelSize,
   sttListedQuantDownloaded,
   sttModelVariant,
+  sttPickerModels,
   sttShownVariant,
   type TtsEngine,
   useVoiceSettingsStore,
@@ -148,20 +154,20 @@ function sttModelSource(model: SttModel): string {
 }
 
 /**
- * Model picker for local transcription. Lists the curated models and every
- * other ASR model the Transcribe page offers, and searches Hugging Face for
- * other Whisper repos (safetensors via Transformers). The trigger is a plain
- * button so the selection never renders inside a text input.
+ * Lists curated and other ASR models and searches Hugging Face for Whisper repos (safetensors via
+ * Transformers); a plain button trigger keeps the value out of text inputs.
  */
 function SttModelPicker({
   value,
   language,
   downloadedModels,
+  audioCppModels,
   onChange,
 }: {
   value: SttModel;
   language: string;
   downloadedModels: ReadonlySet<string>;
+  audioCppModels: readonly string[];
   onChange: (model: SttModel) => void;
 }) {
   const t = useT();
@@ -184,7 +190,7 @@ function SttModelPicker({
               (row) => row.quant === listing.default_variant,
             ) ?? listing.variants[0];
           if (cancelled || !variant) return;
-          const size = audioCppSizeLabel(
+          const size = formatBytes(
             variant.download_size_bytes ?? variant.size_bytes,
           );
           setFolderSizes((sizes) =>
@@ -211,9 +217,13 @@ function SttModelPicker({
     ownerScope: "all",
   });
 
+  const pickerModels = useMemo(
+    () => sttPickerModels(audioCppModels),
+    [audioCppModels],
+  );
   const items = useMemo(() => {
     if (!debouncedQuery) {
-      const defaults: string[] = STT_PICKER_MODELS.filter((model) =>
+      const defaults: string[] = pickerModels.filter((model) =>
         isSttModelLanguageCompatible(model, language),
       );
       if (!defaults.includes(value)) {
@@ -223,7 +233,7 @@ function SttModelPicker({
     }
     // Listed models match by name; the Hub search below only finds Whisper repos.
     const needle = debouncedQuery.toLowerCase();
-    const ids: string[] = STT_PICKER_MODELS.filter(
+    const ids: string[] = pickerModels.filter(
       (model) =>
         (sttModelName(model).toLowerCase().includes(needle) ||
           model.toLowerCase().includes(needle)) &&
@@ -246,7 +256,7 @@ function SttModelPicker({
       }
     }
     return ids;
-  }, [debouncedQuery, language, results, value]);
+  }, [debouncedQuery, language, pickerModels, results, value]);
 
   const selectModel = async (model: string) => {
     if (!isSttModelId(model) || validating) {
@@ -487,6 +497,14 @@ export function VoiceTab() {
   const micDeviceId = useVoiceSettingsStore((s) => s.micDeviceId);
   const setMicDeviceId = useVoiceSettingsStore((s) => s.setMicDeviceId);
   const dictationEngine = useVoiceSettingsStore((s) => s.dictationEngine);
+  const micTarget = useVoiceSettingsStore((s) => s.micTarget);
+  const setMicTarget = useVoiceSettingsStore((s) => s.setMicTarget);
+  const modelHearsAudio = useChatRuntimeStore(
+    (s) =>
+      !s.modelLoading &&
+      s.models.find((model) => model.id === s.params.checkpoint)
+        ?.hasAudioInput === true,
+  );
   const setDictationEngine = useVoiceSettingsStore((s) => s.setDictationEngine);
   const sttModel = useVoiceSettingsStore((s) => s.sttModel);
   const setSttModel = useVoiceSettingsStore((s) => s.setSttModel);
@@ -497,6 +515,8 @@ export function VoiceTab() {
   // Named apart from the `sttDevice` state below, which the sidecar reports back.
   const sttDevicePreference = useVoiceSettingsStore((s) => s.sttDevice);
   const setSttDevicePreference = useVoiceSettingsStore((s) => s.setSttDevice);
+  const sttContextLength = useVoiceSettingsStore((s) => s.sttContextLength);
+  const setSttContextLength = useVoiceSettingsStore((s) => s.setSttContextLength);
   const sttProviderId = useVoiceSettingsStore((s) => s.sttProviderId);
   const setSttProviderId = useVoiceSettingsStore((s) => s.setSttProviderId);
   const sttProviderModel = useVoiceSettingsStore((s) => s.sttProviderModel);
@@ -519,6 +539,16 @@ export function VoiceTab() {
   const setTtsStudioVoiceId = useVoiceSettingsStore(
     (s) => s.setTtsStudioVoiceId,
   );
+  const ttsStudioBuiltinVoices = useVoiceSettingsStore(
+    (s) => s.ttsStudioBuiltinVoices,
+  );
+  const setTtsStudioBuiltinVoice = useVoiceSettingsStore(
+    (s) => s.setTtsStudioBuiltinVoice,
+  );
+  const ttsStudioBuiltinFamilies = useVoiceSettingsStore(
+    (s) => s.ttsStudioBuiltinFamilies,
+  );
+  const ttsStudioLastModel = useVoiceSettingsStore((s) => s.ttsStudioLastModel);
   const savedVoices = useAudioVoicesStore((s) => s.voices);
   const savedVoicesListed = useAudioVoicesStore((s) => s.loaded && !s.error);
   const ttsProviderId = useVoiceSettingsStore((s) => s.ttsProviderId);
@@ -534,7 +564,7 @@ export function VoiceTab() {
   const connections = useExternalProvidersStore((s) => s.providers);
   const ttsConnections = useMemo(
     () =>
-      connections.filter((connection) => !isDecisionConnection(connection)),
+      connections.filter((connection) => servesMediaRequests(connection)),
     [connections],
   );
   const hasSelectedTtsConnection = ttsConnections.some(
@@ -587,8 +617,19 @@ export function VoiceTab() {
 
   const modelSttSupported = StudioModelDictationAdapter.isSupported();
   const ttsSupported = StudioSpeechSynthesisAdapter.isSupported();
-  const systemTtsSupported =
-    StudioSpeechSynthesisAdapter.systemVoicesSupported();
+  const browserVoice = StudioSpeechSynthesisAdapter.systemVoicesSupported();
+  const [linuxVoice, setLinuxVoice] = useState<boolean | null>(() =>
+    !browserVoice && canProbeLinuxVoice() ? null : false,
+  );
+  useEffect(() => {
+    if (browserVoice) return;
+    let active = true;
+    void linuxVoiceAvailable().then((available) => {
+      if (active) setLinuxVoice(available);
+    });
+    return () => { active = false; };
+  }, [browserVoice]);
+  const systemTtsSupported = browserVoice || linuxVoice !== false;
   const effectiveTtsEngine: TtsEngine =
     ttsEngine === "system" && !systemTtsSupported ? "studio" : ttsEngine;
 
@@ -624,6 +665,20 @@ export function VoiceTab() {
     audioModels,
     Boolean(ttsStudioVoiceId),
   );
+  const builtinTarget = builtinVoiceTarget(audioModels, ttsStudioLastModel);
+  const builtinVoices = builtinTarget.voices;
+  const builtinVoiceFamily =
+    builtinTarget.family ??
+    (builtinVoiceFor(ttsStudioBuiltinFamilies, builtinTarget.model) || null);
+  const ttsStudioBuiltinVoice = builtinVoiceFor(
+    ttsStudioBuiltinVoices,
+    builtinTarget.model,
+  );
+  const selectStudioVoice = (value: string) =>
+    applyStudioVoicePick(value, builtinTarget, {
+      setTtsStudioVoiceId,
+      setTtsStudioBuiltinVoice,
+    });
   const keepBothLoaded = async () => {
     setSavingMultiModel(true);
     try {
@@ -649,9 +704,19 @@ export function VoiceTab() {
     (voice) => voice.id === ttsStudioVoiceId,
   );
   useEffect(() => {
-    if (ttsStudioVoiceId && savedVoicesListed && !hasSelectedStudioVoice) {
-      setTtsStudioVoiceId("");
+    if (!ttsStudioVoiceId || !savedVoicesListed || hasSelectedStudioVoice) {
+      return;
     }
+    let cancelled = false;
+    void useAudioVoicesStore
+      .getState()
+      .confirmGone(ttsStudioVoiceId)
+      .then((gone) => {
+        if (gone && !cancelled) setTtsStudioVoiceId("");
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [
     hasSelectedStudioVoice,
     savedVoicesListed,
@@ -683,6 +748,9 @@ export function VoiceTab() {
   const [downloadedSttModels, setDownloadedSttModels] = useState<
     ReadonlySet<string>
   >(() => new Set());
+  const [audioCppSttModels, setAudioCppSttModels] = useState<
+    readonly string[]
+  >([]);
   // Was a bare two-sample delta over ~800ms with no window or stability gate,
   // so one throttled timer or bursty poll set the displayed speed outright.
   // Model whose download this tab watched; completion auto-loads it.
@@ -785,6 +853,11 @@ export function VoiceTab() {
               status.mtmd,
               status.audiocpp,
             ].flatMap((engine) => engine?.downloaded_models ?? []),
+          ),
+        );
+        setAudioCppSttModels(
+          (status.audiocpp?.downloaded_models ?? []).filter(
+            (model) => sttEngineFor(model) === "audiocpp",
           ),
         );
         // A curated model prefers the GGUF (whisper.cpp) engine, but without whisper-server the
@@ -1025,7 +1098,7 @@ export function VoiceTab() {
   // Read-aloud shares the global synthesizer; only cancel an utterance this tab owns.
   const previewingRef = useRef(false);
   // A studio preview must not cancel an unrelated chat read-aloud.
-  const ownsSystemPreviewRef = useRef(false);
+  const systemPreviewRef = useRef<ReturnType<StudioSpeechSynthesisAdapter["speak"]> | null>(null);
   const markPreviewing = useCallback((value: boolean) => {
     previewingRef.current = value;
     setPreviewing(value);
@@ -1044,10 +1117,9 @@ export function VoiceTab() {
 
   const stopPreview = useCallback(() => {
     if (!previewingRef.current) return;
-    if (ownsSystemPreviewRef.current) {
-      window.speechSynthesis?.cancel();
-      ownsSystemPreviewRef.current = false;
-    }
+    const systemPreview = systemPreviewRef.current;
+    systemPreviewRef.current = null;
+    systemPreview?.cancel();
     previewAbortRef.current?.abort();
     previewAbortRef.current = null;
     releasePreviewAudio();
@@ -1064,7 +1136,6 @@ export function VoiceTab() {
     if (effectiveTtsEngine !== "system") {
       const controller = new AbortController();
       previewAbortRef.current = controller;
-      ownsSystemPreviewRef.current = false;
       markPreviewing(true);
       setPreparingPreview(true);
       try {
@@ -1109,23 +1180,15 @@ export function VoiceTab() {
       }
       return;
     }
-    if (!StudioSpeechSynthesisAdapter.systemVoicesSupported()) {
-      toast.error(t("settings.voice.readAloud.notSupported"));
-      return;
-    }
-    const utterance = createConfiguredUtterance(TTS_PREVIEW_TEXT);
-    utterance.addEventListener("end", () => {
-      ownsSystemPreviewRef.current = false;
-      markPreviewing(false);
-    });
-    utterance.addEventListener("error", () => {
-      ownsSystemPreviewRef.current = false;
-      markPreviewing(false);
-    });
-    ownsSystemPreviewRef.current = true;
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utterance);
+    const preview = new StudioSpeechSynthesisAdapter().speak(TTS_PREVIEW_TEXT);
+    systemPreviewRef.current = preview;
     markPreviewing(true);
+    preview.subscribe(() => {
+      if (preview.status.type === "ended" && systemPreviewRef.current === preview) {
+        systemPreviewRef.current = null;
+        markPreviewing(false);
+      }
+    });
   };
 
   useEffect(() => stopPreview, [stopPreview]);
@@ -1159,6 +1222,44 @@ export function VoiceTab() {
       </header>
 
       <SettingsSection title={t("settings.voice.dictation.sectionTitle")}>
+        <SettingsRow
+          label={t("settings.voice.dictation.micTargetLabel")}
+          description={
+            !modelHearsAudio
+              ? t("settings.voice.dictation.micTargetModelUnavailable")
+              : micTarget === "model"
+                ? t("settings.voice.dictation.micTargetModelDescription")
+                : t("settings.voice.dictation.micTargetAsrDescription")
+          }
+        >
+          <Select
+            value={micTarget}
+            onValueChange={(value) =>
+              setMicTarget(value === "model" ? "model" : "asr")
+            }
+          >
+            <SelectTrigger
+              data-testid="mic-target-trigger"
+              aria-label={t("settings.voice.dictation.micTargetLabel")}
+              className="w-56"
+              size="sm"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="asr">
+                {t("settings.voice.dictation.micTargetAsr")}
+              </SelectItem>
+              <SelectItem
+                value="model"
+                data-testid="mic-target-model"
+                disabled={!modelHearsAudio && micTarget !== "model"}
+              >
+                {t("settings.voice.dictation.micTargetModel")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingsRow>
         <SettingsRow
           label={t("settings.voice.dictation.engineLabel")}
           description={
@@ -1375,6 +1476,7 @@ export function VoiceTab() {
                   value={sttModel}
                   language={dictationLanguage}
                   downloadedModels={downloadedSttModels}
+                  audioCppModels={audioCppSttModels}
                   onChange={(next) => {
                     if (next !== sttModel) {
                       void unloadSttModel().catch(() => {});
@@ -1429,7 +1531,7 @@ export function VoiceTab() {
                             {ggufVariantDisplayLabel(variant)}
                           </span>
                           <span className="text-ui-10 tabular-nums whitespace-nowrap text-muted-foreground">
-                            {audioCppSizeLabel(
+                            {formatBytes(
                               variant.download_size_bytes ?? variant.size_bytes,
                             )}
                           </span>
@@ -1487,6 +1589,61 @@ export function VoiceTab() {
                 <SelectItem value="cpu" data-testid="stt-device-cpu">
                   {t("settings.voice.dictation.sttDeviceCpu")}
                 </SelectItem>
+              </SelectContent>
+            </Select>
+          </SettingsRow>
+        ) : null}
+
+        {isLocalEngine && modelSttSupported && MTMD_STT_MODELS.has(sttModel) ? (
+          <SettingsRow
+            label={t("settings.voice.dictation.sttContextLabel")}
+            description={
+              sttContextLength === 0
+                ? t("settings.voice.dictation.sttContextAutoDescription")
+                : t("settings.voice.dictation.sttContextFixedDescription")
+            }
+          >
+            <Select
+              value={String(sttContextLength)}
+              onValueChange={(value) => {
+                const next = normalizeSttContextLength(Number(value));
+                if (next === sttContextLength) return;
+                // Keep an active transcription; the next request applies the new preference.
+                void unloadSttModel(sttEngineFor(sttModel), sttModel, {
+                  wait: false,
+                }).catch(() => {});
+                setSttPhase("on-demand");
+                setSttDevice(null);
+                setSttContextLength(next);
+              }}
+            >
+              <SelectTrigger
+                data-testid="stt-context-trigger"
+                aria-label={t("settings.voice.dictation.sttContextLabel")}
+                className="w-56"
+                size="sm"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="0" data-testid="stt-context-auto">
+                  {t("settings.voice.dictation.sttContextAuto")}
+                </SelectItem>
+                {STT_CONTEXT_LENGTHS.map((length) => (
+                  <SelectItem key={length} value={String(length)}>
+                    {t("settings.voice.dictation.sttContextTokens", {
+                      count: length.toLocaleString(),
+                    })}
+                  </SelectItem>
+                ))}
+                {sttContextLength > 0 &&
+                !STT_CONTEXT_LENGTHS.some((length) => length === sttContextLength) ? (
+                  <SelectItem value={String(sttContextLength)}>
+                    {t("settings.voice.dictation.sttContextTokens", {
+                      count: sttContextLength.toLocaleString(),
+                    })}
+                  </SelectItem>
+                ) : null}
               </SelectContent>
             </Select>
           </SettingsRow>
@@ -1778,10 +1935,11 @@ export function VoiceTab() {
                   )}
                 >
                   <Select
-                    value={ttsStudioVoiceId || "model"}
-                    onValueChange={(value) =>
-                      setTtsStudioVoiceId(value === "model" ? "" : value)
-                    }
+                    value={studioVoiceValue(
+                      ttsStudioVoiceId,
+                      ttsStudioBuiltinVoice,
+                    )}
+                    onValueChange={selectStudioVoice}
                   >
                     <SelectTrigger
                       aria-label={t("settings.voice.readAloud.voiceLabel")}
@@ -1794,15 +1952,26 @@ export function VoiceTab() {
                       <SelectItem value="model">
                         {t("settings.voice.readAloud.studioVoiceDefault")}
                       </SelectItem>
+                      {builtinVoices.map((voice) => (
+                        <SelectItem key={voice} value={`builtin:${voice}`}>
+                          {audioVoiceLabel(voice, builtinVoiceFamily)}
+                        </SelectItem>
+                      ))}
+                      {ttsStudioBuiltinVoice &&
+                      !builtinVoices.includes(ttsStudioBuiltinVoice) ? (
+                        <SelectItem value={`builtin:${ttsStudioBuiltinVoice}`}>
+                          {audioVoiceLabel(ttsStudioBuiltinVoice, builtinVoiceFamily)}
+                        </SelectItem>
+                      ) : null}
                       {savedVoices.length > 0 ? <SelectSeparator /> : null}
                       {savedVoices.map((voice) => (
-                        <SelectItem key={voice.id} value={voice.id}>
+                        <SelectItem key={voice.id} value={`saved:${voice.id}`}>
                           {voice.name}
                         </SelectItem>
                       ))}
                       {/* Until the list loads, or if it fails, keep the stored choice visible. */}
                       {ttsStudioVoiceId && !hasSelectedStudioVoice ? (
-                        <SelectItem value={ttsStudioVoiceId}>
+                        <SelectItem value={`saved:${ttsStudioVoiceId}`}>
                           {t("settings.voice.readAloud.studioVoiceSaved")}
                         </SelectItem>
                       ) : null}
@@ -1815,7 +1984,7 @@ export function VoiceTab() {
                 label={t("settings.voice.readAloud.voiceLabel")}
                 description={t("settings.voice.readAloud.voiceDescription")}
               >
-                <Select value={ttsVoiceURI} onValueChange={setTtsVoiceURI}>
+                <Select value={browserVoice ? ttsVoiceURI : "default"} onValueChange={setTtsVoiceURI} disabled={!browserVoice}>
                   <SelectTrigger
                     aria-label={t("settings.voice.readAloud.voiceLabel")}
                     className="min-w-56 max-w-72"
@@ -1892,6 +2061,7 @@ export function VoiceTab() {
                 variant="outline"
                 size="sm"
                 onClick={() => void previewTts()}
+                disabled={effectiveTtsEngine === "system" && !browserVoice && linuxVoice === null}
               >
                 {preparingPreview ? (
                   <>

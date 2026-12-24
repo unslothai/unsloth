@@ -4,6 +4,7 @@
 """Each job runs in a fresh spawn subprocess so transformers versions can switch between jobs."""
 
 from core.inference.inference_gate import pauses_background_embedding
+from core.training.early_stopping import EARLY_STOPPING_SNAPSHOT_PREFIX
 from core.training.account_jobs import (
     account_is_retired,
     account_process_spec,
@@ -18,6 +19,7 @@ from core.training.account_jobs import (
     worker_alive,
 )
 from utils.account_context import account_thread, current_account, run_as
+from utils.process_memory_peaks import merge_memory_peaks
 import json as _json
 import math
 import multiprocessing as mp
@@ -26,12 +28,14 @@ import platform
 import queue
 import re
 import shutil
+import socket
 import threading
 import time
 import traceback
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from loggers import get_logger
+from loggers.job_errors import log_job_error
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -45,7 +49,7 @@ from utils.native_path_leases import (
     native_path_secret_removed_for_child_start,
     run_without_native_path_secret,
 )
-from utils.paths import is_local_path, outputs_root
+from utils.paths import is_local_path, outputs_root, resolve_tensorboard_dir, tensorboard_root
 from utils.training_runs import drop_non_finite
 from utils.utils import canonical_model_repo_id
 
@@ -83,6 +87,18 @@ XPU_DEVICE_BACKEND = "xpu"
 PAGED_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_8bit"
 ADAMW_BITSANDBYTES_TRAINING_OPTIMIZER = "adamw_bnb_8bit"
 PAGED_32BIT_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_32bit"
+TORCHAO_TRAINING_OPTIMIZER = "adamw_torch_8bit"
+TORCHAO_4BIT_TRAINING_OPTIMIZER = "adamw_torch_4bit"
+TORCHAO_TRAINING_OPTIMIZERS = frozenset(
+    (TORCHAO_TRAINING_OPTIMIZER, TORCHAO_4BIT_TRAINING_OPTIMIZER)
+)
+# transformers builds these from bitsandbytes' Lion8bit / AdEMAMix8bit (Unsloth's stand-in without bitsandbytes).
+LION_AND_ADEMAMIX_BITSANDBYTES_TRAINING_OPTIMIZERS = (
+    "lion_8bit",
+    "paged_lion_8bit",
+    "ademamix_8bit",
+    "paged_ademamix_8bit",
+)
 # XPU routes even 32-bit optimizer updates to Triton, which needs a SYCL toolchain.
 XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS = frozenset(
     (
@@ -90,6 +106,7 @@ XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS = frozenset(
         PAGED_BITSANDBYTES_TRAINING_OPTIMIZER,
         ADAMW_BITSANDBYTES_TRAINING_OPTIMIZER,
         PAGED_32BIT_BITSANDBYTES_TRAINING_OPTIMIZER,
+        *LION_AND_ADEMAMIX_BITSANDBYTES_TRAINING_OPTIMIZERS,
     )
 )
 
@@ -195,14 +212,55 @@ def _coerce_optional_bool(value, default: bool) -> bool:
     return bool(value)
 
 
-def apply_save_strategy(config, save_steps_val):
-    # Save Steps 0 means "no checkpoints"; without an explicit strategy HF defaults to every 500 steps.
+def apply_save_strategy(
+    config,
+    save_steps_val,
+    save_total_limit = 2,
+):
+    # HF otherwise saves every 500 steps.
     if save_steps_val and save_steps_val > 0:
         config["save_steps"] = save_steps_val
         config["save_strategy"] = "steps"
     else:
         config["save_strategy"] = "no"
+    # Stop and Save still writes checkpoints when periodic saving is disabled.
+    if save_total_limit and save_total_limit > 0:
+        config["save_total_limit"] = int(save_total_limit)
     return config
+
+
+def _optimizer_overrides(training_args) -> dict:
+    keys = ("max_grad_norm", "adam_beta1", "adam_beta2")
+    return {k: float(training_args[k]) for k in keys if training_args.get(k) is not None}
+
+
+def _regularization_overrides(training_args) -> dict:
+    """label_smoothing_factor / neftune_noise_alpha for supervised trainers; unset and 0 both mean off."""
+    keys = ("label_smoothing_factor", "neftune_noise_alpha")
+    return {k: float(training_args[k]) for k in keys if training_args.get(k)}
+
+
+def tensorboard_run_dir(training_args) -> Path:
+    root, folder = tensorboard_root(), resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
+    # Every run shares the default folder (<root>/runs for managed accounts), so name one as transformers does.
+    if folder in (root, root / "runs"):
+        folder /= f"{datetime.now():%b%d_%H-%M-%S}_{socket.gethostname()}"
+    return folder
+
+
+def _tensorboard_overrides(training_args) -> dict:
+    """transformers 4 logs to `logging_dir`; 5 reads only the variable, and 5.15 rejects the field."""
+    if not training_args.get("enable_tensorboard", False):
+        return {}
+    from transformers import TrainingArguments
+
+    folder = tensorboard_run_dir(training_args)
+    os.environ["TENSORBOARD_LOGGING_DIR"] = str(folder)
+    return (
+        {"logging_dir": str(folder)}
+        if "logging_dir" in TrainingArguments.__dataclass_fields__
+        else {}
+    )
 
 
 def _coerce_optional_nonneg_float(name: str, value):
@@ -215,6 +273,13 @@ def _coerce_optional_nonneg_float(name: str, value):
         raise ValueError(f"Unsloth: {name}={value!r} must be a non-negative float or None.")
     if coerced < 0 or not math.isfinite(coerced):
         raise ValueError(f"Unsloth: {name}={coerced} must be finite and >= 0.")
+    return coerced
+
+
+def _coerce_optional_adam_beta(name: str, value):
+    coerced = _coerce_optional_nonneg_float(name, value)
+    if coerced is not None and coerced >= 1:
+        raise ValueError(f"Unsloth: {name}={coerced} must be below 1.")
     return coerced
 
 
@@ -236,6 +301,17 @@ def should_use_mlx_training_backend(*, device: Optional[Any] = None) -> bool:
     return is_apple_silicon_training_platform()
 
 
+def _torchao_usable() -> bool:
+    from core._torchao_stub import _is_windows_rocm, is_stubbed
+
+    # Windows ROCm swaps torchao for a stub whose AdamW8bit() returns None.
+    if is_stubbed("torchao") or _is_windows_rocm():
+        return False
+    import importlib.util
+
+    return importlib.util.find_spec("torchao") is not None
+
+
 def normalize_training_optimizer_for_device(optimizer: Any, *, device_backend: str) -> Any:
     if not isinstance(optimizer, str):
         return optimizer
@@ -245,6 +321,16 @@ def normalize_training_optimizer_for_device(optimizer: Any, *, device_backend: s
         and optimizer_key in XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS
     ):
         return XPU_SAFE_TRAINING_OPTIMIZER
+    if optimizer_key in TORCHAO_TRAINING_OPTIMIZERS and not _torchao_usable():
+        fallback = (
+            XPU_SAFE_TRAINING_OPTIMIZER
+            if device_backend == XPU_DEVICE_BACKEND
+            else DEFAULT_TRAINING_OPTIMIZER
+        )
+        logger.warning(
+            "torchao is unavailable here; training with %s instead of %s", fallback, optimizer
+        )
+        return fallback
     return optimizer
 
 
@@ -261,6 +347,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "training_type": values.get("training_type", "LoRA/QLoRA"),
         "hf_token": values.get("hf_token", ""),
         "load_in_4bit": values.get("load_in_4bit", True),
+        "load_in_4bit_forced_16bit": bool(values.get("load_in_4bit_forced_16bit", False)),
         "max_seq_length": values.get("max_seq_length", 2048),
         "vision_image_size": values.get("vision_image_size"),
         "hf_dataset": values.get("hf_dataset", ""),
@@ -271,6 +358,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "model_revision": values.get("model_revision"),
         "actual_model_repo_id": values.get("actual_model_repo_id"),
         "resume_model_load_mode": values.get("resume_model_load_mode"),
+        "resume_expected_model": values.get("resume_expected_model"),
         "dataset_known_cached": values.get("dataset_known_cached", False),
         "dataset_local_path": values.get("dataset_local_path"),
         "dataset_snapshot_path": values.get("dataset_snapshot_path"),
@@ -278,6 +366,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "local_datasets": values.get("local_datasets"),
         "local_eval_datasets": values.get("local_eval_datasets"),
         "format_type": values.get("format_type", ""),
+        "prefer_native_alpaca": values.get("prefer_native_alpaca", False),
         "subset": values.get("subset"),
         "train_split": values.get("train_split", "train"),
         "eval_split": values.get("eval_split"),
@@ -292,8 +381,12 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "is_dataset_audio": values.get("is_dataset_audio", False),
         "is_embedding": values.get("is_embedding", False),
         "is_decision": values.get("is_decision", False),
+        "rl_method": values.get("rl_method"),
+        "grpo": values.get("grpo"),
+        "preference": values.get("preference"),
         "model_subfolder": values.get("model_subfolder"),
         "decision_layout": values.get("decision_layout"),
+        "decision_head": values.get("decision_head"),
         "num_epochs": values.get("num_epochs", 3),
         "learning_rate": values.get("learning_rate", "2e-4"),
         "embedding_learning_rate": values.get("embedding_learning_rate"),
@@ -303,10 +396,13 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "warmup_ratio": values.get("warmup_ratio"),
         "max_steps": values.get("max_steps", 0),
         "save_steps": values.get("save_steps", 0),
+        "save_total_limit": values.get("save_total_limit", 2),
         "weight_decay": values.get("weight_decay", 0.001),
         "max_grad_norm": _coerce_optional_nonneg_float(
             "max_grad_norm", values.get("max_grad_norm")
         ),
+        "adam_beta1": _coerce_optional_adam_beta("adam_beta1", values.get("adam_beta1")),
+        "adam_beta2": _coerce_optional_adam_beta("adam_beta2", values.get("adam_beta2")),
         "max_grad_value": _coerce_optional_nonneg_float(
             "max_grad_value", values.get("max_grad_value")
         ),
@@ -328,13 +424,33 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "lora_dropout": values.get("lora_dropout", 0.0),
         "target_modules": values.get("target_modules"),
         "gradient_checkpointing": values.get("gradient_checkpointing", "unsloth"),
-        "offload_layers": values.get("offload_layers") or 0,
+        # Keep None unset so the loader or worker applies the default.
+        "offload_layers": values.get("offload_layers"),
         "offload_vram_gb": values.get("offload_vram_gb"),
         "offload_vram_gb_per_device": values.get("offload_vram_gb_per_device"),
+        "offload_expert_lora_lower_rank": bool(values.get("offload_expert_lora_lower_rank")),
         "prefetch_depth": values.get("prefetch_depth") or 2,
+        "gguf_int8_base": values.get("gguf_int8_base") or "auto",
+        "lora_base_precision": values.get("lora_base_precision") or "default",
+        "qat_scheme": values.get("qat_scheme") or None,
+        "qat_distill": values.get("qat_distill"),
+        "full_finetuning_precision": values.get("full_finetuning_precision") or "default",
+        "offload_optimizer_state": bool(values.get("offload_optimizer_state")),
+        "async_checkpoint": bool(values.get("async_checkpoint")),
+        "nvtx_ranges": bool(values.get("nvtx_ranges")),
+        "fp8_experts_keep_sm80": bool(values.get("fp8_experts_keep_sm80")),
+        "block_cuda_graphs": values.get("block_cuda_graphs") or "auto",
+        "label_smoothing_factor": _coerce_optional_nonneg_float(
+            "label_smoothing_factor", values.get("label_smoothing_factor")
+        ),
+        "neftune_noise_alpha": _coerce_optional_nonneg_float(
+            "neftune_noise_alpha", values.get("neftune_noise_alpha")
+        ),
         "use_rslora": values.get("use_rslora", False),
         "use_loftq": values.get("use_loftq", False),
         "use_dora": values.get("use_dora", False),
+        "use_pissa": bool(values.get("use_pissa")),
+        "loraplus_lr_ratio": values.get("loraplus_lr_ratio"),
         "train_on_completions": values.get(
             "train_on_completions",
             not (
@@ -360,6 +476,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "require_exact_dataset_resource": values.get("require_exact_dataset_resource", False),
         "require_validated_model_snapshot": values.get("require_validated_model_snapshot", False),
         "adapter_base_pin": values.get("adapter_base_pin"),
+        "gguf_file": values.get("gguf_file"),
         "trust_remote_code": values.get("trust_remote_code", False),
         "approved_remote_code_fingerprint": values.get("approved_remote_code_fingerprint"),
         "subject": values.get("subject"),
@@ -371,6 +488,8 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
     for key in ("output_dir", "allow_external_output_dir"):
         if key in values:
             config[key] = values.get(key)
+    if values.get("parallel"):
+        config["parallel"] = values["parallel"]
     if config["training_type"] == "Full Finetuning":
         config["load_in_4bit"] = False
     # The parent's detected backend: the worker's apply_gpu_ids() uses it without probing torch.
@@ -466,6 +585,30 @@ def _resolve_model_snapshot(model_name: str, local_path: Optional[str]) -> Optio
     return None
 
 
+def resolve_offline_model_snapshot(
+    model_name: str,
+    local_path: Optional[str],
+    load_in_4bit: bool,
+    *,
+    use_mirror: bool = True,
+) -> Optional[tuple[str, str]]:
+    """``(repo, snapshot)`` a start without the Hub trains from: the picked repo, or the repo Unsloth loads in its
+    place for this load mode when only that one is downloaded (``X`` in 4-bit is ``X-unsloth-bnb-4bit``)."""
+    repo_id = canonical_model_repo_id(model_name)
+    picked = _resolve_model_snapshot(model_name, local_path)
+    if use_mirror:
+        from utils.models.unsloth_mirror import cached_mirror_snapshot
+        from utils.utils import snapshot_is_loadable
+
+        # A 4-bit repo picked for a 16-bit run is loaded from its 16-bit repo.
+        other_mode = not load_in_4bit and repo_id.lower().endswith("-bnb-4bit")
+        if picked is None or other_mode or not snapshot_is_loadable(Path(picked), repo_id):
+            mirrored = cached_mirror_snapshot(repo_id, load_in_4bit)
+            if mirrored is not None:
+                return mirrored
+    return (repo_id, picked) if picked else None
+
+
 def _apply_model_cache_pin(config: dict[str, Any], warnings: list[str]) -> None:
     resume = bool(config.get("resume_from_checkpoint"))
     model_name = config["model_name"]
@@ -539,7 +682,8 @@ def _apply_model_cache_pin(config: dict[str, Any], warnings: list[str]) -> None:
     elif model_claimed:
         pinned_repo_id = canonical_model_repo_id(model_name)
         pin = _resolve_model_snapshot(model_name, config.get("model_local_path"))
-        if pin is None:
+        # GGUF snapshots have no config.json, so a None pin is expected here.
+        if pin is None and not config.get("gguf_file"):
             warnings.append(
                 f"Cached copy of {model_name} not found on disk; downloading from Hugging Face."
             )
@@ -593,9 +737,16 @@ def _apply_cache_pins(config: dict[str, Any]) -> None:
 
     hf_dataset = config.get("hf_dataset") or ""
     requested_ds_pin = config.get("dataset_snapshot_path")
+    requested_revision = config.get("dataset_revision")
     ds_claimed = bool(config.get("dataset_known_cached") or config.get("dataset_local_path"))
     config["dataset_revision"] = None
-    if not hf_dataset or config.get("dataset_streaming"):
+    if hf_dataset and config.get("dataset_streaming"):
+        config["dataset_snapshot_path"] = None
+        # A resume replays the commit the route took from its run; a new run pins the current one.
+        config["dataset_revision"] = (
+            requested_revision if resume else _hub_dataset_commit(config, hf_dataset, warnings)
+        )
+    elif not hf_dataset:
         config["dataset_snapshot_path"] = None
     elif resume and requested_ds_pin:
         from hub.utils.dataset_cache import (
@@ -648,6 +799,27 @@ def _apply_cache_pins(config: dict[str, Any]) -> None:
     config["cache_pin_warnings"] = warnings
 
 
+def _hub_dataset_commit(
+    config: dict[str, Any], hf_dataset: str, warnings: list[str]
+) -> Optional[str]:
+    """The commit a new streaming run reads, so a resume can replay the same rows."""
+    from huggingface_hub import HfApi
+
+    token = hf_token_arg(
+        config.get("hf_token") or "", allow_ambient_token = config.get("allow_ambient", True)
+    )
+    try:
+        commit = HfApi().dataset_info(hf_dataset, token = token, timeout = 15).sha
+    except Exception as exc:
+        logger.info("Could not resolve the commit of streamed dataset %s: %s", hf_dataset, exc)
+        commit = None
+    if not commit:
+        warnings.append(
+            f"Streaming {hf_dataset} from its latest revision, so this run cannot be resumed."
+        )
+    return commit
+
+
 def _finite_or_none(value: Any) -> Optional[float]:
     try:
         value = float(value)
@@ -666,8 +838,10 @@ def _s3_dataset_name(s3_dataset: Any) -> Optional[str]:
     return f"s3://{bucket}/{prefix}" if prefix else f"s3://{bucket}"
 
 
-def _cleanup_cancelled_checkpoints(output_dir: Union[str, os.PathLike]) -> None:
-    """Deletes only tmp-checkpoint-<step> partials and skips symlinks, so nothing outside output_dir."""
+def _cleanup_cancelled_checkpoints(
+    output_dir: Union[str, os.PathLike], *, partials: bool = True
+) -> None:
+    """Deletes tmp-checkpoint-<step> partials (if ``partials``) and early-stopping snapshots; skips symlinks."""
     if account_is_retired():
         return
     out = Path(output_dir)
@@ -691,18 +865,22 @@ def _cleanup_cancelled_checkpoints(output_dir: Union[str, os.PathLike]) -> None:
     for entry in out.iterdir():
         if not entry.is_dir() or entry.is_symlink():
             continue
-        if not _HF_TMP_CHECKPOINT_RE.match(entry.name):
+        if not (
+            (partials and _HF_TMP_CHECKPOINT_RE.match(entry.name))
+            or entry.name.startswith(EARLY_STOPPING_SNAPSHOT_PREFIX)
+        ):
             continue
         try:
             shutil.rmtree(entry, ignore_errors = False)
             removed += 1
         except OSError as exc:
             logger.warning("Could not remove %s: %s", entry, exc)
-    logger.info(
-        "Cancelled-run cleanup removed %d in-flight tmp-checkpoint dir(s) under %s",
-        removed,
-        out,
-    )
+    if removed:
+        logger.info(
+            "Stopped-run cleanup removed %d in-flight dir(s) under %s",
+            removed,
+            out,
+        )
 
 
 _CTX = mp.get_context("spawn")
@@ -734,9 +912,13 @@ class TrainingProgress:
     peak_memory_gb: Optional[float] = None
     # BlockSwap.stats() from the last logged step, for the live offload panel.
     offload: Optional[dict] = None
+    # The training process's own peaks (utils.process_memory_peaks), bytes; None until reported.
+    memory_peaks: Optional[dict] = None
     output_dir: Optional[str] = None
     # Run summary has no step loss so the progress filter drops it, yet holds the only full elapsed time.
     is_run_summary: bool = False
+    # GRPO numbers from the last logged step: reward, reward_std, kl, completion_length, rewards {name: mean}.
+    rl_metrics: Optional[dict] = None
     # Drafter phase after the fine-tune: {strategy, step, total_steps, loss, top1, state}. Kept apart
     # from the SFT fields so its step counter never lands in the SFT loss history.
     drafter: Optional[dict] = None
@@ -964,13 +1146,6 @@ class _MLXTrainerAdapter:
         if not self._dataset_config:
             self._update_progress(error = "Dataset not loaded")
             return False
-        if self.is_cpt:
-            self._update_progress(
-                error = "Continued Pretraining is not supported for MLX training yet.",
-                is_training = False,
-                is_completed = False,
-            )
-            return False
 
         config = self._build_worker_config(training_args)
         event_queue = queue.Queue()
@@ -1086,6 +1261,7 @@ class _MLXTrainerAdapter:
                             and not self.training_progress.is_completed
                         ):
                             self.training_progress.error = "Training process exited unexpectedly"
+                            log_job_error("MLX training", self.training_progress.error)
                     self.is_training = False
                     self._event_queue = None
                     self._stop_queue = None
@@ -1158,10 +1334,12 @@ class _MLXTrainerAdapter:
             self.is_training = False
             return
         if etype == "error":
+            reason = event.get("error") or event.get("message") or "Training failed"
+            log_job_error("MLX training", reason, stack = event.get("stack"))
             self._update_progress(
                 is_training = False,
                 is_completed = False,
-                error = event.get("error") or event.get("message") or "Training failed",
+                error = reason,
             )
             self.is_training = False
             return
@@ -1255,6 +1433,8 @@ class TrainingBackend:
         self.grad_norm_step_history: list = []
         self.eval_loss_history: list = []
         self.eval_step_history: list = []
+        # GRPO: one {step, reward, reward_std, kl, completion_length, rewards} record per logged step.
+        self.rl_metric_history: list = []
         self.eval_enabled: bool = False
         self.current_theme: str = "light"
 
@@ -1286,6 +1466,7 @@ class TrainingBackend:
         self._xet_fallback_used: bool = False
         self._needs_xet_respawn: bool = False
         self._stderr_capture = None
+        self._exit_cause_baseline = None
 
         logger.info("TrainingBackend initialized (subprocess mode)")
 
@@ -1299,11 +1480,13 @@ class TrainingBackend:
             "grad_norm_step_history",
             "eval_loss_history",
             "eval_step_history",
+            "rl_metric_history",
         ):
             getattr(self, name).clear()
         self.current_job_id = self.current_start_request_id = None
         self._status_start_request_id = self._output_dir = None
         self.eval_enabled = False
+        self.parallel_plan = None
 
     def _require_start_request_account(self, start_request_id):
         record = self._start_requests.get(start_request_id)
@@ -1825,6 +2008,27 @@ class TrainingBackend:
             gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
             optimizer = config.get("optim", DEFAULT_TRAINING_OPTIMIZER),
         )
+        if config.get("fp8_experts_keep_sm80") is True:
+            # The worker sets UNSLOTH_FP8_EXPERTS_KEEP_SM80 for this run; size the experts Core keeps FP8.
+            gpu_selection_kwargs["fp8_experts_keep_sm80"] = True
+
+        # A GGUF has no config.json or safetensors to size, so price it from its own header.
+        if config.get("gguf_file"):
+            try:
+                from .parallel_plan import gguf_required_gb
+                gguf_gb = gguf_required_gb(
+                    config["gguf_file"],
+                    gpu_selection_kwargs["batch_size"],
+                    gpu_selection_kwargs["max_seq_length"],
+                    gpu_selection_kwargs["lora_rank"],
+                    gpu_selection_kwargs["optimizer"],
+                    gpu_selection_kwargs["gradient_checkpointing"],
+                )
+            except Exception:  # noqa: BLE001 -- an unreadable header leaves the run unpriced, as before
+                gguf_gb = None
+            if gguf_gb is not None:
+                gpu_selection_kwargs["required_override_gb"] = gguf_gb
+                gpu_selection_kwargs["required_override_source"] = "gguf_file"
 
         defer_auto_selection = False
         if should_use_mlx_training_backend(device = _hw.DEVICE):
@@ -1854,10 +2058,9 @@ class TrainingBackend:
                     "retry when it completes."
                 )
 
-            if (
-                config.get("require_exact_resume_resources")
-                or config.get("require_exact_model_resource")
-            ) and config.get("load_in_4bit"):
+            from .provenance import resume_requires_original_load_mode
+
+            if resume_requires_original_load_mode(config) and config.get("load_in_4bit"):
                 from .provenance import effective_training_load_in_4bit
                 effective_training_load_in_4bit(
                     config,
@@ -1891,6 +2094,13 @@ class TrainingBackend:
             from utils.hf_cache_settings import child_environment_for_spawn, get_hf_cache_paths
 
             cache_env = get_hf_cache_paths().child_env({})
+            # Before the worker imports torch: Windows ROCm reads the BLAS choice only from the env.
+            from .rocm_blas_env import worker_blas_env
+
+            cache_env.update(worker_blas_env(config, hf_token))
+            from utils.rocm_pal_env import training_worker_copy_serialize_env
+
+            cache_env.update(training_worker_copy_serialize_env())
 
             try:
                 with (
@@ -1900,6 +2110,7 @@ class TrainingBackend:
                     event_queue = _CTX.Queue()
                     stop_queue = _CTX.Queue()
                     self._open_worker_stderr_capture()
+                    self._capture_exit_cause_baseline(config)
 
                     process_args, process_kwargs = account_process_spec(
                         "core.training.worker",
@@ -2007,7 +2218,9 @@ class TrainingBackend:
             self.grad_norm_step_history.clear()
             self.eval_loss_history.clear()
             self.eval_step_history.clear()
+            self.rl_metric_history.clear()
             self.eval_enabled = False
+            self.parallel_plan = config.get("parallel")
             self._output_dir = config.get("output_dir") if resume_source_run_id else None
             self._progress.output_dir = self._output_dir
             self._resume_source_run_id = resume_source_run_id
@@ -2205,8 +2418,10 @@ class TrainingBackend:
                 self.step_history.clear()
                 self.grad_norm_history.clear()
                 self.grad_norm_step_history.clear()
+                self.rl_metric_history.clear()
                 self._needs_xet_respawn = False
                 self._status_start_request_id = None
+                self.parallel_plan = None
             return "reset"
 
     def _start_stop_watchdog(
@@ -2321,14 +2536,13 @@ class TrainingBackend:
             if self.current_job_id != run_id:
                 return
             if error_message:
-                self._progress.status_message = self._progress.error = error_message
+                self._set_terminal_error(error_message)
             elif status != "completed":
                 self._progress.status_message = "Training stopped."
             # A completed run keeps its message; reaping a wedged worker must not relabel it.
         if self._batch_members:
             self._finalize_batch_members(status, error_message, clear_output_dir)
-        # Create the row if a start-time create failed; skipped while the pump is mid-create, whose create-
-        # then-finalize records the run instead.
+        # Creates the row if a start-time create failed; a pump mid-create records it instead.
         self._ensure_db_run_created()
         with self._provenance_lock:
             with self._lock:
@@ -2353,6 +2567,7 @@ class TrainingBackend:
                         final_loss = None
                     duration = self._progress.elapsed_seconds
                     loss_history = list(self.loss_history)
+                    memory_peaks = self._progress.memory_peaks
                     config_json = (
                         _json.dumps(_sanitize_db_config(self._db_config))
                         if self._db_config is not None
@@ -2360,6 +2575,7 @@ class TrainingBackend:
                     )
                 else:
                     config_json = None
+                    memory_peaks = None
             if claim:
                 self._finish_stopped_run(
                     run_id,
@@ -2374,6 +2590,7 @@ class TrainingBackend:
                     clear_output_dir = clear_output_dir,
                     resume_blocked = resume_blocked,
                     config_json = config_json,
+                    memory_peaks = memory_peaks,
                 )
         with self._lock:
             if target_proc is None or self._proc is target_proc:
@@ -2393,6 +2610,7 @@ class TrainingBackend:
         clear_output_dir: bool = False,
         resume_blocked: bool = False,
         config_json: Optional[str] = None,
+        memory_peaks: Optional[dict] = None,
     ) -> None:
         """Retries transient DB errors, since the watchdog is the only finalizer once _proc is dropped."""
         for attempt in range(_DB_FINALIZE_RETRIES):
@@ -2416,6 +2634,7 @@ class TrainingBackend:
                     clear_output_dir = clear_output_dir,
                     resume_blocked = resume_blocked,
                     config_json = config_json,
+                    memory_peaks = memory_peaks,
                 )
                 return
             except Exception:
@@ -2470,9 +2689,8 @@ class TrainingBackend:
         return True
 
     def force_terminate(self, target_proc: "Optional[mp.Process]" = None) -> None:
-        """Force-kill the training subprocess so state can be reset immediately. With
-        ``target_proc``, terminate only that handle and no-op if a new run has replaced
-        it, so the watchdog can never kill a fresh worker."""
+        """Force-kill the subprocess to reset state; with target_proc only that handle is killed,
+        and a superseded run is a no-op so the watchdog can never kill a fresh worker."""
         with self._lock:
             proc = self._proc
             if target_proc is not None and proc is not target_proc:
@@ -2498,12 +2716,12 @@ class TrainingBackend:
         if self._pump_thread is not None and self._pump_thread.is_alive():
             self._pump_thread.join(timeout = 8.0)
 
-        if cancelled and output_dir and not account_is_retired():
+        if output_dir and not account_is_retired():
             try:
-                _cleanup_cancelled_checkpoints(output_dir)
+                _cleanup_cancelled_checkpoints(output_dir, partials = cancelled)
             except Exception:
                 logger.exception(
-                    "Failed to clean up cancelled-run checkpoints under %s",
+                    "Failed to clean up in-flight dirs under %s",
                     output_dir,
                 )
 
@@ -2511,7 +2729,12 @@ class TrainingBackend:
         """First model-load stall respawns the worker over HTTP; later stalls surface as errors."""
         msg = event.get("message", "Download stalled")
         with self._lock:
-            recover = self._in_model_load and not self._xet_fallback_used
+            # A stall queued behind an error or completion must not respawn a finished run.
+            recover = (
+                self._in_model_load
+                and not self._xet_fallback_used
+                and not self._complete_seen.is_set()
+            )
             proc = self._proc
             run_id = self.current_job_id
             if recover:
@@ -2580,7 +2803,13 @@ class TrainingBackend:
             cache_env = getattr(self, "_last_hf_cache_env", None)
             if not cache_env:
                 from utils.hf_cache_settings import get_hf_cache_paths
+                from .rocm_blas_env import worker_blas_env
+
                 cache_env = get_hf_cache_paths().child_env({})
+                cache_env.update(worker_blas_env(config))
+            from utils.rocm_pal_env import training_worker_copy_serialize_env
+
+            cache_env = {**cache_env, **training_worker_copy_serialize_env()}
             from utils.hf_cache_settings import child_environment_for_spawn
             from utils.transformers_version import sidecar_swap_in_progress
 
@@ -2638,6 +2867,7 @@ class TrainingBackend:
                         event_queue = _CTX.Queue()
                         stop_queue = _CTX.Queue()
                         self._open_worker_stderr_capture()
+                        self._capture_exit_cause_baseline(config)
                         process_args, process_kwargs = account_process_spec(
                             "core.training.worker",
                             "run_training_process",
@@ -2759,6 +2989,13 @@ class TrainingBackend:
             return False
         with self._lock:
             return self._run_finished_locked()
+
+    def wait_for_finished_worker(self, timeout: float = _STOP_GRACE_S) -> None:
+        with self._lock:
+            proc = self._proc
+            if proc is None or not self._run_finished_locked():
+                return
+        proc.join(timeout = timeout)
 
     def is_training_active(self) -> bool:
         # A spawn past its sidecar-swap recheck counts as active even before _proc is recorded.
@@ -2929,11 +3166,23 @@ class TrainingBackend:
                 text = capture.text()
             except Exception:
                 logger.debug("Could not read the training worker stderr sink", exc_info = True)
-        return unexpected_exit_message(
-            getattr(proc, "pid", None),
-            getattr(proc, "exitcode", None),
-            text,
-        )
+        pid = getattr(proc, "pid", None)
+        exitcode = getattr(proc, "exitcode", None)
+        cause = ""
+        try:
+            from utils.worker_exit_cause import explain_worker_exit
+            cause = explain_worker_exit(getattr(self, "_exit_cause_baseline", None), pid, exitcode)
+        except Exception:
+            logger.debug("Could not attribute the training worker exit", exc_info = True)
+        return unexpected_exit_message(pid, exitcode, text, cause)
+
+    def _capture_exit_cause_baseline(self, config: dict) -> None:
+        self._exit_cause_baseline = None
+        try:
+            from utils.worker_exit_cause import capture_baseline
+            self._exit_cause_baseline = capture_baseline(config.get("resolved_gpu_ids"))
+        except Exception:
+            logger.debug("Could not sample worker exit-cause counters", exc_info = True)
 
     @job_pump
     def _pump_loop(self) -> None:
@@ -2988,11 +3237,20 @@ class TrainingBackend:
                     return
 
                 with self._lock:
+                    cleanup_output_dir = self._output_dir or self._cancel_cleanup_output_dir
                     report_exit = (
                         self._progress.is_training
                         and not self._should_stop
                         and not self._progress.error
                     )
+                if cleanup_output_dir and not account_is_retired():
+                    try:
+                        _cleanup_cancelled_checkpoints(cleanup_output_dir, partials = False)
+                    except Exception:
+                        logger.exception(
+                            "Failed to clean up early-stopping snapshots under %s",
+                            cleanup_output_dir,
+                        )
                 exit_message = self._unexpected_exit_message(proc) if report_exit else None
                 if exit_message:
                     logger.error("%s", exit_message)
@@ -3015,8 +3273,7 @@ class TrainingBackend:
                     if terminal_payload["clear_output_dir"]:
                         self._output_dir = self._progress.output_dir = None
                     if terminal_payload.get("error_message"):
-                        self._progress.error = terminal_payload["error_message"]
-                        self._progress.status_message = terminal_payload["error_message"]
+                        self._set_terminal_error(terminal_payload["error_message"])
                 self._finalize_run_in_db(**terminal_payload)
             except Exception:
                 logger.exception("Training event pump: finalization after worker exit failed")
@@ -3024,12 +3281,17 @@ class TrainingBackend:
             return
 
     def _has_current_resume_checkpoint(self, output_dir, step) -> bool:
-        # A valid checkpoint at the current step means the stop-and-save landed on disk even if the worker
-        # died before confirming it.
+        # A valid checkpoint at this step means the save landed, even if the worker died.
         if not output_dir or not isinstance(step, int) or step <= 0:
             return False
         from core.training.resume import get_resume_checkpoint_path
         return get_resume_checkpoint_path(output_dir, expected_step = step) is not None
+
+    def _set_terminal_error(self, message: str) -> None:
+        # Callers hold _lock. The watchdog and pump can both finalize: log only a new reason.
+        if message != self._progress.error:
+            log_job_error("training", message, self.current_job_id)
+        self._progress.status_message = self._progress.error = message
 
     def _terminal_finalize_kwargs(self) -> dict:
         with self._lock:
@@ -3138,6 +3400,10 @@ class TrainingBackend:
             return
 
         with self._lock:
+            if event.get("memory_peaks") and etype in ("progress", "complete", "error"):
+                self._progress.memory_peaks = merge_memory_peaks(
+                    self._progress.memory_peaks, event["memory_peaks"]
+                )
             if etype == "progress":
                 self._progress.step = event.get("step", self._progress.step)
                 self._progress.epoch = event.get("epoch", self._progress.epoch)
@@ -3222,6 +3488,18 @@ class TrainingBackend:
                     else:
                         gn = None
 
+                rl_metrics = event.get("rl_metrics")
+                if isinstance(rl_metrics, dict) and rl_metrics:
+                    self._progress.rl_metrics = rl_metrics
+                    _last_rl = (
+                        self.rl_metric_history[-1]["step"] if self.rl_metric_history else None
+                    )
+                    if step > 0 and (_last_rl is None or step > _last_rl):
+                        self.rl_metric_history.append({"step": step, **rl_metrics})
+                    elif step > 0 and step == _last_rl:
+                        # An evaluation record logged at the step that just trained adds eval_* numbers.
+                        self.rl_metric_history[-1].update(rl_metrics)
+
                 eval_loss = event.get("eval_loss")
                 if eval_loss is not None:
                     try:
@@ -3246,6 +3524,7 @@ class TrainingBackend:
                         "epoch": event.get("epoch"),
                         "num_tokens": event.get("num_tokens"),
                         "elapsed_seconds": event.get("elapsed_seconds"),
+                        "rl_metrics": rl_metrics if isinstance(rl_metrics, dict) else None,
                     }
                 )
 
@@ -3287,7 +3566,13 @@ class TrainingBackend:
                     db_action = "persist_output_dir"
 
             elif etype == "status":
-                self._progress.status_message = event.get("message", "")
+                message = event.get("message") or ""
+                if (
+                    message.startswith("Training drafter")
+                    and message != self._progress.status_message
+                ):
+                    self._progress.drafter = None
+                self._progress.status_message = message
                 self._progress.is_training = True
 
             elif etype == "drafter_progress":
@@ -3295,6 +3580,20 @@ class TrainingBackend:
                     k: event.get(k)
                     for k in ("strategy", "step", "total_steps", "loss", "top1", "state")
                 }
+                if event.get("state") == "generating":
+                    info.update(
+                        completed_prompts = event["completed_prompts"],
+                        total_prompts = event["total_prompts"],
+                    )
+                message = event.get("message")
+                if not message and info["state"] == "training":
+                    # Match the text legacy workers send next, or that status event clears the drafter.
+                    from core.training.drafter import drafter_step_message
+                    message = drafter_step_message(
+                        info["strategy"], info["step"], info["total_steps"]
+                    )
+                if message:
+                    self._progress.status_message = message
                 self._progress.drafter = info
                 self._progress.is_training = True
 
@@ -3340,12 +3639,18 @@ class TrainingBackend:
                 db_action_kwargs = {
                     "status": "stopped" if stopped else "completed",
                     "output_dir": self._output_dir,
-                    "clear_output_dir": self._cancel_requested,
+                    "clear_output_dir": self._cancel_requested or event.get("saved") is False,
                     "expected_job_id": self.current_job_id,
                 }
                 self._terminal_finalize_payload = dict(db_action_kwargs)
 
             elif etype == "error":
+                from core.training.parallel_plan import plain_training_error
+
+                event = {
+                    **event,
+                    "error": plain_training_error(event.get("error", "Unknown error")),
+                }
                 self._progress.is_training = False
                 self._progress.error = event.get("error", "Unknown error")
                 # Nothing left to save: drop an in-flight watchdog to its grace, not the save backstop.
@@ -3436,9 +3741,7 @@ class TrainingBackend:
             logger.warning("Failed to persist output_dir", exc_info = True)
 
     def _log_training_progress(self) -> None:
-        """One throttled training-status line to the server log (the per-step stream
-        still goes to the UI via SSE): first step, then at most every 30s, plus the
-        final step; resyncs on a new run. Runs on the pump thread."""
+        """Throttled server-log status line: first step, then at most every 30s, plus the final step."""
         p = self._progress
         step = int(p.step or 0)
         if step <= 0:
@@ -3573,6 +3876,7 @@ class TrainingBackend:
                     final_loss = None
                 duration = self._progress.elapsed_seconds
                 loss_history = list(self.loss_history)
+                memory_peaks = self._progress.memory_peaks
                 config_json = (
                     _json.dumps(_sanitize_db_config(self._db_config))
                     if self._db_config is not None
@@ -3597,6 +3901,7 @@ class TrainingBackend:
                         clear_output_dir = clear_output_dir,
                         resume_blocked = resume_blocked,
                         config_json = config_json,
+                        memory_peaks = memory_peaks,
                     )
                     return
                 except Exception:
@@ -3750,7 +4055,6 @@ class TrainingBackend:
                 clear_output_dir = not event.get("saved", True),
             )
         elif etype == "error":
-            logger.error("Training error for batch member %s: %s", run_id, event.get("error"))
             self._finish_member(run_id, "error", error_message = event.get("error", "Unknown error"))
 
     def _persist_member(
@@ -3827,6 +4131,8 @@ class TrainingBackend:
             if output_dir:
                 member["output_dir"] = output_dir
             clear_output_dir = clear_output_dir or member["cancelled"]
+        if status == "error":
+            log_job_error("batch training", error_message or "Training failed", run_id)
         # Retried like the finalize below: a member that fails before its first step needs its row created.
         for attempt in range(_DB_FINALIZE_RETRIES):
             self._persist_member(run_id, flush = True)

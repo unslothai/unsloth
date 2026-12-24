@@ -536,6 +536,7 @@ def test_tokenize_passthrough_sends_llama_server_key(monkeypatch):
         request,
         subject,
         gguf_only = False,
+        managed_engine_ok = True,
     ):
         return await request.json()
 

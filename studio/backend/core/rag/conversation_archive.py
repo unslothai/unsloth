@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Search index over evicted turns in a per-thread RAG scope; transcript untouched; cumulative,
-never reset per compaction; entry points no-op on failure."""
+"""Per-thread index of evicted turns; transcript untouched; never reset; no-op on failure."""
 
 from __future__ import annotations
 
@@ -11,6 +10,7 @@ import contextvars
 import dataclasses
 import functools
 import hashlib
+import itertools
 import logging
 import json
 import os
@@ -21,6 +21,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Callable, Optional
 
+from core.inference.message_content import is_injected, with_attachments
 from storage import rag_db
 
 from . import config, embeddings, retrieval, store, tool
@@ -32,26 +33,23 @@ logger = logging.getLogger(__name__)
 _ARCHIVE_EMBED_BATCH = 64
 # Per call; the rest is archived by later requests, which re-evict the same turns.
 _ARCHIVE_EMBED_MAX_CHUNKS_DEFAULT = 256
-# Background pre-embedding runs only while no inference runs (tool calls, between turns); small batches so
-# a new generation waits at most one of them.
+# Background embedding waits for idle inference; small batches bound a new generation's wait.
 _PREWARM_BATCH = 16
 _PREWARM_MAX_CHUNKS = 2048
 _VECTOR_CACHE_MAX = 8192
 _NOTED_MAX = 8
 _PAUSE_JOIN_S = 10.0
 
-# Instructions, not conversation. An archived system prompt could come back quoted as an "earlier turn" and read as
-# user-authored text.
+# Skip system roles: an archived prompt quoted back would read as user-authored text.
 _SKIP_ROLES = frozenset({"system", "developer"})
-
-# Auto-inject/recall call ids: their results are retrieved passages, so archiving them would self-feed the index.
-_INJECTED_CALL_PREFIXES = ("rag_auto_", "conv_recall_")
 
 # A probe carrying this marker can only be a PREFIX of the live text.
 _TRUNCATION_MARKER = " ..."
 _MAX_TOOL_RESULT_CHARS = 4000
 # Tool arguments are usually short; the cap only stops a pathological blob dominating.
 _MAX_TOOL_ARGS_CHARS = 1000
+# The document a thought cut by the context window is archived as (core.inference.cut_thought).
+_CUT_THOUGHT_DOCUMENT = "earlier turn (thinking)"
 # Over-fetch before the branch filter so stale abandoned-branch turns cannot starve live hits.
 _BRANCH_FILTER_OVERFETCH = 4
 # Long abandoned branches can fill any fixed window, so widen and re-ask, up to this bound: a chat request, not a crawl.
@@ -99,7 +97,6 @@ _session: contextvars.ContextVar[Optional[_RecallSession]] = contextvars.Context
 
 @contextmanager
 def recall_session():
-    """Recalls inside share one session; a nested entry joins the outer one."""
     if _session.get() is not None:
         yield
         return
@@ -169,6 +166,16 @@ def _text_of(content, *, include_tool_calls: bool = False) -> str:
     return "" if content is None else str(content)
 
 
+def _dropped_answer_copy(message: dict) -> str:
+    """The thought of a reasoning-only reply whose answer copy was emptied for replay: what the user was shown."""
+    if message.get("role") != "assistant" or message.get("tool_calls"):
+        return ""
+    if message.get("content") not in ("", None):
+        return ""
+    reasoning = message.get("reasoning_content")
+    return reasoning if isinstance(reasoning, str) else ""
+
+
 def _probe_text(message: dict) -> str:
     """Matches render_turn's order: text after a tool call flushes the pending calls first."""
     chunks: list[str] = []
@@ -183,9 +190,7 @@ def _probe_text(message: dict) -> str:
         results.clear()
 
     def rendered(value) -> list[str]:
-        """A structured value as the strings a wire-format copy of it could look like. The store
-        keeps tool arguments as an object; the archived copy is the model's raw string, with its
-        own spacing. This is a haystack, so offering both is free."""
+        """Spellings a wire-format copy of a structured value could take; the store keeps an object."""
         if isinstance(value, str):
             return [value]
         try:
@@ -222,36 +227,45 @@ def _probe_text(message: dict) -> str:
             if value:
                 calls.append(str(value))
     flush()
-    return "\n".join(chunks)
-
-
-def _is_injected(message: dict) -> bool:
-    call_id = str(message.get("tool_call_id") or "")
-    if call_id.startswith(_INJECTED_CALL_PREFIXES):
-        return True
-    for call in message.get("tool_calls") or []:
-        if str((call or {}).get("id") or "").startswith(_INJECTED_CALL_PREFIXES):
-            return True
-    return False
+    return "\n".join(chunks) or _dropped_answer_copy(message)
 
 
 def render_turn(group: list[dict]) -> str:
-    """Render one evicted turn group as the text that gets indexed and quoted back. Both sides go in
-    one document on purpose, so retrieval returns the question with its answer rather than a
-    floating fragment."""
+    """One indexed document per evicted turn group, question and answer together for retrieval."""
+    return _render_turn(group)[0]
+
+
+def _is_direct_web_read(raw_args) -> bool:
+    from core.inference.tools import _resolve_web_search_args
+    try:
+        arguments = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+    except ValueError:
+        return False
+    return bool(_resolve_web_search_args(arguments)[1])
+
+
+def _render_turn(group: list[dict]) -> tuple[str, str | None]:
     lines: list[str] = []
+    url_reads: set[str] = set()
+    clipped: dict[int, str] = {}
     for message in group:
         role = str(message.get("role") or "")
         if role in _SKIP_ROLES:
             continue
         text = _text_of(message.get("content")).strip()
         calls = message.get("tool_calls") or []
+        if not text:
+            text = _dropped_answer_copy(message).strip()
         if calls:
             # Index bounded tool arguments, not names: the command run is searchable, as is assistant text.
             for call in calls:
                 function = (call or {}).get("function") or {}
                 name = str(function.get("name") or "tool")
-                arguments = str(function.get("arguments") or "").strip()
+                raw_args = function.get("arguments")
+                call_id = (call or {}).get("id")
+                if name == "web_search" and call_id and _is_direct_web_read(raw_args):
+                    url_reads.add(call_id)
+                arguments = str(raw_args or "").strip()
                 if len(arguments) > _MAX_TOOL_ARGS_CHARS:
                     arguments = arguments[:_MAX_TOOL_ARGS_CHARS] + _TRUNCATION_MARKER
                 lines.append(
@@ -265,20 +279,47 @@ def render_turn(group: list[dict]) -> str:
         if not text:
             continue
         if role == "tool":
-            # Tool results are too large to quote whole; keep a bounded prefix so the index stays small.
+            # Bounded prefix keeps the index small; a direct web read is kept whole (the tool already capped it).
             if len(text) > _MAX_TOOL_RESULT_CHARS:
-                text = text[:_MAX_TOOL_RESULT_CHARS] + _TRUNCATION_MARKER
+                prefix = text[:_MAX_TOOL_RESULT_CHARS] + _TRUNCATION_MARKER
+                if message.get("tool_call_id") in url_reads:
+                    # Older builds clipped it; that copy's hash lets the full one replace it.
+                    clipped[len(lines)] = f"tool result: {prefix}"
+                else:
+                    text = prefix
             lines.append(f"tool result: {text}")
         else:
             lines.append(f"{role or 'message'}: {text}")
-    return "\n".join(lines).strip()
+    full = "\n".join(lines).strip()
+    legacy = "\n".join(clipped.get(index, line) for index, line in enumerate(lines)).strip()
+    # A read ending in the marker can clip to itself; retiring that "legacy" copy would drop the new one.
+    if not clipped or legacy == full:
+        return full, None
+    return full, hashlib.sha256(legacy.encode("utf-8", "ignore")).hexdigest()
+
+
+def _retire_clipped_web_read(
+    conn, scope: str, digest: str, legacy_hash: str | None, seats: list[int]
+) -> bool:
+    """Retire truncated copies only at a transcript seat a full copy of the turn already holds."""
+    if legacy_hash is None or not seats:
+        return False
+    held = {copy.get("archive_ordinal") for copy in store.documents_by_hash(conn, scope, digest)}
+    stale = [
+        copy["id"]
+        for copy in store.documents_by_hash(conn, scope, legacy_hash)
+        if copy.get("archive_ordinal") in held.intersection(seats)
+    ]
+    if stale:
+        store.delete_documents(conn, stale, commit = False)
+    return bool(stale)
 
 
 def _archivable(group: list[dict]) -> list[dict]:
     """Drops only injected messages, keeping the real reply that shares a group with an injection."""
     if any(str(message.get("role") or "") in _SKIP_ROLES for message in group):
         return []
-    kept = [message for message in group if not _is_injected(message)]
+    kept = [message for message in group if not is_injected(message)]
     return _without_retrieval(kept)
 
 
@@ -308,7 +349,6 @@ def _without_retrieval(group: list[dict]) -> list[dict]:
                     keep_calls.append(call)
             if len(keep_calls) != len(calls):
                 if not keep_calls and not _text_of(message.get("content")).strip():
-                    # Nothing left of it but the search.
                     continue
                 message = {**message, "tool_calls": keep_calls}
         if str(message.get("role") or "") == "tool":
@@ -452,9 +492,8 @@ def _embed_pending_chunks(
     cached: Optional[list] = None,
     max_encode: Optional[int] = None,
 ):
-    """``(vectors, identity, cancelled, error)``, partial after a cancel or a late failure:
-    write only groups ``vectors`` fully covers. A failing first batch raises. Only cache misses
-    are encoded."""
+    """Returns (vectors, identity, cancelled, error), partial after a cancel or late failure; a
+    failing first batch raises; only cache misses are encoded."""
     # `cached` is the lookup the caller's cap was computed from; a second lookup could see a later eviction.
     vectors = list(cached) if cached is not None else _cached_vectors(expected_identity, texts)
     identity = expected_identity if any(v is not None for v in vectors) else None
@@ -499,7 +538,8 @@ def _embed_pending_chunks(
     return prefix, identity or embeddings.embedding_identity(model_name), cancelled, error
 
 
-_gap = threading.Lock()
+# Reentrant: an unclosed gated_async_client's finalizer can take it on a thread already holding it.
+_gap = threading.RLock()
 _inference_depth = 0
 _noted_branches: dict = {}
 _prewarm_worker: Optional[threading.Thread] = None
@@ -522,11 +562,11 @@ def note_branch(
         # A stopped request whose stream never opened would otherwise keep its transcript here indefinitely.
         for key, job in list(_noted_branches.items()):
             if job[3] is not None and job[3]():
-                del _noted_branches[key]
+                _noted_branches.pop(key, None)
         key = (account.account_id, thread_id)
         _noted_branches.pop(key, None)
         while len(_noted_branches) >= _NOTED_MAX:
-            del _noted_branches[next(iter(_noted_branches))]
+            _noted_branches.pop(next(iter(_noted_branches), None), None)
         _noted_branches[key] = (
             account,
             thread_id,
@@ -555,6 +595,11 @@ def inference_running():
     return _busy(restart = True)
 
 
+def inference_holders() -> int:
+    """Generations under way in this process, a chat run that outlived its request included."""
+    return _inference_depth
+
+
 def prewarm_running() -> bool:
     worker = _prewarm_worker
     return worker is not None and worker.is_alive()
@@ -578,8 +623,7 @@ def hold_inference() -> Callable[[], None]:
 
 
 def _pause_prewarm() -> None:
-    """Stop the gap worker and wait out its batch in flight; it restarts at the next stream's end. Bounded, so a
-    wedged embedder can never hold a generation back."""
+    """Stops gap worker; bounded wait for its batch so wedged embedder cannot hold generation."""
     _prewarm_stop.set()
     worker = _prewarm_worker
     if worker is not None and worker is not threading.current_thread():
@@ -632,8 +676,7 @@ def _gap_closed() -> bool:
 
 
 def _requeue(jobs: list) -> None:
-    """Put back what a closed gap interrupted, behind nothing newer: a fresh note for the same chat wins, and a
-    stopped request stays dropped."""
+    """Requeue interrupted jobs; a newer note for the chat wins, and stopped ones stay gone."""
     with _gap:
         kept = {
             (job[0].account_id, job[1]): job
@@ -672,8 +715,7 @@ def _prewarm_thread(
     messages: list[dict],
     stopped: Callable[[], bool] = lambda: False,
 ) -> None:
-    """Embed this thread's not-yet-archived turns into the vector cache, oldest first (the next to be
-    evicted). Writes nothing to the archive, so an edit or rewind cannot strand a stale row."""
+    """Embeds unarchived turns oldest first; writes nothing to the archive, so none goes stale."""
     if not can_archive(thread_id):
         return
     from core.inference.context_window import group_turns
@@ -730,8 +772,7 @@ def _yielding(count: Callable[[str], int]) -> Callable[[str], int]:
 
 
 def _embedder_busy() -> bool:
-    """Whether another caller holds a lock the encode path would wait on: model load / backend build, the ST
-    compute lock, or the llama-server backend's serve lock. Probed without blocking."""
+    """Probes non-blockingly whether another caller holds a lock the encode path would wait on."""
     locks = [embeddings._backend_lock, embeddings._lock, embeddings._compute_lock]
     serve = getattr(embeddings._backend, "_serve_lock", None)
     if serve is not None:
@@ -744,8 +785,7 @@ def _embedder_busy() -> bool:
 
 
 def _embedder_free() -> bool:
-    """Wait for the embedder without queueing on its locks: a queued worker cannot see a stop, so a generation
-    would wait behind another caller's (e.g. ingestion's) whole batch."""
+    """Waits for the embedder without queueing on its locks; a queued worker cannot see a stop."""
     while _embedder_busy():
         if _gap_closed():
             return False
@@ -772,18 +812,8 @@ def archive_turns(
     branch: Optional[list[dict]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
 ) -> int:
-    """Index the evicted turns for ``thread_id``. Returns how many were newly written.
-
-    Idempotent by content hash: the same turns are evicted again on every later request in the
-    session, so re-archiving has to be free. After the first write each repeat costs one indexed
-    SELECT and writes nothing.
-
-    ``live`` is the fitted conversation, i.e. what the model can still see. It bounds how many
-    copies of a repeated turn the archive is allowed to hold right now; see ``_write_budget``.
-    Optional, and omitting it keeps the previous behaviour.
-
-    ``cancel_check`` (Chat Stop) is polled before chunking and between embedding batches.
-    """
+    """Indexes evicted turns for thread_id and returns how many were newly written; idempotent by
+    content hash; live bounds repeat copies; cancel_check is polled."""
     if not thread_id or not evicted or not enabled():
         return 0
     # Incognito and API-only threads are skipped (see can_archive); compacted chats are always persisted.
@@ -796,6 +826,66 @@ def archive_turns(
         return _archive_turns(thread_id, evicted, live, branch, cancel_check)
 
 
+def _message_key(message: dict) -> str:
+    return json.dumps(message, sort_keys = True, default = str)
+
+
+def _evicted_groups(
+    evicted: list[dict],
+    branch: Optional[list[dict]],
+    superseded: Optional[list] = None,
+):
+    from core.inference.checkpoint import _RESTATED_RESULT
+    from core.inference.context_window import group_turns
+
+    branch = list(branch or ())
+    positions = {id(message): index for index, message in enumerate(branch)}
+
+    equal: Optional[dict[str, list[int]]] = None
+
+    def last_equal(message: dict, before: int) -> Optional[int]:
+        nonlocal equal
+        if equal is None:
+            equal = {}
+            for position, other in enumerate(branch):
+                equal.setdefault(_message_key(other), []).append(position)
+        found = equal.get(_message_key(message), [])
+        at = bisect.bisect_left(found, before)
+        return found[at - 1] if at else None
+
+    for group in group_turns(evicted):
+        # A recap's elided exchange: the reset that wrote it already archived the original turn.
+        if any(
+            message.get("role") == "tool" and message.get("content") == _RESTATED_RESULT
+            for message in group
+        ):
+            continue
+        # Adjacent only once tool exchanges are dropped; archive the branch's answer.
+        if (
+            len(group) == 2
+            and group[0].get("role") == "user"
+            and group[1].get("role") == "assistant"
+        ):
+            start, end = (positions.get(id(message)) for message in group)
+            if start is None or end is None or end == start + 1:
+                # A compaction recap restates a tool turn's request and answer in copies.
+                end = last_equal(group[1], len(branch) if start is None else start)
+                start = None if end is None else last_equal(group[0], end)
+                if start is not None and any(
+                    message.get("role") not in ("assistant", "tool")
+                    for message in branch[start + 1 : end]
+                ):
+                    start = None
+            if start is not None and end is not None and end > start + 1:
+                turn = group_turns(branch[start + 1 : end + 1])[-1]
+                if superseded is not None:
+                    superseded.append((turn, turn[:-1]))
+                yield group[:1]
+                yield turn
+                continue
+        yield group
+
+
 @_writes
 def _archive_turns(
     thread_id: str,
@@ -804,25 +894,72 @@ def _archive_turns(
     branch: Optional[list[dict]],
     cancel_check: Optional[Callable[[], bool]],
 ) -> int:
-    # The evictor's own grouper, so an archived unit is exactly the unit the window drops. Imported lazily because the
-    # inference layer imports this module.
-    from core.inference.context_window import group_turns
-
     # Track the turn's span separately: _archivable may drop messages, and the branch check needs it.
+    superseded = []
     groups = [
         (archivable, len(group))
-        for group, archivable in ((group, _archivable(group)) for group in group_turns(evicted))
-        if archivable
+        for group in _evicted_groups(evicted, branch, superseded)
+        if (archivable := _archivable(group))
     ]
     if not groups:
         return 0
+    try:
+        return _archive_groups(thread_id, groups, live, branch, cancel_check)
+    finally:
+        if superseded:
+            _retire_superseded(thread_id, superseded, branch or live)
 
+
+def _digest_of(group: list[dict]) -> Optional[str]:
+    archivable = _archivable(group)
+    text = _render_turn(archivable)[0] if archivable else ""
+    return hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest() if text else None
+
+
+def _retire_superseded(thread_id: str, superseded: list, branch) -> None:
+    conn = None
+    try:
+        # A retry sibling may share the tool exchanges and still need that copy.
+        if not _transcript_positions(thread_id, branch)[1]:
+            return
+        conn = rag_db.get_connection()
+        scope = store.conversation_archive_scope(thread_id)
+        for turn, prefix in superseded:
+            full, partial = _digest_of(turn), _digest_of(prefix)
+            if not full or not partial or full == partial:
+                continue
+            copies = store.documents_by_hash(conn, scope, partial)
+            if copies and store.documents_by_hash(conn, scope, full):
+                store.delete_document(conn, copies[-1]["id"], commit = False)
+        conn.commit()
+    except Exception:  # noqa: BLE001 -- tidying an archive is not worth a chat
+        logger.debug("conversation_archive.retire_superseded_failed", exc_info = True)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _archive_groups(
+    thread_id: str,
+    groups: list,
+    live: Optional[list[dict]],
+    branch: Optional[list[dict]],
+    cancel_check: Optional[Callable[[], bool]],
+) -> int:
     model = config.effective_embedding_model()
     scope = store.conversation_archive_scope(thread_id)
     # Conversation order from the persisted thread, not arrival order (`_transcript_positions`).
-    positions = _transcript_positions(thread_id, branch or live)
+    positions, replace_clipped = _transcript_positions(thread_id, branch or live)
     live_positions = _live_positions(live)
+    seat_memo, live_memo = {}, {}
     written = 0
+    # Only an embedder failure falls back to keyword copies; a failing store would refuse those too.
+    dense_failed = False
+    embedded = False
+    embed_error = None
     conn = None
     try:
         if cancel_check is not None and cancel_check():
@@ -841,12 +978,13 @@ def _archive_turns(
         for group, span in groups:
             if cancel_check is not None and cancel_check():
                 return 0
-            text = render_turn(group)
+            text, legacy_hash = _render_turn(group)
             if not text:
                 continue
+            legacy_hash = legacy_hash if replace_clipped else None
             digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
-            seats = _occurrences(positions, group)
-            budget = _write_budget(positions, seats, live_positions, group)
+            seats = _occurrences(positions, group, seat_memo)
+            budget = _write_budget(positions, seats, live_positions, group, live_memo)
             if _archived_under(conn, scope, digest, expected_identity, occurrences = budget):
                 # Commit here: this path may return before the write lock, its only chance to converge.
                 # Bounded by the live-aware budget so no duplicate copy of in-prompt text takes a recall slot.
@@ -857,6 +995,8 @@ def _archive_turns(
                     seats[: max(1, budget)] if seats else seats,
                     commit = True,
                 )
+                if _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats):
+                    conn.commit()
                 _widen_span(conn, scope, digest, span)
                 continue
             if collected >= max_chunks:
@@ -869,7 +1009,17 @@ def _archive_turns(
                 # The cap counts what must be encoded now; chunks pre-embedded in an idle gap are free.
                 hits = _cached_vectors(expected_identity, [chunk.text for chunk in chunks])
                 need = sum(v is None for v in hits)
-                pending.append((group, span, digest, chunks, seats, budget))
+                pending.append(
+                    (
+                        group,
+                        span,
+                        digest,
+                        chunks,
+                        seats,
+                        budget,
+                        legacy_hash,
+                    )
+                )
                 needs.append(need)
                 snapshots.append(hits)
                 collected += need
@@ -922,8 +1072,7 @@ def _archive_turns(
             len(texts),
             _ARCHIVE_EMBED_BATCH,
         )
-        # Identity from the encode that produced these vectors: a concurrent embedder swap would otherwise label them
-        # with a space they were never in.
+        # Identity from the encode; a concurrent embedder swap would mislabel them.
         vectors, identity, cancelled, embed_error = _embed_pending_chunks(
             texts,
             model_name = model,
@@ -942,6 +1091,7 @@ def _archive_turns(
         )
         if not vectors:
             return 0
+        embedded = True
 
         # Only fully embedded groups; a partial one is left for the next request.
         complete: list = []
@@ -960,7 +1110,7 @@ def _archive_turns(
                 len(pending),
             )
 
-        for (group, span, digest, chunks, seats, budget), group_vectors in complete:
+        for (group, span, digest, chunks, seats, budget, legacy_hash), group_vectors in complete:
             roles = " + ".join(
                 dict.fromkeys(str(message.get("role") or "message") for message in group)
             )
@@ -975,6 +1125,16 @@ def _archive_turns(
                 logger.debug("conversation_archive.no_write_lock", exc_info = True)
             copies = store.documents_by_hash(conn, scope, digest)
             stale = _stale_document(conn, scope, digest, identity, occurrences = budget)
+            if (
+                stale is not None
+                and stale is not _ARCHIVED
+                and len(group_vectors)
+                and store.vectors_refused(conn, len(group_vectors[0]), model, identity)
+            ):
+                # Its own text-only copies count as archived, or a repeat would replace one instead of adding.
+                stale = _stale_document(
+                    conn, scope, digest, rag_db.VECTORS_DROPPED + identity, occurrences = budget
+                )
             if stale is _ARCHIVED:
                 _restamp(conn, scope, digest, seats, copies = copies)
                 if _write_lock:
@@ -1018,13 +1178,13 @@ def _archive_turns(
                 commit = False,
             )
             try:
-                store.add_chunks(conn, scope, document_id, chunks, group_vectors)
+                store.add_chunks(conn, scope, document_id, chunks, group_vectors, model_name = model)
+                _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats)
             except Exception:
                 conn.rollback()
                 raise
             # Surplus only, not a restamp (restamping would renumber a pre-column row). Runs after the new row exists, so the count is what the scope holds.
             _retire_surplus(conn, scope, digest, seats)
-            # Restamp ordinals against the remaining seats once a copy is retired, skipping NULLs.
             if stale is not None:
                 _restamp(conn, scope, digest, seats, skip_null = True)
             conn.commit()
@@ -1047,6 +1207,8 @@ def _archive_turns(
                     chunks = chunks,
                     vectors = group_vectors,
                     seats = seats,
+                    legacy_hash = legacy_hash,
+                    model_name = model,
                 ):
                     break
                 _retire_surplus(conn, scope, digest, seats)
@@ -1058,10 +1220,12 @@ def _archive_turns(
             raise embed_error
     except embeddings.EmbeddingModelDownloadRequiredError as exc:
         globals()["_INGEST_FAILED"] = True
+        dense_failed = True
         _log_embedder_pending(model, exc)
-    except Exception:
+    except Exception as exc:
         # Failing to archive must not raise; what was written before the failure stays searchable.
         globals()["_INGEST_FAILED"] = True
+        dense_failed = not embedded or exc is embed_error
         logger.warning("conversation_archive.ingest_failed thread_id=%s", thread_id, exc_info = True)
     finally:
         if conn is not None:
@@ -1070,12 +1234,129 @@ def _archive_turns(
             except Exception:
                 pass
 
+    if dense_failed and not (cancel_check is not None and cancel_check()):
+        # Without any copy there is no archive, so search_conversation is never offered (#16706).
+        # degraded() stays set: dense recall is still down.
+        written += _archive_turns_lexically(
+            thread_id,
+            scope,
+            groups,
+            positions,
+            live_positions,
+            cancel_check,
+            replace_clipped = replace_clipped,
+        )
+
     # Re-check after commit: a concurrent delete sweep could strand deleted content. Delete drops rows first, sweeps archives last, so either order converges.
     if written and not can_archive(thread_id):
         logger.info("conversation_archive.thread_deleted_mid_ingest thread_id=%s", thread_id)
         delete_for_thread(thread_id)
         return 0
     return written
+
+
+# Matches no embedder, so `_stale_document` re-embeds the copy in place once one works.
+LEXICAL_ONLY_IDENTITY = rag_db.VECTORS_DROPPED + "none"
+
+
+def _rough_token_count(text: str) -> int:
+    return max(1, len(text or "") // 4)
+
+
+@_writes
+def _archive_turns_lexically(
+    thread_id: str,
+    scope: str,
+    groups: list,
+    positions: Optional[list[list[str]]],
+    live_positions: Optional[list[list[str]]],
+    cancel_check: Optional[Callable[[], bool]],
+    *,
+    replace_clipped: bool,
+) -> int:
+    """Keyword-only copies of evicted turns, one per evicted occurrence (``_write_budget``); returns how many were written."""
+    seat_memo, live_memo = {}, {}
+    written = 0
+    conn = None
+    try:
+        conn = rag_db.get_connection()
+        for group, span in groups:
+            if cancel_check is not None and cancel_check():
+                break
+            text, legacy_hash = _render_turn(group)
+            if not text:
+                continue
+            legacy_hash = legacy_hash if replace_clipped else None
+            digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
+            seats = _occurrences(positions, group, seat_memo)
+            budget = _write_budget(positions, seats, live_positions, group, live_memo)
+            if len(store.documents_by_hash(conn, scope, digest)) >= budget:
+                # As the dense pre-check: re-seat, retire surplus copies after a rewind, widen the span.
+                _restamp(conn, scope, digest, seats[:budget], commit = True)
+                if _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats):
+                    conn.commit()
+                _widen_span(conn, scope, digest, span)
+                continue
+            chunks = _turn_chunks(text, max(1, int(config.CHUNK_TOKENS)), _rough_token_count)
+            if not chunks:
+                continue
+            roles = " + ".join(
+                dict.fromkeys(str(message.get("role") or "message") for message in group)
+            )
+            _write_lock = False
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                _write_lock = True
+            except Exception:
+                logger.debug("conversation_archive.no_write_lock", exc_info = True)
+            # Re-counted under the lock: a concurrent compaction may have written some.
+            have = len(store.documents_by_hash(conn, scope, digest))
+            if have >= budget:
+                if _write_lock:
+                    conn.rollback()
+                continue
+            try:
+                for n in range(have, budget):
+                    ordinal = seats[n] if n < len(seats) else None
+                    document_id = store.create_document(
+                        conn,
+                        scope = scope,
+                        thread_id = thread_id,
+                        filename = f"earlier turn ({roles})",
+                        sha256 = digest,
+                        status = "completed",
+                        embedding_model = LEXICAL_ONLY_IDENTITY,
+                        archive_messages = span,
+                        archive_ordinal = ordinal
+                        if ordinal is not None
+                        else _fallback_ordinal(conn, scope, positions),
+                        commit = False,
+                    )
+                    store.add_lexical_chunks(conn, scope, document_id, chunks)
+                    _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats)
+            except Exception:
+                conn.rollback()
+                raise
+            conn.commit()
+            written += budget - have
+        if written:
+            logger.info(
+                "conversation_archive.archived_without_vectors thread_id=%s turns=%s",
+                thread_id,
+                written,
+            )
+        return written
+    except Exception:
+        logger.warning(
+            "conversation_archive.lexical_ingest_failed thread_id=%s", thread_id, exc_info = True
+        )
+        return written
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 # A Settings pick whose download has not finished is not a fault; logged once, not per compaction.
@@ -1298,8 +1579,7 @@ def _active_chain(
 _EMPTY_TOOL_RESULT = '{"result":""}'
 
 
-# Mirrors SERVER_SIDE_BUILTIN_TOOL_NAMES (chat-adapter.ts); name alone never decides, as the frontend also
-# requires.
+# Mirrors SERVER_SIDE_BUILTIN_TOOL_NAMES (chat-adapter.ts); the name alone never decides.
 _SERVER_BUILTIN_NAMES = frozenset({"web_search", "web_fetch", "code_execution", "image_generation"})
 # `SANDBOX_FILE_TOOLS`, and `tool_loop_controller._FILE_SENTINEL_TOOLS`. Only these wrap.
 _SANDBOX_TOOL_NAMES = frozenset({"python", "terminal", "edit_file"})
@@ -1391,15 +1671,12 @@ def _strip_search_image_tokens(text: str) -> str:
 
 
 def _sanitised_assistant_text(text: str) -> str:
-    """Strips image tokens and audio data URIs, as the serializer does, so replies match their
-    transcript."""
+    """Strips image tokens and audio data URIs as the serializer does, to match the transcript."""
     return _REPLAY_AUDIO_DATA_URI.sub("[audio]", _strip_search_image_tokens(text))
 
 
 def _sanitised_assistant_content(content):
-    """`content` with every part `_probe_text` reads as text sanitised, others untouched. Keyed on
-    the `text` field rather than on the type, as `_probe_text` is, so a part shape it renders
-    cannot slip past this one."""
+    """Sanitises each part `_probe_text` reads as text, keyed on the text field so no shape slips past."""
     if isinstance(content, str):
         return _sanitised_assistant_text(content)
     if not isinstance(content, list):
@@ -1466,35 +1743,12 @@ def _flushes_local_pair(part: dict) -> bool:
     return part.get("result") is not None
 
 
-def _with_attachments(message: dict):
-    """Content plus attachments, as `collectTextParts` (chat-adapter.ts) sends it; else the turn takes `_fallback_ordinal`."""
-    content = message.get("content")
-    attachments = message.get("attachments")
-    if not isinstance(attachments, list) or str(message.get("role") or "") == "assistant":
-        return content
-    attached = [
-        part
-        for attachment in attachments
-        if isinstance(attachment, dict)
-        and attachment.get("mcpToolOnly") is not True
-        and isinstance(attachment.get("content"), list)
-        for part in attachment["content"]
-        if isinstance(part, dict) and part.get("type") in ("text", "image")
-    ]
-    if not attached:
-        return content
-    if isinstance(content, list):
-        return [*content, *attached]
-    if isinstance(content, str) and content:
-        return [{"type": "text", "text": content}, *attached]
-    return attached
-
-
 def _as_wire(messages: list[dict], sanitise_assistant: bool = True) -> list[dict]:
     """Splits stored tool-call parts into wire form; pass sanitise_assistant=False for request messages."""
     wire: list[dict] = []
     for message in messages:
-        content = _with_attachments(message)
+        # Matched against stored rows, which keep the answer copy the request dropped.
+        content = _dropped_answer_copy(message) or with_attachments(message)
         parts = content if isinstance(content, list) else None
         # Drop reasoning parts: _probe_text would render them inline and the turn matches no seat.
         if parts is not None and any(
@@ -1615,41 +1869,44 @@ def _fallback_ordinal(conn, scope: str, positions: Optional[list[list[str]]]) ->
     return max(store.next_archive_ordinal(conn, scope), len(positions or []))
 
 
-def _transcript_positions(thread_id: str, branch = None) -> Optional[list[str]]:
-    """Numbers come from the saved transcript, not archive time (eviction is not oldest-first); read it, not the request, whose indices shift as groups drop out."""
+def _transcript_positions(thread_id: str, branch = None) -> tuple[Optional[list[list[str]]], bool]:
+    """Return turn positions from the saved transcript and whether it has a single explicit chain."""
     try:
         from core.inference.context_window import group_turns
         from storage import studio_db
         messages = studio_db.list_chat_messages(thread_id)
     except Exception:
-        return None
+        return None, False
     if not messages:
-        return None
+        return None, False
     # Grouped like the evictor, so a position is a TURN index, matching what ordinals compare against.
-    wire = _as_wire(_active_chain(messages, branch))
-    return [[_seat_text(message) for message in group] for group in group_turns(wire) if group]
+    chain = _active_chain(messages, branch)
+    # Retry siblings can share a position and a clipped hash while their tails differ.
+    single_chain = len(chain) == len(messages) and all(
+        (message.get("parentId") or message.get("parent_id")) == previous.get("id")
+        for previous, message in zip(chain, chain[1:])
+    )
+    groups = group_turns(_as_wire(chain))
+    return [[_seat_text(message) for message in group] for group in groups if group], single_chain
 
 
-def _occurrences(positions: Optional[list[list[str]]], group: list[dict]) -> list[int]:
-    """Matches the whole turn, not its first line, so turns that start alike do not share seats. Compared as a prefix, since the transcript lags the evicted group."""
+def _occurrences(
+    positions: Optional[list[list[str]]],
+    group: list[dict],
+    memo: Optional[dict] = None,
+) -> list[int]:
+    """Match the whole turn (not its first line) as a prefix, since the transcript lags the evicted group.
+    memo: caller-owned dict for ONE positions list."""
     if not positions or not group:
         return []
     texts = [_seat_text(message) for message in group]
     if not texts or not texts[0]:
         return []
     calls = [bool(message.get("tool_calls")) for message in group]
+    spaces: dict[int, list[int]] = {}
 
-    def _same(stored: str, live: str, is_call: bool) -> bool:
-        # A tool call is compared as needle in haystack, never for equality: the store keeps arguments as an OBJECT
-        # and the request carries the model's raw string, so `_probe_text` offers both JSON spellings for the stored
-        # copy and one for the live one. Every other message is compared exactly.
-        # In two pieces when the whole needle does not fit, since the second spelling is inserted BETWEEN the
-        # arguments and what followed them: a call with a preamble renders live as name/args/text and stored as
-        # name/args/args/text, so the live string is no longer contiguous. One split point, so this tolerates exactly
-        # the one insertion `_probe_text` makes.
-        # Space offsets keep split(" ") semantics. Head presence only falls and tail presence only rises as the cut
-        # moves right, so both bounds are binary-searched; the ordered match is not monotone, so every cut between
-        # them is still checked against the earliest head and the latest tail.
+    def _same(stored: str, live: str, is_call: bool, slot: int) -> bool:
+        # Tool calls match as a substring, not equality; others exactly; one split is allowed.
         if not is_call:
             return stored == live
 
@@ -1663,7 +1920,9 @@ def _occurrences(positions: Optional[list[list[str]]], group: list[dict]) -> lis
         if len(stored) < len(live) - 1:
             return False
 
-        cuts = [index for index, char in enumerate(live) if char == " "]
+        cuts = spaces.get(slot)
+        if cuts is None:
+            cuts = spaces[slot] = [index for index, char in enumerate(live) if char == " "]
         if not cuts:
             return False
 
@@ -1680,7 +1939,6 @@ def _occurrences(positions: Optional[list[list[str]]], group: list[dict]) -> lis
         if prefix_stop == 0:
             return False
 
-        # Within that range, find the first split whose tail occurs in stored.
         left, right = 0, prefix_stop
         while left < right:
             mid = (left + right) // 2
@@ -1699,14 +1957,30 @@ def _occurrences(positions: Optional[list[list[str]]], group: list[dict]) -> lis
 
         return False
 
+    candidates = range(len(positions))
+    # Non-call elements match exactly, so bucket by one; the trailing short position may still match.
+    exact = next((index for index, is_call in enumerate(calls) if not is_call), None)
+    if memo is not None and exact is not None:
+        buckets = memo.get(exact)
+        if buckets is None:
+            buckets = memo[exact] = {}
+            for index, position in enumerate(positions):
+                if len(position) > exact:
+                    buckets.setdefault(position[exact], []).append(index)
+        hits = buckets.get(texts[exact], [])
+        last = len(positions) - 1
+        candidates = hits if hits and hits[-1] == last else [*hits, last]
+
     return [
         index
-        for index, position in enumerate(positions)
+        for index in candidates
+        for position in (positions[index],)
         if position
         # Shorter positions may only match the trailing one, or an orphan user row takes a second seat. Longer ones are fine (>=, not ==).
         and (len(position) >= len(texts) or index == len(positions) - 1)
         and all(
-            _same(stored, live, is_call) for stored, live, is_call in zip(position, texts, calls)
+            _same(stored, live, is_call, slot)
+            for slot, (stored, live, is_call) in enumerate(zip(position, texts, calls))
         )
     ]
 
@@ -1724,11 +1998,14 @@ def _write_copy(
     chunks,
     vectors,
     seats: list[int],
+    legacy_hash: str | None = None,
+    model_name: str | None = None,
 ) -> bool:
     """One more copy at the next unfilled seat; False when none is left. span is the transcript size, not len(group), since archiving strips retrieval parts."""
     copies = store.documents_by_hash(conn, scope, digest)
     if not seats or len(copies) >= len(seats):
         return False
+    ordinal = seats[len(copies)]
     document_id = store.create_document(
         conn,
         scope = scope,
@@ -1738,11 +2015,12 @@ def _write_copy(
         status = "completed",
         embedding_model = identity,
         archive_messages = span,
-        archive_ordinal = seats[len(copies)],
+        archive_ordinal = ordinal,
         commit = False,
     )
     try:
-        store.add_chunks(conn, scope, document_id, chunks, vectors)
+        store.add_chunks(conn, scope, document_id, chunks, vectors, model_name = model_name)
+        _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats)
     except Exception:
         conn.rollback()
         raise
@@ -1750,8 +2028,7 @@ def _write_copy(
 
 
 def _live_positions(live: Optional[list[dict]]) -> Optional[list[list[str]]]:
-    """The fitted conversation grouped exactly as ``_transcript_positions`` groups the stored one,
-    so a live turn can be matched by the same rules a stored seat is."""
+    """Groups live turns exactly as _transcript_positions groups stored ones, for matching."""
     if live is None:
         return None
     try:
@@ -1769,13 +2046,14 @@ def _write_budget(
     seats: list[int],
     live_positions: Optional[list[list[str]]],
     group: Optional[list[dict]] = None,
+    live_memo: Optional[dict] = None,
 ) -> int:
     """Counts occurrences still in the live prompt, so a shown turn is not re-archived. Floors at 1 so a turn that cannot be told apart is still stored."""
     if not seats:
         return 1
     if not live_positions or not positions:
         return len(seats)
-    live = len(_occurrences(live_positions, group)) if group else 0
+    live = len(_occurrences(live_positions, group, live_memo)) if group else 0
     return max(len(seats) - live, 1)
 
 
@@ -1879,7 +2157,6 @@ def _widen_span(conn, scope: str, digest: str, span: int) -> None:
 
 
 def has_archive(thread_id: str) -> bool:
-    """Whether anything has ever been archived for this thread."""
     if not thread_id or not enabled():
         return False
     conn = None
@@ -1927,8 +2204,7 @@ def _live_transcript(thread_id: str) -> Optional[list[str]]:
 def branch_message_texts(
     messages: Optional[list[dict]], roles: Optional[tuple[str, ...]] = None
 ) -> Optional[list[str]]:
-    """Taken from the request, not the stored DAG, which keeps abandoned siblings; one string per
-    message."""
+    """From the request, since the stored DAG keeps abandoned siblings; one string per message."""
     if roles:
         messages = [
             message for message in (messages or []) if str(message.get("role") or "") in roles
@@ -1940,9 +2216,7 @@ def branch_message_texts(
 
 
 def message_text(content) -> str:
-    """One stored message's content, normalised the way the branch check normalises it. Exposed so
-    the rolling window compares stored messages on exactly these terms rather than inventing a
-    second notion of "same text"."""
+    """Normalises stored content the way the branch check does, so the rolling window agrees with it."""
     return _normalise(_probe_text({"content": content}))
 
 
@@ -2013,7 +2287,6 @@ def _probe_entries(text: str) -> list[tuple[str, bool]]:
 
 
 def _on_live_branch(text: str, transcript: Optional[list[str]]) -> bool:
-    """Whether one archived chunk still exists in the saved thread."""
     probes = _probes_for(text)
     if not probes or not transcript:
         return False
@@ -2050,7 +2323,6 @@ def _scan_probes(
                 ):
                     return None
                 if opened_at is None:
-                    # Same exemption at the front of the run as inside it.
                     opened_at = 0 if partial_ok else found
                     opened_index = index
                 cursor = found + len(probe)
@@ -2100,6 +2372,45 @@ def _rendered_message_count(rows) -> int:
     return total
 
 
+def _join_web_read_chunks(rows) -> str | None:
+    """Rejoin web search exchanges so repeated text matches in the original order."""
+    if len(rows) < 2:
+        return None
+    if rows[0]["page_char_start"] != 0 or not (rows[0]["text"] or "").startswith(
+        "assistant called "
+    ):
+        return None
+    parts = []
+    previous_start = previous_end = 0
+    previous_text = ""
+    for row in rows:
+        text = row["text"]
+        start, end = row["page_char_start"], row["page_char_end"]
+        if (
+            not text
+            or start is None
+            or end is None
+            or not previous_start <= start < end
+            or end <= previous_end
+            or len(text) != end - start
+        ):
+            return None
+        overlap = max(0, previous_end - start)
+        if overlap and previous_text[-overlap:] != text[:overlap]:
+            return None
+        if start > previous_end:
+            # The chunker strips separator whitespace at chunk boundaries.
+            parts.append("\n")
+        parts.append(text[overlap:])
+        previous_start, previous_end, previous_text = start, end, text
+    joined = "".join(parts)
+    call_headers = joined.split("\ntool result: ", 1)[0]
+    # Display arguments can be truncated, and a batch can contain several calls.
+    if any(line.startswith("assistant called web_search: ") for line in call_headers.splitlines()):
+        return joined
+    return None
+
+
 def _document_on_live_branch(
     conn,
     document_id: str,
@@ -2112,19 +2423,27 @@ def _document_on_live_branch(
         return cache[document_id]
     try:
         rows = conn.execute(
-            "SELECT text FROM chunks WHERE document_id = ? ORDER BY chunk_index ASC",
+            "SELECT text, page_char_start, page_char_end FROM chunks "
+            "WHERE document_id = ? ORDER BY chunk_index ASC",
             (document_id,),
         ).fetchall()
         # NULL for archives predating the column, which fall back to counting labels.
         row = conn.execute(
-            "SELECT archive_messages FROM documents WHERE id = ?", (document_id,)
+            "SELECT archive_messages, filename FROM documents WHERE id = ?", (document_id,)
         ).fetchone()
         message_count = row["archive_messages"] if row else None
+        if row is not None and row["filename"] == _CUT_THOUGHT_DOCUMENT:
+            # A cut thought is never in the branch text, which drops reasoning; it is this thread's own.
+            cache[document_id] = True
+            return True
     except Exception:
         # Never fail a recall on the strictness pass: fall back to what the candidate chunk itself said.
         cache[document_id] = True
         return True
-    cache[document_id] = _document_matches_one_run(rows, transcript, message_count, index)
+    # A rejoined web read decides alone: chunks matched one by one can skip a paragraph inserted between them.
+    full_read = _join_web_read_chunks(rows)
+    candidate = rows if full_read is None else [{"text": full_read}]
+    cache[document_id] = _document_matches_one_run(candidate, transcript, message_count, index)
     return cache[document_id]
 
 
@@ -2217,8 +2536,7 @@ def _above_floor(hits: list, min_dense_score: float) -> list:
 
 
 def _ends_first_within_ties(conn, hits: list) -> list:
-    """Alternates newest and oldest within tied scores, since newest-first alone loses the original
-    value."""
+    """Alternates newest and oldest within ties; newest-first alone loses the original value."""
     if not config.CONVERSATION_QUERY_FOCUS:
         # Reordering is selection, so it stays behind the rollback knob.
         return hits
@@ -2332,7 +2650,6 @@ def _lexical_pass_uncached(
 
 
 def _both_ends(oldest: list, newest: list) -> list:
-    """One candidate list from a run fetched from each end, oldest side first, no repeats."""
     seen = {hit.chunk_id for hit in oldest}
     return oldest + [hit for hit in newest if hit.chunk_id not in seen]
 
@@ -2476,6 +2793,116 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
     return hits
 
 
+def _transcript_records(messages):
+    from core.inference.context_window import group_turns
+    from core.inference.tool_loop_controller import redact_studio_credentials
+
+    visible = [m for m in messages if m.get("role") in ("user", "assistant", "tool")]
+    for turn, group in enumerate(group_turns(visible), 1):
+        record = 0
+        for message in _archivable(group):
+            role = message["role"]
+            text = _text_of(message.get("content"))
+            if text:
+                record += 1
+                yield (
+                    turn,
+                    record,
+                    role,
+                    message.get("tool_call_id"),
+                    redact_studio_credentials(text),
+                )
+            for call in message.get("tool_calls") or ():
+                function = call.get("function") or {}
+                text = f"{function.get('name', '')} {function.get('arguments', '')}"
+                record += 1
+                yield turn, record, role, call.get("id"), redact_studio_credentials(text)
+
+
+def transcript_page(thread_id, branch, arguments, *, top_k, fits):
+    if branch is None:
+        from storage import studio_db
+        branch = _as_wire(_active_chain(studio_db.list_chat_messages(thread_id)))
+        for message in branch:
+            if message.get("tool_calls") and isinstance(message.get("content"), list):
+                message["tool_calls"] = [
+                    {
+                        "id": part.get("toolCallId"),
+                        "function": {"name": part.get("toolName"), "arguments": part.get("args")},
+                    }
+                    for part in message["content"]
+                    if isinstance(part, dict) and part.get("type") == "tool-call"
+                ]
+    query = arguments["query"]
+    role = arguments.get("role")
+    first = arguments.get("turn", 1)
+    last = arguments.get("end_turn", arguments.get("turn", 1 << 60))
+    context = arguments.get("context", 96)
+    cursor = arguments.get("cursor", "1.1.0")
+    if (
+        role not in (None, "user", "assistant", "tool")
+        or any(type(n) is not int for n in (first, last, context))
+        or not (1 <= first <= last and 0 <= context <= 1024)
+        or not isinstance(cursor, str)
+        or not re.fullmatch(r"[1-9][0-9]{0,12}\.[1-9][0-9]{0,12}\.[0-9]{1,13}", cursor)
+    ):
+        return "Error: invalid transcript filter or cursor. Use context between 0 and 1024."
+    start_turn, start_record, offset = map(int, cursor.split("."))
+    limit = top_k or min(8, max(1, config.CONVERSATION_ARCHIVE_TOP_K))
+
+    width = 512
+
+    def matches():
+        for turn, record, author, call_id, text in _transcript_records(branch):
+            if turn > last:
+                break
+            if (
+                turn < first
+                or (role and author != role)
+                or (turn, record) < (start_turn, start_record)
+            ):
+                continue
+            pos = offset if (turn, record) == (start_turn, start_record) else 0
+            while pos < len(text):
+                at = text.find(query, pos)
+                if at < 0:
+                    break
+                yield f"{turn}.{record}.{at}", author, call_id, text, at
+                pos = at + (len(query) if query else width)
+
+    hits = list(itertools.islice(matches(), limit + 1))
+    if not hits:
+        return "No earlier turns of this conversation matched that query."
+    partial = None
+    while True:
+        rows = []
+        for ref, author, call_id, text, at in hits[:limit]:
+            label = f"{ref} {author}" + (f" {call_id}" if call_id else "")
+            left = max(0, at - context) if query else at
+            right = at + (len(query) + context if query else width)
+            excerpt = ("…" if left else "") + text[left:right] + ("…" if right < len(text) else "")
+            rows.append(f"[{label}] {excerpt}")
+        while rows:
+            next_ref = partial or (hits[len(rows)][0] if len(rows) < len(hits) else None)
+            more = [f"cursor={next_ref}"] if next_ref else []
+            page = "\n".join(rows + more)
+            if fits(page):
+                return page
+            rows.pop()
+        limit = 1
+        if query and context:
+            context //= 2
+        elif not query and width > 1:
+            ref, _, _, text, at = hits[0]
+            width = min(width, len(text) - at) // 2
+            if not width:
+                break
+            partial = f"{ref.rsplit('.', 1)[0]}.{at + width}"
+        else:
+            break
+    return "There is no room left in this context to search earlier conversation."
+
+
 def recall(
     thread_id: str,
     query: str,
@@ -2505,6 +2932,7 @@ def _recall(
     branch_messages: Optional[list[dict]] = None,
     extra_queries: Optional[list[str]] = None,
     forced: bool = False,
+    merge_rows: Optional[dict] = None,
 ) -> Optional[tuple[str, list[dict]]]:
     query = (query or "").strip()
     if not thread_id or not query or not enabled():
@@ -2518,6 +2946,7 @@ def _recall(
     if len(queries) > 1:
         share = max(1, -(-limit // len(queries)))
         merged: list = []
+        selected_rows = {} if forced else None
         seen_ids: set = set()
         for index, one in enumerate(reversed(queries)):
             # Anchors first: they are the reason the extra query was added at all.
@@ -2525,12 +2954,13 @@ def _recall(
             if room <= 0:
                 break
             # Over-fetch by what is held: overlapping queries otherwise lose slots to dedup.
-            found = recall(
+            found = _recall(
                 thread_id,
                 one,
                 top_k = room + len(seen_ids),
                 branch_messages = branch_messages,
                 forced = forced,
+                merge_rows = selected_rows,
             )
             if not found:
                 continue
@@ -2558,7 +2988,7 @@ def _recall(
                 )
             )
             kept = merged[:limit]
-            return tool.render_conversation_sources(kept), kept
+            return tool.render_conversation_sources(kept, rows = selected_rows), kept
         kept = merged[:limit]
         return tool.render_sources(kept), kept
     conn = None
@@ -2618,7 +3048,13 @@ def _recall(
             rank_of = {hit.chunk_id: rank for rank, hit in enumerate(hits)}
             # Sort AFTER the top-k slice, or the slice takes the oldest turns.
             hits.sort(key = lambda hit: _conversation_order(rows.get(hit.chunk_id)))
-            text, sources = tool.format_conversation_recall(rows, hits)
+            if merge_rows is not None:
+                merge_rows.update(
+                    (h.chunk_id, rows[h.chunk_id]) for h in hits if h.chunk_id in rows
+                )
+            text, sources = tool.format_conversation_recall(
+                rows, hits, trim_overlap = forced and merge_rows is None
+            )
             for source in sources:
                 source["rank"] = rank_of.get(source.get("chunkId"))
         else:
@@ -2636,7 +3072,6 @@ def _recall(
 
 
 def _scope_select(scope: str, created_before: Optional[str]) -> tuple:
-    """The scope's documents, optionally cut at ``created_before`` (see `delete_for_thread`)."""
     if not created_before:
         return ("SELECT id, stored_path FROM documents WHERE scope=?", (scope,))
     return (
@@ -2658,15 +3093,7 @@ def _delete_scope_without_vec(
     try:
         conn = rag_db.get_metadata_connection()
         documents = conn.execute(*_scope_select(scope, created_before)).fetchall()
-        for row in documents:
-            conn.execute(
-                "DELETE FROM chunks_fts WHERE chunk_id IN "
-                "(SELECT id FROM chunks WHERE document_id=?)",
-                (row["id"],),
-            )
-            conn.execute("DELETE FROM chunks WHERE document_id=?", (row["id"],))
-            conn.execute("DELETE FROM documents WHERE id=?", (row["id"],))
-        conn.commit()
+        store.delete_documents(conn, [row["id"] for row in documents], vec = False)
         removed = [row["stored_path"] for row in documents]
     except Exception:
         logger.warning(
@@ -2750,8 +3177,7 @@ def copy_thread_documents(
 
 
 def thread_has_documents(thread_id: str) -> bool:
-    """Whether the thread has uploads that did not fail. Read over a metadata connection so a fork
-    can still report them when vec0 cannot load and nothing can be copied."""
+    """Whether the thread has non-failed uploads; reads metadata only, so vec0 need not load."""
     if not rag_db.rag_db_path().is_file():
         return False
     conn = rag_db.get_metadata_connection()
@@ -2786,9 +3212,9 @@ def _delete_scope(
         except Exception:
             # No vec0 here. Delete what can be deleted rather than nothing at all.
             return _delete_scope_without_vec(scope, thread_id, created_before = created_before)
-        for row in conn.execute(*_scope_select(scope, created_before)).fetchall():
-            store.delete_document(conn, row["id"])
-            removed.append(row["stored_path"])
+        documents = conn.execute(*_scope_select(scope, created_before)).fetchall()
+        store.delete_documents(conn, [row["id"] for row in documents])
+        removed = [row["stored_path"] for row in documents]
     except Exception:
         logger.warning("conversation_archive.delete_failed thread_id=%s", thread_id, exc_info = True)
     finally:

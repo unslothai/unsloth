@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import type { CarriedPart as Carried } from "../src/features/chat/utils/chat-generation-recovery.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
@@ -32,6 +32,9 @@ const { orderBySelectedBranch } = await import(
 );
 const { contextUsageMarkers } = await import(
   "../src/features/chat/utils/saved-context-usage.ts"
+);
+const { readGenerationProgress } = await import(
+  "../src/features/chat/lib/generation-progress.ts"
 );
 
 const start = (id = "call_0") => ({
@@ -242,7 +245,7 @@ test("sandbox results retain files, images and the run's session", () => {
   });
 });
 
-test("an edit_file result is wrapped only when it created a file", () => {
+test("edit_file records its session for both creates and edits, with a file chip only for creates", () => {
   const carried: Carried[] = [];
   const replay = createGenerationToolRecovery(carried, "run").apply;
   replay(start("a"), 0, 1);
@@ -256,17 +259,19 @@ test("an edit_file result is wrapped only when it created a file", () => {
     "saved-session",
   );
   replay(start("b"), 0, 3);
-  replay({ ...end("b"), result: "Edited index.html (1 replacement)" }, 0, 4, "saved-session");
+  replay({ ...end("b"), result: "Edited ./site/index.html (1 replacement)" }, 0, 4, "saved-session");
   assert.deepEqual((carried[0].part as Record<string, unknown>).result, {
     text: "Created index.html (2 lines)",
     files: [{ name: "index.html", size: 12 }],
     images: [],
     sessionId: "saved-session",
   });
-  assert.equal(
-    (carried[1].part as Record<string, unknown>).result,
-    "Edited index.html (1 replacement)",
-  );
+  assert.deepEqual((carried[1].part as Record<string, unknown>).result, {
+    text: "Edited ./site/index.html (1 replacement)",
+    files: [],
+    images: [],
+    sessionId: "saved-session",
+  });
 });
 
 test("MCP image results remain structured and malformed envelopes remain readable", () => {
@@ -384,12 +389,16 @@ test("the live adapter saves identities for ordinary, approval and provider card
       const confirmed: string[] = [];
       const confirmedThreads: string[] = [];
       const confirmedRuns: string[] = [];
+      const automatic: string[] = [];
+      const runSignal = { aborted: false };
+      let authEpoch = 0;
       const context = vm.createContext({
         toolCallParts: parts,
         toolPartIdByBackendId: new Map(
           kind === "provider" ? [["call_0", "provider-id"]] : [],
         ),
         toolConfirmationIdsByBackendId: new Map(),
+        unparsedLiveArgs: new Set<string>(),
         toolConfirmationScopeId: "session:thread",
         resolvedThreadId: "thread",
         sandboxSessionId: "session",
@@ -397,6 +406,12 @@ test("the live adapter saves identities for ordinary, approval and provider card
         serverCancel: () => {},
         liveThreadKey: () => "thread-live",
         cancelId: "cancel-1",
+        computerUseAsk: () => undefined,
+        sandboxPathsFrom: () => undefined,
+        runSignal,
+        authEpoch: 0,
+        getAuthSessionEpoch: () => authEpoch,
+        applyRememberedToolApproval: (id: string) => automatic.push(id),
         generationRunId,
         generationSeq: 7,
         cumulativeText: "",
@@ -463,11 +478,21 @@ test("the live adapter saves identities for ordinary, approval and provider card
         kind === "approval" ? ["thread-live"] : [],
       );
       assert.deepEqual(confirmedRuns, kind === "approval" ? ["cancel-1"] : []);
+      assert.deepEqual(automatic, kind === "approval" ? [saved.toolCallId] : []);
       const carried = [{ at: 0, part: saved }];
       const replay = createGenerationToolRecovery(carried, "run", 7);
       assert.equal(replay.replayFrom, 7);
       replay.apply(end(), 0, 8);
       assert.equal(carried[0].part.result, "ok");
+      if (kind === "approval") {
+        automatic.length = 0;
+        authEpoch++;
+        context.receive(event);
+        authEpoch--;
+        runSignal.aborted = true;
+        context.receive(event);
+        assert.deepEqual(automatic, []);
+      }
     }
   }
 });
@@ -495,6 +520,12 @@ async function recoverRun(
     viewContent?: unknown[];
     metadata?: Record<string, unknown>;
     stallBefore?: number;
+    /** The real follower drops repeated seqs; a repeat would reach the publish a lone event skips. */
+    yieldOnce?: boolean;
+    hidden?: boolean;
+    status?: string;
+    researchSettings?: Record<string, unknown>;
+    context?: Record<string, unknown>;
   } = {},
 ) {
   class ChatGenerationStalledError extends Error {}
@@ -510,22 +541,31 @@ async function recoverRun(
     metadata: Record<string, unknown>;
   }> = [];
   const generationRecoveries = new Map();
+  const approvals: string[] = [];
+  const owners = new Set<() => void>();
   const runtime = {
     models: [],
-    registerThreadServerCancel() {},
+    registerThreadServerCancel(_thread: string, cancel: () => void) { owners.add(cancel); },
     setThreadRunning() {},
-    clearThreadServerCancel() {},
+    clearThreadServerCancel(_thread: string, cancel: () => void) { owners.delete(cancel); },
     // The real store has these; a stand-in missing them would make approval recovery look broken.
-    setToolConfirmation() {},
+    setToolConfirmation(_id: string, approval: string) { approvals.push(approval); },
     clearToolConfirmation() {},
+    setLivePrefill() {},
+    setLiveDecode() {},
+    setLiveCompacting() {},
+    clearLiveGenerationForThread() {},
+    setToolStatus() {},
   };
   const run = {
     id: "run",
     threadId: "thread",
+    userMessageId: "user",
     assistantMessageId: "msg",
-    status: options.stallBefore ? "running" : "completed",
+    status: options.status ?? (options.stallBefore ? "running" : "completed"),
     lastEventSeq: options.stallBefore ?? payloads.length,
     requestPayload: {
+      research_handoff: options.researchSettings,
       model: "claude-test",
       provider_id: "provider-a",
       provider_type: "anthropic",
@@ -543,6 +583,7 @@ async function recoverRun(
     ...parser,
     createGenerationToolRecovery,
     contextUsageMarkers,
+    readGenerationProgress,
     orderBySelectedBranch,
     providerCompactionConnectionKey,
     RUN_CHECKPOINT_INTERVAL_MS,
@@ -558,7 +599,8 @@ async function recoverRun(
       followOptions: { replayFrom: number },
     ) {
       replayFrom = followOptions.replayFrom;
-      for (let i = followOptions.replayFrom; i < payloads.length; i++) {
+      if (options.researchSettings) yield { run };
+      for (let i = options.researchSettings ? 0 : followOptions.replayFrom; i < payloads.length; i++) {
         const update = {
           run,
           event: {
@@ -569,7 +611,7 @@ async function recoverRun(
           },
         };
         yield update;
-        yield update;
+        if (!options.yieldOnce) yield update;
       }
       if (options.stallBefore) throw new ChatGenerationStalledError();
     },
@@ -577,6 +619,13 @@ async function recoverRun(
     isTerminalChatGenerationRun: () => !options.stallBefore,
     forgetServerActiveGenerationRun() {},
     ChatGenerationStalledError,
+    getResearchThreadState: async () => ({ activeRun: null, hasRun: true }),
+    ensureResearchRunFollowed() {},
+    watchResearchRun: async function* () {},
+    isPermanentResearchError: () => false,
+    toast: { error() {} },
+    notifyPromptQueueRunFailed() {},
+    ...options.context,
   });
   vm.runInContext(executable, context);
   const stored = {
@@ -597,7 +646,14 @@ async function recoverRun(
     stored,
     [stored],
     {
-      threadListItem: () => ({ getState: () => ({ remoteId: "thread" }) }),
+      threadListItem: () => ({
+        getState: () => ({ id: "local-thread", remoteId: "thread" }),
+      }),
+      threads: () => ({
+        getState: () => ({
+          mainThreadId: options.hidden ? "other-thread" : "local-thread",
+        }),
+      }),
       thread: () => ({
         export: () => shown,
         import: (value: typeof shown) => {
@@ -610,14 +666,19 @@ async function recoverRun(
   await generationRecoveries.get("run").promise;
   const final = snapshots.at(-1);
   assert.ok(final);
-  if (!options.stallBefore) {
+  if (!options.stallBefore && !options.researchSettings) {
     assert.equal(final.metadata.generationSettled, true);
   }
   assert.equal(final.metadata.generationSeq, payloads.length);
   return {
+    owners,
     content: final.content,
     shown: shown.messages[0].message.content,
+    shownMetadata: (
+      shown.messages[0].message as { metadata?: { custom?: Record<string, unknown> } }
+    ).metadata?.custom,
     imports,
+    approvals,
     replayFrom,
     snapshots,
   };
@@ -680,6 +741,32 @@ test("the recovery scheduler persists provider compaction metadata", async () =>
       "chat_completions",
     ),
   );
+});
+
+test("a run recovered while another chat is on screen saves without touching that chat", async () => {
+  const payloads = [{ choices: [{ delta: { content: "done" } }] }];
+  const { snapshots, imports } = await recoverRun([], payloads, { hidden: true });
+  assert.equal(
+    snapshots.at(-1)?.content.map((part) => part.text).join(""),
+    "done",
+  );
+  assert.equal(imports.length, 0);
+});
+
+test("a progress frame that ends the replay shows the tool result it rebuilt", async () => {
+  for (const progress of [
+    { phase: "compacting" },
+    { phase: "prefill", processed: 10, total: 100 },
+  ]) {
+    const { snapshots } = await recoverRun(
+      [],
+      [{ _toolEvent: start() }, { _toolEvent: end() }, { _generationProgress: progress }],
+      { stallBefore: 3, yieldOnce: true },
+    );
+    assert.equal(snapshots.length, 2, `${progress.phase}: published before the stall`);
+    assert.equal(snapshots[0].metadata.generationSettled, false);
+    assert.equal(snapshots[0].content.at(-1)?.result, "ok");
+  }
 });
 
 test("reopening a run that finished without the tab saves and renders only its end", async () => {
@@ -911,6 +998,62 @@ test("research handoffs stay hidden and approval cards finish", async () => {
     assert.equal(result.content.length, gated ? 1 : 0);
     if (gated)
       assert.equal(result.content[0].result, "Deep Research has started");
+  }
+});
+
+test("a research handoff replayed after a reload starts its research run", async () => {
+  const handoff = [
+    {
+      ...start(),
+      tool_name: "deep_research",
+      arguments: { question: "Research this" },
+    },
+    { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+    { choices: [{ delta: { content: "I'm looking into it." } }] },
+  ];
+  const settings = {
+    inferenceRequest: { model: "claude-test", provider_id: "provider-a" },
+    instructions: "original instructions",
+    websitePolicy: { allowedDomains: ["example.org"], blockedDomains: [] },
+  };
+  for (const status of ["completed", "cancelled", "failed", "missing", "race"]) {
+    const created: Record<string, unknown>[] = [];
+    const result = await recoverRun([], handoff, {
+      status: ["missing", "race"].includes(status) ? "completed" : status,
+      researchSettings: status === "missing" ? undefined : settings,
+      context: {
+        getResearchThreadState: async () => ({
+          activeRun: status === "race" && created.length
+            ? { id: "research", assistantMessageId: "msg", userMessageId: "user", lastEventSeq: 1 }
+            : null,
+          hasRun: false,
+        }),
+        createResearchRun: async (input: Record<string, unknown>) => {
+          created.push(structuredClone(input));
+          if (status === "race") throw new Error("Claimed in another tab");
+          return { id: "research", assistantMessageId: "msg", lastEventSeq: 1 };
+        },
+      },
+    });
+    if (!["completed", "race", "failed"].includes(status)) {
+      assert.equal(result.snapshots.at(-1)?.metadata.generationSettled, true);
+      assert.deepEqual(created, []);
+      continue;
+    }
+    assert.deepEqual(created, [
+      {
+        threadId: "thread",
+        userMessageId: "user",
+        assistantMessageId: "msg",
+        question: "Research this",
+        recoveredGenerationId: "run",
+        ...settings,
+      },
+    ]);
+    assert.deepEqual(result.content, []);
+    assert.equal(result.snapshots.at(-1)?.metadata.generationSettled, false);
+    assert.equal(result.shownMetadata?.researchRunId, "research");
+    assert.equal(result.shownMetadata?.generationSettled, true);
   }
 });
 
@@ -1592,4 +1735,215 @@ test("recovery keeps a model note on the finished card it targets", () => {
   assert.equal(carried.length, 1);
   assert.equal(part.result, "ok");
   assert.deepEqual(part.provenance, { model_suffix: "\n\nbudget" });
+});
+
+test("recovery keeps literal think tags as the live stream marked them", async () => {
+  const answer = 'Use re.sub(r"<think>.*?</think>", "", s).';
+  const { content, snapshots } = await recoverRun(
+    [],
+    [
+      { choices: [{ delta: { reasoning_content: "Match up to </think>." } }] },
+      { choices: [{ delta: { content: answer } }] },
+    ],
+  );
+  assert.equal(snapshots.at(-1)?.metadata.splitReasoningSeen, true);
+  assert.deepEqual(content, [
+    { type: "reasoning", text: "Match up to </think>." },
+    { type: "text", text: answer },
+  ]);
+});
+
+test("recovery parses inline tags unless the run had split-out reasoning", async () => {
+  const later = [{ choices: [{ delta: { content: "<think>plan</think>done" } }] }];
+  const inline = await recoverRun([{ type: "reasoning", text: "first" }], later);
+  assert.deepEqual(
+    inline.content.map((part) => part.type),
+    ["reasoning", "text"],
+  );
+  const split = await recoverRun([{ type: "reasoning", text: "first" }], later, {
+    metadata: { splitReasoningSeen: true },
+  });
+  assert.deepEqual(split.content.at(-1), {
+    type: "text",
+    text: "<think>plan</think>done",
+  });
+});
+
+test("recovery completes an inline opener a checkpoint saved mid-tag", async () => {
+  const later = [{ choices: [{ delta: { content: "nk>Plan.</think>Answer" } }] }];
+  const inline = await recoverRun([{ type: "text", text: "<thi" }], later);
+  assert.deepEqual(inline.content, [
+    { type: "reasoning", text: "Plan." },
+    { type: "text", text: "Answer" },
+  ]);
+  const split = await recoverRun([{ type: "text", text: "a <thi" }], [
+    { choices: [{ delta: { content: "nk> b" } }] },
+  ], { metadata: { splitReasoningSeen: true } });
+  assert.deepEqual(split.content, [{ type: "text", text: "a <think> b" }]);
+  const settled = [
+    { type: "text", text: "a <thi" },
+    { type: "tool-call", toolCallId: "c1" },
+    { type: "text", text: "nk> b" },
+  ];
+  const { raw, carried } = recovery.generationRawContent(settled);
+  assert.deepEqual(parser.parseAssistantContent(raw).map((part) => part.type), ["text"]);
+  assert.equal(carried.length, 1);
+});
+
+test("a failed handoff stays replayable until research owns the message", async () => {
+  const events = [
+    { choices: [{ delta: { content: "I'll research that." } }] },
+    ...Array.from({ length: 100 }, () => ({ choices: [] })),
+    { ...start(), tool_name: "deep_research", arguments: { question: "Study this" } },
+    { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+  ];
+  const researchSettings = { inferenceRequest: { model: "local" } };
+  for (const failAt of ["lookup", "create"]) {
+    const failed = await recoverRun([], events, {
+      researchSettings,
+      context: {
+        getResearchThreadState: async () => {
+          if (failAt === "lookup") throw new Error("offline");
+          return { activeRun: null, hasRun: false };
+        },
+        createResearchRun: async () => { throw new Error("offline"); },
+      },
+    });
+    assert.ok(failed.snapshots.every(({ metadata }) => recovery.generationNeedsRecovery(metadata)));
+    const saved = failed.snapshots.at(-1)!;
+    const retry = await recoverRun(saved.content, events, {
+      researchSettings,
+      metadata: saved.metadata,
+      cursor: events.length,
+      context: {
+        getResearchThreadState: async () => ({ activeRun: null, hasRun: false }),
+        createResearchRun: async () => ({ id: "retried", lastEventSeq: 1 }),
+      },
+    });
+    assert.equal(retry.snapshots.length, 1, "only the initial snapshot should be checkpointed");
+    assert.equal(retry.shownMetadata?.researchRunId, "retried");
+    assert.equal(retry.shownMetadata?.generationSettled, true);
+    assert.deepEqual(retry.shown.map((part) => (part as { text: string }).text), ["I'll research that."]);
+  }
+});
+
+test("a stopped research claim does not keep retrying on each reload", async () => {
+  const result = await recoverRun([], [
+    { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+  ], {
+    researchSettings: { inferenceRequest: { model: "local" } },
+    context: {
+      getResearchThreadState: async () => ({ activeRun: null, hasRun: false }),
+      createResearchRun: async () => { throw new Error("Stopped"); },
+      isPermanentResearchError: () => true,
+    },
+  });
+  assert.equal(result.snapshots.at(-1)?.metadata.generationSettled, true);
+});
+
+test("Stop during either lookup targets the generation, never a later research retry", async () => {
+  for (const stopOnLookup of [1, 2]) {
+    const cancelled: unknown[] = [];
+    let stop!: () => void;
+    let lookups = 0;
+    const result = await recoverRun([], [
+      { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+    ], {
+      researchSettings: { inferenceRequest: { model: "local" } },
+      context: {
+        registerRecoveredRunStop: (_threadId: string, cancel: () => void) => {
+          stop = cancel;
+          return () => {};
+        },
+        getResearchThreadState: async () => {
+          if (++lookups < stopOnLookup) return { activeRun: null, hasRun: false };
+          stop();
+          return {
+            activeRun: { id: "other-tab", retryCount: 3, assistantMessageId: "msg", userMessageId: "user" },
+            hasRun: true,
+          };
+        },
+        createResearchRun: async () => { throw new Error("Run already claimed"); },
+        cancelChatGenerationRun: async (id: string) => { cancelled.push(id); },
+        cancelResearchRun: async (id: string) => { cancelled.push(id); },
+      },
+    });
+    assert.deepEqual(cancelled, ["run"]);
+    assert.equal(result.shownMetadata?.researchRunId, undefined);
+  }
+});
+
+test("off-screen research keeps a store follower after creation or adoption", async () => {
+  for (const adopt of [false, true]) {
+    const run = { id: "research", assistantMessageId: "msg", userMessageId: "user", lastEventSeq: 1, retryCount: adopt ? 1 : 0 };
+    const followed: unknown[] = [];
+    const cancelled: unknown[] = [];
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const result = await recoverRun([], [
+      { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+    ], {
+      hidden: true,
+      researchSettings: { inferenceRequest: { model: "local" }, stopWhenUnattended: true },
+      context: {
+        getResearchThreadState: async () => ({ activeRun: adopt ? run : null, hasRun: adopt }),
+        createResearchRun: async () => run,
+        ensureResearchRunFollowed: (id: string, initialRun: unknown) => {
+          followed.push([id, initialRun]);
+        },
+        watchResearchRun: async function* () {
+          yield run;
+          await pending;
+        },
+        cancelResearchRun: async (...args: unknown[]) => { cancelled.push(args); },
+      },
+    });
+    assert.deepEqual(result.imports, []);
+    assert.deepEqual(followed, [[run.id, run]]);
+    assert.equal(result.owners.size, 1);
+    for (const stop of result.owners) stop();
+    assert.deepEqual(cancelled, [[run.id, run.retryCount]]);
+    finish();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result.owners.size, 0);
+  }
+});
+
+test("ordinary replies and research handoffs keep identical search sources at the final sequence", async () => {
+  const events = [
+    { ...start("ws"), tool_name: "web_search" },
+    { ...end("ws"), result: "Title: Docs\nURL: https://docs.unsloth.ai/\nSnippet: guide" },
+    { ...start(), tool_name: "deep_research" },
+    { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+  ];
+  const settings = { inferenceRequest: { model: "local" } };
+  const ordinary = await recoverRun([], events.slice(0, 2), { researchSettings: settings });
+  assert.deepEqual(ordinary.content.map((part) => part.type), ["tool-call", "source"]);
+  for (const saved of ordinary.snapshots) {
+    if (saved.metadata.generationSeq === 2) assert.deepEqual(saved.content, ordinary.content);
+  }
+  for (const cursor of [0, events.length]) {
+    const recovered = await recoverRun(cursor ? ordinary.content : [], events, {
+      cursor,
+      researchSettings: settings,
+      context: {
+        getResearchThreadState: async () => ({ activeRun: null, hasRun: false }),
+        createResearchRun: async () => ({ id: "research", lastEventSeq: 1 }),
+      },
+    });
+    assert.equal(recovered.shownMetadata?.researchRunId, "research");
+    assert.deepEqual(recovered.content.map((part) => part.type), ["tool-call", "source"]);
+  }
+});
+
+test("approval cards after the research marker still reach the user without the acknowledgment", async () => {
+  const result = await recoverRun([], [
+    { ...start(), tool_name: "deep_research" },
+    { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+    { choices: [{ delta: { content: "Research started" } }] },
+    { ...start("next"), awaiting_confirmation: true, approval_id: "approve-next" },
+  ], { status: "running", researchSettings: { inferenceRequest: { model: "local" } } });
+  assert.deepEqual(result.approvals, ["approve-next"]);
+  assert.deepEqual(result.content.map((part) => part.type), ["tool-call"]);
+  assert.equal(result.content[0].toolName, "edit_file");
 });

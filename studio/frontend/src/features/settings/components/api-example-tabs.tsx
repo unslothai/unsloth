@@ -13,7 +13,7 @@ import {
 import { cn } from "@/lib/utils";
 import {
   BotIcon,
-  Image01Icon,
+  ImageIcon,
   TaskDone01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -47,6 +47,7 @@ export type ApiExampleKind =
   | "decision"
   | "agents";
 
+/** Every example chip. Training is always one, so the tab does not come and go with the Train page's API button. */
 export function useApiExampleKinds(): {
   id: ApiExampleKind;
   label: string;
@@ -60,7 +61,7 @@ export function useApiExampleKinds(): {
     {
       id: "media",
       label: "Images / Video",
-      icon: Image01Icon,
+      icon: ImageIcon,
       searchLabel: "settings.apiKeys.mediaApi.title",
     },
     {
@@ -71,7 +72,7 @@ export function useApiExampleKinds(): {
     },
     {
       id: "training",
-      label: "Training",
+      label: "Train",
       icon: TestTubeOutlineIcon,
       searchLabel: "settings.apiKeys.trainingApi.title",
     },
@@ -232,7 +233,12 @@ export function ApiExamplesPanel({
           {...keyless}
         />
       ) : (
-        <DecisionApiSection showHeading={false} />
+        <DecisionApiSection
+          apiKey={apiKey}
+          useTunnel={useTunnel}
+          showHeading={false}
+          {...keyless}
+        />
       )}
     </div>
   );

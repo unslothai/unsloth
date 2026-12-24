@@ -66,9 +66,10 @@ def _install_wrapped_trainer_init():
         "_replan_auto_offload_safely": noop,
         "_block_swap_for_trainer_backend": noop,
         "_enable_ddp_batched_grad_copy": noop,
+        # _utils.py's module logger; the wrapper warns through it when a best-effort step fails.
+        "logger": types.SimpleNamespace(warning_once = noop, warning = noop, info = noop, debug = noop),
     }
-    # Any other module-level helper the wrapper calls is stubbed too, so a new one (#14404 added
-    # _size_auto_checkpoint_skip_for_trainer) cannot fail every rank with a NameError here.
+    # Stub every helper the wrapper calls, so a new one (#14404) cannot NameError on all ranks.
     bound = {
         name.id
         for name in ast.walk(fn)
@@ -160,8 +161,6 @@ def _worker(rank, world, port, out, case, tmp, env):
             optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad])
             targs = _targs(os.path.join(tmp, "out"))
             try:
-                # Trainer's positional order: model, args, data_collator, train_dataset, eval_dataset,
-                # processing_class, model_init, compute_loss_func, compute_metrics, callbacks, optimizers.
                 trainer = Trainer(
                     model, targs, None, None, None, None, None, None, None, None, (optimizer, None)
                 )
@@ -191,8 +190,7 @@ def _worker(rank, world, port, out, case, tmp, env):
             except RuntimeError as exc:
                 res["error"] = str(exc)
         elif case == "xpu_install_use_cpu":
-            # An XPU torch build (no CUDA / ROCm): the launch step routes UNSLOTH_FSDP2=1 to
-            # accelerate's FSDP2, then the use_cpu Trainer takes native FSDP2 back.
+            # XPU: UNSLOTH_FSDP2=1 routes to accelerate; use_cpu Trainer reclaims native FSDP2.
             torch.version.cuda = None
             torch.version.hip = None
             torch.version.xpu = "20250101"
@@ -215,6 +213,41 @@ def _worker(rank, world, port, out, case, tmp, env):
             res["sharded"] = native.is_native_fsdp2(trainer.model)
             res["accelerate_fsdp"] = os.environ.get("ACCELERATE_USE_FSDP")
             res["distributed_type"] = str(trainer.accelerator.distributed_type)
+        elif case in ("causal_smoothing", "causal_smoothing_lora"):
+            from transformers import LlamaConfig, LlamaForCausalLM
+            from transformers.trainer_pt_utils import LabelSmoother
+
+            torch.manual_seed(7)
+            model = LlamaForCausalLM(
+                LlamaConfig(
+                    vocab_size = 32,
+                    hidden_size = 32,
+                    intermediate_size = 64,
+                    num_hidden_layers = 2,
+                    num_attention_heads = 4,
+                    num_key_value_heads = 2,
+                )
+            )
+            if case == "causal_smoothing_lora":
+                from peft import LoraConfig, get_peft_model
+                model = get_peft_model(model, LoraConfig(r = 4, target_modules = ["q_proj"]))
+            args = _targs(os.path.join(tmp, "out"), label_smoothing_factor = 0.1)
+            trainer = Trainer(model = model, args = args)
+            ids = torch.tensor([[1, 5, 7, 9, 2], [1, 8, 3, 2, 0]])
+            labels = ids.masked_fill(ids == 0, -100)
+            loss, outputs = trainer.compute_loss(
+                model, {"input_ids": ids, "labels": labels}, return_outputs = True
+            )
+            # fp64 oracle: next-token targets (logits[:, :-1] against labels[:, 1:]).
+            reference = torch.nn.functional.cross_entropy(
+                outputs.logits[:, :-1].reshape(-1, 32).double(),
+                labels[:, 1:].reshape(-1),
+                label_smoothing = 0.1,
+            )
+            res["native"] = native.is_native_fsdp2(model)
+            res["stock"] = type(trainer.label_smoother) is LabelSmoother
+            res["error"] = (loss.double() - reference).detach().abs().item()
+            loss.backward()
         elif case == "named_adapter":
             cfg = native.FSDP2Config(param_dtype = torch.float32)
             ckpt = os.path.join(tmp, "ckpt")
@@ -270,6 +303,15 @@ def _run(
         print("ARGS_RESULT", case, rank, r)
         assert "crash" not in r, r["crash"]
     return results
+
+
+@pytest.mark.parametrize("case", ["causal_smoothing", "causal_smoothing_lora"])
+def test_native_causal_label_smoothing_shifts_targets(tmp_path, case):
+    pytest.importorskip("transformers")
+    if case.endswith("_lora"):
+        pytest.importorskip("peft")
+    for rank, r in _run(case, tmp_path).items():
+        assert r["native"] and r["stock"] and r["error"] < 1e-6, (rank, r)
 
 
 def test_positional_optimizer_is_refused(tmp_path):
@@ -356,7 +398,6 @@ def test_explicit_native_backend_turns_accelerate_fsdp_env_off(clean_env, monkey
     assert launch.apply_unsloth_fsdp2_launch_env() is False
     assert os.environ.get("ACCELERATE_USE_FSDP", "false").lower() != "true"
     assert "FSDP_VERSION" not in os.environ
-    # Still native once the accelerate variables are gone, and the second call is a no-op.
     assert launch.unsloth_fsdp2_native_requested()
     assert launch.apply_unsloth_fsdp2_launch_env() is False
     assert capsys.readouterr().out.count("UNSLOTH_FSDP2_BACKEND") == 1

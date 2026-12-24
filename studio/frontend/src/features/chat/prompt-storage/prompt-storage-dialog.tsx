@@ -21,12 +21,24 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
-
-import { cn } from "@/lib/utils";
+import { authFetch } from "@/features/auth";
 import {
-  Bookmark02Icon,
-  Delete02Icon,
+  SANDBOX_FILE_TOOLS,
+  isSandboxToolResult,
+  sandboxFilePath,
+} from "@/components/assistant-ui/sandbox-files";
+
+import {
+  createHaystackCache,
+  haystackHasTerms,
+  matchesSearch,
+  searchTerms,
+} from "@/lib/search-match";
+import { cn } from "@/lib/utils";
+import { BookmarkIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import {
   Download01Icon,
+  LeftToRightListBulletIcon,
   Search01Icon,
   Cancel01Icon,
   Edit03Icon,
@@ -36,10 +48,7 @@ import {
   ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import {
-  LayoutListIcon,
-  PlayIcon,
-} from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { SortablePromptItems } from "./sortable-prompt-items";
 import {
@@ -78,23 +87,28 @@ import {
   saveStoredChatThread,
   syncStoredChatMessages,
 } from "../utils/chat-history-storage";
-import { notifyChatHistoryUpdated } from "../api/chat-api";
+import { listChatProjects, notifyChatHistoryUpdated } from "../api/chat-api";
+import { zipEntryPaths } from "../utils/export-file-names";
 import { resolveChatInstructions, toolResultModelText } from "../api/chat-adapter";
 import { toolCallReplayArguments } from "../tool-call-arguments";
 import { codexLocalToolRoundId, startsNewCodexToolRound } from "../codex-reasoning";
+import { replyModel } from "../model-switch";
 import {
   settleThreadScopedSettingsForCopy,
   threadScopedDefault,
 } from "../stores/chat-runtime-store";
 import { usePlusMenuPrefsStore } from "../stores/plus-menu-prefs-store";
 import type { ThreadRecord, MessageRecord } from "../types";
+// eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
+import { characterChatTranscript } from "@/features/characters/export-transcript";
 import {
   buildNamedConversationsMarkdown,
   conversationExportBasename,
+  conversationModelLabel,
   createConversationMarkdownBuilder,
   createConversationMarkdownExporter,
 } from "../utils/conversation-markdown-export";
-import { csvDocument, csvEscape, CSV_MIME } from "../utils/csv-export";
+import { COMBINED_CSV_HEADER, csvDocument, csvEscape, CSV_MIME, PROMPT_LISTS_CSV_HEADER } from "../utils/csv-export";
 import { parseCsv } from "../utils/csv-parse";
 import {
   canMergeConversationExport,
@@ -113,9 +127,22 @@ import {
   contentBlocksToMarkdownBlocks,
   renderConversationBlocks,
 } from "../utils/conversation-markdown";
+import {
+  CONVERSATION_HTML_MIME_TYPE,
+  CONVERSATION_PDF_MIME_TYPE,
+  type NamedConversationHtml,
+  buildConversationHtmlBody,
+  buildConversationHtmlDocument,
+  hasDrawnFormulas,
+  isDataImage,
+} from "../utils/conversation-html";
+import { renderConversationPdf } from "../api/chat-export-api";
 import { planChatItemSources } from "../utils/project-source-plan";
 import { stripSearchImageTokens } from "../search-images/search-images.ts";
-import { saveMarkdownAsProjectSource } from "@/features/rag";
+import { saveMarkdownAsProjectSource } from "@/features/rag/api/save-markdown-source";
+
+const promptHaystack = createHaystackCache((entry: PromptEntry) => [entry.name, entry.text]);
+const listHaystack = createHaystackCache((entry: PromptListEntry) => [entry.name, ...entry.items]);
 
 function newId(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
@@ -188,10 +215,14 @@ function exportListCsv(entry: PromptListEntry): Promise<void> {
 }
 
 function exportAllListsCsv(entries: PromptListEntry[]): Promise<void> {
+  const numbered = entries.length > 1;
   const rows = entries
-    .flatMap((e) => e.items.map((text, i) => `${csvEscape(e.name)},${i + 1},${csvEscape(text)}`))
+    .flatMap((e, n) =>
+      e.items.map((text, i) => `${numbered ? `${n + 1},` : ""}${csvEscape(e.name)},${i + 1},${csvEscape(text)}`),
+    )
     .join("\n");
-  return downloadBlob(csvDocument(["list_name,order,prompt_text", rows]), "prompt-lists.csv", CSV_MIME);
+  const header = numbered ? PROMPT_LISTS_CSV_HEADER : "list_name,order,prompt_text";
+  return downloadBlob(csvDocument([header, rows]), "prompt-lists.csv", CSV_MIME);
 }
 
 function contentBlocksToText(content: unknown): string {
@@ -241,15 +272,18 @@ async function loadConversationMessages(
     emptyMessage?: string;
     includeSiblings?: boolean;
     includeInstructions?: boolean;
+    liveBranch?: string[] | null;
+    /** Training formats: a chat template must see user and assistant turns alternate. */
+    alternating?: boolean;
   } = {},
 ) {
   const {
     emptyMessage = "No messages in this conversation to export.",
     includeSiblings = true,
     includeInstructions = true,
+    liveBranch = liveThreadBranch(threadId),
+    alternating = false,
   } = options;
-  // read before awaiting storage so a chat switch cannot redirect the lookup
-  const liveBranch = liveThreadBranch(threadId);
   const [raw, instructions] = await Promise.all([
     listStoredChatMessages(threadId),
     includeInstructions ? chatInstructionsTurn(threadId) : [],
@@ -260,12 +294,14 @@ async function loadConversationMessages(
   }
   // preserve DB order for legacy flat threads because parent-chain traversal would reverse it
   const hasParentIds = raw.some((m) => (m as { parentId?: unknown }).parentId != null);
-  if (!hasParentIds) return [...instructions, ...raw];
-  const headId = branchHeadId(threadId, liveBranch, raw);
-  return [
-    ...instructions,
-    ...orderByParentChain(raw, { includeSiblings, headId }),
-  ] as typeof raw;
+  const ordered = hasParentIds
+    ? (orderByParentChain(raw, {
+        includeSiblings,
+        headId: branchHeadId(threadId, liveBranch, raw),
+      }) as typeof raw)
+    : raw;
+  // A character chat never sent the chat's instructions: its prompt was built from the cards.
+  return characterChatTranscript(ordered, alternating) ?? [...instructions, ...ordered];
 }
 
 async function chatInstructionsTurn(threadId: string): Promise<MessageRecord[]> {
@@ -331,7 +367,10 @@ function messageToText(msg: { content: unknown; attachments?: unknown }): string
   return parts.join("\n\n");
 }
 
-function messageToMarkdown(msg: { content: unknown; attachments?: unknown }): string {
+function messageToMarkdown(
+  msg: { content: unknown; attachments?: unknown },
+  format: "markdown" | "html" | "pdf" = "markdown",
+): string {
   const normalizeToolResult = toolResultModelText;
   const blocks = contentBlocksToMarkdownBlocks(msg.content, normalizeToolResult);
   if (Array.isArray(msg.attachments)) {
@@ -349,7 +388,7 @@ function messageToMarkdown(msg: { content: unknown; attachments?: unknown }): st
       );
     }
   }
-  return renderConversationBlocks(blocks);
+  return renderConversationBlocks(blocks, format);
 }
 
 // OpenAI messages format: tool_calls + role tool, images as image_url, audio dropped.
@@ -475,9 +514,14 @@ function messageToOpenAI(msg: { role: unknown; content: unknown; attachments?: u
 }
 
 // ShareGPT training JSONL (human/system/gpt turns).
-export async function exportConversationShareGPT(threadId: string): Promise<void> {
+export async function exportConversationShareGPT(
+  threadId: string,
+  liveBranch?: string[] | null,
+): Promise<void> {
   const messages = await loadConversationMessages(threadId, {
     includeSiblings: exportFormatIncludesSiblings("sharegpt"),
+    liveBranch,
+    alternating: true,
   });
   if (!messages) return;
 
@@ -498,22 +542,31 @@ export async function exportConversationShareGPT(threadId: string): Promise<void
 }
 
 // OpenAI/ChatML JSONL: {"messages": [{"role","content"}, ...]} per conversation; Unsloth reads this as a ChatML dataset.
-export async function exportConversationRawJsonl(threadId: string): Promise<void> {
-  return exportConversationJsonl(threadId, "training");
+export async function exportConversationRawJsonl(
+  threadId: string,
+  liveBranch?: string[] | null,
+): Promise<void> {
+  return exportConversationJsonl(threadId, "training", liveBranch);
 }
 
-export async function exportConversationMessagesJsonl(threadId: string): Promise<void> {
-  return exportConversationJsonl(threadId, "messages");
+export async function exportConversationMessagesJsonl(
+  threadId: string,
+  liveBranch?: string[] | null,
+): Promise<void> {
+  return exportConversationJsonl(threadId, "messages", liveBranch);
 }
 
 async function exportConversationJsonl(
   threadId: string,
   layout: ConversationJsonlLayout,
+  liveBranch?: string[] | null,
 ): Promise<void> {
   const messages = await loadConversationMessages(threadId, {
     includeSiblings: exportFormatIncludesSiblings(
       layout === "training" ? "jsonl-raw" : "jsonl-messages",
     ),
+    liveBranch,
+    alternating: true,
   });
   if (!messages) return;
 
@@ -526,8 +579,11 @@ async function exportConversationJsonl(
   );
 }
 
-export async function exportConversationCsv(threadId: string): Promise<void> {
-  const messages = await loadConversationMessages(threadId);
+export async function exportConversationCsv(
+  threadId: string,
+  liveBranch?: string[] | null,
+): Promise<void> {
+  const messages = await loadConversationMessages(threadId, { liveBranch });
   if (!messages) return;
 
   const rows = ["role,content"];
@@ -547,7 +603,11 @@ export async function exportConversationCsv(threadId: string): Promise<void> {
 
 const loadDisplayedBranchMessages = (
   threadId: string,
-  options: { emptyMessage?: string; includeInstructions?: boolean } = {},
+  options: {
+    emptyMessage?: string;
+    includeInstructions?: boolean;
+    liveBranch?: string[] | null;
+  } = {},
 ) => loadConversationMessages(threadId, { ...options, includeSiblings: false });
 
 export const buildConversationMarkdownForThread =
@@ -556,13 +616,181 @@ export const buildConversationMarkdownForThread =
     renderMessage: messageToMarkdown,
   });
 
-export const exportConversationMarkdown = createConversationMarkdownExporter({
-  loadMessages: loadDisplayedBranchMessages,
+export const exportConversationMarkdown = (
+  threadId: string,
+  liveBranch?: string[] | null,
+): Promise<void> => createConversationMarkdownExporter<MessageRecord>({
+  loadMessages: (id) => loadDisplayedBranchMessages(id, { liveBranch }),
   renderMessage: messageToMarkdown,
   download: downloadBlob,
   exportBasename: conversationBasename,
   notifyNoContent: () => toast.info("No exportable content."),
-});
+})(threadId);
+
+async function loadConversationForHtml(
+  threadId: string,
+  format: "html" | "pdf",
+  title?: string,
+  liveBranch?: string[] | null,
+): Promise<NamedConversationHtml | null> {
+  const messages = await loadDisplayedBranchMessages(threadId, { liveBranch });
+  if (!messages) return null;
+  const thread =
+    title === undefined || format === "pdf"
+      ? await getStoredChatThread(threadId).catch(() => undefined)
+      : undefined;
+  const converted = await Promise.all(messages.map(async (msg) => {
+      const images: string[] = [];
+      const rest = {
+        content: takeDataImages(await withSandboxImages(msg.content), images),
+        attachments: msg.attachments?.map((attachment) => ({
+          content: takeDataImages(attachment?.content, images),
+        })),
+      };
+      // Stored records hold what the live message keeps under metadata.custom.
+      const model =
+        msg.role === "assistant"
+          ? replyModel({ ...msg, metadata: { custom: msg.metadata } })
+          : undefined;
+      return {
+        role: String(msg.role ?? ""),
+        content: stripSearchImageTokens(
+          msg.role === "user" || msg.role === "system"
+            ? messageToText(rest)
+            : messageToMarkdown(rest, format),
+        ),
+        images,
+        model: model?.name,
+        quant: model?.quant,
+      };
+    }));
+  // The chat's model is only its latest; once replies name their own, it would mislabel earlier ones.
+  const repliesNamed = converted.some(
+    (msg) => msg.model && (msg.content.trim() || msg.images.length > 0),
+  );
+  return {
+    title: title ?? (thread?.title?.trim() || "Conversation"),
+    model:
+      format === "pdf" && !repliesNamed
+        ? conversationModelLabel(thread?.modelId) || undefined
+        : undefined,
+    messages: converted,
+  };
+}
+
+async function withSandboxImages(content: unknown): Promise<unknown> {
+  if (!Array.isArray(content)) return content;
+  const parts = await Promise.all(
+    content.map(async (part) => {
+      const { type, toolName, result } = (part ?? {}) as Record<string, unknown>;
+      if (
+        type !== "tool-call" ||
+        typeof toolName !== "string" ||
+        !SANDBOX_FILE_TOOLS.has(toolName) ||
+        !isSandboxToolResult(result)
+      ) {
+        return [part];
+      }
+      const { sessionId, images } = result as { text: string; sessionId: string; images: unknown[] };
+      const pictures = await Promise.all(
+        images
+          .filter((name): name is string => typeof name === "string" && name.length > 0)
+          .map((name) => sandboxImageMarkdown(sessionId, name)),
+      );
+      return [part, ...pictures.map((text) => ({ type: "text", text }))];
+    }),
+  );
+  return parts.flat();
+}
+
+// marked overflows V8's fixed regexp backtrack stack on a data URL of about 8M characters.
+const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
+
+async function sandboxImageMarkdown(sessionId: string, name: string): Promise<string> {
+  const alt = name.replace(/[\\[\]]/g, "\\$&");
+  const blob = await authFetch(sandboxFilePath(sessionId, name))
+    .then((response) => (response.ok ? response.blob() : null))
+    .catch(() => null);
+  const src = blob && blob.size <= MAX_INLINE_IMAGE_BYTES ? await blobDataUrl(blob) : "";
+  return isDataImage(src)
+    ? `![${alt}](${src})`
+    : renderConversationBlocks([{ kind: "attachment", label: `[image: ${name}]` }], "html");
+}
+
+function blobDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => resolve("");
+    reader.readAsDataURL(blob);
+  });
+}
+
+function takeDataImages(content: unknown, images: string[]): unknown {
+  if (!Array.isArray(content)) return content;
+  return content.filter((part) => {
+    const { type, image } = (part ?? {}) as { type?: unknown; image?: unknown };
+    if (type !== "image" || typeof image !== "string" || !isDataImage(image)) {
+      return true;
+    }
+    images.push(image);
+    return false;
+  });
+}
+
+async function htmlDocument(title: string, body: string): Promise<string> {
+  if (!hasDrawnFormulas(body)) return buildConversationHtmlDocument(title, body);
+  const { formulaCss } = await import("../utils/formula-css");
+  return buildConversationHtmlDocument(title, body, await formulaCss(body));
+}
+
+async function pdfBytes(title: string, body: string, model?: string): Promise<Uint8Array> {
+  const pending = toast.loading("Rendering PDF...");
+  try {
+    if (body.includes('<code class="language-')) {
+      const { highlightPdfCode } = await import("../utils/pdf-code");
+      body = await highlightPdfCode(body);
+    }
+    return await renderConversationPdf(title, body, model);
+  } finally {
+    toast.dismiss(pending);
+  }
+}
+
+async function exportConversationDocument(
+  threadId: string,
+  format: "html" | "pdf",
+  liveBranch?: string[] | null,
+): Promise<void> {
+  const conversation = await loadConversationForHtml(threadId, format, undefined, liveBranch);
+  if (!conversation) return;
+  const body = buildConversationHtmlBody([conversation], format === "html");
+  if (!body) { toast.info("No exportable content."); return; }
+  const basename = await conversationBasename(threadId);
+  if (format === "html") {
+    await downloadBlob(
+      await htmlDocument(conversation.title, body),
+      `${basename}.html`,
+      CONVERSATION_HTML_MIME_TYPE,
+    );
+    return;
+  }
+  await downloadBlob(
+    await pdfBytes(conversation.title, body, conversation.model),
+    `${basename}.pdf`,
+    CONVERSATION_PDF_MIME_TYPE,
+  );
+}
+
+export const exportConversationHtml = (
+  threadId: string,
+  liveBranch?: string[] | null,
+): Promise<void> => exportConversationDocument(threadId, "html", liveBranch);
+
+export const exportConversationPdf = (
+  threadId: string,
+  liveBranch?: string[] | null,
+): Promise<void> => exportConversationDocument(threadId, "pdf", liveBranch);
 
 // "skipped" must not stop a pair; "failed" already toasted, so stop.
 type SaveSourceOutcome = "saved" | "skipped" | "failed";
@@ -619,18 +847,22 @@ export async function saveChatItemAsProjectSource(
 }
 
 /** A sidebar row as one markdown document. Compare halves are named by model, since their order is not stable. */
-export async function buildChatItemMarkdown(item: {
-  id: string;
-  title: string;
-  type: string;
-}): Promise<string> {
+export async function buildChatItemMarkdown(
+  item: { id: string; title: string; type: string },
+  liveBranch?: string[] | null,
+): Promise<string> {
   const plans = planChatItemSources(
     item,
     item.type === "single" ? [] : await listStoredChatThreads({ pairId: item.id }),
   );
   return buildNamedConversationsMarkdown(
     plans,
-    buildConversationMarkdownForThread,
+    liveBranch === undefined
+      ? buildConversationMarkdownForThread
+      : createConversationMarkdownBuilder<MessageRecord>({
+          loadMessages: (id) => loadDisplayedBranchMessages(id, { liveBranch }),
+          renderMessage: messageToMarkdown,
+        }),
   );
 }
 
@@ -639,7 +871,9 @@ export type ConvExportFormat =
   | "jsonl-messages"
   | "csv"
   | "sharegpt"
-  | "markdown";
+  | "markdown"
+  | "html"
+  | "pdf";
 
 const EXPORT_FORMAT_LABELS: Record<ConvExportFormat, string> = {
   "jsonl-raw": "Training JSONL",
@@ -647,6 +881,8 @@ const EXPORT_FORMAT_LABELS: Record<ConvExportFormat, string> = {
   csv: "CSV",
   sharegpt: "ShareGPT JSONL",
   markdown: "Markdown",
+  html: "HTML",
+  pdf: "PDF",
 };
 
 export const EXPORT_FORMATS_LIST = (
@@ -690,13 +926,34 @@ async function buildThreadContent(
     return await buildConversationMarkdownForThread(threadId);
   }
 
+  const rows = csvMessageRows(messages);
+  return rows.length > 0 ? rows.join("\n") : null;
+}
+
+function csvMessageRows(messages: MessageRecord[]): string[] {
   const rows: string[] = [];
   for (const msg of messages) {
     const content = messageToText(msg);
     if (!content.trim()) continue;
     rows.push(`${csvEscape(msg.role as string)},${csvEscape(content)}`);
   }
-  return rows.length > 0 ? rows.join("\n") : null;
+  return rows;
+}
+
+async function combinedConversationsCsv(threadIds: string[]): Promise<string | null> {
+  const rows: string[] = [];
+  let chat = 0;
+  for (const { id, title } of await titledConversations(threadIds)) {
+    const messages = await loadConversationMessages(id, {
+      includeSiblings: exportFormatIncludesSiblings("csv"),
+    });
+    const messageRows = messages ? csvMessageRows(messages) : [];
+    if (messageRows.length === 0) continue;
+    chat++;
+    const lead = `${chat},${csvEscape(title)},`;
+    for (const row of messageRows) rows.push(lead + row);
+  }
+  return rows.length > 0 ? csvDocument([COMBINED_CSV_HEADER, ...rows]) : null;
 }
 
 function csvHeader(format: ConvExportFormat): string {
@@ -706,12 +963,15 @@ function csvHeader(format: ConvExportFormat): string {
 function exportExt(format: ConvExportFormat): string {
   if (format === "csv") return "csv";
   if (format === "markdown") return "md";
+  if (format === "html" || format === "pdf") return format;
   return "jsonl";
 }
 
 function exportMime(format: ConvExportFormat): string {
   if (format === "csv") return CSV_MIME;
   if (format === "markdown") return CONVERSATION_MARKDOWN_MIME_TYPE;
+  if (format === "html") return CONVERSATION_HTML_MIME_TYPE;
+  if (format === "pdf") return CONVERSATION_PDF_MIME_TYPE;
   return "application/x-ndjson";
 }
 
@@ -726,30 +986,27 @@ export async function exportBulkConversationsMerged(
     return;
   }
 
+  if (format === "html" || format === "pdf") {
+    const conversations: NamedConversationHtml[] = [];
+    for (const { id, title } of await titledConversations(threadIds)) {
+      const conversation = await loadConversationForHtml(id, format, title);
+      if (conversation) conversations.push(conversation);
+    }
+    const body = buildConversationHtmlBody(conversations, format === "html");
+    if (!body) { toast.info("No exportable content."); return; }
+    const title = conversations.length === 1 ? conversations[0].title : basename;
+    await downloadBlob(
+      format === "html"
+        ? await htmlDocument(title, body)
+        : await pdfBytes(title, body, conversations.length === 1 ? conversations[0].model : undefined),
+      `${basename}.${format}`,
+      exportMime(format),
+    );
+    return;
+  }
+
   if (format === "markdown" && threadIds.length > 1) {
-    const conversations: Array<{ id: string; title: string }> = [];
-    const pairs = new Map<string, ThreadRecord[]>();
-    for (const id of threadIds) {
-      const thread = await getStoredChatThread(id);
-      conversations.push({ id, title: thread?.title?.trim() || id });
-      if (thread?.pairId) {
-        const halves = pairs.get(thread.pairId) ?? [];
-        halves.push(thread);
-        pairs.set(thread.pairId, halves);
-      }
-    }
-    const pairedTitles = new Map<string, string>();
-    for (const [pairId, halves] of pairs) {
-      if (halves.length < 2) continue;
-      const plans = planChatItemSources(
-        { id: pairId, title: halves[0].title?.trim() || pairId, type: "pair" },
-        halves,
-      );
-      for (const plan of plans) pairedTitles.set(plan.id, plan.title);
-    }
-    for (const conversation of conversations) {
-      conversation.title = pairedTitles.get(conversation.id) ?? conversation.title;
-    }
+    const conversations = await titledConversations(threadIds);
     const body = await buildNamedConversationsMarkdown(
       conversations,
       buildConversationMarkdownForThread,
@@ -760,6 +1017,13 @@ export async function exportBulkConversationsMerged(
       `${basename}.md`,
       CONVERSATION_MARKDOWN_MIME_TYPE,
     );
+    return;
+  }
+
+  if (format === "csv" && threadIds.length > 1) {
+    const body = await combinedConversationsCsv(threadIds);
+    if (!body) { toast.info("No exportable content."); return; }
+    await downloadBlob(body, `${basename}.csv`, CSV_MIME);
     return;
   }
 
@@ -786,6 +1050,62 @@ export async function exportBulkConversationsMerged(
   );
 }
 
+/** Thread titles, with compare halves named by model so the two can be told apart. */
+async function titledConversations(
+  threadIds: string[],
+): Promise<Array<{ id: string; title: string }>> {
+  const conversations: Array<{ id: string; title: string }> = [];
+  const pairs = new Map<string, ThreadRecord[]>();
+  for (const id of threadIds) {
+    const thread = await getStoredChatThread(id);
+    conversations.push({ id, title: thread?.title?.trim() || id });
+    if (thread?.pairId) {
+      const halves = pairs.get(thread.pairId) ?? [];
+      halves.push(thread);
+      pairs.set(thread.pairId, halves);
+    }
+  }
+  const pairedTitles = new Map<string, string>();
+  for (const [pairId, halves] of pairs) {
+    if (halves.length < 2) continue;
+    const plans = planChatItemSources(
+      { id: pairId, title: halves[0].title?.trim() || pairId, type: "pair" },
+      halves,
+    );
+    for (const plan of plans) pairedTitles.set(plan.id, plan.title);
+  }
+  for (const conversation of conversations) {
+    conversation.title = pairedTitles.get(conversation.id) ?? conversation.title;
+  }
+  return conversations;
+}
+
+async function zipPathsByChat(threadIds: string[], ext: string): Promise<Map<string, string>> {
+  const conversations = await titledConversations(threadIds);
+  const projectOf = new Map<string, string | null>();
+  for (const { id } of conversations) {
+    projectOf.set(id, (await getStoredChatThread(id))?.projectId ?? null);
+  }
+  const places = new Set(projectOf.values());
+  const names = new Map<string, string>();
+  if (places.size > 1) {
+    for (const project of await listChatProjects({ includeArchived: true }).catch(() => [])) {
+      names.set(project.id, project.name);
+    }
+  }
+  return zipEntryPaths(
+    conversations.map(({ id, title }) => {
+      const project = projectOf.get(id);
+      return {
+        id,
+        title,
+        folder: places.size > 1 && project ? (names.get(project) ?? project) : null,
+      };
+    }),
+    ext,
+  );
+}
+
 export async function exportBulkConversationsSeparate(
   threadIds: string[],
   format: ConvExportFormat,
@@ -797,12 +1117,24 @@ export async function exportBulkConversationsSeparate(
   const ext = exportExt(format);
   const header = csvHeader(format);
   const files: Record<string, Uint8Array> = {};
+  const paths = await zipPathsByChat(threadIds, ext);
 
   for (const id of threadIds) {
+    const path = paths.get(id) ?? `${id}.${ext}`;
+    if (format === "html" || format === "pdf") {
+      const conversation = await loadConversationForHtml(id, format);
+      const body = conversation ? buildConversationHtmlBody([conversation], format === "html") : "";
+      if (!conversation || !body) continue;
+      files[path] =
+        format === "html"
+          ? strToU8(await htmlDocument(conversation.title, body))
+          : await pdfBytes(conversation.title, body, conversation.model);
+      continue;
+    }
     const content = await buildThreadContent(id, format);
     if (!content) continue;
     const body = header ? csvDocument([header, content]) : ndjsonBody([content]);
-    files[`${id}.${ext}`] = strToU8(body);
+    files[path] = strToU8(body);
   }
 
   if (Object.keys(files).length === 0) { toast.info("No exportable content."); return; }
@@ -811,24 +1143,33 @@ export async function exportBulkConversationsSeparate(
   await downloadBlob(zipped, `${basename}.zip`, "application/zip");
 }
 
-// "recents" = chats outside projects; "all" adds project chats.
+const SCOPE_BASENAMES = {
+  recents: "recents",
+  all: "all-chats",
+  history: "unsloth-chats",
+  archived: "unsloth-archived-chats",
+} as const;
+
+// "recents" = chats outside projects; "all" adds project chats; "history" adds archived ones too.
 export async function bulkExportConversationsByScope(
-  scope: "recents" | "all",
+  scope: keyof typeof SCOPE_BASENAMES,
   format: ConvExportFormat,
   merged: boolean,
 ): Promise<void> {
   try {
-    const threads = await listStoredChatThreads({
-      includeArchived: false,
+    const listed = await listStoredChatThreads({
+      includeArchived: scope === "history" || scope === "archived",
       ...(scope === "recents" ? { projectId: null } : {}),
     });
+    const threads =
+      scope === "archived" ? listed.filter((t) => t.archived) : listed;
     const ids = [...new Set(threads.map((t) => t.id))];
     if (ids.length === 0) {
       toast.info("No conversations to export.");
       return;
     }
     const ts = new Date().toISOString().slice(0, 10);
-    const basename = scope === "all" ? `all-chats-${ts}` : `recents-${ts}`;
+    const basename = `${SCOPE_BASENAMES[scope]}-${ts}`;
     if (merged) {
       await exportBulkConversationsMerged(ids, format, basename);
     } else {
@@ -913,17 +1254,31 @@ function mergeSameRoleTurns(turns: FineTuneMessage[]): FineTuneMessage[] {
 /** Merges same-role turns and drops leading assistant and trailing non-assistant turns. */
 function messagesToFineTuneTurns(
   messages: Array<{ role: unknown; content: unknown; attachments?: unknown }>,
-): FineTuneMessage[] | null {
+): { turns: FineTuneMessage[] | null; mediaOnlyExchanges: number } {
   const raw: FineTuneMessage[] = [];
+  let dropExchange = false;
+  let mediaOnlyExchanges = 0;
+  let previousRole: string | undefined;
   for (const msg of messages) {
     const role = msg.role as FineTuneMessage["role"];
     if (!FINE_TUNE_ROLES.has(role)) continue;
     const content = messageToPlainText(msg);
-    if (!content) continue;
+    // Any assistant turn, even one without text, answers the prompts before it.
+    if (role === "user" && previousRole === "assistant") dropExchange = false;
+    if (role !== "system") previousRole = role;
+    // A reply to a media-only prompt would become the target of the previous text prompt.
+    if (role === "user" && !content && !dropExchange) {
+      for (let i = raw.length - 1; i >= 0 && raw[i].role !== "assistant"; i--) {
+        if (raw[i].role === "user") raw.splice(i, 1);
+      }
+      dropExchange = true;
+      mediaOnlyExchanges += 1;
+    }
+    if ((dropExchange && role !== "system") || !content) continue;
     raw.push({ role, content });
   }
   const firstUser = raw.findIndex((t) => t.role === "user");
-  if (firstUser === -1) return null;
+  if (firstUser === -1) return { turns: null, mediaOnlyExchanges };
   const turns = mergeSameRoleTurns(
     raw.filter((t, i) => i >= firstUser || t.role === "system"),
   );
@@ -932,13 +1287,14 @@ function messagesToFineTuneTurns(
   }
   const hasUser = turns.some((t) => t.role === "user");
   const hasAssistant = turns.some((t) => t.role === "assistant");
-  return hasUser && hasAssistant ? turns : null;
+  return { turns: hasUser && hasAssistant ? turns : null, mediaOnlyExchanges };
 }
 
 export type FineTuneExportResult = {
   lines: string[];
   conversations: number;
   skipped: number;
+  mediaOnlyExchanges: number;
 };
 
 export type FineTuneFormat = "openai" | "sharegpt" | "alpaca";
@@ -1005,12 +1361,18 @@ export async function buildFineTuneJsonl(
   const lines: string[] = [];
   let conversations = 0;
   let skipped = 0;
+  let mediaOnlyExchanges = 0;
   for (const id of ids) {
     const liveBranch = liveThreadBranch(id);
     const [raw, instructions] = await Promise.all([
       listStoredChatMessages(id),
       chatInstructionsTurn(id),
     ]);
+    // A character chat's turns only make sense with its cards and hidden turns, which this format lacks.
+    if (characterChatTranscript(raw)) {
+      skipped += 1;
+      continue;
+    }
     const hasParentIds = raw.some(
       (m) => (m as { parentId?: unknown }).parentId != null,
     );
@@ -1021,8 +1383,12 @@ export async function buildFineTuneJsonl(
           headId: branchHeadId(id, liveBranch, raw),
         }) as typeof raw)
       : raw;
-    const turns = messagesToFineTuneTurns([...instructions, ...ordered]);
+    const { turns, mediaOnlyExchanges: mediaOnly } = messagesToFineTuneTurns([
+      ...instructions,
+      ...ordered,
+    ]);
     const converted = turns ? turnsToFineTuneLines(turns, format) : [];
+    mediaOnlyExchanges += mediaOnly;
     if (converted.length === 0) {
       skipped += 1;
       continue;
@@ -1030,14 +1396,15 @@ export async function buildFineTuneJsonl(
     conversations += 1;
     lines.push(...converted);
   }
-  return { lines, conversations, skipped };
+  return { lines, conversations, skipped, mediaOnlyExchanges };
 }
 
 /** Download the fine-tuning JSONL; returns the conversation count. */
 export async function exportFineTuneJsonl(
   format: FineTuneFormat = "openai",
 ): Promise<number> {
-  const { lines, conversations, skipped } = await buildFineTuneJsonl(format);
+  const { lines, conversations, skipped, mediaOnlyExchanges } =
+    await buildFineTuneJsonl(format);
   if (conversations === 0) {
     toast.info("No chats with a user and assistant exchange to export.");
     return 0;
@@ -1048,9 +1415,18 @@ export async function exportFineTuneJsonl(
     `chat-finetune${suffix}-${exportTs()}.jsonl`,
     "application/x-ndjson",
   );
+  const notes: string[] = [];
   if (skipped > 0) {
+    notes.push(`${skipped} without a full exchange skipped`);
+  }
+  if (mediaOnlyExchanges > 0) {
+    notes.push(
+      `${mediaOnlyExchanges} media-only exchange${mediaOnlyExchanges === 1 ? "" : "s"} left out`,
+    );
+  }
+  if (notes.length > 0) {
     toast.success(
-      `Exported ${conversations} conversation${conversations === 1 ? "" : "s"} (${skipped} without a full exchange skipped).`,
+      `Exported ${conversations} conversation${conversations === 1 ? "" : "s"} (${notes.join(", ")}).`,
     );
   }
   return conversations;
@@ -1155,23 +1531,26 @@ async function importListsFromText(text: string, isCsv: boolean): Promise<{ coun
   const lists: PromptListEntry[] = [];
   let skipped = 0;
   if (isCsv) {
-    const rows = parseCsv(text).slice(1);
-    const listMap = new Map<string, Array<{ order: number; text: string }>>();
-    for (const cells of rows) {
+    const [header = [], ...rows] = parseCsv(text);
+    const numbered = header.map((cell) => cell.trim().toLowerCase()).join(",") === PROMPT_LISTS_CSV_HEADER;
+    const listMap = new Map<string, { name: string; items: Array<{ order: number; text: string }> }>();
+    for (const row of rows) {
+      const cells = numbered ? row.slice(1) : row;
       const listName = cells[0]?.trim();
-      const promptText = cells[2]?.trim();
-      if (listName && promptText) {
+      const promptText = cells[2];
+      if (listName && promptText?.trim()) {
         const order = parseInt(cells[1] ?? "0", 10) || 0;
-        if (!listMap.has(listName)) listMap.set(listName, []);
-        listMap.get(listName)!.push({ order, text: promptText });
+        const key = numbered ? row[0] : listName;
+        if (!listMap.has(key)) listMap.set(key, { name: listName, items: [] });
+        listMap.get(key)!.items.push({ order, text: promptText });
       }
     }
-    for (const [listName, items] of listMap.entries()) {
+    for (const { name, items } of listMap.values()) {
       const sorted = items.sort((a, b) => a.order - b.order).map((x) => x.text);
       if (sorted.length > 0) {
         lists.push({
           id: newId(),
-          name: listName,
+          name,
           items: sorted,
           createdAt: now(),
           updatedAt: now(),
@@ -1724,7 +2103,7 @@ function PromptDetail({
           )}
           title={isPinned ? "Unpin from + menu" : "Pin to + menu"}
         >
-          <HugeiconsIcon icon={Bookmark02Icon} className={cn("size-4", isPinned && "fill-primary")} />
+          <HugeiconsIcon icon={BookmarkIcon} className={cn("size-4", isPinned && "fill-primary")} />
         </button>
         <button
           type="button"
@@ -1741,7 +2120,7 @@ function PromptDetail({
           className="flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
           title="Delete"
         >
-          <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} className="size-4" />
+          <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-4" />
         </button>
         <div className="flex-1" />
         {dirty && (
@@ -2062,7 +2441,7 @@ function PromptListDetail({
           )}
           title={isPinned ? "Unpin from + menu" : "Pin to + menu"}
         >
-          <HugeiconsIcon icon={Bookmark02Icon} className={cn("size-4", isPinned && "fill-primary")} />
+          <HugeiconsIcon icon={BookmarkIcon} className={cn("size-4", isPinned && "fill-primary")} />
         </button>
         <button
           type="button"
@@ -2079,7 +2458,7 @@ function PromptListDetail({
           className="flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
           title="Delete"
         >
-          <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} className="size-4" />
+          <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-4" />
         </button>
         <div className="flex-1" />
         {dirty && (
@@ -2383,21 +2762,19 @@ export function PromptStorageDialog({
     [],
   );
 
+  const listTerms = useMemo(() => searchTerms(searchQuery), [searchQuery]);
+
   const filteredPrompts = useMemo(() => {
     const all = promptEntries ?? [];
-    if (!searchQuery.trim()) return all;
-    const q = searchQuery.toLowerCase();
-    return all.filter(
-      (e) => e.name.toLowerCase().includes(q) || e.text.toLowerCase().includes(q),
-    );
-  }, [promptEntries, searchQuery]);
+    if (listTerms.length === 0) return all;
+    return all.filter((e) => haystackHasTerms(promptHaystack(e), listTerms));
+  }, [promptEntries, listTerms]);
 
   const filteredLists = useMemo(() => {
     const all = promptLists ?? [];
-    if (!searchQuery.trim()) return all;
-    const q = searchQuery.toLowerCase();
-    return all.filter((e) => e.name.toLowerCase().includes(q));
-  }, [promptLists, searchQuery]);
+    if (listTerms.length === 0) return all;
+    return all.filter((e) => haystackHasTerms(listHaystack(e), listTerms));
+  }, [promptLists, listTerms]);
 
   // During render, not an effect, to avoid painting a blank pane; visible tab only.
   if (activeTab === "prompts") {
@@ -2422,15 +2799,14 @@ export function PromptStorageDialog({
   );
 
   const suggestions = useMemo(() => {
-    if (!searchQuery.trim()) return [];
-    const q = searchQuery.toLowerCase();
+    if (listTerms.length === 0) return [];
     const source: { name: string }[] =
       activeTab === "prompts" ? (promptEntries ?? []) : (promptLists ?? []);
     return source
-      .filter((e) => e.name.toLowerCase().includes(q))
+      .filter((e) => matchesSearch(listTerms, e.name))
       .slice(0, 7)
       .map((e) => e.name);
-  }, [searchQuery, activeTab, promptEntries, promptLists]);
+  }, [listTerms, activeTab, promptEntries, promptLists]);
 
   const handleUsePrompt = useCallback(
     (text: string) => {
@@ -2585,8 +2961,9 @@ export function PromptStorageDialog({
             </DialogDescription>
           </DialogHeader>
 
-          <div className="px-6 pt-4 pb-3 shrink-0 flex flex-col gap-3">
-            {/* */}
+          {/* relative z-10: on WebKit glass each dialog child is its own layer, so the inline
+              suggestions must ride a toolbar stacked above the editor grid that follows. */}
+          <div className="relative z-10 px-6 pt-4 pb-3 shrink-0 flex flex-col gap-3">
             <div className="flex items-center gap-1 self-start rounded-full bg-muted/60 p-1">
               {(["prompts", "lists"] as Tab[]).map((tab) => (
                 <button
@@ -2671,7 +3048,7 @@ export function PromptStorageDialog({
                       dirty={promptDrafts.has(entry.id)}
                       leading={
                         pinnedPromptIds.includes(entry.id) ? (
-                          <HugeiconsIcon icon={Bookmark02Icon} className="size-3 shrink-0 fill-primary text-primary" />
+                          <HugeiconsIcon icon={BookmarkIcon} className="size-3 shrink-0 fill-primary text-primary" />
                         ) : null
                       }
                       onSelect={() => {
@@ -2693,7 +3070,7 @@ export function PromptStorageDialog({
                       dirty={listDrafts.has(entry.id)}
                       leading={
                         pinnedListIds.includes(entry.id) ? (
-                          <HugeiconsIcon icon={Bookmark02Icon} className="size-3 shrink-0 fill-primary text-primary" />
+                          <HugeiconsIcon icon={BookmarkIcon} className="size-3 shrink-0 fill-primary text-primary" />
                         ) : null
                       }
                       onSelect={() => {
@@ -2757,7 +3134,7 @@ export function PromptStorageDialog({
                   />
                 ) : (
                   <EmptyDetail
-                    icon={<HugeiconsIcon icon={Bookmark02Icon} className="size-5 text-muted-foreground/40" />}
+                    icon={<HugeiconsIcon icon={BookmarkIcon} className="size-5 text-muted-foreground/40" />}
                     title={searchQuery.trim() ? `No prompts match “${searchQuery}”` : "No saved prompts yet"}
                     hint={searchQuery.trim() ? undefined : "Save prompts you use often for quick reuse"}
                     onClearSearch={searchQuery.trim() ? () => setSearchQuery("") : undefined}
@@ -2798,7 +3175,7 @@ export function PromptStorageDialog({
                   />
                 ) : (
                   <EmptyDetail
-                    icon={<LayoutListIcon className="size-5 text-muted-foreground/40" />}
+                    icon={<HugeiconsIcon icon={LeftToRightListBulletIcon} className="size-5 text-muted-foreground/40" />}
                     title={searchQuery.trim() ? `No prompt lists match “${searchQuery}”` : "No prompt lists yet"}
                     hint={searchQuery.trim() ? undefined : "A prompt list queues a sequence of prompts for quick reuse"}
                     onClearSearch={searchQuery.trim() ? () => setSearchQuery("") : undefined}

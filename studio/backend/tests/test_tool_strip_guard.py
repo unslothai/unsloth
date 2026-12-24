@@ -87,3 +87,31 @@ def test_the_two_bracket_depth_rules_stay_separate():
 
     assert strip_tool_markup("[TOOL_CALLS] [} prose ] tail", final = True) == "tail"
     assert tool_healing.strip_tool_call_markup("[TOOL_CALLS] [} prose ] tail") == " prose ] tail"
+
+
+def test_bare_json_array_uses_the_same_top_level_name(monkeypatch):
+    from core.inference import tool_call_parser as parser
+
+    original = parser._balanced_bracket_end
+    scans = []
+
+    def counted(text, start):
+        scans.append(start)
+        return original(text, start)
+
+    monkeypatch.setattr(parser, "_balanced_bracket_end", counted)
+    for flag in (False, True):
+        monkeypatch.setattr(parser, "_STREAM_JSON_ARRAY", flag)
+        scans.clear()
+        for prefix, expected in (
+            ("", None),
+            ('"name":"web_search",', "web_search"),
+            ('"function":"web_search","name":"old","name":"",', "web_search"),
+        ):
+            partial = "{" + prefix + '"rows":[{"name":"nested","v":"\\\\'
+            assert parser._top_level_bare_json_name(partial) == expected
+        assert len(scans) == (0 if flag else 3)
+        scans.clear()
+        text = '{"name":"old","rows":[["]"],{"name":"nested"}],"name":"new"}'
+        assert parser._top_level_bare_json_name(text) == "new"
+        assert len(scans) == 1

@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 import threading
+from collections import deque
 from typing import Optional
 
 import structlog
@@ -39,9 +40,7 @@ _MAX_ERROR_CHARS = 2048
 
 
 def _truncate_middle(text: str, limit: int, tail: int) -> str:
-    """Keep the head and the tail of `text`, saying how much was dropped. The head holds the raising
-    frame and the tail the exception type and message. `tail` is clamped so a cap smaller than the
-    tail cannot make the head negative and hand back the whole string."""
+    """Clamp tail to limit // 4 so a small cap cannot make head negative and return the whole text."""
     if limit <= 0 or len(text) <= limit:
         return text
     tail = max(1, min(tail, limit // 4))
@@ -54,7 +53,6 @@ def _truncate_middle(text: str, limit: int, tail: int) -> str:
 
 
 def truncate_exception(event_dict: dict) -> dict:
-    """Structlog processor: bound the rendered exception, its message and the event."""
     if _MAX_EXC_CHARS <= 0:
         return event_dict
     text = event_dict.get("exception")
@@ -98,25 +96,14 @@ def _plain_tracebacks_enabled() -> bool:
 _TRACEBACK_ECHO_PREFIX = "| "
 
 
-# Bidi_Control set (CVE-2021-42574); not all of Cf since ZWSP, SHY, BOM occur in normal text.
+# Bidi_Control only (Trojan Source), not all of Cf: ZWSP, SHY and BOM occur in normal text.
 _BIDI_CONTROLS = frozenset("؜‎‏‪‫‬‭‮⁦⁧⁨⁩")
 
 
 def _escape_unprintable(text: str) -> str:
-    """Spell as ``\\uXXXX`` what a terminal would ACT on or stdout cannot encode, leaving ordinary
-    non-ASCII text readable. The JSON renderer used to cover all three for free:
-
-    * **Lone surrogates**, reachable through a request body, raise ``UnicodeEncodeError`` on a UTF-8
-      stdout, which inside an exception handler loses the traceback AND replaces the original
-      exception with the encoding error.
-    * **Terminal controls**: raw ESC lets request-derived text rewrite what the reader sees, and a
-      backspace run can rub out the prefix record forgery depends on.
-    * **Bidi controls** need no terminal, since any UAX #9 viewer reorders the line: a measured
-      "rejected upload" message DISPLAYS with its path reversed. Escaped, not stripped, so the
-      record still says one was there.
-
-    Tab is kept: it shifts alignment but cannot move the cursor back or erase.
-    """
+    """Escape lone surrogates (UnicodeEncodeError on UTF-8 stdout loses the traceback), terminal
+    controls (ESC rewrites output; backspace erases the prefix forgery depends on) and bidi
+    controls; keep tab."""
     out = []
     for ch in text:
         code = ord(ch)
@@ -217,8 +204,7 @@ def _env_is_true(value: str) -> bool:
 
 
 def _verbose_logging_requested() -> bool:
-    """True when `unsloth studio --verbose` asked for every line back. The CLI signals
-    it by zeroing both access-log dedup windows, which is what the workers inherit."""
+    """True under --verbose, which zeroes both access-log dedup windows that workers inherit."""
 
     def _zero(name: str) -> bool:
         raw = (os.environ.get(name) or "").strip()
@@ -233,7 +219,6 @@ def _verbose_logging_requested() -> bool:
 
 
 def verbose_logging_requested() -> bool:
-    """Return whether Studio verbose logging is enabled."""
     return _verbose_logging_requested()
 
 
@@ -318,9 +303,7 @@ def keep_progress_bars_countable() -> None:
 
 
 def quiet_bar_kwargs() -> dict:
-    """tqdm kwargs that keep a bar counting but stop it writing to the log. For Unsloth's own explicit
-    bars (the dataset conversion loops), which no library switch reaches. Empty when the operator
-    asked to keep bars, so nothing changes."""
+    """tqdm kwargs keep bars counting but off the log, for Unsloth's own bars no library switch reaches."""
     value = os.environ.get("HF_HUB_DISABLE_PROGRESS_BARS")
     if value is None or not _env_is_true(value):
         return {}
@@ -373,7 +356,37 @@ def quiet_third_party_progress_bars() -> None:
     _redirect_every_bar_output()
 
 
-_STDOUT_LOCK = threading.Lock()
+# Reentrant: a collection inside the write can run a finalizer that logs on this thread.
+_STDOUT_LOCK = threading.RLock()
+# Writer locks are taken under _STDOUT_LOCK: a finalizer logging while holding one must queue, not wait.
+stdout_file_writers: list = []
+_left_lines: deque = deque()
+
+
+def _print_left_lines() -> None:
+    """Called by the holder of _STDOUT_LOCK."""
+    while _left_lines:
+        try:
+            stream, message = _left_lines.popleft()
+        except IndexError:
+            return
+        try:
+            _print_line(stream, message)
+        except Exception:  # noqa: BLE001 -- the line's own caller has moved on
+            pass
+
+
+def _print_line(stream, message: str) -> None:
+    try:
+        stream.write(message + "\n")
+    except UnicodeEncodeError:
+        from .stream_encoding import encodable
+        try:
+            stream.write(encodable(message, stream) + "\n")
+        except UnicodeEncodeError:
+            # Wrapper reports a wider encoding than the stream beneath it: plain ASCII.
+            stream.write(message.encode("ascii", "backslashreplace").decode("ascii") + "\n")
+    stream.flush()
 
 
 class _CurrentStdoutLogger:
@@ -383,9 +396,23 @@ class _CurrentStdoutLogger:
         stream = sys.stdout
         if stream is None:
             return
-        with _STDOUT_LOCK:
-            stream.write(message + "\n")
-            stream.flush()
+        owned = _STDOUT_LOCK.acquire(blocking = False)
+        if not owned and not any(writer.holds_lock() for writer in stdout_file_writers):
+            owned = _STDOUT_LOCK.acquire()
+        if owned:
+            try:
+                _print_left_lines()
+                _print_line(stream, message)
+            finally:
+                _STDOUT_LOCK.release()
+        else:
+            _left_lines.append((stream, message))
+        # Again after the release: a line can be left just before it.
+        while _left_lines and _STDOUT_LOCK.acquire(blocking = False):
+            try:
+                _print_left_lines()
+            finally:
+                _STDOUT_LOCK.release()
 
     log = debug = info = warn = warning = msg
     fatal = failure = err = error = critical = exception = msg
@@ -407,8 +434,7 @@ class LogConfig:
         env: Optional[str] = None,
         quiet_progress_bars: bool = True,
     ) -> structlog.BoundLogger:
-        """Configure structured logging; pass quiet_progress_bars=False for a process that streams
-        progress."""
+        """Configure logging; pass quiet_progress_bars=False when a process streams progress."""
         log_level_name = os.getenv("LOG_LEVEL", "INFO").upper()
         log_level = getattr(logging, log_level_name, logging.INFO)
 
@@ -433,7 +459,6 @@ class LogConfig:
                 filter_sensitive_data,
                 # After redaction: truncating first could leave half a path the redactor misses.
                 _truncate_exception_processor,
-                # Flatten the extra field into the main dict.
                 lambda logger, method_name, event_dict: {
                     "timestamp": event_dict.get("timestamp"),
                     "level": event_dict.get("level"),

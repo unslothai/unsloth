@@ -21,7 +21,7 @@ import { MediaPageLink } from "@/components/media-page-link";
 // eslint-disable-next-line no-restricted-imports -- the Images barrel would pull ImagesPage out of its lazy chunk.
 import { useImageWorkflowStore } from "@/features/images/stores/image-workflow-store";
 import {
-  Image03Icon,
+  ImageIcon,
   LibrariesIcon,
 } from "@hugeicons/core-free-icons";
 import { useNavigate } from "@tanstack/react-router";
@@ -83,13 +83,16 @@ export function StudioPage(): ReactElement {
     })),
   );
   const capabilitiesUnknown = usePlatformStore((s) => s.capabilitiesUnknown());
-  const chatOnly = usePlatformStore((s) => s.isChatOnly());
+  const trainUnavailable = usePlatformStore((s) => s.isTrainUnavailable());
+  const trainsOnCpu = usePlatformStore(
+    (s) => s.isCpuTrainingHost() && !s.capabilitiesUnknown(),
+  );
   const navigate = useNavigate();
-  // The guard let this load on a guess; leave once the host is confirmed chat-only.
+  // The guard let this load on a guess; leave once the host is confirmed unable to train.
   useEffect(() => {
-    if (capabilitiesUnknown || !chatOnly) return;
+    if (capabilitiesUnknown || !trainUnavailable) return;
     void navigate({ to: "/chat", replace: true });
-  }, [capabilitiesUnknown, chatOnly, navigate]);
+  }, [capabilitiesUnknown, trainUnavailable, navigate]);
   const hfToken = useHfTokenStore((s) => s.token);
   const selectedModel = useTrainingConfigStore((s) => s.selectedModel);
   const ensureModelDefaultsLoaded = useTrainingConfigStore(
@@ -183,10 +186,10 @@ export function StudioPage(): ReactElement {
         onValueChange={(value) => handleTabChange(value as TrainSubTab)}
         className="contents"
       >
-        <div className="mx-auto flex w-full max-w-[calc(1180px*var(--ui-space-scale,1))] 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] flex-col gap-7 px-5 pb-20 pt-8 max-sm:px-4 sm:px-9">
+        <div className="mx-auto flex w-full max-w-[calc(1180px*var(--ui-space-scale,1))] 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] flex-col gap-7 page-top px-5 pb-20 max-sm:px-4 sm:px-9">
           <header className="font-heading flex flex-col gap-5">
             <div className="flex flex-col gap-0.5">
-              <h1 className="text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
+              <h1 className="page-title">
                 {t("studio.routeTitle")}
               </h1>
               <p className="text-sm text-muted-foreground">{subtitle}</p>
@@ -215,7 +218,7 @@ export function StudioPage(): ReactElement {
                     to="/images"
                     label={t("studio.imageTraining")}
                     tooltip={t("studio.goToImageTraining")}
-                    icon={Image03Icon}
+                    icon={ImageIcon}
                     onNavigate={() => setImagesPageMode("train")}
                     labelClassName="max-sm:hidden"
                     arrowClassName="max-sm:hidden"
@@ -245,6 +248,11 @@ export function StudioPage(): ReactElement {
             ) : (
               <>
                 <TabsContent value="configure" className="mt-0">
+                  {trainsOnCpu && (
+                    <p className="mb-6 rounded-2xl border border-border/60 px-4 py-3 text-sm text-muted-foreground">
+                      {t("studio.cpuTrainingNotice")}
+                    </p>
+                  )}
                   <div className="@container/train-configure">
                     {/* 64rem only fit windows 1376px and wider; 56rem still clears @md/train-section */}
                     <div className="grid grid-cols-1 gap-8 @4xl/train-configure:grid-cols-[minmax(0,1fr)_320px] @5xl/train-configure:gap-10">

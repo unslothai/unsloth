@@ -1,16 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Kills Unsloth children when the parent dies abnormally (Job Object, PDEATHSIG, macOS disk record
-swept at startup); best-effort, never raises; stdlib only."""
+"""Kills Unsloth children if parent dies abnormally; best-effort, never raises; stdlib only."""
 
 from __future__ import annotations
 
 import os
 import signal
 import sys
+import contextlib
 import contextvars
 import functools
+import importlib
+import logging
 import threading
 import time
 from typing import Callable, Optional
@@ -236,24 +238,45 @@ def _pdeathsig_preexec(owner_pid: Optional[int] = None) -> None:
         pass
 
 
+def _exit_when_creator_exits(parent) -> bool:
+    """Exit this worker when its creator's sentinel fires; covers os._exit / kill, which skip the atexit reap."""
+    sentinel = getattr(parent, "sentinel", None)
+    if sentinel is None:
+        return False
+
+    def _watch() -> None:
+        try:
+            from multiprocessing.connection import wait
+            wait([sentinel])
+        except Exception:
+            return
+        os._exit(1)
+
+    try:
+        threading.Thread(target = _watch, name = "unsloth-creator-watch", daemon = True).start()
+    except Exception:
+        return False
+    return True
+
+
 def bind_current_process_to_parent_lifetime() -> None:
-    """Bind the CURRENT process to its parent's death (Linux). For multiprocessing
-    children, which cannot take a preexec_fn, so the parent cannot set
-    PR_SET_PDEATHSIG for them -- the child must do it itself at startup."""
-    if not _is_linux():
-        return
+    """Bind the CURRENT process to its parent's death: PDEATHSIG on Linux, plus a sentinel watcher
+    on every OS (the only binding on macOS and on Windows outside Studio's Job Object)."""
     parent = None
     try:
         import multiprocessing
         parent = multiprocessing.parent_process()
     except Exception:
         pass
+    if parent is not None:
+        _exit_when_creator_exits(parent)
+    if not _is_linux():
+        return
     if parent is None:
         # Only arm PDEATHSIG: a getppid() == 1 test would kill a parent-is-pid-1 process.
         _pdeathsig_preexec(os.getppid())
         return
-    # Orphan check uses the creator's sentinel, not a pid compare: under forkserver the kernel
-    # parent is the fork server.
+    # Use the creator's sentinel, since under forkserver the kernel parent is the fork server.
     _pdeathsig_preexec(os.getppid())
     try:
         if not parent.is_alive():
@@ -294,8 +317,7 @@ _fork_reset_installed = False
 
 
 def _reset_after_fork() -> None:
-    """A fork child inherits both locks in whatever state they were in and a
-    _spawner whose thread does not exist here. Start clean instead of deadlocking."""
+    """Fork children inherit locks in any state and a _spawner with no thread; start clean."""
     global _spawner, _spawner_lock, _record_lock, _owner_identity, _shutdown_latch
     _spawner_lock = threading.Lock()
     # A different pid here.
@@ -359,13 +381,98 @@ def _resume_native_caches_in_child() -> None:
     _resume_native_caches()
 
 
-# At import, not lazily: run_server imports this module before anything spawns, and every fork needs it, including
-# the ones that bring their own preexec_fn or call os.fork directly.
+# Registered at import so every fork, even one with its own preexec_fn or os.fork, gets it.
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(
         before = _suspend_native_caches,
         after_in_parent = _resume_native_caches_in_parent,
         after_in_child = _resume_native_caches_in_child,
+    )
+
+
+_FORK_WAIT_SECONDS = 60.0
+
+
+class _ForkGate:
+    """A fork must not overlap another thread's product: OpenBLAS stops its threads, and both hang."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._computing = 0
+        self._forks = 0
+        self._mine = threading.local()
+
+    @contextlib.contextmanager
+    def computing(self):
+        depth = getattr(self._mine, "depth", 0)
+        if not depth:
+            with self._changed:
+                # A waiting fork goes first, or a loop of small steps would never let it in.
+                self._changed.wait_for(lambda: not self._forks, _FORK_WAIT_SECONDS)
+                self._computing += 1
+        self._mine.depth = depth + 1
+        try:
+            yield
+        finally:
+            self._mine.depth = depth
+            if not depth:
+                with self._changed:
+                    self._computing -= 1
+                    self._changed.notify_all()
+
+    def let_waiting_in(self) -> None:
+        if not self._forks or not getattr(self._mine, "depth", 0):
+            return
+        with self._changed:
+            self._computing -= 1
+            self._changed.notify_all()
+            try:
+                self._changed.wait_for(lambda: not self._forks, _FORK_WAIT_SECONDS)
+            finally:
+                self._computing += 1
+
+    def before_fork(self) -> None:
+        with self._changed:
+            self._forks += 1
+            mine = 1 if getattr(self._mine, "depth", 0) else 0
+            free = self._changed.wait_for(lambda: self._computing <= mine, _FORK_WAIT_SECONDS)
+        if not free:
+            logging.getLogger(__name__).warning(
+                "Starting a process while a matrix product has been running for %.0f s.",
+                _FORK_WAIT_SECONDS,
+            )
+
+    def after_fork(self) -> None:
+        with self._changed:
+            self._forks = max(0, self._forks - 1)
+            self._changed.notify_all()
+
+
+_fork_gate = _ForkGate()
+
+
+def forks_wait():
+    return _fork_gate.computing()
+
+
+def let_waiting_forks_in() -> None:
+    _fork_gate.let_waiting_in()
+
+
+def _fresh_fork_gate() -> None:
+    global _fork_gate
+    _fork_gate = _ForkGate()
+
+
+if hasattr(os, "register_at_fork"):
+    # Before hooks run in reverse order: import these first so theirs run after our wait; filelock's makes os.fork raise otherwise.
+    importlib.import_module("concurrent.futures.thread")
+    with contextlib.suppress(Exception):
+        importlib.import_module("filelock")
+    os.register_at_fork(
+        before = lambda: _fork_gate.before_fork(),
+        after_in_parent = lambda: _fork_gate.after_fork(),
+        after_in_child = _fresh_fork_gate,
     )
 
 
@@ -472,6 +579,134 @@ def _same_identity(recorded: str, current: str) -> bool:
     return recorded == current
 
 
+# macOS: libproc answers what `ps` did, without a subprocess per adopt/forget. Sentinel = "ask ps".
+_DARWIN_ASK_PS = object()
+_DARWIN_SZOMB = 5  # sys/proc.h; ps prints 'Z' for p_stat == SZOMB
+_DARWIN_PROC_PIDTBSDINFO = 3  # sys/proc_info.h
+_darwin_libproc_state: list = []  # [] = not tried, [None] = unavailable, [(lib, struct)] = loaded
+_darwin_libproc_lock = threading.Lock()
+# ps formats lstart with strftime("%c") in the locale it inherits; these give the C-locale text.
+_DARWIN_C_TIME_LOCALES = frozenset(
+    {"C", "POSIX", "C.UTF-8", "en_US", "en_US.UTF-8", "en_US.US-ASCII", "en_US.ISO8859-1"}
+)
+
+
+def _darwin_libproc():
+    if _darwin_libproc_state:
+        return _darwin_libproc_state[0]
+    with _darwin_libproc_lock:
+        if not _darwin_libproc_state:
+            _darwin_libproc_state.append(_load_darwin_libproc())
+    return _darwin_libproc_state[0]
+
+
+def _load_darwin_libproc():
+    try:
+        import ctypes
+
+        lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno = True)
+        lib.proc_pidinfo.argtypes = [
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint64,
+            ctypes.c_void_p,
+            ctypes.c_int,
+        ]
+        lib.proc_pidinfo.restype = ctypes.c_int
+        loaded = (lib, _darwin_bsdinfo_type())
+    except Exception:  # noqa: BLE001 - no libproc: every lookup keeps using ps
+        loaded = None
+    return loaded
+
+
+def _darwin_bsdinfo_type():
+    import ctypes
+    class ProcBsdInfo(ctypes.Structure):
+        # struct proc_bsdinfo, xnu bsd/sys/proc_info.h (MAXCOMLEN 16).
+        _fields_ = [
+            ("pbi_flags", ctypes.c_uint32),
+            ("pbi_status", ctypes.c_uint32),
+            ("pbi_xstatus", ctypes.c_uint32),
+            ("pbi_pid", ctypes.c_uint32),
+            ("pbi_ppid", ctypes.c_uint32),
+            ("pbi_uid", ctypes.c_uint32),
+            ("pbi_gid", ctypes.c_uint32),
+            ("pbi_ruid", ctypes.c_uint32),
+            ("pbi_rgid", ctypes.c_uint32),
+            ("pbi_svuid", ctypes.c_uint32),
+            ("pbi_svgid", ctypes.c_uint32),
+            ("rfu_1", ctypes.c_uint32),
+            ("pbi_comm", ctypes.c_char * 16),
+            ("pbi_name", ctypes.c_char * 32),
+            ("pbi_nfiles", ctypes.c_uint32),
+            ("pbi_pgid", ctypes.c_uint32),
+            ("pbi_pjobc", ctypes.c_uint32),
+            ("e_tdev", ctypes.c_uint32),
+            ("e_tpgid", ctypes.c_uint32),
+            ("pbi_nice", ctypes.c_int32),
+            ("pbi_start_tvsec", ctypes.c_uint64),
+            ("pbi_start_tvusec", ctypes.c_uint64),
+        ]
+
+    return ProcBsdInfo
+
+
+def _darwin_bsdinfo(pid: int):
+    """struct proc_bsdinfo for pid, None when it does not exist, _DARWIN_ASK_PS when libproc cannot say."""
+    # pid_t range only: ctypes would truncate a larger int (or a bool) into another pid.
+    if type(pid) is not int or not 0 < pid <= 0x7FFFFFFF:
+        return _DARWIN_ASK_PS
+    try:
+        loaded = _darwin_libproc()
+        if loaded is None:
+            return _DARWIN_ASK_PS
+        import ctypes
+        import errno as errno_mod
+
+        lib, struct = loaded
+        info = struct()
+        ctypes.set_errno(0)  # a failure that leaves errno alone must not read a stale ESRCH
+        # arg 1: XNU proc_pidinfo then also finds zombies (proc_info.c findzomb), as ps's sysctl does.
+        size = lib.proc_pidinfo(
+            pid, _DARWIN_PROC_PIDTBSDINFO, 1, ctypes.byref(info), ctypes.sizeof(info)
+        )
+        if size == ctypes.sizeof(info) and info.pbi_pid == pid:
+            return info
+        if size <= 0 and ctypes.get_errno() == errno_mod.ESRCH:
+            return None
+    except Exception:  # noqa: BLE001 - any native failure: ps answers as before
+        pass
+    return _DARWIN_ASK_PS
+
+
+def _darwin_c_locale_time() -> bool:
+    """Whether ps, formatting in the inherited locale, prints the C-locale text built here."""
+    if os.environ.get("PATH_LOCALE"):
+        return False  # libc may load custom locale data
+    for name in ("LC_ALL", "LC_TIME", "LANG"):
+        value = os.environ.get(name)
+        if value:
+            return value in _DARWIN_C_TIME_LOCALES
+    return True
+
+
+def _darwin_native_identity(pid: int):
+    """The `ps -o lstart=,comm=` line under TZ=UTC, from libproc; _DARWIN_ASK_PS when only ps can answer."""
+    if not _darwin_c_locale_time():
+        return _DARWIN_ASK_PS
+    info = _darwin_bsdinfo(pid)
+    if info is None or info is _DARWIN_ASK_PS:
+        return info
+    # ps lstart is strftime("%c") of pbi_start_tvsec in 28 columns; asctime is the C-locale %c.
+    try:
+        lstart = time.asctime(time.gmtime(info.pbi_start_tvsec)).ljust(28)
+    except (OverflowError, ValueError, OSError):
+        return _DARWIN_ASK_PS
+    comm = info.pbi_comm.decode("utf-8", "replace")
+    # macOS identities compare only the five lstart fields; comm is informational.
+    return f"{lstart} {comm}".strip() if comm else lstart.strip()
+
+
 def _pid_identity(pid: int) -> Optional[str]:
     # Start time pins identity so a reused pid is never signalled later.
     if _is_linux():
@@ -514,6 +749,9 @@ def _pid_identity(pid: int) -> Optional[str]:
         except Exception:
             return None
     if sys.platform == "darwin":
+        native = _darwin_native_identity(pid)
+        if native is not _DARWIN_ASK_PS:
+            return native
         try:
             import subprocess
 
@@ -775,28 +1013,10 @@ def collect_descendants_known(
         # Not a question about a process, so there is nothing indeterminate about it.
         return [], True
     if not is_signalable_pid(pid):
-        # Below the floor. Every process on the host descends from init, so walking pid 1
-        # hands the whole machine to a caller that is about to SIGTERM what it gets back:
-        # a stand-in process with pid 1 in a test did exactly that and took the user's
-        # session down. Nothing under init is ours by descent.
+        # Never walk pid 1: host processes descend from it, so a tree kill hits everything.
         return [], True
-    # Windows records the creating pid on a process and never clears it, not even when
-    # that parent exits and its number is handed to something else, so the raw table
-    # lists strangers created by an earlier holder of this pid as children of it. A real
-    # descendant cannot predate the process that created it, so each candidate is
-    # ordered against ITS OWN immediate parent, not only against the root.
-    #
-    # The root floor alone is not enough, and the difference is a real machine:
-    # the root starts at t=100, a stranger U starts at t=200 under some unrelated
-    # pid P, P exits, at t=300 P's number is reused for a genuine Unsloth child, and
-    # U still records P as its creator. U is later than the root, so a root-only floor
-    # admits it and taskkill /T /F reaches U and everything under it. Ordering U
-    # against P's CURRENT creation time (300) rejects it, because a child cannot
-    # predate its parent. Each step of the walk carries the parent's own creation
-    # time down, so the check holds at every depth rather than only at the first.
-    #
-    # Without a readable floor this claims nothing at all, and an unreadable candidate
-    # is skipped rather than assumed to be ours: a tree kill is not a place to guess.
+    # Windows reuses pids after the parent exits, so each candidate must postdate its parent at
+    # every depth; with no readable floor nothing is claimed and unreadable ones are skipped.
     if _is_windows():
         return _windows_collect_descendants_known(pid)
     # POSIX: the kernel rewrites parent links on reparent, so no floor is needed.
@@ -836,12 +1056,10 @@ def _windows_collect_descendants_known(
     if root_floor is None:
         # No floor means no ancestry proof: indeterminate, not empty.
         return [], False
-    # Floor read before the snapshot: anything created after it is unprovable, so the walk
-    # reports incomplete and later rounds re-snapshot.
+    # Floor read before the snapshot: later arrivals are unprovable, so the walk is incomplete.
     snapshot_floor = _windows_filetime_now()
     table = _child_pid_map()
-    # Ceiling read after the snapshot: a process created later cannot be one the snapshot listed.
-    # Taking it first would wrongly reject genuine children born in the gap.
+    # Ceiling is read after the snapshot, or genuine children born in the gap get rejected.
     snapshot_ceiling = _windows_filetime_now()
     if not table:
         return [], False
@@ -877,8 +1095,7 @@ def _windows_collect_descendants_known(
     return found, complete
 
 
-# Kills are asynchronous on both platforms, so wait briefly before calling a pid a survivor;
-# false survivors keep records and cause reap sweeps on every later launch.
+# Kills are async: wait before calling a pid a survivor, or false survivors keep records.
 _KILL_SETTLE_SECONDS = 0.5
 _KILL_SETTLE_POLL_SECONDS = 0.01
 
@@ -1084,8 +1301,7 @@ def _windows_terminate_collected(
         except Exception:  # noqa: BLE001 - best effort, like the rest of this
             pass
         attempted.append((pid, identity))
-    # Accounting, not signalling: alive with unreadable identity still counts as running.
-    # Settle first: TerminateProcess is asynchronous.
+    # TerminateProcess is async, so settle first; alive with unreadable identity still counts.
     survivors = _survivors_after_settling(
         attempted,
         lambda pid, identity: (
@@ -1314,7 +1530,6 @@ def _pid_alive(pid: int) -> bool:
                 # ACCESS_DENIED means alive but another user's; else it is gone.
                 return _last_error(ctypes) == ERROR_ACCESS_DENIED
             try:
-                # Signalled means exited; still waiting means running.
                 return kernel32.WaitForSingleObject(handle, 0) == WAIT_TIMEOUT
             finally:
                 kernel32.CloseHandle(handle)
@@ -1339,8 +1554,7 @@ def pid_is_running(pid: "Optional[int]") -> bool:
 
 
 def _pid_is_zombie(pid: int) -> bool:
-    """An exited child nobody waited on. It answers signals like a live process,
-    so a survivor check has to tell the two apart."""
+    """Exited, unreaped child: it still answers signals, so survivor checks must exclude it."""
     if _is_windows():
         return False
     if _is_linux():
@@ -1349,6 +1563,12 @@ def _pid_is_zombie(pid: int) -> bool:
                 return fh.read().rsplit(")", 1)[1].split()[0] == "Z"
         except Exception:
             return False
+    if sys.platform == "darwin":
+        info = _darwin_bsdinfo(pid)
+        if info is None:
+            return False
+        if info is not _DARWIN_ASK_PS:
+            return info.pbi_status == _DARWIN_SZOMB
     try:
         import subprocess
         out = subprocess.run(
@@ -1379,6 +1599,12 @@ def _identity_for_record(pid: int, attempts: int = 3) -> Optional[str]:
     return None
 
 
+# Context-scoped, so a caller sees only the children spawned on its own call path.
+child_adopted: contextvars.ContextVar[Optional[Callable[[int], None]]] = contextvars.ContextVar(
+    "child_adopted", default = None
+)
+
+
 def adopt_pid(
     pid: Optional[int],
     identity: "Optional[str]" = None,
@@ -1404,6 +1630,12 @@ def adopt_pid(
         if pgid is not None:
             _tracked_pgids[pid] = pgid
         _write_breadcrumb()
+    observer = child_adopted.get()
+    if observer is not None and not from_snapshot:
+        try:
+            observer(pid)
+        except Exception:
+            pass
     if _is_windows() and _win_job_handle:
         try:
             import ctypes
@@ -1459,12 +1691,7 @@ def seconds_since_quit_signal() -> Optional[float]:
 
 
 def begin_process_lifecycle() -> None:
-    """Clear the latch for an embedded host that calls run_server again.
-
-    Quitting is terminal for a CLI run, but in-process callers (studio/backend/colab.py)
-    reuse the interpreter, and a latch that never cleared would refuse every spawn of
-    the second session.
-    """
+    """Clear the shutdown latch so in-process reruns (studio/backend/colab.py) can spawn again."""
     global _quit_signal_at
     _shutdown_latch.clear()
     _quit_signal_at = None

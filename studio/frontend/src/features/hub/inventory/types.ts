@@ -12,6 +12,7 @@ export type ModelInventoryFormat =
   | "unknown";
 export interface ModelInventoryCapabilities {
   canTrain: boolean;
+  trainBlockReason?: string | null;
   canChat: boolean;
   canDelete: boolean;
   canDownload: boolean;
@@ -93,11 +94,13 @@ export interface LocalInventoryRow {
   trainingMethod?: string | null;
   task?: string | null;
   audioType?: string | null;
+  audioWorkflows?: string[] | null;
   updatedAt: number | null;
   partial?: boolean;
   partialTransport?: string | null;
   partialResumable?: boolean;
   downloading?: boolean;
+  isStrataPle?: boolean;
   companionPrefetch?: boolean;
   activeCache?: boolean | null;
   pipelineTag?: string | null;

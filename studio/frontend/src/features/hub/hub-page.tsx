@@ -11,29 +11,43 @@ import {
   getInferenceStatus,
   isExternalModelId,
   isSpeechOnlyStatus,
+  newChatsStartTemporary,
   resolveInferenceCheckpointId,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { AUDIO_DEVICE_KEY } from "@/features/audio/audio-workspace-constants";
 import { audioPickSearch } from "@/features/audio/route-search";
 import { useHubInfiniteScroll } from "@/features/hub";
 import { useOnlineStatus } from "@/features/hub/hooks/use-online-status";
 import {
   type ModelConfigHandoffRequest,
+  ModelDefaultsPanel,
+  adoptLegacyConfigKey,
   clearModelConfigHandoff,
   createModelConfigHandoffRequestId,
   hfModelFitsDevice,
+  isServedByMlx,
   loadScopedGpu,
+  withMediaLoadRam,
   requestModelConfigHandoff,
 } from "@/features/model-picker";
 import { taskForMediaPick } from "@/features/model-picker/components/model-selector/audio-picker-policy";
-import { type NpuModel, type NpuPickerSource, useNpuStatus } from "@/features/npu";
+import {
+  type NpuModel,
+  type NpuPickerSource,
+  npuDisplayName,
+  useNpuCatalog,
+  useNpuStatus,
+} from "@/features/npu";
 import { loadOpenAIAutoSwitchSettings } from "@/features/settings";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useGpuInfo, useInferenceGpuInfo } from "@/hooks/use-gpu-info";
 import { useIsCompact } from "@/hooks/use-mobile";
+import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import { useVramBudgetFraction } from "@/hooks/use-vram-budget-fraction";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
+import { audioCppCardGb } from "@/lib/gguf-fit";
 import { subscribeModelLifecycle } from "@/lib/model-lifecycle-events";
 import { cn } from "@/lib/utils";
 import { useNavigate, useSearch } from "@tanstack/react-router";
@@ -41,6 +55,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -48,7 +63,7 @@ import {
 import { toast } from "sonner";
 import { ExternalLinkConfirmDialog } from "./catalog/external-link-confirm-dialog";
 import { FreeUpSpaceDialog } from "./catalog/free-up-space-dialog";
-import { HubDetailView } from "./catalog/hub-detail-view";
+import { HubDetailShell, HubDetailView } from "./catalog/hub-detail-view";
 import { HubFeed } from "./catalog/hub-feed";
 import { HubTopBar } from "./catalog/hub-top-bar";
 import {
@@ -75,8 +90,10 @@ import {
   hasModelSearchFilters,
   type ModelSearchFilters,
 } from "./lib/model-search-filters";
+import { npuLinkNeedsFormat } from "./lib/format-filters";
 import { ModelsToolbar } from "./catalog/models-toolbar";
 import { NpuCatalogList } from "./catalog/npu-catalog-list";
+import { NpuModelDetail } from "./catalog/npu-model-detail";
 import { OnDeviceFoldersDialog } from "./catalog/on-device-folders-dialog";
 import { useDiscoverSearch } from "./hooks/use-discover-search";
 import { useFeedWriteBack } from "./hooks/use-feed-write-back";
@@ -91,6 +108,7 @@ import type {
 import { useHubModelVram } from "./hooks/use-hub-model-vram";
 import { useModelsSelection } from "./hooks/use-models-selection";
 import { resolveSelectionUrlSync } from "./lib/selection-resolution";
+import { servedCheckpoint } from "./lib/model-identity";
 import { useHubInventory } from "./inventory";
 import { adoptResidentModelStatus } from "./lib/adopt-inference-status";
 import {
@@ -106,7 +124,8 @@ import {
   isConfiguredHiddenModelId,
   isHiddenModelId,
 } from "./lib/hidden-models";
-import { inventoryRowMatches, tokenizeQuery } from "./lib/inventory-search";
+import { inventoryRowMatches } from "./lib/inventory-search";
+import { modelSearchTerms } from "./lib/search-text";
 import { routableToMediaPage } from "./lib/local-path";
 import { residentModelIdMatches } from "./lib/model-identity";
 import {
@@ -117,8 +136,7 @@ import {
 } from "./lib/model-run-selection";
 import { inventoryRowFormat } from "./catalog/inventory-sort";
 import { matchesInventoryCapabilities } from "./lib/model-type-filter";
-import { ownerOf, repoOf } from "./lib/format";
-import { resolveOwnerProviderLogo } from "./lib/provider-logos";
+import { matchesRecommendedBrowse } from "./lib/recommended-browse";
 import { subscribeResidentStatusRefresh } from "./lib/resident-status-refresh";
 import {
   type RefreshSupersession,
@@ -139,10 +157,10 @@ import {
   detectResultFormat,
   discoveryInventorySignature,
   hasRecommendedCheckpointLikes,
+  runsRecommendedFormat,
   isUnslothFinetunable,
   matchesHubCapability,
   matchesFormat,
-  matchesRecommended,
   matchesRecommendedDiffusion,
 } from "./lib/view-models";
 import { hfApiToken, useHfTokenStore } from "./stores/hf-token-store";
@@ -161,15 +179,11 @@ import type {
   SelectedModelView,
 } from "./types";
 
-const NO_SEARCH_FILTERS: ModelSearchFilters = {};
 const UNSLOTH_UPLOADER: readonly HubUploader[] = ["unsloth"];
 
 const ALL_MODELS_VIEW_STORAGE_KEY = "unsloth.hub.allModelsView";
 const INVENTORY_SORT_STORAGE_KEY = "unsloth.hub.inventorySort";
 const RUN_CONFIG_REFRESH_TIMEOUT_MS = 5_000;
-
-// Under Recommended, iconless models (no provider logo, e.g. Ornith, Inkling) show once they clear this many likes.
-const MIN_ICONLESS_MODEL_LIKES = 30;
 
 // Image and video models skip Recommended's likes rules: new diffusion uploads rarely clear them.
 function isDiffusionResult(result: HfModelResult): boolean {
@@ -190,18 +204,19 @@ function matchesDiscoverFormat(
   browsing: boolean,
   diffusion: boolean,
   quantFormats: readonly string[],
+  runsMlx: boolean,
+  loadsCpuCheckpoints: boolean,
 ): boolean {
   if (format !== "recommended") {
     return matchesFormat(detectResultFormat(result), format);
   }
   if (diffusion) return matchesRecommendedDiffusion(result, quantFormats);
-  return (
-    (!browsing ||
-      ((resolveOwnerProviderLogo(ownerOf(result.id), repoOf(result.id)) !==
-        null ||
-        (result.likes ?? 0) >= MIN_ICONLESS_MODEL_LIKES) &&
-        hasRecommendedCheckpointLikes(result))) &&
-    matchesRecommended(result, quantFormats)
+  return matchesRecommendedBrowse(
+    result,
+    quantFormats,
+    browsing,
+    runsMlx,
+    loadsCpuCheckpoints,
   );
 }
 
@@ -257,6 +272,7 @@ class RunConfigOpenCoordinator {
 }
 
 const DEFAULT_DISCOVER_CHANNEL: ChannelId = "unsloth-trending";
+const FEED_TRENDING_CARDS = 20;
 const FEED_LIST_CHANNEL_ID: ChannelId = "unsloth-latest";
 
 type DiscoverMode = "feed" | "channel-list" | "search";
@@ -419,13 +435,16 @@ export function ModelsPage() {
   // Use the saved VRAM budget so the fit filter matches the badges.
   const budgetFraction = useVramBudgetFraction() ?? undefined;
   const inferenceGpu = useInferenceGpuInfo();
+  // Audio runs load on the Audio page, so its placement decides how audio.cpp quants are judged.
+  const [audioDevice] = usePersistedChoice(AUDIO_DEVICE_KEY, "auto");
+  const hubAudioCardGb = audioCppCardGb(gpu, audioDevice === "cpu");
   // Judge fit by the runtime that places the row: media repos use the diffusion planner's rule,
   // everything else the GGUF backend's inventory.
   const rowFitsDevice = useCallback(
     (result: HfModelResult) => {
       const mediaRow = studioPageForTask(result.pipelineTag) !== undefined;
       const source = loadScopedGpu(
-        mediaRow || !result.isGguf ? gpu : inferenceGpu,
+        mediaRow ? withMediaLoadRam(gpu) : result.isGguf ? inferenceGpu : gpu,
         mediaRow,
       );
       return hfModelFitsDevice(result, source, {
@@ -440,6 +459,10 @@ export function ModelsPage() {
   // Browser reachability, not listing success, or the Downloaded tab stays stuck at "probing".
   const online = useOnlineStatus();
   const deviceType = usePlatformStore((s) => s.deviceType);
+  const servesMlx = usePlatformStore((s) =>
+    isServedByMlx(false, s.deviceType, s.chatOnlyReason, s.mlxInference),
+  );
+  const loadsCpuCheckpoints = usePlatformStore((s) => s.isCpuTrainingHost());
   const hubSearch = useSearch({ from: "/hub" });
   const urlModel = hubSearch.model ?? null;
   const preferredGgufFile = hubSearch.file ?? null;
@@ -482,11 +505,15 @@ export function ModelsPage() {
       } = {},
     ): Promise<void> => {
       const seq = ++residentStatusSeq.current;
-      const selected = useChatRuntimeStore.getState().params.checkpoint;
+      const { params, loadedModels, activeGgufVariant } =
+        useChatRuntimeStore.getState();
+      const selected = params.checkpoint;
       const read = Promise.all([
         getInferenceStatus(
           undefined,
-          selected && !isExternalModelId(selected) ? selected : undefined,
+          selected && !isExternalModelId(selected)
+            ? servedCheckpoint(loadedModels, selected, activeGgufVariant)
+            : undefined,
         ),
         readIdleUnloadArmed(),
       ])
@@ -507,15 +534,26 @@ export function ModelsPage() {
               checkpoint: store.params.checkpoint,
               checkpointIsExternal: isExternalModelId(store.params.checkpoint),
               activeGgufVariant: store.activeGgufVariant,
+              residentCheckpoint: store.residentCheckpoint,
               modelLoading: store.modelLoading,
               idleUnloadArmed: preserveIdleUnloaded && idleUnloadArmed,
             },
             {
               setCheckpoint: (checkpointId, ggufVariant) => {
+                // Another model's file grant would reload that file instead.
+                if (checkpointId !== store.params.checkpoint) {
+                  useChatRuntimeStore.setState({
+                    activeNativePathToken: null,
+                    activeNativePathExpiresAtMs: null,
+                  });
+                }
                 store.setCheckpoint(checkpointId, ggufVariant);
               },
               clearCheckpoint: () => {
                 store.clearCheckpoint();
+              },
+              markEvicted: () => {
+                useChatRuntimeStore.setState({ residentCheckpoint: null });
               },
               applyStatus: (previous) => {
                 applyActiveModelStatusToStore(status, {
@@ -643,6 +681,66 @@ export function ModelsPage() {
   const npuCatalogSource =
     formatFilter === "npu" && !isDatasetMode ? npuSource : undefined;
   const showNpuCatalog = npuCatalogSource !== undefined;
+  const npuCatalog = useNpuCatalog(npuCatalogSource);
+  const urlNpu = hubSearch.npu ?? null;
+  const npuModels = npuCatalog?.models ?? null;
+  // Setup pending counts too: enabling the runtime from the notice should still open the link.
+  const npuListing =
+    showNpuCatalog && (!npuCatalog?.ready || npuModels === null);
+  const selectedNpu =
+    showNpuCatalog && urlNpu
+      ? (npuModels?.find(
+          (model) =>
+            model.id === urlNpu && (isDiscoverTab || model.downloaded),
+        ) ?? null)
+      : null;
+  // A shared ?npu link opens on whatever filter the tab had; switch once, then leaving NPU closes it.
+  const [npuLinkShown, setNpuLinkShown] = useState<string | null>(null);
+  const npuLinkPending =
+    urlNpu !== npuLinkShown &&
+    npuLinkNeedsFormat({
+      npu: urlNpu,
+      formatFilter,
+      modelsMode: !isDatasetMode,
+      npuSupported: npuSource !== undefined,
+    });
+  useEffect(() => {
+    // Reset on close so following the same link again switches again.
+    if (!urlNpu) setNpuLinkShown(null);
+    else if (showNpuCatalog) setNpuLinkShown(urlNpu);
+  }, [showNpuCatalog, urlNpu]);
+  // Leaving the NPU list (format, tab, kind) or losing the row closes its pane.
+  useEffect(() => {
+    if (
+      !urlNpu ||
+      npuLinkPending ||
+      selectedNpu ||
+      npuStatus === null ||
+      npuListing
+    )
+      return;
+    void navigate({
+      to: "/hub",
+      search: (prev) => ({ ...prev, npu: undefined }),
+      replace: true,
+    });
+  }, [urlNpu, npuLinkPending, selectedNpu, npuStatus, npuListing, navigate]);
+  const handleSelectNpu = useCallback(
+    (model: NpuModel) =>
+      void navigate({
+        to: "/hub",
+        search: (prev) => ({ ...prev, npu: model.id }),
+      }),
+    [navigate],
+  );
+  const handleCloseNpu = useCallback(
+    () =>
+      void navigate({
+        to: "/hub",
+        search: (prev) => ({ ...prev, npu: undefined }),
+      }),
+    [navigate],
+  );
   const setFormatFilter = useCallback(
     (next: ModelFormatFilter) => {
       if (isDiscoverTab) {
@@ -660,6 +758,10 @@ export function ModelsPage() {
     },
     [isDiscoverTab, urlSection, navigate],
   );
+  // Reruns once the section is gone: on mount the section preset resets the format after this.
+  useEffect(() => {
+    if (npuLinkPending) setFormatFilter("npu");
+  }, [npuLinkPending, setFormatFilter]);
   const hubSource = useHubSource();
   const [storedSearchFilters, setSearchFilters] = useState<ModelSearchFilters>(
     {},
@@ -717,8 +819,17 @@ export function ModelsPage() {
   const [discoverFetchIntent, setDiscoverFetchIntent] = useState(0);
   const [sortBrowseActive, setSortBrowseActive] = useState(false);
 
+  const catalogPaneRef = useRef<HTMLDivElement>(null);
+  const focusTabOnMount = useRef<ModelsTab | null>(null);
   const handleTabChange = useCallback(
     (next: ModelsTab) => {
+      // On compact screens the tab switch mounts the toolbar in the incoming pane.
+      focusTabOnMount.current =
+        isCompactViewport &&
+        next !== tab &&
+        document.activeElement?.closest('[data-tour="hub-tabs"]')
+          ? next
+          : null;
       setSortBrowseActive(false);
       // The filters control is Discover-only, so a hidden filter must not reapply on return.
       setSearchFilters({});
@@ -727,8 +838,29 @@ export function ModelsPage() {
       setFirstPickArmed(true);
       setModelsTab(next);
     },
-    [setModelsTab],
+    [isCompactViewport, setModelsTab, tab],
   );
+
+  useLayoutEffect(() => {
+    if (focusTabOnMount.current !== tab) return;
+    focusTabOnMount.current = null;
+    catalogPaneRef.current
+      ?.querySelector<HTMLButtonElement>('[data-tour="hub-tabs"] [aria-checked="true"]')
+      ?.focus({ preventScroll: true });
+  }, [tab]);
+
+  // Clearing the query can swap the NPU catalog out, remounting the compact toolbar's search field.
+  const focusSearchOnMount = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (focusSearchOnMount.current !== query) return;
+    focusSearchOnMount.current = null;
+    const input = catalogPaneRef.current?.querySelector<HTMLInputElement>(
+      'input[name="hub-search"]',
+    );
+    if (input && document.activeElement !== input) {
+      input.focus({ preventScroll: true });
+    }
+  }, [query]);
 
   const handleResourceTypeChange = useCallback(
     (next: ResourceTypeFilter) => {
@@ -889,14 +1021,14 @@ export function ModelsPage() {
     uploaderPick ?? (debouncedQuery.trim() ? HUB_UPLOADERS : UNSLOTH_UPLOADER);
   const ownerScope =
     uploaders.length === 1 && uploaders[0] === "unsloth" ? "unsloth" : "all";
-  // The publisher and config.json lookups are Hugging Face endpoints.
+  // The organization lookup is Hugging Face only.
   const searchFilters = useMemo(
     () =>
-      hubSource === "modelscope"
-        ? NO_SEARCH_FILTERS
-        : ownerScope === "all" && uploaders.length < HUB_UPLOADERS.length
-          ? { ...storedSearchFilters, uploaders: [...uploaders] }
-          : storedSearchFilters,
+      hubSource !== "modelscope" &&
+      ownerScope === "all" &&
+      uploaders.length < HUB_UPLOADERS.length
+        ? { ...storedSearchFilters, uploaders: [...uploaders] }
+        : storedSearchFilters,
     [hubSource, ownerScope, uploaders, storedSearchFilters],
   );
   const hasSearchFilters = hasModelSearchFilters(searchFilters);
@@ -934,14 +1066,8 @@ export function ModelsPage() {
 
   const requestedSort: HfSortKey =
     isFeedMode && liveListChannel ? liveListChannel.sort : sortBy;
-  // ModelScope has neither a creation-date sort nor trending; its closest is last modified.
   const effectiveSort: HfSortKey =
-    hubSource === "modelscope" &&
-    (requestedSort === "createdAt" || requestedSort === "fresh")
-      ? "lastModified"
-      : isDatasetMode && requestedSort === "fresh"
-        ? "createdAt"
-        : requestedSort;
+    isDatasetMode && requestedSort === "fresh" ? "createdAt" : requestedSort;
   const effectiveDirection: HfSortDirection = isFeedMode ? "desc" : direction;
   // The format dropdown always filters the visible list, including the feed's "Latest" list, so
   // the default (Recommended) hides unrunnable checkpoints and picking a format changes the rows.
@@ -959,7 +1085,7 @@ export function ModelsPage() {
   // A GGUF-tagged channel query would never fetch the FP8 / NVFP4 rows Recommended admits here.
   const widenRecommendedChannel =
     effectiveDiscoverFormat === "recommended" &&
-    checkpointQuantFormats.length > 0;
+    (checkpointQuantFormats.length > 0 || servesMlx || loadsCpuCheckpoints);
   const listChannel = useMemo<HfModelSearchChannel | null>(() => {
     if (!liveListChannel) return null;
     return {
@@ -985,8 +1111,16 @@ export function ModelsPage() {
         searchBrowsing,
         isDiffusionResult(result),
         quantFormats,
+        servesMlx,
+        loadsCpuCheckpoints,
       );
-  }, [effectiveDiscoverFormat, searchBrowsing, quantFormatsKey]);
+  }, [
+    effectiveDiscoverFormat,
+    searchBrowsing,
+    quantFormatsKey,
+    servesMlx,
+    loadsCpuCheckpoints,
+  ]);
 
   const {
     results,
@@ -1152,6 +1286,8 @@ export function ModelsPage() {
           !hasQuery,
           isDiffusionRow(row),
           isDiffusionRow(row) ? diffusionQuantFormats : checkpointQuantFormats,
+          servesMlx,
+          loadsCpuCheckpoints,
         ) &&
         (deferredCapabilityFilters.length === 0 ||
           deferredCapabilityFilters.some(
@@ -1202,10 +1338,18 @@ export function ModelsPage() {
             !isHiddenModelId(row.id) &&
             !isConfiguredHiddenModelId(hiddenEmbeddingModelIds, row.id),
         )
-        .filter((row) => matchesFormat(row.result.isGguf, "gguf"))
-        // Catches low-like safetensors repos cross-tagged "gguf" for a stray .gguf export.
-        .filter(
-          (row) => isDiffusionRow(row) || hasRecommendedCheckpointLikes(row.result),
+        .filter((row) =>
+          matchesFormat(row.result.isGguf, "gguf")
+            ? // Catches low-like safetensors repos cross-tagged "gguf" for a stray .gguf export.
+              isDiffusionRow(row) || hasRecommendedCheckpointLikes(row.result)
+            : runsRecommendedFormat(
+                row.result,
+                isDiffusionRow(row)
+                  ? diffusionQuantFormats
+                  : checkpointQuantFormats,
+                servesMlx,
+                loadsCpuCheckpoints,
+              ),
         )
         // Same fit filter as the main Discover list, so the feed carousel honors the toggle too.
         .filter(
@@ -1213,8 +1357,13 @@ export function ModelsPage() {
             !fitOnDeviceOnly ||
             row.isAvailableOnDevice ||
             rowFitsDevice(row.result),
-        ),
+        )
+        .slice(0, FEED_TRENDING_CARDS),
     [
+      checkpointQuantFormats,
+      diffusionQuantFormats,
+      servesMlx,
+      loadsCpuCheckpoints,
       budgetFraction,
       rowFitsDevice,
       hubFeed.trending.results,
@@ -1247,8 +1396,20 @@ export function ModelsPage() {
   const selectionResults = isFeedMode ? feedResults : visibleResults;
 
   const inventoryTokens = useMemo(
-    () => (isDiscoverTab ? [] : tokenizeQuery(deferredDebouncedQuery)),
-    [isDiscoverTab, deferredDebouncedQuery],
+    () =>
+      isDiscoverTab
+        ? []
+        : modelSearchTerms(deferredDebouncedQuery, (typed) =>
+            [...effectiveCachedRows, ...effectiveLocalRows].some((row) =>
+              inventoryRowMatches(row, typed),
+            ),
+          ),
+    [
+      isDiscoverTab,
+      deferredDebouncedQuery,
+      effectiveCachedRows,
+      effectiveLocalRows,
+    ],
   );
   // Server rows already apply variant-aware infra hiding; optimistic rows are not confirmed.
   const isVisibleInventoryRow = useCallback(
@@ -1347,7 +1508,6 @@ export function ModelsPage() {
         deferredCapabilityFilters,
         deferredDatasetModalities,
         searchFilters,
-        // ModelScope drops searchFilters, but the dataset rows are filtered here either way.
         minRows,
         maxRows,
         inventoryCapabilities,
@@ -1457,6 +1617,10 @@ export function ModelsPage() {
     modelId: string;
     controller: AbortController;
   } | null>(null);
+  const [defaultConfig, setDefaultConfig] = useState<{
+    modelId: string;
+    request: ModelConfigHandoffRequest;
+  } | null>(null);
   useEffect(() => {
     return () => runConfigOpenCoordinator.cancel();
   }, [runConfigOpenCoordinator, selectedId]);
@@ -1476,6 +1640,7 @@ export function ModelsPage() {
   const handleCloseDetail = useCallback(() => {
     runConfigOpenCoordinator.cancel();
     setRunConfigOpening(null);
+    setDefaultConfig(null);
     autoPreviewIdRef.current = null;
     // From split view, "Back to Hub" returns to the main hub feed (not the filtered list): leave
     // split mode, reset discover state, and clear the inline preview and channel.
@@ -1507,6 +1672,11 @@ export function ModelsPage() {
   }, [navigate, allModelsView, isCompactViewport, runConfigOpenCoordinator]);
   const handleQueryChange = useCallback(
     (next: string) => {
+      focusSearchOnMount.current =
+        isCompactViewport &&
+        document.activeElement?.closest('[data-tour="hub-search"]')
+          ? next
+          : null;
       if (next.trim() === "") {
         const preset = findChannel(DEFAULT_DISCOVER_CHANNEL);
         setCapabilityFilters([]);
@@ -1526,20 +1696,21 @@ export function ModelsPage() {
       }
       // Clearing the split view's auto-picked preview only re-picks it: 2 navigations per key (#15221).
       const openedModel = !!urlModel && urlModel !== autoPreviewIdRef.current;
-      if (openedModel || urlSection) {
+      if (openedModel || urlSection || urlNpu) {
         void navigate({
           to: "/hub",
           search: (prev) => ({
             ...prev,
             model: undefined,
             section: undefined,
+            npu: undefined,
           }),
           replace: true,
         });
       }
       setQuery(next);
     },
-    [query, urlSection, urlModel, navigate],
+    [isCompactViewport, query, urlSection, urlModel, urlNpu, navigate],
   );
 
   useEffect(() => {
@@ -1666,12 +1837,14 @@ export function ModelsPage() {
 
   const { vramInfo } = useHubModelVram(selectedModel, gpu);
 
-  const gpuLabel = gpu.available
-    ? `${Math.round(gpu.dedicatedMemoryTotalGb)} GiB`
+  // GGUFs can have a GPU training lacks: Metal on a GGUF-only Mac, a separate Vulkan llama.cpp.
+  const headerGpu = gpu.available ? gpu : inferenceGpu;
+  const gpuLabel = headerGpu.available
+    ? `${Math.round(headerGpu.dedicatedMemoryTotalGb)} GiB`
     : "Unavailable";
   const gpuSharedLabel =
-    gpu.available && gpu.memorySharedGb > 0
-      ? `${Math.round(gpu.memorySharedGb)} GiB`
+    headerGpu.available && headerGpu.memorySharedGb > 0
+      ? `${Math.round(headerGpu.memorySharedGb)} GiB`
       : null;
   const ramLabel =
     gpu.systemRamTotalGb > 0
@@ -1714,7 +1887,7 @@ export function ModelsPage() {
       const chatRuntime = useChatRuntimeStore.getState();
       chatRuntime.setActiveThreadId(null);
       chatRuntime.setActiveProjectId(null);
-      chatRuntime.setIncognito(false);
+      chatRuntime.setIncognito(newChatsStartTemporary());
       requestModelConfigHandoff(request);
       const { requestId } = request;
       void navigate({ to: "/chat", search: { new: requestId } }).catch(() => {
@@ -1729,7 +1902,7 @@ export function ModelsPage() {
       openRunSettingsInChat({
         requestId: createModelConfigHandoffRequestId(),
         id: model.model_path,
-        displayName: model.id,
+        displayName: npuDisplayName(model),
         meta: {
           source: "local",
           isLora: false,
@@ -1835,6 +2008,7 @@ export function ModelsPage() {
       vramInfo,
       gpuGb: inferenceGpu.available ? inferenceGpu.memoryTotalGb : undefined,
       gpuCount: inferenceGpu.deviceCount,
+      audioCppCardGb: hubAudioCardGb,
       systemRamGb:
         inferenceGpu.systemRamAvailableGb > 0
           ? inferenceGpu.systemRamAvailableGb
@@ -1852,6 +2026,7 @@ export function ModelsPage() {
       inferenceGpu.available,
       inferenceGpu.memoryTotalGb,
       inferenceGpu.deviceCount,
+      hubAudioCardGb,
       inferenceGpu.systemRamAvailableGb,
       inferenceGpu.unifiedLoadBudgetGb,
       inferenceGpu.unifiedLoadCeilingGb,
@@ -1860,14 +2035,73 @@ export function ModelsPage() {
     ],
   );
 
+  const [configureIntent, setConfigureIntent] = useState<{
+    rowId: string;
+    nonce: number;
+  } | null>(null);
+  const handleConfigureRow = useCallback(
+    (rowId: string) => {
+      handleSelect(rowId);
+      setConfigureIntent({ rowId, nonce: Date.now() });
+    },
+    [handleSelect],
+  );
+  if (defaultConfig && defaultConfig.modelId !== selectedModel?.id) {
+    setDefaultConfig(null);
+  }
+  const handleConfigure = useCallback(
+    (selection: HubModelRunSelection) => {
+      if (!selectedModel) {
+        return;
+      }
+      const request = createHubModelConfigHandoff({
+        requestId: createModelConfigHandoffRequestId(),
+        model: selectedModel,
+        selection,
+      });
+      if (!request) {
+        toast.error("Couldn't open default config.", {
+          description:
+            "The model or selected quantization is no longer available.",
+        });
+        return;
+      }
+      const { loadId, ggufVariant } = request.meta;
+      if (request.meta.source === "hub" && loadId?.trim() && loadId !== request.id) {
+        adoptLegacyConfigKey(request.id, loadId, ggufVariant);
+      }
+      setDefaultConfig({ modelId: selectedModel.id, request });
+      setConfigureIntent(null);
+    },
+    [selectedModel],
+  );
+  const closeDefaultConfig = useCallback(() => setDefaultConfig(null), []);
+  const handleDefaultConfigRun = useCallback(() => {
+    if (!defaultConfig) {
+      return;
+    }
+    openRunSettingsInChat({
+      ...defaultConfig.request,
+      requestId: createModelConfigHandoffRequestId(),
+    });
+  }, [defaultConfig, openRunSettingsInChat]);
+
   const inspectorActions = useMemo(
     () => ({
       onInventoryChange: refreshInventory,
       onSearchHub: handleSearchHub,
       onRun: handleRun,
+      onConfigure: handleConfigure,
+      configureIntent:
+        configureIntent && configureIntent.rowId === selectedId
+          ? configureIntent.nonce
+          : undefined,
       runConfigPending: runConfigOpening?.modelId === selectedModel?.id,
     }),
     [
+      configureIntent,
+      selectedId,
+      handleConfigure,
       handleRun,
       handleSearchHub,
       refreshInventory,
@@ -1974,8 +2208,10 @@ export function ModelsPage() {
       onRetry: handleRetrySearch,
       onInventoryChange: refreshInventory,
       onSwitchDevice: handleSwitchDevice,
+      onConfigure: handleConfigureRow,
     }),
     [
+      handleConfigureRow,
       handleSelect,
       fetchMoreDiscoverManually,
       handleClearFilters,
@@ -2087,12 +2323,11 @@ export function ModelsPage() {
     setAllModelsView,
   ]);
 
-  // NPU rows have no detail view; one left open would cover their list.
-  const detailOpen = urlModel !== null && !showNpuCatalog;
-  const splitMode = allModelsView === "split" && !showNpuCatalog;
+  // The NPU list always splits; its pane follows ?npu, never a Hub repo left open in ?model.
+  const detailOpen = showNpuCatalog ? selectedNpu !== null : urlModel !== null;
+  const splitMode = showNpuCatalog || allModelsView === "split";
   const catalogCovered = detailOpen && !splitMode;
 
-  const catalogPaneRef = useRef<HTMLDivElement>(null);
   const splitWidth = useHubSplitWidth();
 
   const tour = useGuidedTourController({
@@ -2100,57 +2335,62 @@ export function ModelsPage() {
     steps: useMemo(() => buildHubTourSteps({ catalogCovered }), [catalogCovered]),
   });
 
+  const topBar = (
+    <HubTopBar>
+      <ModelsHeader
+        cachedCount={visibleCachedCount}
+        localCount={visibleLocalCount}
+        isDataset={isDatasetMode}
+        gpuLabel={gpuLabel}
+        gpuSharedLabel={gpuSharedLabel}
+        ramLabel={ramLabel}
+        coreLabel={coreLabel}
+        onTitleClick={handleResetToDiscover}
+      />
+      <ModelsToolbar
+        tab={tab}
+        onTabChange={handleTabChange}
+        query={query}
+        onQueryChange={handleQueryChange}
+        isLoading={isLoading}
+        sortBy={effectiveSort}
+        onSortChange={handleSortChange}
+        resourceType={resourceType}
+        onResourceTypeChange={handleResourceTypeChange}
+        formatFilter={formatFilter}
+        onFormatFilterChange={setFormatFilter}
+        searchFilters={storedSearchFilters}
+        onSearchFiltersChange={handlePopoverSearchFiltersChange}
+        uploaders={uploaders}
+        uploadersChanged={uploaderPick !== null}
+        onUploadersChange={handlePopoverUploadersChange}
+        onResetFilters={handleResetPopoverFilters}
+        capabilityFilters={capabilityFilters}
+        onCapabilityFiltersChange={handlePopoverCapabilitiesChange}
+        isolateFirstCapability={firstPickArmed}
+        datasetModalities={datasetModalities}
+        onDatasetModalitiesChange={handlePopoverModalitiesChange}
+        fitOnDeviceOnly={fitOnDeviceOnly}
+        onFitOnDeviceOnlyChange={setFitOnDeviceOnly}
+        onManageLocalFolders={handleManageLocalFolders}
+        onFreeUpSpace={handleFreeUpSpace}
+        onOpenFineTune={() => handleOpenList("finetune")}
+        npuAvailable={npuSource !== undefined}
+        inventorySort={inventorySort}
+        onInventorySortChange={setInventorySort}
+        inventoryCapabilities={inventoryCapabilities}
+        onInventoryCapabilitiesChange={handleInventoryCapabilitiesChange}
+        isolateFirstInventoryCapability={inventoryFirstPickArmed}
+        onResetInventoryFilters={handleResetInventoryFilters}
+      />
+    </HubTopBar>
+  );
+  const scrollHeader = isCompactViewport ? topBar : null;
+
   return (
     <div className="hub-page flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden bg-background">
       <GuidedTour {...tour.tourProps} />
-      <HubTopBar>
-        <ModelsHeader
-          cachedCount={visibleCachedCount}
-          localCount={visibleLocalCount}
-          isDataset={isDatasetMode}
-          gpuLabel={gpuLabel}
-          gpuSharedLabel={gpuSharedLabel}
-          ramLabel={ramLabel}
-          coreLabel={coreLabel}
-          onTitleClick={handleResetToDiscover}
-        />
-        <ModelsToolbar
-          tab={tab}
-          onTabChange={handleTabChange}
-          query={query}
-          onQueryChange={handleQueryChange}
-          isLoading={isLoading}
-          sortBy={effectiveSort}
-          onSortChange={handleSortChange}
-          resourceType={resourceType}
-          onResourceTypeChange={handleResourceTypeChange}
-          formatFilter={formatFilter}
-          onFormatFilterChange={setFormatFilter}
-          searchFilters={storedSearchFilters}
-          onSearchFiltersChange={handlePopoverSearchFiltersChange}
-          uploaders={uploaders}
-          uploadersChanged={uploaderPick !== null}
-          onUploadersChange={handlePopoverUploadersChange}
-          onResetFilters={handleResetPopoverFilters}
-          capabilityFilters={capabilityFilters}
-          onCapabilityFiltersChange={handlePopoverCapabilitiesChange}
-          isolateFirstCapability={firstPickArmed}
-          datasetModalities={datasetModalities}
-          onDatasetModalitiesChange={handlePopoverModalitiesChange}
-          fitOnDeviceOnly={fitOnDeviceOnly}
-          onFitOnDeviceOnlyChange={setFitOnDeviceOnly}
-          onManageLocalFolders={handleManageLocalFolders}
-          onFreeUpSpace={handleFreeUpSpace}
-          onOpenFineTune={() => handleOpenList("finetune")}
-          npuAvailable={npuSource !== undefined}
-          inventorySort={inventorySort}
-          onInventorySortChange={setInventorySort}
-          inventoryCapabilities={inventoryCapabilities}
-          onInventoryCapabilitiesChange={handleInventoryCapabilitiesChange}
-          isolateFirstInventoryCapability={inventoryFirstPickArmed}
-          onResetInventoryFilters={handleResetInventoryFilters}
-        />
-      </HubTopBar>
+      {!isCompactViewport && topBar}
 
       <div
         className={cn(
@@ -2173,22 +2413,27 @@ export function ModelsPage() {
                     : HUB_SPLIT_CUSTOM_WIDTH_CLASS,
                 )
               : "flex-1",
-            // Opaque overlay: remove the catalog from the tab order.
             catalogCovered && "pointer-events-none",
+            // A background image clears the overlay's fill, so hide what it covers.
+            detailOpen && (splitMode ? "max-lg:invisible" : "invisible"),
           )}
           style={splitMode ? splitWidth.style : undefined}
           aria-hidden={catalogCovered || undefined}
           inert={catalogCovered || undefined}
         >
-          {npuCatalogSource ? (
+          {showNpuCatalog ? (
             <NpuCatalogList
-              source={npuCatalogSource}
+              scrollHeader={scrollHeader}
+              catalog={npuCatalog}
               query={query}
               onDevice={!isDiscoverTab}
+              selectedId={selectedNpu?.id ?? null}
+              onSelect={handleSelectNpu}
               onRun={handleRunNpu}
             />
           ) : (
             <ModelsCatalog
+              scrollHeader={scrollHeader}
               state={catalogState}
               pagination={catalogPagination}
               handlers={catalogHandlers}
@@ -2213,6 +2458,35 @@ export function ModelsPage() {
             <div
               className="hub-canvas z-20 flex min-h-0 flex-col max-lg:absolute max-lg:inset-0 lg:relative lg:min-w-0 lg:flex-1"
             >
+              {selectedNpu && npuCatalog ? (
+                // Keyed: a pending Delete confirmation must not carry over to the next model.
+                <HubDetailShell
+                  key={selectedNpu.id}
+                  onBack={handleCloseNpu}
+                  compact={true}
+                >
+                  <NpuModelDetail
+                    model={selectedNpu}
+                    catalog={npuCatalog}
+                    onRun={() => handleRunNpu(selectedNpu)}
+                    onSearchHub={handleSearchHub}
+                  />
+                </HubDetailShell>
+              ) : defaultConfig ? (
+                <HubDetailShell
+                  key={defaultConfig.request.requestId}
+                  onBack={closeDefaultConfig}
+                  backLabel="Back to model"
+                  endPadding="pb-6"
+                  compact={true}
+                >
+                  <ModelDefaultsPanel
+                    request={defaultConfig.request}
+                    onBack={closeDefaultConfig}
+                    onRun={handleDefaultConfigRun}
+                  />
+                </HubDetailShell>
+              ) : (
               <HubDetailView
                 model={selectedModel}
                 preferredGgufFile={preferredGgufFile}
@@ -2226,6 +2500,7 @@ export function ModelsPage() {
                 onBack={handleCloseDetail}
                 compact={true}
               />
+              )}
             </div>
           ) : (
             <div className="hidden min-h-0 flex-1 items-center justify-center px-6 text-center text-ui-13 text-muted-foreground lg:flex">
@@ -2238,6 +2513,20 @@ export function ModelsPage() {
               data-tour="hub-detail"
               className="hub-canvas absolute inset-0 z-20 flex min-h-0 flex-col"
             >
+              {defaultConfig ? (
+                <HubDetailShell
+                  key={defaultConfig.request.requestId}
+                  onBack={closeDefaultConfig}
+                  backLabel="Back to model"
+                  endPadding="pb-6"
+                >
+                  <ModelDefaultsPanel
+                    request={defaultConfig.request}
+                    onBack={closeDefaultConfig}
+                    onRun={handleDefaultConfigRun}
+                  />
+                </HubDetailShell>
+              ) : (
               <HubDetailView
                 model={selectedModel}
                 preferredGgufFile={preferredGgufFile}
@@ -2250,6 +2539,7 @@ export function ModelsPage() {
                 actions={inspectorActions}
                 onBack={handleCloseDetail}
               />
+              )}
             </div>
           )
         )}

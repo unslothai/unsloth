@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""EAGLE-3 drafters copied beside exports; MTP heads re-attach on reload; drafter.json for serving."""
-
 from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 from typing import Any, Optional
@@ -17,6 +16,9 @@ logger = get_logger(__name__)
 
 DRAFTER_MANIFEST = "drafter.json"
 EAGLE3_DIRNAME = "eagle3"
+DSPARK_DIRNAME = "dspark"
+_STRATEGIES = ("mtp", "eagle3", "dspark")
+_DRAFTER_DIRS = {"eagle3": EAGLE3_DIRNAME, "dspark": DSPARK_DIRNAME}
 
 
 def _read_json(path: str) -> Optional[dict]:
@@ -69,11 +71,10 @@ def training_manifest(
     if not checkpoint_dir or not os.path.isdir(checkpoint_dir):
         return None
     manifest = _read_json(os.path.join(checkpoint_dir, DRAFTER_MANIFEST))
-    if not manifest or manifest.get("strategy") not in ("mtp", "eagle3"):
+    if not manifest or manifest.get("strategy") not in _STRATEGIES:
         return None
-    if manifest["strategy"] == "eagle3" and not os.path.isfile(
-        os.path.join(checkpoint_dir, EAGLE3_DIRNAME, "config.json")
-    ):
+    folder = _DRAFTER_DIRS.get(manifest["strategy"])
+    if folder and not os.path.isfile(os.path.join(checkpoint_dir, folder, "config.json")):
         return None
     if manifest["strategy"] == "mtp" and not (
         os.path.isfile(os.path.join(checkpoint_dir, "mtp_head.safetensors"))
@@ -94,14 +95,14 @@ def _engines(manifest: dict) -> dict:
 def clear_stale(directory: str, ggufs: Optional[list[str]] = None) -> None:
     """Remove a previous export's drafter from a reused folder, so nothing pairs it with this model."""
     info = _read_json(os.path.join(directory, DRAFTER_MANIFEST))
-    if not info or info.get("strategy") not in ("mtp", "eagle3"):
+    if not info or info.get("strategy") not in _STRATEGIES:
         return
     listed = info.get("ggufs") or []
     if ggufs is not None and listed and not set(listed) & {os.path.basename(g) for g in ggufs}:
         return  # describes other GGUFs in this folder
     for name in info.get("files") or []:
         path = os.path.join(directory, os.path.basename(name))
-        if os.path.basename(name) == EAGLE3_DIRNAME and os.path.isdir(path):
+        if os.path.basename(name) in (EAGLE3_DIRNAME, DSPARK_DIRNAME) and os.path.isdir(path):
             shutil.rmtree(path, ignore_errors = True)
         elif name.lower().endswith(".gguf") and os.path.isfile(path):
             os.remove(path)
@@ -147,6 +148,16 @@ def _set_verifier(eagle_dir: str, verifier: str) -> None:
         json.dump(config, f, indent = 2)
 
 
+def _copy_drafter_dir(checkpoint_dir: str, final_dir: str, name: str) -> str:
+    dest = os.path.join(final_dir, name)
+    source = os.path.join(checkpoint_dir, name)
+    # An export into the training folder itself must not delete the only copy.
+    if not (os.path.isdir(dest) and os.path.samefile(source, dest)):
+        shutil.rmtree(dest, ignore_errors = True)
+        shutil.copytree(source, dest)
+    return dest
+
+
 def package_merged(
     checkpoint_dir: Optional[str],
     final_dir: str,
@@ -171,16 +182,17 @@ def package_merged(
     hub = verifier is not None
     verifier = verifier or manifest.get("base_model") or ""
     target = verifier if hub else os.path.abspath(final_dir)
+    spec = None
     if strategy == "mtp":
         spec = {"method": "mtp", "num_speculative_tokens": steps}
         files: list[str] = []
+    elif strategy == "dspark":
+        # llama.cpp only: the GGUF export converts this folder; vLLM has no DSpark proposer.
+        _copy_drafter_dir(checkpoint_dir, final_dir, DSPARK_DIRNAME)
+        files = [DSPARK_DIRNAME]
+        engines = {"vllm": False, "llama_cpp": engines["llama_cpp"]}
     else:
-        dest = os.path.join(final_dir, EAGLE3_DIRNAME)
-        source = os.path.join(checkpoint_dir, EAGLE3_DIRNAME)
-        # An export into the training folder itself must not delete the only copy.
-        if not (os.path.isdir(dest) and os.path.samefile(source, dest)):
-            shutil.rmtree(dest, ignore_errors = True)
-            shutil.copytree(source, dest)
+        dest = _copy_drafter_dir(checkpoint_dir, final_dir, EAGLE3_DIRNAME)
         _set_verifier(dest, verifier)
         spec = {
             "method": "eagle3",
@@ -192,7 +204,7 @@ def package_merged(
         "strategy": strategy,
         "files": files,
         "engines": engines,
-        "vllm_command": _vllm_command(target, spec, hub) if engines["vllm"] else None,
+        "vllm_command": _vllm_command(target, spec, hub) if engines["vllm"] and spec else None,
         "llama_cpp_args": None,
         "base_model": manifest.get("base_model"),
         "verifier": verifier if strategy == "eagle3" else None,
@@ -209,6 +221,57 @@ def eagle3_gguf_name(ggufs: list[str]) -> str:
     return f"eagle3-{stem or 'model'}-F16.gguf"
 
 
+def dspark_gguf_name(ggufs: list[str]) -> str:
+    """Drafter GGUF name without the quant, so detect_dspark_file pairs it with every `<model>.<quant>.gguf`."""
+    stem = os.path.basename(ggufs[0]).split(".")[0] if ggufs else ""
+    try:
+        from utils.gguf_names import GGUF_QUANT_RE
+        stem = re.sub(rf"-(?:{GGUF_QUANT_RE.pattern})$", "", stem, flags = re.IGNORECASE)
+    except Exception:
+        pass
+    return f"dspark-{stem or 'model'}-F16.gguf"
+
+
+def convert_dspark_to_gguf(
+    drafter_dir: str,
+    target_dir: str,
+    out_path: str,
+    outtype = "f16",
+) -> str:
+    import subprocess
+    import sys
+
+    from unsloth_zoo.speculative.eagle3 import _converter_path
+    from utils.child_stdio import utf8_child_env
+
+    cmd = [
+        sys.executable,
+        _converter_path(),
+        str(drafter_dir),
+        "--target-model-dir",
+        str(target_dir),
+        "--outtype",
+        outtype,
+        "--outfile",
+        str(out_path),
+    ]
+    # The converter prints tensor names: without PYTHONIOENCODING it encodes them with the ANSI codepage
+    # (or ASCII under a C locale) and dies on a non-ASCII name.
+    result = subprocess.run(
+        cmd,
+        capture_output = True,
+        text = True,
+        encoding = "utf-8",
+        errors = "replace",
+        env = utf8_child_env(),
+    )
+    if result.returncode != 0 or not os.path.isfile(out_path):
+        raise RuntimeError(
+            f"DSpark GGUF conversion failed:\n{result.stdout[-2000:]}\n{result.stderr[-4000:]}"
+        )
+    return out_path
+
+
 def package_gguf(
     checkpoint_dir: Optional[str],
     merged_dir: Optional[str],
@@ -218,9 +281,7 @@ def package_gguf(
     revision = None,
     local_files_only = False,
 ) -> tuple[Optional[dict], list[str]]:
-    """(drafter info, extra files written into gguf_dir). The MTP head is already inside each GGUF; an
-    EAGLE-3 drafter is converted beside them against the merged target (the converter reads its config
-    and tokenizer). Raises when the drafter cannot be converted: a pair missing its drafter is incomplete."""
+    """The MTP head is in each GGUF; an EAGLE-3 drafter converts against the merged target, or raises."""
     manifest = training_manifest(checkpoint_dir, token, revision, local_files_only)
     engines = _engines(manifest) if manifest else {}
     if manifest is None or not engines["llama_cpp"]:
@@ -231,6 +292,26 @@ def package_gguf(
     names = [os.path.basename(g) for g in ggufs]
     if strategy == "mtp":
         args = ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(steps)]
+    elif strategy == "dspark":
+        if not merged_dir or not os.path.isfile(os.path.join(merged_dir, "config.json")):
+            raise RuntimeError(
+                "the merged target checkpoint needed to convert the DSpark drafter is missing"
+            )
+        out = os.path.join(gguf_dir, dspark_gguf_name(ggufs))
+        convert_dspark_to_gguf(
+            os.path.join(checkpoint_dir, DSPARK_DIRNAME), merged_dir, out, outtype = "f16"
+        )
+        if not os.path.isfile(out):
+            raise RuntimeError("DSpark drafter conversion wrote no GGUF")
+        extra.append(out)
+        args = [
+            "--model-draft",
+            os.path.basename(out),
+            "--spec-type",
+            "draft-dspark",
+            "--spec-draft-n-max",
+            str(steps),
+        ]
     else:
         if not merged_dir or not os.path.isfile(os.path.join(merged_dir, "config.json")):
             raise RuntimeError(
@@ -278,9 +359,8 @@ def package_lora(
     revision = None,
     local_files_only = False,
 ) -> Optional[dict]:
-    """Carry the training manifest with a LoRA export that kept the trained MTP head beside it, so a
-    later merge / GGUF of that adapter still marks the head as trained (Studio's MTP launch policy).
-    `head_saved` overrides the sidecar check (a Hub push saves the adapter elsewhere)."""
+    """Carries the manifest with a LoRA export that kept the MTP head, so merges still mark it
+    trained; head_saved overrides the sidecar check (a Hub push saves elsewhere)."""
     manifest = training_manifest(checkpoint_dir, token, revision, local_files_only)
     if head_saved is None:
         head_saved = os.path.isfile(os.path.join(adapter_dir, "mtp_head.safetensors"))
@@ -311,7 +391,7 @@ def export_drafter_details(output_path: Optional[str]) -> Optional[dict[str, Any
     if not output_path or not os.path.isdir(output_path):
         return None
     info = _read_json(os.path.join(output_path, DRAFTER_MANIFEST))
-    if not info or info.get("strategy") not in ("mtp", "eagle3"):
+    if not info or info.get("strategy") not in _STRATEGIES:
         return None
     return {
         "strategy": info["strategy"],
@@ -340,7 +420,7 @@ def gguf_drafter_sidecar(gguf_path: Optional[str]) -> Optional[dict]:
         return None
     directory = os.path.dirname(os.path.abspath(gguf_path))
     info = _read_json(os.path.join(directory, DRAFTER_MANIFEST))
-    if not info or info.get("strategy") not in ("mtp", "eagle3"):
+    if not info or info.get("strategy") not in _STRATEGIES:
         return None
     ggufs = info.get("ggufs") or []
     if ggufs and os.path.basename(gguf_path) not in ggufs:

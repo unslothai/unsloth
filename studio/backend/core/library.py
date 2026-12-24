@@ -38,7 +38,7 @@ from core.inference.gallery_projects import UNSAFE_NAME_CHARS, _bad_name
 from loggers import get_logger
 from storage import library_db
 from utils.paths import relocations, storage_roots
-from utils.paths.path_utils import is_path_within, same_path
+from utils.paths.path_utils import is_network_or_device_path, is_path_within, same_path
 from utils.paths.storage_roots import account_path
 from utils.scan_memo import in_scan_memo
 
@@ -324,9 +324,7 @@ _swept_at: dict[str, float] = {}
 
 
 def _sweep_leftovers() -> None:
-    """Clear what a crash left in the uploads folder, at most once an hour per account. A delete
-    that stopped between setting its file aside and dropping the row put the file back instead:
-    the row still lists it."""
+    """Clears crash leftovers in uploads, at most once an hour; a delete cut short puts its file back."""
     directory = uploads_dir()
     now = time.time()
     if now - _swept_at.get(str(directory), 0) < _LEFTOVER_AGE_SECONDS:
@@ -389,8 +387,7 @@ def _upload_items() -> list[dict]:
 
 
 def _attachment_id(message_id: str, attachment_id: str) -> str:
-    """The item id of a chat attachment. A message id can be any string, so it is encoded: the
-    attachment id is what follows its first colon."""
+    """Message ids are quoted, so an attachment id is whatever follows the first colon."""
     return f"attachment:{quote(message_id, safe = '')}:{attachment_id}"
 
 
@@ -620,8 +617,7 @@ MODEL_CONTENT_TYPE = "application/x-unsloth-model"
 
 
 def _tree_stats(path: Path) -> tuple[int, float, os.stat_result]:
-    """(total bytes, newest mtime, the path's own stat) of a model file or directory, symlinks
-    not followed."""
+    """(total bytes, newest mtime, own stat) of a model file or dir; symlinks not followed."""
     info = path.stat()
     if stat.S_ISREG(info.st_mode):
         return info.st_size, info.st_mtime, info
@@ -786,6 +782,7 @@ class _SandboxSession(NamedTuple):
 
 def _sandbox_sessions() -> list[_SandboxSession]:
     from storage.studio_db import get_connection
+    from utils.paths.storage_roots import project_workspaces_roots
 
     conn = get_connection()
     try:
@@ -796,6 +793,8 @@ def _sandbox_sessions() -> list[_SandboxSession]:
     finally:
         conn.close()
     thread_ids = {row["id"] for row in threads}
+    # A saved owner location lives in the DB; read it once, not once per project.
+    project_roots = project_workspaces_roots() if projects else ()
     return [
         _SandboxSession(row["id"], row["id"], row["title"], pair_id = row["pair_id"])
         for row in threads
@@ -806,21 +805,23 @@ def _sandbox_sessions() -> list[_SandboxSession]:
         for row in projects
         # A chat with this id owns the directory (_get_project_workdir): listing both walks it twice.
         if f"{_PROJECT_SESSION_PREFIX}{row['id']}" not in thread_ids
-        and _studio_project_root(row["root_path"])
+        and _studio_project_root(row["root_path"], project_roots)
     ]
 
 
-def _studio_project_root(root_path: Optional[str]) -> bool:
+def _studio_project_root(
+    root_path: Optional[str], roots: Optional[tuple[Path, ...]] = None
+) -> bool:
     """Whether a project works in Studio's own workspace (every project is given a folder there),
     not a folder of the user's own, whose files are not Studio's."""
-    from utils.paths.storage_roots import project_workspaces_root
+    from utils.paths.storage_roots import project_workspaces_roots
 
     if not root_path:
         return True
-    return is_path_within(
-        os.path.realpath(os.path.expanduser(root_path)),
-        os.path.realpath(project_workspaces_root()),
-    )
+    if roots is None:
+        roots = project_workspaces_roots()
+    resolved = os.path.realpath(os.path.expanduser(root_path))
+    return any(is_path_within(resolved, os.path.realpath(root)) for root in roots)
 
 
 def _sandbox_session_eligible(session_id: str) -> bool:
@@ -843,8 +844,7 @@ def _sandbox_session_eligible(session_id: str) -> bool:
 
 
 def _sandbox_names(directory: str) -> frozenset:
-    """The files one sandbox's listing holds, remembered with the listing, so a grid of cards walks
-    a sandbox once rather than once a card."""
+    """File names of one sandbox listing, cached so a grid of cards walks each sandbox once."""
     from routes.inference import _sandbox_listing_names
     return _LISTING.get(
         ("names", directory),
@@ -854,15 +854,14 @@ def _sandbox_names(directory: str) -> frozenset:
 
 
 def _sandbox_path(ref: str) -> str:
-    """The file a ``sandbox:`` id names, by the listing walk's rules: an eligible session, servable
-    segments, no dotfile, not too deep, no link on the way, and within the walk's cap. Checked for
-    this one file, so a card never lists every chat. LookupError otherwise."""
+    """Resolves a sandbox: id by the listing walk's rules, for this one file only; else LookupError."""
     from core.inference.tools import (
         _MAX_SANDBOX_PATH_SEGMENTS,
         _servable_segment,
         _user_path_parts,
         resolve_sandbox_workdir,
     )
+    from storage.studio_db import ProjectWorkspaceUnavailableError
 
     session, _, relative = ref.partition(":")
     session_id = unquote(session)
@@ -871,7 +870,10 @@ def _sandbox_path(ref: str) -> str:
         raise LookupError(ref)
     if not _sandbox_session_eligible(session_id):
         raise LookupError(ref)
-    directory = os.path.realpath(resolve_sandbox_workdir(session_id))
+    try:
+        directory = os.path.realpath(resolve_sandbox_workdir(session_id))
+    except ProjectWorkspaceUnavailableError:
+        raise LookupError(ref) from None
     if len(_user_path_parts(parts, directory)) > _MAX_SANDBOX_PATH_SEGMENTS:
         raise LookupError(ref)
     path = os.path.join(directory, *parts)
@@ -914,8 +916,7 @@ def _open_regular(path: str) -> BinaryIO:
 
 
 def _open_sandbox_file(ref: str) -> tuple[BinaryIO, str]:
-    """(open file, path) for a ``sandbox:`` id, opened once and checked by its descriptor: tool
-    code runs here."""
+    """Opens a sandbox: id's file once and checks it by descriptor, since tool code runs here."""
     path = _sandbox_path(ref)
     try:
         return _open_regular(path), path
@@ -952,12 +953,18 @@ def _delete_sandbox_file(ref: str, expected: Optional[str] = None) -> bool:
 
 
 def _sandbox_items() -> list[dict]:
+    from core.inference import compaction_transcript
+    from core.inference.os_sandbox import TOOL_TEMP_DIRNAME
     from core.inference.tools import resolve_sandbox_workdir
     from routes.inference import _sandbox_listing_names
 
+    # Tool TMPDIR and HOME caches (Node, Python, pip), not user output.
+    scratch = (f"{TOOL_TEMP_DIRNAME}/", "Library/Caches/")
+    sessions = _sandbox_sessions()
+    transcripts = {compaction_transcript.file_name(s.thread_id) for s in sessions if s.thread_id}
     items = []
     generation = _LISTING.generation
-    for session_id, thread_id, title, pair_id, project_id in _sandbox_sessions():
+    for session_id, thread_id, title, pair_id, project_id in sessions:
         try:
             directory = os.path.realpath(resolve_sandbox_workdir(session_id))
             names = _sandbox_listing_names(directory) if os.path.isdir(directory) else []
@@ -966,7 +973,11 @@ def _sandbox_items() -> list[dict]:
             continue
         _LISTING.put(("names", directory), frozenset(names), generation)
         for relative in names:
-            if os.path.basename(relative).startswith("."):
+            if (
+                os.path.basename(relative).startswith(".")
+                or relative.startswith(scratch)
+                or relative in transcripts
+            ):
                 continue
             try:
                 info = os.stat(os.path.join(directory, relative))
@@ -989,6 +1000,166 @@ def _sandbox_items() -> list[dict]:
                 )
             )
     return items
+
+
+_CHAT_COPY_NAMES = {"image": "generated-image-{}.png", "video": "generated-video-{}.mp4"}
+
+
+def chat_copy_name(kind: str, record_id: str) -> str:
+    return _CHAT_COPY_NAMES[kind].format(record_id.removeprefix("video_")[:8])
+
+
+def _file_version(info: os.stat_result) -> tuple[int, ...]:
+    """The same for an open file and for its name. On Windows st_ctime is not: Python 3.12 gives the last
+    change for an open file and the creation for a name, so the creation time is asked for by its own name."""
+    changed = info.st_ctime_ns
+    if os.name == "nt":
+        changed = getattr(info, "st_birthtime_ns", changed)
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, changed)
+
+
+def _matching_copy(original: Path, path: str) -> Optional[tuple[int, ...]]:
+    info = os.lstat(path)
+    if (
+        original.is_symlink()
+        or not stat.S_ISREG(info.st_mode)
+        or info.st_size != original.stat().st_size
+    ):
+        return None
+    original = Path(os.path.realpath(original.parent), original.name)
+    with _open_regular(str(original)) as source, _open_regular(path) as copy:
+        source_version = _file_version(os.fstat(source.fileno()))
+        version = _file_version(os.fstat(copy.fileno()))
+        while True:
+            block = source.read(1024 * 1024)
+            if block != copy.read(1024 * 1024):
+                return None
+            if not block:
+                break
+        if source_version == _file_version(os.fstat(source.fileno())) and version == _file_version(
+            os.fstat(copy.fileno())
+        ):
+            return version
+    return None
+
+
+def _cached_copy_version(original: Path, path: str, info: os.stat_result):
+    return _LISTING.get(
+        ("chat_copy", str(original), path),
+        lambda: _matching_copy(original, path),
+        stamp = (_file_version(original.stat()), _file_version(info)),
+    )
+
+
+def _listed_copy_fingerprint(kind: str, record_id: str, sandbox_ref: str) -> Optional[str]:
+    try:
+        original = _gallery(kind).resolve(record_id)
+        if original is not None:
+            path = _sandbox_path(sandbox_ref)
+            info = os.lstat(path)
+            if _cached_copy_version(original, path, info) == _file_version(info):
+                return _fingerprint(info)
+    except (OSError, LookupError):
+        pass
+    return None
+
+
+def _merge_chat_copies(items: list[dict]) -> list[dict]:
+    originals = {}
+    for item in items:
+        kind, _, ref = item["id"].partition(":")
+        if kind in _CHAT_COPY_NAMES and item["sizeBytes"] is not None:
+            originals[(chat_copy_name(kind, ref), item["sizeBytes"])] = item
+    if not originals:
+        return items
+    kept = []
+    for item in items:
+        kind, _, ref = item["id"].partition(":")
+        original = kind == "sandbox" and originals.get((ref.partition(":")[2], item["sizeBytes"]))
+        if original:
+            source_kind, _, source_ref = original["id"].partition(":")
+            copy_fingerprint = _listed_copy_fingerprint(source_kind, source_ref, ref)
+            if copy_fingerprint is None:
+                original = None
+        if not original:
+            kept.append(item)
+            continue
+        if original["threadId"] is None and original["projectId"] is None:
+            for key in ("threadId", "threadTitle", "pairId", "projectId"):
+                original[key] = item[key]
+            original["_copies"] = []
+        if "_copies" in original:
+            original["_copies"].append((item["id"], copy_fingerprint))
+        stored = original.get("storageBytes") or original["sizeBytes"]
+        original["storageBytes"] = stored + item["sizeBytes"]
+        original["sandboxBytes"] = original.get("sandboxBytes", 0) + item["sizeBytes"]
+    return kept
+
+
+class _ChatCopy(NamedTuple):
+    path: str
+    version: tuple[int, ...]
+    ids: list[str]
+
+
+def _chat_copies(
+    kind: str,
+    record_id: str,
+    *,
+    cached: bool = False,
+) -> list[_ChatCopy]:
+    from core.inference.tools import resolve_sandbox_workdir
+
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
+    original = _gallery(kind).resolve(record_id)
+    if original is None:
+        return []
+    name = chat_copy_name(kind, record_id)
+    directories: dict[str, list[str]] = {}
+    for session in _sandbox_sessions():
+        try:
+            directory = os.path.realpath(resolve_sandbox_workdir(session.session_id))
+        except ProjectWorkspaceUnavailableError:
+            continue
+        directories.setdefault(directory, []).append(session.session_id)
+    copies = []
+    for directory, session_ids in directories.items():
+        path = os.path.join(directory, name)
+        try:
+            version = (
+                _cached_copy_version(original, path, os.lstat(path))
+                if cached
+                else _matching_copy(original, path)
+            )
+        except FileNotFoundError:
+            continue
+        if version is not None:
+            ids = [f"sandbox:{quote(s, safe = '')}:{name}" for s in session_ids]
+            copies.append(_ChatCopy(path, version, ids))
+    return copies
+
+
+def _delete_chat_copies(copies: list[_ChatCopy]) -> None:
+    failed = False
+    for path, version, ids in copies:
+        try:
+            if _file_version(os.lstat(path)) != version:
+                continue
+            os.unlink(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            logger.warning("library.chat_copy_delete_failed: %s", path, exc_info = True)
+            failed = True
+            continue
+        for item_id in ids:
+            library_db.delete_entry(item_id)
+    if failed:
+        raise DeleteIncomplete(
+            "The gallery item was deleted, but a chat file remains. "
+            "Close any app using it and delete it from the Library."
+        )
 
 
 _CONTENT_TYPES = {
@@ -1160,8 +1331,7 @@ invalidate_listing = _LISTING.forget
 
 
 def _model_stamp() -> tuple:
-    """The mtimes of the fine-tune roots and the folders in them: a run added, removed or renamed
-    changes one."""
+    """Fine-tune root and folder mtimes; adding, removing or renaming a run changes one."""
     from utils.paths.storage_roots import exports_root, outputs_root
 
     stamp = []
@@ -1219,10 +1389,27 @@ def list_items() -> list[dict]:
             _log_unavailable(exc)
         except Exception:
             logger.warning("library.source_failed: %s", source.__name__, exc_info = True)
+    items = _merge_chat_copies(items)
     adopt: list[tuple[str, str]] = []
     stale: list[tuple[str, str]] = []
+    copies: list[tuple[str, str]] = []
     for item in items:
         entry = overlay.get(item["id"])
+        for copy_id, copy_fingerprint in item.pop("_copies", ()):
+            chat = overlay.get(copy_id)
+            if chat and chat["fingerprint"] != copy_fingerprint:
+                if chat["fingerprint"] is None:
+                    adopt.append((copy_id, copy_fingerprint))
+                else:
+                    stale.append((copy_id, chat["fingerprint"]))
+                    chat = None
+            if chat:
+                combined = dict(entry or chat)
+                for field in ("name", "favorite", "folderId"):
+                    combined[field] = combined[field] or chat[field]
+                if combined != entry:
+                    copies.append((copy_id, item["id"]))
+                    entry = combined
         fingerprint = item.pop("_fingerprint", None)
         if fingerprint is not None:
             # Sent back with a delete, so a stale card never deletes a file made at its path since.
@@ -1239,16 +1426,27 @@ def list_items() -> list[dict]:
         if entry and entry["name"]:
             item["name"] = entry["name"]
     try:
-        if adopt or stale:
+        if adopt or stale or copies:
             with _replace_lock:
                 # A listing begun before a replace_file swap may have seen its new inode before the carry: not stale.
                 if _LISTING.generation != generation:
                     stale = []
                 library_db.reconcile_entries(adopt, stale)
+                library_db.copy_entries(copies)
     except Exception:
         logger.warning("library.overlay_reconcile_failed", exc_info = True)
     items.sort(key = lambda item: item["updatedAt"], reverse = True)
     return items
+
+
+def overlay_ids(item_id: str) -> list[str]:
+    kind, _, ref = item_id.partition(":")
+    if kind not in _CHAT_COPY_NAMES:
+        return [item_id]
+    return [
+        item_id,
+        *(copy_id for copy in _chat_copies(kind, ref, cached = True) for copy_id in copy.ids),
+    ]
 
 
 def path_derived(item_id: str) -> bool:
@@ -1280,13 +1478,19 @@ def overlay_write():
         yield
 
 
-def replace_file(tmp: str, path: str) -> None:
+def replace_file(
+    tmp: str,
+    path: str,
+    dir_fd: "int | None" = None,
+) -> None:
     """``os.replace(tmp, path)``, carrying the overlay row of the file it replaces over to the new
-    inode, which the listing would otherwise drop as a different file."""
+    inode, which the listing would otherwise drop as a different file. With ``dir_fd``, ``tmp`` and
+    the basename of ``path`` are names in that open folder."""
+    leaf = path if dir_fd is None else os.path.basename(path)
     with _replace_lock:
-        before = os.stat(path)
-        staged = os.stat(tmp)
-        os.replace(tmp, path)
+        before = os.stat(leaf, dir_fd = dir_fd)
+        staged = os.stat(tmp, dir_fd = dir_fd)
+        os.replace(tmp, leaf, src_dir_fd = dir_fd, dst_dir_fd = dir_fd)
         _carry_overlay(path, before, staged)
 
 
@@ -1361,9 +1565,7 @@ class ItemFile:
 
 
 def _gallery_file(kind: str, ref: str) -> tuple[Path, str]:
-    """(path, prompt) of a gallery item Studio made, by the gallery's own ownership test (a file
-    with a readable recipe); LookupError otherwise. An image's recipe sits in its PNG, which Pillow
-    decodes whole."""
+    """(path, prompt) of a gallery item Studio made, if its file has a readable recipe; else LookupError."""
     gallery = _gallery(kind)
     path = gallery.resolve(ref)
     if path is not None:
@@ -1410,9 +1612,8 @@ def open_item(item_id: str) -> ItemFile:
 
 
 def project_item(item_id: str) -> ItemFile:
-    """What ``open_item`` gives a project copy, and also a chat attachment's image or clip, held in
-    its message rather than a file of its own: copied out to a temporary file first. LookupError
-    when the attachment is gone or holds no image or clip."""
+    """Like open_item, plus a chat attachment's image or clip, copied to a temp file; LookupError if
+    gone."""
     kind, _, ref = item_id.partition(":")
     if kind != "attachment":
         return open_item(item_id)
@@ -1431,6 +1632,11 @@ def project_item(item_id: str) -> ItemFile:
         raise
     folder = "images" if mime_type.startswith("image/") else "videos"
     return ItemFile(handle, safe_file_name(name), folder, safe_file_name(name, item_id = item_id))
+
+
+def _foreign_share(path: str) -> bool:
+    """A managed account's share / device path: realpath or exists on it is already an SMB sign-in."""
+    return bool(path) and is_network_or_device_path(path) and not storage_roots.is_owner_context()
 
 
 def local_path(item_id: str) -> Path:
@@ -1453,6 +1659,8 @@ def local_path(item_id: str) -> Path:
     from utils.paths.storage_roots import exports_root, outputs_root
 
     _origin, _, path = ref.partition(":")
+    if _foreign_share(path):
+        raise LookupError(item_id)
     resolved = os.path.realpath(path) if path else ""
     roots = [os.path.realpath(root) for root in (outputs_root(), exports_root())]
     if (
@@ -1821,8 +2029,7 @@ def _readable_size(size: int) -> str:
 
 
 def _refuse_short_space(current: Path, target: Path) -> None:
-    """Across disks every byte is copied before the originals go: refuse up front when the target
-    disk cannot hold them all, rather than fill it and undo."""
+    """Cross-disk moves copy first, so refuse up front when the target cannot hold them all."""
     if _device(current) == _device(target):
         return
     try:
@@ -2035,9 +2242,8 @@ def _settle(
     wait: bool,
     only = None,
 ) -> None:
-    """Pick up what landed in `source` after the switch: saves that were already writing there.
-    Repeats until a pass finds nothing new and, with `wait`, nothing is still being written, for
-    at most _SETTLE_SECONDS."""
+    """Rescans source for late saves until a pass finds nothing new; with wait, also until nothing
+    is still being written; capped at _SETTLE_SECONDS."""
     deadline = time.monotonic() + _SETTLE_SECONDS
     while True:
         log = _MoveLog()
@@ -2129,9 +2335,7 @@ def _refuse_while_waiting(key: str) -> None:
 
 
 def _settle_waiting_move(key: str, current: Path) -> Optional[str]:
-    """The folder in use chosen again. While it stands in for a chosen folder whose drive is gone,
-    that is a choice to stay: the move waiting for the drive is dropped, and the folder whose files
-    are left on it returned."""
+    """Choosing the in-use folder while the chosen drive is missing means staying: the move is dropped."""
     if relocations.moving_from(key) is None or relocations.chosen_available(key):
         return None
     waiting = relocations.chosen(key)
@@ -2205,32 +2409,39 @@ _overlay_lock = threading.Lock()
 
 
 def mark_opened(item_id: str) -> bool:
-    """Record that the item was just opened, kept for the file it is now. False when it is not
-    there, or is a path whose file is gone."""
+    """Records an open against the file now at the item's path; False if the item is gone."""
     with _overlay_lock, overlay_write():
         found = fingerprint(item_id)
         if found is None and (path_derived(item_id) or not item_exists(item_id)):
             return False
-        library_db.mark_opened(item_id, fingerprint = found)
+        for overlay_id in overlay_ids(item_id):
+            library_db.mark_opened(
+                overlay_id, fingerprint = found if overlay_id == item_id else fingerprint(overlay_id)
+            )
         return True
 
 
 def delete_item(item_id: str, fingerprint: Optional[str] = None) -> bool:
-    """Delete an item from its source. Returns False when the source no longer has it. With the
-    `fingerprint` it was listed with, a path-derived item is only deleted while it is that file;
-    ItemChanged otherwise."""
+    """False if gone; a path-derived item needs its listed fingerprint to still match, else ItemChanged."""
     with _overlay_lock:
         deleted = _delete_item(item_id, fingerprint)
     if deleted and item_id.startswith("attachment:"):
         # May have held the last reference to an original. Swept outside the lock.
         from core import chat_originals
+        from storage.studio_db import reclaim_free_space
+
         chat_originals.sweep()
+        reclaim_free_space()
     return deleted
 
 
 def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
     kind, _, ref = item_id.partition(":")
     deleted = False
+    try:
+        copies = _chat_copies(kind, ref) if kind in _CHAT_COPY_NAMES else []
+    except (OSError, LookupError) as exc:
+        raise DeleteIncomplete("Could not check the chat files. Try again.") from exc
     if kind == "upload":
         # Under the move lock, or a concurrent move leaves the file moved and its row dropped.
         with _move_lock:
@@ -2257,7 +2468,7 @@ def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
         deleted = _delete_sandbox_file(ref, fingerprint)
     elif kind == "model":
         _origin, _, path = ref.partition(":")
-        if not path or os.path.exists(path):
+        if not path or _foreign_share(path) or os.path.exists(path):
             raise ValueError("Fine-tuned models are deleted from the model picker.")
         deleted = True
     else:
@@ -2266,4 +2477,9 @@ def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
     if not deleted and kind in _GALLERIES and item_exists(item_id):
         raise DeleteIncomplete("Could not delete the file. Close any app using it and try again.")
     library_db.delete_entry(item_id)
+    if deleted and copies:
+        try:
+            _delete_chat_copies(copies)
+        finally:
+            invalidate_listing()
     return deleted

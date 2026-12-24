@@ -39,11 +39,14 @@ _USE_DIR_FD = (
 
 
 def _sandbox_dir(project_id: str) -> str:
-    from storage.studio_db import available_project_working_folder, ensure_chat_project_workspace
+    from storage.studio_db import ensure_chat_project_workspace, require_project_working_folder
 
     project = ensure_chat_project_workspace(project_id)
     if not project:
         raise ProjectNotFound(project_id)
+    working_folder = require_project_working_folder(project)
+    if working_folder:
+        return working_folder
     root_path = project.get("rootPath")
     sandbox_path = project.get("sandboxPath")
     if not root_path or not sandbox_path:
@@ -53,7 +56,7 @@ def _sandbox_dir(project_id: str) -> str:
     sandbox_real = os.path.realpath(sandbox_path)
     if sandbox_real != root_real and not sandbox_real.startswith(root_real + os.sep):
         raise ProjectNotFound(project_id)
-    return available_project_working_folder(project) or sandbox_real
+    return sandbox_real
 
 
 UNSAFE_NAME_CHARS = r"\\/:*?\"<>|\x00-\x1f\x7f"
@@ -89,8 +92,7 @@ def _tmp_name(name: str) -> str:
     return f".{name}.tmp-{uuid.uuid4().hex}"
 
 
-def _copy_with_dir_fd(source: Union[Path, BinaryIO], sandbox: str, folder: str, name: str) -> bool:
-    """Copy into ``sandbox/folder`` by descriptor; returns whether it was already there."""
+def _open_folder(sandbox: str, folder: str) -> int:
     sandbox_fd = os.open(sandbox, _DIR_FLAGS)
     try:
         try:
@@ -98,9 +100,14 @@ def _copy_with_dir_fd(source: Union[Path, BinaryIO], sandbox: str, folder: str, 
         except FileExistsError:
             pass
         # O_NOFOLLOW makes a symlinked folder fail here (ELOOP) instead of writing through it.
-        folder_fd = os.open(folder, _DIR_FLAGS, dir_fd = sandbox_fd)
+        return os.open(folder, _DIR_FLAGS, dir_fd = sandbox_fd)
     finally:
         os.close(sandbox_fd)
+
+
+def _copy_with_dir_fd(source: Union[Path, BinaryIO], sandbox: str, folder: str, name: str) -> bool:
+    """Copy into ``sandbox/folder`` by descriptor; returns whether it was already there."""
+    folder_fd = _open_folder(sandbox, folder)
     try:
         # Keyed by gallery id and written atomically, so a file here is this item, maybe since edited.
         try:
@@ -160,13 +167,45 @@ def _copy_by_path(source: Union[Path, BinaryIO], sandbox: str, folder: str, name
     return False
 
 
+def _open_copy(sandbox: str, folder: str, name: str) -> BinaryIO:
+    if not _USE_DIR_FD:
+        from core.library import _open_regular
+        return _open_regular(str(Path(sandbox) / folder / name))
+    folder_fd = _open_folder(sandbox, folder)
+    try:
+        # O_NONBLOCK: opening a FIFO with no writer would wait forever.
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd = folder_fd)
+    finally:
+        os.close(folder_fd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise LookupError(name)
+    return os.fdopen(fd, "rb")
+
+
+def _holds(sandbox: str, folder: str, name: str, source: BinaryIO) -> bool:
+    """Whether the copy has the bytes of ``source``, which is left at its start."""
+    try:
+        with _open_copy(sandbox, folder, name) as there:
+            same = os.fstat(there.fileno()).st_size == os.fstat(source.fileno()).st_size
+            while same and (chunk := there.read(1 << 20)):
+                same = chunk == source.read(len(chunk))
+            return same
+    except (LookupError, OSError):
+        return False
+    finally:
+        source.seek(0)
+
+
 def copy_into_project(
     source: Union[Path, BinaryIO],
     project_id: str,
     folder: str,
     name: str | None = None,
+    new_versions: bool = False,
 ) -> dict[str, object]:
-    """Copies an open file by descriptor; refuses a folder outside the sandbox so a symlink cannot escape."""
+    """Copies an open file by descriptor; refuses a folder outside the sandbox so a symlink cannot escape.
+    With ``new_versions``, a file that differs from the copy already there is saved beside it."""
     if name is None:
         if not isinstance(source, Path):
             raise ValueError("An open file needs a name to be copied as.")
@@ -175,5 +214,11 @@ def copy_into_project(
         raise ValueError(f"Bad file name: {name!r}")
     sandbox = _sandbox_dir(project_id)
     copy = _copy_with_dir_fd if _USE_DIR_FD else _copy_by_path
-    already = copy(source, sandbox, folder, name)
-    return {"path": str(Path(sandbox) / folder / name), "already": already}
+    path = Path(sandbox) / folder / name
+    already = copy(source, sandbox, folder, path.name)
+    version = 1
+    while new_versions and already and not _holds(sandbox, folder, path.name, source):
+        version += 1
+        path = path.with_name(f"{Path(name).stem} ({version}){Path(name).suffix}")
+        already = copy(source, sandbox, folder, path.name)
+    return {"path": str(path), "already": already}

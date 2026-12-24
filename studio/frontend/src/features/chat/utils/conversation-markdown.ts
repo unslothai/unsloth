@@ -24,7 +24,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
   user: "User",
 };
 
-function roleLabel(role: string): string {
+export function roleLabel(role: string): string {
   const knownLabel = ROLE_LABELS[role];
   if (knownLabel) {
     return knownLabel;
@@ -312,11 +312,19 @@ function escapeMarkdownLabel(value: string): string {
   return value.replace(/[\r\n]+/g, " ").replace(/([\\[\]*`<])/g, "\\$1");
 }
 
+// HTML and PDF read `\[` and `$` as maths.
+function encodeMarkdownLabel(value: string): string {
+  return value
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[\\*`<]/g, "\\$&")
+    .replace(/[[\]$]/g, (character) => `&#${character.charCodeAt(0)};`);
+}
+
 // Escape only entity-opening &, as &amp;: CommonMark decodes entities and can redirect the link.
 const ENTITY_REFERENCE_PATTERN =
   /&(?=(?:[A-Za-z][A-Za-z0-9]{1,31}|#\d{1,7}|#[Xx][0-9A-Fa-f]{1,6});)/g;
 
-function escapeMarkdownDestination(url: string): string {
+export function escapeMarkdownDestination(url: string): string {
   return url
     .replaceAll("<", "%3C")
     .replaceAll(">", "%3E")
@@ -346,9 +354,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function renderValue(label: string, value: unknown): string[] {
+function renderValue(
+  label: string,
+  value: unknown,
+  escapeLabel: typeof escapeMarkdownLabel,
+): string[] {
   if (value === undefined) return [];
-  const escapedLabel = escapeMarkdownLabel(label);
+  const escapedLabel = escapeLabel(label);
   if (value === null || typeof value !== "object") {
     const text = typeof value === "string" ? value : String(value);
     if (LINE_BREAK_PATTERN.test(text))
@@ -361,7 +373,10 @@ function renderValue(label: string, value: unknown): string[] {
   ];
 }
 
-function renderBlock(block: ConversationMarkdownBlock): string {
+function renderBlock(
+  block: ConversationMarkdownBlock,
+  escapeLabel: typeof escapeMarkdownLabel,
+): string {
   if (block.kind === "text") {
     return block.text.trim() ? closeOpenBlocks(block.text) : "";
   }
@@ -373,24 +388,24 @@ function renderBlock(block: ConversationMarkdownBlock): string {
     return `<details>\n<summary>thinking</summary>\n\n${text}\n\n</details>`;
   }
   if (block.kind === "attachment") {
-    return escapeMarkdownLabel(block.label);
+    return escapeLabel(block.label);
   }
   if (block.kind === "source") {
     const url = safeSourceUrl(block.url);
     return url
-      ? `**source:** [${escapeMarkdownLabel(block.title)}](<${url}>)`
+      ? `**source:** [${escapeLabel(block.title)}](<${url}>)`
       : `**source:** ${inlineCode(block.title)}`;
   }
   const parts: string[] = [`**tool call:** ${inlineCode(block.name)}`];
   if (isPlainObject(block.args)) {
     for (const [key, value] of Object.entries(block.args)) {
-      parts.push(...renderValue(key, value));
+      parts.push(...renderValue(key, value, escapeLabel));
     }
   } else if (block.args !== undefined) {
-    parts.push(...renderValue("args", block.args));
+    parts.push(...renderValue("args", block.args, escapeLabel));
   }
   if (block.result !== undefined) {
-    parts.push(...renderValue("result", block.result));
+    parts.push(...renderValue("result", block.result, escapeLabel));
   }
   return parts.join("\n\n");
 }
@@ -504,9 +519,17 @@ export function contentBlocksToMarkdownBlocks(
 
 export function renderConversationBlocks(
   blocks: readonly ConversationMarkdownBlock[],
+  format: "markdown" | "html" | "pdf" = "markdown",
 ): string {
+  const escapeLabel = format === "markdown" ? escapeMarkdownLabel : encodeMarkdownLabel;
   return blocks
-    .map((block) => renderBlock(block))
+    .map((block) => {
+      if (format === "pdf") {
+        if (block.kind === "thinking") return "";
+        if (block.kind === "tool-call") return `(Calling tool ${inlineCode(block.name)})`;
+      }
+      return renderBlock(block, escapeLabel);
+    })
     .filter((rendered) => rendered.length > 0)
     .join("\n\n");
 }

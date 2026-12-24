@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A chat waiting on an Allow / Deny prompt is marked in the sidebar, and on Desktop the window asks
-// for attention. app-sidebar.tsx is .tsx, which node's type stripping cannot import, so its wiring
-// is pinned from source.
+// A chat awaiting Allow or Deny is marked in the sidebar and on Desktop asks for window attention;
+// app-sidebar.tsx cannot be imported by node type stripping, so it is checked from source.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -32,7 +31,6 @@ mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
 
 const {
   APPROVAL_SETTLE_MS,
-  returnToChatThreadId,
   syncApprovalWaiting,
   useApprovalWaitingStore,
   watchApprovalWaiting,
@@ -53,9 +51,8 @@ function parked(entries: Record<string, string>) {
 // Loaded once up front, so the module's own dynamic import is a cache hit in every case.
 await import("@tauri-apps/api/window");
 
-// The attention request is a dynamic import, so wait on the calls rather than a turn count. A case
-// expecting none still waits a while, so a call that should not happen has time to land. Real
-// time, since setTimeout and Date are mocked.
+// Waits on the attention calls rather than a turn count, since the request is a dynamic import; a
+// case expecting none waits real time, as setTimeout and Date are mocked.
 async function attention(
   expected: number,
 ): Promise<(number | null | undefined)[]> {
@@ -186,7 +183,15 @@ test("both writers record which chat a parked call belongs to", () => {
   const provider = readSrc("features/chat/runtime-provider.tsx");
   assert.match(
     provider,
-    /\.setToolConfirmation\(\s*partId,\s*approvalId,\s*sessionId,\s*`\$\{sessionId \|\| "_default"\}:\$\{threadId\}`,\s*threadId,\s*undefined,\s*runId,\s*\)/,
+    /\.setToolConfirmation\(\s*partId,\s*approvalId,\s*sessionId,\s*`\$\{sessionId \|\| "_default"\}:\$\{threadId\}`,\s*threadId,\s*undefined,\s*runId,\s*undefined,\s*toolName,\s*undefined,\s*mcpConnection,\s*\)/,
+  );
+});
+
+test("the live stream records which tool a parked call is for", () => {
+  // From the tool_start that parked it, not from the card: tool_start can reuse a card drawn for another call.
+  assert.match(
+    readSrc("features/chat/api/chat-adapter.ts"),
+    /\.setToolConfirmation\(\s*id,\s*approvalId,[^;]*?\bcancelId,\s*computerUseAsk\(toolEvent\.computer_use\),\s*toolEvent\.tool_name as string,\s*sandboxPathsFrom\(toolEvent\.sandbox_paths\),\s*mcpConnection,\s*\)/,
   );
 });
 
@@ -281,24 +286,11 @@ test("the open chat is left out of the waiting marks: its card is on screen", ()
   assert.equal(readers.length, 4, "a reader skips the open-chat exclusion");
 });
 
-test("Return to Chat opens the newest waiting chat while one waits, else the newest running one", () => {
-  const running = { "chat-a": true, "chat-b": true, "chat-c": false };
-  assert.equal(returnToChatThreadId(running, new Set()), "chat-b");
-  // The older chat waits while the newer one generates: the row's mark is chat-a's.
-  assert.equal(returnToChatThreadId(running, new Set(["chat-a"])), "chat-a");
-  assert.equal(returnToChatThreadId(running, new Set(["chat-a", "chat-b"])), "chat-b");
-  // A stale wait on a chat that stopped running does not count.
-  assert.equal(returnToChatThreadId(running, new Set(["chat-c"])), "chat-b");
-  assert.equal(returnToChatThreadId({}, new Set(["chat-a"])), null);
-});
-
-test("Return to Chat targets a waiting chat whenever the row shows the mark", () => {
-  const sidebar = readSrc("components/app-sidebar.tsx");
-  const target =
-    /const runningTarget = useMemo\(\(\) => \{[\s\S]*?\n  \}, \[[^\]]*\]\);/.exec(sidebar)?.[0] ?? "";
-  assert.ok(target, "runningTarget not found");
-  assert.match(target, /returnToChatThreadId\(runningByThreadId, approvalWaitingElsewhere\)/);
-  assert.match(target, /\[runningByThreadId, approvalWaitingElsewhere, allChatItems\]/);
+test("the top row is New chat on every route", () => {
+  const row = /<NavItem\s+icon=\{PencilEdit02Icon\}[\s\S]*?\n {12}\/>/.exec(readSrc("components/app-sidebar.tsx"))?.[0] ?? "";
+  assert.match(row, /label=\{t\("shell\.navigation\.newChat"\)\}/);
+  assert.match(row, /onClick=\{\(\) => openNewChat\(null\)\}/);
+  assert.doesNotMatch(row, /spinner|isChatRoute/);
 });
 
 test("a first turn parked before its chat had an id marks the row once the run is adopted", () => {

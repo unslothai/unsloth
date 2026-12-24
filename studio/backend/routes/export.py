@@ -43,6 +43,7 @@ except ImportError:
         sys.path.insert(0, str(parent_backend))
     from core.export import get_export_backend
 
+from models.export import QAT_EXPORT_METHOD
 from models import (
     LoadCheckpointRequest,
     ExportCancelRequest,
@@ -54,6 +55,8 @@ from models import (
     ExportLoRAAdapterRequest,
     ConvertQ4NXRequest,
     ExportDiffusionLoRARequest,
+    ExportRunRequest,
+    ExportRunStatus,
     LlmCompressorExportProbeResponse,
     ExportDecisionInfoResponse,
     MoeInfoResponse,
@@ -63,8 +66,8 @@ router = APIRouter()
 logger = get_logger(__name__)
 
 
-async def _ensure_export_supported() -> None:
-    """Reject mutating exports server-side (400 if unsupported; 409 during a .venv_t5_latest install, else half-swapped sidecar). Read-only endpoints stay ungated."""
+async def _ensure_export_supported(adapter: bool = False) -> None:
+    """Reject mutating exports server-side (400 if unsupported; 409 during a .venv_t5_latest install, else half-swapped sidecar). Read-only endpoints stay ungated. adapter: also allowed where only adapters export (CPU-backend training)."""
     from utils.transformers_latest import is_install_in_progress
 
     if is_install_in_progress():
@@ -77,7 +80,9 @@ async def _ensure_export_supported() -> None:
 
     # Off-loop: detection is deferred past bind, so the first call can wait on a cold import.
     cap = await asyncio.to_thread(export_capability)
-    if not cap.get("export_supported", True):
+    if not cap.get("export_supported", True) and not (
+        adapter and cap.get("adapter_export_supported")
+    ):
         raise HTTPException(
             status_code = 400,
             detail = cap.get("export_unsupported_message")
@@ -119,6 +124,8 @@ def _authorized_adapter_base(checkpoint_path: str) -> Optional[str]:
     for name in dict.fromkeys([base, *bases]):
         if name:
             account_access.require_model_access(name)
+            account_access.require_adapter_chain_access(name)
+    account_access.require_listed_adapters_access(checkpoint_path)
     return base or None
 
 
@@ -138,7 +145,7 @@ async def load_checkpoint(
     validate_job_paths(request.model_dump())
     base_model = await asyncio.to_thread(_authorized_adapter_base, request.checkpoint_path)
     try:
-        await _ensure_export_supported()
+        await _ensure_export_supported(adapter = True)
         export_hf_token = _resolve_export_hf_token(request.hf_token, allow_ambient = allow_ambient)
         # Unset lets the backend pick 16-bit for a full fine-tune.
         load_in_4bit = request.load_in_4bit if "load_in_4bit" in request.model_fields_set else None
@@ -148,6 +155,8 @@ async def load_checkpoint(
             backend.load_checkpoint,
             checkpoint_path = request.checkpoint_path,
             base_model = base_model,
+            # Checked with no adapter config: one written later must not pick a base unchecked.
+            adapter_free = base_model is None and account_access.managed_account(),
             max_seq_length = request.max_seq_length,
             load_in_4bit = load_in_4bit,
             offload_layers = request.offload_layers,
@@ -237,8 +246,13 @@ async def cancel_export(
 
 
 @router.get("/status", response_model = ExportStatusResponse)
-async def get_export_status(current_subject: str = Depends(get_current_subject)):
-    """Get export backend status (loaded checkpoint, model type, PEFT flag)."""
+async def get_export_status(
+    run_id: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+):
+    """Get export backend status (loaded checkpoint, model type, PEFT flag).
+
+    With `run_id`, `run` is that run while the server still knows it, else the latest one.
+    """
     if job_is_foreign(get_export_backend()):
         return ExportStatusResponse(
             current_checkpoint = None,
@@ -265,11 +279,13 @@ async def get_export_status(current_subject: str = Depends(get_current_subject))
             is_export_active = bool(backend.is_export_active()),
             active_op_kind = backend.get_active_op_kind(),
             last_op_seq = int(last_op["seq"]) if last_op else 0,
+            last_op_id = last_op.get("id") if last_op else None,
             last_op_kind = last_op.get("kind") if last_op else None,
             last_op_status = last_op.get("status") if last_op else None,
             last_op_output_path = last_op_output_path,
             last_op_error = last_op.get("error") if last_op else None,
             decision = getattr(backend, "decision", None),
+            run = backend.get_run(run_id),
         )
     except Exception as e:
         logger.error(f"Error getting export status: {e}", exc_info = True)
@@ -413,6 +429,17 @@ async def get_decision_export_info(
 ):
     """GGUF export options for a decision model checkpoint (Clef / Laya); decision is null otherwise."""
     validate_job_paths({"checkpoint_path": checkpoint_path})
+    if account_access.managed_account():
+        from core.export.decision import adapter_load_bases
+        from utils.paths.path_utils import is_network_or_device_path
+
+        # On Windows, probing a share signs in to that host as the service account (NTLM).
+        if any(is_network_or_device_path(base) for base in adapter_load_bases(checkpoint_path)):
+            raise HTTPException(
+                status_code = 400,
+                detail = "This checkpoint names a base model on a network share. "
+                "Download the base model and point the adapter at a local folder instead.",
+            )
     from core.export.decision import decision_preview
 
     try:
@@ -492,6 +519,15 @@ async def get_moe_info(
             from utils.models.model_config import get_base_model_from_lora_identifier
 
             base = await asyncio.to_thread(get_base_model_from_lora_identifier, model, probe_token)
+            from utils.datasets.remote_images import is_network_share
+
+            if isinstance(base, str) and is_network_share(base):
+                # The Hub repo picked this path; probing it on Windows authenticates to that host (NTLM).
+                raise HTTPException(
+                    status_code = 400,
+                    detail = f"The adapter '{model}' names a base model on a network share. "
+                    "Download the base model and export from a local folder instead.",
+                )
             if hub_adapter and not base:
                 # A confirmed adapter whose base could not be read (a failed download after its
                 # retries): unknown, not dense.
@@ -532,6 +568,27 @@ async def export_merged_model(
     try:
         await _ensure_export_supported()
         backend = get_export_backend()
+        expected_checkpoint = request.expected_checkpoint
+        qat_kwargs = {}
+        if request.compressed_method == QAT_EXPORT_METHOD:
+            # The scheme comes from the run that trained the checkpoint, never from the client.
+            from utils.models.checkpoints import qat_training_run
+
+            checkpoint = expected_checkpoint or getattr(backend, "current_checkpoint", None)
+            qat_run = await asyncio.to_thread(qat_training_run, checkpoint)
+            if qat_run is None:
+                raise HTTPException(
+                    status_code = 400,
+                    detail = "This checkpoint was not trained with QAT in Studio, so it has no "
+                    "trained QAT scheme to export in.",
+                )
+            qat_distill = qat_run[1]
+            if qat_distill is not None:
+                # As the trainer sends it: 0 means off (False); Core reads a numeric 0 as a QAD config.
+                qat_distill = float(qat_distill) if qat_distill else False
+            qat_kwargs = {"qat_scheme": qat_run[0], "qat_distill": qat_distill}
+            # Exported only while the looked-up checkpoint is still the loaded one.
+            expected_checkpoint = checkpoint
         success, message, output_path = await asyncio.to_thread(
             backend.export_merged_model,
             save_directory = request.save_directory,
@@ -546,9 +603,10 @@ async def export_merged_model(
             private = request.private,
             compressed_method = request.compressed_method,
             install_missing_dependencies = request.install_missing_dependencies,
-            expected_checkpoint = request.expected_checkpoint,
+            expected_checkpoint = expected_checkpoint,
             op_id = request.op_id,
             reap = request.reap.model_dump() if request.reap else None,
+            **qat_kwargs,
         )
 
         if not success:
@@ -654,6 +712,11 @@ async def export_gguf(
     Wraps ExportBackend.export_gguf.
     """
     validate_job_paths(request.model_dump())
+    if request.npu_q4nx:
+        from starlette.concurrency import run_in_threadpool
+        from utils.q4nx_export_gate import Q4NX_EXPORT_UNAVAILABLE_DETAIL, q4nx_export_allowed
+        if not await run_in_threadpool(q4nx_export_allowed):
+            raise HTTPException(status_code = 403, detail = Q4NX_EXPORT_UNAVAILABLE_DETAIL)
     if request.reap and request.reap.dataset:
         validate_job_paths({"hf_dataset": request.reap.dataset, "hf_token": request.hf_token})
     try:
@@ -683,6 +746,12 @@ async def export_gguf(
         if not success:
             raise HTTPException(status_code = 400, detail = message)
 
+        if request.npu_q4nx and output_path:
+            from core.inference.npu_local_models import EXPORT_SUBFOLDER, hidden_in_exports
+
+            # The NPU picker finds <save>/npu-q4nx only once the save folder is registered.
+            if hidden_in_exports(Path(output_path) / EXPORT_SUBFOLDER):
+                await asyncio.to_thread(_try_register_external_export, Path(output_path))
         if getattr(backend, "decision", None):
             details = await asyncio.to_thread(_decision_export_details, output_path)
         else:
@@ -716,6 +785,11 @@ async def convert_q4nx(
     Needs no loaded checkpoint or GPU, so it runs here rather than in the export worker.
     """
     validate_job_paths(request.model_dump())
+    from starlette.concurrency import run_in_threadpool
+    from utils.q4nx_export_gate import Q4NX_EXPORT_UNAVAILABLE_DETAIL, q4nx_export_allowed
+
+    if not await run_in_threadpool(q4nx_export_allowed):
+        raise HTTPException(status_code = 403, detail = Q4NX_EXPORT_UNAVAILABLE_DETAIL)
     # A managed account may only read a GGUF inside its own workspace.
     account_path(request.gguf_path)
     if bool(request.gguf_path) == bool(request.repo_id and request.filename):
@@ -757,6 +831,11 @@ async def convert_q4nx(
     except Exception as e:
         logger.error(f"Q4NX conversion failed: {e}", exc_info = True)
         raise HTTPException(status_code = 400, detail = f"Q4NX conversion failed: {e}")
+    from core.inference.npu_local_models import hidden_in_exports
+
+    # The NPU picker lists registered folders too; _export_details registers one outside exports.
+    if hidden_in_exports(Path(output_path)):
+        await asyncio.to_thread(_try_register_external_export, Path(output_path))
     return ExportOperationResponse(
         success = True,
         message = "Converted to Q4NX for the AMD NPU",
@@ -821,7 +900,7 @@ async def export_lora_adapter(
     """
     validate_job_paths(request.model_dump())
     try:
-        await _ensure_export_supported()
+        await _ensure_export_supported(adapter = True)
         backend = get_export_backend()
         success, message, output_path = await asyncio.to_thread(
             backend.export_lora_adapter,
@@ -866,13 +945,106 @@ async def export_lora_adapter(
         )
 
 
+# Referenced here so a run outlives the request that started it.
+_export_runs: set = set()
+_export_run_lock = asyncio.Lock()
+
+
+async def _drive_export_run(
+    request: ExportRunRequest, subject: str, allow_ambient: bool
+) -> Tuple[Optional[Dict[str, Any]], Optional[HTTPException]]:
+    from core.export.orchestrator import CHECKPOINT_CHANGED, OP_CANCELLED
+
+    backend = get_export_backend()
+    tie = {"op_id": request.op_id, "expected_checkpoint": request.load.checkpoint_path}
+    load = request.load.model_copy(update = {"op_id": request.op_id})
+    summary = request.summary
+    exports = [(export_merged_model, body) for body in request.merged]
+    if request.gguf is not None:
+        exports.append((export_gguf, request.gguf))
+    if request.lora is not None:
+        exports.append((export_lora_adapter, request.lora))
+    if any(body.compressed_method == QAT_EXPORT_METHOD for body in request.merged):
+        # QAT needs the 16-bit base, and re-applying it rounds the base weights in place: load in
+        # 16-bit and run the QAT exports after every other export.
+        order = sorted(
+            range(len(exports)),
+            key = lambda i: getattr(exports[i][1], "compressed_method", None) == QAT_EXPORT_METHOD,
+        )
+        exports = [exports[i] for i in order]
+        # Outputs come back in run order, and the page labels them by position.
+        labels = (summary or {}).get("outputLabels")
+        if isinstance(labels, list) and len(labels) == len(order):
+            summary = {**summary, "outputLabels": [labels[i] for i in order]}
+        if "load_in_4bit" not in load.model_fields_set:
+            load = load.model_copy(update = {"load_in_4bit": False})
+            load.model_fields_set.add("load_in_4bit")
+    run = failure = None
+    async with _export_run_lock:
+        try:
+            run = await asyncio.to_thread(backend.start_run, request.op_id, len(exports), summary)
+            await load_checkpoint(load, subject, allow_ambient)
+            run["phase"] = "exporting"
+            for route, body in exports:
+                response = await route(body.model_copy(update = tie), subject, allow_ambient)
+                run["outputs"].append(response.details)
+                run["steps_done"] += 1
+        except HTTPException as exc:
+            failure = exc
+        except Exception as exc:
+            logger.error(f"Export run failed: {exc}", exc_info = True)
+            failure = HTTPException(status_code = 500, detail = "Export failed")
+        if run is None:
+            return None, failure
+        phase = "success"
+        if failure is not None:
+            detail = failure.detail
+            if isinstance(detail, dict):
+                detail = detail.get("message")
+            last_op = backend.get_last_op() or {}
+            stopped = last_op.get("id") == request.op_id and last_op.get("status") == "cancelled"
+            phase = "cancelled" if stopped or detail == OP_CANCELLED else "error"
+            run["error"] = str(detail or "Export failed")
+        # A refusal means another load replaced this run's checkpoint; that worker is not this run's to free.
+        if failure is None or failure.detail != CHECKPOINT_CHANGED:
+            try:
+                await cleanup_export_memory(subject)
+            except HTTPException:
+                pass
+        run["phase"] = phase
+    return run, failure
+
+
+@router.post("/run", response_model = ExportRunStatus)
+async def run_export(
+    request: ExportRunRequest,
+    current_subject: str = Depends(get_current_subject),
+    allow_ambient: bool = Depends(allow_ambient_hf_token),
+):
+    """Load a checkpoint, make every requested export from it, then free the worker.
+
+    Runs on the server, so it finishes even if the caller's page reloads or closes; GET
+    /api/export/status reports it as `run`. A run started while another is going waits its turn.
+    """
+    if not (request.merged or request.gguf or request.lora):
+        raise HTTPException(status_code = 400, detail = "Name at least one export to run.")
+    if _export_run_lock.locked() and job_is_foreign(get_export_backend()):
+        raise HTTPException(status_code = 409, detail = {"code": "job_busy", "message": "Busy"})
+    task = asyncio.create_task(_drive_export_run(request, current_subject, allow_ambient))
+    _export_runs.add(task)
+    task.add_done_callback(_export_runs.discard)
+    run, failure = await asyncio.shield(task)
+    if failure is not None:
+        raise failure
+    return run
+
+
 # SSE shape mirrors routes/training.py: id/event/data, leading retry:, Last-Event-ID.
 def _format_sse(
     data: str,
     event: str,
     event_id: Optional[int] = None,
 ) -> str:
-    """Format a single SSE message with id/event/data fields."""
     lines = []
     if event_id is not None:
         lines.append(f"id: {event_id}")
@@ -962,8 +1134,7 @@ async def stream_export_logs(
                         yield _format_sse("{}", event = "heartbeat")
                         last_yield = now
                     if not backend.is_export_active():
-                        # Let the reader thread drain trailing lines printed just
-                        # before the worker signalled done.
+                        # Reader drains lines printed just before the worker signalled done.
                         if idle_since is None:
                             idle_since = now
                         elif now - idle_since > 1.0:

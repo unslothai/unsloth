@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useTimeFormat } from "@/lib/time-format";
 import { CodeToggleIcon } from "@/components/assistant-ui/code-toggle-icon";
 import { CodeSourceView } from "@/components/code-source-view";
 import { DocumentView, documentKind, isMarkdown, sheetDelimiter } from "@/components/file-viewer";
@@ -46,7 +47,7 @@ import { type NoteFormat, type NoteReadOnlyReason, encodeNote } from "../note-te
 import { canReveal, revealInFolder, useRevealLabel } from "../reveal";
 import { KindIcon } from "./library-cards";
 import { UnsavedChangesDialog } from "./library-dialogs";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const PAGE_SCALES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
@@ -99,7 +100,8 @@ function bodyFor(item: LibraryItem): Body {
 
 function hasSource(item: LibraryItem, body: Body): boolean {
   if (body === "web" || body === "markdown") return true;
-  return body === "document" && sheetDelimiter(ownName(item), item.contentType) !== null;
+  if (body !== "document") return false;
+  return documentKind(ownName(item), item.contentType) === "notebook" || sheetDelimiter(ownName(item), item.contentType) !== null;
 }
 
 function viewFor(item: LibraryItem, showCode: boolean): Body {
@@ -163,6 +165,7 @@ const READ_ONLY_REASONS: Record<NoteReadOnlyReason, TranslationKey> = {
 function ModelDetails({ item }: { item: LibraryItem }) {
   const t = useT();
   const locale = useLocale();
+  useTimeFormat();
   const unknown = t("library.preview.unknown");
   const rows: [string, string][] = [
     [t("library.preview.type"), t(modelLabelKey(item) ?? "library.modelKind.model")],
@@ -508,6 +511,7 @@ export function LibraryPreview({
 }) {
   const t = useT();
   const locale = useLocale();
+  useTimeFormat();
   const [codeFor, setCodeFor] = useState<string | null>(null);
   const showCode = item !== null && codeFor === item.id;
   const body = item ? bodyFor(item) : "none";

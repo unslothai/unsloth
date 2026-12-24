@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { visibleInterval } from "@/lib/visible-interval";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,9 +33,9 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { RefreshGlyph } from "@/lib/refresh-icon";
 import { FileGlyph } from "@/lib/file-icon";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   DashedLineCircleIcon as CircleDashedIcon,
-  Delete02Icon,
   Telescope02Icon,
   LinkSquare02Icon,
   Edit03Icon,
@@ -62,6 +64,17 @@ import {
   updateResearchPlan,
 } from "../api/research-api";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { isExternalModelId } from "../external-providers";
+import { clampReasoningEffortToLevels, researchReasoningRequested } from "../provider-capabilities";
+import {
+  buildResearchInferenceRequest,
+  type ResearchInferenceRequest,
+} from "../research-inference-request";
+// eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
+import {
+  pinnedCheckpoint,
+  servedCheckpoint,
+} from "@/features/hub/lib/model-identity";
 import {
   type ResearchActivity,
   ensureResearchRunFollowed,
@@ -338,6 +351,7 @@ const ActivityRow = memo(function ActivityRow({
   const setActivityOpen = useResearchRunStore(
     (state) => state.setActivityOpen,
   );
+  useTimeFormat();
   const open =
     storedOpen ??
     (activity.state === "running" || activity.state === "action");
@@ -502,10 +516,10 @@ const ActivityRow = memo(function ActivityRow({
             {activity.title}
           </span>
           <time className="shrink-0 text-ui-10p5 tabular-nums text-muted-foreground">
-            {new Date(activity.createdAt).toLocaleTimeString([], {
-              hour: "numeric",
-              minute: "2-digit",
-            })}
+            {new Date(activity.createdAt).toLocaleTimeString(
+              [],
+              withTimeFormat({ hour: "numeric", minute: "2-digit" }),
+            )}
           </time>
           {hasDetails ? (
             <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/activity:rotate-180" />
@@ -667,7 +681,7 @@ function PlanReview({ runId }: { runId: string }): ReactElement | null {
                         }}
                         aria-label={`Remove step ${index + 1}`}
                       >
-                        <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} />
+                        <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} />
                       </Button>
                     </div>
                     <Textarea
@@ -783,6 +797,36 @@ function PlanReview({ runId }: { runId: string }): ReactElement | null {
   );
 }
 
+function localInferenceRequest(
+  runtime: ReturnType<typeof useChatRuntimeStore.getState>,
+): ResearchInferenceRequest | undefined {
+  const checkpoint = runtime.params.checkpoint.trim();
+  if (!checkpoint || isExternalModelId(checkpoint)) return undefined;
+  return buildResearchInferenceRequest({
+    checkpoint: pinnedCheckpoint(
+      servedCheckpoint(
+        runtime.loadedModels,
+        checkpoint,
+        runtime.activeGgufVariant,
+      ),
+      runtime.activeGgufVariant,
+    ),
+    temperature: runtime.params.temperature,
+    topP: runtime.params.topP,
+    maxTokens: runtime.params.maxTokens,
+    reasoningRequested: researchReasoningRequested(runtime),
+    reasoningStyle: runtime.reasoningStyle,
+    reasoningEffort: runtime.reasoningEffort,
+    reasoningEffortLevels: runtime.reasoningEffortLevels,
+    clampReasoningEffort: (effort, levels) =>
+      clampReasoningEffortToLevels(
+        effort,
+        levels,
+        runtime.reasoningEffortDefault,
+      ),
+  });
+}
+
 function ResearchActions({ runId }: { runId: string }): ReactElement | null {
   const run = useResearchRunStore((state) => state.sessions[runId]?.run);
   const [pending, setPending] = useState(false);
@@ -796,6 +840,7 @@ function ResearchActions({ runId }: { runId: string }): ReactElement | null {
       const retried = await retryResearchRun(run.id, {
         modelTimeoutSeconds: settings.researchModelTimeoutSeconds,
         websitePolicy: settings.researchWebsitePolicy,
+        inferenceRequest: localInferenceRequest(settings),
       });
       ingestResearchUpdate(retried);
       useResearchRunStore.getState().setConnectionError(retried.id, null);
@@ -828,8 +873,8 @@ export function ResearchActivityPanel({
   variant = "panel",
 }: {
   runId: string;
-  onClose: () => void;
-  variant?: "panel" | "sheet";
+  onClose?: () => void;
+  variant?: "panel" | "sheet" | "tab";
 }): ReactElement {
   const session = useResearchRunStore((state) => state.sessions[runId]);
   const [elapsedNow, setElapsedNow] = useState<number | null>(null);
@@ -847,8 +892,7 @@ export function ResearchActivityPanel({
 
   useEffect(() => {
     if (!session || terminalStatuses.has(session.run.status)) return;
-    const timer = window.setInterval(() => setElapsedNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => setElapsedNow(Date.now()), 1000);
   }, [session?.run.status]);
 
   if (!session) {
@@ -881,7 +925,8 @@ export function ResearchActivityPanel({
       aria-label="Research activity"
       className={cn(
         "relative flex min-h-0 flex-col bg-background text-foreground",
-        variant === "sheet" && "h-full",
+        variant !== "panel" && "h-full",
+        variant === "panel" && "side-pane-lock-cover",
       )}
       style={
         variant === "panel"
@@ -936,14 +981,16 @@ export function ResearchActivityPanel({
               )}
             </p>
           </div>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={onClose}
-            aria-label="Close research activity"
-          >
-            <HugeiconsIcon icon={Cancel01Icon} />
-          </Button>
+          {onClose ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={onClose}
+              aria-label="Close research activity"
+            >
+              <HugeiconsIcon icon={Cancel01Icon} />
+            </Button>
+          ) : null}
         </div>
         {session.connection === "reconnecting" ? (
           <div

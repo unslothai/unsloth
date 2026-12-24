@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { browserFrameUrl, type PageResponse, requestForPage } from "./api";
-import { type AnnotateEvent, type FrameMessage, parseFrameMessage, userActionGate } from "./frame-message";
+import { type AnnotateEvent, type FrameMessage, type WebAnchor, parseFrameMessage, userActionGate } from "./frame-message";
 import { pageRequests } from "./page-requests";
 import { type ScrollPosition, useBrowserStore } from "./store";
 import {
@@ -30,6 +30,8 @@ export function useFrameAvailable(tabId: string | null): boolean {
   return useSyncExternalStore(subscribeFrames, () => !!tabId && frames.has(tabId), () => false);
 }
 
+export type MarkNumber = [id: number, number: number, saved?: WebAnchor | null];
+
 export type FrameCommand =
   | { command: "find"; query: string }
   | { command: "findStep"; delta: -1 | 1 }
@@ -48,10 +50,10 @@ export type FrameCommand =
       seq: number | null;
       refused: boolean;
     }
-  | { command: "annotateInstall"; code: string }
+  | { command: "annotateInstall"; code: string; numbers?: MarkNumber[] }
   | { command: "annotate"; on: boolean; color?: string }
   | { command: "annotateForget"; id: number }
-  | { command: "annotateNumbers"; numbers: Array<[number, number]> }
+  | { command: "annotateNumbers"; numbers: MarkNumber[] }
   | { command: "agent"; id: string; op: Record<string, unknown>; code?: string }
   | ({ command: "response"; id: string } & (({ ok: true } & PageResponse) | { ok: false }));
 
@@ -89,7 +91,7 @@ export function onFrameAnnotate(tabId: string, listener: (event: AnnotateEvent) 
   };
 }
 
-/** Register an artifact's opaque-origin frame for annotation commands only. */
+/** Register an artifact's opaque-origin frame for annotation and browser agent commands only. */
 export function registerArtifactFrame(tabId: string, frame: HTMLIFrameElement): () => void {
   frames.set(tabId, frame);
   for (const notify of frameListeners) notify();
@@ -97,6 +99,7 @@ export function registerArtifactFrame(tabId: string, frame: HTMLIFrameElement): 
     if (event.source !== frame.contentWindow || event.origin !== "null") return;
     const message = parseFrameMessage(event.data);
     if (message?.type === "annotate") annotateListeners.get(tabId)?.(message.event);
+    else if (message?.type === "agent") agentRequests.get(message.id)?.({ installed: message.installed, result: message.result });
   };
   window.addEventListener("message", listener);
   return () => {
@@ -156,6 +159,7 @@ export function PageFrame({
   base,
   ownBase = false,
   anyOrigin = false,
+  siteCookies = false,
   refresh,
   title,
   tabId,
@@ -173,6 +177,7 @@ export function PageFrame({
   base: string | null;
   ownBase?: boolean;
   anyOrigin?: boolean;
+  siteCookies?: boolean;
   refresh?: { delay: number; url: string } | null;
   title: string;
   onMessage: (message: FrameMessage) => void;
@@ -240,6 +245,7 @@ export function PageFrame({
             frame,
             message.url,
             message.seq,
+            message.sameSite,
           );
         return;
       }
@@ -341,6 +347,7 @@ export function PageFrame({
             base,
             ownBase,
             anyOrigin,
+            siteCookies,
             refresh: refresh ?? null,
             zoom: zoomRef.current,
             muted: mutedRef.current,

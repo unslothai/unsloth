@@ -123,9 +123,8 @@ def native_cp314(ips, monkeypatch):
 
 @pytest.fixture
 def soxr_published(ips, monkeypatch):
-    """Answer the index for soxr, which publishes no win_arm64 wheel in any release, so it
-    alone would decide tests that are about something else. test_librosa_still_needs_soxr
-    covers soxr itself."""
+    """Answers the index for soxr, which publishes no win_arm64 wheel in any release, so it would
+    otherwise decide unrelated tests; test_librosa_still_needs_soxr covers soxr itself."""
     real = ips._public_index_win_arm64_versions
     monkeypatch.setattr(
         ips,
@@ -259,25 +258,25 @@ class TestBlockersDecideEvenWhenThePackageItselfIsHosted:
 
         return build
 
-    TENSORBOARD = ("tensorboard", "1.0.0") + PURE
     LIBROSA = ("librosa", "1.0.0") + PURE
+    NUMBA_CHAIN = (("llvmlite", "1.0.0") + HERE, ("numba", "1.0.0") + HERE)
 
     @pytest.mark.parametrize(
         "specs, package, still_skipped, why",
         [
-            ((TENSORBOARD,), "tensorboard", True, "its own wheel does not answer for grpcio"),
+            ((LIBROSA,), "librosa", True, "its own wheel does not answer for soxr"),
             (
-                (TENSORBOARD, ("grpcio", "1.74.0") + HERE),
-                "tensorboard",
+                (LIBROSA, *NUMBA_CHAIN, ("soxr", "0.3.2") + HERE),
+                "librosa",
                 False,
-                "grpcio at tensorboard's own floor of >=1.74.0 lifts it",
+                "soxr at librosa's own floor of >=0.3.2 lifts it",
             ),
             (
-                (TENSORBOARD, ("grpcio", "1.60.0") + HERE),
-                "tensorboard",
+                (LIBROSA, *NUMBA_CHAIN, ("soxr", "0.1.0") + HERE),
+                "librosa",
                 True,
                 "a blocker below that floor used to lift the skip on the name alone, and the "
-                "extras pass then failed on tensorboard's own metadata",
+                "extras pass then failed on librosa's own metadata",
             ),
             (
                 (LIBROSA, ("llvmlite", "1.0.0") + HERE),
@@ -293,9 +292,9 @@ class TestBlockersDecideEvenWhenThePackageItselfIsHosted:
             ),
         ],
         ids = [
-            "tensorboard-alone",
-            "tensorboard-and-grpcio",
-            "grpcio-below-the-floor",
+            "librosa-alone",
+            "librosa-and-its-blockers",
+            "soxr-below-the-floor",
             "librosa-llvmlite-only",
             "tiktoken-no-blockers",
         ],
@@ -513,19 +512,20 @@ class TestAHostedWheelMustAlsoSatisfyThePin:
         assert "tiktoken" not in ips._windows_arm64_skip_packages(req)
 
     @pytest.mark.parametrize(
-        "grpcio, still_skipped",
-        [("1.60.0", True), ("1.74.0", False)],
+        "soxr, still_skipped",
+        [("0.1.0", True), ("0.3.2", False)],
         ids = ["below-the-floor", "at-the-floor"],
     )
     def test_a_blocker_with_no_line_of_its_own_is_checked_against_its_floor(
-        self, ips, wheelhouse, grpcio, still_skipped
+        self, ips, wheelhouse, soxr, still_skipped
     ):
-        """A transitive blocker like grpcio is checked against the floor in its parent's metadata."""
-        _stage(wheelhouse, "grpcio", grpcio)
-        req = _req(wheelhouse.parent, "tensorboard==2.21.0\n")
+        """A transitive blocker like soxr is checked against the floor in its parent's metadata."""
+        for dist, version in (("llvmlite", "1.0.0"), ("numba", "0.62.0"), ("soxr", soxr)):
+            _stage(wheelhouse, dist, version)
+        req = _req(wheelhouse.parent, "librosa==0.11.0\n")
         assert (
-            "tensorboard" in ips._windows_arm64_skip_packages(req)
-        ) is still_skipped, f"grpcio {grpcio} against tensorboard's grpcio>=1.74.0"
+            "librosa" in ips._windows_arm64_skip_packages(req)
+        ) is still_skipped, f"soxr {soxr} against librosa's soxr>=0.3.2"
 
     def test_a_blocker_with_no_floor_keeps_the_name_only_answer(self, ips, wheelhouse):
         """llvmlite has no entry: nothing states a floor for it, so a guess is not made."""
@@ -640,9 +640,8 @@ class TestDuplicateRequirementRowsAreSplitByMarker:
 
 
 class TestAPrereleaseWheelDoesNotSatisfyAFinalPin:
-    """A wheelhouse holding 0.13.0rc1 must not unskip a package pinned to ==0.13.0: the
-    numeric comparison reduced both to (0, 13, 0), so the skip was dropped and uv -- which
-    applies PEP 440 properly -- fell to the ARM64 sdist the skip list exists to avoid."""
+    """A 0.13.0rc1 wheel must not unskip a package pinned to ==0.13.0: numeric comparison reduced
+    both to (0, 13, 0), so uv (which applies PEP 440) fell to the ARM64 sdist."""
 
     @pytest.mark.parametrize(
         "version, specifier, expected, why",
@@ -773,9 +772,8 @@ class TestAnExplicitPinIsNotOverriddenByThePreservationShortcut:
 
 
 class TestThePublicIndexUnblocksWhatItAlreadyPublishes:
-    """The skip list was decided from the local wheelhouse alone, so a native CPython 3.14
-    ARM64 host -- where llvmlite and numba both publish a win_arm64 wheel, cp314 being the
-    only tag either publishes one for -- had librosa dropped with its chain resolvable."""
+    """The skip list used only the local wheelhouse, so a native CPython 3.14 ARM64 host dropped
+    librosa with its chain resolvable, as llvmlite and numba publish cp314 win_arm64 wheels."""
 
     def test_the_recorded_versions_clear_the_blocker_floors(self, ips):
         """A recorded version below the floor would unblock nothing but this table."""
@@ -827,9 +825,8 @@ class TestThePublicIndexUnblocksWhatItAlreadyPublishes:
 
 
 class TestThePublicIndexClaimNeedsTheIndex:
-    """What PyPI publishes is only availability if the resolve will look at PyPI: offline, or
-    pointed at an exclusive corporate index, unblocking librosa drops the skip and then fails
-    the whole extras pass on a numba chain nothing serves."""
+    """What PyPI publishes counts only if the resolve reaches PyPI; offline or on an exclusive
+    index, unblocking librosa fails on a numba chain nothing serves."""
 
     @pytest.fixture(autouse = True)
     def _native(self, ips, monkeypatch, native_cp314):
@@ -1295,9 +1292,8 @@ class TestInstallPs1HandsOverWhatPyPIProvides:
 
 
 class TestAHostedTorchcodecIsInstalledByItsStep:
-    """The requirement filter kept a hosted torchcodec's row, but no requirements file has one,
-    and the dedicated step skipped every platform without a published wheel. Hosting the wheel
-    therefore re-enabled nothing, against what the drop list in install.ps1 promises."""
+    """Hosting torchcodec re-enabled nothing, against install.ps1's drop list: no requirements file
+    has its row, and the dedicated step skips platforms without a published wheel."""
 
     @pytest.fixture
     def native(self, ips, monkeypatch, wheelhouse):
@@ -1337,6 +1333,7 @@ class TestAHostedTorchcodecIsInstalledByItsStep:
             _wheelhouse_hosts = lambda name: hosted is not None,
             _wheelhouse_torchcodec_version = lambda torch_version: hosted,
             _probe_installed_torch_version = lambda: "2.10.0+cu134",
+            _torchcodec_blocker = lambda: None,
             _progress = Mock(),
             _note = Mock(),
             pip_install_try = lambda label, *a, **kw: calls.append((a, kw)) or True,

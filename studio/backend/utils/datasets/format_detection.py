@@ -4,8 +4,9 @@
 """Dataset format detection: Alpaca/ShareGPT/ChatML, multimodal/VLM structures, heuristic column mapping."""
 
 import re
+from itertools import islice
 
-from .cells import wrapped_messages
+from .cells import typed_csv_columns, wrapped_messages
 
 
 def _keyword_in_column(keyword: str, col_name: str) -> bool:
@@ -16,6 +17,10 @@ def _keyword_in_column(keyword: str, col_name: str) -> bool:
 CONVERSATION_COLUMNS = ("messages", "conversations", "texts")
 _CHATML_KEYS = frozenset({"role", "content"})
 _SHAREGPT_KEYS = frozenset({"from", "value"})
+PAIR_KEYS = frozenset({"user", "assistant"})
+_MODEL_IMAGE_TOKEN = re.compile(
+    r"<\|image(_pad|_start)?\|>|<start_of_image>|<image_soft_token>|<IMG_CONTEXT>|\[IMG\]"
+)
 _TRACE_SUFFIXES = ("__trace", "_trace")
 _PLAIN_TEXT_SAMPLE_ROWS = 10
 
@@ -161,24 +166,30 @@ def _detect_conversation_column(
 
 
 def is_plain_text_dataset(dataset) -> bool:
-    """One column of non-blank strings: raw text, whatever the column is called (prepare_raw_text_dataset renames it)."""
+    """One string column, any name; blank and null cells are skipped unless typed CSV columns exist."""
     column_names = getattr(dataset, "column_names", None)
     if column_names is not None and len(list(column_names)) != 1:
         return False
-    rows = _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS)
-    if not rows:
-        return False
-    return all(_is_single_string_row(row) for row in rows)
-
-
-def _is_single_string_row(row) -> bool:
-    if not isinstance(row, dict) or len(row) != 1:
-        return False
-    value = next(iter(row.values()))
-    if not isinstance(value, str) or not value.strip() or _is_image_value(value):
-        return False
-    # A column of media paths still needs its other roles mapped.
-    return not value.strip().lower().endswith(_AUDIO_EXTENSIONS)
+    has_text = False
+    for row in _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS):
+        if not isinstance(row, dict) or len(row) != 1:
+            return False
+        col_name, value = next(iter(row.items()))
+        if value is not None and not isinstance(value, str):
+            return False
+        text = (value or "").strip()
+        if not text:
+            if typed_csv_columns(dataset):
+                return False
+            continue
+        if (
+            _is_image_value(value)
+            or text.lower().endswith(_AUDIO_EXTENSIONS)
+            or (_is_video_value(value) and not _is_prose_cell(col_name, value))
+        ):
+            return False
+        has_text = True
+    return has_text
 
 
 def detect_dataset_format(dataset):
@@ -223,7 +234,10 @@ def detect_dataset_format(dataset):
 
 def detect_custom_format_heuristic(dataset):
     """Detection with priority scoring. For ambiguous keywords like 'task': detect the assistant first (unambiguous), then the user by high-priority keywords, then check the REMAINING columns for system keywords (including 'task'), and only fall back to 'task' as the user column when nothing matched system."""
-    sample = next(iter(dataset))
+    try:
+        sample = next(iter(dataset))
+    except StopIteration:
+        return None
     all_columns = list(sample.keys())
 
     mapping = {}
@@ -588,6 +602,23 @@ def detect_custom_format_heuristic(dataset):
         mapping.update({"prompt": "user", "completion": "assistant"})
         has_user = has_assistant = True
 
+    # A letter answer means nothing without its options, so they join the question's user turn.
+    if mapping.get("question") == "user" and mapping.get("answer") == "assistant":
+        passages = [c for c in ("article", "passage", "context") if isinstance(sample.get(c), str)]
+        choices = [c for c in ("options", "choices") if isinstance(sample.get(c), list)]
+        if len(passages) == len(choices) == 1 and system_col in (passages[0], choices[0]):
+            options, answer = sample[choices[0]], sample["answer"]
+            if (
+                isinstance(sample["question"], str)
+                and isinstance(answer, str)
+                and 2 <= len(options) <= 26
+                and all(isinstance(s, str) and s.strip() for s in options)
+                and len(answer.strip()) == 1
+                and answer.strip() in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(options)]
+            ):
+                mapping[passages[0]] = "system"
+                mapping[choices[0]] = "user"
+
     if has_user and has_assistant:
         return mapping
 
@@ -595,11 +626,25 @@ def detect_custom_format_heuristic(dataset):
 
 
 def detect_multimodal_dataset(dataset):
-    sample = next(iter(dataset))
+    try:
+        sample = next(iter(dataset))
+    except StopIteration:
+        return {
+            "is_image": False,
+            "is_video": False,
+            "multimodal_columns": [],
+            "modality_types": [],
+            "is_audio": False,
+            "audio_columns": [],
+            "detected_audio_column": None,
+            "detected_text_column": None,
+            "detected_speaker_column": None,
+        }
     column_names = list(sample.keys())
 
     image_keywords = [
         "image",
+        "images",
         "img",
         "pixel",
         "jpg",
@@ -614,8 +659,6 @@ def detect_multimodal_dataset(dataset):
         "pic",
         "picture",
         "visual",
-        "file_name",
-        "filename",
     ]
 
     audio_keywords = ["audio", "speech", "wav", "waveform", "sound"]
@@ -638,7 +681,11 @@ def detect_multimodal_dataset(dataset):
         if col_name in already_detected:
             continue
         value = sample[col_name]
-        if _is_image_value(value) or _holds_images(value):
+        if (
+            _is_image_value(value)
+            or _holds_images(value)
+            or (_is_file_name_column(col_name) and _names_local_image(value))
+        ):
             multimodal_columns.append(col_name)
             modality_types.add("image")
 
@@ -665,12 +712,25 @@ def detect_multimodal_dataset(dataset):
         audio_set = set(audio_columns)
         multimodal_columns = [c for c in multimodal_columns if c not in audio_set]
 
+    # A {"bytes","path"} video cell would otherwise read as an image, a .webm one as audio.
+    video_columns = detect_video_columns(video_sample(dataset, sample))
+    audio_columns = [c for c in audio_columns if c not in video_columns]
+    if video_columns:
+        multimodal_columns = [c for c in multimodal_columns if c not in video_columns]
+        multimodal_columns += video_columns
+        modality_types.add("video")
+
     detected_text_col = None
     if audio_columns:
-        text_keywords = ["text", "sentence", "transcript", "transcription", "label"]
-        for col_name in column_names:
-            if col_name.lower() in text_keywords:
-                detected_text_col = col_name
+        # A real transcript beats TTS line names (SparkTTS "prompt", LJSpeech "normalized_text").
+        transcript_names = ("text", "sentence", "transcript", "transcription", "label")
+        fallback_names = ("prompt", "normalized_text")
+        for candidates in (transcript_names, fallback_names):
+            for col_name in column_names:
+                if col_name.lower() in candidates:
+                    detected_text_col = col_name
+                    break
+            if detected_text_col:
                 break
 
     is_audio = len(audio_columns) > 0
@@ -686,6 +746,7 @@ def detect_multimodal_dataset(dataset):
 
     return {
         "is_image": len(multimodal_columns) > 0,
+        "is_video": bool(video_columns),
         "multimodal_columns": multimodal_columns,
         "modality_types": list(modality_types),
         "is_audio": is_audio,
@@ -694,6 +755,40 @@ def detect_multimodal_dataset(dataset):
         "detected_text_column": detected_text_col,
         "detected_speaker_column": detected_speaker_col,
     }
+
+
+# A file-name column names documents as often as images: only its value decides.
+def _is_file_name_column(col_name) -> bool:
+    return _keyword_in_column("file_name", col_name) or _keyword_in_column("filename", col_name)
+
+
+def _names_local_image(value) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    import os
+    import stat
+
+    from utils.security.dataset_media import require_readable_media
+
+    from .remote_images import is_network_share
+
+    path = os.path.expanduser(value.strip())
+    # Opening a share signs Windows in to its host (NTLM).
+    if is_network_share(path):
+        return False
+    try:
+        require_readable_media(path)
+        # Nonblocking, then regular files only: opening a FIFO would hang the request.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False
+            head = os.read(fd, 12)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return False
+    return _has_image_header(head) or head[:4] in (b"II*\x00", b"MM\x00*")
 
 
 def _is_decoded_image_value(value) -> bool:
@@ -780,6 +875,217 @@ _AUDIO_EXTENSIONS = (
 )
 
 
+# .webm is also an audio container, so it counts as video only in a column named video.
+_VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".avi", ".m4v", ".mpeg", ".mpg")
+_VIDEO_TEXT_KEYWORDS = (
+    "answer",
+    "completion",
+    "text",
+    "caption",
+    "description",
+    "output",
+    "response",
+    "label",
+)
+# Same aliases as generate_smart_vlm_instruction.
+_VIDEO_QUESTION_KEYWORDS = (
+    "question",
+    "query",
+    "prompt",
+    "instruction",
+    "user_prompt",
+    "problem",
+    "input",
+    "inputs",
+)
+
+
+def encoded_video(value):
+    """A decoded datasets ``Video`` cell as its source {"path", "bytes"} (datasets keeps it on the decoder)."""
+    encoded = getattr(value, "_hf_encoded", None)
+    return encoded if isinstance(encoded, dict) else value
+
+
+def _is_hf_video(value) -> bool:
+    # datasets' Audio cells are torchcodec AudioDecoders carrying the same _hf_encoded source.
+    return (
+        isinstance(getattr(value, "_hf_encoded", None), dict)
+        and "video" in type(value).__name__.lower()
+    )
+
+
+def _is_video_value(value, extensions = _VIDEO_EXTENSIONS) -> bool:
+    if hasattr(value, "_hf_encoded") and not _is_hf_video(value):
+        return False
+    # A decoded audio dict (soundfile / PyAV fallback) can keep an .mp4 path.
+    if isinstance(value, dict) and ("array" in value or "sampling_rate" in value):
+        return False
+    value = encoded_video(value)
+    if isinstance(value, dict):
+        value = value.get("path")
+    if not isinstance(value, str) or len(value) >= 1000:
+        return False
+    return value.strip().lower().split("?")[0].endswith(extensions)
+
+
+def video_sample(
+    dataset,
+    sample: dict,
+    rows: int = 32,
+) -> dict:
+    """``sample`` with each null or blank cell taken from the next rows, so a sparse first row still shows its columns."""
+    import itertools
+
+    def _missing(key, value):
+        # A text-only messages row says nothing about whether later rows carry video.
+        if key == "messages" and isinstance(value, list):
+            return not video_parts(value)
+        return value is None or (isinstance(value, str) and not value.strip())
+
+    missing = [k for k, v in sample.items() if _missing(k, v)]
+    if not missing:
+        return sample
+
+    def _fill(source):
+        filled = dict(sample)
+        for row in itertools.islice(iter(source), 1, rows):
+            for key, value in row.items():
+                if _missing(key, filled.get(key)) and not _missing(key, value):
+                    filled[key] = value
+            if not any(_missing(k, v) for k, v in filled.items()):
+                break
+        return filled
+
+    def _is_media(value):
+        if isinstance(value, (list, tuple)):
+            return bool(value) and _is_media(value[0])
+        if isinstance(value, dict):
+            return any(k in value for k in ("bytes", "array", "path")) or any(
+                map(_is_media, value.values())
+            )
+        return value is not None and not isinstance(value, (str, int, float, bool))
+
+    # Whole rows decode every media cell; a schema mismatch or custom transform could change what a subset sees.
+    missing_keys = set(missing)
+    if len(missing) < len(sample) and any(
+        _is_media(v) for k, v in sample.items() if k not in missing_keys
+    ):
+        try:
+            columns = dataset.column_names
+            fmt = getattr(dataset, "format", None)
+            if (
+                isinstance(columns, list)
+                and set(columns) == set(sample)
+                and not (isinstance(fmt, dict) and fmt.get("type") == "custom")
+            ):
+                return _fill(dataset.select_columns(missing))
+        except Exception:  # noqa: BLE001 -- no column subset: read whole rows
+            pass
+    try:
+        return _fill(dataset)
+    except Exception:  # noqa: BLE001 -- unreadable rows: detect from the first one
+        return sample
+
+
+def video_parts(messages) -> list:
+    if not isinstance(messages, list):
+        return []
+    return [
+        part
+        for message in messages
+        if isinstance(message, dict) and isinstance(message.get("content"), list)
+        for part in message["content"]
+        if isinstance(part, dict) and part.get("type") == "video" and part.get("video") is not None
+    ]
+
+
+_MEDIA_WORDS = frozenset(
+    "video videos clip clips movie movies media image images img file files filename filepath path paths url urls".split()
+)
+
+
+def _is_prose_cell(col_name, value) -> bool:
+    if not isinstance(value, str) or not _is_video_value(value) or len(value.split()) < 2:
+        return False
+    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+", str(col_name))
+    if not _MEDIA_WORDS.isdisjoint(word.lower() for word in words):
+        return False
+    import os
+
+    from utils.security.dataset_media import require_readable_media
+
+    from .remote_images import is_network_share
+
+    path = value.strip()
+    # Opening a share signs Windows in to its host (NTLM); training refuses it with its own message.
+    if is_network_share(path):
+        return False
+    try:
+        require_readable_media(path)
+    except (OSError, ValueError):
+        return True
+    return not os.path.isfile(path)
+
+
+def detect_video_columns(sample: dict) -> list:
+    columns = []
+    for col_name, value in sample.items():
+        if _is_prose_cell(col_name, value):
+            continue
+        if _is_video_value(value) or video_parts(value) or _is_hf_video(value):
+            columns.append(col_name)
+        elif _keyword_in_column("video", col_name) and _is_video_value(
+            value, _VIDEO_EXTENSIONS + (".webm",)
+        ):
+            columns.append(col_name)
+    return columns
+
+
+def detect_video_structure(sample: dict):
+    if video_parts(sample.get("messages")):
+        return {
+            "format": "vlm_messages",
+            "needs_conversion": False,
+            "messages_column": "messages",
+            "image_column": None,
+            "video_column": None,
+            "text_column": None,
+        }
+    flat = [col for col in detect_video_columns(sample) if not isinstance(sample[col], list)]
+    if not flat:
+        return None
+
+    def _pick(keywords, scalars = False):
+        for keyword in keywords:
+            for col_name, value in sample.items():
+                usable = (isinstance(value, str) and value.strip()) or (
+                    scalars and isinstance(value, (int, float)) and not isinstance(value, bool)
+                )
+                if col_name in flat or not usable:
+                    continue
+                if _keyword_in_column(keyword, col_name):
+                    return col_name
+        return None
+
+    text_col = _pick(_VIDEO_TEXT_KEYWORDS, scalars = True)
+    question_col = _pick(_VIDEO_QUESTION_KEYWORDS)
+    return {
+        "format": "video_text" if text_col else "unknown",
+        "needs_conversion": True if text_col else None,
+        "messages_column": None,
+        "image_column": None,
+        "video_column": flat[0],
+        "video_columns": flat,
+        "image_columns": [
+            col
+            for col, value in sample.items()
+            if col not in flat and (_is_image_value(value) or _holds_images(value))
+        ],
+        "text_column": text_col,
+        "question_column": question_col if question_col != text_col else None,
+    }
+
+
 def _is_audio_value(value) -> bool:
     """Check if a single sample value looks like audio data."""
     if value is None:
@@ -816,6 +1122,111 @@ def _has_image_header(data: bytes) -> bool:
     return False
 
 
+def first_cell(
+    dataset,
+    column,
+    rows = None,
+):
+    for row in islice(dataset, rows):
+        cell = row[column]
+        if any(item is not None for item in (cell if isinstance(cell, list) else [cell])):
+            return cell
+    return None
+
+
+def is_text_chat(
+    value,
+    part_types = ("text",),
+    own_tokens = False,
+) -> bool:
+    if not isinstance(value, list) or not value:
+        return False
+    for turn in value:
+        if not isinstance(turn, dict) or not any(
+            keys <= turn.keys() and any(turn[key] is not None for key in keys)
+            for keys in (_CHATML_KEYS, _SHAREGPT_KEYS, PAIR_KEYS)
+        ):
+            return False
+        if not own_tokens and _MODEL_IMAGE_TOKEN.search(str(turn)):
+            return False
+        content = turn.get("content")
+        for part in content if isinstance(content, list) else []:
+            if not isinstance(part, dict) or part.get("type") not in part_types:
+                return False
+            if part.get("image") is not None or part.get("index") is not None:
+                return False
+    return True
+
+
+def is_image_chat(
+    value,
+    image_column,
+    chat_column,
+    part_types = ("text",),
+) -> bool:
+    # The collator itself pairs a model's own token with `images`, for the two chat columns it reads.
+    collated = image_column == "images" and chat_column in ("messages", "conversations")
+    return is_text_chat(value, part_types, own_tokens = not collated)
+
+
+def _image_column(row, columns):
+    def _holds_picture(value):
+        if isinstance(value, dict) and "bytes" in value and not value["bytes"]:
+            return False
+        return _is_image_value(value) and not isinstance(value, str)
+
+    cells = {
+        col: [
+            value
+            for value in (row[col] if isinstance(row[col], list) else [row[col]])
+            if value is not None
+        ]
+        for col in columns
+    }
+    count = len(cells[columns[0]])
+    for col, images in cells.items():
+        # Under any other name it can be another picture, such as a mask.
+        if (
+            col.lower() in ("image", "images", "img")
+            and len(images) == count
+            and all(_holds_picture(value) for value in images)
+        ):
+            return col
+    return columns[0]
+
+
+def _find_image_chat(dataset):
+    def _is_picture(value, named):
+        if named and isinstance(value, str) and value.startswith(("http://", "https://")):
+            return True
+        return _is_image_value(value) and (named or not isinstance(value, dict))
+
+    for row in islice(dataset, 32):
+        if not any(col in row for col in CONVERSATION_COLUMNS):
+            return None
+        chat_col = next(
+            (col for col in CONVERSATION_COLUMNS if is_text_chat(row.get(col), own_tokens = True)),
+            None,
+        )
+        if chat_col is None:
+            continue
+        named = [
+            col
+            for col in row
+            if any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img"))
+        ]
+        found = []
+        for col in named + [col for col in row if col not in named]:
+            cell = row[col] if isinstance(row[col], list) else [row[col]]
+            images = [value for value in cell if value is not None]
+            if images and all(_is_picture(value, col in named) for value in images):
+                found.append(col)
+        image_col = _image_column(row, found) if found else None
+        if image_col and is_image_chat(row[chat_col], image_col, chat_col):
+            return image_col, chat_col
+    return None
+
+
 def detect_vlm_dataset_structure(dataset):
     """Detect which VLM dataset shape this is: standard VLM messages (image objects in content), Llava format (image indices plus a separate images column), or a simple image + text pair needing conversion."""
     # Imported here: this module is also loaded on its own by file path.
@@ -831,6 +1242,10 @@ def detect_vlm_dataset_structure(dataset):
             "text_column": None,
             "messages_column": None,
         }
+
+    video_structure = detect_video_structure(video_sample(dataset, sample))
+    if video_structure is not None:
+        return video_structure
 
     column_names = set(sample.keys())
     is_text = text_cell_check(dataset)
@@ -896,21 +1311,31 @@ def detect_vlm_dataset_structure(dataset):
         )
         if not has_image_placeholder:
             continue
-        image_col = None
-        for col in column_names:
-            if col == chat_col:
-                continue
-            if _keyword_in_column("image", col) or _keyword_in_column("img", col):
-                image_col = col
-                break
-        if image_col:
+        # Row order, not set order, so the pick is hash-seed independent; the word-boundary match misses plural `images`.
+        image_cols = [
+            col
+            for col in sample
+            if col != chat_col
+            and any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img"))
+        ]
+        if image_cols:
             return {
                 "format": "sharegpt_with_images",
                 "needs_conversion": True,
-                "image_column": image_col,
+                "image_column": _image_column(sample, image_cols),
                 "text_column": None,
                 "messages_column": chat_col,
             }
+
+    image_chat = _find_image_chat(dataset)
+    if image_chat:
+        return {
+            "format": "sharegpt_with_images",
+            "needs_conversion": True,
+            "image_column": image_chat[0],
+            "text_column": None,
+            "messages_column": image_chat[1],
+        }
 
     metadata_patterns = {
         "suffixes": [

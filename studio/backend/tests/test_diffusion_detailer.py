@@ -187,8 +187,7 @@ def _face(
 
 
 class _FakeInpaint:
-    """Paints the masked area of the enlarged crop a colour derived from the seed, as a real inpaint would only change
-    the masked area; records every call."""
+    """Paints the masked area with a seed-derived colour, as an inpaint would; records calls."""
 
     def __init__(self):
         self.calls = []
@@ -369,6 +368,16 @@ def test_same_build_compares_every_build_field():
         assert not det.same_build(
             {**base, "transformer_quant": None}, {**base, "transformer_quant": None, key: value}
         )
+
+
+def test_same_build_skips_engine_precision_tags_only_within_one_routed_load():
+    mlx = {"repo_id": "r", "gguf_filename": "a", "text_encoder_quant": "mlx_int8", "routed_load": 3}
+    crop = {**mlx, "text_encoder_quant": None}
+    assert det.same_build(mlx, crop)
+    assert not det.same_build(mlx, {**crop, "routed_load": 4})
+    assert not det.same_build(mlx, {**crop, "gguf_filename": "b"})
+    direct = {k: v for k, v in crop.items() if k != "routed_load"}
+    assert not det.same_build(mlx, {**direct, "transformer_quant": "int8"})
 
 
 def test_detection_holds_the_engine_generation_slot(monkeypatch):
@@ -1411,3 +1420,66 @@ def test_a_template_inheriting_the_negative_saves_it_resolved(
     assert saved == expected_saved
     # Restored with no main negative (the base recorded none), the saved template expands the same.
     assert det.detection_prompt(saved, "", 0) == expected_seen[0]
+
+
+@pytest.mark.parametrize(
+    "crop, expected",
+    [
+        ("resident", "resident"),
+        ("streamed", None),
+        # a failed pass keeps the render, so its crop does not count
+        (RuntimeError("CUDA out of memory"), "resident"),
+    ],
+)
+def test_a_kept_crop_reconciles_the_recorded_placement(monkeypatch, crop, expected):
+    _patch_detect(monkeypatch, [[_face((150, 60, 200, 120))]])
+
+    def _generate(**kwargs):
+        if isinstance(crop, Exception):
+            raise crop
+        image = Image.open(
+            __import__("io").BytesIO(
+                __import__("base64").b64decode(kwargs["init_image"].split(",", 1)[1])
+            )
+        )
+        return {"images": [image.convert("RGB")], "denoiser_offload": crop}
+
+    result = {"images": [_scene()], "seeds": [1], "denoiser_offload": "resident"}
+    det.detail_result(
+        _generate,
+        result,
+        det.DetailerSettings(),
+        prompt_for = lambda i: "p",
+        negative_prompt = None,
+        steps = 4,
+        guidance = 1.0,
+        generate_kwargs = {},
+    )
+    assert result["denoiser_offload"] == expected
+
+
+def test_a_queued_jobs_ticket_reaches_its_detailer_pass(monkeypatch):
+    """Stopping one queued job ends its Detailer pass without cancelling anyone else's."""
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    seen = []
+    monkeypatch.setattr(
+        det,
+        "_detail_images",
+        lambda generate, result, images, settings, stop, **k: seen.append(stop),
+    )
+    ticket = GenerationTicket()
+    with generation_ticket(ticket):
+        det.detail_result(
+            lambda **k: None,
+            {"images": [object()]},
+            det.DetailerSettings(),
+            prompt_for = lambda i: "p",
+            negative_prompt = None,
+            steps = 4,
+            guidance = 1.0,
+            generate_kwargs = {},
+        )
+    assert len(seen) == 1 and not seen[0].is_set()
+    ticket.stop()
+    assert seen[0].is_set()

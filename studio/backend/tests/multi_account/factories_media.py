@@ -320,6 +320,16 @@ def seed_monitor(account) -> dict[str, str]:
     return {"entry_id": entry_id}
 
 
+@seeder("media-monitor-finished")
+def seed_finished_monitor(account) -> dict[str, str]:
+    from core.inference.api_monitor import api_monitor
+    from utils.account_context import run_as
+
+    params = seed_monitor(account)
+    run_as(account, api_monitor.finish, params["entry_id"])
+    return params
+
+
 @seeder("media-model")
 def seed_model(account) -> dict[str, str]:
     import struct
@@ -341,6 +351,25 @@ def seed_model(account) -> dict[str, str]:
     inference._SERVABLE_SCAN_CACHE["entry"] = None
     local_model_resolver.invalidate_index()
     return {"model_id": MODEL_ID}
+
+
+@seeder("media-queue-job")
+def seed_queue_job(account) -> dict[str, str]:
+    """A waiting image job, placed straight in the queue so no worker renders it."""
+    import uuid
+
+    from core.inference.image_queue import ImageJob
+    from models.inference import DiffusionGenerateRequest
+    from routes import inference
+
+    job = ImageJob(
+        id = uuid.uuid4().hex[:12],
+        account_id = account.account_id,
+        account = account,
+        request = DiffusionGenerateRequest(prompt = SENTINEL),
+    )
+    inference._get_image_queue()._jobs.append(job)
+    return {"job_id": job.id}
 
 
 _LINK_IS_THE_CREDENTIAL = (
@@ -368,6 +397,12 @@ FACTORIES = {
         "media-image", {"archived": True}, fragment = SENTINEL
     ),
     "routes.inference:DELETE:/images/gallery/{image_id}": Factory("media-image"),
+    "routes.inference:POST:/images/queue/{job_id}/cancel": Factory(
+        "media-queue-job", fragment = "cancelled"
+    ),
+    "routes.inference:POST:/images/queue/{job_id}/move": Factory(
+        "media-queue-job", body = {"index": 0}, fragment = SENTINEL
+    ),
     "routes.inference:POST:/images/gallery/{image_id}/move": Factory(
         "media-image", {"after_id": None}, fragment = SENTINEL
     ),
@@ -459,6 +494,9 @@ FACTORIES = {
         "media-search-image", fragment = SENTINEL
     ),
     "routes.inference:GET:/monitor/{entry_id}": Factory("media-monitor", fragment = SENTINEL),
+    "routes.inference:DELETE:/monitor/{entry_id}": Factory(
+        "media-monitor-finished", fragment = '"removed":true'
+    ),
     "routes.inference:GET:/models/{model_id:path}": Factory("media-model", fragment = MODEL_ID),
     "routes.inference:GET:/sandbox/{session_id}": Factory(
         "media-sandbox",
@@ -493,7 +531,30 @@ SKIPPED = {
         "launches the backend host's default app for the file and is owner-only "
         "(require_installation_owner), so no account other than the installation's own reaches it"
     ),
+    "routes.npu:DELETE:/checkpoints/{checkpoint}": _NPU_INSTALLATION_MODEL,
     "routes.npu:DELETE:/models/{model_id}": _NPU_INSTALLATION_MODEL,
     "routes.npu:POST:/models/{model_id}/download": _NPU_INSTALLATION_MODEL,
     "routes.npu:GET:/models/{model_id}/download": _NPU_INSTALLATION_MODEL,
+    "routes.npu:POST:/models/{model_id}/download/cancel": _NPU_INSTALLATION_MODEL,
+    "routes.inference:GET:/cancel/{cancel_id}": (
+        "reads the in-memory cancel registry, not a stored object, so there is nothing to seed; "
+        "the id is namespaced per account (test_active_generation_and_cancel_id_routes_are_scoped)"
+    ),
+    "routes.inference:POST:/chat/completions/resume/{stream_id}": (
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
+    ),
+    "routes.inference:GET:/chat/completions/resume/{stream_id}": (
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
+    ),
+    "routes.inference:DELETE:/chat/completions/resume/{stream_id}": (
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
+    ),
+    "routes.video_restyle:GET:/video/restyle/{job_id}/{kind}.mp4": (
+        "serves the in-memory restyle runner's current job, not a stored object, so there is "
+        "nothing to seed; media_path answers only the job's own account "
+        "(test_runner_hides_another_accounts_job)"
+    ),
 }

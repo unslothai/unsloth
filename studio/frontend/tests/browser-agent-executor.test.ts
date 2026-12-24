@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 
+import { onMockedClock } from "./helpers/mock-timer-drain.ts";
+
 register("./helpers/browser-executor-resolver.mjs", import.meta.url);
 const { runBrowserAction } = await import("../src/features/browser/agent/executor.ts");
 const { useBrowserStore } = await import("../src/features/browser/store.ts");
@@ -46,11 +48,97 @@ test("a router that rewrites the address while a new page fills in is read at it
   assert.ok(calls >= 3, "the wait stopped at the address change instead of waiting for the list");
 });
 
-test("a page that navigates away while it fills in is not read as the new page", async () => {
-  const { result } = await navigate("a2", "https://example.com/docs", (tabId, call) => {
-    if (call === 2) useBrowserStore.getState().navigate(tabId, { url: "https://other.example.org/" }, { replace: false });
-    return 1;
+test("a page that navigates away while it fills in is not read as the new page", async (t) => {
+  const { result: { result } } = await onMockedClock(t, () =>
+    navigate("a2", "https://example.com/docs", (tabId, call) => {
+      if (call === 2) useBrowserStore.getState().navigate(tabId, { url: "https://other.example.org/" }, { replace: false });
+      return 1;
+    }),
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.text, undefined);
+});
+
+/** Runs one navigate whose page read calls `onRead`; returns the posted result and the read count. */
+async function navigateReading(id: string, url: string, onRead: (tabId: string, read: number) => void) {
+  const posted: Posted[] = [];
+  globals.__authFetch = async (_url: string, init: { body: string }) => {
+    posted.push(JSON.parse(init.body));
+    return new Response(null, { status: 200 });
+  };
+  let reads = 0;
+  // A tab that starts loading reports its load a beat later, as the frame does.
+  const stopLoading = useBrowserStore.subscribe((state) => {
+    for (const tab of state.tabs) {
+      if (tab.loading) setTimeout(() => useBrowserStore.getState().updateTab(tab.id, { loading: false }), 20);
+    }
+  });
+  globals.__frameAgent = async (tabId: string, op: Record<string, unknown>) => {
+    if (op.op === "status") return { installed: true, result: { ok: true, requests: 0, quietMs: 1000 } };
+    onRead(tabId, ++reads);
+    return { installed: true, result: { ok: true, text: "Flights", links: [] } };
+  };
+  await runBrowserAction(
+    { id, sessionId: "s", op: "navigate", url, direction: "down", policy: { allowedDomains: [], blockedDomains: [] } },
+    { runKey: "r", userText: `open ${url}` },
+  );
+  stopLoading();
+  assert.equal(posted.length, 1);
+  return { result: posted[0].result, reads };
+}
+
+test("a router that rewrites the address during the read is read again at its new address", async () => {
+  const { result, reads } = await navigateReading("a3", "https://example.com/travel/flights?q=x", (tabId, read) => {
+    if (read === 1) useBrowserStore.getState().updateTab(tabId, { displayUrl: "https://example.com/travel/flights?tfs=abc" });
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.ok, true);
+  assert.equal(result.url, "https://example.com/travel/flights?tfs=abc");
+  assert.equal(reads, 2);
+});
+
+test("a router that never stops rewriting the address still reports the page changed", async () => {
+  const { result, reads } = await navigateReading("a4", "https://example.com/feed", (tabId, read) => {
+    useBrowserStore.getState().updateTab(tabId, { displayUrl: `https://example.com/feed?t=${read}` });
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /changed while it was being read/);
+  assert.equal(reads, 3);
+});
+
+test("a page that navigates away during the read is not read again", async () => {
+  const { result, reads } = await navigateReading("a5", "https://example.com/docs", (tabId, read) => {
+    if (read === 1) useBrowserStore.getState().navigate(tabId, { url: "https://other.example.org/" }, { replace: false });
   });
   assert.equal(result.ok, false);
   assert.equal(result.text, undefined);
+  assert.equal(reads, 1);
+});
+
+test("Stop pressed while a field takes focus types nothing", async () => {
+  const posted: Posted[] = [];
+  globals.__authFetch = async (_url: string, init: { body: string }) => {
+    posted.push(JSON.parse(init.body));
+    return new Response(null, { status: 200 });
+  };
+  const field = { role: "textbox", name: "Message", tag: "div", href: "", formMethod: "", formAction: "", formHasPassword: false, submits: false };
+  const stop = new AbortController();
+  const ops: unknown[] = [];
+  globals.__frameAgent = async (_tabId: string, op: Record<string, unknown>) => {
+    ops.push(op.op);
+    if (op.op === "status") return { installed: true, result: { ok: true, requests: 0, quietMs: 1000 } };
+    if (op.op === "describe") return { installed: true, result: { ok: true, info: field } };
+    if (op.op === "focus") stop.abort();
+    return { installed: true, result: { ok: true, text: "page", links: [] } };
+  };
+  const policy = { allowedDomains: [], blockedDomains: [] };
+  const run = { runKey: "r", userText: "open example.com and send hi" };
+  await runBrowserAction({ id: "a6", sessionId: "s", op: "navigate", url: "https://example.com/chat", direction: "down", policy }, run);
+  await runBrowserAction(
+    { id: "a7", sessionId: "s", op: "type", ref: "r5", text: "hi", submit: true, direction: "down", policy },
+    { ...run, signal: stop.signal },
+  );
+  assert.ok(ops.includes("focus"));
+  assert.ok(!ops.includes("type"), ops.join(", "));
+  assert.equal(posted.at(-1)?.result.ok, false);
 });

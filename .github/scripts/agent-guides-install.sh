@@ -85,13 +85,7 @@ case "$AGENT" in
   opencode)
     case "${OPENCODE_CHANNEL:-stable}" in
       stable) package="opencode-ai" ;;
-      v2)
-        package="@opencode-ai/cli@beta"
-        if latest_bin="$(npm view @opencode-ai/cli@latest bin --json 2>>"$LOG")" \
-            && grep -q '"opencode2"' <<<"$latest_bin"; then
-          package="@opencode-ai/cli@latest"
-        fi
-        ;;
+      v2) package="@opencode/cli" ;;
       *) install_fail "unknown OpenCode channel '${OPENCODE_CHANNEL}'" ;;
     esac
     npm_retry "$package" || install_fail "npm install -g $package failed"
@@ -115,7 +109,7 @@ case "$AGENT" in
       || install_fail "npm install -g --ignore-scripts @earendil-works/pi-coding-agent failed"
     ;;
   dsh)
-    npm_retry "@deepseek-ai/dsh" || install_fail "npm install -g @deepseek-ai/dsh failed"
+    npm_retry "@deepseek-ai/dsh@latest" || install_fail "npm install -g @deepseek-ai/dsh@latest failed"
     ;;
   vibe)
     PATH="$HOME/.local/bin:$PATH" curl_bash "https://mistral.ai/vibe/install.sh" \

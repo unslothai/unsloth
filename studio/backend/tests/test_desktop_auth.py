@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -790,6 +791,8 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     routes_module.__path__ = []
     settings_module = ModuleType("routes.settings")
     settings_module.router = APIRouter()
+    claude_desktop_module = ModuleType("routes.claude_desktop")
+    claude_desktop_module.router = APIRouter()
     llama_module = ModuleType("routes.llama")
     llama_module.router = APIRouter()
     engines_module = ModuleType("routes.engines")
@@ -799,22 +802,39 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     llama_compat_module.is_engine_probe_path = lambda full_path: False
     prompts_module = ModuleType("routes.prompts")
     prompts_module.router = APIRouter()
+    characters_module = ModuleType("routes.characters")
+    characters_module.router = APIRouter()
+    characters_module.personas_router = APIRouter()
+    characters_module.chats_router = APIRouter()
     scheduled_tasks_module = ModuleType("routes.scheduled_tasks")
     scheduled_tasks_module.router = APIRouter()
     preview_module = ModuleType("routes.preview")
     preview_module.router = APIRouter()
     whisper_module = ModuleType("routes.whisper")
     whisper_module.router = APIRouter()
+    editor_preview_module = ModuleType("routes.editor_preview")
+    editor_preview_module.router = APIRouter()
+    editor_preview_module.FRAME_UPLOAD_PATH = re.compile(r"(?!)")
+    editor_preview_module.MAX_FRAME = 4 * 1024 * 1024
+    editor_preview_module.adapter_upload_allowed = lambda *args: False
     npu_module = ModuleType("routes.npu")
     npu_module.router = APIRouter()
+    video_restyle_module = ModuleType("routes.video_restyle")
+    video_restyle_module.router = APIRouter()
     profile_stats_module = ModuleType("routes.profile_stats")
     profile_stats_module.router = APIRouter()
     accounts_module = ModuleType("routes.accounts")
     accounts_module.router = APIRouter()
+    system_live_module = ModuleType("routes.system_live")
+    system_live_module.router = APIRouter()
+    tool_tasks_module = ModuleType("routes.tool_tasks")
+    tool_tasks_module.router = APIRouter()
     library_module = ModuleType("routes.library")
     library_module.router = APIRouter()
     sandbox_capability_module = ModuleType("routes.sandbox_capability")
     sandbox_capability_module.router = APIRouter()
+    unsloth_instance_module = ModuleType("routes.unsloth_instance")
+    unsloth_instance_module.router = APIRouter()
     systemone_module = ModuleType("routes.systemone")
     systemone_module.router = APIRouter()
     from fastmcp import FastMCP
@@ -850,18 +870,25 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "routes", routes_module)
     monkeypatch.setitem(sys.modules, "routes.settings", settings_module)
+    monkeypatch.setitem(sys.modules, "routes.claude_desktop", claude_desktop_module)
     monkeypatch.setitem(sys.modules, "routes.llama", llama_module)
     monkeypatch.setitem(sys.modules, "routes.engines", engines_module)
     monkeypatch.setitem(sys.modules, "routes.llama_compat", llama_compat_module)
     monkeypatch.setitem(sys.modules, "routes.prompts", prompts_module)
+    monkeypatch.setitem(sys.modules, "routes.characters", characters_module)
     monkeypatch.setitem(sys.modules, "routes.scheduled_tasks", scheduled_tasks_module)
     monkeypatch.setitem(sys.modules, "routes.preview", preview_module)
     monkeypatch.setitem(sys.modules, "routes.whisper", whisper_module)
+    monkeypatch.setitem(sys.modules, "routes.editor_preview", editor_preview_module)
     monkeypatch.setitem(sys.modules, "routes.npu", npu_module)
+    monkeypatch.setitem(sys.modules, "routes.video_restyle", video_restyle_module)
     monkeypatch.setitem(sys.modules, "routes.profile_stats", profile_stats_module)
     monkeypatch.setitem(sys.modules, "routes.accounts", accounts_module)
+    monkeypatch.setitem(sys.modules, "routes.system_live", system_live_module)
+    monkeypatch.setitem(sys.modules, "routes.tool_tasks", tool_tasks_module)
     monkeypatch.setitem(sys.modules, "routes.library", library_module)
     monkeypatch.setitem(sys.modules, "routes.sandbox_capability", sandbox_capability_module)
+    monkeypatch.setitem(sys.modules, "routes.unsloth_instance", unsloth_instance_module)
     monkeypatch.setitem(sys.modules, "routes.systemone", systemone_module)
     monkeypatch.setitem(sys.modules, "routes.browser", browser_module)
     monkeypatch.setitem(sys.modules, "routes.benchmarks", benchmarks_module)
@@ -1101,8 +1128,7 @@ def test_desktop_auth_provision_has_bounded_timeout():
 
 
 def test_the_router_stub_covers_every_router_main_imports():
-    """Router stub is derived from main.py; check it against __all__, since a reshaped import
-    shortens it."""
+    """Router stub is parsed from main.py, so a reshaped import shrinks it; check __all__."""
     import re
     from pathlib import Path
 
@@ -1209,8 +1235,7 @@ def test_the_shipped_desktop_probes_never_consume_the_login_budget(probe):
 
 
 def test_the_shipped_desktop_probe_is_answered_during_a_real_lockout():
-    """Shape-check probes before reading the lockout bucket, so a real lockout still answers 401,
-    not 429."""
+    """Shape checks come before the lockout bucket, so a real lockout answers 401, not 429."""
     seed_user(must_change_password = False)
     auth_route = auth_route_module()
     client = auth_client(auth_route)
@@ -1226,8 +1251,7 @@ def test_the_shipped_desktop_probe_is_answered_during_a_real_lockout():
 
 
 def test_a_malformed_desktop_secret_never_reaches_the_kdf(monkeypatch):
-    """Reject malformed secrets before the KDF: the route is unauthenticated, so attackers could
-    spend it."""
+    """Malformed secrets fail before the KDF, so unauthenticated callers cannot burn KDF time."""
     seed_user(must_change_password = False)
     auth_route = auth_route_module()
     client = auth_client(auth_route)
@@ -1339,8 +1363,7 @@ def test_a_password_spray_does_not_lock_the_desktop_shell_out():
 
 
 def test_a_desktop_exchange_does_not_reset_the_shared_password_throttle():
-    """The desktop secret must not reset /login's per-IP throttle, or each NAT account gets fresh
-    guesses."""
+    """Desktop exchange must not reset /login's per-IP throttle; NAT users get fresh guesses."""
     seed_user(must_change_password = False)
     raw = storage.create_desktop_secret()
     auth_route = auth_route_module()

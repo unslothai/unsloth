@@ -866,8 +866,7 @@ def test_tool_loop_context_truncation_accumulates_dropped_messages():
 
 
 def test_apply_overflow_truncation_clips_giant_protected_tool_results():
-    """One giant burst (few turn-groups, all protected) must still shrink:
-    stage 2 clips oversized tool contents instead of giving up."""
+    """Even one giant protected burst must shrink: stage 2 clips oversized tool contents."""
     msgs = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "task"},
@@ -1283,9 +1282,7 @@ def _instruction(text = None):
 
 
 def _filler_turns(count, chars = 800):
-    """Short user nudges with long agent replies, which is the shape that produces the
-    defect: the user types "keep going", the agent writes a page, and the newest USER
-    group -- the only one the window protects -- is the nudge."""
+    """Short nudges after long agent replies leave the protected newest user group as a nudge."""
     nudges = ["continue", "keep going", "yes", "ok", "go on", "proceed"]
     out = []
     for index in range(count):
@@ -1323,8 +1320,7 @@ def test_a_governing_instruction_survives_filler_turns():
 
 
 def test_a_pinned_instruction_cannot_starve_the_window():
-    """The single enormous instruction is the thing that could starve the window, so it
-    is the thing the ceiling excludes -- not partially, at all."""
+    """An enormous pinned instruction could starve the window, so the ceiling drops it whole."""
     from core.inference import instruction_pin
 
     big = [_instruction("Please " + "consider this requirement carefully. " * 95) for _ in range(3)]
@@ -1595,3 +1591,274 @@ def test_the_date_note_neither_makes_nor_quotes_a_standing_instruction():
         evicted, max_tokens = 4096, max_items = 8, min_chars = instruction_pin.INSTRUCTION_MIN_CHARS
     )
     assert items == [long]
+
+
+def _huge_recount_thread():
+    messages = [{"role": "system", "content": "you are helpful"}]
+    for index in range(8):
+        messages += [
+            {"role": "user", "content": f"Section {index}. " + "x" * 2500},
+            {"role": "assistant", "content": f"Section {index} noted."},
+        ]
+    messages.append({"role": "user", "content": "continue"})
+    return messages
+
+
+def _recount_count(candidate):
+    return sum(max(1, len(str(message.get("content", ""))) // 4) for message in candidate)
+
+
+def test_sticky_rolling_replay_never_recounts_the_untrimmed_long_history():
+    messages = _huge_recount_thread()
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return _recount_count(candidate)
+
+    _fitted, truncation = fit_rolling_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        sticky_dropped = 16,
+    )
+
+    assert call_sizes and all(size < len(messages) for size in call_sizes)
+    assert truncation["fits"] is True
+    assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
+
+
+def test_initial_rolling_compaction_never_recounts_the_untrimmed_long_history():
+    messages = _huge_recount_thread()
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return _recount_count(candidate)
+
+    fitted, truncation = fit_rolling_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        sticky_dropped = 0,
+    )
+
+    assert call_sizes and all(size < len(messages) for size in call_sizes)
+    assert truncation["fits"] is True
+    assert truncation["prompt_tokens_after"] == _recount_count(fitted)
+    assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
+
+
+def _full_count_reference(monkeypatch, messages, **kwargs):
+    import core.inference.context_window as context_window
+    with monkeypatch.context() as patch:
+        patch.setattr(context_window, "_counted_overflow", lambda *_a, **_k: None)
+        return fit_rolling_context(messages, **kwargs)
+
+
+def test_rolling_cut_keeps_what_a_full_count_keeps_on_a_dense_tokenizer(monkeypatch):
+    messages = _huge_recount_thread()
+
+    def dense(candidate):
+        return sum(max(1, len(str(message.get("content", ""))) // 8) for message in candidate)
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = dense)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert fitted == reference
+    assert truncation["prompt_tokens_after"] == reference_truncation["prompt_tokens_after"]
+
+
+def test_rolling_cut_keeps_what_a_full_count_keeps_when_the_newest_turn_is_denser(monkeypatch):
+    # Cheap English prefix, expensive CJK suffix: suffix density must not price the prefix.
+    messages = [{"role": "system", "content": "s"}]
+    for index in range(4):
+        messages += [
+            {"role": "user", "content": f"q{index} " + "word " * 900},
+            {"role": "assistant", "content": f"a{index}"},
+        ]
+    messages.append({"role": "user", "content": "\u4e2d" * 100})
+
+    def count(candidate):
+        return sum(
+            len(str(m.get("content", ""))) // 9 if str(m.get("content", "")).isascii() else 100
+            for m in candidate
+        )
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = count, keeps_boundary = True)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert fitted == reference
+    assert truncation["prompt_tokens_after"] == reference_truncation["prompt_tokens_after"]
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        # The template drops past reasoning, so it costs no prompt tokens.
+        {"role": "assistant", "content": "ok", "reasoning_content": "thinking " * 4000},
+        # One token per 128 spaces, as cl100k_base packs them.
+        {"role": "assistant", "content": "a" + " " * 16384 + "b"},
+    ],
+)
+def test_a_history_that_fits_is_never_cut_by_a_character_guess(turn):
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "first question"},
+        turn,
+        {"role": "user", "content": "second question"},
+    ]
+
+    def count(candidate):
+        return sum(
+            4 + len(str(m.get("content", "")).replace(" " * 128, "#")) // 4 for m in candidate
+        )
+
+    fitted, truncation = fit_rolling_context(
+        messages, context_length = 1200, max_tokens = 200, count_tokens = count
+    )
+    assert truncation is None
+    assert fitted is messages
+
+
+def test_the_rescue_decision_uses_a_real_total_not_an_extrapolated_one(monkeypatch):
+    # Cheap ASCII newest turn, dense CJK prefix: scaling the turn's density under-prices the history.
+    messages = [{"role": "system", "content": "s"}]
+    for index in range(3):
+        messages += [
+            {"role": "user", "content": "中" * 20},
+            {"role": "assistant", "content": f"文{index}"},
+        ]
+    messages.append({"role": "user", "content": "w " * 3200})
+
+    def count(candidate):
+        return sum(
+            len(str(m.get("content", ""))) * 11 // 64
+            if str(m.get("content", "")).isascii()
+            else 100
+            for m in candidate
+        )
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = count)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert fitted == reference
+    assert truncation["dropped_messages"] == reference_truncation["dropped_messages"] > 0
+
+
+def test_a_filler_turn_the_cut_inserts_never_proves_an_overflow():
+    from core.inference.context_window import _OMITTED_TOOL_EXCHANGE, _counted_overflow
+
+    first, last = {"role": "user", "content": "A"}, {"role": "user", "content": "B"}
+    call = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+        ],
+    }
+    result = {"role": "tool", "tool_call_id": "c", "content": "r"}
+    messages = [first, call, result, last]
+    cost = {id(first): 499, id(last): 499, id(call): 1, id(result): 1}
+
+    def count(candidate):
+        # The filler costs more than the tool exchange it replaces.
+        return sum(
+            cost.get(id(m), 20 if m.get("content") == _OMITTED_TOOL_EXCHANGE else 1)
+            for m in candidate
+        )
+
+    assert count(messages) == 1000
+    proof = _counted_overflow(
+        messages,
+        1000,
+        count,
+        lambda m: 5000 if m in (call, result) else 1,
+        {id(first), id(last)},
+    )
+    assert proof is None
+
+
+def test_a_counted_suffix_that_fits_is_kept_over_a_deeper_cut(monkeypatch):
+    # Dense CJK middle, cheap ASCII ends: the probe counts a fitting suffix, then an overfull window.
+    messages = [
+        {"role": "user", "content": "a" * 16000},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "中" * 4000},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "b" * 2000},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "c"},
+    ]
+
+    def count(candidate):
+        return sum(
+            len(c) // 8 if c.isascii() else len(c)
+            for c in (str(m.get("content", "")) for m in candidate)
+        )
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = count)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    _reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert truncation["fits"] is True
+    assert truncation["prompt_tokens_after"] >= reference_truncation["prompt_tokens_after"]
+
+
+def test_an_older_tool_turn_kept_without_its_reply_is_no_overflow_proof():
+    # GPT-OSS renders a kept call's analysis once the final after it is cut, so the window can outgrow the history.
+    from core.inference.context_window import _counted_overflow
+
+    def call(index):
+        return {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": f"c{index}",
+                    "type": "function",
+                    "function": {"name": "f", "arguments": "{}"},
+                }
+            ],
+        }
+
+    pinned_user = {"role": "user", "content": "go"}
+    pinned_result = {"role": "tool", "tool_call_id": "c1", "content": "r"}
+    messages = [
+        pinned_user,
+        call(1),
+        pinned_result,
+        call(2),
+        {"role": "tool", "tool_call_id": "c2", "content": "r" * 8000},
+        {"role": "assistant", "content": "final " * 2000},
+        {"role": "user", "content": "next " * 1500},
+    ]
+    proof = _counted_overflow(
+        messages,
+        1000,
+        lambda candidate: 10**6,
+        estimate_message_tokens,
+        {id(pinned_user), id(pinned_result)},
+    )
+    assert proof is None
+
+
+def test_a_mixed_density_cut_refills_to_the_turns_that_fit(monkeypatch):
+    # The first probe already overflows, so the bite runs on its density and cuts past the recent exchange.
+    messages = []
+    for content in ("a" * 12000, "中" * 4000, "中" * 971):
+        messages += [{"role": "user", "content": content}, {"role": "assistant", "content": "ok"}]
+    messages.append({"role": "user", "content": "next"})
+
+    def count(candidate):
+        return 10 + sum(
+            5 + (len(c) // 8 if c.isascii() else len(c))
+            for c in (str(m.get("content", "")) for m in candidate)
+        )
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = count)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    _reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert truncation["fits"] is True
+    assert truncation["prompt_tokens_after"] >= reference_truncation["prompt_tokens_after"]

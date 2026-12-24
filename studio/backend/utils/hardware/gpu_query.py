@@ -112,6 +112,10 @@ def fresh_reads() -> Iterator[None]:
         _fresh_mode.reset(token)
 
 
+def fresh_reads_active() -> bool:
+    return _fresh_mode.get()
+
+
 def display_cache_allowed() -> bool:
     """Gate for Studio's other display-only CLI caches (amd-smi, Vulkan probe): same rules as nvidia-smi."""
     return enabled() and _display_mode.get() is not None and not _fresh_mode.get()
@@ -132,10 +136,6 @@ def _query_fields(argv: Sequence[str]) -> list[str]:
         if arg.startswith("--query-gpu="):
             return [f.strip() for f in arg.split("=", 1)[1].split(",") if f.strip()]
     return []
-
-
-def _nounits(argv: Sequence[str]) -> bool:
-    return any(arg.startswith("--format=") and "nounits" in arg for arg in argv[1:])
 
 
 @dataclass

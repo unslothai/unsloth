@@ -4,6 +4,11 @@
 /** `history.messages` is the authoritative DAG and `currentId` its active branch. */
 
 import type { MessageRecord, ParsedConversation } from "../types";
+import {
+  isSafeNavigableSourceUrl,
+  webLinkMarkdown,
+} from "./document-citation-source.ts";
+import { FENCED_CODE } from "./fenced-code.ts";
 
 type Dict = Record<string, unknown>;
 
@@ -58,7 +63,13 @@ function looksLikeOpenWebUIMessage(value: unknown): boolean {
 
 function looksLikeOpenAIToolMessage(value: unknown): boolean {
   if (!isDict(value)) return false;
-  return value.role === "tool" || "tool_calls" in value || "tool_call_id" in value;
+  return (
+    value.role === "tool" ||
+    value.role === "function" ||
+    "tool_calls" in value ||
+    "tool_call_id" in value ||
+    "function_call" in value
+  );
 }
 
 export function isOpenWebUIRecord(value: unknown): boolean {
@@ -78,9 +89,6 @@ export function isOpenWebUIRecord(value: unknown): boolean {
   return blob.messages.some(looksLikeOpenWebUIMessage);
 }
 
-// Unclosed fences are anchored to line start; unanchored, a stray ``` swallowed the message.
-const FENCED_CODE =
-  /```[\s\S]*?```|~~~[\s\S]*?~~~|(?:^|\n)[ \t]{0,3}(?:```|~~~)[\s\S]*$/g;
 const DETAILS_BLOCK = /<details\b([^>]*)>([\s\S]*?)<\/details>/gi;
 const ATTRIBUTE = /([\w-]+)="([^"]*)"/g;
 
@@ -151,11 +159,8 @@ function pushText(parts: unknown[], text: string): void {
 
 function fencedRanges(content: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
-  FENCED_CODE.lastIndex = 0;
-  let match = FENCED_CODE.exec(content);
-  while (match !== null) {
-    ranges.push([match.index, match.index + match[0].length]);
-    match = FENCED_CODE.exec(content);
+  for (const { index, 0: code } of content.matchAll(new RegExp(FENCED_CODE, "g"))) {
+    ranges.push([index, index + code.length]);
   }
   return ranges;
 }
@@ -211,7 +216,7 @@ const PORTABLE_IMAGE = /^(?:https?:|data:)/i;
 
 const TEXT_PART_TYPES = new Set(["input_text", "output_text", "text"]);
 
-function reasoningText(source: unknown): string {
+export function reasoningText(source: unknown): string {
   if (!Array.isArray(source)) return "";
   return source
     .map((part) => (isDict(part) && typeof part.text === "string" ? part.text : ""))
@@ -219,7 +224,19 @@ function reasoningText(source: unknown): string {
     .trim();
 }
 
-const BUILTIN_TOOL_NAMES: Record<string, string> = { shell: "code_execution" };
+const BUILTIN_TOOL_NAMES: Record<string, string> = {
+  shell: "code_execution",
+  code_interpreter: "code_execution",
+};
+// Hosted cards replay strips (chat-adapter SERVER_SIDE_BUILTIN_TOOL_NAMES); only these may get a status-only result.
+const REPLAY_STRIPPED_TOOL_NAMES = new Set(["web_search", "web_fetch", "code_execution", "image_generation"]);
+// Executed by the client, so neither hosted nor answered on its own.
+export const CLIENT_RUN_CALLS = new Set([
+  "function_call",
+  "custom_tool_call",
+  "local_shell_call",
+  "computer_call",
+]);
 
 function outputItemsToParts(output: unknown[]): { parts: unknown[]; sawMessage: boolean } {
   const parts: unknown[] = [];
@@ -285,12 +302,49 @@ function outputItemsToParts(output: unknown[]): { parts: unknown[]; sawMessage: 
     const builtin = typeof item.type === "string" ? /^(\w+)_call$/.exec(item.type) : null;
     if (builtin) {
       const callId = str(item.call_id) ?? str(item.id) ?? crypto.randomUUID();
+      const commands = isDict(item.action) ? item.action.commands : undefined;
+      const name = str(item.name) ?? builtin[1];
+      const namespace = str(item.namespace) ?? str(item.server_label);
+      const hosted = !CLIENT_RUN_CALLS.has(item.type as string);
       const part: Dict = {
         type: "tool-call",
         toolCallId: callId,
-        toolName: BUILTIN_TOOL_NAMES[builtin[1]] ?? builtin[1],
-        args: isDict(item.action) ? item.action : {},
+        toolName:
+          BUILTIN_TOOL_NAMES[builtin[1]] ??
+          (namespace ? `${namespace}__${name}` : name),
+        args:
+          typeof item.code === "string"
+            ? { command: item.code }
+            : item.type === "shell_call" && Array.isArray(commands)
+              ? { kind: "bash", command: commands.join("\n") }
+              : Array.isArray(item.queries)
+                ? { queries: item.queries }
+                : item.input !== undefined
+                  ? { input: item.input }
+                  : isDict(item.arguments)
+                    ? item.arguments
+                    : typeof item.arguments === "string"
+                      ? toolArgs(parseJsonLoose(item.arguments))
+                      : isDict(item.action)
+                        ? item.action
+                        : {},
       };
+      // Marked like Studio's own hosted-tool cards, so replay never resends them as client calls.
+      if (hosted && isDict(part.args)) part.args = { ...part.args, _server_tool: true };
+      const done =
+        item.output ??
+        (Array.isArray(item.outputs) && item.outputs.length > 0
+          ? item.outputs
+          : undefined) ??
+        (Array.isArray(item.results) && item.results.length > 0
+          ? item.results
+          : undefined) ??
+        item.error ??
+        // A finished hosted card needs a result or it spins; any other card would replay a made-up one.
+        (hosted && REPLAY_STRIPPED_TOOL_NAMES.has(part.toolName as string)
+          ? (str(item.status) ?? "completed")
+          : undefined);
+      if (done != null) part.result = done;
       toolCallIndex.set(callId, part);
       parts.push(part);
       continue;
@@ -299,17 +353,18 @@ function outputItemsToParts(output: unknown[]): { parts: unknown[]; sawMessage: 
     if (typeof item.type === "string" && item.type.endsWith("_call_output")) {
       const callId = str(item.call_id);
       const outputParts = Array.isArray(item.output) ? item.output : [];
-      let resultText = typeof item.output === "string" ? item.output : "";
+      const texts: string[] = [];
       const images: string[] = [];
       for (const part of outputParts) {
         if (!isDict(part)) continue;
         if (TEXT_PART_TYPES.has(part.type as string) && typeof part.text === "string") {
-          resultText += part.text;
+          texts.push(part.text);
         } else if (part.type === "input_image") {
           const url = str(part.image_url);
           if (url) images.push(url);
         }
       }
+      const resultText = typeof item.output === "string" ? item.output : texts.join("\n");
       const target = callId ? toolCallIndex.get(callId) : undefined;
       if (target) {
         // Leave result unset, not "": an empty string renders an empty Result heading.
@@ -354,6 +409,35 @@ function filesToParts(files: unknown): { parts: unknown[]; attachments: unknown[
   return { parts, attachments };
 }
 
+const QWEN_REASONING_PHASES = new Set(["think", "thinking_summary", "ResearchPlanning"]);
+
+function qwenSummaryText(extra: unknown): string {
+  const lines = (summary: unknown): unknown[] =>
+    isDict(summary) && Array.isArray(summary.content) ? summary.content : [];
+  if (!isDict(extra)) return "";
+  const thoughts = lines(extra.summary_thought);
+  return lines(extra.summary_title)
+    .flatMap((title, index) => [title, thoughts[index]])
+    .filter((line) => typeof line === "string" && line.trim())
+    .join("\n\n");
+}
+
+// Qwen Chat writes this layout too, with an answer's phases in `content_list` and an empty `content`.
+function qwenContentToParts(list: unknown[]): unknown[] {
+  const parts: unknown[] = [];
+  for (const item of list) {
+    if (!isDict(item)) continue;
+    const text = str(item.content) ?? "";
+    if (item.phase === "answer") {
+      pushText(parts, text);
+    } else if (QWEN_REASONING_PHASES.has(item.phase as string)) {
+      const reasoning = text.trim() || qwenSummaryText(item.extra);
+      if (reasoning) parts.push({ type: "reasoning", text: reasoning });
+    }
+  }
+  return parts;
+}
+
 function arrayContentToParts(raw: unknown[]): unknown[] {
   return raw.flatMap((entry): unknown[] => {
     if (!isDict(entry)) return [];
@@ -368,9 +452,125 @@ function arrayContentToParts(raw: unknown[]): unknown[] {
   });
 }
 
+// Formulas, a link's address and a bare one with [1] inside: ?v[1]=x. A price is no formula: $5 [1] and $6 [2].
+const KEPT_WHOLE =
+  /\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$(?!\s|\d[\d,.]*[KMBkmb]?[\s[])[^$\n]*[^\s$\\]\$(?!\d)|\]\((?:[^()\n]|\([^()\n]*\))*\)|<https?:[^\s<>]*>|https?:\/\/[^\s<>[\]]*(?:(?:\[[^\s\]]*\])+[=&/][^\s<>[\]]*)+/;
+// Code comes back whole: [1] in it is an index, not a source.
+const SOURCE_MARKS = new RegExp(
+  `(${FENCED_CODE.source}|${KEPT_WHOLE.source}|(?<ticks>\`+)(?!\`)[^\\n]*?[^\`\\n]\\k<ticks>(?!\`))|\\[(\\d+(?:#[^,\\]\\s]+)?(?:,\\s*\\d+(?:#[^,\\]\\s]+)?)*)\\](?![(\\]])`,
+  "g",
+);
+
+interface SourceDocument {
+  id: string;
+  url: string;
+  saved?: number;
+}
+
+/** A turn's sources, linked to those of the turns before it. */
+interface SourcedTurn {
+  documents: SourceDocument[];
+  earlier?: SourcedTurn;
+  known?: KnownSources;
+}
+
+/** Every source up to a turn. */
+interface KnownSources {
+  numbers: Map<string, number>;
+  urls: Map<number, string>;
+  highest: number;
+}
+
+function sourceDocuments(message: Dict): SourceDocument[] {
+  const sources = message.sources ?? message.citations;
+  return (Array.isArray(sources) ? sources : []).flatMap((entry) => {
+    if (!isDict(entry) || !Array.isArray(entry.document)) return [];
+    const origin = isDict(entry.source) ? entry.source : {};
+    const metadata = Array.isArray(entry.metadata) ? entry.metadata : [];
+    const saved = Array.isArray(entry.citation_ids) ? entry.citation_ids : [];
+    return entry.document.map((_, index) => {
+      const id = str(metadata[index]?.source) ?? str(origin.id) ?? "N/A";
+      return {
+        id,
+        url: isSafeNavigableSourceUrl(id) || isSafeNavigableSourceUrl(origin.url),
+        saved: Number.isInteger(saved[index]) && saved[index] > 0 ? saved[index] : undefined,
+      };
+    });
+  });
+}
+
+// Numbered as Open WebUI's getCitations does: by document, unless a number was saved.
+function ownUrls(documents: SourceDocument[]): Map<number, string> {
+  const urls = new Map<number, string>();
+  const seen = new Set<string>();
+  for (const { id, url, saved } of documents) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    urls.set(saved ?? seen.size, url);
+  }
+  return urls;
+}
+
+// Open WebUI's getCarriedSources: an answer can cite a source only an earlier turn holds.
+function carriedUrls(turn: SourcedTurn | undefined): Map<number, string> | undefined {
+  if (!turn) return undefined;
+  const added: SourcedTurn[] = [];
+  let at: SourcedTurn | undefined = turn;
+  for (; at && !at.known; at = at.earlier) added.push(at);
+  const known = at?.known ?? { numbers: new Map(), urls: new Map(), highest: 0 };
+  // Moved, not copied, so a long chat is read once; another branch starts over.
+  if (at) at.known = undefined;
+  for (const { id, url, saved } of added.reverse().flatMap(({ documents }) => documents)) {
+    const number = saved ?? known.numbers.get(id) ?? known.highest + 1;
+    known.highest = Math.max(known.highest, number);
+    known.numbers.set(id, number);
+    known.urls.set(number, url);
+  }
+  turn.known = known;
+  return known.urls;
+}
+
+function linkSources(parts: unknown[], { documents, earlier }: SourcedTurn): void {
+  const own = ownUrls(documents);
+  const texts = (parts as Dict[]).filter((part) => part.type === "text");
+  if ((own.size === 0 && !earlier) || texts.length === 0) return;
+  let carried: Map<number, string> | undefined;
+  const urlOf = (number: number) =>
+    own.get(number) ?? (carried ??= carriedUrls(earlier))?.get(number);
+  const written = new Set(
+    JSON.stringify(texts).match(/https?:\/\/[^\s"'<>()[\]\\]+/g),
+  );
+  for (const part of texts) {
+    // [1] with a definition of its own is a link the answer wrote.
+    const defined = new Set(
+      [...(part.text as string).matchAll(/^ {0,3}\[(\d+)\]:/gm)].map(([, number]) => Number(number)),
+    );
+    part.text = (part.text as string).replace(
+      SOURCE_MARKS,
+      (whole, code: string | undefined, _fence: string | undefined, _ticks: string | undefined, marks: string) => {
+        const cited = code ? [] : marks.split(/,\s*/).map((mark) => Number.parseInt(mark, 10));
+        if (!cited.some(urlOf) || cited.some((number) => defined.has(number))) return whole;
+        return cited
+          .map((number) => {
+            const url = urlOf(number);
+            if (url) written.add(url);
+            return webLinkMarkdown(url, `[${number}]`) || `[${number}]`;
+          })
+          .join("");
+      },
+    );
+  }
+  // Open WebUI lists every source under the answer.
+  const unmentioned = [...own.values()].filter((url) => url && !written.has(url));
+  if (unmentioned.length > 0) {
+    pushText(parts, `(${unmentioned.map((url) => webLinkMarkdown(url)).join(", ")})`);
+  }
+}
+
 function messageParts(
   message: Dict,
   role: MessageRecord["role"],
+  turn: SourcedTurn,
 ): { content: unknown[]; attachments: unknown[] } {
   const parts: unknown[] = [];
   let sawMessage = false;
@@ -386,11 +586,16 @@ function messageParts(
   }
 
   const content = typeof message.content === "string" ? message.content : "";
+  if (!content && Array.isArray(message.content_list)) {
+    parts.push(...qwenContentToParts(message.content_list));
+  }
   // Use `content` only when no output message item produced the answer.
   if (content && !sawMessage) {
     if (role === "assistant") parts.push(...contentWithDetailsToParts(content));
     else if (content.trim()) parts.push({ type: "text", text: content });
   }
+
+  if (role === "assistant") linkSources(parts, turn);
 
   const { parts: fileParts, attachments } = filesToParts(message.files);
   parts.push(...fileParts);
@@ -411,7 +616,7 @@ function activePath(byId: Map<string, Node>, currentId: unknown): Set<string> {
   return path;
 }
 
-function collectNodes(chat: Dict): Node[] {
+export function orderedMessageTree(chat: Dict): Node[] {
   const history = isDict(chat.history) ? chat.history : null;
   const historyMessages = history && isDict(history.messages) ? history.messages : null;
 
@@ -524,7 +729,7 @@ export function openWebUIRecordToConversation(
   const outer = isDict(record) ? record : {};
 
   const threadId = crypto.randomUUID();
-  const nodes = collectNodes(chat);
+  const nodes = orderedMessageTree(chat);
   // `updated_at` is the conversation end, so prefer the first message's time.
   const createdAt =
     epochMs(outer.created_at) ??
@@ -537,10 +742,15 @@ export function openWebUIRecordToConversation(
   // Stored messages sort by createdAt, so timestamps must strictly increase.
   let previousTs = createdAt - 1;
   const keptIdByOriginal = new Map<string, string>();
+  const sourceIds = new Map<string, string>();
+  const turns = new Map<string, SourcedTurn | undefined>();
 
   for (const node of nodes) {
     const role = roleOf(node.raw);
-    const { content, attachments } = messageParts(node.raw, role);
+    const earlier = node.parentId ? turns.get(node.parentId) : undefined;
+    const turn = { documents: sourceDocuments(node.raw), earlier };
+    turns.set(node.id, turn.documents.length > 0 ? turn : earlier);
+    const { content, attachments } = messageParts(node.raw, role, turn);
     // Empty messages are dropped and children relink; attachment-only user turns still render.
     const renders = content.length > 0 || (role === "user" && attachments.length > 0);
     const parentId = node.parentId ? (keptIdByOriginal.get(node.parentId) ?? null) : null;
@@ -554,6 +764,7 @@ export function openWebUIRecordToConversation(
 
     const id = crypto.randomUUID();
     keptIdByOriginal.set(node.id, id);
+    sourceIds.set(id, node.id);
     const sourceTimestamp = epochMs(node.raw.timestamp);
     const ts = Math.max(previousTs + 1, sourceTimestamp ?? 0);
     previousTs = ts;
@@ -580,6 +791,7 @@ export function openWebUIRecordToConversation(
     title: str(chat.title) ?? str(outer.title) ?? fallbackTitle,
     threadId,
     messages,
+    sourceIds,
     archived: outer.archived === true,
     createdAt,
   };

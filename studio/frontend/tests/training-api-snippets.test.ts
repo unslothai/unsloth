@@ -69,6 +69,13 @@ function payload(overrides: Partial<TrainingStartRequest> = {}): TrainingStartRe
     lora_dropout: 0,
     target_modules: ["q_proj", "v_proj"],
     gradient_checkpointing: "unsloth",
+    gguf_int8_base: "auto",
+    lora_base_precision: "default",
+    qat_scheme: null,
+    qat_distill: null,
+    full_finetuning_precision: "default",
+    offload_optimizer_state: false,
+    async_checkpoint: false,
     use_rslora: false,
     use_loftq: false,
     use_dora: true,
@@ -143,6 +150,7 @@ test("every extra setting the form changes reaches the example, and nothing host
     warmup_steps: null,
     warmup_ratio: 0.1,
     save_steps: 25,
+    save_total_limit: 0,
     weight_decay: 0.1,
     max_grad_norm: 0.5,
     max_grad_value: 2,
@@ -154,9 +162,18 @@ test("every extra setting the form changes reaches the example, and nothing host
     lora_dropout: 0.05,
     target_modules: ["q_proj"],
     gradient_checkpointing: "true",
+    gguf_int8_base: "off",
+    lora_base_precision: "nvfp4",
+    qat_scheme: "int4",
+    qat_distill: 0.5,
+    full_finetuning_precision: "int8",
+    offload_optimizer_state: true,
+    async_checkpoint: true,
     use_rslora: true,
     use_loftq: true,
     use_dora: true,
+    use_pissa: true,
+    loraplus_lr_ratio: 16,
     train_on_completions: false,
     finetune_vision_layers: true,
     finetune_language_layers: false,
@@ -167,6 +184,28 @@ test("every extra setting the form changes reaches the example, and nothing host
     is_embedding: true,
     is_decision: true,
     model_subfolder: "multilingual",
+    grpo: {
+      prompt_column: "question",
+      answer_column: "answer",
+      system_prompt: null,
+      num_generations: 4,
+      max_completion_length: 256,
+      temperature: 1,
+      beta: null,
+      loss_type: null,
+      importance_sampling_correction: null,
+      use_vllm: false,
+      vllm_gpu_memory_utilization: null,
+      rewards: [{ type: "numeric_match", weight: 2 }],
+    },
+    preference: {
+      prompt_column: "prompt",
+      chosen_column: "chosen",
+      rejected_column: "rejected",
+      system_prompt: null,
+      beta: 0.1,
+      loss_type: "sigmoid",
+    },
   };
   const full = payload({
     ...changed,
@@ -358,18 +397,26 @@ test("the placeholder example and the cancel example render for every language",
   }
 });
 
-test("the Train header leads its page links with the API button, and the API tab has a Training kind", () => {
+test("the Train header leads its page links with the API button, which opens the Training example filled with the current setup", () => {
   const page = readSrc("features/studio/studio-page.tsx");
   assert.match(page, /<div className="ml-auto flex items-center gap-2">\s*<TrainingApiButton \/>\s*<MediaPageLink\b[^]*?to="\/library"/);
   const button = readSrc("features/studio/training-api-button.tsx");
   assert.match(button, /className=\{HEADER_ICON_BUTTON\}/);
-  assert.match(button, /buildTrainingStartPayload\(config, null\)/);
+  // As Start sends it: the CPU training verdict drops a drafter the hidden section cannot untick.
+  assert.match(
+    button,
+    /buildTrainingStartPayload\(\s*config,\s*null,\s*null,\s*usePlatformStore\.getState\(\)\.isCpuTrainingHost\(\),\s*\)/,
+  );
   assert.match(button, /\.openTrainingApi\(/);
   const tabs = readSrc("features/settings/components/api-example-tabs.tsx");
   assert.match(tabs, /"api-keys-training-api": "training"/);
   assert.match(tabs, /<TrainingApiExamples[^>]*showHeading=\{false\}/);
+  // Training is always one of the example chips, not only while the Train page's button has it open.
+  assert.match(tabs, /id: "training",\s*label: "Train"/);
+  assert.doesNotMatch(tabs, /current === "training"/);
+  assert.match(tabs, /useApiExampleKinds\(\)/);
   const monitor = readSrc("features/api-monitor/api-monitor-page.tsx");
-  assert.match(monitor, /kind === "training" \? \(\s*<TrainingApiExamples/);
+  assert.doesNotMatch(monitor, /TrainingApiExamples/);
 });
 
 // studio/backend/tests/test_training_api_snippet_contract.py sends these bodies through the fine-tuning

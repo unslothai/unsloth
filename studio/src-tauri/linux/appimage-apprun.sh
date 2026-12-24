@@ -68,11 +68,13 @@ unsloth_host_env() {
 }
 
 # UNSLOTH_APPIMAGE_WEBKIT=auto (default) uses a host WebKitGTK >= 2.54 when the probe proves the
-# host stack and its appindicator load; host forces it; bundled, or anything else, keeps the bundle.
+# host stack loads and its GStreamer has autoaudiosink; host forces it;
+# bundled, or anything else, keeps the bundle.
 unsloth_host_exe="$APPDIR/usr/bin/host/unsloth-studio"
 unsloth_webkit_request="${UNSLOTH_APPIMAGE_WEBKIT:-auto}"
 unsloth_webkit_mode=bundled
 unsloth_webkit_detail=
+unsloth_webkit_reason=no-host-copy
 if [ ! -f "$unsloth_host_exe" ] || [ ! -x "$unsloth_host_exe" ]; then
   unsloth_webkit_detail="reason: no host copy"
 else
@@ -80,13 +82,16 @@ else
     host)
       unsloth_webkit_mode=host
       unsloth_webkit_detail="override, UNSLOTH_APPIMAGE_WEBKIT=host"
+      unsloth_webkit_reason=override
       ;;
     bundled)
       unsloth_webkit_detail="reason: override"
+      unsloth_webkit_reason=override
       ;;
     auto)
       if ! command -v timeout >/dev/null 2>&1; then
         unsloth_webkit_detail="reason: no timeout"
+        unsloth_webkit_reason=no-timeout
       else
         unsloth_probe_rc=0
         unsloth_probe_out=$(
@@ -103,10 +108,15 @@ else
               sed -n 's/^webkit=\([0-9]\{1,4\}\)\.\([0-9]\{1,4\}\)\.\([0-9]\{1,4\}\)$/\1.\2.\3/p')"
             ;;
         esac
-        if [ "$unsloth_probe_rc" -ne 0 ]; then
+        if [ "$unsloth_probe_rc" -eq 4 ]; then
+          unsloth_webkit_detail="reason: probe exit 4, no GStreamer autoaudiosink (gst-plugins-good)"
+          unsloth_webkit_reason=no-audio-sink
+        elif [ "$unsloth_probe_rc" -ne 0 ]; then
           unsloth_webkit_detail="reason: probe exit $unsloth_probe_rc"
+          unsloth_webkit_reason=probe-failed
         elif [ -z "$unsloth_probe_version" ]; then
           unsloth_webkit_detail="reason: unrecognized probe output"
+          unsloth_webkit_reason=probe-output
         else
           unsloth_probe_major="${unsloth_probe_version%%.*}"
           unsloth_probe_minor="${unsloth_probe_version#*.}"
@@ -115,8 +125,10 @@ else
             { [ "$unsloth_probe_major" -eq 2 ] && [ "$unsloth_probe_minor" -ge 54 ]; }; then
             unsloth_webkit_mode=host
             unsloth_webkit_detail="host WebKitGTK $unsloth_probe_version, UNSLOTH_APPIMAGE_WEBKIT=auto"
+            unsloth_webkit_reason=auto
           else
             unsloth_webkit_detail="reason: version $unsloth_probe_version < 2.54"
+            unsloth_webkit_reason=old-webkit
           fi
           unset unsloth_probe_major unsloth_probe_minor
         fi
@@ -124,6 +136,7 @@ else
       fi
       ;;
     *)
+      unsloth_webkit_reason=invalid-override
       unsloth_webkit_detail="reason: invalid override '$(printf '%s' "$unsloth_webkit_request" |
         tr -c 'A-Za-z0-9._-' '?' | cut -c 1-32)'"
       ;;
@@ -168,9 +181,29 @@ fi
 
 # Overwrite any inherited value so a relaunch re-decides; the app reads it to pick its plan.
 UNSLOTH_APPIMAGE_WEBKIT_MODE="$unsloth_webkit_mode"
-export UNSLOTH_APPIMAGE_WEBKIT_MODE
+UNSLOTH_APPIMAGE_WEBKIT_REASON="$unsloth_webkit_reason"
+export UNSLOTH_APPIMAGE_WEBKIT_MODE UNSLOTH_APPIMAGE_WEBKIT_REASON
 printf 'unsloth-studio: AppImage WebKitGTK runtime=%s (%s)\n' \
   "$unsloth_webkit_mode" "$unsloth_webkit_detail" >&2
+
+# A relaunch inherits this launch's atk-bridge default; drop it so the new launch re-decides.
+if [ -n "${UNSLOTH_APPIMAGE_NO_AT_BRIDGE:-}" ]; then
+  unset NO_AT_BRIDGE UNSLOTH_APPIMAGE_NO_AT_BRIDGE
+fi
+# Bundled WebKit's web process aborts on KDE Plasma once AT-SPI clients query it (#15260), so
+# atk-bridge stays off unless NO_AT_BRIDGE is set (0 keeps it); process.rs reads the marker.
+if [ "$unsloth_webkit_mode" = bundled ]; then
+  case ":${XDG_CURRENT_DESKTOP:-}:" in
+  *:KDE:*)
+    if [ "${NO_AT_BRIDGE+x}" != x ]; then
+      NO_AT_BRIDGE=1
+      UNSLOTH_APPIMAGE_NO_AT_BRIDGE=1
+      export NO_AT_BRIDGE UNSLOTH_APPIMAGE_NO_AT_BRIDGE
+      printf 'unsloth-studio: atk-bridge off on KDE (#15260); set NO_AT_BRIDGE=0 to keep it\n' >&2
+    fi
+    ;;
+  esac
+fi
 
 # WebKitGTK resolves its helpers relative to its /usr prefix.
 cd "$APPDIR/usr"
@@ -178,9 +211,9 @@ cd "$APPDIR/usr"
 if [ "$unsloth_webkit_mode" = host ]; then
   unsloth_host_env
   unset unsloth_hook_appdir unsloth_host_exe unsloth_webkit_request unsloth_webkit_mode \
-    unsloth_webkit_detail
+    unsloth_webkit_detail unsloth_webkit_reason
   exec "$APPDIR/usr/bin/host/unsloth-studio" "$@"
 fi
 unset unsloth_hook_appdir unsloth_host_exe unsloth_webkit_request unsloth_webkit_mode \
-  unsloth_webkit_detail
+  unsloth_webkit_detail unsloth_webkit_reason
 exec "$APPDIR/usr/bin/unsloth-studio" "$@"

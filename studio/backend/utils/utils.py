@@ -4,6 +4,7 @@
 """Shared backend utilities."""
 
 import os
+import sys
 import structlog
 import threading
 from contextvars import ContextVar
@@ -32,6 +33,9 @@ _HF_OFFLINE_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 
 def hf_env_offline() -> bool:
     """True when HF_HUB_OFFLINE or TRANSFORMERS_OFFLINE asks for offline mode. TRANSFORMERS_OFFLINE counts too (the hub reads only HF_HUB_OFFLINE), as does an open force_hf_offline window: hf_environment_restored_for_spawn briefly puts the user's values back, and an env-only check on another thread would then read "online"."""
+    scoped = hub_offline_scope()
+    if scoped is not None:
+        return scoped or hf_user_offline()
     if force_hf_offline_active():
         return True
     for var in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
@@ -41,14 +45,8 @@ def hf_env_offline() -> bool:
 
 
 def package_installs_offline() -> bool:
-    """True when an on-demand package install (a kernel wheel, a source build) must not reach the
-    network: the HF offline switches above, or UV_OFFLINE, the operator's no-network switch for
-    installs. Under UV_OFFLINE uv refuses the index, and install_wheel's pip fallback would then
-    reach it anyway, so such an install is skipped outright.
-
-    An HF offline that Studio set itself only because the Hub was unreachable (export's offline
-    window marks it, wheel_utils.hf_offline_auto_set) says nothing about GitHub / PyPI, so then
-    only UV_OFFLINE counts: an operator-set HF offline still blocks every install."""
+    """True for an operator-set HF offline or UV_OFFLINE (install_wheel's pip fallback reaches the
+    index); auto-set HF offline says nothing of GitHub or PyPI, so only UV_OFFLINE counts."""
     from utils.wheel_utils import hf_offline_auto_set, uv_offline
 
     if hf_offline_auto_set():
@@ -112,7 +110,6 @@ def _stdlib_proxy_for_url(url: str) -> Optional[str]:
         pass
     proxies = {k.lower(): v for k, v in getproxies().items()}
     scheme = (parsed.scheme or "https").lower()
-    # select_proxy order: scheme://host, then scheme, then the all catch-all.
     for key in (f"{scheme}://{host}", scheme, "all"):
         value = proxies.get(key)
         if value:
@@ -268,9 +265,9 @@ _hf_reachability_pin: "ContextVar[Optional[list]]" = ContextVar("hf_reachability
 
 
 @contextmanager
-def pinned_hf_reachability():
-    """Hold one reachability verdict for this block, however long it runs. Every verdict this module reaches fills it (probed, already memoised, or opted out of) and the rest read it. Nothing is pinned until something asks, so a block that never touches the Hub pays nothing."""
-    token = _hf_reachability_pin.set([])
+def pinned_hf_reachability(verdict: Optional[bool] = None):
+    """Hold one Hub reachability verdict for this block, pinned lazily on first ask; pass `verdict` if already probed."""
+    token = _hf_reachability_pin.set([] if verdict is None else [verdict])
     try:
         yield
     finally:
@@ -368,15 +365,102 @@ _OFFLINE_CONSTANTS = (
 )
 
 
+_hub_offline_scope: "ContextVar[Optional[bool]]" = ContextVar("hub_offline_scope", default = None)
+_offline_switch_users = 0
+
+
+class _OfflineSwitch:
+    """Replaces the hub's offline constant: this context's scope decides, then any forced window, then the constant."""
+
+    def __init__(self, constant) -> None:
+        self.constant = constant
+
+    def __bool__(self) -> bool:
+        scoped = _hub_offline_scope.get()
+        if scoped is None:
+            scoped = _force_offline_depth > 0
+        return scoped or bool(self.constant)
+
+    def __eq__(self, other) -> bool:
+        return bool(self) == other
+
+    def __hash__(self) -> int:
+        return hash(bool(self))
+
+    def __repr__(self) -> str:
+        return repr(bool(self))
+
+
+def _use_offline_switch(*, import_all: bool) -> None:
+    """Call under _force_offline_lock. Only import_all imports transformers, which takes seconds."""
+    global _offline_switch_users
+    import importlib
+
+    for mod_name, attrs in _OFFLINE_CONSTANTS:
+        mod = sys.modules.get(mod_name)
+        if mod is None and (import_all or mod_name.startswith("huggingface_hub")):
+            try:
+                mod = importlib.import_module(mod_name)
+            except Exception:
+                continue
+        for attr in attrs:
+            constant = getattr(mod, attr, None)
+            if constant is not None and not isinstance(constant, _OfflineSwitch):
+                _force_offline_saved.append((mod, attr, constant))
+                setattr(mod, attr, _OfflineSwitch(constant))
+    _offline_switch_users += 1
+
+
+def _release_offline_switch() -> None:
+    global _offline_switch_users
+    _offline_switch_users -= 1
+    if _offline_switch_users == 0:
+        for mod, attr, constant in _force_offline_saved:
+            setattr(mod, attr, constant)
+        _force_offline_saved.clear()
+
+
+def hub_offline_scope() -> Optional[bool]:
+    return _hub_offline_scope.get()
+
+
+@contextmanager
+def hub_scope(offline: bool):
+    """Cache-only if offline, else online even while another request forces offline. The user's offline mode still wins."""
+    with _force_offline_lock:
+        _use_offline_switch(import_all = False)
+    token = _hub_offline_scope.set(offline)
+    _reset_hf_sessions()
+    try:
+        yield
+    finally:
+        _hub_offline_scope.reset(token)
+        with _force_offline_lock:
+            _release_offline_switch()
+        _reset_hf_sessions()
+
+
 def force_hf_offline_active() -> bool:
     """True while a force_hf_offline window is open anywhere in this process. Lets a concurrent caller tell our forced offline apart from one the user set, so it takes its own reference instead of no-opping and losing offline when the first exits. Lock-free: hf_environment_restored_for_spawn holds the lock across Process.start(), and blocking for that window would stall the operation the guard protects; the int read is atomic and the depth rises only after env and constants are already offline."""
     return _force_offline_depth > 0
 
 
+def hf_user_offline() -> bool:
+    """The offline mode the user or operator asked for (HF_HUB_OFFLINE / TRANSFORMERS_OFFLINE), read from the
+    values saved before any open force_hf_offline window: such a window is one short operation's, so it must not
+    make an unrelated load that starts inside it cache-only. Lock-free, like force_hf_offline_active."""
+    env = _force_offline_saved_env if _force_offline_depth > 0 else os.environ
+    return any(
+        str(env.get(var) or "").strip().lower() in _HF_OFFLINE_TRUE_VALUES
+        for var in _OFFLINE_ENV_KEYS
+    )
+
+
 def force_hf_offline_state() -> tuple[bool, bool]:
-    """Return guard ownership and env presence under one lock."""
     with _force_offline_lock:
-        return _force_offline_depth > 0, "HF_HUB_OFFLINE" in os.environ
+        if _force_offline_depth > 0:
+            return True, _force_offline_saved_env.get("HF_HUB_OFFLINE") is not None
+        return False, "HF_HUB_OFFLINE" in os.environ
 
 
 def _restore_saved_offline_env(environment) -> None:
@@ -434,52 +518,32 @@ def hf_environment_restored_for_spawn():
 @contextmanager
 def force_hf_offline():
     """Force HF offline for this block, in-process. Env vars alone are too late once running: huggingface_hub and transformers read their offline constants at import and sessions cache a non-offline adapter, so flip the constants and rebuild the sessions to make hub calls fail fast. All restored on exit."""
-    global _force_offline_depth, _force_offline_saved, _force_offline_saved_env
-    import importlib
+    global _force_offline_depth, _force_offline_saved_env
 
     with _force_offline_lock:
+        # First, so a module it imports does not read the "1" set below as the user's.
+        _use_offline_switch(import_all = True)
         if _force_offline_depth == 0:
-            saved: list = []
-            saved_env: dict = {}
-            # Snapshot constants BEFORE forcing the env, else a module imported inside the window reads the "1".
-            for mod_name, attrs in _OFFLINE_CONSTANTS:
-                try:
-                    mod = importlib.import_module(mod_name)
-                except Exception:
-                    continue
-                for attr in attrs:
-                    if hasattr(mod, attr):
-                        saved.append((mod, attr, getattr(mod, attr)))
+            _force_offline_saved_env = {key: os.environ.get(key) for key in _OFFLINE_ENV_KEYS}
             for key in _OFFLINE_ENV_KEYS:
-                saved_env[key] = os.environ.get(key)
                 os.environ[key] = "1"
-            for mod, attr, _ in saved:
-                try:
-                    setattr(mod, attr, True)
-                except Exception:
-                    pass
-            _force_offline_saved = saved
-            _force_offline_saved_env = saved_env
-            _reset_hf_sessions()
         _force_offline_depth += 1
+        if _force_offline_depth == 1:
+            _reset_hf_sessions()
     try:
         yield
     finally:
         with _force_offline_lock:
             _force_offline_depth -= 1
             if _force_offline_depth == 0:
-                for mod, attr, val in _force_offline_saved:
-                    try:
-                        setattr(mod, attr, val)
-                    except Exception:
-                        pass
-                _force_offline_saved = []
                 for key, val in _force_offline_saved_env.items():
                     if val is None:
                         os.environ.pop(key, None)
                     else:
                         os.environ[key] = val
                 _force_offline_saved_env = {}
+            _release_offline_switch()
+            if _force_offline_depth == 0:
                 _reset_hf_sessions()
 
 
@@ -603,7 +667,8 @@ def _snapshot_in_root(cache_root: Path, repo_id: str) -> Optional[Path]:
     """``repo_id``'s main-revision snapshot under exactly ``cache_root``, or None."""
     try:
         return _snapshot_in_repo_dir(cache_root / _repo_folder_name(repo_id))
-    except (OSError, UnicodeDecodeError):
+    # HFValidationError (a ValueError): an audio.cpp ``<namespace>/<repo>/<folder>`` id has no cache dir of its own.
+    except (OSError, ValueError):
         return None
 
 
@@ -661,7 +726,9 @@ def checkpoint_directory_is_complete(root: Path, weights = None) -> bool:
                 continue
             module_root = root.joinpath(*relative.parts)
             # A declared module the directory lacks entirely is a torn checkpoint whatever the others hold; existence is the whole test, since config-only modules have no weight family.
-            if module_root != root and not module_root.is_dir():
+            # sentence-transformers before 6 saves no files for Normalize, so a download has no folder for it.
+            fileless = str(module.get("type")).rpartition(".")[2] == "Normalize"
+            if module_root != root and not module_root.is_dir() and not fileless:
                 return False
             if any(path == module_root or module_root in path.parents for path in weights):
                 roots.append(module_root)
@@ -833,7 +900,9 @@ def log_and_http_error(
         emitter.warning(f"{event}: {error}")
     else:
         emitter.error(f"{event}: {error}", exc_info = error)
-    return HTTPException(status_code = status_code, detail = public_message, headers = headers)
+    response_error = HTTPException(status_code = status_code, detail = public_message, headers = headers)
+    response_error._unsloth_error_logged = True
+    return response_error
 
 
 @contextmanager

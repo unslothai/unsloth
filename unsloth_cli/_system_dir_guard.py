@@ -26,12 +26,7 @@ def windows_roots(
     pathmod = _os.path,
     isdir = None,
 ):
-    """Every real Windows directory.
-
-    Candidates are checked, not trusted: a WINDIR aimed at the user's profile
-    would make ordinary folders look like system ones, and one aimed elsewhere
-    would disarm the guard. So a directory counts only if it holds System32.
-    """
+    """Only dirs holding System32 count, so an aimed WINDIR cannot disarm the guard."""
     if isdir is None:
         isdir = pathmod.isdir
     system_root = environ.get("SystemRoot")
@@ -66,7 +61,6 @@ def _normalize(path, pathmod):
 
 
 def system_dirs(windir, pathmod = _os.path):
-    """The Windows folders Unsloth refuses to run from."""
     # SysWOW64 too: a 32-bit elevated shell opens there, same unwritable folder.
     return [_normalize(pathmod.join(windir, name), pathmod) for name in ("System32", "SysWOW64")]
 
@@ -94,12 +88,9 @@ def is_system_dir(
 
 
 def _is_rooted(path, pathmod):
-    """Absolute, or at least rooted at a drive.
-
-    "." and "C:sub" name no directory on their own, so they are no escape
-    (pin_relative_overrides resolves the drive-relative form separately). A
-    leading separator is not absolute, but can never resolve back into System32.
-    """
+    """Absolute or drive-rooted only: '.' and 'C:sub' name no directory alone
+    (pin_relative_overrides handles the drive-relative form), and a leading separator cannot
+    resolve back into System32."""
     stripped = _strip_extended_prefix(path)
     return pathmod.isabs(stripped) or stripped.startswith(("\\", "/"))
 
@@ -173,8 +164,7 @@ def safe_user_dir(
     return None
 
 
-# Desktop commands that take no user path (`update` lets an older desktop upgrade). Matched
-# whole, since `studio update --local <path>` resolves against the working directory.
+# Path-free desktop commands, matched whole; `studio update --local <path>` is cwd-relative.
 _STUDIO_COMMANDS = (
     ("provision-desktop-auth",),
     ("desktop-capabilities",),
@@ -208,7 +198,6 @@ _PATH_TAKING_STUDIO_COMMANDS = ("run", "update")
 
 
 def _carries_a_value(arg):
-    """Whether this token can hold a value, attached or not."""
     if not arg.startswith("-"):
         return True
     if arg.startswith("--"):
@@ -218,9 +207,7 @@ def _carries_a_value(arg):
 
 
 def _takes_a_path(rest):
-    """Whether this `studio` invocation can carry a caller's path. Blunt on
-    purpose: the bare forms the desktop runs carry none, so anything else might.
-    """
+    """Can this studio call carry a caller path? Blunt: only bare desktop forms are path-free."""
     if not rest:
         return False
     if rest[0] in _PATH_TAKING_STUDIO_COMMANDS:
@@ -231,11 +218,7 @@ def _takes_a_path(rest):
 
 
 def is_relocatable_invocation(argv, environ):
-    """True when this invocation is desktop-managed or provably cwd-independent.
-
-    The argv arm matters on its own: it fixes users whose desktop build predates
-    the Rust-side fix and so sets no marker.
-    """
+    """True when desktop-managed or provably cwd-independent; argv alone covers old desktops."""
     args = [arg for arg in argv if arg]
     if not args:
         return False
@@ -362,11 +345,7 @@ def pin_relative_overrides(
     expandvars = None,
     expanduser = None,
 ):
-    """Rewrite relative path overrides so they keep naming the same folder.
-
-    Returns the names pinned. A `~` value is written out, since only some readers
-    expand it themselves.
-    """
+    """Pin relative overrides, return names; ~ is written out as only some readers expand it."""
     pinned = []
     for name in _RELATIVE_PATH_ENV:
         value = (environ.get(name) or "").strip()
@@ -431,7 +410,6 @@ _TOGGLE_TOKENS = frozenset(("1", "true", "yes", "on", "0", "false", "no", "off")
 
 
 def _names_a_path(name, value):
-    """Whether the working directory is what resolves this variable's value."""
     if name in _INLINE_JSON_ENV and value.startswith(("[", "{")):
         return False
     if name in _TOGGLE_ENV and value.lower() in _TOGGLE_TOKENS:
@@ -447,18 +425,8 @@ def pin_relative_sys_path(
     exists = None,
     expanduser = None,
 ):
-    """Anchor the relative import roots this interpreter already carries.
-
-    sys.path holds PYTHONPATH entries as written, including the two spellings that
-    follow the process rather than the caller: an empty entry means the working
-    directory, and a leading `~` is never expanded there.
-
-    Only an entry naming something on disk is touched, folder or archive. The rest
-    are other people's strings rather than paths, such as the relative sentinel
-    setuptools registers for an editable install and accepts back by exact
-    equality; rewriting one breaks the import it was meant to protect, and leaving
-    a real archive breaks the next import from it.
-    """
+    """Anchor relative PYTHONPATH entries that exist (an empty entry is the working directory; ~ is
+    never expanded there); setuptools editable sentinels match exactly and stay untouched."""
     if syspath is None:
         import sys as _sys
         syspath = _sys.path
@@ -509,16 +477,7 @@ def _anchor_list_entry(
 
 
 def _expand_settled(value, expandvars):
-    """The value expanded exactly once, or None if one pass does not settle it.
-
-    One pass is what every reader does, so one pass is what the guard does. The
-    result is only usable if expanding it again would change nothing, because the
-    reader expands whatever gets written back: a value that still holds a
-    reference (a nested %LOCALAPPDATA% that itself holds %USERPROFILE%, an escaped
-    %%NAME%%, a self-reference) would be expanded a second time by the reader and
-    read as a folder with another drive in the middle of it. Those are left
-    exactly as written instead.
-    """
+    """Expand once; None if a second pass changes it, since readers re-expand what is written."""
     expanded = expandvars(value)
     return expanded if expandvars(expanded) == expanded else None
 
@@ -532,10 +491,7 @@ def _anchor(
     expandvars = None,
     expanduser = None,
 ):
-    """The value rewritten to name the same folder from anywhere, or None.
-
-    None means no rewriting is needed: empty, or already fully qualified.
-    """
+    """Value rewritten to name the same folder from anywhere; None if empty or fully qualified."""
     original = value = (value or "").strip()
     if value.startswith("~"):
         # llama_cpp.py hands UNSLOTH_LLAMA_CPP_PATH straight to Path(), so expand ~ now.
@@ -573,7 +529,6 @@ def relocation_target(
     makedirs = _os.makedirs,
     home_isdir = None,
 ):
-    """Where a desktop-managed command should run instead, or None."""
     home = safe_user_dir(environ, windir, pathmod, sep, expanduser)
     if not home:
         return None
@@ -646,11 +601,7 @@ def check_working_directory(
     expandvars = None,
     relocate = True,
 ):
-    """Decide what to do about the current working directory.
-
-    Returns (message, colour, fatal). `fatal` is the caller's cue to exit 1;
-    a message with fatal False is a warning printed after a successful move.
-    """
+    """Return (message, colour, fatal) for the cwd; fatal exits 1, else a post-move warning."""
     if platform != "win32":
         return None, None, False
 

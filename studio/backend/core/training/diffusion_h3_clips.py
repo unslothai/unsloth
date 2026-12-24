@@ -10,6 +10,12 @@ import math
 import os
 from pathlib import Path
 from typing import Any, Callable, Optional
+from core.training.diffusion_caption_files import (
+    caption_sidecar_index,
+    find_caption_sidecar,
+    metadata_caption_files,
+)
+from utils.audio_resampler import AudioResampler
 from utils.paths.path_utils import drop_appledouble_metadata
 
 # Mirrored from diffusers.modular_pipelines.minimax_h3 because the trainer cannot import it; asserted against the live components so a move is caught.
@@ -18,7 +24,6 @@ H3_FPS = 24
 H3_FRAMES_PER_CHUNK = 17
 H3_LATENTS_PER_CHUNK = 5
 H3_SPATIAL_COMPRESSION = 16
-# The transformer's (t, h, w) patch. Only the spatial half is > 1.
 H3_PATCH_T, H3_PATCH_H, H3_PATCH_W = 1, 2, 2
 # Canvas must be whole 2x2 patches after 16x VAE compression, so the multiple is 16 * patch width.
 H3_CANVAS_MULTIPLE = H3_SPATIAL_COMPRESSION * H3_PATCH_W
@@ -46,7 +51,6 @@ H3_PIXEL_STD = (0.229, 0.224, 0.225)
 H3_TRAIN_NUM_FRAMES = H3_FRAMES_PER_CHUNK + H3_LATENTS_PER_CHUNK
 
 _VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
-_CAPTION_EXTS = (".txt", ".caption")
 
 
 def h3_align_num_frames(num_frames: int) -> int:
@@ -144,12 +148,9 @@ def discover_clip_caption_pairs(
     )
 
     meta_caption: dict[str, str] = {}
-    for meta_name in ("metadata.jsonl", "captions.jsonl"):
-        meta_path = root / meta_name
-        if not meta_path.is_file():
-            continue
+    for meta_path in metadata_caption_files(root):
         try:
-            meta_lines = meta_path.read_text(encoding = "utf-8").splitlines()
+            meta_lines = meta_path.read_text(encoding = "utf-8").split("\n")
         except (OSError, UnicodeError):
             continue
         for line in meta_lines:
@@ -167,19 +168,18 @@ def discover_clip_caption_pairs(
             if key and value is not None:
                 meta_caption[str(key)] = str(value)
 
+    sidecars = caption_sidecar_index(root)
     pairs: list[tuple[str, str]] = []
     for clip in clips:
         caption: Optional[str] = None
         sidecar_present = False
-        for ext in _CAPTION_EXTS:
-            sidecar = clip.with_suffix(ext)
-            if sidecar.is_file():
-                sidecar_present = True
-                try:
-                    caption = sidecar.read_text(encoding = "utf-8").strip()
-                except (OSError, UnicodeError):
-                    caption = ""
-                break
+        sidecar = find_caption_sidecar(clip, sidecars)
+        if sidecar is not None:
+            sidecar_present = True
+            try:
+                caption = sidecar.read_text(encoding = "utf-8").strip()
+            except (OSError, UnicodeError):
+                caption = ""
         if not sidecar_present:
             caption = meta_caption.get(clip.name) or meta_caption.get(
                 clip.relative_to(root).as_posix()
@@ -198,6 +198,12 @@ def discover_clip_caption_pairs(
     return pairs
 
 
+def open_clip(av: Any, path: str | os.PathLike[str]) -> Any:
+    from utils.media_playlist import refuse_playlist
+    refuse_playlist(path)
+    return av.open(str(path), container_options = {"protocol_whitelist": "file"})
+
+
 def decode_clip(
     path: str | os.PathLike[str],
     *,
@@ -211,8 +217,11 @@ def decode_clip(
     import numpy as np
     from PIL import Image
 
+    from core.inference.video_color import sdr_image, tagged_rgb_kwargs
+    from core.inference.video_frames import square_pixels
+
     target_samples = h3_audio_sample_count(num_frames)
-    with av.open(str(path)) as container:
+    with open_clip(av, path) as container:
         if not container.streams.video:
             raise ValueError(f"{Path(path).name} carries no video track.")
         if not container.streams.audio:
@@ -239,10 +248,11 @@ def decode_clip(
                 break
             if int(next_target * source_fps / H3_FPS) > source_index:
                 continue
-            image = frame.to_image().convert("RGB")
+            image = frame.to_image(**tagged_rgb_kwargs(frame)).convert("RGB")
+            image = square_pixels(image, stream)
             # Before the crop: the canvas is in display orientation.
             image = apply_display_rotation(image, display_rotation_degrees(frame, stream), Image)
-            image = _cover_resize(image, width, height, Image)
+            image = sdr_image(_cover_resize(image, width, height, Image), stream)
             while (
                 int(next_target * source_fps / H3_FPS) <= source_index and len(frames) < num_frames
             ):
@@ -298,6 +308,9 @@ def display_rotation_degrees(frame: Any, stream: Any) -> int:
     except Exception:  # noqa: BLE001 -- a degenerate matrix means "no rotation", not a failure
         return 0
     theta = int(-round(degrees)) % 360
+    # A left-right mirror alone also reads as 180 here; turning it would show the clip upside down.
+    if theta == 180 and matrix[4] > 0:
+        return 0
     # Only the four square turns; anything else cannot be applied without resampling, and no camera writes one.
     return theta if theta in (90, 180, 270) else 0
 
@@ -328,12 +341,14 @@ def _cover_resize(image: Any, width: int, height: int, Image: Any) -> Any:
 
 def _decode_clip_audio(path: Any, target_samples: int, av: Any, np: Any) -> Any:
     """Pads a short audio tail only up to _MAX_AUDIO_PAD_FRACTION, so the target is not mostly silence."""
-    resampler = av.AudioResampler(format = "flt", layout = "stereo", rate = H3_AUDIO_SAMPLING_RATE)
+    resampler = AudioResampler(av, format = "flt", layout = "stereo", rate = H3_AUDIO_SAMPLING_RATE)
     chunks = []
     have = 0
-    with av.open(str(path)) as container:
+    from core.inference.audio_inputs import default_audio_stream
+
+    with open_clip(av, path) as container:
         # Only the training window: decoding the rest wastes time and can fail on unused damage.
-        for frame in container.decode(audio = 0):
+        for frame in container.decode(default_audio_stream(container)):
             for resampled in resampler.resample(frame):
                 block = resampled.to_ndarray().reshape(-1, H3_AUDIO_CHANNELS)
                 chunks.append(block)

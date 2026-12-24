@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import {
   FilterMailIcon,
   LayerIcon,
+  LayoutTwoColumnIcon,
   PencilEdit02Icon,
   PinIcon,
   Search01Icon,
@@ -23,10 +24,10 @@ import {
 import { FolderAddIcon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
-import { Columns2Icon, GitBranchIcon } from "lucide-react";
+import { GitBranchIcon } from "lucide-react";
 import { SortIcon } from "@/lib/sort-icon";
 import type { ReactNode } from "react";
-import { ROUND_BUTTON, SortRadio, ToolbarTip, VIEW_OPTIONS } from "../components/library-toolbar";
+import { ROUND_BUTTON, SortRadio, TITLE_ROW_ACTIONS, ToolbarTip, VIEW_OPTIONS } from "../components/library-toolbar";
 import type { LibraryView } from "../settings-store";
 import {
   type ChatFilters,
@@ -61,7 +62,7 @@ const FLAG_OPTIONS: { value: ChatFlag; label: TranslationKey; icon: ReactNode }[
   {
     value: "compare",
     label: "library.chats.toolbar.comparisons",
-    icon: <Columns2Icon strokeWidth={1.75} className={ICON} />,
+    icon: <HugeiconsIcon icon={LayoutTwoColumnIcon} strokeWidth={1.75} className={ICON} />,
   },
 ];
 
@@ -137,7 +138,7 @@ function FilterMenu({
             data-active={chatFiltersActive(filters)}
             className={ROUND_BUTTON}
           >
-            <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5" />
+            <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5 -translate-y-[0.5px]" />
           </button>
         </DropdownMenuTrigger>
       </ToolbarTip>
@@ -266,10 +267,10 @@ export function SortMenu<K extends string>({
         <DropdownMenuTrigger asChild>
           <button
             type="button"
-            className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-ui-14 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:bg-muted data-open:text-foreground dark:text-foreground/70"
+            className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 max-md:w-9 max-md:justify-center max-md:px-0 text-ui-14 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:bg-muted data-open:text-foreground dark:text-foreground/70"
           >
             <HugeiconsIcon icon={SortIcon} strokeWidth={1.75} className="size-[calc(16px*var(--ui-space-scale,1))]" />
-            {current ? t(current.label) : t("library.toolbar.sort")}
+            <span className="max-md:sr-only">{current ? t(current.label) : t("library.toolbar.sort")}</span>
           </button>
         </DropdownMenuTrigger>
       </ToolbarTip>
@@ -396,7 +397,7 @@ export function ChatsToolbar({
 }) {
   const t = useT();
   return (
-    <div className="flex min-w-0 items-center gap-2">
+    <div className="flex min-w-0 items-center gap-2 max-md:w-full max-md:gap-1">
       {filters && <FilterMenu filters={filters} onChange={onFiltersChange} facets={facets} />}
       {sort}
       {showView && VIEW_OPTIONS.map(({ value, label, tip, icon }) => (
@@ -413,7 +414,7 @@ export function ChatsToolbar({
           </button>
         </ToolbarTip>
       ))}
-      <label className="relative ml-2 flex h-9 w-[clamp(10rem,calc(100cqw-30rem),min(15rem,24vw))] min-w-40 items-center rounded-full border border-border px-4 focus-within:border-ring dark:border-transparent dark:bg-card dark:focus-within:border-ring">
+      <label className="relative ml-2 flex h-9 w-[clamp(10rem,calc(100cqw-30rem),min(15rem,24vw))] min-w-40 max-md:order-first max-md:mr-1 max-md:ml-0 max-md:w-0 max-md:min-w-0 max-md:flex-1 items-center rounded-full border border-border px-4 max-md:px-3 focus-within:border-ring dark:border-transparent dark:bg-card dark:focus-within:border-ring">
         <HugeiconsIcon
           icon={Search01Icon}
           strokeWidth={1.75}
@@ -428,7 +429,9 @@ export function ChatsToolbar({
           className="ml-2.5 min-w-0 flex-1 bg-transparent text-ui-14 outline-none placeholder:text-muted-foreground dark:placeholder:text-foreground/55 [&::-webkit-search-cancel-button]:hidden"
         />
       </label>
-      <NewMenu onNewChat={onNewChat} onNewProject={onNewProject} onNewSection={onNewSection} />
+      <div className={TITLE_ROW_ACTIONS}>
+        <NewMenu onNewChat={onNewChat} onNewProject={onNewProject} onNewSection={onNewSection} />
+      </div>
     </div>
   );
 }

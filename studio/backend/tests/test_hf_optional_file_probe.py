@@ -40,15 +40,11 @@ _GUARDED = {
     "core/inference/llama_cpp.py": {"_fetch_swa_entry_from_hf": "hf_file_definitely_absent"},
     "picker/service.py": {"read_default_chat_template": "get_paths_info"},
     "utils/models/model_config.py": {
-        "_read_raw_config_json": "hf_file_definitely_absent",
+        "_repo_json_path": "hf_file_definitely_absent",
         "get_base_model_from_lora_identifier": "hf_file_definitely_absent",
     },
-    "utils/security/consent.py": {"_load_remote_code_configs": "hf_file_definitely_absent"},
     "utils/security/file_security.py": {"_indexed_shard_paths": "hf_file_definitely_absent"},
-    "utils/security/remote_code_scan.py": {
-        "external_auto_map_repos": "hf_file_definitely_absent",
-        "repo_remote_code_files": "hf_file_definitely_absent",
-    },
+    "utils/security/remote_code_scan.py": {"hub_config_path": "hf_file_definitely_absent"},
 }
 
 

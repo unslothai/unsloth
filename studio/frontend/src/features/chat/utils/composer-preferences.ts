@@ -30,9 +30,18 @@ export function imeKeydownBlocksComposerSubmit(
     event.key !== "Enter" ||
     event.metaKey ||
     event.ctrlKey ||
+    event.repeat === true ||
     imeSessionOpen ||
     msSinceCompositionEnd < IME_COMMIT_KEYDOWN_MS
   );
+}
+
+/** An Enter the engine does not call composing ends the session, so a lost compositionend costs one press. */
+export function enterClosesImeSession(event: {
+  key: string;
+  nativeEvent: { isComposing?: boolean };
+}): boolean {
+  return event.key === "Enter" && !event.nativeEvent.isComposing;
 }
 
 export type InputImeState = {
@@ -94,7 +103,9 @@ export function imeOwnsInputKeydown(
   const candidate = options?.modifiedEnterSubmits
     ? { ...event, metaKey: false, ctrlKey: false }
     : event;
-  return imeKeydownBlocksComposerSubmit(candidate, ime.open, msSinceCompositionEnd);
+  const open = ime.open;
+  if (enterClosesImeSession(event)) ime.open = false;
+  return imeKeydownBlocksComposerSubmit(candidate, open, msSinceCompositionEnd);
 }
 
 export function composerKeyEventForImeSubmit(
@@ -202,4 +213,31 @@ export function steeringInsertionIndex(
 ) {
   const index = Math.max(0, runIndex);
   return Math.min(items.length, index + (items[index]?.dispatched ? 1 : 0));
+}
+
+export type ParkedSendSteerState = {
+  behavior: ComposerFollowUpBehavior;
+  /** held behind a response, queue or pre-stream send. */
+  parkedBehindResponse: boolean;
+  /** an upload or chat settings still hold the send. */
+  otherHoldActive: boolean;
+  promptQueueActive: boolean;
+  researchActive: boolean;
+  threadRunning: boolean;
+};
+
+/** Binary attachments cannot be queued, so steer cancels the response instead; null keeps waiting. */
+export function parkedSendSteer(
+  state: ParkedSendSteerState,
+): { cancelRun: boolean } | null {
+  if (
+    state.behavior !== "steer" ||
+    !state.parkedBehindResponse ||
+    state.otherHoldActive ||
+    state.promptQueueActive ||
+    state.researchActive
+  ) {
+    return null;
+  }
+  return { cancelRun: state.threadRunning };
 }

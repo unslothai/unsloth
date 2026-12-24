@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useTimeFormat } from "@/lib/time-format";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -19,13 +20,14 @@ import {
 } from "../file-kind";
 import { streamsPreview } from "../file-name";
 import { formatCardTime, formatItemCount } from "../format";
-import { useColumnCount, useLibraryThumbnail, useSeen } from "../hooks";
+import { useSeen } from "@/hooks/use-seen";
+import { useColumnCount, useLibraryThumbnail } from "../hooks";
 import { useLibraryActions } from "../actions-context";
 import { CARD_COLUMNS, useLibrarySettingsStore } from "../settings-store";
 import { CARD_MIN_HEIGHT, CARD_SHADOW, GLASS_CONTROL, GLASS_SURFACE, OVERLAY_CONTROL, RAISED_SURFACE, SELECTED_TINT } from "../surface";
 import { CardSelectionContext } from "./card-selection";
 import { LibraryActionsMenu } from "./library-actions";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 export const CARD_SURFACE = cn(
   RAISED_SURFACE,
@@ -44,12 +46,12 @@ export function KindIcon({ item, className }: { item: LibraryItem; className?: s
   );
 }
 
-export const CARD_ICON_CLASS = "size-7";
-const LARGE_CARD_ICON_CLASS = "size-8.5";
+export const CARD_ICON_CLASS = "size-6.5";
+const LARGE_CARD_ICON_CLASS = "size-7.5";
 
 function cardIconClass(item: LibraryItem): string {
   const kind = fileKind(item);
-  return kind === "audio" || kind === "code" ? LARGE_CARD_ICON_CLASS : CARD_ICON_CLASS;
+  return kind === "audio" || kind === "code" || kind === "web" ? LARGE_CARD_ICON_CLASS : CARD_ICON_CLASS;
 }
 
 const MIN_THUMB_RATIO = 2 / 3;
@@ -139,7 +141,7 @@ function CardFrame({
   const selected = select?.selection.has(selectKey) ?? false;
   const selecting = (select?.selection.size ?? 0) > 0;
   return (
-    <div className="group/library-card relative">
+    <div className="group/library-card has-[:focus-visible]:[--card-time-opacity:1] relative">
       <button
         type="button"
         aria-label={label}
@@ -208,11 +210,21 @@ function PlayButton({ item }: { item: LibraryItem }) {
   );
 }
 
-export function ItemCard({ item }: { item: LibraryItem }) {
+export function ItemCard({
+  item,
+  menu = true,
+  square: squareOverride,
+}: {
+  item: LibraryItem;
+  menu?: boolean;
+  square?: boolean;
+}) {
   const locale = useLocale();
+  useTimeFormat();
   const actions = useLibraryActions();
   const showTime = useLibrarySettingsStore((s) => s.showCardDates);
-  const square = useLibrarySettingsStore((s) => s.imageLayout === "square");
+  const squareSetting = useLibrarySettingsStore((s) => s.imageLayout === "square");
+  const square = squareOverride ?? squareSetting;
   const thumb = hasThumbnail(item);
   const playable = fileKind(item) === "audio" && streamsPreview(item.id, "audio");
   const summary = audioSummary(item).join(" · ");
@@ -224,11 +236,13 @@ export function ItemCard({ item }: { item: LibraryItem }) {
       onOpen={() => actions.openItem(item)}
       control={playable ? <PlayButton item={item} /> : undefined}
       menu={
-        <LibraryActionsMenu
-          target={{ kind: "item", item }}
-          variant="overlay"
-          className={thumb ? GLASS_CONTROL : undefined}
-        />
+        menu ? (
+          <LibraryActionsMenu
+            target={{ kind: "item", item }}
+            variant="overlay"
+            className={thumb ? GLASS_CONTROL : undefined}
+          />
+        ) : null
       }
       glass={thumb}
       className={thumb ? cn("relative bg-muted", CARD_SHADOW) : CARD_SURFACE}
@@ -240,7 +254,7 @@ export function ItemCard({ item }: { item: LibraryItem }) {
             <span
               className={cn(
                 GLASS_SURFACE,
-                "pointer-events-none absolute bottom-2 left-2 inline-flex h-6 items-center rounded-full px-2 text-ui-12 leading-none opacity-0 transition-opacity group-hover/library-card:opacity-100 group-has-[:focus-visible]/library-card:opacity-100 pointer-coarse:opacity-100",
+                "pointer-events-none absolute bottom-2 left-2 inline-flex h-6 items-center rounded-full px-2 text-ui-12 leading-none opacity-[var(--card-time-opacity,0)] transition-opacity group-hover/library-card:opacity-100 pointer-coarse:opacity-100",
               )}
             >
               {formatCardTime(item.updatedAt, locale)}
@@ -304,8 +318,8 @@ function FolderCard({
           className="flex aspect-square items-center justify-center"
           style={{ minHeight: CARD_MIN_HEIGHT }}
         >
-          {/* 4.4's folder draws smaller: 30px matches 4.1's at 28px. */}
-          <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.5} className="size-7.5" />
+          {/* 4.4's folder draws smaller: 28px matches 4.1's at 26px. */}
+          <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.5} className="size-7" />
         </div>
       </CardFrame>
       <button

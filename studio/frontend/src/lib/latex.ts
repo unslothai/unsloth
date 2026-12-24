@@ -1,8 +1,5 @@
-// Adapted from LibreChat's latex.ts
-// https://github.com/danny-avila/LibreChat/blob/main/client/src/utils/latex.ts
-//
-// Converts `\[...\]` / `\(...\)` to the dollar forms remark-math tokenizes, then escapes currency
-// dollars so singleDollarTextMath does not read them as math.
+// Adapted from LibreChat's latex.ts; converts TeX bracket delimiters to the dollar forms
+// remark-math tokenizes, then escapes currency dollars so singleDollarTextMath skips them.
 
 import { parseMarkdownIntoBlocks } from "./parse-markdown-blocks.ts";
 import {
@@ -19,6 +16,7 @@ import {
   quoteDepth,
   quoteState,
 } from "./markdown-list-columns.ts";
+import type { TextEdit } from "./text-edits.ts";
 
 /** matches currency bodies after `$`, including separators, decimals, and K/M/B suffixes. */
 const CURRENCY_REGEX = /\d+(?:,\d{3})*(?:\.\d+)?[KMBkmb]?(?:\s|$|[^a-zA-Z\d])/y;
@@ -1178,7 +1176,10 @@ const CONVERT_LATEX_DELIM_RE =
  * code spans are skipped, and a space separates adjacent `$` so spans cannot fuse. Returns the
  * produced ranges so the currency pass skips them.
  */
-function convertLatexDelimiters(content: string): {
+function convertLatexDelimiters(
+  content: string,
+  edits: TextEdit[],
+): {
   text: string;
   mathRegions: Array<[number, number]>;
 } {
@@ -1197,11 +1198,12 @@ function convertLatexDelimiters(content: string): {
   let offset = 0;
   let lastChar = "";
   let last = 0;
-  const append = (chunk: string): number => {
+  const append = (chunk: string, source: number): number => {
     if (!chunk) return offset;
     if (lastChar === "$" && chunk.startsWith("$")) {
       parts.push(" ");
       offset += 1;
+      edits.push([source, source, 1]);
     }
     const start = offset;
     parts.push(chunk);
@@ -1224,7 +1226,7 @@ function convertLatexDelimiters(content: string): {
     if (!body) {
       continue;
     }
-    append(content.slice(last, match.index));
+    append(content.slice(last, match.index), last);
     let wrapped: string;
     if (isDisplay) {
       // Keep a whitespace-prefixed opener's indent so `$$` stays inside a list item.
@@ -1237,17 +1239,25 @@ function convertLatexDelimiters(content: string): {
     } else {
       wrapped = `$${body}$`;
     }
-    const start = append(wrapped);
+    const start = append(wrapped, match.index);
     mathRegions.push([start, offset]);
+    edits.push([match.index, matchEnd, wrapped.length]);
     last = matchEnd;
   }
-  append(content.slice(last));
+  append(content.slice(last), last);
   return { text: parts.join(""), mathRegions };
 }
 
 /** converts bracketed LaTeX and protects currency or shell variables from single-dollar math. */
-export function preprocessLaTeX(content: string, isStreaming = false): string {
-  const { text, mathRegions } = convertLatexDelimiters(content);
+export function preprocessLaTeX(
+  content: string,
+  isStreaming = false,
+  passes?: TextEdit[][],
+): string {
+  const delimiterEdits: TextEdit[] = [];
+  const dollarEdits: TextEdit[] = [];
+  passes?.push(delimiterEdits, dollarEdits);
+  const { text, mathRegions } = convertLatexDelimiters(content, delimiterEdits);
 
   if (!text.includes("$")) return text;
 
@@ -1348,6 +1358,11 @@ export function preprocessLaTeX(content: string, isStreaming = false): string {
   // callback per dollar dominated the streaming re-render cost.
   const parts: string[] = [];
   let last = 0;
+  const replace = (start: number, end: number, out: string) => {
+    parts.push(text.slice(last, start), out);
+    dollarEdits.push([start, end, out.length]);
+    last = end;
+  };
   for (
     let offset = text.indexOf("$");
     offset !== -1;
@@ -1372,11 +1387,7 @@ export function preprocessLaTeX(content: string, isStreaming = false): string {
       !inRawText(offset)
     ) {
       const end = shellExpansionEnd(text, offset);
-      parts.push(
-        text.slice(last, offset),
-        encodeMarkdownLiteral(text.slice(offset, end)),
-      );
-      last = end;
+      replace(offset, end, encodeMarkdownLiteral(text.slice(offset, end)));
       offset = end - 1;
       continue;
     }
@@ -1389,15 +1400,14 @@ export function preprocessLaTeX(content: string, isStreaming = false): string {
         (marker === 42 || marker === 95) &&
         hasShellCommandPrefix(text, offset - 1)
       ) {
-        parts.push(
-          text.slice(last, offset - 1),
-          encodeMarkdownLiteral(text[offset - 1]),
-          out,
+        replace(
+          offset - 1,
+          offset + 1,
+          encodeMarkdownLiteral(text[offset - 1]) + out,
         );
       } else {
-        parts.push(text.slice(last, offset), out);
+        replace(offset, offset + 1, out);
       }
-      last = offset + 1;
     }
   }
   if (last === 0) return text;

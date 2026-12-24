@@ -27,6 +27,7 @@ from core.inference.audio_cpp_models import AudioCppModel
 from core.inference.audio_cpp_failures import classify_audio_cpp_failure
 from core.inference.audio_errors import sanitize_runtime_tail
 from loggers import get_logger
+from utils import binary_scan
 from utils.prebuilt.child_env import isolate_home, scrub_env
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs
 from utils.process_lifetime import (
@@ -50,6 +51,8 @@ _ERROR_BODY_BYTES = 64 * 1024
 # CUDA graph replay wedges these transducers mid-request (server spins, never answers); graphs off fixes it.
 _NO_CUDA_GRAPH_FAMILIES = frozenset({"nemotron_asr", "parakeet_tdt"})
 _GPU_HOST_THREADS = 8
+# audiocpp_server defaults to 1 compute thread (#21973); past ~16 ggml's barriers cost more than they add.
+_CPU_MAX_THREADS = 16
 
 
 class AudioCppUnavailableError(RuntimeError):
@@ -321,20 +324,20 @@ def select_backend(binary: str, force_cpu: bool) -> str:
     return "cpu"
 
 
-_compiled_cache: dict[tuple[str, float], Optional[frozenset[str]]] = {}
+# Keyed on binary_scan.file_identity (realpath, device, inode, size, mtime_ns, ctime_ns): an update re-probes.
+_compiled_cache: dict[tuple, Optional[frozenset[str]]] = {}
 
 
 def compiled_backends(binary: str) -> Optional[frozenset[str]]:
     """Backends the binary reports in ``--version`` (``backends: cpu,cuda``), or None when it cannot say."""
-    try:
-        key = (str(Path(binary).resolve()), os.path.getmtime(binary))
-    except OSError:
+    key = binary_scan.file_identity(binary)
+    if key is None:
         return None
     if key in _compiled_cache:
         return _compiled_cache[key]
     found: Optional[frozenset[str]] = None
     try:
-        out = subprocess.run(
+        proc = subprocess.run(
             [binary, "--version"],
             capture_output = True,
             text = True,
@@ -343,16 +346,88 @@ def compiled_backends(binary: str) -> Optional[frozenset[str]]:
             timeout = 15,
             env = child_env(binary),
             check = False,
-        ).stdout
+        )
+        out = proc.stdout or ""
         for line in out.splitlines():
             name, _, value = line.partition(":")
             if name.strip().lower() == "backends":
                 found = frozenset(b.strip().lower() for b in value.split(",") if b.strip()) or None
                 break
     except (OSError, subprocess.SubprocessError):
-        found = None
+        return None  # a failed probe is retried, never kept
+    if proc.returncode != 0 and found is None:
+        return None
     _compiled_cache[key] = found
     return found
+
+
+# `--list-devices` rows; the index is what the server config's "device" selects (default 0).
+_VULKAN_DEVICE_ROW = re.compile(r'^Vulkan:(\d+)\s+"([^"]*)"\s+\[(\w+)\]', re.MULTILINE)
+_AMD_DEVICE_NAME = re.compile(r"\b(?:amd|radeon)\b", re.IGNORECASE)
+# Datacenter and older driver names drop the vendor ("Tesla T4", "Quadro RTX 8000").
+_NVIDIA_DEVICE_NAME = re.compile(r"\b(?:nvidia|geforce|quadro|tesla|titan|rtx)\b", re.IGNORECASE)
+
+
+_vulkan_rows_cache: dict[tuple, list[tuple[int, str, str]]] = {}
+
+
+def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
+    """(index, name, type) per Vulkan device the binary sees; empty when it cannot say. Read once per
+    binary version; a failed listing is not kept, so the next launch asks again."""
+    key = binary_scan.file_identity(binary)
+    if key is None:
+        return []
+    if key in _vulkan_rows_cache:
+        return _vulkan_rows_cache[key]
+    try:
+        proc = subprocess.run(
+            [binary, "--list-devices"],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 30,
+            env = child_env(binary),
+            check = False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = [
+        (int(i), name, kind.upper())
+        for i, name, kind in _VULKAN_DEVICE_ROW.findall(proc.stdout or "")
+    ]
+    if proc.returncode == 0:
+        _vulkan_rows_cache[key] = rows
+    return rows
+
+
+def vulkan_amd_device(binary: str) -> Optional[int]:
+    """On a host with NVIDIA and AMD cards, the Vulkan index of the AMD card, so a Vulkan build
+    never lands on the NVIDIA one; None (device 0, as before) anywhere else."""
+    if (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+        return None
+    try:
+        from utils.llama_cpp_path_settings import host_gpu_vendors
+
+        # Masks hide a card from CUDA or HIP, not from Vulkan; Windows only answers reachable.
+        vendors = host_gpu_vendors(reachable = False)
+        if vendors is None:
+            vendors = host_gpu_vendors()
+    except Exception:  # noqa: BLE001 - unknown host: the device list decides
+        vendors = None
+    if vendors is not None and not {"nvidia", "amd"} <= vendors:
+        return None
+    rows = _vulkan_device_rows(binary)
+    # Discrete only: a Ryzen iGPU makes a Ryzen + NVIDIA box read as mixed, and must not take voice.
+    amd = [i for i, name, kind in rows if kind == "GPU" and _AMD_DEVICE_NAME.search(name)]
+    nvidia = [i for i, name, kind in rows if _NVIDIA_DEVICE_NAME.search(name)]
+    if not amd or not nvidia:
+        if vendors is not None and nvidia:
+            logger.warning(
+                "audio.cpp Vulkan lists no discrete AMD GPU on this NVIDIA + AMD host; using device 0"
+            )
+        return None
+    return amd[0]
 
 
 def runtime_runs_on_cpu() -> bool:
@@ -423,6 +498,16 @@ def _cpu_threads() -> Optional[int]:
     return value if value > 0 else None
 
 
+def _cpu_backend_threads() -> int:
+    """sd.cpp's CPU count (physical or macOS performance cores, within affinity and cgroup quota), capped."""
+    try:
+        from core.inference.sd_cpp_backend import _default_threads
+        threads = _default_threads()
+    except Exception:  # noqa: BLE001 - topology unreadable: half the logical CPUs
+        threads = (os.cpu_count() or 2) // 2
+    return max(1, min(threads, _CPU_MAX_THREADS))
+
+
 # The port is reserved, released, then bound by the server; another process can bind it in between.
 _START_ATTEMPTS = 3
 # The same pattern as lemonade_server._PORT_TAKEN (a test keeps the two equal).
@@ -490,13 +575,13 @@ class AudioCppServer:
         cancel_event: Optional[threading.Event] = None,
         on_process: Optional[Any] = None,
     ) -> "AudioCppServer":
-        """on_process gets the Popen as soon as it exists, so training can preempt and terminate a
-        start."""
+        """on_process gets the Popen once created: training can preempt and terminate a start."""
         binary = ensure_binary()
         problem = model_runtime_problem(model, binary)
         if problem:
             raise AudioCppUnavailableError(problem)
-        backend = select_backend(binary, force_cpu)
+        # A CPU-only package aborts the server on a GPU backend, whoever starts it.
+        backend = select_backend(binary, force_cpu or getattr(model, "cpu_only", False))
         model_id = f"studio-{uuid.uuid4().hex[:12]}"
         entry: dict[str, Any] = {
             "id": model_id,
@@ -506,10 +591,11 @@ class AudioCppServer:
             "mode": "offline",
         }
         entry.update(model.model_options)
+        device = vulkan_amd_device(binary) if backend == "vulkan" else None
         for attempt in range(1, _START_ATTEMPTS + 1):
             try:
                 return cls._start_once(
-                    model, model_id, backend, binary, entry, cancel_event, on_process
+                    model, model_id, backend, binary, entry, cancel_event, on_process, device
                 )
             except _LostPortError as lost:
                 if (
@@ -534,6 +620,7 @@ class AudioCppServer:
         entry: dict[str, Any],
         cancel_event: Optional[threading.Event],
         on_process: Optional[Any],
+        device: Optional[int] = None,
     ) -> "AudioCppServer":
         """One launch on a fresh port and config dir; ``_LostPortError`` if another process took the port."""
         config_dir = Path(tempfile.mkdtemp(prefix = "unsloth-audiocpp-"))
@@ -548,20 +635,23 @@ class AudioCppServer:
             "busy_timeout_ms": 0,
             "models": [entry],
         }
+        if device is not None:
+            config["device"] = device
         config_path = config_dir / "server.json"
         config_path.write_text(json.dumps(config), encoding = "utf-8")
         log_path = config_dir / "server.log"
         command = [binary, "--config", str(config_path), "--no-ui"]
         threads = _cpu_threads()
-        if threads is None and backend != "cpu":
-            # The runtime default (every core) thrashes on many-core hosts.
+        if threads is None and backend == "cpu":
+            threads = _cpu_backend_threads()
+        elif threads is None:
             threads = min(os.cpu_count() or 1, _GPU_HOST_THREADS)
         if threads:
             command += ["--threads", str(threads)]
         logger.info(
             "Starting audiocpp_server (%s, %s) for %s on 127.0.0.1:%s",
             model.family,
-            backend,
+            backend if device is None else f"{backend}{device}",
             model.id,
             port,
         )
@@ -694,8 +784,7 @@ class AudioCppServer:
         cancel_event: Optional[threading.Event] = None,
         sink: Optional[BinaryIO] = None,
     ) -> tuple[int, str, bytes]:
-        """A sink streams a 2xx body into it and returns b'', since separation answers run to
-        hundreds of MB."""
+        """A sink takes 2xx bodies (returned as b''); separation answers run to hundreds of MB."""
         if cancel_event is not None and cancel_event.is_set():
             raise AudioCppRequestCancelledError("Request cancelled.")
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout = timeout)

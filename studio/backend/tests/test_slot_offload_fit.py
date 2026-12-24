@@ -86,8 +86,7 @@ def _run(
 
 
 class TestSlotsThatFitOnGpu:
-    """Synthetic compute buffer per slot count: cb(1)=46, cb(2)=604, cb(3)=1162,
-    cb(4)=1720 MiB. Single 24 GB card usable = 24576 - 0.03*24576 = 23839 MiB."""
+    """Synthetic per-slot compute buffers; a 24 GB card keeps 23839 MiB after its 3% reserve."""
 
     def test_reduces_to_largest_fitting_slot(self):
         # base+KV = 22500: par4 (24219) over 23839, par3 (23662) fits -> 3 slots on GPU.
@@ -113,16 +112,14 @@ class TestSlotsThatFitOnGpu:
         assert use_fit is True and gi is None and slots == 1
 
     def test_multi_gpu_reduces_across_devices(self):
-        # Needs 2 GPUs: usable/GPU = 23839, cumulative 47677. base+KV 46200: par4 (47919)
-        # over, par3 (47362) fits across both -> 3 slots spanning [0, 1].
+        # Two cards: 47677 MiB cumulative; base+KV 46200 fits 3 slots across both, not 4.
         gi, use_fit, slots = _run(
             _backend(), 4, 46200, [(0, 24576), (1, 24576)], {0: 24576, 1: 24576}
         )
         assert use_fit is False and gi == [0, 1] and slots == 3
 
     def test_kv_counted_per_candidate(self):
-        # A non-zero (slot-independent) KV shifts the threshold: with 3000 MiB KV and
-        # base 19500 (= 22500 total at par-independent terms) the same par3 fit holds.
+        # KV (3000 MiB, slot-independent) shifts the threshold; base 19500 still fits par3.
         gi, use_fit, slots = _run(_backend(kv_fixed_mib = 3000), 4, 19500, [(0, 24576)], {0: 24576})
         assert use_fit is False and slots == 3
 
@@ -151,8 +148,7 @@ class TestSlotsThatFitOnGpu:
         assert all(call["swa_full"] is True for call in calls)
 
     def test_micro_batch_is_re_derived_per_candidate(self):
-        """Recompute the batch floor and ubatch for each candidate slot count.
-        Keeping the requested ubatch would reject the fitting three-slot candidate."""
+        """Batch floor and ubatch per candidate; requested ubatch rejects a fitting slot count."""
         from core.inference.llama_cpp import _emitted_n_batch, _extra_args_n_ubatch
 
         def ubatch_for_slots(slots: int):
@@ -177,8 +173,7 @@ class TestSlotsThatFitOnGpu:
             )
             return got, [call["n_ubatch"] for call in calls]
 
-        # priced at the batch each candidate LAUNCHES with: the first one fits, so the
-        # search stops there
+        # Price each candidate at its launch micro-batch; the search stops at the first fit.
         assert _fit(ubatch_for_slots = ubatch_for_slots) == (([0], False, 3), [3])
         # held at the requested count's micro-batch, the same card loses a slot
         assert _fit() == (([0], False, 2), [64, 64])
@@ -212,7 +207,6 @@ class TestMtpReserveIsRepricedPerCandidate:
         assert use_fit is False and gi == [0] and slots == 2
 
     def test_holding_the_reserve_at_the_requested_count_would_reject_them_all(self):
-        # Charging every candidate the 4-slot reserve made even one slot look too big.
         gi, use_fit, slots = self._fit(lambda _s, _ub: int(500 * 4 * MIB))
         assert use_fit is True and gi is None and slots == 4
 
@@ -220,9 +214,7 @@ class TestMtpReserveIsRepricedPerCandidate:
         assert self._fit(None) == self._fit(lambda _s, _ub: 0)
 
     def test_the_candidate_micro_batch_reaches_the_reserve(self):
-        """Compact SWA adds one micro-batch to its window allowance, and a reduced
-        candidate lowers the batch floor, so the reserve has to see the candidate ubatch
-        and not the one the original request was sized at (PR #8172)."""
+        """Reserve must see candidate ubatch; SWA and batch floor shift with it (PR 8172)."""
         seen = []
         self._fit(lambda s, ub: seen.append((s, ub)) or 0, base_mib = 24000)
         assert seen, "the reserve callback was never consulted"

@@ -18,19 +18,54 @@ import {
   sanitizeRagSource,
 } from "./mirrored-chat-settings.ts";
 
-/** "full" (Full access) is session-only, so a thread never carries it. */
+/** Never "full": a chat's Full access is the separate `fullAccess` flag. */
 export type ThreadPermissionMode = Exclude<PermissionMode, "full">;
 
-export interface ThreadScopedSettings {
+// Both inference APIs accept up to 64 server IDs of at most 256 characters.
+export const MAX_CHAT_MCP_SERVERS = 64;
+
+export function boundedMcpServerIds(ids: readonly unknown[], imageServer?: string | null): string[] {
+  const valid = ids.filter((id): id is string => typeof id === "string" && id.length <= 256);
+  const unique = [...new Set(valid)];
+  if (unique.length <= MAX_CHAT_MCP_SERVERS) return unique;
+  const limited = unique.slice(0, MAX_CHAT_MCP_SERVERS);
+  if (imageServer && unique.includes(imageServer) && !limited.includes(imageServer)) {
+    limited[MAX_CHAT_MCP_SERVERS - 1] = imageServer;
+  }
+  return limited;
+}
+
+export const THREAD_SAMPLING_EDIT_MARKERS = {
+  temperature: "temperatureEdited",
+  topP: "topPEdited",
+  topK: "topKEdited",
+  minP: "minPEdited",
+  presencePenalty: "presencePenaltyEdited",
+} as const;
+
+type ThreadSamplingEditMarker =
+  (typeof THREAD_SAMPLING_EDIT_MARKERS)[keyof typeof THREAD_SAMPLING_EDIT_MARKERS];
+const samplingEditMarkerKeys = Object.values(THREAD_SAMPLING_EDIT_MARKERS);
+const samplingEditMarkers: ReadonlySet<string> = new Set(samplingEditMarkerKeys);
+
+export function isThreadSamplingEditMarker(key: string): key is ThreadSamplingEditMarker {
+  return samplingEditMarkers.has(key);
+}
+
+export interface ThreadScopedSettings
+  extends Partial<Record<ThreadSamplingEditMarker, boolean>> {
+  codexFastMode?: boolean;
   reasoningEnabled?: boolean;
   reasoningEffort?: ReasoningEffort;
   toolsEnabled?: boolean;
   codeToolsEnabled?: boolean;
-  imageToolsEnabled?: boolean;
   webFetchToolsEnabled?: boolean;
   deepResearchEnabled?: boolean;
   mcpEnabledForChat?: boolean;
+  mcpChatServerIds?: string[];
   permissionMode?: ThreadPermissionMode;
+  /** Full access granted to this chat. Not a store field: the store reads and writes it itself. */
+  fullAccess?: boolean;
   ragEnabled?: boolean;
   ragSource?: RagSource;
   ragMode?: RagMode;
@@ -48,6 +83,7 @@ export interface ThreadScopedSettings {
   seed?: number | null;
   systemPrompt?: string;
   systemVariables?: string;
+  autoCompactPercent?: number | null;
 }
 
 export const THREAD_SCOPED_PARAM_KEYS = [
@@ -76,10 +112,10 @@ export function isThreadScopedParamKey(
 }
 
 const THREAD_SCOPED_BOOLEAN_KEYS = [
+  "codexFastMode",
   "reasoningEnabled",
   "toolsEnabled",
   "codeToolsEnabled",
-  "imageToolsEnabled",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
   "mcpEnabledForChat",
@@ -115,6 +151,8 @@ const THREAD_SCOPED_NUMBER_BOUNDS = {
   >
 >;
 
+const AUTO_COMPACT_PERCENT_BOUNDS = { min: 10, max: 100, integer: true } as const;
+
 // Not length-capped: truncating a prompt would silently change what the chat runs with.
 const THREAD_SCOPED_STRING_KEYS = [
   "systemPrompt",
@@ -122,6 +160,7 @@ const THREAD_SCOPED_STRING_KEYS = [
 ] as const satisfies readonly (keyof ThreadScopedSettings)[];
 
 export const THREAD_SCOPED_SETTING_KEYS = [
+  "mcpChatServerIds",
   ...THREAD_SCOPED_STRING_KEYS,
   ...THREAD_SCOPED_BOOLEAN_KEYS,
   ...(Object.keys(
@@ -154,8 +193,38 @@ const THREAD_DERIVED_SETTING_KEYS: ReadonlySet<string> = new Set([
 export function isThreadOwnedSettingKey(key: string): boolean {
   return (
     THREAD_SCOPED_SETTING_KEY_SET.has(key) ||
+    isThreadSamplingEditMarker(key) ||
     THREAD_DERIVED_SETTING_KEYS.has(key)
   );
+}
+
+// Derived from permissionMode, so they must travel with it (codeToolsOn reads the last).
+const PERMISSION_MIRROR_KEYS = [
+  "confirmToolCalls",
+  "bypassPermissions",
+  "chatFullAccessPreviousMode",
+  "codeToolsDeclinedUnderFullAccess",
+] as const;
+
+/** `live` with `own`'s thread-scoped settings and permission mirrors; the model fields stay live. */
+export function withRunThreadScopedSettings<T extends { params: object }>(
+  live: T,
+  own: T,
+): T {
+  const source = own as unknown as Record<string, unknown>;
+  const ownParams = own.params as Record<string, unknown>;
+  const params: Record<string, unknown> = { ...live.params };
+  const next: Record<string, unknown> = { ...live, params };
+  for (const key of THREAD_SCOPED_SETTING_KEYS) {
+    if (isThreadScopedParamKey(key)) params[key] = ownParams[key];
+    else next[key] = source[key];
+  }
+  for (const key of PERMISSION_MIRROR_KEYS) next[key] = source[key];
+  // Kept outside the snapshot keys, so the run carries the sending chat's own Auto-compact explicitly.
+  for (const key of ["chatAutoCompactPercent", "chatAutoCompactThreadId"]) {
+    if (key in source) next[key] = source[key];
+  }
+  return next as T;
 }
 
 // The patch model is extra="forbid", so one bad field would 400 the whole write.
@@ -166,6 +235,9 @@ export function sanitizeThreadScopedSettings(
   if (!isRecord(value)) return settings;
   const target = settings as Record<string, unknown>;
   for (const key of THREAD_SCOPED_BOOLEAN_KEYS) {
+    if (typeof value[key] === "boolean") target[key] = value[key];
+  }
+  for (const key of samplingEditMarkerKeys) {
     if (typeof value[key] === "boolean") target[key] = value[key];
   }
   for (const [key, allowed] of Object.entries(THREAD_SCOPED_ENUM_VALUES)) {
@@ -184,7 +256,16 @@ export function sanitizeThreadScopedSettings(
   for (const key of THREAD_SCOPED_STRING_KEYS) {
     if (typeof value[key] === "string") target[key] = value[key];
   }
+  if (Array.isArray(value.mcpChatServerIds)) {
+    settings.mcpChatServerIds = boundedMcpServerIds(value.mcpChatServerIds);
+  }
   if (value.seed === null) settings.seed = null;
+  if (value.autoCompactPercent === null) settings.autoCompactPercent = null;
+  else {
+    const percent = sanitizeBoundedNumber(value.autoCompactPercent, AUTO_COMPACT_PERCENT_BOUNDS);
+    if (percent !== undefined) settings.autoCompactPercent = percent;
+  }
+  if (typeof value.fullAccess === "boolean") settings.fullAccess = value.fullAccess;
   const ragSource = sanitizeRagSource(value.ragSource);
   if (ragSource) settings.ragSource = ragSource;
   return settings;
@@ -194,7 +275,10 @@ export function hasThreadScopedSettings(
   settings: ThreadScopedSettings | null | undefined,
 ): boolean {
   if (!settings) return false;
-  return THREAD_SCOPED_SETTING_KEYS.some((key) => settings[key] !== undefined);
+  return (
+    THREAD_SCOPED_SETTING_KEYS.some((key) => settings[key] !== undefined) ||
+    samplingEditMarkerKeys.some((key) => settings[key] !== undefined)
+  );
 }
 
 export function normalizeSavedThreadScopedSettings(

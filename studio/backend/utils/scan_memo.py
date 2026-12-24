@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Memo for lookups a model inventory scan repeats per repo (root path resolves, the Hugging Face
-cache setting, registered scan folders). Scoped to one scan, never kept across requests, so a
-change is seen on the next one; outside a scope every lookup runs as before."""
+"""Per-scan memo of repeated per-repo lookups; scoped to one scan, never kept across requests."""
 
 from __future__ import annotations
 
@@ -30,7 +28,6 @@ def invalidate_scan_memos() -> None:
 
 @contextmanager
 def scan_memo() -> Iterator[None]:
-    """Memoize lookups inside; a nested scope joins the outer one."""
     current = _scope.get()
     if current is not None and _CLOSED not in current:
         yield
@@ -42,6 +39,11 @@ def scan_memo() -> Iterator[None]:
     finally:
         memo[_CLOSED] = True
         _scope.reset(token)
+
+
+def scan_memo_active() -> bool:
+    memo = _scope.get()
+    return memo is not None and _CLOSED not in memo
 
 
 def memoized(key: Hashable, compute: Callable[[], _T]) -> _T:
@@ -60,7 +62,6 @@ def memoized(key: Hashable, compute: Callable[[], _T]) -> _T:
 
 
 def in_scan_memo(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Run a sync or async function inside scan_memo()."""
     if inspect.iscoroutinefunction(fn):
 
         @functools.wraps(fn)

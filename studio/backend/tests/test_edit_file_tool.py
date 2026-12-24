@@ -84,6 +84,27 @@ class TestReplacement:
         assert target.read_text() == "v = 2\nv = 2\n"
         assert "2 replacements" in result
 
+    def test_overlapping_candidates_need_more_context(self, workdir):
+        target = workdir / "events.txt"
+        original = "start\nretry\nretry\nretry\ndone\n"
+        target.write_text(original)
+        result = _edit(path = target.name, old_string = "retry\nretry", new_string = "ok")
+        assert target.read_text() == original
+        assert "2 places" in result
+        assert "line 2" in result and "line 3" in result
+
+    def test_ambiguous_edit_can_be_retried_from_bounded_examples(self, workdir):
+        target = workdir / "settings.ini"
+        text = "".join(f"[region-{i}]\nlimit=4\n" for i in range(5000))
+        target.write_text(text)
+        result = _edit(path = target.name, old_string = "limit=4", new_string = "limit=8")
+        assert target.read_text() == text
+        assert len(result) < 600
+        assert "line 4" in result and "[region-1]" in result and "[region-4999]" not in result
+        old = "[region-1]\nlimit=4"
+        _edit(path = target.name, old_string = old, new_string = old.replace("4", "8"))
+        assert target.read_text() == text.replace(old, old.replace("4", "8"))
+
     def test_only_the_first_match_changes_without_replace_all(self, workdir):
         target = workdir / "a.py"
         target.write_text("head\nv = 1\nmid\nv = 1\ntail\n")
@@ -181,6 +202,37 @@ class TestPathContainment:
         assert result.startswith("Error:")
         assert outside.read_text() == "secret\n"
 
+    @pytest.mark.skipif(os.name != "posix", reason = "uses a symlink")
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_a_parent_swapped_for_a_link_after_the_check_is_not_written_through(
+        self, workdir, tmp_path_factory, monkeypatch, existing
+    ):
+        # A sandboxed process can flip a folder to a link between the containment recheck and the open.
+        outside = tmp_path_factory.mktemp("outside")
+        (workdir / "a").mkdir()
+        if existing:
+            (workdir / "a" / "f.txt").write_text("old\n")
+            (outside / "f.txt").write_text("old\n")
+        check = tools._is_outside_workdir
+
+        def check_then_swap(path, root = None):
+            result = check(path, root)
+            if sys._getframe(1).f_code.co_name in ("_edit_file_create", "_edit_file_write"):
+                monkeypatch.setattr(tools, "_is_outside_workdir", check)
+                (workdir / "a").rename(workdir / "real")
+                os.symlink(outside, workdir / "a")
+            return result
+
+        monkeypatch.setattr(tools, "_is_outside_workdir", check_then_swap)
+        if existing:
+            _edit(path = "a/f.txt", old_string = "old", new_string = "new")
+            assert (outside / "f.txt").read_text() == "old\n"
+        else:
+            _edit(path = "a/f.txt", old_string = "", new_string = "new\n")
+            assert not (outside / "f.txt").exists()
+        assert os.listdir(outside) == (["f.txt"] if existing else [])
+        assert (workdir / "real" / "f.txt").read_text() == "new\n"
+
     def test_a_code_interpreter_habit_path_keeps_its_suffix(self, workdir):
         result = _edit(path = "/mnt/data/out.txt", old_string = "", new_string = "hi\n")
         assert not result.startswith("Error:")
@@ -238,6 +290,31 @@ class TestReviewFindings:
         result = _edit(path = "/mnt/data/out.txt", old_string = "", new_string = "hi\n")
         assert not result.startswith("Error:")
         assert (workdir / "out.txt").read_text() == "hi\n"
+
+    @pytest.fixture
+    def mount(self, tmp_path_factory, monkeypatch):
+        root = tmp_path_factory.mktemp("workspace")
+        monkeypatch.setattr(tools, "_MISSING_PATH_PREFIXES", (str(root), "/mnt/data"))
+        return root
+
+    def test_a_new_file_in_a_mounted_folder_is_not_reported_created(self, workdir, mount):
+        path = f"{mount}/host/notes.md"
+        result = _edit(path = path, old_string = "", new_string = "hi\n")
+        assert result.startswith(f"Error: '{path}' is outside")
+        assert "use python or terminal with that same path" in result
+        assert not (workdir / "host").exists()
+
+    def test_a_file_in_a_mounted_folder_is_not_reported_missing(self, workdir, mount):
+        (mount / "README.md").write_text("# A\n")
+        result = _edit(path = f"{mount}/README.md", old_string = "# A", new_string = "# B")
+        assert result.startswith("Error:") and "does not exist" not in result
+        assert (mount / "README.md").read_text() == "# A\n"
+
+    def test_a_mounted_path_names_the_workdir_copy_without_editing_it(self, workdir, mount):
+        (workdir / "a.py").write_text("x = 1\n")
+        result = _edit(path = f"{mount}/a.py", old_string = "x = 1", new_string = "x = 2")
+        assert result.startswith("Error:") and result.endswith("own copy, use 'a.py'.")
+        assert (workdir / "a.py").read_text() == "x = 1\n"
 
     def test_a_concurrent_write_is_not_silently_reverted(self, workdir):
         target = workdir / "s.py"
@@ -474,10 +551,10 @@ class TestCreatedFileRow:
         assert result.startswith("Created index.html")
         assert self._files(result) == [{"name": "site/index.html", "size": 12}]
 
-    def test_an_edit_is_not_reported(self, workdir):
-        _edit(path = "app.py", old_string = "", new_string = "x = 1\n")
-        result = _edit(path = "app.py", old_string = "x = 1", new_string = "x = 2")
-        assert result.startswith("Edited app.py")
+    def test_an_edit_reports_its_resolved_path_without_a_second_download_chip(self, workdir):
+        _edit(path = "src/app.py", old_string = "", new_string = "x = 1\n")
+        result = _edit(path = str(workdir / "src" / "app.py"), old_string = "x = 1", new_string = "x = 2")
+        assert result.splitlines()[0] == "Edited ./src/app.py (1 replacement)"
         assert self._files(result) is None
 
     def test_the_row_never_reaches_the_model(self, workdir):
@@ -505,6 +582,14 @@ class TestCreatedFileRow:
         )
         assert result.startswith("Created")
         assert self._files(result) is None
+        edited = execute_tool(
+            "edit_file",
+            {"path": str(outside), "edits": [{"old_string": "x", "new_string": "y"}]},
+            session_id = "t",
+            disable_sandbox = True,
+        )
+        assert edited.splitlines()[0] == f"Edited {outside.name} (1 replacement)"
+        assert self._files(edited) is None
         outside.unlink()
 
     def test_a_name_spelling_a_marker_cannot_forge_a_row(self, workdir):
@@ -534,11 +619,8 @@ class TestFullAccessEscapesTheWorkdir:
 
 @pytest.mark.skipif(os.name != "posix", reason = "RLIMIT_FSIZE is POSIX-only")
 class TestCreationLeavesNothingBehindWhenTheWriteFails:
-    """A create that runs out of space must not strand a truncated file.
-
-    RLIMIT_FSIZE is a real kernel write failure shaped like ENOSPC or a quota:
-    the bytes that fit are on disk and the rest fail.
-    """
+    """A create that runs out of space must not strand a truncated file; RLIMIT_FSIZE is a real
+    kernel write failure like ENOSPC."""
 
     @staticmethod
     def _capped(limit):
@@ -723,7 +805,7 @@ class TestBatchedEdits:
         assert target.read_text() == "v = 2\nv = 2\nw = 2\n"
         assert "3 replacements" in result
 
-    def test_creation_cannot_be_batched_with_edits(self, workdir):
+    def test_edits_beside_a_creation_are_not_made(self, workdir):
         """An empty old_string writes the whole file, so there is nothing to edit beside it."""
         result = self._edits(
             "new.py",
@@ -732,8 +814,8 @@ class TestBatchedEdits:
                 {"old_string": "x", "new_string": "y"},
             ],
         )
-        assert result.startswith("Error:")
-        assert not (workdir / "new.py").exists()
+        assert result.startswith("Created new.py") and "1 edit(s) of this call were not" in result
+        assert (workdir / "new.py").read_text() == "x = 1\n"
 
     def test_an_empty_edits_array_says_what_to_send(self, workdir):
         (workdir / "a.py").write_text("x = 1\n")

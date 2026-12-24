@@ -56,6 +56,7 @@ GEMMA2 = "trl-internal-testing/tiny-Gemma2ForCausalLM"
 GEMMA3 = "hf-internal-testing/tiny-random-Gemma3ForCausalLM"
 MISTRAL = "hf-internal-testing/tiny-random-MistralForCausalLM"
 QWEN3_MOE = "trl-internal-testing/tiny-Qwen3MoeForCausalLM"
+OLMOE = "hf-internal-testing/tiny-random-OlmoeForCausalLM"
 DEEPSEEK_V3 = "trl-internal-testing/tiny-DeepseekV3ForCausalLM"
 
 ARCHS = {"llama": LLAMA, "qwen3": QWEN3, "gemma2": GEMMA2, "gemma3": GEMMA3, "mistral": MISTRAL}
@@ -73,7 +74,9 @@ def build(
 ):
     from transformers import AutoConfig, AutoModelForCausalLM
 
-    probe = AutoConfig.from_pretrained(repo)
+    from tests._tiny_fixture_revisions import revision
+
+    probe = AutoConfig.from_pretrained(repo, revision = revision(repo))
     values = probe.to_dict()
     values["num_hidden_layers"] = layers
     values.pop("layer_types", None)  # rebuilt for the new depth (sliding / full pattern)
@@ -190,9 +193,8 @@ def _read_adapter(path):
 
 
 def _enable_reentrant_gc(model):
-    """Reentrant checkpointing only back-propagates into a segment whose input requires grad; with the
-    embeddings frozen (LoRA) that needs enable_input_require_grads, which transformers 4.x
-    gradient_checkpointing_enable does not do for a PEFT model (5.x does)."""
+    """Reentrant checkpointing needs a grad-requiring input: frozen LoRA embeddings need
+    enable_input_require_grads, which transformers 4.x skips for PEFT but 5.x does."""
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
     model.enable_input_require_grads()
 
@@ -300,8 +302,16 @@ def _case_ga(rank, world, tmp, arch, n_mb):
     # [1, seq] position_ids (the default positions) are broadcast to every micro-batch.
     loss = float(pp.step(ids, labels, position_ids = torch.arange(ids.shape[1])[None]))
     grads = {n: p.grad.detach().clone() for n, p in model.named_parameters() if p.grad is not None}
+    # Failing before: eval_loss did not expand [1, seq] kwargs ("Expecting 2 arg_mbs but got 1").
+    eval_loss = float(pp.eval_loss(ids, labels, position_ids = torch.arange(ids.shape[1])[None]))
     # Unscaled-mean mistake check: what scale_grads=True (divide by n_mb) would have produced.
-    return {"ga_loss": total, "ga_grads": ga_grads, "loss": loss, "grads": grads}
+    return {
+        "ga_loss": total,
+        "ga_grads": ga_grads,
+        "loss": loss,
+        "grads": grads,
+        "eval_loss": eval_loss,
+    }
 
 
 def _case_scaler(rank, world, tmp):
@@ -339,7 +349,8 @@ def _case_refusals(rank, world, tmp):
         except (ValueError, RuntimeError) as exc:
             out[key] = str(exc)
 
-    catch("moe", lambda: ppn.apply_pipeline_parallel(build(QWEN3_MOE, layers = 2), mesh))
+    # Qwen3-MoE carries its router auxiliary loss between stages (test_pp_moe_aux_gloo.py); OLMoE is unproven.
+    catch("moe", lambda: ppn.apply_pipeline_parallel(build(OLMOE, layers = 2), mesh))
     catch("mla", lambda: ppn.apply_pipeline_parallel(build(DEEPSEEK_V3, layers = 2), mesh))
 
     def tied_trainable():
@@ -348,6 +359,14 @@ def _case_refusals(rank, world, tmp):
         ppn.apply_pipeline_parallel(model, mesh)
 
     catch("tied_trainable", tied_trainable)
+    rows = {"trainable_token_indices": {"embed_tokens": [3, 5]}}
+    catch(
+        "tied_token_rows", lambda: ppn.apply_pipeline_parallel(build(LLAMA, tie = True, **rows), mesh)
+    )
+    catch(
+        "untied_token_rows",
+        lambda: ppn.apply_pipeline_parallel(build(LLAMA, tie = False, **rows), mesh),
+    )
     catch("too_many_stages", lambda: ppn.apply_pipeline_parallel(build(LLAMA, layers = 1), mesh))
     catch(
         "mesh_2d",
@@ -489,7 +508,57 @@ def _case_guards(rank, world, tmp):
     return res
 
 
+def _case_pissa_save(rank, world, tmp):
+    from peft import LoraConfig, get_peft_model
+    from torch.distributed.device_mesh import init_device_mesh
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    init = _load("lora_init")
+    torch.manual_seed(123)
+    model = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size = 64,
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            tie_word_embeddings = False,
+        )
+    )
+    # Only the non-writing stage owns a fast adapter. A plain adapter on rank 0 stays unmarked.
+    model = get_peft_model(
+        model, LoraConfig(r = 4, target_modules = ["q_proj"], layers_to_transform = [0])
+    )
+    with init.fast_lora_init(force = True):
+        model.add_adapter(
+            "fast",
+            LoraConfig(
+                r = 4,
+                target_modules = ["v_proj"],
+                layers_to_transform = [1],
+                init_lora_weights = "pissa_niter_2",
+            ),
+        )
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))
+    pp = ppn.apply_pipeline_parallel(model, mesh["pp"], n_microbatches = 2)
+    local = any("fast" in getattr(m, "_unsloth_fast_pissa", ()) for m in model.modules())
+    # An unselected subfolder may contain an earlier, unrelated save.
+    named = os.path.join(tmp, "fast")
+    pp.save_adapter(named, selected_adapters = ["default"])
+    pp.save_adapter(tmp, selected_adapters = ["default"])
+    pp.save_adapter(tmp, selected_adapters = [])
+    assert not init.adapter_used_fast_pissa(named)
+    pp.save_adapter(tmp)
+    return local, init.adapter_used_fast_pissa(tmp), init.adapter_used_fast_pissa(named)
+
+
+def test_pp2_fast_pissa_on_later_stage_records_its_algorithm():
+    assert _spawn("pissa_save", 2) == [(False, False, True), (True, False, True)]
+
+
 CASES = {
+    "pissa_save": _case_pissa_save,
     "guards": _case_guards,
     "parity": _case_parity,
     "ga": _case_ga,
@@ -683,6 +752,7 @@ def test_pp2_tied_embeddings_kept_on_both_ends():
 def test_pp2_microbatches_equal_gradient_accumulation(n_mb):
     for res in _spawn("ga", 2, arch = "qwen3", n_mb = n_mb):
         assert res["loss"] == pytest.approx(res["ga_loss"], rel = 1e-5)
+        assert res["eval_loss"] == pytest.approx(res["ga_loss"], rel = 1e-5)
         assert res["grads"]
         for name, grad in res["grads"].items():
             torch.testing.assert_close(grad, res["ga_grads"][name], rtol = 1e-4, atol = 1e-6, msg = name)
@@ -697,11 +767,15 @@ def test_pp2_grad_scaler_found_inf_is_max_over_stages():
 
 def test_pp2_refusals():
     out = _spawn("refusals", 2)[0]
-    assert "mixture-of-experts" in (out["moe"] or ""), out["moe"]
+    # Since #18165 an uncarried MoE (OLMoE here) splits with its router aux loss off; turning the loss on is
+    # what is refused, covered in test_pp_moe_aux_off_gloo.py.
+    assert out["moe"] is None, out["moe"]
     assert "mixture-of-experts" in (out["mla"] or "") or "latent attention" in (
         out["mla"] or ""
     ), out["mla"]
     assert "tied input / output embeddings" in (out["tied_trainable"] or ""), out["tied_trainable"]
+    assert "trainable_token_indices" in (out["tied_token_rows"] or ""), out["tied_token_rows"]
+    assert out["untied_token_rows"] is None, out["untied_token_rows"]
     assert "at least one layer per stage" in (out["too_many_stages"] or ""), out["too_many_stages"]
     assert "1-D pp mesh" in (out["mesh_2d"] or ""), out["mesh_2d"]
     assert "PR #2071" in (out["old_zoo_1f1b"] or ""), out["old_zoo_1f1b"]
@@ -759,6 +833,64 @@ def test_layer_call_format_reads_tuple_loops():
             return hidden_states
 
     assert ppn._layer_call_format(Decoder(), "layers") == "tuple"
+
+
+def test_layer_call_format_knows_the_renamed_checkpointing_layer():
+    class ActivationCheckpointingLayer(torch.nn.Module):
+        pass
+
+    class Decoder(torch.nn.Module):
+        gradient_checkpointing = True
+
+        def __init__(self):
+            super().__init__()
+            self.layers = torch.nn.ModuleList()
+
+        def forward(self, hidden_states):
+            for decoder_layer in self.layers:
+                if isinstance(decoder_layer, ActivationCheckpointingLayer):
+                    hidden_states = decoder_layer(hidden_states)
+                else:
+                    hidden_states = self._gradient_checkpointing_func(
+                        decoder_layer.__call__, hidden_states
+                    )
+            return hidden_states
+
+    assert ppn._layer_call_format(Decoder(), "layers") == "tensor"
+
+
+def test_non_last_stage_compiles_as_one_graph():
+    from torch._dynamo.utils import counters
+
+    class Toy(torch.nn.Module):
+        def __init__(self, ctx):
+            super().__init__()
+            self.embed = torch.nn.Embedding(10, 8)
+            self.owned = torch.nn.Linear(8, 8)
+            self.other = ppn._PPPassThrough(1, ctx, torch.nn.Linear(8, 8))
+            self.head = torch.nn.Linear(8, 10)
+
+        def forward(self, input_ids, **kwargs):
+            return self.head(self.other(self.owned(self.embed(input_ids))))
+
+    torch.manual_seed(0)
+    ctx = ppn._StageContext(0, 1, True, False, False)
+    stage = ppn._PPStageModule(Toy(ctx), ctx, torch.float32, 8)
+    x = torch.randint(0, 10, (2, 5))
+    expected = stage(x)
+    expected.sum().backward()
+    grads = [p.grad.clone() for p in stage.parameters() if p.grad is not None]
+    stage.zero_grad(set_to_none = True)
+
+    torch._dynamo.reset()
+    counters.clear()
+    out = torch.compile(stage, backend = "eager", fullgraph = True)(x)
+    out.sum().backward()
+    assert sum(counters["graph_break"].values()) == 0
+    assert torch.equal(out, expected)
+    got = [p.grad for p in stage.parameters() if p.grad is not None]
+    assert len(got) == len(grads) and all(torch.equal(a, b) for a, b in zip(got, grads))
+    torch._dynamo.reset()
 
 
 def test_pp2_entry_points_are_refused():

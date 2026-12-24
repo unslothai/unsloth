@@ -21,12 +21,12 @@ import { getAuthSessionEpoch } from "@/features/auth";
 import { rangeBetween } from "@/features/chat";
 import { isMacPlatform, useSettingsDialogStore } from "@/features/settings";
 import { type TranslationKey, useT } from "@/i18n";
+import { createHaystackCache, haystackHasTerms, searchTerms } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import {
   Cancel01Icon,
   FlimSlateIcon,
-  Delete02Icon,
   Download01Icon,
   ImageIcon,
   MoreHorizontalIcon,
@@ -35,7 +35,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon, FolderClosedIcon, FolderExportIcon } from "@/lib/folder-icons";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
-import { AiSpeechIcon, MessageCircleIcon, StarPointedIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, MessageCircleIcon, StarPointedIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -64,7 +64,8 @@ import { useFavoriteChatMatches } from "./chats/favorites";
 import { useChatFavoritesStore } from "./chats/favorites-store";
 import { CardSelectionContext } from "./components/card-selection";
 import { FolderGrid, ItemCard, Masonry } from "./components/library-cards";
-import { ConfirmDeleteDialog, NameDialog } from "./components/library-dialogs";
+import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
+import { NameDialog } from "./components/library-dialogs";
 import { LibraryList } from "./components/library-list";
 import { LibraryPreview } from "./components/library-preview";
 import { LibraryHeader } from "./components/library-header";
@@ -80,9 +81,9 @@ import { LIBRARY_TABS, type LibrarySearch, type LibraryTab } from "./search";
 import { useLibraryStore } from "./store";
 import {
   SORT_STATES,
+  activityBeforeVisit,
   compareBySort,
   includedBySettings,
-  lastActivity,
   nextSort,
   sortParam,
   useLibrarySettingsStore,
@@ -139,12 +140,19 @@ const DELETE_NOTES: Record<string, TranslationKey> = {
   model: "library.dialog.deleteModel",
 };
 
+const CHAT_MEDIA_DELETE_NOTES: Record<string, TranslationKey> = {
+  image: "library.dialog.deleteChatImage",
+  video: "library.dialog.deleteChatVideo",
+};
+
 type NameDialogState =
   | { mode: "create"; parentId: string | null; thenMove?: LibraryTarget }
   | { mode: "rename"; target: LibraryTarget };
 
-function nameMatches(name: string, needle: string): boolean {
-  return !needle || name.toLowerCase().includes(needle);
+const nameHaystack = createHaystackCache((entry: { name: string }) => [entry.name]);
+
+function nameMatches(entry: { name: string }, terms: readonly string[]): boolean {
+  return terms.length === 0 || haystackHasTerms(nameHaystack(entry), terms);
 }
 
 const BAR_PILL =
@@ -179,7 +187,7 @@ function SectionHeading({ children }: { children: ReactNode }) {
 
 function LoadingGrid() {
   return (
-    <div className="mt-6 grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5">
+    <div className="mt-6 grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 4xl:grid-cols-[repeat(auto-fill,minmax(calc(225px*var(--ui-space-scale,1)),1fr))]">
       {Array.from({ length: 10 }, (_, index) => (
         <Skeleton key={index} className="aspect-square rounded-2xl" />
       ))}
@@ -201,22 +209,45 @@ export function LibraryPage() {
     return () => window.removeEventListener("focus", onFocus);
   }, [refresh]);
 
+  return <LibraryVisit key={visit} search={search} />;
+}
+
+type HoldOpenedAt = (id: string, openedAt: number | null) => void;
+
+// Until the Library is left, Suggested ranks opened items by their earlier openedAt.
+function LibraryVisit({ search }: { search: LibrarySearch }) {
+  const [openedBefore, setOpenedBefore] = useState<ReadonlyMap<string, number | null>>(new Map());
+  const holdOpenedAt = useCallback<HoldOpenedAt>(
+    (id, openedAt) =>
+      setOpenedBefore((held) => (held.has(id) ? held : new Map(held).set(id, openedAt))),
+    [],
+  );
   return (
     <LibraryView
-      key={`${visit}:${search.show ?? ""}:${search.folder ?? ""}:${search.filter ?? ""}`}
+      key={`${search.show ?? ""}:${search.folder ?? ""}:${search.filter ?? ""}`}
       search={search}
+      openedBefore={openedBefore}
+      holdOpenedAt={holdOpenedAt}
     />
   );
 }
 
-function LibraryView({ search }: { search: LibrarySearch }) {
+function LibraryView({
+  search,
+  openedBefore,
+  holdOpenedAt,
+}: {
+  search: LibrarySearch;
+  openedBefore: ReadonlyMap<string, number | null>;
+  holdOpenedAt: HoldOpenedAt;
+}) {
   const t = useT();
   const navigate = useNavigate();
   const { items: allItems, folders, status, error, refresh, patchItem, removeItem, upload, addFolder, patchFolder, removeFolder, markOpened } =
     useLibraryStore();
   const settings = useLibrarySettingsStore();
   const items = useMemo(
-    () => allItems.filter((item) => includedBySettings(item.id, settings)),
+    () => allItems.filter((item) => includedBySettings(item.id, settings, Boolean(item.threadId || item.projectId))),
     [allItems, settings],
   );
   const view = useLibraryViewStore((s) => s.view);
@@ -321,7 +352,8 @@ function LibraryView({ search }: { search: LibrarySearch }) {
     return map;
   }, [items, folders]);
 
-  const needle = query.trim().toLowerCase();
+  const terms = useMemo(() => searchTerms(query), [query]);
+  const searching = terms.length > 0;
   const favoriteChats = useFavoriteChatMatches(query, tab === "favorites" && !folderId);
 
   const kindFilter = folderId ? undefined : KIND_TABS[tab];
@@ -345,15 +377,16 @@ function LibraryView({ search }: { search: LibrarySearch }) {
     else if (kindFilter) pool = pool.filter(kindFilter);
     else if (tab === "folders") pool = [];
     pool = pool.filter(
-      (item) => nameMatches(item.name, needle) && matchesFilters(item, filters, !kindFilter),
+      (item) => nameMatches(item, terms) && matchesFilters(item, filters, !kindFilter),
     );
     if (tab === "suggested" && !folderId) {
-      const byActivity = [...pool].sort((a, b) => lastActivity(b) - lastActivity(a));
-      pool = needle || filtersActive(filters) ? byActivity : byActivity.slice(0, settings.suggestedLimit);
+      const activity = (item: LibraryItem) => activityBeforeVisit(item, openedBefore);
+      const byActivity = [...pool].sort((a, b) => activity(b) - activity(a));
+      pool = searching || filtersActive(filters) ? byActivity : byActivity.slice(0, settings.suggestedLimit);
       if (sort.key === "modified") return sort.desc ? pool : pool.reverse();
     }
     return [...pool].sort(compareBySort(sort));
-  }, [items, folderId, tab, needle, filters, kindFilter, settings.suggestedLimit, sort]);
+  }, [items, folderId, tab, terms, searching, filters, kindFilter, settings.suggestedLimit, sort, openedBefore]);
 
   // Only grid cards can pause a clip: stop it once its card is gone or the list view replaces them.
   useEffect(() => {
@@ -366,9 +399,9 @@ function LibraryView({ search }: { search: LibrarySearch }) {
     if (!showsFolders || (filtersActive(filters) && tab !== "folders")) return [];
     return folders
       .filter((folder) => folder.parentId === folderId)
-      .filter((folder) => nameMatches(folder.name, needle))
+      .filter((folder) => nameMatches(folder, terms))
       .sort(compareBySort(sort.key === "size" ? { key: "name", desc: false } : sort));
-  }, [folders, folderId, tab, needle, filters, sort]);
+  }, [folders, folderId, tab, terms, filters, sort]);
 
   // Folders then items, the order both views show them in: grid's masonry deals cards across
   // columns row by row, so this is also left to right, top to bottom there.
@@ -396,8 +429,11 @@ function LibraryView({ search }: { search: LibrarySearch }) {
   const previewItem = search.item ? (items.find((item) => item.id === search.item) ?? null) : null;
   const previewId = previewItem?.id ?? null;
   useEffect(() => {
-    if (previewId) markOpened(previewId);
-  }, [previewId, markOpened]);
+    if (!previewId) return;
+    const opened = useLibraryStore.getState().items.find((item) => item.id === previewId);
+    holdOpenedAt(previewId, opened?.openedAt ?? null);
+    markOpened(previewId);
+  }, [previewId, markOpened, holdOpenedAt]);
 
   const router = useRouter();
   const pushedPreview = useRef<string | null>(null);
@@ -649,9 +685,12 @@ function LibraryView({ search }: { search: LibrarySearch }) {
       };
     }
     const source = target.item.id.split(":", 1)[0]!;
+    const fromChat = target.item.threadId || target.item.projectId;
     return {
       title: t("library.dialog.deleteTitle", { name: target.item.name }),
-      description: t(DELETE_NOTES[source] ?? "library.dialog.deleteUpload"),
+      description: t(
+        (fromChat && CHAT_MEDIA_DELETE_NOTES[source]) || DELETE_NOTES[source] || "library.dialog.deleteUpload",
+      ),
     };
   };
 
@@ -728,7 +767,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
   }
 
   const title = folderId ? (
-    <nav className="flex min-w-0 items-center gap-2 text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold tracking-[-0.028em]" aria-label={t("library.breadcrumb")}>
+    <nav className="flex min-w-0 items-center gap-2 phone:gap-1 phone:pl-9 phone:text-ui-17 text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold tracking-[-0.028em]" aria-label={t("library.breadcrumb")} data-phone-title={currentFolder?.name}>
       <button
         type="button"
         onClick={() => go({ show: "folders" })}
@@ -755,7 +794,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
     </nav>
   ) : (
     // truncate clips at the padding box, which the y overhangs; the margins give it back.
-    <h1 className="-my-[0.15em] min-w-0 truncate py-[0.15em] pr-[0.08em] text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold leading-[1.04] tracking-[-0.028em] text-foreground">
+    <h1 className="page-title -my-[0.15em] phone:my-0 phone:py-0 min-w-0 truncate py-[0.15em] pr-[0.08em] text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold leading-[1.04] tracking-[-0.028em] text-foreground">
       {t("shell.navigation.library")}
     </h1>
   );
@@ -901,7 +940,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
       );
     }
     const empty = visibleItems.length === 0 && visibleFolders.length === 0;
-    const narrowed = Boolean(needle) || filtersActive(filters);
+    const narrowed = searching || filtersActive(filters);
     if (favoriteChats > 0) return renderFavorites();
     if (empty && narrowed) {
       return (
@@ -1024,7 +1063,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
       <main
         ref={dropRef}
         {...dragHandlers}
-        className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] px-6 pb-24 pt-8 font-heading sm:px-10"
+        className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] 4xl:page-wide page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10"
       >
         <input
           ref={fileInput}
@@ -1056,7 +1095,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
           }
           tabs={folderId ? null : headerTabs}
         />
-        <div className="pl-3">{renderBody()}</div>
+        <div className="pl-3 max-md:pl-0">{renderBody()}</div>
 
         {dragging && (
           <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-background/70 backdrop-blur-sm">
@@ -1078,7 +1117,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
             role="toolbar"
             aria-label={t("library.selection.countOfTotal", { count: selectedCount, total: orderedKeys.length })}
             tabIndex={-1}
-            className="fixed bottom-8 left-1/2 z-30 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0 items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] outline-none focus-visible:ring-2 focus-visible:ring-ring dark:shadow-[0_8px_28px_-6px_var(--background)]"
+            className="glass-card fixed bottom-8 left-1/2 z-30 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0 items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] outline-none focus-visible:ring-2 focus-visible:ring-ring dark:shadow-[0_8px_28px_-6px_var(--background)]"
           >
             <span className="mr-4 flex items-center whitespace-nowrap text-sm font-medium">
               <span aria-live="polite">
@@ -1133,7 +1172,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
                 "bg-destructive/10 text-destructive transition-colors hover:bg-destructive/15",
               )}
             >
-              <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} className="size-4" />
+              <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-4" />
               {t("common.delete")}
             </button>
             <DropdownMenu>
@@ -1185,7 +1224,7 @@ function LibraryView({ search }: { search: LibrarySearch }) {
         onSubmit={submitName}
         onOpenChange={(open) => !open && setNameDialog(null)}
       />
-      <ConfirmDeleteDialog
+      <ConfirmDestructiveDialog
         open={pendingDelete !== null}
         title={deleteText?.title ?? ""}
         description={deleteText?.description ?? ""}

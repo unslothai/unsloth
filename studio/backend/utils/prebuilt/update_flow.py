@@ -18,6 +18,7 @@ from typing import Callable, Optional, Sequence
 import structlog
 
 from utils.child_stdio import utf8_child_env
+from utils.prebuilt import single_flight
 from utils.process_lifetime import adopt_pid, child_popen_kwargs, forget_pid, terminate_pid
 
 logger = structlog.get_logger(__name__)
@@ -50,6 +51,10 @@ _PREBUILT_VERDICT_RE = re.compile(
 )
 # A multi-line reason (the preflight failure lists one library per line) is logged one prefixed line at a time, so a verdict owns the prefixed lines that follow it. Bounded because only the installer's own framing bounds them.
 _VERDICT_CONTINUATION_LIMIT = 8
+
+
+# install_llama_prebuilt.py logs this when the CUDA runtime it needs could not be installed.
+CPU_FALLBACK_NOTICE = "llama.cpp will run on the CPU"
 
 
 def is_github_rate_limit_text(text: str) -> bool:
@@ -213,13 +218,45 @@ def resolve_prebuilt_for_host(
     extra_args: tuple[str, ...] = (),
     mode: tuple[str, ...] = ("--resolve-prebuilt", "latest"),
     extra_env: Optional[dict[str, str]] = None,
+    max_age: Optional[float] = None,
 ) -> Optional[dict]:
-    """Run one of the installer's read-only resolvers (``--resolve-prebuilt latest`` by default) with ``--output-format json``; return the parsed payload or None. Fail-open: any error -> None so a source build never blocks the app. ``extra_env`` carries what the resolver cannot re-derive: the arch a previous install recorded, which setup forwarded from a probe this subprocess does not have. Part of the cache key, so changing it re-resolves rather than replaying a value found without it."""
+    """Run one of the installer's read-only resolvers (``--resolve-prebuilt latest`` by default) with ``--output-format json``; return the parsed payload or None. Fail-open: any error -> None so a source build never blocks the app. ``extra_env`` carries what the resolver cannot re-derive: the arch a previous install recorded, which setup forwarded from a probe this subprocess does not have. Part of the cache key, so changing it re-resolves rather than replaying a value found without it. ``max_age`` lets a forced call accept an answer at most that old."""
     now = time.time()
     cache_key = (*mode, *extra_args, *sorted((extra_env or {}).items()))
-    if not force_refresh and memo.get("key") == cache_key:
-        if now - memo.get("at", 0.0) < RESOLVE_TTL_SECONDS:
+    if memo.get("key") == cache_key:
+        age = now - memo.get("at", 0.0)
+        if not force_refresh and age < RESOLVE_TTL_SECONDS:
             return memo.get("value")
+        if force_refresh and max_age is not None and 0 <= age < max_age:
+            return memo.get("value")
+    gen = single_flight.generation(memo)
+    return single_flight.run(
+        ("resolve", id(memo), gen, cache_key),
+        lambda: _run_resolver(
+            memo = memo,
+            gen = gen,
+            cache_key = cache_key,
+            installer_script = installer_script,
+            log_message = log_message,
+            extra_args = extra_args,
+            mode = mode,
+            extra_env = extra_env,
+        ),
+    )
+
+
+def _run_resolver(
+    *,
+    memo: dict,
+    gen: int,
+    cache_key: tuple,
+    installer_script: Callable[[], Optional[Path]],
+    log_message: str,
+    extra_args: tuple[str, ...],
+    mode: tuple[str, ...],
+    extra_env: Optional[dict[str, str]],
+) -> Optional[dict]:
+    now = time.time()
     script = installer_script()
     if script is None:
         return None
@@ -250,7 +287,8 @@ def resolve_prebuilt_for_host(
     except Exception as exc:  # pragma: no cover - subprocess/json defensive
         logger.debug(log_message, error = str(exc))
         value = None
-    if value is not None:
+    # Not stored if an install invalidated the memo meanwhile (pre-install answer).
+    if value is not None and single_flight.generation(memo) == gen:
         memo.update(at = now, key = cache_key, value = value)
     return value
 
@@ -387,8 +425,9 @@ def stream_installer(
     job: Optional[dict] = None,
     job_lock: Optional[threading.Lock] = None,
     set_progress: Optional[Callable[[float], None]] = None,
-) -> None:
-    """Run the installer, streaming its progress lines into job["progress"] (or through set_progress when given, e.g. a chained-phase progress window). Raises RuntimeError on timeout or a nonzero exit (with an output tail)."""
+    reasons: Optional[list[str]] = None,
+) -> bool:
+    """Run the installer, streaming its progress lines into job["progress"] (or through set_progress when given, e.g. a chained-phase progress window). Raises RuntimeError on timeout or a nonzero exit (with an output tail). Returns whether it said llama.cpp will run on the CPU, which it exits 0 on (#17663). *reasons*, when given, receives the reason a successful run logged (an installer that kept the existing install exits 0 with one)."""
     if set_progress is None:
         assert job is not None and job_lock is not None
 
@@ -435,10 +474,12 @@ def stream_installer(
     verdict_lines: list[str] = []
     hint_lines: list[str] = []
     open_verdict = False
+    runs_on_cpu = False
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
             tail_lines.append(line)
+            runs_on_cpu = runs_on_cpu or CPU_FALLBACK_NOTICE in line
             if len(tail_lines) > 80:
                 del tail_lines[0]
             stripped = line.strip()
@@ -488,6 +529,11 @@ def stream_installer(
                 returncode, tail_lines, verdict_lines, hint_lines, env = env
             ),
         )
+    if reasons is not None:
+        reason = _installer_verdict(verdict_lines)
+        if reason:
+            reasons.append(reason)
+    return runs_on_cpu
 
 
 def _new_phase_record(spec: dict) -> dict:
@@ -504,7 +550,13 @@ def _new_phase_record(spec: dict) -> dict:
     }
 
 
-def run_chained_update(phases: list[dict], *, job: dict, job_lock: threading.Lock) -> None:
+def run_chained_update(
+    phases: list[dict],
+    *,
+    job: dict,
+    job_lock: threading.Lock,
+    on_failure: Optional[Callable[[], Optional[str]]] = None,
+) -> None:
     """Run update phases in order into one shared job dict (the worker of a combined llama+whisper apply). Each phase spec: ``name`` (breakdown key), ``weight`` (progress slice, normalized over runnable phases), ``run`` (callable(set_progress) -> result dict with to_tag/reload_required/message, raises on failure; None = skipped) and ``skip_reason`` / ``failure_message``. A failing phase aborts the chain: later phases are marked skipped (reason "aborted") and the job goes to error, keeping the reload_required and messages of already-succeeded phases so a partial success stays visible."""
     runnable = [p for p in phases if p.get("run") is not None]
     total_weight = sum(float(p.get("weight") or 1.0) for p in runnable) or 1.0
@@ -540,6 +592,8 @@ def run_chained_update(phases: list[dict], *, job: dict, job_lock: threading.Loc
             result = phase["run"](set_progress) or {}
         except Exception as exc:
             failure = phase.get("failure_message") or f"{name} update failed."
+            # Recovery runs before the terminal state: pollers stop and resync as soon as they see it.
+            note = on_failure() if on_failure is not None else None
             if phase.get("affects_job_reload", True):
                 reload_required = reload_required or bool(getattr(exc, "reload_required", False))
             with job_lock:
@@ -550,7 +604,7 @@ def run_chained_update(phases: list[dict], *, job: dict, job_lock: threading.Loc
                 # A partial success keeps its messages and reload_required so the caller sees the earlier phase did land.
                 job.update(
                     state = JOB_ERROR,
-                    message = " ".join(done_messages + [failure]),
+                    message = " ".join(done_messages + [failure] + ([note] if note else [])),
                     to_tag = primary_to_tag,
                     error = str(exc),
                     finished_at = utcnow(),

@@ -30,6 +30,7 @@ __all__ = [
     "pop_modelopt_key_mapping",
     "modelopt_rewritten",
     "keep_task_heads_unquantized",
+    "keep_task_heads_out_of_bnb",
     "modelopt_planner_quantization_config",
     "keep_fp8_scale_names_on_save",
     "attach_hf_quant_config",
@@ -52,7 +53,8 @@ def _modelopt_pattern(name) -> str:
     # ModelOpt ignore entries are fnmatch globs; as regexes `layers.16*` would also skip layers 1, 10-19.
     name = str(name)
     if any(ch in name for ch in "*?["):
-        return fnmatch.translate(name)
+        # Python 3.14 ends it with \z, which older `re` rejects when a saved config is reloaded.
+        return re.sub(r"\\z$", r"\\Z", fnmatch.translate(name))
     # transformers matches unanchored, so a bare `model.layers.1` would also skip layers 10-19.
     return r"(?:.*\.)?" + re.escape(name) + r"(?:\.|$)"
 
@@ -284,7 +286,9 @@ def attach_hf_quant_config(
         model_type = getattr(config, "model_type", None),
         architectures = getattr(config, "architectures", None),
     )
-    if modelopt_fp8_plan(probe) is None:
+    from .modelopt_nvfp4 import modelopt_nvfp4_plan
+
+    if modelopt_fp8_plan(probe) is None and modelopt_nvfp4_plan(probe) is None:
         return False
     try:
         config.quantization_config = quant
@@ -328,9 +332,11 @@ def _remembered_mapping(config) -> Optional[dict]:
 
 
 def modelopt_rewritten(config) -> bool:
+    # ModelOpt NVFP4 is rewritten to compressed-tensors: the load must also be handed this config.
     return (
         hasattr(config, UNSLOTH_MODELOPT_KEY_MAPPING_ATTR)
         or _remembered_mapping(config) is not None
+        or bool(getattr(config, "_unsloth_modelopt_nvfp4", False))
     )
 
 
@@ -517,13 +523,38 @@ _TASK_CLASS_SUFFIXES = (
 )
 
 
-def keep_task_heads_unquantized(config, *model_classes) -> bool:
+def _adds_task_head(config, model_classes) -> bool:
     names = [getattr(cls, "__name__", "") for cls in model_classes if cls is not None]
     if not any(name.endswith(_TASK_CLASS_SUFFIXES) for name in names):
         return False
     # A task checkpoint already ships its head, quantized unless the ignore list names it.
     architectures = getattr(config, "architectures", None) or []
-    if any(str(name).endswith(_TASK_CLASS_SUFFIXES) for name in architectures):
+    return not any(str(name).endswith(_TASK_CLASS_SUFFIXES) for name in architectures)
+
+
+def keep_task_heads_out_of_bnb(config, *model_classes) -> bool:
+    """A 4-bit checkpoint's config wins over ours, so name the head in its skip list (or transformers finds it)."""
+    quant = getattr(config, "quantization_config", None)
+    if quant is None or not _adds_task_head(config, model_classes):
+        return False
+    is_dict = isinstance(quant, dict)
+    get = quant.get if is_dict else lambda key: getattr(quant, key, None)
+    method = get("quant_method")
+    if str(getattr(method, "value", method)) != "bitsandbytes":
+        return False
+    skip = get("llm_int8_skip_modules")
+    if skip is None:
+        return False
+    skip = [*skip, *(name for name in _TASK_HEAD_MODULES if name not in skip)]
+    if is_dict:
+        quant["llm_int8_skip_modules"] = skip
+    else:
+        quant.llm_int8_skip_modules = skip
+    return True
+
+
+def keep_task_heads_unquantized(config, *model_classes) -> bool:
+    if not _adds_task_head(config, model_classes):
         return False
     quant = getattr(config, "quantization_config", None)
     if not isinstance(quant, dict) or quant.get("quant_method") != "fp8":

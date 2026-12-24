@@ -15,18 +15,20 @@ import { Badge } from "@/components/ui/badge";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import {
+  CodeXmlIcon,
   SecurityWarningIcon,
   ShieldBanIcon,
-  SourceCodeSquareIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Fragment, type ReactNode } from "react";
+import { blockCopy } from "../lib/block-copy";
 import { severityTone } from "../lib/severity-tone";
 import { useRemoteCodeConsentDialogStore } from "../stores/remote-code-consent-dialog-store";
 import type {
   RemoteCodeFinding,
   RemoteCodeSeverity,
   RemoteCodeSnippetRow,
+  RemoteCodeSource,
   UnsafeFile,
 } from "../types";
 
@@ -120,7 +122,7 @@ function UnsafeFileCard({ file }: { file: UnsafeFile }) {
         {file.level}
       </Badge>
       <span className="flex min-w-0 items-center gap-1 font-mono text-xs text-muted-foreground">
-        <HugeiconsIcon icon={SourceCodeSquareIcon} className="size-3.5 shrink-0" />
+        <HugeiconsIcon icon={CodeXmlIcon} className="size-3.5 shrink-0" />
         <span className="truncate">{file.path}</span>
       </span>
     </div>
@@ -144,7 +146,7 @@ function FindingCard({ finding }: { finding: RemoteCodeFinding }) {
         </Badge>
         <span className="text-sm font-medium">{finding.check}</span>
         <span className="ml-auto flex shrink-0 items-center gap-1 font-mono text-xs text-muted-foreground">
-          <HugeiconsIcon icon={SourceCodeSquareIcon} className="size-3.5" />
+          <HugeiconsIcon icon={CodeXmlIcon} className="size-3.5" />
           {fileLabel}
         </span>
       </div>
@@ -159,6 +161,22 @@ function FindingCard({ finding }: { finding: RemoteCodeFinding }) {
           {finding.evidence}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function CodeSourceCard({ source, files }: RemoteCodeSource) {
+  return (
+    <div className="min-w-0 rounded-lg border bg-muted/40 px-3 py-2 font-mono text-xs">
+      <p className="break-all text-foreground">{source}</p>
+      <ul className="mt-1 space-y-0.5 text-muted-foreground">
+        {files.map((file) => (
+          <li key={file} className="flex min-w-0 items-start gap-1">
+            <HugeiconsIcon icon={CodeXmlIcon} className="mt-0.5 size-3 shrink-0" />
+            <span className="min-w-0 break-all">{file}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -183,13 +201,19 @@ export function RemoteCodeConsentDialog() {
   const resolve = useRemoteCodeConsentDialogStore((s) => s.resolve);
   const t = useT();
 
-  const displayName = modelDisplayName(scan?.modelName) ?? t("remoteCode.thisModel");
+  const displayName =
+    modelDisplayName(scan?.blockTarget ?? scan?.modelName) ?? t("remoteCode.thisModel");
   const provider = scan?.provider ?? null;
   const blocked = scan ? !scan.approvable : false;
   const findings = scan?.findings ?? [];
   const unsafeFiles = scan?.unsafeFiles ?? [];
-  const malware = unsafeFiles.length > 0;
+  const codeSources = scan?.codeSources ?? [];
+  const source = scan?.blockSource ?? "Hugging Face";
+  const block = blocked
+    ? blockCopy(scan?.blockCause ?? null, source, Boolean(provider))
+    : null;
   const slots = {
+    source,
     model: <span className="font-medium text-foreground">{displayName}</span>,
     provider: <span className="font-medium text-foreground">"{provider}"</span>,
   };
@@ -226,42 +250,37 @@ export function RemoteCodeConsentDialog() {
             <div className="min-w-0 flex-1 space-y-3">
               <div className="space-y-1">
                 <AlertDialogTitle>
-                  {malware
-                    ? t("remoteCode.unsafeTitle")
-                    : blocked
-                      ? t("remoteCode.blockedTitle")
-                      : t("remoteCode.enableTitle")}
+                  {block
+                    ? t(block.title, { source })
+                    : t("remoteCode.enableTitle")}
                 </AlertDialogTitle>
                 <AlertDialogDescription>
-                  {malware ? (
-                    fillSlots(
-                      provider
-                        ? t("remoteCode.unsafeBodyFromProvider")
-                        : t("remoteCode.unsafeBody"),
-                      slots,
-                    )
-                  ) : (
-                    fillSlots(
-                      provider
+                  {fillSlots(
+                    block
+                      ? t(block.body)
+                      : provider
                         ? t("remoteCode.customCodeFromProvider")
                         : t("remoteCode.customCode"),
-                      {
-                        ...slots,
-                        note: blocked
-                          ? t("remoteCode.blockedNote")
-                          : findings.length > 0
-                            ? t("remoteCode.reviewNote")
-                            : t("remoteCode.trustNote"),
-                      },
-                    )
+                    {
+                      ...slots,
+                      note: block
+                        ? block.note
+                          ? t(block.note)
+                          : ""
+                        : findings.length > 0
+                          ? t("remoteCode.reviewNote")
+                          : t("remoteCode.trustNote"),
+                    },
                   )}
                 </AlertDialogDescription>
               </div>
 
-              {malware ? (
+              {unsafeFiles.length > 0 ? (
                 <div className="min-w-0 space-y-2">
                   <p className="text-xs font-medium text-muted-foreground">
-                    {t("remoteCode.flaggedIntro")}
+                    {scan?.blockCause === "unsafe_files"
+                      ? t("remoteCode.flaggedIntro")
+                      : t("remoteCode.unscannedIntro")}
                   </p>
                   <div className="max-h-[calc(14rem*var(--ui-space-scale,1))] min-w-0 space-y-2 overflow-y-auto pr-1">
                     {unsafeFiles.map((f, i) => (
@@ -284,7 +303,21 @@ export function RemoteCodeConsentDialog() {
                 </div>
               ) : null}
 
-              {!malware && !blocked && findings.length === 0 ? (
+              {!blocked && codeSources.length > 0 ? (
+                <div className="min-w-0 space-y-2">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {t("remoteCode.filesIntro")}
+                  </p>
+                  <div className="max-h-[calc(12rem*var(--ui-space-scale,1))] min-w-0 space-y-2 overflow-y-auto pr-1">
+                    {codeSources.map((entry) => (
+                      <CodeSourceCard key={entry.source} {...entry} />
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* No sources means the scan failed, so nothing was checked. */}
+              {!blocked && codeSources.length > 0 && findings.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
                   {t("remoteCode.nothingFlagged")}
                 </p>

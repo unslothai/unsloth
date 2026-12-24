@@ -330,9 +330,7 @@ def mark_opened(item_id: str, fingerprint: Optional[str] = None) -> None:
 
 
 def reconcile_entries(adopt: list[tuple[str, str]], stale: list[tuple[str, str]]) -> None:
-    """Fingerprint legacy rows with the file found at their path (``adopt``), and drop rows kept
-    for a file since replaced (``stale``). Each only while the row still reads as the listing saw
-    it, so a write that landed in between is kept."""
+    """Each update applies only if the row is unchanged since the listing; a newer write is kept."""
     if not adopt and not stale:
         return
     conn = get_connection()
@@ -344,6 +342,25 @@ def reconcile_entries(adopt: list[tuple[str, str]], stale: list[tuple[str, str]]
         conn.executemany(
             "DELETE FROM library_entries WHERE item_id = ? AND fingerprint = ?",
             stale,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def copy_entries(copies: list[tuple[str, str]]) -> None:
+    if not copies:
+        return
+    conn = get_connection()
+    try:
+        conn.executemany(
+            "INSERT INTO library_entries (item_id, name, favorite, folder_id, "
+            "updated_at, opened_at) SELECT ?, name, favorite, folder_id, updated_at, opened_at "
+            "FROM library_entries WHERE item_id = ? ON CONFLICT(item_id) DO UPDATE SET "
+            "name = COALESCE(library_entries.name, excluded.name), "
+            "favorite = MAX(library_entries.favorite, excluded.favorite), "
+            "folder_id = COALESCE(library_entries.folder_id, excluded.folder_id)",
+            [(new, old) for old, new in copies],
         )
         conn.commit()
     finally:

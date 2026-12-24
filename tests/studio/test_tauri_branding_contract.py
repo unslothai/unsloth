@@ -68,8 +68,14 @@ def test_desktop_package_transitions_preserve_legacy_installs() -> None:
     deb = config["bundle"]["linux"]["deb"]
     for field in ("provides", "conflicts", "replaces"):
         assert deb[field] == ["unsloth-studio-desktop"]
-    # Recommends, not Depends: Ubuntu ships it in universe, so a Depends blocks install where that is off.
-    assert deb["recommends"] == ["gstreamer1.0-plugins-bad"]
+    # Recommends, not Depends: Ubuntu ships them in universe, so a Depends blocks install where that is off.
+    # WebKitGTK plays a generated mp4 through the system GStreamer: qtdemux is in plugins-good and the H.264 / AAC
+    # decoders (avdec_h264, avdec_aac) in libav. plugins-bad stays for what it already covered.
+    assert sorted(deb["recommends"]) == [
+        "gstreamer1.0-libav",
+        "gstreamer1.0-plugins-bad",
+        "gstreamer1.0-plugins-good",
+    ]
     assert "depends" not in deb
 
     installer = read(TAURI / "windows/installer.nsi")
@@ -92,7 +98,7 @@ def test_desktop_artwork_uses_plain_unsloth_lockups() -> None:
     assert nsis["headerImage"] == "./windows/branding/nsis-header.bmp"
     assert nsis["sidebarImage"] == "./windows/branding/nsis-sidebar.bmp"
 
-    for component in ("startup-screen.tsx", "update-screen.tsx"):
+    for component in ("startup-screen.tsx",):
         source = read(FRONTEND / "src/components/tauri" / component)
         assert "/sticker.png" in source
         assert "fontFamily: '\"Hellix\", sans-serif'" in source
@@ -188,7 +194,8 @@ def test_desktop_release_asset_names_are_human_readable() -> None:
         "Ubuntu-ARM64.deb",
         "Ubuntu-ARM64.deb.sig",
         "Windows.exe",
-        "Windows.exe.sig",
+        "Windows-x64.exe",
+        "Windows-x64.exe.sig",
         "Windows-ARM64.exe",
         "Windows-ARM64.exe.sig",
     }

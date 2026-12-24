@@ -123,8 +123,7 @@ def _version_is_rocm_tagged() -> Optional[bool]:
 
 
 def _hip_field_is_set() -> Optional[bool]:
-    """Whether torch/version.py's ``hip`` field names a ROCm version, None if unreadable.
-    find_spec resolves the path without executing torch."""
+    """Whether torch/version.py's hip field is set; None if unreadable. Never imports torch."""
     try:
         spec = importlib.util.find_spec("torch")
         origin = getattr(spec, "origin", None) if spec is not None else None
@@ -299,9 +298,8 @@ def _transformers_torchao_min() -> Optional[str]:
 
 
 def torchao_too_old_for_export() -> Optional[str]:
-    """The installed torchao version when the installed transformers' TorchAoConfig refuses it (below
-    0.15 on transformers 5.5, which then reports torchao as not installed at all), else None. Reads
-    metadata and source only: never imports torchao or transformers, so it is safe at server startup."""
+    """Installed torchao version if TorchAoConfig refuses it (below 0.15 on transformers 5.5), else
+    None; never imports torchao or transformers, so it is safe at startup."""
     try:
         version = importlib.metadata.version("torchao")
     except Exception:  # noqa: BLE001 -- absent or unreadable: nothing to name
@@ -363,20 +361,47 @@ def install_xformers_windows_rocm_stub() -> None:
                 sys.modules[_xf_name] = _make_mod_stub(_xf_name)
 
 
+_XFORMERS_NEEDS_MSLK = (
+    "xformers needs mslk, which is not installed. Run `unsloth install-kernels xformers`"
+)
+_xformers_hidden_reason: Optional[str] = None
+
+
+def xformers_hidden_reason() -> Optional[str]:
+    return _xformers_hidden_reason
+
+
+def _mslk_missing() -> bool:
+    if "mslk" in sys.modules:
+        return sys.modules["mslk"] is None
+    return importlib.util.find_spec("mslk") is None
+
+
 def hide_xformers_built_for_another_torch() -> None:
-    """Hide an xFormers whose torch requirement is unmet (#11545); None, not a stub, so nothing sees usable attention."""
+    """Hide an xFormers whose torch requirement is unmet (#11545) or whose mslk is absent (#24761);
+    None, not a stub, so nothing sees usable attention."""
+    global _xformers_hidden_reason
     if "xformers" in sys.modules:
         return
     try:
         if importlib.util.find_spec("xformers") is None:
             return
-        from utils.wheel_utils import xformers_torch_requirement_unmet
+        from utils.wheel_utils import xformers_requires_mslk, xformers_torch_requirement_unmet
+
         mismatch = xformers_torch_requirement_unmet()
+        if mismatch is None and not (xformers_requires_mslk() and _mslk_missing()):
+            return
     except Exception:  # noqa: BLE001 -- a check that cannot answer leaves xformers alone
         return
-    if mismatch is None:
-        return
     sys.modules["xformers"] = None
+    # A diffusers loaded before this has already found xformers: its next lazy import would end in "import halted".
+    found = sys.modules.get("diffusers.utils.import_utils")
+    if getattr(found, "_xformers_available", False):
+        found._xformers_available = False
+    if mismatch is None:
+        # Silent: PyPI leaves every install here.
+        _xformers_hidden_reason = _XFORMERS_NEEDS_MSLK
+        return
     xformers_version, requirement, torch_version = mismatch
     print(
         f"Unsloth: xformers {xformers_version} requires torch{requirement} but torch "

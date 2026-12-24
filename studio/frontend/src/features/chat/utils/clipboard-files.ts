@@ -3,10 +3,11 @@
 
 import { isTauri } from "@/lib/api-base";
 import { MAX_AUDIO_SIZE } from "@/lib/audio-utils";
+import { decodeBase64Bytes } from "@/lib/base64-bytes";
 import {
   browserClipboardFiles,
   clipboardAdvertisesFiles,
-  clipboardHasPlainText,
+  clipboardHasTextOrUri,
 } from "./clipboard-payload.ts";
 
 const MAX_NATIVE_IMAGE_DIMENSION = 8192;
@@ -74,11 +75,7 @@ async function readNativeClipboardFiles(): Promise<File[]> {
     if (file.base64.length > Math.ceil((maxFileBytes * 4) / 3) + 4) {
       return [];
     }
-    const binary = globalThis.atob(file.base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) {
-      bytes[index] = binary.charCodeAt(index);
-    }
+    const bytes = decodeBase64Bytes(file.base64);
     if (bytes.byteLength > maxFileBytes) return [];
     totalBytes += bytes.byteLength;
     if (totalBytes > MAX_CLIPBOARD_BYTES) return [];
@@ -209,11 +206,9 @@ export function pasteClipboardFiles(
   }
 
   const advertisesFiles = clipboardAdvertisesFiles(clipboardData);
-  const hasUriList = Array.from(clipboardData.types).some((type) =>
-    type.toLowerCase().includes("uri-list"),
-  );
-  if (!advertisesFiles && (clipboardHasPlainText(clipboardData) || hasUriList))
+  if (!advertisesFiles && clipboardHasTextOrUri(clipboardData)) {
     return;
+  }
 
   if (advertisesFiles) event.preventDefault();
   addNativeClipboardFiles(addFiles, onError);

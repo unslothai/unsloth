@@ -17,6 +17,11 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Awaitable, Callable, Hashable, NamedTuple, Optional, TypeVar
 
 from loggers import get_logger
+from utils.checkpoint_config import (
+    RELEASE_WEIGHTS,
+    has_checkpoint_config,
+    holds_mistral_release,
+)
 from utils.scan_memo import in_scan_memo, invalidate_scan_memos
 
 logger = get_logger(__name__)
@@ -38,6 +43,7 @@ from hub.utils.hf_tokens import (
 from hub.utils.host_paths import scrub_paths, short_path_for_log
 from hub.utils.state_dir import RepoType
 
+from hub.utils import partial_verdict_cache
 from hub.utils.hf_cache_state import (
     has_incomplete_blobs,
     hf_cache_roots,
@@ -46,7 +52,11 @@ from hub.utils.hf_cache_state import (
     latest_snapshot_dir,
     repo_cache_dir_has_incomplete_blobs,
 )
-from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
+from utils.paths.path_utils import (
+    drop_appledouble_metadata,
+    is_appledouble_metadata,
+    is_network_or_device_path,
+)
 
 # Inventory is invalidated explicitly on every app-driven cache mutation, so this TTL only bounds staleness from out-of-band edits.
 _HF_CACHE_SCANS_TTL_SECONDS = 15.0
@@ -101,6 +111,7 @@ def invalidate_hf_cache_scans(*, sizes: bool = True) -> None:
         _hf_cache_scans_cached_at = 0.0
         _hf_cache_scans_epoch += 1
         invalidate_scan_memos()
+    partial_verdict_cache.invalidate()
     # Settings may answer a slow cache from its last walk; a download or delete must not show the old size.
     if sizes:
         try:
@@ -241,7 +252,8 @@ def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
     if refs_dir.is_file():
         return None
     try:
-        entries = sorted(refs_dir.rglob("*"))
+        # exFAT holds a binary ._main beside refs/main; decoding it as a ref would lose the repo.
+        entries = drop_appledouble_metadata(sorted(refs_dir.rglob("*")))
     except OSError:
         return None
     for ref_path in entries:
@@ -254,6 +266,14 @@ def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
         # Ref names keep the platform-native separator huggingface_hub stores.
         refs_by_commit.setdefault(commit, set()).add(str(ref_path.relative_to(refs_dir)))
     return refs_by_commit
+
+
+def _refs_metadata_count(refs_dir: Path) -> int:
+    try:
+        entries = list(refs_dir.rglob("*")) if refs_dir.is_dir() else []
+    except OSError:
+        return 0
+    return len(entries) - len(drop_appledouble_metadata(entries))
 
 
 def _recover_repo_dropped_by_scan(
@@ -278,8 +298,8 @@ def _recover_repo_dropped_by_scan(
     blob_stats: dict[Path, object] = {}
     revisions: set[_RecoveredRevisionInfo] = set()
     dangling = dict(refs_by_commit)
-    # Entries that explain why upstream dropped the repo.
-    skipped = 0
+    # Entries that explain why upstream dropped the repo; refs/ Finder metadata read as a ref counts.
+    skipped = _refs_metadata_count(repo_dir / "refs")
     for snapshot in snapshot_entries:
         if snapshot.name in _CACHE_ENTRIES_TO_IGNORE:
             continue
@@ -409,6 +429,11 @@ def _with_repos_dropped_by_scan(
         return scan
 
 
+def scan_of_repo(scan, repo_info):
+    """*scan* narrowed to *repo_info*, to delete from. ``delete_revisions`` looks a commit hash up in every repo of its scan and takes the first that has it, but a hash is only a ``snapshots/`` folder name: a mirror, or anything able to write the cache (sandboxed tool code), can repeat it under another repo."""
+    return replace(scan, repos = frozenset((repo_info,)))
+
+
 @in_scan_memo
 def _compute_all_hf_cache_scans() -> list:
     from huggingface_hub import HFCacheInfo, scan_cache_dir
@@ -421,24 +446,26 @@ def _compute_all_hf_cache_scans() -> list:
             if getattr(scan, "warnings", None):
                 scan = _with_repos_dropped_by_scan(scan, cache_root)
             scans.append(scan)
-        except OSError as exc:
-            # Filesystem errors can abort a whole root (e.g. Windows reparse points); recover read-only.
-            logger.warning("Could not scan HF cache %s: %s", cache_root, exc)
+        except Exception as exc:
+            # Any error (reparse point, undecodable ref) aborts the whole root upstream: recover read-only.
+            logger.warning(
+                "Could not scan HF cache %s: %s", short_path_for_log(cache_root), scrub_paths(exc)
+            )
             empty_fields = dict(size_on_disk = 0, repos = frozenset(), warnings = [])
             # huggingface_hub 1.x added this required field; older versions lack it.
             if any(field.name == "incomplete_files" for field in fields(HFCacheInfo)):
                 empty_fields["incomplete_files"] = frozenset()
-            recovered = _with_repos_dropped_by_scan(
-                HFCacheInfo(**empty_fields),
-                cache_root,
-                scan_failed = True,
-            )
+            try:
+                recovered = _with_repos_dropped_by_scan(
+                    HFCacheInfo(**empty_fields),
+                    cache_root,
+                    scan_failed = True,
+                )
+            except Exception as recovery_exc:
+                logger.debug("HF cache recovery failed: %s", scrub_paths(recovery_exc))
+                continue
             if recovered.repos:
                 scans.append(recovered)
-        except Exception as exc:
-            logger.warning(
-                "Could not scan HF cache %s: %s", short_path_for_log(cache_root), scrub_paths(exc)
-            )
     return scans
 
 
@@ -489,6 +516,35 @@ def resolve_hf_cache_realpath(repo_dir: Path) -> Optional[str]:
         return str(repo_dir.resolve())
     except Exception:
         return None
+
+
+def main_or_newest_checkpoint(repo_dir: Path, newest: Optional[Path]) -> Optional[Path]:
+    """*newest*, unless both it and refs/main's snapshot hold a whole safetensors checkpoint and *newest* no
+    GGUF quant (which only it may hold): a later fetch into an older revision bumps its mtime, and a
+    row then describes the copy an update left."""
+    main = default_ref_snapshot(repo_dir)
+    if main is None or newest is None:
+        return newest
+
+    def whole(snapshot: Path) -> bool:
+        weights = any(
+            p.suffix == ".safetensors"
+            and _weight_family_kind(p.name) == "base"
+            and not p.name.startswith("._")
+            for p in snapshot.iterdir()
+        )
+        return (
+            weights
+            and has_checkpoint_config(snapshot)
+            and snapshot_holds_a_complete_payload(snapshot, quants = False)
+        )
+
+    try:
+        if main == newest.resolve() or _offered_gguf_quants(newest):
+            return newest
+        return main if whole(main) and whole(newest) else newest
+    except OSError:
+        return newest
 
 
 def resolve_snapshot_dir_for_scan(
@@ -748,12 +804,14 @@ _UNJUDGEABLE_FAMILY = object()
 def _completed_gguf_variants(snapshot_dir: Optional[Path]) -> set[str]:
     if snapshot_dir is None:
         return set()
-    # A load id can name the .gguf file itself, so resolve to its parent like the lister.
+    from core.inference.engram_tables import table_shard_skipped
     from hub.utils.gguf import _resolve_gguf_dir
 
+    # A load id can name the .gguf file itself, so resolve to its parent like the lister.
     snapshot_dir = _resolve_gguf_dir(snapshot_dir) or snapshot_dir
     # Keyed on quant, then on shard family (directory, prefix, total); one quant can cover several.
     split_groups: dict[str, dict[tuple[str, str, int], set[int]]] = {}
+    split_paths: dict[tuple[str, tuple[str, str, int], int], Path] = {}
     # Lister and loader both take the lexicographically first file, hence the sort. None = no total named; _UNJUDGEABLE_FAMILY = bad spec.
     selected: dict[str, object] = {}
     try:
@@ -804,13 +862,21 @@ def _completed_gguf_variants(snapshot_dir: Optional[Path]) -> set[str]:
         )
         # Record every shard: the rest of the selected family sorts after the one that selected it.
         split_groups.setdefault(quant, {}).setdefault(family, set()).add(index)
+        split_paths.setdefault((quant, family, index), path)
         selected.setdefault(quant, family)
     complete: set[str] = set()
     for quant, family in selected.items():
         if family is None:
             complete.add(quant)
         elif isinstance(family, tuple):
-            if _shard_family_is_whole(family, split_groups.get(quant, {}).get(family) or set()):
+            indices = split_groups.get(quant, {}).get(family) or set()
+            # Or a --ple download that left out the quant's own Engram table shard.
+            if _shard_family_is_whole(family, indices) or (
+                1 in indices
+                and table_shard_skipped(
+                    [split_paths[(quant, family, i)] for i in sorted(indices)], family[2]
+                )
+            ):
                 complete.add(quant)
     return complete
 
@@ -1032,6 +1098,10 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
         flags["has_config" if config_name == "config.json" else "has_adapter_config"] = True
         if _required_config_is_unreadable(snapshot_dir / config_name, config_empty):
             unreadable.update(formats)
+    base_weights = _LOADER_WEIGHT_NAMES["base"]
+    if holds_mistral_release(snapshot_dir):
+        flags["has_config"] = True
+        base_weights = {".safetensors": RELEASE_WEIGHTS}
     model_format = _classify_non_gguf_model_format(**flags, trusted_hf_cache_repo = False)
     # from_pretrained never globs, so shards with no index are invisible and neither serve nor veto; an unusable index is picked and failed on instead.
     unloadable: set = set()
@@ -1046,7 +1116,7 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
             parsed[index_path] = _read_index_shards(index_path)
         return parsed[index_path]
 
-    for suffix, canonical in _LOADER_WEIGHT_NAMES["base"].items():
+    for suffix, canonical in base_weights.items():
         index_path = snapshot_dir / f"{canonical}.index.json"
         try:
             if not index_path.is_file():
@@ -1058,11 +1128,10 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
             unusable_root_indexes.add(suffix)
     for family in groups["base"]:
         # Only the canonical index is probed, so a set behind any other name is one it never opens.
-        index_path = (
-            snapshot_dir / family[0] / f"{_LOADER_WEIGHT_NAMES['base'][family[3]]}.index.json"
-        )
+        canonical = base_weights.get(family[3])
+        index_path = snapshot_dir / family[0] / f"{canonical}.index.json"
         try:
-            present = index_path.is_file()
+            present = canonical is not None and index_path.is_file()
         except OSError:
             present = False
         if not present:
@@ -1399,6 +1468,56 @@ def _manifest_snapshot_dirs(
     return snapshots
 
 
+_COMPONENT_WEIGHT_SUFFIXES = frozenset({".safetensors", ".bin", ".ckpt", ".pt", ".pth", ".gguf"})
+_SUPPORTING_COMPONENT_DIRS = frozenset(
+    {"text_encoder", "text_encoder_2", "text_encoder_3", "text_encoder_4", "vae"}
+)
+
+
+def snapshot_is_encoder_companion(
+    repo_id: str, repo_cache_dir: Optional[Path], snapshot: Optional[Path]
+) -> bool:
+    """Whether *snapshot* holds only whole encoder or VAE files of a repo that hosts them for other models. Its transfer signals stay with :func:`is_snapshot_partial`; a dangling ref is an interrupted attempt, so it never qualifies."""
+    if snapshot is None or repo_cache_dir is None:
+        return False
+    try:
+        from hub.utils.companion_assets import hosted_supporting_names
+
+        hosted = hosted_supporting_names(repo_id)
+        if not hosted or snapshot_has_pipeline_index(snapshot):
+            return False
+        if _repo_has_a_dangling_ref(repo_cache_dir):
+            return False
+        root = Path(snapshot)
+        weights = [p for p in root.rglob("*") if p.suffix.lower() in _COMPONENT_WEIGHT_SUFFIXES]
+        if not weights:
+            return False
+        for weight in weights:
+            rel = weight.relative_to(root)
+            if (
+                rel.as_posix().lower() not in hosted
+                and rel.parts[0] not in _SUPPORTING_COMPONENT_DIRS
+            ):
+                return False
+            if not weight.is_file() or weight.stat().st_size == 0:
+                return False
+            match = _WEIGHT_SHARD_RE.search(weight.name)
+            if match:
+                index = weight.name[: match.start()] + weight.name[match.end() :] + ".index.json"
+                if not (weight.parent / index).is_file():
+                    return False
+                template = weight.name[: match.start(1)] + "{}" + weight.name[match.end(1) :]
+                for number in range(1, int(match.group(2)) + 1):
+                    sibling = weight.parent / template.format(
+                        str(number).zfill(len(match.group(1)))
+                    )
+                    if not sibling.is_file() or sibling.stat().st_size == 0:
+                        return False
+        return all(_read_index_shards(index) is not False for index in root.rglob("*.index.json"))
+    except (OSError, ValueError):
+        return False
+
+
 def is_snapshot_partial(
     repo_type: RepoType,
     repo_id: str,
@@ -1506,7 +1625,8 @@ def _manifest_denoiser_components(snapshot: Path) -> Optional[tuple[str, ...]]:
         return None
     found = []
     for key, value in manifest.items():
-        if not isinstance(key, str) or key.startswith("_"):
+        # A share key joined onto the snapshot would make Windows sign in to its host.
+        if not isinstance(key, str) or key.startswith("_") or is_network_or_device_path(key):
             continue
         name = key.lower()
         if name != "unet" and "transformer" not in name:
@@ -1799,6 +1919,24 @@ def is_gguf_repo_partial(
         else:
             has_clean = True
     return has_broken and not has_clean
+
+
+def repo_partial_verdicts(
+    repo_id: str,
+    repo_cache_dir: Path,
+    *,
+    variant_state = None,
+) -> tuple[bool, bool]:
+    """``(is_snapshot_partial, is_gguf_repo_partial)``, reused while the repo and Hub state are unchanged."""
+
+    def compute() -> tuple[bool, bool]:
+        return (
+            is_snapshot_partial("model", repo_id, repo_cache_dir, variant_state = variant_state),
+            is_gguf_repo_partial(repo_id, repo_cache_dir, variant_state = variant_state),
+        )
+
+    key = ("listing", repo_id, variant_state is None, is_snapshot_partial, is_gguf_repo_partial)
+    return partial_verdict_cache.cached_verdict(key, repo_cache_dir, compute)
 
 
 def partial_transport_for(

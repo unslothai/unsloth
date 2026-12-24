@@ -262,7 +262,12 @@ def test_pretrained_train_override_only_recasts_kernels():
         pytest.skip("this transformers has no PreTrainedModel.train override")
     tree = ast.parse(inspect.cleandoc("\n" + inspect.getsource(train)))
     attrs = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-    assert attrs <= {"training", "train", "use_kernels", "set_use_kernels", "kernelize"}, attrs
+    # 5.27 re-kernelizes through the kernels_mode setter (Mode.TRAINING / Mode.INFERENCE), still only under
+    # use_kernels, which the flat path hands to module.train().
+    allowed = {"training", "train", "use_kernels", "set_use_kernels", "kernelize"}
+    allowed |= {"kernels_mode", "TRAINING", "INFERENCE"}
+    assert attrs <= allowed, attrs
+    assert "use_kernels" in attrs
     assert transformers.PreTrainedModel.eval is nn.Module.eval or "train" in inspect.getsource(
         transformers.PreTrainedModel.eval
     )
@@ -375,5 +380,18 @@ def test_custom_parameter_enumeration_is_used_for_fast_lora(switch):
     model = _ExposesExtra()
     weight = model.__dict__["extra"].proj.weight
     weight._fast_lora = weight.detach().clone()
+    switch(model, True)
+    assert not hasattr(weight, "_fast_lora")
+
+
+def test_keeps_fast_lora_while_decode_graphs_read_it(switch):
+    # _decode_graphs.release_for_training kept the graphs through training: they read these casts.
+    model = _build()
+    weight = model.model.layers[0].proj.weight
+    weight._fast_lora = weight.detach().clone()
+    model.__dict__["_unsloth_decode_keep_casts"] = True
+    switch(model, True)
+    assert hasattr(weight, "_fast_lora")
+    model.__dict__["_unsloth_decode_keep_casts"] = False
     switch(model, True)
     assert not hasattr(weight, "_fast_lora")

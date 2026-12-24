@@ -425,6 +425,17 @@ class TestOptimizerBytes(unittest.TestCase):
     def test_sgd(self):
         self.assertEqual(compute_optimizer_bytes(1_000_000, "sgd"), 4_000_000)
 
+    def test_adamw_4bit_unsloth_is_priced_below_8bit(self):
+        # 4-bit codes + scales: 1.0625 B per element (about half of adamw_8bit's 2.03), on adamw_8bit's calibration.
+        self.assertEqual(compute_optimizer_bytes(1_000_000, "adamw_4bit_unsloth"), 2_100_000)
+        self.assertEqual(compute_optimizer_bytes(7, "adamw_4bit_unsloth"), 14)
+
+    def test_adamw_torch_4bit_is_priced_like_the_unsloth_4bit_layout(self):
+        self.assertEqual(
+            compute_optimizer_bytes(1_000_000, "adamw_torch_4bit"),
+            compute_optimizer_bytes(1_000_000, "adamw_4bit_unsloth"),
+        )
+
     def test_unknown_defaults_to_4(self):
         self.assertEqual(compute_optimizer_bytes(1_000_000, "some_new_opt"), 4_000_000)
 
@@ -2337,8 +2348,7 @@ def test_embedding_targets_feed_optimizer_and_gradient_bytes():
 
 
 def test_an_embedding_only_request_still_counts_the_default_projections():
-    """Counting only the embeddings under-reports by every projection adapter the CPT
-    fallback adds."""
+    """Embedding-only counts miss the projection adapters that the CPT fallback adds."""
     tied = replace(LLAMA_8B, tie_word_embeddings = True)
     projections = compute_lora_params(tied, 128, list(DEFAULT_TARGET_MODULES))
     one_matrix = tied.vocab_size * tied.hidden_size

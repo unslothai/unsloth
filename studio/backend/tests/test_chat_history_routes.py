@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from typing import Optional
 from fastapi import HTTPException
+from fastapi.routing import APIRoute
 from pydantic import ValidationError
 
 _backend = os.path.join(os.path.dirname(__file__), "..")
@@ -38,20 +39,25 @@ def test_async_delete_handlers_dispatch_sqlite_to_the_threadpool():
     coroutine_handlers = sorted(
         route.endpoint.__name__
         for route in chat_history.router.routes
-        if inspect.iscoroutinefunction(route.endpoint)
+        if isinstance(route, APIRoute) and inspect.iscoroutinefunction(route.endpoint)
     )
-    assert coroutine_handlers == ["clear_history", "delete_project", "delete_threads"]
+    assert coroutine_handlers == [
+        "clear_history",
+        "delete_project",
+        "delete_threads",
+        "get_memory_context",
+    ]
     for handler in (
         chat_history.clear_history,
         chat_history.delete_project,
         chat_history.delete_threads,
+        chat_history.get_memory_context,
     ):
         assert "run_in_threadpool" in inspect.getsource(handler)
 
 
 def test_message_removal_paths_sweep_chat_originals(monkeypatch):
-    """A removed or rewritten message can drop the last reference to a kept original, so every
-    path sweeps."""
+    """Removal or rewrite can drop the last reference to a kept original, so all paths sweep."""
     for handler in (
         chat_history.clear_history,
         chat_history.delete_project,
@@ -221,7 +227,7 @@ def test_save_thread_message_does_not_mask_an_unrelated_integrity_error(monkeypa
 
 
 def test_save_thread_distinguishes_a_tombstone_from_an_unknown_id(monkeypatch):
-    def reject_deleted_thread(_thread):
+    def reject_deleted_thread(_thread, **_kwargs):
         raise chat_history.ChatThreadDeletedError("thread-1")
 
     monkeypatch.setattr(chat_history, "upsert_chat_thread", reject_deleted_thread)
@@ -421,8 +427,7 @@ def test_chat_settings_payload_carries_per_model_params():
 
 
 def test_chat_settings_payload_rejects_junk_per_model_params():
-    """Provider-qualified ids are opaque keys, but the values are still real
-    inference settings -- an unknown field must 400 rather than reach the DB."""
+    """Model keys are opaque, but the values are real settings, so unknown fields must 400."""
     with pytest.raises(ValidationError):
         chat_history.ChatSettingsPayload.model_validate(
             {"inferenceParamsByModel": {"openai:gpt-x": {"notAParam": 1}}}
@@ -960,6 +965,48 @@ def test_fork_thread_warns_when_parent_had_container(monkeypatch):
     assert "fresh" in response.containerSnapshotWarning.lower()
 
 
+@pytest.mark.parametrize(
+    "project_id, parent_wrote_a_file, warns",
+    [(None, False, False), (None, True, True), ("p1", True, False)],
+)
+def test_fork_thread_warns_when_the_parent_sandbox_holds_files(
+    project_id, parent_wrote_a_file, warns
+):
+    from pathlib import Path
+
+    from core.inference import tools
+    from storage import studio_db
+
+    if project_id:
+        # The fork keeps the project, so it reaches the same files.
+        studio_db.upsert_chat_project(
+            {"id": project_id, "name": "P", "createdAt": 1, "updatedAt": 1}
+        )
+    studio_db.upsert_chat_thread(
+        {
+            "id": "src",
+            "title": "T",
+            "modelType": "base",
+            "modelId": "local",
+            "createdAt": 1,
+            "projectId": project_id,
+        }
+    )
+    studio_db.upsert_chat_message(_message("m1", "src").model_dump())
+    workdir = Path(tools.get_sandbox_workdir("src"))
+    if parent_wrote_a_file:
+        (workdir / "cleaned.csv").write_text("a,b\n")
+    response = chat_history.fork_thread(
+        thread_id = "src",
+        payload = chat_history.ChatForkRequest(messageId = "m1", newThreadId = "new", createdAt = 2),
+        current_subject = "test-user",
+    )
+    if warns:
+        assert "fresh" in response.containerSnapshotWarning.lower()
+    else:
+        assert response.containerSnapshotWarning is None
+
+
 def test_get_fork_count(monkeypatch):
     monkeypatch.setattr(chat_history, "count_forks_for_message", lambda _t, _m: 3)
     response = chat_history.get_fork_count(
@@ -1103,8 +1150,7 @@ def test_replayed_clear_keeps_the_thumbnails_of_a_chat_it_did_not_delete(tmp_pat
 
 
 def test_the_replay_bit_comes_from_the_clear_transaction(monkeypatch, tmp_path):
-    """Of concurrent retries of one operationId, only the winner clears; replay comes from the
-    transaction."""
+    """Of concurrent retries, only the winner clears; replay bit is set in its transaction."""
     from core.inference import search_images
     from storage import studio_db
 
@@ -1197,8 +1243,7 @@ def test_a_chat_created_in_the_gap_after_the_clear_keeps_its_images(monkeypatch,
 
     late_image_id = "beefbeefbeef"
     hops = {"n": 0}
-    # The route imports it inside the handler, so the patch has to land on the module it
-    # imports FROM, not on routes.chat_history.
+    # Imported inside the handler, so patch the source module, not routes.chat_history.
     import starlette.concurrency
 
     real_run_in_threadpool = starlette.concurrency.run_in_threadpool
@@ -1407,9 +1452,8 @@ def test_the_two_conflicts_are_distinguishable_on_the_wire(monkeypatch, error, k
 
 
 def test_compare_and_set_rejects_a_non_finite_number_renderably(monkeypatch):
-    # json.loads accepts a bare NaN, so it reaches validation; echoing it back
-    # would then hit Starlette's allow_nan = False and turn a refused request
-    # into a 500 during rendering.
+    # json.loads accepts a bare NaN so it reaches validation; echoing it back would hit Starlette's
+    # allow_nan = False and turn a refused request into a 500.
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -1513,3 +1557,253 @@ def test_fork_title_comes_from_the_row_not_the_route_s_earlier_read(tmp_path, mo
     )
     assert response.thread.title == "Renamed (1)"
     assert "Stale" not in response.thread.title
+
+
+def test_revision_route_reads_repeated_thread_ids(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from auth.authentication import get_current_subject
+
+    seen = []
+
+    def fake_revisions(thread_ids):
+        seen.append(thread_ids)
+        return 7, {thread_id: 3 for thread_id in thread_ids}
+
+    monkeypatch.setattr(chat_history, "get_chat_history_revisions", fake_revisions)
+    app = FastAPI()
+    app.include_router(chat_history.router, prefix = "/api/chat")
+    app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    client = TestClient(app)
+
+    response = client.get("/api/chat/revision?threadId=a&threadId=b")
+    assert response.status_code == 200
+    assert response.json() == {"revision": 7, "threads": {"a": 3, "b": 3}}
+    assert seen == [["a", "b"]]
+
+    too_many = "&".join(f"threadId=t{i}" for i in range(chat_history._REVISION_THREADS_MAX + 1))
+    assert client.get(f"/api/chat/revision?{too_many}").status_code == 400
+
+
+def _reclaim_setup(
+    tmp_path,
+    monkeypatch,
+    *,
+    older_build = False,
+):
+    from storage import studio_db
+    from utils.paths import studio_db_path
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+
+    async def remove_sandboxes(_thread_ids, _delete_files):
+        return 0, []
+
+    monkeypatch.setattr(chat_history, "_remove_sandboxes", remove_sandboxes)
+    monkeypatch.setattr(chat_history, "_remove_thread_rag_data", lambda _ids, cutoff = None: None)
+    path = studio_db_path()
+    if older_build:
+        path.parent.mkdir(parents = True, exist_ok = True)
+        conn = sqlite3.connect(path)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.close()
+    return studio_db, path
+
+
+def _save_big_chat(studio_db, thread_id: str, megabytes: int) -> None:
+    studio_db.upsert_chat_thread(_clear_thread_row(thread_id))
+    for index in range(megabytes):
+        studio_db.upsert_chat_message(
+            {
+                "id": f"{thread_id}-{index}",
+                "threadId": thread_id,
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": "x" * 1_000_000}],
+                "createdAt": 1_700_000_000_000 + index,
+            }
+        )
+
+
+def _disk_bytes(path) -> int:
+    wal = path.with_name(path.name + "-wal")
+    return path.stat().st_size + (wal.stat().st_size if wal.exists() else 0)
+
+
+def _pragma(path, name: str):
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute(f"PRAGMA {name}").fetchone()[0]
+    finally:
+        conn.close()
+
+
+_REQUEST = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+
+
+def test_deleting_a_chat_gives_its_disk_space_back(tmp_path, monkeypatch):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch)
+    studio_db.open_wal_keeper()
+    try:
+        _save_big_chat(studio_db, "big", 12)
+        _save_big_chat(studio_db, "kept", 2)
+        before = _disk_bytes(path)
+
+        asyncio.run(
+            chat_history.delete_threads(
+                chat_history.ChatDeleteRequest(ids = ["big"]), _REQUEST, current_subject = "test-user"
+            )
+        )
+
+        assert _disk_bytes(path) < before // 3
+        assert [message["id"] for message in studio_db.list_chat_messages("kept")] == [
+            "kept-0",
+            "kept-1",
+        ]
+        assert _pragma(path, "integrity_check") == "ok"
+        assert path.resolve() in studio_db._wal_keepers
+    finally:
+        studio_db.close_wal_keeper()
+
+
+def test_clearing_chats_shrinks_a_database_made_by_an_older_build(tmp_path, monkeypatch):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch, older_build = True)
+    studio_db.upsert_app_settings({"theme": "dark"})
+    studio_db.upsert_chat_project(
+        {"id": "project-1", "name": "Kept", "createdAt": 1, "updatedAt": 1}
+    )
+    _save_big_chat(studio_db, "big", 12)
+    assert _pragma(path, "auto_vacuum") == 0
+    before = _disk_bytes(path)
+
+    asyncio.run(chat_history.clear_history(_REQUEST, current_subject = "test-user"))
+
+    assert _disk_bytes(path) < before // 3
+    assert studio_db.get_app_setting("theme") == "dark"
+    assert studio_db.get_chat_project("project-1")["name"] == "Kept"
+    assert _pragma(path, "integrity_check") == "ok"
+
+    _save_big_chat(studio_db, "again", 12)
+    refilled = _disk_bytes(path)
+    asyncio.run(
+        chat_history.delete_threads(
+            chat_history.ChatDeleteRequest(ids = ["again"]), _REQUEST, current_subject = "test-user"
+        )
+    )
+    assert _disk_bytes(path) < refilled // 3
+    assert _pragma(path, "integrity_check") == "ok"
+
+
+def test_reclaim_waits_for_a_later_delete_when_the_database_is_busy(tmp_path, monkeypatch):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch)
+    _save_big_chat(studio_db, "big", 12)
+    studio_db.delete_chat_threads(["big"])
+    before = path.stat().st_size
+
+    writer = sqlite3.connect(path)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        studio_db.reclaim_free_space()
+        assert path.stat().st_size == before
+    finally:
+        writer.rollback()
+        writer.close()
+
+    studio_db.reclaim_free_space()
+    assert path.stat().st_size < before // 3
+
+
+def test_an_older_database_is_not_rewritten_when_the_disk_is_nearly_full(tmp_path, monkeypatch):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch, older_build = True)
+    _save_big_chat(studio_db, "big", 12)
+    _save_big_chat(studio_db, "kept", 2)
+    studio_db.delete_chat_threads(["big"])
+    before = path.stat().st_size
+    monkeypatch.setattr(
+        studio_db.shutil, "disk_usage", lambda _path: SimpleNamespace(free = 1_000_000)
+    )
+
+    studio_db.reclaim_free_space()
+
+    assert path.stat().st_size == before
+    assert len(studio_db.list_chat_messages("kept")) == 2
+
+
+_LIVE_WORK = {
+    "chat reply": """INSERT INTO chat_generation_runs (id, owner_subject, thread_id,
+        user_message_id, assistant_message_id, request_hash, request_json, worker_token, status,
+        created_at, updated_at) VALUES ('w', 'u', 'live', 'live-0', 'live-0', 'h', '{}', 't',
+        'running', 1, 1)""",
+    "deep research": """INSERT INTO research_runs (id, owner_subject, thread_id, user_message_id,
+        status, config_json, created_at, updated_at) VALUES ('w', 'u', 'live', 'live-0',
+        'planning', '{}', 1, 1)""",
+    "scheduled task": """INSERT INTO scheduled_task_runs (id, task_id, source, status,
+        created_at) VALUES ('w', 'task', 'cron', 'running', 1)""",
+    "training": """INSERT INTO training_runs (id, model_name, dataset_name, config_json,
+        started_at) VALUES ('w', 'm', 'd', '{}', 'now')""",
+}
+
+
+@pytest.mark.parametrize("work", sorted(_LIVE_WORK))
+def test_an_older_database_is_not_rewritten_while_work_is_live(tmp_path, monkeypatch, work):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch, older_build = True)
+    _save_big_chat(studio_db, "big", 12)
+    _save_big_chat(studio_db, "live", 1)
+    studio_db.delete_chat_threads(["big"])
+    before = path.stat().st_size
+    conn = sqlite3.connect(path)
+    conn.execute(_LIVE_WORK[work])
+    conn.commit()
+    conn.close()
+
+    studio_db.reclaim_free_space()
+    assert path.stat().st_size == before
+    assert _pragma(path, "auto_vacuum") == 0
+
+    table = _LIVE_WORK[work].split()[2]
+    conn = sqlite3.connect(path)
+    conn.execute(f"UPDATE {table} SET status = 'completed'")
+    conn.commit()
+    conn.close()
+    studio_db.reclaim_free_space()
+    assert path.stat().st_size < before // 3
+
+
+def test_project_memory_mode_is_set_at_create_and_changed_only_by_patch():
+    from storage import studio_db
+
+    created = chat_history.save_project(
+        chat_history.ChatProjectCreate(
+            id = "memory-mode", name = "M", memoryMode = "project_only", createdAt = 1, updatedAt = 1
+        ),
+        current_subject = "test-user",
+    )
+    assert created.memoryMode == "project_only"
+    # A resave or reimport keeps the chosen mode, even one that names another.
+    studio_db.upsert_chat_project(
+        {"id": "memory-mode", "name": "Renamed", "createdAt": 1, "updatedAt": 2}
+    )
+    chat_history.save_project(
+        chat_history.ChatProjectCreate(
+            id = "memory-mode", name = "M", memoryMode = "default", createdAt = 1, updatedAt = 3
+        ),
+        current_subject = "test-user",
+    )
+    assert studio_db.get_chat_project("memory-mode")["memoryMode"] == "project_only"
+    patched = chat_history.patch_project(
+        "memory-mode", chat_history.ChatProjectPatch(memoryMode = "off"), current_subject = "test-user"
+    )
+    assert patched.memoryMode == "off"
+    with pytest.raises(HTTPException) as err:
+        chat_history.patch_project(
+            "memory-mode",
+            chat_history.ChatProjectPatch(memoryMode = None),
+            current_subject = "test-user",
+        )
+    assert err.value.status_code == 400
+    with pytest.raises(ValidationError):
+        chat_history.ChatProjectPatch(memoryMode = "personal")
+    assert studio_db.get_chat_project("memory-mode")["memoryMode"] == "off"

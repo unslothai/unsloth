@@ -10,16 +10,19 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from core.inference.lfm3_speech import has_lfm3_codec
 from hub.services.models.common import (
     _is_diffusers_pipeline_dir,
     _is_mmproj_filename,
     _iter_gguf_paths,
     _local_path_can_chat,
+    _read_local_json_object,
 )
 from utils import gguf_archs as _gguf_archs
 from utils.gguf_archs import (
     SPEECH_GGUF_ARCHS,
     is_audio_cpp_gguf_architecture,
+    is_foreign_asr_gguf_architecture,
     is_speech_gguf_architecture,
 )
 from utils.paths.path_utils import file_contents_available_locally
@@ -38,6 +41,7 @@ _SPEECH_GGUF_ARCHS = SPEECH_GGUF_ARCHS
 _SPEECH_TASK = "text-to-speech"
 # An audio.cpp GGUF of a kind Studio has no page for (separation, diarization, ...): not chat either.
 _AUDIO_CPP_UNSUPPORTED_TASK = "audio-to-audio"
+_UNSUPPORTED_ASR_TASK = "speech-recognition-unsupported"
 _UNSUPPORTED_DIFFUSION_TASK = "image-diffusion-unsupported"
 _H3_DENOISER_GGUF_PREFIXES = ("minimax_h3_fl2va", "minimax_h3_ref2va")
 _LOADABLE_MEDIA_GGUF_TASKS = frozenset({"text-to-image", _VIDEO_GEN_TASK})
@@ -96,19 +100,44 @@ def _gguf_architecture(path: str) -> Optional[str]:
     return read_gguf_architecture(path)
 
 
+def _family_buildable_for_listing(family, *, model_kind: str) -> bool:
+    from core.inference.diffusion_engine_router import family_buildable_here
+    from utils.hardware import hardware as hw
+
+    if hw.DETECTION_COMPLETE.is_set():
+        return family_buildable_here(family, model_kind = model_kind)
+    # Listing must not run hardware detection; the load re-checks the provisional answer.
+    return family_buildable_here(family, model_kind = model_kind, provisional = True)
+
+
 def _gguf_family_buildable(name_hints: tuple[Optional[str], ...]) -> bool:
     try:
-        from core.inference.diffusion_engine_router import family_buildable_here
         from core.inference.diffusion_families import detect_family_for_pick
         for hint in name_hints:
             if not hint:
                 continue
             family = detect_family_for_pick(hint)
             if family is not None:
-                return family_buildable_here(family, model_kind = "gguf")
+                return _family_buildable_for_listing(family, model_kind = "gguf")
     except Exception:
         return True
     return True
+
+
+def _foreign_arch_image_task(name_hints: tuple[Optional[str], ...]) -> Optional[str]:
+    """Task of an unrunnable-arch GGUF named for a native-GGUF image family (sd.cpp writes MiniMax-H3-Image as ``hyvid``)."""
+    try:
+        from core.inference.diffusion_families import detect_family_for_pick
+        for hint in name_hints:
+            if not hint:
+                continue
+            family = detect_family_for_pick(hint)
+            if family is not None and getattr(family, "native_transformer_files_only", False):
+                buildable = _family_buildable_for_listing(family, model_kind = "gguf")
+                return "text-to-image" if buildable else _UNSUPPORTED_DIFFUSION_TASK
+    except Exception:
+        return None
+    return None
 
 
 def _diffusion_gguf_family_hints(
@@ -180,8 +209,7 @@ def _unhydrated_gguf_task(name_hints: tuple[Optional[str], ...]) -> Optional[str
 def _audio_cpp_classification(
     path: Optional[str | Path], name_hints: tuple[Optional[str], ...]
 ) -> tuple[str, Optional[str]]:
-    """``(task, audio_type)`` of an audio.cpp GGUF: its family from the header when a path is given,
-    else from the names, mapped to the page that runs it."""
+    """(task, audio_type) of an audio.cpp GGUF: family from header if a path, else from names."""
     try:
         from core.inference import audio_cpp_models as acm
     except Exception:
@@ -255,18 +283,18 @@ def _gguf_file_task(path: str | Path, name_hints: tuple[Optional[str], ...]) -> 
 
 
 def _whole_pipeline_gguf_task(path: str | Path) -> Optional[str]:
-    """Images task for a whole-pipeline SDXL GGUF: sd.cpp ``convert`` writes no architecture, so the name fallback
-    would call it a chat model."""
+    """Images task: sd.cpp convert writes no architecture, so the name fallback says chat."""
     try:
         from core.inference.diffusion_content import whole_pipeline_gguf_family
 
         family = whole_pipeline_gguf_family(str(path))
         if family is None:
             return None
-        from core.inference.diffusion_engine_router import family_buildable_here
         from core.inference.diffusion_families import detect_family
 
-        buildable = family_buildable_here(detect_family("", override = family), model_kind = "gguf")
+        buildable = _family_buildable_for_listing(
+            detect_family("", override = family), model_kind = "gguf"
+        )
     except Exception:
         return None
     return "text-to-image" if buildable else _UNSUPPORTED_DIFFUSION_TASK
@@ -281,6 +309,8 @@ def _arch_to_task(arch: Optional[str], name_hints: tuple[Optional[str], ...] = (
     normalized = arch.lower()
     if is_audio_cpp_gguf_architecture(normalized):
         return _audio_cpp_classification(None, name_hints)[0]
+    if is_foreign_asr_gguf_architecture(normalized):
+        return _UNSUPPORTED_ASR_TASK
     if normalized == "qwen3" and any(
         _QWEN3_ASR_HINT.search(str(hint)) for hint in name_hints if hint
     ):
@@ -318,21 +348,19 @@ def _arch_to_task(arch: Optional[str], name_hints: tuple[Optional[str], ...] = (
             return _VIDEO_GEN_TASK
         return _UNSUPPORTED_DIFFUSION_TASK
     if normalized in _AMBIGUOUS_DIFFUSION_GGUF_ARCHS:
-        from core.inference.diffusion_engine_router import family_buildable_here
         from core.inference.diffusion_families import detect_family_for_pick, family_gguf_loadable
-
         for hint in name_hints:
             if not hint:
                 continue
             family = detect_family_for_pick(hint)
             if family is not None:
-                loadable = family_gguf_loadable(family) and family_buildable_here(
+                loadable = family_gguf_loadable(family) and _family_buildable_for_listing(
                     family, model_kind = "gguf"
                 )
                 return "text-to-image" if loadable else _UNSUPPORTED_DIFFUSION_TASK
         return _UNSUPPORTED_DIFFUSION_TASK
     if normalized in _UNSUPPORTED_DIFFUSION_GGUF_ARCHS:
-        return _UNSUPPORTED_DIFFUSION_TASK
+        return _foreign_arch_image_task(name_hints) or _UNSUPPORTED_DIFFUSION_TASK
     return "text-generation"
 
 
@@ -430,7 +458,7 @@ def _gguf_folder_task(
         if task == _SPEECH_TASK:
             if speech is None:
                 speech = task
-        elif task == _UNSUPPORTED_DIFFUSION_TASK:
+        elif task in (_UNSUPPORTED_DIFFUSION_TASK, _UNSUPPORTED_ASR_TASK):
             unsupported = unsupported or task
         elif task is not None and fallback is None:
             fallback = task
@@ -578,7 +606,6 @@ def _local_model_task(model) -> Optional[str]:
     except Exception:
         pass
     try:
-        from core.inference.diffusion_engine_router import family_buildable_here
         from core.inference.diffusion_families import (
             detect_family,
             detect_family_by_pipeline_index,
@@ -595,7 +622,7 @@ def _local_model_task(model) -> Optional[str]:
             if family is not None:
                 return (
                     "text-to-image"
-                    if family_buildable_here(family, model_kind = "pipeline")
+                    if _family_buildable_for_listing(family, model_kind = "pipeline")
                     else None
                 )
         return None
@@ -617,6 +644,12 @@ def _local_model_audio_type(model) -> Optional[str]:
         pass
     try:
         from utils.audio_tokens import detect_local_tts_audio_type
+
+        root = Path(path)
+        if any((root / name).is_dir() for name in ("audio_tokenizer", "audio_detokenizer")):
+            config = _read_local_json_object(root / "config.json")
+            if has_lfm3_codec(root, config.get("model_type")):
+                return "audio_vlm"
         return detect_local_tts_audio_type(path)
     except Exception:
         return None
@@ -639,8 +672,8 @@ def _local_model_classification_for_task(
 
 
 def local_audio_workflows(model, audio_type: Optional[str]) -> Optional[list[str]]:
-    """The audio.cpp family's own workflows for a local speech row (a clone-only one is not
-    Speak); None keeps the task-derived default."""
+    if audio_type == "audio_vlm":
+        return ["speak"]
     if audio_type != "audiocpp_tts":
         return None
     model = _local_probe_model(model)
@@ -660,15 +693,20 @@ def _local_is_diffusers(model) -> bool:
             return True
     except Exception:
         pass
+    needles: Optional[tuple[str, ...]] = None
     try:
         from core.inference.diffusion_families import detect_family
-        if any(detect_family(needle) is not None for needle in _local_family_needles(model)):
+        needles = _local_family_needles(model)
+        if any(detect_family(needle) is not None for needle in needles):
             return True
     except Exception:
         pass
     try:
         from core.inference.video_families import detect_video_family
-        families = (detect_video_family(needle) for needle in _local_family_needles(model))
+
+        if needles is None:
+            needles = _local_family_needles(model)
+        families = (detect_video_family(needle) for needle in needles)
         return any(
             family is not None and not _pipeline_only_video_family(family) for family in families
         )

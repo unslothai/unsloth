@@ -12,7 +12,7 @@ RL_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl_replacements.py")
 def _load_orpo_rewriter(name = "orpo_trainer_text_tokenizer"):
     src = open(RL_PATH, encoding = "utf-8").read()
     tree = ast.parse(src)
-    ns = {"re": re}
+    ns = {"re": re, "os": os}  # module-level private constants may read the environment
     private = [
         node
         for node in tree.body

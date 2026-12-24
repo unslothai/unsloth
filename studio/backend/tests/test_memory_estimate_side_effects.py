@@ -143,8 +143,7 @@ def _priced_locally(monkeypatch, gguf_path: str):
 
 
 def _pin_on_disk(monkeypatch):
-    """Pins the on-disk gate both as a bool and as a tri-state, so tests stay independent of the
-    revision."""
+    """Pins the on-disk gate as both a bool and a tri-state, so tests ignore the revision."""
     monkeypatch.setattr(ri, "_estimate_target_is_on_this_disk", lambda _id: True)
     monkeypatch.setattr(
         ri,
@@ -384,7 +383,19 @@ class TestInertProbeFallback:
             for n in ast.walk(init)
             if isinstance(n, ast.Call) and n.lineno not in guarded
         ]
+        # .set() on an Event this __init__ just created cannot raise either.
+        own_events = {
+            ast.unparse(t)
+            for st in ast.walk(init)
+            if isinstance(st, ast.Assign) and ast.unparse(st.value) == "threading.Event()"
+            for t in st.targets
+        }
+        unguarded_calls = [
+            c for c in unguarded_calls if c not in {f"{e}.set()" for e in own_events}
+        ]
         assert set(unguarded_calls) <= {
+            "set()",
+            "frozenset()",
             "threading.Lock()",
             "threading.RLock()",
             "threading.Event()",

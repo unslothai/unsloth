@@ -83,8 +83,8 @@ test("the selector's tick asks the caller, and defaults to the old rule", () => 
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(
     page,
-    /loaded=\{chatModelLoaded\(\{/,
-    "the chat header must pass it",
+    /loaded: chatModelLoaded\(\{/,
+    "the composer picker must be given it",
   );
   assert.match(page, /residentCheckpoint,/);
 });
@@ -143,7 +143,7 @@ test("an eviction drops the pick, not just the loaded marks", () => {
   assert.match(branch, /clearCheckpoint\(\)/);
   assert.match(
     branch,
-    /\(wasResident \|\| isSpeechOnlyStatus\(statusRes\)\)[\s\S]*selectedCheckpoint[\s\S]*!modelLoading/,
+    /\(wasResident \|\| options\?\.previous \|\| isSpeechOnlyStatus\(statusRes\)\)[\s\S]*selectedCheckpoint[\s\S]*!modelLoading/,
   );
 });
 

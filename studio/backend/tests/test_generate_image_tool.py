@@ -208,6 +208,21 @@ def test_negative_prompt_follows_the_model_family(supports):
     assert "Unsloth Studio" in schema["description"]
 
 
+def test_create_image_turn_adds_a_hint_but_does_not_force_the_tool():
+    from core.inference.chat_media_swap import request_image_model
+
+    plain = tool.generate_image_schema(STATUS)["function"]["description"]
+    assert "Create image" not in plain
+    token = request_image_model.set("org/public-model")
+    try:
+        hinted = tool.generate_image_schema(STATUS)["function"]["description"]
+    finally:
+        request_image_model.reset(token)
+    assert "The user turned on Create image" in hinted
+    assert "answer anything else in text" in hinted
+    assert "Create image" not in tool.generate_image_schema(STATUS)["function"]["description"]
+
+
 def test_managed_account_run_lands_in_its_own_gallery(
     engine, server_loop, keepwarm, monkeypatch, tmp_path
 ):
@@ -311,6 +326,113 @@ def _response(tmp_path, monkeypatch):
         "created_at": 0.0,
     }
     return DiffusionGenerateResponse(images = [GalleryImage(**record)])
+
+
+def test_selected_retired_generator_can_render_on_its_replacement(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path
+):
+    from core.inference import chat_media_swap, media_auto_switch
+    from core.inference.media_model_index import MediaModelPick
+
+    retired = "unsloth/flux-3-image-klein"
+    replacement = "black-forest-labs/flux-3-image-klein"
+    engine.status_dict["repo_id"] = replacement
+    pick = MediaModelPick(retired, str(tmp_path / "retired"), None, "pipeline")
+    monkeypatch.setattr(media_auto_switch, "_resolve_pick", lambda *_: pick)
+    token = chat_media_swap.request_image_model.set(retired)
+    try:
+        result = tool.run_generate_image({"prompt": "kite"}, workdir = str(tmp_path))
+    finally:
+        chat_media_swap.request_image_model.reset(token)
+
+    assert result.startswith("Generated")
+    assert engine.calls[0]["expected_load"].repo_id == replacement
+
+
+@pytest.mark.parametrize("same_repo", [False, True])
+def test_selected_generator_replacement_during_admission_refuses_render(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path, same_repo
+):
+    from core.inference import chat_media_swap, media_auto_switch
+    from core.inference.diffusion_families import (
+        DiffusionModelReplacedError,
+        load_identity,
+        require_pinned_checkpoint,
+    )
+
+    monkeypatch.setattr(media_auto_switch, "_resolve_pick", lambda *_: None)
+    selected = engine.status_dict["repo_id"]
+    replacement = selected if same_repo else "org/replacement"
+    engine.status_dict["gguf_filename"] = "original.gguf"
+    pins = []
+
+    async def replace_during_admission(_):
+        engine.status_dict["repo_id"] = replacement
+        engine.status_dict["gguf_filename"] = "replacement.gguf"
+
+    def generate(*, expected_load, **kwargs):
+        pins.append(expected_load.repo_id)
+        actual = load_identity(replacement, None, engine.status_dict["family"])
+        if expected_load != actual:
+            raise DiffusionModelReplacedError(expected_load, actual)
+        require_pinned_checkpoint(actual, engine.status_dict["gguf_filename"])
+        pytest.fail("The tool rendered with the replacement generator")
+
+    monkeypatch.setattr(media_keepwarm, "begin_request", replace_during_admission)
+    monkeypatch.setattr(engine, "generate", generate)
+    token = chat_media_swap.request_image_model.set(selected)
+    try:
+        result = tool.run_generate_image({"prompt": "kite"}, workdir = str(tmp_path))
+    finally:
+        chat_media_swap.request_image_model.reset(token)
+
+    assert result.startswith("Error:")
+    assert pins == [selected]
+    assert keepwarm["end"] == 1
+
+
+_LOOSE = {"repo_id": "/models", "gguf_filename": "art.safetensors"}
+
+
+@pytest.mark.parametrize(
+    "resident, selected, renders",
+    [
+        (_LOOSE, "/models:art.safetensors", True),
+        (_LOOSE, "/models:other.safetensors", False),
+        (_LOOSE, "/other:art.safetensors", False),
+        (_LOOSE, "/models", True),
+        ({"repo_id": "/models", "gguf_filename": "art.gguf"}, "/models:art.gguf", True),
+        ({**_LOOSE, "display_repo_id": "org/art"}, "org/art:art.safetensors", True),
+        ({**_LOOSE, "display_repo_id": "org/art"}, "Org/Art:art.safetensors", True),
+        ({**_LOOSE, "display_repo_id": "org/art"}, "org/art:Art.safetensors", os.name == "nt"),
+        (_LOOSE, "/models:Art.safetensors", os.name == "nt"),
+        ({**_LOOSE, "gguf_filename": " art.safetensors"}, "/models: art.safetensors", True),
+        ({**_LOOSE, "gguf_filename": " art.safetensors"}, "/models:art.safetensors", False),
+        ({**_LOOSE, "gguf_filename": "art.safetensors "}, "/models:art.safetensors ", True),
+        ({**_LOOSE, "repo_id": "/models "}, "/models :art.safetensors", True),
+        ({**_LOOSE, "repo_id": "/models "}, "/models:art.safetensors", False),
+        ({"repo_id": "/models", "gguf_filename": None}, "/models:art.safetensors", False),
+    ],
+)
+def test_an_unindexed_selected_generator_matches_the_loaded_file(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path, resident, selected, renders
+):
+    from core.inference import chat_media_swap, media_auto_switch
+
+    monkeypatch.setattr(media_auto_switch, "_resolve_pick", lambda *_: None)
+    engine.status_dict.update(resident)
+    token = chat_media_swap.request_image_model.set(selected)
+    try:
+        result = tool.run_generate_image({"prompt": "kite"}, workdir = str(tmp_path))
+    finally:
+        chat_media_swap.request_image_model.reset(token)
+
+    if renders:
+        assert result.startswith("Generated")
+        assert engine.calls[0]["expected_load"].repo_id == resident["repo_id"]
+    else:
+        assert result.startswith("Error: a different image model is loaded")
+        assert engine.calls == []
 
 
 def test_omitted_settings_are_not_sent_and_sizes_snap(engine, server_loop, monkeypatch, tmp_path):
@@ -483,9 +605,7 @@ def test_the_same_prompt_twice_is_two_renders():
 def test_stopping_a_queued_call_never_cancels_the_render_ahead_of_it(
     engine, server_loop, keepwarm, monkeypatch, tmp_path
 ):
-    # Same account, two surfaces: a render already holds the engine (still before step 0, so
-    # progress reads idle) when the chat call arrives and queues behind it. Stop on the chat must
-    # leave that render alone and drop only its own queued run.
+    # A render holds the engine first, so stopping the chat must cancel only its own queued run.
     _alice_loaded(monkeypatch)
     lock = threading.Lock()
     other_cancel = threading.Event()
@@ -581,3 +701,39 @@ def test_sizes_follow_the_loaded_family_grid_and_bounds(engine, server_loop, mon
         check_output_size(fam, request.width, request.height)  # the route's own check accepts it
     assert (seen[0].width, seen[0].height) == (1280, 704)
     assert (seen[2].width, seen[2].height) == (2048, 1024)
+
+
+def test_the_size_the_model_is_told_and_given_follows_the_loaded_family(
+    engine, server_loop, monkeypatch, tmp_path
+):
+    response = _response(tmp_path, monkeypatch)
+
+    async def ok(request):
+        return response
+
+    seen = _fake_core(monkeypatch, ok)
+    work = str(tmp_path / "w")
+    engine.status_dict["family"] = "minimax-h3-image"
+    engine.status_dict["conditioning"] = {
+        "dimension_multiple": 32,
+        "max_output_side": 6272,
+        "max_output_pixels": 20 * 1024 * 1024,
+    }
+    schema = tool.generate_image_schema(engine.status_dict)["function"]
+    properties = schema["parameters"]["properties"]
+    assert "the size defaults to 2048x2048." in schema["description"]
+    assert properties["width"]["description"].endswith("Default 2048.")
+    assert properties["height"]["description"].endswith("Default 2048.")
+    tool.run_generate_image({"prompt": "x", "width": 1536}, workdir = work)
+    tool.run_generate_image({"prompt": "x", "height": 1024}, workdir = work)
+    tool.run_generate_image({"prompt": "x"}, workdir = work)
+    assert (seen[0].width, seen[0].height) == (1536, 2048)
+    assert (seen[1].width, seen[1].height) == (2048, 1024)
+    assert seen[2].model_fields_set == {"prompt"}
+
+    engine.status_dict["family"] = "z-image"
+    schema = tool.generate_image_schema(engine.status_dict)["function"]
+    assert "the size defaults to 1024x1024." in schema["description"]
+    assert schema["parameters"]["properties"]["width"]["description"].endswith("Default 1024.")
+    tool.run_generate_image({"prompt": "x", "width": 1536}, workdir = work)
+    assert (seen[3].width, seen[3].height) == (1536, 1024)

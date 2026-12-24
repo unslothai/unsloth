@@ -20,6 +20,10 @@ on:
         description: 'Build and validate only; nothing is uploaded to the v... release and GitHub latest is left untouched'
         type: boolean
         default: true
+      publish_flagged:
+        description: 'Publish even if VirusTotal flags a Windows installer (only once the false positive is reported)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,7 +33,7 @@ env:
     Desktop app for Unsloth.
 
     **macOS**: Download `Unsloth-Desktop-MacOS.dmg` (Apple Silicon).
-    **Windows**: Download `Unsloth-Desktop-Windows.exe`, or `Unsloth-Desktop-Windows-ARM64.exe` on a Windows on ARM machine.
+    **Windows**: Download `Unsloth-Desktop-Windows.exe` for both x64 and ARM64 PCs.
     **Linux x64**: Download `Unsloth-Desktop-Ubuntu.deb` for Ubuntu/Debian. `.AppImage` is experimental.
     **Linux ARM64**: Download `Unsloth-Desktop-Ubuntu-ARM64.deb` for Ubuntu 24.04 or newer on aarch64, such as a DGX Spark. `Unsloth-Desktop-ARM64.app.tar.gz` is macOS-only.
 
@@ -491,8 +495,7 @@ jobs:
     name: Build ${{ matrix.label }}
     needs: prepare-version
     runs-on: ${{ matrix.platform }}
-    # All signing secrets are read only by this job; the environment makes them gateable once
-    # required reviewers are configured in repo settings.
+    # The release-signing environment gates the jobs that sign desktop binaries.
     environment: release-signing
     timeout-minutes: 60
 
@@ -506,7 +509,7 @@ jobs:
 
     steps:
       - name: Harden runner (audit)
-        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2  # v2.22.2
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
 
@@ -531,7 +534,7 @@ jobs:
 
       # ── Node.js ──
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: 24
 
@@ -777,10 +780,10 @@ jobs:
         if: matrix.platform == 'windows-latest'
         # pwsh: the retry parameters below need PowerShell 6+.
         shell: pwsh
-        env:
+        env: &signing-cli-source
           TRUSTED_SIGNING_CLI_URL: "https://github.com/Levminer/artifact-signing-cli/releases/download/0.10.0/trusted-signing-cli.exe"
           TRUSTED_SIGNING_CLI_SHA256: "8c9d750ca582891a7433925dcf302d5d3761fbed757b46c4bf5b417562dccb0e"
-        run: |
+        run: &install-signing-cli |
           $ErrorActionPreference = "Stop"
           $dir = Join-Path $env:RUNNER_TEMP "trusted-signing-cli"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -805,7 +808,7 @@ jobs:
       - name: Verify trusted-signing-cli
         if: matrix.platform == 'windows-latest'
         shell: pwsh
-        run: |
+        run: &verify-signing-cli |
           $ErrorActionPreference = "Stop"
           Write-Output "PATH: $env:PATH"
 
@@ -1013,7 +1016,7 @@ jobs:
       - name: Sign the bundled install script
         if: matrix.platform == 'windows-latest'
         shell: pwsh
-        env:
+        env: &azure-signing
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -1061,7 +1064,7 @@ jobs:
         shell: pwsh
         env:
           ARTIFACT_PATHS: ${{ steps.build_windows.outputs.artifactPaths }}
-        run: |
+        run: &defender-scan |
           $ErrorActionPreference = 'Continue'
 
           $atp = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Advanced Threat Protection'
@@ -1339,6 +1342,27 @@ jobs:
           Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
           Write-Host "All $($paths.Count) Windows bundle(s) scanned clean."
 
+      # The scan above can call a bundle clean that Defender blocks on launch (#25581).
+      - name: Start the Windows bundles like a user would
+        if: matrix.platform == 'windows-latest'
+        timeout-minutes: 15
+        shell: pwsh
+        env:
+          ARTIFACT_PATHS: ${{ steps.build_windows.outputs.artifactPaths }}
+        run: &defender-launch |
+          $exe = @($env:ARTIFACT_PATHS | ConvertFrom-Json | Where-Object { $_ -like '*.exe' })
+          .github/scripts/Test-InstallerLaunch.ps1 -Path $exe
+          $code = $LASTEXITCODE
+          # 2: this runner cannot tell. The scan above already decides how much of Defender must work.
+          if ($code -eq 2) { exit 0 }
+          if ($code) {
+            # The scan deleted its copies; put the sample back for the preservation step (excluded path).
+            $keep = Join-Path $env:RUNNER_TEMP 'defender-scan'
+            New-Item -ItemType Directory -Force -Path $keep | Out-Null
+            Copy-Item $exe $keep -Force -ErrorAction Continue
+          }
+          exit $code
+
       # Kept 90 days: clearance is per hash, so these copies are the only submittable sample.
       # The submission packet is uploaded by a later step, after it is assembled.
       - name: Preserve flagged Windows bundles
@@ -1371,9 +1395,9 @@ jobs:
         shell: pwsh
         env:
           ARTIFACT_PATHS: ${{ steps.build_windows.outputs.artifactPaths }}
-        run: |
+        run: &microsoft-packet |
           $paths = @($env:ARTIFACT_PATHS | ConvertFrom-Json) |
-                   Where-Object { $_ -like '*-setup.exe' }
+                   Where-Object { $_ -like '*.exe' }
           $md = @(
             '## Microsoft submission packet',
             '',
@@ -1421,7 +1445,7 @@ jobs:
         shell: bash
         env:
           ARTIFACT_PATHS: ${{ steps.build_linux.outputs.artifactPaths || steps.build_linux_arm64.outputs.artifactPaths || steps.build_macos.outputs.artifactPaths || steps.build_windows.outputs.artifactPaths }}
-          # Both Windows legs emit -setup.exe into one merged dir; x64 keeps the historical name.
+          # The native installers feed the updater and the combined Windows download.
           MATRIX_ARTIFACT: ${{ matrix.artifact }}
         run: |
           set -euo pipefail
@@ -1451,7 +1475,7 @@ jobs:
           windows_name = (
               f'{base_name}-Windows-ARM64'
               if os.environ.get('MATRIX_ARTIFACT') == 'windows-arm64'
-              else f'{base_name}-Windows'
+              else f'{base_name}-Windows-x64'
           )
           # Both Linux legs bundle a deb and, since in-app Debian updates, its updater
           # signature. publish-release merges every leg's artifact into one directory, so
@@ -1506,6 +1530,319 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  windows-installer:
+    name: Package Windows installer
+    # Only prepare-version so this takes its Windows runner while the matrix builds. With
+    # `needs: build` it was queued only after the slowest leg, behind whatever CI had piled
+    # up by then. "Wait for the Windows builds" below restores the gate on the two legs it
+    # packages.
+    needs: [prepare-version]
+    runs-on: windows-latest
+    environment: release-signing
+    # The wait for the Windows legs (75 min deadline) plus packaging and the Defender scan.
+    timeout-minutes: 110
+    permissions:
+      contents: read  # checkout
+      actions: read   # the waiter reads this run's job list
+    env:
+      APP_VERSION: ${{ needs.prepare-version.outputs.app_version }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+      # Replaces `needs: build` for the two legs packaged here and must be at least as strict.
+      - name: Wait for the Windows builds
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+
+          LEGS=('Build Windows (x64)' 'Build Windows (ARM64)')
+          POLL=30
+          DEADLINE=$(( $(date +%s) + 75 * 60 ))
+          STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
+          API_FAILS=0
+
+          while :; do
+            if ! JOBS="$(gh api --paginate \
+                  "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+                  --jq '.jobs[] | [.name, .status, (.conclusion // "none")] | @tsv' 2>/dev/null)"; then
+              API_FAILS=$(( API_FAILS + 1 ))
+              if [ "$API_FAILS" -ge 10 ]; then
+                echo "ERROR: jobs API failed 10 times running; cannot confirm the Windows builds finished" >&2
+                exit 1
+              fi
+              echo "jobs API call failed (${API_FAILS}/10); retrying in ${POLL}s"
+              sleep "$POLL"
+              continue
+            fi
+            API_FAILS=0
+
+            MISSING=""
+            PENDING=0
+            BAD=""
+            for leg in "${LEGS[@]}"; do
+              ROW="$(printf '%s\n' "$JOBS" | awk -F'\t' -v n="$leg" '$1 == n {print; exit}')"
+              if [ -z "$ROW" ]; then
+                MISSING="${MISSING} '${leg}'"
+                continue
+              fi
+              STATUS="$(printf '%s' "$ROW" | cut -f2)"
+              CONCL="$(printf '%s' "$ROW" | cut -f3)"
+              if [ "$STATUS" != "completed" ]; then
+                PENDING=$(( PENDING + 1 ))
+              elif [ "$CONCL" != "success" ]; then
+                BAD="${BAD}${leg} (${CONCL}); "
+              fi
+            done
+
+            if [ -n "$BAD" ]; then
+              echo "ERROR: refusing to package, these build jobs did not succeed: ${BAD}" >&2
+              exit 1
+            fi
+            if [ -n "$MISSING" ]; then
+              if [ "$(date +%s)" -gt "$STARTUP_DEADLINE" ]; then
+                echo "ERROR: no job record for:${MISSING}; refusing to package without confirming they ran" >&2
+                exit 1
+              fi
+              echo "waiting for job records to appear for:${MISSING}"
+              sleep "$POLL"
+              continue
+            fi
+            if [ "$PENDING" -eq 0 ]; then
+              echo "both Windows build legs finished and succeeded"
+              break
+            fi
+            if [ "$(date +%s)" -gt "$DEADLINE" ]; then
+              echo "ERROR: timed out waiting for the Windows builds; ${PENDING} leg(s) still running" >&2
+              exit 1
+            fi
+            echo "${PENDING} of ${#LEGS[@]} Windows build legs still running; polling again in ${POLL}s"
+            sleep "$POLL"
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ needs.prepare-version.outputs.desktop_release_tag }}
+          persist-credentials: false
+      - name: Download the two verified native installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: desktop-release-windows-*
+          path: native
+          merge-multiple: true
+      - name: Install trusted-signing-cli
+        shell: pwsh
+        env: *signing-cli-source
+        run: *install-signing-cli
+      - name: Verify trusted-signing-cli
+        shell: pwsh
+        run: *verify-signing-cli
+      - name: Fetch NSIS
+        shell: pwsh
+        run: .github/scripts/prefetch-tauri-windows-tools.ps1 -TauriCliVersion 'tauri-cli 2.10.1'
+      - name: Package and sign both architectures
+        id: package
+        shell: pwsh
+        env: *azure-signing
+        run: |
+          # x64.nsh calls the System plugin to read the native machine type.
+          $plugin = "$env:LOCALAPPDATA/tauri/NSIS/Plugins/x86-unicode/System.dll"
+          $output = "$env:RUNNER_TEMP/Unsloth-Desktop-Windows.exe"
+          studio/src-tauri/windows/sign-with-trusted-signing.ps1 -Path $plugin
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .github/scripts/build-windows-universal.ps1 -X64 native/Unsloth-Desktop-Windows-x64.exe -Arm64 native/Unsloth-Desktop-Windows-ARM64.exe -Version $env:APP_VERSION -Output $output
+          studio/src-tauri/windows/sign-with-trusted-signing.ps1 -Path $output
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .github/scripts/assert-bundle-signed.ps1 -Path $output
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "paths=$(ConvertTo-Json -AsArray -InputObject $output -Compress)" >> $env:GITHUB_OUTPUT
+      - name: Scan the signed combined installer with Defender
+        id: scan_universal
+        shell: pwsh
+        timeout-minutes: 20
+        env:
+          ARTIFACT_PATHS: ${{ steps.package.outputs.paths }}
+        run: *defender-scan
+      - name: Start the combined installer like a user would
+        id: launch_universal
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          ARTIFACT_PATHS: ${{ steps.package.outputs.paths }}
+        run: *defender-launch
+      - name: Preserve the signed sample if the combined installer scan fails
+        if: failure() && (steps.scan_universal.outcome == 'failure' || steps.launch_universal.outcome == 'failure')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: flagged-windows-bundles-universal
+          path: ${{ runner.temp }}/Unsloth-Desktop-Windows.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+      - name: Prepare Microsoft submission packet
+        if: always() && steps.package.outcome == 'success'
+        shell: pwsh
+        env:
+          ARTIFACT_PATHS: ${{ steps.package.outputs.paths }}
+        run: *microsoft-packet
+      - name: Preserve combined installer scan evidence
+        if: always() && steps.package.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ms-submission-packet-windows-universal
+          path: ${{ runner.temp }}/ms-submission-packet.md
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: desktop-release-windows-universal
+          path: ${{ runner.temp }}/Unsloth-Desktop-Windows.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  # The exact signed files users will download, checked while they can still be held back: v0.1.941-beta
+  # was public before its scan ran, and the scan ran out of time before the main installers (#25581).
+  # Own job: the files go to a third party, so it holds no signing or release credentials.
+  virustotal-windows:
+    name: Check Windows installers on VirusTotal
+    needs: [prepare-version]
+    runs-on: ubuntu-latest
+    timeout-minutes: 140
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Harden runner (audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Wait for the signed Windows installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+
+          LEGS=('Package Windows installer')
+          POLL=30
+          DEADLINE=$(( $(date +%s) + 110 * 60 ))
+          STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
+          API_FAILS=0
+
+          while :; do
+            if ! JOBS="$(gh api --paginate \
+                  "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+                  --jq '.jobs[] | [.name, .status, (.conclusion // "none")] | @tsv' 2>/dev/null)"; then
+              API_FAILS=$(( API_FAILS + 1 ))
+              if [ "$API_FAILS" -ge 10 ]; then
+                echo "ERROR: jobs API failed 10 times running; cannot confirm the Windows installers are packaged" >&2
+                exit 1
+              fi
+              echo "jobs API call failed (${API_FAILS}/10); retrying in ${POLL}s"
+              sleep "$POLL"
+              continue
+            fi
+            API_FAILS=0
+
+            MISSING=""
+            PENDING=0
+            BAD=""
+            for leg in "${LEGS[@]}"; do
+              ROW="$(printf '%s\n' "$JOBS" | awk -F'\t' -v n="$leg" '$1 == n {print; exit}')"
+              if [ -z "$ROW" ]; then
+                MISSING="${MISSING} '${leg}'"
+                continue
+              fi
+              STATUS="$(printf '%s' "$ROW" | cut -f2)"
+              CONCL="$(printf '%s' "$ROW" | cut -f3)"
+              if [ "$STATUS" != "completed" ]; then
+                PENDING=$(( PENDING + 1 ))
+              elif [ "$CONCL" != "success" ]; then
+                BAD="${BAD}${leg} (${CONCL}); "
+              fi
+            done
+
+            if [ -n "$BAD" ]; then
+              echo "ERROR: refusing to scan, these jobs did not succeed: ${BAD}" >&2
+              exit 1
+            fi
+            if [ -n "$MISSING" ]; then
+              if [ "$(date +%s)" -gt "$STARTUP_DEADLINE" ]; then
+                echo "ERROR: no job record for:${MISSING}; refusing to scan without confirming it ran" >&2
+                exit 1
+              fi
+              echo "waiting for job records to appear for:${MISSING}"
+              sleep "$POLL"
+              continue
+            fi
+            if [ "$PENDING" -eq 0 ]; then
+              echo "the Windows installers are packaged and signed"
+              break
+            fi
+            if [ "$(date +%s)" -gt "$DEADLINE" ]; then
+              echo "ERROR: timed out waiting for the Windows installers" >&2
+              exit 1
+            fi
+            echo "the Windows installers are not packaged yet; polling again in ${POLL}s"
+            sleep "$POLL"
+          done
+
+      - name: Check out the scan script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/virustotal_scan.py
+          sparse-checkout-cone-mode: false
+
+      - name: Download the signed Windows installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: desktop-release-windows-*
+          path: ${{ runner.temp }}/windows-installers
+          merge-multiple: true
+
+      # A VirusTotal outage or a missing key does not hold a release back; a detection does.
+      - name: Check the installers
+        id: check
+        env:
+          VT_API_KEY: ${{ secrets.VIRUS_TOTAL_API_TOKEN }}
+          PUBLISH_FLAGGED: ${{ inputs.publish_flagged }}
+        run: |
+          set -euo pipefail
+          gate=(--fail-threshold 4 --fail-engines 'Microsoft,BitDefender,Kaspersky,ESET-NOD32,Avast,AVG,Symantec')
+          if [ "$PUBLISH_FLAGGED" = true ]; then
+            echo "::warning::publish_flagged is set: detections are reported but do not stop this release"
+            gate=()
+          fi
+          if ! python3 scripts/virustotal_scan.py "$RUNNER_TEMP/windows-installers" \
+              --timeout-seconds 1200 ${gate[@]+"${gate[@]}"} \
+              --output-markdown "$RUNNER_TEMP/virustotal-windows.md"; then
+            echo "::error::VirusTotal flags a Windows installer, so nothing was published. The job summary has the report links; the flagged files are attached to this run. Fix the cause or report the false positive, then run this workflow again (publish_flagged ships it anyway)."
+            exit 1
+          fi
+
+      - name: Publish the summary
+        if: always()
+        run: |
+          set -euo pipefail
+          summary="$RUNNER_TEMP/virustotal-windows.md"
+          if [ -f "$summary" ]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      # Every build signs again and so gets new hashes: only these files can be reported.
+      - name: Preserve the flagged Windows installers
+        if: failure() && steps.check.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: flagged-windows-installers-virustotal
+          path: |
+            ${{ runner.temp }}/windows-installers/*.exe
+            ${{ runner.temp }}/virustotal-windows.md
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
   # Only this job gets write access; builds hand off signed files via artifacts.
   publish-release:
     name: Publish desktop release
@@ -1513,7 +1850,7 @@ jobs:
     # below restores the `needs: build` gate.
     needs: [prepare-version]
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 145
     permissions:
       contents: write  # create the versioned Release and replace updater-channel metadata
       actions: read    # the waiter reads this run's job list
@@ -1526,7 +1863,7 @@ jobs:
 
     steps:
       - name: Harden runner (audit)
-        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2  # v2.22.2
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
 
@@ -1537,9 +1874,11 @@ jobs:
         run: |
           set -uo pipefail
 
-          LEGS=('Build macOS (Apple Silicon)' 'Build Linux (x64)' 'Build Linux (ARM64)' 'Build Windows (x64)' 'Build Windows (ARM64)')
+          # Package Windows installer starts beside the matrix, so all seven records exist from the
+          # start; its own wait plus packaging can run past the last build leg.
+          LEGS=('Build macOS (Apple Silicon)' 'Build Linux (x64)' 'Build Linux (ARM64)' 'Build Windows (x64)' 'Build Windows (ARM64)' 'Package Windows installer' 'Check Windows installers on VirusTotal')
           POLL=30
-          DEADLINE=$(( $(date +%s) + 75 * 60 ))
+          DEADLINE=$(( $(date +%s) + 135 * 60 ))
           STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
           API_FAILS=0
 
@@ -1632,7 +1971,8 @@ jobs:
               f'{base_name}-Ubuntu-ARM64.deb',
               f'{base_name}-Ubuntu-ARM64.deb.sig',
               f'{base_name}-Windows.exe',
-              f'{base_name}-Windows.exe.sig',
+              f'{base_name}-Windows-x64.exe',
+              f'{base_name}-Windows-x64.exe.sig',
               f'{base_name}-Windows-ARM64.exe',
               f'{base_name}-Windows-ARM64.exe.sig',
           }
@@ -1647,8 +1987,6 @@ jobs:
           print('\n'.join(sorted(actual_names)))
           PY
 
-      # Validate before the scan so a used version is never disclosed to VirusTotal; create the
-      # release after the scan so it is never public and empty.
       - name: Validate versioned release state
         id: versioned_release_state
         shell: bash
@@ -1753,9 +2091,9 @@ jobs:
           debian = entry('-Ubuntu.deb.sig')
           debian_arm64 = entry('-Ubuntu-ARM64.deb.sig')
           # Both Windows bundles end in .exe.sig, and exactly_one() refuses an ambiguous
-          # match, so name them in full. -Windows.exe.sig does not match -Windows-ARM64.exe.sig
+          # match, so name them in full. -Windows-x64.exe.sig does not match -Windows-ARM64.exe.sig
           # under endswith, which is what keeps the two entries distinct.
-          windows = entry('-Windows.exe.sig')
+          windows = entry('-Windows-x64.exe.sig')
           windows_arm64 = entry('-Windows-ARM64.exe.sig')
           notes = pathlib.Path(os.environ['RUNNER_TEMP'], 'desktop-release-notes.md').read_text()
           metadata = {
@@ -1994,6 +2332,7 @@ jobs:
               'Unsloth-Desktop-Ubuntu.deb',
               'Unsloth-Desktop-Ubuntu-ARM64.deb',
               'Unsloth-Desktop-Windows.exe',
+              'Unsloth-Desktop-Windows-x64.exe',
               'Unsloth-Desktop-Windows-ARM64.exe',
           }
           missing = sorted(required - names)
@@ -2002,23 +2341,204 @@ jobs:
           PY
 
 
+  # ── Discord announcement once the desktop release is live ──
+  # Not on `release: published`: that fires before any desktop asset is attached.
+  discord-announce:
+    name: Announce release on Discord
+    needs: [prepare-version]
+    # Drafts upload nothing; forks have no webhook secret.
+    if: ${{ !inputs.draft && github.repository == 'unslothai/unsloth' }}
+    runs-on: ubuntu-latest
+    # No continue-on-error: a failed post must show so it gets re-announced by hand.
+    timeout-minutes: 160
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Harden runner (audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Wait for the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+
+          LEGS=('Publish desktop release')
+          POLL=30
+          DEADLINE=$(( $(date +%s) + 150 * 60 ))
+          STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
+          API_FAILS=0
+
+          while :; do
+            if ! JOBS="$(gh api --paginate \
+                  "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+                  --jq '.jobs[] | [.name, .status, (.conclusion // "none")] | @tsv' 2>/dev/null)"; then
+              API_FAILS=$(( API_FAILS + 1 ))
+              if [ "$API_FAILS" -ge 10 ]; then
+                echo "ERROR: jobs API failed 10 times running; cannot confirm the release was published" >&2
+                exit 1
+              fi
+              echo "jobs API call failed (${API_FAILS}/10); retrying in ${POLL}s"
+              sleep "$POLL"
+              continue
+            fi
+            API_FAILS=0
+
+            MISSING=""
+            PENDING=0
+            BAD=""
+            for leg in "${LEGS[@]}"; do
+              ROW="$(printf '%s\n' "$JOBS" | awk -F'\t' -v n="$leg" '$1 == n {print; exit}')"
+              if [ -z "$ROW" ]; then
+                MISSING="${MISSING} '${leg}'"
+                continue
+              fi
+              STATUS="$(printf '%s' "$ROW" | cut -f2)"
+              CONCL="$(printf '%s' "$ROW" | cut -f3)"
+              if [ "$STATUS" != "completed" ]; then
+                PENDING=$(( PENDING + 1 ))
+              elif [ "$CONCL" != "success" ]; then
+                BAD="${BAD}${leg} (${CONCL}); "
+              fi
+            done
+
+            if [ -n "$BAD" ]; then
+              echo "ERROR: refusing to announce, these jobs did not succeed: ${BAD}" >&2
+              exit 1
+            fi
+            if [ -n "$MISSING" ]; then
+              if [ "$(date +%s)" -gt "$STARTUP_DEADLINE" ]; then
+                echo "ERROR: no job record for:${MISSING}; refusing to announce without confirming it ran" >&2
+                exit 1
+              fi
+              echo "waiting for job records to appear for:${MISSING}"
+              sleep "$POLL"
+              continue
+            fi
+            if [ "$PENDING" -eq 0 ]; then
+              echo "publish-release finished and succeeded"
+              break
+            fi
+            if [ "$(date +%s)" -gt "$DEADLINE" ]; then
+              echo "ERROR: timed out waiting for publish-release" >&2
+              exit 1
+            fi
+            echo "publish-release still running; polling again in ${POLL}s"
+            sleep "$POLL"
+          done
+
+      - name: Check out the announce script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Post to Discord
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare-version.outputs.desktop_release_tag }}
+          DISCORD_RELEASES_WEBHOOK: ${{ secrets.DISCORD_RELEASES_WEBHOOK }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          python3 .github/scripts/discord_release_announce.py "$RUNNER_TEMP/release.json"
+
   # ── Advisory multi-engine scan of the bundles just uploaded ──
   # Advisory VirusTotal scan; Defender stays the fail-closed gate. Own job because the free
   # tier's 4 requests/minute would delay publish-release.
   virustotal-scan:
     # Not "post-publish": by default the assets are uploaded to a draft.
     name: VirusTotal release asset scan
-    needs: [publish-release]
+    # Not `needs: publish-release`: that queued it behind CI after publishing. The wait step gates instead.
+    needs: [prepare-version]
     runs-on: ubuntu-latest
     # A missing secret, a VirusTotal outage or quota exhaustion must not fail
     # the release whose assets are already uploaded.
     continue-on-error: true
-    timeout-minutes: 30
+    # The wait for publish-release (145 min job timeout) plus the scan itself.
+    timeout-minutes: 185
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Harden runner (audit)
-        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2  # v2.22.2
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
+
+      - name: Wait for the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+
+          LEGS=('Publish desktop release')
+          POLL=30
+          DEADLINE=$(( $(date +%s) + 150 * 60 ))
+          STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
+          API_FAILS=0
+
+          while :; do
+            if ! JOBS="$(gh api --paginate \
+                  "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+                  --jq '.jobs[] | [.name, .status, (.conclusion // "none")] | @tsv' 2>/dev/null)"; then
+              API_FAILS=$(( API_FAILS + 1 ))
+              if [ "$API_FAILS" -ge 10 ]; then
+                echo "ERROR: jobs API failed 10 times running; cannot confirm the release was published" >&2
+                exit 1
+              fi
+              echo "jobs API call failed (${API_FAILS}/10); retrying in ${POLL}s"
+              sleep "$POLL"
+              continue
+            fi
+            API_FAILS=0
+
+            MISSING=""
+            PENDING=0
+            BAD=""
+            for leg in "${LEGS[@]}"; do
+              ROW="$(printf '%s\n' "$JOBS" | awk -F'\t' -v n="$leg" '$1 == n {print; exit}')"
+              if [ -z "$ROW" ]; then
+                MISSING="${MISSING} '${leg}'"
+                continue
+              fi
+              STATUS="$(printf '%s' "$ROW" | cut -f2)"
+              CONCL="$(printf '%s' "$ROW" | cut -f3)"
+              if [ "$STATUS" != "completed" ]; then
+                PENDING=$(( PENDING + 1 ))
+              elif [ "$CONCL" != "success" ]; then
+                BAD="${BAD}${leg} (${CONCL}); "
+              fi
+            done
+
+            if [ -n "$BAD" ]; then
+              echo "ERROR: refusing to scan, these jobs did not succeed: ${BAD}" >&2
+              exit 1
+            fi
+            if [ -n "$MISSING" ]; then
+              if [ "$(date +%s)" -gt "$STARTUP_DEADLINE" ]; then
+                echo "ERROR: no job record for:${MISSING}; refusing to scan without confirming it ran" >&2
+                exit 1
+              fi
+              echo "waiting for job records to appear for:${MISSING}"
+              sleep "$POLL"
+              continue
+            fi
+            if [ "$PENDING" -eq 0 ]; then
+              echo "publish-release finished and succeeded"
+              break
+            fi
+            if [ "$(date +%s)" -gt "$DEADLINE" ]; then
+              echo "ERROR: timed out waiting for publish-release" >&2
+              exit 1
+            fi
+            echo "publish-release still running; polling again in ${POLL}s"
+            sleep "$POLL"
+          done
 
       - name: Check out the scan script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

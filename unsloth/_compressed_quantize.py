@@ -51,21 +51,12 @@ def _has_mtp(config):
 
 
 def compressed_ignore_patterns(config):
-    """Modules the compressed recipe refuses to quantize, as llm-compressor `ignore` entries.
-
-    Module level, and reachable without importing anything outside the stdlib, so `save.py`
-    can size the quantized sibling from the same list the recipe is built from rather than a
-    second copy of it that drifts. This module is still only ever *executed* by file path.
-
-    Matching is compressed-tensors' `is_match`: a `re:` prefix is `re.match(pattern, name)`
-    against the module's fully qualified name, anything else is an exact name (or parent
-    class name) match.
-    """
+    """Unquantized modules; stdlib-only, run by file path so save.py shares them. A re: prefix is
+    re.match on qualified name, else exact or parent class (compressed-tensors is_match)."""
     ignore = ["lm_head"]
     # Skip what RedHatAI/NVIDIA skip for Qwen3.5 / Qwen3-Next: shapes not divisible by group_size.
     ignore += ["re:.*\\.linear_attn\\..*", "re:.*\\.visual\\..*", "re:.*mtp.*"]
     if _is_moe(config):
-        # Keep MoE routing layers unquantized: the router gate and (Qwen) shared-expert gate.
         ignore += ["re:.*\\.gate$", "re:.*\\.shared_expert_gate$"]
     return ignore
 
@@ -91,7 +82,6 @@ def _build_calibration_dataset(tokenizer, kind, value, num_samples, max_seq_leng
         except (ValueError, KeyError):
             from datasets import get_dataset_split_names
             try:
-                # Resolve the split name so only num_samples rows are fetched.
                 split = get_dataset_split_names(value)[0]
                 ds = load_dataset(value, split = f"{split}[:{num_samples}]")
             except Exception:
@@ -205,6 +195,84 @@ def _from_pretrained(auto_model, model_path, trust_remote_code):
         )
 
 
+def _lora_rounding():
+    # By file: importing the unsloth package would patch the transformers this process quantizes with.
+    import importlib.util
+
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "lora_rounding.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_lora_rounding", source)
+    rounding = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rounding)
+    return rounding
+
+
+def _grid(module, rounding):
+    """(scale per weight, grid) of a module's quantized weight, or None for a format not known here."""
+    import torch
+    from compressed_tensors.quantization.lifecycle.forward import dequantize
+
+    args = module.quantization_scheme.weights
+    kind, bits = str(getattr(args.type, "value", args.type)), int(args.num_bits)
+    if not args.symmetric:
+        return None
+    if kind == "float" and bits == 8:
+        grid = rounding.FP8_GRID
+    elif kind == "float" and bits == 4:
+        grid = rounding.FP4_GRID
+    elif kind == "int":
+        grid = rounding.int_grid(bits)
+    else:
+        return None
+    weight = module.weight
+    if (
+        module.weight_scale.shape == (len(weight), 1)
+        and getattr(module, "weight_global_scale", None) is None
+    ):
+        return module.weight_scale.float(), grid  # one scale per row
+    # What a code of 1 decodes to is the scale, whatever the layout of the scales.
+    scale = dequantize(
+        torch.ones_like(weight, dtype = torch.float32),
+        module.weight_scale.float(),
+        None,
+        args = args,
+        global_scale = getattr(module, "weight_global_scale", None),
+    )
+    return scale, grid
+
+
+def _keep_lora(model, path):
+    """Round the merged weights of a base that already sat on the export's grid so that the LoRA in `path` survives.
+    Returns how many layers were rounded here; the quantizer then finds them on its grid and writes them as they are."""
+    import torch
+    from compressed_tensors.utils import update_offload_parameter
+    from safetensors import safe_open
+
+    rounding = _lora_rounding()
+    done = 0
+    with safe_open(path, "pt") as factors, torch.no_grad():
+        names = {key[: -len(".lora_A")] for key in factors.keys() if key.endswith(".lora_A")}
+        for name, module in model.named_modules():
+            if name not in names or getattr(module, "weight_scale", None) is None:
+                continue
+            weight, grid = module.weight, _grid(module, rounding)
+            A, B = (factors.get_tensor(f"{name}.lora_{x}").to(weight.device) for x in "AB")
+            if grid is None or tuple(weight.shape) != (B.shape[0], A.shape[1]):
+                continue
+            scale, grid = grid
+            rounded = rounding.round_merged_on_grid(
+                weight.data, lambda start, stop: B[start:stop] @ A, scale, grid, name
+            )
+            if rounded is not None:
+                if type(module._parameters) is dict and not hasattr(module, "_hf_hook"):
+                    # Not a copy into the old weight, whose pages are those of the checkpoint file.
+                    weight.data = rounded
+                else:
+                    # An offloaded layer hands out a copy of its weight: writing into that would be lost.
+                    update_offload_parameter(module, "weight", rounded)
+                done += 1
+    return done
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required = True, help = "merged 16bit HF checkpoint dir")
@@ -218,6 +286,7 @@ def main():
     ap.add_argument("--is-vlm", action = "store_true")
     ap.add_argument("--trust-remote-code", action = "store_true")
     ap.add_argument("--trust-remote-code-tokenizer", action = "store_true")
+    ap.add_argument("--lora", default = "", help = "safetensors with the merged LoRA's factors")
     ap.add_argument("--variant", default = "", help = "weight-filename variant for the output shards")
     args = ap.parse_args()
 
@@ -275,8 +344,7 @@ def main():
             args.num_calibration_samples,
             args.max_seq_length,
         )
-        # Sequential pipeline onloads layer by layer; tracing works only in this clean process without
-        # Unsloth's attention patches. Fall back to the memory-hungry basic pipeline if tracing fails.
+        # Sequential tracing needs no Unsloth attention patches; else basic (memory-hungry).
         try:
             oneshot(
                 model = model,
@@ -319,7 +387,24 @@ def main():
                 **moe_kwargs,
             )
     else:
-        oneshot(model = model, recipe = _make_recipe())
+        # Without a processor, oneshot loads the tokenizer a second time.
+        oneshot(model = model, recipe = _make_recipe(), processor = tokenizer)
+
+    if args.lora:
+        try:
+            kept = _keep_lora(model, args.lora)
+        except Exception as e:
+            kept = 0
+            print(
+                f"Unsloth: could not round for the LoRA ({type(e).__name__}: {e}); a small LoRA can be rounded away "
+                "when the model was trained on weights of this same format.",
+                flush = True,
+            )
+        if kept:
+            print(
+                f"Unsloth: {kept} layers already were in this format before training; rounded them so that the LoRA is kept.",
+                flush = True,
+            )
 
     os.makedirs(args.out, exist_ok = True)
     save_kwargs = {"variant": args.variant} if args.variant else {}

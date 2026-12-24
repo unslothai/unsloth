@@ -68,9 +68,7 @@ def _stub_header_check(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _registrable_tmp(monkeypatch):
-    from hub.storage import scan_folders
     monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
-    monkeypatch.setattr(scan_folders, "_denied_path_prefixes", lambda: [])
 
 
 def _st(path: Path, keys = ("x.weight",)) -> Path:
@@ -170,21 +168,6 @@ def test_hub_scan_lists_each_dit_file_of_a_multi_file_folder(tmp_path):
     assert "qwen-image-Q4_K_M.gguf" in rows
 
 
-def test_compat_scan_lists_each_dit_file_of_a_multi_file_folder(tmp_path):
-    _comfy_diffusion_folder(tmp_path)
-    rows = _rows_by_name(models_route._scan_models_dir(tmp_path))
-    assert {n for n in rows if n.endswith(".safetensors")} == _EXPECTED_DIT_FILES
-    assert "qwen-image-Q4_K_M.gguf" in rows
-    assert str(tmp_path) not in {row.path for row in rows.values()}
-
-
-def test_compat_scan_keeps_the_bare_single_file_folder_row(tmp_path):
-    # Exactly one checkpoint and nothing else: unchanged, the folder row the loader rescues.
-    _st(tmp_path / "flux1-dev.safetensors")
-    [row] = models_route._scan_models_dir(tmp_path)
-    assert row.path == str(tmp_path)
-
-
 def test_hub_scan_respects_the_per_folder_limit(tmp_path):
     for i in range(5):
         _st(tmp_path / f"flux1-dev-{i}.safetensors")
@@ -266,7 +249,7 @@ def test_extra_model_paths_yaml(tmp_path, monkeypatch):
         shared / "missing_dir",
     ]
     assert extra["unet"] == [no_base]
-    assert "loras" not in extra
+    assert extra["loras"] == [shared / "loras"]
 
     layout = comfy_models.comfy_layout(root)
     assert layout is not None and layout.models_dir is None
@@ -300,13 +283,24 @@ def test_broken_extra_model_paths_yaml_is_ignored(tmp_path, text):
 
 
 def test_extra_model_paths_refuses_system_folders(tmp_path, monkeypatch):
-    from hub.storage import scan_folders
-
     denied = tmp_path / "system"
     (denied / "dits").mkdir(parents = True)
-    monkeypatch.setattr(scan_folders, "_denied_path_prefixes", lambda: [str(denied)])
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [str(denied)])
     (tmp_path / "extra_model_paths.yaml").write_text(f"x:\n  diffusion_models: {denied / 'dits'}\n")
     assert comfy_models.comfy_layout(tmp_path) is None
+
+
+def test_an_install_in_a_denied_location_keeps_only_its_own_yaml_folders(tmp_path, monkeypatch):
+    root, other = tmp_path / "system" / "ComfyUI", tmp_path / "system" / "other"
+    for folder in (root / "extra", other):
+        folder.mkdir(parents = True)
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [str(tmp_path / "system")])
+    (root / "extra_model_paths.yaml").write_text(
+        f"x:\n  diffusion_models: {root / 'extra'}\n  vae: {other}\n"
+    )
+    layout = comfy_models.comfy_layout(root)
+    assert layout.dit_dirs == (root / "extra",)
+    assert layout.vae_dirs == ()
 
 
 _COMFY_FILES = _EXPECTED_DIT_FILES | {
@@ -330,8 +324,14 @@ def test_compat_inventory_of_a_registered_comfy_root(tmp_path):
     rows = models_route.collect_local_models(
         tmp_path / "models_root",
         custom_folders = [{"path": str(tmp_path / "ComfyUI")}],
-        sources = models_route._CompatLocalInventorySources(
-            tmp_path / "e" / "active", tmp_path / "e" / "legacy", tmp_path / "e" / "default", (), ()
+        sources = local_inventory._LocalInventorySources(
+            hf_cache_dir = tmp_path / "e" / "active",
+            legacy_hf = tmp_path / "e" / "legacy",
+            hf_default = tmp_path / "e" / "default",
+            lm_dirs = (),
+            ollama_dirs = (),
+            hermes_dirs = (),
+            known_hf_caches = (),
         ),
     )
     names = {Path(r.path).name for r in rows if r.path.endswith(".safetensors")}

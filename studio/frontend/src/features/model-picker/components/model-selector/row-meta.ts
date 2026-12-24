@@ -64,14 +64,48 @@ export function loraOptionLabel(
   return option.name.split("/")[0].trim();
 }
 
+const RUN_SEPARATOR_RE = /^[-_.\s]+/;
+
+/** Names each export of a run that has several, by id: its folder, minus the run name it repeats. */
+export function exportVariantLabels(
+  options: readonly Pick<LoraModelOption, "id" | "name" | "source">[],
+): Map<string, string> {
+  const byRun = new Map<string, { id: string; folder: string }[]>();
+  for (const option of options) {
+    const slash = option.name.indexOf("/");
+    if (option.source !== "exported" || slash < 0) {
+      continue;
+    }
+    const run = option.name.slice(0, slash).trim();
+    const folder = option.name.slice(slash + 1).trim();
+    const rest = folder.startsWith(run)
+      ? folder.slice(run.length).replace(RUN_SEPARATOR_RE, "")
+      : "";
+    const exports = byRun.get(run) ?? [];
+    exports.push({ id: option.id, folder: rest || folder });
+    byRun.set(run, exports);
+  }
+  const labels = new Map<string, string>();
+  for (const exports of byRun.values()) {
+    if (exports.length > 1) {
+      for (const { id, folder } of exports) {
+        labels.set(id, folder);
+      }
+    }
+  }
+  return labels;
+}
+
 export type MetaToken =
   | { kind: "format"; label: string; tone: FormatTone }
   | { kind: "size"; label: string }
   | { kind: "param"; label: string }
+  | { kind: "resident"; label: string }
   | { kind: "text"; label: string };
 
 const META_SIZE_RE = /(?:KB|MB|GB|TB)\b/i;
 const META_APPROX_RE = /^~/;
+const META_RUN_RE = /\bto run$/i;
 const META_PARAM_RE = /^\d+(?:\.\d+)?[MB]$/i;
 const META_WHITESPACE_RE = /\s+/;
 
@@ -80,6 +114,10 @@ const META_WHITESPACE_RE = /\s+/;
 export function classifyMetaToken(raw: string): MetaToken | null {
   const t = raw.trim();
   if (!t) return null;
+  // Before the size test, which "12.2 GB to run" (an audio.cpp estimate) also matches.
+  if (META_RUN_RE.test(t)) {
+    return { kind: "resident", label: t.replace(META_RUN_RE, "").trim() };
+  }
   if (META_SIZE_RE.test(t) || META_APPROX_RE.test(t)) {
     return { kind: "size", label: t };
   }
@@ -99,12 +137,14 @@ export function parseMetaTokens(meta?: string | null): {
   formats: { label: string; tone: FormatTone }[];
   param?: string;
   size?: string;
+  resident?: string;
   texts: string[];
 } {
   const formats: { label: string; tone: FormatTone }[] = [];
   const texts: string[] = [];
   let param: string | undefined;
   let size: string | undefined;
+  let resident: string | undefined;
   if (!meta) return { formats, texts };
   for (const part of meta.split("·")) {
     const token = classifyMetaToken(part);
@@ -115,9 +155,11 @@ export function parseMetaTokens(meta?: string | null): {
       size ??= token.label;
     } else if (token.kind === "param") {
       param ??= token.label;
+    } else if (token.kind === "resident") {
+      resident ??= token.label;
     } else {
       texts.push(token.label);
     }
   }
-  return { formats, param, size, texts };
+  return { formats, param, size, resident, texts };
 }

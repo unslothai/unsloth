@@ -9,9 +9,13 @@ import asyncio
 import json
 import threading
 
+import httpx
 import pytest
 
-from core.inference import passthrough_healing
+from core.inference import external_provider as ep_mod
+from core.inference import passthrough_healing, task_list
+from core.inference.external_provider import ExternalProviderClient
+from core.inference.external_tool_transport import OAICompatTransport
 from core.inference import studio_tool_loop as loop_mod
 from core.inference.studio_tool_loop import (
     ToolLoopPolicy,
@@ -134,6 +138,7 @@ def _run(
     supports_vision = False,
     mcp_image = None,
     continue_final_message = False,
+    mcp_match_exchange = None,
     **policy_kwargs,
 ):
     policy_fields = {
@@ -159,6 +164,8 @@ def _run(
                 tool_choice = tool_choice,
                 supports_vision = supports_vision,
                 continue_final_message = continue_final_message,
+                mcp_match_exchange = mcp_match_exchange,
+                loaded_mcp_tools = tuple((mcp_match_exchange or {}).get("names", ())),
             ),
             policy = ToolLoopPolicy(**policy_fields),
             cancel_event = cancel_event,
@@ -238,6 +245,65 @@ def test_structured_call_executes_and_continues(executed):
     follow_up = transport.requests[1]["messages"]
     assert [message["role"] for message in follow_up[-2:]] == ["assistant", "tool"]
     assert follow_up[-1]["content"] == "RESULT<web_search>"
+
+
+def _asks(name, query = "x"):
+    call = {
+        "index": 0,
+        "id": f"c_{name}_{query}",
+        "function": {"name": name, "arguments": json.dumps({"query": query})},
+    }
+    return [_sse({"tool_calls": [call]}), _sse(finish = "tool_calls"), _DONE]
+
+
+def test_a_wrong_tool_name_does_not_end_the_run(executed):
+    transport = FakeTransport(
+        [
+            _asks("google_search"),
+            _asks("web_search"),
+            [_sse({"content": "Found it."}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport)
+
+    assert [call["name"] for call in executed] == ["web_search"]
+    assert "Found it." in _visible_text(lines)
+    second = transport.requests[1]
+    assert (
+        second["tools"]
+        and "The tools you have are: web_search." in second["messages"][-1]["content"]
+    )
+
+
+@pytest.mark.parametrize("third", ["web_search", "grep"])
+def test_two_wrong_names_in_a_row_still_get_an_answer(executed, third):
+    transport = FakeTransport(
+        [
+            _asks("google_search"),
+            _asks("bash"),
+            _asks(third),
+            [_sse({"content": "Found it."}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport)
+
+    assert "Found it." in _visible_text(lines)
+    assert transport.requests[2]["tools"]
+    assert bool(transport.requests[3]["tools"]) == (third == "web_search") == bool(executed)
+
+
+def test_wrong_tool_names_never_use_up_the_answer(executed):
+    class Alternates(FakeTransport):
+        def stream(self, *, tools, **kwargs):
+            turn = len(self.requests)
+            self.turns = [
+                _asks("web_search" if turn % 2 else "bash", str(turn))
+                if tools
+                else [_sse({"content": "Found it."}), _sse(finish = "stop"), _DONE]
+            ]
+            return super().stream(tools = tools, **kwargs)
+
+    assert "Found it." in _visible_text(_run(Alternates([])))
 
 
 @pytest.mark.parametrize(
@@ -508,8 +574,7 @@ def test_partial_marker_split_across_deltas_is_not_broken(executed):
 
 
 def test_unterminated_envelope_is_released_as_prose_and_terminates(executed):
-    """An unclosed tool envelope must be released as visible prose, never swallowed or turned into a
-    call."""
+    """An unclosed tool envelope must surface as prose, never be swallowed or run as a call."""
     transport = FakeTransport(
         [
             [
@@ -705,9 +770,13 @@ def test_an_allowed_call_tells_every_follower_before_tool_end(executed, monkeypa
     gated = [e for e in _events(lines, "tool_start") if e.get("awaiting_confirmation")]
     approved = _events(lines, "tool_approved")
     assert len(gated) == 1 and len(_events(lines, "tool_end")) == 1, lines
+    end = _events(lines, "tool_end")[0]
+    assert "approval_outcome" not in gated[0]["provenance"]
     if verdict == "deny":
         assert approved == []
+        assert end["provenance"]["approval_outcome"] == "denied"
         return
+    assert "approval_outcome" not in end["provenance"]
     assert approved == [
         {
             "type": "tool_approved",
@@ -1029,6 +1098,28 @@ def test_usage_is_summed_into_one_chunk(executed):
     assert usages[0]["total_tokens"] == 42
     assert usages[0]["prompt_tokens_details"]["cached_tokens"] == 10
     assert usages[0]["context_tokens"] == 27
+
+
+def test_timings_on_the_finish_chunk_reach_the_usage_summary(executed):
+    """Strata sends llama.cpp's timings on the finish chunk and usage on its own chunk after it."""
+    timings = {"predicted_n": 7, "predicted_ms": 70.0, "predicted_per_second": 100.0}
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": "done"}),
+                _sse(finish = "stop", timings = timings),
+                _usage_line(20, 7),
+                _DONE,
+            ]
+        ]
+    )
+    summary = [
+        json.loads(line[6:])
+        for line in _run(transport)
+        if line.startswith("data: {") and '"usage"' in line
+    ]
+    assert len(summary) == 1
+    assert summary[0]["timings"] == timings
 
 
 def _usage_line(prompt, completion, **extra):
@@ -1409,6 +1500,145 @@ def test_a_repeated_identical_call_does_not_re_execute(executed):
     assert [c["name"] for c in executed] == ["web_search"]
 
 
+def _self_hosted_transport(
+    monkeypatch,
+    message_fitter = None,
+    *,
+    replies = None,
+    **kwargs,
+):
+    def turn(call_id):
+        call = {
+            "index": 0,
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "web_search", "arguments": '{"query":"x"}'},
+        }
+        return [{"delta": {"tool_calls": [call]}}, {"delta": {}, "finish_reason": "tool_calls"}]
+
+    if replies is None:
+        replies = [
+            turn("c1"),
+            turn("c2"),
+            [{"delta": {"content": "answer"}, "finish_reason": "stop"}],
+        ]
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content.decode("utf-8")))
+        chunks = replies.pop(0) if replies else [{"delta": {}, "finish_reason": "stop"}]
+        sse = "".join(f"data: {json.dumps({'choices': [{'index': 0, **c}]})}\n\n" for c in chunks)
+        return httpx.Response(
+            200,
+            content = (sse + "data: [DONE]\n\n").encode(),
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    monkeypatch.setattr(
+        ep_mod, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    )
+    client = ExternalProviderClient(
+        provider_type = "llama_cpp", base_url = "http://self-hosted.example/v1", api_key = ""
+    )
+    transport = OAICompatTransport(
+        client, model = "local-model", max_tokens = 64, message_fitter = message_fitter, **kwargs
+    )
+    return transport, bodies
+
+
+@pytest.mark.parametrize("reasoning_field", [None, "reasoning_content", "reasoning"])
+def test_resumed_answer_heals_calls_and_the_followup_still_skips_thoughts(
+    executed, monkeypatch, reasoning_field
+):
+    execute = loop_mod.execute_tool
+    monkeypatch.setattr(loop_mod, "execute_tool", lambda *a, **kw: "<think> " + execute(*a, **kw))
+    probed = []
+
+    def call(query):
+        body = {"name": "web_search", "arguments": {"query": query}}
+        return f"<tool_call>\n{json.dumps(body)}\n</tool_call>"
+
+    def thought_closers_for(body):
+        messages = body["messages"]
+        probed.append(messages)
+        return ("</think>",) if messages[-1]["role"] == "tool" else ()
+
+    if reasoning_field is None:
+        second = [
+            {
+                "delta": {"content": call("draft") + "</think>" + call("second")},
+                "finish_reason": "stop",
+            }
+        ]
+    else:
+        second = [
+            {"delta": {reasoning_field: ""}},
+            {"delta": {"content": call("second")}, "finish_reason": "stop"},
+        ]
+    replies = [
+        [{"delta": {"content": call("first")}, "finish_reason": "stop"}],
+        second,
+        [{"delta": {"content": "</think>Done."}, "finish_reason": "stop"}],
+    ]
+    transport, bodies = _self_hosted_transport(
+        monkeypatch,
+        replies = replies,
+        continue_final_message = True,
+        thought_closers_for = thought_closers_for,
+    )
+    _run(
+        transport,
+        messages = [
+            {"role": "user", "content": "Find both."},
+            {"role": "assistant", "content": "I will search."},
+        ],
+        continue_final_message = True,
+    )
+
+    assert bodies[0]["continue_final_message"] is True
+    assert bodies[0]["add_generation_prompt"] is False
+    assert [c["arguments"]["query"] for c in executed] == ["first", "second"]
+    assert len(bodies) == 3 and all("add_generation_prompt" not in body for body in bodies[1:])
+    assert probed == [body["messages"] for body in bodies[1:]]
+    assert all("< think>" in messages[-1]["content"] for messages in probed)
+
+
+def _duplicate_note(body) -> str:
+    return "\n".join(
+        str(m["content"]) for m in body["messages"] if "was not executed" in str(m["content"])
+    )
+
+
+def test_a_duplicate_note_does_not_point_above_once_the_fit_drops_that_result(
+    executed, monkeypatch
+):
+    async def fitter(messages, tools = None):
+        if not any("was not executed" in str(m.get("content")) for m in messages):
+            return messages, 64, None
+        first = next(i for i, m in enumerate(messages) if m.get("tool_calls"))
+        return messages[:first] + messages[first + 2 :], 64, None
+
+    transport, bodies = _self_hosted_transport(monkeypatch, fitter)
+    _run(transport)
+
+    assert [c["arguments"]["query"] for c in executed] == ["x"]
+    note = _duplicate_note(bodies[-1])
+    assert "already completed successfully" in note
+    assert "result above" not in note
+    assert "dropped to save space" in note
+
+
+def test_a_duplicate_note_is_unchanged_while_its_result_is_still_sent(executed, monkeypatch):
+    transport, bodies = _self_hosted_transport(monkeypatch)
+    _run(transport)
+
+    assert [c["arguments"]["query"] for c in executed] == ["x"]
+    assert any(
+        m["role"] == "tool" and m["content"] == "RESULT<web_search>" for m in bodies[-1]["messages"]
+    )
+    assert "so its result above still holds. Do not repeat" in _duplicate_note(bodies[-1])
+
+
 def test_a_stalled_model_is_nudged_to_act(executed):
     """Small models often say what they will do instead of doing it."""
     transport = FakeTransport(
@@ -1436,7 +1666,96 @@ def test_a_stalled_model_is_nudged_to_act(executed):
 
     assert [c["name"] for c in executed] == ["web_search"]
     second = transport.requests[1]["messages"]
-    assert second[-1]["role"] == "user"
+    assert [message["role"] for message in second] == ["user", "assistant", "user"]
+    assert second[0]["content"] == "hi"
+    assert second[1]["content"] == "I'll search for that now."
+
+
+def test_a_stall_after_a_tool_is_replayed_too(executed):
+    stall = "Let me check the second page."
+    transport = FakeTransport(
+        [
+            _shared_setup_1().turns[0],
+            [_sse({"content": stall}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "answer"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, tools = [PY], nudge_tool_calls = True)
+
+    last = transport.requests[-1]["messages"]
+    assert [message["role"] for message in last] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+    ]
+    assert last[3]["content"] == stall
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Got it. I'll remember that from now on.",
+        "Done. I'll keep that in mind for the next session.",
+        "The file is saved. Next time I'll run the tools first.",
+        "Fixed. Now I have both files in sync.",
+    ],
+)
+def test_a_finished_reply_with_a_promise_is_not_answered_again(executed, reply):
+    transport = FakeTransport(
+        [
+            [_sse({"content": reply}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "SECOND ANSWER"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport, nudge_tool_calls = True)
+
+    assert _visible_text(lines) == reply
+    assert len(transport.requests) == 1
+
+
+def _todos(*statuses):
+    return {"todos": [{"step": "fix", "status": status} for status in statuses]}
+
+
+@pytest.mark.parametrize(
+    "reply, tool, result, requests",
+    [
+        ("Fixed the loop in app.py, all tests pass.", "edit_file", "Edited notes.md", 2),
+        ("The job is done.", "update_todos", task_list.execute(_todos("completed")), 2),
+        # Still unfinished, so the thought-only turn is asked for its answer.
+        ("a.py is fixed.", "update_todos", task_list.execute(_todos("completed", "pending")), 3),
+        ("", "edit_file", "Edited notes.md", 3),
+        ("I'll fix the loop now.", "edit_file", "Edited app.py", 3),
+        ("Fixing the loop in app.py now.", "edit_file", "Edited app.py", 3),
+        ("Two changes are needed:", "edit_file", "Edited app.py", 3),
+        ("Fixed the loop in app.py.", "edit_file", "Error: no match", 3),
+        ("The page lists three results.", "browser_click", "Clicked", 3),
+        ("The parser fails on empty input.", "web_search", "Results", 3),
+    ],
+)
+def test_a_thought_after_reply_and_record_is_not_nudged(
+    executed, monkeypatch, reply, tool, result, requests
+):
+    monkeypatch.setattr(loop_mod, "execute_tool", lambda *a, **k: result)
+    call = {"index": 0, "id": "c1", "function": {"name": tool, "arguments": "{}"}}
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": reply}),
+                _sse({"tool_calls": [call]}),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            [_sse({"reasoning_content": "Nothing to add."}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "ANSWER"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport, tools = [_tool(tool)], nudge_tool_calls = True)
+
+    assert len(transport.requests) == requests
+    assert ("ANSWER" in _visible_text(lines)) is (requests == 3)
 
 
 def test_a_stalled_model_is_not_nudged_by_default(executed, monkeypatch):
@@ -1474,8 +1793,7 @@ def test_an_explicit_false_beats_a_process_default_of_on(executed, monkeypatch):
 
 
 def test_an_omitted_flag_still_follows_a_process_default_of_on(executed, monkeypatch):
-    """The contract the explicit false works around: if omission ever stops
-    following the process default, this fails and the false can be reconsidered."""
+    """Omission still follows the process default; if not, reconsider the explicit false."""
     monkeypatch.setattr(passthrough_healing, "_NUDGE_DEFAULT", True)
     transport = FakeTransport(
         [
@@ -1750,9 +2068,7 @@ def _call_delta(index, call_id, name, arguments):
 
 
 def test_a_decoded_object_arguments_delta_reaches_the_tool(executed):
-    """A string-only accumulator ran the tool with ``{}``, and the backend's authoritative
-    tool_start then overwrote the payload the frontend had recovered, so both ends are pinned.
-    """
+    """Object-valued argument deltas must reach the tool; a string-only accumulator ran it with {}."""
     transport = FakeTransport(
         [
             [
@@ -1849,8 +2165,7 @@ def test_budget_exhausted_parallel_call_is_replayed_with_its_call(executed):
     result_ids = {message["tool_call_id"] for message in replayed if message.get("role") == "tool"}
     assert result_ids == {"call_a", "call_b"}
     assert not result_ids - called_ids
-    # The refused call is replayed in OpenAI shape only: the parsed arguments
-    # dict the loop keeps for itself must not reach the provider.
+    # Refused calls replay in OpenAI shape only; the parsed arguments dict stays in the loop.
     exhausted = [
         call
         for message in replayed
@@ -1930,8 +2245,7 @@ def test_unlimited_budget_runs_past_the_old_fixed_turn_cap(executed):
 
 
 def test_a_skipped_duplicate_closes_the_card_the_provider_already_painted(executed):
-    """A skipped duplicate call must still emit its provider id, so the client closes the card it
-    painted."""
+    """A skipped duplicate must still emit its provider id, so the client can close its card."""
     repeat = [
         _sse({"tool_calls": [_call_delta(0, "call_a", "web_search", '{"query":"a"}')]}),
         _sse(finish = "tool_calls"),
@@ -1958,8 +2272,7 @@ def test_a_skipped_duplicate_closes_the_card_the_provider_already_painted(execut
 
 
 def test_a_second_call_at_one_index_keeps_its_own_argument_fragments(executed):
-    """Providers restart tool_calls index at 0 each round, so route fragments by call id, not index
-    alone."""
+    """Providers restart tool_calls index each round; route fragments by call id, not index."""
     transport = FakeTransport(
         [
             [
@@ -2163,3 +2476,212 @@ def test_a_trailing_image_turn_takes_the_notice_as_a_text_part():
             ],
         }
     ]
+
+
+def test_mcp_match_follows_user_and_stays_callable_without_changing_prefix(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+    from core.inference.tools import build_synthetic_search_exchange
+
+    search = _tool("mcp_tool_search")
+    ping = _tool("mcp__srv1__ping")
+    name = ping["function"]["name"]
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: ping} if name in names else {}
+    )
+    exchange = build_synthetic_search_exchange(
+        tool_name = "mcp_tool_search",
+        call_prefix = "mcp_auto_",
+        status_label = "Finding MCP tools",
+        query = "ping",
+        text = json.dumps(ping),
+        sources = None,
+    )
+    exchange["names"] = [name]
+    call = json.dumps({"name": name, "arguments": {"query": "ping"}})
+    transport = FakeTransport(
+        [
+            [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    transport.grammar_tools = None
+    messages = [{"role": "user", "content": "ping"}]
+    lines = _run(transport, messages = messages, tools = [search], mcp_match_exchange = exchange)
+    assert transport.grammar_tools == [search, ping]
+    assert transport.requests[0]["messages"] == messages + exchange["messages"]
+    assert [request["tools"] for request in transport.requests] == [[search], [search]]
+    assert [c["name"] for c in executed] == [name]
+    assert _events(lines, "tool_start")[0]["tool_name"] == "mcp_tool_search"
+
+
+def test_an_mcp_search_that_finds_nothing_new_declares_the_found_tools(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    search = _tool("mcp_tool_search")
+    ping, pong = _tool("mcp__srv1__ping"), _tool("mcp__srv1__pong")
+    specs = {tool["function"]["name"]: tool for tool in (ping, pong)}
+    found = iter([[ping], [pong], [ping]])
+    monkeypatch.setattr(controller_mod, "_mcp_tool_search_specs", lambda result: next(found))
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {n: specs[n] for n in names if n in specs}
+    )
+
+    def ask(query):
+        call = json.dumps({"name": "mcp_tool_search", "arguments": {"query": query}})
+        return [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE]
+
+    done = [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]
+    transport = FakeTransport([ask("ping"), ask("pong"), ask("send a ping"), done])
+    exchange = {"names": ["mcp__srv1__ping"]}
+    _run(transport, tools = [search], mcp_match_exchange = exchange)
+    assert [r["tools"] for r in transport.requests] == [[search]] * 3 + [[search, ping, pong]]
+
+
+def test_a_held_mcp_call_whose_text_was_lost_runs_once_the_tool_is_declared(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    name = "mcp__srv1__tag"
+    search, tag = _tool("mcp_tool_search"), _tool(name)
+    tag["function"]["parameters"] = {
+        "type": "object",
+        "properties": {"version": {"type": "string"}},
+    }
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: tag} if names else {}
+    )
+
+    def call(version):
+        function = {"name": name, "arguments": json.dumps({"version": version})}
+        delta = {"tool_calls": [{"index": 0, "id": "c", "function": function}]}
+        return [_sse(delta), _sse(finish = "tool_calls"), _DONE]
+
+    done = [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]
+    # A repeat before it counts as a fruitless round, and two of those end the reply.
+    transport = FakeTransport([call("3.9"), call("3.9"), call(3.1), call("3.10"), done])
+    _run(transport, tools = [search], mcp_match_exchange = {"names": [name]})
+    assert [r["tools"] for r in transport.requests] == [[search]] * 3 + [[search, tag]] * 2
+    assert "make the same call again" in json.dumps(transport.requests[3]["messages"])
+    assert [c["arguments"] for c in executed] == [{"version": "3.9"}, {"version": "3.10"}]
+
+
+@pytest.mark.parametrize(
+    "tool_choice, costs_thinking, knowledge_base, injected",
+    [
+        ({"type": "function", "function": {"name": "web_search"}}, False, False, False),
+        ("none", False, False, False),
+        (None, True, False, False),
+        (None, True, True, True),
+    ],
+)
+def test_mcp_match_stays_out_where_it_does_not_help(
+    monkeypatch, executed, tool_choice, costs_thinking, knowledge_base, injected
+):
+    found = {"events": [], "messages": [{"role": "tool", "content": "passage"}]}
+    monkeypatch.setattr(
+        loop_mod, "build_rag_autoinject", lambda *a, **k: found if knowledge_base else None
+    )
+    match = {"role": "tool", "content": "matches"}
+    transport = FakeTransport([[_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]])
+    exchange = {"events": [], "messages": [match], "costs_thinking": costs_thinking}
+    _run(transport, tool_choice = tool_choice, mcp_match_exchange = exchange)
+    assert (match in transport.requests[0]["messages"]) is injected
+
+
+def test_deferred_mcp_schema_reaches_external_transports(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    search = _tool("mcp_tool_search")
+    ping = _tool("mcp__srv1__ping")
+    monkeypatch.setattr(controller_mod, "_mcp_tool_search_specs", lambda args: [ping])
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: ping for name in names}
+    )
+    transport = FakeTransport(
+        [
+            [
+                _sse(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "search",
+                                "function": {
+                                    "name": "mcp_tool_search",
+                                    "arguments": '{"query":"ping"}',
+                                },
+                            }
+                        ]
+                    }
+                ),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            [_sse({"content": "ready"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, tools = [search])
+    assert transport.requests[1]["tools"] == [search, ping]
+
+
+@pytest.mark.parametrize("arguments", [{}, {"query": "ping"}])
+def test_a_searched_mcp_tool_called_as_text_is_healed(monkeypatch, executed, arguments):
+    from core.inference import tool_loop_controller as controller_mod
+
+    search = _tool("mcp_tool_search")
+    ping = _tool("mcp__srv1__ping")
+    monkeypatch.setattr(controller_mod, "_mcp_tool_search_specs", lambda args: [ping])
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: ping for name in names}
+    )
+    search_call = {
+        "index": 0,
+        "id": "search",
+        "function": {"name": "mcp_tool_search", "arguments": '{"query":"ping"}'},
+    }
+    call = json.dumps({"name": "mcp__srv1__ping", "arguments": arguments})
+    transport = FakeTransport(
+        [
+            [_sse({"tool_calls": [search_call]}), _sse(finish = "tool_calls"), _DONE],
+            [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, tools = [search])
+    expected = [("mcp_tool_search", {"query": "ping"})]
+    if arguments:
+        expected.append(("mcp__srv1__ping", arguments))
+    assert [(c["name"], c["arguments"]) for c in executed] == expected
+
+
+def test_each_python_call_runs_with_the_analysis_its_own_classification_made(executed, monkeypatch):
+    """Auto mode screens the code once: each run gets the handoff its own approval check used."""
+    from core.inference import tools as tools_mod
+
+    classified: list = []
+
+    def _is_high_risk(name, arguments):
+        classified.append((arguments.get("code"), tools_mod._python_call_analyses.get()))
+        return False
+
+    monkeypatch.setattr(loop_mod, "is_high_risk_tool_call", _is_high_risk)
+    calls = [
+        {
+            "index": i,
+            "id": f"c{i}",
+            "function": {"name": "python", "arguments": json.dumps({"code": f"print({i})"})},
+        }
+        for i in range(2)
+    ]
+    transport = FakeTransport(
+        [
+            [_sse({"tool_calls": calls}), _sse(finish = "tool_calls"), _DONE],
+            [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, tools = [PY], permission_mode = "auto", confirm_calls = True)
+
+    assert [call["arguments"]["code"] for call in executed] == ["print(0)", "print(1)"]
+    handed = [call["python_analyses"] for call in executed]
+    assert all(isinstance(a, tools_mod.PythonCallAnalyses) for a in handed)
+    assert handed[0] is not handed[1]
+    assert [a for _code, a in classified] == handed
