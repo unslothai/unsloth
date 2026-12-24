@@ -4496,6 +4496,9 @@ html[data-chat-font] .aui-root {
 	}
 	.plus-item-label {
 		flex-shrink: 0;
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-weight: 400;
 	}

@@ -8930,7 +8930,10 @@ const ClawComposerMenu: FC<{
           <HugeiconsIcon icon={ComputerTerminal01Icon} strokeWidth={2} />
           <PlusItemText label={t("claw.menu.commands")} description={t("claw.menu.commandsHint")} />
         </DropdownMenuSubTrigger>
-        <PlusSubContent collisionPadding={16} className="w-[calc(300px*var(--ui-space-scale,1))]">
+        <PlusSubContent
+          collisionPadding={16}
+          className="w-max max-w-[min(calc(420px*var(--ui-space-scale,1)),calc(100vw-64px))] [&_.plus-item-label]:whitespace-normal"
+        >
           {CLAW_MENU_COMMANDS.map((item) => (
             <DropdownMenuItem key={item.command} onSelect={() => pickCommand(item)}>
               {commandIcon(item)}
