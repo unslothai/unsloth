@@ -320,7 +320,25 @@ def test_settings_are_windows_only(host, posix):
         assert client.post("/sandbox/prepare").status_code == 409
 
 
-def test_prepare_starts_one_job_from_the_local_console(host, windows):
+@pytest.fixture
+def _prep_runs_here(monkeypatch):
+    from core.inference import mxc_runtime
+    monkeypatch.setattr(mxc_runtime, "host_prep_runs_here", lambda: True)
+
+
+def test_prepare_never_opens_a_uac_prompt_from_settings(host, windows, monkeypatch):
+    from core.inference import mxc_runtime
+
+    monkeypatch.setattr(mxc_runtime, "host_prep_runs_here", lambda: False)
+    calls, _saved = host
+    with _client(OWNER) as client:
+        response = client.post("/sandbox/prepare")
+    assert response.status_code == 409
+    assert "administrator PowerShell" in response.json()["detail"]
+    assert calls["start"] == 0
+
+
+def test_prepare_starts_one_job_from_the_local_console(host, windows, _prep_runs_here):
     calls, _saved = host
     with _client(OWNER) as client:
         response = client.post("/sandbox/prepare")
@@ -338,7 +356,9 @@ def test_prepare_starts_one_job_from_the_local_console(host, windows):
     assert calls["start"] == 1
 
 
-def test_prepare_refused_while_another_setup_runs_is_a_conflict(host, windows, monkeypatch):
+def test_prepare_refused_while_another_setup_runs_is_a_conflict(
+    host, windows, monkeypatch, _prep_runs_here
+):
     from core.inference import mxc_host_prep_job, sandbox_setup_job
 
     def busy():

@@ -45,14 +45,18 @@ export interface LoreBudget {
   literalChars: StepBudget;
 }
 
-function bookBudget(book: Lorebook | null | undefined): number {
-  return book && book.token_budget > 0 ? book.token_budget : DEFAULT_LORE_BUDGET;
+function bookBudget(book: Lorebook | null | undefined, fallback = DEFAULT_LORE_BUDGET): number {
+  return book && book.token_budget > 0 ? book.token_budget : fallback;
 }
 
-export function loreBudget(books: readonly (Lorebook | null | undefined)[]): LoreBudget {
+/** `fallback`: the budget for books that set none (Settings > Characters). */
+export function loreBudget(
+  books: readonly (Lorebook | null | undefined)[],
+  fallback = DEFAULT_LORE_BUDGET,
+): LoreBudget {
   const withEntries = books.filter((book) => book?.entries?.length);
   return {
-    tokens: withEntries.length ? Math.max(...withEntries.map(bookBudget)) : DEFAULT_LORE_BUDGET,
+    tokens: withEntries.length ? Math.max(...withEntries.map((book) => bookBudget(book, fallback))) : fallback,
     regexSteps: { left: MAX_REGEX_STEPS },
     literalChars: { left: MAX_LITERAL_CHARS },
   };
@@ -194,8 +198,9 @@ function entryHits(entry: LorebookEntry, text: string, budget: LoreBudget): bool
 export function emptyLorebook(): Lorebook {
   return {
     name: "",
-    scan_depth: DEFAULT_SCAN_DEPTH,
-    token_budget: DEFAULT_LORE_BUDGET,
+    // 0: follow the Settings > Characters defaults until the book sets its own.
+    scan_depth: 0,
+    token_budget: 0,
     recursive_scanning: false,
     extensions: {},
     entries: [],
@@ -256,10 +261,11 @@ export function activateLorebook(
   book: Lorebook | null | undefined,
   recentNewestFirst: string[],
   budget: LoreBudget = loreBudget([book]),
+  defaults: { scanDepth?: number; tokenBudget?: number } = {},
 ): ActivatedLore {
   const result: ActivatedLore = { before: [], after: [], atDepth: [], fired: [] };
   if (!book || !Array.isArray(book.entries) || book.entries.length === 0) return result;
-  const depth = Math.max(1, book.scan_depth || DEFAULT_SCAN_DEPTH);
+  const depth = Math.max(1, book.scan_depth || defaults.scanDepth || DEFAULT_SCAN_DEPTH);
   // Oldest to newest, keeping the tail: an over-long window drops the oldest text, not a reply's ending.
   const chat = recentNewestFirst.slice(0, depth).reverse().join("\n");
   const live = book.entries.filter((entry) => entry.enabled !== false && entry.content?.trim());
@@ -293,7 +299,7 @@ export function activateLorebook(
     ([a, ra], [b, rb]) =>
       Number(rb === "constant") - Number(ra === "constant") || priorityOf(b) - priorityOf(a) || orderOf(a) - orderOf(b),
   );
-  const own = bookBudget(book);
+  const own = bookBudget(book, defaults.tokenBudget);
   let used = 0;
   const kept: [LorebookEntry, "constant" | "keyword"][] = [];
   for (const [entry, reason] of ranked) {

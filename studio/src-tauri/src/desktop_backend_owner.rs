@@ -176,7 +176,7 @@ fn probe_credential(body: &[u8], secret: &str) -> Result<ProbeCredential, String
 }
 
 pub(crate) fn desktop_candidate_ports() -> std::vec::IntoIter<u16> {
-    let configured = crate::desktop_port::configured_port(
+    let configured = crate::desktop_port::configured_or_saved(
         std::env::var_os(crate::desktop_port::PORT_ENV).as_deref(),
     )
     .ok()

@@ -662,6 +662,52 @@ def test_a_group_norm_batch_frees_the_card_where_each_row_would_alone(monkeypatc
     assert torch.equal(out, untiled)
 
 
+def test_retained_batch_rows_keep_later_rows_in_a_solo_renders_tiles(monkeypatch):
+    """Decoded rows held on the card until the concat must not shrink a later row's tiles below a solo decode's."""
+    import weakref
+
+    vae = _hunyuan_image()
+    z = torch.randn(1, 8, 96, 96, generator = torch.Generator().manual_seed(5)).expand(3, -1, -1, -1)
+    with torch.no_grad():
+        solo = vae.decode(z[:1]).sample
+    assert vt.install(vae)
+    ratio = vt.compression_ratio(vae)
+    state = _free_first_setup(monkeypatch, vae, before = 3000.0, after = 16144.0)
+    held = []
+
+    def free(
+        v,
+        zz,
+        cached = True,
+    ):
+        out = 4 * 4 * zz.shape[0] * zz.shape[-2] * zz.shape[-1] * ratio * ratio / 2**20
+        kept = sum(t.numel() * t.element_size() for t in (r() for r in held) if t is not None)
+        return (16144.0 if state["freed"] else 3000.0) - out - kept / 2**20, 1.0
+
+    monkeypatch.setattr(vt, "_free_mib", free)
+    real, tiles = vt.tiled_decode, []
+
+    def spy(
+        v,
+        zz,
+        return_dict = True,
+        max_area = "auto",
+    ):
+        ret = real(v, zz, return_dict = return_dict, max_area = max_area)
+        tiles.append(vae_tiles(v))
+        held.append(weakref.ref(ret[0]))
+        return ret
+
+    monkeypatch.setattr(vt, "tiled_decode", spy)
+    out = _decode_with(vae, z)
+    assert state["freed"] == 1
+    # one row alone: 0.75 * (16144 - 144) / 1.3 >= 96 * 96; one retained ~108 MiB row would fall under it
+    assert tiles == [(96, 96)] * 3
+    for i in range(z.shape[0]):
+        assert torch.equal(out[i : i + 1], solo)
+    assert out.device == z.device
+
+
 def test_free_first_only_where_tiles_would_split_group_norm_statistics(monkeypatch):
     """No GroupNorm, a whole map that already fits, and the kill switch all keep the card as it is."""
     q = _qwen_image_21()

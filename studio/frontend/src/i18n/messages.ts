@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { currentEnglishMessages } from "./english";
 import { getLocale } from "./locale-store";
 import { LOCALES } from "./locale-tags";
-import { en } from "./locales/en";
+import type { en } from "./locales/en";
 import type { InterpolationValues, MessageKey, MessageTree } from "./types";
 
 export { LOCALES };
@@ -11,11 +12,14 @@ export { LOCALES };
 export type Locale = keyof typeof LOCALES;
 export type TranslationKey = MessageKey<typeof en>;
 
-const loadedMessages: Partial<Record<Locale, MessageTree>> = {
-  en,
-};
+const loadedMessages: Partial<Record<Locale, MessageTree>> = {};
+// English is always loaded; strings of lazily loaded surfaces join it when their module loads.
+Object.defineProperty(loadedMessages, "en", {
+  enumerable: true,
+  get: currentEnglishMessages,
+});
 export const messages = loadedMessages as typeof loadedMessages & {
-  en: typeof en;
+  readonly en: typeof en;
 };
 
 type LazyLocale = Exclude<Locale, "en">;

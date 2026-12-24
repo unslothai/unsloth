@@ -100,6 +100,10 @@ def is_fused_q8_0_installed() -> bool:
     return _fused_q8_0_installed
 
 
+def is_forward_patched() -> bool:
+    return _forward_patched
+
+
 def is_compiled_dequant_installed() -> bool:
     return _compiled_dequant_installed
 
@@ -190,6 +194,7 @@ def _install_fused_q8_0(gguf_utils: Any, logger: Any) -> bool:
         if not _torch_supports_fused_q8_0(torch.__version__):
             return False
         from . import diffusion_gguf_exact as gguf_exact  # noqa: PLC0415
+        from . import diffusion_gguf_w8a8 as gguf_w8a8  # noqa: PLC0415
 
         compiled = torch.compile(_q8_0_blocks_dequant_cast, dynamic = True)
         blocks_fn = _guard(compiled, _q8_0_blocks_dequant_cast, logger)
@@ -205,6 +210,12 @@ def _install_fused_q8_0(gguf_utils: Any, logger: Any) -> bool:
             quant_type = getattr(weight, "quant_type", None)
             if dtype is None or weight.dim() != 2:
                 return stock_forward(self, inputs)
+            int8 = quant_type is not None and gguf_w8a8.takes(self, inputs)
+            if int8:
+                codes = gguf_w8a8.packed_codes(weight, quant_type)
+                if codes is not None:
+                    bias = self.bias.to(dtype) if self.bias is not None else None
+                    return gguf_w8a8.multiply(self, inputs, codes, bias)
             exact_fn = gguf_exact.exact_function(quant_type) if quant_type is not None else None
             if exact_fn is not None:
                 if not (q8_0 if quant_type == _Q8_0 else fused_cast) or not gguf_exact.row_aligned(
@@ -228,6 +239,10 @@ def _install_fused_q8_0(gguf_utils: Any, logger: Any) -> bool:
                     dense = half.to(dtype)
                 del half  # as in the stock forward, an fp32 dequant is freed before the matmul
             bias = self.bias.to(dtype) if self.bias is not None else None
+            if int8 and dense.dtype == torch.bfloat16:
+                codes = gguf_w8a8.dense_codes(dense)
+                del dense
+                return gguf_w8a8.multiply(self, inputs, codes, bias)
             return F.linear(inputs, dense, bias)
 
         if apply_patch(linear_cls, _FORWARD_ATTR, forward_native, force = True):

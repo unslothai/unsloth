@@ -9,6 +9,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
@@ -17,7 +18,11 @@ register("./store-settings-resolver.mjs", import.meta.url);
 const { settingsHttp, deepMerge } = await import(
   "./helpers/store-stubs/settings-http.ts"
 );
-const { useChatRuntimeStore, beginThreadScopedPairing } = await import(
+const {
+  awaitStartedThreadScopedSettingsWrites,
+  beginThreadScopedPairing,
+  useChatRuntimeStore,
+} = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
 const {
@@ -94,9 +99,9 @@ function sampling() {
 
 const AUTOMATIC = { temperature: 1, topP: 0.9, topK: 64, systemPrompt: "" };
 
-async function settled(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 600));
-}
+// A chat's settings are written through an import, which no timer covers.
+const elapse = mockElapsedTime(awaitStartedThreadScopedSettingsWrites);
+const settled = () => elapse(600);
 
 test.before(async () => {
   settingsHttp.settings = {};
@@ -548,4 +553,48 @@ test("New chat restores ordinary sampling edits made since the model loaded", ()
   store().setActiveThreadId("new-thread");
   store().applyThreadScopedSettings(null, null);
   assert.equal(store().params.temperature, 0.23);
+});
+
+test("a remembered Max limit reaches the loaded model as its window, not the marker", () => {
+  loadOrPoll(GEMMA);
+  const store = useChatRuntimeStore.getState;
+  store().setRememberedParamsForModel(GEMMA, { maxTokens: REMEMBERED_MAX_TOKENS_MAX });
+  assert.equal(store().paramsByModel[GEMMA]?.maxTokens, REMEMBERED_MAX_TOKENS_MAX);
+  assert.equal(store().params.maxTokens, CONTEXT);
+  store().setRememberedParamsForModel(GEMMA, { maxTokens: CONTEXT * 2 });
+  assert.equal(store().params.maxTokens, CONTEXT);
+});
+
+test("Codex speed stays with a chat across model changes and starts off for new chats", () => {
+  const live = useChatRuntimeStore.getState;
+  live().setActiveThreadId("codex-draft");
+  live().applyThreadScopedSettings(null, null);
+  live().setCodexFastMode(true);
+  live().applyThreadScopedSettings("codex-draft", null);
+  assert.equal(live().codexFastMode, true);
+  loadOrPoll(GEMMA);
+  loadOrPoll(QWEN);
+  assert.equal(live().codexFastMode, true);
+  live().setActiveThreadId("codex-other");
+  live().applyThreadScopedSettings("codex-other", { reasoningEnabled: true });
+  assert.equal(live().codexFastMode, false);
+  live().setActiveThreadId("codex-draft");
+  live().applyThreadScopedSettings("codex-draft", { codexFastMode: true });
+  assert.equal(live().codexFastMode, true);
+  live().setActiveThreadId("codex-new");
+  live().applyThreadScopedSettings(null, null);
+  assert.equal(live().codexFastMode, false);
+});
+
+test("Codex speed chosen on an unsaved chat survives its first send", () => {
+  const live = useChatRuntimeStore.getState;
+  live().setActiveThreadId(null);
+  live().applyThreadScopedSettings(null, null);
+  live().setCodexFastMode(true);
+  live().setActiveThreadId("codex-first-send", { draftMaterialized: true });
+  assert.equal(live().codexFastMode, true);
+  live().applyThreadScopedSettings("codex-first-send", null);
+  assert.equal(live().codexFastMode, true);
+  live().setActiveThreadId("codex-elsewhere");
+  assert.equal(live().codexFastMode, false);
 });

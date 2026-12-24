@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from .diffusion_families import _FAMILIES as IMAGE_FAMILIES
 from .diffusion_families import family_selectable, mirror_repo, pipeline_device_refused
 from .diffusion_inference_info import family_inference_infos
+from .video_families import _FAMILIES as VIDEO_FAMILIES
 from .video_families import pipeline_available_video_families
 
 
@@ -64,9 +65,14 @@ def media_catalog_payload(device: Optional[str] = None) -> MediaCatalogResponse:
             rows.append(_row("image", fam.name, fam.base_repo, bf16_gb.get(fam.name)))
         if fam.catalog_gguf_repo:
             rows.append(_row("image", fam.name, fam.catalog_gguf_repo, None, low_vram = True))
-    for fam in pipeline_available_video_families(device = device):
-        sizes = fam.bf16_components_gb
-        rows.append(_row("video", fam.name, fam.base_repo, sum(sizes) if sizes else None))
+    # A pipeline this device refuses (modular workflow on MPS) drops only its row: the GGUF still loads natively.
+    runnable = {fam.name for fam in pipeline_available_video_families(device = device)}
+    for fam in VIDEO_FAMILIES:
+        if not family_selectable(fam):
+            continue
+        if fam.name in runnable:
+            sizes = fam.bf16_components_gb
+            rows.append(_row("video", fam.name, fam.base_repo, sum(sizes) if sizes else None))
         if fam.gguf_repo:
             rows.append(_row("video", fam.name, fam.gguf_repo, None, low_vram = True))
     return MediaCatalogResponse(models = rows)

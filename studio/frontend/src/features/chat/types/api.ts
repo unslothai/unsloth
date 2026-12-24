@@ -69,12 +69,15 @@ export interface LoadModelRequest {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
+  engine_mtp?: "auto" | "on" | "off";
+  engine_parallel_requests?: number | null;
   engine?: InferenceEngineId;
   model_path: string;
   load_request_id?: string | null;
 
   force_reload?: boolean;
   alongside?: boolean;
+  use_saved_settings?: boolean;
   /** Set only after the user confirms: the load replaces the shared llama-server. */
   force_cancel_active?: boolean;
   nativePathLease?: string | null;
@@ -238,6 +241,8 @@ export interface LoadModelResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
+  engine_mtp?: "auto" | "on" | "off";
+  engine_parallel_requests?: number | null;
   engine?: InferenceEngineId;
   is_mlx?: boolean;
   evicted?: string[];
@@ -263,6 +268,7 @@ export interface LoadModelResponse {
   has_audio_input?: boolean;
   has_video_input?: boolean;
   speaks?: boolean;
+  chat_audio?: boolean;
   inference?: {
     temperature?: number;
     top_p?: number;
@@ -326,9 +332,11 @@ export interface LoadModelResponse {
   overflow_layers?: number | null;
   gpu_weights_mib?: number | null;
   host_weights_mib?: number | null;
+  disk_table_mib?: number | null;
   expert_cache_mib?: number | null;
   offload_overridden?: boolean | null;
   gpu_backend_unavailable?: boolean | null;
+  gpu_backend_error?: string | null;
   cpu_fallback_reason?: CpuFallbackReason | null;
   mmproj_fallback_reason?: MmprojFallbackReason | null;
   n_cpu_moe?: number;
@@ -372,6 +380,8 @@ export interface InferenceStatusResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
+  engine_mtp?: "auto" | "on" | "off";
+  engine_parallel_requests?: number | null;
   engine?: InferenceEngineId;
   is_mlx?: boolean;
   is_npu?: boolean;
@@ -420,6 +430,7 @@ export interface InferenceStatusResponse {
   has_video_input?: boolean;
   /** Answers a spoken question in its own voice when asked for modalities ["text", "audio"]. */
   speaks?: boolean;
+  chat_audio?: boolean;
   loading: string[];
   loaded: string[];
   serving?: string[];
@@ -495,10 +506,12 @@ export interface InferenceStatusResponse {
   overflow_layers?: number | null;
   gpu_weights_mib?: number | null;
   host_weights_mib?: number | null;
+  disk_table_mib?: number | null;
   /** --moe-cache-mib auto: every routed expert in RAM, this many MiB cached on the GPU. */
   expert_cache_mib?: number | null;
   offload_overridden?: boolean | null;
   gpu_backend_unavailable?: boolean | null;
+  gpu_backend_error?: string | null;
   cpu_fallback_reason?: CpuFallbackReason | null;
   mmproj_fallback_reason?: MmprojFallbackReason | null;
   n_cpu_moe?: number;
@@ -584,6 +597,10 @@ export interface ApiMonitorEntry {
   ttft_ms?: number | null;
   tok_per_sec?: number | null;
   prompt_tok_per_sec?: number | null;
+  /** Running rows only: streamed deltas per second. */
+  live_tok_per_sec?: number | null;
+  /** Running rows only: streamed deltas so far. */
+  live_completion_tokens?: number | null;
   stop_reason?: string | null;
 }
 
@@ -679,6 +696,7 @@ export interface OpenAIChatMessage {
 
 export interface OpenAIChatCompletionsRequest {
   model: string;
+  unsloth_background?: boolean;
   messages: OpenAIChatMessage[];
   stream: boolean;
   /** Reasoning-class OpenAI models reject these; caller may omit. */
@@ -695,6 +713,7 @@ export interface OpenAIChatCompletionsRequest {
   image_base64?: string;
   audio_base64?: string;
   extra_audio_base64?: string[];
+  modalities?: ("text" | "audio")[];
   video_base64?: string;
   use_adapter?: boolean | string | null;
   enable_thinking?: boolean | null;
@@ -713,9 +732,15 @@ export interface OpenAIChatCompletionsRequest {
   thinking?: { type: "disabled" | "enabled" } | null;
   enable_tools?: boolean | null;
   enabled_tools?: string[];
-  tool_choice?: "auto" | "none";
+  tool_choice?:
+    | "auto"
+    | "none"
+    | { type: "function"; function: { name: string } };
   mcp_enabled?: boolean;
   mcp_image?: string;
+  image_generator?: string;
+  /** Create image is on: the Studio MCP generate_image gets the Create image hint. */
+  create_image_server?: string;
   studio_tool_history?: boolean;
   confirm_tool_calls?: boolean;
   /** "ask" every call, "auto" unsafe only, "off" never, "full" never and no sandbox. Unset = ask. */
@@ -770,7 +795,6 @@ export interface OpenAIChatCompletionsRequest {
    *  Tools pill is on, the backend forwards a top-level `container` on /v1/messages so filesystem
    *  state persists; unset is auto-created. */
   anthropic_code_exec_container_id?: string | null;
-  /** Opus 4.6 / 4.7 only; dropped silently elsewhere. */
   fast_mode?: boolean | null;
   /** The backend only emits the usage chunk when include_usage is set. */
   stream_options?: { include_usage?: boolean } | null;
@@ -801,6 +825,7 @@ export interface OpenAIChatChunk {
   };
   timings?: Record<string, number>;
   quote_cut?: boolean;
+  reasoning_checkpoint?: boolean;
   context_truncated?: {
     dropped_messages: number;
     prompt_tokens_before?: number;
@@ -829,6 +854,8 @@ export interface OpenAIChatChunk {
     summary_source?: "unsloth";
     // cloud fits only: turns were dropped, after a summary call failed (true) or could not help (false)
     summary_failed?: boolean;
+    // cloud fits only: non-system turns already replaced by the summary ahead of a post-summary trim
+    summary_covered?: number;
     // boundary text lets the count be re-derived after deleting an already evicted prompt
     boundary_anchor?: string;
     // discard a replayed boundary when its trim used more headroom than the current request

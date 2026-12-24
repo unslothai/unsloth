@@ -32,6 +32,12 @@ def _load():
 bc = _load()
 
 
+needs_hooks_stack = pytest.mark.skipif(
+    not hasattr(torch._C._autograd, "_top_saved_tensors_default_hooks"),
+    reason = "torch < 2.8 cannot tell a non-reentrant checkpoint",
+)
+
+
 @pytest.fixture(autouse = True)
 def _block_env(monkeypatch):
     for key in (
@@ -43,6 +49,7 @@ def _block_env(monkeypatch):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 0.0)
 
 
 @pytest.mark.parametrize(
@@ -335,6 +342,7 @@ def test_static_reason_full_finetuning(monkeypatch):
         is_cuda = True
 
     layer = torch.nn.Linear(4, 4)  # every weight trainable
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch, "__version__", "2.14.1")
     assert bc._auto_static_reason(layer, FakeCuda()) == "full finetuning"
@@ -454,3 +462,58 @@ def test_auto_blocks_on_several_devices_keep_graphs_off(monkeypatch):
     auto = bc._CUDAGRAPH_STATE["auto"]
     assert auto["phase"] == "off" and auto["why"] == "blocks on several devices"
     assert compiles == ["plain"] and not timed
+
+
+def _nonreentrant_step(layers, calls):
+    calls.clear()
+    x = torch.randn(2, 16, 8, requires_grad = True)
+    h = x
+    for layer in layers:
+        h = torch.utils.checkpoint.checkpoint(layer, h, use_reentrant = False)
+    h.sum().backward()
+    return list(calls)
+
+
+def _keep_planner(monkeypatch, pending):
+    state = {"pending": pending}
+    fake = types.ModuleType("unsloth.models._utils")
+    fake.checkpoint_skip_pending = lambda: state["pending"]
+    monkeypatch.setitem(sys.modules, "unsloth.models._utils", fake)
+    return state
+
+
+def test_auto_waits_for_the_keep_plan_under_nonreentrant_checkpointing(monkeypatch):
+    layers, calls, _, timed = _harness(monkeypatch)
+    plan = _keep_planner(monkeypatch, pending = True)
+    assert set(_nonreentrant_step(layers, calls)) == {"plain"}
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    assert auto["phase"] == "probe" and auto["why"] is None
+    plan["pending"] = False
+    for _ in range(bc._AUTO_WARMUP_PASSES + 2):
+        _step(layers, calls)
+    assert auto["decision"] == "on"
+    assert _step(layers, calls) == ["graphs", "graphs"]
+    assert auto["phase"] == "on"
+    assert len(timed) == bc._AUTO_MEASURE_CALLS
+
+
+@needs_hooks_stack
+def test_auto_nonreentrant_after_the_plan_keeps_graphs_off(monkeypatch):
+    layers, calls, _, timed = _harness(monkeypatch)
+    _keep_planner(monkeypatch, pending = False)
+    for _ in range(3):
+        assert set(_nonreentrant_step(layers, calls)) == {"plain"}
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    assert auto["phase"] == "off" and auto["why"] == "non-reentrant checkpointing"
+    assert not timed
+
+
+@needs_hooks_stack
+def test_auto_nonreentrant_wait_for_the_plan_is_capped(monkeypatch):
+    layers, calls, _, timed = _harness(monkeypatch)
+    _keep_planner(monkeypatch, pending = True)
+    for _ in range(6):
+        assert set(_nonreentrant_step(layers, calls)) == {"plain"}
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    assert auto["phase"] == "off" and auto["why"] == "non-reentrant checkpointing"
+    assert not timed

@@ -3,8 +3,10 @@
 
 // No path aliases here, so node:test can import it directly.
 
+import "../../../i18n/en/surfaces.ts";
 import { normalizeTimestamp } from "../../../features/hub/inventory/inventory-timestamps.ts";
 import { modelSearchTermsFor } from "../../../features/hub/lib/search-text.ts";
+import type { TranslationKey } from "../../../i18n/messages.ts";
 import {
   compactHaystackHasTerms,
   compactSearchHaystack,
@@ -16,9 +18,21 @@ export const DEVICE_TAB = "device";
 export const CONNECTED_TAB = "connected";
 /** One-click setups offered on an empty Connected tab, beside Add connection. */
 export const DEFAULT_PROVIDERS = [
-  { type: "openai", label: "Connect ChatGPT", connect: "openai_codex" },
-  { type: "anthropic", label: "Connect Anthropic", connect: "anthropic" },
-] as const;
+  {
+    type: "openai",
+    labelKey: "composerModelPicker.empty.connectChatGpt",
+    connect: "openai_codex",
+  },
+  {
+    type: "anthropic",
+    labelKey: "composerModelPicker.empty.connectAnthropic",
+    connect: "anthropic",
+  },
+] as const satisfies readonly {
+  type: string;
+  labelKey: TranslationKey;
+  connect: string;
+}[];
 export const OFF_LEVEL = "off";
 
 export type RowKind =
@@ -43,16 +57,16 @@ export const DEVICE_SECTIONS = [
 ] as const;
 export type DeviceSection = (typeof DEVICE_SECTIONS)[number];
 export type ListSection = DeviceSection | "recommended";
-export const SECTION_LABEL: Record<ListSection, string> = {
-  recommended: "Recommended",
-  unsloth: "Unsloth",
-  other: "Other models",
-  npu: "NPU",
-  exported: "Exported",
-  fineTuned: "Trained",
-  custom: "Custom folders",
-  lmstudio: "LM Studio",
-  modelsDir: "Local models",
+export const SECTION_LABEL: Record<ListSection, TranslationKey> = {
+  recommended: "composerModelPicker.sections.recommended",
+  unsloth: "composerModelPicker.sections.unsloth",
+  other: "composerModelPicker.sections.other",
+  npu: "composerModelPicker.sections.npu",
+  exported: "composerModelPicker.sections.exported",
+  fineTuned: "composerModelPicker.sections.fineTuned",
+  custom: "composerModelPicker.sections.custom",
+  lmstudio: "composerModelPicker.sections.lmstudio",
+  modelsDir: "composerModelPicker.sections.modelsDir",
 };
 
 export function repoSection(id: string): DeviceSection {
@@ -133,18 +147,18 @@ export interface LoadedCopy {
 }
 
 export type DeviceSort = "recent" | "size" | "name";
-export const DEVICE_SORT_LABEL: Record<DeviceSort, string> = {
-  recent: "Recent",
-  size: "Size",
-  name: "Name",
+export const DEVICE_SORT_LABEL: Record<DeviceSort, TranslationKey> = {
+  recent: "composerModelPicker.sort.recent",
+  size: "composerModelPicker.sort.size",
+  name: "composerModelPicker.sort.name",
 };
 export const DEVICE_SORT_ORDER: Record<
   DeviceSort,
-  { desc: string; asc: string }
+  { desc: TranslationKey; asc: TranslationKey }
 > = {
-  recent: { desc: "Newest first", asc: "Oldest first" },
-  size: { desc: "Largest first", asc: "Smallest first" },
-  name: { desc: "Z to A", asc: "A to Z" },
+  recent: { desc: "composerModelPicker.sort.newestFirst", asc: "composerModelPicker.sort.oldestFirst" },
+  size: { desc: "composerModelPicker.sort.largestFirst", asc: "composerModelPicker.sort.smallestFirst" },
+  name: { desc: "composerModelPicker.sort.zToA", asc: "composerModelPicker.sort.aToZ" },
 };
 /** Each key's first direction: newest and largest first, names A to Z. */
 export const DEVICE_SORT_DESC: Record<DeviceSort, boolean> = {
@@ -159,13 +173,13 @@ export type FormatFilter =
   | "safetensors"
   | "npu"
   | "media";
-export const FORMAT_FILTER_LABEL: Record<FormatFilter, string> = {
-  all: "All",
-  gguf: "GGUF",
-  mlx: "MLX",
-  safetensors: "Safetensors",
-  npu: "NPU",
-  media: "Image/video gen",
+export const FORMAT_FILTER_LABEL: Record<FormatFilter, TranslationKey> = {
+  all: "composerModelPicker.formats.all",
+  gguf: "composerModelPicker.formats.gguf",
+  mlx: "composerModelPicker.formats.mlx",
+  safetensors: "composerModelPicker.formats.safetensors",
+  npu: "composerModelPicker.formats.npu",
+  media: "composerModelPicker.formats.media",
 };
 
 export function isGenerationMedia(media: PickerRow["media"]): boolean {
@@ -557,12 +571,16 @@ export function pickerDropOffset(
   return Math.max(PICKER_EDGE - triggerBottom, Math.min(PICKER_GAP, fits));
 }
 
-/** Mirrors --composer-picker-w in index.css. */
+/** Mirrors --composer-picker-w in index.css, or the Settings width override. */
 export function pickerWidth(
   viewportWidth: number,
   scale: number,
   zoomOut = 1,
+  fixed: number | null = null,
 ): number {
+  if (fixed !== null) {
+    return Math.min(fixed * zoomOut, viewportWidth - 32);
+  }
   return Math.min(
     520 * scale * zoomOut,
     Math.max(360 * scale, viewportWidth * 0.3),
@@ -692,10 +710,16 @@ export function canUpdateGgufVariant(
   variant: { update_available?: boolean } | undefined,
   isGguf = true,
 ): boolean {
-  if (!isGguf || variant?.update_available !== true) {
+  if (variant?.update_available !== true) {
     return false;
   }
-  return row.kind === "gguf" || (row.kind === "hub" && row.format === "gguf");
+  if ((row.kind === "cached" || row.kind === "hub") && row.format === "mlx") {
+    return true;
+  }
+  return (
+    isGguf &&
+    (row.kind === "gguf" || (row.kind === "hub" && row.format === "gguf"))
+  );
 }
 
 export function quantUpdateCachePath(
@@ -705,4 +729,13 @@ export function quantUpdateCachePath(
   return (
     variant.cache_ref || variant.cache_path || repo?.cache_path || undefined
   );
+}
+
+/** A local effort model has no Off stop: its lowest one is "none". */
+export function isThinkingOffLevel(level: string): boolean {
+  return level === OFF_LEVEL || level === "none";
+}
+
+export function mayThinkWithTools(checkpoint: string): boolean {
+  return /inkling-2-mini/i.test(checkpoint);
 }

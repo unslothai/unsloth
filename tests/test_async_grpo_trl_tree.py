@@ -85,8 +85,13 @@ NAMES = (
     "_check_async_grpo_adapter_servable",
     "_async_grpo_tensor_save",
     "_async_grpo_tensor_sync_scope",
+    "_tree_global_names",
     "_tree_gdn_callers",
     "_tree_gdn_plan",
+    "record_tree_namespace_patch",
+    "_tree_repatch_hook",
+    "_keep_tree_patched",
+    "_stock_patch_tree",
     "_patch_tree_gdn_namespace",
     "_unsloth_patch_tree_gdn",
     "_patch_tree_recurrent_namespace",
@@ -173,6 +178,7 @@ def _load():
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
     ns = {
         "os": os,
+        "sys": sys,
         "copy": __import__("copy"),
         "inspect": __import__("inspect"),
         "textwrap": __import__("textwrap"),

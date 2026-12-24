@@ -13,16 +13,28 @@ const CharacterEditorPage = lazy(() =>
   })),
 );
 
+export type CharacterEditSearch = { assistant?: true };
+
 export const Route = createRoute({
   getParentRoute: () => rootRoute,
   // `new` creates a character; any other id edits that one.
   path: "/characters/$characterId/edit",
   staticData: { titleKey: "shell.navigation.characters" },
+  validateSearch: (search: Record<string, unknown>): CharacterEditSearch =>
+    search.assistant === true || search.assistant === "true" ? { assistant: true } : {},
   beforeLoad: () => requireAuth(),
   component: CharacterEditorRoute,
 });
 
 function CharacterEditorRoute(): ReactElement {
   const { characterId } = Route.useParams();
-  return <CharacterEditorPage key={characterId} characterId={characterId === "new" ? null : characterId} />;
+  const { assistant } = Route.useSearch();
+  const newKind = assistant ? "assistant" : "character";
+  return (
+    <CharacterEditorPage
+      key={`${characterId}-${newKind}`}
+      characterId={characterId === "new" ? null : characterId}
+      newKind={newKind}
+    />
+  );
 }

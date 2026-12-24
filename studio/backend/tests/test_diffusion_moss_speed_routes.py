@@ -176,6 +176,87 @@ def test_moss_races_the_kernel_with_the_switch_unset_on_quantized_weights(card, 
     assert D.install(pipe, _TARGET) == 0 and D.routed_count(pipe) == 0
 
 
+def test_moss_races_the_kernel_on_a_hosted_int8_file_at_the_unset_speed(card, monkeypatch):
+    """A T4 reads the hosted ConvRot file into Studio's own Linear class, which is no ``nn.Linear``. Only a card that
+    attends in float16 races it: a bfloat16 card keeps its attention, quantized or not, at the unset speed."""
+    from core.inference.diffusion_native_quant import NATIVE_INT8, native_linear_class
+
+    _fake_cuda(monkeypatch)
+    dit = _tiny(torch.float32)
+    proj = fused._blocks(dit)[0].proj
+    proj["o"] = native_linear_class()(proj["o"], NATIVE_INT8, act_int8 = True)
+    pipe, t4 = _Pipe(dit), types.SimpleNamespace(device = "cuda", dtype = torch.float32)
+    for unset in (True, False):
+        assert D.install(pipe, _TARGET, speed_unset_only = unset) == 0
+    assert D.install(_Pipe(_quantize_one(_tiny())), _TARGET, speed_unset_only = True) == 0
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 5))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "Tesla T4")
+    for unset in (True, False):
+        assert D.install(pipe, t4, speed_unset_only = unset) == 5
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_FP16_ATTENTION", "0")
+    assert D.install(pipe, t4, speed_unset_only = True) == 0
+
+
+def test_moss_races_the_kernel_on_a_hosted_int8_file_on_strix_halo(card, monkeypatch):
+    from core.inference.diffusion_native_quant import NATIVE_FP8, NATIVE_INT8, native_linear_class
+
+    _fake_cuda(monkeypatch)
+    monkeypatch.setattr(I, "_is_rocm", lambda: True)
+    arch = ["gfx1151"]
+    monkeypatch.setattr(I, "_gfx_arch", lambda index: arch[0])
+    dit = _tiny()
+    proj = fused._blocks(dit)[0].proj
+    proj["o"] = native_linear_class()(proj["o"], NATIVE_INT8, act_int8 = True)
+    assert not D.quantized_weights(dit)
+    pipe = _Pipe(dit)
+    fp8 = _tiny()
+    proj = fused._blocks(fp8)[0].proj
+    proj["o"] = native_linear_class()(proj["o"], NATIVE_FP8)
+    for system in ("linux", "win32"):
+        monkeypatch.setattr(D.sys, "platform", system)
+        assert D.install(pipe, _TARGET) == 5
+        assert D.install(pipe, _TARGET, speed_active = False) == 0
+        assert D.install(_Pipe(_tiny()), _TARGET) == 0
+        assert D.install(_Pipe(fp8), _TARGET) == 0
+        assert D.install(pipe, _TARGET, policy = "off") == 0
+    arch[0] = "gfx1201"
+    monkeypatch.setattr(D.sys, "platform", "linux")
+    assert D.install(pipe, _TARGET) == 0
+
+
+def test_a_skipped_auto_route_says_why(card, monkeypatch):
+    class _Log:
+        def __init__(self):
+            self.lines = []
+
+        def info(self, message, *args):
+            self.lines.append(message % args)
+
+        debug = warning = info
+
+    def skips(pipe, **kwargs):
+        log = _Log()
+        D.install(pipe, _TARGET, logger = log, **kwargs)
+        return [line for line in log.lines if "Auto keeps the standard attention" in line]
+
+    _fake_cuda(monkeypatch)
+    dense, quantized = _Pipe(_tiny()), _Pipe(_quantize_one(_tiny()))
+    assert skips(quantized) == [] and skips(quantized, policy = "off") == []
+    (line,) = skips(dense)
+    assert "MOSSImageTransformer" in line and "INT8 weights only" in line
+    (line,) = skips(quantized, speed_active = False)
+    assert "Speed is off" in line
+    (line,) = skips(quantized, speed_unset_only = True)
+    assert "Speed is unset" in line
+    monkeypatch.setattr(I, "_is_rocm", lambda: True)
+    monkeypatch.setattr(I, "_gfx_arch", lambda index: "gfx1201")
+    (line,) = skips(quantized)
+    assert "no measurement" in line
+    other = type("SomeOtherDiT", (torch.nn.Module,), {})()
+    assert skips(_Pipe(other)) == []
+
+
 def test_a_request_by_name_routes_a_bf16_moss(card, monkeypatch):
     _fake_cuda(monkeypatch)
     pipe = _Pipe(_tiny())

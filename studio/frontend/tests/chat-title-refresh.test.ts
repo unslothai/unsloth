@@ -102,6 +102,7 @@ test("an empty chat has nothing to title", () => {
 
 test("a refresh is as cheap as the automatic title, with its own prompt", async () => {
   const automatic = await buildTitleRequest(LOCAL, "User: hi");
+  assert.equal(automatic?.unsloth_background, true);
   const refresh = await buildTitleRefreshRequest(LOCAL, "User: hi");
   assert.equal(
     automatic?.messages?.[0]?.content,
@@ -271,6 +272,17 @@ test("a thinking model that spends the title budget reasoning is retried with mo
   assert.deepEqual(cut.budgets, [24]);
 });
 
+test("an external title refresh keeps the first nonblank line after thinking", async () => {
+  const checkpoint = buildExternalModelId("fixture", "reasoning-model");
+  const request: TitleRequest = { model: checkpoint, stream: true, max_tokens: 1024, messages: [] };
+  const provider = titleServer([
+    { reasoning: "checking topic", finish: "length", throwAfter: true },
+    { content: "<think>Topic found.</think>\n\nMatrix Inversion Basics\nExtra text", finish: "stop" },
+  ]);
+  assert.equal(await requestTitle(request, provider.send), "Matrix Inversion Basics");
+  assert.deepEqual(provider.budgets, [1024, 4096]);
+});
+
 test("a chat on the NPU is titled without asking the NPU model", () => {
   const npu = "lemonade:qwen3.8-FLM";
   assert.equal(titleCheckpoint("", npu), "");
@@ -429,19 +441,31 @@ test("a second Regenerate title while one runs leaves the running request's toas
   assert.match(fn, /if \(outcome === "busy"\) return; if \(outcome === "empty"\)/);
 });
 
-test("the chat header menu offers Regenerate title like the Library, off while generating", () => {
+test("the chat Rename dialog offers Regenerate title like the Library, off while generating", () => {
   const menu = readFileSync(
     new URL("../src/features/chat/components/chat-header-menu.tsx", import.meta.url),
     "utf8",
   );
+  assert.doesNotMatch(menu, /regenerateTitle|regenerateChatTitleWithToast/);
+  const sidebar = readFileSync(
+    new URL("../src/components/app-sidebar.tsx", import.meta.url),
+    "utf8",
+  ).replace(/\s+/g, " ");
+  // Training runs share the dialog; only a chat has a title to regenerate.
+  const start = sidebar.indexOf('{renamingTarget?.kind === "chat" && (');
+  assert.ok(start >= 0, "the button is gated to chat targets");
+  const button = sidebar.slice(start, sidebar.indexOf("</Button>", start));
+  assert.match(button, /onClick=\{\(\) => regenerateRenamingChatTitle\(renamingTarget\.item\)\}/);
+  // A comparison's id is its pair's; runningByThreadId is keyed by each pane's thread.
   assert.match(
-    menu,
-    /icon=\{Refresh01Icon\}\s*onSelect=\{\(\) => void regenerateChatTitleWithToast\(menu\.item\)\}\s*disabled=\{generating\}/,
+    button,
+    /disabled=\{getSidebarItemThreadIds\(renamingTarget\.item\)\.some\(\(id\) => Boolean\(runningByThreadId\[id\]\),? ?\)\}/,
   );
-  assert.match(menu, /t\("library\.menu\.regenerateTitle"\)/);
+  assert.match(button, /\{t\("library\.menu\.regenerateTitle"\)\} $/);
+  // Closed before the handler writes the title, so no stale draft can be saved over it.
   assert.match(
-    menu,
-    /getSidebarItemThreadIds\(menu\.item\)\.some\(\(id\) => Boolean\(s\.runningByThreadId\[id\]\)\)/,
+    sidebar,
+    /function regenerateRenamingChatTitle\(item: SidebarItem\) \{ setRenamingTarget\(null\); void regenerateChatTitleWithToast\(item\); \}/,
   );
   const library = readFileSync(
     new URL("../src/features/library/chats/chats-library.tsx", import.meta.url),

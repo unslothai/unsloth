@@ -180,13 +180,18 @@ def saving(monkeypatch, tmp_path):
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
+        _gguf_dense_load_saveable = contextlib.nullcontext,
         _stitch_mtp_head = lambda model, directory: None,
         _mtp_head_tensor_names = lambda model: [],
         # Separately trained lm_head: these fixtures train no vocab layers.
         _untied_trained_vocab = lambda model: None,
+        # A merged save moves an earlier adapter out of its destination (#23847).
+        _move_aside_lora_adapter = _no_adapter_to_move_aside,
+        _refuse_merged_4bit_on_quantized_base = lambda model: None,
         raise_if_merging_mistral_format_view = lambda model, save_method: None,
         raise_if_merging_inkling2 = lambda model, save_method: None,
         is_inkling2_config = lambda config: False,
+        is_lora_server = lambda save_method: save_method == "lora_server",
         lora_relative_to_original_base = lambda model: contextlib.nullcontext(),
         _unmerge_flags_on_error = lambda streamed: contextlib.nullcontext(),
         nullcontext = contextlib.nullcontext,
@@ -220,6 +225,7 @@ def saving(monkeypatch, tmp_path):
         # Real code: a private push into an existing public repo is refused before any upload.
         "_refuse_private_push_to_public_repo",
         "_left_padding_side",
+        "_never_generates",
         # Real code: a non-Gemma model leaves the merged config.json alone.
         "_gemma_live_linear_rope",
         "_gemma_rope_the_zoo_export_drops",
@@ -249,12 +255,27 @@ def saving(monkeypatch, tmp_path):
     code = compile(ast.fix_missing_locations(module), str(source), "exec")
     exec(code, env)
     env["_left_padding_side"] = contextlib.contextmanager(env["_left_padding_side"])
+    # Standard-library modules save.py imports at module level are the real ones there too, so they are bound
+    # as is (a helper starting to use `re` is not a new dependency to stub).
+    for name, module in _stdlib_imports(tree).items():
+        env.setdefault(name, module)
     # A save.py helper these functions start calling would otherwise fail as a bare NameError deep in
     # some test. Names only reached on branches the tests never take stay unstubbed on purpose.
     for name in _loaded_globals(code):
         if name not in env and not hasattr(builtins, name):
             env[name] = _NotExtracted(name)
     return env, records, artifacts
+
+
+def _no_adapter_to_move_aside(save_directory):
+    """Stands in for save.py's _move_aside_lora_adapter (#23847), whose relative import cannot run in this
+    exec'd namespace; tests/test_merged_save_moves_adapter.py covers the real helper. A fixture that leaves an
+    adapter in a merged destination fails here rather than passing with it unmoved."""
+    config = os.path.join(os.fspath(save_directory), "adapter_config.json")
+    assert not os.path.isfile(
+        config
+    ), f"a fixture left an adapter in the merged destination: {config}"
+    return None
 
 
 class _NotExtracted:
@@ -272,6 +293,44 @@ class _NotExtracted:
 
     def __getattr__(self, attribute):
         self._fail()
+
+
+# `sys.stdlib_module_names` is 3.10+; the fallback names the standard-library modules save.py imports.
+_STDLIB_MODULES = getattr(
+    sys,
+    "stdlib_module_names",
+    frozenset(
+        "collections contextlib contextvars functools gc json math os pathlib pickle re shutil "
+        "subprocess sys threading time traceback typing".split()
+    ),
+)
+
+
+def _stdlib_imports(tree):
+    """`import X` / `import X as Y` at save.py's top level whose X is a standard-library module."""
+    import importlib
+
+    bound = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Import):
+            continue
+        for alias in node.names:
+            if alias.name.split(".")[0] in _STDLIB_MODULES:
+                name = alias.asname or alias.name.split(".")[0]
+                bound[name] = importlib.import_module(alias.name if alias.asname else name)
+    return bound
+
+
+def test_the_fixture_binds_save_py_stdlib_imports_but_not_third_party_ones(saving):
+    env, _, _ = saving
+    import re
+
+    # A stdlib module save.py imports is the real module, so a helper may start using it.
+    assert env["re"] is re
+    # A third-party import is never bound for free: torch stays the fixture's stub.
+    assert isinstance(env["torch"], SimpleNamespace)
+    assert "torch" not in _stdlib_imports(ast.parse("import torch\nimport re as regex\n"))
+    assert _stdlib_imports(ast.parse("import torch\nimport re as regex\n")) == {"regex": re}
 
 
 def _loaded_globals(code):

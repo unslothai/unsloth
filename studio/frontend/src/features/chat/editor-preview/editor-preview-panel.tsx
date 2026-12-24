@@ -8,11 +8,11 @@ import {
   Copy01Icon,
   Download01Icon,
   HelpCircleIcon,
-  PlayIcon,
   ThreeDViewIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { PlayIcon } from "@/lib/play-icon";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -27,9 +27,11 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { authFetch } from "@/features/auth";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { ContractArrowsIcon, ExpandArrowsIcon } from "@/lib/expand-icons";
 import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
+import { EditorLogo } from "./editor-logo";
 import { readFrames, readSocketFrames } from "./frame-stream";
 
 const editors = {
@@ -411,13 +413,8 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
 
   async function copyPairingCode() {
     if (!localPairing) return;
-    let result: "copied" | "failed" = "copied";
-    try {
-      await navigator.clipboard.writeText(localPairing.pairing);
-    } catch {
-      result = "failed";
-    }
-    if (active.current === localPairing) setCopyStatus(result);
+    const ok = await copyToClipboard(localPairing.pairing);
+    if (active.current === localPairing) setCopyStatus(ok ? "copied" : "failed");
   }
 
   const pairingInput = localPairing && (
@@ -559,6 +556,7 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
               <SelectContent align="start">
                 {Object.entries(editors).map(([id, label]) => (
                   <SelectItem key={id} value={id}>
+                    <EditorLogo editor={id} />
                     {label}
                   </SelectItem>
                 ))}
@@ -601,7 +599,7 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
                   disabled={busy}
                   onClick={() => void start()}
                 >
-                  {busy ? <Spinner /> : <HugeiconsIcon icon={PlayIcon} />}
+                  {busy ? <Spinner /> : <PlayIcon />}
                   {busy ? "Starting…" : "Start preview"}
                 </Button>
               )}

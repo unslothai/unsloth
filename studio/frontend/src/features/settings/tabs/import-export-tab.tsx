@@ -216,6 +216,7 @@ export function ImportExportTab() {
   const announceImport = async (
     result: ExternalImportResult,
     source: string,
+    chats = true,
   ) => {
     notifyChatProjectsUpdated();
     void refreshCount();
@@ -231,8 +232,13 @@ export function ImportExportTab() {
       .filter(Boolean)
       .join(" ");
     if (result.warnings.length > 0) {
-      toast.warning(t("settings.chat.importedSourcePartial", vars), {
-        description: result.warnings.join("\n"),
+      const title = chats
+        ? "settings.chat.importedSourcePartial"
+        : setupNote
+          ? "settings.importExport.setupImported"
+          : "settings.chat.importFailed";
+      toast.warning(t(title, vars), {
+        description: [setupNote, ...result.warnings].filter(Boolean).join("\n"),
       });
     } else if (result.newChats === 0 && result.messages === 0 && setupNote) {
       toast.success(t("settings.importExport.setupImported", vars), {
@@ -268,7 +274,11 @@ export function ImportExportTab() {
     try {
       const result = await importExternalChats(source, choice);
       void refreshExternalStatus(source);
-      await announceImport(result, EXTERNAL_IMPORT_LABELS[source]);
+      await announceImport(
+        result,
+        EXTERNAL_IMPORT_LABELS[source],
+        choice.chats,
+      );
     } finally {
       setExternalImporting(null);
     }

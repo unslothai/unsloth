@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 
 import pytest
+import torch
 
 import unsloth  # noqa: F401
 from unsloth.models import inkling2_default_load as idl
@@ -446,3 +447,221 @@ def test_caller_memory_budget_keeps_nf4(max_memory):
         return flags, idl.inkling2_default_load_device_map("auto")
 
     assert _load() == ((True, False), "auto")
+
+
+EXPERTS_ONLY = idl._INKLING2_NF4_EXPERTS_ONLY_BYTES[MINI.lower()]
+ENV = idl.NF4_EXPERTS_ONLY_ENV
+
+
+def _experts_only(
+    name = MINI,
+    free = 40 * GiB,
+    packed_ok = True,
+    **flags,
+):
+    seen = {}
+
+    @idl.inkling2_default_load_scope
+    def _load():
+        idl._PICK.set("explicit")
+        seen["flags"] = idl.resolve_inkling2_nf4_experts_only(
+            name,
+            flags.pop("load_in_4bit", True),
+            flags.pop("load_in_16bit", False),
+            free_bytes = free,
+            packed_supported = packed_ok,
+            **flags,
+        )
+        seen["active"] = idl.inkling2_nf4_experts_only()
+        seen["packed"] = inkling2_packed.inkling2_packed_experts_enabled()
+
+    _load()
+    seen["after"] = idl.inkling2_nf4_experts_only()
+    seen["decided"] = seen["active"]
+    return seen
+
+
+@pytest.fixture
+def _opted_in(monkeypatch):
+    monkeypatch.setenv(ENV, "1")
+    monkeypatch.setattr(idl, "_released_weights_reachable", lambda *_a, **_k: True)
+
+
+@pytest.fixture
+def _hint_once(monkeypatch):
+    monkeypatch.setattr(idl, "_HINTED", False)
+
+
+@pytest.mark.parametrize("value", [None, "", "auto", "0", "off"])
+def test_experts_only_is_off_by_default(monkeypatch, _hint_once, value, capsys):
+    monkeypatch.setattr(idl, "_released_weights_reachable", lambda *_a, **_k: True)
+    if value is None:
+        monkeypatch.delenv(ENV, raising = False)
+    else:
+        monkeypatch.setenv(ENV, value)
+    seen = _experts_only(free = 80 * GiB)
+    assert seen["flags"] == (True, False)
+    assert seen["active"] is False and seen["packed"] is False
+    out = capsys.readouterr().out
+    hinted = value not in ("0", "off")
+    assert (f"{ENV}=1 keeps it in 16 bit" in out) is hinted
+    _experts_only(free = 80 * GiB)
+    assert f"{ENV}=1 keeps it in 16 bit" not in capsys.readouterr().out
+
+
+def test_default_does_not_probe_the_card(monkeypatch, _hint_once):
+    monkeypatch.delenv(ENV, raising = False)
+
+    def _boom(*_a, **_k):
+        raise AssertionError("the default path must not probe")
+
+    monkeypatch.setattr(idl, "_device_free_bytes", _boom)
+    monkeypatch.setattr(idl, "_packed_supported", _boom)
+    monkeypatch.setattr(idl, "_released_weights_reachable", _boom)
+
+    @idl.inkling2_default_load_scope
+    def _load():
+        idl._PICK.set("explicit")
+        return idl.resolve_inkling2_nf4_experts_only(MINI, True, False)
+
+    assert _load() == (True, False)
+
+
+@pytest.mark.parametrize(
+    "free_gib, expected",
+    [(80, True), (39.5, True), (22.0, True), (20.0, False), (15.0, False), (None, False)],
+)
+def test_experts_only_opt_in_by_free_memory(_opted_in, free_gib, expected, capsys):
+    seen = _experts_only(free = None if free_gib is None else int(free_gib * GiB))
+    assert seen["decided"] is expected and seen["active"] is expected
+    assert seen["packed"] is expected
+    assert seen["flags"] == ((False, False) if expected else (True, False))
+    assert seen["after"] is False
+    out = capsys.readouterr().out
+    assert ("attention stays in 16 bit" in out) is expected
+    assert ("would not fit this card" in out) is (not expected)
+
+
+def test_experts_only_fit_rule_matches_the_hybrid_resident_rule():
+    # weights + max(2 GiB, 20% of free) <= free, as nf4_hybrid's one-card rule
+    assert idl._experts_only_fits(EXPERTS_ONLY, int(EXPERTS_ONLY / 0.8) + GiB // 8)
+    assert not idl._experts_only_fits(EXPERTS_ONLY, int(EXPERTS_ONLY / 0.8) - GiB // 8)
+    assert idl._experts_only_fits(GiB, 3 * GiB) and not idl._experts_only_fits(GiB, 3 * GiB - 1)
+    assert not idl._experts_only_fits(EXPERTS_ONLY, None)
+
+
+@pytest.mark.parametrize(
+    "name, flags",
+    [
+        ("unsloth/Inkling-2-Mini-unsloth-bnb-4bit", {}),
+        ("unsloth/Llama-3.2-1B-Instruct", {}),
+        (MINI, {"load_in_4bit": False}),
+        (MINI, {"load_in_8bit": True}),
+        (MINI, {"load_in_16bit": True}),
+        (MINI, {"load_in_fp8": True}),
+        (MINI, {"full_finetuning": True}),
+        (MINI, {"fast_inference": True}),
+        (MINI, {"quantization_config": {"load_in_4bit": True}}),
+        (MINI, {"llm_int8_skip_modules": ["lm_head"]}),
+        (MINI, {"max_memory": {0: "20GiB"}}),
+        (MINI, {"device_map": "cpu"}),
+        (MINI, {"device_map": {"a": 0, "b": 1}}),
+        (MINI, {"packed_ok": False}),
+        (MINI, {"dtype": "float32"}),
+    ],
+)
+def test_experts_only_needs_unsloths_own_single_card_nf4(_opted_in, name, flags):
+    seen = _experts_only(name = name, free = 80 * GiB, **flags)
+    assert seen["decided"] is False and seen["active"] is False and seen["packed"] is False
+
+
+def test_experts_only_needs_the_released_weights(monkeypatch, capsys):
+    monkeypatch.setenv(ENV, "1")
+    monkeypatch.setattr(idl, "_released_weights_reachable", lambda *_a, **_k: False)
+    assert _experts_only(free = 80 * GiB)["decided"] is False
+    assert "not cached" in capsys.readouterr().out
+
+
+def test_experts_only_outside_a_load_is_a_no_op(monkeypatch):
+    monkeypatch.setenv(ENV, "1")
+    assert idl.resolve_inkling2_nf4_experts_only(MINI, True, free_bytes = 80 * GiB) == (True, False)
+    assert idl.inkling2_nf4_experts_only() is False
+
+
+@pytest.mark.parametrize("cls_name", ["FastModel", "FastLanguageModel"])
+@pytest.mark.parametrize(
+    "kwargs, free_gib, env, expected",
+    [
+        ({"load_in_4bit": True}, 39, "1", (False, True)),
+        ({"load_in_4bit": True}, 39, None, (True, False)),
+        ({"load_in_4bit": True}, 39, "0", (True, False)),
+        ({"load_in_4bit": True}, 15, "1", (True, False)),
+        ({}, 30, "1", (False, True)),
+        ({}, 30, None, (True, False)),
+        ({"load_in_16bit": True, "load_in_4bit": False}, 30, "1", (False, False)),
+    ],
+)
+def test_experts_only_from_pretrained_wiring(
+    monkeypatch, _hint_once, cls_name, kwargs, free_gib, env, expected
+):
+    monkeypatch.delenv(ENV, raising = False)
+    if env is not None:
+        monkeypatch.setenv(ENV, env)
+    monkeypatch.setattr(idl, "_device_free_bytes", lambda *_: free_gib * GiB)
+    monkeypatch.setattr(idl, "_packed_supported", lambda: True)
+    monkeypatch.setattr(idl, "_released_weights_reachable", lambda *_a, **_k: True)
+    monkeypatch.setattr(loader, "ALLOW_BITSANDBYTES", True)
+
+    def _stop(
+        model_name,
+        load_in_4bit = True,
+        **_,
+    ):
+        raise _Resolved((load_in_4bit, idl.inkling2_nf4_experts_only()))
+
+    monkeypatch.setattr(loader, "get_model_name", _stop)
+    with pytest.raises(_Resolved) as info:
+        getattr(loader, cls_name).from_pretrained(MINI, **kwargs)
+    assert info.value.args[0] == expected
+
+
+def test_experts_only_survives_the_nested_from_pretrained(_opted_in):
+    seen = {}
+
+    @idl.inkling2_default_load_scope
+    def _load():
+        idl._PICK.set("explicit")
+        seen["outer"] = idl.resolve_inkling2_nf4_experts_only(
+            MINI, True, False, free_bytes = 40 * GiB, packed_supported = True
+        )
+        # the nested FastModel call resolves again with the flags the outer call returned.
+        seen["inner"] = idl.inkling2_default_load_scope(
+            lambda: idl.resolve_inkling2_nf4_experts_only(MINI, False, False, free_bytes = 40 * GiB)
+        )()
+        seen["active"] = idl.inkling2_nf4_experts_only()
+
+    _load()
+    assert seen == {"outer": (False, False), "inner": (False, False), "active": True}
+
+
+def test_experts_only_conversion_keeps_expert_parallel_cut_stacks_packed(monkeypatch):
+    from unsloth.models.packed_expert_loader import _EXPERT_PRELOAD
+
+    pe = inkling2_packed._zoo()
+    if pe is None:
+        pytest.skip("unsloth_zoo without packed expert params")
+
+    class _Stack(pe.Mxfp8ExpertParam):
+        pass
+
+    module = torch.nn.Module()
+    calls = []
+    for name in ("gate_up_proj", "down_proj"):
+        codes = torch.zeros(2, 4, 32, dtype = torch.uint8)
+        scales = torch.full((2, 4, 1), 127, dtype = torch.uint8)
+        module._parameters[name] = _Stack(codes, packed_scales = scales, packed_dtype = torch.bfloat16)
+    monkeypatch.setattr(_Stack, "is_cuda", property(lambda self: True), raising = False)
+    setattr(module._parameters["gate_up_proj"], _EXPERT_PRELOAD, (8, 0, 4))
+    nf4 = (lambda m: True, lambda *a, **k: calls.append(1))
+    assert inkling2_packed._module_packed_to_nf4(module, nf4) == (0, 0)
+    assert calls == [] and isinstance(module._parameters["down_proj"], _Stack)

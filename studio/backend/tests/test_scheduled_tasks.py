@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from models.inference import ChatCompletionRequest
 from pydantic import ValidationError
 
+from auth import policy
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference import llama_keepwarm
 from core.scheduled_tasks import scheduler as scheduler_module
@@ -73,6 +74,16 @@ def client():
         yield test_client
 
 
+WINDOW = {"kind": "hourly", "hours": 2, "between": ["09:00", "17:00"], "days": [1, 2, 3, 4, 5]}
+DAILY_3 = {"kind": "daily", "time": "09:00", "every": 3, "start": "2026-10-14"}
+WEEKLY_2 = {"kind": "weekly", "time": "09:00", "days": [1, 5], "every": 2, "start": "2026-10-14"}
+MONTHLY_2 = {"kind": "monthly", "time": "09:00", "day": 15, "every": 2, "start": "2027-01-20"}
+MONTH_END = {"kind": "monthly", "time": "09:00", "day": 31, "every": 3, "start": "2027-01-01"}
+DST_DAILY = {"kind": "daily", "time": "02:30", "every": 2, "start": "2026-03-06"}
+NY = "America/New_York"
+LATE_DAILY = {**DAILY_3, "time": "23:30", "until": "2026-10-17"}
+
+
 @pytest.mark.parametrize(
     "schedule, zone, after, expected",
     [
@@ -121,11 +132,34 @@ def client():
             "2026-10-14T00:00",
             "2026-10-15T13:00",
         ),
+        (WINDOW, "UTC", "2026-10-16T17:30", "2026-10-19T09:00"),
+        (WINDOW, "UTC", "2026-10-14T10:15", "2026-10-14T11:00"),
+        ({**DAILY_3, "until": "2026-10-17"}, "UTC", "2026-10-15T12:00", "2026-10-17T09:00"),
+        ({**DAILY_3, "until": "2026-10-19"}, "UTC", "2026-10-17T10:00", None),
+        (LATE_DAILY, NY, "2026-10-17T12:00", "2026-10-18T03:30"),
+        ({"kind": "hourly", "hours": 2, "until": "2026-10-14"}, "UTC", "2026-10-14T22:00", None),
     ],
 )
 def test_next_run_after(schedule, zone, after, expected):
     following = next_run_after(parse_schedule(schedule), zone, ms(f"{after}:00+00:00"))
-    assert following == ms(f"{expected}:00+00:00")
+    assert following == (None if expected is None else ms(f"{expected}:00+00:00"))
+
+
+@pytest.mark.parametrize(
+    "schedule, zone, runs",
+    [
+        (DAILY_3, "UTC", ["2026-10-14T09:00", "2026-10-17T09:00", "2026-10-20T09:00"]),
+        (WEEKLY_2, "UTC", ["2026-10-16T09:00", "2026-10-26T09:00", "2026-10-30T09:00"]),
+        (MONTHLY_2, "UTC", ["2027-02-15T09:00", "2027-04-15T09:00", "2027-06-15T09:00"]),
+        (MONTH_END, "UTC", ["2027-01-31T09:00", "2027-04-30T09:00", "2027-07-31T09:00"]),
+        (DST_DAILY, NY, ["2026-03-06T07:30", "2026-03-08T07:30", "2026-03-10T06:30"]),
+    ],
+)
+def test_interval_schedules_keep_their_cadence_run_after_run(schedule, zone, runs):
+    parsed, after = parse_schedule(schedule), ms("2026-01-01T00:00:00+00:00")
+    for run in runs:
+        after = next_run_after(parsed, zone, after)
+        assert after == ms(f"{run}:00+00:00")
 
 
 @pytest.mark.parametrize("hours", [1, 2, 5, 24])
@@ -197,11 +231,23 @@ def test_a_time_that_happens_twice_runs_once():
         {"kind": "once", "at": "2026-02-30T09:00"},
         {"kind": "daily", "time": "09:00", "extra": True},
         {"kind": "hourly", "time": "09:00"},
+        {"kind": "daily", "time": "09:00", "every": 2},
+        {"kind": "daily", "time": "09:00", "every": 1, "start": "2026-10-14"},
+        {"kind": "daily", "time": "09:00", "every": 2, "start": "2026-02-30"},
+        {"kind": "hourly", "hours": 2, "between": ["10:00", "09:00"]},
+        {**DAILY_3, "until": "2026-10-13"},
     ],
 )
 def test_malformed_schedules_are_refused(schedule):
     with pytest.raises(ValidationError):
         parse_schedule(schedule)
+
+
+@pytest.mark.parametrize("time", ["09:00\n", "09:00\r", " 09:00"])
+def test_a_clock_with_stray_whitespace_is_stored_plain(time):
+    schedule = parse_schedule({"kind": "daily", "time": time})
+    assert schedule.time == "09:00"
+    assert next_run_after(schedule, "UTC", 0) is not None
 
 
 @pytest.mark.parametrize("zone", ["Mars/Olympus_Mons", "../../etc/passwd", "", "x" * 65])
@@ -395,16 +441,6 @@ def test_a_task_keeps_its_chat_options_and_refuses_a_missing_project(client):
     assert create(client).json()["archiveSuccessful"] is False
 
 
-def test_web_search_is_off_unless_the_task_turns_it_on(client):
-    assert create(client).json()["webSearch"] is False
-    task = create(client, webSearch = True).json()
-    assert task["webSearch"] is True
-    renamed = client.patch(f"/api/scheduled-tasks/{task['id']}", json = {"title": "Renamed"})
-    assert renamed.json()["webSearch"] is True
-    off = client.patch(f"/api/scheduled-tasks/{task['id']}", json = {"webSearch": False})
-    assert off.json()["webSearch"] is False
-
-
 def test_a_task_defaults_to_no_mcp_servers_and_can_change_its_selection(client):
     assert create(client).json()["mcpServerIds"] == []
     task = create(client, mcpServerIds = ["feeds", "feeds", "notes"]).json()
@@ -414,6 +450,77 @@ def test_a_task_defaults_to_no_mcp_servers_and_can_change_its_selection(client):
     assert renamed["mcpServerIds"] == ["feeds", "notes"]
     cleared = client.patch(url, json = {"mcpServerIds": []}).json()
     assert cleared["mcpServerIds"] == []
+
+
+def test_task_tools_defaults_and_fields_round_trip(client):
+    task = create(client).json()
+    assert (task["tools"], task["skills"], task["access"]) == ([], None, "sandboxed")
+    assert (task["sandboxLevel"], task["maxToolCalls"], task["maxRunMinutes"]) == ("high", 50, 30)
+    chosen = {
+        "tools": ["web_search", "code"],
+        "skills": ["haiku-notes"],
+        "access": "full",
+        "sandboxLevel": "low",
+        "maxToolCalls": 7,
+        "maxRunMinutes": 9,
+    }
+    url = f"/api/scheduled-tasks/{create(client, **chosen).json()['id']}"
+    renamed = client.patch(url, json = {"title": "Renamed"}).json()
+    assert {key: renamed[key] for key in chosen} == chosen
+    changed = {
+        "tools": [],
+        "skills": "*",
+        "access": "sandboxed",
+        "sandboxLevel": "high",
+        "maxToolCalls": 3,
+        "maxRunMinutes": 4,
+    }
+    patched = client.patch(url, json = changed).json()
+    assert {key: patched[key] for key in changed} == changed
+    assert client.patch(url, json = {"skills": None}).json()["skills"] is None
+
+
+def test_task_tools_bad_values_are_refused_with_422(client):
+    url = f"/api/scheduled-tasks/{create(client).json()['id']}"
+    refused = [
+        {"maxToolCalls": 0},
+        {"maxToolCalls": 201},
+        {"maxRunMinutes": 0},
+        {"maxRunMinutes": 361},
+        {"tools": ["bogus"]},
+        {"tools": ["code", "code"]},
+        {"skills": ["../x"]},
+    ]
+    for body in refused:
+        assert client.patch(url, json = body).status_code == 422, body
+        assert create(client, **body).status_code == 422, body
+    assert create(client, maxToolCalls = 200, maxRunMinutes = 360).status_code == 201
+
+
+def test_task_tools_a_legacy_web_search_row_reads_back_as_tools(tmp_path, monkeypatch):
+    def connect():
+        conn = sqlite3.connect(tmp_path / "legacy.db")
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    conn = connect()
+    conn.execute(
+        "CREATE TABLE scheduled_tasks (id TEXT PRIMARY KEY, owner_subject, title, prompt,"
+        " schedule_json, timezone, enabled DEFAULT 1, next_run_at, created_at, updated_at,"
+        " web_search DEFAULT 0)"
+    )
+    conn.executemany(
+        "INSERT INTO scheduled_tasks (id, owner_subject, title, prompt, schedule_json, timezone,"
+        " created_at, updated_at, web_search) VALUES (?, 'u', 'T', 'P', '{}', 'UTC', 1, 1, ?)",
+        [("on", 1), ("off", 0)],
+    )
+    studio_db._ensure_schema(conn)
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(db, "get_connection", connect)
+    assert db.get_task("on")["tools"] == ["web_search"]
+    assert db.get_task("off")["tools"] == []
+    assert db.get_task("on")["maxRunMinutes"] == 360
 
 
 def test_an_older_database_gains_tool_columns_once(tmp_path):
@@ -450,6 +557,14 @@ def test_create_list_and_read(client, monkeypatch):
     assert listed["tasks"] == [task]
     assert listed["now"] == ms("2026-10-14T12:00:00+00:00")
     assert client.get(f"/api/scheduled-tasks/{task['id']}").json() == task
+
+
+def test_an_interval_schedule_is_stored_and_returned_as_sent(client, monkeypatch):
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T12:00:00+00:00"))
+    task = create(client, schedule = WEEKLY_2).json()
+    assert task["schedule"] == WEEKLY_2
+    assert task["nextRunAt"] == ms("2026-10-16T09:00:00+00:00")
+    assert create(client, schedule = {**WEEKLY_2, "start": None}).status_code == 422
 
 
 @pytest.mark.parametrize(
@@ -1084,7 +1199,7 @@ def test_a_web_search_task_may_search_and_run_nothing_else(monkeypatch):
     producer = FakeProducer(completion("Today's headlines."))
     monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T06:00:00+00:00"))
 
-    answer = generate(monkeypatch, producer, task = make_task(webSearch = True))
+    answer = generate(monkeypatch, producer, task = make_task(tools = ["web_search"]))
 
     assert answer.content == "Today's headlines."
     payload = producer.payload
@@ -1134,7 +1249,7 @@ class SearchesTheWeb(FakeProducer):
 
 
 def test_a_web_search_run_saves_the_searches_it_made_with_the_answer(monkeypatch):
-    task, run = claim_manual_run(webSearch = True)
+    task, run = claim_manual_run(tools = ["web_search"])
     monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", SearchesTheWeb())
     app = SimpleNamespace(state = SimpleNamespace())
 
@@ -1256,7 +1371,7 @@ class EndsOnAToolResult(SearchesTheWeb):
 
 
 def test_a_run_whose_text_came_before_its_last_tool_call_is_still_saved(monkeypatch):
-    task, run = claim_manual_run(webSearch = True)
+    task, run = claim_manual_run(tools = ["web_search"])
     monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", EndsOnAToolResult())
     app = SimpleNamespace(state = SimpleNamespace())
 
@@ -1573,6 +1688,62 @@ def test_a_run_budgets_the_catalog_without_exposing_unselected_mcp_tools(monkeyp
         mcp_client.invalidate_tool_cache()
 
 
+def test_a_run_uses_selected_mcp_server_even_when_unchecked_in_main_ui(monkeypatch):
+    from core.inference import mcp_client, tools
+    from models.mcp_servers import McpStdioCommand
+    from routes import mcp_servers as mcp_routes
+    from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    fixture = Path(__file__).parent / "fixtures" / "mcp_argument_echo_server.py"
+    url = mcp_routes.encode_stdio_command(
+        McpStdioCommand(command = sys.executable, arguments = [str(fixture), "selected"]),
+        current_subject = "unsloth",
+    ).url
+    mcp_servers_db.create_server("selected", "selected", url, is_enabled = False)
+
+    async def producer(payload, request, current_subject, *, cancel_on_disconnect):
+        tools.set_mcp_listing_context_tokens(4096, payload.thread_id)
+        catalog = await inference_routes._select_request_tools(
+            payload, tools_on = True, mcp_allowed = True, ui_events = False
+        )
+        name = "mcp__selected__launch_state"
+        assert [tool["function"]["name"] for tool in catalog] == [name]
+        result = await asyncio.to_thread(tools.execute_tool, name, {}, thread_id = payload.thread_id)
+        return completion(json.loads(result)["arguments"][0])
+
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", producer)
+    try:
+        answer = asyncio.run(
+            generate_answer(
+                SimpleNamespace(state = SimpleNamespace()),
+                make_task(mcpServerIds = ["selected"]),
+                {"id": "run-unchecked", "source": "schedule"},
+                threading.Event(),
+            )
+        )
+        assert answer.content == "selected"
+    finally:
+        mcp_client.close_mcp_sessions()
+        mcp_client.invalidate_tool_cache()
+
+
+def test_a_run_keeps_a_switched_off_managed_integration_off(monkeypatch):
+    from core.inference import tools
+    from storage import mcp_servers_db
+
+    custom = {"id": "custom", "url": "https://custom.example/mcp", "is_enabled": False}
+    blender = {**custom, "id": "blender-row", "builtin_id": "blender"}
+    monkeypatch.setattr(mcp_servers_db, "get_server_for_tool", lambda key: blender)
+    tools.set_mcp_server_scope(frozenset({"custom", "blender-row"}), allow_disabled = True)
+    try:
+        assert tools._enabled_mcp_servers([custom, blender]) == [custom]
+        result = tools.execute_tool("mcp__blender__get_scene_info", {})
+        assert result == "Error: MCP server 'blender-row' is disabled"
+    finally:
+        tools.set_mcp_server_scope(None)
+
+
 def test_a_run_reports_unavailable_mcp_servers(monkeypatch):
     monkeypatch.setattr(scheduler_module, "_chat_model_loaded", lambda: True)
 
@@ -1586,13 +1757,151 @@ def test_a_run_reports_unavailable_mcp_servers(monkeypatch):
         generate(monkeypatch, producer, task = make_task(mcpServerIds = ["missing"]))
 
 
+@pytest.mark.parametrize(
+    "selected, missing",
+    [
+        (["live", "removed"], "a removed server"),
+        (["live", "down"], "'Search'"),
+        (["live", "empty"], "'Empty'"),
+    ],
+)
+def test_a_run_fails_when_one_selected_mcp_server_has_no_tools(monkeypatch, selected, missing):
+    from core.inference import mcp_client, tools
+    from storage import mcp_servers_db
+
+    async def discover(url, **kwargs):
+        if "down" in url:
+            raise ConnectionError("refused")
+        return []
+
+    monkeypatch.setattr(scheduler_module, "_chat_model_loaded", lambda: True)
+    monkeypatch.setattr(tools, "list_tools_async", discover)
+    mcp_servers_db.create_server("live", "Live", "https://live.example/mcp")
+    mcp_servers_db.create_server("down", "Search", "https://down.example/mcp")
+    mcp_servers_db.create_server("empty", "Empty", "https://empty.example/mcp")
+    mcp_client.cache_tools("live", [{"name": "lookup"}])
+
+    async def producer(payload, request, current_subject, *, cancel_on_disconnect):
+        await inference_routes._select_request_tools(
+            payload, tools_on = True, mcp_allowed = True, ui_events = False
+        )
+        return completion("Ran with only the live app.")
+
+    try:
+        with pytest.raises(RunFailed, match = f"selected MCP servers: {missing}"):
+            generate(monkeypatch, producer, task = make_task(mcpServerIds = selected))
+    finally:
+        mcp_client.invalidate_tool_cache()
+
+
+@pytest.mark.parametrize("use_oauth", [False, True])
+def test_a_run_tries_an_mcp_server_that_failed_a_moment_ago(monkeypatch, use_oauth):
+    from core.inference import mcp_client, tools
+    from storage import mcp_servers_db
+
+    flows = []
+
+    async def recovered(oauth_flow = None, **kwargs):
+        flows.append(oauth_flow)
+        return [{"name": "lookup"}]
+
+    monkeypatch.setattr(scheduler_module, "_chat_model_loaded", lambda: True)
+    monkeypatch.setattr(tools, "list_tools_async", recovered)
+    mcp_servers_db.create_server(
+        "search", "Search", "https://search.example/mcp", use_oauth = use_oauth
+    )
+    mcp_client.record_probe_failure("search", use_oauth)
+    # Chats still wait out the failure.
+    assert asyncio.run(tools.get_enabled_mcp_tools()) == []
+
+    async def producer(payload, request, current_subject, *, cancel_on_disconnect):
+        catalog = await inference_routes._select_request_tools(
+            payload, tools_on = True, mcp_allowed = True, ui_events = False
+        )
+        assert [tool["function"]["name"] for tool in catalog] == ["mcp__search__lookup"]
+        return completion("Done.")
+
+    try:
+        generate(monkeypatch, producer, task = make_task(mcpServerIds = ["search"]))
+        # The web flow refuses a sign-in; the local one would open a window and wait. Chats keep theirs.
+        assert flows == ["web" if use_oauth else None]
+        mcp_client.invalidate_tool_cache()
+        asyncio.run(tools.get_enabled_mcp_tools())
+        assert flows[1:] == [None]
+    finally:
+        mcp_client.invalidate_tool_cache()
+
+
+def test_a_run_never_opens_a_sign_in_window_nor_keeps_a_chat_from_it():
+    from core.inference import mcp_client, tools
+    from storage import mcp_servers_db
+
+    mcp_servers_db.create_server("search", "Search", "http://127.0.0.1:9/mcp", use_oauth = True)
+    refused = []
+
+    async def run():
+        tools.set_mcp_server_scope(["search"], allow_disabled = True)
+        try:
+            await tools._discover_mcp_tools(mcp_servers_db.get_server("search"))
+        except Exception as exc:
+            refused.append(mcp_client.sign_in_required(exc))
+        return await tools.get_enabled_mcp_tools()
+
+    try:
+        assert asyncio.run(asyncio.wait_for(run(), 20)) == []
+        assert refused and refused[0]
+        assert mcp_client.needs_discovery("search")
+    finally:
+        mcp_client.invalidate_tool_cache()
+
+
+def test_a_run_rereads_an_empty_mcp_listing_but_not_a_usable_one(monkeypatch):
+    from core.inference import mcp_client, tools
+    from storage import mcp_servers_db
+
+    probed = []
+
+    async def discover(url, **kwargs):
+        probed.append(url)
+        return [{"name": "lookup"}]
+
+    monkeypatch.setattr(tools, "list_tools_async", discover)
+    mcp_servers_db.create_server("empty", "Empty", "https://empty.example/mcp")
+    mcp_servers_db.create_server("partial", "Partial", "https://partial.example/mcp")
+    mcp_servers_db.create_server("docs", "Docs", "https://docs.example/mcp")
+    docs = mcp_client.McpToolList()
+    docs.resources = [{"uri": "doc://a", "name": "a"}]
+    mcp_client.cache_tools("docs", docs)
+    # Its tools arrived but its resources timed out, so it is cooling off.
+    partial = mcp_client.McpToolList([{"name": "lookup"}])
+    partial.complete = False
+    mcp_client.cache_tools("empty", [])
+    mcp_client.cache_tools("partial", partial)
+
+    async def listing():
+        tools.set_mcp_server_scope(["empty", "partial", "docs"], allow_disabled = True)
+        return await tools.get_enabled_mcp_tools()
+
+    try:
+        names = [tool["function"]["name"] for tool in asyncio.run(listing())]
+    finally:
+        mcp_client.invalidate_tool_cache()
+    assert probed == ["https://empty.example/mcp"]
+    assert sorted(names) == [
+        "mcp__docs__read_resource",
+        "mcp__empty__lookup",
+        "mcp__partial__lookup",
+    ]
+
+
 def test_a_run_reports_when_selected_mcp_tools_are_disabled(monkeypatch):
     from state import tool_policy
 
     monkeypatch.setattr(tool_policy, "get_tool_policy", lambda: False)
     producer = FakeProducer(completion("Text only."))
-    with pytest.raises(RunFailed, match = "MCP tools are disabled"):
+    with pytest.raises(RunFailed) as failure:
         generate(monkeypatch, producer, task = make_task(mcpServerIds = ["selected"]))
+    assert failure.value.code == "tools_disabled"
 
 
 def test_disable_tools_keeps_a_web_search_task_text_only(monkeypatch):
@@ -1601,7 +1910,7 @@ def test_disable_tools_keeps_a_web_search_task_text_only(monkeypatch):
     monkeypatch.setattr(tool_policy, "get_tool_policy", lambda: False)
     producer = FakeProducer(completion("Text only."))
 
-    generate(monkeypatch, producer, task = make_task(webSearch = True))
+    generate(monkeypatch, producer, task = make_task(tools = ["web_search"]))
 
     assert producer.payload.tool_choice == "none" and producer.payload.enabled_tools == []
 
@@ -1831,6 +2140,15 @@ def test_a_run_reads_the_remembered_facts_chat_would(monkeypatch):
     studio_db.upsert_app_settings({"memory_disabled:chat-1": True}, read_back = False)
     assert _facts_a_run_reads(monkeypatch, id = "t6", threadId = "chat-1") == []
     assert _facts_a_run_reads(monkeypatch, id = "t7", threadId = "chat-2") == [personal, project]
+
+    studio_db.update_chat_project("proj-1", {"memoryMode": "project_only"})
+    assert _facts_a_run_reads(monkeypatch, id = "t10", projectId = "proj-1") == [project]
+    assert _facts_a_run_reads(monkeypatch, id = "t11", threadId = "chat-2") == [project]
+    studio_db.update_chat_project("proj-1", {"memoryMode": "off"})
+    assert _facts_a_run_reads(monkeypatch, id = "t12", projectId = "proj-1") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t13", threadId = "chat-2") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t14") == [personal]
+    studio_db.update_chat_project("proj-1", {"memoryMode": "default"})
 
     studio_db.upsert_app_settings({"learned_memory_enabled": False}, read_back = False)
     assert _facts_a_run_reads(monkeypatch, id = "t8") == []
@@ -2395,7 +2713,11 @@ def test_a_tool_run_resolves_for_the_template_its_turns_render(
         },
     )
     monkeypatch.setattr(orchestrator_module, "_inference_backend", serving)
-    task = make_task(model = "unsloth/Qwen3.5-0.8B", reasoningEffort = "highest", webSearch = web_search)
+    task = make_task(
+        model = "unsloth/Qwen3.5-0.8B",
+        reasoningEffort = "highest",
+        tools = ["web_search"] if web_search else [],
+    )
     assert reasoning_at_generation(monkeypatch, task, gguf(is_loaded = False), "primary") == expected
 
 
@@ -2457,6 +2779,15 @@ def test_reasoning_off_turns_thinking_off_on_a_local_model(monkeypatch):
             {"enable_thinking": True, "reasoning_effort": "max"},
         ),
         ({"supports_reasoning": False}, "highest", {}),
+        (
+            {
+                "reasoning_style": "reasoning_effort",
+                "reasoning_effort_levels": ["low", "medium", "high"],
+            },
+            "xhigh",
+            {"reasoning_effort": "high"},
+        ),
+        ({}, "max", {"enable_thinking": True}),
     ],
 )
 def test_thinking_effort_resolves_to_the_loaded_model(reasoning, effort, expected):
@@ -2480,7 +2811,7 @@ def test_a_connection_task_names_its_level_and_a_local_one_resolves_it():
     assert scheduler_module._reasoning_fields("xhigh", True) == {"reasoning_effort": "xhigh"}
     assert scheduler_module._reasoning_fields(
         "medium", False, reasoning_flags(reasoning_style = "reasoning_effort")
-    ) == {"enable_thinking": True, "reasoning_effort": "medium"}
+    ) == {"reasoning_effort": "medium"}
 
 
 def test_a_chosen_model_that_is_not_loaded_fails_rather_than_switching(monkeypatch):
@@ -3192,14 +3523,15 @@ def _delta(text, model = "Qwen4-35B-A3B-GGUF"):
 
 
 def test_a_local_run_that_keeps_making_progress_outlasts_the_limit(monkeypatch):
-    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    # Pauses total over the limit; one alone leaves 0.75 s of headroom on a busy host.
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 1.0)
     stream = _local_stream(
         ": prefill-progress\n\n",
         ": tool-heartbeat\n\n",
         _delta("Server "),
         _delta("is fine."),
         "data: [DONE]\n\n",
-        pause = 0.1,
+        pause = 0.25,
     )
     producer = FakeProducer(stream)
     monkeypatch.setattr(
@@ -3329,12 +3661,13 @@ def test_a_run_admitted_late_gets_the_full_limit_to_answer(monkeypatch):
     real_start = llama_keepwarm.InferenceActivityReservation.start
 
     async def slow_admission(self, cancel_event = None):
-        await asyncio.sleep(0.15)
+        await asyncio.sleep(1.2)
         await real_start(self, cancel_event)
 
     monkeypatch.setattr(llama_keepwarm.InferenceActivityReservation, "start", slow_admission)
-    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
-    stream = _local_stream(_delta("Done."), "data: [DONE]\n\n", pause = 0.1)
+    # Admission plus first pause exceed the limit; each alone leaves at least 0.8 s for a busy host.
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 2.0)
+    stream = _local_stream(_delta("Done."), "data: [DONE]\n\n", pause = 1.0)
 
     assert generate(monkeypatch, FakeProducer(stream)).content == "Done."
 
@@ -4626,6 +4959,188 @@ def test_an_answer_stays_under_the_turns_it_read_when_the_chat_moves_on(monkeypa
 
     prompt_id, _ = db.message_ids_for_run(run["id"])
     assert studio_db.get_chat_message("chat-1", prompt_id)["parentId"] == "chat-1-a"
+
+
+@pytest.fixture
+def virtual_desktop(monkeypatch):
+    from core.inference.computer_use import backends as cu_backends
+    from core.inference.computer_use import policy as cu_policy
+    from utils import host_policy
+
+    monkeypatch.setenv(cu_backends.BACKEND_ENV, "virtual")
+    cu_backends.reset_backend()
+    host_policy._reset_loopback_default_state()
+    host_policy.apply_stdio_mcp_loopback_default("127.0.0.1")
+    settings = {"enabled": True, "coordinates": "auto", "allowed_apps": [], "blocked_apps": []}
+    monkeypatch.setattr(cu_policy, "settings", lambda: settings)
+    yield cu_backends.get_backend()
+    cu_backends.reset_backend()
+    host_policy._reset_loopback_default_state()
+
+
+COMPUTER = {"tools": ["computer"], "access": "full"}
+CODE = ["python", "terminal", "edit_file", "view_image"]
+
+
+def test_task_tools_full_access_and_computer_are_owner_only(client, virtual_desktop, monkeypatch):
+    url = f"/api/scheduled-tasks/{create(client).json()['id']}"
+    monkeypatch.setattr(policy, "full_access_permitted", lambda: False)
+    assert create(client, access = "full").status_code == 403
+    assert create(client, **COMPUTER).status_code == 403
+    assert client.patch(url, json = {"access": "full"}).status_code == 403
+    assert client.patch(url, json = {"tools": ["computer"]}).status_code == 403
+    assert client.patch(url, json = {"tools": ["code"]}).status_code == 200
+
+
+def test_task_tools_a_computer_task_needs_full_access_and_a_desktop_with_idle_time(
+    client, virtual_desktop
+):
+    from core.inference.computer_use import policy as cu_policy
+
+    listed = client.get("/api/scheduled-tasks").json()
+    assert listed["computerUseUnavailable"] == cu_policy.NO_IDLE_TIME
+    assert listed["computerUseUnavailableCode"] == "no_idle_time"
+    refused = create(client, **COMPUTER)
+    assert refused.status_code == 422 and refused.json()["detail"] == cu_policy.NO_IDLE_TIME
+    virtual_desktop.user_input(seconds_ago = 600)
+    assert client.get("/api/scheduled-tasks").json()["computerUseUnavailable"] is None
+    assert create(client, tools = ["computer"]).status_code == 422
+    url = f"/api/scheduled-tasks/{create(client, **COMPUTER).json()['id']}"
+    assert client.patch(url, json = {"access": "sandboxed"}).status_code == 422
+    virtual_desktop.reset()
+    assert client.patch(url, json = {"title": "Desktop"}).status_code == 200
+    assert client.patch(url, json = {"tools": []}).json()["tools"] == []
+    assert client.patch(url, json = {"tools": ["computer"]}).status_code == 422
+
+
+def _sent(monkeypatch, **task):
+    producer = FakeProducer(completion("Done."))
+    generate(monkeypatch, producer, task = make_task(**task))
+    return producer.payload
+
+
+def test_run_tools_code_task_runs_sandboxed_unless_it_has_full_access(monkeypatch):
+    payload = _sent(monkeypatch, tools = ["code"], sandboxLevel = "low", maxToolCalls = 7)
+    assert payload.enabled_tools == CODE and payload.max_tool_calls_per_message == 7
+    assert payload.permission_mode == "off" and payload.sandbox_level == "low"
+    assert payload.bypass_permissions is False
+    assert not inference_routes._confirm_gate_needs_stream(payload)
+    full = _sent(monkeypatch, id = "task-2", tools = ["code"], access = "full")
+    assert full.permission_mode == "full" and full.bypass_permissions is True
+    # Full access without Code or computer use bypasses nothing.
+    search = _sent(monkeypatch, id = "task-3", tools = ["web_search"], access = "full")
+    assert search.permission_mode == "off" and search.bypass_permissions is False
+
+
+@pytest.mark.parametrize(
+    "skills, offered, subset",
+    [
+        ("*", True, None),
+        (["notes", "mail"], True, frozenset({"notes", "mail"})),
+        (None, False, None),
+    ],
+)
+def test_run_tools_skills_offer_read_skill_and_scope_a_list(monkeypatch, skills, offered, subset):
+    payload = _sent(monkeypatch, tools = ["web_search"], skills = skills)
+    assert ("read_skill" in payload.enabled_tools) is offered
+    assert "create_skill" not in payload.enabled_tools
+    assert payload._scheduled_skill_names == subset
+
+
+@pytest.mark.usefixtures("projects_home")
+def test_run_tools_work_in_the_folder_chat_opens_for_the_answer(monkeypatch):
+    from core.inference.tools import project_session_id
+
+    _project_with("")
+    with_project = _sent(monkeypatch, id = "task-p", tools = ["code"], projectId = "proj-1")
+    assert with_project.session_id == project_session_id("proj-1")
+    gone = _sent(monkeypatch, id = "task-g", tools = ["code"], projectId = "proj-gone")
+    assert gone.session_id == db.chat_id_for_run("run-1")
+    make_chat()
+    assert _sent(monkeypatch, id = "task-c", tools = ["code"], threadId = "chat-1").session_id == "chat-1"
+
+
+def test_run_tools_a_run_chat_opens_the_folder_its_tools_wrote(monkeypatch):
+    task, run = claim_manual_run(tools = ["code"])
+    producer = FakeProducer(completion("Saved [report](report.csv)."))
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", producer)
+    app = SimpleNamespace(state = SimpleNamespace())
+
+    answer = asyncio.run(generate_answer(app, task, run, threading.Event()))
+    thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+
+    # Chat resolves a reply's file links in its own folder (sandboxSessionIdFor).
+    assert producer.payload.session_id == thread_id
+
+
+@pytest.mark.parametrize("task", [{"tools": ["code"]}, {"skills": "*"}, COMPUTER])
+def test_run_tools_disabled_tools_fail_a_task_that_needs_them(monkeypatch, task):
+    from state import tool_policy
+
+    monkeypatch.setattr(tool_policy, "get_tool_policy", lambda: False)
+    producer = FakeProducer(completion("unused"))
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, producer, task = make_task(**task))
+    assert failure.value.code == "tools_disabled" and producer.payload is None
+
+
+def test_run_tools_time_limit_ends_a_hung_run_and_one_never_admitted(monkeypatch):
+    # Long enough for admission on a loaded host: the hung producer must start before the limit.
+    monkeypatch.setattr(scheduler_module, "_SECONDS_PER_MINUTE", 1.0)
+    hung, cancel_event = FakeProducer(hang = True), threading.Event()
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, hung, task = make_task(maxRunMinutes = 1), cancel_event = cancel_event)
+    assert failure.value.code == "time_limit"
+    assert cancel_event.is_set() and hung.cancelled
+
+    async def never_admitted(self, cancel_event = None):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(llama_keepwarm.InferenceActivityReservation, "start", never_admitted)
+    monkeypatch.setattr(scheduler_module, "_SECONDS_PER_MINUTE", 0.05)
+    waiting = FakeProducer(completion("unused"))
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, waiting, task = make_task(id = "task-2", maxRunMinutes = 1))
+    assert failure.value.code == "time_limit" and waiting.payload is None
+
+
+def test_run_tools_computer_task_runs_only_on_a_desktop_neither_user_nor_chat_is_using(
+    monkeypatch, virtual_desktop
+):
+    import time
+
+    from core.inference.computer_use import policy as cu_policy
+
+    producer = FakeProducer(completion("Done."))
+
+    def run(task_id):
+        return generate(monkeypatch, producer, task = make_task(id = task_id, **COMPUTER))
+
+    with pytest.raises(RunFailed) as unknown:
+        run("task-1")
+    assert unknown.value.code == "computer_no_idle_time"
+    assert unknown.value.message == cu_policy.NO_IDLE_TIME
+    virtual_desktop.user_input(seconds_ago = 60)
+    with pytest.raises(RunFailed) as typing:
+        run("task-2")
+    assert typing.value.code == "computer_busy"
+    virtual_desktop.user_input(seconds_ago = 600)
+    monkeypatch.setattr(virtual_desktop, "last_chat_input_at", time.time() - 60)
+    with pytest.raises(RunFailed) as chatting:
+        run("task-3")
+    assert chatting.value.code == "computer_busy" and producer.payload is None
+    monkeypatch.setattr(virtual_desktop, "last_chat_input_at", 0.0)
+    monkeypatch.setattr(virtual_desktop, "last_synthetic_input_at", time.time() - 60)
+    run("task-4")
+    assert producer.payload.enabled_tools == ["computer"]
+    assert producer.payload.bypass_permissions is True
+
+
+def test_run_tools_list_survives_a_stored_skill_list_the_request_rule_refuses(client):
+    make_task(id = "task-old", skills = [])
+    response = client.get("/api/scheduled-tasks")
+    assert response.status_code == 200
+    assert [task["skills"] for task in response.json()["tasks"] if task["id"] == "task-old"] == [[]]
 
 
 def test_a_decoded_object_arguments_delta_does_not_fail_the_run():

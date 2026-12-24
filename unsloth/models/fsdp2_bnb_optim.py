@@ -156,6 +156,9 @@ _SHARD_ALIASES = {}
 
 
 def _shard_alias(local):
+    if torch.compiler.is_compiling():
+        # data_ptr would break the graph, and without it a rebound storage (local.set_) would reuse a stale alias
+        return local.detach()
     key = id(local)
     seen = _SHARD_ALIASES.get(key)
     if seen is not None and seen[0]() is local:
@@ -183,25 +186,28 @@ def _shard_alias(local):
 _CHUNK_BLOCKS = 16384
 
 
+_ADEMAMIX_FLAT_DEVICES = ("cuda", "xpu")
+
+
 @functools.lru_cache(maxsize = None)
 def _ademamix_flat_absmax(device_type):
-    """Whether bitsandbytes' AdEMAMix 8-bit kernel on this device type indexes absmax1 flat: its CUDA kernel reads
-    and writes the second EMA's block i at absmax1.view(-1)[(n + i * 256) // 256], so with n % 256 != 0 that EMA
-    starts at slot n // 256 (sharing it with the first EMA's last block); the CPU / Triton kernels keep one row
-    per EMA. Probed once with one step on a 300-element parameter (slot 3 is only written by the row layout)."""
-    if device_type != "cuda":
+    if device_type not in _ADEMAMIX_FLAT_DEVICES:
         return False
     try:
         import bitsandbytes as bnb
 
-        p = torch.nn.Parameter(torch.zeros(300, device = "cuda"))
+        p = torch.nn.Parameter(torch.zeros(300, device = device_type))
         p.grad = torch.ones_like(p)
         opt = bnb.optim.AdEMAMix8bit([p], lr = 1e-3, min_8bit_size = 0)
         opt.step()
         flat = opt.state[p]["absmax1"].reshape(-1).float().cpu()
         return bool(flat[3] == 0 and flat[2] != 0)
     except Exception:
-        return True  # bitsandbytes' csrc kernel
+        _ADEMAMIX_PROBE_FAILED.add(device_type)
+        return True
+
+
+_ADEMAMIX_PROBE_FAILED = set()
 
 
 def _ademamix_second_offset(n, blocks, device):
@@ -211,20 +217,60 @@ def _ademamix_second_offset(n, blocks, device):
     return n // _BLOCKSIZE
 
 
+ADEMAMIX_FLAT_KEY = "unsloth_ademamix_absmax1_flat"
+
+
+def ademamix_layout_hook(optimizer, state_dict):
+    if getattr(optimizer, "optimizer_name", None) != "ademamix":
+        return state_dict
+    kinds = {
+        getattr(p, "_local_tensor", p).device.type
+        for g in optimizer.param_groups
+        for p in g["params"]
+    }
+    flat = {bool(_ademamix_flat_absmax(kind)) for kind in kinds}
+    if kinds & _ADEMAMIX_PROBE_FAILED:
+        return state_dict
+    if len(flat) == 1:
+        state_dict[ADEMAMIX_FLAT_KEY] = flat.pop()
+    return state_dict
+
+
 def _ademamix_saved_offset(absmax, n, device):
-    """The second EMA's first slot in a saved absmax1 (2, blocks), from the data: the flat CUDA layout never writes
-    the last slot and always writes the shared one (blocks - 1), while the row layout writes the last slot unless
-    those elements never had a gradient, which leaves the shared slot zero too. Only then (both zero) does the
-    device that stepped it decide, so a checkpoint written on CUDA reads right on the CPU and back."""
     blocks = absmax.shape[1]
     if n % _BLOCKSIZE == 0:
         return blocks
-    flat = absmax.reshape(-1)
-    if flat[2 * blocks - 1].item() != 0:
+    if device in ("flat", "row"):
+        # Recorded wins: the flat kernel never writes the last slot, so a row-era value can linger there.
+        return n // _BLOCKSIZE if device == "flat" else blocks
+    if absmax.reshape(-1)[2 * blocks - 1].item() != 0:
         return blocks
-    if flat[blocks - 1].item() != 0:
-        return n // _BLOCKSIZE
     return _ademamix_second_offset(n, blocks, device)
+
+
+def relayout_ademamix_state1(
+    raw,
+    device,
+    recorded = None,
+):
+    codes, absmax = raw.get("state1"), raw.get("absmax1")
+    if recorded is None or not torch.is_tensor(absmax) or absmax.dim() != 2 or "qmap1" not in raw:
+        return None
+    n, blocks = codes[0].numel(), absmax.shape[1]
+    if n == 0 or n % _BLOCKSIZE == 0:
+        return None
+    source = _ademamix_saved_offset(absmax, n, recorded)
+    target = _ademamix_second_offset(n, blocks, device)
+    if source == target:
+        return None
+    flat = absmax.reshape(-1)
+    if target == blocks:
+        return dict(raw, absmax1 = torch.stack((flat[:blocks], flat[source : source + blocks])))
+    # Row to flat: the kernel shares one slot between the EMAs, so requantize.
+    dense = _dequantize(raw, "state1", codes.device, stepped_on = "row")
+    out_codes, out_absmax = torch.empty_like(codes), torch.empty_like(absmax)
+    _quantize_into(dense, raw["qmap1"], out_codes, out_absmax, device = device)
+    return dict(raw, state1 = out_codes, absmax1 = out_absmax)
 
 
 def _dequantize(
@@ -269,10 +315,17 @@ def _dequantize(
     step = (chunk_blocks or _CHUNK_BLOCKS) * _BLOCKSIZE
     for start in range(0, n, step):
         end = min(start + step, n)
-        codes = flat_codes[start:end].to(device).long()
+        dst = out[start:end]
+        codes = flat_codes[start:end].to(device).int()
+        torch.index_select(code, 0, codes, out = dst)
+        del codes
         scale = absmax[start // _BLOCKSIZE : (end + _BLOCKSIZE - 1) // _BLOCKSIZE]
-        scale = scale.to(device = device, dtype = torch.float32).repeat_interleave(_BLOCKSIZE)
-        torch.mul(code[codes], scale[: end - start], out = out[start:end])
+        scale = scale.to(device = device, dtype = torch.float32)
+        blocks, tail = divmod(end - start, _BLOCKSIZE)
+        if blocks:
+            dst[: blocks * _BLOCKSIZE].view(blocks, _BLOCKSIZE).mul_(scale[:blocks, None])
+        if tail:
+            dst[-tail:].mul_(scale[blocks])
     return out.reshape(value.shape)
 
 
@@ -281,10 +334,21 @@ def _nearest_codes(padded, sorted_code, scale):
     table = sorted_code.unsqueeze(0) * scale.unsqueeze(1)  # (blocks, 256), ascending per row
     hi = torch.searchsorted(table, padded.contiguous()).clamp_(max = table.shape[1] - 1)
     lo = (hi - 1).clamp_(min = 0)
-    err_lo = (padded - table.gather(1, lo)).abs()
-    err_hi = (table.gather(1, hi) - padded).abs()
+    err_lo = table.gather(1, lo).sub_(padded).abs_()
+    err_hi = table.gather(1, hi).sub_(padded).abs_()
+    del table
     pick_lo = err_lo < err_hi
-    return torch.where(pick_lo, lo, hi), torch.where(pick_lo, err_lo, err_hi).sum(dim = 1)
+    torch.where(pick_lo, lo, hi, out = hi)
+    del lo
+    return hi, torch.where(pick_lo, err_lo, err_hi).sum(dim = 1)
+
+
+def _v_floor_module(p):
+    import sys
+
+    mod = sys.modules.get("unsloth.optimizers.own_8bit")
+    check = getattr(mod, "v_floor", None)
+    return mod if check is not None and check(p) else None
 
 
 def _quantize_into(
@@ -294,6 +358,7 @@ def _quantize_into(
     out_absmax,
     chunk_blocks = None,
     device = None,
+    v_floor = False,
 ):
     """bnb blockwise quant of float32 values into uint8 codes (same shape) and one float32 absmax
     per 256 elements; scale is the largest positive or largest |negative| / |min code| (bnb map
@@ -309,6 +374,12 @@ def _quantize_into(
         return
     sorted_code, order = torch.sort(code)
     min_code = float(sorted_code[0].item())
+    floor_pos = None
+    if v_floor and min_code >= 0.0:
+        pos = torch.nonzero(sorted_code > 0.0, as_tuple = False)
+        if pos.numel() > 0:
+            floor_pos = int(pos[0].item())
+    order = order.to(torch.uint8)
     codes_out = out_codes.view(-1)
     step = (chunk_blocks or _CHUNK_BLOCKS) * _BLOCKSIZE
     for start in range(0, n, step):
@@ -317,17 +388,19 @@ def _quantize_into(
         blocks = (end - start + _BLOCKSIZE - 1) // _BLOCKSIZE
         if chunk.numel() != blocks * _BLOCKSIZE:  # the ragged tail block, zero padded
             chunk = torch.nn.functional.pad(chunk, (0, blocks * _BLOCKSIZE - chunk.numel()))
-        index, scale = _quantize_blocks(chunk.view(blocks, _BLOCKSIZE), sorted_code, min_code)
-        codes_out[start:end].copy_(order[index].reshape(-1)[: end - start].to(torch.uint8))
+        padded = chunk.view(blocks, _BLOCKSIZE)
+        index, scale = _quantize_blocks(padded, sorted_code, min_code)
+        if floor_pos is not None:
+            # Keep positive second moments off the zero code, or rare rows sharing a block's absmax step by m / eps.
+            index = torch.where((padded > 0.0) & (index < floor_pos), floor_pos, index)
+        codes_out[start:end].copy_(order[index].reshape(-1)[: end - start])
+        del index
         out_absmax[start // _BLOCKSIZE : start // _BLOCKSIZE + blocks].copy_(
             scale.to(out_absmax.dtype)
         )
 
 
 def _quantize_ademamix_into(values, code, out_codes, out_absmax, chunk_blocks, device):
-    """AdEMAMix 8-bit state1 (2, *shape) into codes and absmax1 (2, blocks) laid out as the kernel reads them. With
-    the flat CUDA layout and n % 256 != 0 the first EMA's last block and the second EMA's first block share one
-    absmax slot: both are quantized with the larger of their two scales."""
     blocks = out_absmax.shape[1]
     n = out_codes[0].numel()
     offset = _ademamix_second_offset(n, blocks, device or out_codes.device)
@@ -375,9 +448,10 @@ def _quantize_blocks(padded, sorted_code, min_code):
     best_scale = best_index = best_err = None
     for scale in candidates:
         index, err = _nearest_codes(padded, sorted_code, scale)
-        valid = scale >= positive
-        if negative is not None:
-            valid = valid & (scale * (-min_code) >= negative)
+        if negative is None:
+            return index, scale  # the unsigned map has only one candidate
+        index = index.to(torch.uint8)
+        valid = (scale >= positive) & (scale * (-min_code) >= negative)
         err = torch.where(valid, err, torch.full_like(err, float("inf")))
         if best_err is None:
             best_scale, best_index, best_err = scale, index, err
@@ -386,7 +460,7 @@ def _quantize_blocks(padded, sorted_code, min_code):
         best_scale = torch.where(better, scale, best_scale)
         best_index = torch.where(better.unsqueeze(1), index, best_index)
         best_err = torch.where(better, err, best_err)
-    return best_index, best_scale
+    return best_index.long(), best_scale
 
 
 class _LocalShardMixin:
@@ -407,8 +481,7 @@ class _LocalShardMixin:
             and tensor.numel() % _BLOCKSIZE
             and _ademamix_flat_absmax(tensor.device.type)
         ):
-            # bitsandbytes' CUDA AdEMAMix 8-bit kernel gives both EMAs one absmax slot when numel % 256 != 0 (the
-            # second EMA's first block is off by orders of magnitude): keep such a tensor's state in 32-bit.
+            # Flat CUDA/XPU kernels share an absmax slot between EMAs when numel % 256 != 0: keep 32-bit.
             config["min_8bit_size"] = tensor.numel() + 1
         return config
 
@@ -441,6 +514,22 @@ class _LocalShardMixin:
         if with_grad:
             alias.grad = _local_grad(p.grad, DTensor).detach()
         self.state[alias] = state
+        if method == "update_step":
+            own = _v_floor_module(p)
+            if own is None:
+                import sys
+                if (
+                    sys.modules.get("unsloth.optimizers.own_8bit") is not None
+                    and torch.is_tensor(state.get("state1"))
+                    and state["state1"].dtype == torch.uint8
+                    and callable(getattr(self, "get_config", None))
+                    and gindex < len(getattr(self, "param_groups", ()))
+                    and pindex < len(self.param_groups[gindex].get("params", ()))
+                ):
+                    self.get_config(gindex, pindex, group)
+                    own = _v_floor_module(p)
+            if own is not None:
+                own._mark_v_floor(alias)
         try:
             if step is not None:
                 return step(plain, group, alias, gindex, pindex)
@@ -485,6 +574,16 @@ class _LocalShardMixin:
 
     def init_state(self, group, p, gindex, pindex):
         return self._shard_call("init_state", group, p, gindex, pindex, with_grad = False)
+
+    def _get_state_double_buffer(
+        self,
+        p,
+        dtype = torch.float32,
+    ):
+        # bnb pages AdEMAMix's buffer from 100k elements with no CPU check: keep CPU buffers unpaged.
+        if p.device.type == "cpu":
+            return torch.zeros((2, *p.size()), dtype = dtype, device = p.device)
+        return super()._get_state_double_buffer(p, dtype = dtype)
 
     @torch.no_grad()
     def update_step(self, group, p, gindex, pindex):
@@ -544,6 +643,7 @@ class _LocalShardMixin:
         p,
         raw,
         slot = None,
+        writer_rank = None,
     ):
         DTensor = _dtensor_class()
         local = _local(p, DTensor)
@@ -551,6 +651,8 @@ class _LocalShardMixin:
         if slot is not None:
             group, gindex, pindex = slot
             self._export_aux(p, raw, self._aux_keys(group, gindex, pindex), out)
+        if writer_rank is not None:
+            out = _gather_to_cpu(out, writer_rank)
         for key in _state_keys(self):
             lead = _state_lead(self, key)
             if key in raw:
@@ -576,7 +678,13 @@ class _LocalShardMixin:
                     shape = shape,
                     stride = stride,
                 )
-            out[key] = value
+            if writer_rank is None:
+                out[key] = value
+            else:
+                # Gather each moment as soon as it is decoded (same collective order): its float32 shard
+                # is freed before the next moment or parameter is dequantized.
+                out.update(_gather_to_cpu({key: value}, writer_rank))
+                del value
         return out
 
     def state_dict(self):
@@ -589,20 +697,101 @@ class _LocalShardMixin:
         ]
         to_cpu = getattr(self, "_unsloth_full_cpu_export", False)
         writer_rank = getattr(self, "_unsloth_full_cpu_export_rank", 0)
+        packed = _packed_gather_votes(self, slots, state_dict["state"]) if to_cpu else set()
         exported = {}
         for index, raw in state_dict["state"].items():
-            out = self._export_state(slots[index][0], raw, slots[index][1])
-            exported[index] = _gather_to_cpu(out, writer_rank) if to_cpu else out
+            if index in packed:
+                exported[index] = self._gather_packed(*slots[index], raw, writer_rank)
+                continue
+            p, slot = slots[index]
+            exported[index] = self._export_state(
+                p, raw, slot, writer_rank = writer_rank if to_cpu else None
+            )
         state_dict["state"] = exported
         return state_dict
 
-    def _import_state(self, group, p, gindex, pindex, saved):
+    def _gather_packed(self, p, slot, raw, writer_rank):
+        dist = torch.distributed
+        mesh = p.device_mesh
+        group = mesh.get_group(0)
+        world = mesh.size()
+        local = p._local_tensor
+        aux = {"step": int(raw.get("step", 0))}
+        self._export_aux(p, raw, self._aux_keys(*slot), aux)
+        out = _gather_to_cpu(aux, writer_rank)
+        keep = dist.get_rank() == writer_rank
+        sizes = _shard_numels(p.shape, world)
+        most = max(sizes)
+        blocks = -(-most // _BLOCKSIZE)
+        head = -(-most // 4) * 4  # float32 absmax and qmap after the codes need 4-byte alignment
+        device = torch.device(mesh.device_type)
+        n = local.numel()
+        # Only the writer keeps the packets, so the other ranks need not receive them.
+        writer_only = _gather_supported(
+            group, device
+        ) and writer_rank in dist.get_process_group_ranks(group)
+        for key in _state_keys(self):
+            index = key[-1]
+            payload = torch.zeros(head + 4 * blocks + 4 * 256, dtype = torch.uint8, device = device)
+            if n:
+                payload[:n] = raw[key].reshape(-1).to(device)
+                absmax = raw[f"absmax{index}"].reshape(-1).to(device, torch.float32)
+                payload[head : head + 4 * absmax.numel()] = absmax.view(torch.uint8)
+                qmap = raw[f"qmap{index}"].reshape(-1).to(device, torch.float32)
+                payload[head + 4 * blocks :] = qmap.view(torch.uint8)
+            if writer_only:
+                parts = [torch.empty_like(payload) for _ in range(world)] if keep else None
+                dist.gather(payload, gather_list = parts, dst = writer_rank, group = group)
+            else:
+                parts = [torch.empty_like(payload) for _ in range(world)]
+                dist.all_gather(parts, payload, group = group)
+            del payload
+            if not keep:
+                del parts
+                out[key] = None
+                continue
+            full = torch.empty(p.numel(), dtype = torch.float32)
+            start = 0
+            # Decode each shard a block-aligned slice at a time straight into `full`: the float32 temporary stays
+            # at one slice instead of a whole shard (plus its host staging copy).
+            step = _CHUNK_BLOCKS * _BLOCKSIZE
+            shard = None
+            for size, part in zip(sizes, parts):
+                qmap = part[head + 4 * blocks :].view(torch.float32)
+                for lo in range(0, size, step):
+                    hi = min(lo + step, size)
+                    shard = {
+                        key: part[lo:hi],
+                        f"absmax{index}": part[
+                            head + 4 * (lo // _BLOCKSIZE) : head + 4 * (-(-hi // _BLOCKSIZE))
+                        ].view(torch.float32),
+                        f"qmap{index}": qmap,
+                    }
+                    full[start + lo : start + hi].copy_(_dequantize(shard, key, device))
+                start += size
+            del parts, part, qmap, shard
+            out[key] = full.view(p.shape)
+        return out
+
+    def _import_state(
+        self,
+        group,
+        p,
+        gindex,
+        pindex,
+        saved,
+        move_to_device = True,
+    ):
         DTensor = _dtensor_class()
         self.state[p] = {}
         self.init_state(group, p, gindex, pindex)
         raw = self.state[p]
         step = saved.get("step", 0)
-        raw["step"] = int(step.item() if torch.is_tensor(step) else step)
+        step = int(step.item() if torch.is_tensor(step) else step)
+        if torch.is_tensor(raw.get("step")):
+            raw["step"].fill_(step)  # a capturable optimizer's device counter
+        else:
+            raw["step"] = step
         adam = getattr(self, "optimizer_name", None) == "adam"
         for key in _state_keys(self):
             value = saved.get(key, saved.get(_TORCH_ADAM_KEYS[key]) if adam else None)
@@ -623,6 +812,7 @@ class _LocalShardMixin:
                     target,
                     raw[f"absmax{index}"],
                     device = getattr(p, "_local_tensor", p).device,
+                    v_floor = key == "state2" and _v_floor_module(p) is not None,
                 )
             else:
                 target.copy_(value.to(device = target.device, dtype = target.dtype))
@@ -640,11 +830,29 @@ class _LocalShardMixin:
             # An all-zero history is no history (torch's load template and early saves hand back zeros): seed it.
             if key == "gnorm_vec" and not restored:
                 raw[_GNORM_UNSEEDED] = True
+        if not move_to_device:
+            # Free this parameter's device state before the next init_state allocates.
+            for key, value in raw.items():
+                if (
+                    torch.is_tensor(value)
+                    and value.device.type != "cpu"
+                    and not getattr(value, "is_paged", False)
+                ):
+                    raw[key] = value.cpu()
 
-    def load_state_dict(self, state_dict, *args, **kwargs):
+    def load_state_dict(
+        self,
+        state_dict,
+        *args,
+        move_to_device = True,
+        **kwargs,
+    ):
         """Inverse of state_dict(); also reads exp_avg / exp_avg_sq (a torch Adam checkpoint)."""
         saved_groups = state_dict["param_groups"]
         torch.optim.Optimizer.load_state_dict(self, {"state": {}, "param_groups": saved_groups})
+        # Resolve Trainer's per-module overrides (FP32 embeddings) before init_state allocates state.
+        if not self.initialized:
+            self.check_overrides()
         slots = [
             (group, p, gindex, pindex)
             for gindex, group in enumerate(self.param_groups)
@@ -655,7 +863,7 @@ class _LocalShardMixin:
         with torch.no_grad():
             for saved_id, saved in state_dict["state"].items():
                 if saved_id in slot_of:
-                    self._import_state(*slot_of[saved_id], saved)
+                    self._import_state(*slot_of[saved_id], saved, move_to_device = move_to_device)
 
 
 # Module functions, not methods: portable_resume imports state into a plain (not localized) bitsandbytes optimizer
@@ -685,6 +893,93 @@ def _shift_placement(placement, by):
     if isinstance(placement, Shard):
         return Shard(placement.dim + by)
     return placement
+
+
+def _shard_numels(shape, world):
+    rows = shape[0] if len(shape) else 1
+    per_row = 1
+    for d in shape[1:]:
+        per_row *= d
+    chunk = -(-rows // world)
+    return [max(0, min(rows, (k + 1) * chunk) - k * chunk) * per_row for k in range(world)]
+
+
+def _packed_gather_local_ok(optimizer, p, raw):
+    DTensor = _dtensor_class()
+    local = _local(p, DTensor)
+    if local is None or not isinstance(raw, dict):
+        return False
+    from torch.distributed.tensor import Shard
+
+    if p.device_mesh.ndim != 1 or len(p.placements) != 1:
+        return False
+    if type(p.placements[0]) is not Shard or p.placements[0].dim != 0 or p.dim() == 0:
+        return False
+    if (
+        _shard_numels(p.shape, p.device_mesh.size())[p.device_mesh.get_local_rank()]
+        != local.numel()
+    ):
+        return False
+    for key in _state_keys(optimizer):
+        if _state_lead(optimizer, key):
+            return False
+        index = key[-1]
+        value = raw.get(key)
+        if value is None:
+            if local.numel():
+                return False
+            continue
+        absmax, qmap = raw.get(f"absmax{index}"), raw.get(f"qmap{index}")
+        if (
+            value.dtype != torch.uint8
+            or value.numel() != local.numel()
+            or not torch.is_tensor(absmax)
+            or absmax.dim() != 1
+            or absmax.numel() != -(-local.numel() // _BLOCKSIZE)
+            or not torch.is_tensor(qmap)
+            or qmap.numel() != 256
+        ):
+            return False
+    return True
+
+
+def _packed_gather_votes(optimizer, slots, state):
+    """Indices of weights every rank can send packed; shards can differ (empty or 32-bit), so the ranks vote."""
+    if os.environ.get("UNSLOTH_BNB_PACKED_EXPORT", "1") == "0":
+        return set()
+    dist = torch.distributed
+    if not (dist.is_available() and dist.is_initialized()):
+        return set()
+    DTensor = _dtensor_class()
+    by_mesh = []
+    for index in state:
+        p = slots[index][0]
+        if _local(p, DTensor) is None or p.device_mesh.ndim != 1 or len(p.placements) != 1:
+            continue
+        flag = _packed_gather_local_ok(optimizer, p, state[index])
+        for mesh, entries in by_mesh:
+            if mesh is p.device_mesh or mesh == p.device_mesh:
+                entries.append((index, flag))
+                break
+        else:
+            by_mesh.append((p.device_mesh, [(index, flag)]))
+    chosen = set()
+    for mesh, entries in by_mesh:
+        device = torch.device(mesh.device_type)
+        flags = torch.tensor([int(f) for _, f in entries], dtype = torch.int32, device = device)
+        dist.all_reduce(flags, op = dist.ReduceOp.MIN, group = mesh.get_group(0))
+        chosen.update(i for (i, _), f in zip(entries, flags.tolist()) if f)
+    return chosen
+
+
+def _gather_supported(group, device):
+    """True when `group`'s backend for `device` is one with a native gather (NCCL / RCCL on GPUs, Gloo on the CPU)."""
+    try:
+        backend = str(torch.distributed.get_backend(group))
+    except Exception:
+        return False
+    names = {part.split(":")[-1].strip().lower() for part in backend.split(",")}
+    return ("gloo" if device.type == "cpu" else "nccl") in names and device.type in ("cpu", "cuda")
 
 
 def _gather_to_cpu(entry, writer_rank = 0):
@@ -840,7 +1135,17 @@ def rename_optimizer_state_for(optimizer, full_state):
         is_local_shard_bnb_optimizer(optimizer)
         and getattr(optimizer, "optimizer_name", None) == "adam"
     )
-    to_torch = isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW))
+    from .portable_resume import _torchao_low_bit
+
+    to_torch = (
+        isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW))
+        or _torchao_low_bit(optimizer)
+        # AdamWBF16 (float32 moments) keeps torch's exp_avg / exp_avg_sq names
+        or (
+            type(optimizer).__name__ == "AdamWBF16"
+            and getattr(optimizer, "_unsloth_moment_dtype", None) == torch.float32
+        )
+    )
     if not (to_bnb or to_torch):
         return full_state
     renamed = False
