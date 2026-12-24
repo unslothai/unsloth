@@ -2027,6 +2027,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         # Windows commit (available, limit) MiB, which every GPU byte of an RTX Spark is charged to.
         HM.windows_commit_mib = lambda *x, **k: tuple(commit)
         L._windows_host_commit_headroom_mib = lambda *x, **k: commit[0]
+    # The bare name: shutil.which fails under the spoofed sys.platform, and _fake_tool_run looks it up by hand.
+    NV._nvidia_smi_executable = lambda: "nvidia-smi"
     if vendor == "cuda":
         integrated = bool(PROFILES[cell["profile"]].get("integrated"))
         NV._query_cuda_device_info = lambda *x, **k: [

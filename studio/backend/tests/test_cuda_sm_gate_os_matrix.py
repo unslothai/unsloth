@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from core.inference.llama_cpp import LlamaCppBackend
+from utils.hardware import nvidia
 
 _OS_CELLS = {
     "windows": ("win32", "Windows"),
@@ -80,6 +81,8 @@ def host(monkeypatch):
         sys_platform, system = _OS_CELLS[os_key]
         monkeypatch.setattr("sys.platform", sys_platform)
         monkeypatch.setattr("platform.system", lambda: system)
+        # shutil.which needs a real Windows once sys.platform says win32.
+        monkeypatch.setattr(nvidia, "_nvidia_smi_executable", lambda: "nvidia-smi")
 
     return _apply
 

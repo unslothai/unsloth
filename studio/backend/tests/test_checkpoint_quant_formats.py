@@ -92,7 +92,7 @@ def test_system_route_reports_formats_only_on_a_cuda_backend(monkeypatch, backen
     import main
     from utils.hardware import hardware
 
-    _smi(monkeypatch, "12.0\n")
+    _smi(monkeypatch, "0, 12.0\n")
     monkeypatch.setattr(hardware, "_backend_label", lambda _device: backend)
     assert main._checkpoint_quant_formats() == expected
 
@@ -133,7 +133,7 @@ def test_fp8_is_dequant_only_without_a_rowwise_or_tensorwise_gemm(
     import sys
 
     # Nothing is hidden: the format list itself is untouched.
-    _smi(monkeypatch, "12.0\n")
+    _smi(monkeypatch, "0, 12.0\n")
     assert nvidia.get_checkpoint_quant_formats() == ["fp8", "nvfp4"]
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.delitem(sys.modules, "core.inference.diffusion_fp8_unit_scale", raising = False)
@@ -145,7 +145,7 @@ def test_an_integrated_gpu_beside_an_npu_keeps_fp8_and_its_dequant_marker(monkey
     """The device row order a Windows-on-Arm part reports: the GPU, then an NPU with no compute capability."""
     import sys
 
-    _smi(monkeypatch, "12.1\n[N/A]\n")
+    _smi(monkeypatch, "0, 12.1\n1, [N/A]\n")
     formats = nvidia.get_checkpoint_quant_formats()
     assert formats == ["fp8", "nvfp4"]
     monkeypatch.setattr(sys, "platform", "win32")
@@ -181,7 +181,7 @@ def test_system_route_reports_dequant_only_beside_the_formats(monkeypatch, tmp_p
     import main
     from utils.hardware import hardware
 
-    _smi(monkeypatch, "12.0\n")
+    _smi(monkeypatch, "0, 12.0\n")
     monkeypatch.setattr(hardware, "_backend_label", lambda _device: "cuda")
     formats = main._checkpoint_quant_formats()
     assert formats == ["fp8", "nvfp4"]
