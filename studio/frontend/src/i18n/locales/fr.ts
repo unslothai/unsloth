@@ -8069,6 +8069,7 @@ export const fr = {
       droppedImagesFailed: "Impossible de joindre les images déposées",
       droppedDocumentFailed: "Impossible de joindre le document déposé",
       audioReadFailed: "Impossible de lire ce fichier audio.",
+      loadChatFailed: "Impossible de charger ce chat",
       prepareAttachmentsFailed: "Impossible de préparer les pièces jointes",
       removeOrRetryFile: "Retirez-le ou réessayez, puis envoyez votre message.",
       sendWithoutFile: "Envoyer sans ce fichier",

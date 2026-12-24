@@ -8370,6 +8370,7 @@ export const tr = {
       droppedImagesFailed: "Bırakılan görseller eklenemedi",
       droppedDocumentFailed: "Bırakılan belge eklenemedi",
       audioReadFailed: "Bu ses dosyası okunamadı.",
+      loadChatFailed: "Bu sohbet yüklenemedi",
       prepareAttachmentsFailed: "Ekler hazırlanamadı",
       removeOrRetryFile: "Dosyayı kaldırın veya tekrar deneyin, ardından mesajınızı gönderin.",
       sendWithoutFile: "Dosyasız gönder",
