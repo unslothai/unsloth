@@ -1703,11 +1703,22 @@ def _stack_packed(rows, m, width, where, floor):
     return _pad_rows(input_ids, labels, extra, pad) if pad > 0 else (input_ids, labels, extra)
 
 
-def _stack_group(rows, start, end, m, per_mb):
-    """Rows [start, end) padded to their longest, plus fully masked filler rows to m whole micro-batches."""
+def _stack_group(
+    rows,
+    start,
+    end,
+    m,
+    per_mb,
+    limit = None,
+):
+    """Rows [start, end) padded to their longest (CUDA graphs: to its bucket), plus fully masked filler rows to m
+    whole micro-batches."""
     group = rows[start:end]
     if group:
         length = max(r[0] for r in group)
+        if group[0][3].get("attention_mask") is not None:
+            from ._block_compile import stage_batch_length
+            length = stage_batch_length(length, limit)
         input_ids = torch.cat([_fit(r[1], length, 0) for r in group])
         labels = torch.cat([_fit(r[2], length, -100) for r in group])
         extra = {
@@ -1740,6 +1751,9 @@ def _pp_window_step(self, model, stage, window, n, scaler):
     stats["batches"] += len(window)
     if packed is not None:
         m, width, where, floor = packed
+        from ._block_compile import stage_batch_length
+
+        width = stage_batch_length(width)
         stats["packed"] = stats.get("packed", 0) + 1
         stats["schedule_steps"] += 1
         stats["plans"] = (stats["plans"] + [[max(m, floor), width]])[-8:]
@@ -1765,7 +1779,9 @@ def _pp_window_step(self, model, stage, window, n, scaler):
     total = None
     with _pp_step_context(self, model, stage, n) as run:
         for start, end, m in plan:
-            input_ids, labels, extra = _stack_group(rows, start, end, m, per_mb)
+            input_ids, labels, extra = _stack_group(
+                rows, start, end, m, per_mb, getattr(model, "max_seq_length", None)
+            )
             loss = run(input_ids, labels, extra, m, scaler, 1.0)
             total = loss if total is None else total + loss
     return total

@@ -770,7 +770,13 @@ def _shape_cap(shape):
 def graph_buckets_wanted():
     """Pad training micro batches to buckets now: block graphs are forced on, or auto mode has not
     turned them off yet, and some decoder block class is compiled."""
-    if _BUCKETS_PER_OCTAVE <= 0 or not _WRAPPED_CLASSES or _CUDAGRAPH_STATE["off"] is not None:
+    if _BUCKETS_PER_OCTAVE <= 0 or not _WRAPPED_CLASSES:
+        return False
+    stages = _CUDAGRAPH_STATE["auto"]["ddp"]
+    if stages and stages.get("kind") == "PP":
+        # Every stage collates the same batch and has to pad it alike: only what all of them agreed on counts.
+        return not stages["done"]
+    if _CUDAGRAPH_STATE["off"] is not None:
         return False
     if _CUDAGRAPH_MODE == "on":
         return True
@@ -783,6 +789,14 @@ def graph_buckets_wanted():
         # Context parallel turns auto graphs off at the first probed block: do not pad the batches before it.
         and _auto_cp_reason() is None
     )
+
+
+def stage_batch_length(length, limit = None):
+    """The length a pipeline pads one group of rows to: the next bucket while graphs may engage, on every stage alike."""
+    if not graph_buckets_wanted():
+        return length
+    target = graph_bucket_length(length)
+    return length if isinstance(limit, int) and 0 < limit < target else target
 
 
 def _quiet_layout():
@@ -2553,6 +2567,9 @@ def _forwards_left():
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
     try:
         steps = int(trainer.state.max_steps) - int(trainer.state.global_step)
+        session = _CUDAGRAPH_STATE["auto"]["ddp"]
+        if steps > 0 and session and session.get("kind") == "PP":
+            return steps * session["per_step"]
         return steps * max(1, int(trainer.args.gradient_accumulation_steps)) if steps > 0 else None
     except Exception:
         return None
@@ -2797,6 +2814,7 @@ _AUTO_DIST_PACKED = os.environ.get(
 # DeepSpeed ZeRO-0/1/2 engines built by accelerate take part like DDP (gradients reduce in hooks after each
 # block's backward, outside any capture); ZeRO-3, offload, model / sequence / pipeline parallel stay off.
 _AUTO_DEEPSPEED = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DEEPSPEED", "1").strip() != "0"
+_AUTO_PP = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_PP", "1").strip() != "0"
 _DISABLE_DYNAMO = (
     getattr(getattr(torch, "compiler", None), "disable", None) or torch._dynamo.disable
 )
@@ -3363,13 +3381,21 @@ def _auto_ddp_call_reason(session, layer):
         if session["owned"].get(layer, False):
             return _auto_ddp_admit(session, layer)
         return _NOT_OURS
-    hooked = session.get("kind") in ("FSDP2", "DeepSpeed")
+    hooked = session.get("kind") in ("FSDP2", "DeepSpeed", "PP")
     if not (session["active"] if hooked else _DDP._get_active_ddp_module() is owner):
         session["owned"][layer] = False
         return _NOT_OURS
     if layer not in session["members"]:
         return f"block outside the {session.get('kind', 'DDP')} module"
     session["owned"][layer] = True
+    if (
+        session.get("micro", 1) > 1
+        and torch.is_grad_enabled()
+        and not _IN_TRIAL[0]
+        and not _checkpoint_keep_mixed(layer)
+    ):
+        # Each waiting micro-batch would record its own copy of every block's graphs.
+        return "pipeline stages without reentrant gradient checkpointing"
     return _auto_ddp_admit(session, layer)
 
 
@@ -3863,6 +3889,83 @@ def _auto_deepspeed_step(engine, compiling):
                 if session["count"] >= session["next"]:
                     _auto_ddp_agree(auto, session, engine, live)
     session["active"] += 1
+
+
+def _auto_pp_enroll(stage, group, micro):
+    """The agreement session of a pipeline stage. Its blocks hold no collective (the schedule sends and receives
+    between them), but the stages switch together: one that waits for a neighbour's recording gains nothing, and
+    all of them pad a batch to the same bucket. Every rank of `group` calls this in its first training step."""
+    import torch.distributed as dist
+
+    auto = _CUDAGRAPH_STATE["auto"]
+    device = torch.device("cpu")
+    why = _auto_platform_reason()
+    if why is None and _compiled_module(stage.module):
+        why = "torch.compile of the pipeline stage"
+    if "nccl" in str(dist.get_backend(group)).lower():
+        device = torch.device(stage.device)
+    session = {
+        "kind": "PP",
+        "owner": weakref.ref(stage),
+        "auto": auto,
+        "members": weakref.WeakSet(stage.module.modules()),
+        "admitted": weakref.WeakKeyDictionary(),
+        "owned": weakref.WeakKeyDictionary(),
+        "why": why,
+        "device": device,
+        "group": group,
+        "rank": dist.get_rank(group),
+        "vote": torch.zeros(4, dtype = torch.int64, device = device),
+        "count": 0,
+        "next": 1,
+        "interval": 1,
+        "done": False,
+        "switching": False,
+        "active": 0,
+        "micro": micro,
+        "per_step": micro,  # passes of one optimizer step: an accumulation window may be one schedule step or several
+        "running": (None, 0),
+    }
+    _AUTO_DDP_SESSIONS[stage] = session
+    auto["ddp"] = session
+    if auto["phase"] == "on":
+        _auto_ddp_veto(auto, "process group started after graphs went on")
+    elif auto["first"] is not None and auto["phase"] == "probe":
+        _auto_restart_probe(auto)
+    return session
+
+
+@contextlib.contextmanager
+def pipeline_step(stage, group, micro):
+    """Around the schedule of one training step (the same call on every stage): agree on CUDA graphs, then own the blocks."""
+    if not _AUTO_PP or _CUDAGRAPH_MODE != "auto" or not _WRAPPED_CLASSES:
+        yield
+        return
+    session = _AUTO_DDP_SESSIONS.get(stage)
+    if session is None or session["auto"] is not _CUDAGRAPH_STATE["auto"]:
+        session = _auto_pp_enroll(stage, group, micro)
+    session["micro"] = micro
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    at, passes = session["running"]
+    now = getattr(getattr(trainer, "state", None), "global_step", None)
+    if now == at and now is not None:
+        passes += micro
+        session["per_step"] = max(session["per_step"], passes)
+    else:
+        session["per_step"] = max(micro, passes)
+        passes = micro
+    session["running"] = (now, passes)
+    if not session["done"]:
+        auto = session["auto"]
+        session["switching"] = False
+        session["count"] += 1
+        if session["count"] >= session["next"]:
+            _auto_ddp_agree(auto, session, stage, auto["ddp"] is session)
+    session["active"] += 1
+    try:
+        yield
+    finally:
+        session["active"] -= 1
 
 
 def _install_deepspeed_enrollment():

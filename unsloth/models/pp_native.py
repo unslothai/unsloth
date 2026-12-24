@@ -2243,6 +2243,18 @@ def _fused_stage_loss(
     )
 
 
+def _own_storage(value):
+    """A micro-batch's mask, position ids or labels as a tensor of its own (small integer tables only)."""
+    if (
+        isinstance(value, torch.Tensor)
+        and value.dim() <= 3
+        and not value.is_floating_point()
+        and value.storage_offset() != 0
+    ):
+        return value.clone()
+    return value
+
+
 class _PPStageModule(nn.Module):
     """What PipelineStage runs: the whole model's forward on this stage's slice.
 
@@ -2442,6 +2454,9 @@ class _PPStageModule(nn.Module):
         moe = ctx.moe
         # Later stages get real input_ids (stub ignores them), so model code matches one GPU.
         ids = kwargs.pop(_STAGE_IDS, None)
+        if self.training:
+            # The schedule cuts micro-batches as views: Dynamo guards their storage offset, one graph more per offset.
+            kwargs = {k: _own_storage(v) for k, v in kwargs.items()}
         if ctx.is_first:
             input_ids = x
         else:
@@ -3068,6 +3083,7 @@ class PipelineParallel:
         count summed over dp) and the returned loss is the global batch loss."""
         import torch.distributed as dist
 
+        from ._block_compile import pipeline_step
         from .pp_env import _note_trained, release_replica
 
         if self.replica is not None:
@@ -3171,7 +3187,10 @@ class PipelineParallel:
         # steps' gradients. Keep them aside and add them back.
         kept = self._take_fsdp_grads() if fresh and self.dp_mesh is not None else None
         try:
-            with split_backward_scope(getattr(self, "split_backward", False)):
+            with (
+                split_backward_scope(getattr(self, "split_backward", False)),
+                pipeline_step(self, self.group, m),
+            ):
                 schedule.step(*args, target = target, return_outputs = False, **step_kwargs)
         finally:
             self._scaler = None

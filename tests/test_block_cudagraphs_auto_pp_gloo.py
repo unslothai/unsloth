@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Block CUDA graphs auto mode over two pipeline stages (gloo, CPU, SFTTrainer): the stages vote in the training step
+and switch in the same step or not at all, both pad a batch to the same bucket, accumulation windows too, and the
+losses equal the run without graphs. Inductor (aot_eager stands in), launch timing and the CUDA checks are stubbed."""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+
+import pytest
+
+pytest.importorskip("torch.distributed.pipelining")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_pp_moe_checkpoint_gloo import REPO, _checkpoint  # noqa: E402
+
+RUN = r"""
+import collections, json, os, sys
+import torch
+torch.set_num_threads(1)
+import unsloth
+from unsloth import FastLanguageModel
+from unsloth.models import _block_compile as bc, _utils
+from datasets import Dataset
+from transformers import Trainer
+from trl import SFTConfig, SFTTrainer
+path, out, case = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+rank = int(os.environ["RANK"])
+assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ["TEST_REPO"]))
+model, tok = FastLanguageModel.from_pretrained(path, max_seq_length = 256, dtype = torch.float32, use_gradient_checkpointing = False)
+model = FastLanguageModel.get_peft_model(model, r = 4, lora_alpha = 8, target_modules = ["q_proj", "v_proj"], use_gradient_checkpointing = False)
+steps, calls = [0], collections.Counter()
+real, available = torch.compile, torch.cuda.is_available
+def compile(fn, **kwargs):
+    tag = "graphs" if (kwargs.pop("options", None) or {}).get("triton.cudagraphs") else "plain"
+    region = real(fn, **{**kwargs, "backend": "aot_eager"})
+    def run(layer, hidden_states, *args, **kw):
+        calls[f"{trainer.state.global_step}:{tag}:{hidden_states.shape[1]}"] += 1
+        return region(layer, hidden_states, *args, **kw)
+    return run
+torch.compile = compile
+torch.cuda.is_available = lambda: True
+assert bc.patch_block_compile(model)
+torch.cuda.is_available = available
+class Cuda:
+    is_cuda = True
+static = bc._auto_static_reason
+bc._auto_platform_reason = lambda: None
+bc._auto_is_cuda = lambda hidden_states: True
+bc._auto_static_reason = lambda layer, hidden_states: static(layer, Cuda())
+slow = case.get("gpu_bound_rank") == rank
+bc._auto_time = lambda call, device: (call(), 1e-3 if slow else 3e-3, 3e-3 if slow else 1e-3)
+torch.cuda.mem_get_info = lambda device = None: (40 * 2**30, 80 * 2**30)
+bc._release_graph_pool = lambda: bc._CUDAGRAPH_STATE.__setitem__("release", "done")
+_utils._install_bucket_dataloader_hook(Trainer)
+lengths = [70, 75, 66, 71, 90, 82, 95, 88, 120, 101, 111, 125, 72, 79, 68, 77]
+def words(start, n):
+    return " ".join(f"t{5 + (start * 37 + j * (start % 7 + 3)) % 100}" for j in range(n))
+rows = [dict(prompt = words(i, 4) + " ", completion = words(i + 50, lengths[i % 16] - 5)) for i in range(32)]
+args = SFTConfig(
+    output_dir = out + "_run", per_device_train_batch_size = 2, gradient_accumulation_steps = case.get("ga", 1), max_steps = 6,
+    learning_rate = 2e-3, lr_scheduler_type = "constant", warmup_steps = 0, logging_steps = 1, optim = "adamw_torch",
+    seed = 3407, max_length = 256, report_to = "none", save_strategy = "no", fp16 = False, bf16 = False,
+)
+trainer = SFTTrainer(model = model, processing_class = tok, args = args, train_dataset = Dataset.from_list(rows))
+if case.get("checkpoint", True):
+    trainer.model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
+    trainer.model.enable_input_require_grads()
+trainer.train()
+auto = bc._CUDAGRAPH_STATE["auto"]
+session = auto["ddp"] or {}
+json.dump(
+    dict(
+        loss = [x["loss"] for x in trainer.state.log_history if "loss" in x], calls = calls, phase = auto["phase"],
+        why = auto["why"], kind = session.get("kind"), done = session.get("done"), buckets = bc.BUCKET_STATS,
+    ),
+    open(f"{out}.{rank}", "w"),
+)
+"""
+
+
+def _run(tmp, name, path, case, **extra):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
+    env.update(
+        CUDA_VISIBLE_DEVICES = "",
+        HIP_VISIBLE_DEVICES = "",
+        TEST_REPO = REPO,
+        PYTHONPATH = os.pathsep.join([REPO, *filter(None, [os.environ.get("PYTHONPATH")])]),
+        UNSLOTH_IS_PRESENT = "1",
+        UNSLOTH_CPU_THREADS = "1",
+        UNSLOTH_DISABLE_STATISTICS = "1",
+        HF_HUB_OFFLINE = "1",
+        TOKENIZERS_PARALLELISM = "false",
+        UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK = "0",  # six steps never win the recording back
+        UNSLOTH_PARALLEL = "pp=2",
+        MASTER_ADDR = "127.0.0.1",
+        MASTER_PORT = str(port),
+        WORLD_SIZE = "2",
+        LOCAL_WORLD_SIZE = "2",
+        **extra,
+    )
+    script, out = os.path.join(tmp, "run.py"), os.path.join(tmp, name)
+    with open(script, "w") as f:
+        f.write(RUN)
+    logs = [open(f"{out}.{rank}.log", "w+") for rank in range(2)]
+    procs = [
+        subprocess.Popen(
+            [sys.executable, script, path, out, json.dumps(case)],
+            env = dict(env, RANK = str(rank), LOCAL_RANK = str(rank)),
+            cwd = tmp,
+            stdout = logs[rank],
+            stderr = subprocess.STDOUT,
+        )
+        for rank in range(2)
+    ]
+    try:
+        codes = [p.wait(600) for p in procs]
+    finally:
+        text = []
+        for p, log in zip(procs, logs):
+            if p.poll() is None:
+                p.kill()
+            log.seek(0)
+            text.append(log.read()[-3000:])
+            log.close()
+    assert codes == [0, 0], "\n".join(text)
+    return [json.load(open(f"{out}.{rank}")) for rank in range(2)]
+
+
+def _by_step(res):
+    """{step: (kinds of region that ran, block input lengths)}"""
+    out = {}
+    for key in res["calls"]:
+        step, tag, length = key.split(":")
+        tags, lengths = out.setdefault(int(step), (set(), set()))
+        tags.add(tag)
+        lengths.add(int(length))
+    return out
+
+
+@pytest.fixture(scope = "module")
+def path(tmp_path_factory):
+    path = str(tmp_path_factory.mktemp("pp_graphs") / "model")
+    _checkpoint("qwen3", path)
+    return path
+
+
+@pytest.mark.parametrize("ga", [1, 2])
+def test_both_stages_switch_in_one_step_and_pad_alike(ga, path, tmp_path):
+    off = _run(str(tmp_path), "off", path, {"ga": ga}, UNSLOTH_BLOCK_CUDAGRAPHS = "0")
+    res = _run(str(tmp_path), "on", path, {"ga": ga})
+    steps = [_by_step(r) for r in res]
+    assert steps[0] == steps[1]
+    kinds = [steps[0][i][0] for i in range(6)]
+    first = kinds.index({"graphs"})  # the vote falls before a step, so no step mixes both
+    assert 0 < first <= 4 and kinds == [{"plain"}] * first + [{"graphs"}] * (6 - first), kinds
+    from unsloth.models._block_compile import graph_bucket_length
+
+    lengths = set().union(*(l for _, l in steps[0].values()))
+    assert len(lengths) > 1 and all(graph_bucket_length(l) == l for l in lengths), lengths
+    for a, b in zip(res, off):
+        assert (a["kind"], a["phase"], a["why"], a["done"]) == ("PP", "on", None, False)
+        assert a["loss"] == pytest.approx(b["loss"], abs = 1e-5)
+
+
+def test_one_gpu_bound_stage_keeps_graphs_off_on_both(path, tmp_path):
+    res = _run(str(tmp_path), "bound", path, {"gpu_bound_rank": 1})
+    steps = [_by_step(r) for r in res]
+    assert steps[0] == steps[1] and all(tags == {"plain"} for tags, _ in steps[0].values())
+    assert res[0]["why"].startswith("rank 1") and res[1]["why"].startswith("GPU-bound")
+    assert res[0]["buckets"] == res[1]["buckets"] and res[0]["done"] and res[1]["done"]
+
+
+def test_stages_that_keep_the_activations_of_waiting_micro_batches_stay_plain(path, tmp_path):
+    res = _run(str(tmp_path), "keep", path, {"checkpoint": False})
+    for r in res:
+        assert r["phase"] == "off" and "reentrant gradient checkpointing" in r["why"]
+        assert not any(":graphs:" in key for key in r["calls"])
+
+
+def test_the_switch_restores_the_old_behaviour(path, tmp_path):
+    for r in _run(str(tmp_path), "switch", path, {}, UNSLOTH_BLOCK_CUDAGRAPHS_PP = "0"):
+        assert r["kind"] is None and r["why"] == "distributed, not DDP"
+        assert not any(":graphs:" in key for key in r["calls"])
