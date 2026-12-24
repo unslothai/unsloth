@@ -20271,11 +20271,11 @@ def _dense_char_limit(
 _PAGE_READ_ON_NOTICE = '\n\n... (truncated, {} chars total. To read the rest, call web_search again with the same url and "start": {}.)'
 _PAGE_MATCHES = "\n\nWhat the rest of the page says about the request:\n"
 _PAGE_READ_ON_RE = re.compile(
-    re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)")
+    re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d{1,12})")
     + rf"(?P<matches>{re.escape(_PAGE_MATCHES)}(?s:.+))?\Z"
 )
 # A recalled page read ends on the position to read on from, which later reads have passed.
-_STALE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)"))
+_STALE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d{1,12})"))
 _READ_ENDED = "\n\n... (this earlier read ended here)"
 
 
