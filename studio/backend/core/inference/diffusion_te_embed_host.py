@@ -28,10 +28,7 @@ def enabled() -> bool:
 
 
 def merge_tied_token_tables(model: Any) -> int:
-    """T5 / UMT5 hold one token table in two ``nn.Embedding`` modules (``shared``, which never runs, and
-    ``encoder.embed_tokens``). Make every copy the one ``get_input_embeddings`` returns, so the table has one owner and
-    is offloaded, pinned and priced once. A head tied to the table is no ``nn.Embedding`` and stays its own owner.
-    Call before hooks go on. Returns the modules replaced; never raises."""
+    """Point T5/UMT5's duplicate embedding modules at the table owner ``get_input_embeddings`` returns. Call before hooks go on; never raises."""
     if not enabled():
         return 0
     try:
@@ -75,7 +72,7 @@ def merge_tied_token_tables(model: Any) -> int:
         for parent, name in twins:
             parent._modules[name] = emb
         return len(twins)
-    except Exception:  # noqa: BLE001 - an optimisation: the table keeps its owners
+    except Exception:  # noqa: BLE001
         return 0
 
 

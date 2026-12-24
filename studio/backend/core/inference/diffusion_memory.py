@@ -9912,7 +9912,7 @@ def _keep_token_table_on_host(module: Any, logger: Any = None) -> bool:
         if weight.numel() * weight.element_size() < TOKEN_TABLE_HOST_MIN_MIB << 20:
             return False
         if users != [emb]:
-            return False  # tied to an lm_head: the other user still needs it on the card
+            return False  # tied to an lm_head, which still needs it on the card
         weight.requires_grad_(False)
         if not keep_h3_embedding_on_host(module):
             return False
@@ -10002,7 +10002,7 @@ def _module_registered_mib(module: Any) -> int:
 
 
 def _module_offload_registered_mib(module: Any) -> int:
-    """Registered MiB a group offload pins: page-rounded, counted once per owning submodule (a tied head's table pins twice)."""
+    """MiB, page-rounded, counted once per owning submodule: a tied head's table pins twice."""
     try:
         total = 0
         for sub in module.modules():
@@ -11745,7 +11745,6 @@ def _background_slab_pins() -> bool:
 
 
 def _deferred_pin_mib(module: Any) -> int:
-    """Priced per owning submodule, as the offload groups copy them: a tied head's table pins twice."""
     if not _background_slab_pins():
         return _module_host_mib(module)
     from .diffusion_pinned_arena import _pow2_ceil, arena_reserved_bytes

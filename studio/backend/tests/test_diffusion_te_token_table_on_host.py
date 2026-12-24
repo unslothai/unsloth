@@ -236,7 +236,7 @@ def _offload_on_cpu(monkeypatch):
 def _tier(tier, pipe):
     if tier == "group":
         return mem._apply_group_offload(pipe, "cuda", None, stream_text_encoders = True)
-    mem._apply_streaming_offload(pipe, "cuda", None)  # raises when it cannot
+    mem._apply_streaming_offload(pipe, "cuda", None)
     return True
 
 
@@ -244,7 +244,6 @@ def _tier(tier, pipe):
 @pytest.mark.parametrize("tier", ["group", "streaming"])
 @pytest.mark.parametrize("storage", ["dense", "fp8"])
 def test_wan_and_t5_encoders_keep_their_table_out_of_every_group(monkeypatch, kind, tier, storage):
-    """The table sits in two modules (``shared`` and ``encoder.embed_tokens``): one owner, no group holds it."""
     monkeypatch.delenv(EMBED_HOST_ENV, raising = False)
     _offload_on_cpu(monkeypatch)
     priced = []
