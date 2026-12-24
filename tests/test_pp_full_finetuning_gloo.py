@@ -39,6 +39,24 @@ def test_pp2_full_finetuning_matches_one_process_and_saves_one_model(family, tra
     assert sorted(os.listdir(tmp_path / "two_saved")) == sorted(os.listdir(tmp_path / "one_saved"))
 
 
+@pytest.mark.parametrize("trainer", ["sft", "dpo"])
+def test_pp2_x_tp2_full_finetuning_matches_one_process_and_saves_one_model(trainer, tmp_path):
+    pytest.importorskip("trl")
+    checkpoint("llama", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    args = dict(learning_rate = 1e-3)
+    if trainer == "dpo":
+        args["precompute_ref_log_probs"] = True
+    kw = dict(trainer = trainer, args = args, full = True, save = True)
+    [one] = train(str(tmp_path), "one", path, **kw)
+    four = train(str(tmp_path), "four", path, "pp=2,tp=2", 4, **kw)
+    same_training(four, one, limit = 5e-5)
+    from safetensors.torch import load_file
+
+    saved = [load_file(str(tmp_path / f"{n}_saved" / "model.safetensors")) for n in ("four", "one")]
+    close(*saved, 5e-5, "saved model")
+
+
 def test_pp2_full_finetuning_resumes_a_checkpoint(tmp_path):
     pytest.importorskip("trl")
     checkpoint("llama", str(tmp_path / "model"))

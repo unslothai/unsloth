@@ -132,12 +132,12 @@ _REFUSED_EP_LOAD_FLAGS = (
     ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
 )
 _REFUSED_PIPELINE_LOAD_FLAGS = (("qat_scheme", "QAT (qat_scheme)"),)
-# Whole stages only: a sharded one (tensor parallel, FSDP2) cannot be gathered into the saved model yet.
+# A stage sharded by FSDP2 cannot be gathered into the saved model yet.
 _REFUSED_SHARDED_PIPELINE_LOAD_FLAGS = (
     (
         "full_finetuning",
-        "full finetuning over sharded stages (full_finetuning = True; run pp alone or with DDP replicas, or "
-        "UNSLOTH_FSDP2=1 without pp)",
+        "full finetuning over FSDP2 replicas of a stage (full_finetuning = True; run pp alone, with tp or with DDP "
+        "replicas, or UNSLOTH_FSDP2=1 without pp)",
     ),
 )
 

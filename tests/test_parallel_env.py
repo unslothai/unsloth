@@ -607,7 +607,11 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
             "pp x trainer",
             "pp alone, with tp or with DDP replicas",
         ),
-        (dict(pp = 2, tp = 2, mode = "full"), "pp x mode", "pp alone or with DDP replicas, LoRA"),
+        (
+            dict(pp = 2, dp = 2, fsdp2 = True, mode = "full"),
+            "pp x mode",
+            "pp alone, with tp or with DDP replicas, LoRA",
+        ),
         (dict(tp = 2, vllm = True), "pp / tp x vLLM", "fast_inference = False"),
     ],
 )

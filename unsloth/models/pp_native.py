@@ -3865,13 +3865,17 @@ class PipelineParallel:
 
         from .tp_replica import _comm_device
 
-        if self.dp_mesh is not None or self.tp_mesh is not None:
+        if self.dp_mesh is not None:
             raise NotImplementedError(
-                "Unsloth: a pipeline stage sharded by FSDP2 or tensor parallel cannot save the whole model yet."
+                "Unsloth: a pipeline stage sharded by FSDP2 cannot save the whole model yet."
             )
+        state = self.model.state_dict()
+        if self.tp_mesh is not None:
+            from .tp_native import tp_full_state_dict
+            state = tp_full_state_dict(self.model, to_cpu = True)
         own = {
             name: tensor.detach()
-            for name, tensor in self.model.state_dict().items()
+            for name, tensor in state.items()
             if not name.startswith(self._foreign_prefixes)
         }
         plans = [None] * self.num_stages

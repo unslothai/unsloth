@@ -663,7 +663,6 @@ def pp_saves_whole(model):
         stage is not None
         and stage.stages_per_rank == 1
         and stage.dp_mesh is None
-        and stage.tp_mesh is None
         and any(p.requires_grad for p in stage.module.parameters())
     )
 

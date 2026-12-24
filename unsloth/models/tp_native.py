@@ -6459,8 +6459,13 @@ def _full_many(entries):
     return gathered
 
 
-def tp_full_state_dict(model, adapters_only = False):
-    """State dict with DTensors gathered (collective); 4-bit shards stay local."""
+def tp_full_state_dict(
+    model,
+    adapters_only = False,
+    to_cpu = False,
+):
+    """State dict with DTensors gathered (collective); 4-bit shards stay local. to_cpu: one tensor at a time, each
+    moved to the CPU before the next, so the GPU never holds the whole model."""
     state = model.state_dict(keep_vars = True)
     # PEFT picks embedding weights out of the given state dict (save_embedding_layers, resized vocab).
     embeddings = set()
@@ -6487,6 +6492,11 @@ def tp_full_state_dict(model, adapters_only = False):
         ):  # a collapsed per-tensor scale has no parts
             param = value
         entries[key] = (value, param, layouts.get(id(value), layouts.get(id(param))))
+    if to_cpu:
+        with torch.no_grad():
+            return {
+                key: _full(*entry).detach().to("cpu", copy = True) for key, entry in entries.items()
+            }
     with torch.no_grad():
         fulls = _full_many(entries.values())
     return {key: full.detach() for key, full in zip(entries, fulls)}

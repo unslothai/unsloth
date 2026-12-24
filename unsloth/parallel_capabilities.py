@@ -257,10 +257,10 @@ RULES = (
     ),
     Rule(
         "pp x mode",
-        "pipeline parallel full finetuning with sharded stages (tensor parallel, FSDP2)",
-        lambda q: q.pp > 1 and q.mode == "full" and (q.tp > 1 or (q.dp > 1 and q.fsdp2)),
-        "the whole model is gathered from whole stages when it is saved",
-        "pp alone or with DDP replicas, LoRA, or UNSLOTH_FSDP2=1 (dp) / UNSLOTH_TP_SIZE (tp) without pp",
+        "pipeline parallel full finetuning with FSDP2 replicas",
+        lambda q: q.pp > 1 and q.mode == "full" and q.dp > 1 and q.fsdp2,
+        "the whole model is gathered from whole or tensor parallel stages when it is saved",
+        "pp alone, with tp or with DDP replicas, LoRA, or UNSLOTH_FSDP2=1 (dp) without pp",
     ),
     Rule(
         "pp x schedule",
