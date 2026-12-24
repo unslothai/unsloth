@@ -32,14 +32,13 @@ def _model(dropout):
     with torch.no_grad():
         for name, param in model.named_parameters():
             if name.endswith("gate.weight"):
-                param.normal_(
-                    0.0, 0.5
-                )  # uneven routing: one entry too many changes the auxiliary loss
+                # Uneven routing: one entry too many changes the auxiliary loss.
+                param.normal_(0.0, 0.5)
     return model
 
 
 @pytest.mark.parametrize("dropout", [0.0, 0.2])
-@pytest.mark.parametrize("graphs_that_work", [1, 2, 3])
+@pytest.mark.parametrize("graphs_that_work", [1, 2, 3, 4])
 def test_a_failed_attempt_does_not_change_the_loss(graphs_that_work, dropout, monkeypatch):
     from unsloth.models import _block_compile as bc
 
