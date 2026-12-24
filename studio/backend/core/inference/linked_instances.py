@@ -15,10 +15,12 @@ import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
+from core.inference import remote_unsloth
 from core.inference.api_monitor import api_monitor
 from loggers import get_logger
 from hub.dependencies import HUB_HF_TOKEN_HEADER
 from storage import linked_instances_db
+from utils.account_context import current_account_id
 from utils.current_date_prompt_settings import (
     CURRENT_DATE_TIMEZONE_HEADER,
     CURRENT_DATE_TIMEZONE_OFFSET_HEADER,
@@ -413,6 +415,12 @@ async def forward(
     except httpx.HTTPError as exc:
         api_monitor.fail(entry_id, str(exc))
         raise HTTPException(status_code = 502, detail = str(exc)) from exc
+    session_id = body.get("session_id")
+    if instance.get("allow_tools") and session_id and isinstance(session_id, str):
+        # Files its tools write exist only there; the sandbox routes fetch them from this address.
+        remote_unsloth.remember_session(
+            session_id, current_account_id(), instance["base_url"], headers
+        )
     for name in _FORWARDED_HEADERS:
         if value := request.headers.get(name):
             headers[name] = value

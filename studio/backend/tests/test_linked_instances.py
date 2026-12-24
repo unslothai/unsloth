@@ -1313,3 +1313,35 @@ def test_the_gallery_serves_a_linked_image(monkeypatch, tmp_path, remote_recipe,
     (listed,) = image_gallery.list_images()
     assert (listed["seed"], listed["model"]) == (seed, "@wsl/unsloth/flux")
     assert "hidden" not in listed
+
+
+@pytest.mark.parametrize("allow_tools", [True, False])
+def test_files_a_linked_tool_wrote_are_fetched_from_that_instance(monkeypatch, allow_tools):
+    from core.inference import remote_unsloth
+    from utils.account_context import current_account_id
+
+    monkeypatch.setattr(remote_unsloth, "_remote_sessions", {})
+    row = linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    linked_instances_db.update_instance(row["id"], allow_tools = allow_tools)
+
+    def handler(request: httpx.Request):
+        if request.method == "POST":
+            return httpx.Response(200, json = {"choices": []})
+        assert request.url.path == "/api/inference/sandbox/_/plot.png"
+        assert request.url.params["session"] == "chat-1"
+        assert request.headers["authorization"] == f"Bearer {REMOTE_KEY}"
+        assert request.headers["user-agent"] != "user-agent-of-caller"
+        return httpx.Response(200, content = b"png")
+
+    _remote(handler, monkeypatch)
+    body = {"model": "@wsl/unsloth/a", "messages": [], "session_id": "chat-1"}
+
+    async def run():
+        request = _request(body, {"user-agent": "user-agent-of-caller"})
+        target = await linked_instances.resolve(request, body["model"])
+        await linked_instances.forward(request, "chat/completions", target)
+        return await remote_unsloth.fetch_remote_sandbox_file(
+            linked_instances._client(), "chat-1", "plot.png", current_account_id()
+        )
+
+    assert asyncio.run(run()) == (b"png" if allow_tools else None)
