@@ -1250,7 +1250,7 @@ def fetch_with_digest(
     label: str,
     log: Callable[[str], None],
 ) -> str | None:
-    """A wrong digest after a resume is no verdict on the release: that download is repeated from zero."""
+    """None if verified, else the wrong digest; one after a resume is no verdict, so it retries from zero."""
     if (
         destination in _CACHED_DESTINATIONS
         and destination.is_file()
