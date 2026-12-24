@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   nestSharedAssets,
-  sharedAssetsLabel,
   splitPinnedWithSharedAssets,
 } from "../src/features/hub/catalog/shared-assets.ts";
 import type { InventoryItem } from "../src/features/hub/catalog/inventory-sort.ts";
@@ -48,12 +47,6 @@ test("a shared-assets row whose model is not listed keeps its place", () => {
 test("only shared-assets rows nest, never a real model", () => {
   const items = [cached("a/model", { sharedBy: [GGUF] }), cached(GGUF)];
   assert.deepEqual(ids(nestSharedAssets(items)), ["a/model", GGUF]);
-});
-
-test("the subtitle names the models by repo name", () => {
-  assert.equal(sharedAssetsLabel([GGUF]), "Shared assets · used by Qwen-Image-2.1-Turbo-GGUF");
-  assert.equal(sharedAssetsLabel(["a/x", "b/y"]), "Shared assets · used by x and y");
-  assert.equal(sharedAssetsLabel(["a/x", "b/y", "c/z"]), "Shared assets · used by x, y and 1 more");
 });
 
 test("a shared-assets row follows its pinned model into the pinned list", () => {

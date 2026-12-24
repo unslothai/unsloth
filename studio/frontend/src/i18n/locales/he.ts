@@ -9254,6 +9254,7 @@ export const he = {
       updating: "מעדכן…",
     },
     deleteImpact: {
+      usedBy: "נכסים משותפים · בשימוש של {models}",
       namesPair: "{first} ו-{second}",
       namesMore: "{first}, {second} ועוד {count}",
       blocked: "אלה נכסים משותפים ש-{models} עדיין צריך, ולכן אי אפשר להסיר אותם עדיין. מחק קודם את המודלים האלה.",

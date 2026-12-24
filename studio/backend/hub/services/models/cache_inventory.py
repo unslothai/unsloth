@@ -1606,7 +1606,6 @@ def _scan_cached_models(
     return cached
 
 
-@in_scan_memo
 def _holds_root_checkpoint(repo_info) -> bool:
     try:
         from hub.utils import companion_assets
@@ -1629,6 +1628,7 @@ def _with_shared_by(rows: list[dict]) -> list[dict]:
     ]
 
 
+@in_scan_memo
 async def list_cached_models_response(hf_token: Optional[str] = None):
     """List non-GGUF model repos downloaded to HF cache, legacy Unsloth cache, and HF default cache."""
     try:

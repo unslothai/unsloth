@@ -9083,6 +9083,7 @@ export const ja = {
       updating: "更新中…",
     },
     deleteImpact: {
+      usedBy: "共有アセット · {models} が使用",
       namesPair: "{first} と {second}",
       namesMore: "{first}、{second} ほか {count} 件",
       blocked: "これらは {models} がまだ必要とする共有アセットのため、まだ削除できません。先にそれらのモデルを削除してください。",

@@ -9588,6 +9588,7 @@ export const id = {
       updating: "Memperbarui…",
     },
     deleteImpact: {
+      usedBy: "Aset bersama · digunakan oleh {models}",
       namesPair: "{first} dan {second}",
       namesMore: "{first}, {second}, dan {count} lainnya",
       blocked: "Ini adalah aset bersama yang masih diperlukan oleh {models}, sehingga belum dapat dihapus. Hapus model tersebut terlebih dahulu.",

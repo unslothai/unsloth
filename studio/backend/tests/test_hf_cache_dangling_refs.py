@@ -1462,6 +1462,8 @@ _REPO_INFO_HELPERS = frozenset(
         "_cache_inventory_fields",
         "_cached_row_is_diffusers",
         "_cached_row_task",
+        # Whole repo on purpose: the delete guard judges an artifact mirror the same way.
+        "_holds_root_checkpoint",
         "_repo_gguf_last_modified",
         "_repo_gguf_payload_snapshots",
         "_repo_gguf_size_bytes",

@@ -9584,6 +9584,7 @@ export const vi = {
       updating: "Đang cập nhật…",
     },
     deleteImpact: {
+      usedBy: "Tài nguyên dùng chung · được {models} sử dụng",
       namesPair: "{first} và {second}",
       namesMore: "{first}, {second} và {count} mục khác",
       blocked: "Đây là các tài nguyên dùng chung mà {models} vẫn cần, nên chưa thể xóa. Hãy xóa các mô hình đó trước.",

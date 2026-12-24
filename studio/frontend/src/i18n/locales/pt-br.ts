@@ -9221,6 +9221,7 @@ export const ptBR = {
       updating: "Atualizando…",
     },
     deleteImpact: {
+      usedBy: "Recursos compartilhados · usados por {models}",
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e mais {count}",
       blocked: "Estes são recursos compartilhados de que {models} ainda precisa, então ainda não podem ser removidos. Exclua esses modelos primeiro.",

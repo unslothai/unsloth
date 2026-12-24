@@ -9613,6 +9613,7 @@ export const en = {
       updating: "Updating…",
     },
     deleteImpact: {
+      usedBy: "Shared assets · used by {models}",
       namesPair: "{first} and {second}",
       namesMore: "{first}, {second} and {count} more",
       blocked: "These are shared assets that {models} still needs, so they cannot be removed yet. Delete those models first.",

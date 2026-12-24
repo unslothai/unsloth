@@ -9216,6 +9216,7 @@ export const ru = {
       updating: "Обновление…",
     },
     deleteImpact: {
+      usedBy: "Общие ресурсы · используются в {models}",
       namesPair: "{first} и {second}",
       namesMore: "{first}, {second} и ещё {count}",
       blocked: "Это общие ресурсы, которые всё ещё нужны {models}, поэтому их пока нельзя удалить. Сначала удалите эти модели.",

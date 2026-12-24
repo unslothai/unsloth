@@ -9657,6 +9657,7 @@ export const nl = {
       updating: "Bijwerken…",
     },
     deleteImpact: {
+      usedBy: "Gedeelde onderdelen · gebruikt door {models}",
       namesPair: "{first} en {second}",
       namesMore: "{first}, {second} en {count} meer",
       blocked: "Dit zijn gedeelde onderdelen die {models} nog nodig heeft, dus ze kunnen nog niet worden verwijderd. Verwijder eerst die modellen.",

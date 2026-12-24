@@ -9602,6 +9602,7 @@ export const cs = {
       updating: "Aktualizace…",
     },
     deleteImpact: {
+      usedBy: "Sdílené prostředky · používá {models}",
       namesPair: "{first} a {second}",
       namesMore: "{first}, {second} a další ({count})",
       blocked: "Jde o sdílené prostředky, které stále potřebuje {models}, takže je zatím nelze odstranit. Nejprve smažte tyto modely.",

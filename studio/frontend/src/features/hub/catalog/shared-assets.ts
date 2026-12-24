@@ -3,20 +3,6 @@
 
 import type { InventoryItem } from "./inventory-sort.ts";
 
-function shortRepoName(repoId: string): string {
-  return repoId.includes("/") ? repoId.slice(repoId.indexOf("/") + 1) : repoId;
-}
-
-/** "Shared assets · used by X" for a row holding only files other models borrow. */
-export function sharedAssetsLabel(sharedBy: string[]): string {
-  const names = sharedBy.map(shortRepoName);
-  const shown =
-    names.length > 2
-      ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`
-      : names.join(" and ");
-  return `Shared assets · used by ${shown}`;
-}
-
 export type NestableInventoryItem = InventoryItem & { nested?: boolean };
 
 /** Move each shared-assets row directly under the first listed model that uses it. */

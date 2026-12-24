@@ -9267,6 +9267,7 @@ export const it = {
       updating: "Aggiornamento…",
     },
     deleteImpact: {
+      usedBy: "Risorse condivise · usate da {models}",
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e altri {count}",
       blocked: "Si tratta di risorse condivise ancora necessarie a {models}, quindi non possono ancora essere rimosse. Elimina prima quei modelli.",

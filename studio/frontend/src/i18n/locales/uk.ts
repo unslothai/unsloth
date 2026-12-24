@@ -9630,6 +9630,7 @@ export const uk = {
       updating: "Оновлення…",
     },
     deleteImpact: {
+      usedBy: "Спільні ресурси · використовуються в {models}",
       namesPair: "{first} і {second}",
       namesMore: "{first}, {second} і ще {count}",
       blocked: "Це спільні ресурси, які досі потрібні {models}, тому їх поки не можна видалити. Спочатку видаліть ці моделі.",

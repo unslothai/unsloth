@@ -33,6 +33,8 @@ import {
   pinCoversId,
   usePinnedModelsStore,
 } from "@/features/model-picker";
+import "@/i18n/en/surfaces";
+import { useT } from "@/i18n";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { cn, formatCompact } from "@/lib/utils";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
@@ -63,8 +65,8 @@ import type {
   DiscoverRow,
   LocalInventoryRow,
 } from "../types";
+import { joinNames } from "./delete-impact";
 import { DOWNLOADING_DOT_CLASS } from "./dot-tag";
-import { sharedAssetsLabel } from "./shared-assets";
 import { inventoryPinId } from "./inventory-pin";
 import { OwnerAvatar } from "./owner-avatar";
 import { AccessGlyphs } from "./shared";
@@ -651,12 +653,17 @@ export const InventoryRow = memo(function InventoryRow({
     vllmAvailable,
     vllmPlatform,
   ]);
+  const t = useT();
   const handleClick = useCallback(() => onSelect(row.id), [onSelect, row.id]);
   const title = row.kind === "cache" ? row.repo : row.title;
 
   const sharedBy = row.companionPrefetch ? (row.sharedBy ?? []) : [];
   const subLabel =
-    sharedBy.length > 0 ? sharedAssetsLabel(sharedBy) : row.owner;
+    sharedBy.length > 0
+      ? t("composerModelPicker.deleteImpact.usedBy", {
+          models: joinNames(sharedBy.map((id) => id.slice(id.indexOf("/") + 1))),
+        })
+      : row.owner;
   const trailing =
     row.kind === "local" && row.updatedAt
       ? formatLocalUpdated(row.updatedAt)

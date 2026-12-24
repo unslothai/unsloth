@@ -9122,6 +9122,7 @@ export const ko = {
       updating: "업데이트하는 중…",
     },
     deleteImpact: {
+      usedBy: "공유 자산 · {models}에서 사용",
       namesPair: "{first} 및 {second}",
       namesMore: "{first}, {second} 외 {count}개",
       blocked: "{models}에서 아직 필요한 공유 자산이므로 지금은 제거할 수 없습니다. 먼저 해당 모델을 삭제하세요.",

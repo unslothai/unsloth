@@ -9429,6 +9429,7 @@ export const sv = {
       updating: "Uppdaterar…",
     },
     deleteImpact: {
+      usedBy: "Delade resurser · används av {models}",
       namesPair: "{first} och {second}",
       namesMore: "{first}, {second} och {count} till",
       blocked: "Det här är delade resurser som {models} fortfarande behöver, så de kan inte tas bort än. Ta bort de modellerna först.",

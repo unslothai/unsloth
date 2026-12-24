@@ -9551,6 +9551,7 @@ export const fa = {
       updating: "در حال به‌روزرسانی…",
     },
     deleteImpact: {
+      usedBy: "دارایی‌های مشترک · مورد استفادهٔ {models}",
       namesPair: "{first} و {second}",
       namesMore: "{first}، {second} و {count} مورد دیگر",
       blocked: "این‌ها دارایی‌های مشترکی هستند که {models} هنوز به آن‌ها نیاز دارد، بنابراین فعلاً حذف نمی‌شوند. ابتدا آن مدل‌ها را حذف کنید.",

@@ -377,8 +377,15 @@ export function DownloadedList({
     [inventoryItems, pinnedIds, isDataset],
   );
   const { pinned: pinnedItems, unpinned: unpinnedItems } = useMemo(
-    () => splitPinnedWithSharedAssets(inventoryItems, pinnedCount),
-    [inventoryItems, pinnedCount],
+    () =>
+      // A search ranks matches first, so a matching row never moves under a dimmed model.
+      inventoryTokens.length > 0
+        ? {
+            pinned: inventoryItems.slice(0, pinnedCount),
+            unpinned: inventoryItems.slice(pinnedCount),
+          }
+        : splitPinnedWithSharedAssets(inventoryItems, pinnedCount),
+    [inventoryItems, pinnedCount, inventoryTokens],
   );
   // By cell: two formats of one repo share a pin key. No datasets: pin keys carry no repo type.
   const pinKeyByRow = new Map<string, string>();
@@ -436,7 +443,8 @@ export function DownloadedList({
   const pinnedColumnGapPx = Math.round(CATALOG_COLUMN_GAP_PX * pinnedScale);
   const renderInventoryRow = (item: NestableInventoryItem) => (
     <InventoryRow
-      nested={item.nested === true}
+      // Two columns can place the row beside its model, where the connector would point at nothing.
+      nested={item.nested === true && columns === 1}
       row={item.row}
       selected={selectedId === item.row.id}
       isDataset={isDataset}

@@ -9191,6 +9191,7 @@ export const hi = {
       updating: "अपडेट हो रहा है…",
     },
     deleteImpact: {
+      usedBy: "साझा एसेट · {models} द्वारा उपयोग किए जाते हैं",
       namesPair: "{first} और {second}",
       namesMore: "{first}, {second} और {count} अन्य",
       blocked: "ये साझा एसेट हैं जिनकी {models} को अब भी ज़रूरत है, इसलिए इन्हें अभी हटाया नहीं जा सकता। पहले उन मॉडल को हटाएँ।",

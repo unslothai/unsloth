@@ -9194,6 +9194,7 @@ export const zhTW = {
       updating: "正在更新…",
     },
     deleteImpact: {
+      usedBy: "共用資源 · 由 {models} 使用",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 及其他 {count} 個",
       blocked: "這些是 {models} 仍需要的共用資源，因此暫時無法移除。請先刪除那些模型。",
