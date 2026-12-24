@@ -141,18 +141,18 @@ _BLOCK_CODES = {}
 def _note_recompile_limit(
     code,
     limit_type,
-    module = None,
+    piece = None,
+    reason = None,
 ):
-    # Dynamo compiles a block with a graph break in it in pieces, each with its own code and its own limit.
-    names = _BLOCK_CODES.get(code) or (
-        (_RUNNING_BLOCK[0],) if _RUNNING_BLOCK[0] is not None else ()
-    )
+    # Dynamo compiles a block with a graph break in it in pieces, each with its own code and its own limit. The running
+    # block comes first: classes share a code when a decorator wraps their forwards.
+    names = {_RUNNING_BLOCK[0]} if _RUNNING_BLOCK[0] is not None else _BLOCK_CODES.get(code)
     if not names:
         return None
     new = [name for name in sorted(names) if code not in _FULL_BLOCKS.setdefault(name, set())]
     for name in new:
         _FULL_BLOCKS[name].add(code)
-    if _forward_ran_compiled(code, module):
+    if _forward_ran_compiled(piece or code):
         return _COMPILE
     if new:
         for name in new:
@@ -161,10 +161,14 @@ def _note_recompile_limit(
             if (name, cause) not in _WARNED_CAUSES:
                 _WARNED_CAUSES.add((name, cause))
                 print(
-                    f"Unsloth: Warning: {name} block compile hit the {cause}; input shapes not compiled "
-                    "yet run the stock (eager) forward from now on. "
+                    f"Unsloth: Warning: {name} block compile hit the {cause}; calls that need another "
+                    "compiled version run the stock (eager) forward from now on, which is slower. "
                     "UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT raises the limit."
                 )
+                if reason:
+                    # Names a forward hook that changes Python values, with its source line.
+                    reason = " ".join(reason.split("User stack trace")[0].split())
+                    print(f"Unsloth: a compiled version did not fit because of: {reason[:300]}")
     return _REFUSE_ONCE
 
 
@@ -176,7 +180,9 @@ _RUNNING_BLOCK = [None]
 _FULL_BLOCKS = {}
 _COMPILE, _REFUSE_ONCE = "compile", "refuse once"
 _TAKE_BACK = {}  # code: undoes a refusal that torch keeps
-_RAN_STOCK = "_unsloth_ran_stock"  # on torch's record of a checkpoint call: (code, module) the forward ran stock
+_RAN_STOCK = (
+    "_unsloth_ran_stock"  # on torch's record of a checkpoint call: the pieces its forward ran stock
+)
 
 
 def _checkpoint_call():
@@ -194,14 +200,28 @@ def _checkpoint_call():
         return None, False
 
 
-def _forward_ran_compiled(code, module):
+def _piece(code, values, closure):
+    """Which piece of which module a frame runs. Decorated forwards share the decorator's code: the function in its
+    closure tells them apart."""
+    args = values.get("args")
+    module = values.get("self", args[0] if isinstance(args, tuple) and args else None)
+    inner = []
+    for cell in closure or ():
+        try:
+            inner.append(getattr(cell.cell_contents, "__code__", None))
+        except ValueError:  # empty cell
+            inner.append(None)
+    return code, id(module), tuple(inner)
+
+
+def _forward_ran_compiled(piece):
     """In a recompute: whether the forward ran this piece compiled. A forward notes that it runs the piece stock."""
     call, recompute = _checkpoint_call()
     if call is None:
         return False
     if recompute:
-        return (code, id(module)) not in call.__dict__.get(_RAN_STOCK, ())
-    call.__dict__.setdefault(_RAN_STOCK, set()).add((code, id(module)))
+        return piece not in call.__dict__.get(_RAN_STOCK, ())
+    call.__dict__.setdefault(_RAN_STOCK, set()).add(piece)
     return False
 
 
@@ -254,7 +274,7 @@ def _refuse_at_limit():
 
         def at_limit(frame, *args, **kwargs):
             if frame.f_code in full and not _forward_ran_compiled(
-                frame.f_code, frame.f_locals.get("self")
+                _piece(frame.f_code, frame.f_locals, frame.closure)
             ):
                 return ConvertFrameReturn(frame_exec_strategy = stock, apply_to_code = False)
             return callback(frame, *args, **kwargs)
@@ -267,7 +287,7 @@ def _refuse_at_limit():
     eval_frame._callback_from_stance = callback_from_stance
 
 
-def _stance_at_limit(code, layer):
+def _stance_at_limit(layer, forward):
     """No checkpoint to compare with: only graphs that exist run compiled. A recompute of a stock layer is stock."""
     try:
         while _TAKE_BACK:
@@ -276,7 +296,8 @@ def _stance_at_limit(code, layer):
             call, recompute = _checkpoint_call()
             if call is None:
                 return torch.compiler.set_stance("eager_on_recompile")
-            if recompute and (code, id(layer)) in call.__dict__.get(_RAN_STOCK, ()):
+            piece = _piece(forward.__code__, {"self": layer}, forward.__closure__)
+            if recompute and piece in call.__dict__.get(_RAN_STOCK, ()):
                 return torch.compiler.set_stance("force_eager")
     except Exception:
         pass
@@ -370,9 +391,12 @@ def _watch_recompile_limit(cls, original):
             try:
                 if result[0]:
                     caller = sys._getframe(1).f_locals
-                    code, module = caller.get("code"), (caller.get("locals") or {}).get("self")
+                    code = caller.get("code")
+                    piece = _piece(code, caller.get("locals") or {}, caller.get("closure"))
                     for note in _notes:
-                        verdicts.append(note(code, result[1], module))
+                        verdicts.append(
+                            note(code, result[1], piece, caller.get("recompile_reason"))
+                        )
             except Exception:
                 pass
             if _REFUSE_ONCE in verdicts:
@@ -6450,7 +6474,7 @@ def _wrap(
                 _gguf_dynamic_params(self),
                 _call_recompile_limit(cls, kinds, may_split, limit_seen),
                 _oldest_graph_first() if keep_order[0] else contextlib.nullcontext(),
-                _stance_at_limit(code, self)
+                _stance_at_limit(self, original)
                 if cls.__name__ in _FULL_BLOCKS
                 else contextlib.nullcontext(),
             ):

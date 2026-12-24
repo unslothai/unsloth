@@ -3,6 +3,7 @@
 """A non-reentrant checkpoint compares what a layer's recompute saves with what its forward saved. The recompute has to
 run the graph the forward ran, or stock where the forward ran stock: anything else ends in a CheckpointError."""
 
+import functools
 import importlib.util
 import os
 import sys
@@ -142,7 +143,16 @@ def _exchange(x):
     return x * 1.0
 
 
-@pytest.mark.parametrize("nested", [False, True])
+def _decorated(forward):
+    # As transformers 5.27 wraps every forward: all of them share this one code object.
+    @functools.wraps(forward)
+    def wrapped(*args, **kwargs):
+        return forward(*args, **kwargs)
+
+    return wrapped
+
+
+@pytest.mark.parametrize("nested", [False, True, "decorated"])
 @pytest.mark.parametrize("differs", ["", "first", "last", "first last"])
 @pytest.mark.parametrize("limit", [1, 2, 3, 6])
 def test_every_piece_of_a_split_layer_follows_its_forward(
@@ -177,6 +187,9 @@ def test_every_piece_of_a_split_layer_follows_its_forward(
                 x = x + self.mlp(x).tanh()
             return hidden_states + super().forward(x)
 
+    if nested == "decorated":
+        for cls in (Mlp, PieceDecoderLayer):
+            cls.forward = _decorated(cls.forward)
     M._wrap(PieceDecoderLayer, {})
     layers = [PieceDecoderLayer(tag).double().train() for tag in range(4)]
 
@@ -205,7 +218,8 @@ def test_every_piece_of_a_split_layer_follows_its_forward(
         assert runs
 
 
-def test_a_hook_that_counts_calls(blocks, monkeypatch):
+@pytest.mark.parametrize("split", [False, True])
+def test_a_hook_that_counts_calls(blocks, monkeypatch, capsys, split):
     """A Python value that changes at every call gives each call a graph of its own, up to the limit."""
     monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", "6")
     M, runs = blocks
@@ -219,8 +233,12 @@ def test_a_hook_that_counts_calls(blocks, monkeypatch):
 
         def forward(self, hidden_states, **kwargs):
             x = hidden_states * torch.rsqrt(hidden_states.pow(2).mean(-1, keepdim = True) + 1e-6)
-            return hidden_states + self.attention(x)
+            x = x + self.attention(x)
+            if split:
+                x = _exchange(x) * torch.rsqrt(x.pow(2).mean(-1, keepdim = True) + 1e-6)
+            return hidden_states + torch.sigmoid(x) * x
 
+    HookedDecoderLayer.forward = _decorated(HookedDecoderLayer.forward)
     M._wrap(HookedDecoderLayer, {})
     layers = [HookedDecoderLayer().double().train() for _ in range(4)]
     calls = {}
@@ -230,4 +248,5 @@ def test_a_hook_that_counts_calls(blocks, monkeypatch):
         )
     for step in range(3):
         _check(M, layers, torch.randn(1, 7, 16, dtype = torch.float64))
-    assert runs and M.get_block_compile_stats()["HookedDecoderLayer"]["recompile_limit"] == 1
+    assert runs and M.get_block_compile_stats()["HookedDecoderLayer"]["recompile_limit"] >= 1
+    assert "_forward_pre_hooks" in capsys.readouterr().out.split("did not fit because of")[1]
