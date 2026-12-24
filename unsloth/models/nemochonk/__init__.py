@@ -60,18 +60,29 @@ def resolve_nemochonk(
     model_name,
     token = None,
     revision = None,
+    cache_dir = None,
+    local_files_only = None,
+    tokenizer = False,
 ):
-    """`model_name`, or for a released (params.json) NemoChonk checkpoint the folder of its converted copy."""
+    """`model_name`, or for a released (params.json) NemoChonk checkpoint the folder of its converted copy; with
+    `tokenizer` the folder of its tokenizer only."""
     name = str(model_name)
-    local = os.path.isdir(name)
-    if local:
+    if os.path.isdir(name):
         if not os.path.isfile(os.path.join(name, "params.json")):
             return model_name
     elif "nemochonk" not in name.lower():
         return model_name
-    from .convert import ensure_converted
+    from .convert import ensure_converted, ensure_tokenizer
 
-    path = ensure_converted(model_name, token = token, revision = revision)
+    hub = dict(
+        token = token,
+        revision = revision,
+        cache_dir = cache_dir,
+        local_files_only = bool(local_files_only),
+    )
+    if tokenizer:
+        return ensure_tokenizer(model_name, **hub)
+    path = ensure_converted(model_name, **hub)
     if path != model_name:
         register_nemochonk()
     return path

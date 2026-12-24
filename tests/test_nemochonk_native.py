@@ -413,3 +413,114 @@ def test_scoring_gets_the_head_input_for_packed_rows_too(checkpoint, monkeypatch
             assert loss == model(ids, labels = ids).loss
         assert hidden.shape == (*want.shape[:2], model.config.hidden_size)
         assert torch.equal(model.lm_head(hidden), want)
+
+
+def test_packed_rows_do_not_mix_in_eval_mode(checkpoint):
+    """Scoring without labels leaves use_cache unset: the default cache used to run the documents as one sequence."""
+    model, ids, expected = load(checkpoint[1]), checkpoint[2], checkpoint[3]
+    positions = torch.cat([torch.arange(12), torch.arange(TOKENS)])[None]
+    packed = torch.cat([ids[:, :12], ids], 1)
+    padded = torch.cat([ids[:, :5], ids], 1)
+    mask = torch.ones_like(padded)
+    mask[:, :5] = 0
+    left = torch.cat([torch.ones(5, dtype = torch.long), torch.arange(TOKENS)])[None]
+    with torch.no_grad():
+        for kwargs in ({}, {"use_cache": True}):
+            rows = model(packed, position_ids = positions, **kwargs).logits[0]
+            assert (rows - torch.cat([expected[:12], expected])).abs().max() < 1e-12
+        out = model(padded, attention_mask = mask, position_ids = left, use_cache = True)
+    assert (out.logits[0, 5:] - expected).abs().max() < 1e-12
+    assert out.past_key_values.get_seq_length() == TOKENS + 5
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_a_one_token_document_is_split_off(checkpoint, masked):
+    """Its positions are 0, 0, 1, 2, ...: there is no drop to 0 to see."""
+    model, ids, expected = load(checkpoint[1]), checkpoint[2], checkpoint[3]
+    packed = torch.cat([ids[:, :1], ids], 1)
+    positions = torch.cat([torch.zeros(1, dtype = torch.long), torch.arange(TOKENS)])[None]
+    mask = torch.ones_like(packed) if masked else None
+    with torch.no_grad():
+        rows = model(packed, attention_mask = mask, position_ids = positions, use_cache = False).logits[0]
+    assert (rows - torch.cat([expected[:1], expected])).abs().max() < 1e-12
+
+
+def test_generate_from_embeddings_and_from_an_earlier_cache(checkpoint):
+    model, ids = load(checkpoint[1]), checkpoint[2][:, :20]
+    kwargs = dict(max_new_tokens = 6, do_sample = False, eos_token_id = None, pad_token_id = 0)
+    want = model.generate(ids, **kwargs)
+    embeds = model.get_input_embeddings()(ids)
+    assert torch.equal(model.generate(inputs_embeds = embeds, **kwargs)[:, -6:], want[:, 20:])
+    with torch.no_grad():
+        cache = model(ids[:, :15], use_cache = True).past_key_values
+    assert torch.equal(model.generate(ids, past_key_values = cache, **kwargs), want)
+
+
+def test_checkpointing_ignores_use_cache(checkpoint):
+    _, converted, ids, _ = checkpoint
+    model = _lora_model(converted, checkpointing = True)
+    grads = []
+    for use_cache in (False, True):
+        model.zero_grad()
+        model(ids, labels = ids, use_cache = use_cache).loss.backward()
+        grads.append([p.grad.clone() for p in model.parameters() if p.requires_grad])
+    assert all(torch.equal(a, b) for a, b in zip(*grads))
+
+
+def test_only_the_converted_copy_is_named_after_the_release(checkpoint, tmp_path):
+    """A merged save that kept the name made its next adapters load on top of the untrained release."""
+    import shutil
+
+    folder, merged = tmp_path / "converted", tmp_path / "merged"
+    shutil.copytree(checkpoint[1], folder)
+    config = json.loads((folder / "config.json").read_text())
+    (folder / "config.json").write_text(json.dumps({**config, "unsloth_source": "unsloth/release"}))
+    model = load(str(folder), torch.float32)
+    assert model.name_or_path == "unsloth/release"
+    model.save_pretrained(merged)
+    assert load(str(merged), torch.float32).name_or_path == str(merged)
+
+
+def test_the_release_name_loads_its_tokenizer(checkpoint, tmp_path, monkeypatch):
+    """An adapter saved without a tokenizer names the release, which has only tekken.json."""
+    import base64
+    import shutil
+
+    from transformers import AutoTokenizer
+
+    released = tmp_path / "released"
+    shutil.copytree(checkpoint[0], released)
+    names = {1: "<s>", 2: "</s>", 3: "[INST]", 4: "[/INST]", 11: "<pad>"}
+    tokens = [bytes([i]) for i in range(256)] + [b"he", b"ll", b"hell", b"hello"]
+    config = dict(
+        pattern = r"\p{L}+|\s+|[^\s\p{L}]+",
+        default_vocab_size = 20 + len(tokens),
+        default_num_special_tokens = 20,
+    )
+    tekken = dict(
+        config = config,
+        special_tokens = [{"rank": i, "token_str": s} for i, s in names.items()],
+        vocab = [
+            {"rank": i, "token_bytes": base64.b64encode(t).decode()} for i, t in enumerate(tokens)
+        ],
+    )
+    (released / "tekken.json").write_text(json.dumps(tekken))
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_CACHE", str(tmp_path / "cache"))
+    tokenizer = AutoTokenizer.from_pretrained(str(released))
+    (folder,) = (tmp_path / "cache").iterdir()
+    assert not list(folder.glob("*.safetensors"))  # the weights are not needed for it
+    ids = tokenizer("hello é").input_ids
+    assert ids == [1, 20 + 259, 20 + 32, 20 + 0xC3, 20 + 0xA9]
+    assert tokenizer.decode(ids[1:]) == "hello é"
+    chat = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "he"}]
+    text = tokenizer.apply_chat_template(chat, tokenize = False)
+    assert text.startswith("<s>") and text.endswith("[INST]hello[/INST]he</s>")
+
+
+def test_the_download_options_reach_the_hub(monkeypatch):
+    from unsloth.models.nemochonk import convert, resolve_nemochonk
+
+    seen = {}
+    monkeypatch.setattr(convert, "_released_folder", lambda name, files, **hub: seen.update(hub))
+    assert resolve_nemochonk("a/NemoChonk", "t", "r", "/big", None) == "a/NemoChonk"
+    assert seen == dict(token = "t", revision = "r", cache_dir = "/big", local_files_only = False)

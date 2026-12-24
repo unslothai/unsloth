@@ -30,6 +30,7 @@ __all__ = [
     "convert_checkpoint",
     "dense_expert_stacks",
     "ensure_converted",
+    "ensure_tokenizer",
     "is_released_dir",
     "released_name",
     "round_to_fp8_grid",
@@ -232,19 +233,12 @@ def convert_checkpoint(
     return output
 
 
-def _hub_release(
-    name,
-    token = None,
-    revision = None,
-    cache_dir = None,
-    local_files_only = False,
-):
-    """Local snapshot of a released hub repository, None if `name` is not one."""
+def _released_folder(name, files, **hub):
+    """Folder of a released checkpoint (its hub snapshot has at least `files`), None if `name` is not one."""
+    if os.path.isdir(str(name)):
+        return str(name) if is_released_dir(name) else None
     from huggingface_hub import hf_hub_download, snapshot_download
 
-    hub = dict(
-        token = token, revision = revision, cache_dir = cache_dir, local_files_only = local_files_only
-    )
     try:
         params = hf_hub_download(name, "params.json", **hub)
     except Exception:
@@ -256,8 +250,49 @@ def _hub_release(
         pass
     if not is_released_dir(os.path.dirname(params)):
         return None
-    return snapshot_download(
-        name, allow_patterns = ["*.json", "consolidated*.safetensors", "*.jinja"], **hub
+    return snapshot_download(name, allow_patterns = files, **hub)
+
+
+def _cache_root():
+    from huggingface_hub.constants import HF_HOME
+    return os.environ.get("UNSLOTH_NEMOCHONK_CACHE") or os.path.join(HF_HOME, "unsloth_nemochonk")
+
+
+def _write_once(output, marker, write):
+    """Fill the folder `output` with write(folder), unless its `marker` file exists; safe with several processes."""
+    if os.path.isfile(os.path.join(output, marker)):
+        return output
+    root = os.path.dirname(output)
+    os.makedirs(root, exist_ok = True)
+    partial = tempfile.mkdtemp(prefix = "partial-", dir = root)
+    try:
+        write(partial)
+        try:
+            os.replace(partial, output)
+        except OSError:
+            if not os.path.isfile(os.path.join(output, marker)):
+                raise
+    finally:
+        shutil.rmtree(partial, ignore_errors = True)
+    return output
+
+
+def ensure_tokenizer(name, **hub):
+    """`name` unchanged unless it is a released checkpoint: then a folder with its tokenizer. Needs only tekken.json,
+    not the weights."""
+    path = _released_folder(name, ["tekken.json"], **hub)
+    tekken = os.path.join(path or "", "tekken.json")
+    if path is None or not os.path.isfile(tekken):
+        return name
+    from .chat_template import CHAT_TEMPLATE
+    from .tokenizer import write_tokenizer
+
+    with open(tekken, "rb") as f:
+        stamp = hashlib.sha256(f.read()).hexdigest()[:16]
+    return _write_once(
+        os.path.join(_cache_root(), f"v1-tokenizer-{stamp}"),
+        "tokenizer_config.json",
+        lambda folder: write_tokenizer(tekken, folder, chat_template = CHAT_TEMPLATE),
     )
 
 
@@ -287,57 +322,29 @@ def dense_expert_stacks(name, **hub):
     return sorted(k for k in keys if k.endswith((".experts.gate_up_proj", ".experts.down_proj")))
 
 
-def ensure_converted(
-    name,
-    output_root = None,
-    **hub,
-):
+def ensure_converted(name, **hub):
     """`name` unchanged unless it is a released checkpoint: then its converted copy, written once and reused."""
-    path = str(name)
-    if os.path.isdir(path):
-        if not is_released_dir(path):
-            return name
-    else:
-        path = _hub_release(path, **hub)
-        if path is None:
-            return name
-    from huggingface_hub.constants import HF_HOME
-
-    stamp = hashlib.sha256()
+    path = _released_folder(name, ["*.json", "consolidated*.safetensors", "*.jinja"], **hub)
+    if path is None:
+        return name
+    stamp, need = hashlib.sha256(), 0
     for file in sorted(os.listdir(path)):
         if file == "params.json" or file.startswith("consolidated"):
             stat = os.stat(os.path.join(path, file))
             stamp.update(f"{file}:{stat.st_size}:{stat.st_mtime_ns};".encode())
-    root = (
-        output_root
-        or os.environ.get("UNSLOTH_NEMOCHONK_CACHE")
-        or os.path.join(HF_HOME, "unsloth_nemochonk")
-    )
+            need += stat.st_size
+    root = _cache_root()
     output = os.path.join(root, f"v1-{stamp.hexdigest()[:16]}")
-    if os.path.isfile(os.path.join(output, "config.json")):
-        return output
-    os.makedirs(root, exist_ok = True)
-    need = sum(
-        os.path.getsize(os.path.join(path, f))
-        for f in os.listdir(path)
-        if f.startswith("consolidated")
-    )
-    free = shutil.disk_usage(root).free
-    if free < need:
-        raise RuntimeError(
-            f"Unsloth: converting the NemoChonk checkpoint needs {need / 1e9:.0f} GB in {root}, {free / 1e9:.0f} GB are "
-            "free. Set UNSLOTH_NEMOCHONK_CACHE to a folder on a larger disk."
-        )
-    print(f"Unsloth: converting the NemoChonk checkpoint once to {output}")
-    partial = tempfile.mkdtemp(prefix = "partial-", dir = root)
-    try:
+
+    def write(folder):
+        free = shutil.disk_usage(root).free
+        if free < need:
+            raise RuntimeError(
+                f"Unsloth: converting the NemoChonk checkpoint needs {need / 1e9:.0f} GB in {root}, {free / 1e9:.0f} GB "
+                "are free. Set UNSLOTH_NEMOCHONK_CACHE to a folder on a larger disk."
+            )
+        print(f"Unsloth: converting the NemoChonk checkpoint once to {output}")
         source = os.path.abspath(path) if os.path.isdir(str(name)) else str(name)
-        convert_checkpoint(path, partial, source = source)
-        try:
-            os.replace(partial, output)
-        except OSError:
-            if not os.path.isfile(os.path.join(output, "config.json")):
-                raise
-    finally:
-        shutil.rmtree(partial, ignore_errors = True)
-    return output
+        convert_checkpoint(path, folder, source = source)
+
+    return _write_once(output, "config.json", write)

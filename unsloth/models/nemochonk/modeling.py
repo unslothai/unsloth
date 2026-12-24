@@ -648,9 +648,10 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
         for module in target.modules():
             if callable(getattr(module, "finalize_packed", None)):
                 module.finalize_packed()
-        source = getattr(target.config, "unsloth_source", None)
+        source = target.config.__dict__.pop("unsloth_source", None)
         if source:
-            # Adapters name the release as their base, not this machine's converted copy.
+            # Adapters name the release as their base, not this machine's converted copy. Popped: a merged save is not
+            # the release any more.
             target.name_or_path = target.config._name_or_path = source
         return model
 
@@ -768,18 +769,21 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         b, t, _ = inputs_embeds.shape
         if use_cache is None:
             use_cache = self.config.use_cache and not self.training
-        cache = _own_cache(past_key_values, kwargs)
-        if use_cache and cache is None:
-            cache = NemoChonkCache(len(self.layers))
-        if not use_cache:
-            cache = None
+        if self.gradient_checkpointing and self.training and torch.is_grad_enabled():
+            use_cache = False  # the recomputation would append to the cache again
+        cache = _own_cache(past_key_values, kwargs) if use_cache else None
         if cache is None and position_ids is not None and t > 1:
             packed = position_ids if position_ids.dim() == 2 else position_ids.view(1, -1)
-            # Positions that restart inside a row are packed documents: each one runs on its own row.
-            if bool(((packed[:, 1:] == 0) & (packed[:, :-1] != 0)).any()):
+            # Position 0 right after a real token starts another packed document: each one runs on its own row.
+            restarts = packed[:, 1:] == 0
+            if attention_mask is not None and attention_mask.dim() == 2:
+                restarts = restarts & (attention_mask[:, 1:] != 0) & (attention_mask[:, :-1] != 0)
+            if bool(restarts.any()):
                 segments = sequence_segments(position_ids, attention_mask, b, t)
                 if segments is not None:
                     return self._forward_documents(segments, inputs_embeds)
+        if use_cache and cache is None:
+            cache = NemoChonkCache(len(self.layers))
         if attention_mask is not None and attention_mask.dim() != 2:
             raise ValueError("Unsloth: NemoChonk takes a 2-D attention mask.")
         # Causal layers ignore trailing padding, so only a mask with zeros before a real token matters.
@@ -911,11 +915,13 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
         past_key_values = None,
         attention_mask = None,
         inputs_embeds = None,
+        cache = None,  # generate() accepts only the names it finds in this signature
         **kwargs,
     ):
-        cache = _own_cache(past_key_values, kwargs)
+        cache = _own_cache(cache if past_key_values is None else past_key_values, kwargs)
         seen = cache.get_seq_length() if cache is not None else 0
-        inputs = {"input_ids": input_ids[:, seen:]}
+        # After an inputs_embeds prompt, input_ids holds only the generated tokens.
+        inputs = {"input_ids": input_ids[:, seen if input_ids.shape[1] > seen else -1 :]}
         if inputs_embeds is not None and seen == 0:
             inputs = {"inputs_embeds": inputs_embeds}
         return {
