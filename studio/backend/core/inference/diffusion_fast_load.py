@@ -959,6 +959,7 @@ def fast_upload(
     """Inside the block, Tensor.to from CPU goes through a ring upload; placement itself is unchanged."""
     staged: dict[int, tuple[Any, Any]] = {}
     mode = None
+    ahead = 0
     try:
         if fast_upload_enabled():
             import torch
@@ -1042,6 +1043,8 @@ def fast_upload(
             pass
     if mode is None:
         yield 0
+        if ahead:
+            torch.cuda.empty_cache()  # what the stock copy left of it
         return
     with mode:
         yield len(staged)

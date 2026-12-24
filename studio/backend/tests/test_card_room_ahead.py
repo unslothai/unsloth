@@ -226,3 +226,16 @@ def test_the_upload_takes_over_the_room_and_drops_the_rest(radeon, monkeypatch):
         assert staged == 1
     assert order == ["room", size - 5, "copy"]
     assert radeon.emptied == [1]
+
+
+def test_a_stock_copy_gives_back_what_it_did_not_use(radeon, monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    import core.inference.host_pinning as hp
+
+    monkeypatch.setattr(hp, "host_pinning_allowed", lambda device = None: False)
+    monkeypatch.setattr(fl, "_host_room_for", lambda n: (False, "full"))
+    monkeypatch.setattr(cr, "hand_over", lambda: 5)
+    with fl.fast_upload([torch.nn.Linear(1024, 1024, bias = False)], "cuda") as staged:
+        assert staged == 0 and not radeon.emptied
+    assert radeon.emptied == [1]
