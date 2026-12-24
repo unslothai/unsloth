@@ -55,6 +55,7 @@ import {
   modelPhase,
   modelRows,
   niceCeiling,
+  partialRateCoverage,
   recentRequests,
   requestStatus,
   requestTotals,
@@ -136,8 +137,8 @@ function headerStatus(
       return { label: "Reading prompt", tone: "busy" };
     case "loading":
       return { label: "Loading model", tone: "warn" };
-    case "queued":
-      return { label: "Starting", tone: "busy" };
+    case "busy":
+      return { label: "In flight", tone: "busy" };
     case "ready":
       return { label: "Ready", tone: "live" };
     default:
@@ -226,14 +227,17 @@ function PhaseReadout({
       phase.tokens != null ? `${formatTokens(phase.tokens)} tokens` : null,
       phase.rate != null ? `${formatTokPerSec(phase.rate)} tok/s` : null,
     ].filter(Boolean);
+    const coverage = partialRateCoverage(phase);
     return (
       <div className="flex w-full max-w-72 flex-col gap-1.5" aria-live="polite">
         <div className="flex items-baseline justify-between gap-3 text-ui-12">
           <span className="flex items-center gap-2 text-foreground">
             <LiveDot tone="busy" />
-            {phase.streams > 1
-              ? `${phase.streams} replies streaming`
-              : "Streaming a reply"}
+            {coverage
+              ? `${coverage} reporting a rate`
+              : phase.streams > 1
+                ? `${phase.streams} replies streaming`
+                : "Streaming a reply"}
           </span>
           <span className="tabular-nums text-muted-foreground">
             {detail.join(" · ")}
@@ -261,8 +265,8 @@ function PhaseReadout({
       ? phase.progress != null
         ? `Loading ${Math.round(phase.progress)}%`
         : "Loading the model"
-      : phase.kind === "queued"
-        ? "Starting a request"
+      : phase.kind === "busy"
+        ? "In flight · no live rate"
         : phase.kind === "ready"
           ? (last ?? "Waiting for a request")
           : "Load a model to see it work";
@@ -358,6 +362,8 @@ function ModelCard({
     0,
   );
   const liveDecode = phase.kind === "generating" ? phase.rate : null;
+  const lastDecode = phase.kind === "ready" ? finished?.tok_per_sec : null;
+  const coverage = partialRateCoverage(phase);
   const livePrefill =
     phase.kind === "prefill" ? (latest(prefill) ?? null) : null;
   const queue = api?.queue;
@@ -443,10 +449,16 @@ function ModelCard({
         <StatTile
           label="Generation"
           accent={COLORS.primary}
-          value={formatTokPerSec(liveDecode ?? finished?.tok_per_sec)}
+          value={formatTokPerSec(liveDecode ?? lastDecode)}
           unit="tok/s"
           hint={
-            liveDecode != null ? "live" : finished ? "last reply" : undefined
+            liveDecode != null
+              ? coverage
+                ? `live · ${coverage} reporting`
+                : "live"
+              : lastDecode != null
+                ? "last reply"
+                : undefined
           }
         />
         <StatTile
@@ -1140,7 +1152,7 @@ function ContextRing({
 }
 
 const STATUS_DOT: Record<RequestStatus, string> = {
-  Queued: "bg-muted-foreground/60 animate-pulse",
+  "In flight": "bg-muted-foreground/60 animate-pulse",
   Reading: "bg-cyan-500 animate-pulse",
   Generating: "bg-blue-500 animate-pulse",
   Done: "bg-emerald-500",
@@ -1650,11 +1662,11 @@ export function MonitorPage(): ReactElement {
   }, [editing]);
 
   return (
-    <main className="monitor-page mx-auto flex w-full max-w-6xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] flex-col gap-5 px-6 pb-10 pt-8 max-sm:px-4 max-sm:pt-5 sm:px-10">
+    <main className="monitor-page mx-auto flex w-full max-w-6xl 3xl:page-wide flex-col gap-5 page-top px-6 pb-10 max-sm:px-4 sm:px-10">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="font-heading text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
+            <h1 className="page-title font-heading">
               Monitor
             </h1>
             <span
@@ -1669,7 +1681,7 @@ export function MonitorPage(): ReactElement {
             Live hardware and model activity on this machine.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-between">
           <Segmented
             legend="View"
             value={view}

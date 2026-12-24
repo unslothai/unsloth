@@ -65,6 +65,7 @@ from models.data_recipe import (
     RecipePayload,
 )
 from utils.client_ip import client_ip
+from utils.code_integrity import refused_library_message
 from utils.content_disposition import attachment_disposition
 from utils.hf_endpoint import client_reachable_endpoint, get_hf_endpoint
 from utils.host_policy import dial_host, self_request_host
@@ -626,7 +627,7 @@ def create_job(
             raise log_and_http_error(
                 exc,
                 400,
-                "invalid run_config",
+                refused_library_message(exc, "Data Recipes") or "invalid run_config",
                 event = "data_recipe.jobs.run_config_invalid",
                 log = logger,
             ) from exc

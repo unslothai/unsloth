@@ -102,6 +102,7 @@ export function ProjectSwitcher({
         side="bottom"
         align="start"
         sideOffset={6}
+        data-pill-menu=""
         className="min-w-56 max-w-72 data-[align=start]:ml-0"
       >
         <div className="max-h-72 overflow-y-auto">

@@ -591,6 +591,31 @@ def _local_state(optimizer, raw = None):
     return out, None
 
 
+def _adapter_suffix(name):
+    parts = name.split(".")
+    at = next((i for i, part in enumerate(parts) if part.startswith("lora_")), None)
+    return None if at is None else ".".join(parts[at:])
+
+
+def _add_left_out(model, groups):
+    """Put each dropped tower LoRA into its one same-kind decoder group, so optimizer.pt keeps it."""
+    from .pp_native import pipeline_stage_of
+
+    left_out = getattr(pipeline_stage_of(model), "_tower_trainables", None)
+    if not left_out:
+        return
+    in_order = [g[1] == sorted(g[1], key = g[2].__getitem__) for g in groups]
+    for name, key in left_out:
+        suffix = _adapter_suffix(name)
+        homes = [g for g in groups if suffix and any(_adapter_suffix(n) == suffix for n in g[1])]
+        if len(homes) == 1:
+            homes[0][1].append(name)
+            homes[0][2][name] = key
+    for group, ordered in zip(groups, in_order):
+        if ordered:
+            group[1].sort(key = group[2].__getitem__)
+
+
 def _group_layout(
     model,
     inner,
@@ -609,6 +634,7 @@ def _group_layout(
         group_names = [names[id(p)] for p in group["params"] if id(p) in names]
         hyper = {k: v for k, v in group.items() if k != "params"}
         mine.append((hyper, group_names, {n: keys.get(n, ((2, 0),)) for n in group_names}))
+    _add_left_out(model, mine)
     every = _all_gather_object(mine)
     if len({len(x) for x in every}) != 1:
         return (None, {}) if with_keys else None
@@ -1172,6 +1198,23 @@ def _saved_hyper(live, saved):
 
 def _is_adamw_bf16(inner):
     return type(inner).__name__ == "AdamWBF16"
+
+
+def _keep_adafactor_precision(inner, state_dict):
+    """transformers' Adafactor keeps float32 row / column means for bf16 weights too, and torch's load casts every
+    state tensor to the dtype of its weight: put the saved values back, or the resumed run drifts."""
+    from transformers.optimization import Adafactor
+
+    if not isinstance(inner, Adafactor):
+        return
+    params = [p for g in inner.param_groups for p in g["params"]]
+    keys = [i for g in state_dict["param_groups"] for i in g["params"]]
+    for p, key in zip(params, keys):
+        live = inner.state.get(p) or {}
+        for name, value in (state_dict["state"].get(key) or {}).items():
+            now = live.get(name)
+            if type(value) is type(now) is torch.Tensor and value.dtype != now.dtype:
+                live[name] = value.detach().to(now.device, copy = True)
 
 
 def _adapt_torchao_adam(inner, saved):
@@ -1813,7 +1856,8 @@ def _adapt_bnb_moment_precision(inner, saved):
     ):
         return saved
     if any(
-        len(g.get("betas", ())) != (3 if stacked else 2) or len(g["params"]) != len(live["params"])
+        len(g.get("betas") or ()) != (3 if stacked else 2)
+        or len(g["params"]) != len(live["params"])
         for g, live in zip(groups, inner.param_groups)
     ):
         return saved
@@ -1963,7 +2007,9 @@ def _prepare_packed_adam(trainer, inner, saved):
 def _adam_backend_switch(inner, state_dict):
     # Empty entries (an optimizer.state[p] lookup on a parameter that never stepped) carry no backend.
     state = {k: v for k, v in state_dict["state"].items() if not (isinstance(v, dict) and not v)}
-    if not state or any(len(g.get("betas", ())) != 2 for g in state_dict.get("param_groups") or []):
+    if not state or any(
+        len(g.get("betas") or ()) != 2 for g in state_dict.get("param_groups") or []
+    ):
         return False
     if _is_bnb(inner):
         return _is_bnb_adam(inner) and all(
@@ -2135,7 +2181,9 @@ def install_portable_resume(trainer):
                 )
                 state_dict = dict(state_dict, state = state)
                 state_dict = _adapt_torchao_adam(inner, state_dict)
-            return (own or type(inner).load_state_dict.__get__(inner))(state_dict, *a, **k)
+            result = (own or type(inner).load_state_dict.__get__(inner))(state_dict, *a, **k)
+            _keep_adafactor_precision(inner, state_dict)
+            return result
 
         scheduler = getattr(trainer, "lr_scheduler", None)
         scheduler_load = (

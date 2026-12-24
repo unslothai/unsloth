@@ -614,7 +614,8 @@ def test_variant_expander_refreshes_after_delete():
     """Deleting a cached quant must bump the refresh key, else a removed file stays clickable."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     del_confirm = re.search(
-        r"await onDeleteVariant\(v\.quant, v\.cache_ref \?\? v\.cache_path\);.*?setRefreshKey\(\(key\) => key \+ 1\)",
+        r"onConfirm: async \(\w*\) => \{\s*await onDeleteVariant\(v\.quant, v\.cache_ref \?\? v\.cache_path\b[^;]*\);"
+        r"(?:(?!onConfirm:).)*?setRefreshKey\(\(key\) => key \+ 1\);\s*\},",
         src,
         re.S,
     )
@@ -1087,7 +1088,7 @@ def test_initial_load_uses_staged_config_payload():
     assert "dirtyRef.current = false;" in numeric
     assert "draftRef.current = String(final);" in numeric
     assert "lastBlurCommittedRef" in numeric
-    assert "const commitDraft = (raw: string): number | null" in numeric
+    assert re.search(r"const commitDraft = \(\w+: string\): number \| null =>", numeric)
     assert re.search(r"if \(!Number\.isFinite\(parsed\)\) \{\s*return null;", numeric)
     assert re.search(
         r"if \(final == null\) \{\s*"

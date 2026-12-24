@@ -18,7 +18,6 @@ AREAS = {
     "unsloth": ("unsloth/",),
     "tests": ("tests/",),
 }
-NOWHERE = ("tests/test_studio_api.py",)
 # studio/backend/tests/conftest.py loads tests/_shared for every file.
 EVERY_FILE = ("tests/_shared/",)
 NAMES = {
@@ -36,28 +35,22 @@ UNNAMED = {
     "unsloth": (),
     "tests": ("tests/multi_account/test_perf_gate.py",),
 }
-# The backend loads these, so tests that never name them still depend on them: a change runs every shard.
-LOADED_BY_THE_BACKEND = frozenset(
+# The backend loads these through other files, so tests that never name them still depend on them: a change runs
+# every shard, like one to a file loaded_by_the_backend() finds by itself.
+LOADED_THROUGH_OTHERS = frozenset(
     f"unsloth/{name}.py"
     for name in (
-        "__init__",
         "_cpu_allocator_env",
         "_gpu_init",
         "_import_gc",
-        "_import_metadata_cache",
-        "_torchao_nodist",
+        "_triton_off",
         "_version",
         "bnb_shim/__init__",
-        "context_parallel",
-        "dataset_num_proc",
         "fsdp2_launch",
-        "import_fixes",
-        "model_capabilities",
         "models/fsdp2_row_embedding",
         "models/gguf_packed_archs",
         "models/loader_utils",
         "models/mapper",
-        "nccl_env",
         "parallel_auto",
         "parallel_capabilities",
         "parallel_env",
@@ -65,11 +58,25 @@ LOADED_BY_THE_BACKEND = frozenset(
 )
 
 
+def loaded_by_the_backend() -> frozenset[str]:
+    """Files of unsloth/ a change of which runs every shard. A new one the backend names by path needs no edit here."""
+    found = set(LOADED_THROUGH_OTHERS)
+    for path in BACKEND.rglob("*.py"):
+        if "tests" in path.relative_to(BACKEND).parts:
+            continue
+        text = path.read_text(encoding = "utf-8")
+        if re.search(r"spec\w*\(\s*[\"']unsloth[\"']", text):
+            named = re.findall(r"[\"']((?:\w+/)*\w+\.py)[\"']", text)
+            # Also when it does not exist: a pull request may delete a file the backend still loads.
+            found |= {f"unsloth/{name}" for name in named}
+    return frozenset(found)
+
+
 def areas(changed: list[str]) -> set[str] | None:
-    found = set()
+    found, loaded = set(), loaded_by_the_backend()
     for path in changed:
         area = next((name for name, prefixes in AREAS.items() if path.startswith(prefixes)), None)
-        if area is None or path.startswith(EVERY_FILE) or path in LOADED_BY_THE_BACKEND:
+        if area is None or path.startswith(EVERY_FILE) or path in loaded:
             return None
         found.add(area)
     return found or None
@@ -99,6 +106,12 @@ def serial_files() -> list[str]:
     return re.findall(r"^\s+(tests/\S+\.py)", step.split("- name:")[0], re.M)
 
 
+def run_elsewhere() -> set[str]:
+    """What the shards ignore and no step here reruns, mostly the files of studio-cross-tests-ci.yml."""
+    ignored = re.findall(r"--ignore=(tests/\S+\.py)", WORKFLOW.read_text(encoding = "utf-8"))
+    return set(ignored) - set(serial_files())
+
+
 def changed_files() -> list[str]:
     out = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"],
@@ -114,7 +127,8 @@ def plan(shard: str, found: set[str] | None) -> dict[str, str]:
     if found is None:
         return {}
     # Every shard works out the list, so a failure runs all of them, not only the one that uses it.
-    selected, serial = [p for p in readers(found) if p not in NOWHERE], serial_files()
+    elsewhere, serial = run_elsewhere(), serial_files()
+    selected = [p for p in readers(found) if p not in elsewhere]
     if not all(re.fullmatch(r"[\w./-]+", path) for path in selected):
         raise ValueError("a test file name the shell would split")
     out = {
@@ -124,8 +138,6 @@ def plan(shard: str, found: set[str] | None) -> dict[str, str]:
     }
     if not serial or not out["tests"]:
         raise ValueError("no serial files, or no test file reads what changed: the scan is wrong")
-    if "unsloth" in found:
-        out["zoo"] = "true"
     return out if shard == SHARD else {"skip": "true"}
 
 

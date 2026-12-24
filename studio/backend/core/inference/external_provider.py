@@ -28,9 +28,11 @@ import structlog
 
 
 from core.inference.openai_responses_shared import (
-    normalize_function_schema,
     responses_function_call,
     responses_function_output,
+    responses_function_tools,
+    responses_text_format,
+    responses_tool_choice,
     responses_usage_to_chat,
     response_event_type,
 )
@@ -41,6 +43,8 @@ from core.inference.sse_control_frames import (
     UI_EVENTS_HEADER,
 )
 from core.inference.http_stream import aiter_sse_lines
+from core.inference.providers import is_server_builtin_call
+from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
 from utils.first_token_timeout import (
     finish_first_token_wait,
     socket_timeout,
@@ -2473,6 +2477,9 @@ class ExternalProviderClient:
             )
         ):
             await self.served_engine(model)
+        # Only what is sent: the context fit keeps a system turn, but would drop an exchange as the oldest turns.
+        if self.provider_type == "llama_cpp" and leading_date_turn(messages):
+            messages = date_as_own_turns(messages, await self.served_chat_template(model))
         served_kind = self._served_as or self.provider_type
         # Continuing rejects add_generation_prompt; strict endpoints 400 on unknown fields.
         _continue_body = (
@@ -5101,23 +5108,8 @@ class ExternalProviderClient:
                                     _google_extra = _args_google
 
                     # web_search/web_fetch builtin cards are dropped; they must never become fake functionCalls.
-                    _name_lc = fn_name.lower() if isinstance(fn_name, str) else ""
-                    _is_synthetic_server_builtin = (
-                        _name_lc
-                        in (
-                            "web_search",
-                            "web_fetch",
-                            "code_execution",
-                            "image_generation",
-                        )
-                        and isinstance(args, dict)
-                        and (
-                            args.get("_server_tool") is True
-                            or isinstance((args.get("google") or {}).get("native_part"), dict)
-                        )
-                    )
-                    if _is_synthetic_server_builtin and not (
-                        _name_lc in ("code_execution", "image_generation")
+                    if is_server_builtin_call({"function": {**fn, "arguments": args}}) and not (
+                        fn_name.lower() in ("code_execution", "image_generation")
                         and isinstance(_native_part, dict)
                     ):
                         # No replayable native part: skip the call and its role=tool follow-up to avoid orphan responses.
@@ -6316,17 +6308,10 @@ class ExternalProviderClient:
         import json as _json
 
         is_openai_cloud = _is_openai_family_cloud(self.base_url)
-        _responses_tool_choice_none = (
-            isinstance(tool_choice, str) and tool_choice.strip().lower() == "none"
-        )
-        _responses_tool_choice_forced_function = (
-            isinstance(tool_choice, dict)
-            and tool_choice.get("type") == "function"
-            and isinstance(tool_choice.get("function"), dict)
-            and bool(tool_choice["function"].get("name"))
-        )
-        _responses_hosted_builtins_allowed = (
-            not _responses_tool_choice_none and not _responses_tool_choice_forced_function
+        responses_choice = responses_tool_choice(tool_choice)
+        _responses_tool_choice_none = responses_choice == "none"
+        _responses_hosted_builtins_allowed = not (
+            _responses_tool_choice_none or isinstance(responses_choice, dict)
         )
         image_generation_requested = bool(
             _responses_hosted_builtins_allowed
@@ -6382,16 +6367,8 @@ class ExternalProviderClient:
                 # drop outputs for omitted builtins to avoid orphan function_call_output items.
                 if _call_id and _call_id in skipped_server_builtin_call_ids:
                     continue
-                if isinstance(content, list):
-                    _flat_parts: list[str] = []
-                    for part in content:
-                        if part.get("type") == "text" and part.get("text"):
-                            _flat_parts.append(part["text"])
-                    _output_text = "".join(_flat_parts)
-                else:
-                    _output_text = content if isinstance(content, str) else ""
                 if _call_id:
-                    input_items.append(responses_function_output(_call_id, _output_text))
+                    input_items.append(responses_function_output(_call_id, content))
                 continue
 
             # Skip server-side builtin cards (builtin name plus _server_tool marker) when translating tool_calls.
@@ -6430,22 +6407,8 @@ class ExternalProviderClient:
                             _args_raw = _json.dumps(_args_raw)
                         except Exception:
                             _args_raw = ""
-                    _fn_name_lc = (_fn.get("name") or "").lower()
-                    _is_server_builtin = False
-                    if _fn_name_lc in _SERVER_SIDE_BUILTIN_TOOL_NAMES:
-                        try:
-                            _args_obj = _json.loads(_args_raw) if _args_raw else {}
-                        except Exception:
-                            _args_obj = None
-                        if isinstance(_args_obj, dict):
-                            if _args_obj.get("_server_tool") is True:
-                                _is_server_builtin = True
-                            else:
-                                _g = _args_obj.get("google")
-                                if isinstance(_g, dict) and isinstance(_g.get("native_part"), dict):
-                                    _is_server_builtin = True
                     _call_id_out = _tc.get("id") or f"call_{time.time_ns()}"
-                    if _is_server_builtin:
+                    if is_server_builtin_call(_tc):
                         skipped_server_builtin_call_ids.add(_call_id_out)
                         continue
                     _turn_items.append(
@@ -6637,21 +6600,8 @@ class ExternalProviderClient:
         if max_tokens is not None:
             body["max_output_tokens"] = max_tokens
 
-        # Responses uses text.format, not response_format, or JSON mode degrades to free prose.
-        _rf_type = response_format.get("type") if isinstance(response_format, dict) else None
-        if _rf_type == "json_object":
-            body["text"] = {"format": {"type": "json_object"}}
-        elif _rf_type == "json_schema":
-            _rf_schema = response_format.get("json_schema")
-            if isinstance(_rf_schema, dict) and isinstance(_rf_schema.get("schema"), dict):
-                body["text"] = {
-                    "format": {
-                        "type": "json_schema",
-                        "name": str(_rf_schema.get("name") or "response"),
-                        "schema": _rf_schema["schema"],
-                        "strict": bool(_rf_schema.get("strict", True)),
-                    }
-                }
+        if text_format := responses_text_format(response_format):
+            body["text"] = {"format": text_format}
 
         # 24h retention requires an OpenAI cloud model that accepts prompt_cache_retention.
         if (
@@ -6669,53 +6619,7 @@ class ExternalProviderClient:
             enabled_tools and "image_generation" in enabled_tools and is_openai_cloud
         )
 
-        def _openai_image_generation_tool() -> dict[str, Any]:
-            tool: dict[str, Any] = {"type": "image_generation"}
-            if image_generation_has_reference:
-                # force edit mode so the prior call ID remains available as context.
-                tool["action"] = "edit"
-            return tool
-
-        responses_user_function_tools: list[dict[str, Any]] = []
-        if tools:
-            for _tool in tools:
-                if not isinstance(_tool, dict) or _tool.get("type") != "function":
-                    continue
-                _fn = _tool.get("function")
-                if not isinstance(_fn, dict) or not _fn.get("name"):
-                    continue
-                _entry: dict[str, Any] = {
-                    "type": "function",
-                    "name": _fn["name"],
-                }
-                if _fn.get("description"):
-                    _entry["description"] = _fn["description"]
-                if isinstance(_fn.get("parameters"), dict):
-                    _entry["parameters"] = normalize_function_schema(_fn["parameters"])
-                if _fn.get("strict") is not None:
-                    _entry["strict"] = bool(_fn["strict"])
-                responses_user_function_tools.append(_entry)
-
-        # Translate tool_choice into the Responses shape.
-        _responses_tc_string: Optional[str] = None
-        if isinstance(tool_choice, str):
-            _tc_lc = tool_choice.strip().lower()
-            if _tc_lc in ("auto", "none", "required"):
-                _responses_tc_string = _tc_lc
-        responses_tool_choice: Optional[Any] = None
-        _has_responses_tools = bool(enabled_tools or responses_user_function_tools)
-        if _responses_tc_string is not None and _has_responses_tools:
-            responses_tool_choice = _responses_tc_string
-        elif (
-            tool_choice is not None
-            and responses_user_function_tools
-            and isinstance(tool_choice, dict)
-            and tool_choice.get("type") == "function"
-        ):
-            _fn_pick = tool_choice.get("function") or {}
-            _name = _fn_pick.get("name") if isinstance(_fn_pick, dict) else None
-            if isinstance(_name, str) and _name:
-                responses_tool_choice = {"type": "function", "name": _name}
+        responses_user_function_tools = responses_function_tools(tools)
 
         # A pinned user function suppresses hosted builtins (privacy, billing), like Gemini and Anthropic.
         _responses_image_generation_enabled = (
@@ -6757,11 +6661,17 @@ class ExternalProviderClient:
                     shell_env = {"type": "container_auto"}
                 tools_array.append({"type": "shell", "environment": shell_env})
             if _responses_image_generation_enabled:
-                tools_array.append(_openai_image_generation_tool())
+                image_tool: dict[str, Any] = {"type": "image_generation"}
+                if image_generation_has_reference:
+                    # force edit mode so the prior call ID remains available as context.
+                    image_tool["action"] = "edit"
+                tools_array.append(image_tool)
             if tools_array:
                 body["tools"] = tools_array
-        if responses_tool_choice is not None:
-            body["tool_choice"] = responses_tool_choice
+        if responses_choice is not None and (
+            responses_user_function_tools or (enabled_tools and isinstance(responses_choice, str))
+        ):
+            body["tool_choice"] = responses_choice
 
         if on_prompt is not None:
             on_prompt({**body, "messages": messages})
@@ -6770,38 +6680,6 @@ class ExternalProviderClient:
         completion_id = f"chatcmpl-openai-{model.replace('/', '-')}"
 
         logger.info("Proxying OpenAI Responses API to %s (model=%s)", url, model)
-
-        def _build_body(container_id_for_this_attempt: Optional[str]) -> dict[str, Any]:
-            """Snapshot of the request body. Called once for the initial attempt and again with
-            ``None`` for the post-expiry retry. Returns a fresh dict so the retry does not share
-            state with the first attempt."""
-            attempt_body = dict(body)
-            if (enabled_tools or responses_user_function_tools) and not _responses_tool_choice_none:
-                tools_array_attempt: list[dict[str, Any]] = list(responses_user_function_tools)
-                if (
-                    _responses_hosted_builtins_allowed
-                    and enabled_tools
-                    and "web_search" in enabled_tools
-                ):
-                    tools_array_attempt.append({"type": "web_search"})
-                if _responses_hosted_builtins_allowed and code_execution_enabled_openai:
-                    if container_id_for_this_attempt:
-                        env_attempt: dict[str, Any] = {
-                            "type": "container_reference",
-                            "container_id": container_id_for_this_attempt,
-                        }
-                    else:
-                        env_attempt = {"type": "container_auto"}
-                    tools_array_attempt.append({"type": "shell", "environment": env_attempt})
-                if _responses_image_generation_enabled:
-                    tools_array_attempt.append(_openai_image_generation_tool())
-                if tools_array_attempt:
-                    attempt_body["tools"] = tools_array_attempt
-                else:
-                    attempt_body.pop("tools", None)
-            if responses_tool_choice is not None:
-                attempt_body["tool_choice"] = responses_tool_choice
-            return attempt_body
 
         def _is_openai_container_expired_error(error_text: str) -> bool:
             """Substring-match OpenAI's expired/missing code-exec container errors (no official
@@ -6820,13 +6698,12 @@ class ExternalProviderClient:
             retried = False
             attempt_container_id = openai_code_exec_container_id
             while True:
-                attempt_body = _build_body(attempt_container_id)
                 bounds = self._stream_bounds(read_timeout)
                 async with bounds.opened(
                     _client().stream(
                         "POST",
                         url,
-                        json = attempt_body,
+                        json = body,
                         headers = self._chat_headers(thread_id),
                         timeout = bounds.timeout,
                     )
@@ -6852,6 +6729,14 @@ class ExternalProviderClient:
                                 )
                             retried = True
                             attempt_container_id = None
+                            if "tools" in body:
+                                # A new list: on_prompt's copy of the body shares the old one.
+                                body["tools"] = [
+                                    {"type": "shell", "environment": {"type": "container_auto"}}
+                                    if tool["type"] == "shell"
+                                    else tool
+                                    for tool in body["tools"]
+                                ]
                             continue
                         error_line = _error_sse_line(
                             response.status_code,
