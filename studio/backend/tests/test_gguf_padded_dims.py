@@ -363,8 +363,7 @@ def test_core_has_the_same_rule():
     core = Path(__file__).resolve().parents[3] / "unsloth" / "_gguf_load.py"
     tree = ast.parse(core.read_text(encoding = "utf-8"))
     rule = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "drop_padded_dims"]
-    if not rule:
-        pytest.skip("this Core has no drop_padded_dims yet")
+    assert rule, "Core renamed or dropped drop_padded_dims"
     space = {"_GGML_MAX_DIMS": 4}
     exec(compile(ast.Module(rule, []), str(core), "exec"), space)
     for shapes in (
