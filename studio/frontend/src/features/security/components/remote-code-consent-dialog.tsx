@@ -28,6 +28,7 @@ import type {
   RemoteCodeFinding,
   RemoteCodeSeverity,
   RemoteCodeSnippetRow,
+  RemoteCodeSource,
   UnsafeFile,
 } from "../types";
 
@@ -164,6 +165,22 @@ function FindingCard({ finding }: { finding: RemoteCodeFinding }) {
   );
 }
 
+function CodeSourceCard({ source, files }: RemoteCodeSource) {
+  return (
+    <div className="min-w-0 rounded-lg border bg-muted/40 px-3 py-2 font-mono text-xs">
+      <p className="break-all text-foreground">{source}</p>
+      <ul className="mt-1 space-y-0.5 text-muted-foreground">
+        {files.map((file) => (
+          <li key={file} className="flex min-w-0 items-start gap-1">
+            <HugeiconsIcon icon={CodeXmlIcon} className="mt-0.5 size-3 shrink-0" />
+            <span className="min-w-0 break-all">{file}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function modelDisplayName(modelName?: string): string | null {
   if (!modelName) return null;
   return modelName.split("/").pop() || modelName;
@@ -190,6 +207,7 @@ export function RemoteCodeConsentDialog() {
   const blocked = scan ? !scan.approvable : false;
   const findings = scan?.findings ?? [];
   const unsafeFiles = scan?.unsafeFiles ?? [];
+  const codeSources = scan?.codeSources ?? [];
   const source = scan?.blockSource ?? "Hugging Face";
   const block = blocked
     ? blockCopy(scan?.blockCause ?? null, source, Boolean(provider))
@@ -285,7 +303,21 @@ export function RemoteCodeConsentDialog() {
                 </div>
               ) : null}
 
-              {!blocked && findings.length === 0 ? (
+              {!blocked && codeSources.length > 0 ? (
+                <div className="min-w-0 space-y-2">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {t("remoteCode.filesIntro")}
+                  </p>
+                  <div className="max-h-[calc(12rem*var(--ui-space-scale,1))] min-w-0 space-y-2 overflow-y-auto pr-1">
+                    {codeSources.map((entry) => (
+                      <CodeSourceCard key={entry.source} {...entry} />
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* No sources means the scan failed, so nothing was checked. */}
+              {!blocked && codeSources.length > 0 && findings.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
                   {t("remoteCode.nothingFlagged")}
                 </p>

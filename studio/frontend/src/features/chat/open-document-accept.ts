@@ -33,7 +33,7 @@ export function isRtfAttachmentName(filename: string): boolean {
 // RAG_DOCUMENT_UPLOAD_ACCEPT minus browser-read types; spelled out so this module stays a chat-barrel leaf.
 export const SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS = [
   ".doc,.docm,.dotx,.dotm,.xls,.xlt,.xltx,.xltm,.ppt,.pps,.pptm,.potx,.potm,.ppsx,.ppsm",
-  ".odp,.ott,.ots,.otp,.msg,.mht,.mhtml,.epub,.xhtml,.xht",
+  ".odp,.ott,.ots,.otp,.msg,.eml,.mht,.mhtml,.epub,.xhtml,.xht",
 ].join(",");
 // RAG's MAX_UPLOAD_BYTES.
 export const MAX_SERVER_DOCUMENT_BYTES = 200 * 1024 * 1024;

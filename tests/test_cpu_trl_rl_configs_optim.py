@@ -16,7 +16,7 @@ pytest.importorskip("trl")
 _ROOT = Path(__file__).resolve().parents[1]
 
 _PROBE = r"""
-import json, sys, tempfile
+import importlib, json, sys, tempfile
 import torch
 import unsloth
 assert unsloth.DEVICE_TYPE == "cpu" and not torch.cuda.is_available()
@@ -24,8 +24,17 @@ import trl
 from transformers import Trainer
 model = torch.nn.Sequential(torch.nn.Linear(256, 256), torch.nn.Linear(256, 8))
 out = {}
-for name in ("SFTConfig", "DPOConfig", "KTOConfig", "ORPOConfig", "CPOConfig", "GRPOConfig", "RLOOConfig"):
+for name in ("SFTConfig", "DPOConfig", "KTOConfig", "ORPOConfig", "CPOConfig", "GRPOConfig", "RLOOConfig", "RewardConfig", "DistillationConfig",
+             "GKDConfig", "OnlineDPOConfig"):
     cls = getattr(trl, name, None)
+    experimental = {"CPOConfig": "cpo", "ORPOConfig": "orpo", "GKDConfig": "gkd", "OnlineDPOConfig": "online_dpo"}
+    if cls is None and name in experimental:
+        path = "trl.experimental." + experimental[name]
+        try:
+            cls = getattr(importlib.import_module(path), name)
+        except ModuleNotFoundError as error:
+            if error.name not in ("trl.experimental", path):
+                raise
     if cls is None:
         continue
     for optim in ("muon", "muon_8bit", "adamw_4bit_unsloth", "adamw_torch"):
@@ -69,6 +78,11 @@ def test_cpu_rl_configs_honour_unsloth_optimizers_like_sft(tmp_path):
     for key, value in result.items():
         name, optim = key.split(":")
         if name != "SFTConfig":
-            assert value == sft[optim], (key, value, sft[optim])
+            assert value == sft[optim], f"{key}: got {value}, SFTConfig gives {sft[optim]}"
             checked += 1
-    assert checked >= 8, result
+    names = {key.split(":")[0] for key in result}
+    missing = {"RewardConfig", "CPOConfig", "ORPOConfig", "GKDConfig", "OnlineDPOConfig"} - names
+    assert not missing, f"configs not probed: {sorted(missing)}, probed {sorted(names)}"
+    assert checked >= 4 * (
+        len(names) - 1
+    ), f"{checked} config / optimizer pairs checked for {sorted(names)}"

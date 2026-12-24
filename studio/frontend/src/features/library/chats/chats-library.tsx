@@ -21,7 +21,6 @@ import {
 import {
   exportConversationByFormat,
   DeleteChatFilesSwitch,
-  EditProjectDialog,
   NewProjectDialog,
   type ProjectRecord,
   SectionNameDialog,
@@ -37,6 +36,7 @@ import {
   normalizeSectionName,
   notifyChatHistoryUpdated,
   rangeBetween,
+  newChatsStartTemporary,
   regenerateChatTitleWithToast,
   removeCustomSectionWithUndo,
   renameChatItem,
@@ -53,6 +53,7 @@ import {
   useSidebarOrganizationStore,
   useFileProjectInSection,
 } from "@/features/chat";
+import { openProjectSettings } from "@/features/chat/stores/project-settings-dialog-store";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { useTimeZone } from "@/lib/time-format";
 import { MessageCircleIcon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
@@ -334,7 +335,6 @@ export function ChatsLibrary({
   }, []);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [renaming, setRenaming] = useState<SidebarItem | null>(null);
-  const [editing, setEditing] = useState<ProjectRecord | null>(null);
   const [creatingProject, setCreatingProject] = useState(false);
   const [newProjectSection, setNewProjectSection] = useState<string | null>(null);
   const newProjectInSection = (sectionId: string) => {
@@ -621,7 +621,7 @@ export function ChatsLibrary({
     const runtime = useChatRuntimeStore.getState();
     runtime.setActiveThreadId(null);
     runtime.setActiveProjectId(id);
-    runtime.setIncognito(false);
+    runtime.setIncognito(!id && newChatsStartTemporary());
     void navigate({
       to: "/chat",
       search: id ? { project: id } : { new: crypto.randomUUID() },
@@ -920,7 +920,7 @@ export function ChatsLibrary({
         `section-${entry.name}`,
       ),
     newChatIn,
-    editProject: setEditing,
+    editProject: (project) => openProjectSettings(project.id),
     togglePinProject,
     projectChatCounts,
     sectionChatCounts,
@@ -1616,14 +1616,6 @@ export function ChatsLibrary({
           }
         }}
         onOpenChange={(open) => !open && setRenaming(null)}
-      />
-      <EditProjectDialog
-        project={editing}
-        onOpenChange={(open) => !open && setEditing(null)}
-        onDelete={(project) => {
-          setEditing(null);
-          actions.deleteProject(project);
-        }}
       />
       <NewProjectDialog
         open={creatingProject}

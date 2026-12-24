@@ -138,7 +138,22 @@ def test_an_apu_only_listing_is_cached_so_polls_do_not_respawn(chat_only_rocm_ho
 @pytest.mark.parametrize(
     "name", ["HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"]
 )
-def test_a_visibility_mask_keeps_the_old_unsized_plan(chat_only_rocm_host, monkeypatch, name):
+def test_a_numeric_visibility_mask_sizes_the_card_it_shows(chat_only_rocm_host, monkeypatch, name):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv(name, "0")
+    assert LlamaCppBackend._get_gpu_memory(BINARY) == [(0, 16152, 16304)]
+    assert chat_only_rocm_host["calls"] == [BINARY]
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+@pytest.mark.parametrize(
+    "name", ["HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"]
+)
+def test_the_masked_inventory_kill_switch_keeps_the_old_unsized_plan(
+    chat_only_rocm_host, monkeypatch, name, platform
+):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setenv("UNSLOTH_HIP_MASKED_INVENTORY", "off")
     monkeypatch.setenv(name, "0")
     assert LlamaCppBackend._get_gpu_memory(BINARY) == []
     assert chat_only_rocm_host["calls"] == []

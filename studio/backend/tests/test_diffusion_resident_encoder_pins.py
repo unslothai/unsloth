@@ -16,6 +16,12 @@ torch = pytest.importorskip("torch")
 import core.inference.diffusion_memory as dm  # noqa: E402
 
 
+@pytest.fixture(autouse = True)
+def _no_windows_slabs(monkeypatch):
+    """The slabs need a card; the tests about them switch them on."""
+    monkeypatch.setenv(dm.BACKGROUND_PIN_SLABS_ENV, "0")
+
+
 class _Group:
     def __init__(
         self,
@@ -602,6 +608,124 @@ def test_every_piece_finishes_before_its_capture_hold_ends(monkeypatch):
     monkeypatch.setattr(dm._BackgroundHostCopy, "_quiet", quiet)
     assert job._copy_into({1: live}, {1: 0}, slab) is dm._COPY_RETRY
     assert syncs == [True]
+
+
+def test_windows_packs_the_idle_copies_and_reuses_an_interrupted_group_s_room(monkeypatch):
+    import threading
+
+    import core.inference.diffusion_pinned_arena as arena
+
+    groups = [_Res(3) for _ in range(4)]
+    pipe, _ = _copy_pipe(monkeypatch, groups)
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 10_000)
+    monkeypatch.setattr(dm, "registered_pinned_empty", lambda nbytes, fill = None: None)
+    held = {"on": False}
+    _fake_copy_streams(monkeypatch, held)
+    slabs = []
+
+    def alloc(nbytes):
+        assert held["on"]  # never beside a recording
+        slabs.append(torch.empty(nbytes, dtype = torch.uint8))
+        return slabs[-1]
+
+    monkeypatch.setattr(arena, "_alloc_slab", alloc)
+    rooms = []
+
+    def copy_into(self, lives, offsets, slab):
+        rooms.append(slab.data_ptr())
+        return dm._COPY_RETRY if len(rooms) == 2 else dict.fromkeys(lives, slab)
+
+    monkeypatch.setattr(dm._BackgroundHostCopy, "_copy_into", copy_into)
+    job = _job(pipe, threading.Lock())
+    monkeypatch.setattr(dm, "_encoder_slab_pins", lambda: False)
+    assert not job._copy_group(groups[0])  # Linux without a registered pin: the job stops
+    monkeypatch.setattr(dm, "_encoder_slab_pins", lambda: True)
+    monkeypatch.setattr(arena, "EXACT_SLAB_BYTES", 16 << 20)
+    job._run()
+    assert len(rooms) == 5 and rooms[1] == rooms[2]
+    assert len(slabs) == 1  # 4 x 3 MiB in one 16 MiB slab
+    assert all(getattr(g, dm._PINNED_COPY_ATTR) for g in groups)
+    assert job.arena is None
+
+
+def _slab_job(
+    monkeypatch,
+    groups,
+    budgets,
+    slab_mib = 16,
+):
+    """An idle copy job on native Windows; ``budgets``: the pin budget each group reads, in MiB."""
+    import threading
+
+    import core.inference.diffusion_pinned_arena as arena
+
+    pipe, _ = _copy_pipe(monkeypatch, groups)
+    left = list(budgets)
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: left.pop(0) if len(left) > 1 else left[0])
+    monkeypatch.setattr(dm, "registered_pinned_empty", lambda nbytes, fill = None: None)
+    monkeypatch.setattr(dm, "_encoder_slab_pins", lambda: True)
+    monkeypatch.setattr(arena, "EXACT_SLAB_BYTES", slab_mib << 20)
+    _fake_copy_streams(monkeypatch, {"on": False})
+    slabs, released = [], []
+
+    def alloc(nbytes):
+        slabs.append(int(nbytes) >> 20)
+        return torch.empty(nbytes, dtype = torch.uint8)
+
+    monkeypatch.setattr(arena, "_alloc_slab", alloc)
+    monkeypatch.setattr(dm, "release_pinned_host_memory", lambda: released.append(True))
+    monkeypatch.setattr(
+        dm._BackgroundHostCopy,
+        "_copy_into",
+        lambda self, lives, offsets, slab: dict.fromkeys(lives, slab),
+    )
+    job = _job(pipe, threading.Lock())
+    job.keep = pipe  # the job itself holds only a weak reference
+    return job, slabs, released
+
+
+@pytest.mark.parametrize(
+    "budgets, copied, slabs",
+    [
+        ([10], 0, []),  # 3 MiB fit, the 16 MiB slab they need does not
+        ([16, 2], 1, [16]),  # another program took RAM: the slab's free room is not used either
+        ([16], 4, [16]),
+    ],
+)
+def test_the_idle_copy_is_priced_at_the_slabs_it_locks(monkeypatch, budgets, copied, slabs):
+    groups = [_Res(3) for _ in range(4)]
+    job, seen, released = _slab_job(monkeypatch, groups, budgets)
+    job._run()
+    assert seen == slabs and released == []
+    assert sum(bool(getattr(g, dm._PINNED_COPY_ATTR, False)) for g in groups) == copied
+    assert all(getattr(g, dm._HOST_DROPPED_ATTR) for g in groups[copied:])
+
+
+def test_a_stopped_idle_copy_returns_the_room_it_did_not_use(monkeypatch):
+    groups = [_Res(3) for _ in range(2)]
+    job, slabs, released = _slab_job(monkeypatch, groups, [100])
+
+    def interrupted(self, lives, offsets, slab):
+        self.stop.set()
+        return dm._COPY_RETRY
+
+    monkeypatch.setattr(dm._BackgroundHostCopy, "_copy_into", interrupted)
+    job._run()
+    assert slabs == [16] and released == [True] and job.arena is None
+    assert all(getattr(g, dm._HOST_DROPPED_ATTR) for g in groups)
+
+
+def test_returned_room_serves_a_smaller_request_first(monkeypatch):
+    import core.inference.diffusion_pinned_arena as pa
+
+    monkeypatch.setattr(pa, "_alloc_slab", lambda n: torch.empty(n, dtype = torch.uint8))
+    arena = pa.PinnedArena(slab_bytes = 1 << 20)
+    arena.empty(1000)
+    room = arena.empty(2000)
+    arena.give_back(room)
+    assert arena.has_returned_room and arena.growth(1500) == 0
+    assert arena.empty(1500).data_ptr() == room.data_ptr() and not arena.has_returned_room
+    assert arena.growth(3 << 20) == 4 << 20
 
 
 def test_an_uninstalled_slab_is_dropped_with_captures_held_off(monkeypatch):

@@ -50,6 +50,7 @@ def _archive(entries: list[tuple[str, bytes, int | None]]) -> bytes:
 
 _HOST_PREP = b"official-host-prep"
 _LEGACY = installer.mxc_runtime.LEGACY_PIN
+_REAL_SELECTION = installer.mxc_runtime.selection
 _EXEC_MEMBER = _LEGACY.artifacts[("x86_64", "exec")][0]
 _PREP_MEMBER = _LEGACY.artifacts[("x86_64", "prep")][0]
 _ARM64_EXEC_MEMBER = _LEGACY.artifacts[("arm64", "exec")][0]
@@ -343,7 +344,31 @@ def prepared_install(tmp_path, monkeypatch, official_release):
         return 0
 
     monkeypatch.setattr(installer, "_run_host_prep", record)
+    # These exercise the step runner itself: the opt-back-in to the UAC prompt lets it run unelevated.
+    monkeypatch.setenv(installer.mxc_runtime.HOST_PREP_UAC_ENV, "1")
     return install_dir, ran
+
+
+@pytest.mark.parametrize("elevated", [False, True])
+def test_prepare_host_never_opens_a_uac_prompt_by_default(monkeypatch, prepared_install, elevated):
+    install_dir, ran = prepared_install
+    monkeypatch.delenv(installer.mxc_runtime.HOST_PREP_UAC_ENV, raising = False)
+    monkeypatch.setattr(installer, "_is_elevated", lambda: elevated)
+    monkeypatch.setattr(
+        installer.mxc_runtime, "probe_host_prep_steps", lambda **_kwargs: ("prepare-null-device",)
+    )
+    monkeypatch.setattr(
+        installer, "_run_elevated", lambda *_a, **_k: pytest.fail("a UAC prompt was opened")
+    )
+    if elevated:
+        # Already an administrator: nothing prompts, so the step runs.
+        assert installer.prepare_host(install_dir) == ("prepare-null-device",)
+        assert [step for _exe, step in ran] == ["prepare-null-device"]
+    else:
+        with pytest.raises(installer.MxcInstallError, match = "administrator PowerShell") as caught:
+            installer.prepare_host(install_dir)
+        assert "--prepare-host" in str(caught.value)
+        assert ran == []
 
 
 @pytest.mark.parametrize(
@@ -573,12 +598,14 @@ def _auto_primary(
     tier = "base-container",
     probe = None,
 ):
-    """main() on a PC that selected 1.1.0 by itself; returns the pins install_mxc_release was asked for."""
+    """main() on a PC that selected the primary pin by itself; returns the pins install_mxc_release was asked for."""
     monkeypatch.delenv(installer.mxc_runtime.PIN_ENV, raising = False)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(installer.mxc_runtime, "_windows_release", lambda: (1, 29000, 1))
     monkeypatch.setattr(
-        installer.mxc_runtime, "target_pin", lambda: installer.mxc_runtime.PRIMARY_PIN
+        installer.mxc_runtime,
+        "selection",
+        lambda: (installer.mxc_runtime.PRIMARY_PIN, "the built-in container API set is present"),
     )
     monkeypatch.setattr(
         installer, "_is_elevated", lambda: False
@@ -612,10 +639,61 @@ def test_primary_install_falls_back_to_legacy_when_the_probe_finds_no_built_in_c
 ):
     installed = _auto_primary(monkeypatch, tmp_path, tier)
     assert installer.main(["--install-dir", str(tmp_path / "rt")]) == 0
-    legacy = installer.mxc_runtime.LEGACY_PIN.version
     primary = installer.mxc_runtime.PRIMARY_PIN.version
+    legacy = installer.mxc_runtime.LEGACY_PIN.version
+    # One package normally, two at most: never an older BaseContainer release in between.
     assert installed == ([primary, legacy] if falls_back else [primary])
     assert installer.mxc_runtime.demoted_by_probe((1, 29000, 1)) is falls_back
+    every = {pin.version for pin in installer.mxc_runtime.BASE_CONTAINER_PINS}
+    assert installer.mxc_runtime.demoted_versions((1, 29000, 1)) == (every if falls_back else set())
+
+
+def test_the_installer_never_tries_an_older_base_container_release(tmp_path, monkeypatch, capsys):
+    runtime = installer.mxc_runtime
+    # Even a probe that would pass on the previous release is never asked: they share one requirement.
+    tiers = {
+        runtime.PRIMARY_PIN.version: None,
+        runtime.BASE_CONTAINER_PINS[1].version: "base-container",
+        runtime.LEGACY_PIN.version: "appcontainer-dacl",
+    }
+    installed = _auto_primary(
+        monkeypatch, tmp_path, probe = lambda _root, pin = None: tiers[pin.version]
+    )
+    assert installer.main(["--install-dir", str(tmp_path / "rt")]) == 0
+    assert installed == [runtime.PRIMARY_PIN.version, runtime.LEGACY_PIN.version]
+    out = capsys.readouterr().out
+    assert (
+        f"selected MXC {runtime.PRIMARY_PIN.version}: the built-in container API set is present"
+        in out
+    )
+    assert f"cannot run MXC {runtime.PRIMARY_PIN.version}" in out
+    assert f"MXC {runtime.LEGACY_PIN.version} installed and validated" in out
+
+
+@pytest.mark.parametrize("api", [False, True])
+def test_the_installer_downloads_only_the_selected_release(tmp_path, monkeypatch, capsys, api):
+    runtime = installer.mxc_runtime
+    installed = _auto_primary(monkeypatch, tmp_path)
+    monkeypatch.setattr(runtime, "selection", _REAL_SELECTION)
+    monkeypatch.setattr(runtime.sys, "platform", "win32")
+    monkeypatch.setattr(runtime, "builtin_container_api_present", lambda: api)
+    assert installer.main(["--install-dir", str(tmp_path / "rt")]) == 0
+    expected = runtime.PRIMARY_PIN if api else runtime.LEGACY_PIN
+    assert installed == [expected.version]
+    out = capsys.readouterr().out
+    assert f"selected MXC {expected.version}: the built-in container API set is " in out
+    assert not runtime.demoted_by_probe((1, 29000, 1))
+
+
+def test_a_release_already_demoted_here_installs_only_the_fallback(tmp_path, monkeypatch):
+    runtime = installer.mxc_runtime
+    installed = _auto_primary(monkeypatch, tmp_path, tier = None)
+    monkeypatch.setattr(runtime, "selection", _REAL_SELECTION)
+    monkeypatch.setattr(runtime.sys, "platform", "win32")
+    monkeypatch.setattr(runtime, "builtin_container_api_present", lambda: True)
+    runtime.record_probe_demotion("tier: None", versions = (runtime.PRIMARY_PIN.version,))
+    assert installer.main(["--install-dir", str(tmp_path / "rt")]) == 0
+    assert installed == [runtime.LEGACY_PIN.version]
 
 
 def test_a_probe_that_cannot_run_never_demotes(tmp_path, monkeypatch):

@@ -404,6 +404,32 @@ def _runs_unsloth_head_window(model):
     return getattr(forward, "__module__", "").startswith("unsloth.")
 
 
+def _causal_window_counts(config, unsloth_forward = False):
+    """(width, local layers, total layers) for causal decoders with uniform attention dimensions."""
+    config = _text_config(config)
+    width = getattr(config, "sliding_window", None)
+    layers = getattr(config, "num_hidden_layers", None)
+    if not isinstance(width, int) or width <= 0 or not isinstance(layers, int) or layers <= 0:
+        return None
+    kind = getattr(config, "model_type", None)
+    if kind == "mistral":
+        return width, layers, layers
+    # Unsloth's Qwen2 / Qwen3 fast forward trains unpadded batches with full causal attention.
+    if (
+        unsloth_forward
+        or kind not in ("qwen2", "qwen3")
+        or getattr(config, "use_bidirectional_attention", False)
+    ):
+        return None
+    types = getattr(config, "layer_types", None)
+    if not isinstance(types, (list, tuple)) or len(types) != layers:
+        return None
+    local = types.count("sliding_attention")
+    if local and local + types.count("full_attention") == layers:
+        return width, local, layers
+    return None
+
+
 def _gradient_checkpointing_on(model, args):
     if getattr(args, "gradient_checkpointing", False):
         return True
@@ -572,6 +598,7 @@ class UnslothMFUCallback(TrainerCallback):
         self._hw_linear_per_token = 0
         self._hw_attention_per_pair = 0
         self._bidirectional = False
+        self._causal_window = None
         self._num_devices = 1
         self._devices = []
         self._unsloth_head_window = False
@@ -621,6 +648,14 @@ class UnslothMFUCallback(TrainerCallback):
             self._head_tokens = self._head_tokens + lengths.sum()
         if self._bidirectional:
             self._pairs = self._pairs + (lengths * lengths).sum()
+        elif self._causal_window is not None:
+            # Count pairs across layers. Each local layer omits a triangle of side max(L - W, 0).
+            width, local, layers = self._causal_window
+            tail = (lengths - width).clamp_min(0)
+            self._pairs = (
+                self._pairs
+                + ((layers * lengths * (lengths + 1) - local * tail * (tail + 1)) // 2).sum()
+            )
         else:
             self._pairs = self._pairs + (lengths * (lengths + 1) // 2).sum()
 
@@ -655,6 +690,16 @@ class UnslothMFUCallback(TrainerCallback):
         self._hw_attention_per_pair = (
             count_attention_flops_per_pair(config, checkpointing) if config is not None else 0
         )
+        self._causal_window = (
+            None
+            if self._bidirectional
+            else _causal_window_counts(config, self._unsloth_head_window)
+        )
+        if self._causal_window is not None:
+            # For mixed windows _pairs sums over layers, so use one layer's FLOPs per pair.
+            layers = self._causal_window[2]
+            self._attention_per_pair //= layers
+            self._hw_attention_per_pair //= layers
         devices = sorted(
             {p.device.index for p in model.parameters() if p.device.type == "cuda"},
             key = lambda index: -1 if index is None else index,

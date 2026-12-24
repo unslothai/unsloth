@@ -544,15 +544,37 @@ def _cached_model_load_id(row: dict) -> str:
     cache_path = row.get("cache_path")
     if not cache_path:
         return load_id
+    snapshot = _cached_snapshot(Path(cache_path))
+    return str(snapshot) if snapshot is not None else load_id
+
+
+def _cached_snapshot(cache_path: Path) -> Optional[Path]:
     try:
         from hub.utils.inventory_scan import default_ref_snapshot
-        snapshot = default_ref_snapshot(Path(cache_path))
+        snapshot = default_ref_snapshot(cache_path)
     except Exception:
         snapshot = None
     if snapshot is None:
-        snapshots = sorted(Path(cache_path).glob("snapshots/*"))
+        snapshots = sorted(cache_path.glob("snapshots/*"))
         snapshot = snapshots[-1] if snapshots else None
-    return str(snapshot) if snapshot is not None else load_id
+    return snapshot
+
+
+def resident_config_target(model: str) -> str:
+    from unsloth_cli.commands.start import _is_hub_model_id
+
+    if not _is_hub_model_id(model):
+        return model
+    try:
+        from utils.hf_cache_settings import get_hf_cache_paths
+
+        cache = get_hf_cache_paths().hub_cache / ("models--" + model.replace("/", "--"))
+        snapshot = _cached_snapshot(cache)
+        if snapshot is not None and (snapshot / "adapter_config.json").is_file():
+            return str(snapshot)
+    except (ImportError, OSError, ValueError, RuntimeError):
+        pass
+    return model
 
 
 def _local_dir_holds_a_payload(path: Path) -> bool:

@@ -60,16 +60,15 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { formatRelativeTime, useLocale, useT, type Locale, type TranslationKey } from "@/i18n";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { buildProjectsTourSteps } from "./tour";
-import { EditProjectDialog } from "./components/edit-project-dialog";
+import { openProjectSettings } from "./stores/project-settings-dialog-store";
 import { NewProjectDialog } from "./components/new-project-dialog";
-import { TrashIcon } from "@/lib/hugeicons-derived";
+import { PinSolidIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
   ArchiveIcon,
   Download01Icon,
   Edit03Icon,
   PencilEdit02Icon,
   PinIcon,
-  PinOffIcon,
   PlusSignIcon,
   Search01Icon,
   Upload01Icon,
@@ -222,7 +221,7 @@ export function ProjectsPage({
   const locale = useLocale();
   const signalReady = useAppShellReadySignal();
   const navigate = useNavigate();
-  const { projects, hasLoaded } = useChatProjects();
+  const { projects, hasLoaded, loadFailed, isLoading, retryProjects } = useChatProjects();
 
   const [query, setQuery] = useState("");
   const [sortDir, setSortDir] = useState<"desc" | "asc">("desc");
@@ -250,7 +249,6 @@ export function ProjectsPage({
   const pinnedChatIdSet = useMemo(() => new Set(pinnedChatIds), [pinnedChatIds]);
 
   const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<ProjectRecord | null>(null);
   const [sectionFor, setSectionFor] = useState<ProjectRecord | null>(null);
   const createCustomSection = useSidebarOrganizationStore((s) => s.createCustomSection);
   const fileProjectInSection = useFileProjectInSection();
@@ -865,7 +863,7 @@ export function ProjectsPage({
       </div>
       )}
 
-      {!hasLoaded ? (
+      {!hasLoaded || isLoading ? (
         <div className="mt-16">
           <div className="mb-1 flex items-center gap-3 px-5 pb-1 text-ui-13 font-medium text-muted-foreground">
             <span className="flex-1">{t("projectsPage.name")}</span>
@@ -886,6 +884,13 @@ export function ProjectsPage({
               <span className="w-8 shrink-0" />
             </div>
           ))}
+        </div>
+      ) : loadFailed ? (
+        <div className="mt-16 flex flex-col items-center gap-2 text-sm text-muted-foreground">
+          {t("chatExtras.projectSwitcher.loadFailed")}
+          <Button variant="outline" size="sm" onClick={retryProjects}>
+            {t("picker.retry")}
+          </Button>
         </div>
       ) : visibleProjects.length === 0 ? (
         <div className="mt-16 flex flex-col items-center justify-center gap-2 text-center text-muted-foreground">
@@ -1011,7 +1016,7 @@ export function ProjectsPage({
                 className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition hover:bg-[rgb(0_0_0/calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255/calc(0.1*var(--contrast-wash-gain,1)))]"
               >
                 <HugeiconsIcon
-                  icon={pinned ? PinOffIcon : PinIcon}
+                  icon={pinned ? PinSolidIcon : PinIcon}
                   strokeWidth={1.75}
                   className="size-4"
                 />
@@ -1052,7 +1057,7 @@ export function ProjectsPage({
                     <ProjectMenuItems
                       project={project}
                       onNewChat={() => newChatInProject(project.id)}
-                      onEdit={() => setEditing(project)}
+                      onEdit={() => openProjectSettings(project.id)}
                       onDelete={() => openProjectDelete(project)}
                       onNewSection={() => setSectionFor(project)}
                     />
@@ -1141,7 +1146,7 @@ export function ProjectsPage({
                           )}
                         >
                           <HugeiconsIcon
-                            icon={chatPinned ? PinOffIcon : PinIcon}
+                            icon={chatPinned ? PinSolidIcon : PinIcon}
                             strokeWidth={1.75}
                             className="size-4"
                           />
@@ -1320,15 +1325,6 @@ export function ProjectsPage({
           }
         }}
       />
-      {/* Edit project (name + instructions + source folders), the sidebar's dialog. */}
-      <EditProjectDialog
-        project={editing}
-        onOpenChange={(open) => {
-          if (!open) setEditing(null);
-        }}
-        onDelete={(project) => openProjectDelete(project)}
-      />
-
       <Dialog
         open={renamingChat !== null}
         onOpenChange={(open) => {

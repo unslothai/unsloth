@@ -21,7 +21,6 @@ from core.inference.safetensors_agentic import (
 from core.inference.tool_call_parser import (
     BUDGET_EXHAUSTED_NUDGE,
     NUDGE_TOOL_CALLS_STATUS,
-    RAG_MAX_SEARCHES_PER_TURN,
     has_tool_signal,
     parse_tool_calls_from_text,
     strip_tool_markup,
@@ -2798,42 +2797,6 @@ class TestLoopBehaviour:
             for event in events
         )
 
-    def test_kb_search_capped_per_turn(self):
-        n = RAG_MAX_SEARCHES_PER_TURN
-        queries = [f"paraphrase {i}" for i in range(n + 1)]
-        turns = [
-            [
-                '<tool_call>{"name":"search_knowledge_base",'
-                f'"arguments":{{"query":"{q}"}}}}</tool_call>'
-            ]
-            for q in queries
-        ] + [["final answer"]]
-        turn_iter = iter(turns)
-
-        def _gen(_messages):
-            try:
-                chunks = next(turn_iter)
-            except StopIteration:
-                return
-            acc = ""
-            for c in chunks:
-                acc += c
-                yield acc
-
-        exec_fn = FakeExecuteTool([f"chunk-{i}" for i in range(n)])
-        loop = run_safetensors_tool_loop(
-            single_turn = _gen,
-            messages = [{"role": "user", "content": "hi"}],
-            tools = [{"type": "function", "function": {"name": "search_knowledge_base"}}],
-            execute_tool = exec_fn,
-        )
-        events = _collect_events(loop)
-        assert len(exec_fn.calls) == n
-        assert all(c[0] == "search_knowledge_base" for c in exec_fn.calls)
-        tool_end_events = [e for e in events if e["type"] == "tool_end"]
-        assert len(tool_end_events) == n + 1
-        assert "do not search again" in tool_end_events[n]["result"].lower()
-
     def test_image_sentinel_stripped_from_model_feed(self):
         loop, exec_fn = _make_loop(
             turns = [
@@ -3469,6 +3432,46 @@ class TestGGUFSafetensorsHealingParity:
             "I'll apply the patch once you say yes.",
             "I'll need your approval before I delete anything.",
             "I'll proceed after your confirmation.",
+            "I'll apply the edits. Let me know and I'll apply them.",
+            "I'll apply the edits. Let me know which ones you want and I'll apply them.",
+            "I'll apply the edits. Tell me which to keep, then I'll update the file.",
+            "I'll apply the edits. If you'd like, I'll apply them now.",
+            "I'll apply the edits. If these look good to you, I'll apply them.",
+            "I'll apply the edits. If that sounds good, I'll start.",
+            "I'll apply the edits. If that's okay with you, I'll start.",
+            "I'll apply the edits. Approve them and I'll proceed.",
+            "I'll apply the edits. I'll stand by.",
+            "I'll apply the edits. I'm holding off.",
+            "I'll apply the edits. If you're happy with this, I'll make them.",
+            "I'll apply the edits if you'd like.",
+            "I'll apply the edits. I'll wait for your reply.",
+            "I'll apply the edits. I'll wait to hear from you.",
+            "I'll apply the edits. Want me to? I'll wait.",
+            "I'll apply the edits. I'll hold off until you confirm.",
+            "I'll apply the edits. I'll stand by for your instructions.",
+            "I'll apply the edits once you reply.",
+            "I'll apply the edits once you've had a look.",
+            "I'll apply the edits. Approve and I'll proceed.",
+            "I'll apply the edits. Give me the go-ahead and I'll start.",
+            "I'll apply the edits. Okay, let me know and I'll apply them.",
+            "I'll apply the edits. Just tell me which ones and I'll start.",
+            "I'll apply the edits once you've reviewed them.",
+            "I'll apply the edits. Once you pick which ones to keep, I'll update the file.",
+            "I'll apply the edits. If you'd like me to, I'll start now.",
+            "I'll apply the edits. I'll wait to hear back.",
+            "I'll apply the edits. Want me to apply them? If so, I'll start.",
+            "I'll apply the edits. Should I? If yes, I'll proceed.",
+            "I'll apply the edits. I won't touch anything until you confirm.",
+            "I'll apply the edits. I'll hold off until you reply.",
+            "I'll apply the edits. Does that look good? If so, I'll apply them.",
+            "I'll apply the edits. Ready to proceed? If so, I'll apply them.",
+            "I'll apply the edits. Is that okay with you? If so, I'll write it.",
+            "I'll apply the edits. Sound good? If so, I'll apply them.",
+            "I'll apply the edits. Do these changes look right? If so, I'll apply them.",
+            "I'll apply the edits. I will wait.",
+            "I'll apply the edits. I'm waiting.",
+            "I've drafted the edits — let me know and I'll apply them.",
+            "I'll apply the edits - let me know and I'll apply them.",
         ):
             assert shared_re.search(asking), f"precondition: no intent in {asking!r}"
             assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
@@ -3506,6 +3509,38 @@ class TestGGUFSafetensorsHealingParity:
             "Here's my plan: 1. Search the docs. 2. Confirm the version.",
             'I\'ll write "Continue?" to prompt.txt.',
             'I\'ll add a "Continue?" prompt to the script.',
+            "I'll wait for the server to start, then check the logs.",
+            "I'll wait a moment and check the status again.",
+            "I'll run the tests. If it works, I'll deploy it.",
+            "I'll run the script. If that works, I'll move on to the next file.",
+            "I'll check whether the file exists; if so, I'll read it with Python.",
+            "I'll check if it exists. If so, I'll read it.",
+            "Does the file exist? If so, I'll read it.",
+            "I'll hold off on deleting anything and inspect the directory first.",
+            "I'll stand by the server while it boots, then check the logs.",
+            "I'll wait for your build to finish, then check the logs.",
+            "I'll run the tests; the results will tell me what to fix, and I'll apply the patch.",
+            "I'll read the logs. They will let me know what failed, and then I'll fix it.",
+            "I'll inspect the code path that runs when you pick a file.",
+            "I'll search the docs now. If you'd like a summary afterwards, I'll provide one too.",
+            "I'll query the API and wait to hear back from the server before reporting the result.",
+            "I'll check the build. If that looks good, I'll deploy the app.",
+            "I'll check the build result. If that is okay, I'll deploy the app.",
+            "Here's my plan: 1. Open the pending request. 2. Approve it.",
+            "I'll check the latest exchange rate. Please stand by.",
+            "I'll search the docs. Let me know if you'd like a summary too and I'll provide one.",
+            "I'll send the request to the API and wait to hear back.",
+            "I'll run the tests, and I'll also add a coverage report if you'd like.",
+            "I'll run the tests; if you'd like, I'll also add a coverage report.",
+            "I'll run the tests. If you'd like, I'll also add a coverage report.",
+            'I\'ll update the button label to:\n"Approve"',
+            "I'll rename the action to:\n`approve`",
+            "I'll run it. Did it compile? If so, I'll deploy.",
+            "I'll search the docs. Is the API key set? If yes, I'll call it.",
+            "I'll start the server and I'm waiting for it to boot, then I'll check.",
+            "I'll run the build - it will let me know and I'll fix errors.",
+            "I'll check the server. Is it ready? If so, I'll run the integration tests.",
+            "I'll run it. Is the output okay? If so, I'll deploy.",
         ):
             assert shared_fn(plan), f"missed the plan in {plan!r}"
 

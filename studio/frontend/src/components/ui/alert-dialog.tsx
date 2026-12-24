@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { AppPortalGate } from "@/components/app-readiness";
+import { ModalDragStrip } from "@/components/tauri/modal-drag-strip";
 import { AlertDialog as AlertDialogPrimitive } from "radix-ui";
 import type * as React from "react";
 import { useContext } from "react";
@@ -54,7 +55,9 @@ function AlertDialogOverlay({
         className,
       )}
       {...props}
-    />
+    >
+      <ModalDragStrip />
+    </AlertDialogPrimitive.Overlay>
   );
 }
 

@@ -538,6 +538,21 @@ test("one memory pool gets one figure, and amounts under 0.1 GiB read in MiB", (
   );
 });
 
+test("a lookup table read from disk is not counted as memory", () => {
+  // Qwen4 35B-A3B on a Mac: the 11 GB table is its own CPU_Mapped buffer.
+  const placement = loadedPlacementFrom({
+    is_gguf: true,
+    offloaded_layers: 42,
+    offload_total_layers: 42,
+    gpu_weights_mib: 22224.1,
+    host_weights_mib: 11320,
+    disk_table_mib: 10986,
+  });
+  assert.ok(placement);
+  assert.equal(describePlacement(placement, t).memory, "22 GiB in VRAM · 0.3 GiB in RAM · 11 GiB on disk (lookup table)");
+  assert.equal(describePlacement(placement, t, "unified").memory, "22 GiB in unified memory · 11 GiB on disk (lookup table)");
+});
+
 test("the prefill label gives way once decoding started, not at 100%", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const status = thread.slice(thread.indexOf("const GeneratingStatus"), thread.indexOf("// Placeholder when stop fires"));

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { ChevronLeftStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { ModalDragStrip } from "@/components/tauri/modal-drag-strip";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -269,6 +270,7 @@ export function GuidedTour({
                       transition={{ type: "spring", stiffness: 260, damping: 30 }}
                     />
                   )}
+                  <ModalDragStrip />
                 </motion.div>
               </DialogPrimitive.Overlay>
 

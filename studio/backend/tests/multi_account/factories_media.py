@@ -540,6 +540,18 @@ SKIPPED = {
         "reads the in-memory cancel registry, not a stored object, so there is nothing to seed; "
         "the id is namespaced per account (test_active_generation_and_cancel_id_routes_are_scoped)"
     ),
+    "routes.inference:POST:/chat/completions/resume/{stream_id}": (
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
+    ),
+    "routes.inference:GET:/chat/completions/resume/{stream_id}": (
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
+    ),
+    "routes.inference:DELETE:/chat/completions/resume/{stream_id}": (
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
+    ),
     "routes.video_restyle:GET:/video/restyle/{job_id}/{kind}.mp4": (
         "serves the in-memory restyle runner's current job, not a stored object, so there is "
         "nothing to seed; media_path answers only the job's own account "

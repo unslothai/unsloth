@@ -38,7 +38,7 @@ import {
   ChevronDownStandardIcon,
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
-import { MessageCircleIcon, Settings01Icon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { MessageCircleIcon, PinSolidIcon, Settings01Icon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import {
   ArchiveIcon,
@@ -603,7 +603,7 @@ function PinMark() {
   const t = useT();
   return (
     <HugeiconsIcon
-      icon={PinIcon}
+      icon={PinSolidIcon}
       role="img"
       aria-label={t("library.chats.badges.pinned")}
       strokeWidth={1.75}
@@ -1506,7 +1506,7 @@ export function ProjectRow({
             {actions.favoriteProjects.has(project.id) && <FavoriteMark />}
             {pinned && (
               <HugeiconsIcon
-                icon={PinIcon}
+                icon={PinSolidIcon}
                 role="img"
                 aria-label={t("library.chats.badges.pinned")}
                 strokeWidth={1.75}

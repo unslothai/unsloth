@@ -110,10 +110,17 @@ def _keep_packed():
 
 
 def _load(path):
-    from transformers import AutoModelForCausalLM
+    from transformers import AutoModelForCausalLM, Mxfp4Config
 
+    # dequantize = True explicitly: both cases go through transformers' Mxfp4Dequantize converter (zoo's packed
+    # case replaces its dequantize_convertops). transformers 5.18 picked it on CPU by itself; 5.27.1 keeps a CPU
+    # load packed for its MegaBlocks hub kernel whenever `kernels` is installed, which expert parallel loading
+    # does not cut and whose forward bypasses the experts module (refused under expert parallel).
     model = AutoModelForCausalLM.from_pretrained(
-        path, dtype = torch.float32, attn_implementation = "eager"
+        path,
+        dtype = torch.float32,
+        attn_implementation = "eager",
+        quantization_config = Mxfp4Config(dequantize = True),
     )
     model.config._attn_implementation = "eager"
     return model

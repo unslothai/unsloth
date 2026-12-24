@@ -192,6 +192,27 @@ export function captureTheme(
   return file;
 }
 
+export const THEME_CODE_PREFIX = "unsloth-theme-v1:";
+
+export function encodeThemeCode(
+  snapshot: AppearanceSnapshot,
+  name: string,
+  includeLayout = false,
+): string {
+  return `${THEME_CODE_PREFIX}${JSON.stringify(
+    captureTheme(snapshot, { name, includeLayout, includeAssets: false }),
+  )}`;
+}
+
+export function parseThemeCode(text: string): ThemeParseResult {
+  const trimmed = text.trim();
+  const body = trimmed.startsWith(THEME_CODE_PREFIX)
+    ? trimmed.slice(THEME_CODE_PREFIX.length).trim()
+    : trimmed;
+  if (!body.startsWith("{")) return { ok: false, error: "invalid" };
+  return parseThemeFile(body);
+}
+
 /** Never throws on hostile input: anything wrong falls back to a default with a warning. */
 export function parseThemeFile(text: string): ThemeParseResult {
   if (text.length > MAX_THEME_FILE_CHARS)

@@ -106,9 +106,9 @@ import {
   KnowledgeBaseDialog,
 } from "./knowledge-base-dialog";
 import {
-  RAG_SOURCE_UPLOAD_ACCEPT,
-  SUPPORTED_SOURCES_HINT,
-  isSupportedSourceName,
+  RAG_LIBRARY_UPLOAD_ACCEPT,
+  SUPPORTED_LIBRARY_SOURCES_HINT,
+  isSupportedLibrarySourceName,
 } from "./source-drop-policy";
 import { RagDocumentTrigger } from "./rag-document-trigger";
 import { fetchSourceFile } from "./source-file";
@@ -251,7 +251,7 @@ function useThreadProjectId(
 function isRagIndexable(file: File): boolean {
   // Pasted text and annotations are not documents.
   if (isPastedTextFile(file) || annotationsOfFile(file)) return false;
-  return isSupportedSourceName(file.name);
+  return isSupportedLibrarySourceName(file.name);
 }
 
 function isProcessing(doc: TrackedDocument): boolean {
@@ -750,6 +750,7 @@ function ChatFilesPanel({
   const { dragging, dropProps, nativeDropTarget } = useSourceDrop({
     onItems: onDropItems ?? ignoreDrop,
     disabledReason: dropDisabledReason,
+    allowMedia: true,
   });
   const acceptsDrop = Boolean(onDropItems);
   const heading = (
@@ -1215,7 +1216,7 @@ export function ThreadDocumentsBar({
           skipped === 1
             ? `"${files.find((file) => !isRagIndexable(file))?.name}" can't be searched`
             : `${skipped} files can't be searched`,
-          { description: SUPPORTED_SOURCES_HINT },
+          { description: SUPPORTED_LIBRARY_SOURCES_HINT },
         );
       }
       if (indexable.length > 0) {
@@ -1225,7 +1226,7 @@ export function ThreadDocumentsBar({
     [queueAttach],
   );
   const pickFiles = useCallback(() => {
-    openFilePicker(RAG_SOURCE_UPLOAD_ACCEPT, attachIndexable);
+    openFilePicker(RAG_LIBRARY_UPLOAD_ACCEPT, attachIndexable);
   }, [attachIndexable]);
 
   // Desktop drops land in the native-intent store because the drop listener lives on
@@ -1447,7 +1448,7 @@ export function ThreadDocumentsBar({
         title="Chat with files"
         titleSuffix="(RAG)"
         count={countSuffix}
-        info="Add or drop documents, spreadsheets, slides, e-books, email or code. The model searches them as you chat and cites what it uses."
+        info="Add or drop documents, spreadsheets, slides, e-books, email, code, images or videos. The model searches them as you chat and cites what it uses."
         onDropItems={queueAttach}
         dropDisabledReason={busyReason}
         onClose={() => setRagPanelHidden(true)}

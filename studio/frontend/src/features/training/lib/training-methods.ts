@@ -6,6 +6,7 @@ import type {
   ModelType,
   TrainingMethod,
 } from "@/types/training";
+import type { PreferenceMethod } from "@/config/training";
 import type { DecisionLayout } from "../api/models-api";
 import type { LoraVariant } from "../types/config";
 
@@ -14,6 +15,10 @@ const BACKEND_TRAINING_TYPE: Record<TrainingMethod, string> = {
   lora: "LoRA/QLoRA",
   full: "Full Finetuning",
   cpt: "Continued Pretraining",
+  // The API takes "GRPO" and stores it as a LoRA/QLoRA run with rl_method "grpo".
+  grpo: "GRPO",
+  // DPO / ORPO / KTO: a LoRA/QLoRA run; the request's rl_method names the objective.
+  preference: "LoRA/QLoRA",
 };
 
 const TRAINING_METHOD_LABELS: Record<TrainingMethod, string> = {
@@ -21,6 +26,8 @@ const TRAINING_METHOD_LABELS: Record<TrainingMethod, string> = {
   lora: "LoRA",
   full: "Full",
   cpt: "CPT",
+  grpo: "GRPO",
+  preference: "Preference",
 };
 
 export function toBackendTrainingType(trainingMethod: TrainingMethod): string {
@@ -56,14 +63,32 @@ export function isTrainingLoraVariantSupportedOnDevice(
   const usesAdapter =
     trainingMethod === "qlora" ||
     trainingMethod === "lora" ||
-    trainingMethod === "cpt";
-  return deviceType !== "mac" || !usesAdapter || loraVariant !== "loftq";
+    trainingMethod === "cpt" ||
+    trainingMethod === "grpo" ||
+    trainingMethod === "preference";
+  return (
+    deviceType !== "mac" ||
+    !usesAdapter ||
+    (loraVariant !== "loftq" && loraVariant !== "pissa")
+  );
 }
 
 export function parseBackendTrainingMethod(
   trainingType: unknown,
   loadIn4Bit: unknown,
+  rlMethod?: unknown,
 ): TrainingMethod {
+  if (rlMethod === "grpo" || trainingType === "GRPO") {
+    return "grpo";
+  }
+  if (
+    isPreferenceMethod(rlMethod) ||
+    trainingType === "DPO" ||
+    trainingType === "ORPO" ||
+    trainingType === "KTO"
+  ) {
+    return "preference";
+  }
   if (trainingType === "Continued Pretraining") {
     return "cpt";
   }
@@ -71,6 +96,28 @@ export function parseBackendTrainingMethod(
     return loadIn4Bit ? "qlora" : "lora";
   }
   return "full";
+}
+
+/** GRPO phase 1: text models on a CUDA / ROCm GPU (no MLX, embedding, decision, vision or audio models). */
+export function isGrpoSupported(
+  modelType: ModelType | null | undefined,
+  deviceType?: string,
+  flags: { isVisionModel?: boolean; isAudioModel?: boolean; isEmbeddingModel?: boolean } = {},
+): boolean {
+  return (
+    deviceType !== "mac" &&
+    (modelType === "text" || modelType == null) &&
+    !flags.isVisionModel &&
+    !flags.isAudioModel &&
+    !flags.isEmbeddingModel
+  );
+}
+
+/** DPO / ORPO / KTO in Studio: the same text-only GPU scope as GRPO. */
+export const isPreferenceSupported = isGrpoSupported;
+
+export function isPreferenceMethod(value: unknown): value is PreferenceMethod {
+  return value === "dpo" || value === "orpo" || value === "kto";
 }
 
 export function isRawTextDatasetFormat(datasetFormat: DatasetFormat): boolean {

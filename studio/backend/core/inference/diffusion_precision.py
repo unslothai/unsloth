@@ -407,6 +407,18 @@ def _quantize_text_encoders(
             f"hosted int8 ConvRot weight-only {', '.join(hosted_int8)}; {', '.join(dense)} kept bf16",
             RESOLVED_APPLIED,
         )
+    if (
+        picked_automatically
+        and mode == TE_QUANT_INT8
+        and family == "qwen-image-2.1"
+        and present == ["text_encoder"]
+        and _hosted_te_scheme(pipe.text_encoder) == TE_QUANT_FP8
+    ):
+        return TEQuantOutcome(
+            TE_QUANT_FP8,
+            "reused the cached fp8 text encoder to avoid downloading int8 ConvRot",
+            RESOLVED_APPLIED,
+        )
     if picked_automatically and not any(
         _hosted_te_scheme(getattr(pipe, a)) == mode for a in present
     ):
@@ -481,6 +493,14 @@ def _quantize_text_encoders(
             "Module.to()); pin a resident memory mode, or use fp8",
             RESOLVED_UNSUPPORTED,
         )
+    if (
+        mode == TE_QUANT_FP8
+        and present
+        and all(_hosted_te_scheme(getattr(pipe, a)) == TE_QUANT_FP8 for a in present)
+        and not te_quant_supported(target, mode)
+    ):
+        # The loader took the hosted file for a card without bf16 (fp8_te_runs_without_bf16): already in place.
+        return TEQuantOutcome(TE_QUANT_FP8, "hosted fp8 text encoder", RESOLVED_APPLIED)
     if not te_quant_supported(target, mode):
         # Previously a silent return: the only decline site in the loader with no log at all.
         _note(logger, f"text-encoder '{mode}' is not supported on this device; left dense")
