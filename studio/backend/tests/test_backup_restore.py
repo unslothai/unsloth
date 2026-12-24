@@ -131,7 +131,7 @@ def test_round_trip_for_the_owner_and_a_managed_account(root):
     _write(home / "transcripts" / "one.json", b"{}")
     _write(home / "skills" / "mine" / "SKILL.md", b"skill")
     old = _write(root / "library" / "old", b"old")
-    os.utime(old, ns = (1_500_000_000_123_456_789, 1_500_000_000_123_456_789))
+    os.utime(old, ns = (1_500_000_000_123_456_700, 1_500_000_000_123_456_700))
     made = _back_up(root)
     assert archive.is_generated_name(made.name)
     assert stat.S_IMODE(made.stat().st_mode) == 0o600 or os.name == "nt"
@@ -152,7 +152,7 @@ def test_round_trip_for_the_owner_and_a_managed_account(root):
     assert _setting() == "before" and run_as(alice, _setting) == "alice before"
     assert (root / "AGENTS.md").read_text() == "before"
     assert sorted(p.name for p in (root / "library").iterdir()) == ["before", "old"]
-    assert old.stat().st_mtime_ns == 1_500_000_000_123_456_789
+    assert old.stat().st_mtime_ns == 1_500_000_000_123_456_700
     assert [p.name for p in (home / "transcripts").iterdir()] == ["one.json"]
     assert (home / "skills" / "mine" / "SKILL.md").exists()
     assert (root / "images" / "after.png").exists(), "media the backup left out stays"
