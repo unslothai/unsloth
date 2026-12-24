@@ -9963,7 +9963,7 @@ const AssistantActionBar: FC = () => {
           </ActionBarMorePrimitive.Content>
         </ActionBarMorePrimitive.Root>
         <MessageTiming side="top" className="h-8 px-2" />
-        <MessageResponseModelBadge className="ml-auto min-w-0 max-w-[min(14rem,40%)] self-center" />
+        <MessageResponseModelBadge className="ml-auto min-w-0 max-w-[min(14rem,40%)] self-center text-ui-13" />
       </ActionBarPrimitive.Root>
       <MessageResponseDetailsSheet
         open={detailsOpen}
@@ -9985,7 +9985,7 @@ const FloatingResponseModelBadge: FC = () => {
   }
   return (
     <div className="pointer-events-none relative h-0 min-w-0">
-      <MessageResponseModelBadge className="absolute -top-6 left-0 max-w-[min(22rem,100%)]" />
+      <MessageResponseModelBadge className="absolute -top-6 left-0 max-w-[min(22rem,100%)] text-ui-13" />
     </div>
   );
 };

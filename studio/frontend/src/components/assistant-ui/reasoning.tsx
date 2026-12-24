@@ -53,6 +53,7 @@ import {
   reasoningRoundKey,
 } from "@/components/assistant-ui/thinking-fold";
 import { toolRunIsExempt } from "@/components/assistant-ui/tool-fold-exemptions";
+import { SourcesGroup } from "@/components/assistant-ui/sources";
 import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { useCollapseScrollLock } from "@/hooks/use-collapse-scroll-lock";
 import { formatWorkedFor } from "@/lib/format-worked-for";
@@ -879,7 +880,15 @@ const ReasoningGroupBlock = ({
   );
 
   return (
-    <ReasoningRoot open={isOpen} onOpenChange={handleOpenChange}>
+    <ReasoningRoot
+      open={isOpen}
+      onOpenChange={handleOpenChange}
+      className={cn(
+        foldLead &&
+          isOpen &&
+          "sticky top-[calc(var(--studio-chat-header-height,48px)+8px)] z-20 max-w-full bg-background",
+      )}
+    >
       <div
         data-slot="reasoning-header"
         className={cn(
@@ -925,7 +934,9 @@ const ReasoningGroupBlock = ({
         aria-busy={isReasoningStreaming}
         streaming={isReasoningStreaming}
         ref={reasoningContentRef}
-        className={cn(foldLead && isOpen && "max-h-[min(60vh,36rem)] overflow-y-auto")}
+        className={cn(
+          foldLead && isOpen && "max-h-[min(60vh,36rem)] max-w-full overflow-y-auto",
+        )}
       >
         <ReasoningTail
           capped={capped && !tailExpanded}
@@ -946,6 +957,11 @@ const ReasoningGroupBlock = ({
             {children}
           </ReasoningBody>
         </ReasoningTail>
+        {foldLead && isOpen && foldedToolCount > 0 ? (
+          <div className="mt-2">
+            <SourcesGroup />
+          </div>
+        ) : null}
         {closesTrace && <ReasoningEndRule capped={capped} />}
       </ReasoningContent>
     </ReasoningRoot>
