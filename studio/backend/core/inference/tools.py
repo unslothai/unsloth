@@ -153,6 +153,7 @@ from core.inference.providers import _metadata_host as _provider_metadata_host
 from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_limit
 from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
+from core.inference.nearest_text import nearest_text
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
 from core.inference.tool_time_zone import time_zone_env
 from integrations.blender import hosted as hosted_blender
@@ -13827,6 +13828,10 @@ def _edit_file_create(
 # Each entry is a full scan of up to 16 MiB; bounds a model-generated batch.
 _MAX_EDITS_PER_CALL = 100
 
+# What a failed edit shows of the file, over all edits of the call that had no match.
+_NEAREST_CHARS = 2000
+_NEAREST_SHOWN = 3
+
 # Bounds the matches one replace_all may expand into.
 _MAX_MATCH_SPANS = 10_000
 
@@ -13886,6 +13891,35 @@ def _edit_match_examples(text: str, old: str, start: int) -> str:
     )
 
 
+def _edit_nearest(before: str, old: str, number: int, room: int) -> str:
+    near = nearest_text(before, old, room)
+    if near is None:
+        return ""
+    lines = f"lines {near.first}-{near.last}" if near.last > near.first else f"line {near.first}"
+    return f"\nNearest to edit {number} in the file, {lines}:\n{near.text}"
+
+
+def _edit_not_found(
+    before: str, edits: "list[tuple[str, str, bool]]", first: int, name: str
+) -> str:
+    """Names every edit of the call that has no match and shows the text each comes nearest to: one
+    written from memory is mostly a few words off, and is sent again as it was if only told so."""
+    missing = [n for n, (old, _, _) in enumerate(edits, 1) if n >= first and old not in before]
+    error = (
+        f"Error: edit {first}'s 'old_string' was not found in {name}. It must match the file byte "
+        "for byte, including indentation. Nothing was written."
+    )
+    if len(missing) > 1:
+        error += f" Not found either: {', '.join(f'edit {n}' for n in missing[1:])}."
+    shown = missing[:_NEAREST_SHOWN]
+    near = "".join(
+        _edit_nearest(before, edits[n - 1][0], n, _NEAREST_CHARS // len(shown)) for n in shown
+    )
+    if not near:
+        return error + " Read the file and copy the text to replace out of it."
+    return f"{error} Copy the text to replace out of the file.{near}"
+
+
 def _edit_file_apply_all(
     before: str, edits: "list[tuple[str, str, bool]]", name: str
 ) -> "tuple[str, int, str, str, int, str]":
@@ -13907,18 +13941,7 @@ def _edit_file_apply_all(
             )
         start = before.find(old)
         if start < 0:
-            return (
-                "",
-                0,
-                "",
-                "",
-                0,
-                (
-                    f"Error: edit {index}'s 'old_string' was not found in {name}. It must "
-                    "match the file byte for byte, including indentation. Read the file and "
-                    "copy the text to replace out of it."
-                ),
-            )
+            return "", 0, "", "", 0, _edit_not_found(before, edits, index, name)
         # str.count misses overlapping candidates, e.g. two blank lines in a run of three.
         if not replace_all and before.find(old, start + 1) >= 0:
             return (
@@ -14039,12 +14062,6 @@ def _edit_file_apply(
     name = os.path.basename(target)
     # Before the no-op check: both strings empty is how a zero-byte file is created.
     if not edits[0][0]:
-        if len(edits) > 1:
-            return (
-                "Error: an empty 'old_string' creates the file, so it cannot be "
-                f"combined with the other {len(edits) - 1} edit(s). Create the file "
-                "in one call, then edit it in the next."
-            )
         result = _edit_file_create(
             target,
             edits[0][1],
@@ -14055,6 +14072,11 @@ def _edit_file_apply(
         )
         if result.startswith("Created "):
             created.append(target)
+            if others := len(edits) - 1:
+                result += (
+                    f"\nThe other {others} edit(s) of this call were not made. If they are still "
+                    "needed, send them in a call of their own."
+                )
         return result
     for index, (old, new, _) in enumerate(edits, 1):
         if not old:
