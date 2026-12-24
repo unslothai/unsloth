@@ -107,8 +107,9 @@ def _picture():
 def test_a_clip_holds_one_row_per_frame(model_dir, monkeypatch, request_, rows):
     request_ = {**request_, **({"first_frame": _picture()} if "first_frame" in request_ else {})}
     shapes, clip = _render(model_dir, monkeypatch, **request_)
-    assert shapes == {
-        (1, rows, 6, 24)
+    # Two rows of a batch where the card has room to run both guidance passes together.
+    assert {shape[1:] for shape in shapes} == {
+        (rows, 6, 24)
     }, "a row per video token stays on the card for the whole step"
     monkeypatch.setenv(ENV, "0")
     shapes, before = _render(model_dir, monkeypatch, **request_)
