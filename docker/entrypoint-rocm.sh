@@ -163,14 +163,24 @@ if [[ -r "$BUILD_INFO" ]]; then
     IMAGE_TORCH_SPEC="$(sed -n 's/^TORCH_SPEC=//p' "$BUILD_INFO")"
 fi
 # A per-arch image has native kernels; a leftover HSA_OVERRIDE_GFX_VERSION would present
-# an arch the image lacks.
-case "$IMAGE_GFX" in
-    gfx1150|gfx1151|gfx1152|gfx1200|gfx1201)
-        if [[ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]]; then
-            warn "ignoring HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION}: this image carries native ${IMAGE_GFX} kernels"
-            unset HSA_OVERRIDE_GFX_VERSION
-        fi ;;
-esac
+# an arch the image lacks. Outside Strix/RDNA4 (ROCm 10.1 only) an override that names the
+# image's own arch stays: it runs a sibling card on these kernels.
+if [[ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]]; then
+    case "$IMAGE_GFX" in
+        ""|gfx906) _drop_override=0 ;;
+        gfx1150|gfx1151|gfx1152|gfx1200|gfx1201) _drop_override=1 ;;
+        *)
+            _drop_override=1
+            if [[ "$HSA_OVERRIDE_GFX_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] &&
+                [[ "$(printf 'gfx%d%d%x' "${BASH_REMATCH[@]:1}")" == "$IMAGE_GFX" ]]; then
+                _drop_override=0
+            fi ;;
+    esac
+    if [[ $_drop_override -eq 1 ]]; then
+        warn "ignoring HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION}: this image carries native ${IMAGE_GFX} kernels"
+        unset HSA_OVERRIDE_GFX_VERSION
+    fi
+fi
 
 # The skip flag bypasses diagnostics only; the override cleanup above still applies.
 if [[ "${UNSLOTH_SKIP_GPU_CHECK:-0}" == "1" ]]; then

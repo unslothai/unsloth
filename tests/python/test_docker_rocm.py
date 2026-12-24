@@ -1477,6 +1477,31 @@ class TestRocm10:
         assert rc == 0 and ran, err
         assert (tmp_path / "ran").read_text().strip() == want, err
 
+    @pytest.mark.parametrize(
+        "gfx, override, want",
+        [
+            ("gfx1032", "10.3.0", "unset"),
+            ("gfx1100", "10.3.0", "unset"),
+            ("gfx1151", "11.0.0", "unset"),
+            ("gfx1030", "10.3.0", "10.3.0"),
+            ("gfx90a", "9.0.10", "9.0.10"),
+            ("", "10.3.0", "10.3.0"),
+        ],
+    )
+    def test_a_single_arch_image_drops_an_override_naming_another_arch(
+        self, tmp_path, gfx, override, want
+    ):
+        """An override to the image's own arch stays: it runs a sibling card on those kernels."""
+        _, record, _ = _resolve_torch_source(tmp_path, "10.1.0", gfx)
+        rc, ran, err = _entrypoint(
+            tmp_path,
+            build_info_text = record,
+            env_extra = {"HSA_OVERRIDE_GFX_VERSION": override},
+            command = "echo ${HSA_OVERRIDE_GFX_VERSION:-unset}",
+        )
+        assert rc == 0 and ran, err
+        assert (tmp_path / "ran").read_text().strip() == want, err
+
     def test_the_local_script_routes_rocm10_to_whl_next(self):
         local = open(os.path.join(_DOCKER, "test_locally-rocm.sh"), encoding = "utf-8").read()
         assert f'10.*) TORCH_INDEX_URL="${{TORCH_INDEX_URL:-{_WHL_NEXT}}}"' in local
