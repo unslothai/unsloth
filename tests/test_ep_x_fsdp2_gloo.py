@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import transformers
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,6 +23,7 @@ import json, os, sys
 from pathlib import Path
 
 out, root, name, accumulate, resume = Path(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
+recompute = sys.argv[6] != "plain"
 import unsloth
 from unsloth import FastModel
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(root)), unsloth.__file__
@@ -35,10 +37,10 @@ from transformers import AutoTokenizer, TrainerCallback
 rank = int(os.environ.get("RANK", "0"))
 model, tok = FastModel.from_pretrained(
     str(out / "fixture"), max_seq_length = 64, dtype = torch.float32, load_in_4bit = False,
-    use_gradient_checkpointing = False, local_files_only = True,
+    use_gradient_checkpointing = recompute, local_files_only = True,
 )
 model = FastModel.get_peft_model(
-    model, r = 4, lora_alpha = 8, lora_dropout = 0, random_state = 0, use_gradient_checkpointing = False,
+    model, r = 4, lora_alpha = 8, lora_dropout = 0, random_state = 0, use_gradient_checkpointing = recompute,
     **(
         dict(target_modules = ["q_proj", "v_proj"], target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"])
         if int(transformers.__version__.split(".")[0]) >= 5  # fused expert stacks; one module per expert before
@@ -71,10 +73,11 @@ trainer = trl.SFTTrainer(
 trainer.train(resume_from_checkpoint = None if resume == "-" else resume)
 trainer.save_model(str(out / f"{name}_adapter"))
 if rank == 0:
+    from unsloth.models import ep_native
     logs = [h for h in trainer.state.log_history if "loss" in h]
     (out / f"{name}.json").write_text(json.dumps(dict(
         loss = [float(h["loss"]) for h in logs], norm = [float(h["grad_norm"]) for h in logs],
-        kinds = {k: sorted(v) for k, v in kinds.items()}, shapes = seen,
+        kinds = {k: sorted(v) for k, v in kinds.items()}, shapes = seen, kept = ep_native.EP_KEPT_STATS,
     )))
 """
 
@@ -129,6 +132,7 @@ def _run(
     layout = None,
     accumulate = 1,
     resume = "-",
+    mode = "plain",
 ):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -143,6 +147,8 @@ def _run(
         UNSLOTH_CPU_THREADS = "1",
         UNSLOTH_COMPILE_LOCATION = str(out / f"cc_{name}"),
     )
+    if mode == "recompute, rows kept":
+        env["UNSLOTH_EP_KEEP_ROWS"] = "1"
     if layout:
         env["UNSLOTH_PARALLEL"] = layout
     if world > 1:
@@ -165,6 +171,7 @@ def _run(
                     name,
                     str(accumulate),
                     str(resume),
+                    mode,
                 ],
                 env = dict(env, RANK = str(rank), LOCAL_RANK = str(rank)) if world > 1 else env,
                 stdout = logs[-1],
@@ -237,6 +244,20 @@ def test_checkpoint_resumes_on_other_layouts(work, one, both, name, world, layou
     resumed = _run(work, name, world, layout, accumulate, resume = work / "both" / "checkpoint-2")
     assert resumed["loss"][-2:] == pytest.approx(one["loss"][-2:], abs = 2e-4)
     _same_adapter(work, "one2", name)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+@pytest.mark.skipif(
+    int(transformers.__version__.split(".")[0]) < 5,
+    reason = "expert parallel keeps rows for fused expert stacks (transformers >= 5)",
+)
+def test_rows_kept_for_the_recompute_change_nothing(work):
+    sent = _run(work, "sent", 2, "ep=2,fsdp=1", mode = "recompute")
+    kept = _run(work, "kept", 2, "ep=2,fsdp=1", mode = "recompute, rows kept")
+    assert sent["kept"] == {"kept": 0, "reused": 0}
+    assert kept["kept"]["kept"] == kept["kept"]["reused"] > 0, kept["kept"]
+    assert kept["loss"] == sent["loss"] and kept["norm"] == sent["norm"]
+    _same_adapter(work, "sent", "kept", 1e-7)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
