@@ -38,6 +38,8 @@ import { validateRequestBody, wireLoadRequest } from "../lib/load-request";
 import type {
   MessageRecord,
   ModelType,
+  MovedFiles,
+  ProjectPatch,
   ProjectRecord,
   ThreadRecord,
 } from "../types";
@@ -80,6 +82,7 @@ export const CHAT_PROJECTS_UPDATED_EVENT = "unsloth-chat-projects-updated";
 
 export type ChatHistoryUpdatedDetail = {
   thread?: ThreadRecord;
+  savedMessageThreadId?: string;
   coalesce?: boolean;
 };
 
@@ -255,7 +258,7 @@ export function subscribeChatHistoryUpdated(
   return () => window.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, onEvent);
 }
 
-const THREAD_READ_JOIN_MS = 2_000;
+const READ_JOIN_MS = 2_000;
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
@@ -285,7 +288,7 @@ function shareThreadRead(
   if (
     !shared
     || shared.authEpoch !== authEpoch
-    || performance.now() - shared.startedAt > THREAD_READ_JOIN_MS
+    || performance.now() - shared.startedAt > READ_JOIN_MS
   ) {
     const controller = new AbortController();
     const started: InFlightThreadRead = {
@@ -703,6 +706,8 @@ export interface CachedGgufRepo {
 
 export interface CachedRepoCapabilities {
   can_chat?: boolean;
+  /** Only precision folders are cached: a load must name one. */
+  requires_variant?: boolean;
 }
 
 export async function getGgufDownloadProgress(
@@ -776,11 +781,13 @@ export type ModelLoadPhase = "fit" | "mmap" | "ready" | null;
 export interface LoadProgressResponse {
   /** Load phase: "fit" while llama-server's --fit searches for a layer placement (no weights read
    *  yet), "mmap" while it pages weight shards into RAM, "ready" once healthy, or null when no
-   *  load is in flight; "downloading" has bytes while a managed engine downloads the model. */
+   *  load is in flight; "downloading" has bytes while a managed engine downloads the model, or
+   *  while the load fetches the projector or drafter named in `file`. */
   phase: ModelLoadPhase | "starting" | "downloading" | "loading_weights" | "warming_up";
   bytes_loaded: number;
   bytes_total: number;
   fraction: number;
+  file?: string | null;
   /** Advisory recorded before the launch (Windows GPU commit), shown while the load runs. */
   warning?: string | null;
 }
@@ -1307,11 +1314,13 @@ export type ChatThreadWritePatch = Partial<ThreadRecord> & {
   settingsWriter?: string;
 };
 
+export type PatchedThreadRecord = ThreadRecord & { movedFiles?: MovedFiles | null };
+
 export async function updateChatThread(
   threadId: string,
   patch: ChatThreadWritePatch,
   options: UpdateChatThreadOptions = {},
-): Promise<ThreadRecord> {
+): Promise<PatchedThreadRecord> {
   const body: Record<string, unknown> = { ...patch };
   if (options.expectedTitle !== undefined) {
     body.expectedTitle = options.expectedTitle;
@@ -1332,7 +1341,7 @@ export async function updateChatThread(
     [threadId],
     options.signal,
   );
-  const thread = await parseJsonOrThrow<ThreadRecord>(response);
+  const thread = await parseJsonOrThrow<PatchedThreadRecord>(response);
   if (options.notify !== false) notifyChatHistoryUpdated({ thread });
   return thread;
 }
@@ -1470,7 +1479,14 @@ export type ProjectChangeStatus =
 export type ProjectChanges = {
   repo: boolean;
   branch: string | null;
-  changes: { path: string; status: ProjectChangeStatus }[];
+  base?: string | null;
+  changes: {
+    path: string;
+    status: ProjectChangeStatus;
+    oldPath?: string;
+    added?: number;
+    removed?: number;
+  }[];
   truncated: boolean;
 };
 
@@ -1496,8 +1512,9 @@ export async function searchProjectFiles(
   projectId: string,
   q: string,
   signal?: AbortSignal,
+  limit?: number,
 ): Promise<ProjectFileSearch> {
-  const query = new URLSearchParams({ q });
+  const query = new URLSearchParams({ q, ...(limit ? { limit: String(limit) } : {}) });
   const response = await authFetch(
     `${projectFilesUrl(projectId, "files/search")}?${query}`,
     { signal },
@@ -1505,14 +1522,80 @@ export async function searchProjectFiles(
   return parseJsonOrThrow<ProjectFileSearch>(response);
 }
 
+export async function searchAllProjectFiles(
+  projectId: string,
+  q: string,
+  signal?: AbortSignal,
+): Promise<ProjectFileSearch> {
+  const query = new URLSearchParams({ q, show_hidden: "true" });
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "files/search")}?${query}`,
+    { signal },
+  );
+  return parseJsonOrThrow<ProjectFileSearch>(response);
+}
+
+export async function readProjectFile(
+  projectId: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const query = new URLSearchParams({ path });
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "files/content")}?${query}`,
+    { signal },
+  );
+  if (!response.ok) {
+    throw new Error(
+      response.status === 413 ? "The file is too large to open here." : `Could not open ${path}`,
+    );
+  }
+  return response.blob();
+}
+
+export type ProjectChangeScope = "uncommitted" | "branch" | `commit:${string}`;
+
+function changesUrl(
+  projectId: string,
+  scope: ProjectChangeScope | undefined,
+  path?: string,
+): string {
+  const commit = scope?.startsWith("commit:")
+    ? `git/commits/${scope.slice("commit:".length)}`
+    : null;
+  const query = new URLSearchParams({
+    ...(scope && !commit ? { scope } : {}),
+    ...(path === undefined ? (scope && !commit ? { counts: "true" } : {}) : { path }),
+  }).toString();
+  return projectFilesUrl(
+    projectId,
+    `${commit ?? "changes"}${path === undefined ? "" : "/diff"}${query && `?${query}`}`,
+  );
+}
+
 export async function getProjectChanges(
   projectId: string,
   signal?: AbortSignal,
+  counted?: ProjectChangeScope,
 ): Promise<ProjectChanges> {
-  const response = await authFetch(projectFilesUrl(projectId, "changes"), {
-    signal,
-  });
+  const response = await authFetch(changesUrl(projectId, counted), { signal });
   return parseJsonOrThrow<ProjectChanges>(response);
+}
+
+export type ProjectFileDiff = {
+  diff: string;
+  binary: boolean;
+  truncated: boolean;
+};
+
+export async function getProjectFileDiff(
+  projectId: string,
+  path: string,
+  scope: ProjectChangeScope = "uncommitted",
+  signal?: AbortSignal,
+): Promise<ProjectFileDiff> {
+  const response = await authFetch(changesUrl(projectId, scope, path), { signal });
+  return parseJsonOrThrow<ProjectFileDiff>(response);
 }
 
 export type SaveChatProjectOptions = {
@@ -1540,7 +1623,7 @@ export async function saveChatProject(
 
 export async function updateChatProject(
   projectId: string,
-  patch: Partial<ProjectRecord>,
+  patch: ProjectPatch,
 ): Promise<ProjectRecord> {
   const response = await authFetch(
     `/api/chat/projects/${encodeURIComponent(projectId)}`,
@@ -1590,6 +1673,13 @@ export async function setChatProjectWorkingFolderPath(
   const project = await parseJsonOrThrow<ProjectRecord>(response);
   notifyChatProjectsUpdated();
   return project;
+}
+
+export type StudioDevice = { name: string | null; platform: "mac" | "windows" | "linux" };
+
+export async function getStudioDevice(): Promise<StudioDevice> {
+  const response = await authFetch("/api/chat/device");
+  return parseJsonOrThrow<StudioDevice>(response);
 }
 
 export async function getProjectFolderAccess(): Promise<{
@@ -1717,6 +1807,7 @@ export async function getChatMessage(
 /** Set by routes/chat_history.py; exposed through the CORS middleware in main.py. */
 const CONFLICT_KIND_HEADER = "X-Unsloth-Conflict-Kind";
 const CONFLICT_KIND_PROTECTED = "protected";
+const CONFLICT_KIND_MISSING = "missing";
 
 /** The server owns this message and rejects every save; callers must stop, not back off. */
 export class ChatMessageProtectedError extends Error {
@@ -1729,6 +1820,13 @@ export class ChatMessageProtectedError extends Error {
     this.name = "ChatMessageProtectedError";
     this.threadId = threadId;
     this.messageId = messageId;
+  }
+}
+
+export class ChatMessagesMissingError extends Error {
+  constructor(threadId: string) {
+    super(`Thread ${threadId} lacks messages saved before`);
+    this.name = "ChatMessagesMissingError";
   }
 }
 
@@ -1765,7 +1863,10 @@ export async function saveChatMessage(
   const savedMessage = await parseJsonOrThrow<MessageRecord>(response);
   confirmChatMessages(message.threadId, [message]);
   // Only the per-chunk streaming autosave coalesces; manual edits publish at once.
-  notifyChatHistoryUpdated({ coalesce: options.coalesce === true });
+  notifyChatHistoryUpdated({
+    savedMessageThreadId: message.threadId,
+    coalesce: options.coalesce === true,
+  });
   return savedMessage;
 }
 
@@ -1776,6 +1877,8 @@ export async function syncChatMessages(
     pruneMissing?: boolean;
     deletedMessageIds?: string[];
     echo?: boolean;
+    /** Ids of messages left out because already stored; the backend refuses the save if it lacks one. */
+    storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
   // Deletes always echo: publishForkBoundary reads the stored rows back.
@@ -1792,14 +1895,24 @@ export async function syncChatMessages(
         messages,
         pruneMissing: options.pruneMissing ?? false,
         deletedMessageIds: options.deletedMessageIds ?? [],
+        storedMessageIds: options.storedMessageIds ?? [],
       }),
     },
     [threadId],
   );
+  if (
+    response.status === 409 &&
+    response.headers?.get(CONFLICT_KIND_HEADER) === CONFLICT_KIND_MISSING
+  ) {
+    throw new ChatMessagesMissingError(threadId);
+  }
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
   confirmChatMessages(threadId, skipEcho ? messages : data.messages);
   // Pruning deletes messages, which other tabs must see immediately, so it does not coalesce.
-  notifyChatHistoryUpdated({ coalesce: options.pruneMissing !== true });
+  notifyChatHistoryUpdated({
+    savedMessageThreadId: (skipEcho ? messages : data.messages).length ? threadId : undefined,
+    coalesce: options.pruneMissing !== true,
+  });
   // An older backend ignores the flag and echoes as before; either answer resolves the same.
   return skipEcho ? messages : data.messages;
 }
@@ -1964,10 +2077,21 @@ export interface BrowseFoldersResponse {
   model_files_here?: number;
 }
 
+let recommendedFolders: { epoch: number; startedAt: number; request: Promise<string[]> } | undefined;
+
 export async function listRecommendedFolders(): Promise<string[]> {
-  const response = await authFetch("/api/models/recommended-folders");
-  const data = await parseJsonOrThrow<{ folders: string[] }>(response);
-  return data.folders;
+  const epoch = getAuthSessionEpoch();
+  const startedAt = performance.now();
+  if (recommendedFolders?.epoch !== epoch || startedAt - recommendedFolders.startedAt > READ_JOIN_MS) {
+    const request = authFetch("/api/models/recommended-folders")
+      .then((response) => parseJsonOrThrow<{ folders: string[] }>(response))
+      .then((data) => data.folders)
+      .finally(() => {
+        if (recommendedFolders?.request === request) recommendedFolders = undefined;
+      });
+    recommendedFolders = { epoch, startedAt, request };
+  }
+  return (await recommendedFolders.request).slice();
 }
 
 export async function browseFolders(
@@ -2187,11 +2311,14 @@ export function createReasoningOnlyLengthCheck({
   cap,
   contextLength,
   kvCacheHint = false,
+  local = false,
 }: {
   cap: number | null;
   contextLength: number | null;
   kvCacheHint?: boolean;
+  local?: boolean;
 }) {
+  let checkpoint = false;
   let terminalFinishReason: string | null = null;
   let sawAssistantContent = false;
   let sawReasoningContent = false;
@@ -2205,11 +2332,13 @@ export function createReasoningOnlyLengthCheck({
     observe(chunk: unknown) {
       if (!chunk || typeof chunk !== "object") return;
       const {
+        reasoning_checkpoint,
         usage: parsedUsage,
         timings: parsedTimings,
         _toolEvent: parsedToolEvent,
         choices: parsedChoices,
       } = chunk as {
+        reasoning_checkpoint?: boolean;
         usage?: { prompt_tokens?: number };
         timings?: { predicted_n?: number };
         _toolEvent?: { type?: string };
@@ -2239,12 +2368,14 @@ export function createReasoningOnlyLengthCheck({
         }
         if (choice.finish_reason) {
           terminalFinishReason = choice.finish_reason;
+          checkpoint = local && reasoning_checkpoint === true;
         }
       }
     },
     throwIfReasoningOnlyLength() {
       if (
         terminalFinishReason === "length" &&
+        !checkpoint &&
         sawReasoningContent &&
         !sawAssistantContent
       ) {
@@ -2265,42 +2396,133 @@ export function createReasoningOnlyLengthCheck({
   };
 }
 
+const RESUMABLE_STREAM_HEADER = "X-Unsloth-Resumable-Stream";
+const RESUME_WINDOW_MS = 10 * 60_000;
+
+/** getRandomValues, not randomUUID: plain-http LAN pages are not a secure context. */
+export function newResumableStreamId(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** authFetch marks a request that never reached the backend instead of rethrowing the TypeError. */
+function isTransportFailure(error: unknown): boolean {
+  return (
+    error instanceof TypeError ||
+    (error as { unslothTransportFailure?: boolean } | null)?.unslothTransportFailure === true
+  );
+}
+
+/** The rest of a dropped stream, "ended" once the server says it was read to its end, else null. */
+async function resumeChatStream(
+  streamId: string,
+  offset: number,
+  signal: AbortSignal,
+  // A POST lost while queued (e.g. behind a model load) is not reserved yet, so its 404 is not final.
+  notYetReserved = false,
+  deadline = Date.now() + RESUME_WINDOW_MS,
+): Promise<ReadableStreamDefaultReader<Uint8Array> | "ended" | null> {
+  for (let delay = 500; !signal.aborted && Date.now() < deadline; delay = Math.min(delay * 2, 5_000)) {
+    try {
+      const response = await authFetch(
+        `/v1/chat/completions/resume/${encodeURIComponent(streamId)}?offset=${offset}`,
+        { method: "POST", signal },
+      );
+      if (response.status === 204) return "ended";
+      if (response.ok && response.body) return response.body.getReader();
+      if (response.status === 404 && !notYetReserved) return null;
+    } catch (error) {
+      if (signal.aborted) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+  return null;
+}
+
 export async function* streamChatCompletions(
   payload: OpenAIChatCompletionsRequest,
   signal: AbortSignal,
   /** Served context window for length-stop attribution; null or omitted when unknown. */
   loadedContextLength?: number | null,
   kvCacheHint = false,
+  options?: {
+    /** A dropped connection reattaches; the server keeps generating, so `stop` ends it on Stop or giving up. */
+    resumable?: { id: string; stop: () => void };
+    useChatModel?: boolean;
+  },
 ): AsyncGenerator<OpenAIChatChunk> {
-  const response = await authFetch("/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      // Opt into UI control frames; the endpoint defaults to a clean OpenAI stream.
-      "X-Unsloth-Events": "1",
-    },
-    body: JSON.stringify(payload),
-    signal,
-  });
+  const streamId = options?.resumable?.id ?? null;
+  const stopStream = () => {
+    if ((signal.reason as { detach?: boolean } | undefined)?.detach) return;
+    options?.resumable?.stop();
+  };
+  if (streamId) signal.addEventListener("abort", stopStream, { once: true });
 
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(parseErrorText(response.status, body));
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    const response = await authFetch(
+      "/v1/chat/completions",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          // Opt into UI control frames; the endpoint defaults to a clean OpenAI stream.
+          "X-Unsloth-Events": "1",
+          ...chatModelHeader(payload, options?.useChatModel),
+          ...(streamId ? { [RESUMABLE_STREAM_HEADER]: streamId } : {}),
+        },
+        body: JSON.stringify(payload),
+        signal,
+      },
+      // A resent POST would start a second generation; a lost response is recovered by reattaching.
+      streamId ? { retryNetworkErrors: false } : undefined,
+    );
+
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(parseErrorText(response.status, body));
+    }
+
+    if (!response.body) {
+      throw new Error("Stream response missing body");
+    }
+    reader = response.body.getReader();
+  } catch (error) {
+    const resumed =
+      streamId && !signal.aborted && isTransportFailure(error)
+        ? await resumeChatStream(streamId, 0, signal, true)
+        : null;
+    if (!resumed || resumed === "ended") {
+      signal.removeEventListener("abort", stopStream);
+      if (streamId && !signal.aborted) stopStream();
+      throw error;
+    }
+    reader = resumed;
   }
-
-  if (!response.body) {
-    throw new Error("Stream response missing body");
-  }
-
-  const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   let completed = false;
   // EOF without `[DONE]` or a finish_reason chunk means the stream was cut mid-generation.
   let sawTerminalSignal = false;
+  let received = 0;
+  let resumedAt: number | null = null;
+  let deadline = 0;
+  const reattach = async (): Promise<boolean | "ended"> => {
+    if (!streamId) return "ended";
+    // A resumed stream cut again before any byte backs off and keeps its deadline.
+    if (resumedAt === received) await new Promise((resolve) => setTimeout(resolve, 1_000));
+    else deadline = Date.now() + RESUME_WINDOW_MS;
+    const next = await resumeChatStream(streamId, received, signal, false, deadline);
+    if (next === null || next === "ended") return next ?? false;
+    reader = next;
+    resumedAt = received;
+    return true;
+  };
   const lengthCheck = createReasoningOnlyLengthCheck({
     cap: payload.max_tokens ?? null,
     contextLength: loadedContextLength ?? null,
+    local: !payload.provider_id && !payload.external_model,
     kvCacheHint,
   });
 
@@ -2312,20 +2534,25 @@ export async function* streamChatCompletions(
       } catch (error) {
         // A dropped socket rejects with TypeError: treat it as a cut stream.
         if (!signal.aborted && error instanceof TypeError) {
+          if ((await reattach()) === true) continue;
           throw new StreamInterruptedError();
         }
         throw error;
       }
       const { done, value } = chunk;
       if (done) {
-        completed = true;
-        if (!sawTerminalSignal) {
+        // A proxy can close a stream cleanly mid-reply, and a tool loop sends a finish_reason per round.
+        const reattached = await reattach();
+        if (reattached === true) continue;
+        if (!reattached || !sawTerminalSignal) {
           throw new StreamInterruptedError();
         }
+        completed = true;
         lengthCheck.throwIfReasoningOnlyLength();
         break;
       }
 
+      received += value.byteLength;
       buffer += decoder.decode(value, { stream: true });
 
       for (
@@ -2420,8 +2647,10 @@ export async function* streamChatCompletions(
       }
     }
   } finally {
+    signal.removeEventListener("abort", stopStream);
     // Abort only on early exit: cancelling after [DONE] can mark a finished request cancelled.
     if (!completed) {
+      if (!signal.aborted) stopStream();
       try {
         await reader.cancel();
       } catch {
@@ -2429,6 +2658,14 @@ export async function* streamChatCompletions(
       }
     }
   }
+}
+
+function chatModelHeader(
+  payload: Omit<OpenAIChatCompletionsRequest, "stream">,
+  useChatModel = true,
+): Record<string, string> {
+  if (payload.provider_id || payload.provider_type || payload.external_model) return {};
+  return { "X-Unsloth-Chat-Model": useChatModel ? "1" : "0" };
 }
 
 /** One non-streamed local completion's text; a failure throws the server's message, else `${failure} (status)`. */
@@ -2439,8 +2676,12 @@ export async function completeChat(
   const response = await authFetch("/api/inference/chat/completions", {
     method: "POST",
     signal: options.signal,
-    // A speech model would echo the prompt back as content; refuse instead.
-    headers: { "Content-Type": "application/json", "X-Unsloth-Require-Text": "1" },
+    headers: {
+      "Content-Type": "application/json",
+      // A speech model would echo the prompt back as content; refuse instead.
+      "X-Unsloth-Require-Text": "1",
+      ...chatModelHeader(payload),
+    },
     body: JSON.stringify({ ...payload, stream: false }),
   });
   if (!response.ok) throw new Error(await readFastApiError(response, options.failure));

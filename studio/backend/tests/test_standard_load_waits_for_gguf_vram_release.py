@@ -16,9 +16,11 @@ import pytest
 import routes.inference as inf
 from core.inference import worker as worker_module
 from core.inference.llama_cpp import LlamaCppBackend
+from ._stub_unsloth import stubbed_unsloth
 
 try:  # peft/torch absent on some CPU-only CI legs
-    from core.inference import inference as inference_module
+    with stubbed_unsloth():
+        from core.inference import inference as inference_module
 except ImportError:
     inference_module = None
 

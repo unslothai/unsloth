@@ -10,6 +10,7 @@ import contextvars
 import dataclasses
 import functools
 import hashlib
+import itertools
 import logging
 import json
 import os
@@ -20,7 +21,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Callable, Optional
 
-from core.inference.message_content import with_attachments
+from core.inference.message_content import is_injected, with_attachments
 from storage import rag_db
 
 from . import config, embeddings, retrieval, store, tool
@@ -41,9 +42,6 @@ _PAUSE_JOIN_S = 10.0
 
 # Skip system roles: an archived prompt quoted back would read as user-authored text.
 _SKIP_ROLES = frozenset({"system", "developer"})
-
-# Auto-inject/recall call ids: their results are retrieved passages, so archiving them would self-feed the index.
-_INJECTED_CALL_PREFIXES = ("rag_auto_", "conv_recall_")
 
 # A probe carrying this marker can only be a PREFIX of the live text.
 _TRUNCATION_MARKER = " ..."
@@ -232,16 +230,6 @@ def _probe_text(message: dict) -> str:
     return "\n".join(chunks) or _dropped_answer_copy(message)
 
 
-def _is_injected(message: dict) -> bool:
-    call_id = str(message.get("tool_call_id") or "")
-    if call_id.startswith(_INJECTED_CALL_PREFIXES):
-        return True
-    for call in message.get("tool_calls") or []:
-        if str((call or {}).get("id") or "").startswith(_INJECTED_CALL_PREFIXES):
-            return True
-    return False
-
-
 def render_turn(group: list[dict]) -> str:
     """One indexed document per evicted turn group, question and answer together for retrieval."""
     return _render_turn(group)[0]
@@ -331,7 +319,7 @@ def _archivable(group: list[dict]) -> list[dict]:
     """Drops only injected messages, keeping the real reply that shares a group with an injection."""
     if any(str(message.get("role") or "") in _SKIP_ROLES for message in group):
         return []
-    kept = [message for message in group if not _is_injected(message)]
+    kept = [message for message in group if not is_injected(message)]
     return _without_retrieval(kept)
 
 
@@ -550,7 +538,8 @@ def _embed_pending_chunks(
     return prefix, identity or embeddings.embedding_identity(model_name), cancelled, error
 
 
-_gap = threading.Lock()
+# Reentrant: an unclosed gated_async_client's finalizer can take it on a thread already holding it.
+_gap = threading.RLock()
 _inference_depth = 0
 _noted_branches: dict = {}
 _prewarm_worker: Optional[threading.Thread] = None
@@ -573,11 +562,11 @@ def note_branch(
         # A stopped request whose stream never opened would otherwise keep its transcript here indefinitely.
         for key, job in list(_noted_branches.items()):
             if job[3] is not None and job[3]():
-                del _noted_branches[key]
+                _noted_branches.pop(key, None)
         key = (account.account_id, thread_id)
         _noted_branches.pop(key, None)
         while len(_noted_branches) >= _NOTED_MAX:
-            del _noted_branches[next(iter(_noted_branches))]
+            _noted_branches.pop(next(iter(_noted_branches), None), None)
         _noted_branches[key] = (
             account,
             thread_id,
@@ -604,6 +593,11 @@ def _busy(restart: bool):
 def inference_running():
     """Hold while llama.cpp generates. Stops background embedding and waits out its batch in flight."""
     return _busy(restart = True)
+
+
+def inference_holders() -> int:
+    """Generations under way in this process, a chat run that outlived its request included."""
+    return _inference_depth
 
 
 def prewarm_running() -> bool:
@@ -1131,6 +1125,16 @@ def _archive_groups(
                 logger.debug("conversation_archive.no_write_lock", exc_info = True)
             copies = store.documents_by_hash(conn, scope, digest)
             stale = _stale_document(conn, scope, digest, identity, occurrences = budget)
+            if (
+                stale is not None
+                and stale is not _ARCHIVED
+                and len(group_vectors)
+                and store.vectors_refused(conn, len(group_vectors[0]), model, identity)
+            ):
+                # Its own text-only copies count as archived, or a repeat would replace one instead of adding.
+                stale = _stale_document(
+                    conn, scope, digest, rag_db.VECTORS_DROPPED + identity, occurrences = budget
+                )
             if stale is _ARCHIVED:
                 _restamp(conn, scope, digest, seats, copies = copies)
                 if _write_lock:
@@ -1174,7 +1178,7 @@ def _archive_groups(
                 commit = False,
             )
             try:
-                store.add_chunks(conn, scope, document_id, chunks, group_vectors)
+                store.add_chunks(conn, scope, document_id, chunks, group_vectors, model_name = model)
                 _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats)
             except Exception:
                 conn.rollback()
@@ -1204,6 +1208,7 @@ def _archive_groups(
                     vectors = group_vectors,
                     seats = seats,
                     legacy_hash = legacy_hash,
+                    model_name = model,
                 ):
                     break
                 _retire_surplus(conn, scope, digest, seats)
@@ -1994,6 +1999,7 @@ def _write_copy(
     vectors,
     seats: list[int],
     legacy_hash: str | None = None,
+    model_name: str | None = None,
 ) -> bool:
     """One more copy at the next unfilled seat; False when none is left. span is the transcript size, not len(group), since archiving strips retrieval parts."""
     copies = store.documents_by_hash(conn, scope, digest)
@@ -2013,7 +2019,7 @@ def _write_copy(
         commit = False,
     )
     try:
-        store.add_chunks(conn, scope, document_id, chunks, vectors)
+        store.add_chunks(conn, scope, document_id, chunks, vectors, model_name = model_name)
         _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats)
     except Exception:
         conn.rollback()
@@ -2787,6 +2793,116 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
     return hits
 
 
+def _transcript_records(messages):
+    from core.inference.context_window import group_turns
+    from core.inference.tool_loop_controller import redact_studio_credentials
+
+    visible = [m for m in messages if m.get("role") in ("user", "assistant", "tool")]
+    for turn, group in enumerate(group_turns(visible), 1):
+        record = 0
+        for message in _archivable(group):
+            role = message["role"]
+            text = _text_of(message.get("content"))
+            if text:
+                record += 1
+                yield (
+                    turn,
+                    record,
+                    role,
+                    message.get("tool_call_id"),
+                    redact_studio_credentials(text),
+                )
+            for call in message.get("tool_calls") or ():
+                function = call.get("function") or {}
+                text = f"{function.get('name', '')} {function.get('arguments', '')}"
+                record += 1
+                yield turn, record, role, call.get("id"), redact_studio_credentials(text)
+
+
+def transcript_page(thread_id, branch, arguments, *, top_k, fits):
+    if branch is None:
+        from storage import studio_db
+        branch = _as_wire(_active_chain(studio_db.list_chat_messages(thread_id)))
+        for message in branch:
+            if message.get("tool_calls") and isinstance(message.get("content"), list):
+                message["tool_calls"] = [
+                    {
+                        "id": part.get("toolCallId"),
+                        "function": {"name": part.get("toolName"), "arguments": part.get("args")},
+                    }
+                    for part in message["content"]
+                    if isinstance(part, dict) and part.get("type") == "tool-call"
+                ]
+    query = arguments["query"]
+    role = arguments.get("role")
+    first = arguments.get("turn", 1)
+    last = arguments.get("end_turn", arguments.get("turn", 1 << 60))
+    context = arguments.get("context", 96)
+    cursor = arguments.get("cursor", "1.1.0")
+    if (
+        role not in (None, "user", "assistant", "tool")
+        or any(type(n) is not int for n in (first, last, context))
+        or not (1 <= first <= last and 0 <= context <= 1024)
+        or not isinstance(cursor, str)
+        or not re.fullmatch(r"[1-9][0-9]{0,12}\.[1-9][0-9]{0,12}\.[0-9]{1,13}", cursor)
+    ):
+        return "Error: invalid transcript filter or cursor. Use context between 0 and 1024."
+    start_turn, start_record, offset = map(int, cursor.split("."))
+    limit = top_k or min(8, max(1, config.CONVERSATION_ARCHIVE_TOP_K))
+
+    width = 512
+
+    def matches():
+        for turn, record, author, call_id, text in _transcript_records(branch):
+            if turn > last:
+                break
+            if (
+                turn < first
+                or (role and author != role)
+                or (turn, record) < (start_turn, start_record)
+            ):
+                continue
+            pos = offset if (turn, record) == (start_turn, start_record) else 0
+            while pos < len(text):
+                at = text.find(query, pos)
+                if at < 0:
+                    break
+                yield f"{turn}.{record}.{at}", author, call_id, text, at
+                pos = at + (len(query) if query else width)
+
+    hits = list(itertools.islice(matches(), limit + 1))
+    if not hits:
+        return "No earlier turns of this conversation matched that query."
+    partial = None
+    while True:
+        rows = []
+        for ref, author, call_id, text, at in hits[:limit]:
+            label = f"{ref} {author}" + (f" {call_id}" if call_id else "")
+            left = max(0, at - context) if query else at
+            right = at + (len(query) + context if query else width)
+            excerpt = ("…" if left else "") + text[left:right] + ("…" if right < len(text) else "")
+            rows.append(f"[{label}] {excerpt}")
+        while rows:
+            next_ref = partial or (hits[len(rows)][0] if len(rows) < len(hits) else None)
+            more = [f"cursor={next_ref}"] if next_ref else []
+            page = "\n".join(rows + more)
+            if fits(page):
+                return page
+            rows.pop()
+        limit = 1
+        if query and context:
+            context //= 2
+        elif not query and width > 1:
+            ref, _, _, text, at = hits[0]
+            width = min(width, len(text) - at) // 2
+            if not width:
+                break
+            partial = f"{ref.rsplit('.', 1)[0]}.{at + width}"
+        else:
+            break
+    return "There is no room left in this context to search earlier conversation."
+
+
 def recall(
     thread_id: str,
     query: str,
@@ -2816,6 +2932,7 @@ def _recall(
     branch_messages: Optional[list[dict]] = None,
     extra_queries: Optional[list[str]] = None,
     forced: bool = False,
+    merge_rows: Optional[dict] = None,
 ) -> Optional[tuple[str, list[dict]]]:
     query = (query or "").strip()
     if not thread_id or not query or not enabled():
@@ -2829,6 +2946,7 @@ def _recall(
     if len(queries) > 1:
         share = max(1, -(-limit // len(queries)))
         merged: list = []
+        selected_rows = {} if forced else None
         seen_ids: set = set()
         for index, one in enumerate(reversed(queries)):
             # Anchors first: they are the reason the extra query was added at all.
@@ -2836,12 +2954,13 @@ def _recall(
             if room <= 0:
                 break
             # Over-fetch by what is held: overlapping queries otherwise lose slots to dedup.
-            found = recall(
+            found = _recall(
                 thread_id,
                 one,
                 top_k = room + len(seen_ids),
                 branch_messages = branch_messages,
                 forced = forced,
+                merge_rows = selected_rows,
             )
             if not found:
                 continue
@@ -2869,7 +2988,7 @@ def _recall(
                 )
             )
             kept = merged[:limit]
-            return tool.render_conversation_sources(kept), kept
+            return tool.render_conversation_sources(kept, rows = selected_rows), kept
         kept = merged[:limit]
         return tool.render_sources(kept), kept
     conn = None
@@ -2929,7 +3048,13 @@ def _recall(
             rank_of = {hit.chunk_id: rank for rank, hit in enumerate(hits)}
             # Sort AFTER the top-k slice, or the slice takes the oldest turns.
             hits.sort(key = lambda hit: _conversation_order(rows.get(hit.chunk_id)))
-            text, sources = tool.format_conversation_recall(rows, hits)
+            if merge_rows is not None:
+                merge_rows.update(
+                    (h.chunk_id, rows[h.chunk_id]) for h in hits if h.chunk_id in rows
+                )
+            text, sources = tool.format_conversation_recall(
+                rows, hits, trim_overlap = forced and merge_rows is None
+            )
             for source in sources:
                 source["rank"] = rank_of.get(source.get("chunkId"))
         else:

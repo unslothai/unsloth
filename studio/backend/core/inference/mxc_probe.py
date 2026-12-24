@@ -80,8 +80,7 @@ def host_prep_remediation() -> str | None:
         )
         advice = (
             f"MXC reports missing host preparation: {', '.join(steps)}{reboot}. "
-            f"Run {command} and approve the administrator prompt, or use Settings > Sandbox > "
-            "Prepare this PC."
+            f"Run {command} once in an administrator PowerShell."
         )
     with _lock:
         # None = wxc-exec could not tell: asked again next time rather than kept as "nothing missing".
@@ -241,7 +240,8 @@ def _probe(
         probe_plan = SimpleNamespace(
             argv = probe_argv,
             execution_kind = execution_kind,
-            timeout_seconds = timeout,
+            # The container must end a stuck probe before Studio's deadline: only it restores its grants.
+            timeout_seconds = timeout - mxc_policy._CLOCK_MARGIN_S,
             workdir = str(workdir),
             env = env,
             egress_proxy = egress_rules,
@@ -310,9 +310,9 @@ def _probe(
         if (
             proc.returncode != 0
             or result.get("exitCode") != 0
-            or result.get("cleanup") != "complete"
+            or result.get("cleanup") not in {"complete", "deferred"}
         ):
-            if result.get("cleanup") == "complete" and _is_msys_namespace_failure(
+            if result.get("cleanup") in {"complete", "deferred"} and _is_msys_namespace_failure(
                 selected_executable, execution_kind, output
             ):
                 return False, MSYS_NAMESPACE_REASON

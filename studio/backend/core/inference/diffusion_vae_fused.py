@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .stop_pacing import StopRequested
 
 VAE_FUSED_ENV = "UNSLOTH_VAE_FUSED"
 DEVICE_SCOPE_ENV = "UNSLOTH_DIFFUSION_TRITON_DEVICE_SCOPE"
@@ -1142,6 +1143,9 @@ T1_CONV2D_ENV = "UNSLOTH_VAE_FUSED_T1_CONV2D"
 LTX2_REFLECT_ENV = "UNSLOTH_VAE_FUSED_LTX2_REFLECT"
 BIAS_FOLD_ENV = "UNSLOTH_VAE_FUSED_BIAS_FOLD"
 LTX2_FRAME_CHUNK_ENV = "UNSLOTH_VAE_FUSED_LTX2_FRAME_CHUNK"
+# Memory-only levers (same math, shorter tensor lifetimes): on by default, "0" restores the old order.
+LTX2_EARLY_WRITEBACK_ENV = "UNSLOTH_VAE_FUSED_LTX2_EARLY_WRITEBACK"
+CLEAR_FAILED_FRAMES_ENV = "UNSLOTH_VAE_FUSED_CLEAR_FAILED_FRAMES"
 # Decode A/B (RTX PRO 6000 / A100): PREPAD and T1_CONV2D measured inside the A/A spread, so opt-in.
 _LEVER_DEFAULTS = {
     CAUSAL_TAIL_ENV: True,
@@ -1150,6 +1154,8 @@ _LEVER_DEFAULTS = {
     LTX2_REFLECT_ENV: True,
     BIAS_FOLD_ENV: True,
     LTX2_FRAME_CHUNK_ENV: True,
+    LTX2_EARLY_WRITEBACK_ENV: True,
+    CLEAR_FAILED_FRAMES_ENV: True,
 }
 # Per-lever engagement counts (a silent fallback shows as 0).
 ENGAGED: dict = {}
@@ -1542,9 +1548,14 @@ def _with_storage_cast(module: Any, fast: Any) -> Any:
     found: list = []
 
     def run(*args, **kwargs):
-        if not found:
+        if found:
+            params = found[0]
+        elif _thread_compiling():
+            # Read, never cached, inside a trace: filling ``found`` fails the trace's guard, and the next call recompiles.
+            params = _storage_cast_params(module)
+        else:
             found.append(_storage_cast_params(module))
-        params = found[0]
+            params = found[0]
         if not params or os.environ.get(STORAGE_CAST_ENV, "").strip().lower() in _FALSE:
             return fast(*args, **kwargs)
         stored = [(p, p.data, compute) for p, storage, compute in params if p.dtype == storage]
@@ -1580,11 +1591,15 @@ def _guard(
         try:
             return fast(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001
-            if isinstance(exc, FusedActivationRead):
+            if isinstance(exc, (FusedActivationRead, StopRequested)):
                 raise
             for a, saved in zip(lists, snap):
                 a[:] = saved
             if not _is_oom(exc):
+                if not _thread_compiling() and lever_on(CLEAR_FAILED_FRAMES_ENV):
+                    # free the failed call's exited-frame scratch before stock allocates
+                    import traceback
+                    traceback.clear_frames(exc.__traceback__)
                 out = stock(*args, **kwargs)
                 module._unsloth_vae_fused_failed = True
                 if logger is not None:
@@ -2368,6 +2383,7 @@ def _assemble_tiles(
     sample_height: int,
     sample_width: int,
     patch: Optional[int],
+    stock_blend: Any = None,
 ) -> Any:
     """Stock ``tiled_decode``'s blend + crop + ``torch.cat`` of rows and columns + ``[:sample_height, :sample_width]``
     (+ ``unpatchify``), written into one preallocated output: each tile is blended exactly as stock (the tile above
@@ -2394,9 +2410,17 @@ def _assemble_tiles(
         x = 0
         for ci, tile in enumerate(row):
             if ri > 0:
-                tile = blend_seam(rows[ri - 1][ci], tile, blend_h, -2)
+                tile = (
+                    stock_blend.blend_v(rows[ri - 1][ci], tile, blend_h)
+                    if stock_blend is not None
+                    else blend_seam(rows[ri - 1][ci], tile, blend_h, -2)
+                )
             if ci > 0:
-                tile = blend_seam(row[ci - 1], tile, blend_w, -1)
+                tile = (
+                    stock_blend.blend_h(row[ci - 1], tile, blend_w)
+                    if stock_blend is not None
+                    else blend_seam(row[ci - 1], tile, blend_w, -1)
+                )
             row[ci] = tile
             th = min(hs[ri], full_h - y)
             tw = min(min(tile.shape[-1], out_sw), full_w - x)
@@ -2465,24 +2489,27 @@ def _wan_batched_tiled_decode(
             del tile
         return frames.result()
 
-    for members in groups.values():
-        s = 0
-        while s < len(members):
-            chunk = members[s : s + cap]
-            try:
-                out = decode_tiles(chunk)
-            except Exception as exc:  # noqa: BLE001
-                if len(chunk) == 1 or not _is_oom(exc):
-                    raise
-                self.clear_cache()
-                torch.cuda.empty_cache()
-                cap = 1
-                continue
-            for n, key in enumerate(chunk):
-                tiles[key] = out[n : n + 1]
-            del out
-            s += len(chunk)
-    self.clear_cache()
+    try:
+        for members in groups.values():
+            s = 0
+            while s < len(members):
+                chunk = members[s : s + cap]
+                try:
+                    out = decode_tiles(chunk)
+                except Exception as exc:  # noqa: BLE001
+                    if len(chunk) == 1 or not _is_oom(exc):
+                        raise
+                    self.clear_cache()
+                    torch.cuda.empty_cache()
+                    cap = 1
+                    continue
+                for n, key in enumerate(chunk):
+                    tiles[key] = out[n : n + 1]
+                del out
+                s += len(chunk)
+    finally:
+        # also on an error: the resident VAE would hold the causal cache until the next decode
+        self.clear_cache()
     rows = [[tiles.pop((i, j)) for j in cols_j] for i in rows_i]
     dec = _assemble_tiles(
         rows, blend_h, blend_w, out_sh, out_sw, sample_height, sample_width, patch
@@ -2516,6 +2543,15 @@ def wan_paired_decode(
     return_dict: bool = True,
     frames_per_call: int = 2,
 ) -> Any:
+    """:func:`_wan_paired_decode`; any error drops the causal cache, which the resident VAE would hold (GiBs) otherwise."""
+    try:
+        return _wan_paired_decode(vae, z, return_dict, frames_per_call)
+    except BaseException:
+        _clear_decoder_cache(vae)
+        raise
+
+
+def _wan_paired_decode(vae: Any, z: Any, return_dict: bool, frames_per_call: int) -> Any:
     """Stock ``AutoencoderKLWan._decode`` (untiled) with ``frames_per_call`` latent frames per decoder call after the
     first. The first call stays one frame (the temporal upsamplers mark their first call and skip its time conv); each
     causal conv's cache is the last two frames of its padded input, which is the same tensor whether those frames
@@ -2622,6 +2658,8 @@ def install_wan_tile_batch(vae: Any, logger: Any = None) -> bool:
             return stock(z, return_dict = return_dict)
         try:
             return _wan_batched_tiled_decode(vae, z, return_dict, clamp)
+        except StopRequested:
+            raise
         except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise
@@ -2870,9 +2908,11 @@ def _ltx_conv_frames(
     act: bool,
     in_bias: Any,
     bias: Any,
+    pending: Any = None,
 ) -> Any:
     import torch.nn.functional as F
 
+    dest = x
     kt = conv.kernel_size[0]
     front, back = (kt - 1, 0) if causal else ((kt - 1) // 2, (kt - 1) // 2)
     t = int(x.shape[2])
@@ -2895,11 +2935,21 @@ def _ltx_conv_frames(
         y = rms_norm_act(
             x, norm, act, front = front, back = back, in_bias = in_bias, replicate_pad = (0, 0)
         )
+    if pending:
+        # safe: the halo was already read into the fresh norm/act buffer y on this stream
+        dest[:, :, pending[0] : start].copy_(pending[1])
+        pending.clear()
+        _count("ltx2_early_writeback")
     out = (
         conv_frames(y, inner.weight, bias, inner.stride, conv_pad, inner.dilation)
         if kt == 1
         else None
     )
+    if out is None and kt == 3:
+        from .diffusion_vae_winograd import ltx2_conv
+        out = ltx2_conv(inner, y, bias, conv_pad, norm is not None and act)
+        if out is not None:
+            _count("ltx2_winograd")
     if out is None:
         out = F.conv3d(y, inner.weight, bias, inner.stride, conv_pad, inner.dilation)
     return out
@@ -2916,10 +2966,26 @@ def ltx_chunk_budget_mib() -> float:
         return float(_LTX2_CHUNK_MIB)
 
 
+_LTX_RETRY = threading.local()
+
+
+@contextlib.contextmanager
+def ltx_minimum_chunks():
+    """One eager retry on this thread only. Leave the configured budget and admission prices alone."""
+    prior = getattr(_LTX_RETRY, "minimum", False)
+    _LTX_RETRY.minimum = True
+    try:
+        yield
+    finally:
+        _LTX_RETRY.minimum = prior
+
+
 def ltx_chunk_frames(x: Any, kt: int) -> int:
     t = int(x.shape[2])
     if kt < 2 or not lever_on(LTX2_FRAME_CHUNK_ENV) or _torch().is_grad_enabled():
         return t
+    if not _thread_compiling() and getattr(_LTX_RETRY, "minimum", False):
+        return kt
     budget = ltx_chunk_budget_mib()
     per_frame = (
         int(x.shape[0]) * int(x.shape[1]) * int(x.shape[3]) * int(x.shape[4]) * x.element_size()
@@ -2970,15 +3036,25 @@ def _ltx_conv2_residual_into(block: Any, h: Any, inputs: Any, causal: bool, step
     """Writes ``h`` back one chunk late, after the next chunk has read its halo (needs ``step >= kt``)."""
     conv = block.conv2
     t = int(h.shape[2])
+    early = not _thread_compiling() and lever_on(LTX2_EARLY_WRITEBACK_ENV)
     pending = None
     for start in range(0, t, step):
         stop = min(t, start + step)
         chunk = _ltx_conv_frames(
-            conv, h, causal, start, stop, block.norm2, True, block.conv1.conv.bias, None
+            conv,
+            h,
+            causal,
+            start,
+            stop,
+            block.norm2,
+            True,
+            block.conv1.conv.bias,
+            None,
+            pending = pending if early else None,
         )
-        if pending is not None:
+        if pending:
             h[:, :, pending[0] : start].copy_(pending[1])
-        pending = (start, add_bias_residual(chunk, conv.conv.bias, inputs[:, :, start:stop]))
+        pending = [start, add_bias_residual(chunk, conv.conv.bias, inputs[:, :, start:stop])]
         del chunk
     h[:, :, pending[0] :].copy_(pending[1])
     _count("ltx2_resnet_in_place")
@@ -3064,7 +3140,14 @@ def _fast_ltx_upsampler(up: Any) -> Any:
         x = hidden_states
         b, _, t, height, width = (int(v) for v in x.shape)
         step = ltx_chunk_frames(x, up.conv.kernel_size[0])
-        if step >= t:
+        # the chunks read the child conv's weights directly: a hooked child (offload, LoRA, output transforms)
+        # keeps the stock call, which runs its hooks
+        if (
+            step >= t
+            or _global_module_hooks()
+            or _has_user_hooks(up.conv)
+            or _has_user_hooks(up.conv.conv)
+        ):
             return _stock_forward(up)(x, causal = causal)
         s0, s1, s2 = up.stride
         out = None
@@ -3113,6 +3196,78 @@ def _ltx2_convs_fusable(vae: Any) -> bool:
     return decoder is not None and any(
         type(m).__name__ == "LTX2VideoCausalConv3d" and _ltx_conv_ok(m) for m in decoder.modules()
     )
+
+
+def _install_ltx_up_stages(decoder: Any) -> int:
+    """Let each upsample input die before its block's resnets. Keep every child call and its hooks."""
+    import hashlib
+    import inspect
+
+    torch = _torch()
+    if "forward" in decoder.__dict__ or not getattr(decoder, "up_blocks", None):
+        return 0
+    # Only the non-timestep Diffusers decoder and block bodies reviewed here.
+    block_type = type(decoder.up_blocks[0])
+    try:
+        if (
+            hashlib.sha256(inspect.getsource(type(decoder).forward).encode()).hexdigest()
+            != "301b01e3d752c05235eb4ab01cf946a96175ff85947b76a35d0a16929f46813e"
+            or hashlib.sha256(inspect.getsource(block_type.forward).encode()).hexdigest()
+            != "9ff1969ec464aa6b236597a606b0c6e39d8986c4a28dd436fb07708c2129007a"
+        ):
+            return 0
+    except (OSError, TypeError):
+        return 0
+    stock = _stock_forward(decoder)
+
+    def forward(
+        hidden_states,
+        temb = None,
+        causal = None,
+    ):
+        hooks = torch.nn.modules.module
+        if (
+            _thread_compiling()
+            or torch.is_grad_enabled()
+            or decoder.training
+            or decoder.time_embedder is not None
+            or decoder.timestep_scale_multiplier is not None
+            or hooks._global_forward_hooks
+            or hooks._global_forward_pre_hooks
+        ):
+            return stock(hidden_states, temb, causal = causal)
+        causal = causal or decoder.is_causal
+        x = decoder.conv_in(hidden_states, causal = causal)
+        x = decoder.mid_block(x, temb, causal = causal)
+        for block in decoder.up_blocks:
+            if (
+                type(block) is not block_type
+                or "forward" in block.__dict__
+                or block._forward_hooks
+                or block._forward_pre_hooks
+                or block.time_embedder is not None
+                or not block.upsamplers
+            ):
+                x = block(x, temb, causal = causal)
+                continue
+            if block.conv_in is not None:
+                x = block.conv_in(x, temb, None, causal = causal)
+            for up in block.upsamplers:
+                x = up(x, causal = causal)
+            for resnet in block.resnets:
+                x = resnet(x, temb, None, causal = causal)
+            _count("ltx2_up_stages")
+        x = decoder.norm_out(x)
+        x = decoder.conv_act(x)
+        x = decoder.conv_out(x, causal = causal)
+        b, _, t, h, w = x.shape
+        p = decoder.patch_size
+        x = x.reshape(b, -1, decoder.patch_size_t, p, p, t, h, w)
+        return x.permute(0, 1, 5, 2, 6, 4, 7, 3).flatten(6, 7).flatten(4, 5).flatten(2, 3)
+
+    forward._unsloth_vae_fused = True
+    decoder.forward = forward
+    return 1
 
 
 def install_ltx2_vae(vae: Any, logger: Any = None) -> int:
@@ -3166,6 +3321,7 @@ def install_ltx2_vae(vae: Any, logger: Any = None) -> int:
                     module, _fast_ltx_conv(module), _stock_forward(module), "causal conv", logger
                 )
                 n += 1
+        n += _install_ltx_up_stages(part)
     return n
 
 

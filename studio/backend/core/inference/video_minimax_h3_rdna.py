@@ -203,8 +203,13 @@ def load_h3_video_rdna_transformer(
         )
         return model
     except Exception as exc:  # noqa: BLE001 - an unusable file keeps the caller's load
+        from .diffusion_batched import is_host_memory_error
         from .diffusion_native_hosted import raise_if_allocation_failure
+        from .video_minimax_h3 import H3_TRANSFORMER_BF16_GB
+        from .video_minimax_h3_te import h3_host_memory_error
 
+        if is_host_memory_error(exc):
+            raise h3_host_memory_error("denoiser", H3_TRANSFORMER_BF16_GB, exc) from exc
         raise_if_allocation_failure(exc)
         _log(
             logger,

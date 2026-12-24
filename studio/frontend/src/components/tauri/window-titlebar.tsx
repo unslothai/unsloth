@@ -226,8 +226,7 @@ export function DesktopTitlebarNavigation({
   return (
     <div
       className={cn(
-        "flex mt-[var(--studio-titlebar-navigation-margin-top,0px)] translate-y-[var(--studio-titlebar-navigation-offset-y,0px)] items-center",
-        customTitlebar ? "gap-[4px]" : "gap-0.5",
+        "flex mt-[var(--studio-titlebar-navigation-margin-top,0px)] translate-y-[var(--studio-titlebar-navigation-offset-y,0px)] items-center gap-[4px]",
         className,
       )}
       role="toolbar"
@@ -592,7 +591,9 @@ export function WindowTitlebar({
             onMouseDown={handleDragMouseDown}
             onDoubleClick={handleDragDoubleClick}
           >
+            <div data-window-chrome="" aria-hidden="true" className="absolute inset-0" />
             <DesktopTitlebarNavigation
+              className="relative"
               expanded={pinned}
               onToggleSidebar={togglePinned}
               showSidebarToggle={!isMobile}
@@ -600,6 +601,8 @@ export function WindowTitlebar({
           </div>
         )}
         <div
+          data-slot="window-titlebar-drag"
+          data-window-chrome=""
           className="pointer-events-auto absolute top-0 h-full"
           style={{
             left: titlebarNavigationWidth,
@@ -616,6 +619,7 @@ export function WindowTitlebar({
             focused ? "text-foreground" : "text-muted-foreground",
           )}
           data-wallpaper-chrome-controls=""
+          data-window-chrome=""
           role="toolbar"
           aria-label={t("desktopShell.windowControls")}
         >

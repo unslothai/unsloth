@@ -111,7 +111,11 @@ const defaults = {
   listingErrors: [] as string[],
   ...{ delayMs: 0, inventoryDelayMs: 0, status: 200 },
   ...{ checkLocalPath: false, resolvedLocally: false, hubError: false },
+  loadable: false,
   localResponse: undefined as unknown,
+  cachedModels: [] as object[],
+  variantFormat: undefined as string | undefined,
+  offlineVariants: [] as GgufVariantDetail[],
 };
 
 function harness(options: Partial<typeof defaults> = {}) {
@@ -144,6 +148,7 @@ function harness(options: Partial<typeof defaults> = {}) {
                   variants: listed,
                   default_variant: listed[0]?.quant,
                   resolved_locally: o.resolvedLocally,
+                  loadable: o.loadable,
                 };
           return new Response(JSON.stringify(body), { status: o.status });
         },
@@ -154,10 +159,11 @@ function harness(options: Partial<typeof defaults> = {}) {
         listGgufVariants: async (
           repoId: string,
           hfToken?: string,
-          init?: { signal?: AbortSignal },
+          init?: { signal?: AbortSignal; localOnly?: boolean },
         ) => {
           hubRequests.push([repoId, hfToken, init?.signal]);
           await delay(o.delayMs);
+          if (init?.localOnly) return { variants: o.offlineVariants };
           if (o.hubError) throw new Error("Hub listing unavailable");
           return {
             variants: o.hubVariants,
@@ -166,15 +172,18 @@ function harness(options: Partial<typeof defaults> = {}) {
                 ? o.defaultVariant
                 : o.hubVariants[0]?.quant,
             dependencies_resolved: o.hubMetadataAvailable,
+            variant_format: o.variantFormat,
           };
         },
         useDeviceInventoryStore: {
           getState: () => {
             const idle = { ready: false, loading: false, refreshedAt: null };
-            return { cachedGguf: idle, localModels: idle };
+            return { cachedGguf: idle, localModels: idle, cachedModels: idle };
           },
         },
-        fetchInventorySource: async (source: "cachedGguf" | "localModels") => {
+        fetchInventorySource: async (
+          source: "cachedGguf" | "localModels" | "cachedModels",
+        ) => {
           scans.push(source);
           await delay(o.inventoryDelayMs);
           if (o.sourceErrors.includes(source)) throw new Error("unavailable");
@@ -196,6 +205,40 @@ function harness(options: Partial<typeof defaults> = {}) {
       }),
   };
 }
+
+test("an MLX link resolves its folder or its cached copy, never a GGUF quant", async () => {
+  const mlx = (ggufVariant?: string, id?: string) =>
+    pick(id, { model, format: "mlx", ggufVariant, config: {} });
+  const folder = { ...quant, quant: "4-bit", filename: "4-bit/config.json" };
+  for (const partial of [false, true]) {
+    const o = { hubVariants: [{ ...folder, partial }], resolvedLocally: true };
+    const app = harness({ ...o, variantFormat: "mlx" });
+    const { isDownloaded } = (await app.resolve(mlx("4-bit"))).meta;
+    assert.equal(isDownloaded, !partial);
+  }
+  const probeFails = harness({ listingErrors: ["/m"] });
+  const local = await probeFails.resolve(mlx("4-bit", "/m"));
+  assert.deepEqual(meta(local, "source", "ggufVariant"), ["local", undefined]);
+  const typed = { checkLocalPath: true, resolvedLocally: true };
+  const path = mlx(undefined, "out/m");
+  assert.deepEqual(((r: Target) => [r.id, r.meta.source, r.meta.isDownloaded])(await harness(typed).resolve(path)), ["./out/m", "local", true]);
+  const eight = { ...folder, quant: "8bit" };
+  const removed = (downloaded: boolean) => harness({ hubVariants: [eight], variantFormat: "mlx", offlineVariants: [eight, { ...folder, downloaded }] }).resolve(mlx("4-bit"));
+  assert.deepEqual(meta(await removed(true), "ggufVariant", "isDownloaded"), ["4-bit", true]);
+  await assert.rejects(removed(false), /unavailable/);
+  const gguf = harness({ ...typed, loadable: true }).resolve(path);
+  await assert.rejects(gguf, /choose an MLX/);
+  const absolute = harness({ resolvedLocally: true, loadable: true });
+  await assert.rejects(absolute.resolve(mlx(undefined, "/g")), /choose an MLX/);
+  for (const variant of ["Q4_K_M", undefined]) {
+    await assert.rejects(harness().resolve(mlx(variant)), /choose an MLX/);
+  }
+  const phantom = { ...folder, filename: "4-bit.gguf", downloaded: false, partial: true };
+  assert.deepEqual(meta(await harness({ hubVariants: [phantom] }).resolve(mlx("4-bit")), "ggufVariant", "isDownloaded"), ["4-bit", false]);
+  const cachedModels = [row("/c/half", { partial: true }), row("/c/pinned")];
+  const whole = await harness({ cachedModels, hubVariants: [] }).resolve(mlx());
+  assert.deepEqual(meta(whole, "isDownloaded", "loadId"), [true, "/c/pinned"]);
+});
 
 test("local paths resolve offline, before any inventory scan or Hub lookup", async () => {
   for (const [id, checkLocalPath, variants] of [
@@ -488,7 +531,8 @@ function importHarness(
   t: TestContext,
   patch: Partial<Config> = n3,
   ggufVariant: string | null = "Q4_K_M",
-  value: { model?: string; ggufVariant?: string } = {},
+  value: { model?: string; ggufVariant?: string; format?: "mlx" } = {},
+  args: Partial<Config> = { maxSeqLength: 4096, customContextLength: 4096 },
 ) {
   const id = `owner/model-${++sequence}`;
   const key = drafts.modelConfigDraftKey(id, ggufVariant);
@@ -497,7 +541,6 @@ function importHarness(
   const toasts: string[] = [];
   const releaseDraft = drafts.retainModelConfigDraft(key);
   t.after(releaseDraft);
-  const args = { maxSeqLength: 4096, customContextLength: 4096 };
   const warm = ["--no-warmup"];
   const config = { ...DEFAULT_PER_MODEL_CONFIG, ...args, llamaExtraArgs: warm };
   drafts.primeModelConfigDraft(key, { config, remembered: true }, "none");
@@ -530,8 +573,8 @@ function importHarness(
   const options = {
     ...{ key, canImport: true, ready: true, hydrated: true },
     pending: inbox.getSnapshot(),
-    onImport: ({ changes, model, ggufVariant }: RunConfigImport) =>
-      imports.push([changes, model, ggufVariant]),
+    onImport: ({ changes, model, ggufVariant, format }: RunConfigImport) =>
+      imports.push([changes, model, ggufVariant, ...(format ? [format] : [])]),
   };
   const draft = () => drafts.readModelConfigDraft(key);
   const edited = () => drafts.isModelConfigDraftEdited(key);
@@ -573,17 +616,26 @@ test("imports report changes, the linked model and only variants retained by tar
   }
 });
 
-test("a shared context imports without touching the pinned sequence length", async (t) => {
-  for (const customContextLength of [8192, null]) {
+test("a shared context keeps the pinned sequence length, which an MLX link clears", async (t) => {
+  for (const [customContextLength, format] of [
+    [8192],
+    [null],
+    [null, "mlx"],
+  ] as const) {
     const link = `unsloth://run?v=1&customContextLength=${customContextLength}`;
     const parsed = parseRunConfigLink(link);
     assert.ok(parsed.kind === "valid");
-    const app = importHarness(t, parsed.value.config);
+    const app = importHarness(t, parsed.value.config, "Q4_K_M", { format });
     await app.run();
     const config = app.draft()?.config;
     assert.equal(config?.customContextLength, customContextLength);
-    assert.equal(config?.maxSeqLength, 4096);
+    assert.equal(config?.maxSeqLength, format ? null : 4096);
     assert.deepEqual(app.imports[0][0], { customContextLength });
+  }
+  for (const [patch, listed, format] of [[{ customContextLength: null }, true, "mlx"], [{ customContextLength: 8192 }, false, "mlx"], [n3, false, "mlx"], [{ customContextLength: null }, false, undefined]] as const) {
+    const app = importHarness(t, patch, "Q4_K_M", { format }, { maxSeqLength: 8192, customContextLength: null });
+    await app.run();
+    assert.deepEqual([Object.hasOwn(app.imports[0][0] as object, "customContextLength"), app.imports[0][3]], [listed, format]);
   }
 });
 

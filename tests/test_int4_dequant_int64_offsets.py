@@ -70,10 +70,12 @@ def test_dequant_kernel_large_row_offsets():
 
 
 @needs_gpu
-def test_dequant_repacked_large_row_offsets():
+@pytest.mark.parametrize("words_out", [False, True])
+def test_dequant_repacked_large_row_offsets(words_out):
     if torch.cuda.get_device_capability() < (8, 0):
         pytest.skip("repacked layouts need sm80+")
-    _need_free_gib(6)
+    out_dtype = torch.int32 if words_out else torch.bfloat16
+    _need_free_gib(2**31 * out_dtype.itemsize / 2**30 + 1)
     dev, n, k = "cuda", 64, 1024
     gen = torch.Generator(device = dev).manual_seed(0)
     words = torch.randint(
@@ -82,12 +84,14 @@ def test_dequant_repacked_large_row_offsets():
     scale = (torch.rand((n, k // GROUP), device = dev, generator = gen) + 0.5).to(torch.bfloat16)
     qs = Int4QuantState(scale, None, None, (n, k), 4, GROUP, torch.bfloat16)
     qs.layout = "marlin"
-    ref = ip._dequant_repacked(words, qs, None, raw = True)
-    # Row n // 2 starts at element 2**31, so later rows need int64 offsets.
-    stride = 2**31 // (n // 2)
-    out = torch.zeros((n - 1) * stride + k, dtype = torch.int8, device = dev).as_strided(
-        (n, k), (stride, 1)
+    ref = ip._dequant_repacked(words, qs, torch.bfloat16, words_out = words_out)
+    # Only the last row starts past element 2**31, so it needs int64 offsets.
+    cols = ref.shape[1]
+    stride = 2**31 // (n - 1) + 1
+    out = torch.zeros((n - 1) * stride + cols, dtype = out_dtype, device = dev).as_strided(
+        (n, cols), (stride, 1)
     )
-    ip._dequant_repacked(words, qs, None, out = out, raw = True)
+    assert ip._needs_i64(words, scale, scale, out)
+    ip._dequant_repacked(words, qs, torch.bfloat16, out = out, words_out = words_out)
     torch.cuda.synchronize()
     assert torch.equal(out, ref)

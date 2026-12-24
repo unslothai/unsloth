@@ -523,3 +523,21 @@ def test_unresolvable_checkpoint_function_uses_the_shared_offloader(G, monkeypat
     model(x).sum().backward()
     assert made == [G.NONREENTRANT_OFFLOADER]
     assert G._OWNED_OFFLOADERS.get(model.model) is None
+
+
+def test_checkpointed_layer_from_every_partial_form(G):
+    # GradientCheckpointingLayer: partial(super().__call__, **kw) <= 5.18, partial(forward, layer, **kw) on 5.27.
+    find = _vision_ns(G)[0]["_gc_checkpointed_module"]
+    layer, other = _Layer(4), _Layer(4)
+    assert find(functools.partial(_Layer.forward, layer, extra = 1)) is layer
+    assert find(functools.partial(functools.partial(_Layer.forward, layer), extra = 1)) is layer
+    assert find(functools.partial(layer.__call__, extra = 1)) is layer
+    assert find(functools.partial(layer.forward, other)) is layer
+    assert find(functools.partial(layer, other)) is layer
+    assert find(layer) is layer
+    assert find(functools.partial(max, 1)) is None
+    # unsloth_zoo's wrapper for a layer called with grad-requiring keyword tensors.
+    keyword_call = getattr(G, "_KeywordArgumentCall", None)
+    if keyword_call is not None:
+        wrapped = keyword_call(functools.partial(_Layer.forward, layer), ("h",), {})
+        assert find(wrapped) is layer

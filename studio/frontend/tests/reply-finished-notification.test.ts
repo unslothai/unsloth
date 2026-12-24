@@ -319,6 +319,35 @@ test("the browser notifies only with permission already granted", async () => {
   }
 });
 
+test("the notification is written in the display language", async () => {
+  const { ja } = (await import("../src/i18n/locales/ja.ts")) as {
+    ja: { notifications?: { replyFinished: string; replyFinishedBody: string } };
+  };
+  for (const tauri of [true, false]) {
+    const { mod, control, created } = await load({
+      tauri,
+      enabled: true,
+      permission: "granted",
+      pluginGranted: true,
+    });
+    const i18n = await import(
+      `${new URL("../src/i18n/locale-store.ts", import.meta.url).href}?bust=${generation}`
+    );
+    Object.assign(document, { documentElement: {} });
+    await i18n.setLocale("ja");
+    mod.notifyReplyFinished();
+    const sent = () => (tauri ? control.sent : created);
+    await settle(() => sent().length, 1);
+    const [notification] = sent() as { title: string; body?: string; options?: { body?: string } }[];
+    assert.notEqual(notification.title, "Reply finished");
+    assert.equal(notification.title, ja.notifications?.replyFinished);
+    assert.equal(
+      notification.body ?? notification.options?.body,
+      ja.notifications?.replyFinishedBody,
+    );
+  }
+});
+
 test("turning the switch on asks for permission and reports the answer", async () => {
   const asked = await load({
     tauri: false,

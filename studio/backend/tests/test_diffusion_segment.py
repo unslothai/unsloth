@@ -190,6 +190,8 @@ def _tiny_config():
     return Sam3Config(
         vision_config = {
             "backbone_config": {
+                # transformers >= 5.20 resolves a dict backbone_config by its model_type (no default).
+                "model_type": "sam3_vit_model",
                 "hidden_size": 32,
                 "intermediate_size": 64,
                 "num_hidden_layers": 2,

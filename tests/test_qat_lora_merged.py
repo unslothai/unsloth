@@ -294,6 +294,68 @@ def test_activation_quantized_layers_are_bitwise_the_export(monkeypatch):
             assert torch.equal(proj(h), F.linear(base.activation_fake_quantizer(h), q))
 
 
+@pytest.mark.parametrize("scheme", ["int8-int4", "fp8-fp8"])
+@pytest.mark.parametrize(
+    "dtype,amp", [(torch.float32, False), (torch.bfloat16, False), (torch.float32, True)]
+)
+def test_activation_quantized_adapter_branch_skips_the_full_width_projection(
+    scheme, dtype, amp, monkeypatch
+):
+    """The base already holds Q(W + s B A) x: the zero valued adapter branch needs only B's two derivatives, not a
+    [tokens, out] B projection. Values and every gradient stay bitwise those of the module call branch (which a
+    hooked lora_B still takes)."""
+    model = _model(scheme, monkeypatch, dtype = dtype)
+    layers = _lora_layers(model)
+    calls = []
+    forward = torch.nn.Linear.forward
+
+    def counted(module, x):
+        if any(module is layer.lora_B["default"] for layer in layers):
+            calls.append(tuple(x.shape))
+        return forward(module, x)
+
+    monkeypatch.setattr(torch.nn.Linear, "forward", counted)
+    x = torch.randn(2, 5, DIM, dtype = dtype)
+    grad = torch.randn(2, 5, DIM, dtype = torch.bfloat16 if amp else dtype)
+
+    def run(hooked):
+        handles = (
+            [layer.lora_B["default"].register_forward_hook(lambda *args: None) for layer in layers]
+            if hooked
+            else []
+        )
+        model.zero_grad(set_to_none = True)
+        h = x.clone().requires_grad_(True)
+        calls.clear()
+        with torch.autocast("cpu", dtype = torch.bfloat16, enabled = amp):
+            out = model(h)
+        count = len(calls)
+        out.backward(grad)
+        for handle in handles:
+            handle.remove()
+        grads = [p.grad.clone() for p in model.parameters() if p.requires_grad]
+        return count, out.detach(), h.grad, grads
+
+    count, out, dx, grads = run(hooked = False)
+    ref_count, ref_out, ref_dx, ref_grads = run(hooked = True)
+    assert ref_count == len(layers) and count == 0, (ref_count, count)
+    assert torch.equal(out, ref_out) and torch.equal(dx, ref_dx)
+    assert len(grads) == 2 * len(layers)
+    assert all(torch.equal(a, b) for a, b in zip(grads, ref_grads))
+
+
+def test_merged_adapter_grad_returns_the_zero_added_output():
+    """The old branch returned out + 0: a fresh tensor with -0.0 turned into +0.0."""
+    out = torch.tensor([[-0.0, 1.5]], requires_grad = True)
+    z = torch.randn(1, 4, requires_grad = True)
+    weight = torch.randn(2, 4, requires_grad = True)
+    lora = F.linear(z, weight) * 2.0
+    ref = out + (lora - lora.detach())
+    got = qlm._MergedAdapterGrad.apply(out, z, weight, 2.0)
+    assert got.data_ptr() != out.data_ptr()
+    assert torch.equal(got.signbit(), ref.signbit()) and torch.equal(got, ref)
+
+
 def test_shared_recipe_keeps_quantizer_state_per_model(monkeypatch):
     """Two merged models with one recipe: disabling the first one's quantizers (a QAD teacher pass) must not
     switch off fake quantization in the second."""
@@ -851,3 +913,46 @@ def test_stripped_model_runs_two_active_adapters(scheme, monkeypatch):
     with torch.no_grad():
         torch.testing.assert_close(up(x), expected, rtol = 1e-5, atol = 1e-5)
         model(x)
+
+
+@pytest.mark.parametrize("scheme", ["int4", "int8-int4"])
+def test_unload_returns_the_base_only_qat_model(scheme, monkeypatch):
+    """model.unload() drops the adapter: the plain model computes Q(W), as stock PEFT does, not a merged form
+    of the removed adapter."""
+    model = _model(scheme, monkeypatch)
+    x = _x()
+    with torch.no_grad():
+        with model.disable_adapter():
+            base = model(x)
+        trained = model(x)
+        assert (trained - base).abs().max() > 1e-3
+        plain = model.unload()
+        torch.testing.assert_close(plain(x), base, rtol = 0, atol = 0)
+        assert not any(isinstance(m, qlm.MergedLoRAWeightFakeQuantizer) for m in plain.modules())
+
+
+@pytest.mark.parametrize("scheme", ["int4", "int8-int4"])
+def test_merge_and_unload_keeps_the_trained_model_and_frees_the_adapter(scheme, monkeypatch):
+    model = _model(scheme, monkeypatch)
+    x = _x()
+    with torch.no_grad():
+        trained = model(x)
+        merged = model.merge_and_unload()
+        torch.testing.assert_close(merged(x), trained, rtol = 1e-5, atol = 1e-5)
+        assert not any(isinstance(m, qlm.MergedLoRAWeightFakeQuantizer) for m in merged.modules())
+    # A new adapter on the merged model trains its own Q(W' + s B' A'), not the released one.
+    model = _prepare_model_for_qat(
+        peft.get_peft_model(
+            merged,
+            peft.LoraConfig(r = 8, lora_alpha = 16, target_modules = ["up_proj", "down_proj"]),
+        ),
+        _scheme(scheme),
+        lora_mode = "merged",
+    )
+    for p in model.parameters():
+        if p.requires_grad:
+            torch.nn.init.normal_(p, std = 0.02)
+    with torch.no_grad():
+        torch.testing.assert_close(
+            model(x), _oracle_forward(model, x, split = True), rtol = 1e-5, atol = 1e-5
+        )

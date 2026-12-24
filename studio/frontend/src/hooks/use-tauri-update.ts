@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@/lib/api-base";
 import { engineUpdateInFlight } from "@/lib/desktop-update-activity";
+import { BACKEND_NOT_STARTED, advanceBackend } from "@/lib/desktop-update-progress";
 import {
   copySupportDiagnostics,
   type CopySupportDiagnosticsResult,
@@ -121,10 +122,12 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
   const [progress, setProgress] = useState(0);
   const progressRef = useRef(0);
   const [logs, setLogs] = useState<string[]>([]);
+  const [backendProgress, setBackendProgress] = useState(BACKEND_NOT_STARTED);
   const logsRef = useRef<string[]>([]);
   const [phase, setPhase] = useState<UpdatePhase | null>(null);
   const phaseRef = useRef<UpdatePhase | null>(null);
   const [dismissed, setDismissed] = useState(false);
+  const [reopened, setReopened] = useState(false);
   // An engine update was already installing when this app update started.
   const [withEngines, setWithEngines] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -169,6 +172,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
       setLastFailure(null);
       setError(null);
       setDismissed(false);
+      setReopened(false);
     }
     // An hourly re-offer of the same version must not reopen a dismissed banner.
     updateStatus("available");
@@ -177,9 +181,11 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
   function replaceLogs(nextLogs: string[]) {
     logsRef.current = nextLogs;
     setLogs(nextLogs);
+    setBackendProgress(BACKEND_NOT_STARTED);
   }
 
   function appendLog(line: string) {
+    setBackendProgress((prev) => advanceBackend(prev, line));
     setLogs((prev) => {
       const next = [...prev.slice(-499), line];
       logsRef.current = next;
@@ -443,7 +449,10 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
             resolve(e.payload),
           ).then((u) => cleanups.push(u));
 
-          invoke("start_backend_update").catch((e) => resolve(String(e)));
+          invoke("start_backend_update").then(
+            () => resolve("complete"),
+            (e) => resolve(String(e)),
+          );
         },
       );
 
@@ -576,6 +585,12 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
 
   function dismiss() {
     setDismissed(true);
+    setReopened(false);
+  }
+
+  function reopen() {
+    setDismissed(false);
+    setReopened(true);
   }
 
   function copyDiagnostics(): Promise<CopySupportDiagnosticsResult> {
@@ -603,7 +618,9 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     checkError,
     progress,
     logs,
+    backendProgress,
     dismissed,
+    reopened,
     withEngines,
     error,
     phase,
@@ -618,6 +635,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     retryUpdate,
     skipAndRestart,
     dismiss,
+    reopen,
     copyDiagnostics,
   };
 }

@@ -25,6 +25,7 @@ if _BACKEND_DIR not in sys.path:
 
 from core.inference.tool_loop_controller import (
     UNPARSED_ARGUMENTS_KEY,
+    ToolCallDecision,
     ToolLoopController,
     _noop_result,
     append_deferred_nudges,
@@ -629,8 +630,62 @@ def test_disabled_tool_is_internal_noop_not_visible_tool_error():
     assert not decision.emit_visible_events
     assert completion.model_message()["role"] == "user"
     assert "not enabled" in completion.model_message()["content"]
+    # One wrong name is a slip: the model hears which tools it has and goes on.
+    assert "The tools you have are: web_search." in completion.model_message()["content"]
+    assert not controller.force_final_answer
+    assert [t["function"]["name"] for t in controller.active_tools()] == ["web_search"]
+
+
+def _wrong_names(controller, *names):
+    controller.begin_batch()
+    return [
+        controller.record_noop(controller.prepare_call(_call(name, {"command": "ls"})))
+        for name in names
+    ]
+
+
+def test_only_replies_that_keep_asking_for_missing_tools_end_the_run():
+    controller = ToolLoopController(tools = [_tool("terminal"), _tool("web_search")])
+    # Several wrong names in one reply are one slip.
+    _wrong_names(controller, "bash", "shell", "bash", "run")
+    _wrong_names(controller, "bash")
+    assert not controller.force_final_answer
+    # A call that runs starts the count again.
+    controller.begin_batch()
+    controller.record_result(controller.prepare_call(_call("terminal", {"command": "ls"})), "a.py")
+    for _ in range(2):
+        _wrong_names(controller, "bash")
+    assert not controller.force_final_answer
+    last = _wrong_names(controller, "bash")[0]
     assert controller.force_final_answer
-    assert controller.active_tools() == []
+    assert "Provide the final answer now" in last.model_message()["content"]
+
+
+def test_a_reply_that_also_calls_a_real_tool_does_not_end_the_run():
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for _ in range(2):
+        _wrong_names(controller, "bash")
+    calls = [_call("bash", {"command": "ls"}), _call("terminal", {"command": "ls"})]
+    controller.begin_batch(calls)
+    controller.record_noop(controller.prepare_call(calls[0]))
+    controller.record_result(controller.prepare_call(calls[1]), "a.py")
+    assert not controller.force_final_answer
+
+
+def test_a_wrong_name_is_answered_with_a_bounded_list():
+    controller = ToolLoopController(tools = [_tool(f"tool_{i}") for i in range(200)])
+    text = _wrong_names(controller, "bash")[0].model_message()["content"]
+    assert "tool_29 and 170 more" in text and "tool_30" not in text
+
+
+def test_a_finished_one_shot_tool_is_not_offered_again():
+    controller = ToolLoopController(tools = [_tool("render_html"), _tool("web_search")])
+    controller.begin_batch()
+    controller.record_result(
+        controller.prepare_call(_call("render_html", {"code": "<p>x</p>"})), "ok"
+    )
+    text = _wrong_names(controller, "bash")[0].model_message()["content"]
+    assert "The tools you have are: web_search." in text
 
 
 def test_forced_mismatch_keeps_the_required_tool_active():
@@ -893,6 +948,48 @@ def test_a_malformed_container_is_repaired_only_when_healing(text, repaired):
 
     assert at_seam(True) == repaired
     assert at_seam(False) == text
+
+
+def _held_write_call(
+    monkeypatch,
+    sent,
+    held = True,
+):
+    from core.inference import tool_loop_controller as controller_mod
+
+    name = "mcp__srv1__write"
+    text = {"type": "string"}
+    spec = {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+    spec["function"]["parameters"]["properties"] = {
+        "sha": text,
+        "content": {"anyOf": [text, {"type": "null"}]},
+        "page": {"type": "number"},
+    }
+    monkeypatch.setattr(controller_mod, "_mcp_tool_specs", lambda names: {name: spec})
+    controller = controller_mod.ToolLoopController(
+        tools = [{"type": "function", "function": {"name": "mcp_tool_search"}}],
+        loaded_mcp_tools = (name,),
+    )
+    controller.mcp_listing_held = held
+    call = {"id": "c1", "function": {"name": name, "arguments": json.dumps(sent)}}
+    return controller, controller.prepare_call(call)
+
+
+def test_a_string_the_server_parsed_without_a_schema_is_a_string_again(monkeypatch):
+    sent = {"sha": 1234567, "content": None, "page": 2.5}
+    _, decision = _held_write_call(monkeypatch, sent)
+    assert decision.should_execute
+    assert decision.arguments == {"sha": "1234567", "content": None, "page": 2.5}
+    _, declared = _held_write_call(monkeypatch, {"content": {"a": 1}}, held = False)
+    assert declared.should_execute
+
+
+@pytest.mark.parametrize("value", [3.1, {"private": True}, ["a"]])
+def test_a_string_that_cannot_be_restored_is_asked_for_again(monkeypatch, value):
+    controller, decision = _held_write_call(monkeypatch, {"content": value, "sha": 7})
+    assert decision.action == "schema_needed" and not controller.release_mcp_listing
+    controller.record_noop(decision)
+    assert controller.release_mcp_listing and not controller.force_final_answer
 
 
 def test_an_mcp_tool_call_parsed_from_xml_arrives_typed():
@@ -1373,3 +1470,26 @@ def test_unsloths_own_generators_run_again_on_identical_arguments():
         other.prepare_call(_call("mcp__other__generate_image", {"prompt": "a cat"})).action
         == "duplicate"
     )
+
+
+@pytest.mark.parametrize(
+    "reason, expected",
+    [
+        ("answered", "denied"),
+        ("expired", "expired"),
+        ("cancelled", "cancelled"),
+        ("unattended", "unattended"),
+    ],
+)
+def test_unapproved_card_keeps_its_identity_and_reason(reason, expected):
+    decision = ToolCallDecision(
+        action = "execute",
+        tool_name = "mcp__server__read",
+        arguments = {},
+        card_call_id = "visible-id",
+        provenance = {"mcp_server": "Server"},
+    )
+    event = decision.tool_denied_event(reason)
+    assert event["tool_call_id"] == "visible-id"
+    assert event["provenance"] == {"mcp_server": "Server", "approval_outcome": expected}
+    assert decision.provenance == {"mcp_server": "Server"}

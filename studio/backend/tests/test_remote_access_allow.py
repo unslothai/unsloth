@@ -211,7 +211,7 @@ def test_a_paused_tool_call_says_why_and_names_its_switch(store):
     from core.scheduled_tasks import scheduler
 
     with pytest.raises(scheduler.RunFailed) as exc:
-        scheduler._tool_fields(web_search = False, mcp_enabled = True)
+        scheduler._tool_fields({"mcpServerIds": ["server"]}, {})
     assert "Allow tool calls" in exc.value.message
 
 

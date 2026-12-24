@@ -247,6 +247,7 @@ def _worker(rank, world, port, out, case):
         else:
             res = _case_grads(native, rank, hsdp = case == "hsdp")
         out.put((rank, res))
+        dist.barrier()  # one pair can finish first: a rank that leaves can cut off a joining peer
     except Exception as exc:
         import traceback
         out.put((rank, {"crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"}))

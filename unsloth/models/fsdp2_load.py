@@ -217,6 +217,7 @@ def _materialize(model, name, kwargs, mesh, plan, device):
     model.__dict__[_STATS] = stats
     if owners and world > 1:
         _guard_dora_init()
+        _guard_resize()
     if experts:
         _guard_expert_lora_shape()
     return stats
@@ -619,6 +620,7 @@ def _load_quantizing(
     }
     if live and world > 1:
         _guard_dora_init()
+        _guard_resize()
     state["models"].append(model)
     return loaded
 
@@ -744,6 +746,7 @@ def _load_gguf_chunks(original, cls, name, args, kwargs, mesh, state):
     model.__dict__[_STATS] = {"world": world, "rank": rank, "gguf_packed": True, **counts}
     if live and world > 1:
         _guard_dora_init()
+        _guard_resize()
     if live and experts[0]:
         _guard_expert_lora_shape()
     if scaled[0] and (not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0):
@@ -875,8 +878,106 @@ def _preload(p):
     return getattr(p, _PRELOAD, None) if isinstance(p, torch.Tensor) else None
 
 
+def table_rows(weight):
+    """Rows of the whole table, also where this rank holds only its chunk of them."""
+    info = _preload(weight)
+    return weight.shape[0] if info is None else info["shape"][0]
+
+
+def local_row(weight, row):
+    info = _preload(weight)
+    if info is None:
+        return row if 0 <= row < weight.shape[0] else None
+    start, stop = info["rows"]
+    return row - start if start <= row < stop else None
+
+
 def has_preloaded_shards(model):
     return any(_preload(p) is not None for p in model.parameters())
+
+
+def _vocab_chunks(model):
+    chunks = []
+    for getter in ("get_input_embeddings", "get_output_embeddings"):
+        try:
+            chunks += filter(_sharded_chunk, getattr(model, getter)().parameters())
+        except Exception:
+            continue
+    return chunks
+
+
+def has_sharded_vocab(model):
+    return bool(_vocab_chunks(model))
+
+
+def _keep_sharded_embedding(model, tokenizer):
+    """True when the input embedding is this rank's chunk; rebuilding it would grow it with uninitialized rows."""
+    embedding = model.get_input_embeddings()
+    weight = getattr(embedding, "weight", None)
+    if not _sharded_chunk(weight):
+        return False
+    tokens, rows = len(getattr(tokenizer, "tokenizer", tokenizer) or ()), table_rows(weight)
+    if tokens > rows:
+        refuse_resize(model, tokens)
+    pad = getattr(model.config, "pad_token_id", None)
+    embedding.padding_idx = pad if isinstance(pad, int) and 0 <= pad < rows else None
+    return True
+
+
+def patch_loaded_model(model, tokenizer, **kwargs):
+    from unsloth_zoo.patching_utils import (
+        get_model,
+        patch_model_and_tokenizer,
+        verify_and_set_device,
+    )
+
+    sharded = _keep_sharded_embedding(model, tokenizer)
+    model, tokenizer = patch_model_and_tokenizer(
+        model, tokenizer, fix_embeddings = not sharded, **kwargs
+    )
+    if sharded:
+        # The skipped part also records each layer's device; without it every rank reads cuda:0's RoPE tables.
+        inner, found = get_model(model)
+        for layer in inner.layers if found else ():
+            verify_and_set_device(layer)
+    return model, tokenizer
+
+
+def refuse_resize(model, rows):
+    for weight in _vocab_chunks(model):
+        if table_rows(weight) != rows:
+            raise RuntimeError(
+                f"Unsloth: the vocabulary has to be resized to {rows} rows, but the checkpoint has {table_rows(weight)} "
+                "and native FSDP2 sharded loading gave this rank only a part of them. Set "
+                "UNSLOTH_FSDP2_SHARDED_LOAD=0 to load the whole model on every rank first."
+            )
+
+
+def _guard_resize():
+    """add_new_tokens and user code call resize_token_embeddings directly: refuse it on a chunk."""
+    from transformers import PreTrainedModel
+
+    resize = PreTrainedModel.resize_token_embeddings
+    if getattr(resize, _GUARD, False):
+        return
+
+    @functools.wraps(resize)
+    def resize_token_embeddings(
+        self,
+        new_num_tokens = None,
+        pad_to_multiple_of = None,
+        *args,
+        **kwargs,
+    ):
+        if has_sharded_vocab(self):
+            rows = new_num_tokens or table_rows(_vocab_chunks(self)[0])
+            multiple = pad_to_multiple_of or 1
+            refuse_resize(self, math.ceil(rows / multiple) * multiple)
+            return self.get_input_embeddings()
+        return resize(self, new_num_tokens, pad_to_multiple_of, *args, **kwargs)
+
+    setattr(resize_token_embeddings, _GUARD, True)
+    PreTrainedModel.resize_token_embeddings = resize_token_embeddings
 
 
 def _refuse_weight_dependent_lora_init(model):
@@ -1058,7 +1159,7 @@ _BYTE_GATHER_DTYPES = tuple(
     if hasattr(torch, n)
 )
 
-# Rows per all-gather slice of a replicated chunk: about this many bytes per rank.
+# Rows per all-gather slice of a replicated chunk: about this many bytes received per slice, all ranks together.
 _GATHER_SLICE_BYTES = 64 << 20
 
 
@@ -1113,7 +1214,8 @@ def _full_from_chunks(
     size = math.ceil(rows / world)
     tail = tuple(info["shape"][1:])
     row_bytes = max(1, math.prod(tail) * local.element_size())
-    step = max(1, min(size, _GATHER_SLICE_BYTES // row_bytes)) if size else 1
+    # Budget the world pieces together, not each rank's piece (8 ranks held 8 x 64 MiB beside the full table).
+    step = max(1, min(size, _GATHER_SLICE_BYTES // (row_bytes * world))) if size else 1
     comm = local.device  # the group's device: every slice is gathered there
     target = comm if device is None else torch.device(device)
     if (
@@ -1126,14 +1228,23 @@ def _full_from_chunks(
         _release_cached(comm)
     full = torch.empty((rows,) + tail, dtype = local.dtype, device = target)
     group = mesh.get_group()
+    # NCCL's list all_gather stages through its own flat buffer: gather straight into one.
+    packed = comm.type == "cuda" and "nccl" in str(dist.get_backend(group))
+    # torch 2.14 deprecates all_gather_into_tensor for all_gather_single.
+    gather_into = getattr(dist, "all_gather_single", None) or dist.all_gather_into_tensor
     for start in range(0, size, step):
         n = min(step, size - start)
         piece = torch.zeros((n,) + tail, dtype = local.dtype, device = comm)
         have = max(0, min(n, local.shape[0] - start))
         if have:
             piece[:have].copy_(local[start : start + have])
-        pieces = [torch.empty_like(piece) for _ in range(world)]
-        dist.all_gather(pieces, piece, group = group)
+        if packed:
+            pieces = piece.new_empty((world * n,) + tail)
+            gather_into(pieces, piece, group = group)
+            pieces = pieces.split(n)
+        else:
+            pieces = [torch.empty_like(piece) for _ in range(world)]
+            dist.all_gather(pieces, piece, group = group)
         for r, got in enumerate(pieces):
             first = r * size + start
             keep = min(n, rows - first)

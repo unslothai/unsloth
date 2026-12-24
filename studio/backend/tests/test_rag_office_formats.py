@@ -7,6 +7,7 @@ import datetime as dt
 import io
 import re
 import struct
+import time
 import zipfile
 from email.message import EmailMessage
 from xml.etree import ElementTree as ET
@@ -545,6 +546,22 @@ def _xlsx_sheet(
     return _zip(path, members)
 
 
+def test_xlsx_preserves_uncached_numeric_formulas(tmp_path):
+    path = _zip(
+        tmp_path / "uncached.xlsx",
+        {
+            "xl/workbook.xml": f'<workbook {S}><sheets><sheet name="Formulas" sheetId="1" r:id="rId1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": f'<Relationships {REL}><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+            "xl/worksheets/sheet1.xml": f'<worksheet {S}><sheetData><row r="1">'
+            '<c r="A1"><f>2+3</f></c><c r="C1" t="n"><f>3+4</f><v/></c></row>'
+            '<row r="2"><c r="A2"><f>10+20</f><v>30</v></c>'
+            '<c r="B2" t="str"><f>IF(TRUE,"","x")</f><v/></c><c r="C2"><v>11</v></c>'
+            "</row></sheetData></worksheet>",
+        },
+    )
+    assert _text(path) == "Sheet: Formulas\n=2+3 |  | =3+4\n30 |  | 11"
+
+
 def test_xlsx_places_out_of_order_cells_by_column_reference(tmp_path):
     path = _xlsx_sheet(
         tmp_path / "unordered.xlsx",
@@ -658,6 +675,29 @@ def test_pptx_reads_slides_in_order_with_tables_and_notes(tmp_path):
             "Quarterly review\nRegion | Q1\nNorth | 1200\nRevenue increased\nNotes:\n2026\nSpeaker notes zebramarker",
         )
     ]
+
+
+def test_odt_skips_inline_image_data_but_keeps_text(tmp_path):
+    path = _odf(
+        tmp_path / "image.odt",
+        "<office:text><text:p>Status: "
+        '<draw:frame text:anchor-type="as-char"><draw:image>'
+        "<office:binary-data>iVBORw0KGgo=</office:binary-data>"
+        "<text:p>Approved</text:p></draw:image></draw:frame>"
+        " until March.</text:p></office:text>",
+    )
+    assert _text(path) == "Status: Approved until March."
+
+
+def test_odt_keeps_ruby_base_and_surrounding_text(tmp_path):
+    path = _odf(
+        tmp_path / "ruby.odt",
+        "<office:text><text:p>Guide: "
+        "<text:ruby><text:ruby-base><text:span>東京</text:span></text:ruby-base>"
+        "<text:ruby-text>とうきょう</text:ruby-text></text:ruby>"
+        "都の交通</text:p></office:text>",
+    )
+    assert _text(path) == "Guide: 東京都の交通"
 
 
 def test_odt_reads_paragraphs_spaces_notes_and_tables(tmp_path):
@@ -1101,6 +1141,24 @@ def test_epub_follows_the_spine_and_skips_navigation(tmp_path):
     text = _text(build_epub(tmp_path / "book.epub"))
     assert "navmarker" not in text
     assert text.index("Revenue increased") < text.index("Zebramarker ends the book")
+
+
+@pytest.mark.parametrize("extension", [".xhtml", ".epub"])
+def test_print_page_markers_stay_out_of_document_text(tmp_path, extension):
+    chapter = (
+        '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+        '<body><p>The quick <span epub:type="pagebreak">12</span>brown fox.</p>'
+        '<p>inter<span role="doc-pagebreak">13</span>rupted</p></body></html>'
+    )
+    path = tmp_path / ("chapter" + extension)
+    if extension == ".epub":
+        with zipfile.ZipFile(build_epub(tmp_path / "original.epub")) as book:
+            members = {name: book.read(name) for name in book.namelist()}
+        members["OEBPS/text/c2.xhtml"] = chapter
+        _zip(path, members)
+    else:
+        path.write_text(chapter, encoding = "utf-8")
+    assert "The quick brown fox.\ninterrupted" in _text(path)
 
 
 def test_epub_uses_the_html_fallback_for_unsupported_spine_items(tmp_path):
@@ -1878,6 +1936,21 @@ def test_rtf_refuses_runaway_nesting(tmp_path):
     path.write_bytes(b"{\\rtf1 " + b"{" * 5000)
     with pytest.raises(ValueError, match = "nested too deeply"):
         parsers.parse(str(path))
+
+
+@pytest.mark.parametrize(
+    ("run", "kept"),
+    [(b" " * 200_000, " " * 200_000), (rb"\cell" * 40_000 + b" ", " | " * 40_000)],
+    ids = ["spaces", "cells"],
+)
+def test_rtf_cleans_up_a_long_run_in_linear_time(tmp_path, run, kept):
+    """Every position of the run used to scan to its end: minutes with the whole server waiting."""
+    path = tmp_path / "run.rtf"
+    path.write_bytes(rb"{\rtf1\ansi a" + run + rb"b\par c" + run + rb"\par d}")
+    started = time.perf_counter()
+    text = _text(path)
+    assert time.perf_counter() - started < 10
+    assert text == f"a{kept}b\nc\nd"
 
 
 def test_rtf_negative_binary_length_is_ignored(tmp_path):

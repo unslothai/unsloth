@@ -60,3 +60,40 @@ def test_floor_memory_refusal_is_preserved(monkeypatch, decoder):
     monkeypatch.setattr(vt, "_free_mib", lambda *a, **kw: (512, 1))
     assert vt.floor_shortfall(vae, z) is not None
     assert vt.decode_tile_budget(vae, z) == 32**2
+
+
+@pytest.fixture
+def discrete16(monkeypatch, decoder):
+    from core.inference import host_pinning
+
+    state = {"integrated": False, "total": 16304.0}
+    monkeypatch.setattr(
+        host_pinning, "device_integrated_status", lambda device = None: state["integrated"]
+    )
+    monkeypatch.setattr(vt, "_card_total_mib", lambda device: state["total"], raising = False)
+    monkeypatch.setattr(vt, "_free_mib", lambda *a, **kw: (4600, 1))
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_VAE_ROCM_WIDE_TILE", raising = False)
+    return decoder, state
+
+
+def test_discrete_16gb_rocm_card_decodes_qwen_in_40_latent_tiles(discrete16):
+    (vae, z), _state = discrete16
+    budget = vt.decode_tile_budget(vae, z)
+    assert vt.choose_tiles(64, 64, budget) == (40, 40)
+    assert len(vt.tile_starts(64, 40, vt.OVERLAP_LATENTS)) == 2
+
+
+@pytest.mark.parametrize("case", ["integrated", "unknown", "12gb", "short_free", "kill_switch"])
+def test_wide_tile_falls_back_to_the_32_latent_floor(monkeypatch, discrete16, case):
+    (vae, z), state = discrete16
+    if case == "integrated":
+        state["integrated"] = True
+    elif case == "unknown":
+        state["integrated"] = None
+    elif case == "12gb":
+        state["total"] = 12272.0
+    elif case == "short_free":
+        monkeypatch.setattr(vt, "_free_mib", lambda *a, **kw: (3500, 1))
+    else:
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_VAE_ROCM_WIDE_TILE", "0")
+    assert vt.choose_tiles(64, 64, vt.decode_tile_budget(vae, z)) == (32, 32)

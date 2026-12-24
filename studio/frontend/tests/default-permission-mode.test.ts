@@ -6,6 +6,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 const browser = installLocalStorageFake();
 browser.store.set("unsloth_chat_settings_imported_to_studio_db", "true");
@@ -30,6 +31,7 @@ const CHAT = "chat-open-in-settings";
 
 async function load(name: string) {
   const module = (await import(`${STORE}?scenario=${name}`)) as Runtime;
+  runtimes.push(module);
   return Object.assign(() => module.useChatRuntimeStore.getState(), { module });
 }
 
@@ -46,9 +48,12 @@ function open(
   );
 }
 
-async function settle(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 900));
-}
+const runtimes: Runtime[] = [];
+// A chat's settings are written through an import, which no timer covers.
+const elapse = mockElapsedTime(() =>
+  Promise.all(runtimes.map((runtime) => runtime.awaitStartedThreadScopedSettingsWrites())),
+);
+const settle = () => elapse(900);
 
 test("a level picked in Settings with a chat open becomes the default for new chats and restarts", async () => {
   threadRows.reset();
@@ -290,5 +295,116 @@ test("the Full access banner's Learn more opens the sandboxing docs", async () =
   assert.equal(
     SANDBOX_DOCS_URL,
     "https://unsloth.ai/docs/new/studio/sandboxing-in-unsloth",
+  );
+});
+
+test("asking again takes back Always allow", async () => {
+  const state = await load("ask-forgets-always-allow");
+  const remembered = () => [...state().alwaysAllowToolsBySession.keys()].sort();
+  const allow = () => {
+    state().setPermissionMode("auto");
+    for (const scope of ["_default:chat-a", "project:chat-a", "_default:chat-b"]) {
+      state().allowToolAlways(scope, "terminal");
+    }
+  };
+  open(state, "chat-a");
+  for (const ask of [() => state().setPermissionMode("ask"), () => state().setConfirmToolCalls(true)]) {
+    allow();
+    ask();
+    assert.equal(state().permissionMode, "ask");
+    assert.deepEqual(remembered(), ["_default:chat-b"], "only the open chat asks again");
+  }
+  allow();
+  state().setDefaultPermissionMode("ask");
+  assert.deepEqual(remembered(), [], "a new default covers every chat");
+
+  allow();
+  open(state, null);
+  state().setPermissionMode("ask");
+  assert.deepEqual(remembered(), [], "Compare has no open chat, so its panes ask again too");
+
+  allow();
+  state().setActiveThreadId("draft");
+  state().applyThreadScopedSettings(null, null);
+  state().setPermissionMode("ask");
+  assert.deepEqual(remembered(), [], "an unsent chat's level is the default");
+});
+
+test("Always allow holds when pressed while asking, and through every looser level", async () => {
+  const state = await load("always-allow-holds");
+  open(state, "chat-a");
+  state().setPermissionMode("ask");
+  state().allowToolAlways("_default:chat-a", "terminal");
+  for (const level of ["auto", "off"] as const) state().setPermissionMode(level);
+  state().setConfirmToolCalls(false);
+  assert.deepEqual([...state().alwaysAllowToolsBySession.keys()], ["_default:chat-a"]);
+});
+
+test("Ask takes back Always allow in the open chat and its side chats together, and in no other chat", async () => {
+  const state = await load("ask-with-side-chats");
+  open(state, "main");
+  const shared = ["side-1", "side-2", undefined].map((id) => state.module.shareLevelWithSideChat(() => id));
+  const allow = (...chats: string[]) => {
+    for (const chat of chats) state().allowToolAlways(`_default:${chat}`, "terminal");
+  };
+  const remembered = () => [...state().alwaysAllowToolsBySession.keys()].map((scope) => scope.split(":")[1]).sort();
+  for (const ask of [() => state().setPermissionMode("ask"), () => state().setConfirmToolCalls(true)]) {
+    state().setPermissionMode("auto");
+    allow("main", "side-1", "side-2", "other", "side-of-other");
+    ask();
+    assert.deepEqual(remembered(), ["other", "side-of-other"]);
+    allow("side-1");
+    open(state, "other");
+    open(state, "main");
+    state().setDeepResearchEnabled(true);
+    assert.deepEqual(remembered(), ["other", "side-1", "side-of-other"], "pressed while asking, it holds");
+  }
+  for (const closed of shared) closed();
+  state().setPermissionMode("auto");
+  state().setPermissionMode("ask");
+  assert.deepEqual(remembered(), ["other", "side-1", "side-of-other"], "a closed side chat is no longer asked for");
+});
+
+test("a level picked for the open chat ends its side chat's own Full access, and no other chat's", async () => {
+  const state = await load("side-chat-full-access");
+  open(state, "main");
+  const close = state.module.shareLevelWithSideChat(() => "side");
+  const grant = () => {
+    for (const threadId of ["side", "other"]) {
+      state().grantChatFullAccess({ runId: `run-${threadId}`, threadId, sessionId: "s" });
+    }
+  };
+  const granted = () => Object.keys(state().chatFullAccessGrants).sort();
+  for (const pick of [() => state().setPermissionMode("ask"), () => state().setPermissionMode("auto"), () => state().setConfirmToolCalls(true)]) {
+    grant();
+    pick();
+    assert.deepEqual(granted(), ["run-other"]);
+  }
+  grant();
+  state().setDeepResearchEnabled(true);
+  assert.deepEqual(granted(), ["run-other", "run-side"], "Deep research is no level");
+  close();
+});
+
+test("a side chat started in a used tab is allowed nothing the last one was", async () => {
+  const state = await load("side-chat-reused-tab");
+  open(state, "main");
+  for (const threadId of ["side", "main"]) {
+    state().allowToolAlways(`_default:${threadId}`, "terminal");
+    state().grantChatFullAccess({ runId: `run-${threadId}`, threadId, sessionId: "s" });
+  }
+  const version = state().chatPermissionChoiceVersion;
+  state.module.forgetChatPermissions("side");
+  assert.equal(state().chatPermissionChoiceVersion, version + 1, "a late answer grants nothing");
+  assert.deepEqual([...state().alwaysAllowToolsBySession.keys()], ["_default:main"]);
+  assert.deepEqual(Object.keys(state().chatFullAccessGrants), ["run-main"]);
+  assert.equal(state().permissionMode, "full");
+});
+
+test("picking Ask while already on Ask reaches the store", async () => {
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  assert.match(
+    await readSrcAsync("features/chat/permission-mode-select.tsx"),
+    /if \(option\.value === permissionMode && option\.value !== "ask"\) return;/,
   );
 });

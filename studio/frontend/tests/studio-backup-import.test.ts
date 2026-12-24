@@ -207,11 +207,19 @@ function backup() {
       instructions: "Be brief",
       rootPath: "/old/machine/Research-p1",
       sandboxPath: "/old/machine/Research-p1/sandbox",
+      memoryMode: "off",
       archived: false,
       createdAt: 900,
       updatedAt: 950,
     },
-    { id: "p2", name: "Unused", archived: false, createdAt: 1, updatedAt: 1 },
+    {
+      id: "p2",
+      name: "Unused",
+      memoryMode: "project_only",
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    },
   ];
   const threads: ThreadRecord[] = [
     {
@@ -277,10 +285,16 @@ test("a Studio backup restores one chat per thread, with titles, branches, archi
   assert.equal(recipe.projectId, null);
 
   assert.deepEqual(
-    projects.map(({ id, name, instructions, rootPath }) => ({ id, name, instructions, rootPath })),
+    projects.map(({ id, name, instructions, rootPath, memoryMode }) => ({
+      id,
+      name,
+      instructions,
+      rootPath,
+      memoryMode,
+    })),
     [
-      { id: "p1", name: "Research", instructions: "", rootPath: undefined },
-      { id: "p2", name: "Unused", instructions: "", rootPath: undefined },
+      { id: "p1", name: "Research", instructions: "", rootPath: undefined, memoryMode: "off" },
+      { id: "p2", name: "Unused", instructions: "", rootPath: undefined, memoryMode: "project_only" },
     ],
   );
 
@@ -372,6 +386,28 @@ test("an existing project is left as it is, and importing into a project overrid
   await into.module.importConversationsFromSource(sourceOf("backup.json", backup()), "target");
   assert.deepEqual(into.projects, []);
   assert.deepEqual(into.threads.map(({ projectId }) => projectId), ["target", "target"]);
+});
+
+test("a Qwen Chat account export opens every chat it wraps", async () => {
+  const chat = (title: string) => ({
+    title,
+    chat: {
+      history: {
+        currentId: "a",
+        messages: {
+          u: { id: "u", parentId: null, role: "user", content: "Which shop?", timestamp: 1 },
+          a: { id: "a", parentId: "u", role: "assistant", content: "", content_list: [{ phase: "answer", content: title }], timestamp: 2 },
+        },
+      },
+    },
+  });
+  const { module, threads, messages } = harness();
+  const wrapped = { success: true, request_id: "r", data: [chat("One"), chat("Two")] };
+
+  assert.deepEqual(await module.importConversationsFromSource(sourceOf("qwen.json", wrapped)), { imported: 2, failed: 0 });
+  assert.deepEqual(threads.map(({ title }) => title), ["One", "Two"]);
+  assert.deepEqual(threads.map(({ id }) => messages.get(id)?.at(-1)?.content), [[{ type: "text", text: "One" }], [{ type: "text", text: "Two" }]]);
+  assert.deepEqual(await module.importConversationsFromSource(sourceOf("other.json", { data: [{ a: 1 }] })), { imported: 0, failed: 0 });
 });
 
 test("the archived-only export imports just its archived chats", async () => {

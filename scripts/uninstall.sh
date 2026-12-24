@@ -26,7 +26,7 @@ is not (dash, busybox sh) the shell exits with "Illegal option -h".
 Stops running Unsloth Studio servers, then removes the install dir, launcher
 data dir, CLI shim, desktop shortcut, macOS .app bundle and Launch Services
 entry. In a default-mode install it also removes the shared prebuilts that sit
-beside the install dir: ~/.unsloth/{llama.cpp,node,whisper.cpp,audio.cpp,.cache}.
+beside the install dir: ~/.unsloth/{llama.cpp,.backend-cache,node,whisper.cpp,audio.cpp,.cache}.
 The Hugging Face cache at ~/.cache/huggingface is left in place (only audio.cpp's
 unsloth-audiocpp-links beside it goes), as is anything else you keep under
 ~/.unsloth. A shared uv package cache (`uv cache dir`) is also left when install
@@ -795,6 +795,8 @@ _unsloth_uninstall_main() {
                 else
                     _remove_path "$_mr_path"
                 fi
+                # What an interrupted update keeps for its next run.
+                _remove_path "$_mr_root/.staging/$_mr_child.downloads"
             done
             for _mr_lock in .llama.cpp.install.lock .node.install.lock \
                     .whisper.cpp.install.lock .audio.cpp.install.lock .sd.cpp.install.lock; do
@@ -802,6 +804,12 @@ _unsloth_uninstall_main() {
             done
             # Shared .staging is pruned only when empty; rmdir, not a recursive delete.
             rmdir "$_mr_root/.staging" 2>/dev/null || true
+            for _mr_parked in "$_mr_root/.backend-cache"/llama.cpp.*; do
+                if [ -f "$_mr_parked/.unsloth-studio-owned" ]; then
+                    _remove_path "$_mr_parked"
+                fi
+            done
+            rmdir "$_mr_root/.backend-cache" 2>/dev/null || true
             # The exact shape prebuilt_core.py leaves: a component lock name, ".stale.", and the
             # pid. A bare .*.install.lock.stale.* also matched .backup.install.lock.stale.copy.
             for _mr_lock in .llama.cpp.install.lock .node.install.lock \
@@ -831,6 +839,7 @@ _unsloth_uninstall_main() {
     # Shared llama.cpp build + cache, siblings of studio in default mode (deleting studio misses
     # them). No-op in env/custom mode and when absent. A user-set UNSLOTH_LLAMA_CPP_PATH is kept.
     _remove_path "$HOME/.unsloth/llama.cpp"
+    _remove_path "$HOME/.unsloth/.backend-cache"
     # A user's own stable-diffusion.cpp checkout may sit here, so require our owner marker.
     _default_sd_cpp="$HOME/.unsloth/stable-diffusion.cpp"
     if [ -e "$_default_sd_cpp" ] && [ ! -f "$_default_sd_cpp/.unsloth-studio-owned" ]; then
@@ -1059,6 +1068,8 @@ _unsloth_uninstall_main() {
             _remove_path "$(_xdg_dir "${XDG_CACHE_HOME:-}" "$HOME/.cache")/$_bid"
             _remove_path "$(_xdg_dir "${XDG_CONFIG_HOME:-}" "$HOME/.config")/$_bid"
             _remove_path "$(_xdg_dir "${XDG_STATE_HOME:-}" "$HOME/.local/state")/$_bid"
+            # The desktop app's driver rule (nvidia_video_memory.rs); it covers every WebKitGTK app.
+            _remove_path "$HOME/.nv/nvidia-application-profiles-rc.d/unsloth-studio"
             echo "Removing Linux .desktop entry..."
             _remove_path "$HOME/.local/share/applications/unsloth-studio.desktop"
             # tauri-plugin-deep-link rewrites this on every launch and honours XDG_DATA_HOME.

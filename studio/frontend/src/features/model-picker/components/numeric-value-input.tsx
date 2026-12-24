@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import { cn } from "@/lib/utils";
 import {
   forwardRef,
@@ -39,9 +40,7 @@ export function snapSliderToStep(value: number, step: number, min: number, max: 
 
 function sanitizeNumeric(raw: string, allowNegative: boolean): string {
   const sign = allowNegative && raw.startsWith("-") ? "-" : "";
-  const [head, ...rest] = raw.replace(/[^\d.]/g, "").split(".");
-  const tail = rest.length > 0 ? `.${rest.join("")}` : "";
-  return `${sign}${head}${tail}`;
+  return `${sign}${raw.replace(/[^\d.,]/g, "")}`;
 }
 
 export type NumericValueInputHandle = {
@@ -57,6 +56,8 @@ export const NumericValueInput = forwardRef<
     step: number;
     onChange: (v: number) => void;
     displayValue?: string;
+    // Formats the value itself for display; unlike displayValue it is no placeholder, so isEdit ignores it.
+    formatValue?: (v: number) => string;
     derived?: boolean;
     className?: string;
     ariaLabel?: string;
@@ -75,6 +76,7 @@ export const NumericValueInput = forwardRef<
     step,
     onChange,
     displayValue,
+    formatValue,
     derived = false,
     className,
     ariaLabel,
@@ -103,7 +105,8 @@ export const NumericValueInput = forwardRef<
   const isEdit = (final: number) =>
     final !== value || displayValue != null || derived;
 
-  const commitDraft = (raw: string): number | null => {
+  const commitDraft = (typed: string): number | null => {
+    const raw = normalizeTypedNumber(typed, Number.isInteger(step));
     const parsed = Number.parseFloat(raw);
     if (!Number.isFinite(parsed)) {
       return null;
@@ -135,7 +138,8 @@ export const NumericValueInput = forwardRef<
           if (focused) {
             setFocused(false);
           }
-          return final;
+          // Same gate as the blur bridge: an unchanged number is no pin.
+          return final != null && isEdit(final) ? final : null;
         }
         const blurCommitted = lastBlurCommittedRef.current;
         if (blurCommitted != null) {
@@ -154,7 +158,7 @@ export const NumericValueInput = forwardRef<
     [derived, displayValue, draft, focused, max, min, onChange, step, value],
   );
 
-  const displayed = focused ? draft : (displayValue ?? String(value));
+  const displayed = focused ? draft : (displayValue ?? formatValue?.(value) ?? String(value));
 
   return (
     <input

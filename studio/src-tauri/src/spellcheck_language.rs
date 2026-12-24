@@ -44,14 +44,12 @@ fn write_setting(config_dir: &Path, language: Option<&str>) -> std::io::Result<(
     }
 }
 
-/// Explicit args replace wry's WebView2 defaults, so the defaults are repeated when there are none.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn with_windows_lang(args: Option<String>, language: Option<&str>) -> Option<String> {
-    let Some(language) = language else {
-        return args;
-    };
-    let base = args.unwrap_or_else(|| crate::gpu_rendering::WEBVIEW2_DEFAULT_ARGS.to_string());
-    Some(format!("{base} --lang={language}"))
+pub fn with_windows_lang(args: String, language: Option<&str>) -> String {
+    match language {
+        Some(language) => format!("{args} --lang={language}"),
+        None => args,
+    }
 }
 
 /// enchant names (`en_US`); empty is the locale's dictionary.
@@ -199,17 +197,13 @@ mod tests {
 
     #[test]
     fn the_windows_arguments_keep_wrys_defaults_and_the_gpu_switch() {
-        use crate::gpu_rendering::{
-            windows_main_browser_args, GpuRendering, WEBVIEW2_DEFAULT_ARGS,
-        };
-        assert_eq!(with_windows_lang(None, None), None);
-        assert_eq!(
-            with_windows_lang(None, Some("en-US")).unwrap(),
-            format!("{WEBVIEW2_DEFAULT_ARGS} --lang=en-US")
-        );
-        let off = windows_main_browser_args(GpuRendering::Off);
-        let both = with_windows_lang(off.clone(), Some("de-DE")).unwrap();
-        assert_eq!(both, format!("{} --lang=de-DE", off.unwrap()));
+        use crate::gpu_rendering::{windows_main_browser_args, GpuRendering};
+        for setting in [GpuRendering::Auto, GpuRendering::Off] {
+            let args = windows_main_browser_args(setting);
+            assert_eq!(with_windows_lang(args.clone(), None), args);
+            let both = with_windows_lang(args.clone(), Some("de-DE"));
+            assert_eq!(both, format!("{args} --lang=de-DE"));
+        }
         assert_eq!(webkit_languages(Some("en-US")), ["en_US"]);
         assert!(webkit_languages(None).is_empty());
     }

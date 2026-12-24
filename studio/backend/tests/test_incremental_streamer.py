@@ -90,6 +90,17 @@ class _Incremental(_Recording, IncrementalTextIteratorStreamer):
     pass
 
 
+class _DecodeOnce:
+    def __init__(self, source):
+        self._source, self._texts = source, {}
+
+    def decode(self, ids, **kwargs):
+        key = (tuple(ids) if isinstance(ids, list) else ids, *sorted(kwargs.items()))
+        if key not in self._texts:
+            self._texts[key] = self._source.decode(ids, **kwargs)
+        return self._texts[key]
+
+
 def _drive(cls, source, ids, *, skip_prompt, sizes, generations, **decode_kwargs):
     streamer = cls(source, skip_prompt = skip_prompt, **decode_kwargs)
     for _ in range(generations):
@@ -129,11 +140,12 @@ def test_chunks_equal_upstream(tokenizer, mode):
             )
             kwargs = {"skip_special_tokens": False}
         sizes = [1 if rng.random() < 0.9 else rng.randint(2, 5) for _ in ids]
+        whole = _DecodeOnce(make())
         for skip_prompt in (True, False):
             options = dict(skip_prompt = skip_prompt, sizes = sizes, generations = 2, **kwargs)
-            expected = _drive(_Reference, make(), ids, **options).chunks
+            expected = _drive(_Reference, whole, ids, **options).chunks
             if _UPSTREAM_HAS_524_PUT:
-                assert _drive(_Upstream, make(), ids, **options).chunks == expected, name
+                assert _drive(_Upstream, whole, ids, **options).chunks == expected, name
             streamer = _drive(_Incremental, make(), ids, **options)
             assert streamer.chunks == expected, (name, skip_prompt)
             if name.endswith("-one-line") and len(ids) > 2 * incremental_streamer._MIN_LINE_IDS:
@@ -297,3 +309,45 @@ def test_streamed_text_keeps_indentation(real_tokenizer, mode):
             assert source.decode(ids[:index], skip_special_tokens = True).startswith(printed)
         streamer.end()
         assert "".join(text for text, _ in streamer.chunks) == full
+
+
+@pytest.mark.parametrize("name", sorted(_TOKENIZERS))
+@pytest.mark.parametrize("cut", [1, 2, 5])
+def test_a_continued_reply_decodes_after_the_end_of_the_prompt(name, cut):
+    source = _TOKENIZERS[name]()
+    ids = source.encode("for cell in rows: print(cell)")
+    before, after = ids[:cut], ids[cut:]
+    streamer = _Incremental(source, skip_prompt = True)
+    streamer.continued = True
+    streamer.put(torch.tensor([before]))
+    for token_id in after:
+        streamer.put(torch.tensor([token_id]))
+    streamer.end()
+    assert source.decode(before) + "".join(text for text, _ in streamer.chunks) == source.decode(
+        ids
+    )
+
+
+@pytest.mark.parametrize("name", sorted(_TOKENIZERS))
+@pytest.mark.parametrize("stop", [None, ["ZZZ"]])
+@pytest.mark.parametrize(
+    "before, reply", [("for cell", " in rows"), ("done 😀", "😀 yes"), ("a", "b c")]
+)
+def test_a_continued_reply_decodes_as_a_text_that_goes_on(name, stop, before, reply):
+    inference = pytest.importorskip("core.inference.inference")
+    source = _TOKENIZERS[name]()
+    prompt = source.encode(before, add_special_tokens = False)
+    lead = source.encode("a", add_special_tokens = False)
+    after = source.encode("a" + reply, add_special_tokens = False)
+    if after[: len(lead)] != lead:
+        pytest.skip("the reply's first piece merges with the letter before it")
+    streamer = _Incremental(source, skip_prompt = True)
+    streamer.continued = True
+    wrapped = inference._StopSequenceStreamer(streamer, stop)
+    wrapped.put(torch.tensor([prompt]))
+    for token_id in after[len(lead) :]:
+        wrapped.put(torch.tensor([token_id]))
+    wrapped.end()
+    whole = source.decode(after)[len(source.decode(lead)) :]
+    assert whole == reply or name == "metaspace"
+    assert "".join(text for text, _ in streamer.chunks) == whole

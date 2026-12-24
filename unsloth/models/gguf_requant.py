@@ -51,7 +51,7 @@ def _sqrt(x):
 
 
 def _f32(value):
-    return torch.tensor(value, dtype = torch.float32).item()
+    return torch.tensor(value, dtype = torch.float32, device = "cpu").item()
 
 
 def _fp16_round_trip(x):
@@ -241,6 +241,8 @@ def _quantize_q8_0(x):
     d = _divs(amax, 127.0)
     inverse = torch.where(d != 0, _rdiv(1.0, torch.where(d != 0, d, 1.0)), 0.0)
     scaled = x * inverse[:, None]
+    # As in _pack_q4_legacy: a subnormal d makes id infinite, and CUDA's int8 of infinity is not the CPU's 0.
+    scaled = torch.where(torch.isfinite(scaled), scaled, 0.0)
     # roundf: half away from zero.
     q = torch.sign(scaled) * torch.floor(scaled.abs() + 0.5)
     return torch.cat([_fp16_bytes(d), q.to(torch.int8).view(torch.uint8).reshape(nb, 32)], dim = -1)
