@@ -16505,7 +16505,7 @@ _PIN_OPT_INS = (
         requires = ("GGML_ALLOC_NEMO_PAIR",),
         when = _moe_cache_on,
     ),
-    # unslothai/llama.cpp#780. Measured only on the Windows 32 GB, 64 GB RAM plan (experts mapped); 128 GB and Linux unmeasured.
+    # unslothai/llama.cpp#780. Measured only on the Windows 32 GB, 64 GB RAM plan (experts mapped); 128 GB and Linux stay off.
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
         "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
