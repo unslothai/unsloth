@@ -33,10 +33,11 @@ class TurnFailed(Exception):
         self.code = code or "failed"
         self.message = message or code or "failed"
         self.partial: list[dict] = []
+        self.waited = False
 
     @property
     def transient(self) -> bool:
-        return self.code in TRANSIENT_CODES
+        return self.code in TRANSIENT_CODES and not self.waited
 
 
 @dataclass
