@@ -39,13 +39,26 @@ def wait_state(predicate):
 def _watch_requests(page):
     """What the page asked for and did not get: one lost module leaves an empty page and no error."""
     failed, waiting = [], []
-    page.on("request", waiting.append)
-    page.on("requestfinished", waiting.remove)
+
+    # Plain functions: Playwright cannot register a builtin method such as list.append.
+    def asked(req):
+        waiting.append(req)
+
+    def answered(res):
+        if res.status >= 400:
+            failed.append(f"{res.url}: HTTP {res.status}")
+
+    def finished(req):
+        if req in waiting:
+            waiting.remove(req)
 
     def lost(req):
-        waiting.remove(req)
+        finished(req)
         failed.append(f"{req.url}: {req.failure}")
 
+    page.on("request", asked)
+    page.on("response", answered)
+    page.on("requestfinished", finished)
     page.on("requestfailed", lost)
     return lambda: {"failed": failed[:20], "unanswered": [req.url for req in waiting[:20]]}
 
