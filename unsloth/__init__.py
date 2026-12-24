@@ -2453,6 +2453,14 @@ else:
     except Exception:
         pass
     try:
+        from .import_fixes import (
+            patch_trainer_resume_without_grad_scaler as _patch_resume_scaler,
+        )
+        _patch_resume_scaler()
+        del _patch_resume_scaler
+    except Exception:
+        pass
+    try:
         from .import_fixes import fix_gemma4_string_tool_arguments as _fix_gemma4_tool_args
         _fix_gemma4_tool_args()
         del _fix_gemma4_tool_args

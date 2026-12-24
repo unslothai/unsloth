@@ -215,8 +215,9 @@ def h3_process_held_host_bytes() -> int:
 H3_HOST_GUARD_CREDIT_MAPPED_ENV = "UNSLOTH_H3_HOST_GUARD_CREDIT_MAPPED"
 
 
-def h3_host_capacity_bytes() -> int:
-    """Clean mapped pages count as reclaimable, else MGLRU list moves flip the reading."""
+def h3_host_capacity_bytes(outgoing_bytes: int = 0) -> int:
+    """Clean mapped pages count as reclaimable, else MGLRU list moves flip the reading. ``outgoing_bytes``: see
+    ``gpu_residency.outgoing_server_host_bytes``."""
     import psutil
     from utils import host_memory
 
@@ -226,7 +227,7 @@ def h3_host_capacity_bytes() -> int:
     headroom_mib = host_memory.cgroup_headroom_mib(budgets)
     if headroom_mib is not None:
         available = min(available, int(headroom_mib) << 20)
-    capacity = available + h3_process_held_host_bytes()
+    capacity = available + outgoing_bytes + h3_process_held_host_bytes()
     limit_mib = host_memory.cgroup_limit_mib(budgets)
     if limit_mib is not None:
         capacity = min(capacity, int(limit_mib) << 20)
@@ -445,6 +446,7 @@ def h3_diffusers_preload_host_shortfall(
     *,
     whole_set_resident: bool = False,
     released_gb: float = 0.0,
+    outgoing_bytes: int = 0,
 ) -> Optional[str]:
     """Refusal for an H3 Diffusers load whose every render ``h3_host_ram_shortfall`` would refuse, else None.
 
@@ -453,7 +455,8 @@ def h3_diffusers_preload_host_shortfall(
     both the generate-time capacity reading and the host's whole RAM fall short: evicting another model before the load
     can raise the capacity reading, never past the whole RAM. ``whole_set_resident``: the caller expects every component
     on the GPU, so only that placement's floor applies. ``released_gb`` lowers the floor, but then only free RAM counts:
-    a host this small is killed when other programs hold the rest."""
+    a host this small is killed when other programs hold the rest. ``outgoing_bytes``: what the load unloads first gives
+    back (``gpu_residency.outgoing_server_host_bytes``)."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",
@@ -474,10 +477,20 @@ def h3_diffusers_preload_host_shortfall(
     if released_gb > 0 and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, floor_gb - released_gb):
         if capacity_gb + 0.5 >= floor_gb - released_gb:
             return None
+        state, advice = "is free", "Close other programs or unload other models and load it again."
+        if outgoing_bytes:
+            from .gpu_arbiter import VIDEO, residents
+
+            # No tolerance until the other models are gone: the check after the unload must not refuse what passed here.
+            slack_gb = 0.0 if {*residents()} - {VIDEO} else 0.5
+            capacity_gb = min(total_gb, h3_host_capacity_bytes(outgoing_bytes) / 1_000_000_000)
+            if capacity_gb + slack_gb >= floor_gb - released_gb:
+                return None
+            state = "would be free once Studio unloads the model it has loaded"
+            advice = "Close other programs and load it again."
         return (
             f"MiniMax-H3 needs about {floor_gb - released_gb:.0f} GB of free system RAM on this GPU; "
-            f"{capacity_gb:.1f} GB of {total_gb:.1f} GB is free, so it was not downloaded or loaded. Close other "
-            "programs or unload other models and load it again."
+            f"{capacity_gb:.1f} GB of {total_gb:.1f} GB {state}, so it was not downloaded or loaded. {advice}"
         )
     why = (
         "its text encoder and denoiser weights stay in host RAM between steps"
@@ -495,6 +508,22 @@ def h3_diffusers_preload_host_shortfall(
 H3_DIFFUSERS_FIT_TIERS_ENV = "UNSLOTH_H3_DIFFUSERS_WIDE_TIERS"
 H3_DIFFUSERS_CATALOG_TIER_GPU_GIB = 30.0
 H3_DIFFUSERS_CATALOG_TIER_RAM_GIB = 80.0
+# Measured with 11.6 GiB free on 12 GB NVIDIA cards; Windows, WSL2 and laptops are unmeasured, so they stay off unless the switch is "1".
+H3_12GB_TIER_ENV = "UNSLOTH_H3_DIFFUSERS_12GB_TIER"
+H3_12GB_TIER_GPU_GIB = 11.5
+
+
+def h3_12gb_tier_applies(laptop: bool = False) -> bool:
+    value = os.environ.get(H3_12GB_TIER_ENV, "").strip().lower()
+    if value in ("0", "off", "false", "no"):
+        return False
+    if value in ("1", "on", "true", "yes"):
+        return True
+    if laptop or platform.system() != "Linux":
+        return False
+    from utils.paths.path_utils import _is_wsl
+
+    return not _is_wsl()
 
 
 def _h3_streamed_default_request_gpu_gib() -> float:
@@ -530,7 +559,7 @@ def _h3_streamed_host_floor_gib(
     return float(math.ceil(floor_gb * 1e9 / 2**30))
 
 
-def h3_diffusers_fit_tiers(nvidia: bool = False) -> list[dict]:
+def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[dict]:
     """Extra H3 Diffusers picker tiers; [] when UNSLOTH_H3_DIFFUSERS_WIDE_TIERS=0; must stay torch-free since /api/system polls it."""
     import os
 
@@ -553,6 +582,14 @@ def h3_diffusers_fit_tiers(nvidia: bool = False) -> list[dict]:
         else H3_DIFFUSERS_CATALOG_TIER_RAM_GIB
     )
     tiers = [{"gpu_gb": gpu_gib, "system_ram_gb": ram_gib, "requires_quantised_streaming": True}]
+    if nvidia and te_streamed and single_copy and h3_12gb_tier_applies(laptop):
+        tiers.append(
+            {
+                "gpu_gb": H3_12GB_TIER_GPU_GIB,
+                "system_ram_gb": ram_gib,
+                "requires_quantised_streaming": True,
+            }
+        )
     if (
         nvidia
         and te_streamed
