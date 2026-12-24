@@ -56,6 +56,8 @@ export const SETTLE_MS = 200;
 export const MOUNT_HOLD_MS = 350;
 /** Upper bound while an animation runs whose end event never arrives (an element removed mid-animation). */
 export const ANIMATION_HOLD_MS = 1000;
+/** The welcome header fade (index.css): it follows the scroll position, so it starts without anything moving. */
+export const SCROLL_FADE_ANIMATION = "thread-welcome-block-fade";
 
 type Timer = ReturnType<typeof setTimeout>;
 
@@ -201,6 +203,7 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
   };
 
   const onAnimationStart = (event: Event) => {
+    if ((event as AnimationEvent).animationName === SCROLL_FADE_ANIMATION) return;
     const el = event.target;
     if (isElement(el) && el.matches(GLASS_MOTION_SURFACES)) holdMotion(el, ANIMATION_HOLD_MS, MOUNT_HOLD_MS);
   };
