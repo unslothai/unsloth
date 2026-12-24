@@ -81,10 +81,10 @@ from core.inference.context_window import (
     local_fit_limits,
     prompt_budget,
     compact_completed_tool_arguments,
-    compact_executed_call_arguments,
     compact_newest_tool_arguments,
     compact_refused_tool_arguments,
     _last_index_with_call,
+    source_of,
     estimate_message_tokens_with_priced_images,
     _reply_floor,
     estimate_messages_tokens_conservative,
@@ -101,6 +101,7 @@ from core.inference.context_window import (
     tool_result_budget,
     turn_is_servable,
     turn_overflow_tokens,
+    without_own_text,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
 from core.inference.llama_video_input import video_tools
@@ -354,6 +355,8 @@ def _fit_context(messages, **kwargs):
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     retain_tool_receipts = kwargs.pop("retain_tool_receipts", False)
     replay_only = bool(kwargs.pop("replay_only", False))
+    recalled_message_ids = kwargs.pop("recalled_message_ids", None)
+    turn_record = kwargs.pop("turn_record", None)
     attachment_window = kwargs.pop("attachment_window", None) or (
         kwargs.get("context_length"),
         kwargs.get("max_tokens"),
@@ -427,6 +430,8 @@ def _fit_context(messages, **kwargs):
             fitted, truncation = checkpoint.fit_checkpoint_context(
                 messages,
                 can_reset = lambda: not _is_degraded(),
+                recalled_message_ids = recalled_message_ids,
+                turn_record = turn_record,
                 retain_tool_receipts = retain_tool_receipts,
                 searchable = lambda: recall_offered and not _is_degraded(),
                 force_reset = force_reset,
@@ -441,7 +446,35 @@ def _fit_context(messages, **kwargs):
                 return fitted, truncation
     except Exception:  # noqa: BLE001 -- a policy failure must never break a chat
         logger.warning("Checkpoint fit failed; falling back to the rolling window", exc_info = True)
+    if turn_record is not None:
+        fitted = _fit_without_reset(
+            messages,
+            turn_record,
+            source = checkpoint_source,
+            searchable = can_reset and recall_offered and not _archive_write_failed(),
+            **kwargs,
+        )
+        if fitted is not None:
+            return fitted
     return _fit_rolling_remembered(messages, kwargs)
+
+
+def _fit_without_reset(
+    messages, turn_record, *, context_length, max_tokens, count_tokens, **kwargs
+):
+    from core.inference.turn_record import fit_without_reset
+    known = ("protected_message_ids", "sticky_dropped", "headroom_ratio", "on_evict", "force")
+    return fit_without_reset(
+        messages,
+        turn_record,
+        context_length = context_length,
+        max_tokens = max_tokens,
+        count_tokens = count_tokens,
+        estimate_message = kwargs["estimate_message"],
+        source = kwargs.get("source"),
+        searchable = bool(kwargs.get("searchable")),
+        **{name: kwargs[name] for name in known if kwargs.get(name) is not None},
+    )
 
 
 def _fit_rolling_remembered(messages, kwargs):
@@ -661,6 +694,11 @@ from core.inference.mcp_images import (
 )
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
+from core.inference.turn_record import (
+    TurnRecord,
+    recall_budget as later_recall_budget,
+    request_text,
+)
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
     RagSearchProgress,
@@ -2108,7 +2146,7 @@ def _live_test(conversation: list[dict], branch: list[dict]) -> Callable[[dict],
     from core.inference.tools import _RECALL_BLOCK
 
     opener, closer = _RECALL_BLOCK.split("{text}")
-    live = {id(message) for message in conversation}
+    live = {id(source_of(message)) for message in conversation}
     recalled = [
         (message, text)
         for message in conversation
@@ -2128,7 +2166,7 @@ def _live_test(conversation: list[dict], branch: list[dict]) -> Callable[[dict],
                 del recalled[index]
                 break
 
-    return lambda message: id(message) in live
+    return lambda message: id(source_of(message)) in live
 
 
 def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> list[dict]:
@@ -2783,10 +2821,12 @@ def _archive_and_recall(
     query_messages: Optional[list[dict]] = None,
     keep_sent: bool = False,
     replacement_budget_tokens: Optional[int] = None,
+    turn_record: Optional[TurnRecord] = None,
 ) -> dict:
     """Never raises: any failure falls back to the plain fitted messages. Recall runs at most once per request or refits stack recall blocks.
     ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question.
-    ``keep_sent``: the caller priced sent blocks (`_sent_recall_blocks`); the budget is new room."""
+    ``keep_sent``: the caller priced sent blocks (`_sent_recall_blocks`); the budget is new room.
+    ``turn_record``: its stand-ins are never archived, and while it is shown recall skips the turn it covers."""
     result = {
         "conversation": conversation,
         "events": [],
@@ -2802,10 +2842,14 @@ def _archive_and_recall(
         if not conversation_archive.enabled():
             return result
 
+        fitted = conversation
+        if turn_record is not None:
+            before, fitted = turn_record.originals(before), turn_record.originals(conversation)
         # A refit can evict a turn still carrying a kept block: archive the client's wording.
         prefixes = _stored_recall_prefixes(thread_id)
         gone = [
-            _without_recall(message, prefixes) for message in evicted_messages(before, conversation)
+            _without_recall(source_of(message), prefixes)
+            for message in evicted_messages(before, fitted)
         ]
         if background:
             # llama.cpp only: its streams gate the idle-gap worker (`inference_running`).
@@ -2817,8 +2861,8 @@ def _archive_and_recall(
             conversation_archive.archive_turns(
                 thread_id,
                 gone,
-                live = conversation,
-                branch = branch_messages or conversation,
+                live = fitted,
+                branch = branch_messages or fitted,
                 cancel_check = cancel_check,
             )
             if gone
@@ -2836,6 +2880,12 @@ def _archive_and_recall(
             result["counts"] = counts
             return result
 
+        if turn_record is not None and turn_record.shown_in(conversation):
+            # The record quotes this turn's own results; only earlier turns are left to recall.
+            branch_messages = query_messages
+            if sum(message.get("role") == "user" for message in query_messages or ()) < 2:
+                result["counts"] = counts
+                return result
         head, keys, attached, blocks = _sticky_recall_state(thread_id, conversation)
         newest = max(keys, default = None)
         budget = max(0, int(recall_budget_tokens or 0))
@@ -2992,6 +3042,10 @@ def _search_recall(
 
     attempts = []
     attempt_k = top_k
+    if count_tokens is not None and budget_tokens > 0:
+        # Most turns are far shorter than a full chunk. With one passage alone, a turn came back
+        # without the later one that corrects it.
+        attempt_k = _recall_top_k(1 << 30)
     while True:
         attempts.append(attempt_k)
         if attempt_k <= 1:
@@ -3034,7 +3088,7 @@ def _search_recall(
                     continue
                 logger.info("conversation_recall.dropped_over_budget budget=%s", budget_tokens)
                 return None
-            return candidate, recall, grew, index > 0
+            return candidate, recall, grew, k < top_k
     return None
 
 
@@ -3665,6 +3719,8 @@ _FINAL_ANSWER_RETRY_NUDGE = (
 )
 # Below this a tool result carries only the cut notice; the floor catches a collapse to zero.
 _MIN_USEFUL_RESULT_TOKENS = 64
+# Below this a short error no longer fits, so the call that ran gives up its own text for the result.
+_SHORT_RESULT_TOKENS = 256
 _LEAD_RAW_THINK_RE = re.compile(r"\A\s*(?:\[THINK\].*?\[/THINK\]|<think>.*?</think>)", re.DOTALL)
 # llama.cpp's default per-image embedding cap plus mtmd's delimiters, when the admission figure is out of reach.
 _FALLBACK_IMAGE_TOKENS = 4096 + 128
@@ -15659,7 +15715,7 @@ def _gemma_lend_fit_target_argv(
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
 ) -> Optional[list[str]]:
-    """``cmd`` with the --fit-target a lending Gemma 4 needs on an 8 or 12 GB card, or None."""
+    """``cmd`` with the --fit-target a lending Gemma 4 needs on an 8, 10 or 12 GB card, or None."""
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -15678,10 +15734,11 @@ def _gemma_lend_fit_target_argv(
     want = 0
     if _KV_LEND_FREE_MIB_8[0] < free_mib[0] <= _KV_LEND_FREE_MIB_8[1]:
         want = _GEMMA_SMALL_CARD_FIT_TARGET_MIB
-    elif _KV_LEND_FREE_MIB[0] < free_mib[0] <= _KV_LEND_FREE_MIB[1] and env.get(
-        _KV_LEND_KEEP_ENV, "0"
-    ).strip() not in ("", "0"):
-        want = _GEMMA_12GB_FIT_TARGET_MIB
+    elif env.get(_KV_LEND_KEEP_ENV, "0").strip() not in ("", "0"):
+        if _KV_LEND_FREE_MIB_10[0] < free_mib[0] <= _KV_LEND_FREE_MIB_10[1]:
+            want = _GEMMA_10GB_FIT_TARGET_MIB
+        elif _KV_LEND_FREE_MIB[0] < free_mib[0] <= _KV_LEND_FREE_MIB[1]:
+            want = _GEMMA_12GB_FIT_TARGET_MIB
     if not 0 < have < want:
         return None
     out = list(cmd)
@@ -15789,8 +15846,36 @@ def _rocm_lend_fit_target_argv(
     return out
 
 
+# R9700 held to 14.1 GiB, Gemma-4-26B UD-Q3_K_XL at 172K with MTP: 512 fell to 46 MiB free, 768 to 334.
+_GEMMA_ROCM_FIT_TARGET_MIB = 768
+
+
+def _gemma_rocm_fit_target_argv(
+    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+) -> Optional[list[str]]:
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+    except ValueError:
+        return None
+    if (
+        arch not in _GEMMA4_ARCHS
+        or not 0 < have < _GEMMA_ROCM_FIT_TARGET_MIB
+        or "draft-mtp" not in _accumulated_spec_types(cmd, env)
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    out[at] = str(_GEMMA_ROCM_FIT_TARGET_MIB)
+    return out
+
+
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
 _NEMOCHONK_ARCHS = frozenset({"nemochonk"})
+# Planned free MiB of a 32 GB card, the only class the grouped prompts were timed on.
+_NEMOCHONK_PROMPT_GROUPS_FREE_MIB = (28672, 33280)
 
 # GGMLQuantizationType.NVFP4 (gguf-py); MXFP4 is 39.
 _GGML_TYPE_NVFP4 = 40
@@ -16229,6 +16314,30 @@ def _moe_cache_on_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _moe_cache_on(cmd, env) and _extra_args_requests_mtp(cmd, env)
 
 
+def _uneven_prompt_batch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Auto expert cache with a micro-batch that does not divide the batch: llama.cpp then reads prompts ungrouped."""
+    if (
+        not _argv_moe_cache_auto(cmd)
+        or _moe_switch(_MOE_GROUPS_ENV) == "off"
+        or any(
+            k.startswith("LLAMA_MOE_LAYER_MAJOR") and k != "LLAMA_MOE_LAYER_MAJOR_LOG" for k in env
+        )
+    ):
+        return False
+    batch = _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or env.get("LLAMA_ARG_BATCH") or 2048
+    ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or env.get("LLAMA_ARG_UBATCH") or 512
+    batch, ubatch = int(str(batch)), int(str(ubatch))  # ValueError: _pin_opt_in_env skips the row
+    return batch > ubatch > 0 and batch % ubatch != 0
+
+
+def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """MTP with the Auto expert cache, the experts mapped (64 GB of RAM) or loaded into RAM (128 GB)."""
+    return _moe_cache_on_mtp(cmd, env) and (
+        env.get("LLAMA_MOE_CACHE_INGRAPH_MAPPED") == "1"
+        or (_argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env))
+    )
+
+
 def _x86_64_linux() -> bool:
     return sys.platform.startswith("linux") and _x86_64_linux_or_windows()
 
@@ -16238,8 +16347,10 @@ _MOE_CACHE_EARLY_SCOPE_MARKER = b"LLAMA_MOE_CACHE_EARLY_SCOPE"
 
 
 _KV_LEND_CELLS = 20480
-# 12 GB class (measured at 12000 MiB free); 10 GB cards were not measured
+# 12 GB class (measured at 12000 MiB free)
 _KV_LEND_FREE_MIB = (10 * 1024, 13 * 1024)
+# 10 GB class (RTX 3080)
+_KV_LEND_FREE_MIB_10 = (8704, 10 * 1024)
 # 8 GB class (RTX 3060 Ti)
 _KV_LEND_FREE_MIB_8 = (6656, 8192)
 # 16 GB class (RX 9060 XT, RTX 5060 Ti)
@@ -16398,6 +16509,8 @@ _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB = 2047
 _GEMMA_SMALL_CARD_FIT_TARGET_MIB = 768
 # RTX 3060 with LLAMA_KV_LEND_KEEP: 512 left 95 MiB free, 640 left 195, 704 only 149, 832 left 273.
 _GEMMA_12GB_FIT_TARGET_MIB = 832
+# RTX 3080 10 GB with LLAMA_KV_LEND_KEEP: 512 left 108 MiB free and slowed 8K prompts by 15%, 768 left 236, 832 left 300.
+_GEMMA_10GB_FIT_TARGET_MIB = 832
 
 
 def _gemma_small_card_lends(
@@ -16442,6 +16555,17 @@ def _kv_lend_pinned_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 def _kv_lend_keep_pinned_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _argv_loads_pinned(cmd, env) and _kv_lend_keep_launch(cmd, env)
+
+
+def _kv_lend_10gb_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The kept-cache lending of a 10 GB card as measured: Linux, UD-Q4_K_XL, pinned experts, no drafter."""
+    model = _last_flag_value(cmd, frozenset({"-m", "--model"})) or ""
+    return (
+        _x86_64_linux()
+        and "ud-q4_k_xl" in os.path.basename(model).lower()
+        and not any(t == "mtp" or t.startswith("draft-") for t in _accumulated_spec_types(cmd, env))
+        and _kv_lend_keep_pinned_launch(cmd, env)
+    )
 
 
 def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -16642,18 +16766,30 @@ _PIN_OPT_INS = (
         requires = ("GGML_ALLOC_NEMO_PAIR",),
         when = _moe_cache_on,
     ),
-    # unslothai/llama.cpp#780. Measured only on the Windows 32 GB, 64 GB RAM plan (experts mapped); 128 GB and Linux stay off.
+    # unslothai/llama.cpp#780. Measured on the Windows 32 GB plans for 64 GB (experts mapped) and 128 GB of RAM; Linux stays off.
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
         "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
         _LLAMA_LIB_GLOBS,
         _NEMOCHONK_ARCHS,
-        requires = ("LLAMA_MOE_CACHE_INGRAPH_MAPPED", _SHARE_COMPUTE_BUFFERS_ENV),
-        when = _extra_args_requests_mtp,
+        requires = (_SHARE_COMPUTE_BUFFERS_ENV,),
+        when = _nemochonk_draft_head_plan,
         host = lambda: sys.platform == "win32",
         sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
         free_mib = (28 * 1024, 33 * 1024),
+    ),
+    # unslothai/llama.cpp#779: -ub 1536 under -b 2048 uploads the uncached experts twice per batch; this uploads them once
+    # per 8192 tokens at the same micro-batches. Windows only: the Linux plan keeps 978 MiB free, not 2048, and is unmeasured.
+    _PinOptIn(
+        "LLAMA_MOE_LAYER_MAJOR_STRIDE",
+        "UNSLOTH_MOE_PROMPT_GROUP_STRIDE",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _uneven_prompt_batch,
+        host = lambda: sys.platform == "win32",
+        free_mib = _NEMOCHONK_PROMPT_GROUPS_FREE_MIB,
+        sets = ((_LM_BATCH_ENV, "8192"),),
     ),
     _PinOptIn(
         "LLAMA_Q35_ORDER",
@@ -16717,6 +16853,19 @@ _PIN_OPT_INS = (
         when = _kv_lend_keep_pinned_launch,
         value = str(_KV_LEND_KEEP_CELLS),
         free_mib = _KV_LEND_FREE_MIB_8,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = _KV_LEND_KEEP_SETS,
+        markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+    ),
+    # Gemma 4 on 10 GB: Linux only, Windows was not measured.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        when = _kv_lend_10gb_launch,
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_10,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = _KV_LEND_KEEP_SETS,
         markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
@@ -17837,6 +17986,11 @@ def _moe_pin_sized_cache_on(
 _SMALL_CARD_SINGLE_SLOT_MIB = 12 * 1024
 # Below this a prompt cache cannot hold a useful saved state; 0 turns it off instead.
 _CACHE_RAM_MIN_USEFUL_MIB = 256
+# Pinned experts stay in RAM even with a copy on the card: the prompt cache leaves room for all. "0": old sizing.
+_MOE_PINNED_CACHE_RAM_ENV = "UNSLOTH_MOE_PINNED_CACHE_RAM"
+# llama-server's own RAM with pinned experts, measured 2.1 to 2.6 GB (RTX 3060, T4).
+_MOE_PINNED_SERVER_MIB = {"gemma4": 2304, "inkling2": 2304, "inkling2_loop": 2304}
+_MOE_PINNED_CACHE_RAM_FLOOR_MIB = 1024
 # Share of room beside the load a lowered --cache-ram may take; the cache fills to its cap (keeps
 # earlier prompts), the other half absorbs what the fit does not price (desktop, browser, WDDM
 # sysmem spill), keeping the 8 GB + 16 GB Inkling-2-Mini peak under 9 GiB on Linux and Windows.
@@ -23855,6 +24009,28 @@ class LlamaCppBackend:
             return 0
         architecture, named, _experts = scan
         return _lazy_read_bytes(architecture, named, mode)
+
+    def _table_bytes_on_fast_disk(
+        self,
+        model_path: Optional[str],
+        caps: Optional[Mapping[str, object]],
+        extra_args: Optional[Iterable[str]],
+    ) -> int:
+        """Lookup table bytes read from disk as needed, which need no RAM; 0 where that is slow (hard disk, network drive)."""
+        try:
+            lazy = self._lazy_read_host_bytes(
+                model_path, caps = caps, extra_args = extra_args, env = os.environ
+            )
+            if lazy <= 0:
+                return 0
+            from core.inference import page_read_ahead
+
+            table = self._ple_path_for(model_path)
+            files = [table] if table else self._gguf_files_read(model_path)
+            fast = all(page_read_ahead._drive_is_fast(os.path.realpath(f)) for f in files)
+            return lazy if fast else 0
+        except Exception:  # noqa: BLE001 -- unknown: the whole file counts
+            return 0
 
     def _lazy_auto_resolves_off(
         self,
@@ -31293,6 +31469,45 @@ class LlamaCppBackend:
                 high = mid - 1
         return low if low > _LLAMA_CACHE_RAM_DEFAULT_MIB else None
 
+    def _pinned_moe_cache_ram_mib(
+        self, fit_kwargs: Mapping[str, Any], planned_mib: Optional[int], card_expert_bytes: int
+    ) -> Optional[int]:
+        """Lower ``planned_mib`` (None: llama.cpp's default) to what still fits beside pinned experts."""
+        planned = _LLAMA_CACHE_RAM_DEFAULT_MIB if planned_mib is None else int(planned_mib)
+        if planned <= _MOE_PINNED_CACHE_RAM_FLOOR_MIB or not fit_kwargs.get("model_size"):
+            return planned_mib
+        server = _MOE_PINNED_SERVER_MIB.get(
+            getattr(self, "_architecture", None) or "", _LLAMA_SERVER_HOST_MIB
+        )
+        avail = self._host_ram_budget_mib()
+
+        def fits(size: int) -> bool:
+            return (
+                self._fit_derived_load_mode(
+                    **{
+                        **fit_kwargs,
+                        "model_size": max(1, fit_kwargs["model_size"] - card_expert_bytes),
+                        "host_only_bytes": fit_kwargs["host_only_bytes"]
+                        + card_expert_bytes
+                        + (size + server) * 1024 * 1024,
+                        "avail_mib": avail,
+                        "announce": False,
+                    }
+                )
+                == self._FIT_LOAD_MODE
+            )
+
+        if fits(planned):
+            return planned_mib
+        low, high = _MOE_PINNED_CACHE_RAM_FLOOR_MIB, planned - 1
+        while low < high:
+            mid = (low + high + 1) // 2
+            if fits(mid):
+                low = mid
+            else:
+                high = mid - 1
+        return low
+
     @staticmethod
     def _small_card_overflow_total_mib(
         gpus: Iterable[tuple],
@@ -31319,12 +31534,12 @@ class LlamaCppBackend:
         return largest if model_size > free_bytes else None
 
     @staticmethod
-    def _cpu_load_overflows_ram(model_size: Optional[int]) -> bool:
+    def _cpu_load_overflows_ram(model_size: Optional[int], on_disk_bytes: int = 0) -> bool:
         avail = LlamaCppBackend._available_system_memory_mib()
         if avail is None or not model_size:
             return False
         budget = avail - _HOST_RAM_HEADROOM_MIB - _LLAMA_SERVER_HOST_MIB
-        return model_size > budget * 1024 * 1024
+        return model_size - on_disk_bytes > budget * 1024 * 1024
 
     # The last launch's projected llama-server host RSS at peak; None when unpriced.
     _host_peak_estimate_bytes: Optional[int] = None
@@ -42126,7 +42341,9 @@ class LlamaCppBackend:
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
             )
         elif backend == "rocm":
-            raised = _rocm_lend_fit_target_argv(cmd, env, arch)
+            raised = _rocm_lend_fit_target_argv(cmd, env, arch) or _gemma_rocm_fit_target_argv(
+                cmd, env, arch
+            )
         if raised is None:
             return cmd
         logger.info(
@@ -44278,7 +44495,10 @@ class LlamaCppBackend:
                         and n_parallel > 1
                         and intent.n_parallel_from_default
                         and _extra_args_n_parallel(extra_args, env = {}) is None
-                        and self._cpu_load_overflows_ram(model_size)
+                        and self._cpu_load_overflows_ram(
+                            model_size,
+                            self._table_bytes_on_fast_disk(model_path, server_caps, extra_args),
+                        )
                     ):
                         logger.info(
                             "Auto: serving slots reduced %d -> 1; the model runs on the CPU and "
@@ -54073,6 +54293,21 @@ class LlamaCppBackend:
                                 _cache_fit["kv_cache_bytes"]
                                 + _cache_fit["mtp_bytes"]
                                 + _ckpt_host_bytes,
+                            )
+                        if (
+                            _fit_load_mode == self._FIT_LOAD_MODE
+                            and _moe_cache_candidate
+                            and _moe_cache_ram_ok
+                            and not _moe_cache_on_mmap
+                            # HIP keeps its own load margin (_ROCM_MOE_PIN_LOAD_MARGIN_MIB).
+                            and not _moe_on_rocm
+                            and _moe_pin_avail_experts_on(_fit_env)
+                            and _moe_switch(_MOE_PINNED_CACHE_RAM_ENV, env = _fit_env) != "off"
+                        ):
+                            _planned_cache_ram = self._pinned_moe_cache_ram_mib(
+                                _cache_fit,
+                                _planned_cache_ram,
+                                max(0, _moe_expert_bytes - _moe_host_expert_bytes),
                             )
                         if (
                             _planned_cache_ram is not None
@@ -67999,6 +68234,7 @@ class LlamaCppBackend:
             PythonCallAnalyses,
             has_text_only_provisional_card,
             is_high_risk_tool_call,
+            is_own_file_url,
             mcp_image_share,
             mcp_image_targets,
             never_needs_approval,
@@ -68038,8 +68274,10 @@ class LlamaCppBackend:
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
-        # Recall once per request, or each refit stacks more recalled turns.
+        # Recall once per request, or refits stack more; a reset drops the last, so it may recall again.
         _conversation_recall_done = False
+        _epoch_recall_ids: set[int] = set()
+        _recall_released = False
         # Apply the sticky boundary once; refits run on already-fitted history.
         _sticky_boundary_applied = False
         # Later fits run on the cut history, so the cut stays put even without a saved thread.
@@ -68051,6 +68289,7 @@ class LlamaCppBackend:
         # needs the live branch, which the client's messages identify; restored dicts are new, so
         # both lists match by identity.
         _request_branch: list[dict] = list(conversation)
+        _request_text = request_text(_request_branch)
         # Accumulates everything this request adds (conversation already lost earlier evictions); an
         # evicted tool exchange is archived, and filtered against client messages it looks abandoned
         # and is refused, losing a needed tool result.
@@ -68058,12 +68297,42 @@ class LlamaCppBackend:
         _live_branch_ids: set[int] = {id(message) for message in conversation}
         _projected = {}
 
+        def _new_to_branch(current: list[dict]) -> list[dict]:
+            return [
+                message
+                for message in map(source_of, current)
+                if id(message) not in _live_branch_ids
+                and id(message) not in _projected
+                and not _turn_record.owns(message)
+            ]
+
         def _extend_live_branch(current: list[dict]) -> list[dict]:
-            for message in current:
-                if id(message) not in _live_branch_ids and id(message) not in _projected:
-                    _live_branch_ids.add(id(message))
-                    _live_branch.append(message)
+            for message in _new_to_branch(current):
+                _live_branch_ids.add(id(message))
+                _live_branch.append(message)
             return _live_branch
+
+        # Read only when a fit resets, which is before the branch gets the messages it drops.
+        _turn_record = TurnRecord(lambda: [*_live_branch, *_new_to_branch(conversation)])
+
+        def _keep_recalled(anchored: list[dict]) -> None:
+            nonlocal _conversation_recall_done
+            _conversation_recall_done = True
+            for message in anchored:
+                _rolling_anchor_ids.add(id(message))
+                # Inline recall rewrites the user's own turn, which no reset may drop.
+                if message.get("role") != "user":
+                    _epoch_recall_ids.add(id(message))
+
+        def _release_recalled(fitted: list[dict], truncation: Optional[dict]) -> None:
+            nonlocal _conversation_recall_done, _recall_released
+            if not (truncation and truncation.get("checkpoint_started") and _epoch_recall_ids):
+                return
+            gone = _epoch_recall_ids.difference(map(id, fitted))
+            if gone:
+                _epoch_recall_ids.difference_update(gone)
+                _rolling_anchor_ids.difference_update(gone)
+                _conversation_recall_done, _recall_released = False, True
 
         for message in reversed(conversation):
             if message.get("role") == "user":
@@ -68796,6 +69065,8 @@ class LlamaCppBackend:
                         ),
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _round_anchors,
+                        recalled_message_ids = _epoch_recall_ids,
+                        turn_record = _turn_record,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -68826,6 +69097,7 @@ class LlamaCppBackend:
                     if truncation and truncation.get("dropped_messages"):
                         _loop_cut = True
                         _turn_rescued[0] = None
+                    _release_recalled(conversation, truncation)
                     _fit_recall_cap = float("inf")
                     if (
                         _retry_whole_document
@@ -68930,6 +69202,7 @@ class LlamaCppBackend:
                             _before_fit,
                             branch_messages = _live_branch,
                             query_messages = _request_branch,
+                            turn_record = _turn_record,
                             thread_id = thread_id,
                             # Forge a tool exchange only when search_conversation is advertised.
                             style = (
@@ -68951,6 +69224,14 @@ class LlamaCppBackend:
                                     reply_returns = True,
                                 ),
                                 _fit_recall_cap,
+                                # Later recalls are budgeted, or each would bring on the next reset.
+                                later_recall_budget(
+                                    prompt_budget(
+                                        self._effective_context_length, _iteration_max_tokens
+                                    )
+                                )
+                                if _recall_released
+                                else float("inf"),
                             ),
                             count_tokens = lambda fitted: self.count_chat_tokens(
                                 neutralize_control_markup_in_messages(
@@ -68969,10 +69250,8 @@ class LlamaCppBackend:
                         conversation = _recalled["conversation"]
                         truncation = {**truncation, **_recalled["counts"]}
                         if _recalled["recalled"]:
-                            _conversation_recall_done = True
                             # Anchor exactly what the injection added, not the last two messages.
-                            for _message in _recalled["anchored"]:
-                                _rolling_anchor_ids.add(id(_message))
+                            _keep_recalled(_recalled["anchored"])
                             for _ev in _recalled["events"]:
                                 yield _ev
                     if (
@@ -69139,6 +69418,8 @@ class LlamaCppBackend:
                         ),
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _round_anchors,
+                        recalled_message_ids = _epoch_recall_ids,
+                        turn_record = _turn_record,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -69161,6 +69442,7 @@ class LlamaCppBackend:
                         conversation = _before_respawn_fit
                         raise _RespawnNeedsFinalPass
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
+                    _release_recalled(conversation, truncation)
                     # Record here: the reopened stream raises before forwarding sees the refusal.
                     from core.inference import context_refusal  # noqa: PLC0415
 
@@ -69179,6 +69461,7 @@ class LlamaCppBackend:
                                 thread_id = thread_id,
                                 style = "inline",
                                 recall_done = True,
+                                turn_record = _turn_record,
                                 branch_messages = _extend_live_branch(conversation),
                                 cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
                                 background = True,
@@ -70762,6 +71045,7 @@ class LlamaCppBackend:
                             or _next_host is None
                             or _next_host in _hosts
                             or _spec.key in _keys
+                            or is_own_file_url(_spec.arguments["url"], session_id)
                             or compaction_receipt_field(_spec.arguments) is not None
                         ):
                             return
@@ -70806,7 +71090,7 @@ class LlamaCppBackend:
                         _keys.add(_spec.key)
                         _next += 1
 
-                tool_controller.begin_batch()
+                tool_controller.begin_batch(tool_calls)
                 for _call_index, tc in enumerate(tool_calls or []):
                     func = tc.get("function", {})
                     tool_name = func.get("name", "")
@@ -70871,9 +71155,10 @@ class LlamaCppBackend:
                         )
                         assistant_appended = True
                     else:
-                        assistant_msg.setdefault("tool_calls", []).append(
-                            decision.as_assistant_tool_call()
-                        )
+                        _next_call = decision.as_assistant_tool_call()
+                        assistant_msg.setdefault("tool_calls", []).append(_next_call)
+                        if source_of(assistant_msg) is not assistant_msg:
+                            source_of(assistant_msg)["tool_calls"].append(_next_call)
 
                     # Bypass wins here too, so a direct internal caller with both
                     # flags never prompts. "auto" pauses only high-risk calls; "off"
@@ -71015,21 +71300,47 @@ class LlamaCppBackend:
                     _compacted_turn_tokens: Optional[int] = None
                     # Prompt ceiling the rescue priced this result against; set inside the worker-thread closure.
                     _rescue_ceiling: list = [None]
-                    _reset_price = []
+                    # What the result may cost with this call's own text kept, set when that is too little.
+                    _room_beside_call: list = [None]
+                    _reset_price: dict = {}
 
-                    def _after_reset(
+                    def _next_fit_drops() -> bool:
+                        """The next fit cannot reset, so it drops the oldest results and notes them."""
+                        return (
+                            not _iteration_can_reset
+                            or not _request_uses_checkpoint(context_policy)
+                            or _archive_is_degraded()
+                        )
+
+                    def _drop_preview(pending, headroom):
+                        return _fit_without_reset(
+                            pending,
+                            _turn_record.preview(),
+                            source = _request_branch,
+                            context_length = self._effective_context_length,
+                            max_tokens = _iteration_max_tokens,
+                            count_tokens = lambda fitted: _fit_count_tokens(
+                                fitted, safe_tools, _reasoning_kw
+                            ),
+                            protected_message_ids = _rolling_anchor_ids,
+                            estimate_message = self._estimate_countable_message,
+                            headroom_ratio = headroom,
+                            force = True,
+                        )
+
+                    def _after_next_fit(
                         probe,
-                        room = None,
                         any_tool = False,
+                        shorten_call = False,
                     ):
                         if not (
                             _preflight_succeeded
-                            and _request_uses_checkpoint(context_policy)
-                            and not forced_name
                             and not batch_mcp_images
-                            and not deferred_noop_msgs
-                            and not _over_cap
                             and not has_unpriced_media(conversation)
+                            and (
+                                not (forced_name or deferred_noop_msgs or _over_cap)
+                                or _next_fit_drops()
+                            )
                             and (
                                 any_tool
                                 or decision.tool_name
@@ -71044,37 +71355,36 @@ class LlamaCppBackend:
                             )
                         ):
                             return None
-                        if not _reset_price:
+                        shorten_call = shorten_call or _compact_after_execution
+                        if shorten_call not in _reset_price:
+                            _reset_price[shorten_call] = None
                             from core.inference.checkpoint import fit_checkpoint_context
                             from core.inference.context_window import truncate_oldest_messages
+
                             try:
                                 pending = [*conversation, probe]
-                                if _compact_after_execution:
-                                    pending = compact_executed_call_arguments(
-                                        pending, decision.tool_call_id
-                                    )
-                                if not _iteration_can_reset or _archive_is_degraded():
-                                    if (
-                                        not thread_id
-                                        or room is None
-                                        or (
-                                            decision.tool_name != "search_conversation"
-                                            and room >= _MIN_USEFUL_RESULT_TOKENS
+                                if shorten_call:
+                                    pending = without_own_text(pending, decision.tool_call_id)
+                                if _next_fit_drops():
+                                    fitted = _drop_preview(pending, compaction_headroom_ratio)
+                                    if fitted is not None:
+                                        price = (fitted[1] or {}).get("prompt_tokens_after")
+                                    else:
+                                        kept, dropped = truncate_oldest_messages(
+                                            pending,
+                                            0.0,
+                                            protected_message_ids = _rolling_anchor_ids.union(
+                                                map(id, _recovery_turn(pending))
+                                            ),
+                                            estimate_message = self._estimate_countable_message,
                                         )
-                                    ):
-                                        return None
-                                    kept, dropped = truncate_oldest_messages(
-                                        pending,
-                                        0.0,
-                                        protected_message_ids = _rolling_anchor_ids,
-                                        estimate_message = self._estimate_countable_message,
-                                    )
-                                    _reset_price.append(
-                                        _fit_count_tokens(kept, safe_tools, _reasoning_kw)
-                                        if dropped
-                                        else None
-                                    )
-                                    return _reset_price[0]
+                                        price = (
+                                            _fit_count_tokens(kept, safe_tools, _reasoning_kw)
+                                            if dropped
+                                            else None
+                                        )
+                                    _reset_price[shorten_call] = price
+                                    return price
                                 _, preview = fit_checkpoint_context(
                                     pending,
                                     context_length = self._effective_context_length,
@@ -71083,54 +71393,67 @@ class LlamaCppBackend:
                                         fitted, safe_tools, _reasoning_kw
                                     ),
                                     protected_message_ids = _rolling_anchor_ids,
+                                    recalled_message_ids = _epoch_recall_ids,
+                                    turn_record = _turn_record.preview(),
+                                    checkpoint_source = _request_branch,
                                     can_reset = True,
                                     searchable = "search_conversation" in _enabled_tool_names,
                                     estimate_message = self._estimate_countable_message,
                                     headroom_ratio = compaction_headroom_ratio,
                                     force_reset = True,
                                 )
-                                _reset_price.append(
-                                    preview["prompt_tokens_after"]
-                                    if preview and preview.get("checkpoint_started")
-                                    else None
-                                )
+                                if preview and preview.get("checkpoint_started"):
+                                    _reset_price[shorten_call] = preview["prompt_tokens_after"]
                             except Exception:
                                 logger.debug("Tool result checkpoint preview failed", exc_info = True)
-                                _reset_price.append(None)
-                        return _reset_price[0]
+                        return _reset_price[shorten_call]
 
-                    _fit_price = []
+                    def _after_larger_fit(probe, shorten_call = False):
+                        """Prompt tokens once the next fit drops more, as it does for a larger result, or None."""
+                        if not _preflight_succeeded or not _next_fit_drops():
+                            return None
+                        pending = [*conversation, probe]
+                        if shorten_call or _compact_after_execution:
+                            pending = without_own_text(pending, decision.tool_call_id)
+                        try:
+                            fitted = _drop_preview(pending, 0.5)
+                        except Exception:
+                            logger.debug("page preview failed", exc_info = True)
+                            return None
+                        return (fitted[1] or {}).get("prompt_tokens_after") if fitted else None
 
-                    def _after_next_fit(probe):
-                        """Prompt tokens the next compaction can get down to for any tool, else None."""
-                        if context_overflow != "truncate_oldest" or not _preflight_succeeded:
+                    def _room_without_own_text(probe, max_result_tokens, pending_tokens):
+                        """(tokens for the result, prompt tokens) with this call's text shortened, or None."""
+                        pending = [*conversation, probe]
+                        shortened = without_own_text(pending, decision.tool_call_id)
+                        if all(new is old for new, old in zip(shortened, pending)):
                             return None
-                        if (
-                            _request_uses_checkpoint(context_policy)
-                            and _iteration_can_reset
-                            and not _archive_is_degraded()
-                        ):
-                            return _after_reset(probe, any_tool = True)
-                        if batch_mcp_images or has_unpriced_media(conversation):
+                        try:
+                            price = _fit_count_tokens(shortened, safe_tools, _reasoning_kw)
+                        except Exception:
+                            logger.debug(
+                                "result budget: shortened call count failed", exc_info = True
+                            )
                             return None
-                        if not _fit_price:
-                            from core.inference.context_window import truncate_oldest_messages
-                            try:
-                                kept, dropped = truncate_oldest_messages(
-                                    [*conversation, probe],
-                                    0.0,
-                                    protected_message_ids = _rolling_anchor_ids,
-                                    estimate_message = self._estimate_countable_message,
-                                )
-                                _fit_price.append(
-                                    _fit_count_tokens(kept, safe_tools, _reasoning_kw)
-                                    if dropped
-                                    else None
-                                )
-                            except Exception:
-                                logger.debug("next fit preview failed", exc_info = True)
-                                _fit_price.append(None)
-                        return _fit_price[0]
+                        reset = _after_next_fit(probe, shorten_call = True)
+                        if reset is not None:
+                            price = min(price, reset)
+
+                        def _room_past(tokens):
+                            return tool_result_budget(
+                                self._effective_context_length,
+                                max_result_tokens,
+                                tokens + pending_tokens,
+                            )
+
+                        room = _room_past(price)
+                        page = int(self._effective_context_length * _PAGE_CONTEXT_SHARE)
+                        if room < page:
+                            # As beside a whole call: the next fit drops more for a larger result.
+                            larger = _after_larger_fit(probe, shorten_call = True)
+                            if larger is not None:
+                                room = max(room, min(page, _room_past(larger)))
+                        return room, price
 
                     if self._effective_context_length:
                         # This iteration's cap, like every other sizing decision in it.
@@ -71181,7 +71504,7 @@ class LlamaCppBackend:
                                     break
                                 if _attempt == 0:
                                     # The compaction due before the next request makes the room (#25533).
-                                    _price = _after_next_fit(_probe_message)
+                                    _price = _after_next_fit(_probe_message, any_tool = True)
                                     if (
                                         _price is not None
                                         and tool_result_budget(
@@ -71193,7 +71516,6 @@ class LlamaCppBackend:
                                     ):
                                         break
                                     _reset_price.clear()
-                                    _fit_price.clear()
                                     # Compact history first, then re-price against the real tokenizer instead of trusting the saving.
                                     _compacted, _n = compact_newest_tool_arguments(
                                         conversation,
@@ -71234,7 +71556,7 @@ class LlamaCppBackend:
                                         continue
                                 # The refusal renders the call arguments, so compact them too or the next generation overflows the window; nothing ran, so nothing on disk reflects them.
                                 if decision.tool_call_id:
-                                    _as_if_run = compact_executed_call_arguments(
+                                    _as_if_run = without_own_text(
                                         [*conversation, _probe_message],
                                         decision.tool_call_id,
                                     )
@@ -71268,7 +71590,7 @@ class LlamaCppBackend:
                                             _after_tokens,
                                         )
                                         break
-                                _price = _after_reset(_probe_message)
+                                _price = _after_next_fit(_probe_message)
                                 if _price is not None and turn_is_servable(
                                     self._effective_context_length, _iteration_max_tokens, _price
                                 ):
@@ -71446,6 +71768,8 @@ class LlamaCppBackend:
                             # every tool; the old window-share cap never fell as the thread
                             # filled, so late results claimed as much as early ones; nothing
                             # downstream recovers since the fit protects the newest turn.
+                            if accepts_kwarg(execute_tool, "request_text"):
+                                kwargs["request_text"] = _request_text
                             if accepts_kwarg(execute_tool, "result_budget_tokens"):
                                 if accepts_kwarg(execute_tool, "result_reader"):
                                     kwargs["result_reader"] = result_reader_for(
@@ -71544,22 +71868,32 @@ class LlamaCppBackend:
                                     # A reset prices any useful room further down, and its health probe is slow.
                                     if _result_budget < _share and (
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
-                                        or not _request_uses_checkpoint(context_policy)
-                                        or not _iteration_can_reset
-                                        or _archive_is_degraded()
+                                        or _next_fit_drops()
                                     ):
-                                        _price = _after_next_fit(_size_probe)
+                                        _price = _after_next_fit(_size_probe, any_tool = True)
                                         _kept = 0
                                         if _price is not None:
                                             _price = min(_spent, _price)
                                             _kept = _room(_iteration_max_tokens, _price)
                                             if _result_budget < _MIN_USEFUL_RESULT_TOKENS:
                                                 _spent = _price  # recall below reads it too
+                                            _page = (
+                                                _share
+                                                if _window_room < _MIN_USEFUL_RESULT_TOKENS
+                                                else min(_window_room, _share)
+                                            )
+                                            if _kept < _page:
+                                                # The next fit drops more for a larger result: half the prompt leaves a page.
+                                                _larger = _after_larger_fit(_size_probe)
+                                                if _larger is not None:
+                                                    _paged = _room(_iteration_max_tokens, _larger)
+                                                    _kept = max(_kept, min(_page, _paged))
                                         _fit_frees_room = _kept >= _MIN_USEFUL_RESULT_TOKENS
                                         _crossing = min(_window_room, max(_kept, _window_room // 2))
                                         if _crossing < _MIN_USEFUL_RESULT_TOKENS:
                                             _crossing = min(_kept, _share)
                                         _result_budget = max(_result_budget, _crossing)
+                                _prompt_beside = _exact_prompt_tokens
                                 # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
                                 if (
                                     not _fit_frees_room
@@ -71624,10 +71958,12 @@ class LlamaCppBackend:
                                             _pending_args,
                                         )
                                         _turn_rescued[0] = _batch_marker
+                                        if _spent_every is not None:
+                                            _prompt_beside = _spent_every
                                 if _result_budget < int(
                                     self._effective_context_length * _PAGE_CONTEXT_SHARE
                                 ):
-                                    _price = _after_reset(_size_probe, _result_budget)
+                                    _price = _after_next_fit(_size_probe)
                                     if _price is not None:
                                         _spent = min(_spent, _price)
                                         _result_budget = max(
@@ -71639,6 +71975,37 @@ class LlamaCppBackend:
                                             )
                                             // (len(_pending) + 1),
                                         )
+                                if (
+                                    _result_budget < _SHORT_RESULT_TOKENS
+                                    and decision.tool_call_id
+                                    and _exact_prompt_tokens is not None
+                                ):
+                                    # Room that the next fit makes comes first: then this call keeps its text.
+                                    _price = _after_next_fit(_size_probe, any_tool = True)
+                                    if _price is not None:
+                                        _freed = _room(_iteration_max_tokens, min(_spent, _price))
+                                        _result_budget = max(_result_budget, min(_freed, _share))
+                                    # Without it, the next fit shortens this call anyway once it is over the budget.
+                                    _own = (
+                                        _room_without_own_text(
+                                            _size_probe, _result_max_tokens, _pending_args
+                                        )
+                                        if _result_budget < _SHORT_RESULT_TOKENS
+                                        else None
+                                    )
+                                    if _own is not None:
+                                        _own_budget = _own[0] // (len(_pending) + 1)
+                                        if _own_budget > _result_budget:
+                                            logger.info(
+                                                "Result budget for %s was %d beside its own "
+                                                "text; it is %d with that text shortened",
+                                                decision.tool_name,
+                                                _result_budget,
+                                                _own_budget,
+                                            )
+                                            _room_beside_call[0] = _prompt_beside + _result_budget
+                                            _result_budget = _own_budget
+                                            _spent = min(_spent, _own[1])
                                 kwargs["result_budget_tokens"] = _result_budget
                                 _last_result_budget[0] = kwargs["result_budget_tokens"]
                                 # Known before the tool runs; the repeat guard below would only reach it three calls later.
@@ -71849,11 +72216,18 @@ class LlamaCppBackend:
                     )
                     if _completion_images:
                         batch_mcp_images.append(_completion_images)
-                    if _compact_after_execution and decision.tool_call_id:
+                    _shorten_call = _compact_after_execution
+                    if _room_beside_call[0] is not None and not _shorten_call:
+                        try:
+                            _shorten_call = (
+                                _fit_count_tokens(conversation, safe_tools, _reasoning_kw)
+                                > _room_beside_call[0]
+                            )
+                        except Exception:
+                            _shorten_call = True
+                    if _shorten_call and decision.tool_call_id:
                         _before_len = len(json.dumps(conversation, default = str))
-                        conversation[:] = compact_executed_call_arguments(
-                            conversation, decision.tool_call_id
-                        )
+                        conversation[:] = without_own_text(conversation, decision.tool_call_id)
                         logger.info(
                             "Compacted %s arguments after running it: %d -> %d chars",
                             decision.tool_name,
@@ -72145,6 +72519,8 @@ class LlamaCppBackend:
                     ),
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
+                    recalled_message_ids = _epoch_recall_ids,
+                    turn_record = _turn_record,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -72165,6 +72541,7 @@ class LlamaCppBackend:
                         _before_final_fit, **final_fit
                     )
                 _sticky_boundary_applied = True
+                _release_recalled(conversation, truncation)
                 if truncation:
                     _recalled = _archive_and_recall(
                         conversation,
@@ -72172,6 +72549,7 @@ class LlamaCppBackend:
                         branch_messages = _extend_live_branch(_before_final_fit),
                         # The budget nudge and loop notices are user turns; search for the user's question.
                         query_messages = _request_branch,
+                        turn_record = _turn_record,
                         thread_id = thread_id,
                         # Inline: under tool_choice "none" a forged tool role breaks strict templates.
                         style = "inline",
@@ -72202,9 +72580,7 @@ class LlamaCppBackend:
                     conversation = _recalled["conversation"]
                     truncation = {**truncation, **_recalled["counts"]}
                     if _recalled["recalled"]:
-                        _conversation_recall_done = True
-                        for _message in _recalled["anchored"]:
-                            _rolling_anchor_ids.add(id(_message))
+                        _keep_recalled(_recalled["anchored"])
                         for _ev in _recalled["events"]:
                             yield _ev
                 if truncation and _records_boundary(truncation):
@@ -72328,6 +72704,8 @@ class LlamaCppBackend:
                     ),
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
+                    recalled_message_ids = _epoch_recall_ids,
+                    turn_record = _turn_record,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -72357,6 +72735,7 @@ class LlamaCppBackend:
                             thread_id = thread_id,
                             style = "inline",
                             recall_done = True,
+                            turn_record = _turn_record,
                             branch_messages = _extend_live_branch(conversation),
                             cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
                             background = True,

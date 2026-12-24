@@ -5775,11 +5775,12 @@ class SdCppDiffusionBackend:
                 if state is None:
                     raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
                 # A resident server can exit while idle: drop stale state so clients reload instead.
-                if (
+                server_gone = (
                     state.mode == "server"
                     and state.server is not None
                     and not state.server.is_alive()
-                ):
+                )
+                if server_gone and not self._ended_for_job(state):
                     self._state = None
                     self._retire_replicas_locked()
                     raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
@@ -5797,6 +5798,8 @@ class SdCppDiffusionBackend:
                 # Publish step 0 before slow setup so a reload probe does not read idle.
                 self._gen = _batch_gen((int(steps),), batch_size)
             try:
+                if server_gone:
+                    state = self._restart_after_stop(state, cancel)
                 ref_pngs: list[bytes] = []
                 edit_only = bool(getattr(state.family, "edit", False))
                 if edit_only and not conditioned:
@@ -6376,7 +6379,14 @@ class SdCppDiffusionBackend:
             if self._replacing_server is old_server:
                 self._replacing_server = None
 
-    def _hand_over_replacement(self, state: _SdState, server: SdCppServer, old_server: Any) -> None:
+    def _hand_over_replacement(
+        self,
+        state: _SdState,
+        server: SdCppServer,
+        old_server: Any,
+        *,
+        same_placement: bool = False,
+    ) -> None:
         """Publish a restarted sd-server into ``_state`` in the same locked step that drops it from
         ``_pending_server``, so an unload always sees it in one of the two. Only while ``_state`` still holds the
         server being replaced: when an unload cleared it or a superseding load replaced it, stop the replacement
@@ -6390,8 +6400,9 @@ class SdCppDiffusionBackend:
             if published:
                 self._state = state
                 # The primary restarted (another backend, a VRAM budget, a lost device): replicas started from the
-                # old placement would repeat its failure, so they go.
-                self._retire_replicas_locked()
+                # old placement would repeat its failure, so they go. After a Stop nothing failed: they stay.
+                if not same_placement:
+                    self._retire_replicas_locked()
             else:
                 self._reserve_stop()
         if not published:
@@ -6469,6 +6480,55 @@ class SdCppDiffusionBackend:
             env = state.spawn_env(),
             extra_args = state.vram_budget_args(),
         )
+
+    def _ended_for_job(self, state: _SdState) -> bool:
+        """Studio ended this load's sd-server to stop a render: the load stays and the next request restarts it."""
+        return getattr(state.server, "ended_for_job", False) is True
+
+    def _restart_after_stop(self, state: _SdState, cancel: threading.Event) -> _SdState:
+        """Start this load's sd-server again as it last ran. A failed start drops the load, as a dead server does."""
+        if self._begin_replacement(state):
+            logger.info("sd-server was ended to stop a render; starting it again")
+            old_server = state.server
+            server = SdCppServer(old_server.binary)
+            with self._lock:
+                self._pending_server = server
+            extra_args = state.vram_budget_args()
+            if self._cpu_backend_forced:
+                offload = _cpu_backend_offload(
+                    state.offload_flags,
+                    state.files,
+                    old_server.binary,
+                    getattr(state.family, "name", None),
+                )
+                extra_args = list(CPU_BACKEND_FLAGS)
+            else:
+                # Free RAM may have changed since the load.
+                offload = _with_mmap_when_ram_short(
+                    state.offload_flags, state.files, old_server.binary, state.device, cancel
+                )
+                state = replace(state, offload_flags = offload)
+            started = self._start_replacement(
+                state,
+                server,
+                cancel,
+                vae_format = state.vae_format,
+                offload = offload,
+                native_speed = state.native_speed,
+                threads = state.threads,
+                env = state.spawn_env(),
+                extra_args = extra_args,
+            )
+            if started is not None:
+                state = replace(state, server = started)
+                self._hand_over_replacement(state, started, old_server, same_placement = True)
+                return state
+            logger.warning("sd-server could not start again; clearing loaded state")
+        with self._lock:
+            if self._state is not None and self._state.server is state.server:
+                self._state = None
+                self._retire_replicas_locked()
+        raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
 
     def _restart_server_with_vram_headroom(
         self, state: _SdState, error_text: str, cancel: threading.Event
@@ -6776,6 +6836,9 @@ class SdCppDiffusionBackend:
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
             return
+        # A log line counts other things ("[V] conditioning cache stored (1/4)"): at 4 steps that read as step 1.
+        if line.startswith("["):
+            return
         for a, b in _STEP_RE.findall(line):
             a, b = int(a), int(b)
             if gen.passes:
@@ -7018,6 +7081,7 @@ class SdCppDiffusionBackend:
             and state.server is not None
             and state.server is not self._replacing_server
             and not state.server.is_alive()
+            and not self._ended_for_job(state)
         ):
             with self._lock:
                 # Re-checked under the lock: a generation stopping it for a replacement marks it first.
@@ -7166,6 +7230,9 @@ class _SdCppReplicaLane(SdCppDiffusionBackend):
     def __init__(self, state: _SdState) -> None:
         super().__init__()
         self._state = state
+
+    def _ended_for_job(self, state: _SdState) -> bool:
+        return False
 
     def _restart_server_on_cpu_backend(self, *_args: Any, **_kwargs: Any) -> Optional[SdCppServer]:
         return None

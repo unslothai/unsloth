@@ -17,6 +17,8 @@ for _p in (str(_TESTS_DIR.parent), str(_TESTS_DIR)):
 
 import _launch_plan_harness as H  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("moe_edge_keeps_ngram")
+
 FREE = {f"free{mib}": {"free_mib": mib} for mib in (22900, 23200, 23300)}
 CELLS = [
     f"{group}|qwen36_35b_a3b_mtp_q4kxl|v24|g4|r64|{profile}"

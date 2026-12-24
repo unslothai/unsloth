@@ -240,7 +240,8 @@ def _probe(
         probe_plan = SimpleNamespace(
             argv = probe_argv,
             execution_kind = execution_kind,
-            timeout_seconds = timeout,
+            # The container must end a stuck probe before Studio's deadline: only it restores its grants.
+            timeout_seconds = timeout - mxc_policy._CLOCK_MARGIN_S,
             workdir = str(workdir),
             env = env,
             egress_proxy = egress_rules,

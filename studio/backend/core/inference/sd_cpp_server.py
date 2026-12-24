@@ -31,6 +31,7 @@ from core.inference.sd_cpp_engine import (
     _sd_cpp_command_summary,
     _verbose_native_logs,
     binary_accelerator,
+    iter_sd_cpp_records,
     runtime_env,
 )
 from utils.native_path_leases import child_env_without_native_path_secret
@@ -201,6 +202,8 @@ class SdCppServer:
         self._img_gen_features: dict = {}
         self._vid_gen_output_formats: tuple[str, ...] = ()
         self._stopped = False
+        # This client ended a healthy process to stop a job: the backend may start it again.
+        self.ended_for_job = False
         atexit.register(self.stop)
 
     @property
@@ -512,7 +515,8 @@ class SdCppServer:
         """Drains stdout (no deadlock); keeps a tail, feeds each line to the step callback."""
         try:
             assert proc.stdout is not None
-            for raw in proc.stdout:
+            # By record: the engine ends a progress text without a line break, so a line read gets it one step late.
+            for raw in iter_sd_cpp_records(proc.stdout):
                 line = raw.rstrip()
                 if not line:
                     continue
@@ -759,7 +763,8 @@ class SdCppServer:
                         self.cancel(job_id)
                         cancel_sent_at = time.monotonic()
                     elif time.monotonic() - cancel_sent_at > _CANCEL_GRACE_S:
-                        # sd-server will not interrupt the job; stop it so the GPU is freed with the generate lock.
+                        # sd-server only looks for a cancel between steps: stop it, so the device is free with the generate lock.
+                        self.ended_for_job = self.is_alive()
                         self.stop()
                         raise SdCppCancelled("sd-server generation was cancelled.")
                 if not self.is_alive():
@@ -770,6 +775,7 @@ class SdCppServer:
                 if time.monotonic() > deadline:
                     # sd-server will not interrupt an in-flight job; the backend reloads on the next generate.
                     self.cancel(job_id)
+                    self.ended_for_job = self.is_alive()
                     self.stop()
                     raise RuntimeError(f"sd-server generation timed out after {total_timeout}s")
                 try:
