@@ -1001,6 +1001,22 @@ def test_a_second_reset_merges_into_one_block_instead_of_stacking_another():
     assert len(checkpoint._block_items(system)) == 2
 
 
+def test_every_carried_line_says_who_wrote_it_and_is_read_back_without_it():
+    items = [
+        "Use EUR.",
+        "She said \u201cno\u201d",
+        "first\n- second\n\nlast",
+        "one\u2028two\rthree\x0cfour\r\nfive",
+    ]
+    block = checkpoint.render_checkpoint(items)
+
+    assert "\n- The user wrote: \u201cUse EUR.\u201d\n" in block
+    assert block.count("The user wrote: ") == len(items)
+    assert checkpoint._block_items(block) == items
+    # Two compactions later the words are the same, not wrapped again.
+    assert checkpoint.render_checkpoint(checkpoint._block_items(block)) == block
+
+
 def test_a_multiline_instruction_survives_being_read_back():
     """Multiline instructions must read back intact, since flat rendering split their lines into bullets."""
     from core.inference import checkpoint

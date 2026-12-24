@@ -96,6 +96,9 @@ _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
 # indent for a wrapped instruction's later lines, so it stays one bullet when read back
 _CONTINUATION = "  "
+# Every line names its speaker: small models use a fact more often then, and follow an order
+# inside a text the user pasted less often.
+_SAID, _SAID_END = "The user wrote: \u201c", "\u201d"
 _HEADER = (
     "The conversation before this point was compacted away to make room. The following "
     "are the user's own earlier instructions, quoted verbatim, oldest first. They are a "
@@ -412,7 +415,9 @@ def render_checkpoint(
     if not items:
         return ""
     # Indented so a multi-line instruction stays one bullet when read back by `_block_items`.
-    lines = "\n".join("- " + item.replace("\n", "\n" + _CONTINUATION) for item in items)
+    lines = "\n".join(
+        f"- {_SAID}{item}{_SAID_END}".replace("\n", "\n" + _CONTINUATION) for item in items
+    )
     tail = _SEARCHABLE if searchable else _NOT_SEARCHABLE
     if client_history:
         tail = "The client is responsible for retaining the original transcript."
@@ -431,7 +436,8 @@ def _block_items(text: str) -> list[str]:
     items: list[str] = []
     for body in _BLOCK.findall(text):
         current: Optional[list[str]] = None
-        for line in body.splitlines():
+        # Not splitlines: only a newline is indented, and pasted text can hold other line breaks.
+        for line in body.split("\n"):
             if line.startswith("- "):
                 if current:
                     items.append("\n".join(current))
@@ -443,7 +449,15 @@ def _block_items(text: str) -> list[str]:
                 current = None
         if current:
             items.append("\n".join(current))
-    return [item for item in (item.strip() for item in items) if item]
+    return [item for item in map(_said, items) if item]
+
+
+def _said(item: str) -> str:
+    """An item as the user wrote it."""
+    item = item.strip()
+    if item.startswith(_SAID) and item.endswith(_SAID_END):
+        item = item[len(_SAID) : -len(_SAID_END)].strip()
+    return item
 
 
 def _recap(
