@@ -22,6 +22,7 @@ class BenchmarkCanceledError extends Error {
   }
 }
 
+const CANCEL_RETRY_MS = 500;
 const RECOVERY_POLL_INTERVAL_MS = 1500;
 const RECOVERY_GRACE_MS = 15000;
 const RECOVERY_MAX_MS = 2 * 60 * 60 * 1000;
@@ -199,12 +200,17 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
 
   requestCancel: async () => {
     if (!get().isRunning) return;
+    const { runId, ownsRun } = get();
     set({ cancelRequested: true });
-    try {
-      await cancelBenchmark();
-    } catch {
-      // the stream/status poll will observe the terminal state instead
-    }
+    // A Stop can reach the server before the run it is for, which would then start anyway.
+    do {
+      try {
+        if ((await cancelBenchmark()).details?.cancelled) return;
+      } catch {
+        // the stream/status poll will observe the terminal state instead
+      }
+      await sleep(CANCEL_RETRY_MS);
+    } while (ownsRun && get().isRunning && get().runId === runId);
   },
 
   run: async (checkpointPath, task, extraParams) => {
@@ -252,6 +258,7 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
       } catch {
         baseline = null;
       }
+      if (isCurrent() && get().cancelRequested) throw new BenchmarkCanceledError();
       let res: BenchmarkOperationResponse;
       try {
         res = await post();

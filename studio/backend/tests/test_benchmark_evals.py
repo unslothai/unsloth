@@ -1375,3 +1375,19 @@ def test_props_describe_the_kept_model_asked_for(monkeypatch):
     assert slots("unsloth/B-GGUF:Q4_K_M") == 8
     assert slots("unsloth/A-GGUF:Q4_K_M") == 1
     assert slots(None) == 1
+
+
+def test_a_new_run_never_shows_another_accounts_log(monkeypatch):
+    backend = _orchestrator(monkeypatch, lambda params: {"results": {}})
+    alice, bob = AccountContext("alice-id", "alice"), AccountContext("bob-id", "bob")
+    backend.release(backend.try_begin(alice))
+    seq = backend.try_begin(alice)
+    backend._append_log("stdout", "alice's score")
+    backend.finish(op_seq = seq)
+
+    refused = backend.try_begin(bob)
+    assert backend.get_logs_since(0)[0] == []
+    # Refused before it started: the log goes back with its owner.
+    backend.release(refused)
+    assert backend._result_account == alice
+    assert [e["line"] for e in backend.get_logs_since(0)[0]] == ["alice's score"]

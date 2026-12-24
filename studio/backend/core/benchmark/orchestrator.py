@@ -186,11 +186,6 @@ class BenchmarkOrchestrator:
                 }
             )
 
-    def clear_logs(self) -> None:
-        with self._lock:
-            self._log_buffer.clear()
-            self._run_start_seq = self._log_seq
-
     def get_logs_since(self, cursor: int) -> tuple[list[dict], int]:
         with self._lock:
             entries = [e for e in self._log_buffer if e["seq"] > cursor]
@@ -255,8 +250,13 @@ class BenchmarkOrchestrator:
                 self._last_error,
                 self._result_account,
                 self._cancel_requested,
+                self._log_buffer,
+                self._run_start_seq,
             )
             self._op_seq += 1
+            # Together with the account: another account's log must never show under this one.
+            self._log_buffer = deque(maxlen = _LOG_BUFFER_MAXLEN)
+            self._run_start_seq = self._log_seq
             self._result_account = account if account is not None else current_account()
             self._last_op_status = None
             self._cancel_requested = False
@@ -281,6 +281,8 @@ class BenchmarkOrchestrator:
                         self._last_error,
                         self._result_account,
                         self._cancel_requested,
+                        self._log_buffer,
+                        self._run_start_seq,
                     ) = self._prior_outcome
                     self._prior_outcome = None
                     self._op_seq -= 1

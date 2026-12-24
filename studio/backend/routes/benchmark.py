@@ -532,8 +532,6 @@ async def run_benchmark(
             lm_eval_kwargs["model_args"]["api_key"] = raw_key
             logger.info("Minted ephemeral API key for benchmark run")
 
-        backend.clear_logs()
-
         loop = asyncio.get_event_loop()
         started = True
         results = await loop.run_in_executor(
@@ -665,11 +663,13 @@ async def cancel_benchmark(current_subject: str = Depends(get_current_subject)):
             return BenchmarkOperationResponse(
                 success = True,
                 message = "No active benchmark to cancel",
+                details = {"cancelled": False},
             )
         was_active = backend.cancel()
         return BenchmarkOperationResponse(
             success = True,
             message = "Benchmark cancelled" if was_active else "No active benchmark to cancel",
+            details = {"cancelled": was_active},
         )
     except Exception as e:
         logger.error(f"Error cancelling benchmark: {e}", exc_info = True)
