@@ -54,7 +54,11 @@ model, tok = FastModel.from_pretrained(
 )
 model = FastModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0, random_state = 0, use_gradient_checkpointing = False,
-    target_modules = ["q_proj", "v_proj"], target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+    **(
+        dict(target_modules = ["q_proj", "v_proj"], target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"])
+        if int(transformers.__version__.split(".")[0]) >= 5  # fused expert stacks; one module per expert before
+        else dict(target_modules = ["q_proj", "v_proj", "gate_proj", "up_proj", "down_proj"])
+    ),
 )
 if tag:  # what get_peft_model does on a crowded card
     for name, p in model.named_parameters():
