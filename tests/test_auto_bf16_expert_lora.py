@@ -88,16 +88,21 @@ def test_wrapper_only_tags_adapters_when_lora_dtype_is_unset():
     assert ".to(" not in auto and "cast_lora_adapters_" not in auto
 
 
-def test_auto_lora_dtype_guards():
+def _auto_lora_dtype_source():
+    """The decision and the per-process state it reads."""
     body = SOURCE[SOURCE.index("def _auto_lora_dtype(model):") :]
-    body = body[: body.index("\ndef ")]
+    return body[: body.index("def _lora_dtype_peft(fn):")]
+
+
+def test_auto_lora_dtype_guards():
+    body = _auto_lora_dtype_source()
     for guard in (
         '"UNSLOTH_AUTO_BF16_LORA"',
         "torch.cuda.is_available()",
         "_float16_frozen_weights(model)",
         '".experts." in name',
         "torch.cuda.mem_get_info(device)",
-        "or is_distributed()",
+        "if is_distributed():",
         "torch.cuda.is_bf16_supported()",
     ):
         assert guard in body, guard
@@ -255,8 +260,7 @@ def test_rounding_off_restores_auto_adapters_of_adamw_4bit(monkeypatch):
 
 
 def test_auto_choice_needs_the_rounding_and_tags_what_it_casts():
-    body = SOURCE[SOURCE.index("def _auto_lora_dtype(model):") :]
-    body = body[: body.index("\ndef ")]
+    body = _auto_lora_dtype_source()
     assert "not bf16_stochastic_rounding_enabled()" in body
     wrapper = SOURCE[SOURCE.index("def _lora_dtype_peft(fn):") :]
     assert "p._unsloth_auto_bf16_lora = True" in wrapper[: wrapper.index("\ndef ", 10)]

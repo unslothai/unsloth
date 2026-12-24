@@ -50,6 +50,11 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+from .import_fixes import fix_compressed_tensors_kv_cache_in_training
+
+fix_compressed_tensors_kv_cache_in_training()
+del fix_compressed_tensors_kv_cache_in_training
+
 # FP8 checkpoints dequantize on CPU: cast their tensors to the requested dtype, as the GPU route does.
 from .import_fixes import fix_transformers_fp8_modulelist_experts
 
@@ -482,13 +487,26 @@ def _cpu_load(
             return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
         except Exception as error:
             _raise_if_transformers_too_old(error, handling)  # the recorded GGUF retry could hide it
-            from ._gguf_load import recorded_gguf_retry_kwargs
+            from ._gguf_load import gguf_only_base_hint, recorded_gguf_retry_kwargs
 
-            recorded = recorded_gguf_retry_kwargs(
-                kwargs.get("model_name", args[0] if args else None), kwargs
-            )
+            model_name = kwargs.get("model_name", args[0] if args else None)
+            recorded = recorded_gguf_retry_kwargs(model_name, kwargs)
             if recorded is None:
-                raise
+                # As on GPU: the missing config.json error does not say to pass gguf_file.
+                hint = (
+                    gguf_only_base_hint(
+                        os.fspath(model_name),
+                        kwargs.get("token"),
+                        kwargs.get("revision"),
+                        kwargs.get("cache_dir"),
+                        bool(kwargs.get("local_files_only")),
+                    )
+                    if isinstance(model_name, (str, os.PathLike))
+                    else None
+                )
+                if hint is None or hint in str(error):
+                    raise
+                raise ValueError(hint) from error
         return FastLanguageModel.from_pretrained(
             *args, unsloth_tiled_mlp = unsloth_tiled_mlp, **recorded
         )

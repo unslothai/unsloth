@@ -5620,6 +5620,36 @@ def _unsloth_imported():
     return getattr(sys.modules.get(__name__.split(".")[0]), "__version__", None) is not None
 
 
+_TP_BLOCK_SWAP_REFUSAL = (
+    "Unsloth: tensor parallel cannot be combined with offload_layers (block swap): a layer moved to host RAM leaves "
+    "only an empty placeholder on the GPU, and there is nothing to shard. Load with offload_layers = 0 (and "
+    "get_peft_model(offload_layers = 0)), which already keeps only a part of every layer on each GPU, or unset "
+    "UNSLOTH_TP_SIZE (tp in UNSLOTH_PARALLEL) to train with DDP and offload_layers."
+)
+
+
+def tp_refuse_offload_layers(values):
+    """from_pretrained / get_peft_model, before anything loads: a layer count asks for block swap ("auto" may swap
+    nothing, so apply_tensor_parallel decides). Without a GPU the loader ignores offload_layers."""
+    if not torch.cuda.is_available():
+        return
+    for key in ("offload_layers", "block_swap_layers"):
+        value = values.get(key)
+        if isinstance(value, int) and value > 0:
+            raise NotImplementedError(_TP_BLOCK_SWAP_REFUSAL + f" (got {key} = {value!r})")
+
+
+def tp_refuse_swapped_layers(model):
+    """Before anything reads the shapes: block swap already moved layers of `model` to host RAM."""
+    if not isinstance(model, nn.Module):
+        return
+    for module in model.modules():
+        swapper = module.__dict__.get("_unsloth_block_swap")
+        count = len(getattr(swapper, "indices", None) or ())
+        if count:
+            raise NotImplementedError(_TP_BLOCK_SWAP_REFUSAL + f" ({count} layers are swapped)")
+
+
 def apply_tensor_parallel(
     model,
     tp_mesh = None,
@@ -5633,6 +5663,7 @@ def apply_tensor_parallel(
             "Unsloth: apply_tensor_parallel cannot shard an expert parallel model (apply_expert_parallel): its "
             "experts are already split by index over the ranks. ep with tensor parallel is not supported."
         )
+    tp_refuse_swapped_layers(model)
     from .fsdp2_save import install_dcp_frozen_table_state_dict
 
     install_dcp_frozen_table_state_dict()  # Trainer / DCP checkpoints never hold a frozen lookup table
@@ -6828,7 +6859,8 @@ class _SliceReader:
                     f"Unsloth: the checkpoint experts stacked into one tensor ({key[0][0]} ...) differ in shape."
                 )
             return (len(key), sum(s[0] for s in parts)) + tail
-        return tuple(self._open(key).get_slice(key).get_shape())
+        from .bnb_sharded_load import stored_shape
+        return stored_shape(self._open(key).get_slice(key))
 
     def full(self, key):
         t = self._open(key).get_tensor(key)
@@ -6874,11 +6906,15 @@ class _SliceReader:
                     offset += part.shape[0]
             return out
         view = self._open(key).get_slice(key)
-        shape = tuple(view.get_shape())
-        tail = shape[1:]
-        from .bnb_sharded_load import _SAFETENSORS_DTYPES
+        from .bnb_sharded_load import stored_dtype, stored_shape
 
-        itemsize = _SAFETENSORS_DTYPES[view.get_dtype()].itemsize
+        shape = stored_shape(view)
+        tail = shape[1:]
+        itemsize = stored_dtype(view, key).itemsize
+        if view.get_dtype() == "F4":
+            view = self._open(key).get_tensor(
+                key
+            )  # safetensors cannot slice its two-in-one elements
         row_bytes = max(1, math.prod(tail) * itemsize)
         rows = stop - start
         if rows * row_bytes <= _READ_SLICE_BYTES:
@@ -8309,7 +8345,14 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
         if quantized is not None:
             reader = _SliceReader(_checkpoint_index(name, kwargs))
             loaded = prequantized_skeleton(
-                original, cls, name, args, kwargs, kwargs["config"], meta_state_dict(reader)
+                original,
+                cls,
+                name,
+                args,
+                kwargs,
+                kwargs["config"],
+                meta_state_dict(reader),
+                files = reader.index.values(),
             )
         else:
             kwargs = meta_load_kwargs(dict(kwargs, device_map = "meta"))

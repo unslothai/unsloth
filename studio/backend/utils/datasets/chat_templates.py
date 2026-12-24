@@ -4,7 +4,7 @@
 import json
 import warnings as python_warnings
 
-from .cells import cell_text, content_text, only_text_parts, system_cells
+from .cells import cell_text, content_text, join_question_options, only_text_parts, system_cells
 from .format_detection import detect_dataset_format, detect_multimodal_dataset, detect_custom_format_heuristic
 from .iterable import is_streaming_dataset
 from .model_mappings import MODEL_TO_TEMPLATE_MAPPER
@@ -754,6 +754,7 @@ def apply_chat_template_to_dataset(
             is_user_provided = dataset_info.get("custom_format_mapping") is not None
 
             def _apply_custom_mapping(examples):
+                examples = join_question_options(examples, custom_format_mapping)
                 conversations = []
                 num_examples = len(examples[list(examples.keys())[0]])
 
