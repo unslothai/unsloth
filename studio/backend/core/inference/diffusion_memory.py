@@ -23,6 +23,7 @@ import math
 import os
 import sys
 import threading
+import weakref
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Optional
 from .host_pinning import consume_cuda_error, host_pinning_allowed
@@ -315,8 +316,10 @@ def _pin_host_weights(
     layout: Optional[list] = None,
     exact: bool = False,
     device: Any = None,
+    stop: Optional[Callable[[], bool]] = None,
 ) -> int:
     """Pack kept host weights and buffers into page-locked chunks; returns bytes pinned. Each copy keeps its source strides.
+    ``stop``: asked between copies; True ends the pin early (an unload while it runs in the background).
     ``layout`` (if given) receives ``(chunk, [(name, start, view), ...])`` per chunk for ``_upload_pinned_chunks``.
     ``exact`` (video loads, see ``_exact_pin_supported``) sizes each chunk to its bytes instead of a power of two."""
     import torch
@@ -390,7 +393,7 @@ def _pin_host_weights(
     if exact:
         try:
             return _pin_host_weights_exact(
-                module, host, logger, buffer_host, layout, params, slots, chunks, device
+                module, host, logger, buffer_host, layout, params, slots, chunks, device, stop
             )
         except Exception as exc:  # noqa: BLE001 - registration refused before any weight moved: the pinned allocator
             if logger is not None:
@@ -400,12 +403,20 @@ def _pin_host_weights(
                     exc,
                 )
             return _pin_host_weights(
-                module, host, logger, buffer_host = buffer_host, layout = layout, device = device
+                module,
+                host,
+                logger,
+                buffer_host = buffer_host,
+                layout = layout,
+                device = device,
+                stop = stop,
             )
     bufs: list = []
     placed: list = []
     try:
         for (name, p, attr, src), (index, start) in zip(params, slots):
+            if stop is not None and stop():
+                raise RuntimeError("stopped")
             if index == len(bufs):
                 bufs.append(torch.empty(chunks[index], dtype = torch.uint8, pin_memory = True))
             view = bufs[index][start : start + src.nbytes].view(src.dtype)
@@ -472,6 +483,7 @@ def _pin_host_weights_exact(
     slots: list,
     chunks: list,
     device: Any = None,
+    stop: Optional[Callable[[], bool]] = None,
 ) -> int:
     """``_pin_host_weights`` into page-granular registered chunks (torch's allocator rounds up to a power of two).
     Weights move per chunk so the module is never held twice; a refusal after the first chunk keeps the moved
@@ -490,7 +502,16 @@ def _pin_host_weights_exact(
     try:
         with scope:
             return _fill_exact_chunks(
-                module, host, logger, buffer_host, layout, params, slots, chunks, reader
+                module,
+                host,
+                logger,
+                buffer_host,
+                layout,
+                params,
+                slots,
+                chunks,
+                reader,
+                stop,
             )
     finally:
         if reader is not None:
@@ -507,6 +528,7 @@ def _fill_exact_chunks(
     slots: list,
     chunks: list,
     reader: Any = None,
+    stop: Optional[Callable[[], bool]] = None,
 ) -> int:
     import numpy as np
     import torch
@@ -517,6 +539,8 @@ def _fill_exact_chunks(
     done: list = []
     pinned = 0
     for index, size in enumerate(chunks):
+        if stop is not None and stop():
+            break
         try:
             holder = _RegisteredHostBuffer(size)
             buf = torch.from_numpy(np.asarray(holder))
@@ -828,6 +852,206 @@ def _set_buffer(module: Any, name: str, tensor: Any) -> None:
     owner._buffers[leaf] = tensor
 
 
+def _pin_kept_module(
+    mod: Any,
+    state: dict,
+    logger: Any = None,
+    stop: Optional[Callable[[], bool]] = None,
+) -> int:
+    """Page-lock a whole-module-offloaded module's kept host weights, once per module; returns bytes pinned."""
+    state["pin_tried"] = True
+    layout: list = []
+    try:
+        pinned = _pin_host_weights(
+            mod,
+            state["host"],
+            logger,
+            buffer_host = state["buffer_host"],
+            layout = layout,
+            exact = bool(state.get("exact_pin")),
+            device = state.get("exact_pin_device"),
+            **({} if stop is None else {"stop": stop}),
+        )
+    except Exception:  # noqa: BLE001 - pinning is an optimisation, never a failure
+        pinned = 0
+    if pinned:
+        state["pin_layout"] = layout
+        if logger is not None:
+            logger.info(
+                "diffusion.memory: pinned %.1f GiB of %s host weights%s",
+                pinned / 2**30,
+                type(mod).__name__,
+                "" if stop is None else " in the background",
+            )
+        trim_host_heap_after_pin(pinned, type(mod).__name__, logger)
+    return pinned
+
+
+# "0": whole-module offload page-locks each module on its first onload, inside the first request, as before.
+MODULE_BACKGROUND_PIN_ENV = "UNSLOTH_DIFFUSION_MODULE_BACKGROUND_PIN"
+_MODULE_PIN_REQUEST_ATTR = "_unsloth_background_module_pins_requested"
+# smaller modules pin on their first onload in well under a second
+_MODULE_PIN_MIN_BYTES = 1 << 30
+
+
+def _module_pins_in_background() -> bool:
+    # native Windows: 2.3 GB less free RAM at the lowest point on an RTX 5090, cause open
+    return sys.platform != "win32"
+
+
+def request_background_module_pins(pipe: Any, spare_mib: int = 0) -> None:
+    """Ask the next whole-module offload apply on ``pipe`` to page-lock off the request path when the weights fit the pin
+    budget with ``spare_mib`` left for what the first request still copies into RAM."""
+    try:
+        setattr(pipe, _MODULE_PIN_REQUEST_ATTR, max(0, int(spare_mib)))
+    except Exception:  # noqa: BLE001 - a pipe refusing attributes pins on the first onload, as before
+        pass
+
+
+class _ModulePinner:
+    """Pins the modules of a whole-module offload on a worker thread, in the order the request runs them. Same calls as
+    ``_GroupPinner``, so the load, the request, Stop and Unload treat both alike. Without room for everything it does
+    nothing, and each module pins on its first onload as before."""
+
+    # A clip starts without waiting: the prompt encodes meanwhile, and each module's first onload waits for its own pin.
+    late = True
+
+    def __init__(
+        self,
+        modules: list,
+        spare_mib: int,
+        logger: Any = None,
+    ):
+        self.modules = modules
+        self.module = modules[0]
+        self.label = " + ".join(type(m).__name__ for m in modules)
+        self.spare_mib = int(spare_mib)
+        self.logger = logger
+        self.after: list = []
+        self.pinned = self.copied = 0
+        self._left = list(modules)
+        self._settled = {id(m): threading.Event() for m in modules}
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._started = False
+        for module in modules:
+            # weak: a cycle would keep an unloaded model's host copy until the next full garbage collection
+            module.__dict__[_KEEP_ATTR]["pinner"] = weakref.ref(self)
+
+    def outstanding_bytes(self) -> int:
+        return sum(_kept_bytes(m) for m in tuple(self._left))
+
+    def start(self) -> None:
+        with self._lock:
+            if self._started:
+                return
+            need = self.outstanding_bytes()
+            self._started = True
+            budget = _pin_budget_mib()
+            if budget is None or need + (self.spare_mib << 20) > budget << 20:
+                if self.logger is not None:
+                    self.logger.info(
+                        "diffusion.memory: %s (%.1f GiB) pins on its first use: %s MiB of host RAM to pin, "
+                        "%d MiB kept for the first request",
+                        self.label,
+                        need / 2**30,
+                        budget,
+                        self.spare_mib,
+                    )
+                self._left = []
+                return
+            self._thread = threading.Thread(
+                target = self._run, name = "unsloth-module-pin", daemon = True
+            )
+            self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            with wsl2_pin_headroom():
+                for module in self.modules:
+                    if self._stop.is_set():
+                        return
+                    state = module.__dict__.get(_KEEP_ATTR) or {}
+                    if not state.get("pin_tried"):
+                        done = _pin_kept_module(module, state, self.logger, stop = self._stop.is_set)
+                        if not done:
+                            state["pin_tried"] = False  # refused here: its first onload tries again
+                        self.pinned += done
+                        self.copied += done
+                    self._left = self._left[1:]
+                    self._settled[id(module)].set()
+        finally:
+            self._left = []
+            for settled in self._settled.values():
+                settled.set()
+
+    def wait(self, module: Any) -> None:
+        """Block until this thread no longer replaces ``module``'s weights; the modules after it may still be pinning."""
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._settled[id(module)].wait()
+
+    def join(self, timeout: Optional[float] = None) -> bool:
+        thread = self._thread
+        if thread is None or thread is threading.current_thread():
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
+
+    def stop(self, timeout: Optional[float] = None) -> None:
+        self._stop.set()
+        with self._lock:
+            self._started = True  # a stopped pinner never starts later
+            if self._thread is None:
+                self._left = []
+        self.join(timeout)
+
+
+def _kept_bytes(module: Any) -> int:
+    state = module.__dict__.get(_KEEP_ATTR) or {}
+    kept = [*(state.get("host") or {}).values(), *(state.get("buffer_host") or {}).values()]
+    return sum(sum(_storage_nbytes(t)) for t in kept)
+
+
+def _defer_module_pins(
+    pipe: Any,
+    device: Any = None,
+    logger: Any = None,
+) -> bool:
+    """Queue the requested background pin of ``pipe``'s whole-module-offloaded modules beside the group pinners."""
+    spare = getattr(pipe, _MODULE_PIN_REQUEST_ATTR, None)
+    if (
+        spare is None
+        or _env_off(MODULE_BACKGROUND_PIN_ENV)
+        or not _module_pins_in_background()
+        or _pin_mode() == "off"
+        or not _background_pin_enabled(device)
+    ):
+        return False
+    components = getattr(pipe, "components", None) or {}
+    order = str(getattr(pipe, "model_cpu_offload_seq", None) or "").split("->")
+    names = [n for n in order if n in components] + [n for n in components if n not in order]
+    modules: list = []
+    for name in names:
+        module = components[name]
+        state = getattr(module, "__dict__", {}).get(_KEEP_ATTR)
+        if (
+            isinstance(state, dict)
+            and not state.get("pin_tried")
+            and _kept_bytes(module) >= _MODULE_PIN_MIN_BYTES
+            and all(module is not m for m in modules)
+        ):
+            modules.append(module)
+    if not modules:
+        return False
+    pending = getattr(pipe, _PENDING_PINS_ATTR, None)
+    if pending is None:
+        pending = []
+        setattr(pipe, _PENDING_PINS_ATTR, pending)
+    pending.append(_ModulePinner(modules, spare, logger))
+    return True
+
+
 def _wrap_cpu_offload_hook(
     hook: Any,
     module: Any,
@@ -907,6 +1131,10 @@ def _wrap_cpu_offload_hook(
         # `host` gate: an all-subclass module (torchao) never fills `version`, so would rescan every forward.
         onload = not version and not buffer_version and bool(host or buffer_host)
         if onload:
+            ref = state.pop("pinner", None)
+            pinner = ref() if ref is not None else None
+            if pinner is not None:
+                pinner.wait(mod)  # never read weights a background pin is replacing
             for name, p in mod.named_parameters():
                 kept = host.get(name)
                 if kept is not None and (
@@ -923,31 +1151,8 @@ def _wrap_cpu_offload_hook(
             # changed while offloaded (a dtype cast, a replacement): its pinned chunk is not kept for nothing
             _prune_state_layout(state)
         if onload and not state.get("pin_tried"):
-            # Once per module, on its first onload, so loading pays nothing.
-            state["pin_tried"] = True
-            layout: list = []
-            try:
-                pinned = _pin_host_weights(
-                    mod,
-                    host,
-                    logger,
-                    buffer_host = buffer_host,
-                    layout = layout,
-                    exact = bool(state.get("exact_pin")),
-                    device = state.get("exact_pin_device"),
-                )
-            except Exception:  # noqa: BLE001 - pinning is an optimisation, never a failure
-                pinned = 0
-            if pinned:
-                state["pin_layout"] = layout
-            if pinned and logger is not None:
-                logger.info(
-                    "diffusion.memory: pinned %.1f GiB of %s host weights",
-                    pinned / 2**30,
-                    type(mod).__name__,
-                )
-            if pinned:
-                trim_host_heap_after_pin(pinned, type(mod).__name__, logger)
+            # Once per module, on its first onload, unless a background pin (``_ModulePinner``) came first.
+            _pin_kept_module(mod, state, logger)
         layout = state.get("pin_layout") if onload and _fast_upload_enabled() else None
         prior_to = mod.__dict__.get("to")
         if layout and prior_to is not None and not getattr(prior_to, _DTYPE_ONLY_TO_ATTR, False):
@@ -9097,6 +9302,7 @@ def apply_memory_plan(
     elif policy == OFFLOAD_MODEL:
         pipe.enable_model_cpu_offload(device = placement)
         keep_cpu_weights_on_offload(pipe, logger)
+        _defer_module_pins(pipe, placement, logger)
     elif policy == OFFLOAD_GROUP:
         # getattr, not attribute access: manually built / duck-typed plans predate this field.
         group_kwargs: dict[str, Any] = {
@@ -12096,12 +12302,14 @@ def start_background_pins(pipe: Any) -> int:
 
 
 def background_pins_fit(pipe: Any, spare_mib: int) -> bool:
-    """Whether every deferred pin fits the pin budget with ``spare_mib`` left; False with none or an unread budget."""
+    """Whether every deferred pin fits the pin budget with ``spare_mib`` left, or with what a pinner itself keeps free
+    if that is more; False with none or an unread budget."""
     pinners = list(getattr(pipe, _PENDING_PINS_ATTR, None) or ())
+    spare_mib = max([int(spare_mib), *(int(getattr(p, "spare_mib", 0)) for p in pinners)])
     budget = _pin_budget_mib() if pinners else None
     if budget is None:
         return False
-    return sum(p.outstanding_bytes() for p in pinners) + (int(spare_mib) << 20) <= budget << 20
+    return sum(p.outstanding_bytes() for p in pinners) + (spare_mib << 20) <= budget << 20
 
 
 def finish_background_pins(
