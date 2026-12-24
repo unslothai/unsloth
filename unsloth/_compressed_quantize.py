@@ -173,6 +173,31 @@ def _build_calibration_dataset(tokenizer, kind, value, num_samples, max_seq_leng
     return ds.map(_tokenize, remove_columns = ds.column_names)
 
 
+def _use_the_cpu_without_a_card():
+    """llm-compressor asks compressed-tensors for the memory of every device. Without an accelerator some versions find no
+    device at all, and the others read the RAM in a way Windows does not have. True if the CPU was filled in."""
+    import torch
+
+    try:
+        from compressed_tensors.offload import dispatch
+        dispatch.get_device_memory
+    except (ImportError, AttributeError):
+        return False
+    accelerator = getattr(torch, "accelerator", None)
+    if torch.cuda.is_available() or (accelerator is not None and accelerator.is_available()):
+        return False
+    try:
+        if dispatch.get_device_memory():
+            return False
+    except Exception:
+        pass
+    import psutil
+
+    memory = psutil.virtual_memory().total
+    dispatch.get_device_memory = lambda: {torch.device("cpu"): memory}
+    return True
+
+
 def _from_pretrained(auto_model, model_path, trust_remote_code):
     import torch
 
@@ -311,6 +336,7 @@ def main():
     else:
         auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
 
+    _use_the_cpu_without_a_card()
     model = _from_pretrained(auto_model, args.model, args.trust_remote_code)
     model.eval()
     # A tokenizer may be absent if the caller saved it separately; only calibration needs one.
