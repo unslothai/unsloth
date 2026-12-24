@@ -102,6 +102,7 @@ def estimate_h3_diffusers_vram_gb(
     text_encoder_streamed: bool = False,
     activation_gb_per_mpixel_frame: Optional[float] = None,
     vae_gb: Optional[float] = None,
+    sink_vae_gb: Optional[float] = None,
 ) -> float:
     """Measured VRAM floor for H3 Diffusers; unset sizes keep released bf16 floor; streamed transformer means no two large components are ever resident together."""
     volume_mpixel_frames = width * height * num_frames / 1_000_000
@@ -119,6 +120,7 @@ def estimate_h3_diffusers_vram_gb(
                 fragmentation = False,
                 top_gb = H3_TOP_LEVEL_GB,
                 activation_gb_per_mpixel_frame = activation_gb_per_mpixel_frame,
+                sink_vae_gb = sink_vae_gb,
             )
     if transformer_streamed:
         text_encoder = (
@@ -527,6 +529,22 @@ H3_DIFFUSERS_CATALOG_TIER_RAM_GIB = 80.0
 # Measured with 11.6 GiB free on 12 GB NVIDIA cards; Windows, WSL2 and laptops are unmeasured, so they stay off unless the switch is "1".
 H3_12GB_TIER_ENV = "UNSLOTH_H3_DIFFUSERS_12GB_TIER"
 H3_12GB_TIER_GPU_GIB = 11.5
+# 8 and 10 GB cards under the same rules: they render only with the streamed decode's price.
+H3_8GB_TIER_GPU_GIB = 7.5
+# "0": the request check charges every decode as a whole clip on the card, and the 8 GB row goes with it.
+H3_SINK_DECODE_FLOOR_ENV = "UNSLOTH_H3_SINK_DECODE_FLOOR"
+
+
+def h3_sink_decode_floor_enabled() -> bool:
+    """Linux only: on Windows and WSL2 card memory also counts against the PC's RAM, and long clips ran out of it."""
+    value = os.environ.get(H3_SINK_DECODE_FLOOR_ENV, "").strip().lower()
+    if value in ("0", "off", "false", "no") or platform.system() != "Linux":
+        return False
+    from utils.paths.path_utils import _is_wsl
+
+    from .video_stream_encode import h3_stream_switches_on
+
+    return h3_stream_switches_on() and not _is_wsl()
 
 
 def h3_12gb_tier_applies(laptop: bool = False) -> bool:
@@ -601,7 +619,9 @@ def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[d
     if nvidia and te_streamed and single_copy and h3_12gb_tier_applies(laptop):
         tiers.append(
             {
-                "gpu_gb": H3_12GB_TIER_GPU_GIB,
+                "gpu_gb": H3_8GB_TIER_GPU_GIB
+                if h3_sink_decode_floor_enabled()
+                else H3_12GB_TIER_GPU_GIB,
                 "system_ram_gb": ram_gib,
                 "requires_quantised_streaming": True,
             }
