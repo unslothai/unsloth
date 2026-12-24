@@ -308,7 +308,7 @@ def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
     """Rows with and without padding in one step (the micro-batches of a stage run forward before the first one's
     recompute) and router logits recorded inside the compiled block: both ended in a CheckpointError."""
     pytest.importorskip("torch.distributed.pipelining")
-    pytest.importorskip("trl")
+    trl = pytest.importorskip("trl")
     from packaging.version import Version
 
     if Version(Version(torch.__version__).base_version) < Version("2.13"):
@@ -322,7 +322,9 @@ def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
     old = Version(pytest.importorskip("transformers").__version__) < Version("5.0")
     # Transformers 4 does not record the router logits of OLMoE and Qwen2-MoE: the split refuses their router loss.
     no_aux = family == "qwen3" or (old and family in ("olmoe", "qwen2_moe"))
-    for aux in (True, False) if family == "qwen3_moe" else (not no_aux,):
+    # An older TRL checkpoints reentrantly, where the split refuses the router loss: those families train without it.
+    no_aux |= "router_aux_loss_coef" not in getattr(trl.SFTConfig, "__dataclass_fields__", {})
+    for aux in (True, False) if family == "qwen3_moe" and not no_aux else (not no_aux,):
         [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux)
         two = _train(
             str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, TEST_BLOCK_COMPILE = "1"
