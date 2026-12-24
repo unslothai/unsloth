@@ -235,7 +235,8 @@ def test_expert_adapters_are_split_once(monkeypatch, sharded):
 
 
 @pytest.mark.parametrize(
-    "own, cast", [(None, True), ("AdamW", True), ("SGD", False), ("cls", False)]
+    "own, cast",
+    [(None, True), ("AdamW", True), ("SGD", False), ("cls", False), ("scheduler", False)],
 )
 def test_the_callers_own_optimizer_decides_the_cast(own, cast):
     torch = pytest.importorskip("torch")
@@ -253,6 +254,9 @@ def test_the_callers_own_optimizer_decides_the_cast(own, cast):
         else None,
         optimizer_cls_and_kwargs = (torch.optim.SGD, {}) if own == "cls" else None,
     )
+    if own == "scheduler":
+        trainer.optimizer = torch.optim.AdamW(model.parameters(), lr = 0.1)
+        trainer.lr_scheduler = torch.optim.lr_scheduler.ConstantLR(trainer.optimizer)
     ep_native._cast_auto_bf16_adapters(trainer)
     assert (model.weight.dtype == torch.bfloat16) is cast and model.bias.dtype == torch.float32
     assert not hasattr(model.weight, "_unsloth_auto_bf16_lora")
