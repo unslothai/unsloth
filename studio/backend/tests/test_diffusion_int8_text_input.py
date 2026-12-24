@@ -226,3 +226,25 @@ def test_the_whole_denoiser_runs_after_the_swap(published):
         return_dict = False,
     )[0]
     assert out.shape == (1, 16, 16) and bool(out.isfinite().all())
+
+
+def test_the_switch_never_reads_a_build_cached_with_the_float_layer(monkeypatch):
+    from core.inference.diffusion_prequant_cache import key_parts
+
+    def key(family, scheme = "int8"):
+        return key_parts(
+            family = family,
+            transformer_class = "Flux2Transformer2DModel",
+            scheme = scheme,
+            component = "transformer",
+            source_fp = "x",
+        )
+
+    cases = [("flux.2-klein", "int8"), ("flux.2-klein", "fp8"), ("flux.2-dev", "int8")]
+    monkeypatch.delenv(ENV, raising = False)
+    on = [key(*c) for c in cases]
+    monkeypatch.setenv(ENV, "0")
+    off = [key(*c) for c in cases]
+    assert "int8_float_input" not in on[0]  # entries of earlier versions keep their key
+    assert off[0] == {**on[0], "int8_float_input": False}
+    assert off[1:] == on[1:]

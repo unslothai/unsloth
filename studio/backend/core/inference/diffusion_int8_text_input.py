@@ -16,12 +16,24 @@ FLOAT_TEXT_INPUT_ENV = "UNSLOTH_DIFFUSION_INT8_FLOAT_TEXT_INPUT"
 
 def _float_inputs(scheme: Optional[str], family: Optional[str]) -> dict[str, int]:
     """Linear name to input width; empty for other schemes or with the switch off."""
-    off = ("0", "off", "false", "no")
-    if scheme != "int8" or (os.environ.get(FLOAT_TEXT_INPUT_ENV) or "").strip().lower() in off:
+    return {} if _switched_off() else _family_rows(scheme, family)
+
+
+def _switched_off() -> bool:
+    raw = (os.environ.get(FLOAT_TEXT_INPUT_ENV) or "").strip().lower()
+    return raw in ("0", "off", "false", "no")
+
+
+def _family_rows(scheme: Optional[str], family: Optional[str]) -> dict[str, int]:
+    if scheme != "int8":
         return {}
     from .family_profile import profile_table
-
     return dict(profile_table("int8_float_input").get(str(family or "").strip().lower(), ()))
+
+
+def cache_key_parts(scheme: Optional[str], family: Optional[str]) -> dict:
+    """Only the switched-off build gets its own key: builds cached before this layer was kept still load."""
+    return {"int8_float_input": False} if _switched_off() and _family_rows(scheme, family) else {}
 
 
 def without_float_inputs(filter_fn: Any, scheme: str, family: Optional[str]) -> Any:
