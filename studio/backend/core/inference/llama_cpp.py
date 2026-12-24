@@ -5652,6 +5652,7 @@ class _SpillEdgePlan(Exception):
         use_early: bool = False,
         ubatch: int = 0,
         kv_type: Optional[str] = None,
+        close_call: bool = False,
     ):
         super().__init__(early)
         self.early = early
@@ -5660,6 +5661,8 @@ class _SpillEdgePlan(Exception):
         self.plain = plain
         self.asked = asked
         self.use_early = use_early
+        # ``plain`` has no drafter only because the rounding of two contexts could have decided it.
+        self.close_call = close_call
         self.settled = use_early
 
     @property
@@ -5677,14 +5680,21 @@ class _SpillEdgePlan(Exception):
         if self.settled:
             return
         again = functools.partial(
-            _SpillEdgePlan, self.early, ubatch = self.ubatch, kv_type = self.kv_type or kv_type
+            _SpillEdgePlan,
+            self.early,
+            ubatch = self.ubatch,
+            kv_type = self.kv_type or kv_type,
+            close_call = self.close_call,
         )
         if self.asked:
             held = min(plan.ctx, cache_ctx()) if plan.keeps(self.asked) else 0
             if held < plan.ctx:
                 if held >= max(self.early.ctx, self.plain.ctx * (1 - _SPILL_EDGE_CTX_TRIM)):
                     raise again(self.plain, self.asked._replace(ctx = held))
-                raise again(self.plain, use_early = _spill_edge_keeps_context(self.early, self.plain))
+                raise again(
+                    self.plain,
+                    use_early = self.close_call or _spill_edge_keeps_context(self.early, self.plain),
+                )
         elif self.plain is None:
             if self.early.ctx >= plan.ctx:
                 raise again(plan, use_early = True)
@@ -5781,10 +5791,11 @@ class _MoeEdgePlan(Exception):
         self,
         plan: _one_card.Plan,
         uncached_spill: bool = False,
+        max_ctx: Optional[int] = None,
     ) -> None:
         if self.today is None:
             # The rule looked before the KV step, which can lift today's plan over the limit.
-            raise _MoeEdgePlan(plan, off = plan.ctx > _QWEN4_SPILL_CTX_CAP / _QWEN4_SPILL_CTX_GAIN)
+            raise _MoeEdgePlan(plan, off = plan.ctx > (max_ctx or _MOE_EDGE_MAX_CTX))
         if not self.off and not (
             not uncached_spill
             and plan.ctx >= self.today.ctx
@@ -6715,6 +6726,10 @@ _QWEN4_SPILL_CTX_CAP = 65536
 # Where a MoE's weights just fit one NVIDIA card, more free memory gave less context. Spilling its experts trades speed
 # for context (150 vs 179 tok/s; 249,856 vs 8,704 tokens), but above 32K the speed is worth more. "0" turns it off.
 _MOE_EDGE_CTX_ENV = "UNSLOTH_MOE_EDGE_CTX"
+_MOE_EDGE_MAX_CTX = int(_QWEN4_SPILL_CTX_CAP / _QWEN4_SPILL_CTX_GAIN)
+# Gemma-4-26B UD-Q3_K_XL on 16 GB: 171,776 tokens with 14,456 MiB free, 8,448 in one slot with 14,468, 122,368 with
+# 14,588. Its speed there is not timed, so only plans this short leave the card.
+_MOE_EDGE_GEMMA_MAX_CTX = 16384
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
@@ -15468,8 +15483,9 @@ _LLAMA_COMMON_LIB_GLOBS = (
 )
 _GGML_CUDA_LIB_GLOBS = _GGML_GPU_LIB_GLOBS["cuda"]
 _GEMMA4_ARCHS = frozenset({"gemma4"})
-# Timed on an RTX 3090 for these archs only. Qwen4 has its own rule: a longer context read prompts at 0.84x.
-_MOE_EDGE_ARCHS = frozenset({_QWEN35_MOE_ARCH}) | _INKLING2_ARCHS
+# Timed on an RTX 3090, Gemma 4 excepted (_MOE_EDGE_GEMMA_MAX_CTX). Qwen4 has its own rule: a longer context read
+# prompts at 0.84x.
+_MOE_EDGE_ARCHS = frozenset({_QWEN35_MOE_ARCH}) | _INKLING2_ARCHS | _GEMMA4_ARCHS
 _GRAMMAR_ARCHS = frozenset({"gemma4", "qwen4exp"})
 _MUSE_GLIMMER_ARCHS = frozenset({"muse-glimmer"})
 
@@ -43440,6 +43456,7 @@ class LlamaCppBackend:
                 _win_all_moe_mtp_dropped = False
                 _spill_edge_hits: list[bool] = []
                 _moe_edge = False
+                _moe_edge_max_ctx = _MOE_EDGE_MAX_CTX
                 _moe_edge_spilled = _moe_edge_early = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
@@ -45826,6 +45843,8 @@ class LlamaCppBackend:
                         # A hybrid with its MTP head in the file drafts nothing once experts spill, not even n-grams.
                         and not (self._nextn_predict_layers and self._ssm_inner_size is not None)
                     )
+                    if getattr(self, "_architecture", None) in _GEMMA4_ARCHS:
+                        _moe_edge_max_ctx = _MOE_EDGE_GEMMA_MAX_CTX
 
                     def _qwen4_spill_reach(
                         resident_ctx: int,
@@ -45843,6 +45862,7 @@ class LlamaCppBackend:
                             or gpu_memory_mode == "manual"
                             or tensor_parallel
                             or not (_moe_edge or self._moe_cache_on_any_spill(model_path))
+                            or (_moe_edge and resident_ctx > _moe_edge_max_ctx)
                         ):
                             return 0
                         try:
@@ -46218,6 +46238,30 @@ class LlamaCppBackend:
                                 else 0
                             )
 
+                        def _one_slot_surely_keeps_ctx(
+                            n: int, target: int, ctx: int, budget: float, keep: float
+                        ) -> bool:
+                            """Whether one slot with the drafter keeps ``keep`` of the target-only context however the two
+                            are rounded. Rounding both down to 256 tokens flipped the answer on short contexts, and with
+                            it the plan (148K or 64K tokens), from one MiB of free memory to the next."""
+
+                            def _unrounded(c: int, mib: Callable[[int], float]) -> float:
+                                low, high = mib(c), mib(c + 256)
+                                share = (budget - low) / (high - low) if high > low else 0.0
+                                return c + 256 * min(1.0, max(0.0, share))
+
+                            _target = _unrounded(
+                                target,
+                                lambda c: (
+                                    (_probe_base(False, n) + _kv_bytes(c) + _cc_bytes(c, n))
+                                    / (1024 * 1024)
+                                ),
+                            )
+                            return (
+                                _unrounded(ctx, lambda c: _mtp_foot_mib(n, c, 1)) - 256
+                                >= keep * _target
+                            )
+
                         def _slot_ctx_reach(n: int, budget: float, s: int, ckpts: int) -> int:
                             """Context reached at s slots, native-window capped, at the lightest KV type the step may pick."""
                             if explicit_ctx:
@@ -46433,7 +46477,17 @@ class LlamaCppBackend:
                                     _c = _ctx_with_drafter(_n, _ctx_c, _budget_c, _s, _ckpts_c)
                                     if _c <= 0:
                                         continue
-                                    if _c >= _ctx_c * _keep:
+                                    if (
+                                        _spill_edge_weights_only
+                                        and _keep < 1
+                                        and _c >= _ctx_c * _keep
+                                        and not _one_slot_surely_keeps_ctx(
+                                            _n, _ctx_c, _c, _budget_c, _keep
+                                        )
+                                    ):
+                                        # The longer plan is tried with the drafter next.
+                                        _spill_edge_plan.close_call = True
+                                    elif _c >= _ctx_c * _keep:
                                         _slot_cands.append(
                                             (
                                                 _s,
@@ -49504,7 +49558,8 @@ class LlamaCppBackend:
                                 and _spilled_moe_ctx_at is not None
                                 and (
                                     _refit is None
-                                    or min(effective_ctx, _QWEN4_SPILL_CTX_CAP)
+                                    or _refit[0] <= _moe_edge_max_ctx
+                                    and min(effective_ctx, _QWEN4_SPILL_CTX_CAP)
                                     >= _refit[0] * _QWEN4_SPILL_CTX_GAIN
                                 )
                             )
@@ -54651,6 +54706,7 @@ class LlamaCppBackend:
                                 and _placed_by_fitter
                                 and not _moe_cache_on_mmap
                             ),
+                            max_ctx = _moe_edge_max_ctx,
                         )
                     elif _moe_edge_spilled or _moe_edge_early:
                         raise _MoeEdgePlan()
