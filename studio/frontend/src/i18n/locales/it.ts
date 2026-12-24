@@ -9593,6 +9593,7 @@ export const it = {
         group: "Ha controllato le attività in background {count} volte",
       },
       tool: { done: "Ha usato {subject}", running: "Uso di {subject}…", group: "Ha usato {subject} {count} volte" },
+      denied: "Non consentito: {subject}",
       stopped: "interrotto",
       side: "Risposta nella chat laterale…",
       failed: {

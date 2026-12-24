@@ -9983,6 +9983,7 @@ export const nl = {
         group: "{count} keer achtergrondtaken gecontroleerd",
       },
       tool: { done: "{subject} gebruikt", running: "{subject} gebruiken…", group: "{subject} {count} keer gebruikt" },
+      denied: "Niet toegestaan: {subject}",
       stopped: "gestopt",
       side: "Antwoorden in de zijchat…",
       failed: {

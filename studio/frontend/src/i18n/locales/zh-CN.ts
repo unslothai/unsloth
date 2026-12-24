@@ -9337,6 +9337,7 @@ export const zhCN = {
         group: "已检查后台任务 {count} 次",
       },
       tool: { done: "已使用 {subject}", running: "正在使用 {subject}…", group: "已使用 {subject} {count} 次" },
+      denied: "未获允许：{subject}",
       stopped: "已停止",
       side: "正在侧边对话中回答…",
       failed: {

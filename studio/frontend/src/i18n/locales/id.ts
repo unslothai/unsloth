@@ -9915,6 +9915,7 @@ export const id = {
         group: "Memeriksa tugas latar belakang {count} kali",
       },
       tool: { done: "Menggunakan {subject}", running: "Sedang menggunakan {subject}…", group: "Menggunakan {subject} {count} kali" },
+      denied: "Tidak diizinkan: {subject}",
       stopped: "dihentikan",
       side: "Menjawab di obrolan samping…",
       failed: {

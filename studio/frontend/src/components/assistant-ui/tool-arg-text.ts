@@ -45,11 +45,24 @@ const APPROVAL_OUTCOME_LABELS = {
 
 export type ApprovalOutcome = keyof typeof APPROVAL_OUTCOME_LABELS;
 
+const unansweredApprovals = new Set<string>();
+
+// The server's outcome can miss a stopped reply, and never reaches a temporary chat.
+export function noteUnansweredApproval(approvalId: string | undefined): void {
+  if (approvalId) unansweredApprovals.add(approvalId);
+}
+
 export function approvalOutcomeOf(part: unknown): ApprovalOutcome | null {
-  const outcome = (part as { provenance?: { approval_outcome?: unknown } } | null)
-    ?.provenance?.approval_outcome;
-  return typeof outcome === "string" && Object.hasOwn(APPROVAL_OUTCOME_LABELS, outcome)
-    ? (outcome as ApprovalOutcome)
+  const call = part as {
+    result?: unknown;
+    toolApprovalId?: string;
+    provenance?: { approval_outcome?: unknown };
+  } | null;
+  const outcome = call?.provenance?.approval_outcome;
+  if (typeof outcome === "string" && Object.hasOwn(APPROVAL_OUTCOME_LABELS, outcome))
+    return outcome as ApprovalOutcome;
+  return call?.result === undefined && unansweredApprovals.has(call?.toolApprovalId ?? "")
+    ? "cancelled"
     : null;
 }
 

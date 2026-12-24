@@ -9610,6 +9610,7 @@ export const th = {
         group: "ตรวจสอบงานเบื้องหลัง {count} ครั้งแล้ว",
       },
       tool: { done: "ใช้ {subject} แล้ว", running: "กำลังใช้ {subject}…", group: "ใช้ {subject} {count} ครั้งแล้ว" },
+      denied: "ไม่ได้รับอนุญาต: {subject}",
       stopped: "หยุดแล้ว",
       side: "กำลังตอบในแชทด้านข้าง…",
       failed: {

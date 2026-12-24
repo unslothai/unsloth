@@ -195,7 +195,8 @@ function StateIcon({ item }: { item: Pick<Item, "kind" | "state"> }) {
   if (item.state === "running") return <Spinner className="size-4 shrink-0" />;
   let icon = KIND_ICONS[item.kind] ?? CheckmarkCircle02Icon;
   if (item.state === "failed") icon = Alert02Icon;
-  else if (item.state === "stopped") icon = StopCircleIcon;
+  else if (item.state === "stopped" || item.state === "denied")
+    icon = StopCircleIcon;
   return (
     <HugeiconsIcon
       icon={icon}
@@ -302,7 +303,8 @@ const Row = memo(function Row({ item, tr }: { item: Item; tr: ActivityTranslate 
             className={cn(
               "min-w-0 flex-1 truncate text-left text-sm",
               item.state === "failed" && "text-destructive",
-              item.state === "stopped" && "text-muted-foreground",
+              (item.state === "stopped" || item.state === "denied") &&
+                "text-muted-foreground",
             )}
           >
             {text}

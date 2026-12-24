@@ -9494,6 +9494,7 @@ export const ar = {
         group: "تم التحقق من مهام الخلفية {count} مرات",
       },
       tool: { done: "تم استخدام {subject}", running: "جارٍ استخدام {subject}…", group: "تم استخدام {subject} {count} مرات" },
+      denied: "لم يُسمح به: {subject}",
       stopped: "توقّف",
       side: "جارٍ الرد في المحادثة الجانبية…",
       failed: {

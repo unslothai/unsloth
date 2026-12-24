@@ -125,6 +125,7 @@ import {
   type SandboxFile,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
+import { noteUnansweredApproval } from "@/components/assistant-ui/tool-arg-text";
 import { apiUrl } from "@/lib/api-base";
 import {
   type McpUiToolResult,
@@ -7345,6 +7346,10 @@ export function createOpenAIStreamAdapter(
         // Override the provisional reason so a deliberate Stop persists as cancelled.
         incompleteReason = "cancelled";
         noteStoppedByUser(unstable_assistantMessageId);
+        const { toolConfirmations } = useChatRuntimeStore.getState();
+        for (const { toolCallId, toolApprovalId } of toolCallParts) {
+          if (toolConfirmations[toolCallId]) noteUnansweredApproval(toolApprovalId);
+        }
         const stopPlan = chatGenerationStopPlan(
           generationDecision,
           generationRunId,

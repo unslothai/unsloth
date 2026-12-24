@@ -9402,6 +9402,7 @@ export const ja = {
         group: "バックグラウンドタスクを {count} 回確認しました",
       },
       tool: { done: "{subject} を使用しました", running: "{subject} を使用中…", group: "{subject} を {count} 回使用しました" },
+      denied: "許可されませんでした: {subject}",
       stopped: "停止",
       side: "サイドチャットで回答中…",
       failed: {

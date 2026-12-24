@@ -9542,6 +9542,7 @@ export const ru = {
         group: "Фоновые задачи проверены {count} раз",
       },
       tool: { done: "Использовано: {subject}", running: "Использую {subject}…", group: "{subject} использовано {count} раз" },
+      denied: "Не разрешено: {subject}",
       stopped: "остановлено",
       side: "Отвечаю в боковом чате…",
       failed: {

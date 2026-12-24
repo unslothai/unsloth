@@ -9517,6 +9517,7 @@ export const hi = {
         group: "बैकग्राउंड टास्क {count} बार जाँचे",
       },
       tool: { done: "{subject} का उपयोग किया", running: "{subject} का उपयोग किया जा रहा है…", group: "{subject} का {count} बार उपयोग किया" },
+      denied: "अनुमति नहीं दी गई: {subject}",
       stopped: "रोका गया",
       side: "साइड चैट में जवाब दिया जा रहा है…",
       failed: {

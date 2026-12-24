@@ -9904,6 +9904,7 @@ export const tr = {
         group: "Arka plan görevleri {count} kez kontrol edildi",
       },
       tool: { done: "Kullanıldı: {subject}", running: "Kullanılıyor: {subject}…", group: "{subject} {count} kez kullanıldı" },
+      denied: "İzin verilmedi: {subject}",
       stopped: "durduruldu",
       side: "Yan sohbette yanıtlanıyor…",
       failed: {

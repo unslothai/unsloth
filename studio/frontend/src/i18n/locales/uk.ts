@@ -9955,6 +9955,7 @@ export const uk = {
         group: "Перевірок фонових завдань: {count}",
       },
       tool: { done: "Використано {subject}", running: "Використання {subject}…", group: "{subject}: використань {count}" },
+      denied: "Не дозволено: {subject}",
       stopped: "зупинено",
       side: "Відповідь у бічному чаті…",
       failed: {

@@ -9618,6 +9618,7 @@ export const fr = {
         group: "A vérifié les tâches en arrière-plan {count} fois",
       },
       tool: { done: "A utilisé {subject}", running: "Utilisation de {subject}…", group: "A utilisé {subject} {count} fois" },
+      denied: "Non autorisé : {subject}",
       stopped: "arrêté",
       side: "Réponse dans le chat latéral…",
       failed: {

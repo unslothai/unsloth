@@ -9755,6 +9755,7 @@ export const sv = {
         group: "Kontrollerade bakgrundsuppgifter {count} gånger",
       },
       tool: { done: "Använde {subject}", running: "Använder {subject}…", group: "Använde {subject} {count} gånger" },
+      denied: "Inte tillåtet: {subject}",
       stopped: "stoppad",
       side: "Svarar i sidochatten…",
       failed: {
