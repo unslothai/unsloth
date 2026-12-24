@@ -3,7 +3,7 @@
 
 """Detection on every OS and across WSL, from fixtures."""
 
-import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -74,6 +74,7 @@ def test_jan_and_lmstudio_follow_the_folder_the_user_moved_chats_to(tmp_path):
     assert lmstudio.SOURCE._home_on(machine) == tmp_path / "LM"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "WSL is Linux")
 def test_studio_in_wsl_finds_the_apps_on_the_windows_side(monkeypatch, tmp_path):
     windows_home = tmp_path / "mnt/c/Users/Me Too"
     monkeypatch.setenv("PATH", f"/usr/bin:{windows_home}/AppData/Local/Microsoft/WindowsApps")
