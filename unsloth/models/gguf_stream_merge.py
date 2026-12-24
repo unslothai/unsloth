@@ -18,6 +18,8 @@ import struct
 
 import torch
 
+from .._gguf_load import drop_padded_dims
+
 __all__ = [
     "STREAM_MERGE_ENV",
     "plan_stream_merge",
@@ -177,6 +179,8 @@ def read_gguf_layout(path):
             ggml_type = take("<I")
             offset = take("<Q")
             tensors.append({"name": name, "ne": dims, "type": ggml_type, "offset": offset})
+        for info, dims in zip(tensors, drop_padded_dims([info["ne"] for info in tensors])):
+            info["ne"] = list(dims)
         tensor_info_end = position[0]
         header = bytes(buffer[:tensor_info_end])
     alignment = int(values.get("general.alignment") or 32)

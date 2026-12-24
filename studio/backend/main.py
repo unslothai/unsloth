@@ -3500,6 +3500,13 @@ def get_system_info(
     except Exception as e:
         logger.debug(f"Failed to read the cgroup memory limit: {e}")
 
+    # What Studio unloads before an image or video load: the media lists judge by free RAM plus this, as the load does.
+    from core.inference.gpu_residency import media_load_frees_host_mib
+
+    media_load_frees = min(
+        media_load_frees_host_mib() * 1024**2, max(0, memory_total - memory_available)
+    )
+
     swap_gb = _swap_usage_gb()
 
     # Corrects psutil's 1000x-too-small Apple Silicon M4+ reading (issue #8519).
@@ -3557,6 +3564,7 @@ def get_system_info(
         "memory": {
             "total_gb": round(memory_total / 1024**3, 2),
             "available_gb": round(memory_available / 1024**3, 2),
+            "media_load_frees_gb": round(media_load_frees / 1024**3, 2),
             "percent_used": memory_percent,
             "process_used_mb": process_used_mb,
             "process_tree_used_mb": process_tree_used_mb,
