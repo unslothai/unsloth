@@ -4,6 +4,7 @@
 import multiprocessing
 import os
 import sys
+import weakref
 
 import pytest
 
@@ -141,7 +142,7 @@ def _scenario(
     stack = _Stack(AutoDecoderLayer).train()
     from torch.distributed.device_mesh import init_device_mesh
 
-    mesh = init_device_mesh("cpu", (2,))
+    mesh = init_device_mesh("cpu", (dist.get_world_size(),))
     fully_shard = _fully_shard()
     for layer in stack.layers:
         fully_shard(layer, mesh = mesh)
@@ -274,7 +275,64 @@ def _run_main(rank, res, bc):
     res["late_packed"] = _scenario(bc, rank, "late_packed", steps = 12, before = packed)
 
 
-def _worker(rank, world, port, out):
+def _run_packed(rank, res, bc):
+    """Packed rows padded to a bucket: every rank has its own row lengths and document counts, also after the switch."""
+    world = dist.get_world_size()
+    dispatch = sys.modules.get(bc._DISPATCH_MODULE)
+    sys.modules[bc._DISPATCH_MODULE] = types.SimpleNamespace(
+        packed_row_static = lambda cu: cu.numel() > 2
+    )
+    # 12 steps of two shapes, then lengths this rank alone sees (they start in the first graphed steps of its peers).
+    lengths = [[64, 80], [96, 64], [80, 112], [112, 96]][rank] * 6 + [128 + 32 * rank, 64] * 4
+
+    def row(
+        i,
+        stack,
+        docs = None,
+    ):
+        docs = docs or (4 if (i + rank) % 2 else 8)
+        cu = torch.linspace(0, lengths[i], docs + 1).to(torch.int32)
+        stack.__dict__["block_kwargs"] = {bc._PACKED_BLOCK_KWARG: (cu, torch.empty(lengths[i]))}
+
+    def static(i, stack, layer_cls):
+        row(i, stack)
+
+    def one_rank_loses_the_layout(i, stack, layer_cls):
+        row(i, stack, docs = 1 if rank == world - 1 and i >= 16 else None)
+
+    def run(name, before = static):
+        res[name] = _scenario(bc, rank, name, steps = 20, lengths = lengths, before = before)
+
+    class UnslothSFTTrainer:
+        pass
+
+    class UnslothDPOTrainer:
+        pass
+
+    sft, dpo = UnslothSFTTrainer(), UnslothDPOTrainer()
+    left, watched = bc._forwards_left, bc._SHORT_RUN_PASSES
+    try:
+        bc._TRAINER[0] = weakref.ref(dpo)
+        run("packed_by_dpo")
+        bc._TRAINER[0] = weakref.ref(sft)
+        run("static")
+        run("late_unstatic", one_rank_loses_the_layout)
+        bc._SHORT_RUN_PASSES = 8
+        if rank == world - 1:
+            bc._forwards_left = lambda: 3
+        run("one_rank_too_short")
+        bc._forwards_left = left
+        bc._AUTO_DIST_PACKED = False
+        run("opt_out")
+    finally:
+        bc._forwards_left, bc._SHORT_RUN_PASSES, bc._AUTO_DIST_PACKED = left, watched, True
+        bc._TRAINER[0] = None
+        sys.modules.pop(bc._DISPATCH_MODULE)
+        if dispatch is not None:
+            sys.modules[bc._DISPATCH_MODULE] = dispatch
+
+
+def _worker(rank, world, port, out, packed):
     for key in [k for k in os.environ if k.startswith("UNSLOTH_")]:
         os.environ.pop(key)
     os.environ["UNSLOTH_BLOCK_CUDAGRAPHS"] = "auto"
@@ -286,10 +344,13 @@ def _worker(rank, world, port, out):
     )
     try:
         res = {}
-        _run_opt_out(rank, res)
-        bc = _stub(_load())
-        res["default_fsdp2"] = bool(bc._AUTO_FSDP2)
-        _run_main(rank, res, bc)
+        if packed:
+            _run_packed(rank, res, _stub(_load()))
+        else:
+            _run_opt_out(rank, res)
+            bc = _stub(_load())
+            res["default_fsdp2"] = bool(bc._AUTO_FSDP2)
+            _run_main(rank, res, bc)
         dist.barrier()
         out.put({"rank": rank, **res})
     except Exception as e:  # pragma: no cover
@@ -302,22 +363,26 @@ def _worker(rank, world, port, out):
 _RESULTS = {}
 
 
-def _results():
-    if not _RESULTS:
+def _results(packed = False, world = 2):
+    key = (packed, world)
+    if key not in _RESULTS:
         import torch.multiprocessing as mp
 
         ctx = mp.get_context("spawn")
         out = ctx.Queue()
         mp.start_processes(
-            _worker, args = (2, _free_port(), out), nprocs = 2, join = True, start_method = "spawn"
+            _worker,
+            args = (world, _free_port(), out, packed),
+            nprocs = world,
+            join = True,
+            start_method = "spawn",
         )
-        for _ in range(2):
-            r = out.get(timeout = 60)
-            _RESULTS[r["rank"]] = r
-    errors = {rank: r["error"] for rank, r in _RESULTS.items() if "error" in r}
+        _RESULTS[key] = {r["rank"]: r for r in (out.get(timeout = 60) for _ in range(world))}
+    results = _RESULTS[key]
+    errors = {rank: r["error"] for rank, r in results.items() if "error" in r}
     assert not errors, errors
-    assert sorted(_RESULTS) == [0, 1]
-    return _RESULTS
+    assert sorted(results) == list(range(world))
+    return results
 
 
 def test_fsdp2_agreement_is_on_by_default():
@@ -450,3 +515,48 @@ def test_held_weights_stay_while_a_graphed_backward_is_pending(
     bc._after_graphs_off(torch.nn.Linear(1, 1))
     assert calls == ([False] if freed else []), calls
     assert session["kept"] is (not freed)
+
+
+@pytest.mark.parametrize("world", [2, 4])
+def test_packed_rows_of_any_length_get_graphs_on_every_rank_together(world):
+    r = _results(True, world)
+    runs = [r[rank]["static"] for rank in range(world)]
+    for s in runs:
+        assert s["phase"] == "on" and s["why"] is None and s["off"] is None, s
+        first = _graphs_from(s)
+        assert 0 < first < 12, s  # every rank still has two new shapes to record
+        assert all(step == ["graphs", "graphs"] for step in s["steps"][first:]), s
+        assert s["steps"] == runs[0]["steps"] and s["votes"] == runs[0]["votes"] > 0, runs
+
+
+@pytest.mark.parametrize("world", [2, 4])
+def test_one_rank_without_a_static_packed_row_ends_graphs_everywhere(world):
+    r = _results(True, world)
+    runs = [r[rank]["late_unstatic"] for rank in range(world)]
+    assert runs[-1]["why"] == "packed / padding-free rows under FSDP2", runs[-1]
+    for s in runs:
+        assert "graphs" in s["steps"][15] and s["off"] == "ddp", s
+        assert all("graphs" not in step for step in s["steps"][17:]), s
+
+
+@pytest.mark.parametrize("world", [2, 4])
+def test_one_rank_that_cannot_pay_for_packed_graphs_keeps_them_off_everywhere(world):
+    r = _results(True, world)
+    runs = [r[rank]["one_rank_too_short"] for rank in range(world)]
+    for s in runs:
+        assert s["phase"] == "off" and _all_plain(s) and len(s["steps"]) == 20, s
+    assert [s["why"] for s in runs[:-1]] == [f"rank {world - 1}: graphs off there"] * (
+        world - 1
+    ), runs
+
+
+@pytest.mark.parametrize("world", [2, 4])
+@pytest.mark.parametrize("name", ["opt_out", "packed_by_dpo"])
+def test_packed_rows_stay_plain_when_opted_out_or_packed_by_dpo(world, name):
+    r = _results(True, world)
+    for rank in range(world):
+        s = r[rank][name]
+        assert s["phase"] == "off" and _all_plain(s), s
+        assert (
+            s["why"] == "packed / padding-free rows under FSDP2" or "graphs off there" in s["why"]
+        ), s

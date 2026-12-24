@@ -39,6 +39,9 @@ def env(tmp_path, monkeypatch):
     C._HEADER_MEMO.clear()
     getattr(C, "_UNREACHABLE", {}).clear()
     monkeypatch.setattr(C, "_hub_source_stale", lambda shards, logger = None: False)
+    monkeypatch.setattr(
+        C, "_host_memory_bytes", lambda: (1 << 40, 1 << 40)
+    )  # little free RAM skips the write
     yield root
     C.cancel_background_writes(timeout = 10.0)
 

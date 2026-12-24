@@ -179,8 +179,8 @@ def test_flex_preferred_config_decodes_on_flex_decode_when_routable(flex_on, mon
     routes = _generate_routes(model)
     assert [(p, d) for _, p, d in routes] == [("flex_attention", FD.ATTN_KEY)]
     with _NonFlexGenerate(model):
-        _steps(model, _Static())
-        _steps(model, _Dynamic())
+        _steps(model, _Static(), prompt = 5000)
+        _steps(model, _Dynamic(), prompt = 5000)
     assert model.seen == [
         "flex_attention",
         FD.ATTN_KEY,
