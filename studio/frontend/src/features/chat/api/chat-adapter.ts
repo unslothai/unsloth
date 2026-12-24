@@ -5213,12 +5213,12 @@ export function createOpenAIStreamAdapter(
       unstable_threadId,
       unstable_assistantMessageId,
     }) {
+      // Before the first await: a pick made while this send is admitted is newer than its model.
+      const runModelIntentAtStart = persistChatModelSelection.intent();
       noteContinuedText(
         unstable_threadId ?? useChatRuntimeStore.getState().activeThreadId,
         readContinuationRequest(runConfig)?.partial ?? "",
       );
-      // Before the first await: a pick made while this send is admitted is newer than its model.
-      const runModelIntentAtStart = persistChatModelSelection.intent();
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
       const sideContext = options.side?.context() ?? [];
