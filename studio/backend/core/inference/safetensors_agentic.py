@@ -66,7 +66,7 @@ from core.inference.mcp_images import (
     png_payloads_per_result,
     trim_image_turns,
 )
-from core.inference.context_window import source_of
+from core.inference.context_window import _last_index_with_call, _reply_floor, source_of
 from core.inference.cut_calls import AFTER_CUT_CALL_STATUS
 from core.inference.cut_replies import CutReplies
 from core.inference.cut_thought import with_newest_notes_alone
@@ -1604,10 +1604,22 @@ def run_safetensors_tool_loop(
                         split = split_reasoning_content,
                     )
                 )
+                stopped["tool_calls"] = turn.calls
+                asked = [m for m in conversation if m.get("role") == "user"][-1:]
+                least = [m for m in conversation if m.get("role") == "system"] + asked
+                needed = count_prompt and count_prompt(
+                    [*least, stopped, *turn.results], active_tools
+                )
+                if (
+                    needed
+                    and context_length
+                    and needed + _reply_floor(context_length) > context_length
+                ):
+                    # The calls that were whole beside it leave no room.
+                    turn = None
+            if turn:
                 _append_raw_turn(
-                    conversation,
-                    {**stopped, "tool_calls": turn.calls},
-                    continue_final_message = continue_final_message,
+                    conversation, stopped, continue_final_message = continue_final_message
                 )
                 conversation.extend(turn.results)
             if provisional_render_html_started and not provisional_resolved:
@@ -2223,6 +2235,10 @@ def run_safetensors_tool_loop(
                     # The branch keeps the call as the model wrote it.
                     _extend_live_branch(conversation)
                     conversation = without_own_text(conversation, decision.tool_call_id)
+                    # Later calls of the batch join the message the prompt holds.
+                    assistant_msg = conversation[
+                        _last_index_with_call(conversation, decision.tool_call_id)
+                    ]
             _completion_images = completion.mcp_images() if images_sink is not None else []
             if _completion_images:
                 batch_mcp_images.append(_completion_images)

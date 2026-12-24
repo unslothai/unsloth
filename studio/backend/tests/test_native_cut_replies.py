@@ -733,6 +733,27 @@ def test_the_history_holds_a_shortened_call_once_and_whole(monkeypatch):
     assert [len(call) for call in calls] == [len(_PAGE), 1]
 
 
+@pytest.mark.parametrize("window", [2048, 4096])
+@pytest.mark.parametrize("ahead", ["", f"<think>{_THOUGHT}</think>\n\n"], ids = ["", "thought"])
+def test_calls_after_a_shortened_one_keep_their_place(monkeypatch, window, ahead):
+    calls = [_PAGE, "second", _PAGE.replace("row", "line"), "fourth"]
+    writer = _Writer([ahead + "\n".join(map(_CALLS["xml"], calls)), "Finished."], window)
+    ran, _events = writer.run(monkeypatch)
+    assert [call["content"].strip() for call in ran] == calls
+    prompt = writer.prompts[-1]
+    [asked] = [message for message in prompt if message.get("tool_calls")]
+    answered = [message["tool_call_id"] for message in prompt if message["role"] == "tool"]
+    assert [call["id"] for call in asked["tool_calls"]] == answered and len(answered) == 4
+
+
+def test_a_cut_call_beside_whole_ones_no_window_holds_ends_the_turn(monkeypatch):
+    call = _CALLS["xml"]
+    writer = _Writer([call(_PAGE) + "\n" + call(_SCRIPT * 9)], 4096)
+    ran, events = writer.run(monkeypatch)
+    assert ran == [] and writer.prompts[-1][-1]["role"] == "assistant"
+    assert _shown(events)[-1].endswith(TRUNCATED_TOOL_TURN_MESSAGE)
+
+
 def test_thoughts_cut_again_and_again_leave_room(monkeypatch):
     """Newer notes take the place of older ones, whose last part of the thought goes first."""
     replies = [
