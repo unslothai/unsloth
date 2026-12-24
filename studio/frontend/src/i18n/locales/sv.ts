@@ -1199,6 +1199,9 @@ export const sv = {
   picker: {
     unifiedTightFit: "Snäv passform",
     unifiedTightFitHint: "Kan laddas med kortare kontext eller köras långsammare på den här datorn.",
+    unifiedTooLarge: "För stor för den här datorn",
+    unifiedTooLargeHint:
+      "Behöver mer minne än den här datorn har. En del skulle läsas från SSD:n, så svaren skulle bli långsamma. Välj en mindre version.",
     residentToRun: "för att köra",
     residentToRunHint: "GPU-minne som laddningskontrollen kräver under körning",
     onDevice: "På enheten",
@@ -9304,6 +9307,7 @@ export const sv = {
       codexFastHint: "Snabbläget förbrukar mer av din abonnemangskvot",
       fastMode: "Snabbläge",
       effort: "Ansträngning",
+      inklingTools: "När verktyg är på kan Inkling 2 fortfarande tänka en kort stund.",
     },
     toasts: {
       notAudioModel: "{model} är ännu inte en ljudmodell som Unsloth kan köra. Sidan Ljud listar de familjer som stöds.",

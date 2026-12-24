@@ -640,8 +640,9 @@ test("the glass lens draws into every glass surface, not only the composer", asy
 	// A host that was only moving drops its lens when the motion flag clears.
 	assert.match(lens, /motion\.observe\(preview \? workspace : document\.body, \{ attributes: true, subtree: true, attributeFilter: \[GLASS_MOVING_ATTR\] \}\);/);
 	// The Desktop sidebar frame and layered panels draw their glass (and fill) on ::before.
-	assert.match(lens, /for \(const pseudo of \[null, "::before"\]\)/);
-	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass;/);
+	const still = readFileSync(new URL("../src/features/chat-background/static-glass.ts", import.meta.url), "utf8");
+	assert.match(still, /for \(const pseudo of \[null, "::before"\]\)/);
+	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass\.style;/);
 	// The copy blurs as much as the surface it sits in, not the shared --glass-blur.
 	assert.match(lens, /if \(fillCopy\) fillCopy\.style\.filter = blur \|\| \(host\.hasAttribute\(GLASS_MOVING_ATTR\) \? "none" : ""\);/);
 	assert.match(lens, /node && node !== document\.body && !node\.contains\(workspace\);/);
@@ -771,7 +772,7 @@ test("each lens portal is keyed by its host, so a host joining the list does not
 
 test("the lens tint copies the host's fill when only its ::before carries the blur", () => {
 	const lens = readFileSync(new URL("../src/features/chat-background/lens.tsx", import.meta.url), "utf8");
-	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass;/);
+	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass\.style;/);
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	assert.match(css, /:not\(\[data-glass-layers\]\) \[data-slot="dialog-content"\]\[data-settings-dialog\] \{\s*-webkit-backdrop-filter: none;/);
 });
@@ -813,7 +814,7 @@ test("the Appearance preview composers wrap their prompt, so a lens can mount in
 test("a lens copy drops its blur while its host is moving, instead of falling back to the CSS blur", () => {
 	const lens = readFileSync(new URL("../src/features/chat-background/lens.tsx", import.meta.url), "utf8");
 	assert.match(lens, /if \(fillCopy\) fillCopy\.style\.filter = blur \|\| \(host\.hasAttribute\(GLASS_MOVING_ATTR\) \? "none" : ""\);/);
-	assert.match(lens, /motion\.observe\(host, \{ attributes: true, attributeFilter: \[GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR, "style"\] \}\);/);
+	assert.match(lens, /motion\.observe\(host, \{ attributes: true, attributeFilter: \[GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR, STATIC_GLASS_ATTR, "style"\] \}\);/);
 	assert.match(lens, /for \(let node = host\.parentElement; node && node !== document\.body; node = node\.parentElement\)\s*motion\.observe\(node, \{ attributes: true, attributeFilter: \["style"\] \}\);/);
 	assert.match(lens, /motion\.disconnect\(\);/);
 });

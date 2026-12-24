@@ -438,6 +438,33 @@ def test_cuda_keeps_the_users_own_copy_setting(tmp_path, _cuda_cache_env, monkey
     } == {name: "1"}
 
 
+def test_an_architecture_that_holds_more_server_ram_gets_a_smaller_prompt_cache(
+    tmp_path, _cuda_cache_env, monkeypatch
+):
+    avail_mib, _full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
+    backend, _cmd, before = _planned(tmp_path, "before", avail_mib = avail_mib)
+    monkeypatch.setitem(lc._MOE_CACHE_COPY_SERVER_EXTRA_MIB, backend._architecture or "", 256)
+    _backend, _cmd, after = _planned(tmp_path, "after", avail_mib = avail_mib)
+    assert int(before) - int(after) == 256
+
+
+@pytest.mark.parametrize("extra_args", [None, ["--cache-ram", "1024"]])
+def test_the_extra_server_ram_never_costs_a_load_its_expert_copy(
+    tmp_path, _cuda_cache_env, monkeypatch, extra_args
+):
+    avail_mib, _full_mib = _room_for_half_the_cache(tmp_path, monkeypatch, extra_args = extra_args)
+    backend, _cmd, before = _planned(
+        tmp_path, "before", avail_mib = avail_mib + 640, extra_args = extra_args
+    )
+    monkeypatch.setitem(lc._MOE_CACHE_COPY_SERVER_EXTRA_MIB, backend._architecture or "", 64 * 1024)
+    _cuda_cache_env.clear()
+    _backend, _cmd, after = _planned(
+        tmp_path, "after", avail_mib = avail_mib + 640, extra_args = extra_args
+    )
+    assert lc._MOE_CACHE_DEVICE_ENV not in _cuda_cache_env
+    assert int(after) == (int(before) if extra_args else lc._MOE_CACHE_COPY_MIN_CACHE_RAM_MIB)
+
+
 def test_cuda_keeps_room_for_one_saved_chat_or_skips_the_copy(monkeypatch):
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     floor = lc._MOE_CACHE_COPY_MIN_CACHE_RAM_MIB
@@ -1109,3 +1136,69 @@ def test_the_cuda_toolkit_probe_reads_the_nvcc_stamp(tmp_path):
         (lib_dir / name).write_bytes(b"\x00junk" + payload + b"\x00junk")
         assert lc._ggml_cuda_toolkit(lib_dir) == expected, name
     assert lc._ggml_cuda_toolkit(tmp_path / "missing") is None
+
+
+def _registered_cap(
+    monkeypatch,
+    avail_mib,
+    *,
+    arch = "qwen4",
+    platform = "linux",
+    env = None,
+):
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._architecture = arch
+    return backend._rocm_registered_cache_cap(8192, 20 * GIB, avail_mib, env or {})
+
+
+def test_linux_rocm_leaves_ram_free_beside_the_registered_experts(monkeypatch):
+    monkeypatch.delenv(lc._ROCM_REGISTERED_RAM_ENV, raising = False)
+    caps = [_registered_cap(monkeypatch, avail) for avail in range(20 * 1024, 48 * 1024, 256)]
+    assert caps == sorted(caps)
+    assert caps[0] == lc._ROCM_REGISTERED_MIN_CACHE_RAM_MIB and caps[-1] == 8192
+    # 30 GB available - 20 GB of experts - 3 GB for the server - 2 GB free.
+    assert _registered_cap(monkeypatch, 30 * 1024) == 5 * 1024
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"platform": "win32"},
+        {"arch": "gemma4"},
+        {"env": {"LLAMA_MOE_CACHE_DEVICE": "0"}},
+        {"avail_mib": None},
+    ],
+)
+def test_the_registered_experts_count_only_where_hip_registers_them(monkeypatch, case):
+    monkeypatch.delenv(lc._ROCM_REGISTERED_RAM_ENV, raising = False)
+    assert _registered_cap(monkeypatch, **{"avail_mib": 28 * 1024, **case}) == 8192
+
+
+@pytest.mark.parametrize("switch", [None, "0"])
+def test_the_prompt_cache_gives_way_to_the_registered_experts(
+    tmp_path, _rocm_cache_env, monkeypatch, switch
+):
+    monkeypatch.setattr(lc, "_ROCM_REGISTERED_MIN_CACHE_RAM_MIB", 512)
+    monkeypatch.setenv(lc._ROCM_REGISTERED_RAM_ENV, "0")
+    backend, cmd, full = _planned(tmp_path, "today")
+    peak = backend._host_peak_estimate_bytes
+    if switch is None:
+        monkeypatch.delenv(lc._ROCM_REGISTERED_RAM_ENV)
+    monkeypatch.setattr(lc, "_ROCM_REGISTERED_FREE_MIB", 1 << 20)
+    backend, head, cache = _planned(tmp_path, "head")
+    if switch == "0":
+        assert cache == full and backend._moe_cache_cache_ram_swap is None
+        return
+    assert (cache, _flag(head, "--moe-cache-mib")) == ("512", _flag(cmd, "--moe-cache-mib"))
+    assert backend._sized_cache_ram_flags == ["--cache-ram", "512"]
+    assert backend._host_peak_estimate_bytes < peak
+    # A retry without the expert cache registers nothing, so it gets the full prompt cache back.
+    assert _flag(backend._drop_moe_cache(head), "--cache-ram") == full
+
+
+def test_a_prompt_cache_the_user_named_is_kept(tmp_path, _rocm_cache_env, monkeypatch):
+    monkeypatch.delenv(lc._ROCM_REGISTERED_RAM_ENV, raising = False)
+    monkeypatch.setattr(lc, "_ROCM_REGISTERED_FREE_MIB", 1 << 20)
+    _backend, _cmd, cache = _planned(tmp_path, "named", extra_args = ["--cache-ram", "8000"])
+    assert cache == "8000"

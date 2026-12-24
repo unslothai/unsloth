@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from typing import Any, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -116,6 +117,9 @@ def _persisted(
             return decode(value) if decode is not None else value
     except Exception:  # noqa: BLE001
         view = None
+    from .diffusion_triton_build import stop_point
+
+    stop_point()
     faults = _FAULTS[0]
     value = probe()
     if view is not None and _FAULTS[0] == faults:
@@ -240,8 +244,109 @@ def eager_gemm_tile(index: int) -> tuple:
     return (tile, level > 1 and fold_enabled("gelu")) if level else (None, False)
 
 
+def eager_check(index: int, stopped: Any, check: Any) -> Any:
+    """``check()`` raises ``CheckStopped`` once ``stopped()``: what it had stored stays; what it had only begun is forgotten."""
+    from .diffusion_triton_build import CheckStopped, stoppable
+
+    armed = index in _STATE["devices"] and index in _STATE["gemm"]
+    try:
+        with stoppable(stopped) as seen:
+            return check(), seen["longest"]
+    except CheckStopped:
+        if not armed:
+            with _LOCK:
+                for state in _STATE.values():
+                    if isinstance(state, dict):
+                        state.pop(index, None)
+                _STATE.get("gemm_probing", set()).discard(index)
+        raise
+
+
+_WARM: set = set()
+
+
+def first_checks(index: int, stopped: Any) -> bool:
+    """Warms the first exactness checks without the render lock, so a click waits one short step at most.
+    On the stream the locked check uses; decides nothing. False while card ``index`` records a CUDA graph."""
+    if index in _WARM:
+        return True
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+    from .diffusion_cuda_graph import hold_device_off_capture
+    from .diffusion_triton_build import stop_point, stoppable
+
+    start = time.perf_counter()
+    try:
+        cap = tuple(torch.cuda.get_device_capability(index))
+        with hold_device_off_capture(index) as safe:
+            if not safe:
+                return False
+            with (
+                stoppable(stopped),
+                torch.inference_mode(False),
+                torch.no_grad(),
+                torch.cuda.device(index),
+            ):
+                stop_point()
+                _probe(index, *_rotq_plan(cap))
+                stop_point()
+                tile = g8._FALLBACK_CONFIG if g8.unlisted_arch(cap) else g8.arch_config(cap)
+                ok = tile is None or g8._probe(index, tile)
+        if not ok:
+            raise RuntimeError(f"tile {tile} is not exact or did not run")
+        _log().info(
+            "diffusion.native_rotq: first INT8 checks on cuda:%d ran in %.2f s without the render lock",
+            index,
+            time.perf_counter() - start,
+        )
+    except Exception as exc:  # noqa: BLE001 - the check under the lock decides
+        _log().warning(
+            "diffusion.native_rotq: the first INT8 checks failed on cuda:%d without the render lock, a picture may wait "
+            "for them once (%s: %s)",
+            index,
+            type(exc).__name__,
+            str(exc)[:200],
+        )
+    _WARM.add(index)
+    return True
+
+
+def build_first(
+    index: int,
+    jobs: dict,
+    stopped: Any,
+    threads: Optional[int] = None,
+) -> None:
+    _build(index, jobs, stopped, threads)
+    if not stopped():
+        _BUILT.setdefault(index, set()).update(jobs)
+
+
+def build_eager_tile(
+    index: int,
+    stopped: Any,
+    threads: Optional[int] = None,
+) -> None:
+    try:
+        import torch
+
+        from . import diffusion_int8_gemm as g8
+
+        cap = tuple(torch.cuda.get_device_capability(index))
+        if (
+            g8.unlisted_wanted(cap)
+            and g8._UNLISTED_PROBE.get(index)
+            and not gemm_enabled_for(index)
+        ):
+            jobs = _gemm_build_jobs(index, g8._unlisted_tile(index), None)
+            _build(index, {k: j for k, j in jobs.items() if j[-1] != "res"}, stopped, threads)
+    except Exception:  # noqa: BLE001 - the check builds them
+        pass
+
+
 def _eager_gemm_probe(index: int, tile: tuple) -> int:
-    """0: ``tile`` with the native epilogue differs from ``reference_gemm``; 1: equal bit for bit; 2: its GELU too (``bf16_close``)."""
+    """0: the native epilogue differs from ``reference_gemm``; 1: equal bit for bit; 2: GELU too (``bf16_close``)."""
     import torch
 
     from . import diffusion_int8_gemm as g8
@@ -584,6 +689,7 @@ def _probe(index: int, cfg: tuple, rules: tuple) -> tuple:
     import torch
 
     from .diffusion_convrot_quant import _probe_input, _rotq_launch, _rotq_rows
+    from .diffusion_triton_build import stop_point
 
     dev = torch.device("cuda", index)
     g = torch.Generator(device = "cpu").manual_seed(5)
@@ -594,6 +700,7 @@ def _probe(index: int, cfg: tuple, rules: tuple) -> tuple:
             if _rotq_rows(k, _GROUP, tile) < 1:
                 continue
             tried = True
+            stop_point()
             x = _probe_input(m, k, g).to(dev)
             q, s = _rotq_launch(x, _GROUP, "native", tile)
             rq, rs = reference(x, _GROUP)
@@ -728,7 +835,11 @@ def _tile_probe_jobs(index: int) -> dict:
         return {}
     bf16, f16, f32 = torch.bfloat16, torch.float16, torch.float32
     jobs: dict = {}
-    for probe in g8._gemm_probe_jobs(index):
+    probes = list(g8._gemm_probe_jobs(index))
+    cap = tuple(torch.cuda.get_device_capability(index))
+    if g8.unlisted_arch(cap) and index not in g8._UNLISTED_CARDS:
+        probes = g8._unlisted_probe_jobs(index, cap, settled = False)
+    for probe in probes:
         tile, tma = probe.args[1], bool(probe.keywords.get("tma"))
         for _m, _n, k, bias, xs32 in g8._PROBE_SHAPES:
             dt = f32 if xs32 else bf16
@@ -742,10 +853,11 @@ def _build(
     index: int,
     jobs: dict,
     stopped: Any = None,
+    threads: Optional[int] = None,
 ) -> None:
-    """Compile ``jobs`` this process has not built yet on several threads; the checks' launches then find them in
-    Triton's cache. Runs no kernel and decides nothing: one that does not build here is built, and judged, by its check.
-    ``stopped()`` true skips what has not started. Never raises."""
+    """Compile ``jobs`` not built yet on several threads, for the checks' launches to find in Triton's cache.
+    A kernel that does not build here is left to its check. Inside a check that gives way to requests it compiles
+    nothing and raises ``KernelsFirst``: that check holds the render lock."""
     try:
         import time
         from concurrent.futures import ThreadPoolExecutor
@@ -753,11 +865,16 @@ def _build(
         import torch
 
         from .diffusion_convrot_quant import _PREWARM_MAX_WORKERS, probe_prewarm_enabled
+        from .diffusion_triton_build import KernelsFirst, current_stop
 
         done = _BUILT.setdefault(index, set())
         todo = [(key, job) for key, job in jobs.items() if key not in done]
-        workers = min(_PREWARM_MAX_WORKERS, os.cpu_count() or 1, len(todo))
-        if workers < 2 or not probe_prewarm_enabled():
+        workers = min(threads or _PREWARM_MAX_WORKERS, os.cpu_count() or 1, len(todo))
+        if not todo or not probe_prewarm_enabled():
+            return
+        if current_stop() is not None:
+            raise KernelsFirst(dict(todo))
+        if workers < 2 and threads is None:
             return
         t0 = time.perf_counter()
 
@@ -789,7 +906,11 @@ def _build(
         pass
 
 
-def _prebuild(index: int, stopped: Any = None) -> None:
+def _prebuild(
+    index: int,
+    stopped: Any = None,
+    threads: Optional[int] = None,
+) -> None:
     """``_build`` every kernel a first ``prepare`` checks on card ``index``; nothing once its verdicts are stored."""
     try:
         import torch
@@ -808,7 +929,7 @@ def _prebuild(index: int, stopped: Any = None) -> None:
         cfg = None if g8.unlisted_arch(cap) else g8.arch_config(cap)
         tma = g8.tma_config(cap) if g8._tensor_descriptor() is not None else None
         jobs.update(_gemm_build_jobs(index, cfg, tma))
-        _build(index, jobs, stopped)
+        _build(index, jobs, stopped, threads)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1263,6 +1384,34 @@ def _gemm_res_op() -> Any:
     return getattr(getattr(torch.ops, _NS), _GEMM_RES_OP)
 
 
+def _probe_cutlass_tiles(index: int) -> None:
+    """New-install CUTLASS tile checks, one ``stop_point`` per tile: all at once took 1.4 s on an RTX 3060.
+    ``probed_tiles`` takes over the tiles found here."""
+    import torch
+
+    from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_gemm as g8
+    from .diffusion_triton_build import current_stop, stop_point
+
+    if (
+        current_stop() is None
+        or index in cut._PROBED
+        or g8._cutlass_settled(index, probe = False) is None
+    ):
+        return
+    fam = cut.family(tuple(torch.cuda.get_device_capability(index)))
+    if cut._stored_tiles(index, fam) is not None:
+        return
+    if index not in cut._PROBE_PARTIAL:
+        cut._PROBE_PARTIAL[index] = ({}, cut._alloc_failures(index), cut._PROBE_OOMS[0])
+    part, pairs = cut._PROBE_PARTIAL[index][0], cut._scale_dtypes(fam)
+    for t in range(len(cut.tiles(fam))):
+        if t not in part:
+            stop_point()
+            part[t] = cut._probe_tile(index, fam, t, pairs)
+    stop_point()
+
+
 def _gemm_probe(index: int) -> Optional[str]:
     """None when the native-epilogue tiles this card would run equal ``reference_gemm`` bit for bit, else why not. The
     torchao route's tiles when its own probe armed the card; else the arch tile (``arch_config``: off where that route
@@ -1275,6 +1424,7 @@ def _gemm_probe(index: int) -> Optional[str]:
     cfg = None
     try:
         if g8._kernels() is not None and g8._triton_version_ok():
+            _probe_cutlass_tiles(index)
             cfg = g8.native_config(index)
             if cfg is None:
                 cfg = g8.arch_config(tuple(torch.cuda.get_device_capability(index)))
@@ -1332,14 +1482,15 @@ def _gemm_probe_cases(index: int, tile: Optional[tuple] = None) -> Any:
     stays resident past the case the caller holds."""
     import torch
 
+    from .diffusion_triton_build import stop_point
+
     from . import diffusion_int8_gemm as g8
 
     dev = torch.device("cuda", index)
     g = torch.Generator(device = "cpu").manual_seed(9)
     cases = []
     for m, n, k, bias in _GEMM_PROBE_SHAPES:
-        a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8)
-        w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8)
+        a, w = g8.random_int8(m, k, g), g8.random_int8(n, k, g)
         b = (torch.randn(n, generator = g) * 0.1).to(torch.bfloat16) if bias else None
         cases.append((a, w, b))
     ta, tw = g8.tie_operands(dev)
@@ -1351,6 +1502,7 @@ def _gemm_probe_cases(index: int, tile: Optional[tuple] = None) -> Any:
         b = b.to(dev) if b is not None else None
         xs = (torch.rand(a.shape[0], 1, generator = g) * 0.02 + 1e-4).to(dev)
         ws = (torch.rand(w.shape[0], generator = g) * 0.002 + 1e-5).to(dev)
+        stop_point()
         cfg = tile or _gemm_tile(index, a.shape[0], w.shape[0], a.shape[1])
         if cfg is None or not g8._aligned(a, w):
             continue

@@ -6,6 +6,7 @@ must import nothing heavy at module level"""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import traceback
@@ -188,6 +189,11 @@ def _load(config: dict) -> tuple[Any, Any]:
                 from core.inference.diffusion_batched import raise_if_host_memory_error
 
                 raise_if_host_memory_error(exc, "LTX-2.5", "text encoder")
+                if config.get("hosted_only"):
+                    raise RuntimeError(
+                        f"The int8 text encoder file could not be loaded ({exc}), and this Mac does not have the "
+                        "memory to build it from the full-size encoder. Load the model again to fetch the file."
+                    ) from exc
                 _require_room_for_dense(config, exc)
                 print(
                     f"video.ltx25_te: hosted int8 ConvRot encoder unavailable ({exc}); quantizing the dense "
@@ -788,6 +794,24 @@ def _hold_embedding_on_host(config: dict, model: Any, device: str) -> None:
     config["_embed_host_bytes"] = held
 
 
+def _staged_on_apple(config: dict) -> bool:
+    """Only ``video_ltx25.stage_encoder_on_apple`` loads a non-resident encoder on MPS."""
+    return not config.get("resident") and str(config.get("device")).split(":", 1)[0] == "mps"
+
+
+def _staged_parts(config: dict, model: Any) -> Optional[tuple[list, list, list]]:
+    if (os.environ.get(STREAM_ENCODE_ENV) or "").strip() == "0":
+        return None
+    try:
+        parts = _stream_parts(model)
+        if parts is not None and "_embed_host_bytes" not in config and _onloads_whole(model):
+            from core.inference.diffusion_te_embed_host import keep_on_host
+            config["_embed_host_bytes"] = keep_on_host(model, mapped_only = False)
+        return parts
+    except Exception:  # noqa: BLE001 - whole onload instead
+        return None
+
+
 def _encode_plan(
     config: dict,
     model: Any,
@@ -797,6 +821,8 @@ def _encode_plan(
     A card short of the conservative streamed need streams at the measured need before it falls back to the CPU
     (8 GB cards: a 500 s CPU encode against about 20 s streamed)."""
     config.pop("_plan", None)
+    if _staged_on_apple(config):
+        return str(config["device"]), _staged_parts(config, model)
     device = _encode_device(config, model, server_reserved_mib)
     configured = str(config["device"])
     if device != "cpu" or configured.split(":", 1)[0] not in ("cuda", "xpu"):
@@ -944,6 +970,37 @@ def _in_spans(spans: list, address: int) -> bool:
     return i >= 0 and spans[i][0] <= address < spans[i][1]
 
 
+_FILE: dict = {"reader": None, "pace": None}
+
+
+def _host_tensors(model: Any) -> Any:
+    yield from _onload_host_tensors(model)
+
+
+@contextlib.contextmanager
+def _file_reads(model: Any, wanted: bool) -> Any:
+    """Cold mapped weights are read from the file during the encode; the pace it learns carries to the next one."""
+    reader = None
+    if wanted:
+        from core.inference.pinned_file_read import pinned_file_reader
+
+        # Through a generator: a model that cannot be listed encodes without the reader.
+        reader = pinned_file_reader(_host_tensors(model), _FILE["pace"])
+    _FILE["reader"] = reader
+    try:
+        yield
+    finally:
+        _FILE["reader"] = None
+        if reader is not None:
+            _FILE["pace"] = reader.pace
+            reader.close()
+
+
+def _file_copy(tensor: Any) -> Any:
+    reader = _FILE["reader"]
+    return reader.copy(tensor) if reader is not None else None
+
+
 def _bounced_to_device(tensor: Any, device: Any, bounce: Any) -> Any:
     import torch
 
@@ -954,7 +1011,9 @@ def _bounced_to_device(tensor: Any, device: Any, bounce: Any) -> Any:
     for start in range(0, src.numel(), step):
         part = src[start : start + step]
         stage = bounce[: part.numel()]
-        stage.copy_(part)
+        reader = _FILE["reader"]
+        if reader is None or not reader.fill(stage, part):
+            stage.copy_(part)
         # Pageable source: the copy returns once the card has the bytes, so the buffer is reusable.
         dst[start : start + part.numel()].copy_(stage)
     _BOUNCED["bytes"] += src.numel()
@@ -1230,10 +1289,12 @@ def _own_host_copy(model: Any, server_anon_mib: Optional[int] = None) -> bool:
                         spent += size
                         if isinstance(tensor, torch.nn.Parameter):
                             done[id(tensor)] = tensor
-                            tensor.data = tensor.data.clone()
+                            fresh = _file_copy(tensor.data)
+                            tensor.data = tensor.data.clone() if fresh is None else fresh
                             owned[tensor.data_ptr()] = size
                             continue
-                        done[id(tensor)] = tensor.clone()
+                        fresh = _file_copy(tensor)
+                        done[id(tensor)] = tensor.clone() if fresh is None else fresh
                         owned[done[id(tensor)].data_ptr()] = size
                         table[key] = done[id(tensor)]
         return budget is None or all(t.data_ptr() in owned for t in _owned_tensors(model))
@@ -1375,7 +1436,9 @@ class _Onload:
         hit = self.ready.get(key)
         if hit is not None and hit[0] == tensor.data_ptr():
             return hit[1]
-        if self._mapped_source(tensor):
+        reader = _FILE["reader"]
+        # Bounded buffer: a whole second copy of an embedding does not fit a short host.
+        if self._mapped_source(tensor) or (reader is not None and reader.wants(tensor)):
             import torch
             if self._bounce is None:
                 self._bounce = torch.empty(_BOUNCE_BYTES, dtype = torch.uint8)
@@ -1815,10 +1878,28 @@ def _encode_on(
     return embeds_host, mask_host, device
 
 
+# "0": the worker keeps its cached Metal memory between prompts, as before.
+MPS_EMPTY_CACHE_ENV = "UNSLOTH_LTX25_TE_MPS_EMPTY_CACHE"
+
+
 def _empty_accelerator_cache(device: Any) -> None:
     import torch
 
     kind = str(device).split(":", 1)[0]
+    if kind == "mps":
+        # Only this process can hand back its Metal heaps: the server's denoise and decode never reuse them.
+        if (os.environ.get(MPS_EMPTY_CACHE_ENV) or "").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return
+        from core.inference.diffusion_device import mps_synchronize
+
+        mps_synchronize()
+        torch.mps.empty_cache()
+        return
     accel = getattr(torch, kind, None) if kind in ("cuda", "xpu") else None
     if accel is not None and accel.is_available():
         accel.empty_cache()
@@ -1838,6 +1919,13 @@ def _is_out_of_memory(exc: BaseException) -> bool:
 
 
 def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any) -> tuple[Any, Any]:
+    with _file_reads(model, not config.get("resident") and device != "cpu"):
+        return _run_encode_on(model, config, inputs, device, stream)
+
+
+def _run_encode_on(
+    model: Any, config: dict, inputs: Any, device: str, stream: Any
+) -> tuple[Any, Any]:
     import torch
 
     resident = bool(config.get("resident"))
@@ -1880,9 +1968,9 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
         from core.inference.diffusion_te_embed_host import set_device
         set_device(model, device)
     # Onload copies host tensors up and restores by repointing: no 23 GB device-to-host copy per prompt.
-    whole = (
-        _Onload(device) if onloaded and _discrete_card(device) and _onloads_whole(model) else None
-    )
+    # Apple too: Module.to("cpu") would replace the file view with a private copy.
+    repoints = _discrete_card(device) or _staged_on_apple(config)
+    whole = _Onload(device) if onloaded and repoints and _onloads_whole(model) else None
     try:
         if whole is None and onloaded:
             # Inside the try: a Module.to failing part way must still move every weight home for the CPU retry.
@@ -2130,15 +2218,47 @@ def _bind_device(config: dict) -> None:
     torch.cuda.set_device(index)
 
 
+def _resend_unshared_replies(queue: Any) -> None:
+    """Send a reply as plain bytes when torch cannot share its tensors (a long temporary folder path leaves no room for
+    a socket name). That fails in the queue's own thread and drops the reply. Call before the first ``put``."""
+    report = getattr(queue, "_on_queue_feeder_error", None)
+
+    def resend(exc: BaseException, reply: Any) -> None:
+        if isinstance(reply, dict) and reply.get("type") == "embeds" and "inline_rows" not in reply:
+            print(
+                f"video.ltx25_te: the prompt's tensors could not be shared ({exc}); sending them as bytes from now on",
+                file = sys.stderr,
+                flush = True,
+            )
+            # Each failed share leaks a descriptor that keeps the tensor in /dev/shm: do not try again.
+            queue._unsloth_inline_only = True
+            try:
+                _send_inline(queue, reply, _reply_rows(reply))
+            except Exception as failed:  # noqa: BLE001 -- raising here ends the queue's thread
+                error = f"LTX-2.5 text encoder could not send its result: {failed}"
+                queue.put({"type": "error", "id": reply.get("id"), "error": error})
+        elif report is not None:
+            report(exc, reply)
+
+    queue._on_queue_feeder_error = resend
+
+
+def _reply_rows(reply: dict) -> list:
+    return reply["rows"] if "rows" in reply else [(reply["embeds"], reply["mask"])]
+
+
 def _send_conditioning(queue: Any, reply: dict) -> None:
     """Keep oversized replies off /dev/shm: torch's feeder-thread shm sharing drops them silently when it fails."""
+    if getattr(queue, "_unsloth_inline_only", False) is True:
+        _send_inline(queue, reply, _reply_rows(reply))
+        return
     if sys.platform == "linux" and os.environ.get("UNSLOTH_LTX25_SHM_GUARD", "").strip() != "0":
         try:
             fs = os.statvfs("/dev/shm")
         except OSError:
             pass
         else:
-            rows = reply["rows"] if "rows" in reply else [(reply["embeds"], reply["mask"])]
+            rows = _reply_rows(reply)
             unit = max(1, fs.f_frsize)
             blocks = sum(-(-t.untyped_storage().nbytes() // unit) for row in rows for t in row)
             if blocks + 1 > fs.f_bavail:
@@ -2172,6 +2292,7 @@ def _send_inline(queue: Any, reply: dict, rows: list) -> None:
 def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None:
     if _BACKEND_PATH not in sys.path:
         sys.path.insert(0, _BACKEND_PATH)
+    _resend_unshared_replies(resp_queue)
     try:
         _activate_sidecar(config.get("venv_dir") or "")
         _bind_device(config)

@@ -133,7 +133,9 @@ def _check_close(got, want, dtype):
     names = ["out", "dX", "dA_gate_up", "dB_gate_up", "dA_down", "dB_down"]
     for name, a, b in zip(names, got, want):
         if dtype == torch.float32:
-            torch.testing.assert_close(a, b, rtol = 2e-6, atol = 2e-6, msg = name)
+            # Gradients reach 4e4, so float32 rounding is 1e-7 of the largest one, not a fixed 2e-6.
+            atol = 1e-6 * b.abs().max().item()
+            torch.testing.assert_close(a, b, rtol = 2e-6, atol = atol, msg = name)
         else:
             torch.testing.assert_close(a.float(), b.float(), rtol = 1.6e-2, atol = 1e-2, msg = name)
 
