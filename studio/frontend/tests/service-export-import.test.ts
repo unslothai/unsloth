@@ -147,6 +147,15 @@ test("a ChatGPT answer keeps its formulas, whether or not their LaTeX was escape
   assert.equal(chatGPTAnswer(widget("\\frac{a}{b}\\nz \\nu + \\nabla f")), "$$\n\\frac{a}{b}\nz \\nu + \\nabla f\n$$");
 });
 
+test("a ChatGPT formula keeps its rows, and its place in a list or quote", () => {
+  const widget = (content: string) => marker("genui", `{"math_block":{"content":"${content}"}}`);
+  const rows = "\\begin{aligned}a&=b\\\\x&=y\\\\\n\\nu&=1\\end{aligned}";
+  assert.equal(chatGPTAnswer(widget(rows.replace("\n", "\\n"))), `$$\n${rows}\n$$`);
+  assert.equal(chatGPTAnswer(widget(rows.replaceAll("\\", "\\\\").replace("\n", "\\n"))), `$$\n${rows}\n$$`);
+  assert.equal(chatGPTAnswer(`1. So:\n   ${widget("x")}\n   then`), "1. So:\n   \n   $$\n   x\n   $$\n   \n   then");
+  assert.equal(chatGPTAnswer(`> ${widget("x")}`), "> \n> $$\n> x\n> $$\n>");
+});
+
 test("ChatGPT markers with nothing to show, or that cannot be read, are still left out", () => {
   const dropped = [
     marker("cite", "turn0search0", "turn0search1"),

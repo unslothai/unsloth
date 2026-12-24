@@ -47,6 +47,8 @@ const NAME_MARKERS =
 const URL_MARKERS =
   /\ue200url\ue202((?:\ue200[^\ue201]*\ue201|[^\ue200-\ue202])*)(?:\ue202([^\ue201]*))?\ue201/g;
 
+const CONTAINER_PREFIX = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*/;
+
 // Not brackets: the page reads \[ as the start of a formula.
 const plainMarkdown = (text: string): string =>
   text.replace(/[\\*`<|]/g, "\\$&");
@@ -72,20 +74,20 @@ const withNames = (text: string): string =>
 // LaTeX often comes unescaped in this JSON, where \frac would read as a form feed and \nu as a new line.
 const LATEX_AFTER_N =
   "(?:abla|atural|e|earrow|eg|eq|ewline|exists|geq|gtr|i|leq|less|mid|olimits|onumber|ot|otin|parallel|prec|subseteq|succ|supseteq|u|warrow)(?![A-Za-z])";
-const UNESCAPED_LATEX = new RegExp(`[\\b\\f\\r\\t](?=[A-Za-z])|\\n${LATEX_AFTER_N}`);
-const LATEX_BACKSLASH = new RegExp(`\\\\[\\\\"]|\\\\n(?!${LATEX_AFTER_N})|\\\\t(?![A-Za-z])|\\\\`, "g");
+const READ_AS_CONTROL = /[\b\f\r\t](?=[A-Za-z])/;
+const READ_AS_NEW_LINE = new RegExp(`\\n${LATEX_AFTER_N}`);
+const RAW_BACKSLASH = new RegExp(`\\\\\\\\|\\\\"|\\\\n(?!${LATEX_AFTER_N})|\\\\t(?![A-Za-z])|\\\\`, "g");
 
 function markerFormula(payload: string): string {
   const strict = markerJson(payload);
-  const widgets =
-    strict && !UNESCAPED_LATEX.test(formulaIn(strict))
-      ? strict
-      : markerJson(
-          payload.replace(LATEX_BACKSLASH, (found) =>
-            found === "\\" ? "\\\\" : found,
-          ),
-        );
-  const formula = formulaIn(widgets).trim();
+  const read = formulaIn(strict);
+  const escaped =
+    strict !== null &&
+    !READ_AS_CONTROL.test(read) &&
+    (!READ_AS_NEW_LINE.test(read) || /\\\\[A-Za-z]/.test(payload));
+  const raw = () =>
+    markerJson(payload.replace(RAW_BACKSLASH, (found) => (/^\\+$/.test(found) ? found + found : found)));
+  const formula = (escaped ? read : formulaIn(raw())).trim();
   return formula && `\n$$\n${formula}\n$$\n`;
 }
 
@@ -106,9 +108,13 @@ function withoutMarkers(text: string): string {
     .replace(NAME_MARKERS, (_, payload: string) =>
       plainMarkdown(markerName(payload)),
     )
-    .replace(INLINE_MARKERS, (marker) => {
+    .replace(INLINE_MARKERS, (marker, at: number, whole: string) => {
       const [kind, value = ""] = marker.slice(1, -1).split("\ue202");
-      return kind === "genui" ? markerFormula(value) : "";
+      if (kind !== "genui") return "";
+      const line = whole.slice(whole.lastIndexOf("\n", at) + 1, at);
+      // A list item's or quote's later lines start with its indent or bars.
+      const inside = (CONTAINER_PREFIX.exec(line)?.[0] ?? "").replace(/[^\s>]/g, " ");
+      return markerFormula(value).replaceAll("\n", `\n${inside}`);
     });
 }
 
