@@ -7128,7 +7128,29 @@ def _frozen_tables(base, dtype):
         )
         _check_host_room(name, out_dtype, nbytes)
         tables.append((name, module, out_dtype, nbytes))
+    _check_disk_room([nbytes for *_, nbytes in tables])
     return tables
+
+
+def _check_disk_room(sizes):
+    """unsloth_zoo checks the disk one table at a time: refuse here when all of them together do not fit."""
+    try:
+        from unsloth_zoo.frozen_table_store import _decoded_table_folder
+    except ImportError:
+        return
+    in_files = [(n, folder) for n in sizes if (folder := _decoded_table_folder(n)) is not None]
+    if not in_files:
+        return
+    import shutil
+
+    largest, folder = max(in_files)
+    need, free = sum(sizes) + largest, shutil.disk_usage(folder).free
+    if free < need:
+        raise RuntimeError(
+            f"Unsloth: the 16-bit base holds {len(sizes)} decoded lookup tables, which need {need / 2**30:.1f} GiB of "
+            f"free disk space in {folder} ({largest / 2**30:.1f} GiB of it only during the save), and "
+            f"{free / 2**30:.1f} GiB are free. Save the LoRA adapter instead, or save to a larger disk."
+        )
 
 
 def _decoded_table_buffer(shape, dtype):
@@ -7178,10 +7200,11 @@ def _ngram_table_shards(name, value, parts):
         yield name, value.cpu()
         return
     prefix = name[: -len("weight")]
-    # Copied one at a time so shard flushes bound the extra host memory; safetensors refuses shared storage.
-    # torch.chunk (as transformers' save) may return fewer than `parts`.
-    for i, chunk in enumerate(torch.chunk(value, max(1, int(parts)), dim = 0)):
-        yield f"{prefix}shard_{i}.weight", chunk.to("cpu", copy = True)
+    # Views, not copies: the table may be a mapped file larger than the RAM. safetensors refuses tensors of one storage,
+    # so each view gets its own. torch.chunk (as transformers' save) may return fewer than `parts`.
+    for i, chunk in enumerate(torch.chunk(value.detach(), max(1, int(parts)), dim = 0)):
+        own = torch.from_numpy(chunk.cpu().view(torch.uint8).numpy()).view(chunk.dtype)
+        yield f"{prefix}shard_{i}.weight", own
 
 
 # Per-expert release names (gate, up, down) that llama.cpp and transformers 4 read.

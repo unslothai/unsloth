@@ -171,6 +171,44 @@ def test_dense_base_refuses_a_table_too_big_for_ram_before_writing(tmp_path, mon
     assert not list(out.glob("*.safetensors"))
 
 
+@pytest.mark.parametrize("parts", [1, 3])
+def test_ngram_table_shards_are_views_safetensors_can_save(tmp_path, parts):
+    from safetensors.torch import load_file, save_file
+
+    from unsloth.models import gguf_packed as gp
+
+    table = torch.randn(7, 4).to(torch.bfloat16)
+    pieces = dict(
+        gp._ngram_table_shards("model.ple_embedding.ngram_embedding.weight", table, parts)
+    )
+    assert len(pieces) == parts
+    start, end = table.data_ptr(), table.data_ptr() + table.numel() * table.element_size()
+    assert all(start <= piece.data_ptr() < end for piece in pieces.values()), "copied into RAM"
+    save_file(pieces, str(tmp_path / "t.safetensors"))
+    saved = load_file(str(tmp_path / "t.safetensors"))
+    assert torch.equal(torch.cat([saved[k] for k in pieces]), table)
+
+
+def test_dense_base_refuses_tables_that_together_overfill_the_disk(tmp_path, monkeypatch):
+    import shutil
+    import types
+
+    from unsloth.models import gguf_packed as gp
+    from unsloth_zoo import frozen_table_store as fts
+
+    if not hasattr(fts, "decoded_table_buffer"):
+        pytest.skip(reason = "needs an unsloth_zoo with decoded_table_buffer")
+    monkeypatch.setattr(fts, "_available_host_bytes", lambda: 1000)
+    monkeypatch.setattr(fts, "_SMALL_TABLE_BYTES", 0)
+    free = [4000]
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: types.SimpleNamespace(free = free[0]))
+    with fts.decoded_tables_beside(tmp_path):
+        gp._check_disk_room([1000, 1000, 1000])
+        free[0] = 3999  # still enough for each table alone
+        with pytest.raises(RuntimeError, match = "3 decoded lookup tables"):
+            gp._check_disk_room([1000, 1000, 1000])
+
+
 def test_dense_base_decodes_a_frozen_table_in_byte_bounded_tiles(tmp_path, monkeypatch):
     import torch.nn as nn
     from safetensors.torch import save_file
