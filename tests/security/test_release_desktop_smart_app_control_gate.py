@@ -397,6 +397,12 @@ def test_an_earlier_refusal_stands_until_a_machine_can_tell(tmp_path, monkeypatc
     assert _run(tmp_path, monkeypatch, uploads, earlier = 2) == (1, seconds)
 
 
+def test_an_earlier_pass_does_not_hide_a_new_refusal_by_defender(tmp_path, monkeypatch):
+    # Smart App Control was lenient on this machine, Defender was not.
+    uploads = [_starts(1, 0), _starts(1, 200, refused = [ARM64], proven = False)]
+    assert _run(tmp_path, monkeypatch, uploads, earlier = 1) == (1, 210)
+
+
 def test_a_missing_download_fails(tmp_path, monkeypatch):
     assert sac.main([str(tmp_path), "--machines", "3"]) == 1
 

@@ -93,15 +93,17 @@ def collect(
         done = [report for name, report in reports.items() if name.startswith(USE)]
         if finished is None and sum("use" in report for report in done) >= machines - 1:
             finished = now
+        refused = any(row["refused"] for row in rows_of(reports))
         if (
-            any(row["refused"] for row in rows_of(reports))
+            refused
             or len(done) >= machines
             or (finished is not None and now - finished >= grace)
             or (answered is not None and now - answered >= use)
             or now - start >= timeout
         ):
             # Without a new answer the earlier ones stand, a refusal included.
-            return reports if any(map(proven, reports.values())) else {**reports, **earlier}
+            told = refused or any(map(proven, reports.values()))
+            return reports if told else {**reports, **earlier}
         time.sleep(poll)
 
 
