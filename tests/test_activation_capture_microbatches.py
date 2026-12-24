@@ -161,6 +161,26 @@ def test_a_retry_after_an_aborted_run_does_not_double_the_hooks(tmp_path):
     assert _records(tmp_path)[-1]["layers"]["0"]["mean_abs"] == pytest.approx([3.0] * H)
 
 
+def test_backward_hooks_exist_only_during_a_captured_step(tmp_path):
+    # Layer-major accumulation runs a step the slow way while any module has a backward hook.
+    model, cap = _capture(tmp_path, checkpointed = False)
+    cap.config.capture_interval = 2
+    cb = ac.ActivationCaptureCallback(cap)
+    cb.on_train_begin(None, _state(0), None)
+    hooked = []
+    for step in range(4):
+        cb.on_step_begin(None, _state(step), None)
+        hooked.append(any(m._backward_hooks for m in model.modules()))
+        model(torch.ones(1, 1, H, requires_grad = True)).sum().backward()
+        cb.on_step_end(None, _state(step + 1), None)
+        assert not any(m._backward_hooks for m in model.modules())
+        cb.on_log(None, _state(step + 1), None, logs = {"loss": 1.0})
+    assert hooked == [True, False, True, False]
+    records = _records(tmp_path)
+    assert [r["step"] for r in records] == [0, 2]
+    assert all(r["grad_norms"]["0"] == pytest.approx(H**0.5) for r in records)
+
+
 def test_a_subclass_can_store_capture_without_files(tmp_path, monkeypatch):
     # The Unsloth Studio worker stores to its DB this way, with no output_dir at all.
     monkeypatch.chdir(tmp_path)

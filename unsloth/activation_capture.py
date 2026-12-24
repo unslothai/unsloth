@@ -396,8 +396,8 @@ class ActivationCapture:
     def attach(self):
         """Register forward hooks on all decoder layers (and optionally MLPs).
 
-        Also registers backward hooks for gradient capture if enabled. Hooks left by a run that
-        ended without ``on_train_end`` are removed first, so a retry never doubles them.
+        ``mark_capture()`` adds the backward hooks. Hooks left by a run that ended without
+        ``on_train_end`` are removed first, so a retry never doubles them.
         """
         self.detach()
         self._should_capture = False
@@ -410,25 +410,33 @@ class ActivationCapture:
                     h2 = mlp.register_forward_hook(self._make_layer_hook(idx, kind = "mlp"))
                     self._hooks.append(h2)
 
-            if self.config.capture_gradients:
-                gh = layer.register_full_backward_hook(self._make_grad_hook(idx))
-                self._grad_hooks.append(gh)
-
-        logger.debug(
-            "ActivationCapture: %d forward hooks, %d backward hooks attached.",
-            len(self._hooks),
-            len(self._grad_hooks),
-        )
+        logger.debug("ActivationCapture: %d forward hooks attached.", len(self._hooks))
 
     def detach(self):
         """Remove all registered hooks (call after training finishes)."""
         for hook in self._hooks:
             hook.remove()
         self._hooks.clear()
+        self._remove_grad_hooks()
+        logger.debug("ActivationCapture: all hooks removed.")
+
+    def _add_grad_hooks(self):
+        # Only while a step is captured: layer-major accumulation skips any step with module backward hooks.
+        if self.config.capture_gradients and not self._grad_hooks:
+            for idx, layer in enumerate(self._layers):
+                self._grad_hooks.append(
+                    layer.register_full_backward_hook(self._make_grad_hook(idx))
+                )
+
+    def _remove_grad_hooks(self):
         for hook in self._grad_hooks:
             hook.remove()
         self._grad_hooks.clear()
-        logger.debug("ActivationCapture: all hooks removed.")
+
+    def stop_capture(self):
+        """Disarm the hooks; what they collected stays until ``flush()``."""
+        self._should_capture = False
+        self._remove_grad_hooks()
 
     def _make_layer_hook(self, layer_idx: int, kind: str):
         """Return a forward hook closure for the given layer index and kind."""
@@ -529,6 +537,7 @@ class ActivationCapture:
         Called by :class:`ActivationCaptureCallback` before each scheduled step.
         """
         self._should_capture = True
+        self._add_grad_hooks()
         self._step = step
         self._loss = loss
         self._grad_scale = grad_scale or 1.0
@@ -541,9 +550,9 @@ class ActivationCapture:
 
         Called by :class:`ActivationCaptureCallback` after each step completes.
         """
+        self.stop_capture()
         full = self.config.full_coverage and any(isinstance(k, int) for k in self._act_sums)
         if not self._act_sums and not self._grad_sq:
-            self._should_capture = False
             return
 
         for key in self._act_sums:
@@ -581,7 +590,6 @@ class ActivationCapture:
         self._grad_buffer.clear()
         self._act_sums.clear()
         self._grad_sq.clear()
-        self._should_capture = False
         if self._metadata is not None and self.config.full_coverage:
             self._metadata["captured_channels"] = self._sampled_channels
             self._metadata["pinned_channels"] = self._pinned
@@ -771,7 +779,7 @@ class ActivationCaptureCallback(TrainerCallback):
     ):
         # The step's loss is logged after on_step_end, so hold the snapshot until on_log.
         self._pending = self.capture._should_capture
-        self.capture._should_capture = False
+        self.capture.stop_capture()
         self._steps_since_loss += 1
 
     def on_log(
