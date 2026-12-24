@@ -142,7 +142,7 @@ def test_which_files_the_hosted_dit_takes(tmp_path, monkeypatch, make, hosted):
 
 
 def _hosted_dit():
-    pytest.importorskip("diffusers")  # the DiT class is built on it
+    pytest.importorskip("diffusers")
     from test_diffusion_lora_quant_merge import _install_rotation
 
     torch.manual_seed(11)
