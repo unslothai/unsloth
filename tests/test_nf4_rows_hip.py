@@ -142,3 +142,46 @@ def test_products_match_float64(monkeypatch, N, K, nested, dtype):
         with_bias = H.nf4_rows(X, packed.cuda(), *parts, levels.cuda(), N, bias = bias)
         want = want + bias.double()
         assert ((with_bias.double() - want).norm() / want.norm()) < limit
+
+
+def test_kept_programs_are_checked(monkeypatch, tmp_path):
+    H = _load()
+    built = []
+    monkeypatch.setenv("UNSLOTH_NF4_ROWS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        H, "_compile", lambda options: built.append(options) or b"\x7fELF" + bytes(99)
+    )
+    version = ["9.0"]
+    monkeypatch.setattr(H, "_compiler_version", lambda: version[0])
+    build = lambda arch = "gfx1151": H._build(arch, 11, True, (1, 2, 8))
+    program = build()
+    assert build() == program and len(built) == 1
+    (kept,) = tmp_path.iterdir()
+    data = kept.read_bytes()
+    for damaged in (data[:-1], data[:40] + b"?" + data[41:], b""):  # cut short, changed, empty
+        kept.write_bytes(damaged)
+        assert build() == program
+        assert kept.read_bytes() == data
+    assert len(built) == 4
+    build("gfx1150")
+    version[0] = "9.1"
+    build()
+    assert len(built) == 6 and len(list(tmp_path.iterdir())) == 3
+
+
+def test_a_failed_compile_leaves_todays_path_with_one_line(monkeypatch, capsys):
+    H = _load()
+    monkeypatch.setattr(H, "_arch", lambda index: "gfx1151")
+    monkeypatch.setattr(torch.version, "hip", "7.14", raising = False)
+
+    def refused(*args, **kwargs):
+        raise OSError("no hiprtc library")
+
+    monkeypatch.setattr(H, "nf4_rows", refused)
+    x = torch.zeros(2, 128, dtype = torch.bfloat16)
+    state = _state(64, 128, nested = False, absmax = torch.zeros(128), code = torch.zeros(16))
+    assert H.applies(_input(2, 128), _state(64, 128))
+    assert H.nf4_linear(x, torch.zeros(4096, dtype = torch.uint8), state) is None
+    printed = capsys.readouterr().out
+    assert printed.count("\n") == 1 and "no hiprtc library" in printed
+    assert not H.applies(_input(2, 128), _state(64, 128))  # not tried again

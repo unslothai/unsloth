@@ -120,8 +120,9 @@ class MatMul4Bit(torch.autograd.Function):
             ctx.B = B
         ctx.has_bias = bias is not None
         ctx.dtype_bias = None if bias is None else bias.dtype
-        W = _dense_weight(B, quant_state, A.dtype)
-        output = F_nn.linear(A, W, bias)
+        output = _radeon_rows(A, B, quant_state, bias)
+        if output is None:
+            output = F_nn.linear(A, _dense_weight(B, quant_state, A.dtype), bias)
         if out is not None:
             out.copy_(output)
             output = out
@@ -164,9 +165,9 @@ def _unsloth_kernels():
 def _hip_kernels():
     if not _HIP_KERNELS:
         module = None
-        if torch.version.hip is not None and not F._Q.light():
+        if torch.version.hip is not None:
             try:
-                from unsloth.kernels import nf4_rows_hip as module
+                module = F._Q.kernel_module("nf4_rows_hip")
             except Exception:
                 module = None
         _HIP_KERNELS.append(module)
@@ -176,15 +177,41 @@ def _hip_kernels():
 _HIP_KERNELS = []
 
 
+def _raw_pointers_declined(A, B):
+    """What kernels/utils.py `_shim_autocast_mismatch` and `_shim_rows_declined` ask, where Unsloth is not imported."""
+    from torch.overrides import _get_current_function_mode_stack
+    from torch.utils._python_dispatch import _get_current_dispatch_mode_stack
+
+    wrapped = torch._C._functorch.is_functorch_wrapped_tensor
+    return (
+        (torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") != A.dtype)
+        or bool(_get_current_dispatch_mode_stack())
+        or bool(_get_current_function_mode_stack())
+        or torch.jit.is_tracing()
+        or torch.autograd.forward_ad._current_level >= 0
+        or type(A) is not torch.Tensor
+        or not (type(B) is torch.Tensor or isinstance(B, torch.nn.Parameter))
+        or type(B).__torch_dispatch__ is not torch.Tensor.__torch_dispatch__
+        or wrapped(A)
+        or wrapped(B)
+    )
+
+
 def _radeon_rows(A, B, quant_state, bias):
-    """Inference with 1 to 512 rows on a Radeon, in one pass over the packed weight; None where that does not apply."""
-    if torch.compiler.is_compiling() or not A.is_cuda or B.device != A.device:
+    """1 to 512 rows on a Radeon, in one pass over the packed weight; None where that does not apply."""
+    if torch.version.hip is None or torch.compiler.is_compiling():
+        return None
+    if not A.is_cuda or B.device != A.device:
         return None
     H = _hip_kernels()
     if H is None or not H.applies(A, quant_state):
         return None
     U = _unsloth_kernels()
-    if U is None or U._shim_autocast_mismatch(A) or U._shim_rows_declined(A, B):
+    if (
+        _raw_pointers_declined(A, B)
+        if U is None
+        else (U._shim_autocast_mismatch(A) or U._shim_rows_declined(A, B))
+    ):
         return None
     N, K = (int(x) for x in quant_state.shape)
     if B.numel() * B.element_size() * 2 != N * K or not (

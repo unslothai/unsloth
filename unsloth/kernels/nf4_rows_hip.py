@@ -351,13 +351,13 @@ def _build(arch, gfx, bf16, config):
         f"-DBF16={int(bf16)}",
         *(f"-D{name}={value}" for name, value in zip(("WM", "WN", "SPLIT"), config)),
     ]
-    key = "\0".join([SOURCE, torch.version.hip or "", *options]).encode()
+    key = "\0".join([SOURCE, torch.version.hip or "", _compiler_version(), *options]).encode()
     path = None
     try:
         path = os.path.join(_cache_folder(), f"nf4_rows_{hashlib.sha256(key).hexdigest()[:24]}.co")
         with open(path, "rb") as kept:
-            data = kept.read()
-        if data[:4] == b"\x7fELF" or data[:4] == b"__CL":
+            digest, data = kept.read(32), kept.read()
+        if data and hashlib.sha256(data).digest() == digest:
             return data
     except OSError:
         pass
@@ -366,11 +366,19 @@ def _build(arch, gfx, bf16, config):
         try:
             handle, fresh = tempfile.mkstemp(dir = os.path.dirname(path))
             with os.fdopen(handle, "wb") as out:
-                out.write(data)
+                out.write(hashlib.sha256(data).digest() + data)
             os.replace(fresh, path)
         except OSError:
             pass
     return data
+
+
+def _compiler_version():
+    major, minor = ctypes.c_int(), ctypes.c_int()
+    _check(
+        _library("hiprtc").hiprtcVersion(ctypes.byref(major), ctypes.byref(minor)), "hiprtcVersion"
+    )
+    return f"{major.value}.{minor.value}"
 
 
 def _compile(options):
