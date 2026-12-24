@@ -990,6 +990,21 @@ def test_a_failed_overlapped_read_is_read_again_inline(hub_cache, monkeypatch):
     assert seen == ["list", "header"]
 
 
+def _statements_with(tree, name):
+    """Every (block, position) whose statement calls `name`, outermost first."""
+    import ast
+
+    def calls(node):
+        return any(isinstance(c, ast.Call) and ast.unparse(c.func) == name for c in ast.walk(node))
+
+    found = []
+    for node in ast.walk(tree):
+        for _, block in ast.iter_fields(node):
+            if isinstance(block, list) and block and isinstance(block[0], ast.stmt):
+                found += [(block, i) for i, statement in enumerate(block) if calls(statement)]
+    return found
+
+
 def test_the_load_starts_the_marker_read_before_the_weights():
     import ast
 
@@ -997,27 +1012,22 @@ def test_the_load_starts_the_marker_read_before_the_weights():
         Path(__file__).resolve().parents[1] / "core" / "inference" / "diffusion.py"
     ).read_text(encoding = "utf-8")
     tree = ast.parse(source)
-    starts = [
-        c.lineno
-        for c in ast.walk(tree)
-        if isinstance(c, ast.Call) and getattr(c.func, "id", None) == "start_root_single_marks"
-    ]
-    loads = [
-        c.lineno
-        for c in ast.walk(tree)
-        if isinstance(c, ast.Call)
-        and isinstance(c.func, ast.Attribute)
-        and c.func.attr == "from_pretrained"
-        and getattr(c.func.value, "id", None) == "pipeline_cls"
-    ]
+    block, start = _statements_with(tree, "start_root_single_marks")[-1]
+    assert isinstance(block[start], ast.Assign)
+    future = ast.unparse(block[start].targets[0])
+    # The very next statement loads the weights, whatever wraps the load: the two overlap.
+    loads = {id(b): i for b, i in _statements_with(tree, "pipeline_cls.from_pretrained")}
+    assert loads.get(id(block)) == start + 1, ast.unparse(block[start + 1])[:300]
+    assert future not in {n.id for n in ast.walk(block[start + 1]) if isinstance(n, ast.Name)}
+    # The result is used only after the load.
     applies = [
-        c
-        for c in ast.walk(tree)
-        if isinstance(c, ast.Call)
-        and getattr(c.func, "id", None) == "apply_pipeline_prediction_type"
+        call
+        for statement in block[start + 2 :]
+        for call in ast.walk(statement)
+        if isinstance(call, ast.Call) and ast.unparse(call.func) == "apply_pipeline_prediction_type"
     ]
-    assert len(starts) == 1 and any(starts[0] < line < starts[0] + 20 for line in loads)
-    assert "marks_future" in {k.arg for k in applies[0].keywords}
+    assert len(applies) == 1
+    assert {k.arg: ast.unparse(k.value) for k in applies[0].keywords}["marks_future"] == future
 
 
 def test_the_marker_read_overlaps_only_a_staged_snapshot():
