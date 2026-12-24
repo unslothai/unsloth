@@ -110,6 +110,31 @@ test("data that goes with the container gets a warning and a copy command, not t
   ]);
 });
 
+test("projects and skills an older image kept outside the data folder are copied too", () => {
+  const docker = {
+    image: "unsloth/unsloth",
+    updater: false,
+    ephemeralHome: "/opt/unsloth-studio",
+    ephemeralProjects: "/root/Documents/Unsloth Studio",
+    ephemeralSkills: "/root/.agents/skills",
+  };
+  const into = (volume: string) =>
+    `| docker run --rm -i -v ${volume}:/data --entrypoint tar unsloth/unsloth -xk -C /data`;
+  assert.deepEqual(commands({ installSource: "docker", docker }), [
+    `docker exec <container> sh -c "supervisorctl stop studio >&2; tar -c -C /opt/unsloth-studio . -C /root/.agents skills" ${into("unsloth-studio")}`,
+    `docker exec <container> sh -c "supervisorctl stop studio >&2; tar -c -C '/root/Documents/Unsloth Studio' ." ${into("unsloth-projects")}`,
+    "docker pull unsloth/unsloth",
+    '-v unsloth-studio:/opt/unsloth-studio -v "unsloth-projects:/root/Documents/Unsloth Studio"',
+  ]);
+});
+
+test("a data folder with a space in its name stays one argument", () => {
+  const docker = { image: "unsloth/unsloth", updater: false, ephemeralHome: "/data/my studio" };
+  const shown = commands({ installSource: "docker", docker });
+  assert.ok(shown[0].includes(`tar -c -C '/data/my studio' ."`), shown[0]);
+  assert.equal(shown.at(-1), '-v "unsloth-studio:/data/my studio"');
+});
+
 test("a real source checkout still pulls and reruns the local installer", () => {
   const shown = commands({ installSource: "editable" });
   assert.ok(shown.includes("git pull --ff-only"));

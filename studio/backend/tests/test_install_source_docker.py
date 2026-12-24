@@ -128,10 +128,10 @@ def ephemeral_home(docker_studio, monkeypatch):
     mountinfo = docker_studio / "mountinfo"
     monkeypatch.setattr(docker_data, "MOUNTINFO", str(mountinfo))
 
-    def read(*mounts: str) -> str | None:
+    def read(*mounts: str, key: str = "home") -> str | None:
         mountinfo.write_text("\n".join([CONTAINER_ROOT, *mounts]) + "\n", encoding = "utf-8")
         status = update_status.get_studio_install_source_status("2026.12.1")
-        return status["docker_ephemeral_home"]
+        return status[f"docker_ephemeral_{key}"]
 
     read.home = os.path.realpath(home)
     return read
@@ -206,3 +206,27 @@ def test_an_unreadable_mount_table_gives_no_warning(ephemeral_home, monkeypatch,
     monkeypatch.setattr(docker_data, "MOUNTINFO", str(tmp_path / "missing"))
     status = update_status.get_studio_install_source_status("2026.12.1")
     assert status["docker_ephemeral_home"] is None
+
+
+@linux_paths
+def test_projects_and_skills_an_older_image_kept_outside_the_home(
+    ephemeral_home, monkeypatch, tmp_path
+):
+    user = tmp_path / "root"
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.delenv("UNSLOTH_STUDIO_PROJECTS_HOME", raising = False)
+    folders = {
+        "projects": user / "Documents/Unsloth Studio",
+        "skills": user / ".agents/skills",
+    }
+    monkeypatch.setenv("UNSLOTH_STUDIO_DOCUMENTS_HOME", str(user / "Documents"))
+    for key, folder in folders.items():
+        assert ephemeral_home(key = key) is None
+        folder.mkdir(parents = True)
+        assert ephemeral_home(key = key) == str(folder)
+        assert ephemeral_home(_mount("/srv/a", os.path.realpath(folder)), key = key) is None
+        assert ephemeral_home(_mount("/srv/b", ephemeral_home.home), key = key) is None
+    # Newer images link the old skills folder into the home.
+    folders["skills"].rmdir()
+    folders["skills"].symlink_to(ephemeral_home.home)
+    assert ephemeral_home(key = "skills") is None

@@ -163,11 +163,28 @@ def get_studio_install_source_status(current_version: str) -> dict[str, Any]:
     if install_source == "docker":
         status["docker_image"] = _docker_image()
         status["docker_updater"] = shutil.which(DOCKER_UPDATER) is not None
-        from utils.paths import studio_root
-
-        home = str(studio_root())
-        status["docker_ephemeral_home"] = home if lost_with_container(home) else None
+        status.update(_docker_ephemeral_data())
     return status
+
+
+def _docker_ephemeral_data() -> dict[str, "str | None"]:
+    from utils.paths import studio_root
+    from utils.paths.storage_roots import shared_project_workspaces_root
+
+    home = studio_root()
+    lost = lost_with_container(str(home))
+
+    def outside(folder: Path) -> "str | None":
+        if not lost or not folder.is_dir() or folder.resolve().is_relative_to(home.resolve()):
+            return None
+        return str(folder) if lost_with_container(str(folder)) else None
+
+    return {
+        "docker_ephemeral_home": str(home) if lost else None,
+        # A container of an image from before these moved into the home still has them outside.
+        "docker_ephemeral_projects": outside(shared_project_workspaces_root()),
+        "docker_ephemeral_skills": outside(Path.home() / ".agents" / "skills"),
+    }
 
 
 def _docker_image() -> str | None:

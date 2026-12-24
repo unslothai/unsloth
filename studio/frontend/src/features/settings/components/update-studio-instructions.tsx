@@ -25,10 +25,40 @@ const STUDIO_DOCKER_UPDATE_CMD =
   "docker exec <container> unsloth-studio-update";
 
 const STUDIO_DOCKER_VOLUME = "unsloth-studio";
+const PROJECTS_DOCKER_VOLUME = "unsloth-projects";
+
+const inContainerShell = (path: string) =>
+  /^[\w./-]+$/.test(path) ? path : `'${path}'`;
 
 // exec, not docker cp after a stop: a --rm container is gone once stopped, and cp skips a tmpfs.
-function dockerCopyDataCommand(image: string, home: string): string {
-  return `docker exec <container> sh -c "supervisorctl stop studio >&2; tar -c -C ${home} ." | docker run --rm -i -v ${STUDIO_DOCKER_VOLUME}:/data --entrypoint tar ${image} -xk -C /data`;
+function dockerCopyCommand(image: string, read: string, volume: string): string {
+  return `docker exec <container> sh -c "supervisorctl stop studio >&2; ${read}" | docker run --rm -i -v ${volume}:/data --entrypoint tar ${image} -xk -C /data`;
+}
+
+function dockerCopyDataCommands(docker: DockerInstall, home: string): string[] {
+  const { image, ephemeralProjects: projects, ephemeralSkills: skills } = docker;
+  const readHome = `tar -c -C ${inContainerShell(home)} .`;
+  // New images read skills from the home.
+  const readSkills = skills
+    ? ` -C ${inContainerShell(skills.slice(0, skills.lastIndexOf("/")))} skills`
+    : "";
+  const commands = [
+    dockerCopyCommand(image, readHome + readSkills, STUDIO_DOCKER_VOLUME),
+  ];
+  if (projects) {
+    const readProjects = `tar -c -C ${inContainerShell(projects)} .`;
+    commands.push(dockerCopyCommand(image, readProjects, PROJECTS_DOCKER_VOLUME));
+  }
+  return commands;
+}
+
+function dockerVolumeOptions(home: string, projects?: string): string {
+  const volumes = [`${STUDIO_DOCKER_VOLUME}:${home}`];
+  // Chats know a project by its full path, so it goes back where it was.
+  if (projects) volumes.push(`${PROJECTS_DOCKER_VOLUME}:${projects}`);
+  return volumes
+    .map((volume) => (/^[\w.:/-]+$/.test(volume) ? `-v ${volume}` : `-v "${volume}"`))
+    .join(" ");
 }
 
 const DOCS_INSTALL_URL = "https://unsloth.ai/docs/get-started/install";
@@ -54,6 +84,8 @@ export type DockerInstall = {
   image: string;
   updater: boolean;
   ephemeralHome?: string;
+  ephemeralProjects?: string;
+  ephemeralSkills?: string;
 };
 type UpdateInstallSourceState = UpdateInstallSource | "loading";
 
@@ -283,13 +315,13 @@ export function UpdateStudioInstructions({
             <p className="text-xs text-muted-foreground leading-relaxed">
               {t("settings.about.update.dockerCopyData")}
             </p>
-            <CopyableCommand
-              command={dockerCopyDataCommand(
-                docker.image,
-                docker.ephemeralHome,
-              )}
-              copyLabel={t("settings.about.update.dockerCopyDataCommand")}
-            />
+            {dockerCopyDataCommands(docker, docker.ephemeralHome).map((command) => (
+              <CopyableCommand
+                key={command}
+                command={command}
+                copyLabel={t("settings.about.update.dockerCopyDataCommand")}
+              />
+            ))}
           </>
         ) : null}
         <p className="text-xs text-muted-foreground leading-relaxed">
@@ -305,7 +337,10 @@ export function UpdateStudioInstructions({
         />
         {docker.ephemeralHome ? (
           <CopyableCommand
-            command={`-v ${STUDIO_DOCKER_VOLUME}:${docker.ephemeralHome}`}
+            command={dockerVolumeOptions(
+              docker.ephemeralHome,
+              docker.ephemeralProjects,
+            )}
             copyLabel={t("settings.about.update.dockerVolumeOption")}
           />
         ) : null}
