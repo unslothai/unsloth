@@ -356,3 +356,79 @@ def test_diffusers_wrapper_reroutes_only_the_plain_shard_read(
         assert seen == [("diffusers", "pread")] and not stock and set(got) == {"w"}
     else:
         assert seen == [] and stock == [str(path)] and got == {"stock": True}
+
+
+_FRESH = """
+import os
+import sys
+
+import core.inference.safetensors_pread as sp
+
+target, first = sys.argv[1], sys.argv[2]
+# the scope below runs before diffusers is imported, as a first load does
+assert not any(name in sys.modules for name in sp._DIFFUSERS_LOADERS)
+seen = []
+import safetensors
+real = safetensors.safe_open
+
+
+def spy(filename, *args, **kwargs):
+    seen.append(kwargs.get("backend"))
+    return real(filename, *args, **kwargs)
+
+
+spy.__text_signature__ = "(filename, framework, device, backend)"
+safetensors.safe_open = spy
+outer = sp.pread_safetensors() if first == "nested" else None
+if outer is not None:
+    os.environ[sp.PREAD_ENV] = "pread"
+    outer.__enter__()
+with sp.pread_safetensors(integrated_cuda = target == "integrated"):
+    imported = all(name in sys.modules for name in sp._DIFFUSERS_LOADERS)
+    from diffusers.models.model_loading_utils import load_state_dict
+    load_state_dict(sys.argv[3])
+print("RESULT", imported, seen)
+if outer is not None:
+    outer.__exit__(None, None, None)
+from diffusers.models import modeling_utils, model_loading_utils
+assert not hasattr(modeling_utils.load_state_dict, "__wrapped__")
+assert not hasattr(model_loading_utils.load_state_dict, "__wrapped__")
+"""
+
+
+@pytest.mark.parametrize(
+    "target, first, want",
+    [
+        ("integrated", "alone", "RESULT True ['pread']"),
+        ("integrated", "nested", "RESULT True ['pread']"),
+        ("discrete", "alone", "RESULT False ["),
+    ],
+)
+def test_the_first_load_of_a_process_reads_diffusers_shards_through_pread(
+    tmp_path, target, first, want
+):
+    """diffusers imports its loaders lazily: a new process entered the scope before they existed and kept ``mmap``."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from safetensors.torch import save_file
+
+    shard = tmp_path / "diffusion_pytorch_model.safetensors"
+    save_file({"w": torch.ones(8, dtype = torch.bfloat16)}, str(shard))
+    backend = Path(__file__).resolve().parents[1]
+    env = {k: v for k, v in os.environ.items() if k != sp.PREAD_ENV}
+    env["PYTHONPATH"] = os.pathsep.join([str(backend), env.get("PYTHONPATH", "")])
+    done = subprocess.run(
+        [sys.executable, "-c", _FRESH, target, first, str(shard)],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(backend),
+        timeout = 600,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert want in done.stdout, done.stdout[-2000:]
+    if target == "discrete":
+        assert "pread" not in done.stdout

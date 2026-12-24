@@ -313,3 +313,117 @@ def test_only_weights_still_on_the_host_go_up():
     group = SimpleNamespace(modules = [], parameters = [here, there], buffers = [])
     (host,) = dm._uncast_hosts([group], {}, lambda t: t is there)
     assert host is here
+
+
+# ------------------------------------------------------------------------------------------ integrated NVIDIA GPU (RTX Spark)
+@pytest.fixture
+def spark(mapped, monkeypatch):
+    """An integrated NVIDIA GPU on Windows, with a ring that records what it is given."""
+    # imported before the stubs below: modules that copy a stubbed name at import would keep it
+    from core.inference import diffusion_minimax_h3_image, video  # noqa: F401
+
+    given: list = []
+
+    def fake(
+        sources,
+        _device,
+        reader = None,
+    ):
+        given.append([id(s) for s in sources])
+        out = []
+        for source in sources:
+            copy = torch.empty_like(source)
+            size = source.numel() * source.element_size()
+            view = memoryview((ctypes.c_char * size).from_address(copy.data_ptr())).cast("B")
+            if reader is None or not reader.fill(view, source.data_ptr(), size):
+                copy.copy_(source)
+            out.append(copy)
+        return out
+
+    monkeypatch.setattr(fl, "_ring_copy", fake)
+    monkeypatch.setattr(fl, "_UPLOAD_MIN_TOTAL_BYTES", 0)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr("core.inference.host_pinning.host_pinning_allowed", lambda *_a: False)
+    monkeypatch.setattr("core.inference.host_pinning.rocm_is_integrated", lambda *_a: False)
+    monkeypatch.setattr("core.inference.host_pinning.cuda_is_integrated", lambda *_a: True)
+    monkeypatch.delenv(fl.FAST_UPLOAD_ENV, raising = False)
+    return given
+
+
+def _module(*tensors):
+    module = torch.nn.Module()
+    for index, tensor in enumerate(tensors):
+        module.register_buffer(f"w{index}", tensor)
+    return module
+
+
+def test_an_rtx_spark_reads_the_mapped_weights_from_the_file(mapped, spark):
+    _path, tensors, _ = mapped
+    heap = torch.zeros(2 * MIB)
+    with fl.fast_upload([_module(*tensors, heap)], "cuda") as staged:
+        assert staged == len(tensors)
+    assert spark == [[id(t) for t in tensors]]  # the heap weight keeps the plain copy
+
+
+def test_an_rtx_spark_without_mapped_weights_keeps_the_plain_copy(spark):
+    with fl.fast_upload([_module(torch.zeros(2 * MIB))], "cuda") as staged:
+        assert staged == 0
+    assert spark == []
+
+
+def test_the_spark_ring_has_its_own_switch(mapped, spark, monkeypatch):
+    monkeypatch.setenv(fl.FAST_UPLOAD_SPARK_ENV, "0")
+    with fl.fast_upload([_module(*mapped[1])], "cuda") as staged:
+        assert staged == 0
+    assert spark == []
+
+
+def test_a_quantized_weight_goes_up_whole(mapped, spark):
+    _path, tensors, _ = mapped
+    scale, other = torch.zeros(4), torch.zeros(4)
+    kept = fl._with_mapped_weights([tensors[1], scale, other], [[tensors[1], scale], [other]])
+    assert [id(t) for t in kept] == [id(tensors[1]), id(scale)]
+
+
+@pytest.mark.parametrize("why", ["discrete", "linux", "cpu"])
+def test_loaders_with_a_plain_to_change_only_on_an_rtx_spark(mapped, spark, monkeypatch, why):
+    module = _module(*mapped[1])
+    with fl.mapped_upload([module], "cuda") as staged:
+        assert staged == 2
+    if why == "discrete":
+        monkeypatch.setattr("core.inference.host_pinning.host_pinning_allowed", lambda *_a: True)
+        monkeypatch.setattr("core.inference.host_pinning.cuda_is_integrated", lambda *_a: False)
+    elif why == "linux":
+        monkeypatch.setattr(sys, "platform", "linux")
+    with fl.mapped_upload([module], "cpu" if why == "cpu" else "cuda") as staged:
+        assert staged == 0
+    assert len(spark) == 1
+
+
+def test_the_h3_video_pipeline_goes_up_through_the_ring_on_an_rtx_spark(mapped, spark):
+    from core.inference import video
+
+    module = _module(*mapped[1])
+    seen: list = []
+
+    class Pipe:
+        components = {"text_encoder": module, "tokenizer": object(), "vae": None}
+
+        def to(self, device):
+            seen.append((device, len(spark)))
+
+    video._h3_place_whole_set(Pipe(), "cuda")
+    assert seen == [("cuda", 1)]  # the copies were ready when the pipeline moved
+
+
+def test_the_h3_image_encoder_goes_up_through_the_ring_on_an_rtx_spark(mapped, spark, monkeypatch):
+    from core.inference import diffusion_minimax_h3_image as h3
+
+    module = _module(*mapped[1])
+    monkeypatch.setattr(h3, "_share_h3_image_mapped_weights", lambda *a, **k: None)
+    module.to = lambda device: spark.append(device)
+    plan = type("Plan", (), {"placement": h3.PLACE_RESIDENT})()
+    h3._place_text_encoder(None, module, plan, "cuda")
+    assert spark == [[id(t) for t in mapped[1]], "cuda"]

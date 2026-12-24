@@ -217,7 +217,9 @@ def _load(config: dict) -> tuple[Any, Any]:
     elif config.get("te_quant"):
         raise RuntimeError(f"unsupported text encoder precision '{config.get('te_quant')}'")
     if config.get("resident"):
-        model.to(config["device"])
+        from core.inference.diffusion_fast_load import mapped_upload
+        with mapped_upload([model], config["device"], logger = _StderrLog()):
+            model.to(config["device"])
     else:
         # ROCm: each onload from the checkpoint's private mapping would leave an anonymous copy of the encoder.
         from core.inference.rocm_shared_mapping import share_mapped_weights
@@ -228,6 +230,8 @@ def _load(config: dict) -> tuple[Any, Any]:
 class _StderrLog:
     def info(self, msg: str, *args: Any) -> None:
         print(msg % args if args else msg, file = sys.stderr, flush = True)
+
+    warning = info
 
 
 # Matches ComfyUI's gemma4 int8-convrot encoder.

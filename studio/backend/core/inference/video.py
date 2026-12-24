@@ -5086,7 +5086,12 @@ def _h3_place_whole_set(
             share_pipeline_mapped_weights(pipe, log if log is not None else logger)
         except Exception:  # noqa: BLE001 - the private views upload as before
             pass
-    pipe.to(device)
+    from .diffusion_fast_load import mapped_upload
+
+    components = getattr(pipe, "components", None)
+    modules = list(components.values()) if isinstance(components, dict) else []
+    with mapped_upload(modules, device, logger = log if log is not None else logger):
+        pipe.to(device)
 
 
 def _h3_dense_denoiser_fits(sizes: Optional[tuple[int, int]], free_bytes: Optional[int]) -> bool:

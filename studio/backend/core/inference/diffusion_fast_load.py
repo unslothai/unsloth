@@ -24,6 +24,8 @@ FAST_UPLOAD_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD"
 FAST_UPLOAD_GGUF_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_GGUF"
 # "0": a Windows ROCm integrated GPU keeps the stock per-tensor ``.to()`` (see _windows_rocm_igpu_ring)
 FAST_UPLOAD_WINDOWS_IGPU_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_WINDOWS_IGPU"
+# "0": an RTX Spark copies mapped weights with the stock ``.to()`` (see _mapped_only_ring)
+FAST_UPLOAD_SPARK_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_SPARK"
 _SWITCH_OFF = ("0", "off", "false", "no")
 
 _PREFETCH_THREADS = 8
@@ -775,6 +777,49 @@ def _windows_rocm_igpu_ring(device: Any) -> bool:
     return rocm_is_integrated(device)
 
 
+def _mapped_only_ring(device: Any) -> bool:
+    """Whether ``device`` is an integrated NVIDIA GPU on Windows (RTX Spark): there the ring takes only the weights that
+    still lie in a mapped file. The stock ``.to()`` faults their pages in on one thread at 1.1 to 1.6 GB/s; weights in
+    host memory already copy at 5.3 GiB/s without it."""
+    if sys.platform != "win32" or not _switch_on(FAST_UPLOAD_SPARK_ENV):
+        return False
+    from .host_pinning import cuda_is_integrated
+
+    return cuda_is_integrated(device)
+
+
+def _with_mapped_weights(sources: list[Any], groups: list[list[Any]]) -> list[Any]:
+    """Those of ``sources`` that lie in a mapped file, plus the other parts of a quantized weight that has one there."""
+    from .mapped_file_read import mapped_file_reader
+
+    reader = mapped_file_reader(sources)
+    if reader is None:
+        return []
+    try:
+        wanted = {id(t) for t in sources if reader.holds(t)}
+    finally:
+        reader.close()
+    for parts in groups:
+        if any(id(part) in wanted for part in parts):
+            wanted.update(id(part) for part in parts)
+    return [t for t in sources if id(t) in wanted]
+
+
+def mapped_upload(
+    modules: Sequence[Any],
+    device: Any,
+    logger: Any = None,
+) -> Any:
+    """``fast_upload`` for the loaders that place modules with a plain ``.to()``: only on an RTX Spark, no change
+    elsewhere."""
+    try:
+        import torch
+        wanted = torch.device(device).type == "cuda" and _mapped_only_ring(device)
+    except Exception:  # noqa: BLE001 - an unreadable target keeps the plain copy
+        wanted = False
+    return fast_upload(modules, device, logger = logger) if wanted else contextlib.nullcontext(0)
+
+
 def _host_room_for(nbytes: int) -> tuple[bool, str]:
     """The ring holds every device copy before the stock swap frees the host side: on an integrated GPU both come out
     of the same RAM, so it steps aside under the safetensors reader's memory-pressure rule."""
@@ -950,7 +995,8 @@ def fast_upload(
             from .host_pinning import host_pinning_allowed
 
             target = torch.device(device)
-            # The ring is pinned memory: an integrated GPU takes the stock ``.to`` instead, except on Windows ROCm.
+            # The ring is pinned memory: an integrated GPU takes the stock ``.to`` instead, except on
+            # Windows ROCm and for mapped weights on an RTX Spark.
             pinning_ok = (
                 target.type == "cuda" and torch.cuda.is_available() and host_pinning_allowed(target)
             )
@@ -960,7 +1006,13 @@ def fast_upload(
                 and torch.cuda.is_available()
                 and _windows_rocm_igpu_ring(target)
             )
-            if pinning_ok or windows_igpu:
+            mapped_only = (
+                not (pinning_ok or windows_igpu)
+                and target.type == "cuda"
+                and torch.cuda.is_available()
+                and _mapped_only_ring(target)
+            )
+            if pinning_ok or windows_igpu or mapped_only:
                 if target.index is None:
                     target = torch.device("cuda", torch.cuda.current_device())
                 sources = _upload_candidates(modules, target)
@@ -971,6 +1023,8 @@ def fast_upload(
                         if id(part) not in known:
                             known.add(id(part))
                             sources.append(part)
+                if mapped_only:
+                    sources = _with_mapped_weights(sources, [parts[3] for parts in subclasses])
                 total = sum(t.numel() * t.element_size() for t in sources)
                 room, room_reason = (True, "") if not windows_igpu else _host_room_for(total)
                 if not room:
