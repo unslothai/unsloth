@@ -296,7 +296,11 @@ def _open(base: str) -> None:
         _fail("The Claude Desktop key was revoked. Disconnect, then connect again.")
     model, window = _loaded_model()
     try:
-        if not desktop.pids():
+        closed = not desktop.pids()
+    except OSError:
+        closed = False
+    try:
+        if closed:
             desktop.set_model(record, model["id"], window)
         desktop.open_app(window)
     except OSError as exc:

@@ -946,8 +946,27 @@ def test_open_never_replaces_a_damaged_or_missing_profile(client, library, conte
     else:
         path.write_text(content, encoding = "utf-8")
 
-    assert http.post("/claude-desktop/open").status_code == 409
+    response = http.post("/claude-desktop/open")
+
+    assert response.status_code == 409
+    assert ("Disconnect, then connect" in response.json()["detail"]) is (content is None)
     assert (path.read_text(encoding = "utf-8") if path.exists() else None) == content
+
+
+def test_open_still_launches_when_the_app_check_fails(client, monkeypatch):
+    http, calls = client
+    assert http.post("/claude-desktop/connect").status_code == 200
+    record = desktop.state()
+
+    def unknown():
+        raise OSError("Couldn't check whether Claude Desktop is open.")
+
+    monkeypatch.setattr(desktop, "pids", unknown)
+    calls["model"].update(id = "unsloth/next", context_length = 65536)
+
+    assert http.post("/claude-desktop/open").status_code == 200
+    assert calls["opened"] == [131072, 65536]
+    assert desktop.state() == record
 
 
 def test_open_with_another_model_keeps_the_waiting_restore(client, library, monkeypatch):

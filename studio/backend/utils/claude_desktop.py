@@ -211,8 +211,12 @@ def set_model(expected: dict, label: str, window: int) -> None:
     if state() != expected:
         raise OSError("Claude Desktop session changed. Try again.")
     profile, _, state_path = _paths()
+    try:
+        current = _load(profile)
+    except FileNotFoundError:
+        raise OSError("Its Unsloth profile is missing. Disconnect, then connect again.") from None
     models = [{"name": MODEL_NAME, "labelOverride": label}]
-    _write(profile, {**_load(profile), "inferenceModels": models})
+    _write(profile, {**current, "inferenceModels": models})
     _write(state_path, {**expected, "model": label, "window": window})
 
 
