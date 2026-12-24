@@ -5,7 +5,10 @@ description: The number inside <SOLUTION> matches the dataset's answer (reasonin
 ---
 type: numeric
 # The first number in the last <SOLUTION>, like the notebooks, so 72 apples or \boxed{72} count.
-extract: {regex: '.*<SOLUTION>(?:(?!</SOLUTION>)\D)*?(-?\d[\d,]*(?:\.\d+)?)'}
+# -$72, .5, 3/4 and \frac{3}{4} are one number each.
+extract:
+  regex: >-
+    .*<SOLUTION>(?:(?!</SOLUTION>)\D)*?((?:(?<![\w)}])[-−])?[$€£]?(?:\\[dt]?frac\s*\{\s*-?\d+\s*\}\s*\{\s*\d+\s*\}|-?\d[\d,]*\s*/\s*\d+(?![\d.,]*\d|\s*/)|-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?(?<![\w.)])\.\d+))
 compare_to: answer
 reference_extract: {regex: '####[ \t]*([^\n]+?)\s*\Z'}
 bands:

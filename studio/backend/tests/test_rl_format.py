@@ -335,6 +335,16 @@ def test_start_reward_worker_skips_rule_only_runs_and_uses_the_one_handed_in():
         ("<end_working_out><SOLUTION>1,234.5</SOLUTION>", "#### 1234.5", 3.5),
         ("<SOLUTION>9</SOLUTION> then <SOLUTION>72</SOLUTION>", "#### 72", 3.5),
         ("<SOLUTION>none</SOLUTION> 72", "#### 72", -2.5),
+        ("<SOLUTION>-$72</SOLUTION>", "#### -72", 3.5),
+        ("<SOLUTION>\u221272</SOLUTION>", "#### -72", 3.5),
+        ("<SOLUTION>\n- 72</SOLUTION>", "#### 72", 3.5),
+        ("<SOLUTION>.5</SOLUTION>", "#### 0.5", 3.5),
+        ("<SOLUTION>No.5</SOLUTION>", "#### 5", 3.5),
+        ("<SOLUTION>3/4 cup</SOLUTION>", "#### 0.75", 3.5),
+        ("<SOLUTION>\\frac{3}{4}</SOLUTION>", "#### 3/4", 3.5),
+        ("<SOLUTION>3/4</SOLUTION>", "#### 3", -1.5),
+        ("<SOLUTION>5/hour</SOLUTION>", "#### 5", 3.5),
+        ("<SOLUTION>12/25/2024</SOLUTION>", "#### 12", 3.5),
     ],
 )
 def test_solution_numeric_reads_the_leading_number_like_the_notebooks(reply, reference, numeric):
@@ -467,6 +477,9 @@ def test_the_warmup_trains_a_tiny_model_for_real(monkeypatch, tmp_path, real_trl
     )
     monkeypatch.setattr(rl_format, "_warmup_optimizer", lambda device_backend = None: "adamw_torch")
     monkeypatch.setattr(rl_format, "load_warmup_source", lambda: pytest.fail("downloaded"))
+    # Unsloth's trainers pin one GPU; this plain model would get one example per visible GPU.
+    gpus = min(torch.cuda.device_count(), 1)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: gpus)
     before = [p.detach().cpu().clone() for p in model.parameters()]
     rows = [ROWS[0], ROWS[3]] * 4
     seen = []

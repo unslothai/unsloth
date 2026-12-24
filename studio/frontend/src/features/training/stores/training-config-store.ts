@@ -1305,13 +1305,14 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         ) {
           get().setTrainingMethod("lora");
         }
-        if (selectedModel && selectedModel !== previousModel) {
-          // As the notebooks do: the base-model GRPO notebook (Qwen3 4B Base) uses the reasoning
-          // format, the instruct ones do not. Still the user's switch after the pick.
-          const reasoning = isBaseModelName(selectedModel);
-          if (reasoning !== get().grpoReasoningFormat) {
-            get().setGrpoReasoningFormat(reasoning);
-          }
+        // On for a base model, off for an instruct one, as in the notebooks. Between two of the same
+        // kind the user's switch stays.
+        const reasoning = isBaseModelName(selectedModel);
+        if (
+          reasoning !== isBaseModelName(previousModel) &&
+          reasoning !== get().grpoReasoningFormat
+        ) {
+          get().setGrpoReasoningFormat(reasoning);
         }
 
         if (!selectedModel) {

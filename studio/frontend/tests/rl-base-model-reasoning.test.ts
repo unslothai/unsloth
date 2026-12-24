@@ -23,6 +23,8 @@ test("base model names are told apart from instruct ones", () => {
     "unsloth/Qwen3-4B-Base",
     "unsloth/Qwen3-4B-Base-unsloth-bnb-4bit",
     "Qwen2.5-3B-base",
+    "google/gemma-3-1b-pt",
+    "unsloth/gemma-3-1b-pt-unsloth-bnb-4bit",
   ]) {
     assert.ok(isBaseModelName(name), name);
   }
@@ -56,6 +58,32 @@ test("picking a base model turns the reasoning format on, as the notebooks do", 
     store.getState().setSelectedModel("unsloth/Qwen3-4B-Base");
     store.getState().setSelectedModel("unsloth/gemma-3-1b-it");
     assert.equal(store.getState().grpoReasoningFormat, false);
+  } finally {
+    setAuthFetchHandler(null);
+  }
+});
+
+test("the user's reasoning format choice outlives a switch between models of the same kind", () => {
+  setAuthFetchHandler(() => new Response("{}", { status: 404 }));
+  try {
+    const state = () => store.getState();
+    state().reset();
+    // Unnamed base models: the user turns it on by hand.
+    state().setSelectedModel("unsloth/Qwen2.5-0.5B");
+    state().setGrpoReasoningFormat(true);
+    state().setGrpoFormatWarmupSteps(20);
+    state().setSelectedModel("unsloth/Llama-3.2-1B");
+    assert.equal(state().grpoReasoningFormat, true);
+    assert.equal(state().grpoFormatWarmupSteps, 20);
+    state().setSelectedModel("unsloth/Qwen3-4B-Base");
+    state().setGrpoReasoningFormat(false);
+    state().setSelectedModel("unsloth/Qwen3-8B-Base");
+    assert.equal(state().grpoReasoningFormat, false);
+    // Clearing the pick in between does not carry a base model's format to an instruct one.
+    state().setGrpoReasoningFormat(true);
+    state().setSelectedModel(null);
+    state().setSelectedModel("unsloth/gemma-3-1b-it");
+    assert.equal(state().grpoReasoningFormat, false);
   } finally {
     setAuthFetchHandler(null);
   }
