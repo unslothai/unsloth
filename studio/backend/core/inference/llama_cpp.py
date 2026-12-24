@@ -693,7 +693,11 @@ from core.inference.mcp_images import (
 )
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
-from core.inference.turn_record import TurnRecord, recall_budget as later_recall_budget
+from core.inference.turn_record import (
+    TurnRecord,
+    recall_budget as later_recall_budget,
+    request_text,
+)
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
     RagSearchProgress,
@@ -15705,7 +15709,7 @@ def _gemma_lend_fit_target_argv(
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
 ) -> Optional[list[str]]:
-    """``cmd`` with the --fit-target a lending Gemma 4 needs on an 8 or 12 GB card, or None."""
+    """``cmd`` with the --fit-target a lending Gemma 4 needs on an 8, 10 or 12 GB card, or None."""
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -15724,10 +15728,11 @@ def _gemma_lend_fit_target_argv(
     want = 0
     if _KV_LEND_FREE_MIB_8[0] < free_mib[0] <= _KV_LEND_FREE_MIB_8[1]:
         want = _GEMMA_SMALL_CARD_FIT_TARGET_MIB
-    elif _KV_LEND_FREE_MIB[0] < free_mib[0] <= _KV_LEND_FREE_MIB[1] and env.get(
-        _KV_LEND_KEEP_ENV, "0"
-    ).strip() not in ("", "0"):
-        want = _GEMMA_12GB_FIT_TARGET_MIB
+    elif env.get(_KV_LEND_KEEP_ENV, "0").strip() not in ("", "0"):
+        if _KV_LEND_FREE_MIB_10[0] < free_mib[0] <= _KV_LEND_FREE_MIB_10[1]:
+            want = _GEMMA_10GB_FIT_TARGET_MIB
+        elif _KV_LEND_FREE_MIB[0] < free_mib[0] <= _KV_LEND_FREE_MIB[1]:
+            want = _GEMMA_12GB_FIT_TARGET_MIB
     if not 0 < have < want:
         return None
     out = list(cmd)
@@ -16310,8 +16315,10 @@ _MOE_CACHE_EARLY_SCOPE_MARKER = b"LLAMA_MOE_CACHE_EARLY_SCOPE"
 
 
 _KV_LEND_CELLS = 20480
-# 12 GB class (measured at 12000 MiB free); 10 GB cards were not measured
+# 12 GB class (measured at 12000 MiB free)
 _KV_LEND_FREE_MIB = (10 * 1024, 13 * 1024)
+# 10 GB class (RTX 3080)
+_KV_LEND_FREE_MIB_10 = (8704, 10 * 1024)
 # 8 GB class (RTX 3060 Ti)
 _KV_LEND_FREE_MIB_8 = (6656, 8192)
 # 16 GB class (RX 9060 XT, RTX 5060 Ti)
@@ -16470,6 +16477,8 @@ _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB = 2047
 _GEMMA_SMALL_CARD_FIT_TARGET_MIB = 768
 # RTX 3060 with LLAMA_KV_LEND_KEEP: 512 left 95 MiB free, 640 left 195, 704 only 149, 832 left 273.
 _GEMMA_12GB_FIT_TARGET_MIB = 832
+# RTX 3080 10 GB with LLAMA_KV_LEND_KEEP: 512 left 108 MiB free and slowed 8K prompts by 15%, 768 left 236, 832 left 300.
+_GEMMA_10GB_FIT_TARGET_MIB = 832
 
 
 def _gemma_small_card_lends(
@@ -16514,6 +16523,17 @@ def _kv_lend_pinned_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 def _kv_lend_keep_pinned_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _argv_loads_pinned(cmd, env) and _kv_lend_keep_launch(cmd, env)
+
+
+def _kv_lend_10gb_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The kept-cache lending of a 10 GB card as measured: Linux, UD-Q4_K_XL, pinned experts, no drafter."""
+    model = _last_flag_value(cmd, frozenset({"-m", "--model"})) or ""
+    return (
+        _x86_64_linux()
+        and "ud-q4_k_xl" in os.path.basename(model).lower()
+        and not any(t == "mtp" or t.startswith("draft-") for t in _accumulated_spec_types(cmd, env))
+        and _kv_lend_keep_pinned_launch(cmd, env)
+    )
 
 
 def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -16801,6 +16821,19 @@ _PIN_OPT_INS = (
         when = _kv_lend_keep_pinned_launch,
         value = str(_KV_LEND_KEEP_CELLS),
         free_mib = _KV_LEND_FREE_MIB_8,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = _KV_LEND_KEEP_SETS,
+        markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+    ),
+    # Gemma 4 on 10 GB: Linux only, Windows was not measured.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        when = _kv_lend_10gb_launch,
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_10,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = _KV_LEND_KEEP_SETS,
         markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
@@ -68163,6 +68196,7 @@ class LlamaCppBackend:
         # needs the live branch, which the client's messages identify; restored dicts are new, so
         # both lists match by identity.
         _request_branch: list[dict] = list(conversation)
+        _request_text = request_text(_request_branch)
         # Accumulates everything this request adds (conversation already lost earlier evictions); an
         # evicted tool exchange is archived, and filtered against client messages it looks abandoned
         # and is refused, losing a needed tool result.
@@ -71590,6 +71624,8 @@ class LlamaCppBackend:
                             # every tool; the old window-share cap never fell as the thread
                             # filled, so late results claimed as much as early ones; nothing
                             # downstream recovers since the fit protects the newest turn.
+                            if accepts_kwarg(execute_tool, "request_text"):
+                                kwargs["request_text"] = _request_text
                             if accepts_kwarg(execute_tool, "result_budget_tokens"):
                                 if accepts_kwarg(execute_tool, "result_reader"):
                                     kwargs["result_reader"] = result_reader_for(

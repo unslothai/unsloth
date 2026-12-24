@@ -6535,6 +6535,11 @@ _TOOL_MEMORY_TIP = (
     "answer directly with no memory call."
 )
 _TOOL_WEB_COMPACT_TIP = "When using web_search, do not repeat the same search query."
+# Some models say that they cannot open pages, or search for an address they were given.
+_TOOL_ADDRESS_TIP = (
+    "You can open web pages and PDFs: when the user gives an address, read it with web_search and "
+    "its url before you answer."
+)
 # Only with Search images on; small models call the tool before knowing their list, so answer first.
 _TOOL_IMAGES_TIP = (
     "When your answer names specific things worth seeing (breeds, products, places, "
@@ -6813,6 +6818,8 @@ def _build_tool_action_nudge(
         if has_skills:
             tips.append(skill_tip)
         tips.append(app_notes)
+        if brief and has_web:
+            tips.append(_TOOL_ADDRESS_TIP)
         return " ".join(tip for tip in tips if tip)
     if not (has_web or has_code or has_artifact):
         tips = [memory_tip]
@@ -6847,6 +6854,8 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(memory_tip)
     if app_notes:
         tool_tip_parts.append(app_notes)
+    if has_web:
+        tool_tip_parts.append(_TOOL_ADDRESS_TIP)
     # the date rides on the system prompt instead, so a tool-less chat is not left date-blind.
     return _TOOL_BASE_NUDGE + " " + " ".join(tool_tip_parts)
 

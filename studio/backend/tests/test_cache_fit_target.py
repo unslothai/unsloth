@@ -85,9 +85,9 @@ QWEN4 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v{}|g4|r32|auto"
 KEEP = {"LLAMA_KV_LEND": "8192", "LLAMA_KV_LEND_KEEP": "2"}
 
 
-@pytest.mark.parametrize("free", [(10241,), (11900,), (13312,)])
-def test_gemma_that_lends_on_12gb_raises_the_target_once(free):
-    want = str(L._GEMMA_12GB_FIT_TARGET_MIB)
+@pytest.mark.parametrize("free", [(8705,), (9872,), (10240,), (10241,), (11900,), (13312,)])
+def test_gemma_that_lends_on_10_or_12gb_raises_the_target_once(free):
+    want = str(L._GEMMA_10GB_FIT_TARGET_MIB if free[0] <= 10240 else L._GEMMA_12GB_FIT_TARGET_MIB)
     assert L._gemma_lend_fit_target_argv(_cmd(), KEEP, "gemma4", free) == _cmd(want)
     assert L._gemma_lend_fit_target_argv(_cmd(want), KEEP, "gemma4", free) is None
     assert L._gemma_lend_fit_target_argv(_cmd("1024"), KEEP, "gemma4", free) is None
@@ -96,7 +96,9 @@ def test_gemma_that_lends_on_12gb_raises_the_target_once(free):
 @pytest.mark.parametrize(
     "cmd, env, arch, free",
     [
-        (_cmd(), KEEP, "gemma4", (10240,)),
+        (_cmd(), KEEP, "gemma4", (8704,)),
+        (_cmd(), LEND, "gemma4", (9872,)),
+        (_cmd(), {}, "gemma4", (9872,)),
         (_cmd(), KEEP, "gemma4", (15900,)),
         (_cmd(), KEEP, "gemma4", (11900, 11900)),
         (_cmd(), KEEP, "gemma4", None),
