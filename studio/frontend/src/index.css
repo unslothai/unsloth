@@ -7149,8 +7149,23 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	& svg.h-4 { height: var(--ui-icon-size); }
 	& svg.w-5 { width: var(--ui-icon-size); }
 	& svg.h-5 { height: var(--ui-icon-size); }
-	/* Sonner's close button keeps its compact 12px glyph. */
-	& button:not([class*=':size-3'], [data-close-button]) svg:not([class*='size-'], [class*='w-'], [class*='h-'], .unsloth-tick) {
+	/* Sonner's close button keeps its 12px glyph; list every ":size-3" spelling (class-attribute-ancestors.test.ts). */
+	& button:not(
+			.\[\&\:\:-moz-range-thumb\]\:size-3\.5,
+			.\[\&\:\:-webkit-slider-thumb\]\:size-3\.5,
+			.\[\&\>svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-3\.5,
+			.\[\&\>svg\]\:size-3,
+			.\[\&\>svg\]\:size-3\!,
+			.\[\&\>svg\]\:size-3\.5,
+			.\[\&_\[data-slot\=dropdown-menu-radio-item-indicator\]_svg\]\:size-3\.5,
+			.\[\&_img\]\:size-3\.5,
+			.\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-3,
+			.\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-3\.5,
+			.\[\&_svg\]\:size-3,
+			.\[\&_svg\]\:size-3\.5,
+			.group-data-\[size\=lg\]\/avatar\:size-3,
+			[data-close-button]
+		) svg:not([class*='size-'], [class*='w-'], [class*='h-'], .unsloth-tick) {
 		width: var(--ui-icon-size);
 		height: var(--ui-icon-size);
 	}
@@ -9213,9 +9228,9 @@ html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper
   background-color: var(--glass-control-pill);
   box-shadow: var(--glass-control-rim);
 }
-/* A lit row shell and its button would stack two translucent pills. No :has() over this [class*] subject. */
-html[data-glass] [class*="hover:bg-sidebar-accent"]:is(:hover, .bg-sidebar-accent) [class*="hover:bg-sidebar-accent"],
-html[data-glass] [class*="hover:bg-sidebar-accent"] [class*="hover:bg-sidebar-accent"]:is(:focus-visible, [data-state="open"]) {
+/* A lit row shell and its button would stack two translucent pills. Spell the classes out, not [class*=] (class-attribute-ancestors.test.ts). */
+html[data-glass] :is(.hover\:bg-sidebar-accent, .hover\:bg-sidebar-accent\/60, .data-open\:hover\:bg-sidebar-accent):is(:hover, .bg-sidebar-accent) [class*="hover:bg-sidebar-accent"],
+html[data-glass] :is(.hover\:bg-sidebar-accent, .hover\:bg-sidebar-accent\/60, .data-open\:hover\:bg-sidebar-accent) [class*="hover:bg-sidebar-accent"]:is(:focus-visible, [data-state="open"]) {
   background-color: transparent;
 }
 

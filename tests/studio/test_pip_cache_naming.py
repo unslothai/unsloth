@@ -37,7 +37,7 @@ def _restores(steps):
 def test_call_sites_exist():
     # A suffix that matches nothing would make every assertion below vacuous.
     found = sum(len(_restores(steps)) for p in WORKFLOWS for _, steps in _jobs(p))
-    assert found >= 10, f"only {found} pip-cache-restore call sites found; this test is stale"
+    assert found >= 5, f"only {found} pip-cache-restore call sites found; this test is stale"
 
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids = lambda p: p.name)

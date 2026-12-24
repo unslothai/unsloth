@@ -1464,6 +1464,67 @@ _LTX2_ENCODE_WRAPPED = "_unsloth_parked_encode"
 _LTX2_PARK_TIERS = ("group", "streaming")
 
 
+def ltx2_decoder_wants_fp16(vae: Any, target: Any) -> bool:
+    """LTX-2.x decoder still fp32 on a card with only fp16 tensor cores. Peak activation near 1,700. Never raises."""
+    if type(vae).__name__ != _LTX2_VAE_CLS:
+        return False
+    try:
+        import torch
+
+        from .diffusion_fp16_cores import card_has_only_fp16_tensor_cores
+        from .diffusion_vae_fused import cast_hook_dtypes
+
+        if getattr(vae.decoder, "time_embedder", None) is not None:
+            return False
+        # a per-layer cast stores bf16 and runs fp32: judge the run dtype, not the stored one
+        runs = {
+            (cast_hook_dtypes(module) or (None, param.dtype))[1]
+            for module in vae.decoder.modules()
+            for param in module.parameters(recurse = False)
+        }
+        return runs == {torch.float32} and card_has_only_fp16_tensor_cores(
+            getattr(target, "torch_device", None) or "cuda"
+        )
+    except Exception:  # noqa: BLE001 - optimisation only
+        return False
+
+
+def prepare_ltx2_fp16_decoder(decoder: Any) -> None:
+    from .diffusion_vae_fused import cast_hook_dtypes
+    from .diffusion_vae_winograd import mark_ltx2
+
+    for module in decoder.modules():
+        if type(module).__name__ == "PerChannelRMSNorm":
+            module.__class__ = _squares_fp16_in_fp32(type(module))
+        if cast_hook_dtypes(module) is None:
+            continue
+        module._diffusers_hook.remove_hook("layerwise_casting", recurse = False)
+        if getattr(module.__dict__.get("forward"), "__func__", None) is type(module).forward:
+            del module.forward
+    mark_ltx2(decoder)
+
+
+def _squares_fp16_in_fp32(stock: Any) -> Any:
+    """Squares float16 in fp32 (stock overflows past 255). Keeps the name: the fused passes match norms by it."""
+    import torch
+
+    known = _FP16_NORMS.get(stock)
+    if known is not None:
+        return known
+
+    class PerChannelRMSNorm(stock):
+        def forward(self, x: Any, *args: Any, **kwargs: Any) -> Any:
+            if x.dtype is not torch.float16:
+                return super().forward(x, *args, **kwargs)
+            return super().forward(x.float(), *args, **kwargs).to(torch.float16)
+
+    _FP16_NORMS[stock] = _FP16_NORMS[PerChannelRMSNorm] = PerChannelRMSNorm
+    return PerChannelRMSNorm
+
+
+_FP16_NORMS: dict = {}
+
+
 def ltx2_vae_encoder_parks(vae: Any, offload_policy: Any) -> bool:
     """Whether ``vae``'s encoder waits on the host under ``offload_policy``."""
     if (os.environ.get(LTX2_PARK_VAE_ENCODER_ENV) or "").strip().lower() in (

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -56,7 +58,7 @@ def _write_adapter(
         out += _gguf_string(name) + struct.pack("<IQQIQ", 2, 2048, 32, 0, offset * 4096)
     path.write_bytes(out)
     with open(path, "r+b") as f:
-        f.truncate(size)
+        extend_sparse(f, size)
     return str(path)
 
 
