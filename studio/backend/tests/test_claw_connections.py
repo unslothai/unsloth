@@ -205,10 +205,12 @@ async def test_stop_ends_a_connection_turn_and_its_request(provider, monkeypatch
 
 
 async def test_a_silent_provider_still_counts_as_stalled(provider, monkeypatch):
-    monkeypatch.setattr(engine, "_PROGRESS_TIMEOUT_S", 1.0)
     provider.mode = "first_byte"
+    turn = asyncio.create_task(_turn(_cancel(), []))
+    assert await _until(lambda: provider.requests)
+    monkeypatch.setattr(engine, "_PROGRESS_TIMEOUT_S", 0.5)
     with pytest.raises(TurnFailed, match = "stopped making progress"):
-        await _turn(_cancel(), [])
+        await asyncio.wait_for(turn, 10)
     assert await _until(lambda: provider.hung_up, 2)
 
 
