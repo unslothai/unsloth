@@ -172,7 +172,9 @@ def test_a_layer_alone_and_a_layer_without_an_adapter(card):
     assert _err(got, _exact(block, x)) < 0.01
     card.clear()
     with torch.no_grad():
-        assert torch.equal(block.to_q(x), got[0]) and torch.equal(block.to_k(x), got[1])
+        alone = (block.to_q(x), block.to_k(x))
+    # not bit for bit: a CPU product may round by the width of the stacked A
+    assert _err(alone, [y.float() for y in got[:2]]) < 0.01
     assert card == [("down", 4), ("mm", 4)]
 
 

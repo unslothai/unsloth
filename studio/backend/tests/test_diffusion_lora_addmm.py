@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -357,6 +359,10 @@ def test_meta_tensors_run_peft_not_an_autocast_error():
     assert y.shape == (2, 96) and y.device.type == "meta"
 
 
+# Inductor's CPU code needs a C++ compiler, which Windows runners lack; the functionalised graph runs either way
+_BACKEND = "aot_eager" if os.name == "nt" else "inductor"
+
+
 def _keeps(base, kind):
     """Make ``base`` hand out a tensor something else still reads; what it reads."""
     kept = []
@@ -398,7 +404,7 @@ def test_the_sum_runs_in_the_base_outputs_memory_with_the_same_bits(
         writes = []
         real = torch.Tensor.addmm_
         spy = lambda out, *a, **k: writes.append(out.data_ptr()) or real(out, *a, **k)  # noqa: E731
-        run = torch.compile(m)
+        run = torch.compile(m, backend = _BACKEND)
         with torch.no_grad():
             run(x)
             monkeypatch.setattr(torch.Tensor, "addmm_", spy)
@@ -445,6 +451,6 @@ def test_a_compiled_sum_copies_a_base_output_that_is_read_again_or_is_a_view():
         buf = mod.buf.clone()
         with torch.no_grad():
             want = mod(x)
-            got = torch.compile(mod)(x)
+            got = torch.compile(mod, backend = _BACKEND)(x)
         assert all(torch.allclose(a, b, atol = 1e-5) for a, b in zip(got, want))
         assert torch.equal(mod.buf, buf)
