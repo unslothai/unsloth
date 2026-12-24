@@ -382,6 +382,7 @@ def _h3_load(
     return state, lib
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "cuDNN attention is Linux only")
 def test_h3_load_on_sm100_names_the_library_and_reports_ready(monkeypatch, tmp_path):
     import test_video_backend as tvb
     from core.inference.video import _sd_cpp_cudnn_status
