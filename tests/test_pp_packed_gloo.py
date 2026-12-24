@@ -36,3 +36,74 @@ def test_pp2_packed_sft_matches_one_process(family, mode, tmp_path):
             assert f"stage {rank}" in res["stage"], res["stage"]
             assert res["fold"]["packed"] >= 1, res["fold"]  # documents ran back to back, not padded
         same_training(two, one)
+
+
+def test_pp2_x_ddp2_packed_replicas_match_one_process(tmp_path):
+    # The replicas pack different numbers of documents, and plan the same schedule steps.
+    pytest.importorskip("torch.distributed.pipelining")
+    pytest.importorskip("trl")
+    checkpoint("llama", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    args = dict(padding_free = True, packing = False, router_aux_loss_coef = 0.0)
+    [one] = train(
+        str(tmp_path),
+        "one",
+        path,
+        trainer = "sft",
+        rows = 80,
+        args = dict(args, per_device_train_batch_size = 24),
+    )
+    four = train(
+        str(tmp_path),
+        "four",
+        path,
+        "pp=2,dp=2",
+        4,
+        trainer = "sft",
+        rows = 80,
+        args = dict(args, per_device_train_batch_size = 12),
+    )
+    stages = [[r for r in four if f"stage {k}" in r["stage"]] for k in range(2)]
+    assert [len(s) for s in stages] == [2, 2]
+    for res in four:
+        assert res["fold"]["packed"] >= 1, res["fold"]
+    for pair in zip(*stages):
+        same_training(pair, one)
+
+
+def _env():
+    from unsloth.models import pp_env
+    return pp_env
+
+
+def test_documents_of_a_packed_batch():
+    env = _env()
+    ids = torch.arange(1, 13)[None]
+    labels = ids.clone()
+    lengths = torch.tensor([5, 4, 3])
+    positions = torch.cat([torch.arange(n) for n in (5, 4, 3)])[None]
+    want = [[(0, 5), (5, 4), (9, 3)]]
+    assert env._packed_documents(ids, {"packed_seq_lengths": lengths}) == want
+    assert env._packed_documents(ids, {"position_ids": positions}) == want
+    ones = torch.ones_like(ids)
+    assert env._packed_documents(ids, {"position_ids": positions, "attention_mask": ones}) == want
+    # Ordinary rows, left padding and positions that never restart are not packed.
+    assert env._packed_documents(ids, {"position_ids": torch.arange(12)[None]}) is None
+    assert env._packed_documents(ids, {}) is None
+    left = torch.tensor([[1, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]])
+    mask = torch.tensor([[0, 0] + [1] * 10])
+    assert env._packed_documents(ids, {"position_ids": left, "attention_mask": mask}) is None
+    with pytest.raises(ValueError, match = "sum to 13"):
+        env._packed_documents(ids, {"packed_seq_lengths": torch.tensor([10, 3])})
+    with pytest.raises(ValueError, match = "cannot tell the documents apart"):
+        env._packed_documents(ids.view(2, 6), {"packed_seq_lengths": lengths})
+    rows = env._document_rows(ids, labels, want)
+    assert [r[0] for r in rows] == [5, 4, 3] and all(int(r[2][0, 0]) == -100 for r in rows)
+    assert torch.equal(torch.cat([r[1] for r in rows], dim = 1), ids)
+    # The padding a collator appended as a document of its own, and a document without a target, are left out
+    # (the router auxiliary loss still counts the latter).
+    real = torch.tensor([[1] * 9 + [0] * 3])
+    assert [r[0] for r in env._document_rows(ids, labels, want, real = real)] == [5, 4]
+    labels[0, 5:9] = -100
+    assert [r[0] for r in env._document_rows(ids, labels, want, real = real)] == [5]
+    assert [r[0] for r in env._document_rows(ids, labels, want, True, real)] == [5, 4]
