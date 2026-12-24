@@ -1982,6 +1982,27 @@ def test_a_native_music_model_gets_the_lyrics_and_the_description(monkeypatch, t
     assert not refused and result.startswith("Made a track with") and "generated-music-" in result
 
 
+def test_a_voice_that_requires_a_description_gets_the_default_one(monkeypatch, tmp_path):
+    from core.inference import audio_cpp_models
+
+    seen = {}
+
+    async def generate(text, payload, request, subject, requested_model, **kwargs):
+        seen[requested_model] = payload.audio_instructions
+        return b"wav", 24000, requested_model, "audiocpp_tts"
+
+    models = [
+        SimpleNamespace(id = "org/maya1", required_inputs = ("instruct",)),
+        SimpleNamespace(id = "org/kokoro", required_inputs = ()),
+    ]
+    monkeypatch.setattr(audio_cpp_models, "downloaded_models", lambda task = None: models)
+    monkeypatch.setattr(inference, "_generate_tts_wav", generate)
+    monkeypatch.setattr(inference, "_persist_tts_clip", lambda *a, **kw: None)
+    for model in models:
+        asyncio.run(tool._speak_tts(model.id, "hello", "owner", str(tmp_path)))
+    assert seen == {"org/maya1": audio_cpp_models.DEFAULT_VOICE_DESCRIPTION, "org/kokoro": None}
+
+
 @pytest.mark.parametrize("lyrics", [None, "la la"])
 def test_a_native_music_model_is_not_run_as_speech(world, monkeypatch, lyrics):
     seen = []

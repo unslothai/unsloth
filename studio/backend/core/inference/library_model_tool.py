@@ -1144,6 +1144,14 @@ def _sings_lyrics(model: str, path: Optional[str]) -> bool:
     return "minimax_music3" in (_native_audio_type(model), path and _native_audio_type(path))
 
 
+def _default_voice(model: str) -> Optional[str]:
+    """A description for a voice that is refused without one, as Maya1 is, since the tool has no argument for it."""
+    from core.inference.audio_cpp_models import DEFAULT_VOICE_DESCRIPTION, downloaded_models
+
+    needs = any(m.id == model and "instruct" in m.required_inputs for m in downloaded_models("tts"))
+    return DEFAULT_VOICE_DESCRIPTION if needs else None
+
+
 async def _speak_tts(
     name: str,
     text: str,
@@ -1172,6 +1180,8 @@ async def _speak_tts(
         if seconds is not None:
             # The model counts 25 frames a second.
             budget = max(1, int(float(seconds) * 25))
+    else:
+        description = await asyncio.to_thread(_default_voice, name)
     payload = ChatCompletionRequest(
         messages = [{"role": "user", "content": text}],
         max_tokens = budget,
