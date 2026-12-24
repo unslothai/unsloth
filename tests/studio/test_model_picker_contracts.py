@@ -2157,8 +2157,7 @@ def test_parallel_slots_setting_wired_end_to_end():
     )
     assert (
         "key={modelConfigInstanceKey( configTarget.configId ?? configTarget.id, "
-        "configTarget.ggufVariant, configResident ? (source?.activeModelConfig ?? null) : null, )}"
-        in picker
+        "configTarget.ggufVariant, configLoaded, )}" in picker
     )
 
 
@@ -2979,8 +2978,7 @@ def test_the_run_settings_editor_reseeds_when_the_live_config_lands():
     )
     assert (
         "key={modelConfigInstanceKey( configTarget.configId ?? configTarget.id, "
-        "configTarget.ggufVariant, configResident ? (source?.activeModelConfig ?? null) : null, )}"
-        in picker
+        "configTarget.ggufVariant, configLoaded, )}" in picker
     )
 
     signature = " ".join(_read("features/model-picker/model-config/config-signature.ts").split())

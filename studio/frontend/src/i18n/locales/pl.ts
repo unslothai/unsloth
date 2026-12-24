@@ -8551,6 +8551,7 @@ export const pl = {
       edit: "Edytuj ustawienia uruchamiania",
       editAndLoad: "Edytuj i załaduj",
       loadFailed: "Ostatnie ładowanie nie powiodło się. Zmień ustawienia i załaduj model ponownie.",
+      pickerHidden: "Wybór modelu otwiera się z pola wiadomości. Zakończ dyktowanie lub wróć do czatu i spróbuj ponownie.",
     },
     llama: {
       update: "Zaktualizuj Unsloth optimized llama.cpp",

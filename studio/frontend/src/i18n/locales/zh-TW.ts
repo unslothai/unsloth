@@ -8134,6 +8134,7 @@ export const zhTW = {
       edit: "編輯執行設定",
       editAndLoad: "編輯並載入",
       loadFailed: "上次載入失敗。請調整設定後重新載入。",
+      pickerHidden: "模型選擇器從訊息框開啟。請先完成聽寫或返回聊天，然後重試。",
     },
     llama: {
       update: "更新 Unsloth optimized llama.cpp",

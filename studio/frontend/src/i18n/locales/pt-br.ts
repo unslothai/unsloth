@@ -8131,6 +8131,7 @@ export const ptBR = {
       edit: "Editar configurações de execução",
       editAndLoad: "Editar e carregar",
       loadFailed: "O último carregamento falhou. Ajuste as configurações e carregue o modelo novamente.",
+      pickerHidden: "O seletor de modelos abre a partir da caixa de mensagem. Termine de ditar ou volte ao chat e tente novamente.",
     },
     llama: {
       update: "Atualizar Unsloth optimized llama.cpp",

@@ -8152,6 +8152,7 @@ export const en = {
       edit: "Edit run settings",
       editAndLoad: "Edit and load",
       loadFailed: "Last load failed. Adjust its settings and load again.",
+      pickerHidden: "The model picker opens from the message box. Finish dictating or return to the chat, then try again.",
     },
     llama: {
       update: "Update Unsloth optimized llama.cpp",

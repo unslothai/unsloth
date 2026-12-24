@@ -8498,6 +8498,7 @@ export const id = {
       edit: "Edit pengaturan jalankan",
       editAndLoad: "Edit dan muat",
       loadFailed: "Pemuatan terakhir gagal. Sesuaikan pengaturannya lalu muat lagi.",
+      pickerHidden: "Pemilih model terbuka dari kotak pesan. Selesaikan dikte atau kembali ke obrolan, lalu coba lagi.",
     },
     llama: {
       update: "Perbarui Unsloth optimized llama.cpp",

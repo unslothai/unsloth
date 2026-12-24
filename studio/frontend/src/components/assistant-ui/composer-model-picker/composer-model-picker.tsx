@@ -2051,6 +2051,7 @@ export function ComposerModelPicker({
   const [configSeed, setConfigSeed] = useState<{
     isDiffusion?: boolean;
     initialConfig?: PerModelConfig | null;
+    loadedConfig?: PerModelConfig | null;
   } | null>(null);
   const [connectedSettings, setConnectedSettings] = useState<{
     row: Row;
@@ -4224,6 +4225,8 @@ export function ComposerModelPicker({
           loaded: source?.loaded ?? false,
         }),
     );
+  const configLoaded =
+    (configResident ? source?.activeModelConfig : configSeed?.loadedConfig) ?? null;
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [openSide, setOpenSide] = useState(side);
@@ -4352,7 +4355,11 @@ export function ComposerModelPicker({
     setConfigRun(() => configRequest.onRun ?? null);
     setConfigSeed(
       configRequest.onRun
-        ? { isDiffusion: configRequest.isDiffusion, initialConfig: configRequest.initialConfig }
+        ? {
+            isDiffusion: configRequest.isDiffusion,
+            initialConfig: configRequest.initialConfig,
+            loadedConfig: configRequest.loadedConfig,
+          }
         : null,
     );
   }
@@ -6495,7 +6502,7 @@ export function ComposerModelPicker({
                 key={modelConfigInstanceKey(
                   configTarget.configId ?? configTarget.id,
                   configTarget.ggufVariant,
-                  configResident ? (source?.activeModelConfig ?? null) : null,
+                  configLoaded,
                 )}
                 target={configTarget}
                 onBack={
@@ -6517,9 +6524,7 @@ export function ComposerModelPicker({
                   });
                   onOpenChange(false);
                 }}
-                loadedConfig={
-                  configResident ? (source?.activeModelConfig ?? null) : null
-                }
+                loadedConfig={configLoaded}
                 loadedContextLength={
                   configResident ? (source?.loadedContextLength ?? null) : null
                 }

@@ -8177,6 +8177,7 @@ export const es = {
       edit: "Editar ajustes de ejecución",
       editAndLoad: "Editar y cargar",
       loadFailed: "La última carga falló. Cambia los ajustes y vuelve a cargar el modelo.",
+      pickerHidden: "El selector de modelos se abre desde el cuadro de mensaje. Termina de dictar o vuelve al chat e inténtalo de nuevo.",
     },
     llama: {
       update: "Actualizar Unsloth optimized llama.cpp",

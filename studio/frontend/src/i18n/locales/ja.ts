@@ -8014,6 +8014,7 @@ export const ja = {
       edit: "実行設定を編集",
       editAndLoad: "編集して読み込む",
       loadFailed: "前回の読み込みに失敗しました。設定を調整して、もう一度読み込んでください。",
+      pickerHidden: "モデルの選択画面はメッセージ欄から開きます。音声入力を終えるかチャットに戻ってから、もう一度お試しください。",
     },
     llama: {
       update: "Unsloth optimized llama.cpp を更新",

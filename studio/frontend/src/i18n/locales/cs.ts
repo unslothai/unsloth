@@ -8516,6 +8516,7 @@ export const cs = {
       edit: "Upravit nastavení spuštění",
       editAndLoad: "Upravit a načíst",
       loadFailed: "Poslední načtení selhalo. Upravte nastavení a načtěte model znovu.",
+      pickerHidden: "Výběr modelu se otevírá z pole pro zprávu. Dokončete diktování nebo se vraťte do chatu a zkuste to znovu.",
     },
     llama: {
       update: "Aktualizovat Unsloth optimized llama.cpp",

@@ -8565,6 +8565,7 @@ export const nl = {
       edit: "Uitvoerinstellingen bewerken",
       editAndLoad: "Bewerken en laden",
       loadFailed: "Het laden is de laatste keer mislukt. Pas de instellingen aan en laad het model opnieuw.",
+      pickerHidden: "De modelkiezer opent vanuit het berichtvak. Rond het dicteren af of ga terug naar de chat en probeer het opnieuw.",
     },
     llama: {
       update: "Unsloth optimized llama.cpp bijwerken",

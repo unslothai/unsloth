@@ -8340,6 +8340,7 @@ export const sv = {
       edit: "Redigera körningsinställningar",
       editAndLoad: "Redigera och läs in",
       loadFailed: "Den senaste inläsningen misslyckades. Justera inställningarna och läs in modellen igen.",
+      pickerHidden: "Modellväljaren öppnas från meddelanderutan. Avsluta dikteringen eller gå tillbaka till chatten och försök igen.",
     },
     llama: {
       update: "Uppdatera Unsloth optimized llama.cpp",

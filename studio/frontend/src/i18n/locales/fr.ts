@@ -8198,6 +8198,7 @@ export const fr = {
       edit: "Modifier les paramètres d'exécution",
       editAndLoad: "Modifier et charger",
       loadFailed: "Le dernier chargement a échoué. Ajustez les paramètres et rechargez le modèle.",
+      pickerHidden: "Le sélecteur de modèle s'ouvre depuis la zone de message. Terminez la dictée ou revenez à la discussion, puis réessayez.",
     },
     llama: {
       update: "Mettre à jour Unsloth optimized llama.cpp",

@@ -8173,6 +8173,7 @@ export const he = {
       edit: "עריכת הגדרות הרצה",
       editAndLoad: "עריכה וטעינה",
       loadFailed: "הטעינה האחרונה נכשלה. יש לשנות את ההגדרות ולטעון שוב.",
+      pickerHidden: "בורר המודלים נפתח מתיבת ההודעה. יש לסיים את ההכתבה או לחזור לצ'אט ולנסות שוב.",
     },
     llama: {
       update: "עדכן את Unsloth optimized llama.cpp",

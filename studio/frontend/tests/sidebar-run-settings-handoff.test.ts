@@ -17,7 +17,7 @@ test("the sidebar links to the picker's Run settings instead of embedding them",
   // Same target and reload path the embedded page used, so saved settings keep their keys.
   assert.match(
     page,
-    /handOffRunSettings\(\s*residentRunSettingsTarget,\s*\(config\) => handleReloadActiveModel\(config, resident\),\s*\{ isDiffusion: activeModelIsDiffusion \},/,
+    /handOffRunSettings\(\s*residentRunSettingsTarget,\s*\(config\) => handleReloadActiveModel\(config, resident\),\s*\{ isDiffusion: activeModelIsDiffusion, loadedConfig: activeModelConfig \},/,
   );
   // The load id and path token are read on open, or a model loaded meanwhile reloads under this one's name.
   assert.match(
@@ -29,6 +29,11 @@ test("the sidebar links to the picker's Run settings instead of embedding them",
     page.indexOf("const handleLoadFailedModel = useCallback("),
   );
   assert.doesNotMatch(reload, /useChatRuntimeStore\.getState\(\)/);
+  // Without a composer there is no picker to open, so the sidebar must stay.
+  assert.match(
+    page,
+    /if \(!composerModelChipShown\(\)\) \{\s*toast\.info\(translate\("runSettings\.modelRow\.pickerHidden"\)\);\s*return;\s*\}\s*setOwnedConfigRequest\(\{/,
+  );
   // A failed load keeps its diffusion flag and the legacy-keyed settings the embedded page seeded.
   assert.match(
     page,
@@ -47,6 +52,12 @@ test("the picker adopts a handoff's own target and load callback", () => {
     picker,
     /if \(configRun\) \{\s*configRun\(config, isDiffusion\);\s*onOpenChange\(false\);\s*return;/,
   );
+  // A displaced model still shows the settings it was running with, not its saved ones.
+  assert.match(
+    picker,
+    /const configLoaded =\s*\(configResident \? source\?\.activeModelConfig : configSeed\?\.loadedConfig\) \?\? null;/,
+  );
+  assert.match(picker, /loadedConfig=\{configLoaded\}/);
   assert.match(picker, /isDiffusion=\{configSeed\?\.isDiffusion\}/);
   assert.match(picker, /initialConfig=\{\s*configSeed\?\.initialConfig \?\?/);
   // A plain open or a row's gear must not inherit a previous handoff's loader or seed.

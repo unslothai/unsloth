@@ -24,6 +24,7 @@ import {
   resolveResidentInitialConfig,
   failedLoadInitialConfig,
   SidebarRunSettingsRow,
+  type ModelConfigHandoffRequest,
   type ModelPickTarget,
   createModelConfigHandoffRequestId,
   modelConfigTarget,
@@ -5090,8 +5091,15 @@ export function ChatPage({
     (
       target: ModelPickTarget,
       onRun: (config: PerModelConfig, isDiffusion?: boolean) => void,
-      seed: { isDiffusion?: boolean; initialConfig?: PerModelConfig | null },
+      seed: Pick<
+        ModelConfigHandoffRequest,
+        "isDiffusion" | "initialConfig" | "loadedConfig"
+      >,
     ) => {
+      if (!composerModelChipShown()) {
+        toast.info(translate("runSettings.modelRow.pickerHidden"));
+        return;
+      }
       setOwnedConfigRequest({
         requestId: createModelConfigHandoffRequestId(),
         id: target.configId ?? target.id,
@@ -5114,7 +5122,7 @@ export function ChatPage({
       handOffRunSettings(
         residentRunSettingsTarget,
         (config) => handleReloadActiveModel(config, resident),
-        { isDiffusion: activeModelIsDiffusion },
+        { isDiffusion: activeModelIsDiffusion, loadedConfig: activeModelConfig },
       );
     }
   }, [
@@ -5122,6 +5130,7 @@ export function ChatPage({
     residentRunSettingsTarget,
     handleReloadActiveModel,
     activeModelIsDiffusion,
+    activeModelConfig,
   ]);
   const editFailedRunSettings = useCallback(() => {
     if (failedRunSettingsTarget) {

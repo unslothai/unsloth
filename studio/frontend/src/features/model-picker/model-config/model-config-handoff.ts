@@ -35,6 +35,8 @@ export interface ModelConfigHandoffRequest {
   /** Seeds the page as the sidebar did: a diffusion flag, and a failed load's legacy-keyed settings. */
   isDiffusion?: boolean;
   initialConfig?: PerModelConfig | null;
+  /** The selected model's live settings, for when another load has displaced it. */
+  loadedConfig?: PerModelConfig | null;
 }
 
 export type ModelConfigFocus = "advanced" | "parallelSlots";
