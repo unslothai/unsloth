@@ -458,7 +458,12 @@ class FileHistory:
                     # Another chat's call is writing this folder right now: its writes cannot be told
                     # apart from ours, so they go to the call that started first and both are flagged.
                     owner = running[0]
-                    owner.ambiguous = token.ambiguous = True
+                    owner.ambiguous = True
+                    others = [call for call in running if call.chat_id != chat_id]
+                    for call in others:
+                        call.ambiguous = True
+                    # edit_file writes only the file it names: beside this chat's own server it is ours.
+                    token.ambiguous = paths is None or bool(others)
                     self._record(owner.chat_id, workdir, owner.turn_id, "tool", changes, True)
                 else:
                     self._record(None, workdir, None, "external", changes)
@@ -593,14 +598,24 @@ class FileHistory:
         if back and swapped:
             # A file and a folder of one name swapped places: no order of writes is safe for the text.
             goal, back = now, set()
+        leaving: dict = {}
+        for rel in target:
+            if goal[rel][0] == "absent" and now[rel][0] == "blob":
+                leaving.setdefault(rel.casefold(), []).append(rel)
+        blocked = [rel for rel in target if self._folder_stays(workdir, rel, goal[rel], leaving)]
+        goal = {**goal, **{rel: now[rel] for rel in blocked}}
+        written = {rel.casefold() for rel in target if goal[rel][0] == "blob"}
         # After a failed write, its text may survive in another file: existing files are left alone.
-        stuck = False
+        stuck = bool(blocked)
 
         def turn(rel):
             # The old spelling goes before the new one comes: they can be one file.
             respelled = goal[rel][0] == "absent" and spelled[rel.casefold()] > 1
             if swapped:
-                return not respelled, rel
+                in_the_way = goal[rel][0] == "absent" and any(
+                    str(up).casefold() in written for up in PurePosixPath(rel).parents
+                )
+                return not respelled, not in_the_way, rel
             return not respelled, rel in state, rel not in back, rel
 
         for rel in sorted(target, key = turn):
@@ -645,6 +660,40 @@ class FileHistory:
                     chat_id, workdir, undo_turn, "rewind", self._walk_sync(workdir, walk, target)
                 ),
             )
+
+    def _folder_stays(self, workdir, rel, version, leaving) -> bool:
+        """Whether a folder is where the file ``rel`` goes and has to stay."""
+
+        def unreadable(error):
+            raise error
+
+        root = os.path.join(workdir, rel)
+        if version[0] != "blob" or os.path.islink(root) or not os.path.isdir(root):
+            return False
+        if not os.access(os.path.dirname(root), os.W_OK | os.X_OK):
+            return True
+        try:
+            self._get_blob(version[1])
+            # os.walk goes into a Windows junction, which islink does not report.
+            _require_plain_dir(root, f"'{rel}'")
+            for folder, folders, files in os.walk(root, onerror = unreadable):
+                if not os.access(folder, os.W_OK | os.X_OK):
+                    return True
+                for name in folders:
+                    _require_plain_dir(os.path.join(folder, name), f"'{name}'")
+                for name in files:
+                    path = os.path.join(folder, name)
+                    inside = os.path.relpath(path, workdir).replace(os.sep, "/")
+                    # Another spelling is the same file only where the file system ignores case.
+                    if not any(
+                        inside == gone
+                        or os.path.samestat(os.lstat(path), os.lstat(os.path.join(workdir, gone)))
+                        for gone in leaving.get(inside.casefold(), ())
+                    ):
+                        return True
+        except OSError:
+            return True
+        return False
 
     def _others_edits(self, chat_id, workdir, first) -> dict:
         """rel -> [(before, after)]: this chat's next change starts from something it did not leave there."""
@@ -882,7 +931,7 @@ def _require_plain_dir(
 # instead of carrying the write outside. Windows has no dir_fd and keeps the lstat walk. os.rename
 # stands in for os.replace, which takes the same dir_fd arguments but is not listed.
 DIR_FD_WALK = (
-    {os.open, os.mkdir, os.stat, os.chmod, os.rename, os.unlink} <= os.supports_dir_fd
+    {os.open, os.mkdir, os.stat, os.chmod, os.rename, os.unlink, os.rmdir} <= os.supports_dir_fd
     and hasattr(os, "O_DIRECTORY")
     and hasattr(os, "O_NOFOLLOW")
 )
@@ -942,8 +991,13 @@ def _safe_write(workdir: str, rel: str, data: bytes, mode: Optional[int]) -> Non
                 os.chmod(tmp, mode, dir_fd = dir_fd)
             try:
                 is_file = stat_mod.S_ISREG(os.stat(leaf, dir_fd = dir_fd).st_mode)
+                is_folder = stat_mod.S_ISDIR(
+                    os.stat(leaf, dir_fd = dir_fd, follow_symlinks = False).st_mode
+                )
             except OSError:
-                is_file = False
+                is_file = is_folder = False
+            if is_folder:
+                _remove_empty_folder(leaf, dir_fd)
             if is_file:
                 from core.library import replace_file
 
@@ -961,6 +1015,22 @@ def _safe_write(workdir: str, rel: str, data: bytes, mode: Optional[int]) -> Non
     finally:
         if dir_fd is not None:
             os.close(dir_fd)
+
+
+def _remove_empty_folder(name: str, dir_fd: Optional[int]) -> None:
+    """Fails at the first file or link inside."""
+    if dir_fd is None:
+        _require_plain_dir(name, f"'{os.path.basename(name)}'")
+        for child in os.listdir(name):
+            _remove_empty_folder(os.path.join(name, child), None)
+    else:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd = dir_fd)
+        try:
+            for child in os.listdir(fd):
+                _remove_empty_folder(child, fd)
+        finally:
+            os.close(fd)
+    os.rmdir(name, dir_fd = dir_fd)
 
 
 def _safe_unlink(workdir: str, rel: str) -> None:

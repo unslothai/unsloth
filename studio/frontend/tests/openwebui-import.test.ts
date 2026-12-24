@@ -1137,6 +1137,55 @@ test("missing send times are distinguished from real Open WebUI timestamps", () 
   assert.notEqual(conversation.messages[1].metadata?.createdAtEstimated, true);
 });
 
+const qwenAnswer = (content_list: unknown[], fields: Record<string, unknown> = {}) =>
+  openWebUIRecordToConversation(
+    recordOf(
+      [
+        { id: "u", parentId: null, childrenIds: ["a"], role: "user", content: "Which shop?", timestamp: 1 },
+        { id: "a", parentId: "u", childrenIds: [], role: "assistant", content: "", content_list, timestamp: 2, ...fields },
+      ],
+      "a",
+    ),
+    "fallback",
+  );
+
+const qwenSummary = (titles: string[], thoughts: string[]) => ({
+  phase: "thinking_summary",
+  content: "",
+  extra: { summary_title: { content: titles }, summary_thought: { content: thoughts } },
+});
+
+test("a Qwen Chat answer keeps its thinking and its text, in order", () => {
+  const conversation = qwenAnswer([
+    qwenSummary(["Compare prices", "Check stock"], ["Two shops sell it.", "Both have it."]),
+    {
+      phase: "web_search",
+      role: "function",
+      content: "",
+      extra: { web_search_info: [{ title: "SEARCHOUTPUT", url: "https://a.example", snippet: "SEARCHOUTPUT" }] },
+    },
+    { phase: "code_interpreter", role: "function", content: "CODEOUTPUT", extra: { tool_result: "CODEOUTPUT" } },
+    { phase: "think", content: "Corner is cheaper.", extra: null },
+    { phase: "answer", content: "Corner Books.", extra: null },
+    { phase: "answer", content: "It costs 12 euros.", extra: null },
+  ]);
+  assert.ok(conversation);
+  assert.equal(conversation.messages.length, 2);
+  assert.deepEqual(parts(conversation, 1), [
+    { type: "reasoning", text: "Compare prices\n\nTwo shops sell it.\n\nCheck stock\n\nBoth have it." },
+    { type: "reasoning", text: "Corner is cheaper." },
+    { type: "text", text: "Corner Books.\n\nIt costs 12 euros." },
+  ]);
+});
+
+test("a Qwen Chat message with its own content is read from it, and one with nothing is dropped", () => {
+  const list = [{ phase: "image_gen", content: "https://cdn.example/1.png" }, { phase: "answer", content: "twice" }];
+  const conversation = qwenAnswer(list, { content: "https://cdn.example/1.png" });
+  assert.ok(conversation);
+  assert.deepEqual(parts(conversation, 1), [{ type: "text", text: "https://cdn.example/1.png" }]);
+  assert.equal(qwenAnswer([{ phase: "answer", content: "" }, qwenSummary([], [])])?.messages.length, 1);
+});
+
 test("hosted calls replay cannot strip get no made-up result", () => {
   const record = recordOf(
     [

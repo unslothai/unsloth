@@ -4,6 +4,7 @@
 """Tests for Anthropic Messages API schemas and translation layer (no server/GPU)."""
 
 import contextlib
+import contextvars
 import sys
 import os
 import json
@@ -4758,6 +4759,59 @@ class TestAnthropicMessagesToolRouting:
         assert exc.value.status_code == 400
         assert "Tools are disabled on this server" in json.dumps(exc.value.detail)
         assert backend.calls == []
+
+    @pytest.mark.parametrize(
+        "kept,policy,tool,extra,runs",
+        [
+            (True, None, "web_search", {}, True),
+            (False, None, "web_search", {}, False),
+            (True, False, "web_search", {}, False),
+            (True, None, "python", {}, False),
+            (True, None, "web_search", {"enabled_tools": ["python"]}, False),
+            (True, None, "web_search", {"enable_tools": True}, False),
+            (True, None, "web_search", {"rag_scope": {"kb_id": "kb"}}, False),
+        ],
+    )
+    def test_claude_desktops_key_may_only_search_the_web(
+        self, monkeypatch, kept, policy, tool, extra, runs
+    ):
+        import routes.inference as inf_mod
+        from state.tool_policy import force_disable_tools_for_request
+
+        counted = []
+        backend = _mock_backend(
+            monkeypatch,
+            count_chat_tokens = lambda _messages, _system, tools, **_: counted.append(tools) or 2,
+        )
+        set_tool_policy(policy)
+        type_ = {"web_search": "web_search_20250305", "python": "python"}[tool]
+        payload = _basic_payload(tools = [{"type": type_, "name": tool}], **extra)
+
+        def call():
+            force_disable_tools_for_request(keep_web_search = kept)
+            _drive(anthropic_messages(payload, request = None, current_subject = "t"))
+
+        def count():
+            force_disable_tools_for_request(keep_web_search = kept)
+            _drive(
+                inf_mod.anthropic_count_tokens(
+                    payload, request = self._Request(), current_subject = "t"
+                )
+            )
+
+        context = contextvars.copy_context()
+        if runs:
+            context.run(call)
+            assert backend.calls[0][0] == "tools"
+            offered = {t["function"]["name"] for t in backend.calls[0][1]["tools"]}
+            assert offered == {"web_search"}
+            contextvars.copy_context().run(count)
+            assert [t["function"]["name"] for t in counted[-1]] == ["web_search"]
+        else:
+            with pytest.raises(HTTPException) as exc:
+                context.run(call)
+            assert "Tools are disabled on this server" in json.dumps(exc.value.detail)
+            assert backend.calls == []
 
     def test_disable_tools_policy_keeps_a_request_opt_out_plain(self, monkeypatch):
         backend = _mock_backend(monkeypatch)

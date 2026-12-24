@@ -114,6 +114,7 @@ from .models.inkling2 import (
     raise_if_merging_inkling2,
     save_inkling2_merged_16bit,
 )
+from .models.nemochonk import raise_if_merging_nemochonk
 from .ollama_template_mappers import (
     OLLAMA_TEMPLATES,
     MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
@@ -1891,6 +1892,7 @@ def unsloth_save_model(
 
     raise_if_merging_mistral_format_view(model, save_method)
     raise_if_merging_inkling2(model, save_method)
+    raise_if_merging_nemochonk(model, save_method)
     if save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
         if not _inkling2_writer_saves(model):
             return unsloth_generic_save(
@@ -4137,7 +4139,11 @@ def create_ollama_modelfile(tokenizer, base_model_name, model_location):
     ollama_modelfile = getattr(tokenizer, "_ollama_modelfile", None)
     if not ollama_modelfile or ollama_modelfile in OLLAMA_TEMPLATES.values():
         ollama_template_name = MODEL_TO_OLLAMA_TEMPLATE_MAPPER.get(base_model_name)
-        ollama_modelfile = OLLAMA_TEMPLATES.get(ollama_template_name) or ollama_modelfile
+        mapped = OLLAMA_TEMPLATES.get(ollama_template_name)
+        if isinstance(getattr(tokenizer, "chat_template", None), str):
+            from .chat_templates import _choose_ollama_modelfile
+            mapped = _choose_ollama_modelfile(tokenizer, mapped)
+        ollama_modelfile = mapped or ollama_modelfile
     if not ollama_modelfile:
         print(
             f"Unsloth: No Ollama template mapping found for model '{base_model_name}'. Skipping Ollama Modelfile"
@@ -5812,6 +5818,7 @@ def unsloth_save_pretrained_gguf(
     """
     raise_if_merging_mistral_format_view(self, "gguf")  # the converter would read Mistral names
     raise_if_merging_inkling2(self, "gguf")
+    raise_if_merging_nemochonk(self, "lora" if str(save_method).lower() == "lora" else "gguf")
     _assert_export_target_is_not_base_with_lora_layers(self)
 
     if tokenizer is None:
@@ -6351,9 +6358,15 @@ def _stream_merged_gguf_export(
         for owner, template in old_chat_templates:
             if getattr(owner, "chat_template", None) != template:
                 owner.chat_template = template
+    added = plan["added_bytes"]
+    how = (
+        "requantized to their own types"
+        if added is None
+        else f"kept in 16 bit so no training is rounded away, {added / 1e9:.1f} GB more"
+    )
     print(
         f"Unsloth: merging the LoRA into {os.path.basename(plan['layout']['path'])} GGUF to GGUF "
-        f"({len(plan['targets'])} tensors requantized to their own types, the rest copied)..."
+        f"({len(plan['targets'])} tensors {how}, the rest copied)..."
     )
     try:
         write_stream_merged_gguf(
@@ -6396,7 +6409,11 @@ def _stream_merged_gguf_export(
     except Exception as e:
         print(f"Warning: Could not create Ollama modelfile: {e}")
     print(f"Unsloth: Saved {output}")
-    note = _packed_gguf_requant_note(model, [plan["method"]])
+    note = (
+        _packed_gguf_requant_note(model, [plan["method"]], same_types = True)
+        if added is None
+        else None
+    )
     if note:
         print(note)
     return {
@@ -6421,10 +6438,19 @@ def _remove_if_exists(path):
 _COARSE_GGUF_QUANT = re.compile(r"^(ud-)?(i?q[1-5]|tq|mxfp4|nvfp4|quantized$)")
 
 
-def _packed_gguf_requant_note(model, quantization_methods):
-    """A warning for a merged export of a packed-GGUF LoRA: the base already sits on the quantization grid, so
-    requantizing rounds an update under half a step back to the base weight."""
-    coarse = [m for m in quantization_methods if _COARSE_GGUF_QUANT.match(m)]
+def _packed_gguf_requant_note(
+    model,
+    quantization_methods,
+    same_types = False,
+):
+    """A warning for a merged packed-GGUF LoRA: the base sits on the quantization grid, so requantizing rounds an update
+    under half a step back to it. `same_types`: the base's own types, where Q6_K and Q8_0 lose it too (short training:
+    Q6_K kept 1% of a LoRA, Q8_0 60%)."""
+    coarse = [
+        m
+        for m in quantization_methods
+        if _COARSE_GGUF_QUANT.match(m) or (same_types and m not in ("f16", "bf16", "f32"))
+    ]
     if not coarse or not getattr(model, "peft_config", None):
         return None
     from unsloth.models.gguf_packed import is_gguf_packed_model
@@ -6435,7 +6461,7 @@ def _packed_gguf_requant_note(model, quantization_methods):
         f"Unsloth: this model was trained on packed GGUF weights. Quantizing its merge to {', '.join(coarse)} can "
         "round the LoRA away, so test the file before using it. To keep the LoRA, export the adapter with "
         'save_pretrained_gguf(..., save_method = "lora") and run llama.cpp with your original GGUF and '
-        '--lora <that file>, or use quantization_method = "q8_0" or "bf16".'
+        f"""--lora <that file>, or use quantization_method = {'"bf16"' if same_types else '"q8_0" or "bf16"'}."""
     )
 
 
@@ -6777,6 +6803,7 @@ def unsloth_push_to_hub_gguf(
     """
     raise_if_merging_mistral_format_view(self, "gguf")  # the converter would read Mistral names
     raise_if_merging_inkling2(self, "gguf")
+    raise_if_merging_nemochonk(self, "lora" if str(save_method).lower() == "lora" else "gguf")
     _assert_export_target_is_not_base_with_lora_layers(self)
     if tokenizer is None:
         raise ValueError("Unsloth: Saving to GGUF must have a tokenizer.")
@@ -7835,6 +7862,34 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
     return out_dir
 
 
+def _newer_lora_gguf_converter(converter, base_config_dir, model):
+    try:
+        from unsloth_zoo.llama_cpp import _newer_converter_for
+    except ImportError:
+        return converter  # older unsloth_zoo
+    config = {}
+    if base_config_dir is not None:
+        try:
+            with open(os.path.join(base_config_dir, "config.json"), encoding = "utf-8") as f:
+                config = json.load(f)
+        except (OSError, ValueError):
+            pass
+    live = getattr(model, "config", None)
+    architectures = config.get("architectures") or getattr(live, "architectures", None)
+    # The converter prefers text_config's own architecture for all but a few models.
+    text_config = config.get("text_config") or getattr(live, "text_config", None)
+    if not isinstance(text_config, dict):
+        text_config = getattr(text_config, "__dict__", {})
+    installed = os.path.join(os.path.dirname(converter), "convert_hf_to_gguf.py")
+    for names in (text_config.get("architectures"), architectures):
+        newer = _newer_converter_for(names[0], installed) if names else None
+        if newer is not None:
+            newer_converter = os.path.join(os.path.dirname(newer[0]), "convert_lora_to_gguf.py")
+            if os.path.isfile(newer_converter):
+                return newer_converter
+    return converter
+
+
 @_model_parallel_refuses_save("save_pretrained_gguf")
 def _unsloth_save_lora_gguf(
     model,
@@ -8004,6 +8059,7 @@ def _unsloth_save_lora_gguf(
                 cmd += ["--base-model-id", base_model_id]
             if loaded_via_remote_code:
                 cmd.append("--trust-remote-code")
+            converter = cmd[1] = _newer_lora_gguf_converter(converter, local_base, model)
 
             env = os.environ.copy()
             _apply_token_to_child_env(env, token, explicit = token_is_explicit)
@@ -9262,6 +9318,7 @@ def unsloth_generic_save(
     else:
         raise_if_merging_mistral_format_view(model, save_method)
         raise_if_merging_inkling2(model, save_method)
+        raise_if_merging_nemochonk(model, save_method)
         # merged_4bit merges into the live model (no conversion), so every replica must run it.
         in_place = save_method == "merged_4bit"
         if not in_place and _defer_to_main_process(is_main_process, model):

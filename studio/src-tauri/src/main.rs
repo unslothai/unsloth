@@ -65,6 +65,8 @@ mod tcp_listeners;
 mod update;
 mod webview_permissions;
 mod window_visibility;
+#[cfg(windows)]
+mod windows_error_boxes;
 mod windows_job;
 mod x11_threads;
 
@@ -2470,6 +2472,10 @@ fn main() {
 
     // Must precede any Xlib call; see x11_threads.
     x11_threads::init_x11_threads();
+
+    // Before the first child process: every child inherits it.
+    #[cfg(windows)]
+    windows_error_boxes::turn_off();
 
     let mut context = tauri::generate_context!();
     let config_dir = dirs::config_dir().map(|dir| dir.join(&context.config().identifier));

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as motion from "motion/react";
+import * as radix from "radix-ui";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as jsxRuntime from "react/jsx-runtime";
@@ -22,6 +23,7 @@ function translate(key: string, values: Record<string, string | number> = {}) {
 const { UpdateScreen } = loadWithStubs<typeof UpdateScreenModule>(
   new URL("../src/components/tauri/update-screen.tsx", import.meta.url),
   {
+    react: React,
     "react/jsx-runtime": jsxRuntime,
     "motion/react": motion,
     "@/components/tauri/backend-download-progress": {
@@ -35,8 +37,13 @@ const { UpdateScreen } = loadWithStubs<typeof UpdateScreenModule>(
       shouldUseNativeMacWindowTitlebar: () => false,
     },
     "@/components/ui/button": { Button: () => null },
+    "@/components/ui/dialog": {
+      DialogPortal: ({ children }: React.PropsWithChildren) => children,
+    },
     "@/components/ui/spinner": { Spinner: () => null },
     "@/i18n": { useT: () => translate },
+    "@/lib/surface-registry": { MODAL_SURFACE: "modal", useSurfaceRef: () => null },
+    "radix-ui": radix,
   },
 );
 

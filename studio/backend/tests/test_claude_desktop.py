@@ -113,6 +113,7 @@ def test_connect_writes_a_profile_that_points_at_studio(library):
     assert profile["inferenceModels"] == [
         {"name": "claude-unsloth", "labelOverride": "unsloth/model"}
     ]
+    assert profile["toolSearchEnabled"] is True
     assert _json(library / "_meta.json")["appliedId"] == desktop.PROFILE_ID
     assert desktop.connected()
     assert desktop.state() == {"previous": None, "base": BASE, "key_id": 7}
@@ -236,7 +237,8 @@ def client(library, monkeypatch):
     monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: True)
     monkeypatch.setattr(desktop, "open_app", calls["opened"].append)
 
-    def create_api_key(username, name, access, expect_gen):
+    def create_api_key(username, name, access, expect_gen, purpose):
+        assert purpose == route.storage.CLAUDE_DESKTOP_API_KEY_PURPOSE
         if expect_gen != "gen-1":
             raise route.storage.CredentialRotated("rotated")
         calls["minted"] = (username, name, access)

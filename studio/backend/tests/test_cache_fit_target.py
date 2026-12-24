@@ -113,6 +113,56 @@ def test_other_gemma_launches_stay(cmd, env, arch, free):
     assert L._gemma_lend_fit_target_argv(cmd, env, arch, free) is None
 
 
+Q4_24 = "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+
+
+def _card24(
+    target = "1024",
+    spec = DFLASH,
+    model = Q4_24,
+    ubatch = "2048",
+    ctx = "153856",
+    **kw,
+):
+    return [*_cmd(target, spec, **kw), "-m", model, "--ubatch-size", ubatch, "-c", ctx]
+
+
+@pytest.mark.parametrize("free", [(22529,), (24145,), (24163,)])
+def test_qwen4_on_24gb_raises_the_target_once(free):
+    want = _card24(str(L._CARD24_DFLASH_FIT_TARGET_MIB))
+    assert L._card24_fit_target_argv(_card24(), {}, "qwen4exp", free) == want
+    assert L._card24_fit_target_argv(want, {}, "qwen4exp", free) is None
+
+
+@pytest.mark.parametrize(
+    "cmd, arch, free",
+    [
+        (_card24("1740"), "qwen4exp", (24163,)),
+        (_card24(), "gemma4", (24163,)),
+        (_card24(), "nemochonk", (24163,)),
+        (_card24(), "qwen4exp", (15900,)),
+        (_card24(), "qwen4exp", (32100,)),
+        (_card24(), "qwen4exp", (24163, 24163)),
+        (_card24(), "qwen4exp", None),
+        (_card24(spec = ()), "qwen4exp", (24163,)),
+        (_card24(spec = MTP), "qwen4exp", (24163,)),
+        (_card24(cache = ()), "qwen4exp", (24163,)),
+        (_card24(fit = "off"), "qwen4exp", (24163,)),
+        (_card24(ctx = "32768"), "qwen4exp", (24163,)),
+        (_card24("1152", ubatch = "1536"), "qwen4exp", (23576,)),
+        (_card24(model = Q4_24.replace("Q4_K_XL", "Q4_K_M")), "qwen4exp", (23800,)),
+        (_card24(model = Q4_24.replace("35B-A3B", "235B-A22B")), "qwen4exp", (24163,)),
+    ],
+)
+def test_other_24gb_launches_stay(cmd, arch, free):
+    assert L._card24_fit_target_argv(cmd, {}, arch, free) is None
+
+
+def test_24gb_leaves_the_dflash_setting_alone(monkeypatch):
+    monkeypatch.setenv(L._DFLASH_CACHE_FIT_TARGET_ENV, "0")
+    assert L._card24_fit_target_argv(_card24(), {}, "qwen4exp", (24163,)) is None
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_launch_plans(tmp_path):
     # 8 GB plans run without a drafter.
