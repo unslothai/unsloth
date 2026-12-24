@@ -2876,7 +2876,6 @@ def _archive_and_recall(
             return result
 
         if turn_record is not None and turn_record.shown_in(conversation):
-            # The record quotes this turn's own results; only earlier turns are left to recall.
             branch_messages = query_messages
             if sum(message.get("role") == "user" for message in query_messages or ()) < 2:
                 result["counts"] = counts
@@ -68456,7 +68455,7 @@ class LlamaCppBackend:
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
-        # Recall once per request, or refits stack more; a reset drops the last, so it may recall again.
+        # Once, or refits stack more; a reset drops it, so it may recall again.
         _conversation_recall_done = False
         _epoch_recall_ids: set[int] = set()
         _recall_released = False
@@ -71435,7 +71434,6 @@ class LlamaCppBackend:
                     _reset_price: dict = {}
 
                     def _next_fit_drops() -> bool:
-                        """The next fit cannot reset, so it drops the oldest results and notes them."""
                         return (
                             not _iteration_can_reset
                             or not _request_uses_checkpoint(context_policy)
@@ -71539,7 +71537,6 @@ class LlamaCppBackend:
                         return _reset_price[shorten_call]
 
                     def _after_larger_fit(probe, shorten_call = False):
-                        """Prompt tokens once the next fit drops more, as it does for a larger result, or None."""
                         if not _preflight_succeeded or not _next_fit_drops():
                             return None
                         pending = [*conversation, probe]
@@ -71579,7 +71576,6 @@ class LlamaCppBackend:
                         room = _room_past(price)
                         page = int(self._effective_context_length * _PAGE_CONTEXT_SHARE)
                         if room < page:
-                            # As beside a whole call: the next fit drops more for a larger result.
                             larger = _after_larger_fit(probe, shorten_call = True)
                             if larger is not None:
                                 room = max(room, min(page, _room_past(larger)))
@@ -72084,12 +72080,10 @@ class LlamaCppBackend:
                                     and decision.tool_call_id
                                     and _exact_prompt_tokens is not None
                                 ):
-                                    # Room that the next fit makes comes first: then this call keeps its text.
                                     _price = _after_next_fit(_size_probe, any_tool = True)
                                     if _price is not None:
                                         _freed = _room(_iteration_max_tokens, min(_spent, _price))
                                         _result_budget = max(_result_budget, min(_freed, _share))
-                                    # Without it, the next fit shortens this call anyway once it is over the budget.
                                     _own = (
                                         _room_without_own_text(
                                             _size_probe, _result_max_tokens, _pending_args
