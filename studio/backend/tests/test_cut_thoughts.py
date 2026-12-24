@@ -239,6 +239,26 @@ def test_older_turns_make_room_for_it(ask, path):
         assert _count(payload["messages"], None, payload.get("tools")) <= 4096 - 256
 
 
+@_SAVED
+def test_only_what_is_in_the_way_makes_room_on_the_final_pass(ask, thread):
+    """No compaction follows there that would note what the calls had returned."""
+    function = {"name": "terminal", "arguments": '{"command":"cat a"}'}
+    ran = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "a", "type": "function", "function": function}],
+        },
+        {"role": "tool", "tool_call_id": "a", "name": "terminal", "content": "row " * 1900},
+    ]
+    go_on = {"role": "user", "content": llama_cpp._continue_after_length_message()}
+    before = [_QUESTION, {"role": "assistant", "content": "so " * 1650}, go_on, *ran]
+    payloads, _, _ = ask("final", [*_cut("one", 60), _ANSWER], messages = before, thread_id = thread)
+    assert [message["role"] for message in payloads[-1]["messages"]] == [
+        *("user", "assistant", "tool", "assistant", "user")
+    ]
+
+
 @_PATHS
 def test_the_notes_leave_half_of_what_the_callers_limit_has_left(ask, path):
     limits = {"max_tokens": 2600, "thinking_budget_tokens": 2000}
