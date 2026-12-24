@@ -11,6 +11,7 @@ the record does not cover, and any error here, runs the test file or everything.
 from __future__ import annotations
 
 import ast
+import builtins
 import collections
 import contextlib
 import glob
@@ -106,7 +107,7 @@ def units(source: str, layout = None) -> dict:
             n = todo.pop()
             if isinstance(n, FUNCTION):
                 parts.append(f"def {n.name}")
-                for d in (*n.decorator_list, n.args):
+                for d in filter(None, (*n.decorator_list, n.args, n.returns)):
                     walk(d, parts, names, prefix)
                 function(n, prefix)
                 continue
@@ -279,7 +280,9 @@ def _pure(n) -> bool:
             and _plain_type(n.annotation)
             and (n.value is None or _pure(n.value))
         )
-    if isinstance(n, (ast.Pass, ast.Constant, ast.Name, ast.Lambda)):
+    if isinstance(n, ast.Name):
+        return _builtin(n)
+    if isinstance(n, (ast.Pass, ast.Constant, ast.Lambda)):
         return True
     if isinstance(n, (ast.Tuple, ast.List)):
         return all(map(_pure, n.elts))
@@ -301,6 +304,10 @@ def _pure(n) -> bool:
     return isinstance(n, ast.Call) and _pure_call(n)
 
 
+def _builtin(n) -> bool:
+    return isinstance(n, ast.Name) and (n.id in dir(builtins) or n.id == "__file__")
+
+
 def _pure_call(n) -> bool:
     name, arguments = _last(n.func), [*n.args, *(k.value for k in n.keywords)]
     if ast.unparse(n.func) == "re.compile":
@@ -316,7 +323,7 @@ def _pure_call(n) -> bool:
     if name in EMPTY:
         one = arguments[0] if len(arguments) == 1 and not n.keywords else None
         literal = isinstance(one, (ast.Tuple, ast.List, ast.Set)) and name != "dict"
-        types = isinstance(one, ast.Name) and name == "defaultdict"
+        types = _builtin(one) and name == "defaultdict"
         return not arguments or types or literal and all(map(_hashable, one.elts))
     if _text(n):
         return True
@@ -378,7 +385,7 @@ def _signature(n, lazy: bool) -> list:
 
 
 def _plain_type(n) -> bool:
-    """Whether an annotation or a base takes only names, torch.Tensor and the like, or the standard library."""
+    """Whether an annotation or a base takes only built-in names, torch.Tensor and the like, or the standard library."""
     known = ("torch.Tensor", "torch.dtype", "torch.device", "torch.nn.Module", "nn.Module")
     if isinstance(n, ast.Attribute):
         return ast.unparse(n) in known or _pure(n)
@@ -389,7 +396,7 @@ def _plain_type(n) -> bool:
         return _plain_type(n.value) and _plain_type(n.slice)
     if isinstance(n, (ast.Tuple, ast.List)):
         return all(map(_plain_type, n.elts))
-    return isinstance(n, (ast.Name, ast.Constant))
+    return _builtin(n) or isinstance(n, ast.Constant)
 
 
 def _pure_decorator(d) -> bool:
@@ -469,22 +476,7 @@ class Git:
         for blob, layout in ((before, old), (after, new)):
             units(self.run("cat-file", "blob", blob), layout)
         both = {key for key, _ in old} & {key for key, _ in new}
-
-        def order(layout):
-            """Functions in a row are in no order: only what runs between them can need one."""
-            rows, last = [], None
-            for x in (x for x in layout if x[0] in both):
-                if x[0][0] != "f":
-                    last = None
-                    rows.append(x)
-                elif last is None:
-                    last = [x]
-                    rows.append(last)
-                else:
-                    last.append(x)
-            return [sorted(x) if isinstance(x, list) else x for x in rows]
-
-        return order(old) != order(new)
+        return [x for x in old if x[0] in both] != [x for x in new if x[0] in both]
 
     def words(self, blob: str) -> set:
         """The words of a file of tests/; another test file only where it is imported or a string."""
@@ -610,17 +602,19 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
             return record.trainers
         return record.imported.get(f"{path}:<module>", set()) | record.of_module.get(path, set())
 
-    def safe_import(unit, others):
-        """Whether an import cannot fail or run anything new: the standard library, or a module of unsloth/ that
-        `others`, the imports on the other side of the change, take too."""
+    def safe_import(unit, others, added):
+        """Whether an import cannot fail or run anything: names the standard library has, or the end of an import from
+        a module of unsloth/ that `others`, the imports after the change, still take."""
         for origin in (name[1:] for name in unit[1] if name[0] == "!"):
             top = origin.split(".")[0]
             if top and top != "unsloth":
                 takes = [n[1:].split(":") for n in unit[1] if n.startswith(f"?{origin}:")]
                 if not all(_in_stdlib(m, "" if n == m else n) for m, n in takes):
                     return False
-            elif (unit[1] & modules) - set(origin.split(".")) or not any(
-                "!" + origin in u[1] for k, u in others.items() if k[0] == "i"
+            elif (
+                added
+                or (unit[1] & modules) - set(origin.split("."))
+                or not any("!" + origin in u[1] for k, u in others.items() if k[0] == "i")
             ):
                 return False
         return True
@@ -654,7 +648,7 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
                     continue
                 queue.append((path, k, one, two))
                 if k[0] == "i" and not all(
-                    safe_import(u, others) for u, others in ((one, new), (two, old)) if u
+                    safe_import(*side) for side in ((one, new, False), (two, old, True)) if side[0]
                 ):
                     tests |= loads(path)
             if before and after and git.moved(before, after):
