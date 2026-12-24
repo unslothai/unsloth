@@ -417,8 +417,7 @@ class _FakeSFTTrainer:
         _FakeSFTTrainer.seen = kw
 
     def train(self):
-        from types import SimpleNamespace
-        return SimpleNamespace(metrics = {"train_loss": 1.0})
+        self.trained = True
 
 
 def test_the_warmup_runs_one_example_per_step_whatever_the_grpo_batch(
@@ -434,13 +433,13 @@ def test_the_warmup_runs_one_example_per_step_whatever_the_grpo_batch(
         "gradient_accumulation_steps": 4,
         "report_to": "none",
     }
-    metrics = rl_format.run_format_warmup(None, _tok(), config, 30, dataset = ROWS * 40)
+    trainer = rl_format.run_format_warmup(None, _tok(), config, 30, dataset = ROWS * 40)
     args = _FakeSFTTrainer.seen["args"]
     assert (args.per_device_train_batch_size, args.gradient_accumulation_steps) == (1, 1)
     assert args.max_steps == 30 and args.max_length == 400
     # Two examples per step are tokenized, not batch x accumulation x 2.
     assert len(_FakeSFTTrainer.seen["train_dataset"]) == 64
-    assert metrics == {"train_loss": 1.0}
+    assert trainer.trained
 
 
 @pytest.mark.parametrize("on", [True, False])
@@ -491,7 +490,7 @@ def test_the_warmup_trains_a_tiny_model_for_real(monkeypatch, tmp_path, real_trl
     before = [p.detach().cpu().clone() for p in model.parameters()]
     rows = [ROWS[0], ROWS[3]] * 4
     seen = []
-    metrics = rl_format.run_format_warmup(
+    trainer = rl_format.run_format_warmup(
         model,
         tok,
         {
@@ -506,6 +505,7 @@ def test_the_warmup_trains_a_tiny_model_for_real(monkeypatch, tmp_path, real_trl
         on_step = lambda step, steps: seen.append((step, steps)),
     )
     assert seen == [(1, 3), (2, 3), (3, 3)]
+    metrics = trainer.state.log_history[-1]
     assert metrics["train_loss"] > 0
     # Three single-example steps over eight rows.
     assert metrics["epoch"] == pytest.approx(3 / 8)
@@ -550,6 +550,7 @@ def _wire(
         kw["on_step"](3, steps)
         if warmup:
             warmup()
+        return "warmup trainer"
 
     monkeypatch.setattr(rl, "start_reward_worker", start)
     monkeypatch.setattr(rl_format, "load_warmup_source", source)
@@ -584,6 +585,7 @@ def _build(**kw):
         reward_specs = [{"name": "p", "kind": "python"}],
         build = build,
         should_stop = lambda: False,
+        on_stopped = lambda warmup: log.append(("stopped", warmup)),
         on_status = statuses.append,
         on_warning = warnings.append,
     )
@@ -653,7 +655,8 @@ def test_a_failed_warmup_or_build_closes_the_worker(monkeypatch, where):
 def test_a_cancel_during_the_warmup_returns_no_trainer(monkeypatch):
     log, _, worker = _wire(monkeypatch)
     trainer, _, _ = _build(log = log, should_stop = lambda: True)
-    assert trainer is None and log == ["worker", "load", "warmup", "close"]
+    assert trainer is None and log[:4] == ["worker", "load", "warmup", "close"]
+    assert log[4:] == [("stopped", "warmup trainer")]
 
 
 def test_a_cancel_only_rank_0_hears_stops_every_rank(monkeypatch):
@@ -663,6 +666,36 @@ def test_a_cancel_only_rank_0_hears_stops_every_rank(monkeypatch):
     log, _, worker = _wire(monkeypatch)
     trainer, _, _ = _build(log = log, should_stop = lambda: False)
     assert trainer is None and worker.closed and "build" not in log
+
+
+@pytest.mark.parametrize("save", [True, False])
+def test_stop_and_save_in_the_warmup_saves_the_model_and_no_checkpoint(tmp_path, save):
+    from types import SimpleNamespace
+
+    from core.training.trainer import UnslothTrainer
+
+    saved, progress = [], []
+    args = SimpleNamespace(output_dir = str(tmp_path / "format-warmup"))
+    warmup = SimpleNamespace(
+        args = args,
+        save_model = lambda: saved.append(args.output_dir),
+        _save_checkpoint = lambda *a, **k: pytest.fail("a GRPO resume would load SFT state"),
+    )
+    run = SimpleNamespace(
+        should_stop = True,
+        save_on_stop = save,
+        gguf_file = None,
+        tokenizer = SimpleNamespace(save_pretrained = saved.append),
+        _early_stopping = None,
+        _early_stopping_summary = lambda: "",
+        _report_fp8_lora_gemms = lambda: None,
+        _patch_adapter_config = lambda _d: None,
+        _update_progress = lambda **k: progress.append(k["status_message"]),
+    )
+    run._finalize_training = UnslothTrainer._finalize_training.__get__(run)
+    UnslothTrainer._finish_stopped_warmup(run, warmup, str(tmp_path))
+    assert saved == ([str(tmp_path)] * 2 if save else [])
+    assert progress[0].startswith("Training stopped" if save else "Training cancelled")
 
 
 def test_a_resume_skips_the_warmup_and_leaves_the_worker_to_the_trainer(monkeypatch):

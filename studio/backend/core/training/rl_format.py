@@ -196,7 +196,8 @@ def run_format_warmup(
     dataset = None,
     on_step: Optional[Callable[[int, int], None]] = None,
     max_completion_length: Optional[int] = None,
-) -> Optional[dict]:
+) -> Any:
+    """Runs the SFT steps and returns their trainer."""
     from trl import SFTConfig, SFTTrainer
 
     from core.training.rl import _config_kwargs
@@ -248,8 +249,8 @@ def run_format_warmup(
         args = args,
         callbacks = [warmup_callback(steps, should_stop, on_step)],
     )
-    result = trainer.train()
-    return getattr(result, "metrics", None)
+    trainer.train()
+    return trainer
 
 
 def warmup_beta_warning() -> str:
@@ -272,11 +273,13 @@ def warmup_then_build(
     reward_specs: list,
     build: Callable[[Any], Any],
     should_stop: Callable[[], bool],
+    on_stopped: Callable[[Any], None],
     on_status: Callable[[str], None],
     on_warning: Callable[[str], None],
 ):
     """Refuses rows the reasoning format can't render, starts the Python reward worker, runs the
-    format warm-up, then returns ``build(reward_worker)``; None if cancelled during the warm-up."""
+    format warm-up, then returns ``build(reward_worker)``; None if stopped during the
+    warm-up, after ``on_stopped(warm-up trainer)`` on every rank."""
     from core.training import parallel_launch, rl
     from utils.utils import hf_env_offline
 
@@ -310,7 +313,7 @@ def warmup_then_build(
             if float(settings.get("beta") or 0) > 0 and getattr(model, "peft_config", None):
                 on_warning(warmup_beta_warning())
             on_status(warmup_status(0, steps))
-            run_format_warmup(
+            warmup = run_format_warmup(
                 model,
                 tokenizer,
                 config_args,
@@ -325,7 +328,9 @@ def warmup_then_build(
             if stop_on_every_rank():
                 if reward_worker is not None:
                     reward_worker.close()
+                on_stopped(warmup)
                 return None
+            del warmup  # Its optimizer state would stay in memory through the build.
         logger.info(f"Configuring {objective.upper()} trainer\n")
         # The trainer owns the worker once built; until then a failure closes it here.
         return build(reward_worker)

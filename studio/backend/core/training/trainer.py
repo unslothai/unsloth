@@ -1825,6 +1825,7 @@ class UnslothTrainer:
         self,
         output_dir,
         label = "",
+        checkpoint = True,
     ):
         """Save model after training and update progress. Used by all training branches."""
         self._report_fp8_lora_gemms()
@@ -1835,7 +1836,8 @@ class UnslothTrainer:
                 self.should_stop, self.save_on_stop
             )
         if self.should_stop and self.save_on_stop:
-            self.trainer._save_checkpoint(self.trainer.model, trial = None)
+            if checkpoint:
+                self.trainer._save_checkpoint(self.trainer.model, trial = None)
             if self._early_stopping is not None:
                 self._early_stopping.save_checkpoint(self.trainer.args, self.trainer.state)
                 self._early_stopping.release_best_weights()
@@ -1879,6 +1881,12 @@ class UnslothTrainer:
                     f"Training completed! {self._early_stopping_summary()}Model saved to {output_dir}"
                 ),
             )
+
+    def _finish_stopped_warmup(self, warmup, output_dir):
+        """Stop and save keeps the warmed-up weights, with no checkpoint: GRPO can't resume SFT state."""
+        warmup.args.output_dir = str(output_dir)
+        self.trainer = warmup
+        self._finalize_training(output_dir, checkpoint = False)
 
     def _audio_rows(self, writer_batch_size: int = 8) -> ArrowRows:
         """A row list for audio preprocessing that keeps its rows on disk; removed when this trainer goes."""
@@ -6014,11 +6022,11 @@ class UnslothTrainer:
                         reward_worker = reward_worker,
                     ),
                     should_stop = lambda: self.should_stop,
+                    on_stopped = lambda warmup: self._finish_stopped_warmup(warmup, output_dir),
                     on_status = _status,
                     on_warning = self._record_warning,
                 )
                 if self.trainer is None:
-                    self._update_progress(is_training = False, status_message = "Training cancelled.")
                     return
                 # LoRA+ is no field of TRL's configs, so build_rl_trainer leaves it out of the args.
                 _route_loraplus(self.trainer, training_args.get("loraplus_lr_ratio"))
