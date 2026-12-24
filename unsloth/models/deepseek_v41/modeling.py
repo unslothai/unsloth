@@ -2127,6 +2127,33 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                     out.append(target)
         return out
 
+    def unsloth_expert_lora_cost_note(self, lora_config):
+        """The line get_peft_model prints before it creates LoRA on the routed experts: how many parameters and how much
+        memory that is, and how to leave them frozen. None when `lora_config` reaches no expert stack."""
+        from peft.utils.other import get_pattern_key
+
+        targets = tuple(map(str, getattr(lora_config, "target_parameters", None) or ()))
+        ranks = getattr(lora_config, "rank_pattern", None) or {}
+        count, held, seen = 0, {}, set()
+        for name, param in self.named_parameters():
+            if ".experts." not in name or not any(
+                name == t or name.endswith("." + t) for t in targets
+            ):
+                continue
+            experts, rows, columns = getattr(param, "_original_shape", param.shape)
+            rank = ranks.get(get_pattern_key(ranks.keys(), name), lora_config.r)
+            count += rank * experts * (rows + columns)
+            held[name.rpartition(".")[0]] = experts
+            seen.add(rank)
+        if not count:
+            return None
+        # float32: the weight and its gradient, then AdamW's two moments (one byte each with adamw_8bit).
+        return (
+            f"Unsloth: LoRA on {sum(held.values()):,} routed experts at rank {'/'.join(map(str, sorted(seen)))} adds "
+            f"{count:,} parameters: about {count * 16 / 1e9:.1f} GB with gradients and AdamW, "
+            f"{count * 10 / 1e9:.1f} GB with adamw_8bit. Pass target_parameters = [] to leave these experts frozen."
+        )
+
     def _autobind_tokenizer(
         self,
         path = None,
