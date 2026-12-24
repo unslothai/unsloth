@@ -14,9 +14,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""A dense model's NVFP4 GGUF: every layer weight has a per-tensor scale, MLP weights also ModelOpt's activation scale.
-Loaded packed, trained, merged, saved and sized; compared with a Llama that holds the decoded weights."""
-
 import copy
 
 import pytest
@@ -43,7 +40,6 @@ def _blocks(rows, cols, seed):
 
 @pytest.fixture(scope = "module")
 def files(tmp_path_factory):
-    """(folder, decoded weights by GGUF name)"""
     base._new_gguf_path()
     import gguf
 
@@ -94,7 +90,6 @@ def _load(folder, dtype = torch.float32):
 
 @pytest.fixture
 def pair(files):
-    """(packed model, the same model with dense weights)"""
     packed = _load(files[0])
     dense = copy.deepcopy(packed)
     gp.densify_gguf_packed_model(dense, torch.float32)
@@ -189,7 +184,7 @@ def test_merged_save_finds_its_base_after_merge_adapter(files, tmp_path, monkeyp
 
 
 def test_codes_in_host_memory_decode_on_the_scales_device(pair):
-    # As the int8 LoRA base leaves a layer while it trains; "meta" stands in for the GPU.
+    # "meta" stands in for the GPU; the codes stay on the CPU, as the int8 LoRA base keeps them.
     module = next(iter(_linears(pair[0]).values())).to("meta")
     module.weight_packed = torch.nn.Parameter(
         torch.zeros(module.weight_packed.shape, dtype = torch.uint8), requires_grad = False

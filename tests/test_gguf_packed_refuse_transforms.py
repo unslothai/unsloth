@@ -98,7 +98,6 @@ def _nvfp4_blocks(
     cols,
     seed = 0,
 ):
-    """Random NVFP4 blocks as converters write them: 4 E4M3 scale bytes without the top bit, 32 bytes of codes."""
     g = torch.Generator().manual_seed(seed)
     blocks = torch.randint(0, 256, (rows, cols // 64, 36), dtype = torch.uint8, generator = g)
     blocks[:, :, :4] &= 0x7F

@@ -4686,8 +4686,7 @@ def _weight_scale_tensors(header):
         if weight is None:
             continue
         if suffix == ".input_scale" and weight.ggml_type == _GGML_NVFP4:
-            # ModelOpt's calibrated range for 4-bit activations, not part of the weight: llama.cpp loads it and
-            # multiplies nothing by it, and training computes with 16-bit activations.
+            # ModelOpt's activation range, not a weight scale: llama.cpp ignores it; training runs 16-bit activations.
             continue
         experts = weight.shape[0] if len(weight.shape) == 3 else 1
         numel = 1
@@ -5102,8 +5101,6 @@ def _finish_arch_tables(quantizer, model, checkpoint_file):
 
 
 def _ignore_folded_keys(quantizer, model):
-    """Folded params (set by the after-load hook) have no file tensor: keep them out of the MISSING report, and the
-    activation scales `_weight_scale_tensors` accepts out of the UNEXPECTED one."""
     model._keys_to_ignore_on_load_unexpected = set(
         model._keys_to_ignore_on_load_unexpected or ()
     ) | {r"\.input_scale$"}
@@ -5563,7 +5560,7 @@ def gguf_layer_bytes(
         header, _ = _merged_header(path)
     header = _split_fused_gguf_tensors(header)
     shapes = {info.name: info.shape for info in header.tensors}
-    # A scaled 2-D weight is made dense with its scale folded in; scaled expert stacks and NVFP4 stay packed.
+    # Scaled 2-D weights are folded dense, except a per-tensor NVFP4 one, which stays packed.
     types_of = {info.name: info.ggml_type for info in header.tensors}
     scaled = {
         name
@@ -6452,19 +6449,17 @@ def _carry_disk_ref(old, new):
 
 
 def _native_nvfp4_scale(ggml_type, scale_numel):
-    """Whether a 2-D weight with a GGUF scale stays packed as Unsloth's NVFP4 Linear instead of becoming dense."""
     return int(ggml_type) == _GGML_NVFP4 and int(scale_numel) == 1
 
 
 def _nvfp4_layout_of_gguf(packed):
-    """GGUF NVFP4 blocks `(rows, blocks * 36)` as compressed-tensors' NVFP4 (codes, E4M3 group scales): the same bits
-    in another order. A block holds 64 values: 4 scale bytes, then 4 groups of 8 bytes, whose low nibbles are values
-    0 to 7 and high nibbles values 8 to 15 of the group. None when a scale does not fit E4M3."""
+    """GGUF NVFP4 blocks as compressed-tensors' (codes, E4M3 scales), the same bits reordered. A 64-value block is
+    4 scale bytes, then 4 groups of 8 bytes: a group's low nibbles are values 0-7, its high nibbles 8-15."""
     rows = packed.shape[0]
     blocks = packed.reshape(rows, -1, 36)
     scale = blocks[:, :, :4].reshape(rows, -1)
     if bool((scale == 0xFF).any()):
-        return None  # 480 to ggml, which E4M3 cannot hold (converters clear the top bit, so no file of theirs has it)
+        return None  # 0xFF is 480 to ggml, which E4M3 cannot hold
     # ggml reads 0x7F as 0, E4M3 as NaN; it ignores the top bit.
     scale = torch.where(scale == 0x7F, torch.zeros_like(scale), scale & 0x7F)
     scale = scale.view(torch.float8_e4m3fn)
@@ -6476,7 +6471,6 @@ def _nvfp4_layout_of_gguf(packed):
 
 
 def _is_native_nvfp4(module):
-    """A Linear `_native_nvfp4_linear` made that is still packed (a merge turns it into a plain nn.Linear)."""
     return (
         module.__dict__.get("_unsloth_gguf_native_nvfp4", False)
         and module._parameters.get("weight_packed") is not None
@@ -6484,8 +6478,7 @@ def _is_native_nvfp4(module):
 
 
 def _native_nvfp4_under_lora(module):
-    """A LoRA layer over such a Linear, also after merge_adapter() or an init made it dense: the 16-bit base is still
-    only in memory, so exports write it out."""
+    """A LoRA over such a Linear, even once merged: its 16-bit base exists only in memory, so exports write it."""
     base = module._modules.get("base_layer")
     return base is not None and base.__dict__.get("_unsloth_gguf_native_nvfp4", False)
 
@@ -6503,8 +6496,7 @@ def _dense_native_nvfp4(module, dtype):
 
 
 def _native_nvfp4_linear(module, weight_scale, bias, dtype):
-    """The Linear of an NVFP4 GGUF weight that has a per-tensor scale, on Unsloth's NVFP4 kernels (they carry that
-    scale; the GGUF ones do not), or None when it has to become dense."""
+    """NVFP4 Linear for a per-tensor-scaled weight, on Unsloth's kernels (GGUF ones drop the scale); None to stay dense."""
     weight = module.weight
     if (
         weight_scale is None
