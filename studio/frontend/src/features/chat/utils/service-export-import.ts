@@ -19,8 +19,13 @@ export interface OpenAIStyleRecord {
 
 // Symbol-keyed so a time key in imported JSON cannot set it.
 export const SOURCE_TIME = Symbol("sourceTime");
+export const SOURCE_ID = Symbol("sourceId");
 
 const MAX_EPOCH_MS = 8.64e15;
+
+function sentBy(id: unknown): { [SOURCE_ID]?: string } {
+  return typeof id === "string" ? { [SOURCE_ID]: id } : {};
+}
 
 function sentAt(time: unknown): { [SOURCE_TIME]?: number } {
   const ms =
@@ -178,7 +183,7 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
     const metadata = isObject(message.metadata) ? message.metadata : {};
     const content = isObject(message.content) ? message.content : {};
     const kind = content.content_type;
-    const sent = sentAt(message.create_time);
+    const sent = { ...sentAt(message.create_time), ...sentBy(message.id) };
     if (
       role === "system" ||
       metadata.is_visually_hidden_from_conversation === true ||
@@ -420,12 +425,13 @@ function claudeToRecord(record: Json): OpenAIStyleRecord {
           role: "user",
           content: text,
           ...sentAt(message.created_at),
+          ...sentBy(message.uuid),
         });
       continue;
     }
     if (message.sender !== "assistant") continue;
     let parts: Json[] = [];
-    let sent = sentAt(message.created_at);
+    let sent = { ...sentAt(message.created_at), ...sentBy(message.uuid) };
     const flush = (toolCalls?: Json[]) => {
       if (parts.length === 0 && !toolCalls) return;
       messages.push({

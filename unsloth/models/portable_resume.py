@@ -851,8 +851,8 @@ def write_portable_optimizer(
     if why:
         from .tp_native import _print_rank0
         _print_rank0(
-            f"Unsloth: {output_dir} resumes only on the layout it was saved on: the optimizer state of {why} "
-            "is not written in the 1-GPU form."
+            f"Unsloth: {output_dir} resumes only on the layout it was saved on: its optimizer state is not "
+            f"written in the 1-GPU form ({why})."
         )
 
 
@@ -1213,7 +1213,11 @@ def _keep_adafactor_precision(inner, state_dict):
         live = inner.state.get(p) or {}
         for name, value in (state_dict["state"].get(key) or {}).items():
             now = live.get(name)
-            if type(value) is type(now) is torch.Tensor and value.dtype != now.dtype:
+            if (
+                isinstance(value, torch.Tensor)
+                and type(value) is type(now)
+                and value.dtype != now.dtype
+            ):
                 live[name] = value.detach().to(now.device, copy = True)
 
 
@@ -2110,6 +2114,9 @@ def install_portable_resume(trainer):
             or _sharded_trainer(trainer)
         ):
             return original(checkpoint, *args, **kwargs)
+        from .adafactor_sharded import refuse_adafactor_on_another_layout
+
+        refuse_adafactor_on_another_layout(trainer, checkpoint)
         has_opt = os.path.isfile(os.path.join(checkpoint, PORTABLE_OPTIMIZER))
         tp_dir = os.path.isdir(os.path.join(checkpoint, "unsloth_tp"))
         ep_dir = os.path.isdir(os.path.join(checkpoint, "unsloth_ep"))
