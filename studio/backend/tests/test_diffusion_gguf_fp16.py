@@ -393,3 +393,45 @@ def test_a_changed_diffusers_block_keeps_its_forward(turing, monkeypatch):
     assert _install(pipe) > 0
     assert not any("forward" in b.__dict__ for b in pipe.transformer.transformer_blocks)
     assert all(torch.isfinite(x).all() for x in _run(pipe))
+
+
+@pytest.mark.parametrize("target", ["ff.net.2", "attn1.to_q"])
+def test_a_lora_renders_the_same_bits(turing, monkeypatch, target):
+    pytest.importorskip("peft")
+    from core.inference import video_gguf_lora, video_ltx2_block_memory
+
+    monkeypatch.setattr(diffusion_gguf_fp16, "_ROWS", 8)
+    out = []
+    for switch in ("0", "1"):
+        monkeypatch.setenv("UNSLOTH_LTX2_BLOCK_MEMORY", switch)
+        pipe = _dit()
+        name = f"transformer_blocks.0.{target}"
+        layer = pipe.transformer.get_submodule(name)
+        g = torch.Generator().manual_seed(2)
+        a = torch.randn(2, layer.in_features, generator = g)
+        b = torch.randn(layer.out_features, 2, generator = g)
+        video_gguf_lora.attach_(pipe.transformer, {name: [(a, b, 0.5)]})
+        _install(pipe)
+        before = video_ltx2_block_memory.CALLS[0]
+        out.append(_run(pipe))
+        pieces = video_ltx2_block_memory.CALLS[0] - before
+        assert pieces == (0 if switch == "0" else 1 if target == "ff.net.2" else 2)
+    assert all(torch.equal(x, y) for x, y in zip(*out))
+
+
+def test_a_stop_inside_the_feed_forward_layer_drops_the_held_weights(turing, monkeypatch):
+    monkeypatch.setattr(diffusion_gguf_fp16, "_ROWS", 8)
+    pipe = _dit()
+    _install(pipe)
+    held = diffusion_gguf_fp16._HELD
+    seen = []
+
+    def stop(module, args, out):
+        seen.append(held in pipe.transformer.transformer_blocks[0].ff.net[2].__dict__)
+        raise KeyboardInterrupt
+
+    pipe.transformer.transformer_blocks[0].ff.net[0].register_forward_hook(stop)
+    with pytest.raises(KeyboardInterrupt):
+        _run(pipe)
+    assert seen == [True]
+    assert not any(held in m.__dict__ for m in pipe.transformer.modules())

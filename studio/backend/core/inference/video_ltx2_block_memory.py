@@ -83,7 +83,7 @@ def install_block_memory(
     linears: list,
     logger: Optional[Any] = None,
 ) -> int:
-    """``linears``: the layers ``diffusion_gguf_fp16`` wrapped. Before the offload hooks. Returns the blocks changed."""
+    """``linears``: the layers ``diffusion_gguf_fp16`` wrapped. Before the offload hooks. Returns the blocks rebuilt."""
     if disabled():
         return 0
     from .diffusion_capture_safe import _rebuild_forward
@@ -107,10 +107,10 @@ def install_block_memory(
                     logger.info("video.ltx2_block_memory: stock block kept (%s)", exc)
         if rebuilt[cls] is not None:
             block.forward = types.MethodType(rebuilt[cls], block)
+            count += 1
         ff = getattr(block, "ff", None)
         if _feed_forward_fits(ff, wrapped):
             ff.forward = types.MethodType(_feed_forward, ff)
-        count += 1
     if logger is not None and count:
         logger.info("video.ltx2_block_memory: %d blocks free their tensors early", count)
     return count
