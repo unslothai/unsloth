@@ -1826,29 +1826,37 @@ def test_duplicate_web_search_noop_allows_distinct_followup_tool(monkeypatch):
     assert len(duplicate_nudges) == 1
 
 
-@pytest.mark.parametrize("deduplicate", [True, False])
-def test_rebuild_without_an_edit_runs_again_only_when_deduplication_is_off(
-    monkeypatch, deduplicate
+@pytest.mark.parametrize(
+    ("deduplicate", "seconds", "runs"), [(True, 0, 3), (True, 60, 4), (False, 0, 4)]
+)
+def test_a_repeated_command_runs_until_its_output_has_settled(
+    monkeypatch, tool_clock, deduplicate, seconds, runs
 ):
-    # #10379: a second identical build command after no file edit is a duplicate by default.
+    # #10379: once settled, a repeat is a duplicate unless the call waited or deduplication is off.
     build = {"command": "./gradlew build"}
     streams = [
-        [_tool_call_sse("terminal", build, "call_build_1"), _done()],
-        [_tool_call_sse("terminal", build, "call_build_2"), _done()],
+        *([_tool_call_sse("terminal", build, f"call_build_{n}"), _done()] for n in range(4)),
         [_sse({"content": "Built."}), _done()],
     ]
     backend = _make_backend(monkeypatch, streams, [])
-    calls = _record_tool_calls(monkeypatch, lambda name: "BUILD SUCCESSFUL")
 
-    _run_tool_loop(
+    def result(_name):
+        tool_clock[0] += seconds
+        return "BUILD SUCCESSFUL"
+
+    calls = _record_tool_calls(monkeypatch, result)
+
+    events = _run_tool_loop(
         backend,
-        [{"role": "user", "content": "build it twice"}],
+        [{"role": "user", "content": "build it until it settles"}],
         [{"type": "function", "function": {"name": "terminal"}}],
-        max_tool_iterations = 3,
+        max_tool_iterations = 5,
         deduplicate_tool_calls = deduplicate,
     )
 
-    assert calls == [("terminal", build)] * (1 if deduplicate else 2)
+    assert calls == [("terminal", build)] * runs
+    noted = [e for e in events if "returned exactly this" in str(e.get("result"))]
+    assert len(noted) == (0 if seconds else 1)
 
 
 def _duplicate_after_a_fit(monkeypatch, context_length):

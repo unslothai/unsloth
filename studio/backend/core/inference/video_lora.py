@@ -361,7 +361,9 @@ def load_refusal(
     if fam is None:
         return None
     label = getattr(fam, "label", None) or getattr(fam, "name", None) or "this model"
-    if kind != "pipeline":
+    from . import video_gguf_lora
+
+    if kind != "pipeline" and not video_gguf_lora.supported(fam, kind):
         what = "GGUF" if kind == "gguf" else "single-file"
         return (
             f"LoRAs are baked into the bfloat16 denoiser of a full diffusers pipeline, and a {what} {label} "
@@ -435,7 +437,8 @@ def h3_curve_replaced_target(files: Iterable[str]) -> Optional[str]:
     return None
 
 
-def _curve_replaced_module(keys: Iterable[str]) -> Optional[str]:
+def _adapted_modules(keys: Iterable[str]) -> Iterable[str]:
+    """The module names behind a LoRA file's tensor names, as the file spells them."""
     known = _A_SUFFIXES + _B_SUFFIXES
     for key in keys:
         hit = next((s for s in known if key.endswith(s)), None)
@@ -446,8 +449,24 @@ def _curve_replaced_module(keys: Iterable[str]) -> Optional[str]:
             if name.startswith(prefix):
                 name = name[len(prefix) :]
                 break
-        name = h3_kohya_module(name) or name
-        if _H3_CURVE_REPLACED.search(name):
+        yield name
+
+
+def _curve_replaced_module(keys: Iterable[str]) -> Optional[str]:
+    names = (h3_kohya_module(name) or name for name in _adapted_modules(keys))
+    return next((name for name in names if _H3_CURVE_REPLACED.search(name)), None)
+
+
+_LTX2_BLOCK = re.compile(rf"transformer_blocks\.\d+\.(?:{_LTX2_ATTN}|ff|audio_ff)\.")
+
+
+def _not_ltx2_module(keys: Iterable[str]) -> Optional[str]:
+    """The first adapted layer that belongs to another model's blocks, else None."""
+    for name in _adapted_modules(keys):
+        module = ltx2_module_name(name)
+        if module.startswith(LTX2_CONNECTORS) or _LTX2_BLOCK.match(module):
+            continue
+        if "blocks." in module or module.startswith("lora_"):
             return name
     return None
 
@@ -458,10 +477,13 @@ _HUB_PLAN_READERS = threading.BoundedSemaphore(8)
 
 
 def _hub_curve_replaced_target(
-    loras: Any, family: Optional[str], hf_token: Optional[str]
+    loras: Any,
+    family: Optional[str],
+    hf_token: Optional[str],
+    find: Any = _curve_replaced_module,
 ) -> Optional[str]:
-    """``h3_curve_replaced_target`` of the files the load will fetch, read from their headers on the Hub (a cached copy
-    may be older). Raises when a header cannot be read, or not in time."""
+    """``h3_curve_replaced_target`` (``find``) of the files the load will fetch, read from their headers on the Hub (a
+    cached copy may be older). Raises when a header cannot be read, or not in time."""
     from .diffusion_lora import lora_file_keys, lora_sources
 
     slots = _HUB_PLAN_READERS
@@ -470,7 +492,7 @@ def _hub_curve_replaced_target(
     def read() -> None:
         try:
             names = (
-                _curve_replaced_module(lora_file_keys(source, hf_token))
+                find(lora_file_keys(source, hf_token))
                 for source in lora_sources(loras, family = family, hf_token = hf_token)
             )
             out["target"] = next(filter(None, names), None)
@@ -497,6 +519,24 @@ def _hub_curve_replaced_target(
     if "target" not in out:
         raise TimeoutError(stalled)
     return out["target"]
+
+
+def refuse_other_model(fam: Any, loras: Any, hf_token: Optional[str]) -> None:
+    """LTX-2.x: a LoRA whose header names another model's layers ends the load before anything is downloaded. A header
+    that cannot be read is left to the load, which checks every layer again."""
+    family = getattr(fam, "name", None)
+    if not ltx2_lora_keys_enabled(family):
+        return
+    try:
+        layer = _hub_curve_replaced_target(active_specs(loras), family, hf_token, _not_ltx2_module)
+    except Exception:  # noqa: BLE001
+        return
+    if layer is not None:
+        label = getattr(fam, "label", None) or family
+        raise ValueError(
+            f"This LoRA was trained for a different model: it changes {layer}, which {label} does not have. "
+            f"Pick a LoRA made for {label}."
+        )
 
 
 def side_branch_transformer_quant(
@@ -954,10 +994,12 @@ def bake_into_module_(
     family: Optional[str] = None,
     connectors: Any = None,
     connectors_label: str = "text connectors",
+    packed: bool = False,
 ) -> int:
     """Merges LoRA deltas into dense Linear weights in place and returns the layer count; a missing
     or non-float layer raises ValueError with nothing merged (no silent partial bake). ``connectors``: the LTX-2
-    ``pipe.connectors``, which takes the ``connectors.`` deltas (without it they are refused as missing layers)."""
+    ``pipe.connectors``, which takes the ``connectors.`` deltas (without it they are refused as missing layers).
+    ``packed``: ``module`` holds GGUF weights, so its part stays beside them (``video_gguf_lora``)."""
     import torch
 
     from .lora_rounding import round_merged
@@ -965,6 +1007,7 @@ def bake_into_module_(
     # 16-bit factors as stored (the merge casts per layer): an fp32 copy of a multi-GB distilled LoRA would
     # double its host footprint.
     deltas = read_deltas(files, family = family, as_stored = True)
+    adapted = len(deltas)
     if connectors is None and any(m.startswith(LTX2_CONNECTORS) for m in deltas):
         raise ValueError(
             "This LoRA also adapts the LTX-2 text connectors, which this load does not have to bake into."
@@ -981,7 +1024,15 @@ def bake_into_module_(
             ),
         ]
     # Every target is checked before any weight changes.
+    if packed:
+        from . import video_gguf_lora
+
+        beside = targets.pop(0)[2]
+        video_gguf_lora.check(module, beside, label)
+        del deltas  # attach_ frees each layer's factors as it goes
     checked = [(mod, part, _checked_params(mod, part, lab)) for mod, lab, part in targets]
+    if packed:
+        video_gguf_lora.attach_(module, beside)
     fresh = bake_fresh_host_weights_enabled()
     with torch.no_grad():
         for mod, part, params in checked:
@@ -1003,7 +1054,7 @@ def bake_into_module_(
             if part:
                 # Read by every cache writer keyed on the base's shards: a merged build must never be served as the base.
                 setattr(mod, LORAS_BAKED_ATTR, True)
-    return len(deltas)
+    return adapted
 
 
 SIDE_BRANCH_ENV = "UNSLOTH_VIDEO_LORA_SIDE_BRANCH"
