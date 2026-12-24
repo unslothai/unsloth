@@ -83,11 +83,24 @@ def _train(path, out, offload, accumulate):
     trainer.train()
     trainer.save_model(out)
     units = getattr(trainer.model, "_unsloth_fsdp2_cpu_offload_units", None)
+    generated = None
+    if os.environ.get("UNSLOTH_PARALLEL") == "tp=2" or "UNSLOTH_PARALLEL" not in os.environ:
+        # Whole weights are gathered for this: the swapped shards come back first, and go out again for training.
+        FastLanguageModel.for_inference(model)
+        ids = torch.arange(10, 22, device = "cuda").view(1, -1)
+        generated = model.generate(input_ids = ids, max_new_tokens = 8, do_sample = False)[0].tolist()
+        FastLanguageModel.for_training(model)
+        swaps = {
+            id(s): s
+            for m in trainer.model.modules()
+            if (s := m.__dict__.get("_unsloth_block_swap"))
+        }
     copies = sum((s.stats(reset = False) or {}).get("copies", 0) for s in swaps.values())
     result = dict(
         loss = [x["loss"] for x in trainer.state.log_history if "loss" in x],
         swapped = sorted(i for s in swaps.values() for i in s.indices) if swaps else units,
         copies = copies,
+        generated = generated,
     )
     with open(f"{out}.{os.environ.get('RANK', '0')}.json", "w") as f:
         json.dump(result, f)
@@ -176,6 +189,8 @@ def test_offload_layers_matches_one_card(axis):
         assert together == sorted(swap_indices(LAYERS, SWAPPED, "spread"))
     else:
         assert all(len(r["swapped"]) == SWAPPED and r["copies"] > 0 for r in results), results
+    if axis == "tp":
+        assert all(r["generated"] == want["generated"] for r in results)
     assert set(got) == set(weights)
     for name, w in weights.items():
         assert got[name].shape == w.shape

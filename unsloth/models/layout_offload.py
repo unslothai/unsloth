@@ -190,6 +190,58 @@ def refuse_swapped(model, what):
         )
 
 
+_BACK = "_unsloth_offload_layers_back"  # (indices, prefetch depth) of a swap `bring_back` took out
+
+
+def _swapper(model):
+    from ._utils import _wrapper_chain
+    return next(
+        (s for m in _wrapper_chain(model) if (s := m.__dict__.get("_unsloth_block_swap"))), None
+    )
+
+
+def _point_at(model, swapper):
+    from ._utils import _wrapper_chain, find_decoder_layers
+    find_decoder_layers(model)._unsloth_block_swap = swapper
+    for m in _wrapper_chain(model):
+        if "_unsloth_block_swap" in m.__dict__:
+            m._unsloth_block_swap = swapper
+
+
+def bring_back(model, group, what):
+    """Collective over `group`, before tensor parallel gathers whole weights for a generate or an export: every swapped
+    layer returns to its GPU, or every rank refuses. `put_back` swaps them again."""
+    if not installed(model):
+        return  # the same answer on every rank
+    import torch.distributed as dist
+
+    from ._utils import capped_cuda_free_bytes
+
+    swapper = _swapper(model)
+    held = swapper is not None and bool(swapper.indices)
+    device = torch.device("cuda", torch.cuda.current_device())
+    need = swapper.host_bytes() - swapper.pool_bytes() if held else 0
+    short = torch.tensor([max(0, need - capped_cuda_free_bytes(device))], device = device)
+    dist.all_reduce(short, op = dist.ReduceOp.MAX, group = group)
+    if short.item() > 0:
+        raise RuntimeError(
+            f"Unsloth: `{what}` on a tensor parallel model needs every layer on the GPUs, and the layers offload_layers "
+            f"keeps in host RAM are {short.item() / 2**30:.1f} GiB too large for the free memory. Save the adapter "
+            f"(model.save_pretrained, on every rank) and run `{what}` in one process with offload_layers."
+        )
+    if held:
+        model.__dict__[_BACK] = (list(swapper.indices), swapper.depth)
+        swapper.remove()
+        _point_at(model, None)
+
+
+def put_back(model):
+    back = model.__dict__.pop(_BACK, None)
+    if back is not None:
+        from ._utils import _attach_block_swap
+        _point_at(model, _attach_block_swap(model, *back))
+
+
 class StageHost:
     """The layers of a pipeline stage that go to host RAM while the stage is read: `ids` / `take_in` for the reader,
     `install` once the model is loaded. "auto" keeps what a training step needs free, from the checkpoint's size: the
@@ -312,11 +364,7 @@ def stage_host(layers, owned, load_bytes, device, config):
 @contextlib.contextmanager
 def shaped(model):
     """Swapped layers show their weights' shapes, for code that counts them (the pipeline split)."""
-    from ._utils import _wrapper_chain
-
-    swapper = next(
-        (s for m in _wrapper_chain(model) if (s := m.__dict__.get("_unsloth_block_swap"))), None
-    )
+    swapper = _swapper(model)
     with swapper.shaped() if swapper is not None and swapper.indices else contextlib.nullcontext():
         yield
 
