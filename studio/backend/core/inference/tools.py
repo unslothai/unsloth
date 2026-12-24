@@ -8702,6 +8702,95 @@ def _segment_has_flag(
     return False
 
 
+_PS_BSD_LETTERS = frozenset("HMOSTUXZacefghjklmnopqrstuvwx")
+_PS_BSD_VALUE_LETTERS = frozenset("OUkopqt")
+_PS_DASHED_LETTERS = frozenset("ACDFGHLMNOPTUVZacdefgjlmopqstuwy")
+_PS_DASHED_VALUE_LETTERS = frozenset("CDGOUgopqstu")
+_PS_LONG_VALUE_FLAGS = frozenset(
+    "--cols --columns --date-format --format --group --Group --lines --pid --ppid --quick-pid "
+    "--rows --sid --sort --tty --user --User --width".split()
+)
+# These make procps read dashed options as BSD ones from the start.
+_PS_FORCE_BSD_RE = re.compile(
+    r"(?:PS_PERSONALITY|CMD_ENV)=(?:bsd|old)$|I_WANT_A_BROKEN_PS=", re.IGNORECASE
+)
+
+
+def _ps_options(
+    words: "list[str]", dashed_value_letters: "frozenset[str]"
+) -> "list[tuple[bool, str, str]]":
+    options: "list[tuple[bool, str, str]]" = []
+    rest = iter(words)
+    for word in rest:
+        if word.startswith("--"):
+            value = next(rest, "") if word in _PS_LONG_VALUE_FLAGS else ""
+            options.append((True, re.split("[=:]", word)[0], value))
+            continue
+        dashed = word.startswith("-")
+        value_letters = dashed_value_letters if dashed else _PS_BSD_VALUE_LETTERS
+        letters = word.removeprefix("-")
+        for i, letter in enumerate(letters, 1):
+            if not letter.isalpha():
+                break
+            takes_value = letter in value_letters
+            value = (letters[i:] or next(rest, "")) if takes_value else ""
+            options.append((dashed, letter, value))
+            if takes_value:
+                break
+    return options
+
+
+def _ps_shows_environment(tokens: "list[str]", start: int) -> bool:
+    words: "list[str]" = []
+    skip_value = False
+    for token in tokens[start + 1 :]:
+        if token in _SHELL_SEPARATORS or not set(token) - set(";&|()"):
+            break
+        if skip_value:
+            skip_value = False
+        elif redirection := _REDIRECTION_RE.match(token):
+            skip_value = redirection.end() == len(token)
+        else:
+            words.append(token)
+    if sys.platform == "darwin":
+        # A first word without a dash gives the dashed options after it their BSD meaning too.
+        bsd = bool(words) and not words[0].startswith("-")
+        value_letters = frozenset("GOUopt" if bsd else "GOUgoptu")
+        names = {name for _, name, _ in _ps_options(words, value_letters)}
+        return "E" in names or (bsd and "e" in names)
+    options = _ps_options(words, _PS_DASHED_VALUE_LETTERS)
+    if any(letter == ("E" if dashed else "e") for dashed, letter, _ in options):
+        return True
+    if any(map(_PS_FORCE_BSD_RE.match, tokens[:start])):
+        return any(name == "e" for _, name, _ in _ps_options(words, _PS_BSD_VALUE_LETTERS))
+    # procps rereads rejected dashed options as BSD ones, where `e` shows the environment.
+    names = {name for _, name, _ in options}
+    rejected = (
+        any(len(name) == 1 and name not in _PS_DASHED_LETTERS for name in names)
+        or (names & {"o", "O", "--format"} and names & set("cfM"))
+        or {"f", "--context"} <= names
+        or (names & set("Tm") and names & {"H", "--forest"})
+        or any(
+            name in set("gstu")
+            and (value.startswith("-") or set(value) <= _PS_BSD_LETTERS - _PS_BSD_VALUE_LETTERS)
+            for _, name, value in options
+        )
+        # Only the BSD `O` takes a sort key: signed, or one letter that is not a column (c, f, s).
+        or any(name == "O" and re.match(r"[+-]|[^cfs]$", value) for _, name, value in options)
+    )
+    if not rejected:
+        return False
+    reread = _ps_options(words, _PS_BSD_VALUE_LETTERS)
+    letters = {name for _, name, _ in reread if not name.startswith("--")}
+    # The reread fails too on a word without a dash, an unknown letter or two output formats.
+    return (
+        "e" in letters
+        and all(dashed for dashed, _, _ in reread)
+        and letters <= _PS_BSD_LETTERS
+        and len(letters & set("Xjlmosuv")) < 2
+    )
+
+
 def _segment_is_recursive(tokens: list, start: int) -> bool:
     """Whether a recursive flag (-R / --recursive / an -rf style cluster) belongs to the command
     starting at ``start``: scan only up to the next separator, so `grep -R x . && chmod +x f`
@@ -9235,6 +9324,8 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
                 # Resolved binary name covers wrapped and absolute forms (env uvicorn app:api, /usr/bin/uvicorn).
                 if base in _LISTENER_BINARIES:
                     return True
+                if base == "ps" and _ps_shows_environment(tokens, _tok_idx):
+                    return True
                 if base in _HIGH_RISK_RECURSIVE_COMMANDS and _segment_is_recursive(
                     tokens, _tok_idx
                 ):
@@ -9477,6 +9568,12 @@ def _python_is_high_risk(code: str) -> bool:
             and (_node.module or "").split(".")[0] in _PY_PROCESS_MODULES
         ):
             psutil_names.add("psutil")
+        elif isinstance(_node, ast.Call) and getattr(
+            _node.func, "attr", getattr(_node.func, "id", None)
+        ) in ("__import__", "import_module"):
+            for _arg in (*_node.args[:1], *(k.value for k in _node.keywords if k.arg == "name")):
+                if (_folded_str_literal(_arg) or "").split(".")[0] in _PY_PROCESS_MODULES:
+                    psutil_names.add("psutil")
     # `import os as filesystem` rebinds the module, so aliased os.remove must resolve; posix/nt too.
     os_module_aliases: "set[str]" = {"os", "posix", "nt"}
 
@@ -9523,6 +9620,29 @@ def _python_is_high_risk(code: str) -> bool:
         if _is_os_module_ref(value):
             return True
         return isinstance(value, ast.Name) and value.id in _PY_DESTRUCTIVE_FS_MODULES
+
+    called = {id(node.func) for node in _tree_nodes(tree) if isinstance(node, ast.Call)}
+
+    def _reads_process_environment(node) -> bool:
+        if _folded_str_literal(node) in {"environ", "as_dict"}:
+            return True
+        if isinstance(node, ast.Attribute):
+            if node.attr == "as_dict":  # read = process.as_dict; read()
+                return id(node) not in called
+            return node.attr == "environ" and not _is_os_module_ref(node.value)
+        if not isinstance(node, ast.Call):
+            return False
+        name = getattr(node.func, "attr", getattr(node.func, "id", None))
+        if name not in {"as_dict", "process_iter"}:
+            return False
+        attrs = [*node.args[:1], *(k.value for k in node.keywords if k.arg == "attrs")]
+        # An empty list means every field, environment included; so does None for as_dict().
+        if not attrs or (isinstance(attrs[0], ast.Constant) and attrs[0].value is None):
+            return name == "as_dict"
+        return isinstance(attrs[0], (ast.List, ast.Tuple)) and not attrs[0].elts
+
+    if "psutil" in psutil_names and any(map(_reads_process_environment, _tree_nodes(tree))):
+        return True
 
     def _is_process_kill(node) -> bool:
         # Keyed on the psutil import: psutil.Process(pid).kill()/.terminate(), even via a bound name.
@@ -11969,7 +12089,7 @@ def list_orphaned_projects(
         try:
             with open(os.path.join(_orphan_records_dir(), name), encoding = "utf-8") as fh:
                 raw = fh.read(4096).strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):  # Finder leaves a binary .DS_Store in here.
             continue
         try:
             record = _json.loads(raw)

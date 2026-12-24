@@ -1802,7 +1802,9 @@ def _quant_state_dtype(quant_state):
 
 # Max GEMV decode rows per compute capability, from end-to-end decode A/Bs (#2798). Fixed, not timed, so
 # decoding is reproducible; others dequantize. UNSLOTH_GEMV_MAX_ROWS overrides where the Triton GEMV runs.
-_GEMV_ROWS_BY_ARCH = {(7, 5): 4, (8, 0): 2, (8, 9): 4, (12, 0): 4}
+# sm86: measured on an RTX 3070; A10 / A40 / RTX A6000 unmeasured, so GeForce only.
+_GEMV_ROWS_BY_ARCH = {(7, 5): 4, (8, 0): 2, (8, 6): 4, (8, 9): 4, (12, 0): 4}
+_GEMV_ROWS_GEFORCE_ONLY = {(8, 6)}
 _GEMV_ROWS_CAP = {}
 # Rows from which bnb gemm_4bit replaces the GEMV (default: above the cap). T4 used it from 4 rows until the
 # GEMV dequantized each tile once for all rows: Colab T4 Llama-3.2-3B decode at 4 rows, 115 vs 92 tok/s.
@@ -1821,6 +1823,8 @@ def _gemv_rows_cap(device):
             try:
                 # ROCm reports gfx versions here (gfx1200 is (12, 0)), so the table is CUDA only.
                 arch = None if _is_rocm_torch(torch) else torch.cuda.get_device_capability(device)
+                if arch in _GEMV_ROWS_GEFORCE_ONLY and not _is_geforce_device(device):
+                    arch = None
             except Exception:
                 arch = None
             cap = min(_GEMV_MAX_ROWS, _GEMV_ROWS_BY_ARCH.get(arch, 1))
@@ -1837,7 +1841,7 @@ def _gemv_rows_cap(device):
 # to 8 rows and dequantizes the rest about 2x slower than Unsloth, so follow bitsandbytes' choice there.
 # sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
 # fuses (its dequantize fallback is slower than ours). Faster memory loses at more rows: RTX 4090 at 16 rows.
-# sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
+# sm86 GeForce (RTX 3090): above the GEMV cap up to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
 # sm120 GeForce (RTX 5090, Qwen3-4B QLoRA decode, bf16): above the GEMV cap up to 8 rows, 6.6% faster end to end at
 # batch 8 and 1.1% slower at 16, where bitsandbytes fuses: smaller cards (RTX 5050 to 5080, <= 84 SMs) dequantize
 # small weights in bitsandbytes (slower than ours); RTX PRO Blackwell unmeasured.

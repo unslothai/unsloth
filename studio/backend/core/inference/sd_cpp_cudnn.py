@@ -446,6 +446,8 @@ def ensure_library(
             found = _verified_library(dest, runtime)
             if found:
                 return found, None
+            if lock is not None:
+                _remove_stale_staging(root)
             try:
                 reason = _install_locked(runtime, root, dest, status_cb, cancel_event)
             except InstallCancelled:
@@ -464,6 +466,13 @@ def ensure_library(
                     lock.release()
                 except Exception:  # noqa: BLE001
                     pass
+
+
+def _remove_stale_staging(root: Path) -> None:
+    """Call only while holding the lock file: then no other install is using a staging dir."""
+    for path in root.glob(".staging-*"):
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors = True)
 
 
 def _install_locked(

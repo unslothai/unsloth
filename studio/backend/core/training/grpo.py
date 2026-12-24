@@ -853,6 +853,7 @@ def _final_assistant(value: Any) -> Optional[str]:
 
 _ALPACA_PROMPT = ("instruction", "input")
 _CONTEXT_QA = ("context", "question")
+_READING_PAIRS = (("passage", "question"), ("article", "question"))
 _CHOICE_COLUMNS = ("choices", "options")
 
 
@@ -955,7 +956,8 @@ def build_prompt_dataset(
         prompt_column = choice[0] if len(choice) == 2 else tuple(choice[:-1])
         if choice[-1] not in columns:
             raise GRPOConfigError(f"Expected a {choice[-1]} column in the eval dataset.")
-    pair = prompt_column if prompt_column in (_ALPACA_PROMPT, _CONTEXT_QA) else None
+    pairs = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS)
+    pair = prompt_column if prompt_column in pairs else None
     prompt_col, answer_col = resolve_columns(
         columns, pair[1] if pair else prompt_column, answer_column, rewards, first_row
     )
@@ -966,6 +968,10 @@ def build_prompt_dataset(
             pair = _ALPACA_PROMPT
         elif prompt_col == "question" and answer_col not in (None, "context"):
             pair = _CONTEXT_QA
+            if "context" not in columns:
+                # BoolQ and RACE keep the reading material separate from the question.
+                sources = [p for p in _READING_PAIRS if p[0] in columns and p[0] != answer_col]
+                pair = sources[0] if len(sources) == 1 else None
     if pair and not all(
         key in columns and isinstance((first_row or {}).get(key), (str, type(None))) for key in pair
     ):
@@ -992,13 +998,19 @@ def build_prompt_dataset(
 
     def _row(example):
         prompt = example[prompt_col]
-        if pair:
+        reading = pair in _READING_PAIRS
+        if pair and not reading:
             prefix = _content_text(example[pair[0]]).strip()
             body = _content_text(prompt).strip()
             if body or pair == _ALPACA_PROMPT:
                 prompt = f"{prefix}\n\n{body}".strip()
         if choice and isinstance(prompt, str) and prompt.strip():
             prompt = _with_choices(prompt, example[choice[-1]], choice.labels)
+        # An article can mention every option without listing their labels. Check the question alone.
+        if reading and isinstance(prompt, str) and prompt.strip():
+            prefix = _content_text(example[pair[0]]).strip()
+            if prefix and prefix not in example[prompt_col]:
+                prompt = f"{prefix}\n\n{prompt.strip()}"
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
@@ -1091,8 +1103,19 @@ def grpo_config_kwargs(settings: dict, max_seq_length: int) -> dict:
 
 def prompt_token_count(tokenizer, messages: list) -> int:
     """Tokens of one prompt as GRPO generates from it (chat template plus generation prompt)."""
-    text = tokenizer.apply_chat_template(messages, tokenize = False, add_generation_prompt = True)
-    return len(tokenizer(text, add_special_tokens = False)["input_ids"])
+    try:
+        text = tokenizer.apply_chat_template(messages, tokenize = False, add_generation_prompt = True)
+    except Exception as exc:
+        if not any(m.get("role") == "tool" for m in messages):
+            raise
+        raise GRPOConfigError(
+            "This model's chat template cannot show tool results, which this dataset's prompts hold "
+            f"({exc}). Pick a model with tool calling, or a dataset without tool turns."
+        ) from exc
+    # A vision model's processor reads its first argument as images: count with the tokenizer inside it.
+    inner = getattr(tokenizer, "tokenizer", None)
+    ids = (inner if callable(inner) else tokenizer)(text, add_special_tokens = False)["input_ids"]
+    return len(ids[0] if len(ids) and isinstance(ids[0], (list, tuple)) else ids)
 
 
 def drop_overlong_prompts(dataset, tokenizer, max_prompt_length: int):

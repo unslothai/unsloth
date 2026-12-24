@@ -129,6 +129,8 @@ UNCACHED = [
     f"cuda-linux|inkling2_mini_{model}|ink_r15"
     for model in ("q4kxl|v08|g4|r16", "iq2xxs|v24|g4|r32")
 ]
+# llama.cpp refuses the cache that the wider step leaves here (UD-Q2_K_XL on 6 GB: 1,715 MiB, minimum 2,191).
+UNDER_MINIMUM = ["cuda-linux|inkling2_mini_iq2xxs|v06|g4|r64|ink_r15"]
 OTHERS = [
     "cuda-linux|gemma4_26b_a4b_q4kxl|v08|g4|r64|auto",
     "cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g4|r64|auto",
@@ -141,7 +143,12 @@ def plans(tmp_path_factory):
         pytest.skip("Linux launch harness")
     cells = _cells("cuda-linux", "ink_r15") + _cells("cuda-linux", "ink_r142")
     cells += _cells("cuda-win", "ink_r15", CARDS[:3])
-    cells += ["cuda-linux|inkling2_mini_q4kxl|v08|g4|r32|ink_r15", *UNCACHED, *OTHERS]
+    cells += [
+        "cuda-linux|inkling2_mini_q4kxl|v08|g4|r32|ink_r15",
+        *UNCACHED,
+        *UNDER_MINIMUM,
+        *OTHERS,
+    ]
     off, on = H.plan_variants(tmp_path_factory.mktemp("ink"), [(cells, OFF), (cells, {})])
     argv = lambda res: {cid: row[2] for cid, row in res.items()}
     return argv(off), argv(on)
@@ -182,6 +189,40 @@ def test_every_other_launch_keeps_its_plan(plans):
         *OTHERS,
     ]:
         assert on[cell] == off[cell], cell
+
+
+def test_a_cache_llama_cpp_would_refuse_keeps_the_old_plan(plans):
+    off, on = plans
+    [cell] = UNDER_MINIMUM
+    assert H.flag(off[cell], "--moe-cache-mib") == "auto"
+    assert on[cell] == off[cell]
+
+
+def test_the_smallest_cache_is_llama_cpps():
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._n_experts, backend._expert_used_count = 128, 8
+    backend._n_layers, backend._nextn_predict_layers = 5, 1
+    backend._loop_start, backend._loop_end, backend._loop_count = 1, 3, 3
+    down, wide = "ffn_down_exps.weight", "ffn_gate_up_exps.weight"
+    sizes = {
+        0: (256, 128),
+        1: (128, 128),
+        2: (128, 128),
+        3: (128, 128),
+        4: (64, 64),
+    }  # MiB per layer
+    table = {
+        f"blk.{i}.{name}": mib * MIB
+        for i, pair in sizes.items()
+        for name, mib in zip((down, wide), pair)
+    }
+    table["blk.0.ffn_down_exps.scale"] = 512
+    backend._gguf_tensor_table = lambda _path: table
+    # Layers 1 and 2 run three times: 384 + 7 * 256 MiB, and the first layer is a group of its own.
+    # The MTP block, the last one, is never cached.
+    assert backend._moe_cache_min_bytes("m") == 2 * 384 * MIB * 9 * 2176 // (128 * 384)
+    backend._gguf_tensor_table = lambda _path: None
+    assert backend._moe_cache_min_bytes("m") == 0
 
 
 def test_the_prompt_cache_keeps_its_ram(plans):

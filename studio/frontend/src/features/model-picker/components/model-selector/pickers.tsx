@@ -280,6 +280,7 @@ import {
   isMobileVariant,
   isRecommendableFormat,
   loadScopedGpu,
+  withMediaLoadRam,
   matchesFormatFilter,
   orderRecommendedRows,
   paramsFromId,
@@ -1270,6 +1271,7 @@ export function ModelRow({
   vramStatus,
   vramEst,
   vramBudget,
+  offloadRamGb,
   gpuGb,
   tooltipText,
   hubUrl,
@@ -1298,6 +1300,8 @@ export function ModelRow({
   vramStatus?: PickerFitStatus | null;
   vramEst?: number;
   vramBudget?: CuratedBudget;
+  /** Free RAM a measured offload tier asks for; replaces the bf16 size in the tooltip. */
+  offloadRamGb?: number;
   gpuGb?: number;
   tooltipText?: ReactNode;
   /** Hugging Face address shown on hover for Hub rows. */
@@ -1337,7 +1341,7 @@ export function ModelRow({
           ? curatedBudgetText(vramEst, gpuGb, vramBudget)
           : `Needs ~${formatGiB(vramEst)} memory (GPU: ${formatGiB(gpuGb)})`
         : vramStatus === "offload"
-          ? `~${formatGiB(vramEst)} memory. Might be slower with RAM offloading.`
+          ? `${offloadRamGb ? `Needs ~${formatGiB(offloadRamGb)} of free RAM` : `~${formatGiB(vramEst)} memory`}. Might be slower with RAM offloading.`
           : vramStatus === "tight" || vramStatus === "marginal"
             ? `~${formatGiB(vramEst)} VRAM (tight fit on ${formatGiB(gpuGb)})`
             : `~${formatGiB(vramEst)} VRAM`
@@ -3975,7 +3979,17 @@ export function HubModelPicker({
   };
   cpuLoad?: boolean;
 }) {
-  const gpu = useGpuInfo();
+  // Whether THIS picker's rows load through the diffusion backend. Not `Boolean(task)`: Audio is
+  // task-scoped but runs its GGUFs under llama.cpp / whisper.
+  const diffusionLoad = useMemo(() => {
+    const tasks = task ? (typeof task === "string" ? [task] : task) : [];
+    return tasks.some((entry) => DIFFUSION_TASKS.has(entry));
+  }, [task]);
+  const gpuInfo = useGpuInfo();
+  const gpu = useMemo(
+    () => (diffusionLoad ? withMediaLoadRam(gpuInfo) : gpuInfo),
+    [diffusionLoad, gpuInfo],
+  );
   const inferenceGpu = useInferenceGpuInfo();
   const audioCardGb = audioCppCardGb(gpu, cpuLoad);
   // Threaded into every fit call, not only the quant rows.
@@ -3994,12 +4008,6 @@ export function HubModelPicker({
       ),
     [task, quantFormatsKey],
   );
-  // Whether THIS picker's rows load through the diffusion backend. Not `Boolean(task)`: Audio is
-  // task-scoped but runs its GGUFs under llama.cpp / whisper.
-  const diffusionLoad = useMemo(() => {
-    const tasks = task ? (typeof task === "string" ? [task] : task) : [];
-    return tasks.some((entry) => DIFFUSION_TASKS.has(entry));
-  }, [task]);
   const imageLoad = useMemo(() => {
     const tasks = task ? (typeof task === "string" ? [task] : task) : [];
     return (
@@ -5046,6 +5054,7 @@ export function HubModelPicker({
         status: PickerFitStatus | null;
         est: number;
         budget?: CuratedBudget;
+        ramGb?: number;
       }
     >();
     /** Returns the verdict, not a boolean, so `marginal`/`partial` still badge. */
@@ -5163,6 +5172,7 @@ export function HubModelPicker({
           status: curatedFit.status,
           est: curatedFit.sizeGb ? Math.round(curatedFit.sizeGb) : 0,
           budget: curatedBudget(curatedFit),
+          ramGb: "ramGb" in curatedFit ? curatedFit.ramGb : undefined,
         });
         continue;
       }
@@ -6823,6 +6833,7 @@ export function HubModelPicker({
         status: PickerFitStatus | null;
         detail: string | null;
         budget?: CuratedBudget;
+        ramGb?: number;
       }
     >();
     const pipelineBudget = artifactBudget(loadScopedGpu(gpu, Boolean(task)));
@@ -6838,6 +6849,7 @@ export function HubModelPicker({
           status: curatedFit.status,
           detail: params ? formatCompact(params) : null,
           budget: curatedBudget(curatedFit),
+          ramGb: "ramGb" in curatedFit ? curatedFit.ramGb : undefined,
         });
         continue;
       }
@@ -8877,6 +8889,7 @@ export function HubModelPicker({
                                 vramStatus={info?.status ?? null}
                                 vramEst={info?.est}
                                 vramBudget={info?.budget}
+                                offloadRamGb={info?.ramGb}
                                 gpuGb={isG ? expanderGpuGb : expanderSystemGpuGb}
                                 onArrowDownIntoChildren={
                                   expandedGguf === id
@@ -9006,6 +9019,9 @@ export function HubModelPicker({
                               }
                               vramBudget={
                                 isKnownGgufRepo(id) ? undefined : vram?.budget
+                              }
+                              offloadRamGb={
+                                isKnownGgufRepo(id) ? undefined : vram?.ramGb
                               }
                               gpuGb={
                                 isKnownGgufRepo(id)

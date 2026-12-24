@@ -11,6 +11,8 @@ type SavedFile = { pasted?: string; file?: File; bytes?: ArrayBuffer; name: stri
 
 const MAX_BYTES = 200 * 1024 * 1024;
 const MAX_DRAFTS = 20;
+/** Keys of queued prompts, which the draft limit neither counts nor removes. */
+export const QUEUED_FILES_PREFIX = "queued:";
 
 type Database = Dexie & { drafts: EntityTable<SavedFiles, "key"> };
 let database: Database | undefined;
@@ -30,20 +32,23 @@ export function draftFilesRead(key: string): boolean {
   return kept.has(key);
 }
 
-export async function draftFiles(key: string): Promise<readonly File[]> {
-  const mine = kept.get(key);
-  if (mine) return mine;
-  let files: File[] = [];
+export async function savedDraftFiles(key: string): Promise<File[]> {
   try {
     const saved = await drafts().get(key);
-    files = (saved?.files ?? []).map(({ pasted, file, bytes, name, type, lastModified, annotations }) => {
+    return (saved?.files ?? []).map(({ pasted, file, bytes, name, type, lastModified, annotations }) => {
       if (pasted !== undefined) return createPastedTextFile(pasted, lastModified);
       if (annotations) return createAnnotationsFile(annotations);
       return file ?? new File([bytes ?? ""], name, { type, lastModified });
     });
   } catch {
-    files = [];
+    return [];
   }
+}
+
+export async function draftFiles(key: string): Promise<readonly File[]> {
+  const mine = kept.get(key);
+  if (mine) return mine;
+  const files = await savedDraftFiles(key);
   if (!kept.has(key)) kept.set(key, files);
   return kept.get(key)!;
 }
@@ -77,11 +82,22 @@ export function keepDraftFiles(key: string, files: readonly File[]): Promise<voi
         ),
       });
     await put(async (file) => ({ file })).catch(() => put(async (file) => ({ bytes: await file.arrayBuffer() })));
-    const old = await table.orderBy("savedAt").reverse().offset(MAX_DRAFTS).primaryKeys();
+    const keys = await table.orderBy("savedAt").reverse().primaryKeys();
+    const old = keys.filter((saved) => !saved.startsWith(QUEUED_FILES_PREFIX)).slice(MAX_DRAFTS);
     if (old.length > 0) await table.bulkDelete(old);
   });
   writes = write.catch(() => undefined);
   return writes as Promise<void>;
+}
+
+export async function dropUnusedQueuedFiles(savedBefore: number, usedKeys: () => ReadonlySet<string>): Promise<void> {
+  try {
+    const keys = await drafts().where("savedAt").below(savedBefore).primaryKeys();
+    const used = usedKeys();
+    await drafts().bulkDelete(keys.filter((key) => key.startsWith(QUEUED_FILES_PREFIX) && !used.has(key)));
+  } catch {
+    // The next start tries again.
+  }
 }
 
 export function sameFile(a: File, b: File): boolean {

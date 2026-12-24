@@ -22,7 +22,7 @@ test("only the bare /skills command matches", () => {
   }
 });
 
-test("the composer opens the Apps & Skills page instead of sending /skills", () => {
+test("the composer opens the Apps, MCP & Skills page instead of sending /skills", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const submit = thread.slice(
     thread.indexOf("const handleSubmit = useCallback("),
