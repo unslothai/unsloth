@@ -171,6 +171,19 @@ test("ChatGPT markers with nothing to show, or that cannot be read, are still le
   assert.equal(chatGPTAnswer(`Before${dropped.join("")} after.`), "Before after.");
 });
 
+test("a ChatGPT tool call keeps its arguments when a link in them has markdown in its name", () => {
+  const input = `{"name":"doc","content":"See ${marker("url", "Page | Site", "https://a.example/")}."}`;
+  const record = serviceExportToRecord({
+    title: "Doc",
+    current_node: "a",
+    mapping: {
+      a: node("a", null, { author: { role: "assistant" }, recipient: "canmore.create_textdoc", content: { content_type: "text", parts: [input] } }),
+    },
+  });
+  const [{ tool_calls }] = record?.messages as [{ tool_calls: { function: { arguments: string } }[] }];
+  assert.deepEqual(JSON.parse(tool_calls[0].function.arguments), { name: "doc", content: "See ." });
+});
+
 test("a Claude export reads thinking, tools, attachments and the latest branch", () => {
   const record = serviceExportToRecord({
     uuid: "c1",

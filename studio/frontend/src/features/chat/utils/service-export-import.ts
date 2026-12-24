@@ -198,10 +198,16 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
       continue;
     }
     if (kind === "reasoning_recap") continue;
-    const text = withoutMarkers(
+    const written =
       typeof content.text === "string"
         ? content.text
-        : joinedText(content.parts),
+        : joinedText(content.parts);
+    // A tool's input and output are not markdown: an escape would break a call's JSON.
+    const forTool =
+      role === "tool" ||
+      (typeof message.recipient === "string" && message.recipient !== "all");
+    const text = (
+      forTool ? written.replace(INLINE_MARKERS, "") : withoutMarkers(written)
     ).trim();
 
     if (role === "user") {
