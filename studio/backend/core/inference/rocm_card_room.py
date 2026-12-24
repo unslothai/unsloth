@@ -132,9 +132,8 @@ def give_up(device: Any) -> bool:
 
 
 def lift_for_decode(state: Any) -> bool:
-    """A clip's denoise is done: PyTorch gets the whole card until the clip ends, the next one leaves room again. At the
-    limit PyTorch can give its whole cache back for one allocation after another: LTX-2.5 on an RX 9060 XT took 330 s
-    instead of 20 s to decode from the second clip on. A load's first clip keeps the limit: its decode loads kernels."""
+    """A clip's decode may use the whole card: at the limit PyTorch can flush its cache for one allocation after
+    another. A load's first clip keeps the limit, its decode loads kernels; the next clip is limited again."""
     if not _LIMITED or not _done(state)["renders"]:
         return False
     index = _state_card(state)

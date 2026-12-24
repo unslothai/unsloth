@@ -283,18 +283,14 @@ def _second_clip(card, **where):
 def test_a_clips_decode_gets_the_whole_card_from_the_second_one_on(card):
     state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
     assert not R.lift_for_decode(state)
-    assert _limited(
-        card, state, error = ValueError("stopped")
-    )  # not finished: its kernels may still be missing
+    assert _limited(card, state, error = ValueError("stopped"))  # does not count as the first
     with R.render_room(state):
         assert not R.lift_for_decode(state) and card.fraction < 1.0
-        assert R.give_up("cuda:0")  # and still has the whole card to fall back on
+        assert R.give_up("cuda:0")
     state = _second_clip(card)
     for _ in range(1, R._FIRST_RENDERS):
         with R.render_room(state):
-            assert (
-                card.fraction < 1.0
-            )  # every denoise leaves room, also after a clip that was lifted
+            assert card.fraction < 1.0
             assert R.lift_for_decode(state)
             card.fill()
             assert card.free == 0
