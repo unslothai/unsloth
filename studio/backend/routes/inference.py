@@ -38868,13 +38868,16 @@ async def produce_openai_chat_completions(
         _studio_local_tool_loop = bool(_use_tools_intent) and (
             _explicit_studio_tool_loop_requested(payload) or not _client_tool_passthrough
         )
-        # A loop that names no Unsloth tool offers only the caller's own, which never ask;
-        # a tool Unsloth still adds is refused by the per-backend guard.
+        # Only the caller's own tools, which never ask. Research and a saved thread's archive still
+        # add one of ours, so those are refused here, before the switch evicts the model.
         _client_only_loop = (
             _studio_local_tool_loop
             and bool(payload.tools)
             and payload.enabled_tools == []
             and not payload.mcp_enabled
+            and not payload.deep_research_armed
+            and not _thread_has_conversation_archive(payload.thread_id)
+            and not _thread_may_archive(payload)
         )
         # Non-streaming only: pre-switch we know only intent; per-backend guards handle streams.
         if (
