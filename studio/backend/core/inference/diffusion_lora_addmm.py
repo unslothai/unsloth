@@ -191,6 +191,14 @@ def _forward(original: Any) -> Any:
         if active is None:
             _count(1)
             return original(self, x, *args, **kwargs)
+        if active and not _hooked(self.base_layer):
+            from .diffusion_rdna_lora import sums
+
+            # Radeon's native int8 layers add them inside the GEMM
+            outs = sums(x, (self.base_layer,), (self,), [active])
+            if outs is not None:
+                _count(0)
+                return outs[0]
         return _add(self, x, self.base_layer(x), active)
 
     setattr(forward, _PATCHED, True)
@@ -213,3 +221,9 @@ def install() -> bool:
         return True
     linear.forward = _forward(original)
     return True
+
+
+def prepare() -> None:
+    """Per adapter load, before anything compiles: the cards whose int8 GEMM adds adapters itself."""
+    from .diffusion_rdna_lora import prepare_cards
+    prepare_cards()
