@@ -412,7 +412,7 @@ def fingerprint(card: str) -> Optional[dict[str, Any]]:
             "torch_cuda": str(torch.version.cuda),
             "hip": str(hip),
             "torchao": _version("torchao"),
-            "triton": "off" if _triton_off() else _triton_version(),
+            "triton": _triton_version() if not _triton_off() else "off",
             "driver": driver,
             "gpu_name": str(props.name),
             "gpu_uuid": uuid,
