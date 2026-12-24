@@ -63193,9 +63193,15 @@ def _callable_takes(fn: Any, name: str) -> bool:
 def _one_row_per_card(prompt_key: Any) -> bool:
     from core.inference.diffusion_flux3 import is_window_key
     from core.inference.diffusion_multigpu import is_flux2_pair_key
+    from core.inference.diffusion_tp2_rows import is_pair_key as tp_pair_key
     from core.inference.diffusion_zimage_cfg_split import is_pair_key
 
-    return is_window_key(prompt_key) or is_pair_key(prompt_key) or is_flux2_pair_key(prompt_key)
+    return (
+        is_window_key(prompt_key)
+        or is_pair_key(prompt_key)
+        or is_flux2_pair_key(prompt_key)
+        or tp_pair_key(prompt_key)
+    )
 
 
 async def _coalesced_image_generate(
