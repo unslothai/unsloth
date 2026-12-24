@@ -78,8 +78,8 @@ TEXT_ENCODER_MIN_TRANSFORMERS = "5.10.1"
 LTX25_WORKER_RESIDENT_GB = 1.0
 # Unified memory, tight plan: the encoder streams from its file view, so an encode holds two layers and a 2 GiB margin.
 LTX25_STAGED_TE_GB = 3.0
-# On Linux what an encode takes (1,328 MiB on ROCm): it ends before the clip starts, and the budget keeps a reserve.
-LTX25_STAGED_TE_LINUX_GB = 1.4
+# Linux: an encode takes 1.3 GiB (ROCm), but it is over before the clip takes 2.8 GiB or more, which the plan leaves to its reserve.
+LTX25_STAGED_TE_LINUX_GB = 0.0
 LTX25_TE_MPS_STAGED_ENV = "UNSLOTH_LTX25_TE_MPS_STAGED"
 # 0: a load that Linux unified memory cannot hold with a resident encoder is refused, as before.
 LTX25_TE_LINUX_STAGED_ENV = "UNSLOTH_LTX25_TE_LINUX_STAGED"
@@ -1439,6 +1439,11 @@ def lend_resident_dit_for_encode(pipe: Any, client: Any) -> Optional[Callable[..
         return None
     try:
         import torch
+
+        if config.get("hosted_only"):
+            # ``stage_encoder_on_linux``: nothing is offloaded, but the last clip's cached memory is not free for the worker.
+            torch.cuda.empty_cache()
+            return None
 
         from .diffusion_memory import release_resident_groups
         from .video_ltx25_te_worker import ENCODE_MARGIN_MIB

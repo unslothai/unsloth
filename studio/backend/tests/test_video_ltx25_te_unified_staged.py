@@ -119,8 +119,8 @@ def _load_gguf(
     return backend, status, started
 
 
-# A desktop that holds 1 GB of the GPU's half, and one that holds 2 GB.
-@pytest.mark.parametrize("free_gib", [30.2, 29.1])
+# A desktop that holds 1 GB of the GPU's half, and one that holds 2.8 GB.
+@pytest.mark.parametrize("free_gib", [30.2, 28.4])
 def test_a_64_gb_linux_ryzen_ai_loads_the_default_ltx25_gguf(
     fake_runtime,  # noqa: F811
     monkeypatch,
@@ -393,3 +393,19 @@ def test_staged_unified_cuda_worker_leaves_weights_on_file_view(monkeypatch, str
     whole = sum(p.numel() * p.element_size() for p in model.parameters())
     if stream == "1":
         assert peak[0] < whole / 2
+
+
+@pytest.mark.parametrize("hosted_only", [True, False])
+def test_the_last_clips_cache_is_given_back_before_a_new_prompt_is_encoded(
+    monkeypatch, hosted_only
+):
+    from core.inference import video_ltx25
+
+    emptied = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(1))
+    monkeypatch.setattr("core.inference.host_pinning.host_pinning_allowed", lambda _dev: False)
+    client = SimpleNamespace(
+        config = {"resident": False, "device": "cuda:0", "hosted_only": hosted_only}
+    )
+    assert video_ltx25.lend_resident_dit_for_encode(SimpleNamespace(), client) is None
+    assert len(emptied) == int(hosted_only)
