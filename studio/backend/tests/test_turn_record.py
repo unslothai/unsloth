@@ -307,12 +307,56 @@ def test_a_table_row_keeps_its_header():
         ("항구 이용료가 얼마인가요", "항구 이용료 412원"),
         ("Каков портовый сбор?", "Портовый сбор: 412"),
         ("Quel est le tarif d'été ?", "Tarif d'été : 412 euros"),
+        ("请告诉我Arlow登记的自行车数量。谢谢", "Arlow登记的自行车：412"),
+        ("ค่าจอดเรือเท่าไหร่", "ค่าจอดเรือ 412 บาท"),
+        ("كم رسم Arlow وBenwick؟", "رسم Benwick: 412"),
     ],
 )
 def test_requests_in_other_languages_find_their_line(question, line):
     record, prompts, _ = loop(question, reads(10, {1: line}))
 
     assert line in left(record, prompts[-1])
+
+
+@pytest.mark.parametrize(
+    "text", ["Arlow登记的车", "Arlowに登録", "Arlow에 등록", "وArlow", "ที่Arlow"]
+)
+def test_a_name_joined_to_another_script_is_a_word(text):
+    assert "arlow" in {word for word, *_ in turn_record._words(text)}
+    assert "arlow" in checkpoint._subjects(text)
+
+
+@pytest.mark.parametrize("word", ["nguyễn", "đường", "oʻzbek", "ọláyínká", "əlaqə", "ƙarfe"])
+def test_latin_letters_of_every_language_stay_in_one_word(word):
+    assert [found for found, *_ in turn_record._words(word)] == [word]
+    assert checkpoint._subjects(word) == [word]
+
+
+def test_requests_in_a_script_without_spaces_find_each_line():
+    line = "{}登记的自行车数量：{}"
+    towns = {"Arlow": 412, "Benwick": 87, "Corrin": 1903}
+    pages = [
+        "\n\n".join(
+            f"第{k}节。{town}市议会审议了第{k * 7}项，并推迟到下次会议。" for k in range(40)
+        )
+        + "\n\n"
+        + line.format(town, count)
+        for town, count in towns.items()
+    ]
+    question = "请告诉我Arlow、Benwick和Corrin登记的自行车数量。"
+    exchanges = [
+        turn_record._exchange(call, "", text)
+        for call, text in (
+            ({"id": f"c{n}", "function": {"name": "terminal", "arguments": "{}"}}, text)
+            for n, text in enumerate(pages)
+        )
+    ]
+    items = turn_record._items(question)
+    units = turn_record._units(exchanges, [0, 1, 2], frozenset().union(*items))
+
+    ranked = [unit.text for unit in turn_record._ranked(units, items)[0][:5]]
+
+    assert all(line.format(town, count) in ranked for town, count in towns.items())
 
 
 def _minutes(notes_each):

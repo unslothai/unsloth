@@ -14112,6 +14112,7 @@ def _edit_file_apply(
                     f"\nThe other {others} edit(s) of this call were not made. If they are still "
                     "needed, send them in a call of their own."
                 )
+            result = _with_syntax_error(result, name, edits[0][1], _REPAIR_BY_EDIT)
         return result
     for index, (old, new, _) in enumerate(edits, 1):
         if not old:
@@ -14169,7 +14170,7 @@ def _edit_file_apply(
             # The ./ form records the resolved sandbox path without adding another download chip.
             name = f"./{relative}"
     # Windowed around the first replacement, rather than diffing the whole file.
-    return _edit_file_receipt(
+    receipt = _edit_file_receipt(
         before,
         first_old,
         first_new,
@@ -14177,6 +14178,7 @@ def _edit_file_apply(
         total,
         change_at = change_at,
     )
+    return _with_syntax_error(receipt, os.path.basename(target), after, _REPAIR_BY_EDIT)
 
 
 WEB_SEARCH_TOOL = {
@@ -25084,6 +25086,55 @@ def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
     return candidate + envelope, True
 
 
+# Parsing this much takes about 50 ms, an ordinary file one or two.
+_SYNTAX_CHECK_MAX_BYTES = 256 * 1024
+_MAX_SYNTAX_CHECKS = 3
+_SYNTAX_LINES_BEFORE, _SYNTAX_LINES_AFTER = 4, 3
+# Only to a model that has the tool: a chat may offer python or the terminal alone.
+_REPAIR_BY_EDIT = "Repair them with edit_file"
+
+
+def _with_syntax_error(
+    result: str,
+    name: str,
+    source: "str | bytes",
+    repair: str = "Repair them",
+) -> str:
+    """The error and the lines around it as they stand, ready for an edit; only the error if both do not fit."""
+    if not name.endswith(".py") or len(source) > _SYNTAX_CHECK_MAX_BYTES:
+        return result
+    try:
+        # As bytes: a str keeps its BOM, which the parser refuses though the file runs.
+        source = source.encode() if isinstance(source, str) else source
+        ast.parse(source, name)
+        return result
+    except SyntaxError as exc:
+        where = f"line {exc.lineno}: " if exc.lineno else ""
+        note = f"{name} has a syntax error now and will not run: {where}{exc.msg}"
+        text = source.decode("utf-8-sig", "replace")
+        lines = re.split(r"\r\n|\r|\n", text.removesuffix("\n").removesuffix("\r"))
+        around = ""
+        if exc.lineno:
+            at = min(exc.lineno, len(lines))
+            first = max(1, at - _SYNTAX_LINES_BEFORE)
+            cut = _EDIT_FILE_DIFF_LINE_CHARS
+            # Marked, or a long line's start reads as a string that never ends.
+            shown = [
+                line if len(line) <= cut else f"{line[:cut]}... (+{len(line) - cut} chars)"
+                for line in lines[first - 1 : at + _SYNTAX_LINES_AFTER]
+            ]
+            around = f"\nLines {first} to {first + len(shown) - 1} of {name} are now:\n"
+            around += "\n".join(shown) + f"\n{repair} before you go on."
+    except (ValueError, RecursionError, MemoryError):
+        return result
+    for said in dict.fromkeys((note + around, note)):
+        # Defused as a line of its own: it starts with a file's name.
+        told, fits = _append_if_fits(result, _defuse_sentinels(f"\n{said}")[1:])
+        if fits:
+            return told
+    return result
+
+
 def _fit_result_to_room(
     text,
     name = None,
@@ -26818,6 +26869,33 @@ def _snapshot_differs(before: tuple, after: tuple) -> bool:
     return before[2] is not None and after[2] is not None and before[2] != after[2]
 
 
+def _read_changed_file(workdir: str, name: str) -> bytes:
+    """A file a call left in its workdir; no link is followed, and a pipe cannot block."""
+    dir_fd, leaf = _edit_file_parent(os.path.join(os.path.realpath(workdir), name), workdir, False)
+    try:
+        if dir_fd is None and _is_outside_workdir(leaf, workdir):
+            return b""
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(leaf, flags | getattr(os, "O_BINARY", 0), dir_fd = dir_fd)
+        with os.fdopen(fd, "rb") as fh:
+            regular = S_ISREG(os.fstat(fd).st_mode)
+            return fh.read(_SYNTAX_CHECK_MAX_BYTES + 1) if regular else b""
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def _with_changed_files(result: str, sentinels: str, workdir: "str | None") -> str:
+    # A traceback of the command itself already says it.
+    if workdir and ".py" in sentinels and "SyntaxError" not in result:
+        files = json.loads(sentinels.partition("__FILES__:")[2].partition("\n")[0])
+        names = [entry["name"] for entry in files if entry["name"].endswith(".py")]
+        for name in names[:_MAX_SYNTAX_CHECKS]:
+            with contextlib.suppress(OSError):
+                result = _with_syntax_error(result, name, _read_changed_file(workdir, name))
+    return result + sentinels
+
+
 def _created_file_sentinels(
     workdir: str | None,
     before: "dict[str, tuple]",
@@ -27149,7 +27227,8 @@ def _python_exec(
 
         # Without an id every first turn shares `_default`, so a card would serve another chat's file.
         if session_id:
-            result += _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            files = _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            result = _with_changed_files(result, files, workdir)
 
         _forget_sandbox_capability_if_the_backend_failed(prepared, result)
         return result
@@ -27494,7 +27573,8 @@ def _bash_exec(
         )
         # Only for a chat that has an id (see _python_exec).
         if session_id:
-            result += _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            files = _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            result = _with_changed_files(result, files, workdir)
         _forget_sandbox_capability_if_the_backend_failed(prepared, result)
         return result
 
