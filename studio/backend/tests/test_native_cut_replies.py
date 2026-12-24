@@ -12,6 +12,7 @@ from core.inference.context_refusal import ContextBudgetExceeded
 from core.inference.cut_replies import CutReplies, _closed, _half_written
 from core.inference.orchestrator import InferenceOrchestrator
 from core.inference.tool_call_parser import (
+    MAX_ACT_REPROMPTS,
     continue_after_length_message,
     parse_tool_calls_from_text,
 )
@@ -733,6 +734,14 @@ def test_the_rest_of_a_reply_is_no_step(monkeypatch):
     writer = _Writer([*(_call("xml", _PAGE + str(n)) for n in range(3)), "Finished."], 2048)
     ran, shown = writer.run(monkeypatch, max_tool_iterations = 3)
     assert len(ran) == 3 and shown[-1] == "Finished."
+
+
+def test_an_answer_cut_on_the_last_pass_goes_on(monkeypatch):
+    # Every retry and the one tool turn are spent before it.
+    stalls = [f"I will now save page {n} with the tool." for n in range(MAX_ACT_REPROMPTS)]
+    writer = _Writer([*stalls, _call("xml", "a"), _story(700)], 2048)
+    ran, shown = writer.run(monkeypatch, max_tool_iterations = 1, nudge_tool_calls = True)
+    assert len(ran) == 1 and shown[-1] == _story(700)
 
 
 def test_the_history_holds_a_shortened_call_once_and_whole(monkeypatch):

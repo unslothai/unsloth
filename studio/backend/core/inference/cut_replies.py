@@ -204,10 +204,10 @@ class CutReplies:
 
     def steps(self, count: int) -> Iterator[int]:
         """The rest of a cut reply is no step of its own."""
-        step = -1
-        while step + 1 < count:
-            step += not (self.text or self.stopped)
+        step = 0
+        while step < count:
             yield step
+            step += not (self.text or self.stopped)
 
     def joined(self, stream: Iterable) -> Iterator:
         try:
