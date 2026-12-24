@@ -16,8 +16,10 @@ def _same_logs(
 ):
     for res in ranks:
         assert len(res["log"]) == len(one["log"])
-        for got, want in zip(res["log"], one["log"]):
+        for step, (got, want) in enumerate(zip(res["log"], one["log"])):
             for key, value in want.items():
+                if step == 0 and key == "rewards/accuracies":
+                    continue  # before the first update every pair ties, up to rounding
                 # Unsloth's CPU scorer logs the entropy of a one-process GRPO run; several ranks do not use it.
                 if (
                     isinstance(value, float)
@@ -57,6 +59,7 @@ def test_pp2_grpo_matches_one_process(family, tmp_path):
         temperature = 1.0,
         learning_rate = 1e-2,
         beta = 0.1,
+        router_aux_loss_coef = 0.0,  # Unsloth's GRPO forms none; its one-process CPU scorer would
     )
     [one] = train(str(tmp_path), "one", path, trainer = "grpo", args = args)
     two = train(str(tmp_path), "two", path, "pp=2", 2, trainer = "grpo", args = args)

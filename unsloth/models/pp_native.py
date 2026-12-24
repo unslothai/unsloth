@@ -2318,6 +2318,11 @@ def _fused_stage_loss(
     )
 
 
+def _requires_grad_output(module, args, output):
+    if output.is_leaf and output.is_floating_point() and not output.is_inference():
+        output.requires_grad_(True)
+
+
 class _PPStageModule(nn.Module):
     """What PipelineStage runs: the whole model's forward on this stage's slice.
 
@@ -2520,6 +2525,15 @@ class _PPStageModule(nn.Module):
         kwargs = dict(kwargs, use_cache = past is not None, return_dict = True)
         kwargs.update(output_attentions = False, output_hidden_states = False)
         ids = kwargs["input_ids"]
+        hook = None
+        if (
+            received is None
+            and torch.is_grad_enabled()
+            and getattr(decoder, "gradient_checkpointing", False)
+        ):
+            # Reentrant checkpointing needs an input that requires grad. Trainers that switch checkpointing off and
+            # on around a rollout do so on the driver only, and transformers 4.x forgets its own hook there.
+            hook = decoder.get_input_embeddings().register_forward_hook(_requires_grad_output)
         try:
             if received is not None:
                 self._take_over(received)
@@ -2537,6 +2551,8 @@ class _PPStageModule(nn.Module):
         finally:
             ctx.active = False
             ctx.past = ctx.router_logits = None
+            if hook is not None:
+                hook.remove()
             ctx.stage_input = ctx.ple_input = ctx.ple_output = None
         if not ctx.is_last:
             raise RuntimeError(
