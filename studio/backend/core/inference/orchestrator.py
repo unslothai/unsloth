@@ -4109,7 +4109,8 @@ class InferenceOrchestrator:
             local_fit_limits,
             prompt_budget,
         )
-        from core.inference.cut_replies import CutReplies, with_short_notes
+        from core.inference.cut_replies import CutReplies
+        from core.inference.cut_thought import with_newest_notes_alone
 
         _fits = context_overflow == "truncate_oldest" and fits_prompts(_model_info, tool_loop = True)
         cut_replies = CutReplies(
@@ -4151,7 +4152,7 @@ class InferenceOrchestrator:
             percent = compaction_percent
             if cut_replies.text or cut_replies.stopped:
                 percent = cut_replies.room.percent(percent)
-            short = with_short_notes(conversation) if _fits else conversation
+            short = with_newest_notes_alone(conversation) if _fits else conversation
             if short is not conversation:
                 # Only where the fit would compact: until then a prompt grows at its end alone.
                 line = prompt_budget(
@@ -4264,7 +4265,7 @@ class InferenceOrchestrator:
                 or messages_without_unpriced_media(conversation) is not conversation
             ):
                 return None
-            _current = conversation = with_short_notes(conversation)
+            _current = conversation = with_newest_notes_alone(conversation)
 
             def _shown(fitted):
                 kept = {id(part) for part in image_marker_parts(fitted)}
