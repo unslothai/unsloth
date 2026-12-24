@@ -190,6 +190,8 @@ def test_every_server_of_a_load_is_capped_by_its_own_card(monkeypatch, tmp_path)
     _set_fraction(monkeypatch, 0.80)
     monkeypatch.setenv("UNSLOTH_SD_CPP_REPLICAS", "2")
     b, rig = _auto_load(monkeypatch, tmp_path, sizes = SPILLS_ENCODER, host_room = 30_000)
+    # The slider moved after the load: a server started now still belongs to that load.
+    _set_fraction(monkeypatch, DEFAULT)
     calls = [_start(b, "a")]
     rig.wait(lambda: len(rig.entered) == 1)
     calls.append(_start(b, "b"))

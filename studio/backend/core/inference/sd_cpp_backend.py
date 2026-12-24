@@ -3177,6 +3177,8 @@ class _SdState:
     offload_flags: tuple[str, ...] = ()
     # ``--max-vram`` from a lowered VRAM Budget, kept apart so status still reports only real offload.
     vram_budget_flags: tuple[str, ...] = ()
+    # ``_image_vram_budget_flags`` bound to the budget this load began with; replicas start later, on plain threads.
+    load_vram_budget_flags: Optional[Callable[..., list[str]]] = None
     threads: Optional[int] = None
     sampling_method: Optional[str] = None
     flow_shift: Optional[float] = None
@@ -4708,6 +4710,9 @@ class SdCppDiffusionBackend:
                 self._cpu_backend_forced = False
                 server: Optional[SdCppServer] = None
                 vram_budget_flags: tuple[str, ...] = ()
+                load_vram_budget_flags = vram_budget_scope("image", load = True)(carry_load_budget)(
+                    _image_vram_budget_flags
+                )
                 if mode == "server":
                     assert server_binary is not None
                     # Re-resolve under the reader claim, held until _pending_server is published; an install may have swept this path during the download.
@@ -4767,7 +4772,7 @@ class SdCppDiffusionBackend:
                         # Read after the old server stopped, so its weights are not counted as used.
                         masked = _masked_primary()
                         vram_budget_flags = tuple(
-                            _image_vram_budget_flags(
+                            load_vram_budget_flags(
                                 server_binary,
                                 device,
                                 _pin_ordinal() if masked is None else masked,
@@ -4865,7 +4870,7 @@ class SdCppDiffusionBackend:
                 )
                 if mode == "oneshot":
                     vram_budget_flags = tuple(
-                        _image_vram_budget_flags(
+                        load_vram_budget_flags(
                             getattr(engine, "binary", None),
                             device,
                             _pin_ordinal(),
@@ -4899,6 +4904,7 @@ class SdCppDiffusionBackend:
                     # Pinned to the binary this load committed to, since a deferred install or fallback may change it.
                     offload_flags = committed_offload_flags,
                     vram_budget_flags = vram_budget_flags,
+                    load_vram_budget_flags = load_vram_budget_flags,
                     threads = _default_threads(),
                     sampling_method = fam.sd_cpp_sampling_method,
                     flow_shift = fam.sd_cpp_flow_shift,
@@ -5909,7 +5915,7 @@ class SdCppDiffusionBackend:
         env["CUDA_VISIBLE_DEVICES"] = sd_cpp_replicas.cuda_mask_entry(lane.ordinal)
         offload = list(without_device_backend_flags(state.offload_flags))
         # The primary's cap was read from its own card.
-        vram_budget_flags = _image_vram_budget_flags(
+        vram_budget_flags = state.load_vram_budget_flags(
             binary, state.device, lane.ordinal, offload, masked = True
         )
         server.start(
