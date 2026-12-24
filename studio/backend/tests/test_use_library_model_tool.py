@@ -824,6 +824,33 @@ def test_an_stt_model_transcribes_an_audio_file_from_the_chat_and_is_unloaded(
     assert world.calls == []
 
 
+def test_an_stt_model_another_request_loads_first_stays(world, monkeypatch):
+    import os
+
+    from core.inference import stt_registry
+
+    sidecar = SimpleNamespace(loaded_model = None, load = lambda model, **kw: None)
+    unloaded = []
+
+    async def transcribe(raw, model, language, fast, engine, request):
+        # Picked in Voice settings after this call looked, before its own load.
+        sidecar.loaded_model = "tiny"
+        await asyncio.to_thread(stt_registry.load, "tiny", "transformers")
+        return {"text": "ok"}
+
+    monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["unsloth/whisper-tiny"]))
+    monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
+    monkeypatch.setattr(stt_registry, "sidecar_for", lambda engine: sidecar)
+    monkeypatch.setattr(stt_registry, "_model_is_downloaded", lambda engine, model: False)
+    monkeypatch.setattr(stt_registry, "unload", lambda engines, **kw: unloaded.append(kw))
+    os.makedirs(world.workdir, exist_ok = True)
+    with open(os.path.join(world.workdir, "clip.wav"), "wb") as f:
+        f.write(b"1")
+    assert _call(world, {"model": "unsloth/whisper-tiny", "audio": "clip.wav"}).endswith("ok")
+    # The load itself releases the other engines.
+    assert not [kw for kw in unloaded if kw.get("expected_model")]
+
+
 def test_an_stt_model_refuses_a_path_outside_the_chat(world, monkeypatch):
     async def row(name):
         return SimpleNamespace(id = "org/asr", task = "automatic-speech-recognition")

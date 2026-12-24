@@ -1130,11 +1130,17 @@ async def _transcribe(name: str, arguments: dict, workdir: str) -> str:
     request = _producer_request(
         None, "library-model-transcribe", _abort_event(), "UTC", loaded_only = False
     )
+    found: list = []
+    token = stt_registry.resident_before_load.set(found)
     try:
         result = await _transcribe_audio_result(raw, name, None, False, engine, request = request)
     except HTTPException as exc:
         return "Error: " + _detail(exc)
     finally:
+        stt_registry.resident_before_load.reset(token)
+        if found:
+            # Another request can have loaded this model after the read above.
+            before = found[0]
         after = await asyncio.to_thread(_resident_stt, serving)
         # Only the model this call named: another transcription may have loaded a different one since.
         if after and after != before and _same_stt(after, name):

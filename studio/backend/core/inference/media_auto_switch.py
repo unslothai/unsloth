@@ -294,6 +294,15 @@ async def _start_load(
     logger.info("Media auto-switch: loading %s on the %s backend", pick.model_id, owner)
 
 
+async def _start_named_load(
+    owner: str, pick: MediaModelPick, current_subject: str, hf_token: Optional[str], load_token: str
+) -> None:
+    """In preflight as a load POST is, so an unload by ``load_token`` stops it before it evicts anything."""
+    from core.inference.chat_swap_kv import preparing_load
+    with preparing_load("image" if owner == DIFFUSION else "video", load_token):
+        await _start_load(owner, pick, current_subject, hf_token, load_token)
+
+
 async def _gated_start_load(
     owner: str,
     name: str,
@@ -375,13 +384,9 @@ async def _gated_start_load(
             )
             # Own task with a cap: a first-run native install can hold the gates for minutes
             setup = asyncio.ensure_future(
-                _start_load(
-                    owner,
-                    pick,
-                    current_subject,
-                    hf_token,
-                    **({"load_token": load_token} if load_token else {}),
-                )
+                _start_load(owner, pick, current_subject, hf_token)
+                if load_token is None
+                else _start_named_load(owner, pick, current_subject, hf_token, load_token)
             )
             media_locality._PLANNED_ORDINAL.reset(planned)  # the task copied the context
             setup.add_done_callback(_consume_detached_error)
