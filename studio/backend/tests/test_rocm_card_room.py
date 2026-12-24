@@ -689,8 +689,8 @@ def test_the_first_decode_takes_the_tile_that_fits_the_limit(card, monkeypatch, 
         card.native = card.total - limit - R.DECODE_ROOM_MIB
         assert not R.lift_for_decode(state)
         assert round(card.fraction * card.total) == limit
+        card.native = native  # what the decode reads a moment later
         assert _ltx25_tile() == (22, 16)
-    card.native = native
     assert _ltx25_tile() == (22, 19)  # without a limit as before
 
 
