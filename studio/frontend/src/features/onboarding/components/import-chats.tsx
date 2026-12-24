@@ -102,7 +102,7 @@ export function ImportChats({ state }: { state: ChatImport }) {
       animate={{ opacity: 1 }}
       transition={{ duration: 0.3 }}
       className={cn(
-        "mx-auto mt-8 flex max-w-[calc(30rem*var(--ui-space-scale,1))] items-center gap-3 rounded-2xl px-4 py-4 dark:bg-white/10 dark:shadow-[var(--composer-shadow)]",
+        "mx-auto mt-8 flex max-w-[calc(30rem*var(--ui-space-scale,1))] items-center gap-3 rounded-2xl px-4 py-4 dark:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:shadow-[var(--composer-shadow)]",
         LIGHT_CARD,
       )}
     >
