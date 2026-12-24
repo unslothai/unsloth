@@ -1800,6 +1800,40 @@ _needs_os_sandbox = pytest.mark.skipif(
 )
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason = "only bubblewrap shares the model cache")
+@_needs_os_sandbox
+def test_a_reward_reads_the_host_model_cache_but_cannot_write_it(tmp_path, monkeypatch):
+    from core.inference import sandbox_linux
+
+    hub = tmp_path / "hub"
+    hub.mkdir()
+    (hub / "model.txt").write_text("weights")
+    monkeypatch.setattr(sandbox_linux, "_model_cache_binds", lambda _workdir: {"hub": str(hub)})
+    code = (
+        "import json, os\n"
+        "def reward(completions, **kw):\n"
+        "    hub = os.path.join(os.environ['HF_HOME'], 'hub')\n"
+        "    with open(os.path.join(hub, 'model.txt')) as f:\n"
+        "        seen = [f.read()]\n"
+        "    try:\n"
+        "        open(os.path.join(hub, 'planted'), 'w').close()\n"
+        "        seen.append('wrote')\n"
+        "    except OSError:\n"
+        "        seen.append('refused')\n"
+        "    with open('seen.json', 'w') as f:\n"
+        "        json.dump(seen, f)\n"
+        "    return [1.0]\n"
+    )
+    worker = _os_sandboxed([_spec("t", code)])
+    try:
+        assert worker.score(["t"], ["p"], ["c"], {}) == {"t": [1.0]}
+        seen = json.loads(Path(worker._workdir, "seen.json").read_text())
+        assert seen == ["weights", "refused"]
+    finally:
+        worker.close()
+    assert [p.name for p in hub.iterdir()] == ["model.txt"]
+
+
 @_needs_os_sandbox
 def test_a_reward_that_leaves_its_session_does_not_outlive_close():
     worker = _os_sandboxed([_spec("escape", _ESCAPE.format(linger = 0, wait = 0))])
@@ -1908,6 +1942,7 @@ def _tampering(payload):
         ({"scores": {}, "errors": {}}, "t: returned no scores"),
         ({"scores": {"t": [float("nan")]}, "errors": {}}, "t: returned a score that is not None"),
         ({"scores": {"t": ["1"]}, "errors": {}}, "t: returned a score that is not None"),
+        ({"scores": {"t": [10**400]}, "errors": {}}, "t: returned a score that is not None"),
         ([1, 2], "t: returned no scores"),
     ],
 )
