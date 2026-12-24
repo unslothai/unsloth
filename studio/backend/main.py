@@ -545,13 +545,13 @@ from routes.video_restyle import router as video_restyle_router
 from routes.npu import router as npu_router
 from routes.system_live import router as system_live_router
 from routes.preview import router as preview_router
-from routes.linked_instances import router as linked_instances_router
 from routes.editor_preview import (
     FRAME_UPLOAD_PATH,
     MAX_FRAME as EDITOR_PREVIEW_MAX_FRAME,
     adapter_upload_allowed,
     router as editor_preview_router,
 )
+from routes.linked_instances import router as linked_instances_router
 from hub.routes import (
     inventory_router as hub_inventory_router,
     datasets_router as hub_datasets_router,
@@ -2393,6 +2393,10 @@ app.add_middleware(KeylessToolPolicyMiddleware)
 from state.tool_policy import DirectLocalToolsMiddleware  # noqa: E402
 
 app.add_middleware(DirectLocalToolsMiddleware)
+
+from core.inference.linked_instances import LinkedToolsOffMiddleware  # noqa: E402
+
+app.add_middleware(LinkedToolsOffMiddleware)
 
 from utils.remote_access_settings import RemoteAccessStopResponseMiddleware  # noqa: E402
 

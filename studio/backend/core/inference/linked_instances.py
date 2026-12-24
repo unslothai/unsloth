@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Serve models from linked Unsloth Studio instances through this server's /v1 API.
-
-A linked model is addressed as ``@<instance>/<remote model id>``. HF org names cannot start
-with ``@``, so the prefix never shadows a local id. Requests are forwarded verbatim with the
-model id unwrapped, and the response (JSON or SSE) is passed back untouched.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -23,16 +16,41 @@ from fastapi import HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
 from core.inference.api_monitor import api_monitor
-from hub.dependencies import HUB_HF_TOKEN_HEADER
+from loggers import get_logger
 from storage import linked_instances_db
+
+logger = get_logger(__name__)
 
 MODEL_PREFIX = "@"
 # Set on forwarded requests so a remote never forwards again (A links B links A).
 HOP_HEADER = "X-Unsloth-Linked-Hop"
-# The Hugging Face token is the caller's own, for a private model the remote downloads by request.
-_FORWARDED_HEADERS = ("anthropic-version", "anthropic-beta", HUB_HF_TOKEN_HEADER)
+# Body `enable_tools: false` loses to a remote's `--enable-tools`; this header does not.
+TOOLS_OFF_HEADER = "X-Unsloth-Linked-Tools-Off"
+_FORWARDED_HEADERS = ("anthropic-version", "anthropic-beta")
+
+_TOOL_FIELDS = (
+    "enable_tools",
+    "enabled_tools",
+    "mcp_enabled",
+    "deep_research_armed",
+    "confirm_tool_calls",
+    "bypass_permissions",
+    "permission_mode",
+)
+
+
+def strip_tool_fields(body: dict, instance: dict) -> list[str]:
+    if instance.get("allow_tools"):
+        return []
+    dropped = [f for f in _TOOL_FIELDS if body.get(f) not in (None, False)]
+    for field in _TOOL_FIELDS:
+        body.pop(field, None)
+    # An explicit refusal, so a remote default cannot turn them back on.
+    body["enable_tools"] = False
+    return dropped
+
+
 _CATALOG_TTL_S = 10.0
-# A remote builds /v1/models from a disk scan; a busy Windows box takes 5 to 6 s.
 _PROBE_TIMEOUT = httpx.Timeout(20.0, connect = 5.0)
 
 _catalog_cache: dict[str, tuple[float, list[dict]]] = {}
@@ -42,8 +60,7 @@ _http_client: Optional[httpx.AsyncClient] = None
 def _client() -> httpx.AsyncClient:
     global _http_client
     if _http_client is None:
-        from core.inference.external_provider import _create_shared_http_client
-        _http_client = _create_shared_http_client()
+        _http_client = httpx.AsyncClient(trust_env = False)
     return _http_client
 
 
@@ -59,11 +76,6 @@ def _is_private_host(host: str) -> bool:
 
 
 def normalize_base_url(base_url: str) -> str:
-    """Validated origin without a trailing ``/`` or ``/v1``, so either form can be pasted.
-
-    Plain http is accepted only for loopback and private LAN hosts: the remote's key rides on
-    every request, so a public URL must be https (a Cloudflare tunnel already is).
-    """
     from core.inference.providers import validate_provider_base_url
 
     url = validate_provider_base_url(base_url)
@@ -87,8 +99,17 @@ def split_model(model: object) -> Optional[tuple[str, str]]:
 
 
 def _auth_headers(instance: dict) -> dict[str, str]:
+    # DNS can move a plain http host off the LAN after saving; never send the key in clear then.
+    parts = urlsplit(instance["base_url"])
+    if parts.scheme == "http" and not _is_private_host(parts.hostname or ""):
+        raise httpx.ConnectError(
+            f"Linked instance '{instance.get('name')}' no longer resolves to this machine or "
+            "your LAN; plain http to a public address is refused."
+        )
     key = linked_instances_db.get_api_key(instance["id"])
     headers = {HOP_HEADER: "1"}
+    if not instance.get("allow_tools"):
+        headers[TOOLS_OFF_HEADER] = "1"
     if key:
         headers["Authorization"] = f"Bearer {key}"
     return headers
@@ -96,21 +117,32 @@ def _auth_headers(instance: dict) -> dict[str, str]:
 
 def _may_use_linked(request: Request) -> bool:
     from auth.authentication import request_admitted_without_credential
-    from core.inference.load_policy import LoadPolicy, current_load_policy
     from hub.services.models import account_access
 
     if request.headers.get(HOP_HEADER):
         return False
     if account_access.managed_account():
         return False
-    # An inference only key: the linked server would see the owner's key, tools and model loads included.
-    if current_load_policy() is LoadPolicy.NEVER:
-        return False
     return not request_admitted_without_credential(request)
 
 
+class LinkedToolsOffMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or not any(
+            name.lower() == TOOLS_OFF_HEADER.lower().encode()
+            for name, _ in scope.get("headers", ())
+        ):
+            await self.app(scope, receive, send)
+            return
+        from state.tool_policy import tools_force_disabled
+        with tools_force_disabled():
+            await self.app(scope, receive, send)
+
+
 async def resolve(request: Request, model: object) -> Optional[tuple[dict, str]]:
-    """``(instance, remote model id)`` when ``model`` names a linked instance, else ``None``."""
     parts = split_model(model)
     if parts is None:
         return None
@@ -118,7 +150,7 @@ async def resolve(request: Request, model: object) -> Optional[tuple[dict, str]]
     if not _may_use_linked(request):
         raise HTTPException(
             status_code = 403,
-            detail = "Linked instances need the owner's full access API key as Authorization: Bearer, or a UI session. Keyless callers and inference only keys can't use them.",
+            detail = "Linked instances need the owner's API key as Authorization: Bearer, or a UI session. Keyless callers can't use them.",
         )
     instance = await asyncio.to_thread(linked_instances_db.get_instance_by_name, name)
     if instance is None:
@@ -147,18 +179,7 @@ def _prompt_preview(body: dict) -> str:
 
 
 def _record_usage(entry_id: str, usage: object) -> None:
-    if not isinstance(usage, dict):
-        return
-    if "cache_read_input_tokens" in usage or "cache_creation_input_tokens" in usage:
-        # Anthropic counts cached input apart from input_tokens.
-        api_monitor.set_usage(
-            entry_id,
-            uncached_prompt_tokens = usage.get("input_tokens"),
-            cached_prompt_tokens = usage.get("cache_read_input_tokens"),
-            cache_creation_prompt_tokens = usage.get("cache_creation_input_tokens"),
-            completion_tokens = usage.get("output_tokens"),
-        )
-    else:
+    if isinstance(usage, dict):
         api_monitor.set_usage(
             entry_id,
             prompt_tokens = usage.get("prompt_tokens", usage.get("input_tokens")),
@@ -166,19 +187,7 @@ def _record_usage(entry_id: str, usage: object) -> None:
         )
 
 
-def _record_error(entry_id: str, payload: dict) -> None:
-    """Fail the row for an error sent in a 200 response, at top level or under "response"."""
-    nested = payload.get("response")
-    error = payload.get("error") or (nested.get("error") if isinstance(nested, dict) else None)
-    if not error and payload.get("type") == "error":
-        error = payload
-    if error:
-        message = error.get("message") if isinstance(error, dict) else error
-        api_monitor.fail_open(entry_id, str(message or "The linked instance reported an error."))
-
-
 def _record_json(entry_id: str, payload: object) -> None:
-    """Reply text and usage from a chat, Responses or Anthropic response body."""
     if not isinstance(payload, dict):
         return
     text = ""
@@ -192,13 +201,17 @@ def _record_json(entry_id: str, payload: object) -> None:
             part.get("text", "")
             for item in payload["output"]
             if isinstance(item, dict) and item.get("type") == "message"
-            for part in item.get("content") or []
-            if isinstance(part, dict)
+            for part in item.get("content") or ()
+            if isinstance(part, dict) and part.get("type") == "output_text"
         )
     if isinstance(text, str):
         api_monitor.append_reply(entry_id, text, stamp_first_token = False)
     _record_usage(entry_id, payload.get("usage"))
-    _record_error(entry_id, payload)
+
+
+_RESPONSES_REASONING_DELTAS = frozenset(
+    {"response.reasoning_text.delta", "response.reasoning_summary_text.delta"}
+)
 
 
 def _record_sse_line(entry_id: str, line: str) -> Optional[dict]:
@@ -223,20 +236,34 @@ def _record_sse_line(entry_id: str, line: str) -> Optional[dict]:
         thinking = bool(delta.get("thinking"))
     elif event.get("type") == "response.output_text.delta":
         text = event.get("delta") or ""
-    elif str(event.get("type")).startswith("response.reasoning"):
+    elif event.get("type") in _RESPONSES_REASONING_DELTAS:
         thinking = bool(event.get("delta"))
     if isinstance(text, str) and text:
         api_monitor.append_reply(entry_id, text)
     elif thinking:
-        # A reasoning model's first tokens are thinking; without this TTFT waits for the answer.
         api_monitor.mark_first_token(entry_id)
-    # Anthropic nests usage under "message", the Responses API under "response".
-    nested = event.get("message") or event.get("response")
     _record_usage(
-        entry_id, event.get("usage") or (nested.get("usage") if isinstance(nested, dict) else None)
+        entry_id,
+        event.get("usage")
+        or (event.get("message") or {}).get("usage")
+        or _dict(event.get("response")).get("usage"),
     )
-    _record_error(entry_id, event)
     return event
+
+
+def _stream_error(event: Optional[dict]) -> Optional[str]:
+    if not event:
+        return None
+    error = event.get("error")
+    if event.get("type") == "response.failed":
+        error = _dict(event.get("response")).get("error") or "response.failed"
+    elif error is None and event.get("type") == "error":
+        error = event.get("message") or "error"
+    elif error is None:
+        return None
+    if isinstance(error, dict):
+        return _text(error.get("message")) or "Error event from the linked instance"
+    return _text(error) or "Error event from the linked instance"
 
 
 def _is_usage_only(event: Optional[dict]) -> bool:
@@ -250,8 +277,16 @@ async def forward(
     *,
     subject: Optional[str] = None,
     via_api_key: bool = False,
+    body_overrides: Optional[dict] = None,
 ) -> Response:
     instance, remote_model = target
+    from core.inference.llama_keepwarm import (
+        untrack_current_media_request,
+        untrack_current_request,
+    )
+
+    untrack_current_request(request.scope)
+    untrack_current_media_request(request.scope)
     body = await request.json()
     entry_id = api_monitor.start(
         endpoint = request.url.path,
@@ -262,8 +297,13 @@ async def forward(
         via_api_key = via_api_key,
     )
     body["model"] = remote_model
+    body.update(body_overrides or {})
+    if dropped := strip_tool_fields(body, instance):
+        logger.info(
+            "linked_instance_tools_stripped",
+            extra = {"instance": instance.get("name"), "fields": dropped},
+        )
     stream = bool(body.get("stream"))
-    # For the monitor's token counts; the extra chunk is dropped unless the caller asked too.
     strip_usage = False
     if stream and path in ("chat/completions", "completions"):
         options = body.get("stream_options")
@@ -271,15 +311,14 @@ async def forward(
         if not options.get("include_usage"):
             body["stream_options"] = {**options, "include_usage": True}
             strip_usage = True
-    headers = await asyncio.to_thread(_auth_headers, instance)
+    try:
+        headers = await asyncio.to_thread(_auth_headers, instance)
+    except httpx.HTTPError as exc:
+        api_monitor.fail(entry_id, str(exc))
+        raise HTTPException(status_code = 502, detail = str(exc)) from exc
     for name in _FORWARDED_HEADERS:
         if value := request.headers.get(name):
             headers[name] = value
-
-    def unreachable(exc: httpx.HTTPError) -> HTTPException:
-        message = f"Linked instance '{instance['name']}' is unreachable ({type(exc).__name__})."
-        api_monitor.fail(entry_id, message)
-        return HTTPException(status_code = 502, detail = message)
 
     client = _client()
     upstream_request = client.build_request(
@@ -292,14 +331,20 @@ async def forward(
     try:
         upstream = await client.send(upstream_request, stream = True)
     except httpx.HTTPError as exc:
-        raise unreachable(exc) from exc
+        message = f"Linked instance '{instance['name']}' is unreachable ({type(exc).__name__})."
+        api_monitor.fail(entry_id, message)
+        raise HTTPException(status_code = 502, detail = message) from exc
 
     media_type = upstream.headers.get("content-type", "application/json")
     if not stream or upstream.status_code >= 400:
         try:
             content = await upstream.aread()
         except httpx.HTTPError as exc:
-            raise unreachable(exc) from exc
+            message = (
+                f"Linked instance '{instance['name']}' dropped the reply ({type(exc).__name__})."
+            )
+            api_monitor.fail(entry_id, message)
+            raise HTTPException(status_code = 502, detail = message) from exc
         finally:
             await upstream.aclose()
         try:
@@ -315,11 +360,18 @@ async def forward(
         else:
             _record_json(entry_id, payload)
             api_monitor.finish(entry_id)
-        return Response(content, status_code = upstream.status_code, media_type = media_type)
+        if payload is None:
+            return Response(
+                content,
+                status_code = upstream.status_code,
+                media_type = relayed_media_type(media_type),
+                headers = {**_RELAY_SAFETY_HEADERS, "Content-Disposition": "attachment"},
+            )
+        return Response(content, status_code = upstream.status_code, media_type = "application/json")
 
     async def relay():
-        # Split on bytes: "\n" never occurs inside a multi-byte UTF-8 character.
         pending = b""
+        error = None
         try:
             async for chunk in upstream.aiter_bytes():
                 *lines, pending = (pending + chunk).split(b"\n")
@@ -328,14 +380,21 @@ async def forward(
                     event = _record_sse_line(
                         entry_id, line.decode("utf-8", errors = "replace").strip()
                     )
+                    error = error or _stream_error(event)
                     if not (strip_usage and _is_usage_only(event)):
                         out.append(line + b"\n")
                 if out:
                     yield b"".join(out)
             if pending:
-                _record_sse_line(entry_id, pending.decode("utf-8", errors = "replace").strip())
+                event = _record_sse_line(
+                    entry_id, pending.decode("utf-8", errors = "replace").strip()
+                )
+                error = error or _stream_error(event)
                 yield pending
-            api_monitor.finish(entry_id)
+            if error:
+                api_monitor.fail(entry_id, error)
+            else:
+                api_monitor.finish(entry_id)
         except asyncio.CancelledError:
             api_monitor.finish(entry_id, "cancelled")
             raise
@@ -350,9 +409,12 @@ async def forward(
     return StreamingResponse(
         relay(),
         status_code = upstream.status_code,
-        media_type = media_type,
-        headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        media_type = relayed_media_type(media_type),
+        headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **_RELAY_SAFETY_HEADERS},
     )
+
+
+FORWARDED_TASKS: frozenset[str] = frozenset({"text-to-image"})
 
 
 async def fetch_models(instance: dict) -> list[dict]:
@@ -361,7 +423,8 @@ async def fetch_models(instance: dict) -> list[dict]:
         f"{instance['base_url']}/v1/models", headers = headers, timeout = _PROBE_TIMEOUT
     )
     response.raise_for_status()
-    data = response.json().get("data")
+    payload = response.json()
+    data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, list):
         raise ValueError("Unexpected /v1/models response")
     return [m for m in data if isinstance(m, dict) and isinstance(m.get("id"), str)]
@@ -384,12 +447,14 @@ async def probe(instance: dict) -> dict:
     return {
         "online": True,
         "error": None,
-        # A remote's own linked models are left out: no chains, no loops.
-        # Audio, image and video models too: those routes run locally and never forward.
         "models": [
             m
             for m in models
-            if not m["id"].startswith(MODEL_PREFIX) and m.get("task") in (None, "text-generation")
+            if not m["id"].startswith(MODEL_PREFIX)
+            and (
+                m.get("task") is None
+                or (isinstance(m["task"], str) and m["task"] in FORWARDED_TASKS)
+            )
         ],
         "latency_ms": round((time.monotonic() - started) * 1000),
     }
@@ -425,12 +490,30 @@ def forget(instance_id: str) -> None:
     _catalog_cache.pop(instance_id, None)
 
 
-# Read-only endpoints an Unsloth Studio serves to an API key; a release without one just omits it.
+_RELAYABLE_TYPES = (
+    "image/",
+    "video/",
+    "audio/",
+    "application/octet-stream",
+    "text/event-stream",
+)
+_OPAQUE_TYPE = "application/octet-stream"
+_RELAY_SAFETY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; img-src 'self' data: blob:; media-src 'self' data: blob:; sandbox",
+    "X-Frame-Options": "DENY",
+}
+
+
+def relayed_media_type(upstream_type: str) -> str:
+    base = (upstream_type or "").split(";")[0].strip().lower()
+    return base if base.startswith(_RELAYABLE_TYPES) else _OPAQUE_TYPE
+
+
 _INFO_PATHS = {
     "system": "/api/system",
     "hardware": "/api/system/hardware?include_details=true",
     "install": "/api/studio/install-source",
-    # /v1/models only flags chat models as loaded.
     "images": "/api/inference/images/status",
 }
 
@@ -482,7 +565,10 @@ def _gpus(system: dict, hardware: dict) -> list[dict]:
 
 
 async def fetch_info(instance: dict) -> dict:
-    headers = await asyncio.to_thread(_auth_headers, instance)
+    try:
+        headers = await asyncio.to_thread(_auth_headers, instance)
+    except httpx.HTTPError:
+        return {"online": False, "error": "Not reachable."}
     keys = list(_INFO_PATHS)
     results = await asyncio.gather(
         *(_get_json(instance, headers, _INFO_PATHS[k]) for k in keys), return_exceptions = True

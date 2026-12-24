@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import replace
 
 import httpx
 import pytest
@@ -14,12 +13,11 @@ from starlette.requests import Request
 
 from auth import storage as auth_storage
 from core.inference import linked_instances
-from core.inference.api_monitor import ApiMonitor
 from storage import credential_secrets, linked_instances_db
-from utils.account_context import bind_account, current_account, reset_account
 
-_REAL_MAY_USE_LINKED = linked_instances._may_use_linked
 REMOTE_KEY = "sk-unsloth-" + "a" * 32
+LAN_ADDRESS = {"remote": "192.168.1.20"}
+_REAL_MAY_USE_LINKED = linked_instances._may_use_linked
 
 
 @pytest.fixture(autouse = True)
@@ -37,7 +35,14 @@ def isolated_databases(tmp_path, monkeypatch):
         auth_storage.get_or_create_credential_encryption_key,
     )
     monkeypatch.setattr(linked_instances, "_catalog_cache", {})
-    # Owner with an API key: no managed account, not keyless.
+    real_getaddrinfo = linked_instances.socket.getaddrinfo
+
+    def getaddrinfo(host, *args, **kwargs):
+        if host == "remote":
+            return [(2, 1, 6, "", (LAN_ADDRESS["remote"], 0))]
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(linked_instances.socket, "getaddrinfo", getaddrinfo)
     monkeypatch.setattr(
         linked_instances,
         "_may_use_linked",
@@ -120,6 +125,33 @@ def test_catalog_prefixes_ids_and_drops_the_remotes_own_links(monkeypatch):
     assert [m["id"] for m in models] == ["@wsl/unsloth/a"]
     assert models[0]["loaded"] is True and models[0]["owned_by"] == "wsl"
     assert seen["auth"] == f"Bearer {REMOTE_KEY}"
+
+
+def test_catalog_lists_only_media_models_whose_endpoint_forwards(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    rows = [
+        {"id": "unsloth/chat"},
+        {"id": "unsloth/flux", "task": "text-to-image"},
+        {"id": "unsloth/tts", "task": "text-to-speech"},
+        {"id": "unsloth/stt", "task": "automatic-speech-recognition"},
+    ]
+    _remote(lambda request: httpx.Response(200, json = {"data": rows}), monkeypatch)
+    models = asyncio.run(linked_instances.catalog_objects(_request({})))
+    assert [m["id"] for m in models] == ["@wsl/unsloth/chat", "@wsl/unsloth/flux"]
+
+
+def test_status_cards_leave_out_media_models_too(monkeypatch):
+    from routes.linked_instances import _status
+
+    instance = linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    rows = [
+        {"id": "unsloth/chat", "loaded": True},
+        {"id": "unsloth/tts", "task": "text-to-speech", "loaded": True},
+    ]
+    _remote(lambda request: httpx.Response(200, json = {"data": rows}), monkeypatch)
+    status = asyncio.run(_status(instance))
+    assert status.models == ["@wsl/unsloth/chat"]
+    assert status.loaded == ["@wsl/unsloth/chat"]
 
 
 def test_offline_instance_contributes_no_models(monkeypatch):
@@ -211,16 +243,34 @@ def test_unknown_instance_is_a_404_and_a_forwarded_request_never_forwards_again(
     assert asyncio.run(linked_instances.catalog_objects(hopped)) == []
 
 
-@pytest.mark.parametrize("load_policy, ok", [("any", True), ("never", False)])
-def test_an_inference_only_key_cannot_use_linked_instances(monkeypatch, load_policy, ok):
-    # Forwarded with the owner's key, its request could run tools and load models on the remote.
+@pytest.mark.parametrize(
+    "managed, keyless, hop, allowed",
+    [
+        (False, False, False, True),
+        (True, False, False, False),
+        (False, True, False, False),
+        (False, False, True, False),
+    ],
+)
+def test_only_the_owner_with_a_credential_reaches_linked_models(
+    monkeypatch, managed, keyless, hop, allowed
+):
+    import auth.authentication as authentication
+    from hub.services.models import account_access
+
     monkeypatch.setattr(linked_instances, "_may_use_linked", _REAL_MAY_USE_LINKED)
-    account = replace(current_account(), via_api_key = True, load_policy = load_policy)
-    token = bind_account(account)
-    try:
-        assert linked_instances._may_use_linked(_request({})) is ok
-    finally:
-        reset_account(token)
+    monkeypatch.setattr(account_access, "managed_account", lambda: managed)
+    monkeypatch.setattr(authentication, "request_admitted_without_credential", lambda r: keyless)
+    linked_instances_db.create_instance("remote", "http://remote:8888", REMOTE_KEY)
+    request = _request({}, {linked_instances.HOP_HEADER: "1"} if hop else {})
+    if allowed:
+        instance, model = asyncio.run(linked_instances.resolve(request, "@remote/a"))
+        assert (instance["name"], model) == ("remote", "a")
+    else:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(linked_instances.resolve(request, "@remote/a"))
+        assert exc.value.status_code == 403
+        assert asyncio.run(linked_instances.catalog_objects(request)) == []
 
 
 def test_local_model_ids_are_not_routed():
@@ -301,6 +351,90 @@ def test_a_remote_error_fails_the_monitor_row(monkeypatch):
     assert ("fail", ("entry-1", "model not found"), {}) in monitor.calls
 
 
+def test_tool_fields_do_not_reach_an_instance_that_is_not_trusted_with_tools():
+    instance = linked_instances_db.create_instance("colab", "https://remote.example", REMOTE_KEY)
+    body = {
+        "model": "unsloth/x",
+        "enable_tools": True,
+        "enabled_tools": ["python", "terminal"],
+        "mcp_enabled": True,
+        "permission_mode": "off",
+        "bypass_permissions": True,
+        "confirm_tool_calls": True,
+        "deep_research_armed": True,
+        "messages": [{"role": "user", "content": "hi"}],
+    }
+    dropped = linked_instances.strip_tool_fields(body, instance)
+
+    assert set(dropped) == {
+        "enable_tools",
+        "enabled_tools",
+        "mcp_enabled",
+        "permission_mode",
+        "bypass_permissions",
+        "confirm_tool_calls",
+        "deep_research_armed",
+    }
+    assert body["enable_tools"] is False
+    assert not any(
+        f in body for f in ("enabled_tools", "mcp_enabled", "permission_mode", "bypass_permissions")
+    )
+    assert body["messages"] == [{"role": "user", "content": "hi"}]
+
+
+def test_tool_fields_travel_once_the_owner_allows_tools_for_that_instance():
+    instance = linked_instances_db.create_instance("colab", "https://remote.example", REMOTE_KEY)
+    linked_instances_db.update_instance(instance["id"], allow_tools = True)
+    trusted = linked_instances_db.get_instance(instance["id"])
+    body = {"enable_tools": True, "enabled_tools": ["python"], "permission_mode": "auto"}
+
+    assert linked_instances.strip_tool_fields(body, trusted) == []
+    assert body == {"enable_tools": True, "enabled_tools": ["python"], "permission_mode": "auto"}
+
+
+def test_allow_tools_is_off_for_a_new_instance_and_survives_a_rename():
+    instance = linked_instances_db.create_instance("colab", "https://remote.example", REMOTE_KEY)
+    assert instance["allow_tools"] is False
+
+    linked_instances_db.update_instance(instance["id"], allow_tools = True)
+    renamed = linked_instances_db.update_instance(instance["id"], name = "colab2")
+    assert renamed["allow_tools"] is True
+
+    assert (
+        linked_instances_db.update_instance(instance["id"], allow_tools = False)["allow_tools"]
+        is False
+    )
+
+
+def test_forward_strips_tool_fields_before_they_leave_this_machine(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    monkeypatch.setattr(linked_instances, "api_monitor", _Monitor())
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json = {"choices": [{"message": {"content": "ok"}}]})
+
+    _remote(handler, monkeypatch)
+    body = {
+        "model": "@wsl/unsloth/a",
+        "enable_tools": True,
+        "enabled_tools": ["python"],
+        "permission_mode": "off",
+        "messages": [{"role": "user", "content": "run something"}],
+    }
+    request = _request(body)
+
+    async def run():
+        target = await linked_instances.resolve(request, body["model"])
+        return await linked_instances.forward(request, "chat/completions", target)
+
+    asyncio.run(run())
+    assert seen["enable_tools"] is False
+    assert "enabled_tools" not in seen and "permission_mode" not in seen
+    assert seen["model"] == "unsloth/a"
+
+
 def test_info_merges_the_remotes_system_endpoints(monkeypatch):
     instance = linked_instances_db.create_instance("colab", "http://remote", REMOTE_KEY)
 
@@ -333,7 +467,7 @@ def test_info_merges_the_remotes_system_endpoints(monkeypatch):
         {"name": "NVIDIA L4", "vram_total_gb": 22.5, "vram_used_gb": 11.7, "utilization_pct": None}
     ]
     assert info["cpu_count"] == 12 and info["install_source"] is None
-    assert info["image_model"] is None  # the images endpoint 404s, as on an older release
+    assert info["image_model"] is None
 
 
 def test_info_names_a_loaded_image_model(monkeypatch):
@@ -413,120 +547,491 @@ def test_stream_usage_is_requested_counted_and_hidden_unless_asked(monkeypatch, 
     assert ("append_reply", ("entry-1", "hi é"), {}) in monitor.calls
 
 
-def test_a_remote_media_model_is_not_listed(monkeypatch):
-    # Read-aloud picks a loaded text-to-speech row from /v1/models, and /v1/audio never forwards.
-    rows = [
-        {"id": "qwen"},
-        {"id": "gemma", "task": "text-generation"},
-        {"id": "kokoro", "task": "text-to-speech", "loaded": True},
-        {"id": "flux", "task": "text-to-image"},
-    ]
-    _remote(lambda request: httpx.Response(200, json = {"data": rows}), monkeypatch)
-    instance = linked_instances_db.create_instance("gpu", "https://example.com", REMOTE_KEY)
-    result = asyncio.run(linked_instances.probe(instance))
-    assert [m["id"] for m in result["models"]] == ["qwen", "gemma"]
-
-
-def test_responses_api_replies_are_recorded(monkeypatch):
-    seen = {"text": [], "first": 0, "usage": []}
-    monitor = linked_instances.api_monitor
-    monkeypatch.setattr(monitor, "append_reply", lambda _id, text, **_: seen["text"].append(text))
-    monkeypatch.setattr(monitor, "mark_first_token", lambda _id: seen.update(first = 1))
-    monkeypatch.setattr(monitor, "set_usage", lambda _id, **usage: seen["usage"].append(usage))
-    usage = {"input_tokens": 3, "output_tokens": 5}
-    for event in (
-        {"type": "response.created", "response": {"usage": None}},
-        {"type": "response.reasoning_text.delta", "delta": "hm"},
-        {"type": "response.output_text.delta", "delta": "hi"},
-        {"type": "response.completed", "response": {"usage": usage}},
-    ):
-        linked_instances._record_sse_line("e", f"data: {json.dumps(event)}")
-    message = {"type": "message", "content": [{"type": "output_text", "text": "yo"}]}
-    linked_instances._record_json("e", {"output": [message], "usage": usage})
-    counted = {"prompt_tokens": 3, "completion_tokens": 5}
-    assert seen == {"text": ["hi", "yo"], "first": 1, "usage": [counted, counted]}
-
-
-@pytest.mark.parametrize(
-    "usage, prompt",
-    [
-        ({"input_tokens": 2, "cache_read_input_tokens": 98, "output_tokens": 5}, 100),
-        ({"input_tokens": 100, "input_tokens_details": {"cached_tokens": 98}}, 100),
-        ({"prompt_tokens": 100, "completion_tokens": 5}, 100),
-    ],
-)
-def test_cached_input_counts_toward_the_prompt(monkeypatch, usage, prompt):
-    monitor = ApiMonitor()
-    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
-    entry_id = monitor.start(endpoint = "/v1/messages", method = "POST", model = "@a/m", prompt = "")
-    linked_instances._record_usage(entry_id, usage)
-    assert monitor._find_locked(entry_id).prompt_tokens == prompt
-
-
-@pytest.mark.parametrize(
-    "event, status",
-    [
-        ({"type": "response.failed", "response": {"error": {"message": "boom"}}}, "error"),
-        ({"type": "error", "error": {"type": "api_error", "message": "boom"}}, "error"),
-        ({"type": "error", "message": "boom"}, "error"),
-        ({"error": {"message": "boom"}}, "error"),
-        ({"type": "response.completed", "response": {"error": None}}, "completed"),
-        ({"choices": [{"delta": {"content": "hi"}}], "error": None}, "completed"),
-    ],
-)
-def test_an_error_inside_a_200_stream_fails_the_monitor_row(monkeypatch, event, status):
+def test_responses_api_replies_are_recorded_streamed_and_not(monkeypatch):
     linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
-    monitor = ApiMonitor()
+    monitor = _Monitor()
     monkeypatch.setattr(linked_instances, "api_monitor", monitor)
-    raw = f"data: {json.dumps(event)}\n\n".encode()
+    sse = (
+        b'data: {"type": "response.reasoning_text.delta", "delta": "hmm"}\n\n'
+        b'data: {"type": "response.output_text.delta", "delta": "hi"}\n\n'
+        b'data: {"type": "response.completed", "response": '
+        b'{"usage": {"input_tokens": 4, "output_tokens": 2}}}\n\n'
+    )
+    final = {
+        "object": "response",
+        "output": [
+            {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "x"}]},
+            {"type": "message", "content": [{"type": "output_text", "text": "hello"}]},
+        ],
+        "usage": {"input_tokens": 3, "output_tokens": 1},
+    }
+
+    def handler(request: httpx.Request):
+        if json.loads(request.content).get("stream"):
+            return httpx.Response(200, content = sse, headers = {"content-type": "text/event-stream"})
+        return httpx.Response(200, json = final)
+
+    _remote(handler, monkeypatch)
+
+    async def run(stream):
+        body = {"model": "@wsl/a", "stream": stream, "input": "q"}
+        request = _request(body)
+        response = await linked_instances.forward(
+            request, "responses", await linked_instances.resolve(request, body["model"])
+        )
+        if stream:
+            [chunk async for chunk in response.body_iterator]
+
+    asyncio.run(run(True))
+    asyncio.run(run(False))
+    assert ("mark_first_token", ("entry-1",), {}) in monitor.calls
+    assert ("append_reply", ("entry-1", "hi"), {}) in monitor.calls
+    assert (
+        "set_usage",
+        ("entry-1",),
+        {"prompt_tokens": 4, "completion_tokens": 2},
+    ) in monitor.calls
+    assert ("append_reply", ("entry-1", "hello"), {"stamp_first_token": False}) in monitor.calls
+    assert (
+        "set_usage",
+        ("entry-1",),
+        {"prompt_tokens": 3, "completion_tokens": 1},
+    ) in monitor.calls
+
+
+@pytest.mark.parametrize(
+    "error_line",
+    [
+        b'data: {"error": {"message": "boom"}}\n\n',
+        b'event: error\ndata: {"type": "error", "error": {"type": "api_error", "message": "boom"}}\n\n',
+        b'data: {"type": "response.failed", "response": {"error": {"message": "boom"}}}\n\n',
+    ],
+)
+def test_an_error_event_inside_a_200_stream_fails_the_monitor_entry(monkeypatch, error_line):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    monitor = _Monitor()
+    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
+    sse = b'data: {"choices": [{"delta": {"content": "hi"}}]}\n\n' + error_line
     _remote(
-        lambda r: httpx.Response(200, content = raw, headers = {"content-type": "text/event-stream"}),
+        lambda r: httpx.Response(200, content = sse, headers = {"content-type": "text/event-stream"}),
         monkeypatch,
     )
-    request = _request({"model": "@wsl/x", "stream": True})
+    body = {
+        "model": "@wsl/a",
+        "stream": True,
+        "messages": [],
+        "stream_options": {"include_usage": True},
+    }
+    request = _request(body)
 
     async def run():
-        target = await linked_instances.resolve(request, "@wsl/x")
-        response = await linked_instances.forward(request, "responses", target)
+        response = await linked_instances.forward(
+            request, "chat/completions", await linked_instances.resolve(request, body["model"])
+        )
         return b"".join([chunk async for chunk in response.body_iterator])
 
-    assert asyncio.run(run()) == raw
-    (entry,) = monitor._entries
-    assert (entry.status, entry.error) == (status, "boom" if status == "error" else None)
+    assert asyncio.run(run()) == sse
+    assert ("fail", ("entry-1", "boom"), {}) in monitor.calls
+    assert not any(name == "finish" for name, _, _ in monitor.calls)
 
 
-def test_the_callers_hugging_face_token_reaches_the_remote(monkeypatch):
+def test_a_reply_dropped_mid_body_is_a_502_and_fails_the_monitor_entry(monkeypatch):
     linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
-    seen = []
-    _remote(lambda r: (seen.append(r.headers), httpx.Response(200, json = {}))[1], monkeypatch)
-
-    async def run(headers):
-        request = _request({"model": "@wsl/x"}, headers)
-        target = await linked_instances.resolve(request, "@wsl/x")
-        await linked_instances.forward(request, "chat/completions", target)
-
-    asyncio.run(run({"X-Unsloth-HF-Token": "hf_mine"}))
-    asyncio.run(run({}))
-    assert [h.get("x-unsloth-hf-token") for h in seen] == ["hf_mine", None]
-
-
-def test_a_reply_cut_off_after_its_headers_is_a_502(monkeypatch):
-    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
-    monitor = ApiMonitor()
+    monitor = _Monitor()
     monkeypatch.setattr(linked_instances, "api_monitor", monitor)
 
-    async def body():
-        yield b"{"
-        raise httpx.ReadError("reset")
+    class Dropping(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"choi'
+            raise httpx.ReadError("connection reset")
 
-    _remote(lambda r: httpx.Response(200, content = body()), monkeypatch)
-    request = _request({"model": "@wsl/x"})
+    _remote(lambda r: httpx.Response(200, stream = Dropping()), monkeypatch)
+    body = {"model": "@wsl/a", "messages": []}
+    request = _request(body)
 
     async def run():
-        target = await linked_instances.resolve(request, "@wsl/x")
-        await linked_instances.forward(request, "chat/completions", target)
+        await linked_instances.forward(
+            request, "chat/completions", await linked_instances.resolve(request, body["model"])
+        )
 
     with pytest.raises(HTTPException) as exc:
         asyncio.run(run())
     assert exc.value.status_code == 502
-    assert [e.status for e in monitor._entries] == ["error"]
+    assert any(name == "fail" for name, _, _ in monitor.calls)
+
+
+def test_a_forwarded_request_leaves_local_keep_warm_and_preview_ownership_alone(monkeypatch):
+    from core.inference import llama_keepwarm
+
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    _remote(lambda r: httpx.Response(200, json = {"choices": []}), monkeypatch)
+    body = {"model": "@wsl/a", "messages": []}
+    request = _request(body)
+
+    async def run():
+        await linked_instances.forward(
+            request, "chat/completions", await linked_instances.resolve(request, body["model"])
+        )
+
+    asyncio.run(run())
+    assert request.scope.get(llama_keepwarm._UNTRACKED_SCOPE_KEY) is True
+
+
+def test_the_tools_off_header_rides_until_the_owner_allows_tools(monkeypatch):
+    row = linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    seen = []
+
+    def handler(request: httpx.Request):
+        seen.append(request.headers.get(linked_instances.TOOLS_OFF_HEADER))
+        return httpx.Response(200, json = {"ok": True})
+
+    _remote(handler, monkeypatch)
+    body = {"model": "@wsl/unsloth/a", "messages": [], "enable_tools": True}
+
+    async def run():
+        request = _request(dict(body))
+        target = await linked_instances.resolve(request, body["model"])
+        return await linked_instances.forward(request, "chat/completions", target)
+
+    asyncio.run(run())
+    linked_instances_db.update_instance(row["id"], allow_tools = True)
+    linked_instances.forget(row["id"])
+    asyncio.run(run())
+    assert seen == ["1", None]
+
+
+def test_the_tools_off_header_beats_a_remote_launched_with_enable_tools():
+    from types import SimpleNamespace
+
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from routes.inference import _effective_enable_tools
+    from state.tool_policy import reset_tool_policy, set_tool_policy
+
+    async def endpoint(request):
+        return JSONResponse({"tools": _effective_enable_tools(SimpleNamespace(enable_tools = False))})
+
+    app = linked_instances.LinkedToolsOffMiddleware(Starlette(routes = [Route("/", endpoint)]))
+    set_tool_policy(True)
+    try:
+        with TestClient(app) as client:
+            assert client.get("/").json() == {"tools": True}
+            off = client.get("/", headers = {linked_instances.TOOLS_OFF_HEADER: "1"})
+            assert off.json() == {"tools": False}
+    finally:
+        reset_tool_policy()
+
+
+def test_a_plain_http_remote_that_now_resolves_public_never_gets_the_key(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    sent = []
+
+    def handler(request: httpx.Request):
+        sent.append(request.headers.get("authorization"))
+        return httpx.Response(200, json = {"ok": True})
+
+    _remote(handler, monkeypatch)
+    monkeypatch.setitem(LAN_ADDRESS, "remote", "8.8.8.8")
+    body = {"model": "@wsl/unsloth/a", "messages": []}
+    request = _request(body)
+
+    async def run():
+        target = await linked_instances.resolve(request, body["model"])
+        return await linked_instances.forward(request, "chat/completions", target)
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(run())
+    assert refused.value.status_code == 502
+    assert sent == []
+
+
+def test_status_and_info_report_a_rebound_http_remote_offline(monkeypatch):
+    row = linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    sent = []
+
+    def handler(request: httpx.Request):
+        sent.append(request.url.path)
+        return httpx.Response(200, json = {"data": []})
+
+    _remote(handler, monkeypatch)
+    monkeypatch.setitem(LAN_ADDRESS, "remote", "8.8.8.8")
+    instance = linked_instances_db.get_instance(row["id"])
+    assert asyncio.run(linked_instances.probe(instance))["online"] is False
+    assert asyncio.run(linked_instances.fetch_info(instance))["online"] is False
+    assert sent == []
+
+
+def test_linked_url_images_are_served_from_this_machine(monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
+    import routes.inference as inference
+    from core.inference import image_gallery
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (16, 8), (1, 2, 3)).save(buffer, format = "PNG")
+    remote = {
+        "created": 5,
+        "data": [{"b64_json": base64.b64encode(buffer.getvalue()).decode(), "revised_prompt": "p"}],
+    }
+    saved = []
+
+    def save(image, meta):
+        saved.append((image.size, meta))
+        return {"id": "local-1"}
+
+    monkeypatch.setattr(image_gallery, "save", save)
+    monkeypatch.setattr(inference, "_sign_image_id", lambda image_id: "tok")
+    request = Request(
+        {
+            "type": "http",
+            "scheme": "http",
+            "server": ("studio.local", 8888),
+            "path": "/v1/x",
+            "headers": [(b"host", b"studio.local:8888")],
+        }
+    )
+    response = inference._linked_images_as_local_urls(
+        request, json.dumps(remote).encode(), "a cat", ({"name": "wsl"}, "unsloth/flux")
+    )
+    item = json.loads(response.body)["data"][0]
+    assert item == {
+        "revised_prompt": "p",
+        "url": "http://studio.local:8888/api/inference/images/gallery/local-1/file-signed?token=tok",
+    }
+    assert saved[0][0] == (16, 8)
+    assert saved[0][1]["model"] == "@wsl/unsloth/flux"
+
+
+def test_forward_applies_body_overrides(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json = {"data": []})
+
+    _remote(handler, monkeypatch)
+    body = {"model": "@wsl/unsloth/flux", "prompt": "x", "response_format": "url"}
+    request = _request(body)
+
+    async def run():
+        target = await linked_instances.resolve(request, body["model"])
+        return await linked_instances.forward(
+            request, "images/generations", target, body_overrides = {"response_format": "b64_json"}
+        )
+
+    asyncio.run(run())
+    assert seen["body"]["response_format"] == "b64_json"
+    assert seen["body"]["model"] == "unsloth/flux"
+
+
+def test_a_linked_url_image_request_never_returns_the_remotes_own_url(monkeypatch):
+    import base64
+    import io
+
+    from fastapi import Response
+    from PIL import Image
+
+    import routes.inference as inference
+    from core.inference import image_gallery
+    from models.inference import ImageGenerationRequest
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(buffer, format = "PNG")
+    b64 = base64.b64encode(buffer.getvalue()).decode()
+    remote_url = "http://10.0.0.5:8888/api/inference/images/gallery/r1/file-signed?token=x"
+
+    async def resolve(request, model):
+        return ({"id": "i", "name": "wsl"}, "unsloth/flux")
+
+    async def forward(request, path, target, **kwargs):
+        if (kwargs.get("body_overrides") or {}).get("response_format") == "b64_json":
+            data = {"created": 1, "data": [{"b64_json": b64}]}
+        else:
+            data = {"created": 1, "data": [{"url": remote_url}]}
+        return Response(json.dumps(data), media_type = "application/json")
+
+    monkeypatch.setattr(inference.linked_instances, "resolve", resolve)
+    monkeypatch.setattr(inference.linked_instances, "forward", forward)
+    monkeypatch.setattr(image_gallery, "save", lambda image, meta: {"id": "local-1"})
+    monkeypatch.setattr(inference, "_sign_image_id", lambda image_id: "tok")
+    request = Request(
+        {
+            "type": "http",
+            "scheme": "http",
+            "server": ("studio.local", 8888),
+            "path": "/v1/x",
+            "headers": [(b"host", b"studio.local:8888")],
+        }
+    )
+    endpoint = getattr(
+        inference.openai_image_generations, "__wrapped__", inference.openai_image_generations
+    )
+    response = asyncio.run(
+        endpoint(
+            ImageGenerationRequest(prompt = "a cat", model = "@wsl/unsloth/flux"),
+            request,
+            current_subject = "unsloth",
+            hf_token = None,
+        )
+    )
+    url = json.loads(response.body)["data"][0]["url"]
+    assert url.startswith("http://studio.local:8888/api/inference/images/gallery/local-1/")
+
+
+def test_a_linked_jpeg_request_is_answered_by_the_remote_as_sent(monkeypatch):
+    from fastapi import Response
+
+    import routes.inference as inference
+    from models.inference import ImageGenerationRequest
+
+    sent = []
+
+    async def resolve(request, model):
+        return ({"id": "i", "name": "wsl"}, "unsloth/flux")
+
+    async def forward(request, path, target, **kwargs):
+        sent.append(kwargs.get("body_overrides"))
+        return Response(json.dumps({"data": [{"b64_json": "jpeg"}]}), media_type = "application/json")
+
+    monkeypatch.setattr(inference.linked_instances, "resolve", resolve)
+    monkeypatch.setattr(inference.linked_instances, "forward", forward)
+    endpoint = getattr(
+        inference.openai_image_generations, "__wrapped__", inference.openai_image_generations
+    )
+    response = asyncio.run(
+        endpoint(
+            ImageGenerationRequest(prompt = "a cat", model = "@wsl/unsloth/flux", output_format = "jpeg"),
+            _request({}),
+            current_subject = "unsloth",
+            hf_token = None,
+        )
+    )
+    assert sent == [None]
+    assert json.loads(response.body)["data"][0] == {"b64_json": "jpeg"}
+
+
+def test_catalog_lists_only_models_a_forwarded_endpoint_serves(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    remote = [
+        {"id": "unsloth/chat"},
+        {"id": "unsloth/flux", "task": "text-to-image"},
+        {"id": "unsloth/wan", "task": "text-to-video"},
+        {"id": "unsloth/whisper", "task": "automatic-speech-recognition"},
+        {"id": "unsloth/kokoro", "task": "text-to-speech"},
+        {"id": "unsloth/demucs", "task": "audio-to-audio"},
+    ]
+    _remote(lambda request: httpx.Response(200, json = {"data": remote}), monkeypatch)
+    models = asyncio.run(linked_instances.catalog_objects(_request({})))
+    assert [m["id"] for m in models] == ["@wsl/unsloth/chat", "@wsl/unsloth/flux"]
+
+
+def test_a_linked_embedding_model_is_forwarded(monkeypatch):
+    import routes.inference as inference
+
+    seen = {}
+
+    async def resolve(request, model):
+        return ({"id": "i", "name": "wsl"}, "unsloth/embed")
+
+    async def forward(request, path, target, **kwargs):
+        seen["path"] = path
+        return httpx.Response(200)
+
+    monkeypatch.setattr(inference.linked_instances, "resolve", resolve)
+    monkeypatch.setattr(inference.linked_instances, "forward", forward)
+    endpoint = getattr(inference.openai_embeddings, "__wrapped__", inference.openai_embeddings)
+    request = _request({"model": "@wsl/unsloth/embed", "input": "hi"})
+    asyncio.run(endpoint(request, current_subject = "unsloth"))
+    assert seen["path"] == "embeddings"
+
+
+def test_linked_requests_ignore_environment_proxies(monkeypatch):
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setattr(linked_instances, "_http_client", None)
+    assert linked_instances._client().trust_env is False
+
+
+def test_a_streamed_linked_image_request_is_relayed_not_rewritten(monkeypatch):
+    from fastapi.responses import StreamingResponse
+
+    import routes.inference as inference
+    from models.inference import ImageGenerationRequest
+
+    async def resolve(request, model):
+        return ({"id": "i", "name": "wsl"}, "unsloth/flux")
+
+    async def forward(request, path, target, **kwargs):
+        assert not kwargs.get("body_overrides")
+
+        async def chunks():
+            yield b"data: [DONE]\n\n"
+
+        return StreamingResponse(chunks(), media_type = "text/event-stream")
+
+    monkeypatch.setattr(inference.linked_instances, "resolve", resolve)
+    monkeypatch.setattr(inference.linked_instances, "forward", forward)
+    request = Request({"type": "http", "path": "/v1/x", "headers": []})
+    endpoint = getattr(
+        inference.openai_image_generations, "__wrapped__", inference.openai_image_generations
+    )
+    response = asyncio.run(
+        endpoint(
+            ImageGenerationRequest(prompt = "a cat", model = "@wsl/unsloth/flux", stream = True),
+            request,
+            current_subject = "unsloth",
+            hf_token = None,
+        )
+    )
+    assert isinstance(response, StreamingResponse)
+
+
+def test_pointing_a_link_at_another_machine_drops_its_tools_grant():
+    instance = linked_instances_db.create_instance("wsl", "http://remote:8888", REMOTE_KEY)
+    linked_instances_db.update_instance(instance["id"], allow_tools = True)
+    assert linked_instances_db.update_instance(instance["id"], name = "wsl2")["allow_tools"] is True
+    moved = linked_instances_db.update_instance(instance["id"], base_url = "http://other:8888")
+    assert moved["allow_tools"] is False
+    regranted = linked_instances_db.update_instance(
+        instance["id"], base_url = "http://third:8888", allow_tools = True
+    )
+    assert regranted["allow_tools"] is True
+
+
+@pytest.mark.parametrize(
+    "catalog",
+    [[{"id": "x"}], {"data": [{"id": "unsloth/a", "task": ["text-to-image"]}]}],
+)
+def test_a_malformed_remote_catalog_reads_as_offline_or_skips_the_row(monkeypatch, catalog):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    _remote(lambda request: httpx.Response(200, json = catalog), monkeypatch)
+    objects = asyncio.run(linked_instances.catalog_objects(_request({})))
+    assert objects == []
+
+
+def test_a_forwarded_non_json_reply_is_never_relayed_as_a_document(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    _remote(
+        lambda request: httpx.Response(
+            200, content = b"<script>alert(1)</script>", headers = {"content-type": "text/html"}
+        ),
+        monkeypatch,
+    )
+    body = {"model": "@wsl/unsloth/a", "messages": []}
+    request = _request(body)
+
+    async def run():
+        target = await linked_instances.resolve(request, body["model"])
+        return await linked_instances.forward(request, "chat/completions", target)
+
+    response = asyncio.run(run())
+    assert response.media_type == "application/octet-stream"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["content-disposition"] == "attachment"

@@ -12150,7 +12150,6 @@ async def _refuse_ignored_alias_load_settings(
         request.url.path.rstrip("/").endswith("/embeddings")
         or connection_api.is_published_id(alias["model"])
         or _connection_model_ref(alias["model"]) is not None
-        or linked_instances.split_model(alias["model"]) is not None
     )
     if not ignored:
         from core.inference.local_model_resolver import local_target_is_gguf
@@ -45719,21 +45718,17 @@ async def loaded_inference_models(current_subject: str = Depends(get_current_sub
     return {"object": "list", "data": [{**entry, "loaded": True} for entry in models]}
 
 
-async def _openai_catalog_with_aliases(
-    quant_pins: bool = False, linked_for: Optional[Request] = None
-) -> list[dict]:
-    """The catalog plus alias rows. ``linked_for`` adds the linked models that request may use."""
+async def _openai_catalog_with_aliases(quant_pins: bool = False) -> list[dict]:
     from utils.model_aliases import alias_model_objects
 
-    objects, linked = await asyncio.gather(
-        _openai_catalog_objects(quant_pins = True) if quant_pins else _openai_catalog_objects(),
-        linked_instances.catalog_objects(linked_for),
-    )
+    if quant_pins:
+        objects = await _openai_catalog_objects(quant_pins = True)
+    else:
+        objects = await _openai_catalog_objects()
     # Add grants after the shared local scan. Never cache one key's models for another.
     connected = await asyncio.to_thread(connection_api.catalog)
     if connected:
         objects = [*objects, *connected]
-    objects = [*objects, *linked]
     aliases = await asyncio.to_thread(
         lambda: [
             _alias_row_for_its_launch(row)
@@ -45762,13 +45757,17 @@ async def openai_list_models(
     OpenAI-compatible model listing endpoint (``GET /v1/models``).
 
     Lists local models and the connected chat models granted to this API key.
-    Only local models carry a ``loaded`` flag. Models on linked instances
-    follow as ``@<instance>/<id>``.
+    Only local models carry a ``loaded`` flag.
+    Models on linked instances follow as ``@<instance>/<id>``.
     """
     wanted = {m.strip() for m in (output_modalities or "").split(",")}
     data: list = []
     if wanted != {"decisions"}:
-        data = await _openai_catalog_with_aliases(quant_pins = True, linked_for = request)
+        local, linked = await asyncio.gather(
+            _openai_catalog_with_aliases(quant_pins = True),
+            linked_instances.catalog_objects(request),
+        )
+        data = local + linked
     if wanted & {"all", "decisions"}:
         from routes.systemone import decision_model_objects
         data += await asyncio.to_thread(decision_model_objects)
@@ -45878,7 +45877,7 @@ async def openai_retrieve_model(
                 f"The model '{model_id}' does not exist",
                 status = 404,
                 code = "model_not_found",
-                param = "id",
+                param = "model",
             ),
         )
 
@@ -45918,10 +45917,7 @@ async def openai_retrieve_model(
         ):
             return _with_openai_residency({**entry, "loaded": True})
 
-    # Linked servers are asked only for an alias of theirs: an offline one takes seconds to fail.
-    objects = await _openai_catalog_with_aliases(
-        linked_for = request if linked_instances.split_model(aliased) else None
-    )
+    objects = await _openai_catalog_with_aliases()
     for model in objects:
         # Case-insensitive to match the resolver, which lowercases its index.
         mid = model.get("id")
@@ -46732,14 +46728,18 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
     Proxies to the running llama-server's ``/v1/completions`` when a GGUF model is
     loaded or to a managed vLLM/SGLang engine's, and serves an MLX model in process.
     """
+    try:
+        _linked_model = _raw_body_model(await request.json())
+    except (json.JSONDecodeError, ValueError):
+        _linked_model = None
+    if linked := await linked_instances.resolve(request, _linked_model):
+        return await _forward_linked(request, "completions", linked, current_subject)
     from utils.hardware import DeviceType, get_device
 
     try:
         _pre = await request.json()
     except (json.JSONDecodeError, ValueError):
         _pre = _UNPARSEABLE_BODY
-    if linked := await linked_instances.resolve(request, _raw_body_model(_pre)):
-        return await _forward_linked(request, "completions", linked, current_subject)
     if connection_api.is_published_id(_raw_body_model(_pre)):
         raise HTTPException(status_code = 400, detail = "Use /v1/chat/completions for this model.")
     _mlx_device = await asyncio.to_thread(get_device) == DeviceType.MLX
@@ -63026,6 +63026,45 @@ def _absolute_image_url(request: Request, image_id: str) -> str:
     return str(request.base_url).rstrip("/") + relative
 
 
+def _linked_images_as_local_urls(
+    request: Request, content: bytes, prompt: str, linked: tuple
+) -> Response:
+    from PIL import Image
+
+    from core.inference import image_gallery
+
+    instance, remote_model = linked
+    try:
+        payload = json.loads(content)
+    except ValueError:
+        payload = None
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code = 502,
+            detail = f"Linked instance '{instance['name']}' returned no image data.",
+        )
+    created = payload.get("created") or int(time.time())
+    for index, item in enumerate(payload.get("data") or []):
+        encoded = item.pop("b64_json", None) if isinstance(item, dict) else None
+        if not encoded:
+            continue
+        image = Image.open(io.BytesIO(base64.b64decode(encoded)))
+        image.load()
+        record = image_gallery.save(
+            image,
+            {
+                "prompt": prompt,
+                "width": image.width,
+                "height": image.height,
+                "model": f"{linked_instances.MODEL_PREFIX}{instance['name']}/{remote_model}",
+                "batch_index": index,
+                "created_at": float(created),
+            },
+        )
+        item["url"] = _absolute_image_url(request, record["id"])
+    return JSONResponse(payload)
+
+
 @studio_router.get("/images/gallery/{image_id}/file-signed")
 async def get_gallery_image_file_signed(image_id: str, token: str = Query(...)):
     """Serve one gallery PNG gated by the HMAC token instead of the bearer, for the
@@ -63091,6 +63130,22 @@ async def openai_image_generations(
 
     With media auto-switch on, ``model`` names the image model to serve on and is loaded
     when it is not the resident one; with it off ``model`` stays informational."""
+    if linked := await linked_instances.resolve(request, body.model):
+        if body.response_format == "b64_json" or body.stream or body.output_format != "png":
+            return await _forward_linked(request, "images/generations", linked, current_subject)
+        response = await linked_instances.forward(
+            request,
+            "images/generations",
+            linked,
+            subject = current_subject,
+            via_api_key = _request_used_api_key(request),
+            body_overrides = {"response_format": "b64_json"},
+        )
+        if response.status_code >= 400:
+            return response
+        return await asyncio.to_thread(
+            _linked_images_as_local_urls, request, response.body, body.prompt, linked
+        )
     if body.stream:
         raise HTTPException(
             status_code = 400,

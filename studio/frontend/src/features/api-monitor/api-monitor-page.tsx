@@ -41,7 +41,6 @@ import {
   createModelConfigHandoffRequestId,
 } from "@/features/model-picker";
 import { useIsAccountOwner } from "@/features/auth";
-import { useLinkedInstancesOverview } from "@/features/settings/hooks/use-linked-instances-overview";
 import { loadedModelLabel } from "@/features/loaded-models";
 import { isNpuModelId, useNpuDisplayNames } from "@/features/npu";
 import {
@@ -107,7 +106,6 @@ import {
   useApiExampleChoices,
 } from "./components/api-example-box";
 import { ApiExampleDialog } from "./components/api-example-dialog";
-import { LinkedInstancesRail } from "./components/linked-instances-rail";
 import { ApiModelLoadControls } from "./components/api-model-load-controls";
 import { SavedModelSettingsPanel } from "./components/saved-model-settings";
 import { isLifecycleEntry, lifecycleLabel } from "./lifecycle";
@@ -1105,7 +1103,6 @@ export function ApiMonitorPage(): ReactElement {
   const serverUrl = usePlatformStore((s) => s.serverUrl);
   const cloudflareUrl = usePlatformStore((s) => s.cloudflareUrl);
   const isOwner = useIsAccountOwner();
-  const linked = useLinkedInstancesOverview(isOwner);
   const lanUrls = usePlatformStore((s) => s.lanUrls);
   const runtime = useChatModelRuntime();
   const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
@@ -1887,10 +1884,6 @@ export function ApiMonitorPage(): ReactElement {
           >
             <RemoteAccessSection title="Global HTTPS" inline={true} />
           </section>
-        ) : null}
-
-        {isOwner && linked.instances.length > 0 ? (
-          <LinkedInstancesRail overview={linked} />
         ) : null}
 
         {error ? <Banner>{error}</Banner> : null}

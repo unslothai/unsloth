@@ -1,22 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CRUD and health checks for linked Unsloth Studio instances. Owner-only, UI session only."""
-
 import asyncio
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
-from core import colab_launcher
 from core.inference import linked_instances
 from hub.services.models import account_access
 from models.linked_instances import (
-    ColabCapability,
-    ColabLaunchJob,
-    ColabLaunchRequest,
-    ColabSession,
     LinkedInstance,
     LinkedInstanceCreate,
     LinkedInstanceInfo,
@@ -79,59 +71,6 @@ async def linked_instances_info():
     return [LinkedInstanceInfo(id = i["id"], **r) for i, r in zip(instances, results)]
 
 
-@router.get(
-    "/colab/capability", response_model = ColabCapability, dependencies = [Depends(_require_owner_ui)]
-)
-async def colab_capability():
-    return await asyncio.to_thread(colab_launcher.capability)
-
-
-@router.get(
-    "/colab/launch",
-    response_model = Optional[ColabLaunchJob],
-    dependencies = [Depends(_require_owner_ui)],
-)
-async def colab_launch_status():
-    return colab_launcher.current_job()
-
-
-@router.post(
-    "/colab/launch", response_model = ColabLaunchJob, dependencies = [Depends(_require_owner_ui)]
-)
-async def colab_launch(payload: ColabLaunchRequest):
-    try:
-        return await asyncio.to_thread(colab_launcher.start_launch, payload.gpu, payload.name)
-    except ValueError as exc:
-        raise HTTPException(status_code = 409, detail = str(exc)) from exc
-
-
-@router.post(
-    "/colab/launch/cancel",
-    response_model = Optional[ColabLaunchJob],
-    dependencies = [Depends(_require_owner_ui)],
-)
-async def colab_launch_cancel():
-    return colab_launcher.cancel_launch()
-
-
-@router.get(
-    "/colab/sessions", response_model = list[ColabSession], dependencies = [Depends(_require_owner_ui)]
-)
-async def colab_sessions():
-    return await asyncio.to_thread(colab_launcher.list_sessions)
-
-
-@router.post("/colab/sessions/{session}/stop", dependencies = [Depends(_require_owner_ui)])
-async def colab_stop(session: str):
-    try:
-        await asyncio.to_thread(colab_launcher.stop_session, session)
-    except KeyError as exc:
-        raise HTTPException(status_code = 404, detail = "Colab session not found") from exc
-    except colab_launcher.LaunchError as exc:
-        raise HTTPException(status_code = 502, detail = str(exc)) from exc
-    return {"stopped": True}
-
-
 @router.post("", response_model = LinkedInstance, dependencies = [Depends(_require_owner_ui)])
 async def create_linked_instance(payload: LinkedInstanceCreate):
     base_url = await _normalized_url(payload.base_url)
@@ -157,6 +96,7 @@ async def update_linked_instance(instance_id: str, payload: LinkedInstanceUpdate
             name = payload.name,
             base_url = base_url,
             api_key = payload.api_key.strip() if payload.api_key else None,
+            allow_tools = payload.allow_tools,
         )
     except linked_instances_db.DuplicateName as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc

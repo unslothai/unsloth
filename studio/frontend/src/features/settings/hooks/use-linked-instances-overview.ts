@@ -14,6 +14,7 @@ import {
 const byId = <T extends { id: string }>(rows: T[]) =>
   Object.fromEntries(rows.map((r) => [r.id, r])) as Record<string, T>;
 
+/** Linked instances with their reachability and machine details, polled while `enabled`. */
 export function useLinkedInstancesOverview(enabled: boolean, pollMs = 30_000) {
   const [instances, setInstances] = useState<LinkedInstance[]>([]);
   const [statuses, setStatuses] = useState<

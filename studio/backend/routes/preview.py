@@ -16,7 +16,6 @@ from loggers import get_logger
 
 from auth.authentication import authenticated_without_credential, get_current_subject
 from auth.storage import DEFAULT_ADMIN_USERNAME
-from core.inference import linked_instances
 from models.inference import ChatCompletionRequest, LoadRequest
 from routes.inference import (
     _reject_unsupported_content_parts,
@@ -170,9 +169,7 @@ async def _serve_chat(
     is_lora = (path / "adapter_config.json").exists()
     payload = _sanitize_preview_payload(payload, is_lora)
     # Public preview links always serve the selected checkpoint.
-    if isinstance(payload.model, str) and payload.model.startswith(
-        ("external::", "connection::", linked_instances.MODEL_PREFIX)
-    ):
+    if isinstance(payload.model, str) and payload.model.startswith(("external::", "connection::")):
         payload = payload.model_copy(
             update = {"model": run if not checkpoint else f"{run}/{checkpoint}"}
         )

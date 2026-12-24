@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Other Unsloth Studio instances linked to this one by URL and API key.
-
-The key is encrypted in ``credential_secrets``; this table holds only the name and URL.
-"""
-
 from __future__ import annotations
 
 import re
@@ -14,10 +9,9 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 from storage import credential_secrets
-from storage.studio_db import connect_studio_db
 from utils.paths import ensure_dir, studio_db_path
 
 LINKED_INSTANCE_API_KEY_KIND = "linked_instance_api_key"
@@ -39,25 +33,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             id TEXT NOT NULL PRIMARY KEY,
             name TEXT NOT NULL UNIQUE,
             base_url TEXT NOT NULL,
+            allow_tools INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
-        )
-        """
-    )
-    # Colab VMs this machine started; kept until stopped because they bill until then.
-    # vms_before: same-GPU VMs already running when `colab new` started; NULL once it saved this one.
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS colab_sessions (
-            session TEXT NOT NULL PRIMARY KEY,
-            name TEXT NOT NULL,
-            gpu TEXT NOT NULL,
-            auth TEXT,
-            runner TEXT,
-            distro TEXT,
-            instance_id TEXT,
-            vms_before TEXT,
-            created_at TEXT NOT NULL
         )
         """
     )
@@ -72,7 +50,7 @@ def reset_schema_state_for_tests() -> None:
 def get_connection() -> sqlite3.Connection:
     db_path = studio_db_path()
     ensure_dir(db_path.parent)
-    conn = connect_studio_db(db_path, timeout = 5.0)
+    conn = sqlite3.connect(str(db_path), timeout = 5.0)
     conn.row_factory = sqlite3.Row
     if db_path not in _schema_ready:
         with _schema_lock:
@@ -91,6 +69,7 @@ def _row(row: sqlite3.Row) -> dict:
         "id": row["id"],
         "name": row["name"],
         "base_url": row["base_url"],
+        "allow_tools": bool(row["allow_tools"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -161,14 +140,21 @@ def update_instance(
     name: Optional[str] = None,
     base_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    allow_tools: Optional[bool] = None,
 ) -> Optional[dict]:
-    if get_instance(instance_id) is None:
+    current = get_instance(instance_id)
+    if current is None:
         return None
-    fields: dict[str, str] = {}
+    fields: dict[str, object] = {}
     if name is not None:
         fields["name"] = validate_name(name)
     if base_url is not None:
         fields["base_url"] = base_url
+        # The tools grant was for the old machine.
+        if allow_tools is None and base_url != current["base_url"]:
+            allow_tools = False
+    if allow_tools is not None:
+        fields["allow_tools"] = 1 if allow_tools else 0
     fields["updated_at"] = datetime.now(timezone.utc).isoformat()
     credential_secrets.ensure_schema()
     conn = get_connection()
@@ -207,98 +193,3 @@ def delete_instance(instance_id: str) -> bool:
 
 def get_api_key(instance_id: str) -> Optional[str]:
     return credential_secrets.get_secret(LINKED_INSTANCE_API_KEY_KIND, instance_id)
-
-
-_COLAB_COLUMNS = (
-    "session",
-    "name",
-    "gpu",
-    "auth",
-    "runner",
-    "distro",
-    "instance_id",
-    "vms_before",
-    "created_at",
-)
-
-
-def record_colab_session(
-    session: str,
-    name: str,
-    gpu: str,
-    *,
-    auth: Optional[str] = None,
-    runner: Optional[str] = None,
-    distro: Optional[str] = None,
-    vms_before: Iterable[str] = (),
-) -> None:
-    conn = get_connection()
-    try:
-        with conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO colab_sessions "
-                "(session, name, gpu, auth, runner, distro, instance_id, vms_before, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)",
-                (
-                    session,
-                    name,
-                    gpu,
-                    auth,
-                    runner,
-                    distro,
-                    " ".join(vms_before),
-                    datetime.now(timezone.utc).isoformat(),
-                ),
-            )
-    finally:
-        conn.close()
-
-
-def confirm_colab_session(session: str) -> None:
-    conn = get_connection()
-    try:
-        with conn:
-            conn.execute(
-                "UPDATE colab_sessions SET vms_before = NULL WHERE session = ?", (session,)
-            )
-    finally:
-        conn.close()
-
-
-def set_colab_session_instance(session: str, instance_id: str) -> None:
-    conn = get_connection()
-    try:
-        with conn:
-            conn.execute(
-                "UPDATE colab_sessions SET instance_id = ? WHERE session = ?",
-                (instance_id, session),
-            )
-    finally:
-        conn.close()
-
-
-def get_colab_session(session: str) -> Optional[dict]:
-    conn = get_connection()
-    try:
-        row = conn.execute("SELECT * FROM colab_sessions WHERE session = ?", (session,)).fetchone()
-        return {c: row[c] for c in _COLAB_COLUMNS} if row else None
-    finally:
-        conn.close()
-
-
-def list_colab_sessions() -> list[dict]:
-    conn = get_connection()
-    try:
-        rows = conn.execute("SELECT * FROM colab_sessions ORDER BY created_at").fetchall()
-        return [{c: r[c] for c in _COLAB_COLUMNS} for r in rows]
-    finally:
-        conn.close()
-
-
-def delete_colab_session(session: str) -> None:
-    conn = get_connection()
-    try:
-        with conn:
-            conn.execute("DELETE FROM colab_sessions WHERE session = ?", (session,))
-    finally:
-        conn.close()

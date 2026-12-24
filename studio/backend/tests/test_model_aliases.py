@@ -433,31 +433,6 @@ def test_retrieve_alias_to_an_unloaded_pin_reports_status(store, monkeypatch):
     assert got["status"] == {"value": "unloaded"}
 
 
-def test_an_alias_of_a_linked_model_is_listed_and_retrieved(store, monkeypatch):
-    import routes.inference as inference
-
-    asked = []
-
-    async def local(quant_pins = False):
-        return [{"id": "local", "object": "model"}]
-
-    async def linked(request):
-        asked.append(request)
-        return [{"id": "@colab/org/m", "object": "model"}] if request else []
-
-    monkeypatch.setattr(inference, "_openai_model_objects", lambda: [])
-    monkeypatch.setattr(inference, "_openai_catalog_objects", local)
-    monkeypatch.setattr(inference.linked_instances, "catalog_objects", linked)
-    set_model_aliases([{"name": "big", "model": "@colab/org/m"}])
-    listed = asyncio.run(inference.openai_list_models(current_subject = "o", request = "r"))["data"]
-    assert [m["id"] for m in listed] == ["local", "@colab/org/m", "big"]
-    got = asyncio.run(inference.openai_retrieve_model("big", current_subject = "o", request = "r"))
-    assert got["alias_for"] == "@colab/org/m"
-    # A local id never waits on a linked server.
-    asyncio.run(inference.openai_retrieve_model("local", current_subject = "o", request = "r"))
-    assert asked == ["r", "r", None]
-
-
 @pytest.mark.parametrize(
     "path",
     ["/v1/chat/completions/", "/api/inference/chat/completions", "/v1/messages", "/v1/responses"],
