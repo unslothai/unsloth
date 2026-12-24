@@ -13,8 +13,9 @@ import sys
 from pathlib import Path
 
 import pytest
-from _rendezvous_port import free_port
 import transformers
+
+from tests._rendezvous_port import free_port
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,7 +24,8 @@ import json, os, sys
 from pathlib import Path
 
 out, root, name, accumulate, resume = Path(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
-recompute = sys.argv[6] != "plain"
+full = sys.argv[6] == "full"
+recompute = sys.argv[6].startswith("recompute")
 import unsloth
 from unsloth import FastModel
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(root)), unsloth.__file__
@@ -36,10 +38,11 @@ from transformers import AutoTokenizer, TrainerCallback
 
 rank = int(os.environ.get("RANK", "0"))
 model, tok = FastModel.from_pretrained(
-    str(out / "fixture"), max_seq_length = 64, dtype = torch.float32, load_in_4bit = False,
+    str(out / ("tied" if full else "fixture")), max_seq_length = 64, dtype = torch.float32, load_in_4bit = False,
+    full_finetuning = full,
     use_gradient_checkpointing = recompute, local_files_only = True,
 )
-model = FastModel.get_peft_model(
+model = model if full else FastModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0, random_state = 0, use_gradient_checkpointing = recompute,
     **(
         dict(target_modules = ["q_proj", "v_proj"], target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"])
@@ -66,7 +69,7 @@ trainer = trl.SFTTrainer(
     args = trl.SFTConfig(
         output_dir = str(out / name), use_cpu = True, bf16 = False, fp16 = False, optim = sys.argv[7], max_steps = 4,
         per_device_train_batch_size = 2, gradient_accumulation_steps = accumulate, max_length = 64,
-        dataset_num_proc = 1, learning_rate = 1e-2, report_to = "none", logging_steps = 1, disable_tqdm = True,
+        dataset_num_proc = 1, learning_rate = 1e-3 if full else 1e-2, report_to = "none", logging_steps = 1, disable_tqdm = True,
         save_strategy = "no" if resume != "-" else "steps", save_steps = 2, gradient_checkpointing = False, seed = 425,
     ),
 )
@@ -88,7 +91,6 @@ def work(tmp_path_factory):
     torch = pytest.importorskip("torch")
     pytest.importorskip("trl")
     tokenizers = pytest.importorskip("tokenizers")
-    import transformers
 
     out = tmp_path_factory.mktemp("ep_x_fsdp2")
     torch.manual_seed(190)
@@ -111,17 +113,21 @@ def work(tmp_path_factory):
         tie_word_embeddings = False,
     )
     transformers.Qwen3MoeForCausalLM(config).save_pretrained(out / "fixture")
+    config.tie_word_embeddings = True
+    transformers.Qwen3MoeForCausalLM(config).save_pretrained(out / "tied")
     words = {f"t{i}": i for i in range(128)}
     tokenizer = tokenizers.Tokenizer(tokenizers.models.WordLevel(words, unk_token = "t3"))
     tokenizer.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
-    transformers.PreTrainedTokenizerFast(
+    tokenizer = transformers.PreTrainedTokenizerFast(
         tokenizer_object = tokenizer,
         unk_token = "t3",
         pad_token = "t0",
         eos_token = "t2",
         bos_token = "t1",
         model_input_names = ["input_ids", "attention_mask"],
-    ).save_pretrained(out / "fixture")
+    )
+    for name in ("fixture", "tied"):
+        tokenizer.save_pretrained(out / name)
     (out / "probe.py").write_text(_PROBE)
     return out
 
@@ -200,10 +206,11 @@ def _same_adapter(
     a,
     b,
     tolerance = 1e-4,
+    file = "adapter_model.safetensors",
 ):
     from safetensors.torch import load_file
 
-    x, y = (load_file(out / f"{n}_adapter" / "adapter_model.safetensors") for n in (a, b))
+    x, y = (load_file(out / f"{n}_adapter" / file) for n in (a, b))
     assert x.keys() == y.keys() and x
     for key in x:
         assert x[key].shape == y[key].shape, key
@@ -291,6 +298,26 @@ def test_optimizers_that_read_the_whole_weight(work, optim):
     _same_adapter(work, f"both_{optim}", f"again_{optim}")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+def test_full_finetune_with_tied_embeddings(work):
+    """The tied weight is one FSDP2 shard under two names: the save needs the whole tensor under both."""
+    reference = _run(work, "one_full", 1, accumulate = 2, mode = "full")
+    run = _run(work, "both_full", 2, "ep=2,fsdp=1", mode = "full")
+    assert run["kinds"] == {"experts": ["Parameter/own"], "rest": ["DTensor"]}
+    assert run["loss"] == pytest.approx(reference["loss"], abs = 2e-4)
+    _same_adapter(work, "one_full", "both_full", file = "model.safetensors")
+    resumed = _run(
+        work,
+        "again_full",
+        2,
+        "ep=2,fsdp=1",
+        mode = "full",
+        resume = work / "both_full" / "checkpoint-2",
+    )
+    assert resumed["loss"][-2:] == pytest.approx(run["loss"][-2:], abs = 2e-4)
+    _same_adapter(work, "both_full", "again_full", file = "model.safetensors")
+
+
 def test_own_quantized_experts_keep_their_scales():
     """Each rank's 4-bit expert stack has its own scales: sharding them over the ranks mixed them up."""
     torch = pytest.importorskip("torch")
@@ -299,6 +326,27 @@ def test_own_quantized_experts_keep_their_scales():
     mine, shared = torch.nn.Parameter(torch.zeros(4)), torch.nn.Parameter(torch.zeros(4))
     mine._unsloth_ep = ("4bit", 4, 2)
     assert fsdp2_qlora._own_experts(mine) and not fsdp2_qlora._own_experts(shared)
+
+
+def test_own_experts_do_not_decide_the_dtype_of_the_fsdp2_shards(monkeypatch):
+    """torch < 2.8 upcasts a unit of mixed dtypes; FSDP2 does not hold the experts, so they keep theirs."""
+    torch = pytest.importorskip("torch")
+    from unsloth.models import fsdp2_native
+
+    monkeypatch.setattr(fsdp2_native, "_fsdp2_checks_frozen_dtypes", lambda: True)
+    model = torch.nn.ModuleDict(
+        {k: torch.nn.Linear(4, 4, bias = False) for k in ("expert", "base", "lora")}
+    )
+    model.requires_grad_(False)
+    model["expert"].to(torch.bfloat16)
+    model["base"].to(torch.bfloat16)
+    model["lora"].requires_grad_(True)
+    model.__dict__["_unsloth_ep"] = object()
+    model["expert"].weight._unsloth_ep = ("stack", 4, 2)
+    ignored, upcast = fsdp2_native._unify_dtypes(model, [model], torch.bfloat16, can_ignore = False)
+    assert not ignored and upcast == 1
+    assert model["expert"].weight.dtype == torch.bfloat16
+    assert model["base"].weight.dtype == torch.float32
 
 
 @pytest.mark.parametrize("other", ["tp=2", "pp=2"])

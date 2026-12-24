@@ -1992,9 +1992,7 @@ def ep_full_adapter_state_dict(
     group = _mesh(model).get_group()
     receives = dst is None or dist.get_rank() == dst
     if not receives and dst not in dist.get_process_group_ranks(group):
-        _fsdp2_full_values(
-            model, adapter, dst
-        )  # another replica group: only FSDP2's gathers span it
+        _fsdp2_full_values(model, adapter, dst)  # FSDP2's gathers span every replica group
         return None
     state = dict(model.state_dict()) if receives else None
     shared = _fsdp2_full_values(model, adapter, dst)
@@ -2051,17 +2049,20 @@ def _fsdp2_full_values(
     if adapter:
         from ..save import _fsdp2_peft_saved_frozen
         include = _fsdp2_peft_saved_frozen(model, {})
-    out = {}
-    for name, p in model.named_parameters():
+    out, gathered = {}, {}
+    # Tied weights: one gather, under every name the state dict holds.
+    for name, p in model.named_parameters(remove_duplicate = False):
         if not _tpn()._is_dtensor(p):
             continue
         if include is not None and not (p.requires_grad or include(name, p)):
             continue
-        full = p.detach().full_tensor()
-        if dst is None:
-            out[name] = full
-        elif dist.get_rank() == dst:
-            out[name] = full.cpu()
+        if id(p) not in gathered:
+            full = p.detach().full_tensor()
+            if dst is not None:
+                full = full.cpu() if dist.get_rank() == dst else None
+            gathered[id(p)] = full
+        if gathered[id(p)] is not None:
+            out[name] = gathered[id(p)]
     return out
 
 

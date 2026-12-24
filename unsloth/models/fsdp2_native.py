@@ -1551,7 +1551,7 @@ def _unify_dtypes(
         else set()
     )
     n = 0
-    seen = set()
+    seen = {id(p) for p in _expert_parallel_params(model)}  # not FSDP2's: they keep their dtype
     for params in groups:
         params = [p for p in params if id(p) not in seen and not seen.add(id(p))]
         trainable = [p for p in params if _floating(p) and p.requires_grad]
@@ -3060,8 +3060,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 f"(fully_shard(ignored_params), torch 2.7+); this is torch {torch.__version__}."
             )
         config = dataclasses.replace(config, shard_frozen = False)
-    own_experts = _expert_parallel_params(model)
-    if own_experts:
+    if _is_unsloth_expert_parallel(model):  # also a rank that holds none of the experts
         if not _supports_ignored_params(fully_shard):
             raise RuntimeError(
                 "Unsloth: expert parallel x native FSDP2 keeps every rank's own experts out of FSDP2 "
@@ -3078,7 +3077,8 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 "the GPU. Unset UNSLOTH_FSDP2_CPU_OFFLOAD, or drop ep."
             )
         config = dataclasses.replace(
-            config, ignored_params = set(config.ignored_params or ()) | own_experts
+            config,
+            ignored_params = set(config.ignored_params or ()) | _expert_parallel_params(model),
         )
     if (
         config.shard_frozen is None
@@ -8617,7 +8617,7 @@ def _expert_parallel_requested(model):
 
 
 def _expert_parallel_params(model):
-    """The routed experts apply_expert_parallel left on this rank (tagged tensors, or whole per-expert modules)."""
+    """The routed experts apply_expert_parallel left on this rank."""
     if not _is_unsloth_expert_parallel(model):
         return set()
     return {p for p in model.parameters() if getattr(p, "_unsloth_ep", None) is not None}
@@ -8652,9 +8652,7 @@ def _refuse_tensor_parallel_model(
     if not isinstance(model, nn.Module) or getattr(model, _NATIVE_FLAG, False):
         return False
     if _is_unsloth_expert_parallel(model):
-        # Each rank holds its own expert slices: shard_model leaves them out (_expert_parallel_params) and shards
-        # the rest over every rank.
-        return False
+        return False  # shard_model leaves this rank's experts out and shards the rest
     tp_size = getattr(model, "tp_size", None)
     try:
         tp_size = int(tp_size) if tp_size is not None else None
