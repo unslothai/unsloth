@@ -408,3 +408,69 @@ def test_ignored_layers_are_found_after_a_rename():
         apply_quantization_config(root, _ct_config_for_unsloth(root, config) if ours else config)
         assert hasattr(root.language_model.encoder[0], "quantization_scheme")
         assert hasattr(root.vision_tower.encoder[0], "quantization_scheme") is not ours
+
+
+_FP8_GROUP = {"targets": ["Linear"], "weights": _FP8_W, "format": "float-quantized"}
+_NVFP4_GROUP = {"targets": [r"re:.*mlp\..*"], "weights": _FP4, "format": "nvfp4-pack-quantized"}
+
+
+def _tree(*names):
+    root = torch.nn.Module()
+    for name in names:
+        *parents, leaf = name.split(".")
+        module = root
+        for part in parents:
+            if part not in module._modules:
+                module.add_module(part, torch.nn.Module())
+            module = module._modules[part]
+        module.add_module(leaf, torch.nn.Linear(16, 16, bias = False))
+    return root
+
+
+def _setup_config(groups, ignore = ()):
+    from compressed_tensors.quantization import QuantizationConfig
+    return QuantizationConfig.model_validate(
+        {
+            "config_groups": groups,
+            "format": "mixed-precision",
+            "ignore": list(ignore),
+            "quant_method": "compressed-tensors",
+            "quantization_status": "compressed",
+        }
+    )
+
+
+@pytest.mark.parametrize("prefix", ["model.", "model.language_model."])
+@pytest.mark.parametrize("stored", ["nvfp4", "fp8", "no file"])
+def test_the_file_decides_the_group_only_where_it_disagrees(tmp_path, stored, prefix):
+    """`Linear` beside a pattern: compressed-tensors takes the pattern, whichever group comes first."""
+    from compressed_tensors.quantization import apply_quantization_config
+    from safetensors.torch import save_file
+    from unsloth.import_fixes import _ct_config_for_unsloth
+
+    attention, mlp = "model.layers.0.self_attn.q_proj", "model.layers.0.mlp.up_proj"
+    stem = prefix + mlp.removeprefix("model.")
+    if stored == "nvfp4":
+        parts = zip(("packed", "scale", "global_scale"), nvfp4_tensors(torch.randn(16, 16)))
+        tensors = {f"{stem}.weight_{key}": part.contiguous() for key, part in parts}
+    else:
+        codes, scale = fp8_channel_tensors(torch.randn(16, 16))
+        tensors = {f"{stem}.weight": codes, f"{stem}.weight_scale": scale}
+    save_file(tensors, tmp_path / "model.safetensors")
+    files = None if stored == "no file" else [str(tmp_path / "model.safetensors")]
+    root = _tree(attention, mlp)
+    config = _setup_config({"group_0": _FP8_GROUP, "group_1": _NVFP4_GROUP})
+    ours = _ct_config_for_unsloth(root, config, files)
+    assert (ours is config) == (stored != "fp8")
+    apply_quantization_config(root, ours)
+    bits = [root.get_submodule(n).quantization_scheme.weights.num_bits for n in (attention, mlp)]
+    assert bits == [8, 8 if stored == "fp8" else 4]
+
+
+def test_an_ignored_tower_that_is_not_loaded_leaves_the_text_layers_quantized():
+    from unsloth.import_fixes import _ct_config_for_unsloth
+
+    layer = "layers.0.self_attn.q_proj"
+    ignore = [f"model.{tower}.{layer}" for tower in ("vision_tower", "audio_tower", "mtp")]
+    config = _setup_config({"group_0": _FP8_GROUP}, ignore)
+    assert _ct_config_for_unsloth(_tree(f"model.{layer}"), config) is config
