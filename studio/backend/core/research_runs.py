@@ -1489,7 +1489,7 @@ class ResearchSupervisor:
             if isinstance(result, BaseException) or not isinstance(result, str):
                 continue
             body = strip_result_for_model(result, "web_search")
-            if is_tool_error(body) and not page_out.get("read"):
+            if (is_tool_error(body) and not page_out.get("read")) or is_unreadable_page(body):
                 continue
             body, read_to, total = _page_part(body)
             body = _clean_scraped_text(body)

@@ -97,7 +97,7 @@ def _process(
     calls: list[dict] = []
     prompts: dict[str, list[tuple[str, str]]] = {}
     replies = iter(decisions)
-    downloads = list(pages)
+    downloads = [] if callable(pages) else list(pages)
     execute_tool = tools.execute_tool
 
     def fake_tool(name, arguments, **kwargs):
@@ -106,7 +106,9 @@ def _process(
         calls.append(arguments)
         return execute_tool(name, arguments, **kwargs) if "url" in arguments else SEARCH
 
-    def download(*_args, **_kwargs):
+    def download(*args, **kwargs):
+        if callable(pages):
+            return pages(*args, **kwargs)
         return downloads.pop(0) if len(downloads) > 1 else downloads[0]
 
     async def fake_stream_completion(run, messages, **kwargs):
@@ -410,6 +412,56 @@ def test_a_long_scraped_page_can_be_read_on(research_home, monkeypatch):
     assert all("web_search" not in text for text in seen)
     assert f"[Characters 0 to 16000 of {len(BODY)} on {other}]" in prompts["synthesis"][0][1]
     assert calls[-1] == {"url": other, "start": 16000}
+
+
+@pytest.mark.parametrize(
+    "unreadable",
+    [
+        ("text", "https://other.test/tools", ""),
+        "(PDF contains no extractable text; scanned image-only document)",
+    ],
+)
+def test_an_unreadable_auto_scrape_does_not_prevent_a_later_fetch(
+    research_home, monkeypatch, unreadable
+):
+    from core.rag import web_rank
+
+    other = "https://other.test/tools"
+    good = "https://good.test/tools"
+    monkeypatch.setitem(
+        globals(),
+        "SEARCH",
+        SEARCH + f"\n\n---\n\nTitle: Useful\nURL: {good}\nSnippet: More useful tools.",
+    )
+    ranked = []
+    other_reads = 0
+
+    def download(url, **_kwargs):
+        nonlocal other_reads
+        if url == other:
+            other_reads += 1
+            if other_reads == 1:
+                return unreadable
+            return ("text", other, "The second fetch recovered the evidence.")
+        if url == good:
+            return ("text", good, "Valid evidence from another page.")
+        return ("text", LINKED, "The linked page.")
+
+    def retrieve(pages, *_args, **_kwargs):
+        ranked.extend(pages)
+        # Even if only the good page ranks, the other URL must not count as read.
+        return "<chunk>Valid evidence from another page.</chunk>", []
+
+    monkeypatch.setattr(web_rank, "retrieve_web_chunks", retrieve)
+    _create(maxAutoScrape = 2)
+    search = {"action": "search", "title": "Find", "query": "similar tools"}
+    finished, calls, prompts = _process(monkeypatch, [search, _fetch(url = other)], pages = download)
+
+    assert finished["status"] == "completed"
+    assert [call["url"] for call in calls if call.get("url") == other] == [other, other]
+    assert [page["url"] for page in ranked] == [good]
+    assert "The second fetch recovered the evidence." in prompts["synthesis"][0][1]
+    assert "Valid evidence from another page." in prompts["synthesis"][0][1]
 
 
 def test_a_model_repeating_one_fetch_still_runs_the_planned_searches(research_home, monkeypatch):
