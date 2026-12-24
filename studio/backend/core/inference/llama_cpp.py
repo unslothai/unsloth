@@ -5760,6 +5760,67 @@ def _plan_again_at_spill_edge(load: Callable):
     return wrapped
 
 
+class _MoeEdgePlan(Exception):
+    """Plan again with the edge rule; ``today`` is the plan without it, kept to compare; ``off`` starts ``today``."""
+
+    def __init__(
+        self,
+        today: Optional[_one_card.Plan] = None,
+        off: bool = True,
+    ):
+        super().__init__(today)
+        self.today = today
+        self.off = off
+
+    @property
+    def slots(self) -> int:
+        return 0 if self.off or self.today is None else self.today.slots
+
+    def settle(
+        self,
+        plan: _one_card.Plan,
+        uncached_spill: bool = False,
+    ) -> None:
+        if self.today is None:
+            # The rule looked before the KV step, which can lift today's plan over the limit.
+            raise _MoeEdgePlan(plan, off = plan.ctx > _QWEN4_SPILL_CTX_CAP / _QWEN4_SPILL_CTX_GAIN)
+        if not self.off and not (
+            not uncached_spill
+            and plan.ctx >= self.today.ctx
+            and plan.slots >= self.today.slots
+            and plan.drafter >= self.today.drafter
+        ):
+            raise _MoeEdgePlan(self.today)
+
+
+_MOE_EDGE_PLAN = threading.local()
+
+
+def _plan_again_for_moe_edge(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _MoeEdgePlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while Auto compared two plans")
+                            return False
+                        _MOE_EDGE_PLAN.plan = again
+            finally:
+                _MOE_EDGE_PLAN.plan = None
+
+    return wrapped
+
+
 def _plan_again_on_one_card(load: Callable):
     """Slots, drafter, projector and KV type are chosen from every card's memory before the placement picks one card."""
 
@@ -6644,6 +6705,9 @@ _QWEN4_CTX_POLICY_ENV = "UNSLOTH_QWEN4_CTX_POLICY"
 _QWEN4_RESIDENT_MIN_CTX = 65536
 _QWEN4_SPILL_CTX_GAIN = 2.0
 _QWEN4_SPILL_CTX_CAP = 65536
+# Where a MoE's weights just fit one NVIDIA card, more free memory gave less context. Spilling its experts trades speed
+# for context (150 vs 179 tok/s; 249,856 vs 8,704 tokens), but above 32K the speed is worth more. "0" turns it off.
+_MOE_EDGE_CTX_ENV = "UNSLOTH_MOE_EDGE_CTX"
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
@@ -15354,6 +15418,8 @@ _LLAMA_COMMON_LIB_GLOBS = (
 )
 _GGML_CUDA_LIB_GLOBS = _GGML_GPU_LIB_GLOBS["cuda"]
 _GEMMA4_ARCHS = frozenset({"gemma4"})
+# Timed on an RTX 3090 for these archs only. Qwen4 has its own rule: a longer context read prompts at 0.84x.
+_MOE_EDGE_ARCHS = frozenset({_QWEN35_MOE_ARCH}) | _INKLING2_ARCHS
 _GRAMMAR_ARCHS = frozenset({"gemma4", "qwen4exp"})
 _MUSE_GLIMMER_ARCHS = frozenset({"muse-glimmer"})
 
@@ -41602,6 +41668,7 @@ class LlamaCppBackend:
     @_retry_failed_auto_tensor_split
     @_plan_again_with_inkling_mask
     @_plan_again_on_one_card
+    @_plan_again_for_moe_edge
     @_plan_again_at_spill_edge
     def load_model(
         self,
@@ -41866,10 +41933,12 @@ class LlamaCppBackend:
                 _spill_edge_plan is not None and _spill_edge_plan.weights_only
             )
             _spill_edge_asked = None if _spill_edge_plan is None else _spill_edge_plan.asked
+            _moe_edge_plan = getattr(_MOE_EDGE_PLAN, "plan", None)
             # First pass only: a second pass must not undo a cancel.
             if (
                 _one_card_plan is None
                 and _spill_edge_plan is None
+                and _moe_edge_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
             ):
                 self._cancel_event.clear()
@@ -43244,6 +43313,8 @@ class LlamaCppBackend:
                 _gemma_mtp_dropped_win_cuda = False
                 _win_all_moe_mtp_dropped = False
                 _spill_edge_hits: list[bool] = []
+                _moe_edge = False
+                _moe_edge_spilled = _moe_edge_early = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
                 _moe_share: Optional[float] = None
@@ -45615,6 +45686,20 @@ class LlamaCppBackend:
                             and self._kv_step_head_dims_ok()
                         )
 
+                    _moe_edge = bool(
+                        _moe_switch(_MOE_EDGE_CTX_ENV) != "off"
+                        and not (_moe_edge_plan and _moe_edge_plan.off)
+                        and gpus
+                        and len(gpus) == 1
+                        and (server_caps or {}).get("supports_moe_cache_auto")
+                        and _moe_switch(_MOE_CACHE_ENV) != "off"
+                        and self._mtp_draft_gpu_backend(binary) == "cuda"
+                        and getattr(self, "_architecture", None) in _MOE_EDGE_ARCHS
+                        and self._moe_pins_for_cache(model_path)
+                        # A hybrid with its MTP head in the file drafts nothing once experts spill, not even n-grams.
+                        and not (self._nextn_predict_layers and self._ssm_inner_size is not None)
+                    )
+
                     def _qwen4_spill_reach(
                         resident_ctx: int,
                         subsets,
@@ -45624,14 +45709,13 @@ class LlamaCppBackend:
                         mtp_bytes,
                         kv_type: Optional[str] = None,
                     ) -> int:
-                        """The capped context Qwen4 spills its experts for, or 0 when ``resident_ctx`` stays resident."""
                         if (
                             explicit_ctx
                             or not 0 < resident_ctx < _QWEN4_RESIDENT_MIN_CTX
                             or _moe_switch(_QWEN4_CTX_POLICY_ENV) == "off"
                             or gpu_memory_mode == "manual"
                             or tensor_parallel
-                            or not self._moe_cache_on_any_spill(model_path)
+                            or not (_moe_edge or self._moe_cache_on_any_spill(model_path))
                         ):
                             return 0
                         try:
@@ -46864,6 +46948,12 @@ class LlamaCppBackend:
                             for n, subset in _tiered_subsets(*_auto_ranked())
                         )
                     )
+                    # Counted as spilled although the weights fit: that alone cuts the slots, wherever the walk ends.
+                    _moe_edge_early = bool(
+                        _moe_edge
+                        and _experts_spill
+                        and _spill_budget_mib * 1024 * 1024 >= model_size_fit
+                    )
                     # Spilled experts keep today's plan: the indexer context would take VRAM from the expert cache.
                     if getattr(self, "_qsa_compact", False) and _experts_spill:
                         self._qsa_compact = False
@@ -46897,6 +46987,10 @@ class LlamaCppBackend:
                                 if _spill_edge_asked.slots < n_parallel
                                 else None
                             )
+                        if _spill_slots is not None and _moe_edge_plan:
+                            _spill_slots = max(_spill_slots, _moe_edge_plan.slots)
+                            if _spill_slots >= n_parallel:
+                                _spill_slots = None
                     if _spill_slots is not None:
                         logger.info(
                             "Auto: serving slots reduced %d -> %d; the MoE experts spill to host "
@@ -47049,6 +47143,7 @@ class LlamaCppBackend:
                                 )
 
                     _qwen4_ctx_policy = False
+                    _moe_edge_spilled = False
                     # Nothing enumerated (same test as the empty-probe warning): the
                     # GTT of an APU reads as VRAM to --fit, so an unsized native window lands in host RAM.
                     _blind_plan_host_ctx = bool(
@@ -47136,6 +47231,8 @@ class LlamaCppBackend:
                                 _mtp_eff_n_max
                             nonlocal _spilled_ctx_floor, max_available_ctx, _ctx_capped_for_vram
                             nonlocal _ctx_before_fit, _spilled_moe_ctx_at, _walk_floor_spill_mib
+                            nonlocal _moe_edge_spilled
+                            _moe_edge_spilled = False
                             _spilled_moe_ctx_at = None
                             _walk_floor_spill_mib = None
                             pin_fraction = _pin_fraction
@@ -47254,7 +47351,7 @@ class LlamaCppBackend:
                                 ):
                                     if not quiet:
                                         logger.info(
-                                            "Auto: Qwen4 keeps %d tokens with every weight on the GPU; "
+                                            "Auto: %d tokens would stay with every weight on the GPU; "
                                             "spilling routed experts to host RAM reaches an estimated "
                                             "%d (capped), so it spills (%s=off keeps it resident).",
                                             capped,
@@ -47262,6 +47359,7 @@ class LlamaCppBackend:
                                             _QWEN4_CTX_POLICY_ENV,
                                         )
                                     _qwen4_spills = True
+                                    _moe_edge_spilled = _moe_edge
                                     continue
                                 effective_ctx = capped
                                 _ctx_capped_for_vram = 0 < capped < _ctx_before_fit
@@ -47370,7 +47468,7 @@ class LlamaCppBackend:
                                                 )
                                             ),
                                         )
-                                        if _qwen4_spills or _qwen4_cliff_cap:
+                                        if (_qwen4_spills or _qwen4_cliff_cap) and not _moe_edge:
                                             # Holds for every later re-search too (slot steps).
                                             _spilled_moe_ctx_at = (
                                                 lambda _f = _spilled_moe_ctx_at: min(
@@ -47750,6 +47848,9 @@ class LlamaCppBackend:
                                         _walk_floor_spill_mib if use_fit else 0.0
                                     )
                                     _kv_step_gpu_ids[kv_type] = list(gpu_indices or ())
+                                    if _moe_edge_spilled:
+                                        # The type is chosen as without the edge rule: a resident q8_0 plan stays.
+                                        return min(effective_ctx, _QWEN4_SPILL_CTX_CAP)
                                     return effective_ctx
                                 finally:
                                     (
@@ -49046,7 +49147,7 @@ class LlamaCppBackend:
                         and gpus
                         and self._can_estimate_kv()
                         and effective_ctx > 0
-                        and not (_qwen4_ctx_policy and not explicit_ctx)
+                        and not ((_qwen4_ctx_policy or _moe_edge_spilled) and not explicit_ctx)
                     ):
                         # Probe at _FIT_MIN_CTX, not _AUTO_OFFLOAD_CTX (a higher probe fails the slot reduction); must match _largest_ctx floor. Explicit contexts priced as given
                         _reduce_ctx = (
@@ -49220,8 +49321,19 @@ class LlamaCppBackend:
                                 and not explicit_ctx
                                 and (_refit is None or _refit[0] < _REASONING_SLOT_CTX_FLOOR)
                             )
+                            _edge_keeps_spill = bool(
+                                _moe_edge
+                                and not explicit_ctx
+                                and _spilled_moe_ctx_at is not None
+                                and (
+                                    _refit is None
+                                    or min(effective_ctx, _QWEN4_SPILL_CTX_CAP)
+                                    >= _refit[0] * _QWEN4_SPILL_CTX_GAIN
+                                )
+                            )
                             if (
                                 _under_floor
+                                and not _edge_keeps_spill
                                 and intent.n_parallel_from_default
                                 and _extra_args_n_parallel(extra_args, env = {}) is None
                             ):
@@ -49287,7 +49399,17 @@ class LlamaCppBackend:
                                             f"model keeps {_refit[0]:,} tokens fully on the GPU at "
                                             f"{_slots} serving slot(s) ({_KV_STEP_ENV}=off keeps f16)."
                                         )
-                            if _under_floor:
+                            if _edge_keeps_spill:
+                                gpu_indices, use_fit, n_parallel, _effective_ubatch = _pre_slot_cut
+                                _moe_edge_spilled = True
+                                logger.info(
+                                    "Auto: %d tokens with the experts in host RAM behind the expert cache instead of "
+                                    "%d at %d slot(s) fully on the GPU.",
+                                    effective_ctx,
+                                    _refit[0] if _refit else 0,
+                                    _slots,
+                                )
+                            elif _under_floor:
                                 gpu_indices, use_fit, n_parallel, _effective_ubatch = _pre_slot_cut
                                 logger.info(
                                     "Keeping --fit on at context %d: fully on the GPU this reasoning "
@@ -54259,6 +54381,19 @@ class LlamaCppBackend:
                         raise _SpillEdgePlan(
                             _this_plan, ubatch = n_ubatch or 0, kv_type = _kv_step_chosen
                         )
+                    if _moe_edge_plan is not None:
+                        _moe_edge_plan.settle(
+                            _this_plan,
+                            uncached_spill = bool(use_fit)
+                            and not (
+                                _moe_cache_candidate
+                                and _moe_cache_ram_ok
+                                and _placed_by_fitter
+                                and not _moe_cache_on_mmap
+                            ),
+                        )
+                    elif _moe_edge_spilled or _moe_edge_early:
+                        raise _MoeEdgePlan()
                     if _one_card_plan is not None:
                         _one_card_plan.settle(None if use_fit else _this_plan)
                         if _auto_pool:
