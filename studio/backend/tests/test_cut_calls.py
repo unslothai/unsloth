@@ -149,6 +149,12 @@ def test_written_is_the_long_value_or_the_arguments_as_they_stand():
     assert cut_calls.written(many) == many
 
 
+def test_what_replaces_a_longer_text_is_kept_with_it():
+    edits = [{"old_string": "old " * 300, "new_string": "new " * 200}]
+    raw = json.dumps({"path": "a.txt", "edits": edits})[:-4]
+    assert cut_calls.written(raw) == raw
+
+
 def test_calls_before_the_cut_one_keep_their_arguments():
     calls = [
         {"id": "a", "function": {"name": "terminal", "arguments": '{"command":"make"}'}},

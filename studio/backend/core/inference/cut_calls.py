@@ -350,10 +350,10 @@ def is_whole(call: dict) -> bool:
 
 
 def written(raw: str) -> str:
-    """What the model was writing: the one long value when a single one makes up the call, as a
-    command, a script or a file's content does, else the arguments as they stand."""
-    longest = max(_strings(_parsed(raw)), key = len, default = "")
-    return longest if 2 * len(longest) >= len(raw) else raw
+    """What the model was writing: its last value when that makes up the call, as a command or a file's
+    content does, else the arguments as they stand, so what replaces a longer text is kept with it."""
+    last = next(reversed(_strings(_parsed(raw))), "")
+    return last if 2 * len(last) >= len(raw) else raw
 
 
 def _before_a_new_start(text: str) -> Optional[str]:
