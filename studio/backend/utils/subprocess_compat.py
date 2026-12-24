@@ -128,3 +128,19 @@ def windows_loader_error_boxes_suppressed(flags: int = _SEM_FAILCRITICALERRORS) 
         with _ERROR_MODE.lock:
             del _ERROR_MODE.held[token]
             _apply_held_error_mode(kernel32)
+
+
+def turn_windows_loader_error_boxes_off() -> None:
+    """For the rest of this process and the children it starts: a DLL Windows refuses (Smart App Control) or
+    cannot read fails its import instead of opening a box over the app."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32")
+    except Exception:  # noqa: BLE001 -- best effort; the backend still starts
+        return
+    with _ERROR_MODE.lock:
+        # What the last holder restores.
+        _ERROR_MODE.before |= _SEM_FAILCRITICALERRORS
+        kernel32.SetErrorMode(kernel32.GetErrorMode() | _SEM_FAILCRITICALERRORS)
