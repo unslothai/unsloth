@@ -9,10 +9,11 @@ import math
 import re
 from collections import Counter
 
-from core.inference.turn_record import _HEADING, _URL, _blocks, _headed, _words
+from core.inference.turn_record import _HEADING, _MORE, _URL, _blocks, _headed, _words
 
 MAX_CHARS = 2000
 SHARE = 0.25
+_MORE_CHARS, _NAME_CHARS = 400, 40
 _LEAST_CHARS = 60
 _SCAN_CHARS = 400_000
 _REQUEST_CHARS = 8000
@@ -40,14 +41,13 @@ def _terms(text: str) -> list[str]:
     return terms
 
 
-def matches(text: str, begin: int, request: str, chars: int) -> list[tuple[int, str]]:
-    """(character, passage) for the passages of ``text`` from ``begin`` on that say more about
-    ``request``, or about one of the things it lists, than anything before ``begin`` does. In the
-    order they appear, at most ``chars`` long together."""
+def _best(text: str, begin: int, request: str) -> list[list[tuple]]:
+    """For each thing ``request`` lists the passages of ``text`` not wholly before ``begin`` that say
+    more about it than those that are, the best first."""
     request = _URL.sub(" ", request)[:_REQUEST_CHARS]
     asked = [_terms(part) for part in _ITEMS.split(request)][:_MAX_ITEMS]
     asked = [item for item in ([_terms(request)] if len(asked) < 2 else asked) if item]
-    if not asked or chars < _LEAST_CHARS:
+    if not asked:
         return []
     words = frozenset(term for item in asked for term in item)
     pairs = {pair for item in asked for pair in zip(item, item[1:])}
@@ -80,21 +80,40 @@ def matches(text: str, begin: int, request: str, chars: int) -> list[tuple[int, 
         scored = [(score(terms, near, passage), passage) for passage in passages]
         shown = max((s for s, p in scored if p[0] + len(p[2]) <= begin), default = 0.0)
         columns.append(
-            sorted(
-                (row for row in scored if row[1][0] >= begin and row[0] > shown),
-                key = lambda row: (-row[0], row[1][0]),
-            )[:16]
+            [
+                passage[:3]
+                for _, passage in sorted(
+                    (
+                        row
+                        for row in scored
+                        if row[1][0] + len(row[1][2]) > begin and row[0] > shown
+                    ),
+                    key = lambda row: (-row[0], row[1][0]),
+                )[:16]
+            ]
         )
+    return columns
+
+
+def _picked(text: str, columns: list[list[tuple]], chars: int) -> dict[int, tuple[str, str]]:
     picked: dict[int, tuple[str, str]] = {}
     for rank in range(16):
         for column in columns:
-            if rank >= len(column) or column[rank][1][0] in picked:
+            if rank >= len(column) or column[rank][0] in picked:
                 continue
-            offset, lead, passage, *_ = column[rank][1]
+            offset, lead, passage = column[rank]
             more = {**picked, offset: (lead, passage)}
             if sum(len(shown) + 20 for _, shown in _joined(text, more)) <= chars:
                 picked = more
-    return _joined(text, picked)
+    return picked
+
+
+def matches(text: str, begin: int, request: str, chars: int) -> list[tuple[int, str]]:
+    """(character, passage) for what ``_best`` finds, in the order of ``text``, at most ``chars``
+    long together."""
+    if chars < _LEAST_CHARS:
+        return []
+    return _joined(text, _picked(text, _best(text, begin, request), chars))
 
 
 def _joined(text: str, picked: dict[int, tuple[str, str]]) -> list[tuple[int, str]]:
@@ -118,5 +137,26 @@ def _joined(text: str, picked: dict[int, tuple[str, str]]) -> list[tuple[int, st
     return quotes
 
 
-def quoted(found: list[tuple[int, str]], place: str) -> str:
-    return "\n".join(f"[{place} {at}] {passage}" for at, passage in found)
+def told(text: str, begin: int, request: str, chars: int) -> str:
+    """The ``matches`` as the model reads them, and where to find the best ones that had no room: an
+    item nothing is said about looks as if the page did not have it."""
+    if chars < _LEAST_CHARS:
+        return ""
+    columns = _best(text, begin, request)
+    picked = _picked(text, columns, chars)
+    lines = [f"[character {at}] {passage}" for at, passage in _joined(text, picked)]
+    left = {
+        column[0][0]: column[0][1:] for column in columns if column and column[0][0] not in picked
+    }
+    places = [f"{at} ({_label(*left[at])})" for at in sorted(left)]
+    room = min(_MORE_CHARS, chars // 3) - len(_MORE)
+    if len(", ".join(places)) > room:
+        places = [str(at) for at in sorted(left)]
+        while places and len(", ".join(places)) > room:
+            places.pop()
+    return "\n".join([*lines, *([_MORE + ", ".join(places)] if places else [])])
+
+
+def _label(lead: str, passage: str) -> str:
+    name = (lead or passage.lstrip().split("\n", 1)[0]).lstrip("# ").rstrip()
+    return name if len(name) <= _NAME_CHARS else name[:_NAME_CHARS].rstrip() + "..."
