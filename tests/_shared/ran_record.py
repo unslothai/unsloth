@@ -172,8 +172,25 @@ def _failed(e: Exception) -> None:
 
 
 _LOADERS = ("importlib._bootstrap", "importlib/metadata", "importlib/resources")
-_REPORTERS = ("/traceback.py", "/warnings.py", "/faulthandler", "/inspect.py", "/_pytest/", "/coverage/")
-_PLUMBING = ("/linecache.py", "/tokenize.py", "/pathlib.py", "/glob.py", "/os.py", "/fnmatch.py", "<frozen", "/ran_record.py", "/shutil.py")
+_REPORTERS = (
+    "/traceback.py",
+    "/warnings.py",
+    "/faulthandler",
+    "/inspect.py",
+    "/_pytest/",
+    "/coverage/",
+)
+_PLUMBING = (
+    "/linecache.py",
+    "/tokenize.py",
+    "/pathlib.py",
+    "/glob.py",
+    "/os.py",
+    "/fnmatch.py",
+    "<frozen",
+    "/ran_record.py",
+    "/shutil.py",
+)
 
 
 def _reader() -> bool:
@@ -293,7 +310,9 @@ def pytest_collectreport(report):
 def pytest_collection_modifyitems(items):
     # Before shard_split.py keeps one part: a file counts as recorded once every part of it is.
     if OUT and not _outer:
-        _write("".join(f"C\t{path}\n" for path in sorted({_file_of(item.nodeid) for item in items})))
+        _write(
+            "".join(f"C\t{path}\n" for path in sorted({_file_of(item.nodeid) for item in items}))
+        )
 
 
 # pytest.hookimpl(tryfirst = True) without importing pytest, which every rank would then pay.
@@ -336,7 +355,9 @@ def pytest_runtest_logreport(report):
     if report.failed:
         _failed_tests.add(report.nodeid)
     end = int(report.when == "teardown")
-    _write(f"T\t{_file_of(report.nodeid)}\t{end}\t{int(end and report.nodeid in _failed_tests)}\t{report.duration:.2f}\n")
+    _write(
+        f"T\t{_file_of(report.nodeid)}\t{end}\t{int(end and report.nodeid in _failed_tests)}\t{report.duration:.2f}\n"
+    )
 
 
 def pack(raw: str, leg: str, part: str) -> dict:
@@ -377,7 +398,15 @@ def pack(raw: str, leg: str, part: str) -> dict:
                 if kind == "F" and row[1]:
                     loads.setdefault(row[1], set()).add(row[0])
     return _plain(
-        {"leg": leg, "part": part, "collected": collected, "errors": errors, "files": files, "imports": imports, "loads": loads}
+        {
+            "leg": leg,
+            "part": part,
+            "collected": collected,
+            "errors": errors,
+            "files": files,
+            "imports": imports,
+            "loads": loads,
+        }
     )
 
 
