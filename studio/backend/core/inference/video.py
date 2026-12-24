@@ -6209,6 +6209,7 @@ def _video_unified_auto_int8(
     speed_mode: Optional[str],
     memory_mode: Optional[str] = None,
     text_encoder_quant: Optional[str] = None,
+    text_encoder_quant_requested: Optional[str] = None,
     reclaimable_mib: int = 0,
     hf_token: Optional[str] = None,
     ltx25_dev: bool = False,
@@ -6258,7 +6259,33 @@ def _video_unified_auto_int8(
             )
             if plan is None:
                 raise ValueError("no component sizes")
-            return unified_memory_shortfall_message(plan, family = getattr(fam, "name", None))
+            msg = unified_memory_shortfall_message(plan, family = getattr(fam, "name", None))
+            if msg is not None and scheme == TQ_INT8 and getattr(fam, "name", None) == "ltx-2.5":
+                from .diffusion_te_prequant import te_prequant_budget_scale
+                from .video_ltx25 import stage_encoder_on_unified
+
+                scale = te_prequant_budget_scale(
+                    fam, te_quant_mode = text_encoder_quant, target = target, base = base
+                )
+                if stage_encoder_on_unified(plan, scale, text_encoder_quant_requested):
+                    staged_plan = _video_seed_plan(
+                        fam,
+                        target = target,
+                        scheme = scheme,
+                        memory_mode = memory_mode,
+                        text_encoder_quant = text_encoder_quant,
+                        base_repo = base,
+                        reclaimable_mib = reclaimable_mib,
+                        hf_token = hf_token,
+                        ltx25_dev = ltx25_dev,
+                        device_memory_reader = lambda: memory,
+                        ltx25_staged_te = True,
+                    )
+                    if staged_plan is not None:
+                        msg = unified_memory_shortfall_message(
+                            staged_plan, family = getattr(fam, "name", None)
+                        )
+            return msg
 
         # "Load anyway" asks for bf16.
         faster = (
@@ -6940,6 +6967,7 @@ def _video_seed_plan(
     hf_token: Optional[str] = None,
     ltx25_dev: bool = False,
     device_memory_reader: Optional[Callable[[], Any]] = None,
+    ltx25_staged_te: bool = False,
 ) -> Any:
     """The artifact-sized plan ``_video_seed_stays_resident`` judges, or None (no component sizes, or a
     scheme with no steady size: both answered by the caller)."""
@@ -6980,7 +7008,11 @@ def _video_seed_plan(
     mib_per_gb = 1000.0**3 / (1024.0 * 1024.0)
     # As the load's own plan: a hosted file keeps its stored size in a float32 family.
     te_as_stored = te_scale != 1.0 and getattr(fam, "name", None) != "ltx-2.5"
-    text_encoder_gb = components[1] * te_scale * (1.0 if te_as_stored else dtype_scale)
+    if ltx25_staged_te and getattr(fam, "name", None) == "ltx-2.5":
+        from .video_ltx25 import LTX25_STAGED_TE_GB
+        text_encoder_gb = LTX25_STAGED_TE_GB * dtype_scale
+    else:
+        text_encoder_gb = components[1] * te_scale * (1.0 if te_as_stored else dtype_scale)
     companions_gb = text_encoder_gb + components[2] * vae_scale
     if getattr(fam, "name", None) == "ltx-2.5":
         from .video_ltx25 import LTX25_WORKER_RESIDENT_GB
@@ -9837,6 +9869,7 @@ class VideoBackend:
                 speed_mode = kwargs.get("speed_mode"),
                 memory_mode = kwargs.get("memory_mode"),
                 text_encoder_quant = te_planned,
+                text_encoder_quant_requested = kwargs.get("text_encoder_quant"),
                 gpu_ordinal = kwargs.get("gpu_ordinal"),
                 hf_token = kwargs.get("hf_token"),
                 local_files_only = local_files_only,
@@ -12801,6 +12834,7 @@ class VideoBackend:
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)
         # A dev LTX-2.5 load is single stage and never opens the latent upsampler.
         ltx25_dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+        te_requested = text_encoder_quant
         if allow_device_probe and self._ltx25_te_bf16_auto(
             fam,
             kind,
@@ -12832,6 +12866,7 @@ class VideoBackend:
                 speed_mode = load_kwargs.get("speed_mode"),
                 memory_mode = load_kwargs.get("memory_mode"),
                 text_encoder_quant = te_planned,
+                text_encoder_quant_requested = te_requested,
                 gpu_ordinal = load_kwargs.get("gpu_ordinal"),
                 hf_token = hf_token,
                 ltx25_dev = ltx25_dev,
@@ -14705,13 +14740,16 @@ class VideoBackend:
         if fam.name == "ltx-2.5" and components is not None:
             from .video_ltx25 import (
                 LTX25_STAGED_TE_GB,
-                stage_encoder_on_apple,
+                stage_encoder_on_unified,
                 staged_clip_room_mib,
             )
-            ltx25_te_staged = stage_encoder_on_apple(plan, te_scale, text_encoder_quant_requested)
+            ltx25_te_staged = stage_encoder_on_unified(plan, te_scale, text_encoder_quant_requested)
             if ltx25_te_staged:
                 # Only the staged price admits this load: no dense fallback, and no clip past the memory left.
-                ltx25_staged_only = unified_memory_shortfall_message(plan) is not None
+                ltx25_staged_only = (
+                    unified_memory_shortfall_message(plan) is not None
+                    or getattr(getattr(plan, "device_memory", None), "device", None) != "mps"
+                )
                 settled_te_scale = LTX25_STAGED_TE_GB / components[1]
                 plan, bf16_plan, quant_replanned = _plan_for_te_scale(
                     settled_te_scale, log = False, denoiser_gb = denoiser_seed_gb
@@ -20893,7 +20931,11 @@ class VideoBackend:
                 if state.clip_room_mib is not None:
                     from .video_ltx25 import staged_clip_refusal
                     shortfall = staged_clip_refusal(
-                        state.clip_room_mib, width, height, int(frames) * batch_rows
+                        state.clip_room_mib,
+                        width,
+                        height,
+                        int(frames) * batch_rows,
+                        device = str(state.device),
                     )
                     if shortfall is not None:
                         if batch_rows > 1:
