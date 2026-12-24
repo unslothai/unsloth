@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Awaitable, Callable
 
@@ -15,6 +16,13 @@ if TYPE_CHECKING:
     from core.claw.service import ClawService
 
 Reply = Callable[..., Awaitable[None]]
+_COMMAND = re.compile(r"/[A-Za-z_]*(?:@\w+)?(?:\s|$)")
+
+
+def is_command(text: str) -> bool:
+    """A leading /word; a path such as /home/me/a.txt is a message."""
+    return bool(_COMMAND.match(text))
+
 
 HELP = (
     ("/help", "this list"),

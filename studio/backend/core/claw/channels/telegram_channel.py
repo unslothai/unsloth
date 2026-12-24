@@ -12,6 +12,7 @@ from loggers import get_logger
 
 from core.claw import config as claw_config
 from core.claw import store, workspace
+from core.claw.commands import is_command
 from core.claw.voice import VoiceUnavailable
 from core.claw.channels.base import (
     Channel,
@@ -307,7 +308,7 @@ class TelegramChannel(Channel):
             return
         text = message.get("text") or message.get("caption") or ""
         sender_name = _forwarded_from(message)
-        command = text.startswith("/") and sender_name is None
+        command = is_command(text) and sender_name is None
         if command and not message.get("document") and not message.get("photo"):
             await self.claw.run_command(self.name, text.strip())
             return

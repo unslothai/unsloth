@@ -269,6 +269,7 @@ async def claw_message(
 ):
     from core.claw import store, workspace
     from core.claw.channels.base import Inbound
+    from core.claw.commands import is_command
     from core.claw.files import describe_file
 
     service = _service(request)
@@ -276,7 +277,7 @@ async def claw_message(
         raise HTTPException(status_code = 409, detail = "The agent is stopped. Start it first.")
     stripped = text.strip()
     original = await asyncio.to_thread(_last_question, service, replaces) if replaces else None
-    if stripped.startswith("/") and not files and original is None:
+    if is_command(stripped) and not files and original is None:
         return await _command(service, stripped, client_id)
     if not stripped and not files:
         raise HTTPException(status_code = 400, detail = "Write a message or attach a file.")
