@@ -277,11 +277,14 @@ _ANNOUNCED_ANSWER = re.compile(
     r"(?:(?:now|then|just|simply|finally|also)\s+)*"
     r"(?:process\s+(?:\w+\s+){0,3}?(?:results?|outputs?|findings|information)\s+(?:and|to)\s+)?"
     r"(?:compile(?!\s+(?:\w+\s+){0,3}?(?:code|program|project|sources?|binary|kernel|app|it)\b)"
-    r"|present|provide|report(?!\s+back\b)|give(?![^.!?\n]*\b(?:try|shot|go)\b)|state|say|summari[sz]e|recap|answer"
+    r"|present|provide|report(?!\s+back\b)|state|say|summari[sz]e|recap|answer"
+    # "Give the server a restart" is work.
+    r"|give\s+(?:\w+\s+){0,4}?(?:them|answers?|results?|outputs?|totals?|lists?|codes?|values?|numbers?|names?|figures?"
+    r"|facts?|findings|details|summary|overview|breakdown|table|reply|response)(?!\s+(?:an?|another)\b)"
     r"|write\s+(?:down|out|them)"
     # Listing files is what `ls` does.
     r"|list(?![^.:!?\n]*\b(?:files|director(?:y|ies)|folders?|contents?|processes|what)\b))\b"
-    r"(?!(?:[^.!?\n]|[.!?](?=\S))*?(?:\b(?:after|before|once|when|until|then|so\s+far|progress|plan|approach|steps"
+    r"(?!(?:[^.!?\n]|[.!?](?=\S))*?(?:\b(?:after|before|once|when|until|then|so\s+far|access|bugs?|issues?|tickets?|progress|plan|approach|steps"
     r"|by\s+\w+ing|(?:let|allow)\s+me|i['’](?:ll|m)|i\s+(?:will|shall|am)|first(?=\W*(?:\n|[.!?]\s))"
     r"|and\s+(?:\w+ly\s+)?(?:"
     + _ACTION_VERB
