@@ -79,15 +79,37 @@ def test_other_rocm_launches_stay(cmd, env, arch):
     assert L._rocm_lend_fit_target_argv(cmd, env, arch) is None
 
 
+@pytest.mark.parametrize("have", ["512", "611"])
+def test_gemma_on_rocm_raises_the_target_once(have):
+    want = str(L._GEMMA_ROCM_FIT_TARGET_MIB)
+    assert L._gemma_rocm_fit_target_argv(_cmd(have), {}, "gemma4") == _cmd(want)
+    assert L._gemma_rocm_fit_target_argv(_cmd(want), {}, "gemma4") is None
+
+
+@pytest.mark.parametrize(
+    "cmd, arch",
+    [
+        (_cmd("1088"), "gemma4"),
+        (_cmd(spec = ()), "gemma4"),
+        (_cmd(cache = ()), "gemma4"),
+        (_cmd(fit = "off"), "gemma4"),
+        (_cmd(), "qwen4exp"),
+        (_cmd(), None),
+    ],
+)
+def test_other_launches_on_rocm_keep_their_target(cmd, arch):
+    assert L._gemma_rocm_fit_target_argv(cmd, {}, arch) is None
+
+
 QWEN4 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v{}|g4|r32|auto"
 
 
 KEEP = {"LLAMA_KV_LEND": "8192", "LLAMA_KV_LEND_KEEP": "2"}
 
 
-@pytest.mark.parametrize("free", [(10241,), (11900,), (13312,)])
-def test_gemma_that_lends_on_12gb_raises_the_target_once(free):
-    want = str(L._GEMMA_12GB_FIT_TARGET_MIB)
+@pytest.mark.parametrize("free", [(8705,), (9872,), (10240,), (10241,), (11900,), (13312,)])
+def test_gemma_that_lends_on_10_or_12gb_raises_the_target_once(free):
+    want = str(L._GEMMA_10GB_FIT_TARGET_MIB if free[0] <= 10240 else L._GEMMA_12GB_FIT_TARGET_MIB)
     assert L._gemma_lend_fit_target_argv(_cmd(), KEEP, "gemma4", free) == _cmd(want)
     assert L._gemma_lend_fit_target_argv(_cmd(want), KEEP, "gemma4", free) is None
     assert L._gemma_lend_fit_target_argv(_cmd("1024"), KEEP, "gemma4", free) is None
@@ -96,7 +118,9 @@ def test_gemma_that_lends_on_12gb_raises_the_target_once(free):
 @pytest.mark.parametrize(
     "cmd, env, arch, free",
     [
-        (_cmd(), KEEP, "gemma4", (10240,)),
+        (_cmd(), KEEP, "gemma4", (8704,)),
+        (_cmd(), LEND, "gemma4", (9872,)),
+        (_cmd(), {}, "gemma4", (9872,)),
         (_cmd(), KEEP, "gemma4", (15900,)),
         (_cmd(), KEEP, "gemma4", (11900, 11900)),
         (_cmd(), KEEP, "gemma4", None),

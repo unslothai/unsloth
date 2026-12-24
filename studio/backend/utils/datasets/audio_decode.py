@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from typing import Any, Optional
 
@@ -208,6 +209,42 @@ def _encode_with_soundfile(self, value) -> dict:
     return _ORIGINAL_ENCODE(self, value)
 
 
+def _torchcodec_would_only_be_refused() -> bool:
+    """Smart App Control on and no FFmpeg: torchcodec cannot load, and each library it tries can show the user a
+    Windows notification. Keep identical to unsloth/import_fixes.py, which this process never imports."""
+    if sys.platform != "win32" or "torchcodec" in sys.modules:
+        return False
+    try:
+        import winreg
+        key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
+            if winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] != 1:
+                return False
+    except OSError:
+        return False
+    return not _ffmpeg_on_path()
+
+
+def _ffmpeg_on_path() -> bool:
+    import ctypes.util
+    import glob
+
+    dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    return all(
+        ctypes.util.find_library(name)
+        or any(glob.glob(os.path.join(d, name + "-*.dll")) for d in dirs)
+        for name in (
+            "avutil",
+            "avcodec",
+            "avformat",
+            "avdevice",
+            "avfilter",
+            "swscale",
+            "swresample",
+        )
+    )
+
+
 def ensure_audio_decoding() -> bool:
     """Install the soundfile decoder when torchcodec is unusable. Idempotent. False means neither backend is importable, and the caller should report that rather than let a decode raise deep inside `datasets`."""
     global _installed
@@ -221,8 +258,14 @@ def ensure_audio_decoding() -> bool:
         return True
     if config.TORCHCODEC_AVAILABLE and not _installed:
         try:
+            if _torchcodec_would_only_be_refused():
+                raise RuntimeError("it needs the FFmpeg libraries")
             # config only ran find_spec, and an installed torchcodec whose native libraries cannot dlopen still passes that. The API process never imports unsloth, so disable_torchcodec_if_broken has not corrected the flag here.
             from datasets.features._torchcodec import AudioDecoder  # noqa: F401
+
+            # 0.16 and later import without FFmpeg and raise only on the first decode.
+            core = sys.modules.get("torchcodec._internally_replaced_utils")
+            getattr(core, "load_core_libraries", lambda: None)()
         except Exception as exc:  # noqa: BLE001  a damaged wheel can raise anything at import; every shape means unusable
             logger.info("torchcodec is installed but unusable (%s)", exc)
             config.TORCHCODEC_AVAILABLE = False

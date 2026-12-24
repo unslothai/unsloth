@@ -1854,6 +1854,12 @@ async def get_model_config(
                 from types import SimpleNamespace
 
                 _cfg = _load_config_json(inspection_target, hf_token = hf_token)
+                if _cfg is None:
+                    # The reader above also picks a transformers version, and transformers opens no Mistral release.
+                    from utils.models.model_config import read_mistral_release_config
+                    _cfg = read_mistral_release_config(
+                        inspection_target, hf_token, probe_local_only
+                    )
                 if isinstance(_cfg, dict):
                     config_read = True
                     num_params = language_model_params(_cfg)

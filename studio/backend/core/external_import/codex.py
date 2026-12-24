@@ -42,6 +42,7 @@ _META: dict[Path, dict] = {}
 _BY_ROLLOUT_ID: dict[Path, dict[str, Path]] = {}
 _NAMES: dict[Path, dict[str, list[str]]] = {}
 _NAMES_TAIL_BYTES = 8 << 20
+_SUBAGENT = re.compile(rb'"source"\s*:\s*\{\s*"subagent"')
 _SHELL = re.compile(
     r"<user_shell_command>\n<command>\n(.*?)\n</command>\n<result>\nExit code: (-?\d+)\n"
     r"(?:.*?\n)?Output:\n(.*)\n</result>\n</user_shell_command>",
@@ -98,6 +99,24 @@ def _rollout_path(home: Path, rollout: str) -> Path | None:
 
 def _thread_id(path: Path) -> str:
     return str(_meta(path).get("id") or session_id_of(path))
+
+
+def count_sessions(home: Path) -> int:
+    threads: dict[str, Path] = {}
+    for path in _rollouts(home):
+        name = session_id_of(path)[len("rollout-YYYY-MM-DDThh-mm-ss-") :]
+        threads[name.split("_", 1)[0]] = path
+    return sum(not _is_subagent(path) for path in threads.values())
+
+
+def _is_subagent(path: Path) -> bool:
+    if path.suffix != ".jsonl":
+        return False
+    try:
+        with path.open("rb") as handle:
+            return _SUBAGENT.search(handle.read(4096)) is not None
+    except OSError:
+        return False
 
 
 def _by_thread(home: Path) -> dict[str, list[Path]]:
@@ -412,7 +431,6 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     session_key = _thread_id,
-    # Counts subagent rollouts too: the probe only decides whether to show the row.
-    count_sessions = lambda home: len(_rollouts(home)),
+    count_sessions = count_sessions,
     managed_homes = lambda: [auth_root() / "agents" / "codex"],
 )
