@@ -17,11 +17,15 @@ import {
   formatRate,
   gpuLabel,
   modelPhase,
+  modelRate,
   modelRows,
+  monitorModels,
   niceCeiling,
   partialRateCoverage,
   requestStatus,
   requestTotals,
+  scopeMonitor,
+  thinSamples,
   throughputAt,
 } from "../src/features/monitor/live-history.ts";
 import { monitorSummary } from "../src/features/monitor/monitor-summary.ts";
@@ -159,9 +163,140 @@ test("throughput sums live streams, a finished reply's final decode rate and the
     entry({ id: "failed", status: "error", finished_at: 150, tok_per_sec: 99 }),
     entry({ id: "load", kind: "lifecycle", event: "load", status: "running" }),
   ]);
-  assert.deepEqual(throughputAt(api, previous), { decode: 140, prefill: 2700 });
-  assert.deepEqual(throughputAt(api, null), { decode: 42, prefill: 2000 });
+  const totals = (decode: number, prefill: number) => ({
+    decode,
+    prefill,
+    byModel: new Map([["local-model", { decode, prefill }]]),
+  });
+  assert.deepEqual(throughputAt(api, previous), totals(140, 2700));
+  assert.deepEqual(throughputAt(api, null), totals(42, 2000));
   assert.deepEqual(throughputAt(null, null), { decode: null, prefill: null });
+});
+
+test("an idle primary cannot take credit for two other servers' rates or slots", () => {
+  const running = (model: string, rate: number) =>
+    entry({
+      id: model,
+      model,
+      status: "running",
+      running_phase: "token_generation",
+      live_tok_per_sec: rate,
+      prompt_tokens: 80,
+    });
+  const api = response([running("Gemma", 100), running("Ministral", 40)], {
+    active_model: "Qwen",
+    queue: { capacity: 4, active: 0, queued: 0, free: 4 },
+    additional_models: [
+      {
+        model: "Gemma",
+        context_length: 65536,
+        queue: { capacity: 2, active: 1, queued: 0, free: 1 },
+      },
+      { model: "Ministral", context_length: 32768 },
+    ],
+    status: "generating",
+    active_requests: 2,
+  });
+  const point = { ...sample(100), ...throughputAt(api, null) };
+  assert.deepEqual(monitorModels(api, [point]), ["Gemma", "Ministral", "Qwen"]);
+  assert.deepEqual(
+    [null, "Qwen", "Gemma", "Ministral"].map((id) =>
+      modelRate(point, id, "decode"),
+    ),
+    [140, 0, 100, 40],
+  );
+  assert.equal(scopeMonitor(api, null), api);
+  const gemma = scopeMonitor(api, "Gemma");
+  assert.equal(gemma?.queue?.capacity, 2);
+  assert.equal(gemma?.active_requests, 1);
+  assert.equal(contextFill(gemma)?.contextLength, 65536);
+  assert.deepEqual(modelPhase(gemma), {
+    kind: "generating",
+    streams: 1,
+    reporting: 1,
+    inFlight: 1,
+    rate: 100,
+    tokens: null,
+  });
+  assert.equal(modelPhase(scopeMonitor(api, "Qwen")).kind, "ready");
+  assert.equal(scopeMonitor(api, "Ministral")?.queue, undefined);
+});
+
+test("a non-primary reply stays identifiable on old backends and after rows roll off", () => {
+  const api = response([
+    entry({
+      model: "other",
+      finished_at: 150,
+      tok_per_sec: 85,
+      prompt_tok_per_sec: 240,
+    }),
+    entry({ model: "ignored", kind: "lifecycle", event: "load" }),
+  ]);
+  const point = {
+    ...sample(1),
+    ...throughputAt(api, response([], { server_time: 125 })),
+  };
+  assert.deepEqual(monitorModels(api, []), ["local-model", "other"]);
+  assert.deepEqual(monitorModels(response([]), [point]), [
+    "local-model",
+    "other",
+  ]);
+  assert.equal(modelRate(point, "other", "decode"), 85);
+  assert.equal(modelRate(point, "other", "prefill"), 240);
+  assert.equal(
+    modelRate({ ...sample(2), ...throughputAt(api, api) }, "other", "decode"),
+    0,
+  );
+  assert.equal(modelRate(sample(3), "other", "decode"), null);
+  assert.equal(scopeMonitor(api, "other")?.context_length, undefined);
+  const text = monitorSummary({
+    api,
+    showModels: true,
+    system: null,
+    gpus: [],
+    counters: null,
+    at: new Date(0),
+  });
+  assert.match(text, /All models/);
+  assert.match(text, /Last reply \(other\): 85.0 tok\/s/);
+});
+
+test("bare GGUF requests get slot metadata only for an unambiguous resident", () => {
+  const api = response([entry({ model: "repo" })], {
+    additional_models: [{ model: "repo:Q8", context_length: 65536 }],
+  });
+  assert.deepEqual(monitorModels(api, []), ["local-model", "repo"]);
+  assert.equal(scopeMonitor(api, "repo")?.context_length, 65536);
+  api.additional_models?.push({ model: "repo:Q4", context_length: 4096 });
+  assert.deepEqual(monitorModels(api, []), [
+    "local-model",
+    "repo",
+    "repo:Q4",
+    "repo:Q8",
+  ]);
+  assert.equal(scopeMonitor(api, "repo")?.context_length, undefined);
+  assert.equal(scopeMonitor(api, "repo:Q4")?.context_length, 4096);
+});
+
+test("thinning preserves per-model peaks without adding peaks from different polls", () => {
+  const points = ["repo:Q4", "repo:Q8"].map((model, i) => ({
+    ...sample(i),
+    ...throughputAt(
+      response([
+        entry({
+          model,
+          status: "running",
+          running_phase: "token_generation",
+          live_tok_per_sec: 80 + i,
+        }),
+      ]),
+      null,
+    ),
+  }));
+  const [peak] = thinSamples(points, 1);
+  assert.equal(modelRate(peak, "repo:Q4", "decode"), 80);
+  assert.equal(modelRate(peak, "repo:Q8", "decode"), 81);
+  assert.equal(modelRate(peak, null, "decode"), 81);
 });
 
 test("phase prefers generation, then prompt reading, then a model load", () => {

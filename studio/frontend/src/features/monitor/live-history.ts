@@ -58,6 +58,11 @@ export interface GpuSample {
   powerW: number | null;
 }
 
+interface ModelRates {
+  decode: number;
+  prefill: number;
+}
+
 export interface MonitorSample {
   t: number;
   cpu: number | null;
@@ -66,6 +71,7 @@ export interface MonitorSample {
   gpus: GpuSample[];
   decode: number | null;
   prefill: number | null;
+  byModel?: ReadonlyMap<string, ModelRates>;
   diskRead: number | null;
   diskWrite: number | null;
   netRecv: number | null;
@@ -138,8 +144,20 @@ export function thinSamples(
   for (let end = samples.length; end > 0; end -= size) {
     const bucket = samples.slice(Math.max(0, end - size), end);
     const last = bucket[bucket.length - 1];
+    // Keep each model's peak independently. Summing these peaks would inflate the total.
+    const byModel = new Map<string, ModelRates>();
+    for (const sample of bucket) {
+      sample.byModel?.forEach(({ decode, prefill }, model) => {
+        const prior = byModel.get(model);
+        byModel.set(model, {
+          decode: Math.max(prior?.decode ?? 0, decode),
+          prefill: Math.max(prior?.prefill ?? 0, prefill),
+        });
+      });
+    }
     thinned.push({
       ...last,
+      byModel,
       decode: maxOf(bucket.map((sample) => sample.decode)),
       prefill: maxOf(bucket.map((sample) => sample.prefill)),
     });
@@ -179,23 +197,24 @@ function phasesSeen(
 export function throughputAt(
   response: ApiMonitorResponse | null,
   previous: ApiMonitorResponse | null,
-): { decode: number | null; prefill: number | null } {
+): Pick<MonitorSample, "decode" | "prefill" | "byModel"> {
   if (!response) {
     return { decode: null, prefill: null };
   }
   const previousServerTime = previous?.server_time ?? null;
   const seen = phasesSeen(previous);
-  let decode = 0;
-  let prefill = 0;
+  const byModel = new Map<string, ModelRates>();
   for (const entry of response.entries) {
     if (!isRequest(entry)) {
       continue;
     }
+    const rates = byModel.get(entry.model) ?? { decode: 0, prefill: 0 };
     if (entry.status === "running") {
+      byModel.set(entry.model, rates);
       if (entry.running_phase === "token_generation") {
-        decode += entry.live_tok_per_sec ?? 0;
+        rates.decode += entry.live_tok_per_sec ?? 0;
       } else if (entry.running_phase === "prompt_processing") {
-        prefill += prefillRate(entry) ?? 0;
+        rates.prefill += prefillRate(entry) ?? 0;
       }
       continue;
     }
@@ -209,12 +228,102 @@ export function throughputAt(
       continue;
     }
     // The final rate is the one the engine logs; a poll mid-decode saw only a running average.
-    decode += entry.tok_per_sec ?? 0;
+    byModel.set(entry.model, rates);
+    rates.decode += entry.tok_per_sec ?? 0;
     if (seen.get(entry.id) == null) {
-      prefill += entry.prompt_tok_per_sec ?? 0;
+      rates.prefill += entry.prompt_tok_per_sec ?? 0;
     }
   }
-  return { decode, prefill };
+  let decode = 0;
+  let prefill = 0;
+  for (const rates of byModel.values()) {
+    decode += rates.decode;
+    prefill += rates.prefill;
+  }
+  return { decode, prefill, byModel };
+}
+
+// A chat row may use the bare repository id while the serving id includes its GGUF variant.
+// Only bind server metadata when exactly one resident matches. Keep distinct request ids separate.
+function monitorServers(api: ApiMonitorResponse | null) {
+  const servers = [...(api?.additional_models ?? [])];
+  if (api?.active_model) {
+    servers.push({
+      model: api.active_model,
+      queue: api.queue,
+      context_length: api.context_length,
+    });
+  }
+  return servers;
+}
+
+function serverFor(api: ApiMonitorResponse, model: string) {
+  const servers = monitorServers(api);
+  const exact = servers.filter((row) => row.model === model);
+  const matches = exact.length
+    ? exact
+    : servers.filter((row) => row.model.startsWith(`${model}:`));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** Keep names in the chart window even after their requests leave the API's recent rows. */
+export function monitorModels(
+  api: ApiMonitorResponse | null,
+  samples: readonly MonitorSample[],
+): string[] {
+  const names = new Set<string>();
+  for (const row of api?.entries ?? []) {
+    if (isRequest(row)) names.add(row.model);
+  }
+  for (const sample of samples) {
+    sample.byModel?.forEach((_, model) => names.add(model));
+  }
+  if (api) {
+    for (const { model } of monitorServers(api)) {
+      const bare = model.split(":")[0];
+      if (names.has(bare) && serverFor(api, bare)?.model === model) continue;
+      names.add(model);
+    }
+  }
+  return [...names].sort();
+}
+
+export function modelRate(
+  sample: MonitorSample,
+  model: string | null,
+  metric: keyof ModelRates,
+): number | null {
+  if (model === null || sample[metric] == null) return sample[metric];
+  return sample.byModel?.get(model)?.[metric] ?? 0;
+}
+
+/** Filter the rows and their server metadata together. A historical id may have no server. */
+export function scopeMonitor(
+  api: ApiMonitorResponse | null,
+  model: string | null,
+): ApiMonitorResponse | null {
+  if (!api || model === null) return api;
+  const server = serverFor(api, model);
+  const entries = api.entries.filter((row) => row.model === model);
+  const active = entries.filter(
+    (row) => isRequest(row) && row.status === "running",
+  ).length;
+  const queue = server?.queue;
+  return {
+    ...api,
+    entries,
+    active_requests: active,
+    active_model: server ? model : null,
+    additional_models: [],
+    context_length: server?.context_length,
+    queue,
+    status:
+      active || queue?.active || queue?.queued
+        ? "generating"
+        : server
+          ? "ready"
+          : "idle",
+  };
 }
 
 export type ModelPhase =
@@ -309,7 +418,9 @@ export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
   ) {
     return { kind: "busy" };
   }
-  return response.active_model ? { kind: "ready" } : { kind: "offline" };
+  return response.active_model || response.additional_models?.length
+    ? { kind: "ready" }
+    : { kind: "offline" };
 }
 
 export function recentRequests(

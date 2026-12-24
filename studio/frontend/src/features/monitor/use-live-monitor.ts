@@ -130,8 +130,7 @@ async function poll(intervalMs: number): Promise<void> {
           ? Math.max(0, memory.total_gb - memory.available_gb)
           : null,
       gpus: gpuSamples(system),
-      decode: rates.decode,
-      prefill: rates.prefill,
+      ...rates,
       diskRead: counters?.disk?.read_bytes_per_s ?? null,
       diskWrite: counters?.disk?.write_bytes_per_s ?? null,
       netRecv: counters?.network?.recv_bytes_per_s ?? null,

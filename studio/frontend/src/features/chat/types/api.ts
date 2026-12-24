@@ -613,6 +613,12 @@ export interface ApiMonitorQueue {
 
 export interface ApiMonitorResponse {
   status: "idle" | "ready" | "generating";
+  /** Other visible servers. The existing top-level fields describe the primary. */
+  additional_models?: {
+    model: string;
+    context_length?: number | null;
+    queue?: ApiMonitorQueue | null;
+  }[];
   // Server wall clock, so started_at can be dated without trusting the browser clock.
   server_time?: number;
   active_model?: string | null;

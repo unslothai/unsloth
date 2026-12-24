@@ -38,17 +38,21 @@ export function monitorSummary({
   counters,
   gpus,
   at,
+  showModels = false,
 }: {
   api: ApiMonitorResponse | null;
   system: SystemInfoResponse | null;
   counters: LiveCounters | null;
   gpus: readonly GpuDevice[];
   at: Date;
+  showModels?: boolean;
 }): string {
   const lines = [
     `Unsloth Monitor, ${at.toISOString().replace("T", " ").slice(0, 19)} UTC`,
   ];
-  if (api?.active_model) {
+  if (showModels) {
+    lines.push("- All models");
+  } else if (api?.active_model) {
     lines.push(
       `- Model: ${api.active_model}${api.context_length ? ` (${formatTokens(api.context_length)} context)` : ""}`,
     );
@@ -68,7 +72,8 @@ export function monitorSummary({
         ? `${Math.round(last.ttft_ms)} ms to first token`
         : null,
     ].filter(Boolean);
-    lines.push(`- Last reply: ${parts.join(", ")}`);
+    const model = showModels && last.model ? ` (${last.model})` : "";
+    lines.push(`- Last reply${model}: ${parts.join(", ")}`);
   }
   if (totals.finished > 1 && totals.outputRate != null) {
     lines.push(

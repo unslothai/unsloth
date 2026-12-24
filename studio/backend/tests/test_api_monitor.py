@@ -1310,6 +1310,54 @@ def test_monitor_status_counts_slots_no_row_can_see(monkeypatch, queue, expected
     assert body["status"] == expected
 
 
+def test_monitor_kept_models_have_their_own_context_and_queue(monkeypatch):
+    from types import SimpleNamespace
+
+    inf = inference_route
+
+    def backend(name, capacity, context):
+        return SimpleNamespace(
+            is_loaded = True,
+            model_identifier = name,
+            hf_variant = "Q8",
+            effective_parallel_slots = capacity,
+            context_length = context,
+            base_url = name,
+        )
+
+    primary = backend("org/primary", 4, 1048576)
+    kept = inf.model_slots.ExtraSlot(backend("org/other", 2, 65536), None, "alice")
+    hidden = inf.model_slots.ExtraSlot(backend("org/private", 8, 2048), None, "bob")
+    monkeypatch.setattr(inf, "_llama_cpp_backend", primary)
+    monkeypatch.setattr(inf.model_slots, "slots", [kept, hidden])
+    monkeypatch.setattr(inf.model_slots, "current_account_id", lambda: "alice")
+    monkeypatch.setattr(inf.account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(inf.account_access, "resident_hidden", lambda *_: False)
+    monkeypatch.setattr(inf, "llama_admission_config_from_env", lambda: SimpleNamespace(enabled = True))
+    monkeypatch.setattr(inf, "_direct_llama_inflight", 1)
+    monkeypatch.setattr(
+        inf,
+        "peek_llama_admission_snapshot",
+        lambda url: SimpleNamespace(capacity = 2, active = 1, queued = 0, free = 1)
+        if url == "org/other"
+        else None,
+    )
+    app = FastAPI()
+    app.include_router(inf.studio_router)
+    app.dependency_overrides = {get_current_subject: lambda: "alice"}
+    body = TestClient(app).get("/monitor").json()
+    assert body["active_model"] == "org/primary:Q8"
+    assert body["queue"]["capacity"] == 4
+    assert body["additional_models"] == [
+        {
+            "model": "org/other:Q8",
+            "context_length": 65536,
+            "queue": {"capacity": 2, "active": 1, "queued": 0, "free": 1},
+        }
+    ]
+    assert inf.routed_slot.get() is None
+
+
 def test_monitor_status_is_idle_without_a_model(monkeypatch):
     import routes.inference as inf
 

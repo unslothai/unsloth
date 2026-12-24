@@ -9576,7 +9576,8 @@ def _monitor_queue_state() -> Optional[dict]:
         llama_backend, "is_diffusion", False
     ):
         return None
-    direct = _direct_llama_inflight
+    # Direct calls are already counted on the primary. Do not duplicate them on every server.
+    direct = _direct_llama_inflight if routed_slot.get() is None else 0
     snapshot = peek_llama_admission_snapshot(
         str(getattr(llama_backend, "base_url", "llama-server"))
     )
@@ -26459,27 +26460,49 @@ async def _forward_remote_approval_call(
     return content
 
 
+def _monitor_additional_models() -> list[dict]:
+    """Public ids and admission snapshots for the caller's other servers, without routing a request."""
+    def describe():
+        model = public_model_id(_monitor_active_model())
+        if not model:
+            return None
+        return {
+            "model": model,
+            "context_length": _monitor_context_length(),
+            "queue": _monitor_queue_state(),
+        }
+
+    return [
+        row for slot in model_slots.visible()
+        if (row := model_slots.in_slot(slot, describe)) is not None
+    ]
+
+
 @studio_router.get("/monitor")
 async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
     """Return recent OpenAI-compatible API activity for Unsloth."""
     # Off-loop: first get_inference_backend() waits on hardware detection.
-    active_model, context_length, queue, direct_busy = await asyncio.to_thread(
+    active_model, context_length, queue, direct_busy, additional_models = await asyncio.to_thread(
         lambda: (
             _monitor_active_model(),
             _monitor_context_length(),
             _monitor_queue_state(),
             _direct_llama_is_busy(),
+            _monitor_additional_models(),
         )
     )
     if account_access.resident_hidden("chat", active_model):
         active_model, context_length = None, None
     active_requests = api_monitor.active_count(subject = current_subject)
     # Direct llama calls (RAG caption/OCR) open no row; count the server-wide queue too.
-    queue_busy = bool(queue) and bool(queue.get("active") or queue.get("queued"))
+    queue_busy = any(
+        q and (q.get("active") or q.get("queued"))
+        for q in (queue, *(row["queue"] for row in additional_models))
+    )
     # direct_busy stands alone: with admission control off the queue readout is None.
     if active_requests or queue_busy or direct_busy:
         operating_status = "generating"
-    elif active_model:
+    elif active_model or additional_models:
         operating_status = "ready"
     else:
         operating_status = "idle"
@@ -26492,6 +26515,7 @@ async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
         "context_length": context_length,
         "active_requests": active_requests,
         "queue": queue,
+        "additional_models": additional_models,
         "logging_enabled": api_monitor.enabled,
         "entries": api_monitor.snapshot(include_details = False, subject = current_subject),
     }

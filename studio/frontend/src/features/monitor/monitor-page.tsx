@@ -53,13 +53,16 @@ import {
   formatTokens,
   gpuLabel,
   modelPhase,
+  modelRate,
   modelRows,
+  monitorModels,
   niceCeiling,
   partialRateCoverage,
   recentRequests,
   requestStatus,
   requestTotals,
   samplesInWindow,
+  scopeMonitor,
   thinSamples,
 } from "./live-history";
 import {
@@ -187,9 +190,11 @@ export function Segmented<T extends string | number>({
 function PhaseReadout({
   phase,
   finished,
+  showModel,
 }: {
   phase: ModelPhase;
   finished: ApiMonitorEntry | undefined;
+  showModel: boolean;
 }): ReactElement {
   if (phase.kind === "prefill") {
     const percent = phase.percent;
@@ -276,6 +281,11 @@ function PhaseReadout({
       aria-live="polite"
     >
       {phase.kind === "loading" && <LiveDot tone="warn" />}
+      {showModel && last && finished?.model && (
+        <span className="max-w-40 truncate font-mono" title={finished.model}>
+          {finished.model}
+        </span>
+      )}
       {text}
     </span>
   );
@@ -335,21 +345,49 @@ function lastFinished(
   );
 }
 
+const MODEL_COLORS = [
+  COLORS.primary,
+  COLORS.tertiary,
+  COLORS.secondary,
+  COLORS.warm,
+  "var(--chart-2)",
+];
+
 function ModelCard({
   api,
   phase,
   samples,
   windowMs,
+  names,
+  selected,
+  onSelect,
 }: {
   api: ApiMonitorResponse | null;
   phase: ModelPhase;
   samples: readonly MonitorSample[];
   windowMs: number;
+  names: string[];
+  selected: string | null;
+  onSelect: (name: string | null) => void;
 }): ReactElement {
-  const decode = samples.map((sample) => sample.decode);
-  const prefill = samples.map((sample) => sample.prefill);
+  const [combined, setCombined] = useState(false);
+  const all = names.length > 1 && selected === null;
+  const canSplit = all && names.length <= MODEL_COLORS.length;
+  const split = canSplit && !combined;
+  const series = (split ? names : [selected]).map((model, index) => ({
+    label: split ? model || "Unknown model" : all ? "Combined" : "Generation",
+    color: MODEL_COLORS[index],
+    values: samples.map((sample) => modelRate(sample, model, "decode")),
+    fill: !split,
+  }));
+  const prefill = samples.map((sample) =>
+    modelRate(sample, selected, "prefill"),
+  );
   // Prompt reading is tens of times faster; on this axis it would flatten generation.
-  const peak = Math.max(0, ...decode.map((v) => v ?? 0));
+  const peak = Math.max(
+    0,
+    ...series.flatMap((line) => line.values.map((v) => v ?? 0)),
+  );
   const max = niceCeiling(peak * 1.1, 10);
   const finished = lastFinished(api);
   // Server clock: the browser's can be minutes off over a tunnel.
@@ -362,12 +400,16 @@ function ModelCard({
     0,
   );
   const liveDecode = phase.kind === "generating" ? phase.rate : null;
-  const lastDecode = phase.kind === "ready" ? finished?.tok_per_sec : null;
+  const lastDecode =
+    phase.kind === "ready" || (selected !== null && phase.kind === "offline")
+      ? finished?.tok_per_sec
+      : null;
   const coverage = partialRateCoverage(phase);
   const livePrefill =
     phase.kind === "prefill" ? (latest(prefill) ?? null) : null;
   const queue = api?.queue;
   const facts = [
+    all && api?.active_model ? `Primary · ${api.active_model}` : null,
     api?.context_length ? `${formatTokens(api.context_length)} context` : null,
     queue ? `${queue.active}/${queue.capacity} slots busy` : null,
     queue && queue.queued > 0 ? `${queue.queued} queued` : null,
@@ -381,36 +423,85 @@ function ModelCard({
       <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 px-5 pt-4 pb-3 @max-5xl/monitor:gap-x-4 @max-5xl/monitor:gap-y-1.5 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-3 @max-5xl/monitor:pb-2">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex min-w-0 flex-col">
-            <span className="text-ui-11 text-muted-foreground @max-5xl/monitor:hidden">Model</span>
-            <span
-              className={cn(
-                "truncate font-mono text-ui-14 font-medium @max-5xl/monitor:text-ui-12",
-                api?.active_model ? "text-foreground" : "text-muted-foreground",
-              )}
-              title={api?.active_model ?? undefined}
-            >
-              {api?.active_model ?? "No model loaded"}
-            </span>
+            {names.length > 1 ? (
+              <select
+                aria-label="Filter monitor by model"
+                className="max-w-full truncate rounded-md border border-border bg-card px-2 py-1 text-ui-13 font-medium text-foreground"
+                value={selected === null ? 0 : names.indexOf(selected) + 1}
+                onChange={(event) =>
+                  onSelect(names[event.target.selectedIndex - 1] ?? null)
+                }
+              >
+                <option value={0}>All models</option>
+                {names.map((name, index) => (
+                  <option key={name} value={index + 1}>
+                    {name || "Unknown model"}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <>
+                <span className="text-ui-11 text-muted-foreground @max-5xl/monitor:hidden">
+                  Model
+                </span>
+                <span
+                  className={cn(
+                    "truncate font-mono text-ui-14 font-medium @max-5xl/monitor:text-ui-12",
+                    api?.active_model
+                      ? "text-foreground"
+                      : "text-muted-foreground",
+                  )}
+                  title={api?.active_model ?? undefined}
+                >
+                  {api?.active_model ?? "No model loaded"}
+                </span>
+              </>
+            )}
             {facts.length > 0 && (
-              <span className="truncate text-ui-11 text-muted-foreground tabular-nums">
+              <span
+                title={facts.join(" · ")}
+                className="truncate text-ui-11 text-muted-foreground tabular-nums"
+              >
                 {facts.join(" · ")}
               </span>
             )}
           </div>
         </div>
-        <PhaseReadout phase={phase} finished={finished} />
+        <PhaseReadout phase={phase} finished={finished} showModel={all} />
       </div>
 
       <div className="flex flex-col gap-2 px-5 pb-4 @max-5xl/monitor:gap-1 @max-5xl/monitor:px-3 @max-5xl/monitor:pb-2.5">
-        <div className="flex items-center gap-4 text-ui-11 text-muted-foreground">
-          <span className="flex items-center gap-1.5">
-            <span
-              className="h-0.5 w-3 rounded-full"
-              style={{ backgroundColor: COLORS.primary }}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ui-11 text-muted-foreground">
+          {canSplit && (
+            <Segmented
+              legend="Generation chart"
+              value={combined ? "combined" : "models"}
+              options={[
+                { value: "models", label: "By model" },
+                { value: "combined", label: "Combined" },
+              ]}
+              onChange={(value) => setCombined(value === "combined")}
             />
-            Generation speed
-          </span>
-          <span className="ml-auto tabular-nums">
+          )}
+          {series.map((line) => (
+            <span
+              key={line.label}
+              className="flex min-w-0 items-center gap-1.5"
+            >
+              <span
+                className="h-0.5 w-3 shrink-0 rounded-full"
+                style={{ backgroundColor: line.color }}
+              />
+              <span className="max-w-44 truncate" title={line.label}>
+                {split
+                  ? line.label
+                  : all
+                    ? "Combined generation"
+                    : "Generation speed"}
+              </span>
+            </span>
+          ))}
+          <span className="ml-auto whitespace-nowrap tabular-nums">
             {formatTokens(max)} tok/s
           </span>
         </div>
@@ -419,9 +510,7 @@ function ModelCard({
             ariaLabel="Generation tokens per second over time"
             className="h-36 w-full rounded-lg @max-5xl/monitor:h-16"
             times={samples.map((sample) => sample.t)}
-            series={[
-              { label: "Generation", color: COLORS.primary, values: decode },
-            ]}
+            series={series}
             windowMs={windowMs}
             max={max}
             gridLines={3}
@@ -447,7 +536,7 @@ function ModelCard({
         )}
       >
         <StatTile
-          label="Generation"
+          label={all && liveDecode != null ? "Generation (all)" : "Generation"}
           accent={COLORS.primary}
           value={formatTokPerSec(liveDecode ?? lastDecode)}
           unit="tok/s"
@@ -1456,7 +1545,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     samples: allSamples,
     system,
     counters,
-    api,
+    api: snapshot,
     failures,
   } = useLiveMonitorStore();
   const now = latest(allSamples)?.t ?? Date.now();
@@ -1465,6 +1554,21 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       thinSamples(samplesInWindow(allSamples, now, windowMs), MAX_CHART_POINTS),
     [allSamples, now, windowMs],
   );
+  const [filter, setFilter] = useState<string | null>(null);
+  const names = useMemo(
+    () => monitorModels(snapshot, samples),
+    [snapshot, samples],
+  );
+  const selected =
+    names.length > 1 && filter !== null && names.includes(filter)
+      ? filter
+      : null;
+  const api = scopeMonitor(
+    snapshot,
+    selected ??
+      (names.length === 1 && !snapshot?.active_model ? names[0] : null),
+  );
+  const showModels = names.length > 1 && selected === null;
   const phase = modelPhase(api);
   const status = headerStatus(phase, failures, paused);
   const gpu = displayedGpu(system);
@@ -1491,6 +1595,9 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       element: (
         <ModelCard
           api={api}
+          names={names}
+          selected={selected}
+          onSelect={setFilter}
           phase={phase}
           samples={samples}
           windowMs={windowMs}
@@ -1602,18 +1709,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       title: "Context window",
       span: 1,
       wideWhenNarrow: true,
-      element: (
-        <ContextRing
-          fill={fill}
-          showModel={
-            new Set(
-              recentRequests(api, Number.POSITIVE_INFINITY).map(
-                (entry) => entry.model,
-              ),
-            ).size > 1
-          }
-        />
-      ),
+      element: <ContextRing fill={fill} showModel={showModels} />,
     },
     {
       id: "requests",
@@ -1638,7 +1734,15 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     windowMs,
     windowOptions,
     setWindowMs,
-    summary: () => monitorSummary({ api, system, counters, gpus: devices, at: new Date() }),
+    summary: () =>
+      monitorSummary({
+        api,
+        system,
+        counters,
+        gpus: devices,
+        at: new Date(),
+        showModels,
+      }),
   };
 }
 
