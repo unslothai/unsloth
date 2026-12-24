@@ -174,6 +174,14 @@ def test_without_notes_the_last_half_of_the_thought_is_there(ask, notes):
 
 
 @_PATHS
+def test_a_model_whose_template_does_not_say_that_it_thinks_goes_on_too(monkeypatch, ask, path):
+    silent = property(lambda _self: False, lambda _self, _value: None)
+    monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_supports_reasoning", silent, raising = False)
+    payloads, _, _ = ask(path, [*_cut("one", 220, 3000), _ANSWER])
+    _goes_on(payloads[2], "one")
+
+
+@_PATHS
 def test_it_goes_on_through_many_cuts_in_a_small_window(ask, path):
     payloads, events, text = ask(path, [*_cuts(12), _ANSWER])
     replies, asked = _replies(payloads)
