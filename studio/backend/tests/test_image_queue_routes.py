@@ -966,3 +966,29 @@ def test_an_accounts_own_running_job_does_not_make_its_run_wait(gated, monkeypat
     _gate(gates, "own").set()
     sending.join(10)
     assert two.replies == {"run": 200}
+
+
+def test_no_picture_starts_while_an_admitted_run_still_checks_the_load(gated, monkeypatch):
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    checking, go = threading.Event(), threading.Event()
+
+    def load_in_flight():
+        checking.set()
+        go.wait(10)
+        return False
+
+    monkeypatch.setattr(inference_routes, "_image_load_in_flight", load_in_flight)
+    inference_routes._get_image_queue()
+    for prompt in ("run", "theirs"):
+        _gate(gates, prompt).set()
+    sending = two.runs(["run"])
+    assert checking.wait(5)
+    job = two.queue("theirs")
+    time.sleep(0.8)
+    early = list(order)
+    go.set()
+    sending.join(10)
+    _until(lambda: two.status(job) == "done")
+    assert not early and two.replies == {"run": 200}
+    assert order == ["run", "theirs"] and not inference_routes._direct_sequences

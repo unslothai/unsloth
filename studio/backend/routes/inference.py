@@ -60216,6 +60216,8 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
             )
     global _direct_image_runs, _direct_image_last_end, _direct_image_last_account
     _direct_image_runs += 1
+    if _image_queue is not None:
+        _image_queue.direct_started(sequence[0])
     _note_image_account()
     # This run is the continuation its sequence was holding the queue for.
     _direct_sequences.pop(sequence, None)
@@ -60262,7 +60264,8 @@ async def _take_image_turn(sequence: tuple[Any, str]) -> None:
             raise
         finally:
             _xy_grid_stops.remove(stop)
-    queue.direct_started(account)
+    # No queued job starts between here and the run being counted, which takes the turn.
+    _direct_sequences[sequence] = time.monotonic() + _DIRECT_SEQUENCE_HOLD_S
 
 
 # Stop tickets by account, for grids (a Stop between cells finds no denoise to land on) and for runs in _take_image_turn.
