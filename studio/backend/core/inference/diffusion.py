@@ -16114,6 +16114,7 @@ class DiffusionBackend:
                             is_gguf = gguf_transformer,
                             family = family,
                             speed_mode = effective_speed,
+                            deferred = speed_deferred,
                             cache_active = cache_graph_break or cache_may_toggle,
                             cache_engaged = cache_graph_break,
                             offload_active = speed_offload,

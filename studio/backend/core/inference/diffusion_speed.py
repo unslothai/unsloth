@@ -604,6 +604,7 @@ def apply_speed_optims(
     is_gguf: bool,
     family: Any,
     speed_mode: str = SPEED_OFF,
+    deferred: bool = False,
     cache_active: bool = False,
     offload_active: bool = False,
     cuda_graph_default: bool = True,
@@ -649,9 +650,12 @@ def apply_speed_optims(
     # Stability, not speed, so also before the `off` return.
     _enable_miopen_immediate(logger)
     if getattr(target, "backend", None) == "rocm":
+        # A deferred Auto load (`off` until image 3 compiles) keeps the shipped ROCm tables + Windows conv warm-up;
+        # an explicit `off` (or UNSLOTH_DIFFUSION_ROCM_AUTO_EAGER=0) still uninstalls both.
+        keep_rocm_tables = mode != SPEED_OFF or (deferred and rocm_auto_eager(target))
         try:
             from . import diffusion_rocm_tunableop as rocm_tunableop
-            if mode == SPEED_OFF:
+            if not keep_rocm_tables:
                 rocm_tunableop.uninstall(pipe)
             else:
                 rocm_tunableop.install_for_pipe(pipe, getattr(target, "device", None), logger)
@@ -659,7 +663,7 @@ def apply_speed_optims(
             _warn(logger, "rocm tunableop", exc)
         try:
             from . import diffusion_rocm_miopen_db as rocm_miopen_db
-            if mode == SPEED_OFF:
+            if not keep_rocm_tables:
                 rocm_miopen_db.uninstall(pipe)
             else:
                 rocm_miopen_db.install_for_pipe(pipe, getattr(target, "device", None), logger)
