@@ -47,6 +47,12 @@ export type ProjectPatch = Omit<Partial<ProjectRecord>, "skillChoices"> & {
   folderSkillsFor?: string | null;
 };
 
+export interface MovedFiles {
+  kept: string[];
+  renamed: Record<string, string>;
+  ownFolder: boolean;
+}
+
 export interface ThreadRecord {
   id: string;
   title: string;

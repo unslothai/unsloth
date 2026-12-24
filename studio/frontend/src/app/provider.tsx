@@ -9,7 +9,7 @@ import {
   StartupScreen,
 } from "@/components/tauri/startup-screen";
 import { UpdateBanner } from "@/components/tauri/update-banner";
-import { UpdateScreen } from "@/components/tauri/update-screen";
+import { UpdatePopup } from "@/components/tauri/update-popup";
 import {
   WindowTitlebar,
   shouldUseCustomWindowTitlebar,
@@ -59,7 +59,10 @@ import {
 } from "@/features/settings/stores/theme-store";
 import { SttDownloadPrompt } from "@/features/settings/components/stt-download-prompt";
 import { TauriRepairContext } from "@/hooks/tauri-repair-context";
-import { TauriUpdateContext } from "@/hooks/tauri-update-context";
+import {
+  TauriUpdateContext,
+  useDesktopUpdate,
+} from "@/hooks/tauri-update-context";
 import { type BackendStatus, useTauriBackend } from "@/hooks/use-tauri-backend";
 import { useTauriUpdate } from "@/hooks/use-tauri-update";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
@@ -81,7 +84,7 @@ import {
 } from "@/lib/toast-offset";
 import { Z_LAYER } from "@/lib/z-layers";
 import { useRouterState } from "@tanstack/react-router";
-import { setDesktopShellReady } from "./desktop-shell-ready";
+import { setDesktopShellReady, setUpdatePopupOpen } from "./desktop-shell-ready";
 import {
   measureThinScrollbar,
   watchLowDeviceScale,
@@ -570,26 +573,24 @@ function TauriUpdateLayer({
   takeUpdateIntent,
   children,
   appContent,
-  onUpdateScreenChange,
 }: {
   externalServerPort: number | null;
   stopAttachedServerAndUpdate: () => Promise<void>;
   takeUpdateIntent: () => boolean;
   children?: ReactNode;
   appContent: ReactNode;
-  onUpdateScreenChange: (shown: boolean) => void;
 }) {
   const hookUpdate = useTauriUpdate(externalServerPort);
   // Attached: Update stops that server first; a manual Linux package only opens the release page.
   const takesOver =
     externalServerPort !== null &&
     hookUpdate.updatePolicyMode !== "manual_linux_package";
-  const update = {
+  const update = useDesktopUpdate({
     ...hookUpdate,
     installUpdate: takesOver
       ? stopAttachedServerAndUpdate
       : hookUpdate.installUpdate,
-  };
+  });
   // On our own server, the first settled check continues the update the user asked for, or drops it.
   const { hasChecked, status: updateStatus, installUpdate } = hookUpdate;
   useEffect(() => {
@@ -601,10 +602,7 @@ function TauriUpdateLayer({
     }
   }, [externalServerPort, hasChecked, updateStatus, installUpdate, takeUpdateIntent]);
   const isUpdating =
-    update.status === "updating-backend" ||
-    update.status === "downloading" ||
-    update.status === "installing" ||
-    (update.status === "error" && !update.dismissed);
+    update.updating || (update.status === "error" && !update.dismissed);
 
   const wasUpdatingRef = useRef(false);
   useEffect(() => {
@@ -617,19 +615,17 @@ function TauriUpdateLayer({
     );
   }, [isUpdating]);
 
-  // Sync the parent titlebar before paint to avoid flashing sidebar chrome.
+  // An update can start from Settings, or with an image open: both hide the page it leaves in view.
   useLayoutEffect(() => {
-    onUpdateScreenChange(isUpdating);
-    // An update can start with Settings or an image open, which would cover the update screen.
-    if (isUpdating) {
-      useSettingsDialogStore.getState().closeDialog();
-      useImageViewerStore.getState().close();
-    }
-    return () => onUpdateScreenChange(false);
-  }, [isUpdating, onUpdateScreenChange]);
+    if (!isUpdating) return;
+    setUpdatePopupOpen(true);
+    useSettingsDialogStore.getState().closeDialog();
+    useImageViewerStore.getState().close();
+    return () => setUpdatePopupOpen(false);
+  }, [isUpdating]);
 
   const content = isUpdating ? (
-    <UpdateScreen
+    <UpdatePopup
       status={update.status}
       logs={update.logs}
       progress={update.progress}
@@ -658,7 +654,7 @@ function TauriUpdateLayer({
       }}
     >
       <UpdateBanner
-        status={update.status}
+        open={update.cardOpen}
         info={update.info}
         dismissed={update.dismissed}
         lastFailure={update.lastFailure}
@@ -852,7 +848,6 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   const windowLayoutGenerationRef = useRef(0);
   const [desktopAuthRetry, setDesktopAuthRetry] = useState(0);
   const [nativeMacControlsHidden, setNativeMacControlsHidden] = useState(false);
-  const [updateScreenShown, setUpdateScreenShown] = useState(false);
   const canMountApp = status === "running" && desktopAuthReady;
   useEffect(() => {
     if (!isTauri) return;
@@ -1111,7 +1106,6 @@ function TauriWrapper({ children }: { children: ReactNode }) {
               externalServerPort={externalServerPort}
               stopAttachedServerAndUpdate={stopAttachedServerAndUpdate}
               takeUpdateIntent={takeUpdateIntent}
-              onUpdateScreenChange={setUpdateScreenShown}
               appContent={
                 <>
                   {showApp && <NativeIntentDrain />}
@@ -1215,8 +1209,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     );
   }
 
-  const showSidebarSurface =
-    showApp && !hidesTitlebarSidebar && !updateScreenShown;
+  const showSidebarSurface = showApp && !hidesTitlebarSidebar;
 
   return (
     <div

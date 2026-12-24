@@ -687,16 +687,19 @@ def _import_session(
         summary.skipped += 1
         return False
 
+    from core.inference import moved_chats
+
     existing, stored_row = studio_db.get_chat_thread_with_row(thread_id)
     existing = existing or {}
     thread = _thread_row(transcript, existing, project_id, moved_from)
     # Rewriting an identical row still fires the revision triggers, so every open tab re-reads.
     if not existing or not studio_db.chat_thread_upsert_is_noop(thread, stored_row):
         try:
-            studio_db.upsert_chat_thread(
-                thread,
-                external_import_session = (source.key, session_id) if not existing else None,
-            )
+            with moved_chats.files_follow(thread_id, thread["projectId"]):
+                studio_db.upsert_chat_thread(
+                    thread,
+                    external_import_session = (source.key, session_id) if not existing else None,
+                )
         except studio_db.ChatThreadDeletedError:
             summary.skipped += 1
             return False

@@ -125,6 +125,8 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
   const [phase, setPhase] = useState<UpdatePhase | null>(null);
   const phaseRef = useRef<UpdatePhase | null>(null);
   const [dismissed, setDismissed] = useState(false);
+  // Asked for from the sidebar, so the reminder frequency does not apply.
+  const [reopened, setReopened] = useState(false);
   // An engine update was already installing when this app update started.
   const [withEngines, setWithEngines] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -169,6 +171,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
       setLastFailure(null);
       setError(null);
       setDismissed(false);
+      setReopened(false);
     }
     // An hourly re-offer of the same version must not reopen a dismissed banner.
     updateStatus("available");
@@ -579,6 +582,12 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
 
   function dismiss() {
     setDismissed(true);
+    setReopened(false);
+  }
+
+  function reopen() {
+    setDismissed(false);
+    setReopened(true);
   }
 
   function copyDiagnostics(): Promise<CopySupportDiagnosticsResult> {
@@ -607,6 +616,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     progress,
     logs,
     dismissed,
+    reopened,
     withEngines,
     error,
     phase,
@@ -621,6 +631,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     retryUpdate,
     skipAndRestart,
     dismiss,
+    reopen,
     copyDiagnostics,
   };
 }
