@@ -4005,8 +4005,6 @@ _GGUF_MARKUP_FIRST_BYTES = frozenset(b"<[")
 
 @contextlib.contextmanager
 def _hf_offline_if_unreachable():
-    """Cache-only while the Hub is unreachable, so no call burns retries. The verdict is this request's own: a probe
-    at most a few seconds old, never one another request holds. No-op if the user set HF_HUB_OFFLINE."""
     try:
         from utils.utils import (
             force_hf_offline,
@@ -4020,10 +4018,8 @@ def _hf_offline_if_unreachable():
         return
 
     if hub_offline_scope():
-        # Inside a cache-only read, or a guard of this request that found the Hub unreachable.
         yield True
         return
-    # Presence keeps HF_HUB_OFFLINE=0 as a stay-online override.
     forced, set_by_user = force_hf_offline_state()
     if set_by_user:
         yield False

@@ -365,15 +365,11 @@ _OFFLINE_CONSTANTS = (
 )
 
 
-# This request's own answer to "is the Hub offline", which other requests never see. None: it has none.
 _hub_offline_scope: "ContextVar[Optional[bool]]" = ContextVar("hub_offline_scope", default = None)
 _offline_switch_users = 0
 
 
 class _OfflineSwitch:
-    """Stands in for the hub's offline constant while a window is open: the asking request's own scope decides,
-    then an open force_hf_offline window, then the constant itself."""
-
     def __init__(self, constant) -> None:
         self.constant = constant
 
@@ -394,8 +390,7 @@ class _OfflineSwitch:
 
 
 def _use_offline_switch(*, import_all: bool) -> None:
-    """Call under _force_offline_lock, before any change to the environment: a module imported here reads it.
-    Without import_all only the hub is imported; transformers takes seconds and reads the hub's constant itself."""
+    """Call under _force_offline_lock. Only import_all imports transformers, which takes seconds."""
     global _offline_switch_users
     import importlib
 
@@ -415,7 +410,6 @@ def _use_offline_switch(*, import_all: bool) -> None:
 
 
 def _release_offline_switch() -> None:
-    """Call under _force_offline_lock."""
     global _offline_switch_users
     _offline_switch_users -= 1
     if _offline_switch_users == 0:
@@ -425,14 +419,12 @@ def _release_offline_switch() -> None:
 
 
 def hub_offline_scope() -> Optional[bool]:
-    """True in a cache-only block, False in one that found the Hub reachable, None outside both."""
     return _hub_offline_scope.get()
 
 
 @contextmanager
 def hub_scope(offline: bool):
-    """Hub calls of this request (and threads that copy its context) read only the cache, or use the Hub although
-    another request forced offline. The user's own offline mode still wins."""
+    """Cache-only if offline, else online even while another request forces offline. The user's offline mode still wins."""
     with _force_offline_lock:
         _use_offline_switch(import_all = False)
     token = _hub_offline_scope.set(offline)
@@ -463,7 +455,6 @@ def hf_user_offline() -> bool:
 
 
 def force_hf_offline_state() -> tuple[bool, bool]:
-    """Whether a window is open, and whether the user set HF_HUB_OFFLINE (0 included), under one lock."""
     with _force_offline_lock:
         if _force_offline_depth > 0:
             return True, _force_offline_saved_env.get("HF_HUB_OFFLINE") is not None

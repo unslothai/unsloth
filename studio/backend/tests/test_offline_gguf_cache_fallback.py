@@ -1790,7 +1790,6 @@ class TestOneRequestsOfflineIsNotAnothersVerdict:
 
     @staticmethod
     def _load(monkeypatch, unreachable):
-        """Resolve a GGUF repo that is not downloaded, as /load does; its Hub listing works only online."""
         import core.inference.llama_cpp as lc
         from utils.models import model_config as mc
 
@@ -1817,7 +1816,6 @@ class TestOneRequestsOfflineIsNotAnothersVerdict:
 
     @staticmethod
     def _during(other_request, call):
-        """call() on this thread while other_request() is inside its window on another."""
         import threading
 
         opened, release = threading.Event(), threading.Event()
