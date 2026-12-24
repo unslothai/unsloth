@@ -752,14 +752,10 @@ def test_the_vllm_drop_happens_before_the_config_probe():
         )
     ]
     assert drops, "FastModel never drops base_revision for the vLLM path"
-    probes = [
-        c
-        for c in _calls(function, "from_pretrained")
-        if ast.unparse(c.func).split(".")[0] in ("AutoConfig", "PeftConfig")
-    ]
-    assert probes
-    assert drops[0].end_lineno < min(
-        c.lineno for c in probes
+    probes = _calls(function, "_probe_checkpoint_configs")
+    assert len(probes) == 1
+    assert (
+        drops[0].end_lineno < probes[0].lineno
     ), "the probe would read a ref the weights will not be at"
     dispatches = [
         c
@@ -792,18 +788,22 @@ def test_the_peft_probe_keeps_the_adapter_ref_under_vllm():
     tree = _tree(LOADER)
     for class_name in ("FastLanguageModel", "FastModel"):
         function = _function(tree, "from_pretrained", class_name)
-        probes = [
-            c
-            for c in _calls(function, "from_pretrained")
-            if ast.unparse(c.func).startswith("PeftConfig")
-        ]
-        assert probes, f"{class_name} must still probe for an adapter"
-        for call in probes:
-            keyword = _revision_kwarg(call)
-            assert keyword is not None
-            assert (
-                getattr(keyword.value, "id", None) == "adapter_revision"
-            ), "the adapter probe must not take the base model's gated ref"
+        probes = _calls(function, "_probe_checkpoint_configs")
+        assert len(probes) == 1, f"{class_name} must still probe for an adapter"
+        assert (
+            getattr(probes[0].args[2], "id", None) == "adapter_revision"
+        ), "the adapter probe must not take the base model's gated ref"
+
+    probe = _function(tree, "_probe_checkpoint_configs")
+    assert _params(probe)[2] == "adapter_revision"
+    reads = [
+        c for c in _calls(probe, "from_pretrained") if ast.unparse(c.func).startswith("PeftConfig")
+    ]
+    assert reads, "the shared probe must still look for an adapter"
+    for call in reads:
+        keyword = _revision_kwarg(call)
+        assert keyword is not None
+        assert getattr(keyword.value, "id", None) == "adapter_revision"
 
 
 def test_both_loaders_drop_the_vllm_pin_before_the_probe():
@@ -824,14 +824,10 @@ def test_both_loaders_drop_the_vllm_pin_before_the_probe():
             )
         ]
         assert drops, f"{class_name} never drops base_revision for the vLLM path"
-        probes = [
-            c
-            for c in _calls(function, "from_pretrained")
-            if ast.unparse(c.func).split(".")[0] in ("AutoConfig", "PeftConfig")
-        ]
-        assert probes
-        assert drops[0].end_lineno < min(
-            c.lineno for c in probes
+        probes = _calls(function, "_probe_checkpoint_configs")
+        assert len(probes) == 1
+        assert (
+            drops[0].end_lineno < probes[0].lineno
         ), f"{class_name} probes at a ref the weights will not be at"
 
 
