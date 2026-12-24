@@ -785,6 +785,7 @@ function OtherModelPicker({
         isGguf,
       })),
       loraModels,
+      lorasFromChatStore: true,
       externalModels,
       externalConnections,
       connections: connectionsEnabled,

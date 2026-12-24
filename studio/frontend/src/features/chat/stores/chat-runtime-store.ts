@@ -3163,6 +3163,8 @@ type ChatRuntimeStore = {
   presetEditedKeys: RecommendedSamplingKey[];
   models: ChatModelRow[];
   loras: ChatLoraSummary[];
+  /** Moves on every setLoras: equal rows keep `loras`, while the folders behind them may have changed. */
+  loraRefresh: number;
   loraInventorySettled: boolean;
   runningByThreadId: Record<string, boolean>;
   localRunByThreadId: Record<string, boolean>;
@@ -5490,6 +5492,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   presetEditedKeys: [],
   models: [],
   loras: [],
+  loraRefresh: 0,
   loraInventorySettled: false,
   runningByThreadId: {},
   localRunByThreadId: {},
@@ -6039,12 +6042,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       };
     });
   },
-  // Each picker open refreshes both: an unchanged answer keeps the array, or its rows and quants are all read again.
+  // Each picker open refreshes both: an unchanged answer keeps the array, or every picker row is rebuilt.
   setModels: (models) =>
     set((state) => ({ models: shareRows(state.models, models) })),
   setLoras: (loras) =>
     set((state) => ({
       loras: shareRows(state.loras, loras),
+      loraRefresh: state.loraRefresh + 1,
       loraInventorySettled: true,
     })),
   setThreadRunning: (threadId, running, options) =>
