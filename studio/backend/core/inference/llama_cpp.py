@@ -3289,14 +3289,12 @@ def _dflash_cache_fit_target_mib() -> int:
         return int(_LLAMA_FIT_TARGET_DEFAULT_MIB)
 
 
-# On Windows llama.cpp does not see the card memory other programs hold: a 16 GB card always reads about 15,000 MiB free.
-# The plan above peaks about 750 MiB below that (Qwen4-35B-A3B UD-Q2_K_XL, RTX 5090 held to 14,400 MiB).
+# Windows hides memory other programs hold: a 16 GB card reads ~15,000 MiB free; the plan peaks ~750 MiB below (Qwen4 on RTX 5090).
 _WIN_CARD_SYSTEM_MIB = 1303
 _WIN_DFLASH_PLAN_SLACK_MIB = 512
 
 
 def _win_dflash_fit_extra_mib(total_mib: int, free_mib: int) -> int:
-    """What ``--fit-target`` adds for a DFlash draft so that memory other programs hold is not planned."""
     if sys.platform != "win32" or not 0 < total_mib < _BLOCK_DRAFT_PRICE_MIN_MIB or free_mib <= 0:
         return 0
     seen = total_mib - _WIN_CARD_SYSTEM_MIB
@@ -3308,7 +3306,6 @@ def _dflash_cache_fit_target_argv(
     env: Mapping[str, str],
     extra_mib: int = 0,
 ) -> list[str]:
-    """``cmd`` with ``--fit-target`` raised to the floor, plus ``extra_mib``, for a DFlash draft beside the expert cache."""
     out = [str(a) for a in cmd]
     flags = frozenset({"--fit-target", "-fitt"})
     floor = _dflash_cache_fit_target_mib()
@@ -11648,8 +11645,7 @@ def _layer_input_batch(args, env, ctx, *batch_defaults) -> int:
 _DFLASH_DRAFT_UBATCH_ENV = "UNSLOTH_DFLASH_DRAFT_UBATCH"
 # Smallest selected card that prices a block drafter at its own ubatch; below, the target's.
 _BLOCK_DRAFT_PRICE_MIN_MIB = 22 * 1024
-# Below it, longest context whose raise to -ub 1024 is judged with the draft at its own ubatch (Qwen4 UD-Q2_K_XL, 16 GB:
-# 8K prompts at 6,876 instead of 5,202 tokens/s).
+# Below 22 GB: longest context whose -ub 1024 raise is judged with the draft at its own ubatch (16 GB, 8K: 6,876 vs 5,202 tokens/s).
 _DFLASH_STEP_MAX_CTX = 65536
 
 
@@ -44419,7 +44415,6 @@ class LlamaCppBackend:
                         _studio_draft_for_budget if _mtp_effective in ("dspark", "dflash") else None
                     )
 
-                    # Set while the raise to -ub 1024 is judged again with the block draft at the ubatch it keeps.
                     _draft_at_default_ub = {"on": False}
                     # --fit-target already carries a commit gap, so it is not free memory missing here.
                     self._win_dflash_fit_extra = {
@@ -50340,7 +50335,6 @@ class LlamaCppBackend:
                                     and effective_ctx <= _DFLASH_STEP_MAX_CTX
                                     and not _room_keeps(_partial_after, _ub)
                                 ):
-                                    # The draft runs at its own ubatch, so this raise does not enlarge it.
                                     _draft_at_default_ub["on"] = True
                                     try:
                                         _partial_after = _moe_resident_share_now()

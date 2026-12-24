@@ -159,9 +159,9 @@ def test_launch_plans(tmp_path):
         ("win32", 16303, 15200, 0),
         ("win32", 16303, 14400, 88),
         ("win32", 16303, 14000, 488),
-        ("win32", 24564, 14000, 0),  # measured on 16 GB cards only
+        ("win32", 24564, 14000, 0),
         ("win32", 0, 14000, 0),
-        ("linux", 16303, 14000, 0),  # llama.cpp reads the real free memory
+        ("linux", 16303, 14000, 0),
     ],
 )
 def test_windows_does_not_plan_memory_that_other_programs_hold(
@@ -170,7 +170,6 @@ def test_windows_does_not_plan_memory_that_other_programs_hold(
     monkeypatch.setattr(L.sys, "platform", platform)
     extra = L._win_dflash_fit_extra_mib(total, free)
     assert extra == want
-    # Two cards in the PC: the child gets what its own card needs.
     backend._win_dflash_fit_extra = {0: extra, 1: 7}
     assert _target(backend._device_fit_target_argv(_cmd("2048"), {}, (0,))) == str(2048 + want)
     assert _target(backend._device_fit_target_argv(_cmd("2048"), {}, None)) == str(2048 + want)
@@ -184,7 +183,6 @@ def test_windows_does_not_plan_memory_that_other_programs_hold(
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_a_16gb_windows_card_keeps_the_prompt_step_with_less_free_memory(tmp_path):
-    """The DFlash draft runs at its own ubatch, so its price no longer refuses --ubatch-size 1024."""
     cells = [f"cuda-win|qwen4_35b_a3b_iq3xxs|v16|g4|r64|free{f}" for f in (14900, 15400)]
     profiles = {f"free{f}": {"free_mib": f} for f in (14900, 15400)}
     (plans,) = H.plan_variants(tmp_path, [(cells, {})], profiles)
