@@ -20,11 +20,13 @@ from typing import NamedTuple, Optional
 from core.inference import instruction_pin
 from core.inference.checkpoint import _followup_index, _text_of
 from core.inference.context_window import (
+    _reply_floor,
     _reply_shows_execution,
     compact_completed_tool_arguments,
     compact_refused_tool_arguments,
 )
-from core.inference.instruction_pin import _FUNCTION_WORDS
+from core.inference.cut_thought import notes_alone
+from core.inference.instruction_pin import _FUNCTION_WORDS, LATIN, UNSPACED
 from core.inference.message_content import is_injected
 from core.inference.tool_loop_controller import is_tool_error
 
@@ -66,18 +68,23 @@ _RECENT = "The newest removed results{cut}:"
 _SEARCHABLE = "search_conversation finds the rest of the removed text."
 
 _URL = re.compile(r"https?://\S+")
-_CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
-# A number with a point in it is one word: "1.16" has nothing to do with a 1 in the request.
-_TOKEN = re.compile(rf"[{_CJK}]+|\d+(?:[.,:]\d+)+|[^\W_]+(?:['’][^\W_]+)?")
-_CJK_RUN = re.compile(rf"[{_CJK}]+")
-# Next to one of these a word goes on; CJK is written without gaps.
-_WORD_CHAR = rf"[^\W{_CJK}]"
+# A number with a point in it is one word: "1.16" has nothing to do with a 1 in the request. A name
+# in Latin letters is one, also where the text around it has no spaces or joins a letter to it.
+_NAME = rf"[{LATIN}][{LATIN}\d]*(?:['’][{LATIN}\d]+)?"
+_TOKEN = re.compile(
+    rf"{_NAME}|[{UNSPACED}]+|\d+(?:[.,:]\d+)+|\d+{_NAME}"
+    rf"|[^\W_{LATIN}{UNSPACED}]+(?:['’][^\W_]+)?"
+)
+_UNSPACED_RUN = re.compile(rf"[{UNSPACED}]+")
+# Next to one of these a word goes on.
+_WORD_CHAR = rf"[^\W{UNSPACED}]"
 _HEADING = re.compile(r"\s*#{1,6}\s")
-_BLOCK = re.compile(r"(?:[^\n]*\S[^\n]*(?:\n|\Z))+")
-_SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
+# From a line's start only: tried at each character, one long run of spaces takes quadratic time.
+_BLOCK = re.compile(r"^(?:[^\n]*\S[^\n]*(?:\n|\Z))+", re.MULTILINE)
+_SENTENCE = re.compile(r".+?(?:[.!?؟।](?=\s|$)|[。！？]|$)", re.DOTALL)
 _OWN = "You wrote:"
-_SENTENCES = re.compile(r"[;\n；]|[.?!。？！](?=\s|$)")
-_ITEMS = re.compile(r"[,、，]|\b(?:and|or|then)\b", re.IGNORECASE)
+_SENTENCES = re.compile(r"[;\n؛；。？！]|[.?!؟।](?=\s|$)")
+_ITEMS = re.compile(r"[,،、，]|\b(?:and|or|then)\b", re.IGNORECASE)
 _LABELLED = re.compile(
     r"^[ \t]*\|?([^:：=|\n]{1,60})[:：=|][ \t]*\S|^([^#\d\n][^\d\n]{0,80})\d", re.MULTILINE
 )
@@ -97,7 +104,7 @@ _LIST_LIKE = re.compile(
     r"|Exact quotes |Other exact passages |The newest removed )"
 )
 _DIGITS = re.compile(r"\d+")
-_FURTHER = re.compile(r"^\[character (\d+)\] ", re.MULTILINE)
+_FURTHER = re.compile(r"^\[character (\d{1,12})\] ", re.MULTILINE)
 _MORE = 'Also on the page, not shown here. Read each with its "start": '
 _LETTER = re.compile(r"[^\W\d_]")
 _ALIKE_RUN = 5
@@ -227,9 +234,15 @@ def _exchanges(turn: list[dict]) -> list[_Exchange]:
     """The turn's calls and results, oldest first; a rewritten copy replaces its original."""
     calls: dict[str, tuple[dict, str]] = {}
     found: dict[tuple[str, str], tuple[dict, str, str]] = {}
+    said = ""
     for message in turn:
         if message.get("role") == "assistant":
             note = _text_of(message).strip()
+            if not message.get("tool_calls"):
+                # The notes of a cut thought, when the model goes on from them to a call.
+                said = notes_alone(note)
+            elif said:
+                note, said = f"{said}\n\n{note}".strip(), ""
             for call in message.get("tool_calls") or ():
                 if isinstance(call, dict) and isinstance(call.get("id"), str):
                     calls[call["id"]] = (call, note)
@@ -431,7 +444,7 @@ def _words(text: str) -> list[tuple[str, int, int]]:
     words = []
     for match in _TOKEN.finditer(text):
         word = match.group().casefold()
-        if _CJK_RUN.fullmatch(word):
+        if _UNSPACED_RUN.fullmatch(word):
             pairs = [word[i : i + 2] for i in range(len(word) - 1)] or [word]
             words += [(pair, match.start(), match.start()) for pair in pairs]
             continue
@@ -1187,6 +1200,8 @@ class _Draft:
         notes = _Notes(dropped, live, searchable)
         lines, source_of = notes.lines, notes.source_of
         visible = Counter(line for m in live for line in _lines([m.body, m.note]))
+        # What the model said in the messages that stay is in the prompt too. Its notes are counted above.
+        visible |= Counter(_lines(_text_of(m) for m in kept if m.get("role") == "assistant"))
         units = _units(dropped, source_of, self.wanted, visible)
         ranked, leads = _ranked(units, self.items)
         unusual = _standing_out(units)
@@ -1369,8 +1384,13 @@ def fit_without_reset(
             kept, tokens, high = trial[0], trial[1], middle
         else:
             low = middle + 1
-    if tokens > prompt_target or len(kept) == len(messages):
+    if len(kept) == len(messages):
         return None
+    if tokens > prompt_target:
+        # As at a reset, the older ones go only if that gives the reply a good part more room.
+        room = context_length - before
+        if before - tokens < room // 4 or tokens + _reply_floor(context_length) > context_length:
+            return None
     if on_evict is not None:
         on_evict()
     projected, tokens = draft.attach(
@@ -1380,7 +1400,9 @@ def fit_without_reset(
         room = room_for(
             prompt_target,
             tokens = tokens,
-            left = prompt_target - prompt_target // 16 - tokens,
+            left = prompt_target - prompt_target // 16 - tokens
+            if tokens <= prompt_target
+            else min(context_length - tokens, before - tokens) // 4,
             free = hold_target - tokens,
         ),
         most = room_for_every_call(prompt_target, tokens),

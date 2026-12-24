@@ -606,6 +606,19 @@ def _spent_prompt_tokens(
     return _dense_message_tokens(conversation) + _dense_message_tokens(tools or [])
 
 
+# Tools whose results the next fit can trade for older ones, as on llama-server.
+_RESULTS_THAT_MAKE_ROOM = frozenset(
+    {
+        "terminal",
+        "python",
+        "edit_file",
+        "web_search",
+        "search_conversation",
+        "search_knowledge_base",
+    }
+)
+
+
 def run_safetensors_tool_loop(
     *,
     single_turn: Callable[[list], Generator[str, None, None]],
@@ -643,6 +656,9 @@ def run_safetensors_tool_loop(
     mcp_match_exchange: Optional[dict] = None,
     client_tool_names: frozenset = frozenset(),
     reset_preview: Optional[Callable[[list, list], Optional[int]]] = None,
+    count_prompt: Optional[Callable[[list, list], Optional[int]]] = None,
+    # Raises while the model is busy.
+    count_text: Optional[Callable[[str], int]] = None,
 ) -> Generator[dict, None, None]:
     """Yields status, content, tool_start and tool_end events; content is cumulative per turn.
     A turn calling one of ``client_tool_names`` ends the loop with a ``client_tool_calls`` event."""
@@ -680,6 +696,16 @@ def run_safetensors_tool_loop(
                 _live_branch_ids.add(id(message))
                 _live_branch.append(message)
         return _live_branch
+
+    def _waiting_tokens(calls: list) -> int:
+        from core.inference.context_window import estimate_messages_tokens_dense
+        if calls and count_text is not None:
+            try:
+                return count_text("\n".join(str(call.get("content") or "") for call in calls))
+            except Exception:
+                logger.debug("Counting the waiting calls failed", exc_info = True)
+        # Doubled: they can hold base64, minified JSON or code, which an estimate prices too low.
+        return 2 * estimate_messages_tokens_dense(calls)
 
     # Mirrors GGUF: full == bypass, unset -> auto, unknown -> ask, off keeps sandbox but never prompts; confirm_tool_calls=True alone is resolved to ask upstream.
     from core.inference.context_window import compaction_receipt_field
@@ -864,6 +890,8 @@ def run_safetensors_tool_loop(
                 conversation, active_tools, _extend_live_branch(conversation)
             )
             conversation = list(fit_result.get("messages") or conversation)
+            # What stands in for dropped results is no message of the conversation.
+            _live_branch_ids.update(map(id, fit_result.get("stand_ins") or ()))
             for gone in reversed(fit_result.get("dropped_images") or ()):
                 del images_sink[gone]
                 caller_images = tuple(i - (i > gone) for i in caller_images if i != gone)
@@ -1844,7 +1872,6 @@ def run_safetensors_tool_loop(
                 _strict = strict_isolation,
                 _analyses = python_analyses,
                 _read = _started_read,
-                _host = _read_host,
             ):
                 kwargs = dict(
                     cancel_event = cancel_event,
@@ -1897,17 +1924,37 @@ def run_safetensors_tool_loop(
                         )
                     from core.inference.context_window import (
                         estimate_messages_tokens_conservative as _spent_tokens,
-                        estimate_messages_tokens_dense as _dense_tokens,
                         tool_result_budget,
                     )
 
+                    if count_text is not None and _accepts_kwarg(execute_tool, "count_text"):
+                        kwargs["count_text"] = count_text
                     # Tools layer cannot see a native model's window; pass it explicitly.
                     if _accepts_kwarg(execute_tool, "context_tokens"):
                         kwargs["context_tokens"] = int(context_length)
-                    # Results priced at 2 chars/token: base64/JSON/hashes run denser than English.
-                    results = [message for message in conversation if message.get("role") == "tool"]
-                    # Tool results excluded here and priced separately, else charged twice.
-                    rest = [message for message in conversation if message.get("role") != "tool"]
+                    probe = {"role": "tool", "name": _decision.tool_name, "content": ""}
+                    if _decision.tool_call_id:
+                        probe["tool_call_id"] = _decision.tool_call_id
+                    spent = None
+                    # What this batch adds after its results is not in the conversation yet.
+                    if count_prompt and not batch_mcp_images and not deferred_noop_msgs:
+                        spent = count_prompt([*conversation, probe], active_tools)
+                    if spent is None:
+                        # Results priced at 2 chars/token: base64/JSON/hashes run denser than English.
+                        results = [
+                            message for message in conversation if message.get("role") == "tool"
+                        ]
+                        # Tool results excluded here and priced separately, else charged twice.
+                        rest = [
+                            message for message in conversation if message.get("role") != "tool"
+                        ]
+                        # Conservative for the whole thread: user turns can hold dense blobs too.
+                        spent = (
+                            _spent_tokens(rest)
+                            + _spent_tokens(tools or [])
+                            # All ASCII of a result counts at two per token, since hexdumps and stack traces carry spaces.
+                            + _spent_tokens(results, dense_ascii = True)
+                        )
                     # Split across pending calls so the first does not take the batch's room (GGUF parity).
                     pending = list(tool_calls or [])[_call_index + 1 :]
                     pending_args = [
@@ -1919,21 +1966,15 @@ def run_safetensors_tool_loop(
                         pending_args.append(
                             tool_call_limit_nudge(over_cap, _MAX_TOOL_CALLS_PER_TURN)
                         )
+                    waiting = _waiting_tokens(pending_args)
                     kwargs["result_budget_tokens"] = tool_result_budget(
                         int(context_length),
                         max_tokens,
-                        # Conservative for the whole thread: user turns can hold dense blobs too.
-                        _spent_tokens(rest)
-                        + _spent_tokens(tools or [])
-                        # All ASCII of a result counts at two per token, since hexdumps and stack traces carry spaces.
-                        + _spent_tokens(results, dense_ascii = True)
-                        # Doubled: pending args can hold base64, minified JSON or code, which cannot be priced exactly.
-                        + 2 * _dense_tokens(pending_args),
+                        spent + waiting,
                     ) // (len(pending) + 1)
                     if (
                         reset_preview is not None
-                        and _host is not None
-                        and not pending_args
+                        and _decision.tool_name in _RESULTS_THAT_MAKE_ROOM
                         and not batch_mcp_images
                         and not deferred_noop_msgs
                         and not _forced
@@ -1942,14 +1983,16 @@ def run_safetensors_tool_loop(
                         and kwargs["result_budget_tokens"]
                         < int(int(context_length) * _PAGE_CONTEXT_SHARE)
                     ):
-                        probe = {"role": "tool", "name": _decision.tool_name, "content": ""}
-                        if _decision.tool_call_id:
-                            probe["tool_call_id"] = _decision.tool_call_id
                         after = reset_preview([*conversation, probe], active_tools)
                         if after is not None:
                             kwargs["result_budget_tokens"] = max(
                                 kwargs["result_budget_tokens"],
-                                tool_result_budget(int(context_length), max_tokens, after),
+                                tool_result_budget(
+                                    int(context_length),
+                                    max_tokens,
+                                    after + waiting,
+                                )
+                                // (len(pending) + 1),
                             )
                 if _accepts_output_callback(execute_tool):
                     kwargs["output_callback"] = _output_callback
@@ -1966,7 +2009,7 @@ def run_safetensors_tool_loop(
                     kwargs["background_tasks"] = True
                 if _read is not None:
                     kwargs["started_read"] = _read
-                return execute_tool(_decision.tool_name, _decision.arguments, **kwargs)
+                return _decision.run(execute_tool, **kwargs)
 
             try:
                 result = yield from stream_tool_execution(

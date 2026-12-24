@@ -34,6 +34,7 @@ from unsloth_cli import _studio_deps, _studio_runtime_gate, _studio_stage
 from unsloth_cli._argv import _expand_attached_np_short as _expand_attached_np_short
 from unsloth_cli._inference import SpeculativeType
 from unsloth_cli.commands import _password_prompt
+from studio.backend.utils.code_integrity import smart_app_control_is_on
 from studio.backend.utils.pid_records import (
     RecordedStart,
     pid_reuse_proven,
@@ -4879,6 +4880,9 @@ class _WindowsLauncherUpdateTransaction:
             return self._LAUNCHER_ABSENT
         if not self._is_valid_pe(self.launcher):
             return "the updated launcher is not a non-empty PE file"
+        if smart_app_control_is_on():
+            # Not tried: each refused start shows a Windows notification.
+            return self._POLICY_BLOCKED
         try:
             result = subprocess.run(
                 [str(self.launcher), "--version"],
@@ -5026,7 +5030,11 @@ class _WindowsLauncherUpdateTransaction:
         # Only once the launcher is back: a quarantined stub can be judged healthy while every restore failed, and the copies are the only recovery material.
         if not self._is_valid_pe(self.launcher):
             return
-        for orphan in (self.stale, self.backup, self.legacy_backup):
+        orphans = [self.stale, self.backup, self.legacy_backup]
+        # As install.ps1 leaves it: beside an .exe, typing "unsloth" would start the refused .exe.
+        if smart_app_control_is_on() and _is_managed_cmd_shim(STUDIO_HOME / "bin" / "unsloth.cmd"):
+            orphans.append(self.shim)
+        for orphan in orphans:
             if orphan is None:
                 continue
             try:

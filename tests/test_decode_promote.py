@@ -17,7 +17,7 @@ GIB = 2**30
 
 @pytest.fixture
 def mod(monkeypatch):
-    monkeypatch.setenv("UNSLOTH_DECODE_EXPERT_CACHE", "1")  # off when unset
+    monkeypatch.setenv("UNSLOTH_DECODE_EXPERT_CACHE", "1")  # unset: only Linux with an NVIDIA card
     spec = importlib.util.spec_from_file_location("decode_promote_under_test", PATH)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -562,6 +562,58 @@ def test_layers_that_do_not_all_fit_are_lent_what_there_is(mod):
     assert log == [6] and not sw.lifted
 
 
+class _RoomSwapper(_LiftSwapper):
+    def __init__(self, layers):
+        super().__init__(layers = layers)
+        for block in self.blocks:
+            block.nbytes = lambda: self.per
+
+    def _can_lift(self):
+        return not self.lifted
+
+    def _pool_sizes(self):
+        return [("cuda", self.per)] * 2
+
+
+@pytest.mark.parametrize("short, lifted", [(0, True), (1, False), (None, False)])
+def test_a_rollout_is_asked_once_for_the_bytes_the_layers_lack(mod, short, lifted):
+    sw = _RoomSwapper(layers = 12)
+    model, log, asked = _Model(sw), _Log(sw), []
+
+    def make_room(missing):
+        asked.append(missing)
+        if short is None:
+            return False
+        mod.cuda.free += missing - short
+        return True
+
+    sw.__dict__["_unsloth_make_room"] = make_room
+    gen = mod.generate_with_decode_promote(_host_generate(log))
+    ids = torch.zeros(1, 10, dtype = torch.long)
+    assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
+    # 12 layers of 0.5 GiB beside two slots; 4 GiB are free, less what the generate itself needs.
+    assert len(asked) == 1 and GIB < asked[0] < 2 * GIB
+    assert sw.lifted is lifted and (log[0] == 12) is lifted
+
+
+def test_nobody_is_asked_when_the_layers_fit(mod):
+    sw = _RoomSwapper(layers = 8)
+    model, log = _Model(sw), _Log(sw)
+    sw.__dict__["_unsloth_make_room"] = lambda missing: pytest.fail("not needed")
+    gen = mod.generate_with_decode_promote(_host_generate(log))
+    gen(model, input_ids = torch.zeros(1, 10, dtype = torch.long), max_new_tokens = 32)
+    assert sw.lifted
+
+
+def test_unsloth_zoo_still_has_what_the_shortfall_reads():
+    block_swap = pytest.importorskip("unsloth_zoo.block_swap")
+    if not hasattr(block_swap.BlockSwap, "lift"):
+        pytest.skip("this unsloth_zoo does not lift layers")
+    assert hasattr(block_swap.BlockSwap, "_can_lift") and hasattr(
+        block_swap.BlockSwap, "_pool_sizes"
+    )
+
+
 class _Growing:
     """A Qwen3 8B decode loop's view of a card: 36 layers, 4 answers, 16 KiB of KV per row and layer."""
 
@@ -813,8 +865,22 @@ def test_routed_experts_are_read_until_training_when_the_layers_do_not_all_fit(m
     )
 
 
-@pytest.mark.parametrize("value, on", [(None, False), ("0", False), ("1", True)])
-def test_the_expert_cache_is_off_unless_asked_for(mod, monkeypatch, value, on):
+@pytest.mark.parametrize(
+    "platform, hip, value, on",
+    [
+        ("linux", None, None, True),
+        ("linux", None, "0", False),
+        ("linux", "7.2", None, False),
+        ("win32", None, None, False),
+        ("win32", None, "1", True),
+        ("linux", "7.2", "1", True),
+    ],
+)
+def test_the_expert_cache_is_on_by_default_only_where_it_is_measured(
+    mod, monkeypatch, platform, hip, value, on
+):
+    monkeypatch.setattr(mod.sys, "platform", platform)
+    monkeypatch.setattr(mod.torch.version, "hip", hip, raising = False)
     if value is None:
         monkeypatch.delenv("UNSLOTH_DECODE_EXPERT_CACHE", raising = False)
     else:
