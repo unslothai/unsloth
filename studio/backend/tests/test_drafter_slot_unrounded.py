@@ -35,7 +35,7 @@ _CELLS = [
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     if not hasattr(os, "fork"):
-        pytest.skip("the launch-plan harness forks")
+        pytest.skip(reason = "the launch-plan harness needs os.fork, which Windows does not have")
     ids = {(card, free): f"{card}|g4|r64|free_{free}" for card, free in _CELLS}
     (run,) = H.plan_variants(
         tmp_path_factory.mktemp("drafter_slot"),
