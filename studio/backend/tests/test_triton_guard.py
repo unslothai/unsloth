@@ -334,6 +334,38 @@ out(verdict = guard.ensure_triton_builds(), warnings = records)
         assert "Python.h" in got["warnings"][0] and "-dev" in got["warnings"][0]
 
 
+@pytest.mark.parametrize(
+    "enforced, version, off",
+    [
+        (True, "3.6.0.post26", True),
+        (True, "3.7.0.post26", False),
+        (True, None, False),
+        (False, "3.6.0.post26", False),
+    ],
+)
+def test_smart_app_control_keeps_a_triton_off_that_compiles_per_kernel(enforced, version, off):
+    """Its helper may load, but Windows refuses some of the libraries that Triton 3.6 compiles for its kernels."""
+    got = _run(
+        _STUB_TRITON
+        + f"""
+from utils import code_integrity
+code_integrity.smart_app_control_is_on = lambda: {enforced}
+guard.importlib.metadata.version = lambda name: {{"triton-windows": {version!r}}}[name]
+def build():
+    return healthy
+verdicts = [guard.ensure_triton_builds(), guard.ensure_triton_builds()]
+out(verdicts = verdicts, off = sys.modules["triton"] is None, builds = len(builds),
+    disabled = bool(torch._dynamo.config.disable), warnings = records)
+"""
+    )
+    assert got["verdicts"] == [not off, not off]
+    assert got["off"] is off and got["disabled"] is off
+    assert got["builds"] == (0 if off else 1)
+    assert len(got["warnings"]) == (1 if off else 0)
+    if off:
+        assert "Triton 3.6.0.post26" in got["warnings"][0] and "PyTorch 2.12" in got["warnings"][0]
+
+
 def test_without_a_card_nothing_is_checked_or_remembered():
     got = _run(
         _STUB_TRITON

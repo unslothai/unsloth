@@ -117,11 +117,11 @@ def _too_old_for_smart_app_control():
         version = importlib.metadata.version("triton-windows")
         if tuple(map(int, version.split(".")[:2])) >= (3, 7):
             return None
-    except (importlib.metadata.PackageNotFoundError, ValueError):
+    except Exception:  # not installed, or a broken record of it
         return None
     return (
         f"Triton {version} compiles a new library for each kernel, and Windows Smart App Control refuses some of "
-        "them. PyTorch 2.12 or newer comes with a Triton that works."
+        "them. PyTorch 2.12 or newer with triton-windows 3.7 or newer works."
     )
 
 

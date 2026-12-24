@@ -152,6 +152,7 @@ def test_every_kind_of_card_is_asked(monkeypatch):
         (True, "3.6.0.post26", True),
         (True, "3.7.0.post26", False),
         (True, "3.10.0", False),
+        (True, "?", False),
         (True, None, False),
         (False, "3.6.0.post26", False),
     ],
@@ -172,7 +173,7 @@ def test_triton_that_compiles_per_kernel_is_off_under_smart_app_control(
     assert bool(off._too_old_for_smart_app_control()) is stays_off
 
 
-def test_such_a_triton_is_not_loaded_at_all(monkeypatch):
+def test_such_a_triton_compiles_nothing(monkeypatch):
     said = []
     monkeypatch.setattr(
         off, "logger", types.SimpleNamespace(warning = lambda *a: said.append(a[0] % a[1:]))
