@@ -80,7 +80,6 @@ class PairingSession:
         wrong: dict[int, int] = {}
         try:
             try:
-                # Telegram refuses getUpdates (409) while a webhook is set, as `unsloth claw pair` knows.
                 await client.delete_webhook()
             except Exception:
                 pass

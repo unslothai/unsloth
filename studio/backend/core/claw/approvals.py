@@ -44,7 +44,6 @@ def _uploads(name: str, args: dict) -> bool:
 
 
 def _known(url: str, known_url: Optional[Callable[[str], bool]]) -> bool:
-    """A page the turn was given or found. An address the model made up can carry what it knows."""
     from urllib.parse import urlsplit
 
     if known_url is not None and known_url(url):
@@ -91,7 +90,6 @@ def claw_confirmation_rule(
     def rule(name: str, arguments: Any) -> Optional[bool]:
         args = arguments if isinstance(arguments, dict) else {}
         if lowered and name in HOST_TOOLS:
-            # This turn started with full access and still runs outside the sandbox.
             return True
         if mode == "never":
             # Sandboxed: an unasked high-risk python/terminal call runs only under OS isolation.
@@ -433,7 +431,6 @@ class ApprovalBroker:
         if request.host_access and by != "studio" and decision == "allow":
             return "studio_only"
         if request.answering is not None:
-            # Answered but not yet confirmed: a late answer must not change who the outcome names.
             return "stale"
         request.answering = by
         resolved = await asyncio.to_thread(

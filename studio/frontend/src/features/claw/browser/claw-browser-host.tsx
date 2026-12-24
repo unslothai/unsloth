@@ -11,7 +11,6 @@ import {
 } from "../api";
 import { onClawEffect, useClawStore } from "../store";
 
-// The lease lasts 180 s.
 const HEARTBEAT_MS = 60_000;
 
 type Question = { id: number; ask: string; host: string; name: string; detail: string };
@@ -54,7 +53,6 @@ export function ClawBrowserHost(): null {
     };
     register();
     const timer = window.setInterval(register, HEARTBEAT_MS);
-    // A restarted Studio has forgotten this host.
     const offConnection = useClawStore.subscribe((state, before) => {
       if (state.connection === "open" && before.connection === "lost") register();
     });

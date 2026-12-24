@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fits the prompt into a small context window, so a tool result still has room."""
 
 from __future__ import annotations
 
@@ -15,11 +14,8 @@ MEMORY_SHARE = 0.4
 SHORT_INTRO_BELOW = 9216
 LAST_REPLY_SHARE = 0.25
 REPLY_END_TOKENS = 500
-# What Studio adds to the system prompt itself: how to use its tools and to look up older turns.
 STUDIO_GUIDANCE_TOKENS = 320
 
-# Dropped in this order until the rest fits; no label: another tool does the same. A job never loses
-# what it needs to finish: the first tool of a group decides whether the group is offered at all.
 _OPTIONAL: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("the browser", CLAW_BROWSER_TOOLS),
     ("Deep Research", ("start_research",)),
@@ -39,7 +35,6 @@ def room(window: int) -> int:
 
 
 def tokens(text: str) -> int:
-    """An estimate that is the same on every request, so the prompt stays the same too."""
     ascii_chars = len(text.encode("ascii", "ignore"))
     return int(ascii_chars / 3.6) + len(text) - ascii_chars
 
@@ -99,7 +94,6 @@ def last_reply_tokens(window: int, used: int) -> int:
 
 
 def end_of(text: str, limit: int) -> str:
-    """The last lines of ``text`` that take at most ``limit`` tokens."""
     if tokens(text) <= limit:
         return text
     low, high = 0, len(text)

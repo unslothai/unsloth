@@ -62,7 +62,6 @@ export function ClawModelPicker({
     seen.current = serving;
   }, [serving, loading]);
   const { value } = props;
-  // Its settings are the agent's Run settings, not the box Chat keeps for a connected model.
   const connectedSettings = useMemo(
     () => (value && isExternalModelId(value) ? { id: value, open: showAgentRunSettings } : null),
     [value],
@@ -81,7 +80,6 @@ export function ClawModelPicker({
   );
 }
 
-/** The name the owner knows, with the connection it comes through. */
 export function useModelName(model: string | null | undefined): string {
   const providers = useExternalProvidersStore((state) => state.providers);
   if (!model) return "";
@@ -96,7 +94,6 @@ export function useIsCloudModel(model: string | null): boolean {
   return isExternalModelId(model);
 }
 
-/** Saves the agent's own model. Moving to a cloud one says so when jobs follow it there. */
 export function useAgentModelPick(
   current: string | null,
   save: (patch: { model: string | null }) => Promise<boolean>,
@@ -121,7 +118,6 @@ function useSameAsAgent(): string {
   return name ? t("claw.jobs.sameModelNamed", { model: name }) : t("claw.jobs.sameModel");
 }
 
-/** A job's or the heartbeat's model: null follows the agent. */
 export function ClawModelChoice({
   value,
   onChange,
@@ -156,7 +152,6 @@ export function ClawModelChoice({
 
 export const MODEL_GONE_TEXT = "text-amber-700 dark:text-amber-400";
 
-/** Shown where a saved model can no longer run. */
 export function ModelGone({ model, className }: { model: string | null; className?: string }): ReactElement {
   const t = useT();
   const name = useModelName(model);

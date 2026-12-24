@@ -2244,9 +2244,7 @@ def delta_thread_messages(
     payload: ChatMessageDeltaRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """The thread's message ids in list order, plus only the messages that are not in `known` as
-    they are now, with their digests: the reader keeps the rest from its earlier answer. With
-    view=display, a thread the server writes has long tool results cut to a preview."""
+    """Every message id in order, but only the messages missing from `known`, with digests."""
     thread = get_chat_thread(thread_id)
     if thread is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")

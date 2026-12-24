@@ -15,7 +15,6 @@ export interface LiveThreads {
   waiting: ReadonlySet<string>;
 }
 
-/** Open: it replied or ran, and nobody marked it as complete. */
 export type TaskState = "attention" | "working" | "open" | "done";
 
 export type Task = { key: string; at: number; state: TaskState } & (
@@ -96,7 +95,6 @@ export function buildTasks({
     const at = state === "done" ? chat.created_at : Math.max(chat.created_at, chat.updated_at ?? 0);
     tasks.push({ key: chatKey(chat.thread_id), at, state, chat });
   }
-  // A completed job older than the last chat loaded waits for it, or the next page would land above.
   const from = moreChats ? (chats.at(-1)?.created_at ?? 0) : 0;
   for (const job of hideScheduled ? [] : jobs) {
     const state = jobState(job, live);
@@ -104,7 +102,6 @@ export function buildTasks({
     if (state === "done" && at < from) continue;
     tasks.push({ key: jobKey(job.slug), at, state, job });
   }
-  // The current chat stays first through a turn and its approvals: only its mark and text change.
   const pinned = (task: Task) => task.chat?.thread_id === current && task.state !== "done";
   const groupOf = (task: Task): TaskFilterStatus => {
     if (task.state === "done") return "earlier";

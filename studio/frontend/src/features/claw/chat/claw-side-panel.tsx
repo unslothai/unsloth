@@ -65,7 +65,6 @@ const DOT: Record<string, string> = {
 };
 
 export function setClawPanelOpen(open: boolean): void {
-  // On a phone it covers the chat: closed until asked for, and not the choice kept for a desktop.
   if (isMobileViewport()) {
     useClawStore.setState({ phonePanelOpen: open });
     return;

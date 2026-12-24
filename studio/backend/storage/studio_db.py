@@ -7720,7 +7720,6 @@ def record_external_import_mark(
 
 
 def list_chat_message_links(thread_id: str) -> list[dict]:
-    """What decides the shown branch of a thread, without reading what its messages say."""
     with connection() as conn:
         return [
             {"id": row[0], "parentId": row[1], "role": row[2], "createdAt": row[3]}
@@ -7753,7 +7752,6 @@ def edge_chat_messages(
     count: int,
     newest: bool = True,
 ) -> dict[str, list[sqlite3.Row]]:
-    """The newest (or oldest) ``count`` messages of ``role`` in each thread, outermost first."""
     found: dict[str, list[sqlite3.Row]] = {thread_id: [] for thread_id in thread_ids}
     order = "created_at DESC, id DESC" if newest else "created_at, id"
     for start in range(0, len(thread_ids), _SQLITE_IN_CHUNK_SIZE):
@@ -7777,7 +7775,6 @@ def search_project_threads_by_start(
     title_matches: Callable[[Any], bool],
     content_matches: Callable[[Any], bool],
 ) -> list[dict]:
-    """``list_project_threads_by_start`` for the threads whose title or a message matches."""
     with connection() as conn:
         conn.create_function("title_matches", 1, title_matches)
         conn.create_function("content_matches", 1, content_matches)

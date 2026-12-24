@@ -25,7 +25,6 @@ function tabRank(): number {
   return document.hasFocus() ? 0 : 1;
 }
 
-/** Every tab hears every event; the one the owner is looking at, or else any one, tells them. */
 export function createTellOnce(
   { channel, locks }: Tabs = browserTabs(),
   rank: () => number = tabRank,

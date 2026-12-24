@@ -15,7 +15,6 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-# Chrome throttles a hidden tab's timers to about one a minute, so a 10 s renewal can come late.
 LEASE_S = 180.0
 WATCH_S = 1.0
 CLAW_BROWSER_TOOLS = (

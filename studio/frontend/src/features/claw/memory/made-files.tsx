@@ -35,7 +35,6 @@ export function LibraryFilesLink({ onOpen }: { onOpen: () => void }): ReactEleme
           variant="outline"
           onClick={() => {
             onOpen();
-            // Already on the Agent tab, the view would keep its search and filters.
             useLibraryVisitStore.getState().restart();
             void navigate({ to: "/library", search: { show: "agent" } });
           }}

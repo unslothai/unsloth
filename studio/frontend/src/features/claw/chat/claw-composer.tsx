@@ -42,7 +42,6 @@ function Card({
   const t = useT();
   return (
     <div
-      // FullAccessBanner's surface: it sits in this same spot in Chat.
       className="glass-float-surface flex w-full items-start gap-3 rounded-[calc(22px*var(--ui-space-scale,1))] bg-white py-3 pr-3 pl-4 text-sm text-foreground shadow-[var(--composer-shadow)] fade-in animate-in duration-300 dark:bg-card"
     >
       <span className="flex h-[1lh] shrink-0 items-center">

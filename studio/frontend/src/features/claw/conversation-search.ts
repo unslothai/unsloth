@@ -29,7 +29,6 @@ async function searchClawConversations(
   return response.json();
 }
 
-/** Null while there is nothing to search for. The last results stay until the next ones arrive. */
 export function useConversationSearch(text: string): {
   items: ClawConversation[] | null;
   failed: boolean;

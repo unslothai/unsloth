@@ -23,7 +23,6 @@ _ATTACHMENT_TAG = re.compile(r"<(?=[\s/]*attachment)", re.IGNORECASE)
 
 
 def forwarded(sender: str, text: str) -> str:
-    """Every line is quoted, so nothing in the text can pass for the owner's own words."""
     sender = "".join(" " if unicodedata.category(c)[0] in "CZ" else c for c in sender)
     sender = re.sub(r'["\[\]]', "", sender)
     head = (

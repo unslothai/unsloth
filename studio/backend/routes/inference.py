@@ -37887,8 +37887,6 @@ def _chat_cancel_event(request: Request) -> threading.Event:
 
 
 class _AgentCancelEvent(threading.Event):
-    """The agent's Stop and approval settings, without the proxy's own set() reaching the agent."""
-
     def __init__(self, agent_event: threading.Event) -> None:
         super().__init__()
         self._agent_event = agent_event

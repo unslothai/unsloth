@@ -49,7 +49,6 @@ export function useJobActions(reload: () => void) {
   };
 }
 
-/** Its own model loads once nobody uses the current one. */
 export const runWaits = (run: ClawRun | null): boolean =>
   run?.error_code === "model_waiting" && Boolean(run?.retry_at);
 

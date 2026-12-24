@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A reply or run that was cut off goes on from its last finished step instead of doing it again."""
 
 from __future__ import annotations
 
@@ -29,7 +28,6 @@ def is_call(part: Any) -> bool:
 
 
 def finished(parts: list[dict]) -> list[dict]:
-    """Everything up to the last tool call; nothing when no tool was called."""
     last = max((index for index, part in enumerate(parts) if is_call(part)), default = -1)
     return [
         {**part, "result": CUT_RESULT} if is_call(part) and part.get("result") is None else part
@@ -43,7 +41,6 @@ def live_parts(steps: Any) -> list[dict]:
 
 
 def recover(run_id: str) -> list[dict]:
-    """What a run had done when Unsloth died, read back from its live events."""
     from core.scheduled_tasks.scheduler import _ToolSteps
     from storage import chat_generation_runs_db as runs_db
 
@@ -65,7 +62,6 @@ def recover(run_id: str) -> list[dict]:
 
 
 def unfinished(thread_id: Optional[str], asked: list[str]) -> tuple[list[dict], list[str]]:
-    """The steps already taken for these messages, and the cut replies that hold them."""
     from storage import studio_db
 
     parts: list[dict] = []
@@ -83,7 +79,6 @@ def unfinished(thread_id: Optional[str], asked: list[str]) -> tuple[list[dict], 
 
 
 def of_run(thread_id: Optional[str]) -> tuple[Optional[dict], list[dict], list[str]]:
-    """The question, the steps taken and the cut replies of a job run that is started again."""
     from storage import studio_db
 
     messages = studio_db.list_chat_messages(thread_id) if thread_id else []

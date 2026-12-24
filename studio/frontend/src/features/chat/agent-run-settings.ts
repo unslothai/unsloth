@@ -14,7 +14,6 @@ import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { useExternalProvidersStore } from "./stores/external-providers-store";
 
 export interface AgentRunSettings {
-  /** The id its settings are remembered under. */
   model: string;
   label: string;
   isExternalModel: boolean;
@@ -23,7 +22,6 @@ export interface AgentRunSettings {
   externalProviderType: string | null;
 }
 
-/** What Run settings edits for the agent when its model is not the one Chat has loaded; null leaves it to Chat's. */
 export function useAgentRunSettings(agentModel: string | null): AgentRunSettings | null {
   const chatModel = useChatRuntimeStore((state) => state.params.checkpoint);
   const providers = useExternalProvidersStore((state) => state.providers);

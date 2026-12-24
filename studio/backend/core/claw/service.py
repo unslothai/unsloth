@@ -297,7 +297,6 @@ class ClawService:
         model = previous if "model" not in patch else fresh.get("model")
         self.config = {**fresh, "model": model}
         if "access" in patch:
-            # The owner's choice here replaces the one the terminal started with.
             self._full_access_flag = False
         self.full_access = self._full_access_flag or fresh.get("access") == "full"
         if "model" in patch:
@@ -431,7 +430,7 @@ class ClawService:
             try:
                 (Path(directory) / sub).mkdir(parents = True, exist_ok = True)
             except OSError:
-                pass  # a convenience: tools can write the workspace, so it may not be a folder
+                pass
         self.runner.sync_heartbeat()
 
     def _set_enabled(self, enabled: bool) -> None:
@@ -487,7 +486,6 @@ class ClawService:
             return self.status()
 
     async def _end_work(self) -> None:
-        """Stop means stop: only a restart goes on with the reply and the runs it interrupts."""
         self.lane.request_stop()
         for slug in list(self.runner.slugs.values()):
             await self.runner.stop(slug)

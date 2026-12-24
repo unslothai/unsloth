@@ -33,7 +33,6 @@ function notifyDesktop(key: string, title: string, body: string, onClick: () => 
       notification.close();
     };
   } catch {
-    // Some browsers only allow notifications from a service worker.
   }
 }
 

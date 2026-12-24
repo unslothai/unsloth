@@ -1087,7 +1087,6 @@ def settle_server_run(
     finish_reason: str | None = None,
     error: str | None = None,
 ) -> dict[str, Any] | None:
-    """One transaction: a reload never sees a finished run without its content."""
     if status not in TERMINAL_STATUSES:
         raise ValueError(f"Invalid terminal status: {status}")
     conn = _connect()
@@ -1150,7 +1149,6 @@ def settle_server_run(
 
 
 def discard_server_run(run_id: str, *, error: str) -> bool:
-    """Leaves a tombstone, so an open tab does not save the placeholder back."""
     conn = _connect()
     try:
         conn.execute("BEGIN IMMEDIATE")

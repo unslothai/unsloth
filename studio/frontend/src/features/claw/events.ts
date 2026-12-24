@@ -275,7 +275,6 @@ function dropSaved(state: ClawEventState): ClawEventState {
     : { ...state, pendingSends: state.pendingSends.filter(keep) };
 }
 
-/** A command's next answer takes the place of its last one, such as "Loading" then "Loaded". */
 export function withCard(cards: CommandCard[], card: CommandCard): CommandCard[] {
   const kept = card.kind === "reply" ? cards.filter((shown) => shown.kind !== "reply") : cards;
   return [...kept, card].slice(-MAX_CARDS);

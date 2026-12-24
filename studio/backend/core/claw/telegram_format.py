@@ -201,7 +201,7 @@ def _split(text: str, limit: int, is_html: bool) -> list[str]:
     tokens = _TOKEN.findall(text) if is_html else list(text)
     n = len(tokens)
     width = [_u16(t) for t in tokens]
-    kind = [0] * n  # 1 open tag, -1 close tag, 0 text or entity
+    kind = [0] * n
     name: list[str] = [""] * n
     partner: dict[int, int] = {}
     if is_html:

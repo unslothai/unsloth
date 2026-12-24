@@ -69,7 +69,7 @@ export function ClawPermissionList({
                   <span className={cn("text-xs leading-snug", full ? "opacity-80" : "text-muted-foreground")}>
                     {full && !allowed
                       ? t("claw.settings.access.fullDisabled")
-                      : // Unlike Chat's, a plain web search does not ask.
+                      :
                         t(option.value === "ask" ? "claw.settings.approvals.modeAllHint" : option.descriptionKey)}
                   </span>
                 </span>

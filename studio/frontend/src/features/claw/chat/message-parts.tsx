@@ -54,7 +54,6 @@ async function fetchClawFile(url: string): Promise<Blob> {
   return response.blob();
 }
 
-/** An <img> cannot send the session's credentials. Null: it can't be read. */
 function useClawFileUrl(url: string, read?: ClawGallery["read"]): string | null | undefined {
   const [objectUrl, setObjectUrl] = useState<string | null>();
   useEffect(() => {
@@ -144,7 +143,6 @@ function viewClawImage({ images, read }: ClawGallery, url: string, opener: HTMLE
       key: image.url,
       title: image.caption || image.name,
       fileName: image.name,
-      // The bytes, not the tile's URL: that is revoked when the message unmounts.
       load: async () => read.get(image.url) ?? fetchClawFile(image.url),
     })),
     shown.findIndex((image) => image.url === url),

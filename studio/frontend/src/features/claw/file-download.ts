@@ -7,7 +7,6 @@ import { translate } from "@/i18n";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 
-/** The agent rewrites its files in place, so a cached copy may be an old one. */
 async function fetchClawFile(url: string): Promise<Blob | null> {
   const response = await authFetch(url, { cache: "no-store" });
   return response.ok ? response.blob() : null;

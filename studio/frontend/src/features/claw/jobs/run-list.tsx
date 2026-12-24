@@ -220,7 +220,6 @@ export function RunHistoryDialog({
     <Dialog open={true} onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         className="dialog-soft-surface flex max-h-[min(80svh,40rem)] flex-col gap-5 pb-0 outline-none sm:max-w-lg"
-        // The runs are still loading, so focus would land on Close and ring it.
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           (event.currentTarget as HTMLElement).focus();

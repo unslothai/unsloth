@@ -47,7 +47,6 @@ class ChatLane:
         self.live_sent = False
         self.live_queue: Optional[asyncio.Future] = None
         self.context: Optional["ClawContext"] = None
-        # Steps of an earlier, cut reply to these messages, and those of this turn's failed tries.
         self.before: list[dict] = []
         self.done: list[dict] = []
         self.cut: list[str] = []
@@ -278,7 +277,6 @@ class ChatLane:
                 carry.forget(self.thread_id, self.cut)
 
     async def _settle_failed(self, error: str, origins: list[str]) -> bool:
-        """Keeps what was done in the chat, for the owner to see and Retry to go on from."""
         if self.mirror is None or not (self.done or self.before):
             await self._discard(error)
             return bool(self.cut)
@@ -355,7 +353,6 @@ class ChatLane:
                     claw.emit("notice", "The model refused the picture; answering without it.")
                     continue
                 if self.done or self.before:
-                    # Never from the start: its tools have run.
                     if failure.code == "failed" and not went_on:
                         went_on = True
                         claw.emit("notice", "Turn failed; going on from its last step.")
@@ -417,7 +414,6 @@ class ChatLane:
             context.saw(message.get("content"))
         model = claw.models.turn_model()
         self.live_count = 0
-        # A try that goes on after a failure streams into the same reply.
         if self.mirror is None:
             self.mirror = await RunMirror.open(
                 thread_id = thread_id,
@@ -466,7 +462,6 @@ class ChatLane:
         )
 
     async def tell_small_window(self, context: "ClawContext", window: Optional[int]) -> None:
-        """Once per window: what the agent does without, when even its jobs had to go."""
         if "job" not in context.left_out or window == self.told_window:
             return
         self.told_window = window
@@ -481,7 +476,6 @@ class ChatLane:
         )
 
     def chat_tool_calls(self) -> int:
-        """At least 1: 0 would turn the claw's tools off."""
         value = (self.claw.config.get("chat") or {}).get("max_tool_calls")
         try:
             return max(1, min(9999, int(value)))

@@ -71,15 +71,12 @@ def _classify_http_error(detail: Any) -> TurnFailed:
     return TurnFailed("failed", text)
 
 
-# What every connection takes; the provider client drops what a model refuses.
 _CONNECTION_SAMPLING = ("temperature", "top_p", "presence_penalty", "max_tokens")
 
 
 def chat_sampling(thread_id: str, model: Optional[str]) -> dict:
-    """The Run settings saved for this model, as Chat sends them."""
     from core.claw.models import is_connection
     from core.scheduled_tasks.scheduler import _chat_checkpoint, _chat_sampling, _chat_settings
-
     try:
         settings = _chat_settings({"threadId": thread_id}, model or _chat_checkpoint(None))
         fields = _chat_sampling(settings)
@@ -277,7 +274,6 @@ async def run_turn(
                 if cancel_event.is_set():
                     raise TurnFailed("cancelled")
 
-                # The task copies this context: only this request offers and runs the claw's tools.
                 token = claw_tools.activate(claw_context)
                 rule = confirmation_override.set(confirmation_rule)
                 try:

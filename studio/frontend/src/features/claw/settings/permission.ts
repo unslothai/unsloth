@@ -10,7 +10,6 @@ interface Permissions {
   approvals: { mode: ClawSettings["approvals"]["mode"] };
 }
 
-/** With full access the agent still asks before risky actions, as it works while nobody watches. */
 const SETTINGS: Record<ClawPermission, Permissions> = {
   ask: { access: "sandbox", approvals: { mode: "all" } },
   auto: { access: "sandbox", approvals: { mode: "risky" } },

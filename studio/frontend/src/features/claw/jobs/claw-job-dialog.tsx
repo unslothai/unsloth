@@ -185,7 +185,6 @@ export function ClawJobDialog({
         });
       } else {
         await createClawJob({
-          // A name with no Latin letters or digits leaves the backend nothing to file it under.
           name: /[a-z0-9]/i.test(name) ? name.trim() : jobName(goal, taken),
           schedule: typed,
           goal: goal.trim(),

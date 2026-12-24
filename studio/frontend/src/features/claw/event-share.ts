@@ -14,7 +14,6 @@ export type SharedMessage =
 
 export interface EventCursor {
   readonly seq: number;
-  /** True when the server's number is behind: Studio restarted, or the status was read too early. */
   align: (serverSeq: number) => boolean;
   take: (event: ClawEvent) => "new" | "seen" | "missed";
 }
@@ -44,7 +43,6 @@ type Channel = Pick<BroadcastChannel, "postMessage" | "close" | "onmessage">;
 type Locks = Pick<LockManager, "request">;
 
 export interface EventShare {
-  /** Runs `run` once this tab is the one that holds the stream. */
   hold: (signal: AbortSignal, run: () => Promise<void>) => Promise<void>;
   post: (message: SharedMessage) => void;
   close: () => void;

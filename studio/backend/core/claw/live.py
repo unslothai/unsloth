@@ -171,7 +171,6 @@ class RunMirror:
         error: Optional[str] = None,
         before: Optional[list[dict]] = None,
     ) -> None:
-        """``before`` holds the steps of an earlier, cut reply, whose cards this run never streamed."""
         await self._close()
         parts, renamed = self._card_ids(parts)
         await asyncio.to_thread(
@@ -221,7 +220,6 @@ class RunMirror:
             logger.exception("claw: could not discard the live run %s", self.run_id)
 
     def keep_now(self, parts: list[dict], error: str) -> None:
-        """Without awaiting, as its task is being cancelled: what was done is not done again."""
         if not parts:
             self.discard_now(error)
             return

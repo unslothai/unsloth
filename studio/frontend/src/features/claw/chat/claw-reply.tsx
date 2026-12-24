@@ -66,14 +66,12 @@ function useCanAskAgain(): boolean {
   return Boolean(thread?.current && !thread.readOnly) && idle;
 }
 
-/** On the newest reply only: the agent answers the last message once more. */
 export function ClawAgainButton(): ReactElement | null {
   const t = useT();
   const can = useCanAskAgain();
   const last = useAuiState(({ message, thread }) => {
     if (thread.messages.at(-1)?.id !== message.id) return false;
     const custom = message.metadata?.custom as { claw?: { delivery?: unknown; unfinished?: boolean } } | undefined;
-    // A cut-off reply has its own Retry, which goes on from where it stopped.
     return !(custom?.claw?.delivery || custom?.claw?.unfinished);
   });
   if (!can || !last) return null;

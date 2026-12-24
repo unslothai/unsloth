@@ -17,7 +17,6 @@ export function preloadClawWindow(): Promise<unknown> {
   return Promise.all([ClawStage.preload(), ClawHeader.preload()]);
 }
 
-/** ClawStage makes the thread context, so inside one the chunk is already here and these never wait. */
 function inThread<P extends object>(pick: (window: ClawWindow) => ComponentType<P>): ComponentType<P> {
   return function ClawPart(props: P) {
     const inside = useInClawThread();

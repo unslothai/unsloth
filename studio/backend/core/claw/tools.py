@@ -55,7 +55,6 @@ class ClawContext:
     turn: str = field(default_factory = lambda: uuid.uuid4().hex)
     memory_before: str = ""
     memory_shown: str = ""
-    # The steps of the turn going now, kept if it is cut off.
     live: Any = None
     find_model: Optional[Callable[[str], Optional[str]]] = None
     seen: list[str] = field(default_factory = list)
@@ -378,8 +377,7 @@ def after_edit(arguments: Any, result: str) -> str:
 
 
 def after_search(arguments: Any, result: str) -> str:
-    """A search of this conversation that finds nothing goes on in the earlier ones. A model that
-    is only told "nothing" tells the owner that they never said it."""
+    """Told only "nothing", a model tells the owner they never said it: look further back."""
     if not result.startswith("No earlier turns of this conversation"):
         return result
     query = str((arguments if isinstance(arguments, dict) else {}).get("query") or "").strip()
@@ -466,7 +464,6 @@ def _keep_copy(path: Path, root: Optional[Path]) -> Path:
 
 
 def stage_received(workspace: Optional[str], relative: str) -> Optional[Path]:
-    """Always confined to the workspace, which tools could have changed since the owner sent the file."""
     if not workspace:
         return None
     try:

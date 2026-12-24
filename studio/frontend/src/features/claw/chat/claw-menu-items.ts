@@ -24,7 +24,6 @@ import { CLAW_COMMANDS, type ClawCommand } from "../commands";
 
 export { CLAW_COMMANDS, type ClawCommand };
 
-// The rest have their own row in the menu or page, or need a name typed; typing / lists them all.
 const IN_MENU = ["new", "retry", "stop", "model", "status", "context", "training"];
 export const CLAW_MENU_COMMANDS = IN_MENU.flatMap((key) => CLAW_COMMANDS.filter((item) => item.key === key));
 

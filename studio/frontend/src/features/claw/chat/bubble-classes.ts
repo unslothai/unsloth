@@ -4,7 +4,6 @@
 export const CLAW_BUBBLE =
   "claw-bubble wrap-break-word w-fit min-w-0 max-w-full rounded-[calc(23px*var(--ui-space-scale,1))] px-4 py-3 leading-normal";
 export const CLAW_BUBBLE_MAX = "max-w-[min(100%,max(85%,20rem))]!";
-// On a phone a message's actions sit in the gap under it.
 export const CLAW_GAP = "h-4 max-md:h-7 shrink-0";
 export const CLAW_FIRST_GAP = "h-6 shrink-0";
 export const CLAW_THREAD_TOP =

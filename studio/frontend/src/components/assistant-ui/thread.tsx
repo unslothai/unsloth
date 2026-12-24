@@ -11119,7 +11119,6 @@ const UserMessageMedia: FC<{ align: SentMessageAlign }> = ({ align }) => (
   </>
 );
 
-/** Built like the real messages so the swap moves nothing. */
 const ClawAnsweringTurn: FC = () => {
   const t = useT();
   const bubbles = useClawBubbles();

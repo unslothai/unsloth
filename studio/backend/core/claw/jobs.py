@@ -310,7 +310,6 @@ def create(
 
 
 def _model(value: Any, find: Optional[Callable[[str], Optional[str]]]) -> Optional[str]:
-    """None is the agent's own model."""
     text = str(value or "").strip()
     if text.lower() in ("", "same", "default", "agent", "none"):
         return None
@@ -341,7 +340,6 @@ def _model_name(model: str) -> str:
 
 
 def limit_reached(job: dict) -> str:
-    """The Agent window recognizes a time limit by "No answer within"."""
     text = f"No answer within its {round(job['timeoutS'] / 60)}-minute time limit."
     if job["kind"] == "heartbeat":
         return text

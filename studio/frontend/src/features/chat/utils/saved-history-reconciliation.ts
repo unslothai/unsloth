@@ -306,7 +306,6 @@ export function reconcileOrdinarySavedMessagesInView(
     };
     // A read begun mid-run predates its final save; the idle-gated watcher re-reads after.
     runningAtRead?: boolean;
-    /** Shows a new branch at once, where there is no switcher to reach it (the Agent). */
     followNewest?: boolean;
   },
 ): boolean {

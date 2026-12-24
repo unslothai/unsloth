@@ -55,7 +55,6 @@ export function ClawStage({
   const skillKey = useClawStore((state) => state.skillKey);
   const panelAvailable = useBrowserPanelAvailable();
   useEffect(() => (threadId ? showClawThread(threadId) : undefined), [threadId]);
-  // Started from a terminal while no stream was open.
   useEffect(() => {
     if (!usesClawEvents(useClawStore.getState().status)) void refreshClawStatus();
   }, []);

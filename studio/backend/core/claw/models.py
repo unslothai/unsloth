@@ -19,7 +19,6 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 MODEL_WAIT_S = 30 * 60
-# A scheduled run whose own model may load only once nobody uses the current one.
 WAITING = "model_waiting"
 MAX_LOAD_FAILURES = 2
 _WORTH_WAITING = re.compile(
@@ -50,7 +49,6 @@ class ModelKeeper:
         return in_process_request(self.claw.app, path, self.claw.timezone)
 
     async def model_state(self, model: Optional[str] = None) -> dict:
-        """Of the agent's model, or of a job's own local one."""
         from routes.inference import inference_status
 
         configured = model or self.claw.config.get("model")
@@ -188,7 +186,6 @@ class ModelKeeper:
                 await asyncio.sleep(0.25)
 
     async def _check_load(self, configured: Optional[str], notify: bool) -> None:
-        """A load that keeps failing for its own reason ends the wait; one that only has to queue goes on."""
         task = self.loading_task
         if not configured or task is None or not task.done() or task.cancelled():
             return
@@ -217,7 +214,6 @@ class ModelKeeper:
             )
 
     async def pick(self, previous: Optional[str] = None) -> None:
-        """``previous`` is the choice to go back to when the new one cannot load."""
         configured = self.claw.config.get("model")
         self.load_failures = 0
         if self.picked is None:
@@ -275,7 +271,6 @@ class ModelKeeper:
         self.pick_wanted = False
 
     async def _tell_replaced(self, model: str, replaced: Optional[str]) -> None:
-        """Chat and the agent share the loaded model, so Chat must not find it gone without a word."""
         if not replaced or same_model(replaced, model) or same_model(replaced, self.fallback):
             return
         from core.scheduled_tasks.scheduler import _model_is_loaded
@@ -444,7 +439,6 @@ class ModelKeeper:
         cancel: Optional[threading.Event] = None,
         attended: bool = True,
     ) -> tuple[Optional[bool], str]:
-        """None instead of False: refused only because replies are running, so it can load later."""
         from fastapi import HTTPException
 
         from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
@@ -465,7 +459,6 @@ class ModelKeeper:
             body["gguf_variant"] = variant
         self.claw.emit("status", f"Loading {model}.")
         try:
-            # The settings saved for this model, as Chat loads it.
             await load_model_gated(
                 await _with_saved_settings(LoadRequest.model_validate(body)),
                 self.internal_request("/api/inference/load"),
@@ -484,7 +477,6 @@ class ModelKeeper:
         return True, ""
 
     async def borrow(self, job: dict, model: str, unattended: bool) -> Any:
-        """Load a job's own model. The swap says what to put back afterwards."""
         from core.inference.llama_keepwarm import unattended_activity
         from core.scheduled_tasks.scheduler import RunFailed, _plan_swap
 
@@ -511,7 +503,6 @@ class ModelKeeper:
         )
 
     async def give_back(self, swap: Any) -> bool:
-        """False while the model is still in use, so it is tried again later."""
         from core.inference.llama_keepwarm import attended_stamp, idle_for
         from core.scheduled_tasks.scheduler import _model_is_loaded, _restore_after_swap
 
@@ -545,7 +536,6 @@ class ModelKeeper:
             await reply(f"Using {model_name(connected)} now.")
             return
         previous = model_name(state["model"]) if state.get("model") else "no model"
-        # A name without an owner is no repo to look up: say so instead of asking Hugging Face for it.
         if "/" not in arg and not await asyncio.to_thread(find_model, arg):
             close = await asyncio.to_thread(_close_names, arg)
             hint = f" Did you mean {' or '.join(close)}?" if close else " Use its full name."
@@ -596,7 +586,6 @@ def _generations_running() -> bool:
 
 
 def _reason(detail: Optional[str]) -> str:
-    """The first sentence, without the request ids and class names a download error carries."""
     text = re.sub(
         r"\s*\((?:[^()]*Error[^()]*|[^()]*Request ID[^()]*)(?:\([^()]*\)[^()]*)*\)",
         "",
@@ -652,7 +641,6 @@ def connection_problem(model: str) -> Optional[str]:
 
 
 def find_connection(name: str) -> Optional[str]:
-    """A connected model by the name the owner sees, only when exactly one matches."""
     from urllib.parse import quote
 
     from storage import providers_db
@@ -669,7 +657,6 @@ def find_connection(name: str) -> Optional[str]:
 
 
 def find_model(name: str) -> Optional[str]:
-    """What a job may run on: a connected model by name, or one that is loaded or downloaded."""
     from core.inference.local_model_resolver import resolve_local_gguf
     from core.scheduled_tasks.scheduler import _model_is_loaded
 
@@ -682,7 +669,6 @@ def find_model(name: str) -> Optional[str]:
 
 
 def model_problem(model: Optional[str]) -> Optional[str]:
-    """Why a saved choice cannot run any more: its connection is gone or off, or its files are."""
     import os
 
     from core.inference import local_model_resolver as local
@@ -696,7 +682,6 @@ def model_problem(model: Optional[str]) -> Optional[str]:
     if os.path.isabs(model):
         found = os.path.exists(model) or bool(path and os.path.exists(path.group(1)))
     elif "/" not in model:
-        # The short name of a model that was loaded; only a repo or a path can be looked up.
         return None
     else:
         found = _model_is_loaded(model) or bool(local.resolve_local_gguf_for_switch(model))
@@ -721,7 +706,6 @@ def _close_names(name: str) -> list[str]:
 
 
 def model_name(model: str) -> str:
-    """The name to show the owner; a connection's id means nothing to them."""
     if not is_connection(model):
         return model
     config, name = _connection(model)

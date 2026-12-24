@@ -64,7 +64,6 @@ function useConversations() {
     );
   }, []);
   useEffect(() => onClawEffect((effect) => effect.kind === "turnFinished" && refresh()), [refresh]);
-  // Also when a turn starts: the row of a new or completed chat must be up to date before the turn ends.
   const turnActive = useClawStore((state) => state.status?.turn.active ?? false);
   useEffect(() => {
     if (turnActive) refresh();
@@ -321,7 +320,6 @@ export function ClawActivityPane({
     );
   };
   const none = jobs?.jobs.length === 0;
-  // A few chats are seen at a glance.
   const box = more || (items ?? []).length > SHOWN || query ? <SearchBox query={query} onQuery={onQuery} /> : null;
   if (search) {
     return (

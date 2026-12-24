@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// shared by Settings > Coding Agents and Settings > API; kept data-only for Node.js tests.
 
 export const UNSLOTH_START_DOCS_URL =
   "https://unsloth.ai/docs/integrations/unsloth-start";

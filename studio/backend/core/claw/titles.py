@@ -42,7 +42,6 @@ def openings(conn, thread_ids: list[str]) -> dict[str, Optional[str]]:
 
 
 def matchers(query: str) -> tuple[Callable[[Any], bool], Callable[[Any], bool]]:
-    """Whether a thread's title, and one message's stored content, hold every word of ``query``."""
     from core.claw.prompt import _text_of
 
     words = query.casefold().split()

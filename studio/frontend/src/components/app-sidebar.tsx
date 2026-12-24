@@ -3762,7 +3762,6 @@ export function AppSidebar() {
       dot: clawAttention.notice,
       badge: clawAttention.approvals > 0 ? String(clawAttention.approvals) : undefined,
       onClick: () => {
-        // Again on its page: offers a new chat, unless this is the second half of a double click.
         if (pathname === "/agent") {
           if (Date.now() - agentOpenedAt.current > 600) reopenAgent();
         } else {

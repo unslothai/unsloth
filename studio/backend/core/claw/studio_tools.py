@@ -353,7 +353,6 @@ def _library(query: str, tz: str) -> str:
         if model:
             facts.append(str(model.get("exportType") or ""))
             facts.append(f"from {_base_name(model['baseModel'])}" if model.get("baseModel") else "")
-        # A model's id names a folder and get_file cannot fetch one, so its id is not offered.
         where = f" id={item['id']}" if kind != "model" else ""
         name = " ".join(str(item["name"]).split())[:120]
         lines.append(f"- {kind}: {name} ({', '.join(f for f in facts if f)}){where}")

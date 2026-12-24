@@ -192,7 +192,6 @@ def _text_of(content: Any) -> str:
 _TOOL_NOTE = re.compile(r"^\s*\[tools? used:[^\]\n]*\]\s*\n?", re.IGNORECASE)
 
 
-# Small models repeat the time line that starts every owner message.
 _ECHOED_TIME = re.compile(r"^\s*\[\w{3} \d{4}-\d\d-\d\d \d\d:\d\d [^\]\n]*\]\s*")
 
 
@@ -374,8 +373,7 @@ def history_messages(thread_id: str, *, with_tools: bool = True) -> list[dict]:
 
 
 def quote_long_reply(history: list[dict], limit: int) -> None:
-    """A reply that takes much of the window is the first thing a full window drops, whole, and then
-    "continue" has nothing to go on from. The newest message always stays: its end goes there."""
+    """A full window drops a long reply whole, so its end moves into the newest message."""
     if len(history) < 2 or not isinstance(history[-1]["content"], str):
         return
     last, text = history[-2], history[-2].get("content")

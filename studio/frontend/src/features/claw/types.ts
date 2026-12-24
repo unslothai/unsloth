@@ -185,7 +185,6 @@ export interface ClawJob {
   failures: number;
   running: { thread_id: string; run_id: string | null } | null;
   last_run: ClawRun | null;
-  /** Null follows the agent. */
   model: string | null;
   model_problem?: string | null;
   reasoning_effort: TaskReasoningEffort | null;

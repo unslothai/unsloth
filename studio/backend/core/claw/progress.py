@@ -43,7 +43,6 @@ def _latest(conn, thread_ids: list[str]) -> dict[str, dict]:
         for i, rows in asked.items()
     }
     left = thread_ids
-    # Most conversations end with a reply; only those that do not are read further back.
     for count in (1, 5):
         replies = edge_chat_messages(conn, left, "assistant", count)
         for thread_id, rows in replies.items():

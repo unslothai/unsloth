@@ -10,7 +10,6 @@ import threading
 from typing import Optional
 
 TOOL_NAME = "search_past_conversations"
-# Messages shown of each conversation, best first: the best one mostly holds the answer.
 SEARCH_SNIPPETS = (4, 3, 1, 1, 1)
 SNIPPET_CHARS = 300
 ENDING_MESSAGES = 2
@@ -30,7 +29,6 @@ _STOPWORDS = frozenset(
     conversation conversations talked talk said earlier before previous one ones""".split()
 )
 
-# Text kept between searches; over this the index is built for each search and dropped after it.
 INDEX_CHARS = 24_000_000
 LOAD_THREADS = 200
 _ROW_SPAN = 1 << 20
@@ -115,8 +113,6 @@ def _who(row: Row, detail: bool) -> str:
 
 
 class _Index:
-    """Every past conversation in one full-text table; ``sync`` touches only what changed."""
-
     def __init__(self, source: str = "") -> None:
         self.source = source
         self.held: dict[str, tuple[Optional[tuple], int, list[Row]]] = {}
@@ -268,7 +264,6 @@ def _words(query: str) -> list[str]:
 
 
 def _densest(text: str, words: list[str], width: int) -> int:
-    """Where the ``width`` characters begin that hold the most of the ``words``."""
     stems = {w[:5] if len(w) > 5 else w for w in words}
     hits = sorted(
         (match.start(), stem) for stem in stems for match in re.finditer(re.escape(stem), text)
@@ -353,8 +348,7 @@ def _rank(
 def _picked(
     rows: list[Row], matches: list[tuple[int, float]], words: list[str], count: int
 ) -> list[int]:
-    """The ``count`` best matches, and the newest statement that names as much of the query as they
-    do: it may correct them."""
+    """The best matches, plus the newest one naming as much of the query: it may correct them."""
     best = [index for index, _ in matches[:count]]
     if count == 1:
         return best

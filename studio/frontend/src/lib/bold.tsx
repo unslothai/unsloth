@@ -3,7 +3,6 @@
 
 import type { ReactNode } from "react";
 
-/** A translated string whose <b>words</b> show in bold. */
 export function bold(text: string): ReactNode {
   return text
     .split(/<\/?b>/)

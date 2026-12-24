@@ -537,7 +537,6 @@ export function pickerSide(
   return above < PICKER_MIN_ROOM && below > above ? "bottom" : "top";
 }
 
-/** For a panel that takes the room there is: the side with more of it. */
 export function roomierSide(
   trigger: { top: number; bottom: number } | null,
   viewportHeight: number,

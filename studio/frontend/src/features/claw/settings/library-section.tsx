@@ -364,7 +364,6 @@ export function LibrarySection({
     apps: apps.length,
     mcp: mcp.length,
   };
-  // The MCP dialog belongs to the chat page; the Settings dialog has its own page for servers.
   const openMcp = () => (host ? openApps() : useMcpServersDialogStore.getState().setOpen(true));
   const add: Record<ClawLibraryTab, (() => void) | null> = {
     memory: null,

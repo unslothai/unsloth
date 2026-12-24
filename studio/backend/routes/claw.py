@@ -59,7 +59,6 @@ JobModel = Annotated[str, Field(max_length = 512)]
 
 
 class JobPatch(_Body):
-    # null follows the agent's model and thinking; left out, they stay as they are.
     model: Optional[JobModel] = None
     reasoning_effort: Optional[ReasoningEffort] = None
     deliver: Optional[Literal["on_finding", "always", "never"]] = None
@@ -326,7 +325,6 @@ async def claw_message(
 
 
 def _last_question(service, message_id: Optional[str] = None) -> dict:
-    """A message of the owner in the current conversation, once nothing is being answered."""
     from core.claw import store
     from core.claw.conversation import THREAD_STATE_KEY
     from storage import studio_db
@@ -349,7 +347,6 @@ async def claw_answer_again(
     message_id: Optional[str] = Query(default = None, max_length = 64),
     subject: str = Depends(owner),
 ):
-    """Answer the last message once more; the earlier reply stays as another version."""
     from core.claw import store
 
     service = _service(request)

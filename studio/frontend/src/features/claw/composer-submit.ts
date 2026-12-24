@@ -101,7 +101,6 @@ export function useClawComposerSubmit(): (() => void) | null {
   return thread && thread.current && !thread.readOnly ? submit : null;
 }
 
-/** Sends the message being edited in its own bubble; null outside the Agent. */
 export function useClawEditSubmit(): (() => void) | null {
   const thread = useClawThread();
   const aui = useAui();
@@ -147,7 +146,6 @@ export function useClawComposerPlaceholder(): string | null {
   const thread = useClawThread();
   const t = useT();
   const mobile = useIsMobile();
-  // A phone cuts the longer hint off.
   return thread ? t(mobile ? "claw.composer.ask" : "claw.composer.placeholder", { name: thread.name }) : null;
 }
 

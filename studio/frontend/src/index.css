@@ -5523,7 +5523,6 @@ html[data-chat-font] .aui-root {
 	.claw-bubble > *:last-child > *:last-child > *:last-child > *:last-child {
 		margin-bottom: 0;
 	}
-	/* The newest reply keeps its actions on a phone, in room of their own above the message box. */
 	@media (width < 48rem) {
 		[data-claw-bubble-row][data-role="assistant"]:not(:has(~ [data-claw-bubble-row])) {
 			padding-bottom: calc(28px * var(--ui-space-scale, 1));

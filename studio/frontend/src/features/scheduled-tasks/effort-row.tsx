@@ -35,13 +35,11 @@ import { taskModelSelection } from "./task-model-pick";
 
 const DEFAULT_EFFORT = "__default__";
 const NOTE = "-mt-2 px-5 pb-3 text-ui-13 text-muted-foreground";
-// Saved by tasks made before named levels; still shown and run for them.
 const RELATIVE_LABELS: Partial<Record<TaskReasoningEffort, TranslationKey>> = {
   lowest: "scheduledTasks.form.reasoningLowest",
   highest: "scheduledTasks.form.reasoningHighest",
 };
 
-/** A connection's level as the Chat composer names it (formatReasoningEffortLabel). */
 function levelLabel(level: TaskReasoningEffort, modelId: string | undefined): string {
   if (level === "max") return "Max";
   if (level === "xhigh") {
@@ -118,7 +116,6 @@ function shownEffort(menu: EffortMenu | null, chosen: TaskReasoningEffort | null
   return offered ? chosen : null;
 }
 
-/** What the model can use of a saved choice: null when it does not offer it. */
 export function useTaskEffort(
   model: string | null,
   chosen: TaskReasoningEffort | null,
@@ -126,7 +123,6 @@ export function useTaskEffort(
   return shownEffort(useEffortMenu(model), chosen);
 }
 
-/** False for a connected model with no effort levels to choose. */
 export function useTakesEffort(model: string | null): boolean {
   return useEffortMenu(model) !== null;
 }
@@ -191,7 +187,6 @@ export function EffortSelect({
   );
 }
 
-/** `note` stands in for the one about the model's levels, and only while they are unknown; null shows none. */
 export function EffortRow({ note, ...props }: EffortProps & { note?: string | null }): ReactElement | null {
   const t = useT();
   const menu = useEffortMenu(props.model);

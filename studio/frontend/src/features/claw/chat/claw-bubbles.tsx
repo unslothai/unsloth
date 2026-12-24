@@ -45,7 +45,6 @@ export function ClawBubbleActions({ side, children }: { side: "start" | "end"; c
       className={cn(
         "pointer-events-none absolute inset-y-0 z-10 flex w-max flex-col justify-center",
         side === "start" ? "left-full pl-1.5" : "right-full pr-1.5 @md/bubbles:group-has-data-claw-channel/user-bubble:pr-9",
-        // Below the message, from its own side: a short one would push them off the screen.
         "@max-md/bubbles:top-full @max-md/bubbles:bottom-auto @max-md/bubbles:px-0",
         side === "start" ? "@max-md/bubbles:left-2" : "@max-md/bubbles:right-2",
       )}

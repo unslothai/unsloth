@@ -33,7 +33,6 @@ export function keepPanelOpen(open: boolean): void {
   try {
     localStorage.setItem(CLAW_PANEL_KEY, open ? "1" : "0");
   } catch {
-    // Private mode: the agent still keeps it.
   }
 }
 
@@ -237,7 +236,6 @@ function expectWindowThread(status: ClawStatus): void {
 const SILENCE_MS = 45_000;
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
 
-/** Nothing happens in an agent that was never started, so it needs no stream. */
 export function usesClawEvents(status: ClawStatus | null): boolean {
   return Boolean(status && (status.configured || status.running || status.starting));
 }

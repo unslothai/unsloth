@@ -47,13 +47,11 @@ class JobRunner:
         self.wake = asyncio.Event()
 
     def own_model(self, job: dict) -> Optional[str]:
-        """The job's own model; None follows the agent's."""
         if job["kind"] == "heartbeat":
             return (self.claw.config.get("heartbeat") or {}).get("model")
         return job.get("model")
 
     def waits_for_model(self, job: dict) -> bool:
-        """Another job's model is loaded in place of the one this job runs on."""
         model = self.own_model(job) or self.claw.config.get("model")
         return bool(self.swaps) and not is_connection(model)
 
@@ -187,7 +185,6 @@ class JobRunner:
         outcome, message, status, error_code, error = None, "", "succeeded", None, None
         parts: list[dict] = []
         clock: dict = {}
-        # The steps of an earlier start of this run that was cut off.
         before: list[dict] = []
         cut: list[str] = []
         # Everything after the claim is inside the try, so a failure never leaves the run queued.
@@ -386,7 +383,6 @@ class JobRunner:
     async def retry_later(
         self, job: dict, run: dict, code: Optional[str], error: Optional[str]
     ) -> bool:
-        """Goes on from the steps already taken, so nothing is done twice."""
         if code == WAITING:
             return await self.wait_until_away(job, run, error)
         attempt = int(run.get("attempt") or 0)
@@ -409,14 +405,12 @@ class JobRunner:
         return True
 
     async def wait_until_away(self, job: dict, run: dict, error: Optional[str]) -> bool:
-        """Somebody at the computer is no failure of the job: look again later, using up no retry."""
         now = store.now_ms()
         fresh = await asyncio.to_thread(store.get_job_by_id, job["id"])
         if fresh is None or not fresh["enabled"] or now - run["createdAt"] > AWAY_LIMIT_MS:
             return False
         at = now + AWAY_POLL_S * 1000
         if fresh["nextRunAt"] and fresh["nextRunAt"] <= at:
-            # This run stands in for the one due meanwhile, or both would run one after the other.
             following = await asyncio.to_thread(self.following_run, fresh)
             await asyncio.to_thread(store.update_job, job["id"], nextRunAt = following)
         await asyncio.to_thread(store.retry_run, run["id"], at, WAITING, error, counts = False)

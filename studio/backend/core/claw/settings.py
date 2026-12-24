@@ -27,7 +27,6 @@ class TelegramSettings(_Strict):
 
 
 class ChatSettings(_Strict):
-    # 9999 is no limit, as in Chat.
     max_tool_calls: int = Field(default = 9999, ge = 1, le = 9999)
 
 
@@ -41,7 +40,6 @@ class HeartbeatSettings(_Strict):
     every_minutes: int = Field(default = 30, ge = 5, le = 1440)
     quiet_start: Optional[str] = Field(default = None, pattern = r"^([01]\d|2[0-3]):[0-5]\d$")
     quiet_end: Optional[str] = Field(default = None, pattern = r"^([01]\d|2[0-3]):[0-5]\d$")
-    # None is the agent's own model.
     model: Optional[str] = Field(default = None, max_length = 512)
 
 

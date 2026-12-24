@@ -351,7 +351,6 @@ function CustomPermissionRows({ settings, save }: { settings: ClawSettings; save
   const full = settings.access === "full";
   return (
     <>
-      {/* The list above already sets this, except with full access. */}
       {full ? (
         <ChoiceRow
           name="mode"

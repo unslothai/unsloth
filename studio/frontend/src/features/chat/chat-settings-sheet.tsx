@@ -477,7 +477,6 @@ interface ChatSettingsPanelProps {
   activeExternalProvider?: ExternalProviderConfig | null;
   onExternalProviderChange?: (provider: ExternalProviderConfig) => void;
   externalProviderType?: string | null;
-  /** Edit this model's remembered settings instead of the ones Chat runs with. */
   agentModel?: { model: string; label: string } | null;
 }
 
@@ -547,7 +546,6 @@ export function ChatSettingsPanel({
   const inAgent = useChatSurface() === "claw";
   const chatParams = useChatRuntimeStore((s) => s.params);
   const setParams = useChatRuntimeStore((s) => s.setParams);
-  // Off, one set of parameters serves every model, the agent's too.
   const perModel = useChatRuntimeStore((s) => s.rememberParamsPerModel);
   const setModelParams = useChatRuntimeStore((s) => s.setRememberedParamsForModel);
   const agentParams = useChatRuntimeStore((s) => (agentModel ? s.paramsByModel[agentModel.model] : undefined));
@@ -560,7 +558,6 @@ export function ChatSettingsPanel({
             ...(perModel
               ? {
                   ...DEFAULT_INFERENCE_PARAMS,
-                  // Left out, the agent sends a connected model no Top P, and no limit below the model's own.
                   ...(isExternalModel ? { topP: 1 } : {}),
                   maxTokens: Number.POSITIVE_INFINITY,
                   ...agentParams,

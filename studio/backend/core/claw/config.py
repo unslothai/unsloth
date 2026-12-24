@@ -115,7 +115,6 @@ _update_lock = threading.Lock()
 
 
 def update_config(change: Callable[[dict], Optional[dict]]) -> dict:
-    """Read, change and save in one step, or two saves at once would lose one of them."""
     with _update_lock:
         config = load_config(apply_env = False)
         config = change(config) or config

@@ -409,7 +409,6 @@ class TelegramChannel(Channel):
                 )
             except Exception as exc:
                 error = self.redact(str(exc))
-                # Durable: an outage that broke the download must not also lose the notice.
                 await self.claw.delivery.notify(
                     f"[claw] Could not download a file: {error}",
                     origins = (self.name,),
@@ -421,7 +420,6 @@ class TelegramChannel(Channel):
 
 
 def _forwarded_from(message: dict) -> Optional[str]:
-    """Who wrote a forwarded message ("" when Telegram does not say); None for the owner's own."""
     origin = message.get("forward_origin")
     if not origin and not any(message.get(key) for key in LEGACY_FORWARD_KEYS):
         return None

@@ -3360,7 +3360,6 @@ _STUDIO_CREDENTIAL_BASENAME_RE = re.compile(
     # `unsloth start` keeps coding-agent keys here; path form only.
     + r"|[/\\]agent_api_key\.json"
     + _WORD_END
-    # The Agent's Telegram bot token.
     + r"|[/\\]claw[/\\]secrets\.json"
     + _WORD_END,
     re.IGNORECASE,

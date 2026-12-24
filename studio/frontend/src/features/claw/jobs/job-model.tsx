@@ -8,7 +8,6 @@ import { useT } from "@/i18n";
 import { MODEL_GONE_TEXT, useModelName } from "../pickers";
 import type { ClawJob } from "../types";
 
-/** The model a job was given, after its schedule. Without one it follows the agent and says nothing. */
 export function JobModel({ job }: { job: Pick<ClawJob, "model" | "model_problem"> }): ReactElement | null {
   const t = useT();
   const name = useModelName(job.model);

@@ -83,7 +83,6 @@ export function ClawGreeting({
         bubbles
             ? "max-w-[calc(var(--custom-chat-max-width,48rem)-1.5rem)] items-start gap-1.5 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]"
             : "@container max-w-xl items-center gap-2",
-        // Measured from the top, so it holds still while the message box grows or the apps load.
         !bubbles && (intro ? "mt-[6vh]" : "mt-[max(0px,calc(50svh-10.5rem))]"),
       )}
       data-claw-greeting=""

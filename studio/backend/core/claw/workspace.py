@@ -182,7 +182,6 @@ def _capped(
         f"{head.strip()}\n\n{note}\n\n{tail.strip()}",
         raw.decode("utf-8", "replace").strip(),
     )
-    # The note may be longer than what it stands for.
     return cut if len(cut) < len(whole) else whole
 
 
@@ -281,7 +280,6 @@ def _usage(name: str, size: int) -> str:
 
 
 def _memory_file(path: str) -> str:
-    """The name of the memory file at ``path``, or nothing for any other file."""
     name = os.path.basename(str(path or "").strip())
     root = workspace_dir()
     if not file_cap(name) or not root:
@@ -291,8 +289,6 @@ def _memory_file(path: str) -> str:
 
 
 def memory_path(path: str) -> str:
-    """Where an edit of a memory file belongs. A model that looks for it in out/, or in a folder that
-    does not exist, would keep its notes where they are never shown."""
     name, root = os.path.basename(str(path or "").strip()), workspace_dir()
     if name not in (MEMORY_FILE, "USER.md") or not root:
         return path
@@ -303,8 +299,6 @@ def memory_path(path: str) -> str:
 
 
 def file_with(path: str, edits: object) -> str:
-    """The memory file an edit means. A model that names the wrong one adds the new fact beside the
-    old one, which then stays: when only one other memory file holds the text to replace, it is that."""
     name = _memory_file(path)
     items = edits if isinstance(edits, list) else []
     old = [str(item.get("old_string") or "") for item in items if isinstance(item, dict)]
@@ -322,9 +316,7 @@ def file_with(path: str, edits: object) -> str:
 
 
 def without_repeats(path: str, edits: object) -> object:
-    """``edits`` of a memory file without the list items it would write a second time. A model that
-    adds a line often sends the lines around it again, and a later correction of one of them then
-    matches two places and is refused."""
+    """Models resend the lines around an edit; a repeated line makes the next edit match twice."""
     text = _read(name) if (name := _memory_file(path)) else ""
     if not text or not isinstance(edits, list):
         return edits
@@ -352,8 +344,6 @@ def without_repeats(path: str, edits: object) -> object:
 
 
 def _notes(text: str) -> dict[str, str]:
-    """The lines of a memory file by a key of their words, so another bullet, comma or small word
-    between them ("Ada 14, Delft", "Ada 14 in Delft") is still the same line."""
     notes = {}
     for line in text.splitlines():
         line = line.strip().lstrip("-*+ ").rstrip(". ")
@@ -375,9 +365,7 @@ def memory_text(path: str) -> str:
 
 
 def old_value(path: str, edits: object, said: str, turn: str) -> str:
-    """Refuses an edit that puts back a line which an earlier turn replaced, unless the owner's
-    message says it. A model that meets the old value in an older message takes it for the right
-    one, and undoes the correction while it only answers a question."""
+    """A model may restore a corrected fact from an older message: only the owner's words may."""
     before = after = memory_text(path)
     for edit in edits if isinstance(edits, list) else []:
         old, new = str(edit.get("old_string") or ""), str(edit.get("new_string") or "")
@@ -399,7 +387,6 @@ def old_value(path: str, edits: object, said: str, turn: str) -> str:
 
 
 def note_replaced(before: str, after: str, turn: str) -> None:
-    """Only the key of a line is kept, never what the owner had replaced."""
     was, now = _notes(before), _notes(after)
     gone, new = was.keys() - now.keys(), now.keys() - was.keys()
     if not before or not gone or not new:
@@ -410,8 +397,6 @@ def note_replaced(before: str, after: str, turn: str) -> None:
 
 
 def text_now(path: str) -> str:
-    """What a memory file says, for an edit that did not match it: a model that is only told so
-    sends the same guess again and again, and the fact is never saved."""
     name = _memory_file(path)
     text = _read(name).encode("utf-8") if name else b""
     return f"\n\n{name} says now:\n{_capped(name, text, TEXT_NOW_CAP)}" if text else ""
@@ -616,7 +601,6 @@ def remove_job_files(slug: str) -> None:
 
 
 def write_new_file(rel: str, data: bytes) -> str:
-    """Follows no link at any step and never replaces: a taken name becomes name-1, name-2..."""
     import posixpath
 
     from core.inference import file_history
