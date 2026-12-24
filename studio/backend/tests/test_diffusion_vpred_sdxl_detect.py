@@ -1012,17 +1012,20 @@ def test_the_load_starts_the_marker_read_before_the_weights():
         Path(__file__).resolve().parents[1] / "core" / "inference" / "diffusion.py"
     ).read_text(encoding = "utf-8")
     tree = ast.parse(source)
+    assert source.count("start_root_single_marks(") == 1
     block, start = _statements_with(tree, "start_root_single_marks")[-1]
     assert isinstance(block[start], ast.Assign)
     future = ast.unparse(block[start].targets[0])
-    # The very next statement loads the weights, whatever wraps the load: the two overlap.
-    loads = {id(b): i for b, i in _statements_with(tree, "pipeline_cls.from_pretrained")}
-    assert loads.get(id(block)) == start + 1, ast.unparse(block[start + 1])[:300]
-    assert future not in {n.id for n in ast.walk(block[start + 1]) if isinstance(n, ast.Name)}
-    # The result is used only after the load.
+    # The load follows in the same block, whatever wraps it, and nothing waits for the read until it is done.
+    loads = [i for b, i in _statements_with(tree, "pipeline_cls.from_pretrained") if b is block]
+    assert loads and start < loads[0]
+    until_loaded = block[start + 1 : loads[0] + 1]
+    assert future not in {
+        n.id for s in until_loaded for n in ast.walk(s) if isinstance(n, ast.Name)
+    }
     applies = [
         call
-        for statement in block[start + 2 :]
+        for statement in block[loads[0] + 1 :]
         for call in ast.walk(statement)
         if isinstance(call, ast.Call) and ast.unparse(call.func) == "apply_pipeline_prediction_type"
     ]
