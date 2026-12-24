@@ -970,7 +970,14 @@ async def _complete_llm(name: str, prompt: str, subject: str) -> tuple[str, bool
 
     request = _switch_request("library-model-ask")
     payload = ChatCompletionRequest.model_validate(
-        {"model": name, "messages": [{"role": "user", "content": prompt}], "stream": False}
+        {
+            "model": name,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+            # It only answers: the chat's user approved no tool for it. Both, as in the scheduler's _tool_fields.
+            "tool_choice": "none",
+            "enabled_tools": [],
+        }
     )
     reply = None
     try:

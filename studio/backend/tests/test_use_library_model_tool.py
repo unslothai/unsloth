@@ -1327,6 +1327,46 @@ def test_the_calling_chat_is_not_counted_as_another_request(monkeypatch, externa
         assert asyncio.run(admitted()) == 1
 
 
+@pytest.mark.parametrize("policy", ["default", "forced"])
+def test_the_other_model_gets_no_tools_when_the_server_turns_them_on(monkeypatch, policy):
+    """`unsloth studio` turns tools on for requests that name none, and --enable-tools for every request."""
+    from fastapi.responses import JSONResponse
+
+    from core.inference.tools import ALL_TOOLS
+    from state import tool_policy
+
+    sent = []
+
+    async def answers(payload, request, subject, **kwargs):
+        sent.append(payload)
+        return JSONResponse({"choices": [{"message": {"content": "hi"}}]})
+
+    monkeypatch.setattr(inference, "produce_openai_chat_completions", answers)
+    monkeypatch.setattr(tool, "_switch_request", lambda label: SimpleNamespace(scope = {}))
+    try:
+        if policy == "forced":
+            tool_policy.set_tool_policy(True)
+        else:
+            tool_policy.set_tool_policy_default(True)
+        assert asyncio.run(tool._complete_llm("org/other-llm", "hi", OWNER.username)) == (
+            "hi",
+            False,
+        )
+        assert ALL_TOOLS and sent[0].tool_choice == "none"
+        assert (
+            asyncio.run(
+                inference._select_request_tools(
+                    sent[0],
+                    tools_on = inference._effective_enable_tools(sent[0]),
+                    mcp_allowed = False,
+                )
+            )
+            == []
+        )
+    finally:
+        tool_policy.reset_tool_policy()
+
+
 def test_a_crashed_llm_run_leaves_the_seat_to_the_chat_model(world, llm, monkeypatch):
     async def crashes(name, prompt, subject):
         llm.loaded.add(name)
