@@ -242,6 +242,7 @@ def _regularization_overrides(training_args) -> dict:
 
 def tensorboard_run_dir(training_args) -> Path:
     root, folder = tensorboard_root(), resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
+    # Every run shares the default folder (<root>/runs for managed accounts), so name one as transformers does.
     if folder in (root, root / "runs"):
         folder /= f"{datetime.now():%b%d_%H-%M-%S}_{socket.gethostname()}"
     return folder
