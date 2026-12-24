@@ -67737,15 +67737,9 @@ class LlamaCppBackend:
                 )
                 live = [response]
                 if self._reopens_replies(context_overflow):
+                    asked = (thinking_budget_tokens, enable_thinking)
                     chunks = self._read_on(
-                        chunks,
-                        payload,
-                        live,
-                        cancel_event,
-                        thread_id,
-                        resumed_reasoning,
-                        thinking_budget_tokens,
-                        enable_thinking,
+                        chunks, payload, live, cancel_event, thread_id, asked, resumed_reasoning
                     )
                 if repair_marco:
                     chunks = repair_marco_reasoning_stream(
@@ -68088,19 +68082,10 @@ class LlamaCppBackend:
             return None
         return neutralize_control_markup_in_messages(fitted, None, self.markup_profile)
 
-    def _read_on(
-        self,
-        chunks,
-        payload,
-        live: list,
-        cancel_event,
-        thread_id,
-        begun: str,
-        thinking_budget_tokens,
-        enable_thinking,
-    ):
-        """The stream of ``payload``'s reply, gone on with where the window cuts it. ``live`` holds
-        the response being read, ``begun`` the thought the request itself goes on with."""
+    def _read_on(self, chunks, payload, live, cancel_event, thread_id, asked, begun):
+        """The stream of ``payload``'s reply, gone on with where the window cuts it. ``live`` holds the
+        response being read, ``asked`` the caller's budget for thoughts and whether it wants them,
+        ``begun`` the thought the request itself goes on with."""
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
         from core.inference.cut_thought import read_on
 
@@ -68152,8 +68137,7 @@ class LlamaCppBackend:
                     sent["messages"],
                     sent.get("tools"),
                     sent["max_tokens"],
-                    thinking_budget_tokens,
-                    enable_thinking,
+                    *asked,
                     sent.get("chat_template_kwargs"),
                     cancel_event = cancel_event,
                     goes_on = cuts < _MAX_LENGTH_CONTINUATIONS or cut_tokens < _CUT_REPLY_TOKENS,
@@ -70697,21 +70681,22 @@ class LlamaCppBackend:
                             _iter_finish_reason == "length"
                             and not content_accum.strip()
                             and reasoning_accum.strip()
+                            and (_goes_on or _length_continuations < _MAX_LENGTH_CONTINUATIONS)
                             and (
                                 _goes_on
-                                or _length_continuations < _MAX_LENGTH_CONTINUATIONS
-                                and _last_progress != _unfinished_thought_progress(reasoning_accum)
-                                and not (
-                                    _preflight_succeeded
-                                    and _iteration_can_reset
-                                    and not (tool_controller.history or _auto or _mcp_auto)
-                                    and _edit_draft is None
-                                    and record_cut_thought
-                                    and thread_id
-                                    and _loop_budget_left(0) is None
-                                    and _request_uses_checkpoint(context_policy)
-                                    and not _archive_is_degraded()
-                                )
+                                or _last_progress != _unfinished_thought_progress(reasoning_accum)
+                            )
+                            and not (
+                                not _goes_on
+                                and _preflight_succeeded
+                                and _iteration_can_reset
+                                and not (tool_controller.history or _auto or _mcp_auto)
+                                and _edit_draft is None
+                                and record_cut_thought
+                                and thread_id
+                                and _loop_budget_left(0) is None
+                                and _request_uses_checkpoint(context_policy)
+                                and not _archive_is_degraded()
                             )
                         ):
                             # The stream holds only the resumed thought's tail.
@@ -70785,7 +70770,7 @@ class LlamaCppBackend:
                                 conversation[:] = _cand_l
                                 _retry_pins = pins
                                 _thought_before_retries = _join_thoughts(
-                                    _thought_before_retries, _thought_l
+                                    _thought_before_retries, _resumed_reasoning + reasoning_accum
                                 )
                                 if _cap_left_l is not None:
                                     _continuation_max_tokens = _cap_left_l
@@ -73197,15 +73182,9 @@ class LlamaCppBackend:
                     )
                     live = [response]
                     if _replies_go_on:
+                        asked = (thinking_budget_tokens, enable_thinking)
                         chunks = self._read_on(
-                            chunks,
-                            stream_payload,
-                            live,
-                            cancel_event,
-                            thread_id,
-                            "",
-                            thinking_budget_tokens,
-                            enable_thinking,
+                            chunks, stream_payload, live, cancel_event, thread_id, asked, ""
                         )
                     if self._repair_marco_reasoning(stream_payload):
                         chunks = repair_marco_reasoning_stream(chunks)
