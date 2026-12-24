@@ -7,7 +7,7 @@ import type * as Store from "../src/features/benchmarks/stores/benchmarks-store.
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-test("a finished run releases its lease only after a renewal still on its way", async () => {
+test("logging out stops a run first, and its lease goes after a renewal still on its way", async () => {
   const order: string[] = [];
   let renew = () => {};
   globalThis.window = Object.assign(new EventTarget(), {
@@ -20,16 +20,21 @@ test("a finished run releases its lease only after a renewal still on its way", 
   let answer = () => {};
   let takes = 0;
   let finish = () => {};
+  let running: AbortSignal | undefined;
+  const signOut = () => window.dispatchEvent(new Event("session-ending", { cancelable: true }));
   const { useBenchmarksStore } = loadWithStubs<typeof Store>(
     new URL("../src/features/benchmarks/stores/benchmarks-store.ts", import.meta.url),
     {
       zustand: await import("zustand"),
       "zustand/middleware": { persist: (create: unknown) => create },
+      "@/features/auth": { AUTH_SESSION_ENDING_EVENT: "session-ending" },
+      "@/lib/toast": { toast: { info() {} } },
       "../api/apply-to-chat": {},
       "../api/bench-runner": {
         BenchSetupError: Error,
-        runBenchmark: () =>
+        runBenchmark: (_config: unknown, _events: unknown, signal: AbortSignal) =>
           new Promise((_, reject) => {
+            running = signal;
             finish = () => reject(new Error("stopped"));
           }),
       },
@@ -52,8 +57,12 @@ test("a finished run releases its lease only after a renewal still on its way", 
   const run = useBenchmarksStore.getState().start();
   await settle();
   renew();
+  // Logging out waits for the restore, which needs the session.
+  assert.equal(signOut(), false);
+  assert.equal(running?.aborted, true);
   finish();
   await run;
+  assert.equal(signOut(), true);
   await settle();
   assert.deepEqual(order, []);
   answer();

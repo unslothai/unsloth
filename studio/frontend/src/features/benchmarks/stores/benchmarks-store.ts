@@ -5,6 +5,8 @@
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { AUTH_SESSION_ENDING_EVENT } from "@/features/auth";
+import { toast } from "@/lib/toast";
 import { applyVariantToChat } from "../api/apply-to-chat";
 import { BenchSetupError, runBenchmark } from "../api/bench-runner";
 import {
@@ -244,6 +246,13 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         // Or a reloaded page could not load a model or run again until the lease expired.
         const onPageHide = () => void releaseBenchLease(holder);
         window.addEventListener("pagehide", onPageHide);
+        // Signed out, the restore would be refused and chat left on a row's settings.
+        const onSignOut = (event: Event) => {
+          event.preventDefault();
+          get().cancel();
+          toast.info("Stopping the benchmark and restoring your settings. Log out again once it finishes.");
+        };
+        window.addEventListener(AUTH_SESSION_ENDING_EVENT, onSignOut);
         const effective: BenchConfig = {
           ...config,
           variants,
@@ -355,6 +364,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           controller = null;
           window.clearInterval(renew);
           window.removeEventListener("pagehide", onPageHide);
+          window.removeEventListener(AUTH_SESSION_ENDING_EVENT, onSignOut);
           if (leaseLost) set({ error: leaseLost });
           // A renewal still on its way would take the lease again after the release.
           void Promise.all(renewals).then(() => releaseBenchLease(holder));
