@@ -36,7 +36,6 @@ from core.inference.inference_gate import holds_inference
 from core.inference.answer_stops import AnswerStops, usage_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END
 from loggers import get_logger
-from utils.current_date_prompt_settings import date_as_own_turns
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
@@ -20552,14 +20551,13 @@ class LlamaCppBackend:
 
     def _countable_messages(self, messages: list[dict]) -> list[dict]:
         """The counting copy for fitting and size probes, with priced media as text stand-ins."""
-        from core.inference.mcp_images import prepare_image_turn_boundaries
+        from core.inference.chat_template_helpers import turns_the_template_takes
 
         # Before pricing: a stand-in hides an image turn from Ministral's alternation fix-up.
         template = getattr(self, "_chat_template_override", None) or getattr(
             self, "_chat_template", None
         )
-        messages = prepare_image_turn_boundaries(messages, template)
-        messages = date_as_own_turns(messages, template)
+        messages = turns_the_template_takes(messages, template)
         return messages_with_priced_images(messages, self._price_image)
 
     def _estimate_countable_message(self, message: dict) -> int:
@@ -66694,7 +66692,7 @@ class LlamaCppBackend:
     @contextlib.contextmanager
     def _open_stream(self, url: str, payload: dict, cancel_event):
         """Polls cancel_event between short reads (Windows will not wake a blocked recv); re-reads the live read timeout per call; httpcore snapshots it at body start"""
-        from core.inference.mcp_images import prepare_image_turn_boundaries
+        from core.inference.chat_template_helpers import turns_the_template_takes
 
         if "messages" in payload:
             template = getattr(self, "_chat_template_override", None) or getattr(
@@ -66702,9 +66700,7 @@ class LlamaCppBackend:
             )
             payload = {
                 **payload,
-                "messages": date_as_own_turns(
-                    prepare_image_turn_boundaries(payload["messages"], template), template
-                ),
+                "messages": turns_the_template_takes(payload["messages"], template),
             }
         from core.rag.conversation_archive import inference_running
 
@@ -68696,7 +68692,8 @@ class LlamaCppBackend:
         def _reopen(thought, said, usage):
             nonlocal before, last, cuts, cut_tokens
             spent, notes = usage["completion_tokens"], 0
-            left = cap - cut_tokens - spent if cap < window else None
+            # The window itself stands for no limit; one above it is the caller's own.
+            left = cap - cut_tokens - spent if cap != window else None
             if (
                 (cuts >= _MAX_LENGTH_CONTINUATIONS and cut_tokens >= _CUT_REPLY_TOKENS)
                 or (left is not None and left <= 0)
@@ -69768,11 +69765,9 @@ class LlamaCppBackend:
             )
 
         def _loop_budget_left(spent_this_attempt: int) -> "Optional[int]":
-            """What is left of the caller's own max_tokens, since the loop rebuilds it; None when unset."""
-            if max_tokens is None:
-                return None
-            window = self._effective_context_length or 0
-            if window and max_tokens >= window:
+            """What is left of the caller's own max_tokens, since the loop rebuilds it; None when unset
+            or the window itself, which stands for no limit."""
+            if max_tokens in (None, self._effective_context_length):
                 return None
             return max(0, max_tokens - _accumulated_completion_tokens - spent_this_attempt)
 
@@ -74034,10 +74029,7 @@ class LlamaCppBackend:
             unset. There the length stop IS the context wall, which is the case this
             continuation exists for.
             """
-            if max_tokens is None:
-                return None
-            window = self._effective_context_length or 0
-            if window and max_tokens >= window:
+            if max_tokens in (None, self._effective_context_length):
                 return None
             # Whether the continuation fits once the partial is appended, so a reopen is not rejected before any token; an uncountable prompt fails open.
             _this_attempt = (
@@ -74697,6 +74689,7 @@ class LlamaCppBackend:
             neutralize_control_markup,
             neutralize_control_markup_in_messages,
             neutralize_tool_descriptions,
+            turns_the_template_takes,
         )
 
         _profile = self.markup_profile
@@ -74710,17 +74703,13 @@ class LlamaCppBackend:
         tools = neutralize_tool_descriptions(tools, None, _profile)
 
         try:
-            from core.inference.mcp_images import prepare_image_turn_boundaries
-
             template = getattr(self, "_chat_template_override", None) or getattr(
                 self, "_chat_template", None
             )
-            template_messages = prepare_image_turn_boundaries(
-                list(messages) if messages else [], template
-            )
+            template_messages = list(messages or [])
             if system_text:
                 template_messages = [{"role": "system", "content": system_text}] + template_messages
-            template_messages = date_as_own_turns(template_messages, template)
+            template_messages = turns_the_template_takes(template_messages, template)
             # Memo skipped with prefer_native or on_prompt; a hit has no text for on_prompt.
             memo_key = (
                 None
