@@ -9149,7 +9149,6 @@ export const tr = {
       switchOn: "{name} öğesini aç",
       switchOff: "{name} öğesini kapat",
       scaleHint: "Ölçek, 0 ile 2 arası. 1, adaptörü eğitildiği gibi uygular.",
-      scaleUnsupported: "llama.cpp, içinde ':' bulunan bir yolu (Windows sürücü harfi) ölçekleyemez, bu nedenle bu adaptör 1 ile çalışır.",
       scaleAria: "{name} için ölçek",
       removeAria: "{name} öğesini kaldır",
       reloadToApply: "Uygulamak için modeli yeniden yükleyin.",

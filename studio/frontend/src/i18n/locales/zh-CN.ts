@@ -8590,7 +8590,6 @@ export const zhCN = {
       switchOn: "开启 {name}",
       switchOff: "关闭 {name}",
       scaleHint: "缩放值，0 到 2。1 表示按训练时的强度应用适配器。",
-      scaleUnsupported: "llama.cpp 无法对包含 ':' 的路径（Windows 盘符）设置缩放，因此此适配器以 1 运行。",
       scaleAria: "{name} 的缩放值",
       removeAria: "移除 {name}",
       reloadToApply: "重新加载模型以应用。",

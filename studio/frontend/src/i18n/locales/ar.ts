@@ -8740,7 +8740,6 @@ export const ar = {
       switchOn: "تشغيل {name}",
       switchOff: "إيقاف {name}",
       scaleHint: "المقياس من 0 إلى 2. القيمة 1 تطبّق المحوّل كما دُرِّب.",
-      scaleUnsupported: "لا يستطيع llama.cpp تطبيق مقياس على مسار يحتوي على ':' (حرف محرك أقراص Windows)، لذا يعمل هذا المحوّل بالقيمة 1.",
       scaleAria: "مقياس {name}",
       removeAria: "إزالة {name}",
       reloadToApply: "أعد تحميل النموذج للتطبيق.",

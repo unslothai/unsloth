@@ -8999,7 +8999,6 @@ export const sv = {
       switchOn: "Slå på {name}",
       switchOff: "Stäng av {name}",
       scaleHint: "Skala, 0 till 2. Med 1 tillämpas adaptern som den tränades.",
-      scaleUnsupported: "llama.cpp kan inte skala en sökväg med ':' (en Windows-enhetsbokstav), så den här adaptern körs med 1.",
       scaleAria: "Skala för {name}",
       removeAria: "Ta bort {name}",
       reloadToApply: "Läs in modellen igen för att tillämpa.",

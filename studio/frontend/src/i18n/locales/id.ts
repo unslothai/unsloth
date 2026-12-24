@@ -9158,7 +9158,6 @@ export const id = {
       switchOn: "Aktifkan {name}",
       switchOff: "Nonaktifkan {name}",
       scaleHint: "Skala, 0 hingga 2. Nilai 1 menerapkan adapter sesuai hasil pelatihannya.",
-      scaleUnsupported: "llama.cpp tidak dapat menskalakan jalur yang berisi ':' (huruf drive Windows), jadi adapter ini berjalan pada 1.",
       scaleAria: "Skala untuk {name}",
       removeAria: "Hapus {name}",
       reloadToApply: "Muat ulang model untuk menerapkan.",

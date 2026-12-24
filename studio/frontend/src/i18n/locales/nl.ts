@@ -9227,7 +9227,6 @@ export const nl = {
       switchOn: "{name} inschakelen",
       switchOff: "{name} uitschakelen",
       scaleHint: "Schaal, 0 tot 2. Bij 1 wordt de adapter toegepast zoals getraind.",
-      scaleUnsupported: "llama.cpp kan een pad met ':' (een Windows-stationsletter) niet schalen, dus deze adapter draait op 1.",
       scaleAria: "Schaal voor {name}",
       removeAria: "{name} verwijderen",
       reloadToApply: "Laad het model opnieuw om toe te passen.",

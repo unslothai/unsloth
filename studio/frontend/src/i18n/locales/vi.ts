@@ -9154,7 +9154,6 @@ export const vi = {
       switchOn: "Bật {name}",
       switchOff: "Tắt {name}",
       scaleHint: "Tỷ lệ, từ 0 đến 2. Giá trị 1 áp dụng bộ điều hợp đúng như khi huấn luyện.",
-      scaleUnsupported: "llama.cpp không thể đặt tỷ lệ cho đường dẫn có ':' (ký tự ổ đĩa Windows), nên bộ điều hợp này chạy ở mức 1.",
       scaleAria: "Tỷ lệ của {name}",
       removeAria: "Xóa {name}",
       reloadToApply: "Nạp lại mô hình để áp dụng.",

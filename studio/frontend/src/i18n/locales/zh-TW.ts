@@ -8764,7 +8764,6 @@ export const zhTW = {
       switchOn: "開啟 {name}",
       switchOff: "關閉 {name}",
       scaleHint: "縮放值，0 到 2。1 表示依訓練時的強度套用轉接器。",
-      scaleUnsupported: "llama.cpp 無法對包含 ':' 的路徑（Windows 磁碟機代號）設定縮放，因此此轉接器以 1 執行。",
       scaleAria: "{name} 的縮放值",
       removeAria: "移除 {name}",
       reloadToApply: "重新載入模型以套用。",

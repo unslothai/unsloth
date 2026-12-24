@@ -8806,7 +8806,6 @@ export const en = {
       switchOn: "Switch on {name}",
       switchOff: "Switch off {name}",
       scaleHint: "Scale, 0 to 2. 1 applies the adapter as trained.",
-      scaleUnsupported: "llama.cpp can't scale a path with ':' in it (a Windows drive letter), so this adapter runs at 1.",
       scaleAria: "Scale for {name}",
       removeAria: "Remove {name}",
       reloadToApply: "Reload model to apply.",

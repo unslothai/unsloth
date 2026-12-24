@@ -9200,7 +9200,6 @@ export const uk = {
       switchOn: "Увімкнути {name}",
       switchOff: "Вимкнути {name}",
       scaleHint: "Масштаб, від 0 до 2. За значення 1 адаптер застосовується так, як був навчений.",
-      scaleUnsupported: "llama.cpp не може масштабувати шлях із ':' (літера диска Windows), тому цей адаптер працює зі значенням 1.",
       scaleAria: "Масштаб для {name}",
       removeAria: "Вилучити {name}",
       reloadToApply: "Перезавантажте модель, щоб застосувати.",

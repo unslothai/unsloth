@@ -8852,7 +8852,6 @@ export const de = {
       switchOn: "{name} einschalten",
       switchOff: "{name} ausschalten",
       scaleHint: "Skalierung, 0 bis 2. Bei 1 wirkt der Adapter wie trainiert.",
-      scaleUnsupported: "llama.cpp kann einen Pfad mit ':' (Windows-Laufwerksbuchstabe) nicht skalieren, daher läuft dieser Adapter mit 1.",
       scaleAria: "Skalierung für {name}",
       removeAria: "{name} entfernen",
       reloadToApply: "Zum Anwenden Modell neu laden.",

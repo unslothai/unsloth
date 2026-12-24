@@ -8786,7 +8786,6 @@ export const ru = {
       switchOn: "Включить {name}",
       switchOff: "Выключить {name}",
       scaleHint: "Масштаб, от 0 до 2. При 1 адаптер применяется так, как был обучен.",
-      scaleUnsupported: "llama.cpp не может масштабировать путь с ':' (буква диска Windows), поэтому этот адаптер работает со значением 1.",
       scaleAria: "Масштаб для {name}",
       removeAria: "Удалить {name}",
       reloadToApply: "Перезагрузите модель, чтобы применить.",

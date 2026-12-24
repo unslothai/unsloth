@@ -8791,7 +8791,6 @@ export const ptBR = {
       switchOn: "Ativar {name}",
       switchOff: "Desativar {name}",
       scaleHint: "Escala, de 0 a 2. Com 1, o adaptador é aplicado como foi treinado.",
-      scaleUnsupported: "O llama.cpp não consegue aplicar escala a um caminho com ':' (uma letra de unidade do Windows), então este adaptador é executado em 1.",
       scaleAria: "Escala de {name}",
       removeAria: "Remover {name}",
       reloadToApply: "Recarregue o modelo para aplicar.",

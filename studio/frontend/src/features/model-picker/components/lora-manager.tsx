@@ -23,21 +23,19 @@ import { useCachedLoraAdapters } from "@/features/hub";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import {
-  attachedLoraAdapters,
   downloadedLoraRows,
   loraAdapterChoices,
   loraAdapterLabel,
   loraAdapterPathPlaceholder,
   loraArgsSignature,
-  loraScaleSupported,
-  splitLoraChoicesByBase,
-  withLoraCollection,
+  withLoraScale,
+  withoutLoraAdapter,
 } from "../model-config/lora-adapter-args";
+import { splitLoraChoicesByBase } from "../model-config/lora-base-match";
 import {
-  type ShelvedLora,
+  type LoraCollectionEntry,
   loadLoraShelf,
   loraCollection,
-  pruneRemovedLoras,
   saveLoraShelf,
 } from "../model-config/lora-shelf";
 import type { PerModelConfig } from "../model-config/per-model-config";
@@ -52,7 +50,6 @@ const SELECT_TRIGGER_CLASS =
 const OTHER_LORA_PATH = "__other_lora_path__";
 const MAX_SCALE = 2;
 
-/** True when the adapters the panel asks for differ from the ones the running model loaded. */
 export function loraReloadPending(
   isActiveModel: boolean,
   draftArgs: readonly string[] | null | undefined,
@@ -67,13 +64,11 @@ function clampScale(value: number): number {
 
 function ScaleInput({
   value,
-  disabled,
   title,
   label,
   onCommit,
 }: {
   value: number;
-  disabled: boolean;
   title?: string;
   label: string;
   onCommit: (value: number) => void;
@@ -82,15 +77,14 @@ function ScaleInput({
   useEffect(() => setDraft(String(value)), [value]);
   const commit = () => {
     const parsed = Number(draft);
-    if (draft.trim() === "" || !Number.isFinite(parsed)) {
+    // Unchanged too: Extra Arguments may hold a scale outside this field's range or step.
+    if (draft.trim() === "" || !Number.isFinite(parsed) || parsed === value) {
       setDraft(String(value));
       return;
     }
     const next = clampScale(parsed);
     setDraft(String(next));
-    if (next !== value) {
-      onCommit(next);
-    }
+    onCommit(next);
   };
   return (
     <input
@@ -100,7 +94,6 @@ function ScaleInput({
       max={MAX_SCALE}
       step={0.05}
       value={draft}
-      disabled={disabled}
       title={title}
       aria-label={label}
       onChange={(event) => setDraft(event.target.value)}
@@ -111,24 +104,22 @@ function ScaleInput({
           commit();
         }
       }}
-      className="panel-field h-7 w-[calc(52px*var(--ui-space-scale,1))] shrink-0 text-ui-12 tabular-nums disabled:opacity-50"
+      className="panel-field h-7 w-[calc(52px*var(--ui-space-scale,1))] shrink-0 text-ui-12 tabular-nums"
     />
   );
 }
 
-/** Edits the same extra args the load sends, so reload and saved settings follow. */
+/** Edits the same extra args the load sends. Key it by modelKey: the list is read once. */
 export function LoraManager({
   config,
   update,
   modelKey,
   reloadPending = false,
-  loadedArgs = null,
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
   modelKey: string;
   reloadPending?: boolean;
-  loadedArgs?: readonly string[] | null;
 }) {
   const t = useT();
   const loras = useChatRuntimeStore((s) => s.loras);
@@ -138,38 +129,16 @@ export function LoraManager({
     () => loraAdapterChoices([...loras, ...downloadedLoraRows(downloaded)]),
     [loras, downloaded],
   );
-  const attached = attachedLoraAdapters(config.llamaExtraArgs);
-  const [shelf, setShelf] = useState<ShelvedLora[]>(() => loadLoraShelf(modelKey));
-  useEffect(() => setShelf(loadLoraShelf(modelKey)), [modelKey]);
-  const collection = loraCollection(shelf, attached);
-  // The draft is re-seeded from the loaded config on mount, so put the saved switches back on it.
-  const reconciled = withLoraCollection(config.llamaExtraArgs, collection);
-  const drifted =
-    shelf.length > 0 &&
-    loraArgsSignature(reconciled) !== loraArgsSignature(config.llamaExtraArgs);
-  useEffect(() => {
-    if (drifted) {
-      update({ llamaExtraArgs: reconciled });
-    }
-    // biome-ignore lint/correctness/useExhaustiveDependencies: drifted settles once reconciled lands
-  }, [drifted]);
-  const visible = collection.filter((e) => !e.removed);
-  const inCollection = new Set(visible.map((e) => e.path));
-  const loadedKey = (loadedArgs ?? []).join("\u0000");
-  useEffect(() => {
-    const pruned = pruneRemovedLoras(shelf, attached, attachedLoraAdapters(loadedArgs));
-    if (pruned.length !== shelf.length) {
-      setShelf(pruned);
-      saveLoraShelf(modelKey, pruned);
-    }
-    // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the loaded args' contents
-  }, [loadedKey, modelKey]);
+  const args = config.llamaExtraArgs;
+  const [shelf, setShelf] = useState(() => loadLoraShelf(modelKey));
+  const collection = loraCollection(shelf, args);
+  const inCollection = new Set(collection.map((e) => e.path));
   const { matching, other } = splitLoraChoicesByBase(
     choices.filter((c) => !inCollection.has(c.path)),
     modelKey,
   );
   const available = matching.length + other.length;
-  const enabledCount = visible.filter((e) => e.enabled).length;
+  const enabledCount = collection.filter((e) => e.enabled).length;
 
   const [pathDraft, setPathDraft] = useState("");
   const [pickEpoch, setPickEpoch] = useState(0);
@@ -180,23 +149,31 @@ export function LoraManager({
     ? t("modelConfigPage.lora.otherPath")
     : t("modelConfigPage.lora.path");
 
-  const commit = (entries: ShelvedLora[]) => {
-    setShelf(entries);
-    saveLoraShelf(modelKey, entries);
-    update({ llamaExtraArgs: withLoraCollection(config.llamaExtraArgs, entries) });
+  // Re-read first: another open editor may have changed the saved list.
+  const remember = (edit: (entries: LoraCollectionEntry[]) => LoraCollectionEntry[]) => {
+    const next = edit(loraCollection(loadLoraShelf(modelKey), args)).map(({ path, scale }) => ({ path, scale }));
+    saveLoraShelf(modelKey, next);
+    setShelf(next);
   };
-  const patchEntry = (path: string, patch: Partial<ShelvedLora>) =>
-    commit(collection.map((e) => (e.path === path ? { ...e, ...patch } : e)));
+  const setEntry = (entry: LoraCollectionEntry) => {
+    const { path, scale, enabled } = entry;
+    remember((entries) =>
+      entries.some((e) => e.path === path)
+        ? entries.map((e) => (e.path === path ? entry : e))
+        : [...entries, entry],
+    );
+    if (enabled) {
+      update({ llamaExtraArgs: withLoraScale(args, path, scale) });
+    } else if (collection.some((e) => e.path === path && e.enabled)) {
+      update({ llamaExtraArgs: withoutLoraAdapter(args, path) });
+    }
+  };
 
   const attach = (path: string) => {
     const trimmed = path.trim();
-    if (!trimmed) {
-      return;
-    }
-    if (collection.some((e) => e.path === trimmed)) {
-      patchEntry(trimmed, { enabled: true, removed: false });
-    } else {
-      commit([...collection, { path: trimmed, scale: 1, enabled: true }]);
+    if (trimmed) {
+      const known = collection.find((e) => e.path === trimmed);
+      setEntry({ path: trimmed, scale: known?.scale ?? 1, enabled: true });
     }
   };
   const attachDraft = () => {
@@ -204,8 +181,12 @@ export function LoraManager({
     setPathDraft("");
     setOtherOpen(false);
   };
-    // A marker, not a delete: the running model's copy would otherwise be adopted back on remount.
-  const remove = (path: string) => patchEntry(path, { enabled: false, removed: true });
+  const remove = ({ path, enabled }: LoraCollectionEntry) => {
+    remember((entries) => entries.filter((e) => e.path !== path));
+    if (enabled) {
+      update({ llamaExtraArgs: withoutLoraAdapter(args, path) });
+    }
+  };
 
   const choiceItems = (list: typeof matching) =>
     list.map((choice) => (
@@ -301,11 +282,10 @@ export function LoraManager({
           )}
         </div>
       </div>
-      {visible.length > 0 && (
+      {collection.length > 0 && (
         <ul className="space-y-1" aria-label={t("modelConfigPage.lora.listAria")}>
-          {visible.map((entry) => {
+          {collection.map((entry) => {
             const label = loraAdapterLabel(entry.path);
-            const scalable = loraScaleSupported(entry.path);
             return (
               <li
                 key={entry.path}
@@ -323,7 +303,7 @@ export function LoraManager({
                       ? t("modelConfigPage.lora.switchOff", { name: label })
                       : t("modelConfigPage.lora.switchOn", { name: label })
                   }
-                  onCheckedChange={(on) => patchEntry(entry.path, { enabled: on })}
+                  onCheckedChange={(on) => setEntry({ ...entry, enabled: on })}
                 />
                 <span
                   // Adapters for one base share a long prefix, so wrap instead of cutting the part that differs.
@@ -333,20 +313,15 @@ export function LoraManager({
                 </span>
                 <ScaleInput
                   value={entry.scale}
-                  disabled={!scalable}
-                  title={
-                    scalable
-                      ? t("modelConfigPage.lora.scaleHint")
-                      : t("modelConfigPage.lora.scaleUnsupported")
-                  }
+                  title={t("modelConfigPage.lora.scaleHint")}
                   label={t("modelConfigPage.lora.scaleAria", { name: label })}
-                  onCommit={(scale) => patchEntry(entry.path, { scale })}
+                  onCommit={(scale) => setEntry({ ...entry, scale })}
                 />
                 <button
                   type="button"
                   aria-label={t("modelConfigPage.lora.removeAria", { name: label })}
                   className="grid size-5 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-primary/15"
-                  onClick={() => remove(entry.path)}
+                  onClick={() => remove(entry)}
                 >
                   <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
                 </button>

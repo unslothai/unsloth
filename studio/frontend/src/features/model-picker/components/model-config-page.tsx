@@ -4963,11 +4963,11 @@ export function ModelConfigPage({
             {/* --lora is owner-only; a LoRA run already gets its own adapter from Studio, so a second copy would apply twice. */}
             {showAdvanced && isAccountOwner && !target.meta.isLora && !resolvedIsDiffusion && !onManagedEngine && (
               <LoraManager
+                key={configId}
                 config={config}
                 update={update}
-                modelKey={target.id}
+                modelKey={configId}
                 reloadPending={loraPending}
-                loadedArgs={loadedConfig?.llamaExtraArgs}
               />
             )}
           </>

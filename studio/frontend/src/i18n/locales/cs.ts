@@ -9172,7 +9172,6 @@ export const cs = {
       switchOn: "Zapnout {name}",
       switchOff: "Vypnout {name}",
       scaleHint: "Měřítko, 0 až 2. Hodnota 1 použije adaptér tak, jak byl natrénován.",
-      scaleUnsupported: "llama.cpp nedokáže nastavit měřítko u cesty obsahující ':' (písmeno jednotky ve Windows), takže tento adaptér běží s hodnotou 1.",
       scaleAria: "Měřítko pro {name}",
       removeAria: "Odebrat {name}",
       reloadToApply: "Změny se použijí po opětovném načtení modelu.",

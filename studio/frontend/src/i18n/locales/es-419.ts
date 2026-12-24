@@ -9254,7 +9254,6 @@ export const es419 = {
       switchOn: "Activar {name}",
       switchOff: "Desactivar {name}",
       scaleHint: "Escala, de 0 a 2. Con 1 el adaptador se aplica tal como se entrenó.",
-      scaleUnsupported: "llama.cpp no puede escalar una ruta que contiene ':' (una letra de unidad de Windows), así que este adaptador se ejecuta con 1.",
       scaleAria: "Escala de {name}",
       removeAria: "Quitar {name}",
       reloadToApply: "Vuelve a cargar el modelo para aplicar los cambios.",

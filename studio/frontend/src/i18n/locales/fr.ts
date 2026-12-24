@@ -8861,7 +8861,6 @@ export const fr = {
       switchOn: "Activer {name}",
       switchOff: "Désactiver {name}",
       scaleHint: "Échelle, de 0 à 2. À 1, l'adaptateur s'applique tel qu'il a été entraîné.",
-      scaleUnsupported: "llama.cpp ne peut pas mettre à l'échelle un chemin contenant ':' (une lettre de lecteur Windows), cet adaptateur s'exécute donc à 1.",
       scaleAria: "Échelle de {name}",
       removeAria: "Retirer {name}",
       reloadToApply: "Rechargez le modèle pour appliquer.",

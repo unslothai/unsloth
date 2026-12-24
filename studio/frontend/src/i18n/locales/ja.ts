@@ -8653,7 +8653,6 @@ export const ja = {
       switchOn: "{name} をオンにする",
       switchOff: "{name} をオフにする",
       scaleHint: "スケール（0～2）。1 で学習時のまま適用されます。",
-      scaleUnsupported: "llama.cpp は ':' を含むパス（Windows のドライブ文字）にスケールを設定できないため、このアダプターは 1 で動作します。",
       scaleAria: "{name} のスケール",
       removeAria: "{name} を削除",
       reloadToApply: "適用するにはモデルを再読み込みしてください。",

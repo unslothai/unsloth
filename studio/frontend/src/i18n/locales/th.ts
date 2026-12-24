@@ -8858,7 +8858,6 @@ export const th = {
       switchOn: "เปิด {name}",
       switchOff: "ปิด {name}",
       scaleHint: "สเกล 0 ถึง 2 ค่า 1 ใช้อะแดปเตอร์ตามที่ฝึกมา",
-      scaleUnsupported: "llama.cpp ปรับสเกลพาธที่มี ':' (ตัวอักษรไดรฟ์ของ Windows) ไม่ได้ อะแดปเตอร์นี้จึงทำงานที่ค่า 1",
       scaleAria: "สเกลของ {name}",
       removeAria: "ลบ {name}",
       reloadToApply: "โหลดโมเดลใหม่เพื่อใช้การเปลี่ยนแปลง",

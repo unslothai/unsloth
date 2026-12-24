@@ -8837,7 +8837,6 @@ export const it = {
       switchOn: "Attiva {name}",
       switchOff: "Disattiva {name}",
       scaleHint: "Scala, da 0 a 2. Con 1 l'adattatore viene applicato così come è stato addestrato.",
-      scaleUnsupported: "llama.cpp non può scalare un percorso che contiene ':' (una lettera di unità Windows), quindi questo adattatore viene eseguito a 1.",
       scaleAria: "Scala di {name}",
       removeAria: "Rimuovi {name}",
       reloadToApply: "Ricarica il modello per applicare.",

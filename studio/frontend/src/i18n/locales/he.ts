@@ -8824,7 +8824,6 @@ export const he = {
       switchOn: "הפעל את {name}",
       switchOff: "כבה את {name}",
       scaleHint: "קנה מידה, 0 עד 2. הערך 1 מחיל את המתאם כפי שאומן.",
-      scaleUnsupported: "llama.cpp לא יכול להחיל קנה מידה על נתיב שמכיל ':' (אות כונן של Windows), ולכן המתאם הזה פועל בערך 1.",
       scaleAria: "קנה מידה עבור {name}",
       removeAria: "הסר את {name}",
       reloadToApply: "טען מחדש את המודל כדי להחיל.",

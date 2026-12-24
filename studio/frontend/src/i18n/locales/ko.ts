@@ -8692,7 +8692,6 @@ export const ko = {
       switchOn: "{name} 켜기",
       switchOff: "{name} 끄기",
       scaleHint: "스케일, 0~2. 1이면 학습된 그대로 적용됩니다.",
-      scaleUnsupported: "llama.cpp는 ':'이 포함된 경로(Windows 드라이브 문자)에 스케일을 적용할 수 없어 이 어댑터는 1로 실행됩니다.",
       scaleAria: "{name} 스케일",
       removeAria: "{name} 제거",
       reloadToApply: "적용하려면 모델을 다시 로드하세요.",

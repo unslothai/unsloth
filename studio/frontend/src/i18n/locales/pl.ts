@@ -9212,7 +9212,6 @@ export const pl = {
       switchOn: "Włącz {name}",
       switchOff: "Wyłącz {name}",
       scaleHint: "Skala, od 0 do 2. Wartość 1 stosuje adapter tak, jak został wytrenowany.",
-      scaleUnsupported: "llama.cpp nie może skalować ścieżki zawierającej ':' (litera dysku Windows), więc ten adapter działa z wartością 1.",
       scaleAria: "Skala dla {name}",
       removeAria: "Usuń {name}",
       reloadToApply: "Wczytaj model ponownie, aby zastosować.",

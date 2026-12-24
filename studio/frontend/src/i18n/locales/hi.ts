@@ -8761,7 +8761,6 @@ export const hi = {
       switchOn: "{name} चालू करें",
       switchOff: "{name} बंद करें",
       scaleHint: "स्केल, 0 से 2। 1 पर एडेप्टर वैसे ही लागू होता है जैसे उसे ट्रेन किया गया था।",
-      scaleUnsupported: "llama.cpp ':' वाले पाथ (Windows ड्राइव अक्षर) को स्केल नहीं कर सकता, इसलिए यह एडेप्टर 1 पर चलता है।",
       scaleAria: "{name} का स्केल",
       removeAria: "{name} हटाएँ",
       reloadToApply: "लागू करने के लिए मॉडल फिर से लोड करें।",

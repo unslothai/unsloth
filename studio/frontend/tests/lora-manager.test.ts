@@ -5,23 +5,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   attachedLoraAdapters,
-  loraBaseKey,
-  loraScaleSupported,
   loraArgsSignature,
-  splitLoraChoicesByBase,
-  withLoraCollection,
   withLoraScale,
   withoutLoraAdapter,
 } from "../src/features/model-picker/model-config/lora-adapter-args.ts";
-import {
-  loadLoraShelf,
-  loraCollection,
-  normalizeShelf,
-  pruneRemovedLoras,
-  saveLoraShelf,
-} from "../src/features/model-picker/model-config/lora-shelf.ts";
 import { enText } from "./helpers/en-text.ts";
-import { readSrc } from "./helpers/kit.ts";
+import { installLocalStorageFake, readSrc, registerBundlerResolver } from "./helpers/kit.ts";
+
+registerBundlerResolver();
+installLocalStorageFake();
+const { loraBaseKey, splitLoraChoicesByBase } = await import(
+  "../src/features/model-picker/model-config/lora-base-match.ts"
+);
+const { loadLoraShelf, loraCollection, normalizeShelf, saveLoraShelf } = await import(
+  "../src/features/model-picker/model-config/lora-shelf.ts"
+);
 
 const A = "/exports/qwen-pirate-lora-f16.gguf";
 const B = "/exports/qwen-json-lora-f16.gguf";
@@ -35,7 +33,6 @@ test("scale 1 writes --lora, any other scale writes one --lora-scaled FNAME:SCAL
     `${A}:0.5`,
   ]);
   assert.deepEqual(withLoraScale(["--lora-scaled", `${A}:0.5`], A, 1), ["--lora", A]);
-  // Re-scaling one adapter leaves the other stacked adapter alone.
   const stacked = withLoraScale(["--lora", A, "--lora", B], B, 0.25);
   assert.deepEqual(
     attachedLoraAdapters(stacked).map((a) => [a.path, a.scale]),
@@ -46,16 +43,19 @@ test("scale 1 writes --lora, any other scale writes one --lora-scaled FNAME:SCAL
   );
 });
 
-test("a path llama.cpp would split on ':' stays at --lora", () => {
-  assert.equal(loraScaleSupported(A), true);
-  assert.equal(loraScaleSupported(WIN), false);
-  assert.deepEqual(withLoraScale(null, WIN, 0.5), ["--lora", WIN]);
+test("a Windows drive path keeps its scale, also when another adapter changes", () => {
+  const scaled = withLoraScale(null, WIN, 0.25);
+  assert.deepEqual(scaled, ["--lora-scaled", `${WIN}:0.25`]);
+  assert.deepEqual(withLoraScale(scaled, A, 1), ["--lora-scaled", `${WIN}:0.25`, "--lora", A]);
 });
 
 test("adapters are grouped by the base model they were trained from", () => {
   assert.equal(loraBaseKey("unsloth/Qwen3-0.6B-GGUF"), "qwen3-0.6b");
   assert.equal(loraBaseKey("unsloth/Qwen3-0.6B-unsloth-bnb-4bit"), "qwen3-0.6b");
   assert.equal(loraBaseKey("Qwen/Qwen3-0.6B"), "qwen3-0.6b");
+  assert.equal(loraBaseKey("/models/Qwen3-0.6B-Q4_K_M.gguf"), "qwen3-0.6b");
+  assert.equal(loraBaseKey("D:\\models\\Qwen3-0.6B-UD-Q4_K_XL-00001-of-00002.gguf"), "qwen3-0.6b");
+  assert.equal(loraBaseKey("/hf/models--unsloth--Qwen3-0.6B-GGUF/snapshots/abc123"), "qwen3-0.6b");
   assert.equal(loraBaseKey(null), null);
   const { matching, other } = splitLoraChoicesByBase(
     [
@@ -69,20 +69,22 @@ test("adapters are grouped by the base model they were trained from", () => {
   assert.deepEqual(other.map((c) => c.path), [B, "/c.gguf"]);
 });
 
-test("the collection is the saved list as saved, plus attached adapters it hasn't seen", () => {
-  const attached = attachedLoraAdapters(["--lora-scaled", `${B}:0.25`, "--lora", "/typed.gguf"]);
+test("the extra args decide what is on and at what scale; the saved list only adds switched-off ones", () => {
+  const shelf = [
+    { path: A, scale: 0.75 },
+    { path: B, scale: 0.5 },
+  ];
+  assert.deepEqual(loraCollection(shelf, ["--lora-scaled", `${B}:0.25`, "--lora", "/typed.gguf"]), [
+    { path: A, scale: 0.75, enabled: false },
+    { path: B, scale: 0.25, enabled: true },
+    { path: "/typed.gguf", scale: 1, enabled: true },
+  ]);
+  // Reset, a saved set without LoRA, or deleting the text turns them off instead of being undone.
   assert.deepEqual(
-    loraCollection(
-      [
-        { path: A, scale: 0.75, enabled: false },
-        { path: B, scale: 0.5, enabled: true },
-      ],
-      attached,
-    ),
+    loraCollection(shelf, null).map((e) => [e.path, e.enabled]),
     [
-      { path: A, scale: 0.75, enabled: false },
-      { path: B, scale: 0.5, enabled: true },
-      { path: "/typed.gguf", scale: 1, enabled: true },
+      [A, false],
+      [B, false],
     ],
   );
 });
@@ -94,87 +96,38 @@ test("switching an adapter off removes only its flag", () => {
   ]);
 });
 
-test("a stored shelf is cleaned of junk and duplicates", () => {
+test("a stored list is cleaned of junk and duplicates", () => {
   assert.deepEqual(
-    normalizeShelf([{ path: A, scale: 0.5 }, { path: A }, { path: "" }, { scale: 2 }, { path: B, scale: "x" }]),
+    normalizeShelf([{ path: A, scale: 0.5 }, { path: A }, { path: "" }, null, { scale: 2 }, { path: B, scale: "x" }]),
     [
-      { path: A, scale: 0.5, enabled: true },
-      { path: B, scale: 1, enabled: true },
+      { path: A, scale: 0.5 },
+      { path: B, scale: 1 },
     ],
   );
-  assert.deepEqual(normalizeShelf([{ path: A, enabled: false }]), [{ path: A, scale: 1, enabled: false }]);
   assert.deepEqual(normalizeShelf("nope"), []);
 });
 
-function memoryStorage() {
-  const map = new Map<string, string>();
-  return {
-    getItem: (k: string) => map.get(k) ?? null,
-    setItem: (k: string, v: string) => void map.set(k, v),
-    removeItem: (k: string) => void map.delete(k),
-  };
-}
-
-test("a switch-off survives a remount, and the panel shows it waiting for a reload", () => {
-  const previous = (globalThis as { localStorage?: unknown }).localStorage;
-  (globalThis as { localStorage?: unknown }).localStorage = memoryStorage();
-  try {
-    const model = "unsloth/Qwen3-0.6B-GGUF";
-    const loaded = ["--lora", A, "--lora-scaled", `${B}:0.5`];
-    // Switch B off: the list is written at once, the running model still has B.
-    saveLoraShelf(model, [
-      { path: A, scale: 1, enabled: true },
-      { path: B, scale: 0.5, enabled: false },
-    ]);
-    // Remount: the draft is re-seeded from the loaded config, the saved list is read back.
-    const shelf = loadLoraShelf(model);
-    const draft = withLoraCollection(loaded, loraCollection(shelf, attachedLoraAdapters(loaded)));
-    assert.deepEqual(draft, ["--lora", A]);
-    assert.deepEqual(
-      loraCollection(shelf, attachedLoraAdapters(draft)).map((e) => [e.path, e.enabled, e.scale]),
-      [
-        [A, true, 1],
-        [B, false, 0.5],
-      ],
-    );
-    assert.notEqual(loraArgsSignature(draft), loraArgsSignature(loaded), "reload pending");
-    assert.equal(loraArgsSignature(["--lora-scaled", `${B}:0.5`, "--lora", A]), loraArgsSignature(loaded));
-  } finally {
-    (globalThis as { localStorage?: unknown }).localStorage = previous;
-  }
+test("the list is kept per model across a page reload", () => {
+  saveLoraShelf("org/one", [{ path: A, scale: 0.5 }]);
+  saveLoraShelf("org/two", [{ path: B, scale: 1 }]);
+  assert.deepEqual(loadLoraShelf("org/one"), [{ path: A, scale: 0.5 }]);
+  saveLoraShelf("org/one", []);
+  assert.deepEqual(loadLoraShelf("org/one"), []);
+  assert.deepEqual(loadLoraShelf("org/two"), [{ path: B, scale: 1 }]);
 });
 
-test("the manager puts the saved list back on the draft, and the page flags the reload", () => {
+test("the args signature ignores order and spelling, not scale", () => {
+  assert.equal(loraArgsSignature(["--lora-scaled", `${B}:0.5`, "--lora", A]), loraArgsSignature([`--lora=${A}`, "--lora-scaled", `${B}:0.5`]));
+  assert.notEqual(loraArgsSignature(["--lora", A]), loraArgsSignature(["--lora-scaled", `${A}:0.5`]));
+});
+
+test("opening the panel never edits the draft, and the page flags a pending reload", () => {
   const manager = readSrc("features/model-picker/components/lora-manager.tsx");
-  assert.match(manager, /const reconciled = withLoraCollection\(config\.llamaExtraArgs, collection\);/);
-  assert.match(manager, /if \(drifted\) \{\s*update\(\{ llamaExtraArgs: reconciled \}\);/);
+  // update() marks the draft edited, which makes the page refuse the server's saved settings.
+  assert.doesNotMatch(manager.slice(manager.indexOf("export function LoraManager(")), /useEffect\(/);
   assert.match(manager, /data-lora-pending=""[^]*t\("modelConfigPage\.lora\.reloadToApply"\)/);
   assert.equal(enText("modelConfigPage.lora.reloadToApply"), "Reload model to apply.");
   const page = readSrc("features/model-picker/components/model-config-page.tsx");
   assert.match(page, /loraReloadPending\(\s*isActiveModel,\s*config\.llamaExtraArgs,\s*loadedConfig\?\.llamaExtraArgs,/);
   assert.match(page, /data-lora-reload-pending=\{loraPending \? "" : undefined\}/);
-});
-
-test("a removed adapter stays gone on remount until the running model drops it", () => {
-  const loaded = ["--lora", A, "--lora", B];
-  // B removed while still loaded: a marker, not a delete.
-  const shelf = normalizeShelf([
-    { path: A, scale: 1, enabled: true },
-    { path: B, scale: 1, enabled: true, removed: true },
-  ]);
-  assert.deepEqual(shelf[1], { path: B, scale: 1, enabled: false, removed: true });
-  // Remount re-seeds the draft from the loaded config; B must not be adopted back.
-  const collection = loraCollection(shelf, attachedLoraAdapters(loaded));
-  assert.deepEqual(
-    collection.filter((e) => !e.removed).map((e) => e.path),
-    [A],
-  );
-  const draft = withLoraCollection(loaded, collection);
-  assert.deepEqual(draft, ["--lora", A]);
-  // Still loaded: the marker stays. After Reload model drops it: the marker goes.
-  assert.equal(pruneRemovedLoras(shelf, attachedLoraAdapters(draft), attachedLoraAdapters(loaded)).length, 2);
-  assert.deepEqual(
-    pruneRemovedLoras(shelf, attachedLoraAdapters(draft), attachedLoraAdapters(draft)).map((e) => e.path),
-    [A],
-  );
 });
