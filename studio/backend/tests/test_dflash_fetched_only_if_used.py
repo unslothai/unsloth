@@ -20,6 +20,7 @@ import core.inference.llama_cpp as lc  # noqa: E402
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 
+Q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
 # name: (group, VRAM GB, base profile, free MiB, launch settings, fetched)
 CASES = {
     # A shared NVIDIA pool: the context grows into what the drafter would need.
@@ -33,6 +34,42 @@ CASES = {
     # A context the user set leaves room, or does not.
     "spark_linux_ctx128k": ("cuda-linux", 48, "spark_linux_48g", 34000, {"ctx": 131072}, True),
     "spark_linux_ctx1m": ("cuda-linux", 48, "spark_linux_48g", 40000, {"ctx": 1048576}, False),
+    # On this pool the plan keeps the drafter by moving to a smaller projector.
+    "spark_linux_ctx1m_small_mmproj": (
+        "cuda-linux",
+        48,
+        "spark_linux_48g",
+        39000,
+        {"ctx": 1048576},
+        True,
+    ),
+    "spark_linux_mmproj_cpu": (
+        "cuda-linux",
+        48,
+        "spark_linux_48g",
+        39000,
+        {"extra_args": ["--no-mmproj-offload"]},
+        True,
+    ),
+    "spark_linux_ctk_q8": ("cuda-linux", 48, "spark_linux_48g", 39000, {"extra_args": Q8}, True),
+    "card_32_1m_ctk_q8": ("cuda-linux", 32, None, 30600, {"ctx": 1048576, "extra_args": Q8}, True),
+    # Layers the user placed: the plan does not drop the drafter for context.
+    "card_32_1m_ngl": (
+        "cuda-linux",
+        32,
+        None,
+        30600,
+        {"ctx": 1048576, "extra_args": ["--gpu-layers", "20"]},
+        True,
+    ),
+    "card_32_1m_fit_off": (
+        "cuda-linux",
+        32,
+        None,
+        30600,
+        {"ctx": 1048576, "extra_args": ["--fit", "off"]},
+        True,
+    ),
     "strix_vulkan_26": ("vulkan-linux", 100, "gfx1151_vk", 25000, {}, False),
     "strix_vulkan_30": ("vulkan-linux", 100, "gfx1151_vk", 30000, {}, True),
 }
@@ -72,18 +109,25 @@ def _profile(base, free, settings):
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     profiles = {n: _profile(base, free, s) for n, (_g, _v, base, free, s, _f) in CASES.items()}
+    profiles |= {f"{n}_unasked": {**p, "dflash_unasked": True} for n, p in profiles.items()}
     cells = {n: f"{c[0]}|muse_glimmer_q4kxl|v{c[1]}|g4|r64|{n}" for n, c in CASES.items()}
     off = {"UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER": "0"}
-    runs = [(list(cells.values()), {}), (list(cells.values()), off)]
-    new, without = H.plan_variants(tmp_path_factory.mktemp("fetch"), runs, profiles)
-    return {n: (new[c], without[c]) for n, c in cells.items()}
+    runs = [
+        (list(cells.values()), {}),
+        (list(cells.values()), off),
+        ([f"{c}_unasked" for c in cells.values()], {}),
+    ]
+    new, without, unasked = H.plan_variants(tmp_path_factory.mktemp("fetch"), runs, profiles)
+    return {n: (new[c], without[c], unasked[f"{c}_unasked"]) for n, c in cells.items()}
 
 
 @pytest.mark.parametrize("name", CASES)
 def test_the_sidecar_is_fetched_only_where_the_plan_keeps_it(plans, name):
-    (row, summary, argv), (_row, without, _argv) = plans[name]
+    (row, summary, argv), (_row, without, _argv), (_r, kept, kept_argv) = plans[name]
     assert row["dflash_fetched"] is CASES[name][-1], summary
     assert ("--model-draft" in argv) is row["dflash_fetched"], summary
+    # The plan that was handed the drafter agrees.
+    assert ("--model-draft" in kept_argv) is row["dflash_fetched"], kept
     if not row["dflash_fetched"]:
         assert summary == without
 

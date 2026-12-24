@@ -2431,6 +2431,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         return fetches[-1]
 
     B._auto_dflash_only_drafter_resident = _record
+    if prof.get("dflash_unasked"):
+        B._dflash_fits_beside_ctx = lambda self, *x, **k: True
     backend = B()
     err = None
     try:

@@ -9459,6 +9459,8 @@ _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES = 5 << 29
 _AUTO_DFLASH_FETCH_DRAFTER_MIB = (2434, 72)
 # The question before the fetch is an estimate of the plan: this much over the budget still fetches.
 _AUTO_DFLASH_FETCH_SLACK_MIB = 256
+# On a shared pool, where the plan also swaps projectors: (beside the drafter, target alone).
+_AUTO_DFLASH_FETCH_SHARED_SLACK_MIB = (768, 1024)
 # An integrated NVIDIA SoC shares its pool with the system. Below this much free (32 GB laptops) the drafter would
 # halve the context and stand ngram-mod down, which nobody measured.
 _AUTO_DFLASH_UNIFIED_MIN_FREE_BYTES = 32 << 30
@@ -22952,17 +22954,27 @@ class LlamaCppBackend:
                 <= free_bytes
             ) and (kind != "unified" or free_bytes >= _AUTO_DFLASH_UNIFIED_MIN_FREE_BYTES)
             # Not on Metal: nobody compared that plan with this question.
-            if resident and plan is not None and len(free) == 1 and kind != "metal":
-                resident = self._dflash_fits_beside_ctx(
-                    model_path,
-                    kind = kind,
-                    binary = binary,
-                    device_free_mib = free[0],
-                    weights = target - _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES,
-                    mmproj_bytes = max(0, device - target),
-                    extra_args = extra_args,
-                    **plan,
-                )
+            # Nor where the user places the layers: that launch keeps the drafter whatever the context.
+            if (
+                resident
+                and plan is not None
+                and fitter_places
+                and len(free) == 1
+                and kind != "metal"
+            ):
+                try:
+                    resident = self._dflash_fits_beside_ctx(
+                        model_path,
+                        kind = kind,
+                        binary = binary,
+                        device_free_mib = free[0],
+                        weights = target - _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES,
+                        mmproj_bytes = max(0, device - target),
+                        extra_args = extra_args,
+                        **plan,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Auto DFlash context check failed, fetching: %s", exc)
             spill_free, host_mib = free_bytes, self._available_system_memory_mib() or 0
             if loaded:
                 # A spilled server's plan fills the card, so free + plan counts the margin twice: a reload
@@ -23051,6 +23063,9 @@ class LlamaCppBackend:
         typed = resolve_requested_ctx(extra_args, n_ctx)
         ctx = typed or (native if kind == "unified" else min(native, _FAST_MTP_MIN_CTX))
         swa_full = _swa_full_from_args_or_env(extra_args)
+        cache_type_kv = _extra_args_main_cache_type_for_budget(extra_args) or cache_type_kv
+        if (cache_type_kv or "").strip().lower() not in _VALID_CACHE_TYPES:
+            cache_type_kv = _env_main_cache_type_for_budget()
         drafter_mib, slot_mib = _AUTO_DFLASH_FETCH_DRAFTER_MIB
 
         def need_mib(slots: int, drafter: bool, mmproj: int) -> float:
@@ -23085,12 +23100,17 @@ class LlamaCppBackend:
         # On a card of its own the plan gives up slots and moves the projector to the CPU before the drafter.
         slots = max(1, int(n_parallel or 1)) if shared else 1
         mmproj = mmproj_bytes if shared else 0
+        if _resolved_mmproj_offload(extra_args, os.environ) is False:
+            mmproj = 0
         beside = need_mib(slots, True, mmproj)
         # Near the edge a file that is not used beats a drafter that is missed.
-        keeps = beside <= budget + _AUTO_DFLASH_FETCH_SLACK_MIB
+        slack, alone_slack = (
+            _AUTO_DFLASH_FETCH_SHARED_SLACK_MIB if shared else (_AUTO_DFLASH_FETCH_SLACK_MIB, 0)
+        )
+        keeps = beside <= budget + slack
         if not keeps and typed > 0:
             # A typed context the target alone overflows goes to --fit, which keeps the drafter.
-            keeps = need_mib(slots, False, mmproj) > budget
+            keeps = need_mib(slots, False, mmproj) > budget - alone_slack
         if not keeps:
             logger.info(
                 "Auto DFlash: not fetching the sidecar, the plan would drop it: %.1f GB needed at context %d, "

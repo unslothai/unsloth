@@ -133,6 +133,14 @@ def test_the_plan_is_asked_before_the_fetch_except_on_a_mac(monkeypatch, tmp_pat
     assert seen["dflash_fetched"] is not asked
 
 
+def test_a_plan_check_that_fails_still_fetches(monkeypatch, tmp_path):
+    def broken(self, *_a, **_k):
+        raise RuntimeError("probe")
+
+    monkeypatch.setattr(LlamaCppBackend, "_dflash_fits_beside_ctx", broken)
+    assert _glimmer_load(monkeypatch, tmp_path, free_mib = 40_000)["dflash_fetched"]
+
+
 def test_the_default_ships_on_for_muse_glimmer_only():
     assert lc._AUTO_DFLASH_ONLY_DRAFTER_DEFAULT is True
     assert lc._AUTO_DFLASH_ONLY_DRAFTER_ARCHS == frozenset({"muse-glimmer"})
