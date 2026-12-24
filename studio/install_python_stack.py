@@ -6207,13 +6207,13 @@ def _linux_keeps_rocm10_torch() -> bool:
     _ran, _importable, _ver, _hip, _cuda = _probe_torch_runtime()
     if not (_ran and _importable and _hip):
         return False
-    # A host whose every GPU this index has no build for (gfx906) goes to the repairs below instead.
+    # A host whose every GPU this torch cannot serve (gfx906, gfx1033) goes to the repairs below instead.
     _codes, _built, _ = _linux_rocm10_host_gfx()
     return bool(_built) or not _codes
 
 
 def _linux_rocm10_host_gfx() -> "tuple[list[str], list[str], str | None]":
-    """This host's GPU arches, those AMD's ROCm 10 index builds, and the real arch behind a confirmed HSA spoof."""
+    """This host's GPU arches, those the ROCm 10 torch can serve, and the real arch behind a confirmed HSA spoof."""
     from importlib import metadata
 
     _, _, physical, host = _runtime_gfx_target(_infer_linux_amd_gfx_arch())
@@ -6222,7 +6222,9 @@ def _linux_rocm10_host_gfx() -> "tuple[list[str], list[str], str | None]":
         extras = set(metadata.metadata("torch").get_all("Provides-Extra") or ())
     except metadata.PackageNotFoundError:
         extras = set()
-    return codes, [g for g in codes if f"device-{g}" in extras], physical
+    # The index has a gfx1033 build too, but that arch computes wrong results under ROCm.
+    built = [g for g in codes if f"device-{g}" in extras and g not in _ROCM_MISCOMPUTING_GFX]
+    return codes, built, physical
 
 
 def _linux_rocm10_missing_device_packs() -> list[str]:

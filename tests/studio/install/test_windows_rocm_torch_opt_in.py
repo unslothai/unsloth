@@ -333,7 +333,8 @@ def test_linux_update_keeps_rocm10_torch(monkeypatch, tag, hip, family, switch, 
 
 
 @pytest.mark.parametrize(
-    "codes, keeps", [(["gfx906"], False), (["gfx906", "gfx1100"], True), (["gfx1201"], True)]
+    "codes, keeps",
+    [(["gfx906"], False), (["gfx1033"], False), (["gfx906", "gfx1100"], True), (["gfx1201"], True)],
 )
 def test_linux_rocm10_torch_is_not_kept_for_a_card_it_has_no_build_for(
     swapped_card, monkeypatch, codes, keeps
@@ -390,7 +391,7 @@ def test_linux_kept_rocm10_torch_still_repairs_bitsandbytes(monkeypatch, gfx906)
 def swapped_card(monkeypatch):
     """A +rocm10.1.0 torch holding only gfx1100 packs; the GPUs are what the test sets."""
     state = SimpleNamespace(codes = ["gfx1201"], kfd = [], inferred = None, calls = [])
-    extras = [f"device-{g}" for g in ("gfx1100", "gfx1151", "gfx1200", "gfx1201")]
+    extras = [f"device-{g}" for g in ("gfx1033", "gfx1100", "gfx1151", "gfx1200", "gfx1201")]
     for name in (
         "UNSLOTH_ROCM_GFX_ARCH",
         "HSA_OVERRIDE_GFX_VERSION",
@@ -428,6 +429,8 @@ def test_linux_kept_rocm10_torch_gets_a_swapped_cards_kernels(swapped_card):
         ([], ["gfx1200"], ["gfx1200"]),
         # No build on the index: nothing to add.
         (["gfx906"], [], []),
+        # Built, but computes wrong results.
+        (["gfx1033", "gfx1201"], [], ["gfx1201"]),
     ],
 )
 def test_linux_rocm10_missing_device_packs(swapped_card, codes, kfd, missing):
