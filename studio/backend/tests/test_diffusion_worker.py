@@ -5,6 +5,7 @@
 
 import ast
 import dataclasses
+import importlib
 import importlib.util
 import inspect
 import os
@@ -1104,6 +1105,177 @@ def test_any_scope_of_the_backends_modules_crosses():
         return diffusion_worker._request_scopes()
 
     assert contextvars.Context().run(collect) == dict.fromkeys(scopes)
+
+
+def test_metal_headroom_beside_chat_is_read_in_the_server(tmp_path, monkeypatch):
+    from core.inference import gpu_residency
+
+    (tmp_path / "metal_target.py").write_text(
+        textwrap.dedent(
+            """
+            from core.inference import diffusion_gguf_dense_cache as cache
+            from core.inference.diffusion_worker import child_backend
+
+
+            class Metal:
+                def headroom(self):
+                    return cache._chat_headroom_bytes()
+
+
+            def make():
+                child_backend()
+                return Metal()
+            """
+        )
+    )
+    monkeypatch.setattr(gpu_residency, "shared_metal_headroom_bytes", lambda: 5 << 30)
+    client = DiffusionWorkerClient(
+        target = "metal_target:make", env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    )
+    try:
+        assert client.call("headroom") == 5 << 30
+    finally:
+        client.shutdown()
+
+
+def test_the_backend_reads_no_server_state_nobody_sorted():
+    # What these modules keep in memory is the server's. A read is asked of the server, or safe in the worker.
+    asked = {name for _, name in diffusion_worker._SERVER_CALLS} | {
+        "outgoing_host_mib",
+        "media_generation_slot",
+    }
+    safe = {
+        "DIFFUSION",
+        "GpuBusyForAnotherAccountError",
+        "managed_account",  # the account of the call
+        "model_visible",  # the database
+        "current_policy",  # the database
+        "wait_for_sizing",  # this process' own sizing reads
+        "inference_holders",  # its idle work is off, or asks ``studio_busy`` too
+    }
+    modules = {"gpu_arbiter", "gpu_residency", "account_access", "conversation_archive"}
+    in_the_server = {
+        "diffusion_detailer.py",
+        "diffusion_engine_router.py",
+        "diffusion_segment.py",
+        "diffusion_worker.py",
+    }
+    read = set()
+    for path in (Path(diffusion_worker._BACKEND_PATH) / "core" / "inference").glob("diffusion*.py"):
+        if path.name in in_the_server:
+            continue
+        tree, aliases = ast.parse(path.read_text(encoding = "utf-8")), set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                if (node.module or "").rpartition(".")[2] in modules:
+                    read |= {name.name for name in node.names}
+                aliases |= {n.asname or n.name for n in node.names if n.name in modules}
+        read |= {
+            node.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute) and getattr(node.value, "id", None) in aliases
+        }
+    assert "shared_metal_headroom_bytes" in read
+    assert read <= asked | safe
+
+
+_HUB_TARGET = textwrap.dedent(
+    """
+    import threading
+
+    from core.inference import hub_replay
+    from utils.account_context import account_thread
+
+
+    class HubBackend:
+        def __init__(self):
+            self._loading, self._state = None, None
+
+        def ask(self):
+            from huggingface_hub import HfApi
+
+            return HfApi().model_info("org/model", token = False).sha
+
+        def begin_load(self):
+            self._loading, self._state = object(), None
+            account_thread(target = hub_replay.carry(self._run_load)).start()
+
+        def _run_load(self):
+            shas = [self.ask()]
+            # The loaders' own pool threads carry no context.
+            pool = threading.Thread(target = lambda: shas.append(self.ask()))
+            pool.start()
+            pool.join()
+            self._loading, self._state = None, shas
+
+        def loaded(self):
+            # Once the record is settled, not only the load.
+            return None if hub_replay._active is not None else self._state
+
+
+    def make():
+        return HubBackend()
+    """
+)
+
+
+def test_the_hub_answers_of_a_load_are_kept_and_replayed_in_the_worker(tmp_path, monkeypatch):
+    import http.server
+    import json
+
+    from core.inference import hub_replay
+    from models.inference import DiffusionLoadRequest
+
+    seen, sha = [], "a" * 40
+
+    class Hub(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            # Not huggingface_hub's own telemetry.
+            if self.path.startswith("/api/models/"):
+                seen.append(self.path)
+            body = json.dumps({"id": "org/model", "sha": sha, "siblings": []}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    hub = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+    threading.Thread(target = hub.serve_forever, daemon = True).start()
+    monkeypatch.setenv("HF_ENDPOINT", f"http://127.0.0.1:{hub.server_port}")
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    for name in ("HF_TOKEN", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", hub_replay.ENV):
+        monkeypatch.delenv(name, raising = False)
+    (tmp_path / "hub_target.py").write_text(_HUB_TARGET)
+    (tmp_path / "idle_hub_target.py").write_text(_HUB_TARGET)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    client = DiffusionWorkerClient(
+        target = "hub_target:make", env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    )
+    proxy = DiffusionWorkerBackend(client, idle = importlib.import_module("idle_hub_target").make())
+
+    def load():
+        seen.clear()
+        with hub_replay.load_request("image", DiffusionLoadRequest(model_path = "org/model")):
+            assert proxy.ask() == sha
+            proxy.begin_load()
+        deadline = time.monotonic() + 10
+        while (shas := proxy.loaded()) is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert shas == [sha, sha]
+        assert hub_replay._active is None
+        return len(seen)
+
+    try:
+        assert load() == 3
+        assert load() == 0
+    finally:
+        proxy.shutdown()
+        hub.shutdown()
 
 
 def test_default_stays_in_process(monkeypatch):

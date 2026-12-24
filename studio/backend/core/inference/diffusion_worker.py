@@ -68,6 +68,7 @@ _IDLE_METHODS = frozenset(
 # Server state the backend reads or restores; in the child these ask the server.
 _SERVER_CALLS = (
     ("core.inference.diffusion_gguf_int8", "_training"),
+    ("core.inference.gpu_residency", "shared_metal_headroom_bytes"),
     ("core.inference.gpu_arbiter", "restore_media_need"),
     ("core.inference.gpu_arbiter", "restore_owner_account"),
     ("hub.services.models.account_access", "foreign_slot_holders"),
@@ -144,7 +145,9 @@ def _request_state() -> tuple:
     return account, _request_scopes(), collects, _hub_env(), _server_notes()
 
 
-def _enter_request(scopes: dict, collects: bool, hub_env: dict, notes: tuple) -> None:
+def _enter_request(
+    scopes: dict, collects: bool, hub_env: dict, notes: tuple, replay: Optional[dict]
+) -> None:
     """Never reset: each call runs on its own thread."""
     from core.inference import finished_images
 
@@ -153,6 +156,74 @@ def _enter_request(scopes: dict, collects: bool, hub_env: dict, notes: tuple) ->
     finished_images._CURRENT.set(_FinishedImages() if collects else None)
     _enter_hub_env(hub_env)
     _enter_server_notes(*notes)
+    if replay is not None:
+        _enter_hub_replay(**replay)
+
+
+def _hub_replay() -> Optional[dict]:
+    """The Hub answers recorded for the load or plan this call belongs to."""
+    from core.inference import hub_replay
+
+    session = hub_replay._mine.get(None)
+    if session is None or session.ended:
+        return None
+    with session.lock:
+        answers = dict(session.answers)
+    return {
+        "key": session.key,
+        "token": session.token,
+        "replaying": session.replaying,
+        "answers": answers,
+        "loads": session is hub_replay._active,
+    }
+
+
+def _enter_hub_replay(
+    key: str, token: Optional[str], replaying: bool, answers: dict, loads: bool
+) -> None:
+    from core.inference import hub_replay
+    if hub_replay._install():
+        session = hub_replay._Session(key, token, None)
+        session.replaying, session.answers = replaying, answers
+        hub_replay._mine.set(session)
+        if loads:
+            # For the loaders' pool threads, which carry no context.
+            hub_replay._active = session
+
+
+def _leave_hub_replay(known: Optional[dict]) -> None:
+    """A load that started keeps the session and records it at its end. Any other call reports what it asked."""
+    from core.inference import hub_replay
+
+    session = hub_replay._mine.get(None)
+    if known is None or session is None or session.handed_over:
+        return
+    session.ended = True
+    if hub_replay._active is session:
+        hub_replay._active = None
+    with session.lock:
+        asked = session.asked
+        new = {key: answer for key, answer in session.answers.items() if key not in known}
+    if asked:
+        _server.ask(f"{__name__}:_note_hub_answers", new, asked)
+
+
+def _hand_over_hub_replay() -> None:
+    """The load now running in the worker holds the session, so no later call may carry it."""
+    from core.inference import hub_replay
+
+    session = hub_replay._mine.get(None)
+    if session is not None:
+        session.ended = True
+
+
+def _note_hub_answers(answers: dict, asked: int) -> None:
+    from core.inference import hub_replay
+    session = hub_replay._mine.get(None)
+    if session is not None:
+        with session.lock:
+            session.answers.update(answers)
+            session.asked += asked
 
 
 def _account_fields(account: Any) -> Optional[dict]:
@@ -553,7 +624,13 @@ class DiffusionWorkerClient:
         }
         # Pickled here, so an argument that cannot cross fails this call alone.
         body = pickle.dumps(
-            (_request_state(), method, args, kwargs, tuple(callbacks)),
+            (
+                (*_request_state(), _hub_replay() if op == "call" else None),
+                method,
+                args,
+                kwargs,
+                tuple(callbacks),
+            ),
             protocol = _PICKLE_PROTOCOL,
         )
         session = session or self._ensure_started()
@@ -818,7 +895,9 @@ class DiffusionWorkerBackend:
         from core.inference.inference_gate import pauses_background_embedding
         def begin_load(*args: Any, **kwargs: Any) -> Any:
             _release_cached_vram()
-            return self._client.call("begin_load", *args, **kwargs)
+            started = self._client.call("begin_load", *args, **kwargs)
+            _hand_over_hub_replay()
+            return started
 
         return pauses_background_embedding(_signed_like(self._idle.begin_load, begin_load))
 
@@ -1169,9 +1248,14 @@ def serve(target: Any, stdin, stdout) -> None:
                 kwargs[key.partition(":")[2]] = functools.partial(server.ask, key)
             fn = getattr(child if op == "own" else target, method)
 
+            known = None if state[-1] is None else dict(state[-1]["answers"])
+
             def invoke() -> Any:
-                with generation_ticket(ticket):
-                    return fn(*args, **kwargs)
+                try:
+                    with generation_ticket(ticket):
+                        return fn(*args, **kwargs)
+                finally:
+                    _leave_hub_replay(known)
 
             value = _run_as(account, invoke)
             frame = ("result", call_id, pickle.dumps(value, protocol = _PICKLE_PROTOCOL))
