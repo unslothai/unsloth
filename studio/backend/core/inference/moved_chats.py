@@ -34,6 +34,12 @@ _ONE_FILE = frozenset(
     {None, errno.EEXIST, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG, errno.EINVAL, errno.EILSEQ}
 )
 
+# What programs keep in the home folder, which is the chat's folder for them.
+_HOME_FOLDERS = frozenset(
+    ".cache .cargo .conda .config .dotnet .gnupg .gradle .ipython .java .jupyter .keras .local .m2 .npm"
+    " .nv .pki .rustup .triton .yarn".split()
+)
+
 
 @dataclass
 class MovedFiles:
@@ -400,14 +406,7 @@ def _chat_files(
         if not complete:
             return {}, sorted(entry for entry in os.listdir(root) if not entry.startswith(".")), {}
         found = [*owned, *walked, *brought]
-        # Named, not copied: dependencies, which tools install again, and a clone's history.
-        stays = [
-            entry.name
-            for entry in os.scandir(root)
-            if entry.is_dir(follow_symlinks = False)
-            and entry.name != "__pycache__"
-            and (entry.name == ".git" or tools._snapshot_skips_dir(root, entry.name))
-        ]
+        stays = _left_out(root, walked, found)
     attached, taken = {}, set(names.values())
     if os.path.isdir(os.path.join(root, tools._ATTACHMENTS_DIR)):
         for sha256 in _attachment_hashes(thread_id):
@@ -444,6 +443,39 @@ def _chat_files(
                 own = {brought[rel][0] if rel in brought else None, wrote.get(rel)}
             files[rel] = (name, os.path.getsize(path), own)
     return files, sorted(stays), stamps
+
+
+def _left_out(root: str, walked: dict, found: list[str]) -> list[str]:
+    """The folders the walk passes over that hold anything not *found*: a clone's history, dependencies,
+    which tools install again, and dot folders. Named, not copied."""
+    from core.inference import file_history, tools
+
+    def _skipped(folder: str, name: str) -> bool:
+        if tools._snapshot_skips_dir(os.path.join(root, folder), name):
+            return name != "__pycache__"
+        return name.startswith(".") and (
+            bool(folder) or (name not in _HOME_FOLDERS and file_history.tracked(f"{name}/", ()))
+        )
+
+    folders = {""}
+    for rel in walked:
+        while rel := rel.rpartition("/")[0]:
+            folders.add(rel)
+    left, copied = [], {os.path.join(root, *rel.split("/")) for rel in found}
+    for folder in folders:
+        with contextlib.suppress(OSError), os.scandir(os.path.join(root, folder)) as entries:
+            left += [
+                f"{folder}/{entry.name}".lstrip("/")
+                for entry in entries
+                if entry.is_dir(follow_symlinks = False)
+                and _skipped(folder, entry.name)
+                and any(
+                    os.path.join(base, name) not in copied
+                    for base, _dirs, names in os.walk(entry.path)
+                    for name in names
+                )
+            ]
+    return left
 
 
 def _attachment_hashes(thread_id: str) -> set[str]:

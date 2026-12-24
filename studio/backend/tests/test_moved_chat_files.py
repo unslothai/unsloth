@@ -330,6 +330,19 @@ def test_what_is_too_large_or_rebuilt_stays_and_is_named(app, monkeypatch):
     assert [p.name for p in app.folder("project-p1").iterdir()] == ["small.md"]
 
 
+def test_folders_the_walk_passes_over_are_named(app):
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", ".github/workflows/ci.yml", "on: push\n")
+    for rel in ("repo/src/a.py", "repo/.git/HEAD", "repo/.github/x.yml", ".vscode/x", ".cache/x"):
+        path = app.folder("c1") / rel
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text("x")
+    assert app.move("c1", "p1")["movedFiles"]["kept"] == [".vscode", "repo/.git", "repo/.github"]
+    folder = app.folder("project-p1")
+    assert (folder / ".github/workflows/ci.yml").exists() and (folder / "repo/src/a.py").exists()
+
+
 def test_a_failed_copy_leaves_the_chat_and_the_project_as_they_were(app, monkeypatch):
     app.project("p1")
     app.chat("c1")
