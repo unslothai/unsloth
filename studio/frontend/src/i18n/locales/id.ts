@@ -8658,6 +8658,8 @@ export const id = {
     edit: "Edit",
     editResponse: "Edit respons",
     continueResponse: "Lanjutkan respons",
+    continueBlockedByTools: "Tidak tersedia untuk respons yang menggunakan alat",
+    continueBlockedBySources: "Tidak tersedia untuk respons dengan sumber yang dikutip",
     refresh: "Muat ulang",
     readAloud: "Bacakan",
     stopReading: "Berhenti membacakan",

@@ -8097,6 +8097,8 @@ export const zhCN = {
     edit: "编辑",
     editResponse: "编辑回复",
     continueResponse: "继续回复",
+    continueBlockedByTools: "不适用于使用过工具的回复",
+    continueBlockedBySources: "不适用于带有引用来源的回复",
     refresh: "刷新",
     readAloud: "朗读",
     stopReading: "停止朗读",

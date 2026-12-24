@@ -8292,6 +8292,8 @@ export const ptBR = {
     edit: "Editar",
     editResponse: "Editar resposta",
     continueResponse: "Continuar resposta",
+    continueBlockedByTools: "Não disponível para respostas que usaram ferramentas",
+    continueBlockedBySources: "Não disponível para respostas com fontes citadas",
     refresh: "Atualizar",
     readAloud: "Ler em voz alta",
     stopReading: "Parar leitura",

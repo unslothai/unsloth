@@ -8243,6 +8243,8 @@ export const ar = {
     edit: "تعديل",
     editResponse: "تعديل الرد",
     continueResponse: "متابعة الرد",
+    continueBlockedByTools: "غير متاح للردود التي استخدمت أدوات",
+    continueBlockedBySources: "غير متاح للردود التي تتضمن مصادر مستشهدًا بها",
     refresh: "تحديث",
     readAloud: "قراءة بصوت عالٍ",
     stopReading: "إيقاف القراءة",
