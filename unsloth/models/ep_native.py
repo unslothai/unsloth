@@ -2295,6 +2295,25 @@ def _ddp_reduces_any(model):
     return any(p.requires_grad and n not in ignored for n, p in model.named_parameters())
 
 
+def _undo_reentrant_pin(trainer, model):
+    """A CPU load keeps torch's own checkpoint, and Unsloth's TRL configs pin it reentrant. DDP then marks a parameter
+    ready twice, since a mixture-of-experts step searches for unused ones. On a GPU the checkpoint installed at load
+    is already non-reentrant under DDP. A user's own use_reentrant = True stays."""
+    import torch.utils.checkpoint as torch_checkpoint
+
+    args = getattr(trainer, "args", None)
+    if (
+        not getattr(args, "_unsloth_pinned_reentrant", False)
+        or getattr(torch_checkpoint.checkpoint, "_unsloth_original", None) is not None
+        or any(p.device.type != "cpu" for p in model.parameters())
+    ):
+        return
+    for name in ("gradient_checkpointing_kwargs", "activation_checkpointing_kwargs"):
+        kwargs = getattr(args, name, None)
+        if isinstance(kwargs, dict) and kwargs.get("use_reentrant") is True:
+            setattr(args, name, {**kwargs, "use_reentrant": False})
+
+
 def ep_trainer_setup(trainer):
     """Trainer.__init__ (after accelerate exists): EP-aware clipping, non-finite sync, 1-GPU adapter saves."""
     model = getattr(trainer, "model", None)
@@ -2302,6 +2321,7 @@ def ep_trainer_setup(trainer):
         return False
     if getattr(trainer, "model_init", None) is not None:
         raise NotImplementedError(_MODEL_INIT_REFUSAL)
+    _undo_reentrant_pin(trainer, model)
     mesh = _mesh(model)
     group = mesh.get_group()
     accelerator = trainer.accelerator
