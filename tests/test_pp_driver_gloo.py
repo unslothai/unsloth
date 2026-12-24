@@ -204,3 +204,18 @@ def test_pp4_moe_with_checkpointing_matches_one_process(family, trainer, tmp_pat
     [one] = train(str(tmp_path), "one", path, **kw)
     four = train(str(tmp_path), "four", path, "pp=4", 4, **kw)
     same_training(four, one)
+
+
+@pytest.mark.parametrize("where", ["forward", "backward"])
+@pytest.mark.parametrize("trainer", ["dpo", "grpo"])
+def test_an_error_on_the_last_stage_ends_the_run_and_is_shown(trainer, where, tmp_path):
+    """The other stages wait for tensors by then: neither the message to them nor a retry of the step may block."""
+    pytest.importorskip("trl")
+    checkpoint("llama", str(tmp_path / "model"))
+    env = dict(PP_TEST_STACKS_AFTER = "240")
+    args = GRPO if trainer == "grpo" else {}
+    kw = dict(trainer = trainer, args = args, fail = where, env = env, timeout = 300)
+    with pytest.raises(AssertionError) as failure:
+        train(str(tmp_path), "two", str(tmp_path / "model"), "pp=2", 2, **kw)
+    shown = str(failure.value)
+    assert "CUDA out of memory (test)" in shown and "Timeout (" not in shown, shown[-3000:]

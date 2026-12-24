@@ -35,7 +35,9 @@ DENSE = {
 }
 
 RUN = r"""
-import json, os, sys, time
+import faulthandler, json, os, sys, time
+# A run that hangs says where, in its log, before train() ends it.
+faulthandler.dump_traceback_later(float(os.environ.get("PP_TEST_STACKS_AFTER", "840")), exit = True)
 import torch
 torch.set_num_threads(1)
 import unsloth
@@ -150,6 +152,29 @@ trainer = Trainer(
     model = model, processing_class = tok, args = args, train_dataset = Dataset.from_list(data), callbacks = [Record()],
     **extra,
 )
+if cfg.get("fail"):  # the last decoder layer runs out of memory once: in the forward or in the backward
+    last = [m for m in model.modules() if type(m).__name__.endswith("DecoderLayer")][-1]
+    left = [1]
+    class Fail(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, x):
+            return x.view_as(x)
+        @staticmethod
+        def backward(ctx, grad):
+            if left:
+                left.pop()
+                raise torch.cuda.OutOfMemoryError("CUDA out of memory (test)")
+            return grad
+    def failing(module, args):
+        if os.environ.get("RANK") != str(int(os.environ.get("WORLD_SIZE", 1)) - 1):
+            return None
+        if cfg["fail"] == "forward":
+            if left:
+                left.pop()
+                raise torch.cuda.OutOfMemoryError("CUDA out of memory (test)")
+            return None
+        return (Fail.apply(args[0]), *args[1:]) if args[0].requires_grad else None
+    last.register_forward_pre_hook(failing)
 seen = []
 collate = trainer.data_collator
 def record(examples):

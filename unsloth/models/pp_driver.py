@@ -372,6 +372,7 @@ class PipelineDriver:
         self.records, self.caches = {}, {}
         self.dropped_records, self.dropped_caches = [], []
         self.kv = None
+        self.broken = None  # why a forward or backward over the stages broke off on the driver
         self.decoder_forward = None
         self.stats = {
             "steps": 0,
@@ -411,12 +412,29 @@ class PipelineDriver:
 
     def _tell(self, message):
         """The driver's message to its stages; a stage gets it as the return value."""
+        if self.broken is not None:
+            # Trainers run a step again after an out of memory error, or go on with a fallback: the other stages still
+            # wait for the tensors of the pass that broke off, so both sides would wait forever.
+            raise RuntimeError(
+                "Unsloth: pipeline parallel cannot go on: a forward or backward broke off on the last stage and the "
+                f"other stages still wait for its tensors. The error was: {self.broken}"
+            )
         box = [message]
         with self._real_world():
             _dist().broadcast_object_list(
                 box, src = self.driver_rank, group = self.control, device = torch.device("cpu")
             )
         return box[0]
+
+    @contextlib.contextmanager
+    def _one_pass(self):
+        """The driver's part of one forward or backward over the stages: an error in it ends the run."""
+        try:
+            yield
+        except BaseException as error:
+            if self.broken is None:
+                self.broken = f"{type(error).__name__}: {error}"[:2000]
+            raise
 
     @contextlib.contextmanager
     def _real_world(self):
@@ -502,7 +520,8 @@ class PipelineDriver:
             with self._as_one_process():
                 result = call()
         except BaseException as error:
-            self._tell({"op": "error", "error": f"{type(error).__name__}: {error}"[:2000]})
+            if self.broken is None:  # else no stage listens
+                self._tell({"op": "error", "error": f"{type(error).__name__}: {error}"[:2000]})
             raise
         self.records.clear()
         if trainer.__dict__.get("_unsloth_pending_metrics"):
@@ -668,7 +687,8 @@ class PipelineDriver:
         self._drop(message["drop"])
         self.stats["forwards"] += 1
         self.stats["decode_steps"] += bool(cache is not None and cache.length)
-        outputs, logits = self._run_stage(message, kwargs)
+        with self._one_pass():
+            outputs, logits = self._run_stage(message, kwargs)
         count = len(outputs)
         self.stats["microbatches"] += count
         if cache is not None:
@@ -887,7 +907,8 @@ class PipelineDriver:
                 "adapters": self._adapters(),
             }
         )
-        self._backward_stage(number, grads)
+        with self._one_pass():
+            self._backward_stage(number, grads)
 
     def _backward_stage(self, number, grads):
         record = self.records.pop(number, None)
