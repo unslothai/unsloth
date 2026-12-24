@@ -13980,13 +13980,13 @@ WEB_SEARCH_TOOL = {
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "The search query",
-                },
                 "url": {
                     "type": "string",
-                    "description": "A URL to fetch full page content from (instead of searching). Use this to read a page found in search results.",
+                    "description": "A URL to fetch full page content from (instead of searching): one the user gave or one found in search results.",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "The words to search for. To read a page whose address you have, give url instead.",
                 },
                 "start": {
                     "type": "integer",
