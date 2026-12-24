@@ -426,10 +426,7 @@ def _run_git(
 
 
 def _together(*asks: Callable[[], Any]) -> list:
-    """The answers of independent git reads, in order, or the first one's error.
-
-    A new thread acts as the owner, so each takes this request's context: the account in it
-    decides how ``_run_git`` confines its child."""
+    """Answers of the reads in order; each thread copies this context so ``_run_git`` sees the account."""
     workers = min(GIT_AT_ONCE, len(asks), os.cpu_count() or 1)
     with ThreadPoolExecutor(max_workers = workers) as pool:
         asked = [pool.submit(contextvars.copy_context().run, ask) for ask in asks]
@@ -625,7 +622,7 @@ def git_changes(
     scope: str = "uncommitted",
     counts: bool = False,
 ) -> dict:
-    """Raises ``TimeoutExpired`` for a repository too slow to read, which is still a repository."""
+    """Lets ``TimeoutExpired`` escape rather than report a slow repository as missing."""
     none = {"repo": False, "branch": None, "changes": [], "truncated": False}
     if not os.path.isdir(root):
         return none

@@ -649,7 +649,6 @@ def test_a_pushed_commit_is_found_in_one_walk_even_with_clocks_set_back(repo, re
     repo.git(f"update-ref refs/remotes/origin/theirs {tip}")
     assert repo.git(f"rev-list --max-count=1 {head} --not --remotes") == head
     assert undoable() == (False, False)
-    # A crash can leave a remote ref empty; the others still count.
     (repo.root / ".git/refs/remotes/origin/broken").write_text("")
     assert undoable() == (False, True)
     repo.git("update-ref -d refs/remotes/origin/theirs")

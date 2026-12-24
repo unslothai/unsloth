@@ -36,7 +36,7 @@ export type FolderRead = {
   failed?: boolean;
 };
 
-/** What the panel shows once a read fails. A repository stays one, so another list can be picked. */
+/** A repository stays one after a failed read, so another list can be picked. */
 export function afterFailedRead(
   last: FolderRead | null,
   projectId: string,

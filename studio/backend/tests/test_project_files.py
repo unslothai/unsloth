@@ -548,7 +548,6 @@ def test_a_broken_repository_is_not_an_error_and_a_slow_one_is_not_missing(tmp_p
 
     monkeypatch.setattr(project_files, "_branch_base", slow)
     assert project_files.git_changes(str(repo), counts = True)["repo"] is True
-    # Still a repository: the panel keeps the list it has.
     monkeypatch.setattr(project_files.subprocess, "run", slow)
     with pytest.raises(subprocess.TimeoutExpired):
         project_files.git_changes(str(repo))

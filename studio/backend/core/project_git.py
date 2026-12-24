@@ -674,7 +674,7 @@ def _hooks(repo: Repo) -> bool:
 
 
 def _pushed(repo: Repo, sha: str) -> bool:
-    """Whether a remote branch has the commit. ``--contains`` walks once per branch, these once."""
+    """Rev-list rather than ``--contains``, which walks once per remote branch."""
     one = ("rev-list", "--max-count=1")
     missing = _run(repo, *one, sha, "--not", "--remotes", "--", check = False)
     if missing.code == 0 and not missing.text:
@@ -1445,8 +1445,7 @@ def remove_worktree(repo: Repo, forget_branch: Optional[str] = None) -> None:
 
 
 def _reader(root: str) -> Callable[..., bytes]:
-    """Reads the repository for one request. Only for one: what runs in the folder can add a
-    filter to its config at any time, so the list to switch off is not kept longer."""
+    """One request only: the folder can add filters to its config at any time, so ``config`` goes stale."""
     git = shutil.which("git")
     root = os.path.realpath(root)
     if not git or not os.path.lexists(os.path.join(root, ".git")):
