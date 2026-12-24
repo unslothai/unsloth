@@ -579,7 +579,7 @@ _PACKING_BOUNDARY_BLIND_MODEL_TYPES = (
 # (unsloth/models/deepseek_v41) moves every packed document to its own row before they run and says so with
 # _unsloth_packed_rows_per_document, so packing is exact there. Any other implementation stays refused.
 _PER_DOCUMENT_ROW_MODULES = ("DeepseekV41NgramHashState", "DeepseekV41Compressor")
-_PER_DOCUMENT_ROW_MODEL_TYPES = ("deepseek_v41", "deepseek_v41_text")
+_PER_DOCUMENT_ROW_MODEL_TYPES = ("deepseek_v41", "deepseek_v41_text", "nemochonk")
 
 
 def packs_rows_per_document(model) -> bool:
@@ -635,6 +635,8 @@ def splits_rows_per_document(model, model_types = ()) -> bool:
     """packs_rows_per_document for an instance; for a model given by name, whether the native port loads."""
     if callable(getattr(model, "modules", None)) and not isinstance(model, str):
         return packs_rows_per_document(model)
+    if "nemochonk" in (model_types or ()):
+        return not _routing_replay_requested()
     return any(t in _PER_DOCUMENT_ROW_MODEL_TYPES for t in model_types or ()) and (
         _native_deepseek_v41_loads()
     )
