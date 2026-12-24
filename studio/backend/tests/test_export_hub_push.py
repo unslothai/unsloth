@@ -1377,9 +1377,10 @@ def test_hub_push_replaces_the_weights_layout_an_earlier_export_left(
 
     sidecars = {".gitattributes", "README.md", "config.json", "notes/model.safetensors"}
     earlier = ["model.safetensors"] if sharded else _SHARDED
-    repo = _repo_after_upload([*sidecars, *earlier], seen)
+    stale = {"hf_quant_config.json", "model.safetensors-00001-of-00002.safetensors"}
+    repo = _repo_after_upload([*sidecars, *earlier, *stale], seen)
 
-    assert sidecars <= repo
+    assert sidecars <= repo and not stale & repo
     weights = {name for name in repo - sidecars if name.startswith("model")}
     assert weights == (set(_SHARDED) if sharded else {"model.safetensors"})
 

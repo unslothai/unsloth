@@ -646,15 +646,18 @@ _HUB_UPLOAD_IGNORE = ["export_metadata.json", "unsloth_gguf_lora.json", "._*", "
 # or base upload (GGUF files carry one each) (upload_folder never removes remote files on its own; one it uploads in the
 # same commit is kept).
 _REAP_REPORT = "reap_report.json"
-# Root weights an earlier export left: a stale model.safetensors shadows a new shard index.
+# Root weights an earlier export left: a stale model.safetensors shadows a new shard index. ModelOpt's
+# hf_quant_config.json would mark the new weights FP8 / NVFP4.
 _FULL_WEIGHT_DELETE_PATTERNS = [
     _REAP_REPORT,
     "model.safetensors",
     "model-?????-of-?????.safetensors",
+    "model.safetensors-?????-of-?????.safetensors",
     "model.safetensors.index.json",
     "pytorch_model.bin",
     "pytorch_model-?????-of-?????.bin",
     "pytorch_model.bin.index.json",
+    "hf_quant_config.json",
 ]
 
 _STAGING_PREFIX = "unsloth-hub-upload-"
