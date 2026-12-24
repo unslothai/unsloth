@@ -63,7 +63,8 @@ type MarkdownPreviewProps = {
   inert?: boolean;
   /** Parse on the next idle callback so the UI stays interactive for large documents. */
   defer?: boolean;
-  inlineMath?: boolean;
+  /** "tex" draws \(…\) and \[…\] too; in a notebook those are escaped brackets. */
+  inlineMath?: boolean | "tex";
   pictures?: Record<string, string>;
 };
 
@@ -76,7 +77,10 @@ function MarkdownPreviewImpl({
   inlineMath = false,
   pictures,
 }: MarkdownPreviewProps): ReactElement {
-  const dollars = inlineMath && written.includes("$");
+  const dollars =
+    inlineMath === "tex"
+      ? /\$|\\[([]/.test(written)
+      : inlineMath && written.includes("$");
   const markdown = useMemo(() => (dollars ? withDollarMath(written) : written), [dollars, written]);
   // Skip plugins with nothing to do or too costly on very long documents.
   const plugins = useMemo<MarkdownPlugins>(() => {

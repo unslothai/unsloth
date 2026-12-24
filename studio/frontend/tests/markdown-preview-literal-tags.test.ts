@@ -169,6 +169,41 @@ test("composer draft preview renders LaTeX like assistant replies", () => {
   assert.match(mixed, /Vec&lt;T&gt; with &lt;placeholder&gt;/);
 });
 
+test("research reports draw every formula that chat replies draw", () => {
+  const report = (markdown: string) =>
+    renderToStaticMarkup(
+      React.createElement(MarkdownPreview, { markdown, inlineMath: "tex" }),
+    );
+  const formulas = (html: string) => html.match(/class="katex"/g)?.length ?? 0;
+  assert.equal(
+    formulas(report("Pay \\( P \\) monthly:\n\n\\[ M = P \\cdot r \\]")),
+    2,
+  );
+  assert.equal(
+    formulas(report("The rate is $r/12$ and:\n\n$$\nM = P r\n$$")),
+    2,
+  );
+  const prices = "Homes cost $5,000 to $10,000 more, see [1].";
+  assert.equal(formulas(report(prices)), 0);
+  assert.match(report(prices), /\$5,000 to \$10,000 more/);
+  for (const inlineMath of [undefined, true] as const) {
+    const html = renderToStaticMarkup(
+      React.createElement(MarkdownPreview, {
+        markdown: "See \\[1\\] and \\(a\\).",
+        inlineMath,
+      }),
+    );
+    assert.match(html, /See \[1\] and \(a\)\./);
+  }
+});
+
+test("a research report asks for formulas in both of its previews", () => {
+  const source = readSrc("features/chat/components/research-message.tsx");
+  const previews = source.match(/<MarkdownPreview[\s\S]*?\/>/g) ?? [];
+  assert.equal(previews.length, 2);
+  for (const preview of previews) assert.match(preview, /inlineMath="tex"/);
+});
+
 test("markdown previews keep blocking data: images", () => {
   for (const [name, render] of Object.entries({
     preview: SURFACES.preview,

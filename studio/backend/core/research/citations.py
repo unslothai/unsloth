@@ -29,7 +29,7 @@ _SOURCE_LINK = re.compile(
     r"(?:\[[^\]]+\]\(https?://[^\s<>\x00]+\)|<https?://[^\s<>\x00]+>|https?://[^\s<>\x00]+)[.,]?",
     re.IGNORECASE,
 )
-_NUMBERED_CITATION = re.compile(r"(?<!\^)\[(\d+)]")
+_NUMBERED_CITATION = re.compile(r"(?<!\^)(?<!\\sqrt)\[(\d+)]")
 _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>", re.IGNORECASE)
 # \x00 stops a URL glued to masked code from swallowing its placeholder.
 # Any case: a browser reads `HTTPS://` as https too.

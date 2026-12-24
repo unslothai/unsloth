@@ -1435,6 +1435,15 @@ def test_prose_citations_without_code_are_unchanged():
     )
 
 
+def test_a_cube_root_is_not_a_citation():
+    sources = [{"url": f"https://{name}.com", "title": name} for name in "abc"]
+    report = "The radius is $\\sqrt[3]{V}$ [3], and \\[ d = \\sqrt[2]{A} \\] holds [2]."
+    assert _validate_report_sources(report, sources) == (
+        "The radius is $\\sqrt[3]{V}$ [c](https://c.com), "
+        "and \\[ d = \\sqrt[2]{A} \\] holds [b](https://b.com)."
+    )
+
+
 def _install_probe_backends(monkeypatch, llama, native) -> None:
     """Stand in for the two backend modules _local_model_ready probes, so the check can be
     exercised without importing the ML stack. Pass an exception to make a probe raise."""
