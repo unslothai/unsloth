@@ -390,8 +390,8 @@ def make_selection(
 def models_kept_loaded() -> bool:
     """Keep multiple models loaded is on (``fit`` / ``always``). Unreadable reads as off, like the arbiter."""
     try:
-        from .gpu_residency import current_policy
-        return current_policy() != "off"
+        from .gpu_residency import current_media_policy
+        return current_media_policy() != "off"
     except Exception:  # noqa: BLE001
         return False
 
@@ -582,8 +582,8 @@ def selection_scope(
 def _kept_loaded_policy() -> Optional[str]:
     """``fit`` / ``always`` while Keep multiple models loaded is on, else None (unreadable reads as off)."""
     try:
-        from .gpu_residency import current_policy
-        policy = str(current_policy())
+        from .gpu_residency import current_media_policy
+        policy = str(current_media_policy())
     except Exception:  # noqa: BLE001
         return None
     return None if policy == "off" else policy

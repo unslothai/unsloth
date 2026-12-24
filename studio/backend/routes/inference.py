@@ -59217,10 +59217,10 @@ async def load_diffusion_model_gated(
             preflighted = engine_for(pending_name)
             await asyncio.to_thread(_preflight, preflighted)
 
-        from utils.multi_model_settings import get_multi_model_mode
+        from utils.multi_model_settings import get_multi_model_mode, mode_for_media
 
         # Read outside the arbiter lock.
-        multi_model_mode = await asyncio.to_thread(get_multi_model_mode)
+        multi_model_mode = mode_for_media(await asyncio.to_thread(get_multi_model_mode))
         media_names = (request.model_path,)
         # Before the engine switch below: on any device the load replaces the loaded image model.
         replaced_media = await asyncio.to_thread(

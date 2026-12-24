@@ -3,7 +3,8 @@
 
 """Off/fit/always multi-model mode in owner's DB; legacy keep_multiple_models_loaded can force off.
 
-Never set: "fit" on a host with more than one dedicated GPU, else "off"."""
+Never set: "fit" on a host with more than one dedicated GPU, else "off". Image and video loads read
+a never-set mode as "off" on every host (mode_for_media)."""
 
 from __future__ import annotations
 
@@ -31,6 +32,10 @@ _MAX_REREADS = 3
 _gpu_count_provider: Optional[Callable[[], int]] = None
 
 
+class _DefaultFit(str):
+    """ "fit" picked from the hardware, not by the user."""
+
+
 def set_gpu_count_provider(provider: Optional[Callable[[], int]]) -> None:
     global _gpu_count_provider
     _gpu_count_provider = provider
@@ -46,7 +51,12 @@ def default_multi_model_mode() -> str:
         count = int(provider())
     except Exception:
         return DEFAULT_MULTI_MODEL_MODE
-    return "fit" if count > 1 else DEFAULT_MULTI_MODEL_MODE
+    return _DefaultFit("fit") if count > 1 else DEFAULT_MULTI_MODEL_MODE
+
+
+def mode_for_media(mode: str) -> str:
+    """``mode`` as an image or video load uses it. "fit" holds such a load to one GPU, so only a user's own choice applies."""
+    return "off" if isinstance(mode, _DefaultFit) else mode
 
 
 def _mode_from_stored(stored: dict[str, Any]) -> str:

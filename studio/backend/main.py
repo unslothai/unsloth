@@ -3151,38 +3151,40 @@ def _get_cached_system_gpu_info(
 def _dedicated_inference_gpu_count() -> int:
     """Dedicated cards llama.cpp or torch can load on, APUs and iGPUs not counted: decides the Keep multiple models loaded default."""
     import logging
+    from collections import Counter
+
+    from core.inference.flux3_prompt_upsampler import _vulkan_row_vendor
 
     # Any age: loads read this, and a stale count beats re-running nvidia-smi under the cache lock. Cold, it probes once.
     cached = _system_gpu_cache
     if cached is not None:
-        gpu_info, inference_gpu_info = cached[1]
+        infos = cached[1]
     else:
-        gpu_info, inference_gpu_info = _get_cached_system_gpu_info(logging.getLogger(__name__))
+        infos = _get_cached_system_gpu_info(logging.getLogger(__name__))
 
-    def dedicated(info: dict) -> list[str]:
-        # A Linux ROCm APU is unified_memory without shared_memory.
-        return [
-            _gpu_name_key(dev.get("name"))
-            for dev in info.get("devices") or []
-            if not dev.get("shared_memory") and not dev.get("unified_memory")
-        ]
+    def vendors(info: dict) -> Counter:
+        backend = {"cuda": "nvidia", "rocm": "amd", "xpu": "intel"}.get(info.get("backend"))
+        found = Counter()
+        for dev in info.get("devices") or []:
+            # A Linux ROCm APU is unified_memory without shared_memory; an unread type may be an iGPU.
+            if (
+                dev.get("shared_memory")
+                or dev.get("unified_memory")
+                or dev.get("type_known") is False
+            ):
+                continue
+            # A CUDA list can also carry Vulkan rows.
+            own = None if dev.get("index_kind") == "vulkan" else backend
+            found[_vulkan_row_vendor(dev.get("name")) or own] += 1
+        found.pop("software", None)
+        return found
 
-    # Either list can miss a card the other has (a CUDA llama.cpp beside ROCm torch, a GPU with no
-    # Vulkan driver), so count both and drop the cards they share, matched by name.
-    torch_cards = dedicated(gpu_info)
-    count = len(torch_cards)
-    for name in dedicated(inference_gpu_info):
-        match = next((t for t in torch_cards if t and name and (t in name or name in t)), None)
-        if match is None:
-            count += 1
-        else:
-            torch_cards.remove(match)
-    return count
-
-
-def _gpu_name_key(name: Any) -> str:
-    # Vulkan appends the driver ("AMD Radeon AI PRO R9700 (RADV GFX1201)"); torch doesn't.
-    return str(name or "").split(" (")[0].strip().lower()
+    # Either list can miss another vendor's card, so take each vendor's larger count. Never the sum:
+    # torch and Vulkan can name one card differently ("AMD Radeon Graphics", "AMD Radeon RX 7900 XTX").
+    torch_cards, llama_cards = map(vendors, infos)
+    by_vendor = torch_cards | llama_cards
+    by_vendor.pop(None, None)
+    return max(sum(cards.values()) for cards in (by_vendor, torch_cards, llama_cards))
 
 
 def _register_multi_model_gpu_count() -> None:

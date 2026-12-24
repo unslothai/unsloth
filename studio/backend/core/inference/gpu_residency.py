@@ -64,6 +64,12 @@ def current_policy() -> str:
         return "off"
 
 
+def current_media_policy() -> str:
+    """current_policy() for image and video loads, which read a never-set mode as Off."""
+    from utils.multi_model_settings import mode_for_media
+    return mode_for_media(current_policy())
+
+
 def _media_records() -> dict[str, dict]:
     """Admitted needs of the media residents still on the GPU. Lock free: acquire_for calls this holding the lock."""
     records = dict(getattr(arb, "_media_needs", {}) or {})
@@ -159,7 +165,7 @@ def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> in
     gone), for a download plan made before it. Only with one model at a time: the other modes may keep them. Never
     raises. ``own_pipe``: ``owner``'s loaded pipeline, which the caller counts itself, with the staging pool both
     engines share (a video caller its server processes too)."""
-    if current_policy() != "off":
+    if current_media_policy() != "off":
         return 0
     try:
         held = arb.residents()
@@ -200,7 +206,7 @@ def _media_load_frees_host_mib() -> int:
     try:
         own = _media_pipe(arb.DIFFUSION) if arb.DIFFUSION in arb.residents() else None
         others = outgoing_host_mib(own)
-        if own is None or current_policy() != "off":
+        if own is None or current_media_policy() != "off":
             return others
         from core.inference.diffusion_memory import pipeline_host_mib
 
@@ -214,7 +220,7 @@ def outgoing_server_host_bytes() -> int:
     """Bytes a video load gives back first that this process's RSS does not show: its server processes'. Several models
     at a time: only the loaded video model is sure to go. Never raises. Page-locked RAM of an image model is not
     added: it is in this process's RSS (RssShmem, measured on an RTX 3090) already."""
-    alone = current_policy() == "off"
+    alone = current_media_policy() == "off"
     try:
         return server_host_mib({arb.VIDEO, *(arb.residents() if alone else ())}) << 20
     except Exception as exc:  # noqa: BLE001 - unsized: judge with what is free now, as before
@@ -1577,7 +1583,7 @@ def media_fit_kwargs(
     gpu_ordinal: Optional[int],
     policy: Optional[str] = None,
 ) -> dict:
-    policy = policy or current_policy()
+    policy = policy or current_media_policy()
     if policy == "off":
         return {}
     need = media_load_need_mib(owner, request, gpu_ordinal)
@@ -1782,7 +1788,8 @@ def coreside_locked(
         return
     if need_mib is None or evict_first:
         return evict_or_refuse(list(kept))
-    if isinstance(need_mib, ChatNeed):
+    if isinstance(need_mib, ChatNeed) or (owner == arb.CHAT and policy == "fit"):
+        # A model with no recorded price (loaded under Off) may still need its generation headroom.
         evict_or_refuse([n for n in kept if n in MEDIA_OWNERS and n not in _media_records()])
         if not kept:
             return

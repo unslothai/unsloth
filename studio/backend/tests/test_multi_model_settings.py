@@ -11,12 +11,6 @@ import utils.multi_model_settings as mms
 from utils.account_context import OWNER, AccountContext, ROLE_USER, run_as
 
 
-@pytest.fixture(autouse = True)
-def _no_host_gpus(monkeypatch):
-    """Importing main registers the real GPU count; the host's cards must not pick these defaults."""
-    monkeypatch.setattr(mms, "_gpu_count_provider", None, raising = False)
-
-
 @pytest.fixture
 def store(monkeypatch):
     """One fake studio.db per account, so a read from the wrong account shows up."""
@@ -316,6 +310,36 @@ def test_the_gpu_count_skips_shared_memory_gpus(monkeypatch):
             {"backend": "vulkan", "devices": [{"name": "RTX 5070"}, {"name": "RTX 5070"}]},
             2,
         ),
+        # One card torch and Vulkan name differently is still one card.
+        (
+            {"backend": "rocm", "devices": [{"name": "AMD Radeon Graphics"}]},
+            {"backend": "vulkan", "devices": [{"name": "AMD Radeon RX 7900 XTX (RADV NAVI31)"}]},
+            1,
+        ),
+        # A Vulkan device of unread type may be the iGPU.
+        (
+            {"backend": "cuda", "devices": [{"name": "NVIDIA GeForce RTX 5070"}]},
+            {
+                "backend": "vulkan",
+                "devices": [
+                    {"name": "NVIDIA GeForce RTX 5070"},
+                    {"name": "AMD Radeon Graphics (RADV RAPHAEL)", "type_known": False},
+                ],
+            },
+            1,
+        ),
+        # A CUDA + Vulkan llama.cpp lists the card only Vulkan reaches in its CUDA inventory.
+        (
+            {"backend": "cuda", "devices": [{"name": "NVIDIA GeForce RTX 5070"}]},
+            {
+                "backend": "cuda",
+                "devices": [
+                    {"name": "NVIDIA GeForce RTX 5070"},
+                    {"name": "AMD Radeon RX 7900 XTX (RADV NAVI31)", "index_kind": "vulkan"},
+                ],
+            },
+            2,
+        ),
         # Linux ROCm APU: unified_memory without shared_memory is still not a dedicated card.
         (
             {"backend": "rocm", "devices": [{"name": "Radeon 780M", "unified_memory": True}]},
@@ -379,3 +403,45 @@ def test_a_stale_system_cache_is_read_without_probing(monkeypatch):
     monkeypatch.setattr(_main, "_system_gpu_cache", (-1e9, two))
     assert _main._dedicated_inference_gpu_count() == 2
     assert calls == []
+
+
+@pytest.mark.parametrize(("stored", "media"), [(None, "off"), ("fit", "fit"), ("always", "always")])
+def test_image_and_video_loads_follow_only_a_saved_mode(store, gpus, monkeypatch, stored, media):
+    """The multi-GPU default must not hold an image or video load to one card."""
+    from core.inference import diffusion_multigpu as multigpu
+    from core.inference import gpu_residency
+
+    gpus["n"] = 2
+    if stored:
+        mms.set_multi_model_mode(stored)
+    assert mms.get_multi_model_mode() == (stored or "fit")
+    assert mms.mode_for_media(mms.get_multi_model_mode()) == media
+    assert gpu_residency.current_policy() == (stored or "fit")
+    assert gpu_residency.current_media_policy() == media
+
+    selection = multigpu.MultiGpuSelection(primary = 0, secondaries = (1,))
+    monkeypatch.setattr(multigpu, "make_selection", lambda *_a, **_k: selection)
+    chosen, note = multigpu.one_card_note(0, [0, 1])
+    assert (chosen, note is None) == ((selection, True) if media == "off" else (None, False))
+
+
+def test_the_chat_tools_refusal_names_the_unset_mode(store, gpus, monkeypatch):
+    from core.inference import ensure_model
+
+    gpus["n"] = 2
+    assert "only once it is changed" in ensure_model.chat_kept_refusal("image", "m", "off").detail
+    mms.set_multi_model_mode("off")
+    assert "is Off" in ensure_model.chat_kept_refusal("image", "m", "off").detail
+
+
+def test_the_default_mode_serializes_as_plain_fit(store, gpus):
+    import routes.settings as settings_routes
+    from models.inference import InferenceStatusResponse
+
+    gpus["n"] = 2
+    body = settings_routes.get_multi_model("s").model_dump_json()
+    assert '"mode":"fit"' in body and '"default_mode":"fit"' in body
+    field = InferenceStatusResponse.model_fields["multi_model_mode"].annotation
+    from pydantic import TypeAdapter
+
+    assert TypeAdapter(field).validate_python(mms.get_multi_model_mode()) == "fit"

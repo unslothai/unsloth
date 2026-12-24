@@ -636,9 +636,9 @@ async def load_video_model_gated(
         # begin_load signals whatever generation is running, so guard on every device.
         require_no_foreign_generations()
         from core.inference.sd_cpp_args import forces_cpu_backend
-        from utils.multi_model_settings import get_multi_model_mode
+        from utils.multi_model_settings import get_multi_model_mode, mode_for_media
 
-        multi_model_mode = await asyncio.to_thread(get_multi_model_mode)
+        multi_model_mode = mode_for_media(await asyncio.to_thread(get_multi_model_mode))
         media_names = (request.model_path,)
         # On any device: the load would replace the loaded video model, which no acquire evicts.
         replaced_media = await asyncio.to_thread(

@@ -798,9 +798,9 @@ def run_in_tool(
     from core.inference.media_switch_backends import load_takes_the_gpu
 
     on_gpu = load_takes_the_gpu()
-    from core.inference.gpu_residency import current_policy
+    from core.inference.gpu_residency import current_media_policy
 
-    policy = current_policy()
+    policy = current_media_policy()
     trip = RoundTrip(
         chat = StudioChat(subject),
         media = StudioImage(subject, render),

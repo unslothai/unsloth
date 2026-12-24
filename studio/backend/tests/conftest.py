@@ -1934,3 +1934,10 @@ def _fresh_remote_image_cache(monkeypatch):
     if route is not None and hasattr(route, "_REMOTE_IMAGE_CACHE"):
         monkeypatch.setattr(route, "_REMOTE_IMAGE_CACHE", collections.OrderedDict())
         monkeypatch.setattr(route, "_remote_image_cache_chars", 0)
+
+
+@pytest.fixture(autouse = True)
+def _no_host_gpu_count(monkeypatch):
+    """Importing main registers the real GPU count, which picks the multi-model default on a multi-GPU host."""
+    from utils import multi_model_settings
+    monkeypatch.setattr(multi_model_settings, "_gpu_count_provider", None)

@@ -436,19 +436,27 @@ async def _refuse_certain_chat_unload(
     from core.inference.ensure_model import (
         MULTI_MODEL_SETTING,
         chat_kept_refusal,
+        media_default_reason,
         media_load_keeps_chat,
     )
     from core.inference.gpu_arbiter import DIFFUSION, VIDEO
-    from utils.multi_model_settings import get_multi_model_mode
+    from utils.multi_model_settings import get_multi_model_mode, mode_for_media
 
     owner = DIFFUSION if kind == "image" else VIDEO
     try:
         mode = await asyncio.to_thread(get_multi_model_mode)
-        keeps = mode != "off" or await asyncio.to_thread(media_load_keeps_chat, owner)
+        keeps = mode_for_media(mode) != "off" or await asyncio.to_thread(
+            media_load_keeps_chat, owner
+        )
     except Exception:  # noqa: BLE001 - unread: the route decides
         return
     if keeps:
         return
+    if download and mode != "off":
+        why, fix = media_default_reason()
+        raise ToolError(
+            f"This chat does not download '{model}': {why}. Ask the user to {fix}, then try again."
+        )
     if download:
         raise ToolError(
             f"This chat does not download '{model}': {MULTI_MODEL_SETTING} is Off, so it could not load it "
