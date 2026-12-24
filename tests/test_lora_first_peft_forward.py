@@ -14,9 +14,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""LoRA layers on PEFT's forward (vision models, FastModel) add the LoRA before the base output is rounded to bfloat16:
-a small LoRA keeps its effect in the output and in the input gradient."""
-
 from __future__ import annotations
 
 import copy
@@ -32,7 +29,7 @@ from unsloth.kernels import fast_lora as FL  # noqa: E402
 from unsloth_zoo import compiler  # noqa: E402
 
 IN, OUT, RANK = 256, 192, 8
-SMALL = 0.0002  # LoRA size over weight size
+SMALL = 0.0002
 
 
 @pytest.fixture(autouse = True)
@@ -110,7 +107,6 @@ def _share(change, exact):
 
 
 def _kept(layer, x, **kw):
-    """Shares of the exact LoRA term left in the output and in the input gradient."""
     b = layer.lora_B["default"].weight
     y1, g1, grads = _run(layer, x, **kw)
     saved = b.detach().clone()
@@ -145,7 +141,6 @@ def test_a_small_lora_keeps_its_effect(base_bias, shape):
 
 
 def test_peft_order_drops_most_of_it():
-    """What the marked layer replaces, so the test above can fail."""
     _, layer = _model(enable = False)
     out, dx, _, _ = _kept(layer, _x())
     assert out < 0.6 and dx < 0.6
@@ -375,7 +370,6 @@ def test_checkpointing_with_dropout(reentrant):
 
 
 def test_a_layer_called_twice_keeps_both_gradients():
-    """Tied modules: the op keeps nothing on the module."""
     _, layer = _model(size = 0.05, bias = False)
     x1, x2 = _x(), _x() * 2
     parts = [_run(layer, x)[2]["lora_A.default.weight"] for x in (x1, x2)]
@@ -400,8 +394,7 @@ def test_compiled(config, base_bias, backend):
     layer.train()
     eager = _run(layer, _x())
     compiled = _run_compiled(layer, backend)
-    # Before torch 2.11 the compiled layer runs PEFT's order, as without the mark.
-    # A compiled dropout may draw another mask: the LoRA weights' gradients then differ by it, but never vanish.
+    # Before torch 2.11 compiled runs PEFT's order. Compiled dropout may draw another mask: grads differ, not vanish.
     dropout = "lora_dropout" in config
     for got, want in zip(compiled[:2], eager[:2]):
         assert float((got - want).norm() / want.norm()) < (0.1 if dropout else 0.02)
@@ -433,7 +426,6 @@ def _run_compiled(layer, backend):
     [{}, {"lora_dropout": 0.25}, {"lora_bias": True}, {"lora_dropout": 0.25, "lora_bias": True}],
 )
 def test_dynamic_shapes_compile_without_falling_back_to_eager(config, shape):
-    """Vision blocks compile with dynamic = True: a layer that cannot be traced would run eager, and slower."""
     _, layer = _model(size = 0.05, **config)
     layer.train()
     torch._dynamo.reset()
@@ -442,7 +434,8 @@ def test_dynamic_shapes_compile_without_falling_back_to_eager(config, shape):
     for scale in (1, 2):
         y = compiled(_x(shape[0] * scale, *shape[1:]).requires_grad_(True))
         y.sum().backward()
-    assert not FL.LORA_FIRST_PEFT_STATS  # counts eager calls only
+    # Stats count eager calls only, so empty means nothing ran eagerly.
+    assert not FL.LORA_FIRST_PEFT_STATS
 
 
 def test_merge_copy_and_state_dict_are_as_before():

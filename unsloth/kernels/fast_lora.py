@@ -368,14 +368,12 @@ def _dropout_replay(
 
 
 def _lora_XA(X, A):
-    # X @ A.t() as rows, in X's dtype (an autocast to another dtype would return its own). The width comes from A:
-    # under torch.compile(dynamic = True) torch 2.11 cannot trace a size read from a dropped out X and runs eager.
+    # Width from A, not X: torch 2.11 can't trace a dropped-out X's size under dynamic compile; result in X's dtype.
     XA = torch.matmul(X.reshape(-1, A.shape[1]), A.to(X.dtype).t())
     return XA if XA.dtype is X.dtype else XA.to(X.dtype)
 
 
 def _lora_first_ext(X, XA, W, W_quant, A, B, S, bias):
-    # LoRA_W with dropout or a lora_B bias, LoRA term first: one rounding of base + LoRA, as without them.
     dtype = X.dtype
     if bias is None:
         return matmul_lora(
@@ -387,8 +385,7 @@ def _lora_first_ext(X, XA, W, W_quant, A, B, S, bias):
         W = _dq.dequantize(W, W_quant, use_global_buffer = False, dtype = dtype, rows = XA.shape[0])
     X2d = X.reshape(-1, X.shape[-1])
     if _is_compiling():
-        # Functional, as in matmul_lora, and it follows an autocast. Never a no-op .to() on the output: torch 2.11
-        # then traces a backward that returns zeros for every gradient.
+        # Functional addmm; .to() only if the dtype differs, since torch 2.11 traces zero grads after a no-op .to().
         out = torch.addmm(out, X2d, W.t())
         if out.dtype is not dtype:
             out = out.to(dtype)
@@ -559,7 +556,6 @@ def _lora_AB_grads(
     need_B,
     XA = None,
 ):
-    # A, B transposed; Xd = X through the LoRA dropout mask. None for a frozen factor. XA: Xd @ A of the forward.
     if not (need_A or need_B):
         return None, None
     d_A = d_B = None
@@ -2346,7 +2342,6 @@ class LoRA_W(torch.autograd.Function):
             W_quant,
             S,
         )
-        # XA is rank wide: kept, the gradient of B needs no second X @ A.
         ctx.save_for_backward(A, B, X, mask, XA if _grad_needed(ctx, 4) else None)
         ctx.dropped = keep_dropped and mask is not None
         ctx.dropout_p = dropout_p
@@ -2507,7 +2502,6 @@ def frozen_base_lora_forward(proj, x, args, kwargs):
     return out if x.dim() == 3 else out.reshape(*shape[:-1], out.shape[-1])
 
 
-# fused: calls that ran LoRA_W; every other key counts calls left to PEFT's forward, by reason.
 LORA_FIRST_PEFT_STATS = collections.Counter()
 _HOOK_DICTS = ("_forward_hooks", "_forward_pre_hooks", "_backward_hooks", "_backward_pre_hooks")
 
@@ -2524,8 +2518,7 @@ def _has_global_module_hook():
 
 
 def _only_forward_runs(module):
-    # LoRA_W reads the weights and calls no submodule: a hook or a replaced forward (accelerate offload, a clipping
-    # layer, a user's probe) would be skipped.
+    # LoRA_W calls no submodule: a hook or a replaced forward (accelerate offload, a user's probe) would be skipped.
     state = module.__dict__
     if "forward" in state or "_hf_hook" in state:
         return False
@@ -2536,12 +2529,10 @@ def _only_forward_runs(module):
 
 
 def _is_bnb_4bit(base):
-    # _bnb is None where bitsandbytes has no kernels for this device: our 4-bit decode cannot run.
     return _bnb is not None and type(base) is _bnb.nn.Linear4bit
 
 
 def _lora_first_declined(proj, x, args, kwargs, plain):
-    """Why this call needs PEFT's forward, or None."""
     if args or kwargs:
         return "call arguments"
     if _is_compiling():
@@ -2582,10 +2573,8 @@ def _lora_first_declined(proj, x, args, kwargs, plain):
 
 
 def lora_first_peft_forward(proj, x, args, kwargs):
-    """PEFT Linear / Linear4bit forward as one LoRA_W op: base + LoRA is rounded to bf16 once, not the base alone
-    and then the sum, which drops LoRA updates under half a bf16 step (and the same in the input gradient).
-    unsloth_zoo's compiled PEFT forward calls it first; None means PEFT's forward runs."""
-    plain = _is_plain_lora(proj)  # no dropout, no lora_B bias: skips the slower PEFT property reads
+    """PEFT Linear / Linear4bit forward as one LoRA_W op, rounding base + LoRA once. None: PEFT's forward runs."""
+    plain = _is_plain_lora(proj)
     reason = _lora_first_declined(proj, x, args, kwargs, plain)
     if reason is not None:
         return _lora_first_skip(reason)
@@ -2596,7 +2585,7 @@ def lora_first_peft_forward(proj, x, args, kwargs):
     if torch.is_autocast_enabled(device_type):
         dtype = torch.get_autocast_dtype(device_type)
     else:
-        # A 4-bit base computes in x's dtype and returns it: a float32 x already adds the LoRA in float32.
+        # Dense bases return the dtype they computed in; a 4-bit base computes and returns x's dtype.
         dtype = base.weight.dtype if dense else in_dtype
     if dtype is not torch.bfloat16 or not in_dtype.is_floating_point:
         return _lora_first_skip("not bfloat16")
@@ -2624,7 +2613,6 @@ def lora_first_peft_forward(proj, x, args, kwargs):
     base_bias = base.bias
     if base_bias is not None:
         out = out + base_bias.to(dtype)
-    # A 4-bit base returns x's dtype, a dense one the dtype it computed in.
     return out if dense or in_dtype is dtype else out.to(in_dtype)
 
 
@@ -2635,8 +2623,6 @@ def _lora_first_skip(reason):
 
 
 def enable_lora_first_peft_forward(model):
-    """Mark the frozen bases of PEFT Linear / Linear4bit layers so that they run lora_first_peft_forward. Block swapped
-    layers, FSDP launches and bases on the fp8 / int8 GEMMs keep their own. UNSLOTH_LORA_FIRST_PEFT=0 marks nothing."""
     from ..models.float8_training import _block_swapped_modules
     from ..models.loader_utils import fsdp_will_wrap
 
