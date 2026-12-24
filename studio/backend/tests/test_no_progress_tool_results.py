@@ -10,7 +10,6 @@ import copy
 import json
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +18,6 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 import core.inference.llama_cpp as llama_cpp_module
-from core.inference import tool_loop_controller
 from core.inference.llama_cpp import _MAX_IDENTICAL_TOOL_RESULTS, LlamaCppBackend
 import core.inference.llama_cpp as _lc
 
@@ -139,14 +137,12 @@ def _tool_results(events: list[dict]) -> list[str]:
 
 
 @pytest.mark.parametrize("seconds", [0, 60])
-def test_a_tool_repeating_one_answer_is_told_so(monkeypatch, seconds):
-    clock = [0.0]
+def test_a_tool_repeating_one_answer_is_told_so(monkeypatch, tool_clock, seconds):
+    """The arguments vary every time, so only the RESULT can reveal the dead end."""
 
     def search(*_args, **_kwargs):
-        clock[0] += seconds
+        tool_clock[0] += seconds
         return _TRUNCATION_NOTICE
-
-    monkeypatch.setattr(tool_loop_controller, "time", SimpleNamespace(monotonic = lambda: clock[0]))
 
     streams = [[_call(f"attempt {i}", i), _done()] for i in range(_MAX_IDENTICAL_TOOL_RESULTS)]
     streams.append([_sse({"content": "I will work from what I have."}), _done()])

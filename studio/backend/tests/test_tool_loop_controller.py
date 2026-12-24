@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import sys
 import time
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -330,6 +329,14 @@ def test_duplicate_note_is_reworded_only_where_its_result_was_dropped():
     assert sent[2] is folded
     assert compacted[-1] is notes[0]
 
+    # The result fetched again is no reason to edit the prompt before it.
+    controller.begin_batch()
+    again = controller.record_result(controller.prepare_call({**search, "id": "call_1"}), "ok")
+    longer = [*compacted, again.model_message()]
+    assert controller.messages_to_send(longer) == [*sent, longer[-1]]
+    note = controller.record_noop(controller.prepare_call({**search, "id": "call_2"}))
+    assert controller.messages_to_send([*longer, note.model_message()])[-1] == note.model_message()
+
 
 @pytest.mark.parametrize("final", [False, True])
 def test_dropped_wording_never_outgrows_the_fitted_note(final):
@@ -463,7 +470,7 @@ def test_a_dropped_result_can_be_fetched_again_each_time_the_run_got_further():
         assert run(page) == "execute"
         assert run(page) == "duplicate"
     for epoch in range(3):
-        _run_command(controller, f"poll_{epoch}", f"epoch {epoch}")
+        _run_command(controller, f"epoch {epoch}")
         controller.messages_to_send([{"role": "user", "content": "go"}])
         assert run(page) == "execute"
 
@@ -1527,108 +1534,96 @@ def test_unapproved_card_keeps_its_identity_and_reason(reason, expected):
 
 def _run_command(
     controller,
-    call_id,
     output,
-    *,
-    waited = False,
     command = "tail -1 train.log",
+    clock = None,
+    note = False,
 ):
+    """``output`` is text, or what makes it. With ``clock`` the command takes a minute."""
     controller.begin_batch()
+    call_id = f"c{len(controller._history)}"
     decision = controller.prepare_call(_call("terminal", {"command": command}, call_id))
-    if decision.should_execute:
-        decision = replace(decision, started_at = time.monotonic() - (60 if waited else 0))
-        controller.record_result(decision, output)
-    else:
+    if not decision.should_execute:
         controller.record_noop(decision)
-    return decision.action
+        return decision.action
 
+    def execute(*_args):
+        if clock:
+            clock[0] += 60
+        return output() if callable(output) else output
 
-def test_polling_with_the_same_command_keeps_running():
-    controller = ToolLoopController(tools = [_tool("terminal")])
-    log = ["Building"]
-    for i in range(11):
-        log.append(f"{log[-1]}\n\n[INFO] module {i} done")
-    assert {_run_command(controller, f"c{i}", text) for i, text in enumerate(log)} == {"execute"}
-
-
-def test_a_poll_that_waits_may_see_the_same_state_many_times():
-    controller = ToolLoopController(tools = [_tool("terminal")])
-    actions = [_run_command(controller, f"c{i}", "still running", waited = True) for i in range(12)]
-    assert set(actions) == {"execute"}
-
-
-def test_a_wait_lets_the_next_command_look_again():
-    controller = ToolLoopController(tools = [_tool("terminal")])
-    for i in range(6):
-        for command, output in (("sleep 30", "(no output)"), ("cat log", "still building")):
-            waited = command == "sleep 30"
-            assert (
-                _run_command(controller, f"{command}{i}", output, waited = waited, command = command)
-                == "execute"
-            )
-
-
-_PLOT = '\n__FILES__:[{"name": "a.png", "size": 9}]\n__IMAGES__:["a.png"]'
-
-
-@pytest.mark.parametrize(
-    ("outputs", "waited"),
-    [
-        (["same"] * 5, False),
-        (["same", "same", repeated_result_message("terminal", 3, "same"), "same", "same"], False),
-        (
-            [f"ok{_PLOT}", f"ok{_PLOT}", repeated_result_message("terminal", 3, "ok") + _PLOT] * 2,
-            False,
-        ),
-        ([f'ok\n__FILES__:[{{"name": "run.log", "size": {i}}}]' for i in range(5)], False),
-        ([_timed_out_result("ready", 300, None, None)] * 5, True),
-    ],
-    ids = ["plain", "loop-note", "loop-note-before-envelope", "card-data", "time-limit"],
-)
-def test_a_command_stuck_on_one_output_still_ends(outputs, waited):
-    controller = ToolLoopController(tools = [_tool("terminal")])
-    actions = [
-        _run_command(controller, f"c{i}", text, waited = waited) for i, text in enumerate(outputs)
-    ]
-    assert actions[:5] == ["execute"] * 3 + ["duplicate"] * 2
-    assert controller.force_final_answer
+    result = decision.run(execute)
+    controller.record_result(
+        decision, repeated_result_message("terminal", 3, result) if note else result
+    )
+    return "execute"
 
 
 _ROWS = "".join(f"order {i} costs {i * 7}\n" for i in range(120))
 
 
-@pytest.mark.parametrize("saved", [False, True], ids = ["unsaved", "saved"])
-def test_one_output_cut_at_any_place_or_not_at_all_is_the_same(tmp_path, saved):
-    for limits in ((900, 1200, 700, 1500), (9999, 900, 9999, 0), (0, 100, 900, 9999)):
-        controller = ToolLoopController(tools = [_tool("terminal")])
-        actions = [
-            _run_command(
-                controller,
-                f"c{limit}",
-                _truncate(_ROWS, limit, str(tmp_path) if saved else None),
-            )
-            for limit in limits
-        ]
-        assert actions == ["execute"] * 3 + ["duplicate"]
-
-
 @pytest.mark.parametrize(
     "output",
     [
-        lambda i, note: f"(output omitted: 500 chars)\nstatus {i}",
-        lambda i, note: f"rows{note}\nstatus {i}",
-        lambda i, note: f"status {i}{note}",
-        lambda i, note: "row\n" * i + "\n\n... (500 chars)",
-        lambda i, note: _truncate(_ROWS * i, 900),
+        lambda i: "Building\n" + "[INFO] module done\n" * i,
+        lambda i: _truncate(_ROWS * i, 900),
+        lambda i: _truncate(f"{_ROWS}status {i}", 900),
+        # Only the first part of a very long output is held.
+        lambda i: _truncate(_ROWS, 900, omitted = (i, 0)),
     ],
-    ids = ["stub", "after-notice", "before-notice", "own-notice", "cut-log-grows"],
+    ids = ["log", "cut-log", "cut-tail", "part-of-a-log"],
 )
-def test_an_output_that_changes_around_a_cut_notice_keeps_running(tmp_path, output):
+def test_polling_with_the_same_command_keeps_running(output):
     controller = ToolLoopController(tools = [_tool("terminal")])
-    note = _truncate(_ROWS, 900, str(tmp_path))[-300:]
-    note = note[note.index("\n\n... (") :]
-    actions = [_run_command(controller, f"c{i}", output(i, note)) for i in range(1, 8)]
-    assert set(actions) == {"execute"}
+    assert {_run_command(controller, lambda: output(i)) for i in range(1, 12)} == {"execute"}
+
+
+def test_a_poll_that_waits_may_see_the_same_state_many_times(tool_clock):
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for _ in range(200):
+        assert not controller.force_final_answer
+        assert _run_command(controller, "still running", clock = tool_clock) == "execute"
+    _run_command(controller, "still running", clock = tool_clock)
+    assert controller.force_final_answer
+
+
+def test_a_wait_lets_the_next_command_look_again(tool_clock):
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for _ in range(6):
+        assert _run_command(controller, "(no output)", "sleep 30", clock = tool_clock) == "execute"
+        assert _run_command(controller, "still building", "cat log") == "execute"
+
+
+@pytest.mark.parametrize("saved", [False, True], ids = ["unsaved", "saved"])
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        ["same"] * 3,
+        [f'ok\n__FILES__:[{{"name": "a.png", "size": {i}}}]\n__IMAGES__:["a.png"]' for i in "123"],
+        [900, 1200, 700],
+        [9999, 0, 900],
+    ],
+    ids = ["plain", "card-data", "cut-elsewhere", "cut-or-whole"],
+)
+def test_a_command_stuck_on_one_output_still_ends(tmp_path, outputs, saved):
+    def output(shown):
+        workdir = str(tmp_path) if saved else None
+        return _truncate(_ROWS, shown, workdir) if isinstance(shown, int) else shown
+
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for i, shown in enumerate(outputs):
+        # The loop's own note on the third result is not a new output.
+        assert _run_command(controller, lambda: output(shown), note = i == 2) == "execute"
+    assert _run_command(controller, "never run") == "duplicate"
+    assert _run_command(controller, "never run") == "duplicate"
+    assert controller.force_final_answer
+
+
+def test_a_command_that_runs_into_its_time_limit_did_not_wait(tool_clock):
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    stuck = lambda: _timed_out_result("ready", 300, None, None)
+    actions = [_run_command(controller, stuck, clock = tool_clock) for _ in range(4)]
+    assert actions == ["execute"] * 3 + ["duplicate"]
 
 
 def test_what_a_repeated_command_wrote_can_be_read_again_but_not_written_again():
@@ -1644,19 +1639,17 @@ def test_what_a_repeated_command_wrote_can_be_read_again_but_not_written_again()
         return decision.action
 
     view, edit = ("view_image", {"path": "plot.png"}), ("edit_file", {"path": "a.py"})
-    assert _run_command(controller, "c0", "loss 0.9") == run(*view) == run(*edit) == "execute"
-    for i in range(1, 4):
-        assert _run_command(controller, f"c{i}", f"loss 0.{9 - i}") == run(*view) == "execute"
+    assert _run_command(controller, "loss 0.9") == run(*view) == run(*edit) == "execute"
+    for i in range(3):
+        assert _run_command(controller, f"loss 0.{i}") == run(*view) == "execute"
         assert run(*view) == run(*edit) == "duplicate"
 
 
 def test_the_same_command_twice_in_one_batch_runs_once():
     controller = ToolLoopController(tools = [_tool("terminal")])
     for i in range(4):
-        assert _run_command(controller, f"a{i}", f"step {i}") == "execute"
-        again = controller.prepare_call(
-            _call("terminal", {"command": "tail -1 train.log"}, f"b{i}")
-        )
+        assert _run_command(controller, f"step {i}") == "execute"
+        again = controller.prepare_call(_call("terminal", {"command": "tail -1 train.log"}, "b"))
         assert again.action == "duplicate"
         controller.record_noop(again)
     assert not controller.force_final_answer

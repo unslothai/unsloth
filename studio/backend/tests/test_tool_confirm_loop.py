@@ -3,11 +3,8 @@
 
 """Each decision is resolved right after tool_start, since the slot already exists by then."""
 
-from types import SimpleNamespace
-
 import pytest
 
-from core.inference import tool_loop_controller
 from core.inference.safetensors_agentic import run_safetensors_tool_loop
 from state import tool_approvals
 from state.tool_approvals import TOOL_REJECTED_MESSAGE, resolve_tool_decision
@@ -147,31 +144,24 @@ def test_duplicate_call_is_not_prompted():
     assert len(_tool_ends(events)) == 1
 
 
-def test_a_command_run_a_second_time_asks_again():
-    same = _tool_call("python", '{"code": "print(1)"}')
-    events, calls = _drive([same, same, "final answer"], ["allow", "deny"])
-    assert [start["awaiting_confirmation"] for start in _tool_starts(events)] == [True, True]
-    assert calls == [("python", {"code": "print(1)"})]
-
-
 @pytest.mark.parametrize(("slow", "runs"), [("user", 3), ("tool", 4)])
-def test_only_the_commands_own_time_makes_it_a_poll(monkeypatch, slow, runs):
-    clock = [0.0]
-
+def test_a_repeated_command_asks_each_time_and_only_its_own_time_makes_it_a_poll(
+    monkeypatch, tool_clock, slow, runs
+):
     def decide():
         while True:
-            clock[0] += 60 * (slow == "user")
+            tool_clock[0] += 60 * (slow == "user")
             yield "allow"
 
     def execute(self, name, arguments, **_kwargs):
-        clock[0] += 60 * (slow == "tool")
+        tool_clock[0] += 60 * (slow == "tool")
         self.calls.append((name, arguments))
         return "same"
 
-    monkeypatch.setattr(tool_loop_controller, "time", SimpleNamespace(monotonic = lambda: clock[0]))
     monkeypatch.setattr(_FakeExecuteTool, "__call__", execute)
     same = _tool_call("python", '{"code": "print(1)"}')
-    _events, calls = _drive([same] * 4 + ["final answer"], decide())
+    events, calls = _drive([same] * 4 + ["final answer"], decide())
+    assert [start["awaiting_confirmation"] for start in _tool_starts(events)] == [True] * runs
     assert len(calls) == runs
 
 

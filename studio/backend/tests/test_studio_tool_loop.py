@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -918,16 +917,13 @@ def test_settled_image_call_is_replayed_and_deduped_with_sent_arguments(executed
 
 @pytest.mark.parametrize(("seconds", "runs"), [(0, 3), (60, 4)])
 def test_a_repeated_command_runs_until_it_settles_unless_it_waited(
-    executed, monkeypatch, seconds, runs
+    executed, monkeypatch, tool_clock, seconds, runs
 ):
-    clock = [0.0]
-
     def execute(name, _arguments, **_kwargs):
-        clock[0] += seconds
+        tool_clock[0] += seconds
         executed.append(name)
         return "same"
 
-    monkeypatch.setattr(tool_loop_controller, "time", SimpleNamespace(monotonic = lambda: clock[0]))
     monkeypatch.setattr(loop_mod, "execute_tool", execute)
     call = {"index": 0, "function": {"name": "python", "arguments": '{"code": "poll()"}'}}
     turns = [
@@ -2712,40 +2708,3 @@ def test_each_python_call_runs_with_the_analysis_its_own_classification_made(exe
     assert all(isinstance(a, tools_mod.PythonCallAnalyses) for a in handed)
     assert handed[0] is not handed[1]
     assert [a for _code, a in classified] == handed
-
-
-def _cut_output(run, total, saved):
-    """The same output, cut a little later each time, as a small window does."""
-    head = "".join(f"order {i} costs {i * 7}\n" for i in range(40))[: 400 + 18 * run]
-    kept = "Not retained"
-    if saved:
-        whole = "The first 9 bytes of it are" if saved == "big" else "Full output"
-        kept = f"{whole} saved to .unsloth_tool_output/{saved}.txt"
-    return (
-        f"{head}\n\n... (truncated to {len(head)} chars for the model; showing the first "
-        f"{len(head)} chars of {total}, {total} chars total. {kept}.)"
-    )
-
-
-@pytest.mark.parametrize("saved", ["28706324faba", "big", ""])
-@pytest.mark.parametrize("grows, runs", [(False, 3), (True, 8)])
-def test_an_output_cut_elsewhere_each_time_is_still_the_same_output(
-    executed, monkeypatch, saved, grows, runs
-):
-    def execute(name, _arguments, **_kwargs):
-        executed.append(name)
-        run = len(executed)
-        # Of a very long output only the first part is saved, so its file keeps its name.
-        renamed = grows and saved not in ("", "big")
-        return _cut_output(run, 1700 + run * grows, f"{saved}{run}" if renamed else saved)
-
-    monkeypatch.setattr(loop_mod, "execute_tool", execute)
-    call = {"index": 0, "function": {"name": "terminal", "arguments": '{"command": "report"}'}}
-    turns = [
-        [_sse({"tool_calls": [{**call, "id": f"c{i}"}]}), _sse(finish = "tool_calls"), _DONE]
-        for i in range(8)
-    ]
-    done = [_sse({"content": "done"}), _sse(finish = "stop"), _DONE]
-    tool = {"type": "function", "function": {"name": "terminal"}}
-    _run(FakeTransport([*turns, done, done], heals = False), tools = [tool], bypass_permissions = True)
-    assert executed == ["terminal"] * runs

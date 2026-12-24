@@ -80,6 +80,8 @@ _REQUEST_RESULT_BUDGET: ContextVar = ContextVar(
 )
 
 _REQUEST_TEXT: ContextVar = ContextVar("unsloth_request_text", default = "")
+# Takes the hash of an output as it was before a small window cut it.
+_WHOLE_OUTPUT: ContextVar = ContextVar("unsloth_whole_output", default = None)
 
 import uuid
 import time
@@ -24920,6 +24922,8 @@ def _truncate(
     if limit is None:
         limit = _tool_result_char_budget()
     size = len(text) + omitted[0]
+    if (whole := _WHOLE_OUTPUT.get()) is not None:
+        whole[:] = [hash((text, size))]
     if omitted[0]:
         limit = min(limit, _SPILL_MAX_BYTES)
     cap, cost = limit, _appended_by_the_loop(text) + reserve_tokens

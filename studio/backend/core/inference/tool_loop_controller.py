@@ -8,22 +8,16 @@ from __future__ import annotations
 import ast
 import copy
 import json
-import math
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Collection, Literal, Mapping, NamedTuple, Sequence
+from typing import Any, Collection, Literal, Mapping, Sequence
 from urllib.parse import urlparse
 
 from core.inference.browser_agent import BROWSER_TOOL_NAMES, workspace_path_of
 from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.llama_tool_schema import unrelaxed
-from core.inference.mcp_images import (
-    is_image_tool,
-    loop_notes_start,
-    mark_as_taken,
-    split_images as split_mcp_images,
-)
+from core.inference.mcp_images import is_image_tool, mark_as_taken, split_images as split_mcp_images
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
@@ -216,19 +210,28 @@ class ToolCallDecision:
     status_text: str = ""
     noop_result: str = ""
     session_id: str = ""
-    started_at: float = field(default = math.inf, compare = False, repr = False)
+    # Set by ``run``. A call that waited is a poll; one that ran into its time limit was stuck.
+    waited: bool = field(default = False, compare = False, repr = False)
+    output: int | None = field(default = None, compare = False, repr = False)
 
     @property
     def should_execute(self) -> bool:
         return self.action == "execute"
 
-    def mark_started(self) -> None:
-        """Called as the tool starts: the user's time to approve it is not the call's."""
-        object.__setattr__(self, "started_at", time.monotonic())
+    def run(self, execute, **kwargs) -> Any:
+        """Execute the call, noting how long it took and what it put out before any cut or note."""
+        from .tools import _WHOLE_OUTPUT  # noqa: PLC0415 -- import cycle
 
-    def waited(self, result: str = "") -> bool:
-        """Whether a finished call took long enough to be a poll, and not by hitting its time limit."""
-        return time.monotonic() - self.started_at >= _WAITED_S and not _TIMED_OUT.search(result)
+        whole: list[int] = []
+        _WHOLE_OUTPUT.set(whole)
+        started = time.perf_counter()
+        result = execute(self.tool_name, self.arguments, **kwargs)
+        if self.tool_name in _SANDBOX_TOOLS:
+            shown = strip_result_for_model(result, self.tool_name, redact = False)
+            object.__setattr__(self, "output", whole[0] if whole else hash(shown))
+        waited = time.perf_counter() - started >= _WAITED_S and not _TIMED_OUT.search(str(result))
+        object.__setattr__(self, "waited", waited)
+        return result
 
     @property
     def card_id(self) -> str:
@@ -1205,41 +1208,6 @@ _SETTLED_RESULTS = 3
 _WAITED_S = 5.0
 POLL_TOOLS = _SANDBOX_TOOLS | {"background_task"}
 _TIMED_OUT = re.compile(r"^Execution timed out after \d+ seconds\.$", re.M)
-# The notices `tools._truncate` ends a cut output with, and all that can follow them.
-_CUT_NOTE = re.compile(
-    r"(?:\n\n\.\.\. \(truncated to \d+ chars for the model; (?:showing [^\n]*?, )?"
-    r"|\A\(output omitted: )"
-    r"(\d+) chars[^\n]*?(?:saved to \S*?(\w+\.txt)[^\n]*)?(?:\n  (?:sed -n|tail -c) [^\n]*\))?"
-    r"(?:\nHint: [^\n]*)?(?:\nExecution timed out after \d+ seconds\.)?"
-    r"(?:\n\n[^\n]*\.py has a syntax error now and will not run: (?s:.*))?\Z"
-)
-# The notice and the lines of up to three files that `tools._with_syntax_error` shows after it.
-_CUT_NOTE_CHARS = 8000
-
-
-class _Output(NamedTuple):
-    """What is shown of an output, with the length and content name of the whole of it."""
-
-    shown: str
-    size: int
-    name: str | None
-
-
-def _whole_output(text: str) -> _Output:
-    note = _CUT_NOTE.search(text, max(0, len(text) - _CUT_NOTE_CHARS))
-    if note is None or int(note[1]) <= note.start():
-        from .tools import _digest_and_head
-        return _Output(text, len(text), f"{_digest_and_head(text, 0)[0]}.txt")
-    return _Output(text[: note.start()], int(note[1]), note[2])
-
-
-def _same_whole(one: _Output, other: _Output) -> bool:
-    """A small window cuts the same output at another place each time, or not at all."""
-    if one.size != other.size or (one.name and other.name and one.name != other.name):
-        return False
-    return one.shown.startswith(other.shown) or other.shown.startswith(one.shown)
-
-
 # Known failures, or searches noted as finding nothing new, that end a run when nothing new comes in between.
 _SAME_FAILURES = 10
 # The same for calls of any kind, a poll that waits included: 200 looks at the same output.
@@ -1537,16 +1505,19 @@ class ToolLoopController:
         self._results: dict[str, dict[str, Any]] = {}
         self._unsent: set[str] = set()
         self._rerun_grant: dict[str, str] = {}
+        # How much the run had brought when a dropped result was last fetched again.
         self._reran: dict[str, int] = {}
         self._shown_later: set[str] = set()
         # Duplicate note text -> (keys it was sent for, its wording once a result is dropped).
         self._duplicate_notes: dict[str, tuple[set[str], str]] = {}
+        # By message id. A note stays reworded when its result is back: a prompt only grows at its end.
+        self._reworded: dict[int, tuple[Any, Any]] = {}
         # `_workspace_novel_at[key]` is the distinct-call count when `key` last ran.
         self._workspace_ran: set[str] = set()
         self._workspace_novel = 0
         self._workspace_novel_at: dict[str, int] = {}
-        self._batch_commands: set[str] = set()
-        self._same_output: dict[str, tuple[_Output, int]] = {}
+        # The last output of each command, and how many times in a row it came.
+        self._same_output: dict[str, tuple[int, int]] = {}
         self._new_outputs = 0
         self._duplicate_noop_counts: dict[str, int] = {}
         self._duplicate_noop_limit = max(1, duplicate_noop_limit)
@@ -1558,8 +1529,8 @@ class ToolLoopController:
         self._batch_names_a_tool = False
         self._force_final_answer = False
         # What each call has brought so far, and how many calls in a row only failed as before.
-        # By name or hash: a result can hold images.
-        self._outcomes: set[tuple[str, int, str | int]] = set()
+        # Hashed: a result can hold images.
+        self._outcomes: set[tuple[str, int]] = set()
         self._failed_again = 0
         self._nothing_new = 0
         self._awaiting_user = False
@@ -1582,7 +1553,6 @@ class ToolLoopController:
     def begin_batch(self, tool_calls: Sequence[Mapping[str, Any]] | None = None) -> None:
         self._awaiting_user = False
         self._batch_start = len(self._history)
-        self._batch_commands.clear()
         self._batch_names_a_tool = any(
             self.resolved_tool_name((call.get("function") or {}).get("name"))
             in self._allowed_tool_names
@@ -1592,25 +1562,9 @@ class ToolLoopController:
     def _may_have_changed(self, tool_name: str, key: str) -> bool:
         return (
             tool_name in _SANDBOX_TOOLS
-            and key not in self._batch_commands
-            and self._same_output.get(key, (None, 0))[1] < _SETTLED_RESULTS
+            and self._same_output.get(key, (0, 0))[1] < _SETTLED_RESULTS
+            and not any(call.key == key for call in self._history[self._batch_start or 0 :])
         )
-
-    def _note_output(self, decision: ToolCallDecision, text: str) -> None:
-        self._batch_commands.add(decision.key)
-        self._duplicate_noop_counts.pop(decision.key, None)
-        waited = decision.waited(text)
-        # What the tool said to the model, without the card's data and the loop's own notes.
-        text = strip_result_for_model(text, decision.tool_name, redact = False)
-        output = _whole_output(text[: loop_notes_start(text)])
-        last, times = self._same_output.get(decision.key, (None, 0))
-        if waited:
-            self._same_output.clear()
-        if last is not None and _same_whole(output, last):
-            self._same_output[decision.key] = (output, times + (not waited))
-        else:
-            self._same_output[decision.key] = (output, 1)
-            self._new_outputs += 1
 
     def _progress(self) -> int:
         return len(self._results) + self._new_outputs
@@ -1665,10 +1619,11 @@ class ToolLoopController:
             for note, (keys, removed) in self._duplicate_notes.items()
             if keys & missing
         }
-        if not stale:
+        if not stale and not self._reworded:
             return messages
         reworded = []
-        for message in messages:
+        for source in messages:
+            _, message = self._reworded.get(id(source), (source, source))
             content = message.get("content")
             if message.get("role") == "assistant":
                 new = content
@@ -1683,7 +1638,10 @@ class ToolLoopController:
                 ]
             else:
                 new = content
-            reworded.append(message if new == content else {**message, "content": new})
+            if new != content:
+                message = {**message, "content": new}
+                self._reworded[id(source)] = (source, message)
+            reworded.append(message)
         return reworded
 
     def _result_in(self, key: str, messages: Sequence[Mapping[str, Any]]) -> bool:
@@ -1907,8 +1865,8 @@ class ToolLoopController:
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
         self._awaiting_user = self._awaiting_user or awaits_user(result_text)
         result_text = self._cap_result(result_text, decision.tool_name)
-        whole = _whole_output(result_text)
-        outcome = (decision.key, whole.size, whole.name or hash(result_text))
+        output = hash(result_text) if decision.output is None else decision.output
+        outcome = (decision.key, output)
         # A reworded search is another call each time, so only the note on its result tells.
         stale_search = decision.tool_name in RAG_SEARCH_TOOLS and strip_result_for_model(
             result_text, decision.tool_name
@@ -1918,7 +1876,7 @@ class ToolLoopController:
             self._failed_again = self._nothing_new = 0
         else:
             self._nothing_new += 1
-            self._failed_again += stale_search or (failed and not decision.waited(result_text))
+            self._failed_again += stale_search or (failed and not decision.waited)
             self._force_final_answer = (
                 self._force_final_answer
                 or self._failed_again >= _SAME_FAILURES
@@ -1957,7 +1915,16 @@ class ToolLoopController:
                 self._duplicate_noop_counts.pop(key, None)
                 self._same_output.pop(key, None)
             if decision.tool_name in _SANDBOX_TOOLS:
-                self._note_output(decision, result_text)
+                self._duplicate_noop_counts.pop(decision.key, None)
+                last, times = self._same_output.get(decision.key, (None, 0))
+                if decision.waited:
+                    self._same_output.clear()
+                new = output != last
+                self._new_outputs += new
+                self._same_output[decision.key] = (
+                    output,
+                    1 if new else times + (not decision.waited),
+                )
             self._workspace_novel_at[decision.key] = self._workspace_novel
         completion = ToolCallCompletion(
             decision = decision,

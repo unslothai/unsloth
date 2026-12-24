@@ -11,7 +11,6 @@ import json
 import sys
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -28,7 +27,7 @@ from core.inference.llama_cpp import (
 from core.inference.tool_call_parser import NUDGE_TOOL_CALLS_STATUS
 from state import tool_approvals
 from state.tool_approvals import TOOL_REJECTED_MESSAGE, resolve_tool_decision
-from core.inference import llama_cpp, tool_loop_controller
+from core.inference import llama_cpp
 from core.inference.llama_cpp import _should_suppress_forced_no_tool_output as suppress
 import httpx
 
@@ -1786,7 +1785,7 @@ def test_duplicate_web_search_noop_allows_distinct_followup_tool(monkeypatch):
     ("deduplicate", "seconds", "runs"), [(True, 0, 3), (True, 60, 4), (False, 0, 4)]
 )
 def test_a_repeated_command_runs_until_its_output_has_settled(
-    monkeypatch, deduplicate, seconds, runs
+    monkeypatch, tool_clock, deduplicate, seconds, runs
 ):
     # #10379: the same output again is a duplicate, unless the call waited or deduplication is off.
     build = {"command": "./gradlew build"}
@@ -1795,13 +1794,11 @@ def test_a_repeated_command_runs_until_its_output_has_settled(
         [_sse({"content": "Built."}), _done()],
     ]
     backend = _make_backend(monkeypatch, streams, [])
-    clock = [0.0]
 
     def result(_name):
-        clock[0] += seconds
+        tool_clock[0] += seconds
         return "BUILD SUCCESSFUL"
 
-    monkeypatch.setattr(tool_loop_controller, "time", SimpleNamespace(monotonic = lambda: clock[0]))
     calls = _record_tool_calls(monkeypatch, result)
 
     events = _run_tool_loop(
