@@ -245,17 +245,18 @@ def make_room(
 
 def make_room_for_load(
     need_mib: Any,
-    device: Any,
+    target: Any,
     keep_repos: Iterable[Any],
     logger: Any = None,
 ) -> Optional[dict]:
-    """``make_room`` on a Radeon that shares the PC's memory. ``need_mib``: MiB on the card, or the memory plan."""
+    """``make_room`` on a Radeon that shares the PC's memory. ``need_mib``: MiB on the card, or the memory plan;
+    ``target``: a device or a load's device target."""
     if sys.platform != "win32" or not enabled():
         return None
     try:
         from .host_pinning import rocm_is_integrated
 
-        if not rocm_is_integrated(device):
+        if not rocm_is_integrated(getattr(target, "torch_device", target)):
             return None
         if not isinstance(need_mib, (int, float)):
             need_mib = (getattr(need_mib, "estimates", None) or {}).get("resident_required_mib")

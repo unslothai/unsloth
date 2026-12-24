@@ -14460,7 +14460,7 @@ class VideoBackend:
 
         # Unified memory has no offload: oversize is an OS kill; refuse after eviction, before weights load.
         raise_on_unified_memory_shortfall(plan, family = getattr(fam, "name", None), logger = logger)
-        make_room_for_load(plan, target.torch_device, (repo_id, base), logger)
+        make_room_for_load(plan, target, (repo_id, base), logger)
 
         # A first start compiles its INT8 check kernels beside the encoder start and the file reads below.
         if (
@@ -16757,7 +16757,7 @@ class VideoBackend:
             plan = _plan(transformer_gb + H3_TE_FILE_STREAM_GB + min(vae_gb, H3_VAE_BUILT_GB))
         raise_on_unified_memory_shortfall(plan, family = family, logger = logger)
         if before_load:
-            make_room_for_load(plan, target.torch_device, (fam.base_repo,), logger)
+            make_room_for_load(plan, target, (fam.base_repo,), logger)
         return bool(from_file)
 
     def _load_h3_modular_pipeline(
