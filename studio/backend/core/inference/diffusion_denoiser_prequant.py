@@ -26,7 +26,7 @@ def pipeline_seed_supported(fam: Any) -> bool:
 
 
 HOSTED_INT8_LORA_ENV = "UNSLOTH_DIFFUSION_HOSTED_INT8_LORA"
-# Not every hosted family: MiniMax-H3-Image merges adapters into its dense weights, FLUX.2 Klein LoKr files fail on int8
+# Not every hosted family: H3-Image checks its own (hosted_dit_takes_loras); FLUX.2 Klein LoKr files fail on int8
 # weights (diffusers fuses q/k/v for them), the rest are not checked.
 _HOSTED_INT8_LORA_FAMILIES = frozenset(
     {
@@ -40,12 +40,19 @@ _HOSTED_INT8_LORA_FAMILIES = frozenset(
 )
 
 
+def hosted_int8_loras_enabled() -> bool:
+    return (os.environ.get(HOSTED_INT8_LORA_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 def hosted_int8_takes_loras(fam: Any) -> bool:
     """Whether a load that names LoRAs may put them on the hosted int8 denoiser instead of fetching the released bf16
     one to quantize it again. ``UNSLOTH_DIFFUSION_HOSTED_INT8_LORA=0``: always the released one."""
-    if (os.environ.get(HOSTED_INT8_LORA_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
-        return False
-    return getattr(fam, "name", None) in _HOSTED_INT8_LORA_FAMILIES
+    return hosted_int8_loras_enabled() and getattr(fam, "name", None) in _HOSTED_INT8_LORA_FAMILIES
 
 
 def denoiser_prequant_source(

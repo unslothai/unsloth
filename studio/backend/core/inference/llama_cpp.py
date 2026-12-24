@@ -4005,32 +4005,37 @@ _GGUF_MARKUP_FIRST_BYTES = frozenset(b"<[")
 
 @contextlib.contextmanager
 def _hf_offline_if_unreachable():
-    """Refcounted so one guard exit cannot re-enable the Hub mid-request. Forces offline only when unreachable; no-op if the user set the env var."""
     try:
-        from utils.utils import force_hf_offline, force_hf_offline_state, hf_env_offline
+        from utils.utils import (
+            force_hf_offline,
+            force_hf_offline_state,
+            hf_user_offline,
+            hub_offline_scope,
+            hub_scope,
+        )
     except Exception:
         yield False
         return
 
-    ours, hf_hub_env_present = force_hf_offline_state()
-    # Membership keeps HF_HUB_OFFLINE=0 as a stay-online override. Read it under the refcount so a concurrent guard cannot look user-owned.
-    if hf_hub_env_present and not ours:
+    if hub_offline_scope():
+        yield True
+        return
+    # Presence, not value: HF_HUB_OFFLINE=0 is a stay-online override.
+    forced, set_by_user = force_hf_offline_state()
+    if set_by_user:
         yield False
         return
     # The hub ignores TRANSFORMERS_OFFLINE, so honour it here without probing.
-    if not ours and hf_env_offline():
-        with force_hf_offline():
+    user_offline = hf_user_offline()
+    if user_offline or _hf_unreachable():
+        if not user_offline and not forced:
+            logger.warning("Hugging Face endpoint unreachable; using local HF cache for this load.")
+        # Forced for the whole process too: threads that do not copy this context must not retry.
+        with force_hf_offline(), hub_scope(True):
             yield True
         return
-    # Already forced by an in-flight guard: reuse that verdict and hold a reference.
-    if not ours and not _hf_unreachable():
+    with hub_scope(False):
         yield False
-        return
-
-    if not ours:
-        logger.warning("Hugging Face endpoint unreachable; using local HF cache for this load.")
-    with force_hf_offline():
-        yield True
 
 
 def _hf_offline_if_unreachable_for(model_name):
@@ -9393,6 +9398,9 @@ _DFLASH_SPILL_CHAIN_MIN_CORES = 8
 _DFLASH_SPILL_CHAIN_MAX_TOTAL_MIB = 15 * 1024
 # The buffer between target and drafter holds one batch: 65 MiB instead of 260, one more layer on the card.
 _DFLASH_SPILL_CHAIN_BATCH = 512
+# llama.cpp uploads a prompt's CPU layers ahead of time only while 512 MiB stay free; this plan leaves about 470 to 510.
+_SCHED_PREFETCH_HEADROOM_ENV = "GGML_SCHED_PREFETCH_HEADROOM_MIB"
+_DFLASH_SPILL_CHAIN_PREFETCH_HEADROOM_MIB = 256
 
 # The projector fits at _MMPROJ_FIT_FLOOR_CTX (8192) but an Auto drafter is kept only down to
 # _FAST_MTP_MIN_CTX (65536); in between the drafter was dropped. Now the projector gives way: its
@@ -9702,6 +9710,13 @@ def _dflash_spill_chain_batch(cmd: Sequence[str], env: Mapping[str, str]) -> lis
     ):
         return []
     return ["--batch-size", str(_DFLASH_SPILL_CHAIN_BATCH)]
+
+
+def _dflash_spill_chain_env(env: Mapping[str, str]) -> Optional[dict]:
+    """``env`` that keeps the host weight prefetch in a spilled ngram-mod + DFlash2 launch; None if the user set it."""
+    if any(str(k).upper() == _SCHED_PREFETCH_HEADROOM_ENV for k in env):
+        return None
+    return {**env, _SCHED_PREFETCH_HEADROOM_ENV: str(_DFLASH_SPILL_CHAIN_PREFETCH_HEADROOM_MIB)}
 
 
 def _auto_dflash_spill_predicted(device_bytes: int, free_mib: Iterable[int]) -> bool:
@@ -15382,7 +15397,7 @@ def _gemma_lend_fit_target_argv(
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
 ) -> Optional[list[str]]:
-    """``cmd`` with the --fit-target a lending Gemma 4 needs on an 8 GB card, or None."""
+    """``cmd`` with the --fit-target a lending Gemma 4 needs on an 8 or 12 GB card, or None."""
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -15394,15 +15409,22 @@ def _gemma_lend_fit_target_argv(
         or not lends
         or free_mib is None
         or len(free_mib) != 1
-        or not _KV_LEND_FREE_MIB_8[0] < free_mib[0] <= _KV_LEND_FREE_MIB_8[1]
-        or not 0 < have < _GEMMA_SMALL_CARD_FIT_TARGET_MIB
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
     ):
         return None
+    want = 0
+    if _KV_LEND_FREE_MIB_8[0] < free_mib[0] <= _KV_LEND_FREE_MIB_8[1]:
+        want = _GEMMA_SMALL_CARD_FIT_TARGET_MIB
+    elif _KV_LEND_FREE_MIB[0] < free_mib[0] <= _KV_LEND_FREE_MIB[1] and env.get(
+        _KV_LEND_KEEP_ENV, "0"
+    ).strip() not in ("", "0"):
+        want = _GEMMA_12GB_FIT_TARGET_MIB
+    if not 0 < have < want:
+        return None
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
-    out[at] = str(_GEMMA_SMALL_CARD_FIT_TARGET_MIB)
+    out[at] = str(want)
     return out
 
 
@@ -16014,6 +16036,8 @@ _GEMMA_SMALL_CARD_MIN_LINK_GBPS = 15.0
 _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB = 2047
 # --fit-target: 640 left 175 MiB free at the lowest on an RTX 3070 Ti, 768 left 303.
 _GEMMA_SMALL_CARD_FIT_TARGET_MIB = 768
+# RTX 3060 with LLAMA_KV_LEND_KEEP: 512 left 95 MiB free, 640 left 195, 704 only 149, 832 left 273.
+_GEMMA_12GB_FIT_TARGET_MIB = 832
 
 
 def _gemma_small_card_lends(
@@ -57753,6 +57777,16 @@ class LlamaCppBackend:
                                         )
                                     )
                                 ),
+                            )
+                        if (
+                            _spill_chain_batch_pair
+                            and (_chain_env := _dflash_spill_chain_env(_attempt_env)) is not None
+                        ):
+                            _attempt_env = _chain_env
+                            logger.info(
+                                "Spilled DFlash plan: %s=%s keeps the early upload of CPU layers for prompts.",
+                                _SCHED_PREFETCH_HEADROOM_ENV,
+                                _chain_env[_SCHED_PREFETCH_HEADROOM_ENV],
                             )
                         if (
                             getattr(self, "_qsa_compact", False)
