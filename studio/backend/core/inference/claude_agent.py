@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import contextlib
 import importlib
 import json
 import os
@@ -60,9 +61,10 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
 _SIGNED_OUT = ("not logged in", "/login", "oauth token has expired", "invalid api key")
 
-_catalog: dict[str, Any] = {"version": None, "models": {}}
+# Windows are kept apart from the listing: every reply replaces the listing.
+_catalog: dict[str, Any] = {"version": None, "models": {}, "windows": {}}
 _cli_versions: dict[tuple[str, float], Optional[str]] = {}
-# Lookups that found nothing: model (None: no listing at all) -> (expiry, CLI and listing it saw).
+# Lookups that found nothing: model (None: no listing at all) -> (expiry, _miss_state).
 _misses: dict[Optional[str], tuple[float, tuple]] = {}
 _probing: dict[tuple[asyncio.AbstractEventLoop, Optional[str]], asyncio.Future] = {}
 
@@ -157,16 +159,14 @@ def _options(
 
 def remember_models(info: dict[str, Any]) -> None:
     version = info.get("claude_code_version")
-    previous = _catalog["models"] if version == _catalog["version"] else {}
-    models = {}
-    for model in info.get("models") or []:
-        if not isinstance(model, dict) or model.get("value") in (None, "default"):
-            continue
-        entry = dict(model)
-        entry["context_window"] = (previous.get(model["value"]) or {}).get("context_window")
-        models[model["value"]] = entry
-    _catalog["version"] = version
-    _catalog["models"] = models
+    if version != _catalog["version"]:
+        _catalog["version"] = version
+        _catalog["windows"] = {}
+    _catalog["models"] = {
+        model["value"]: model
+        for model in info.get("models") or []
+        if isinstance(model, dict) and model.get("value") not in (None, "default")
+    }
 
 
 def _model_entry(model: str) -> Optional[dict[str, Any]]:
@@ -174,6 +174,10 @@ def _model_entry(model: str) -> Optional[dict[str, Any]]:
     return models.get(model) or next(
         (entry for entry in models.values() if entry.get("resolvedModel") == model), None
     )
+
+
+def _window_key(model: str) -> str:
+    return (_model_entry(model) or {"value": model})["value"]
 
 
 def _model_object(entry: dict[str, Any]) -> dict[str, Any]:
@@ -184,7 +188,7 @@ def _model_object(entry: dict[str, Any]) -> dict[str, Any]:
         "alias": entry.get("resolvedModel") not in (None, entry["value"]),
         "efforts": [effort for effort in efforts or [] if effort in EFFORTS],
         "thinking_off": bool(entry.get("supportsThinkingOff")),
-        "context_window": entry.get("context_window"),
+        "context_window": _catalog["windows"].get(entry["value"]),
     }
 
 
@@ -208,14 +212,17 @@ def thinking_config(model: str, enable_thinking: Optional[bool]) -> dict[str, An
     return {"type": "adaptive", "display": "summarized"}
 
 
-async def _discover_windows(client, entries: list[dict[str, Any]]) -> None:
-    version = _catalog["version"]
+async def _discover_windows(
+    client,
+    models: list[str],
+    launched: Optional[str] = None,
+) -> None:
+    windows = _catalog["windows"]
     deadline = time.monotonic() + _DISCOVERY_BUDGET_S
-    for entry in entries:
+    for model in models:
         try:
-            await asyncio.wait_for(
-                client.set_model(entry["value"]), timeout = deadline - time.monotonic()
-            )
+            if model != launched:
+                await asyncio.wait_for(client.set_model(model), timeout = deadline - time.monotonic())
             usage = await asyncio.wait_for(
                 client.get_context_usage(), timeout = deadline - time.monotonic()
             )
@@ -226,34 +233,32 @@ async def _discover_windows(client, entries: list[dict[str, Any]]) -> None:
         # rawMaxTokens is the model's window; maxTokens can be Claude Code's compaction limit.
         window = usage.get("rawMaxTokens") if isinstance(usage, dict) else None
         if isinstance(window, int) and window > 0:
-            entry["context_window"] = window
-            # Another connection may have replaced the listing while this one was asking.
-            current = _catalog["models"].get(entry["value"])
-            if current is not None and _catalog["version"] == version:
-                current["context_window"] = window
+            windows[_window_key(model)] = window
 
 
 async def _probe(
     sdk,
     cli: str,
-    discover: Optional[list[str]] = None,
+    model: Optional[str] = None,
+    aliases: bool = False,
 ) -> dict[str, Any]:
-    client = sdk.ClaudeSDKClient(_options(sdk, cli))
+    # set_model sends a billed request for an id outside the listing; a launch with it does not.
+    client = sdk.ClaudeSDKClient(_options(sdk, cli, **({"model": model} if model else {})))
     try:
         await asyncio.wait_for(client.connect(), timeout = 30)
         info = await client.get_server_info() or {}
         if not _account_label(info.get("account") or {}):
             return info
         remember_models(info)
-        if discover is not None:
-            wanted = {(_model_entry(model) or {}).get("value") for model in discover}
+        if model:
+            await _discover_windows(client, [model], launched = model)
+        elif aliases:
             await _discover_windows(
                 client,
                 [
-                    entry
+                    value
                     for value, entry in _catalog["models"].items()
-                    if entry.get("context_window") is None
-                    and (value in wanted if discover else entry.get("resolvedModel") != value)
+                    if value not in _catalog["windows"] and entry.get("resolvedModel") != value
                 ],
             )
         return info
@@ -262,11 +267,8 @@ async def _probe(
 
 
 def _miss_state(cli: str) -> tuple:
-    """What a miss depends on: a CLI update, a sign-in or a new listing makes it stale."""
-    listing = tuple(
-        (value, entry.get("resolvedModel")) for value, entry in _catalog["models"].items()
-    )
-    return _cli_key(cli), _catalog["version"], listing
+    """What a miss depends on: a CLI update or a first sign-in makes it stale."""
+    return _cli_key(cli), _catalog["version"], bool(_catalog["models"])
 
 
 def _missed(cli: str, model: Optional[str]) -> bool:
@@ -278,15 +280,12 @@ def _missed(cli: str, model: Optional[str]) -> bool:
 
 
 async def _look_up(sdk, cli: str, model: Optional[str]) -> None:
-    try:
-        await _probe(sdk, cli, discover = None if model is None else [model])
-    except Exception:
-        pass
-    if _catalog["models"]:
-        if model is None or (_model_entry(model) or {}).get("context_window"):
-            return
-    else:
+    with contextlib.suppress(Exception):
+        await _probe(sdk, cli, model)
+    if not _catalog["models"]:
         model = None
+    elif model is None or _window_key(model) in _catalog["windows"]:
+        return
     now = time.monotonic()
     for stale in [name for name, (expiry, _) in _misses.items() if expiry <= now]:
         del _misses[stale]
@@ -349,7 +348,7 @@ async def claude_agent_status() -> dict[str, Any]:
         status.update(version = version, message = outdated, problem = "failed")
         return status
     try:
-        info = await _probe(sdk, cli, discover = [])
+        info = await _probe(sdk, cli, aliases = True)
     except Exception as exc:
         status.update(message = f"Claude Code did not start: {exc or 'timed out'}", problem = "failed")
         return status
@@ -372,14 +371,12 @@ async def claude_agent_models() -> list[dict[str, Any]]:
 
 
 async def claude_agent_context_window(model: str) -> int:
-    entry = _model_entry(model)
-    if entry is None or entry.get("context_window") is None:
+    if _window_key(model) not in _catalog["windows"]:
         sdk = _sdk()
         cli = find_cli()
         if sdk is not None and cli is not None:
             await _look_up_once(sdk, cli, model)
-        entry = _model_entry(model)
-    return (entry or {}).get("context_window") or FALLBACK_CONTEXT_WINDOW
+    return _catalog["windows"].get(_window_key(model), FALLBACK_CONTEXT_WINDOW)
 
 
 def _text(content: Any) -> str:

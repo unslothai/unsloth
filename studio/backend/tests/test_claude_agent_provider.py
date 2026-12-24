@@ -145,6 +145,7 @@ def _fake_sdk(turns, server_info, connect_error, windows):
             self.queue = asyncio.Queue()
             self.player = None
             self.model = getattr(options, "model", None)
+            self.set_models = []
             sdk.clients.append(self)
 
         async def connect(self):
@@ -154,9 +155,10 @@ def _fake_sdk(turns, server_info, connect_error, windows):
                 raise ClaudeSDKError(connect_error)
 
         async def get_server_info(self):
-            return server_info
+            return server_info(self.options) if callable(server_info) else server_info
 
         async def set_model(self, model):
+            self.set_models.append(model)
             self.model = model
 
         async def get_context_usage(self):
@@ -293,7 +295,7 @@ def _tool_turn(
 
 @pytest.fixture(autouse = True)
 def _fresh_catalog(monkeypatch):
-    monkeypatch.setattr(claude_agent, "_catalog", {"version": None, "models": {}})
+    monkeypatch.setattr(claude_agent, "_catalog", {"version": None, "models": {}, "windows": {}})
     monkeypatch.setattr(claude_agent, "_misses", {}, raising = False)
 
 
@@ -1727,25 +1729,41 @@ def test_a_second_request_on_a_busy_thread_runs_without_touching_its_session(mon
     assert len(record["checkpoints"]) == 1
 
 
-WINDOWS = {"opus": 1_000_000}
+WINDOWS = dict.fromkeys(["opus", "claude-opus-5-5", "claude-opus-4-8"], 1_000_000)
 
 
 def _window(model):
     return ExternalProviderClient("claude_agent", "", "").served_context_window(model)
 
 
+def _info_as_launched(options):
+    # Claude Code adds the model it was launched with to its listing.
+    model = getattr(options, "model", None)
+    known = {None, *(m.get(key) for m in MODELS for key in ("value", "resolvedModel"))}
+    return {**INFO, "models": MODELS + [{"value": model}] * (model not in known)}
+
+
 @pytest.mark.parametrize(
     ("model", "window"),
-    [("opus", 1_000_000), ("claude-opus-5-5", 1_000_000), ("sonnet", 200_000)],
+    [
+        ("opus", 1_000_000),
+        ("claude-opus-5-5", 1_000_000),
+        ("claude-opus-4-8", 1_000_000),
+        ("claude-no-usage", 200_000),
+    ],
 )
-def test_a_tool_turn_looks_the_window_up_once(monkeypatch, tmp_path, executed, model, window):
+def test_tool_turns_look_the_window_up_once(monkeypatch, tmp_path, executed, model, window):
     turn = [
         step
         for i in range(5)
         for step in _tool_turn([(f"toolu_{i}", "get_time", {"city": f"City {i}"})])
-    ]
+    ] + [_text("Done."), _result()]
     sdk = _install(
-        monkeypatch, tmp_path, turns = [turn + [_text("Done."), _result()]], windows = WINDOWS
+        monkeypatch,
+        tmp_path,
+        turns = [turn, turn],
+        server_info = _info_as_launched,
+        windows = WINDOWS,
     )
     seen = []
 
@@ -1753,14 +1771,18 @@ def test_a_tool_turn_looks_the_window_up_once(monkeypatch, tmp_path, executed, m
         seen.append(await _window(model))
         return seen[-1]
 
-    lines = _loop(ClaudeAgentTransport(model = model), served_window = served_window)
+    for _ in range(2):
+        lines = _loop(ClaudeAgentTransport(model = model), served_window = served_window)
+        assert "Done." in _content(lines)
+        # Another chat's reply, or a status check, lists the models without this one.
+        claude_agent.remember_models(INFO)
 
-    assert len(executed) == 5
-    assert "Done." in _content(lines)
-    assert len(seen) > 5 and set(seen) == {window}
-    probe, chat = sdk.clients
+    assert len(executed) == 10
+    assert len(seen) > 10 and set(seen) == {window}
+    probe, *chats = sdk.clients
     assert probe.sent == [] and probe.disconnected
-    assert len(chat.results) == 5
+    assert probe.set_models == []
+    assert [len(chat.results) for chat in chats] == [5, 5]
 
 
 def test_a_cli_that_does_not_start_is_not_started_for_every_lookup(monkeypatch, tmp_path):
@@ -1780,7 +1802,7 @@ def test_a_cli_that_does_not_start_is_not_started_for_every_lookup(monkeypatch, 
     assert len(sdk.clients) == 2
 
 
-@pytest.mark.parametrize("change", ["cli update", "sign in", "new listing", "status", "expiry"])
+@pytest.mark.parametrize("change", ["cli update", "sign in", "status", "expiry"])
 def test_a_missed_window_is_looked_up_again_after_a_change(monkeypatch, tmp_path, change):
     windows = {}
     info = dict(INFO)
@@ -1798,8 +1820,6 @@ def test_a_missed_window_is_looked_up_again_after_a_change(monkeypatch, tmp_path
         info["account"] = INFO["account"]
         # What a reply does once its own connection is signed in.
         claude_agent.remember_models(info)
-    elif change == "new listing":
-        claude_agent.remember_models({**INFO, "models": MODELS[:3]})
     elif change == "status":
         windows.clear()
         assert asyncio.run(claude_agent.claude_agent_status())["ready"]
