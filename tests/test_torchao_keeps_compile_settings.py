@@ -66,6 +66,21 @@ def test_every_quantizing_load_keeps_them_also_when_it_fails():
     assert not inductor.coordinate_descent_tuning
 
 
+def test_saving_a_qat_model_leaves_the_tuner_off(tmp_path, monkeypatch):
+    from unsloth import save
+
+    def convert(model):
+        quantize_(model, Int8WeightOnlyConfig())
+        assert inductor.coordinate_descent_tuning
+        raise InterruptedError
+
+    monkeypatch.setattr(save, "_convert_torchao_model", convert)
+    model = torch.nn.Sequential(torch.nn.Linear(8, 8))
+    with pytest.raises(InterruptedError):
+        save._unsloth_save_torchao_with_attached_config(model, str(tmp_path), None)
+    assert not inductor.coordinate_descent_tuning
+
+
 def _save(folder):
     from tokenizers import Tokenizer, models
     from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast

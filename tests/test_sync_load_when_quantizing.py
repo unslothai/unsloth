@@ -10,6 +10,7 @@ import sys
 import types
 
 import pytest
+import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
 from transformers5_loading import require_core_model_loading  # noqa: E402
@@ -39,7 +40,7 @@ def _load_helper():
         )
     ]
     assert len(keep) == 3
-    namespace = {"contextlib": contextlib, "os": os}
+    namespace = {"contextlib": contextlib, "os": os, "torch": torch}
     exec(compile(ast.Module(body = keep, type_ignores = []), "loader_utils", "exec"), namespace)
     return namespace["sync_load_when_quantizing"]
 
