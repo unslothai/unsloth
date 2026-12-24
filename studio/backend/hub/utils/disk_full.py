@@ -15,7 +15,7 @@ _ERRNOS = frozenset({errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)})
 _WINERRORS = frozenset({112, 39})
 
 _TEXT = re.compile(
-    r"no space left on device|\[errno 28\]|os error 28\b|dis[ck] quota exceeded|"
+    r"no space left on device|\[errno 28\]|os error 28\b|dis[ck] quota exceeded|\[errno 122\]|"
     r"not enough space on the disk|\[winerror (?:112|39)\]",
     re.I,
 )

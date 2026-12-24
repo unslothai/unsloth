@@ -96,3 +96,10 @@ def test_other_errors_stay_what_they_were(system, platform, text):
     system(platform)
     assert fetch_failure_kind(RuntimeError(text)) != "disk_full"
     assert download_registry.humanize_worker_error(text) == text
+
+
+@pytest.mark.parametrize("text", ["[Errno 122] quota", "Disc quota exceeded (os error 69)"])
+def test_a_used_up_quota_counts_as_a_full_disk(text):
+    from core.inference.diffusion_te_prequant import disk_full_detail
+    assert disk_full_detail(text, None, local_files_only = True)
+    assert fetch_failure_kind(RuntimeError(text)) == "disk_full"
