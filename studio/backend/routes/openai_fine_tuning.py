@@ -625,8 +625,12 @@ def _transient(exc: HTTPException) -> bool:
 def _training_busy() -> bool:
     from core.training import get_training_backend
     from routes import training as training_routes
+    from routes.benchmarks import benchmark_holds_gpu
+
     return bool(
-        get_training_backend().is_training_active() or training_routes._diffusion_training_active()
+        get_training_backend().is_training_active()
+        or training_routes._diffusion_training_active()
+        or benchmark_holds_gpu()
     )
 
 

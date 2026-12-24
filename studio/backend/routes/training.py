@@ -3363,6 +3363,10 @@ async def start_training(
                 return _start_request_response(record)
             reserved_start_request_id = request.start_request_id
 
+        from routes.benchmarks import refuse_if_sweep_holds
+
+        refuse_if_sweep_holds()
+
         # No in-process ensure_transformers_version(): worker.py activates it before ML imports.
         from utils.transformers_latest import is_install_in_progress
 
@@ -4758,6 +4762,9 @@ async def start_diffusion_training(
 ):
     """Start an SDXL LoRA training job from an image + caption dataset."""
     from core.training.diffusion_training_service import get_diffusion_training_service
+    from routes.benchmarks import refuse_if_sweep_holds
+
+    refuse_if_sweep_holds()
 
     # API-key auth: refuse while a request is in flight, since freeing GPU kills the stream.
     if via_api_key is True:

@@ -159,7 +159,9 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
         if (!running && !owned) return;
         set({ phase: "running" });
         try {
-          if (running) await pollUntilDone(set);
+          const job = running ? await pollUntilDone(set) : status.job;
+          if (job?.status === "error")
+            set({ error: job.error ?? "llama-bench failed" });
           // Another device's run keeps its lease until that device has put chat's model back.
           if (owned) await putChatBack(set, get);
         } finally {

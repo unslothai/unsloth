@@ -211,8 +211,6 @@ LOAD_PATHS = (
     "/models/load",
     "/models/unload",
 )
-# Refused during a benchmark too. Image and video loads check the lease beside their training guard.
-TRAINING_START_PATHS = ("/api/train/start", "/api/train/diffusion/start")
 # Matched by _is_inference_path but never generate on the server.
 _NOT_GENERATIONS = ("/count_tokens", "/embeddings")
 
@@ -269,30 +267,25 @@ GPU_BUSY_DETAIL = (
 )
 
 
-async def _answer_busy(scope, receive, send) -> None:
-    from starlette.responses import JSONResponse
-    await JSONResponse({"detail": _busy_detail()}, status_code = 409)(scope, receive, send)
-
-
 def _busy_detail() -> str:
     lease = _lease
     return GPU_BUSY_DETAIL if lease and lease["kind"] == "llama-bench" else SWEEP_BUSY_DETAIL
 
 
-def _lease_live_against(holder: Optional[str]) -> bool:
+def benchmark_holds_gpu(holder: Optional[str] = None) -> bool:
     with _lease_lock:
         return _lease_holds_against(holder)
 
 
 def refuse_if_sweep_holds(request = None) -> None:
-    """409 a model swap that bypasses LOAD_PATHS (auto-switch, preview, image or video) under another holder's
-    lease, of any kind: like a /load, it would reload the server mid-sweep or take the GPU back
-    from llama-bench."""
+    """409 GPU work that bypasses LOAD_PATHS (auto-switch, preview, image, video, training, export)
+    under another holder's lease, of any kind: it would reload the server mid-sweep or take the GPU
+    back from llama-bench."""
     if _lease is None:
         return
     headers = getattr(request, "headers", None)
     holder = headers.get(LEASE_HEADER.decode()) if headers is not None else None
-    if _lease_live_against(holder):
+    if benchmark_holds_gpu(holder):
         from fastapi import HTTPException
         raise HTTPException(status_code = 409, detail = _busy_detail())
 
@@ -332,16 +325,12 @@ class BenchmarkTrafficMiddleware:
                 None,
             )
             # Uncredentialed calls go on to the route's own 401.
-            if (
-                path.rstrip("/") in TRAINING_START_PATHS
-                and _lease_live_against(holder)
-                and _carries_bearer_credentials(scope, path)
-            ):
-                await _answer_busy(scope, receive, send)
-                return
             if path.rstrip("/") in LOAD_PATHS and _carries_bearer_credentials(scope, path):
                 if not await _admit_load_in_turn(holder):
-                    await _answer_busy(scope, receive, send)
+                    from starlette.responses import JSONResponse
+                    await JSONResponse({"detail": _busy_detail()}, status_code = 409)(
+                        scope, receive, send
+                    )
                     return
                 # A load still running after its client left (inference's padded answer) keeps
                 # counting until it ends, not until the response does.

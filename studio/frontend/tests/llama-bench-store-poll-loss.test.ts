@@ -198,3 +198,12 @@ test("a device that only watched a run leaves its lease to the one that owes the
   assert.deepEqual(calls.release, []);
   assert.equal(store.getState().phase, "idle");
 });
+
+test("a run that failed after a reload shows why", async () => {
+  const { store } = world(
+    async () => ({ ...JOB, status: "error", error: "failed to load model" }),
+    () => ({ available: true, job: JOB }),
+  );
+  await store.getState().refresh();
+  assert.equal(store.getState().error, "failed to load model");
+});

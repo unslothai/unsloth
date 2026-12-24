@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import asyncio
 import os
 import sys
 import time
@@ -384,7 +385,7 @@ def test_the_child_gets_chats_gpu_mask(bench, monkeypatch):
     assert spawned[0]["CUDA_VISIBLE_DEVICES"] == "1" and "HIP_VISIBLE_DEVICES" not in spawned[0]
 
 
-@pytest.mark.parametrize("busy", ["kept", "image", "training"])
+@pytest.mark.parametrize("busy", ["kept", "image", "training", "export"])
 def test_a_run_is_refused_while_something_else_holds_the_gpu(bench, monkeypatch, busy):
     from core.inference import gpu_arbiter, model_slots
 
@@ -394,11 +395,16 @@ def test_a_run_is_refused_while_something_else_holds_the_gpu(bench, monkeypatch,
         monkeypatch.setattr(model_slots, "slots", [object()])
     elif busy == "image":
         monkeypatch.setattr(gpu_arbiter, "holds", lambda kind: kind == gpu_arbiter.DIFFUSION)
+    elif busy == "export":
+        from core.export import get_export_backend
+        monkeypatch.setattr(get_export_backend(), "current_checkpoint", "/runs/checkpoint")
+        monkeypatch.setattr(get_export_backend(), "is_worker_alive", lambda: True)
     else:
         monkeypatch.setattr(inference_routes, "_training_is_active", lambda: True)
     res = client.post("/api/benchmarks/llama-bench/run", json = {})
     assert res.status_code == 409
-    assert ("Training" if busy == "training" else "Other models") in res.json()["detail"]
+    says = {"training": "Training", "export": "An export"}.get(busy, "Other models")
+    assert says in res.json()["detail"]
     assert unloads == [] and benchmarks_routes._lease is None
 
 
@@ -434,10 +440,10 @@ def test_the_tab_names_its_run(bench):
     assert bad.status_code == 422
 
 
-def test_training_and_media_loads_are_refused_during_a_run(bench):
+def test_other_gpu_work_is_refused_during_a_run(bench):
     from fastapi import HTTPException
 
-    from routes import video
+    from routes import export, openai_fine_tuning, video
 
     client, slow, _ = bench
     # Shared by the load routes, media auto-switch and video restyle.
@@ -445,34 +451,57 @@ def test_training_and_media_loads_are_refused_during_a_run(bench):
         inference_routes._guard_diffusion_load_against_training,
         video._guard_video_load_against_training,
     )
-    paths = benchmarks_routes.TRAINING_START_PATHS
     app = client.app
-    for path in (*paths, "/api/inference/load"):
-        app.add_api_route(path, lambda: {"started": True}, methods = ["POST"])
+    app.add_api_route("/api/inference/load", lambda: {}, methods = ["POST"])
     app.add_middleware(benchmarks_routes.BenchmarkTrafficMiddleware)
     auth = {"Authorization": "Bearer token"}
-    assert [client.post(p, headers = auth).status_code for p in paths] == [200] * len(paths)
     for guard in guards:
         guard()
+    assert not openai_fine_tuning._training_busy()
     slow["on"] = True
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
     mounted = TestClient(app, root_path = "/studio")
-    for path in (*paths, "/api/inference/load"):
-        for res in (client.post(path, headers = auth), mounted.post(f"/studio{path}", headers = auth)):
-            assert res.status_code == 409
-            assert res.json()["detail"] == benchmarks_routes.GPU_BUSY_DETAIL
-    for guard in guards:
+    for res in (
+        client.post("/api/inference/load", headers = auth),
+        mounted.post("/studio/api/inference/load", headers = auth),
+    ):
+        assert res.status_code == 409
+        assert res.json()["detail"] == benchmarks_routes.GPU_BUSY_DETAIL
+    for refuse in (*guards, lambda: asyncio.run(export._ensure_export_supported())):
         with pytest.raises(HTTPException) as refused:
-            guard()
+            refuse()
         assert refused.value.detail == benchmarks_routes.GPU_BUSY_DETAIL
+    # A fine-tuning job sent to the API waits in its queue.
+    assert openai_fine_tuning._training_busy()
     client.delete("/api/benchmarks/llama-bench/run")
     _wait(client)
 
 
-def test_the_fenced_paths_are_real_routes():
+def test_training_starts_check_the_lease(bench, monkeypatch):
+    from fastapi import HTTPException
+
+    from models import TrainingStartRequest
     from routes import training
-    served = {f"/api/train{r.path}" for r in training.router.routes}
-    assert set(benchmarks_routes.TRAINING_START_PATHS) <= served
+
+    monkeypatch.setattr(
+        benchmarks_routes,
+        "_lease",
+        {"holder": "h", "kind": "llama-bench", "expires": float("inf"), "outside": 0},
+    )
+    request = TrainingStartRequest(
+        model_name = "unsloth/Qwen3-0.6B",
+        hf_dataset = "org/data",
+        training_type = "LoRA/QLoRA",
+        format_type = "auto",
+    )
+    for start in (
+        lambda: training.start_training(request, current_subject = "unsloth", via_api_key = False),
+        lambda: training.start_diffusion_training(None, current_subject = "u", via_api_key = False),
+    ):
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(start())
+        assert refused.value.status_code == 409
+        assert refused.value.detail == benchmarks_routes.GPU_BUSY_DETAIL
 
 
 def test_an_image_load_that_got_in_first_stops_the_run(bench, monkeypatch):

@@ -390,6 +390,7 @@ def _run(job: _Job, binary: Path, gguf: str, placement: _Placement) -> None:
 
 def _refuse_beside_other_gpu_work() -> None:
     """Another model or a training run on the GPU would change the numbers and take the memory."""
+    from core.export import get_export_backend
     from core.inference import gpu_arbiter, model_slots
     from routes.inference import _training_is_active
 
@@ -397,6 +398,12 @@ def _refuse_beside_other_gpu_work() -> None:
         raise HTTPException(
             status_code = 409,
             detail = "Training is running. Start llama-bench once it finishes.",
+        )
+    export = get_export_backend()
+    if export.is_export_active() or (export.current_checkpoint and export.is_worker_alive()):
+        raise HTTPException(
+            status_code = 409,
+            detail = "An export is using the GPU. Start llama-bench once it finishes.",
         )
     if model_slots.resident() or any(
         gpu_arbiter.holds(kind) for kind in (gpu_arbiter.DIFFUSION, gpu_arbiter.VIDEO)
