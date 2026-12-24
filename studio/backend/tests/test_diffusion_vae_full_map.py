@@ -657,6 +657,16 @@ def test_a_latent_the_tiles_can_cut_keeps_the_ladder(short_card):
     assert not oom._one_tile(vae, _latent())
     assert oom._one_tile(vae, _latent(side = 32))
     assert [s[0] for s in oom._ladder_steps(True, True)] == ["freed", "offload"]
+    assert [s[0] for s in oom._ladder_steps(True, True, one_tile = True)] == [
+        "freed",
+        "offload",
+        "strips",
+    ]
+    assert [s[0] for s in oom._ladder_steps(False, True, one_tile = True)] == [
+        "freed",
+        "offload",
+        "strips",
+    ]
     assert [s[0] for s in oom._ladder_steps(False, True)] == ["freed", "tiled", "offload"]
 
 
@@ -670,3 +680,34 @@ def test_a_whole_decode_that_fits_never_takes_the_strips(monkeypatch):
     assert oom.install(vae)
     monkeypatch.setattr(oom, "_strip_decode", lambda *_a: pytest.fail("strips"))
     assert torch.equal(_decode(vae, z, tiled = True), want)
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_the_strips_come_after_the_streamed_weights_and_get_them_back(
+    short_card, monkeypatch, saved
+):
+    """A picture the streamed VAE weights save keeps its pixels; else the strips find the weights on the card."""
+    from core.inference import diffusion_vae_oom as oom
+
+    order, z = [], _latent(side = 32)
+    want = _decode(_flux2(), z, tiled = False)
+    vae = _flux2()
+
+    def offload(self):
+        order.append("offload")
+        self.vae_offloaded = True
+        self.log.append(oom.Change("vae_offload", lambda: order.append("back")))
+        if saved:
+            vae.decoder._forward_pre_hooks.clear()
+        return True
+
+    monkeypatch.setattr(oom.DecodeSession, "offload_vae", offload)
+    strips_decode = oom._strip_decode
+    monkeypatch.setattr(
+        oom, "_strip_decode", lambda *a: order.append("strips") or strips_decode(*a)
+    )
+    short_card(vae)
+    with torch.no_grad():
+        got = vae.decode(z, return_dict = False)[0]
+    assert order == (["offload", "back"] if saved else ["offload", "back", "strips"])
+    assert torch.equal(got, want) if saved else torch.allclose(got, want, atol = 2e-4)

@@ -486,6 +486,13 @@ class DecodeSession:
             self.rollback(self.log.pop())
         self.vae_offloaded = False
 
+    def return_vae(self) -> bool:
+        """The VAE's weights back on the card for a decode that reads them itself. False: they stay streamed."""
+        if self.vae_offloaded and self.log and self.log[-1].label == "vae_offload":
+            self.rollback(self.log.pop())
+            self.vae_offloaded = False
+        return not _hooked(self.vae)
+
     def free_others(self, pipe: Any) -> int:
         """Step (a). Returns how many things were released (0: nothing on the card to free)."""
         if getattr(self.device, "type", None) == "mps" and not self.freed:
@@ -861,15 +868,15 @@ def _ladder_steps(
     """Ladder rungs, in order, for the _decode retry and the outer scope: freed (rest of pipeline
     off the card, decode again); eager (scope only, a compiled guard below: eager path, where
     _decode ladder runs); tiled (stock tile sizes); offload (VAE weights streamed from host).
-    ``one_tile``: tiles cannot cut this latent, so row strips take the place of the tiles."""
+    ``one_tile``: tiles cannot cut this latent, so row strips come in their place, last: they round differently."""
     steps: list = [("freed", tiled_now, False, False)]
     if eager_rung:
         steps.append(("eager", tiled_now, False, True))
-    if one_tile:
-        steps.append((_STRIPS, tiled_now, False, eager_rung))
-    elif can_tile and not tiled_now:
+    if can_tile and not tiled_now and not one_tile:
         steps.append(("tiled", True, False, eager_rung))
     steps.append(("offload", tiled_now or can_tile, True, eager_rung))
+    if one_tile:
+        steps.append((_STRIPS, tiled_now, False, eager_rung))
     return steps
 
 
@@ -894,6 +901,8 @@ def _climb(vae: Any, session: "DecodeSession", steps: list, attempt: Callable, s
             if not freed:
                 continue  # nothing (more) was freed: the same decode would fail the same way
         elif offload_vae and not session.offload_vae():
+            continue
+        elif name == _STRIPS and not session.return_vae():
             continue
         if logger is not None:
             logger.warning("diffusion.vae_oom: %s decode ran out of memory; retrying %s", type(vae).__name__,
