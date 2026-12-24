@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -84,9 +85,30 @@ def sandbox_refusal(reason: str, remediation: str = "") -> str:
     ).replace("  ", " ")
 
 
+def _account_confinement():
+    """The confinement the chat Python tool gives a managed account, which neither isolation
+    setting replaces; None for the owner. Raises where the host cannot confine the account."""
+    from utils.account_context import is_owner_context
+
+    if is_owner_context():
+        return None
+    from core.inference.tool_confinement import account_confinement
+    from core.inference.tools import _SANDBOX_SITE_DIR
+
+    confinement = account_confinement(_SANDBOX_SITE_DIR)
+    return confinement if confinement.confines else None
+
+
 def python_isolation_refusal(mode: str) -> Optional[str]:
-    """What a ``required`` run would be refused with on this host, or None. The same capability
-    check the reward worker's launch makes, so Start and Try it agree."""
+    """What a run would be refused with on this host, or None. The same checks the reward
+    worker's launch makes, so Start and Try it agree."""
+    from core.inference.tool_confinement import ToolConfinementUnavailable
+
+    try:
+        if _account_confinement() is not None:
+            return None
+    except ToolConfinementUnavailable as exc:
+        return str(exc)
     if mode != "required":
         return None
     from core.inference import os_sandbox
@@ -446,11 +468,19 @@ def _workdir_over_quota(
 WORKDIR_PREFIX = "unsloth-rewards-"
 
 
-def _sweep_orphan_workdirs() -> None:
+def _confined_workdir_root() -> str:
+    from utils.paths.storage_roots import ensure_dir, tmp_root
+
+    root = tmp_root()
+    ensure_dir(root)
+    return str(root)
+
+
+def _sweep_orphan_workdirs(root: Optional[str] = None) -> None:
     # A host killed hard never runs close(), and a sandboxed worker may not remove its folder.
     stale = time.time() - 2 * _worker_io.ALIVE_TIMEOUT_SECONDS
     try:
-        entries = list(os.scandir(tempfile.gettempdir()))
+        entries = list(os.scandir(root or tempfile.gettempdir()))
     except OSError:
         return
     for entry in entries:
@@ -568,8 +598,20 @@ class RewardWorker:
                     "Python rewards need the psutil package to hold them to the Sandbox memory "
                     "limit, and this install is missing it. Reinstall Unsloth Studio."
                 ) from None
-        _sweep_orphan_workdirs()
-        self._workdir = tempfile.mkdtemp(prefix = WORKDIR_PREFIX)
+        from core.inference.tool_confinement import ToolConfinementUnavailable
+
+        try:
+            confinement = _account_confinement()
+        except ToolConfinementUnavailable as exc:
+            raise PythonRewardError(str(exc)) from None
+        preexec = None if os.name == "nt" else _reward_worker_preexec
+        if confinement is not None and confinement.preexec is not None:
+            from core.inference.tools import _run_preexecs
+            preexec = partial(_run_preexecs, preexec, confinement.preexec)
+        # A confined worker can only write inside its account's own roots.
+        root = None if confinement is None else _confined_workdir_root()
+        _sweep_orphan_workdirs(root)
+        self._workdir = tempfile.mkdtemp(prefix = WORKDIR_PREFIX, dir = root)
         Path(self._workdir, "alive").touch()
         shutil.copyfile(_WORKER_SOURCE, os.path.join(self._workdir, "worker.py"))
         try:
@@ -578,11 +620,15 @@ class RewardWorker:
                     argv = (sys.executable, "-u", os.path.join(self._workdir, "worker.py")),
                     workdir = self._workdir,
                     env = _safe_env(self._workdir),
-                    preexec_fn = None if os.name == "nt" else _reward_worker_preexec,
-                    requested_mode = self.mode,
+                    preexec_fn = preexec,
+                    # "full": the account's confinement is the boundary, as for its chat tools.
+                    requested_mode = self.mode if confinement is None else "full",
                     execution_kind = "python",
                 )
             )
+            if confinement is not None:
+                self._prepared.argv = tuple(confinement.wrap(list(self._prepared.argv)))
+                self._prepared.backend = confinement.mechanism
             popen_kwargs: dict[str, Any] = {
                 "cwd": self._prepared.workdir,
                 "env": self._prepared.env,
@@ -614,7 +660,7 @@ class RewardWorker:
             record = self._prepared.execution_record
             self.isolation = {
                 "backend": self._prepared.backend,
-                "os_isolation": bool(record and record.os_isolation),
+                "os_isolation": confinement is not None or bool(record and record.os_isolation),
             }
             ready = self._wait_for("ready.json", READY_TIMEOUT_SECONDS)
         except BaseException:

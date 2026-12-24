@@ -20,7 +20,7 @@ from auth.authentication import get_current_subject
 from core.training import python_rewards, rewards, rl
 from core.training.python_rewards import PythonRewardError, RewardWorker, make_python_reward_funcs
 from routes.rewards import router
-from utils.account_context import AccountContext, bind_account
+from utils.account_context import AccountContext, bind_account, reset_account
 
 NOTEBOOK = (Path(__file__).parent / "fixtures" / "notebook_rewards" / "qwen25_gsm8k.py").read_text(
     "utf-8"
@@ -878,6 +878,78 @@ def test_kept_columns_skip_the_schema_keys_trl_reinterprets():
     raw = Dataset.from_list([{"messages": turns, "completion": "c", "label": True, "level": 3}])
     shaped, _ = rl.format_rl_dataset(raw, "grpo", {"messages": "prompt"}, keep_columns = ("*",))
     assert sorted(shaped.column_names) == ["answer", "level", "prompt"]
+
+
+@pytest.fixture
+def as_managed_account():
+    token = bind_account(AccountContext(account_id = "alice", username = "alice", role = "user"))
+    yield
+    reset_account(token)
+
+
+_READS = (
+    "import json, os\n"
+    "def reward(completions, **kw):\n"
+    "    def readable(path):\n"
+    "        try:\n"
+    "            with open(path) as f:\n"
+    "                return bool(f.read())\n"
+    "        except OSError:\n"
+    "            return False\n"
+    "    with open('paths.json') as f:\n"
+    "        paths = json.load(f)\n"
+    "    with open('seen.json', 'w') as f:\n"
+    "        json.dump([readable(p) for p in paths], f)\n"
+    "    return [1.0]\n"
+)
+
+
+@pytest.mark.parametrize("mode", ["required", "auto"])
+def test_a_managed_accounts_reward_is_confined_to_its_workspace(
+    as_managed_account, tmp_path, monkeypatch, mode
+):
+    from core.inference.tool_confinement import ToolConfinementUnavailable
+    from utils.paths import storage_roots
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    try:
+        assert python_rewards._account_confinement() is not None
+    except ToolConfinementUnavailable as exc:
+        pytest.skip(str(exc))
+    assert python_rewards.python_isolation_refusal(mode) is None
+    own = storage_roots.workspace_root() / "own.txt"
+    own.parent.mkdir(parents = True, exist_ok = True)
+    own.write_text("mine")
+    owners = storage_roots.studio_root() / "auth" / "auth.db"
+    owners.parent.mkdir(parents = True, exist_ok = True)
+    owners.write_text("secret")
+    worker = RewardWorker([_spec("t", _READS)], mode = mode).start()
+    try:
+        workdir = Path(worker._workdir)
+        assert workdir.parent == Path(os.path.realpath(storage_roots.tmp_root()))
+        (workdir / "paths.json").write_text(json.dumps([str(own), str(owners)]))
+        assert worker.score(["t"], ["p"], ["c"], {}) == {"t": [1.0]}
+        assert json.loads((workdir / "seen.json").read_text()) == [True, False]
+        assert worker.isolation["os_isolation"] is True
+    finally:
+        worker.close()
+    assert not workdir.exists()
+
+
+@pytest.mark.parametrize("mode", ["required", "auto"])
+def test_a_managed_account_is_refused_where_the_host_cannot_confine_it(
+    as_managed_account, monkeypatch, mode
+):
+    from core.inference import tool_confinement
+
+    monkeypatch.delenv("UNSLOTH_STUDIO_ALLOW_UNCONFINED_TOOLS", raising = False)
+    monkeypatch.setattr(tool_confinement, "_linux_confinement", lambda _site: None)
+    monkeypatch.setattr(tool_confinement, "_macos_confinement", lambda _site: None)
+    assert "unavailable for this account" in python_rewards.python_isolation_refusal(mode)
+    worker = RewardWorker([_spec("t", _READS)], mode = mode)
+    with pytest.raises(PythonRewardError, match = "unavailable for this account"):
+        worker.start()
+    assert worker._workdir is None
 
 
 def test_a_preview_row_can_carry_a_wide_dataset(client):
