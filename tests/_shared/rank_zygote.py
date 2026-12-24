@@ -60,6 +60,12 @@ _RANK_NEUTRAL_READS = {
         "unsloth/device_type.py:distributed_launch",
         "unsloth/utils/attention_dispatch.py:<module>",
     ),
+    # Whether expert outputs may stay in host RAM: never without exactly one CUDA device.
+    (
+        "WORLD_SIZE",
+        "unsloth_zoo/kept_outputs.py:measured_platform",
+        "unsloth_zoo/temporary_patches/moe_frozen_experts.py:_switch",
+    ),
 }
 # Read by the CUDA / ROCm runtimes outside os.environ, so compared whatever the recorder saw.
 _DEVICE_MASKS = (
