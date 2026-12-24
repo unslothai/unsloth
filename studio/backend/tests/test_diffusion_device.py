@@ -92,7 +92,7 @@ def _make_torch(
         get_device_capability = _get_cap,
         is_bf16_supported = lambda: bf16_supported,
         device_count = lambda: device_count,
-        mem_get_info = lambda index = None: (free_vram_by_index.get(index, 0), 0),
+        mem_get_info = lambda index = None: (free_vram_by_index.get(index, 0), 24 * 1024**3),
         set_device = _set_device,
     )
 
@@ -805,7 +805,7 @@ def test_several_cards_resolve_to_the_one_with_the_most_free_vram(monkeypatch):
     _mask(monkeypatch, [0, 1])
     assert dd.resolve_selected_cuda_ordinal([0, 1]) == 1
 
-    torch.cuda.mem_get_info = lambda index = None: (8 * 1024**3, 0)
+    torch.cuda.mem_get_info = lambda index = None: (8 * 1024**3, 24 * 1024**3)
     assert dd.resolve_selected_cuda_ordinal([0, 1]) == 0
 
 
@@ -1009,10 +1009,7 @@ def test_a_multi_card_pick_declines_to_rank_when_ranking_is_barred(monkeypatch):
     torch.cuda.mem_get_info = lambda index = None: (probed.append(index), (1, 2))[1]
     monkeypatch.setitem(sys.modules, "torch", torch)
     _install(monkeypatch, torch, studio_device = "cuda")
-    import utils.hardware.hardware as hw
-
-    monkeypatch.setattr(hw, "get_parent_visible_gpu_ids", lambda: [0, 1, 2, 3])
-    monkeypatch.setattr(hw, "get_physical_gpu_count", lambda: 4)
+    _mask(monkeypatch, [0, 1, 2, 3])
 
     assert dd.resolve_selected_cuda_ordinal([2], allow_ranking = False) == 2
     assert probed == []
