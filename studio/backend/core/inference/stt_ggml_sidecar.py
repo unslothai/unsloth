@@ -286,20 +286,25 @@ def runtime_inference_failure() -> Optional[str]:
         return _runtime_inference_failure
 
 
-def is_available() -> bool:
+def unavailable_reason() -> Optional[str]:
+    """Why whisper.cpp cannot serve (``not_installed``, ``incomplete`` or ``failed``); None when it can."""
     binary = find_whisper_server_binary()
     if binary is None:
-        return False
+        return "not_installed"
     if not slim_runtime_intact(binary):
-        return False
+        return "incomplete"
     if runtime_inference_failure() is not None:
-        return False
+        return "failed"
     try:
         import av  # noqa: F401
     except Exception:
         # No PyAV means every transcription 501s on decode.
-        return False
-    return True
+        return "incomplete"
+    return None
+
+
+def is_available() -> bool:
+    return unavailable_reason() is None
 
 
 def ensure_engine_available() -> str:

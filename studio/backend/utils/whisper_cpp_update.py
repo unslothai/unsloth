@@ -479,8 +479,8 @@ def _record_installed() -> None:
         logger.debug("whisper update: could not record the install", error = str(exc))
 
 
-def _first_install_plan(plan: dict, *, force_refresh: bool) -> dict:
-    """No whisper.cpp yet: install it beside the new llama.cpp, as setup does once a release pairs."""
+def first_install_dir() -> Optional[Path]:
+    """Where Studio may install a missing whisper.cpp by itself, or None when it must not."""
     from core.inference.stt_ggml_sidecar import _managed_whisper_cpp_dir
 
     if (
@@ -489,12 +489,20 @@ def _first_install_plan(plan: dict, *, force_refresh: bool) -> dict:
         or update_checks_disabled()
         or _choice_record().exists()
     ):
-        return plan
+        return None
     install_dir = _managed_whisper_cpp_dir()
     # Only an absent or empty folder is ours to fill; a broken or foreign one is setup's to judge.
     if os.path.lexists(install_dir) and not (
         install_dir.is_dir() and not any(install_dir.iterdir())
     ):
+        return None
+    return install_dir
+
+
+def _first_install_plan(plan: dict, *, force_refresh: bool) -> dict:
+    """No whisper.cpp yet: install it beside the new llama.cpp, as setup does once a release pairs."""
+    install_dir = first_install_dir()
+    if install_dir is None:
         return plan
     script = _installer_script()
     latest = latest_published_release(DEFAULT_PUBLISHED_REPO, force_refresh = force_refresh)

@@ -292,8 +292,17 @@ export interface SttDownloadStatus {
   bytes_done: number | null;
 }
 
+/** `pending`: Studio installs it by itself once a release fits. */
+export type WhisperCppProblem =
+  | "pending"
+  | "not_installed"
+  | "incomplete"
+  | "failed";
+
 export interface SttEngineStatus {
   available: boolean;
+  /** Only whisper.cpp reports it; absent on older servers. */
+  unavailable_reason?: WhisperCppProblem | null;
   loaded_model: string | null;
   /** resident audiocpp quant; absent for other engines */
   loaded_variant?: string | null;
@@ -362,6 +371,17 @@ export function sttEngineStatusFor(
   if (engine === "audiocpp") return status.audiocpp;
   if (engine === "gguf" && status.gguf?.available) return status.gguf;
   return status.transformers;
+}
+
+/** Why Transformers serves a model that was meant for whisper.cpp; null when it does not. */
+export function whisperCppFallbackReason(
+  status: SttStatus,
+  model: string,
+): WhisperCppProblem | null {
+  if (sttEngineFor(model) !== "gguf" || !status.transformers?.available) {
+    return null;
+  }
+  return status.gguf?.unavailable_reason ?? null;
 }
 
 export async function validateSttModel(
