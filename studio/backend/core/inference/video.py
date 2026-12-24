@@ -6158,7 +6158,7 @@ def _video_unified_auto_int8(
     hosted_ready: Callable[[], bool] = lambda: False,
 ) -> bool:
     """Whether an auto load runs as an explicit int8 one: on unified memory, where the hosted int8 file fits, read
-    without its dense shards. Never raises."""
+    without its dense shards, and bf16 would be refused or loses to it (``VIDEO_UNIFIED_INT8_FIRST``). Never raises."""
     try:
         raw = (os.environ.get(VIDEO_UNIFIED_AUTO_INT8_ENV) or "").strip().lower()
         if raw in ("0", "off", "false", "no") or kind != "pipeline":
