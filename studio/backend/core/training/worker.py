@@ -3878,6 +3878,11 @@ def _run_mlx_training(
                         image_layout = vision_image_layout,
                         hub = clip_hub,
                     )
+                else:
+                    eval_errors = ev_info.get("errors", [])
+                    raise ValueError(
+                        f"Eval VLM dataset format conversion failed: {'; '.join(eval_errors)}"
+                    )
 
         elif format_type:
             _send("status", status_message = f"Formatting dataset ({format_type})...")
