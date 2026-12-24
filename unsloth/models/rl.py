@@ -3403,7 +3403,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             # XPU keeps an explicit bf16 model in bf16 (emulated if need be), so autocast follows it.
             "    use_bf16_amp = (not float16) and (_bf16_supported() or (bfloat16 and _unsloth_device_type == 'xpu'))\n"
             "    use_fp16_amp = not use_bf16_amp\n"
-            # The CPU backend's own rule: bf16 where the CPU has it, never an emulated autocast (slow, and fp16 over a bf16 model overflows).
+            # Defer to the CPU backend: native bf16 only, never emulated (slow; fp16 over a bf16 model overflows).
             "    if _unsloth_device_type == 'cpu' and not float16:\n"
             "        from unsloth_zoo.cpu.runtime import cpu_autocast_dtype\n"
             "        use_bf16_amp = cpu_autocast_dtype() == torch.bfloat16\n"
