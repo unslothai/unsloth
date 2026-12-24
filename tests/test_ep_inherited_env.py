@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """UNSLOTH_PARALLEL="ep=N" with inherited legacy variables (UNSLOTH_FSDP2 / TP / PP / CP), and native FSDP2
-refusing an expert parallel model, without a process group."""
+taking an expert parallel model, without a process group."""
 
 import pytest
 import torch.nn as nn
@@ -15,8 +15,6 @@ from unsloth.models import fsdp2_native as fn
 @pytest.mark.parametrize(
     "name, value",
     [
-        ("UNSLOTH_FSDP2", "1"),
-        ("UNSLOTH_FSDP2", "native"),
         ("UNSLOTH_TP_SIZE", "2"),
         ("UNSLOTH_PP_SIZE", "2"),
     ],
@@ -46,18 +44,18 @@ def test_ep_accepts_inactive_inherited_variables(env):
     assert out["UNSLOTH_EP_SIZE"] == "2"
 
 
-def test_ep_refuses_spec_fsdp():
-    with pytest.raises(ValueError, match = "expert parallel"):
-        pe.translate(pe.parse_parallel_spec("ep=2,fsdp=1"), {"WORLD_SIZE": "2"})
+@pytest.mark.parametrize("spec, env", [("ep=2,fsdp=1", {}), ("ep=2", {"UNSLOTH_FSDP2": "1"})])
+def test_ep_composes_with_fsdp2(spec, env):
+    out = pe.translate(pe.parse_parallel_spec(spec), {"WORLD_SIZE": "2", **env})
+    assert out["UNSLOTH_EP_SIZE"] == "2"
 
 
-def test_native_fsdp2_refuses_expert_parallel_model():
+def test_native_fsdp2_takes_an_expert_parallel_model():
+    # shard_model leaves each rank's own experts out (config.ignored_params).
     inner = nn.Linear(2, 2)
     model = nn.Module()
     model.model = inner
     inner.__dict__["_unsloth_ep"] = object()
-    with pytest.raises(RuntimeError, match = "expert parallel"):
-        fn._refuse_tensor_parallel_model(model)
-    with pytest.raises(RuntimeError, match = "expert parallel"):
-        fn._refuse_tensor_parallel_model(model, mesh = object(), compose = True)
+    assert not fn._refuse_tensor_parallel_model(model)
+    assert not fn._refuse_tensor_parallel_model(model, mesh = object(), compose = True)
     assert not fn._refuse_tensor_parallel_model(nn.Linear(2, 2))
