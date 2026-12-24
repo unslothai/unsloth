@@ -8487,6 +8487,36 @@ def _moe_cache_borrows_compute(binary: Optional[str]) -> bool:
         return False
 
 
+# On ROCm a micro-batch of this many tokens takes the dense attention, which reads a 4 B index beside the 2 B mask for every
+# cell and token, and with a quantized cache an f16 copy of one layer's K/V. Compute buffers of 74 logged loads (8060S, R9700,
+# 7900 XTX, 9060 XT, W6800; Linux and Windows) follow that; the mask alone was under the ROCm buffer in 71 of them.
+_INKLING2_ROCM_DENSE_ENV = "LLAMA_INKLING_ROCM_DENSE_NMIN"
+_INKLING2_ROCM_DENSE_MIN = 33
+_INKLING2_ROCM_DENSE_PRICE_ENV = "UNSLOTH_INKLING_ROCM_DENSE_PRICE"
+
+
+def _hip_pool_holds_pinned() -> bool:
+    """Whether pinned host memory comes out of the free memory that ROCm reports on a chip that shares the RAM. 8060S: on
+    Windows 1,584 MiB of buffers and 469 of weights took 2,258 from it; on Linux 6,192 and 469 took 156 to 204."""
+    return sys.platform == "win32"
+
+
+def _inkling2_rocm_dense_min(
+    binary: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> Optional[int]:
+    """Smallest micro-batch that takes the dense attention on ROCm; None if the build has no such rule or it is off."""
+    env = os.environ if env is None else env
+    if _moe_switch(_INKLING2_ROCM_DENSE_PRICE_ENV, env) == "off" or not _lib_reads_env(
+        _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _INKLING2_ROCM_DENSE_ENV
+    ):
+        return None
+    if _INKLING2_ROCM_DENSE_ENV not in env:
+        return _INKLING2_ROCM_DENSE_MIN
+    # llama.cpp reads it with atoll; 0 and below keep the banded attention.
+    match = re.match(r"\s*[+-]?\d+", str(env.get(_INKLING2_ROCM_DENSE_ENV) or ""))
+    return max(0, int(match.group(0))) or None if match else None
+
+
 def _inkling2_causal_seqs(binary: Optional[str], env: Optional[Mapping[str, str]] = None) -> bool:
     env = os.environ if env is None else env
     if _INKLING2_CAUSAL_SEQS_ENV in env:
@@ -8591,7 +8621,8 @@ class _Inkling2BandedSupport(NamedTuple):
     tile_kv: every visible CUDA card dequantizes q8_0 / q4_0 in the tile (Turing MMA);
     multi_seq_dense: the reserve holds the worst case (_inkling2_reserve_bytes); build_known: the
     build number was read, so that reserve is identified, not assumed; banded_pos: the fix to that
-    reserve, which holds only the KQ masks (_inkling2_banded_pos_reserve_bytes)."""
+    reserve, which holds only the KQ masks (_inkling2_banded_pos_reserve_bytes); rocm_dense_min: micro-batches from
+    here on are dense on this ROCm build (_inkling2_rocm_dense_bytes), None: never; shares_ram: every GPU is an AMD APU."""
 
     backend: Optional[str] = None
     quant_kv: bool = False
@@ -8599,6 +8630,8 @@ class _Inkling2BandedSupport(NamedTuple):
     multi_seq_dense: bool = False
     build_known: bool = False
     banded_pos: bool = False
+    rocm_dense_min: Optional[int] = None
+    shares_ram: bool = False
 
 
 # Unknown build prices as pre-#399.
@@ -16472,6 +16505,19 @@ _PIN_OPT_INS = (
         requires = ("GGML_ALLOC_NEMO_PAIR",),
         when = _moe_cache_on,
     ),
+    # unslothai/llama.cpp#780. Measured only on the Windows 32 GB, 64 GB RAM plan (experts mapped); 128 GB and Linux stay off.
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+        "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        requires = ("LLAMA_MOE_CACHE_INGRAPH_MAPPED", _SHARE_COMPUTE_BUFFERS_ENV),
+        when = _extra_args_requests_mtp,
+        host = lambda: sys.platform == "win32",
+        sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
+        markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
+        free_mib = (28 * 1024, 33 * 1024),
+    ),
     _PinOptIn(
         "LLAMA_Q35_ORDER",
         "UNSLOTH_Q35_ORDER",
@@ -19412,6 +19458,10 @@ class LlamaCppBackend:
         self._inkling2_one_slot: bool = False
         # None resolves the installed build on first use.
         self._inkling2_banded_support: Optional[_Inkling2BandedSupport] = None
+        # Free memory that the plan leaves unused, for _inkling2_rocm_dense_bytes: (GPU, RAM behind a GPU that shares it), zeros
+        # outside a load. None: a plan that spills experts, where llama.cpp measures the graph itself (--fit).
+        self._inkling2_dense_margins: Optional[tuple[int, int]] = (0, 0)
+        self._inkling2_dspark_priced: bool = False
         self._inkling2_metal_indexed: Optional[bool] = None
         self._resumes_thoughts: bool = True
         # Architecture-aware KV fields for 5-path estimation
@@ -21891,8 +21941,20 @@ class LlamaCppBackend:
                 build_number is None or build_number >= _INKLING2_MULTI_SEQ_DENSE_BUILD
             ) and _llama_lib_has_multi_seq_dense(_llama_lib_dir(binary))
             banded_pos = multi_seq_dense and _llama_lib_has_banded_pos(_llama_lib_dir(binary))
+            rocm_dense_min = (
+                _inkling2_rocm_dense_min(binary) if backend == "hip" and banded_pos else None
+            )
             return _Inkling2BandedSupport(
-                backend, quant_kv, tile_kv, multi_seq_dense, build_number is not None, banded_pos
+                backend,
+                quant_kv,
+                tile_kv,
+                multi_seq_dense,
+                build_number is not None,
+                banded_pos,
+                rocm_dense_min,
+                rocm_dense_min is not None
+                and cls._amd_apu_wants_unified_memory()
+                and cls._rocm_plans_as_apu(binary),
             )
         except Exception as exc:  # noqa: BLE001 -- an unreadable build prices as legacy
             logger.debug("Inkling 2 banded probe failed: %s", exc)
@@ -23159,6 +23221,7 @@ class LlamaCppBackend:
         ctx_checkpoints: Optional[int],
         n_batch: Optional[int],
         n_ubatch: Optional[int],
+        slots_from_default: bool,
     ) -> bool:
         """Whether the plan of this launch would keep the DFlash sidecar, asked before Auto downloads it. The plan drops
         the drafter where it costs too much context: any on a shared NVIDIA pool, elsewhere below
@@ -23216,8 +23279,11 @@ class LlamaCppBackend:
                 )
             ) / (1024 * 1024) + (drafter_mib + slot_mib * slots if drafter else 0)
 
-        # On a card of its own the plan gives up slots and moves the projector to the CPU before the drafter.
-        slots = max(1, int(n_parallel or 1)) if shared else 1
+        # On a card of its own the plan moves the projector to the CPU before the drafter, and gives up slots nobody set.
+        # The target alone is always tried with all of them first.
+        target_slots = max(1, int(n_parallel or 1))
+        reducible = slots_from_default and _extra_args_n_parallel(extra_args, {}) is None
+        slots = 1 if reducible and not shared else target_slots
         mmproj = mmproj_bytes if shared else 0
         if _resolved_mmproj_offload(extra_args, os.environ) is False:
             mmproj = 0
@@ -23229,7 +23295,7 @@ class LlamaCppBackend:
         keeps = beside <= budget + slack
         if not keeps and typed > 0:
             # A typed context the target alone overflows goes to --fit, which keeps the drafter.
-            keeps = need_mib(slots, False, mmproj) > budget - alone_slack
+            keeps = need_mib(target_slots, False, mmproj) > budget - alone_slack
         if not keeps:
             logger.info(
                 "Auto DFlash: not fetching the sidecar, the plan would drop it: %.1f GB needed at context %d, "
@@ -34654,6 +34720,10 @@ class LlamaCppBackend:
     _INKLING2_DENSE_BLOCK_BYTES = 8
     _INKLING2_DENSE_CHUNK_ELEMS = 1 << 29
     _INKLING2_RESERVED_RUNTIME_BYTES_PER_UB = 256 * 1024
+    # The plan charges the DSpark drafter 573 MiB of buffers; ROCm logs 99 at 142,336 and 335,104 cells, the target gets 72 for
+    # its layer inputs and a 7900 XTX took 68 more. Its mask is pinned for micro-batches of 64.
+    _INKLING2_DSPARK_SPARE_BYTES = 320 * 1024 * 1024
+    _INKLING2_DSPARK_HOST_CELL_BYTES = 128
     _INKLING2_DENSE_CHUNK_MAX = 64
     _INKLING2_DENSE_TILE_ROWS = 64
     _INKLING2_SHARED_RUNTIME_BYTES_PER_UB = 1200 * 1024
@@ -35193,6 +35263,35 @@ class LlamaCppBackend:
             mask_cell -= self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra
         return int(mask_cell * n_kv + self._INKLING2_BANDED_POS_BYTES_PER_UB * ub)
 
+    def _at_inkling2_mask_price(self, price: Callable[..., int], *args) -> int:
+        saved, self._inkling2_dense_margins = self._inkling2_dense_margins, None
+        try:
+            return price(*args)
+        finally:
+            self._inkling2_dense_margins = saved
+
+    def _inkling2_rocm_dense_bytes(
+        self,
+        n_ctx: int,
+        ub: int,
+        cache_type_kv: Optional[str],
+        *,
+        split_extra: int = 0,
+        swa_full: bool = False,
+        host: bool = False,
+    ) -> int:
+        """Context scratch of the dense attention on ROCm: index and mask over the padded cache, the f16 copy of a quantized
+        one, and the remainder that the flat estimate omits. ``host``: with the pinned host copy of the inputs."""
+        caches = 2 if swa_full and self._effective_sliding_window() > 0 else 1
+        mask, index = self._INKLING2_BANDED_POS_MASK_BYTES, self._INKLING2_REL_INDEX_BYTES
+        # A layer split copies every input, not only the mask that split_extra stands for.
+        cell = ((mask + index) * ub + split_extra * (mask + index) / mask) * caches
+        if host:
+            cell *= 2
+        if _kv_bytes_per_elem(cache_type_kv) < 2.0:
+            cell += self._attention_dequant_width() * 2
+        return int(cell * _pad_kv_cells(n_ctx) + self._INKLING2_BANDED_POS_BYTES_PER_UB * ub)
+
     def _inkling2_fit_regrowth_mib(
         self,
         n_ctx: int,
@@ -35385,14 +35484,39 @@ class LlamaCppBackend:
                 n_ctx, ub, cache_type_kv, flash_attn = flash_attn, split_extra = split_extra
             )
             if banded is not None:
+                dense_min = self._inkling2_banded().rocm_dense_min
                 if self._inkling2_banded().banded_pos:
-                    return self._inkling2_banded_pos_reserve_bytes(
+                    reserve = self._inkling2_banded_pos_reserve_bytes(
                         n_ctx,
                         ub,
                         split_extra = split_extra,
                         swa_full = swa_full,
                         n_parallel = n_parallel,
                     )
+                    margins = getattr(self, "_inkling2_dense_margins", (0, 0))
+                    if dense_min is None or ub < dense_min or margins is None:
+                        return reserve
+                    # The plan keeps its margins free over the mask price. The rest of the dense graph may use them, so a
+                    # context shrinks only where the load itself would not fit, runtime growth included.
+                    growth = self._INKLING2_RESERVED_RUNTIME_BYTES_PER_UB * ub
+                    draft = getattr(self, "_inkling2_dspark_priced", False)
+                    spare = self._INKLING2_DSPARK_SPARE_BYTES if draft else 0
+                    shares = self._inkling2_banded().shares_ram
+                    # The pool holds the GPU part, on Windows also the pinned host part; the RAM behind it holds both.
+                    tests = ((margins[0], shares and _hip_pool_holds_pinned()), (margins[1], True))
+                    for margin, host in tests[: 2 if shares else 1]:
+                        dense = self._inkling2_rocm_dense_bytes(
+                            n_ctx,
+                            ub,
+                            cache_type_kv,
+                            split_extra = split_extra,
+                            swa_full = swa_full,
+                            host = host,
+                        )
+                        if host and draft:
+                            dense += self._INKLING2_DSPARK_HOST_CELL_BYTES * n_ctx
+                        reserve = max(reserve, dense - max(0, margin + spare - growth))
+                    return reserve
                 if self._inkling2_banded().multi_seq_dense:
                     return self._inkling2_reserve_bytes(
                         n_ctx,
@@ -42554,6 +42678,7 @@ class LlamaCppBackend:
                                 plan = dict(
                                     n_ctx = n_ctx,
                                     n_parallel = n_parallel,
+                                    slots_from_default = intent.n_parallel_from_default,
                                     cache_type_kv = cache_type_kv,
                                     ctx_checkpoints = ctx_checkpoints,
                                     n_batch = n_batch,
@@ -43185,6 +43310,8 @@ class LlamaCppBackend:
             self._inkling2_seqs = False
             self._qwen4_wide_prompt = False
             self._inkling2_one_slot = False
+            self._inkling2_dense_margins = (0, 0)
+            self._inkling2_dspark_priced = False
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
                 _ink = self._inkling2_banded_support
@@ -44374,15 +44501,20 @@ class LlamaCppBackend:
                         else None
                     )
 
-                    def _gpu_usable(g, frac = _vram_frac):
-                        # Rank by ACTIVE fraction the fit tests, else mixed totals mis-order.
+                    def _gpu_free_usable(
+                        g,
+                        frac,
+                        sysmem_fallback = _sysmem_fallback,
+                    ):
+                        # (free MiB of the device, RAM MiB behind it or None, the part that a plan may use)
                         idx, free = g
+                        _ram_cap = None
                         # --fit off never passes --fit-target, so the headroom must shrink our plan.
                         usable = _vram_usable_mib(
                             free,
                             total_by_idx.get(idx, 0),
                             frac,
-                            sysmem_fallback = _sysmem_fallback,
+                            sysmem_fallback = sysmem_fallback,
                         )
                         if idx in _unified_margin_ids:
                             _pool = total_by_idx.get(idx, 0) or free
@@ -44399,7 +44531,42 @@ class LlamaCppBackend:
                             usable = min(
                                 usable, _free - _unified_fit_margin_mib(_pool), _free * frac
                             )
-                        return usable - _oom_headroom_mib
+                        return free, _ram_cap, usable
+
+                    def _gpu_usable(g, frac = _vram_frac):
+                        # Rank by ACTIVE fraction the fit tests, else mixed totals mis-order.
+                        return _gpu_free_usable(g, frac)[-1] - _oom_headroom_mib
+
+                    if (
+                        gpus
+                        and self._architecture in _INKLING2_ARCHS
+                        and self._inkling2_banded().rocm_dense_min is not None
+                    ):
+                        # Not the part that a smaller VRAM budget, Windows paging or an earlier out-of-memory keeps free.
+                        _rows = [
+                            _gpu_free_usable(g, max(_vram_frac, _CTX_FIT_VRAM_FRACTION), False)
+                            for g in gpus
+                        ]
+                        _pool_margin, _ram_margin = (
+                            int(max(0.0, min(m)) * 1024 * 1024)
+                            for m in (
+                                [_free - _usable for _free, _ram, _usable in _rows],
+                                [
+                                    (_free if _ram is None else _ram) - _usable
+                                    for _free, _ram, _usable in _rows
+                                ],
+                            )
+                        )
+                        if self._inkling2_banded().shares_ram and not _hip_pool_holds_pinned():
+                            # The plan charges the input tables to the shared pool, but llama.cpp pins them in host memory.
+                            _pool_margin += _host_pinned_input_bytes(
+                                self._gguf_tensor_scan(model_path),
+                                extra_args,
+                                os.environ,
+                                host_forced = self._host_forced_table_archs(binary),
+                            )
+                        self._inkling2_dense_margins = _pool_margin, _ram_margin
+                    _inkling2_dense_margins = self._inkling2_dense_margins
 
                     def _gpu_rank(
                         g,
@@ -45147,6 +45314,12 @@ class LlamaCppBackend:
                                 and self._dflash_draft_gpu_backend(binary)
                                 in ("cuda", "rocm", "amd-vulkan"),
                             )
+                        self._inkling2_dspark_priced = (
+                            _mtp_effective == "dspark"
+                            and _block_draft_path is not None
+                            and not _draft_on_cpu
+                            and mtp_overhead_fn is not None
+                        )
                         return max(1, n_gpus) * self._compute_buffer_ctx_bytes(
                             ctx,
                             _ub,
@@ -47598,6 +47771,7 @@ class LlamaCppBackend:
                             _spilled_moe_ctx_at = None
                             _walk_floor_spill_mib = None
                             pin_fraction = _pin_fraction
+                            self._inkling2_dense_margins = _inkling2_dense_margins
                             ranked, _auto_min_gpus = _auto_ranked()
                             _ctx_before_fit = effective_ctx
                             if _shared_gpus and _auto_min_gpus == 1 and effective_ctx > 0:
@@ -47774,6 +47948,7 @@ class LlamaCppBackend:
                                         use_fit = False
                                         break
                                     else:
+                                        self._inkling2_dense_margins = None
                                         _spill_scratch_mib = (
                                             self._spilled_mtp_scratch_mib(
                                                 model_path, _spec_canon, mtp_draft_path, extra_args
@@ -52489,7 +52664,10 @@ class LlamaCppBackend:
                             if _tp_planned
                             else _compute_buffer_pipeline
                         ),
-                        compute_buffer_ctx = _cc_bytes(effective_ctx, _fit_devices),
+                        # The prompt cache keeps its size: only the context follows the dense graph.
+                        compute_buffer_ctx = self._at_inkling2_mask_price(
+                            _cc_bytes, effective_ctx, _fit_devices
+                        ),
                         # Ungated like _subset_model_size: per-device CUDA context and scratch exist
                         # regardless of the pipeline; _cc_bytes gates on it.
                         pipeline_overhead_bytes = (
@@ -73142,6 +73320,7 @@ _binary_scan.register(
         for name in (
             _INKLING2_CAUSAL_ENV,
             _INKLING2_CAUSAL_SEQS_ENV,
+            _INKLING2_ROCM_DENSE_ENV,
             _RS_KEEP_OPEN_CELLS_ENV,
             _QSA_COMPACT_ALLFIT_ENV,
             _QSA_POOL_RESERVE_UNSHARED_ENV,
