@@ -305,3 +305,41 @@ def test_dropping_a_package_on_woa_drops_it_nowhere_else(extra):
                 f"pyproject[{extra}] {req.name} is dropped on {plat[0]}/{plat[2]}/"
                 f"py{py} too, which is not what the ARM64 marker is for"
             )
+
+
+@pytest.mark.parametrize(
+    "windows, native, machine, pinned",
+    [
+        (True, False, "ARM64", True),  # x64 Python on an ARM64 PC, Python 3.12 and later
+        (True, True, "ARM64", False),  # native: only the wheels install.ps1 brings
+        (True, False, "AMD64", False),
+        (False, False, "ARM64", False),
+    ],
+)
+def test_x64_python_on_an_arm64_pc_gets_the_x64_pyarrow(
+    monkeypatch, windows, native, machine, pinned
+):
+    """Its markers say ARM64, whose open row takes a pyarrow that Smart App Control does not know yet."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "studio"))
+    import install_python_stack as stack
+
+    monkeypatch.setattr(stack, "IS_WINDOWS", windows)
+    monkeypatch.setattr(stack, "_is_win_arm64_interpreter", lambda: native)
+    monkeypatch.setattr(stack.platform, "machine", lambda: machine)
+    monkeypatch.setattr(stack, "_torchvision_lacks_videoreader", lambda version = None: pinned)
+    path, temps = stack._effective_constraints()
+    try:
+        rows = _rows(path)
+        live = {py: _live(rows, _env(WOA, py)) for py in PYTHONS}
+    finally:
+        for temp in temps:
+            temp.unlink()
+    x64 = _live(_rows(REQ_FILES[2]), _env(("win32", "Windows", "AMD64", "nt"), "3.13"))
+    pin = next(str(r.specifier) for r in x64 if r.name == "pyarrow")
+    for selected in live.values():
+        found = [str(r.specifier) for r in selected if r.name == "pyarrow"]
+        assert found == ([pin] if pinned else [">=21.0.0"])
+    # Nothing else moves, and the datasets rewrite still applies on top.
+    names = lambda some: sorted(r.name for r in some if r.name != "pyarrow")
+    assert names(rows) == names(_rows(REQ_FILES[2])) and len(temps) == (2 if pinned else 0)
+    assert pin.startswith("==")
