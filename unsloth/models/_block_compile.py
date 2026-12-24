@@ -140,6 +140,9 @@ _BLOCK_CODES = {}
 
 def _note_recompile_limit(code, limit_type):
     names = _BLOCK_CODES.get(code)
+    verdict = None if not names else _block_at_limit(code)
+    if verdict == _COMPILE:
+        return verdict
     if not names and _RUNNING_BLOCK[0] is not None:
         # A frame inside the block (after a graph break) hit the limit.
         names = (_RUNNING_BLOCK[0],)
@@ -153,9 +156,79 @@ def _note_recompile_limit(code, limit_type):
                 "yet run the stock (eager) forward from now on. "
                 "UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT raises the limit."
             )
+    return verdict
 
 
 _RUNNING_BLOCK = [None]
+
+# Blocks at their recompile limit. A non-reentrant checkpoint compares what the recompute saves with what the forward
+# saved, and compiled and stock layers save other tensors: the recompute must run the way its forward did.
+_FULL_CODES = set()
+_COMPILE, _REFUSE_ONCE = "compile", "refuse once"
+_RAN_STOCK = "_unsloth_block_ran_stock"  # on torch's record of a checkpoint call
+
+
+def _checkpoint_call():
+    """torch's record of the non-reentrant checkpoint call that is running, and whether this is its recompute."""
+    try:
+        pack = torch._C._autograd._top_saved_tensors_default_hooks(False)[0]
+        pack = getattr(pack, "_torchdynamo_orig_callable", pack)
+        if pack.__module__ != "torch.utils.checkpoint":
+            return None, False
+        cells = dict(zip(pack.__code__.co_freevars, pack.__closure__))
+        if "target_frame_ref" in cells:
+            return cells["target_frame_ref"].cell_contents(), True
+        return cells["frame"].cell_contents, False
+    except Exception:
+        return None, False
+
+
+def _block_at_limit(code):
+    _FULL_CODES.add(code)
+    call, recompute = _checkpoint_call()
+    if recompute and not call.__dict__.get(_RAN_STOCK, False):
+        return _COMPILE  # the forward ran compiled
+    return _REFUSE_ONCE
+
+
+def _refusal_for_this_call():
+    """Dynamo's own refusal is final for the block, also for a later recompute that has to compile. None: older torch."""
+    try:
+        from torch._dynamo.exc import Unsupported
+        from torch._dynamo.types import FrameAction, FrameExecStrategy
+
+        refusal = Unsupported("Unsloth: this block is at its recompile limit")
+        if not hasattr(refusal, "frame_exec_strategy"):
+            return None
+        refusal.frame_exec_strategy = FrameExecStrategy(FrameAction.DEFAULT, FrameAction.RUN_ONLY)
+        return refusal
+    except Exception:
+        return None
+
+
+def _stance_at_limit(call, recompute):
+    """Only graphs that exist run compiled; a recompute follows its forward."""
+    try:
+        if torch._dynamo.eval_frame._stance.stance != "default":
+            return contextlib.nullcontext()  # the caller's choice
+        if not recompute:
+            return torch.compiler.set_stance("eager_on_recompile")
+        if call.__dict__.get(_RAN_STOCK, False):
+            return torch.compiler.set_stance("force_eager")
+    except Exception:
+        pass
+    return contextlib.nullcontext()
+
+
+def _ran_stock(out):
+    """Whether autograd holds single operations for a layer's output instead of one compiled function."""
+    node = getattr(out[0] if isinstance(out, (tuple, list)) and out else out, "grad_fn", None)
+    # Behind a compiled function's output there may be a view of it or our clone, never another operation.
+    while node is not None and re.match(
+        r"(Unsafe)?View|AsStrided|Alias|_?Clone", type(node).__name__
+    ):
+        node = node.next_functions[0][0]
+    return node is not None and "CompiledFunction" not in type(node).__name__
 
 
 def _note_suppressed_error(error):
@@ -241,13 +314,20 @@ def _watch_recompile_limit(cls, original):
             **kwargs,
         ):
             result = _check(*args, **kwargs)
+            verdicts = []
             try:
                 if result[0]:
                     code = sys._getframe(1).f_locals.get("code")
                     for note in _notes:
-                        note(code, result[1])
+                        verdicts.append(note(code, result[1]))
             except Exception:
                 pass
+            if _REFUSE_ONCE in verdicts:
+                refusal = _refusal_for_this_call()
+                if refusal is not None:
+                    raise refusal
+            if _REFUSE_ONCE in verdicts or _COMPILE in verdicts:
+                return False, ""
             return result
 
         watched._unsloth_block_notes = notes
@@ -6084,6 +6164,7 @@ def _wrap(
         original, fullgraph = False, dynamic = None, options = compile_options, **owned, **isolate
     )
     _watch_recompile_limit(cls, original)
+    code = getattr(original, "__code__", None)
     try:
         from unsloth_zoo.temporary_patches.utils import UNSLOTH_DECODE_COMPILE as inline_flag
     except Exception:
@@ -6307,6 +6388,8 @@ def _wrap(
         held = _kept_backward_manager(hidden_states)
         if held is not None:
             held.running_forwards_with_pending_backwards = True
+        full = code in _FULL_CODES
+        call, recompute = _checkpoint_call() if full else (None, False)
         if flag is not None:
             flag[0].store_full_length_kv = kv_unread[0] = flag[1]
         try:
@@ -6314,11 +6397,17 @@ def _wrap(
                 _gguf_dynamic_params(self),
                 _call_recompile_limit(cls, kinds, may_split, limit_seen),
                 _oldest_graph_first() if keep_order[0] else contextlib.nullcontext(),
+                _stance_at_limit(call, recompute) if full else contextlib.nullcontext(),
             ):
                 out = _run(self, hidden_states, args, kwargs, mode)
         finally:
             if flag is not None:
                 flag[0].store_full_length_kv, kv_unread[0] = not flag[1], False
+        if code in _FULL_CODES:
+            if not full:  # this call met the limit
+                call, recompute = _checkpoint_call()
+            if call is not None and not recompute:
+                call.__dict__[_RAN_STOCK] = _ran_stock(out)
         if held is not None and hasattr(held, "update_generation"):
             # A call outside the tree still started a dynamo generation.
             held.update_generation()
