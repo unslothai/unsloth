@@ -832,13 +832,23 @@ export function EditsPanel() {
             paths,
             head: git.head,
           });
+          const leftOut = left.filter((path) => !paths || paths.includes(path));
           const show = failed.length ? toast.warning : toast.success;
           show(t(`chatExtras.git.${failed.length ? "discardedSome" : "discarded"}`), {
             duration: 15_000,
             description: failed.slice(0, 3).join(", ") || undefined,
             action: {
               label: t("chatExtras.git.undo"),
-              onClick: () => void act(() => gitRestore(projectId, saved)),
+              onClick: () =>
+                void act(async () => {
+                  await gitRestore(projectId, saved);
+                  // A commit made in between has forgotten them.
+                  const now = useUnticked.getState()[place];
+                  if (now)
+                    useUnticked.setState({
+                      [place]: { ...now, paths: [...new Set([...now.paths, ...leftOut])] },
+                    });
+                }),
             },
           });
         }),

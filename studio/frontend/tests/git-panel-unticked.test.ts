@@ -8,11 +8,14 @@ import { loadWithStubs, stubJsxRuntime, type StubElement } from "./helpers/modul
 
 type Folder = { branch: string; head: string; changed: string[]; secret?: string[]; truncated?: boolean };
 type Choice = { count: number; paths: string[] | null };
+type Toast = { action: { onClick: () => void } };
 
 const named = new Proxy({}, { get: (_, name) => name });
 
 function openStudio(folders: Record<string, Folder>) {
   let shown = Object.keys(folders)[0];
+  let before: string[] = [];
+  let undo = () => {};
   let turns = 0;
   let slots: { value: unknown; deps?: unknown[]; cleanup?: () => void }[] | null = null;
   let at = 0;
@@ -87,7 +90,7 @@ function openStudio(folders: Record<string, Folder>) {
       "@/lib/hugeicons-derived": named,
       "@/lib/tick-icon": named,
       "@/lib/title-when-cut": named,
-      "@/lib/toast": named,
+      "@/lib/toast": { toast: { success: (_: string, { action }: Toast) => (undo = action.onClick) } },
       "@/lib/utils": { cn: () => "" },
       "../api/chat-api": {
         getProjectChanges: async (id: string) => ({
@@ -102,6 +105,16 @@ function openStudio(folders: Record<string, Folder>) {
           state: { ...read(id), large: [], secret: read(id).secret ?? [], leftOut: 0, hidden: 0 },
           refused: null,
         }),
+        gitDiscard: async (id: string, { paths }: { paths: string[] | null }) => {
+          const { changed } = read(id);
+          before = changed;
+          read(id).changed = changed.filter((path) => paths && !paths.includes(path));
+          return { saved: "s1", failed: [] };
+        },
+        gitRestore: async (id: string) => {
+          read(id).changed = before;
+          return { files: 1 };
+        },
       },
       "../hooks/use-chat-projects": {
         useChatProjects: () => ({
@@ -124,6 +137,9 @@ function openStudio(folders: Record<string, Folder>) {
       "./chat-files-menu": {
         useFilesProjectId: () => shown,
         useFilesProjectTurns: () => turns,
+        rereadProject: () => {
+          turns += 1;
+        },
       },
       "./edits": named,
       "./git-dock": { GitDock: "GitDock" },
@@ -191,6 +207,18 @@ function openStudio(folders: Record<string, Folder>) {
     async tickAll(on: boolean) {
       const all = find(({ props }) => "data-tick-all" in props);
       (all.props.onCheckedChange as (on: boolean) => void)(on);
+      await settle();
+    },
+    async discard(path: string) {
+      const row = find(({ props }) => (props.file as { path?: string })?.path === path && "onDiscard" in props);
+      (row.props.onDiscard as () => void)();
+      await settle();
+      const { question } = find(({ props }) => Boolean(props.question)).props as { question: { run: () => void } };
+      question.run();
+      await settle();
+    },
+    async undoDiscard() {
+      undo();
       await settle();
     },
     ticked: (path: string) => box(path).props.checked,
@@ -273,6 +301,17 @@ test("a file that only leaves the list for a while is still left out", async () 
   await studio.change("repo", { branch: "ignores-notes", head: "b", changed: ["one.txt"] });
   await studio.change("repo", { branch: "main", head: "a", changed: [...files] });
   assert.equal(studio.ticked("notes.md"), false);
+});
+
+test("a left out file that is discarded comes back left out, also after a commit", async () => {
+  for (const commit of [false, true]) {
+    const studio = await withoutNotes();
+    await studio.discard("notes.md");
+    assert.deepEqual(studio.commit().paths ?? files.slice(0, 2), ["one.txt", "two.txt"]);
+    if (commit) await studio.change("repo", { head: "b" });
+    await studio.undoDiscard();
+    assert.equal(studio.ticked("notes.md"), false, `commit: ${commit}`);
+  }
 });
 
 test("a private file ticked on purpose goes back to left out with the panel or the branch", async () => {
