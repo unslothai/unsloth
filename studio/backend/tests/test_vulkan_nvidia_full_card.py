@@ -166,3 +166,22 @@ def test_a_partial_offload_discounts_its_share_of_the_embeddings(
     rows = [{"index": 0, "name": NVIDIA, "is_igpu": False}]
 
     assert backend._vulkan_nvidia_card_is_full(cmd, {}, [(0, 12 * 1024)], rows) is full
+
+
+@pytest.mark.parametrize("mode, full", [("on", True), ("off", False)])
+def test_a_table_read_from_disk_is_not_discounted_twice(tmp_path, monkeypatch, mode, full):
+    backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, 31 * 1024, 32 * 1024)])
+    monkeypatch.setattr(
+        LlamaCppBackend, "_windows_launch_commit_bytes", lambda *_a, **_kw: (0, 28 * GIB)
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "probe_server_capabilities",
+        staticmethod(lambda *_a, **_kw: {"supports_lazy_mode": True}),
+    )
+    named = {"per_layer_token_embd.weight": 12 * GIB}
+    monkeypatch.setattr(LlamaCppBackend, "_gguf_tensor_scan", lambda *_a: ("gemma4", named, 0))
+    cmd = ["llama-server", "-m", str(gguf), "--lazy-mode", mode]
+    rows = [{"index": 0, "name": NVIDIA, "is_igpu": False}]
+
+    assert backend._vulkan_nvidia_card_is_full(cmd, {}, [(0, 31 * 1024)], rows) is full

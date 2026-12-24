@@ -30453,6 +30453,10 @@ class LlamaCppBackend:
         model = _extra_args_device(argv, self._ARGV_MODEL)
         if model:
             on_host = _host_pinned_input_bytes(self._gguf_tensor_scan(model), argv, env)
+            caps = self.probe_server_capabilities(argv[0])
+            # The price already leaves out the tables read from disk.
+            on_host -= self._lazy_read_host_bytes(model, caps = caps, extra_args = argv, env = env)
+            on_host = max(0, on_host)
             layers = getattr(self, "_n_weight_layers", None) or getattr(self, "_n_layers", None)
             asked = _requested_gpu_layers(argv, env)
             if layers and asked is not None and 0 <= asked < layers:
