@@ -423,7 +423,7 @@ function useTabTitle() {
   return (tab: BrowserTab, entry: BrowserEntry) => {
     if (tab.customTitle) return tab.customTitle;
     if (tab.title) return tab.title;
-    if (entry.kind === "newtab") return t(isWebStart(entry) ? "browser.title" : "browser.newTab");
+    if (entry.kind === "newtab") return t("browser.newTab");
     if (entry.kind === "internal") return t(`browser.pages.${entry.page}`);
     if (entry.kind === "surface") return t(views[entry.surface]?.title ?? "browser.newTab");
     return entry.kind === "web" ? hostOf(entry.url) : entry.name;
