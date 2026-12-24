@@ -64,3 +64,7 @@ cryptography<49; sys_platform == "darwin" and platform_machine == "x86_64"
 
 # 46.0.3 is the newest cryptography with a win_arm64 wheel; raise the cap when upstream resumes.
 cryptography<=46.0.3; sys_platform == "win32" and platform_machine == "ARM64"
+
+# caio (fastmcp > py-key-value-aio > aiofile) 1.0.0 dropped the pure Python wheel: Windows on ARM and Intel Macs have
+# none and build the sdist, needing Rust. Its new Windows library is one that Smart App Control refuses.
+caio<1; sys_platform == "win32" or (sys_platform == "darwin" and platform_machine == "x86_64")
