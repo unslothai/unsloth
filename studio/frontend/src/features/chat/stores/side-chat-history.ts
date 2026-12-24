@@ -400,7 +400,8 @@ async function load(): Promise<void> {
     if (--turns === 0) void receiveLocal(false);
   }, 500);
   try {
-    await moveIn().catch(() => []);
+    const recovered = await moveIn().catch(() => []);
+    if (recovered.length > 0) channel?.postMessage(recovered);
     const rows = await readSaved();
     receiveSaved(
       rows,

@@ -460,6 +460,22 @@ test("an older version still waiting its turn never replaces a newer one from an
   assert.deepEqual(said((await two.loadSideChat("shared"))?.repo), [["q", "Hi"], ["last", "Last"]]);
 });
 
+test("an answer recovered on a page load reaches a window that is already open", async () => {
+  const { state, start } = browser();
+  const [one, two] = [await start(), await start()];
+  one.add("shared", { repo: { messages: [text("q", "Hi")] } });
+  await settle();
+  assert.deepEqual(said((await two.loadSideChat("shared"))?.repo), [["q", "Hi"]]);
+  state.database = "full";
+  one.add("shared", { repo: { messages: [text("q", "Hi"), text("a", "Answer")] }, updatedAt: 2 });
+  await settle();
+  one.fire("pagehide");
+  state.database = "works";
+  await start();
+  await settle();
+  assert.deepEqual(said((await two.loadSideChat("shared"))?.repo), [["q", "Hi"], ["a", "Answer"]]);
+});
+
 test("Undo brings a side chat back at once, whenever it is clicked and even if the page closes", async () => {
   const { local, state, start } = browser();
   const page = await start();
