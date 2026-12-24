@@ -352,6 +352,16 @@ async def test_job_on_finding_policy_and_repeats(claw):
     assert repeat["outcome"] == "finding-repeat" and len(_messages(fake)) == 1
 
 
+async def test_a_job_deleted_while_it_runs_leaves_no_folder(claw):
+    service, script, _ = claw
+    job, script.delay = _add_job("digest"), 1.0
+    _run_job(service, "digest")
+    assert await _until(lambda: script.calls)
+    jobs.manage({"action": "delete", "name": "digest"}, "UTC")
+    assert await _until(lambda: job["id"] not in service.runner.tasks)
+    assert not (workspace.home() / "jobs" / "digest").exists()
+
+
 async def test_a_failing_job_alerts_once_then_runs_by_hand_while_paused(claw):
     service, script, fake = claw
     job = _add_job("digest", "daily 09:00", max_minutes = 60)
