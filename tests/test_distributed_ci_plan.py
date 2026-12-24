@@ -194,7 +194,7 @@ def _change(
         ("def nobody", "def fresh(x):\n    return x\n\ndef nobody", set()),
         (
             "def nobody(x)",
-            "def nobody(x: torch.Tensor, y = 4, *, z = None) -> list[int]",
+            "def nobody(x: dict[str, int], y = 4, *, z = None) -> list[int]",
             set(),
         ),
         # What cannot fail or act.
@@ -344,6 +344,9 @@ def test_a_constant_of_another_module(repo, files, changed, new):
         ("def late():\n    return 1\nlate()\n", "def late():\n    return 1\nlate()", "late()\ndef late():\n    return 1"),
         ("", "LIMIT = 4", "LIMIT = LATER\nLATER = 4"),
         ("", "def nobody(x)", "def nobody(x = missing)"),
+        ("import functools\n@functools.lru_cache(maxsize = 4)\ndef c(): pass\n", "= 4)\ndef c", "= int('invalid'))\ndef c"),
+        ("import weakref\nUNUSED = weakref.WeakKeyDictionary()\n", "Dictionary()", "Dictionary({1: 2})"),
+        ("", "LIMIT = 4", "LIMIT = 4\nLOCK = threading.Lock()"),
         ("", "def nobody(x)", "def nobody(x = int('invalid'))"),
         ("", "def save(self)", "def save(self, x = setup())"),
         ("", "class Model:", "class Unused(int('invalid')):\n    pass\n\nclass Model:"),
@@ -352,7 +355,7 @@ def test_a_constant_of_another_module(repo, files, changed, new):
         ("if path:\n    Q = 9\nelse:\n    pass\n", "    Q = 9\nelse:\n    pass", "    pass\nelse:\n    Q = 9"),
         ("setup()\nprint(1)\n", "setup()\nprint(1)", "print(1)\nsetup()"),
     ],
-    ids = ["module", "library", "call", "decorator", "class body", "missing name", "division", "subscript", "unhashable", "unpacking", "pattern", "dataclass", "definition", "too early", "undefined default", "default", "method default", "base", "annotation", "except", "else", "order"],
+    ids = ["module", "library", "call", "decorator", "class body", "missing name", "division", "subscript", "unhashable", "unpacking", "pattern", "dataclass", "definition", "too early", "undefined default", "decorator argument", "call argument", "no import", "default", "method default", "base", "annotation", "except", "else", "order"],
 )  # fmt: skip
 def test_what_can_fail_or_act_where_the_module_loads(repo, extra, old, new):
     _commit(repo, {"unsloth/a.py": A + extra})
@@ -366,9 +369,10 @@ def test_what_can_fail_or_act_where_the_module_loads(repo, extra, old, new):
         ("def nobody(x):\n    return x\n", "from .star import nobody"),
         ('TABLE = {}\nTABLE["x"] = 1\n', "from .a import TABLE as T"),
         ("def nobody(x):\n    return x\n", "from . import a\nUSED = a.nobody"),
+        ("def nobody(x):\n    return x\n", "from . import a\ndef f(x = a.nobody): pass"),
         (None, "from . import a"),
     ],
-    ids = ["function", "through a star import", "constant", "attribute", "module"],
+    ids = ["function", "through a star import", "constant", "attribute", "default", "module"],
 )
 def test_a_name_that_is_gone_where_a_module_loads(repo, gone, by):
     start = BASE["unsloth/__init__.py"] if gone else ""
@@ -399,6 +403,13 @@ def test_an_annotation_of_a_nested_function(repo):
     nested = "\n    def uncalled(y) -> int:\n        return y"
     _commit(repo, {"unsloth/a.py": A.replace(old, old + nested)})
     assert _change(repo, "-> int", "-> int('invalid')") == {ONE}
+
+
+def test_an_import_that_is_gone_but_named_in_an_annotation(repo):
+    _commit(
+        repo, {"unsloth/a.py": "import torch\n" + A.replace("nobody(x)", "nobody(x: torch.Tensor)")}
+    )
+    assert _change(repo, "import torch\n", "") == {ONE, TWO, THREE}
 
 
 def test_a_new_function_that_takes_the_place_of_an_import(repo):

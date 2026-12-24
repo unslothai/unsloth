@@ -61,15 +61,16 @@ LOADED = re.compile(
 )
 
 FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
-# Decorators that only wrap, and calls that cannot fail with literal arguments. Anything else at module level can fail or
-# act where the module loads.
+# Decorators that only wrap, and calls that cannot fail without arguments, as they must be written. Anything else at
+# module level can fail or act where the module loads.
 DECORATORS = set(
-    "abstractmethod cache cached_property classmethod contextmanager inference_mode lru_cache no_grad overload property "
-    "setter staticmethod wraps".split()
+    "property staticmethod classmethod functools.cache functools.lru_cache functools.cached_property "
+    "abc.abstractmethod contextlib.contextmanager torch.no_grad() torch.inference_mode()".split()
 )
-EMPTY = set("Counter OrderedDict defaultdict deque dict list set tuple frozenset".split())
-CALLS = set(
-    "ContextVar Lock RLock TypeVar WeakKeyDictionary WeakSet WeakValueDictionary field getLogger getenv local object".split()
+HOLDS = set("list set tuple frozenset collections.deque".split())
+CALLS = HOLDS | set(
+    "dict object collections.Counter collections.OrderedDict collections.defaultdict threading.Lock threading.RLock "
+    "threading.local weakref.WeakKeyDictionary weakref.WeakSet weakref.WeakValueDictionary".split()
 )
 
 
@@ -86,6 +87,17 @@ def units(source: str, layout = None) -> dict:
     function is a unit of its own. Among the names, "!load" marks what can do more than bind a name where the module
     loads and "!x.y" the module an import takes. `layout` gets (key, the if / try branches around it) in order."""
     out, place = {}, []
+    ready = {
+        *dir(builtins),
+        "__file__",
+        "__name__",
+    }  # what the rules for harmless code may name, so far
+
+    def known(rule, n):
+        used = {
+            x.id for x in ast.walk(n) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Load)
+        }
+        return used <= ready and rule(n)
 
     def put(
         key,
@@ -163,14 +175,16 @@ def units(source: str, layout = None) -> dict:
         parts, names = [], set()
         for x in (n, *(m for m in n.body if isinstance(m, FUNCTION))):
             for d in x.decorator_list:
-                if not _pure_decorator(d):
+                if not known(_pure_decorator, d):
                     walk(d, parts, names, name + ".")
-            for d in _signature(x, lazy) if x is not n else ():
+            for d in _signature(x, lazy, known) if x is not n else ():
                 walk(d, parts, names, name + ".")
-        bases = (b for b in n.bases if not (_plain_type(b) and not isinstance(b, ast.Constant)))
+        bases = (b for b in n.bases if isinstance(b, ast.Constant) or not known(_plain_type, b))
         for x in (*bases, *n.keywords, *_without_docstring(n.body)):
             # A class decorator such as dataclass checks the fields.
-            if not isinstance(x, (*FUNCTION, ast.ClassDef)) and (n.decorator_list or not _pure(x)):
+            if not isinstance(x, (*FUNCTION, ast.ClassDef)) and (
+                n.decorator_list or not known(_pure, x)
+            ):
                 walk(x, parts, names, name + ".")
         if parts:
             put("s:!class " + name, parts, names)
@@ -185,16 +199,21 @@ def units(source: str, layout = None) -> dict:
             parts, names = [], set()
             if isinstance(n, FUNCTION):
                 function(n, "")
-                effects = _signature(n, lazy)
+                effects = _signature(n, lazy, known)
                 if effects:
                     for d in effects:
                         walk(d, parts, names, "")
                     put("s:!def " + n.name, parts, names)
                     parts, names = [], set()
+                for d in _evaluated(n, lazy):
+                    walk(d, parts, names, "")
+                if names:  # what the definition needs, should it be gone
+                    put("s:&" + n.name, parts, names)
+                parts, names = [], set()
                 if n.decorator_list:
                     for d in n.decorator_list:
                         walk(d, parts, names, "")
-                    if not all(map(_pure_decorator, n.decorator_list)):
+                    if not all(known(_pure_decorator, d) for d in n.decorator_list):
                         names.add("!load")
                     put("s:@" + n.name, parts, names, (n.name,))
             elif isinstance(n, ast.ClassDef):
@@ -220,6 +239,15 @@ def units(source: str, layout = None) -> dict:
                     bound = a.asname or a.name.split(".")[0]
                     of = [str(getattr(n, "module", "")), str(getattr(n, "level", 0)), a.name]
                     module = a.name
+                    if isinstance(n, ast.Import):
+                        whole = (a.asname or a.name) == a.name.split(".")[0]
+                        kept = whole and (a.name in sys.stdlib_module_names or a.name == "torch")
+                    else:
+                        kept = False
+                    if kept or ast.unparse(n) in ("import torch.nn as nn", "from torch import nn"):
+                        ready.add(bound)
+                    else:
+                        ready.discard(bound)
                     if isinstance(n, ast.ImportFrom):
                         module = "." * n.level + (n.module or "")
                     put(
@@ -233,7 +261,7 @@ def units(source: str, layout = None) -> dict:
             ):
                 walk(n, parts, names, "")
                 bound = _binds(n)
-                if not _pure(n):
+                if not known(_pure, n):
                     names.add("!load")
                 put(
                     "s:" + (",".join(bound) if bound else "!" + ast.unparse(n)[:200]),
@@ -309,10 +337,10 @@ def _builtin(n) -> bool:
 
 
 def _pure_call(n) -> bool:
-    name, arguments = _last(n.func), [*n.args, *(k.value for k in n.keywords)]
-    if ast.unparse(n.func) == "re.compile":
+    call, first = ast.unparse(n.func), n.args[0] if n.args else None
+    if call == "re.compile":
         try:
-            pattern, *flags = map(ast.unparse, arguments)
+            pattern, *flags = map(ast.unparse, [*n.args, *(k.value for k in n.keywords)])
             if all(re.fullmatch(r"re\.[A-Z]+( \| re\.[A-Z]+)*", f) for f in flags):
                 flags = [eval(f, {"re": re}) for f in flags]  # noqa: S307 - only re.X | re.Y
                 re.compile(ast.literal_eval(pattern), *flags)
@@ -320,15 +348,19 @@ def _pure_call(n) -> bool:
         except Exception:  # noqa: BLE001 - not a literal, or not a pattern
             pass
         return False
-    if name in EMPTY:
-        one = arguments[0] if len(arguments) == 1 and not n.keywords else None
-        literal = isinstance(one, (ast.Tuple, ast.List, ast.Set)) and name != "dict"
-        types = _builtin(one) and name == "defaultdict"
-        return not arguments or types or literal and all(map(_hashable, one.elts))
-    if _text(n):
+    if call in CALLS and not n.args and not n.keywords or _text(n):
         return True
-    known = name in CALLS or ast.unparse(n.func) == "os.environ.get"
-    return known and all(map(_pure, arguments))
+    if len(n.args) != 1 or n.keywords:
+        return False
+    if call in HOLDS:
+        literal = isinstance(first, (ast.Tuple, ast.List, ast.Set))
+        return literal and all(map(_hashable, first.elts))
+    if call == "collections.defaultdict":
+        return ast.unparse(first) in ("list", "set", "dict", "int")
+    text = isinstance(first, ast.Constant) and isinstance(first.value, str)
+    if call == "logging.getLogger":
+        return text or ast.unparse(first) == "__name__"
+    return text and call in ("contextvars.ContextVar", "os.environ.get", "os.getenv")
 
 
 def _hashable(n) -> bool:
@@ -373,15 +405,19 @@ def _in_stdlib(module: str, name: str) -> bool:
         return False
 
 
-def _signature(n, lazy: bool) -> list:
-    """The defaults and annotations of a function that can fail or act where it is defined."""
+def _evaluated(n, lazy: bool) -> list:
+    """The defaults and annotations that run where a function is defined."""
     a = n.args
-    found = [d for d in (*a.defaults, *a.kw_defaults) if d and not _pure(d)]
-    if not lazy:
-        every = (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg)
-        notes = [n.returns, *(x.annotation for x in every if x)]
-        found += [x for x in notes if x and not _plain_type(x)]
-    return found
+    every = () if lazy else (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg)
+    notes = [None if lazy else n.returns, *(x.annotation for x in every if x)]
+    return [x for x in (*a.defaults, *a.kw_defaults, *notes) if x]
+
+
+def _signature(n, lazy: bool, known) -> list:
+    """Those that can fail or act."""
+    values = {id(d) for d in (*n.args.defaults, *n.args.kw_defaults)}
+    rules = ((x, _pure if id(x) in values else _plain_type) for x in _evaluated(n, lazy))
+    return [x for x, rule in rules if not known(rule, x)]
 
 
 def _plain_type(n) -> bool:
@@ -400,11 +436,13 @@ def _plain_type(n) -> bool:
 
 
 def _pure_decorator(d) -> bool:
-    return _last(d.func if isinstance(d, ast.Call) else d) in DECORATORS
-
-
-def _last(n) -> str:
-    return n.attr if isinstance(n, ast.Attribute) else getattr(n, "id", "")
+    if isinstance(d, ast.Call) and ast.unparse(d.func) == "functools.lru_cache" and not d.args:
+        sizes = [k.value for k in d.keywords if k.arg == "maxsize"]
+        whole = [
+            x for x in sizes if isinstance(x, ast.Constant) and type(x.value) in (int, type(None))
+        ]
+        return len(whole) == len(d.keywords) == 1
+    return ast.unparse(d) in DECORATORS
 
 
 def _binds(n) -> tuple:
