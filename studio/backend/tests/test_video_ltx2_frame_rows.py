@@ -155,6 +155,7 @@ def test_compiled_blocks_keep_their_input():
 
 def test_blocks_compiled_below_their_offload_hooks_keep_their_input():
     """A streamed load moves the compiled call into the hook and clears ``_compiled_call_impl``."""
+    pytest.importorskip("diffusers")
     from diffusers.hooks import HookRegistry, ModelHook
 
     from core.inference import video_ltx2_frame_rows as rows
