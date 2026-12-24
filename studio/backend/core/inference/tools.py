@@ -18182,6 +18182,25 @@ def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
     return text
 
 
+# A long PDF is read in parts, each with its own download, so keep the last few texts. The key hashes the bytes
+# this caller just downloaded, so nobody gets the text of a file they could not fetch themselves.
+_WEB_PDF_TEXTS: OrderedDict[tuple, str] = OrderedDict()
+_WEB_PDF_TEXTS_LOCK = threading.Lock()
+_WEB_PDF_TEXTS_MAX = 8  # each at most _MAX_FETCH_BYTES characters
+
+
+def _kept_web_pdf_text(key: tuple, text: str | None = None) -> str | None:
+    """The text kept for *key*, or None; a given *text* is kept first."""
+    with _WEB_PDF_TEXTS_LOCK:
+        if text is None:
+            text = _WEB_PDF_TEXTS.pop(key, None)
+        if text is not None:
+            _WEB_PDF_TEXTS[key] = text
+            while len(_WEB_PDF_TEXTS) > _WEB_PDF_TEXTS_MAX:
+                _WEB_PDF_TEXTS.popitem(last = False)
+    return text
+
+
 _USER_AGENTS = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -19396,23 +19415,30 @@ def _fetch_url_raw(
             budget_error = _fetch_budget_exceeded(deadline, cancel_event)
             if budget_error is not None:
                 return budget_error, "", content_type
-            from ..rag.parsers import MUPDF_LOCK
+            text_key = (hashlib.sha256(raw_bytes).digest(), _MAX_FETCH_BYTES, _MAX_WEB_PDF_PAGES)
+            pdf_text = _kept_web_pdf_text(text_key)
+            if pdf_text is None:
+                from ..rag.parsers import MUPDF_LOCK
 
-            queued_at = time.monotonic()
-            # Indexing can hold the lock for minutes, so Stop must still work while queued.
-            while not MUPDF_LOCK.acquire(timeout = 0.25):
-                if cancel_event is not None and cancel_event.is_set():
-                    return "Failed to fetch URL: cancelled.", "", content_type
-            try:
-                # Time queued behind another PDF is not spent on this read.
-                if deadline is not None:
-                    deadline += time.monotonic() - queued_at
-                pdf_text = _extract_pdf_text(raw_bytes, _MAX_FETCH_BYTES)
-            except Exception as exc:
-                logger.debug("web PDF text extraction failed (%s)", type(exc).__name__)
-                return "(PDF content could not be read as text)", "", content_type
-            finally:
-                MUPDF_LOCK.release()
+                queued_at = time.monotonic()
+                # Indexing can hold the lock for minutes, so Stop must still work while queued.
+                while not MUPDF_LOCK.acquire(timeout = 0.25):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return "Failed to fetch URL: cancelled.", "", content_type
+                try:
+                    # Time queued behind another PDF is not spent on this read.
+                    if deadline is not None:
+                        deadline += time.monotonic() - queued_at
+                    # The PDF ahead in the queue may have been this one.
+                    pdf_text = _kept_web_pdf_text(text_key)
+                    if pdf_text is None:
+                        pdf_text = _extract_pdf_text(raw_bytes, _MAX_FETCH_BYTES)
+                        _kept_web_pdf_text(text_key, pdf_text)
+                except Exception as exc:
+                    logger.debug("web PDF text extraction failed (%s)", type(exc).__name__)
+                    return "(PDF content could not be read as text)", "", content_type
+                finally:
+                    MUPDF_LOCK.release()
             budget_error = _fetch_budget_exceeded(deadline, cancel_event)
             if budget_error is not None:
                 return budget_error, "", content_type
