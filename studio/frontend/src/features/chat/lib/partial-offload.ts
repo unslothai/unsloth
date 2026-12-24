@@ -21,6 +21,8 @@ export interface OffloadCounts {
   expertCacheMib?: number | null;
   gpuWeightsMib?: number | null;
   hostWeightsMib?: number | null;
+  /** Part of hostWeightsMib: a lookup table read from disk row by row. */
+  diskTableMib?: number | null;
 }
 
 export interface OffloadCountsSource {
@@ -36,6 +38,7 @@ export interface OffloadCountsSource {
   expert_cache_mib?: number | null;
   gpu_weights_mib?: number | null;
   host_weights_mib?: number | null;
+  disk_table_mib?: number | null;
 }
 
 export function offloadCountsFrom(
@@ -54,6 +57,7 @@ export function offloadCountsFrom(
     expertCacheMib: response.expert_cache_mib,
     gpuWeightsMib: response.gpu_weights_mib,
     hostWeightsMib: response.host_weights_mib,
+    diskTableMib: response.disk_table_mib,
   };
 }
 
@@ -108,10 +112,12 @@ function shortfallCause(counts: OffloadCounts): ShortfallCause | null {
 /** Weights only, no KV cache. Names the device, not VRAM/RAM: those are one pool on some machines. */
 function weightsSentence(counts: OffloadCounts): string {
   const gpu = count(counts.gpuWeightsMib) ?? 0;
-  const host = count(counts.hostWeightsMib) ?? 0;
+  const table = count(counts.diskTableMib) ?? 0;
+  const host = (count(counts.hostWeightsMib) ?? 0) - table;
   const parts: string[] = [];
   if (gpu > 0) parts.push(`${weightAmount(gpu)} on the GPU`);
   if (host > 0) parts.push(`${weightAmount(host)} on the CPU`);
+  if (table > 0) parts.push(`${weightAmount(table)} read from disk as needed (lookup table)`);
   return parts.length > 0 ? ` Model weights: ${parts.join(", ")}.` : "";
 }
 
@@ -177,6 +183,7 @@ export function loadedPlacementFrom(response: {
   overflow_layers?: number | null;
   gpu_weights_mib?: number | null;
   host_weights_mib?: number | null;
+  disk_table_mib?: number | null;
   expert_cache_mib?: number | null;
   gpu_memory_mode?: string | null;
   n_cpu_moe?: number | null;
@@ -191,6 +198,7 @@ export function loadedPlacementFrom(response: {
       count(response.overflow_layers) ?? (manualExperts ? manualExperts : null),
     gpuWeightsMib: count(response.gpu_weights_mib),
     hostWeightsMib: count(response.host_weights_mib),
+    diskTableMib: count(response.disk_table_mib) || null,
     expertCacheMib: count(response.expert_cache_mib) || null,
   };
   return placement.total === null &&
@@ -231,22 +239,28 @@ export type PlacementPool = "unified" | "shared";
 function describeWeights(
   gpuWeightsMib: number | null,
   hostWeightsMib: number | null,
+  diskTableMib: number | null,
   pool: PlacementPool | null,
   t: Translate,
 ): string | null {
   const gpu = gpuWeightsMib !== null && gpuWeightsMib > 0 ? gpuWeightsMib : 0;
-  const host =
-    hostWeightsMib !== null && hostWeightsMib > 0 ? hostWeightsMib : 0;
-  if (pool !== null && gpu + host > 0)
-    return t(
-      pool === "unified"
-        ? "generationStats.placement.inUnifiedMemory"
-        : "generationStats.placement.inSharedMemory",
-      { amount: weightAmount(gpu + host) },
-    );
+  const table = diskTableMib ?? 0;
+  const host = Math.max(0, (hostWeightsMib ?? 0) - table);
   const parts: string[] = [];
-  if (gpu > 0) parts.push(t("generationStats.placement.inVram", { amount: weightAmount(gpu) }));
-  if (host > 0) parts.push(t("generationStats.placement.inRam", { amount: weightAmount(host) }));
+  if (pool !== null && gpu + host > 0) {
+    parts.push(
+      t(
+        pool === "unified"
+          ? "generationStats.placement.inUnifiedMemory"
+          : "generationStats.placement.inSharedMemory",
+        { amount: weightAmount(gpu + host) },
+      ),
+    );
+  } else {
+    if (gpu > 0) parts.push(t("generationStats.placement.inVram", { amount: weightAmount(gpu) }));
+    if (host > 0) parts.push(t("generationStats.placement.inRam", { amount: weightAmount(host) }));
+  }
+  if (table > 0) parts.push(t("generationStats.placement.onDisk", { amount: weightAmount(table) }));
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
@@ -257,6 +271,6 @@ export function describePlacement(
 ): { layers: string | null; memory: string | null } {
   return {
     layers: describeLayers(p, t),
-    memory: describeWeights(p.gpuWeightsMib, p.hostWeightsMib, pool, t),
+    memory: describeWeights(p.gpuWeightsMib, p.hostWeightsMib, p.diskTableMib ?? null, pool, t),
   };
 }

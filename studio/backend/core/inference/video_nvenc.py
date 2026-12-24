@@ -64,7 +64,13 @@ def _encode(
 ) -> None:
     import av
 
-    from .video_encode import _tag_bt709, bt709_export_enabled, x264_frame, x264_reformatter
+    from .video_encode import (
+        _tag_bt709,
+        bt709_export_enabled,
+        write_audio,
+        x264_frame,
+        x264_reformatter,
+    )
 
     color = bt709_export_enabled()
     reformatter = x264_reformatter(av, reference = color)
@@ -86,8 +92,7 @@ def _encode(
     for packet in stream.encode():
         container.mux(packet)
     if audio_stream is not None:
-        from diffusers.utils.export_utils import _write_audio
-        _write_audio(container, audio_stream, audio, audio_sample_rate, av)
+        write_audio(container, audio_stream, audio, audio_sample_rate, av)
 
 
 def _probe(gpu: int) -> bool:

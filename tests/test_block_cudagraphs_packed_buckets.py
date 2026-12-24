@@ -429,6 +429,35 @@ def test_packed_rows_with_router_aux_loss_keep_their_length(monkeypatch, where):
         assert out is batch
 
 
+@pytest.mark.parametrize("aux", [True, False])
+def test_router_aux_loss_turned_on_by_the_trainer_keeps_the_row(monkeypatch, aux):
+    batch = _packed()
+
+    class Collator:
+        padding_free = True
+
+        def __call__(self, features):
+            return batch
+
+    class Trainer:
+        pass
+
+    monkeypatch.setattr(bc, "_TRAINER", [None])
+    trainer = Trainer()
+    trainer.args = types.SimpleNamespace(dataloader_num_workers = 0)
+    trainer.model, trainer.data_collator, trainer.aux_loss_enabled = (
+        _Model().train(),
+        Collator(),
+        aux,
+    )
+    assert bc.install_bucket_collator(trainer)
+    out = trainer.data_collator([{}])
+    if aux:
+        assert out is batch
+    else:
+        assert out["packed_seq_lengths"].tolist() == [60, 40, 12]
+
+
 def test_packed_padded_rows_pad_only_the_total(monkeypatch):
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
     out = bc.bucket_training_inputs(_Model().train(), _padded((100, 50)), pack_padded = True)

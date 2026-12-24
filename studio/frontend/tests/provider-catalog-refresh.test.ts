@@ -3,14 +3,15 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
 
 import { readSrc } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 let vite: ViteDevServer;
 
 before(async () => {
-  vite = await createServer({ appType: "custom", server: { middlewareMode: true } });
+  vite = await createSsrServer();
 });
 
 after(async () => {

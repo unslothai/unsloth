@@ -3036,14 +3036,15 @@ def test_the_client_lets_the_worker_pin_only_after_a_render(monkeypatch):
         (False, False, 20000, True),
         (True, True, 20000, False),
         (True, True, 300, True),
-        (True, False, 300, False),
+        (True, False, 20000, False),
+        (True, False, 300, True),
     ],
 )
 def test_client_frees_the_servers_cached_blocks_before_an_encode(
     monkeypatch, resident, unified, free_mib, frees
 ):
     """A cache miss releases the server's cached blocks before its reservation is sent; for a worker that keeps its
-    weights on the card, only on unified memory that is short."""
+    weights on the card, only when the card is short (its own memory or shared)."""
     import torch
 
     events = []
@@ -3403,7 +3404,8 @@ def test_the_first_card_encode_owns_the_host_copy_once_when_it_is_not_pinned(mon
 
 
 def test_unified_memory_keeps_moving_the_encoder_with_model_to(monkeypatch):
-    """No kept host copy where the card is host RAM (integrated GPU, any non-CUDA device): one copy, as before."""
+    """No kept host copy where the card is host RAM (integrated GPU, any non-CUDA device): one copy, as before.
+    Apple streams a non-resident encoder from its file instead (test_video_ltx25_te_apple_staged)."""
     from core.inference import host_pinning
     from core.inference import video_ltx25_te_worker as worker
 
@@ -3412,16 +3414,17 @@ def test_unified_memory_keeps_moving_the_encoder_with_model_to(monkeypatch):
     assert not worker._discrete_card("mps") and not worker._discrete_card("xpu:0")
     monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda device = None: True)
     assert worker._discrete_card("cuda:0")
+    monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda device = None: False)
     model = _stack_model()
     moves = []
     monkeypatch.setattr(model, "to", lambda *a, **k: moves.append(a) or model)
-    monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("mps", None))
-    config = {"device": "mps", "resident": False}
+    monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cuda:0", None))
+    config = {"device": "cuda:0", "resident": False}
     try:
         worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
-    except Exception:  # noqa: BLE001 -- no MPS here; the move order is what matters
+    except Exception:  # noqa: BLE001 -- no card here; the move order is what matters
         pass
-    assert moves and moves[0] == ("mps",)
+    assert moves and moves[0] == ("cuda:0",)
 
 
 def test_lend_never_parks_on_unified_memory(monkeypatch):
@@ -3588,7 +3591,11 @@ def test_an_encoder_too_big_to_onload_whole_streams_before_it_falls_back_to_the_
     assert plan(streamed - 1) == ("cpu", False)
     assert plan(None) == ("cuda:0", False)  # unreadable: the planned whole onload
     assert plan(0, {"device": "cuda:0", "resident": True}) == ("cuda:0", False)
-    assert plan(0, {"device": "mps", "resident": False}) == ("mps", False)
+    assert plan(0, {"device": "mps", "resident": True}) == ("mps", False)
+    assert plan(0, {"device": "mps", "resident": False}) == (
+        "mps",
+        True,
+    )  # Apple: only a staged encoder is not resident
     monkeypatch.setenv(worker.STREAM_ENCODE_ENV, "0")
     assert plan(streamed) == ("cpu", False)
     # The fake encoder (no layer stack) cannot stream: a short card still encodes on the CPU.

@@ -1211,15 +1211,18 @@ async def lifespan(app: FastAPI):
             + "\n"
         )
 
-    def _claude_desktop(step: str) -> None:
+    def _claude_desktop(step: str, *args) -> None:
         try:
             from routes import claude_desktop
-            getattr(claude_desktop, step)()
+            getattr(claude_desktop, step)(*args)
         except Exception as exc:
             _lifespan_log.warning("Claude Desktop %s failed: %s", step, exc)
 
     threading.Thread(
-        target = _claude_desktop, args = ("recover",), name = "claude-desktop-recover", daemon = True
+        target = _claude_desktop,
+        args = ("recover", getattr(app.state, "server_port", None)),
+        name = "claude-desktop-recover",
+        daemon = True,
     ).start()
 
     # Last, so it never contends for the GIL before the socket binds; its stages wait for the first response.
@@ -3274,15 +3277,39 @@ def _quantised_streaming() -> bool:
     return bool(_quantised_streaming_capability)
 
 
-def _diffusers_offload_tiers() -> dict:
+def _nvidia_backend() -> bool:
+    """CUDA, not ROCm. Torch-free once the hardware is detected."""
+    try:
+        from utils.hardware import get_device
+        from utils.hardware.hardware import _backend_label
+        return _backend_label(get_device()) == "cuda"
+    except Exception:  # noqa: BLE001 -- a picker hint must never break the polled route
+        return False
+
+
+def _diffusers_offload_tiers(gpu_info = None) -> dict:
     """Extra picker fit tiers per curated Diffusers repo (lower-cased id), in the picker's GiB units.
     Torch-free; the picker unions them with the catalog's own tiers, so they can only widen."""
+    nvidia = _nvidia_backend()
+    found: dict = {}
+    # Each on its own: a picker hint must never break the polled route, nor take the other one along.
     try:
         from core.inference.video_minimax_h3 import h3_diffusers_fit_tiers
-        tiers = h3_diffusers_fit_tiers()
-    except Exception:  # noqa: BLE001 -- a picker hint must never break the polled route
-        return {}
-    return {"minimaxai/minimax-h3": tiers} if tiers else {}
+
+        names = [str(d.get("name") or "") for d in (gpu_info or {}).get("devices") or []]
+        tiers = h3_diffusers_fit_tiers(
+            nvidia = nvidia, laptop = any("laptop" in name.lower() for name in names)
+        )
+        if tiers:
+            found["minimaxai/minimax-h3"] = tiers
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from core.inference.media_fit_rows import measured_fit_tiers
+        found.update(measured_fit_tiers(nvidia = nvidia))
+    except Exception:  # noqa: BLE001
+        pass
+    return found
 
 
 def _nvfp4_diffusion_enabled() -> bool:
@@ -3427,6 +3454,9 @@ def get_system_info(
     # Media probes run only when the picker asks; polls must not import torchao or diffusers.
     if probe_media:
         # Like an image or video load: the probes import torchao and diffusers, which must not race Dynamo.
+        from utils.lean_media_imports import install_lean_media_imports
+
+        install_lean_media_imports()
         gate_torch_stack_import("media capability probe", logger)
         with background_media_import() as window_open:
             if window_open:
@@ -3552,7 +3582,7 @@ def get_system_info(
         # The streamed MiniMax-H3 tier needs group offload that swaps torchao weights.
         "quantised_streaming": _quantised_streaming(),
         # Backend-measured offload tiers the picker unions with the catalog's. Additive key.
-        "diffusers_offload_tiers": _diffusers_offload_tiers(),
+        "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),
         # Torch-free env read, safe on this polled route.
         "nvfp4_diffusion": _nvfp4_diffusion_enabled(),
         # Prequantized FP8 / NVFP4 LLM checkpoints this host runs natively. Additive key.

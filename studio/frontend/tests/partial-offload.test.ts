@@ -106,6 +106,8 @@ test("every load path reads the response the same way", () => {
       gpu_weights_mib: 1228.8,
       // biome-ignore lint/style/useNamingConvention: api schema
       host_weights_mib: 2048,
+      // biome-ignore lint/style/useNamingConvention: api schema
+      disk_table_mib: 512,
     }),
     {
       offloaded: 38,
@@ -120,6 +122,7 @@ test("every load path reads the response the same way", () => {
       expertCacheMib: null,
       gpuWeightsMib: 1228.8,
       hostWeightsMib: 2048,
+      diskTableMib: 512,
     },
   );
 });
@@ -286,6 +289,16 @@ test("expert weights the fit kept on the CPU are stated, not warned about", () =
     expertSpillNote({ offloaded: 31, total: 31, overflowLayers: 30, expertCacheMib: 6144 }),
     "All 31 layers are on the GPU. Every expert is on the CPU, with a 6.0 GiB cache of the most used ones on the GPU.",
   );
+});
+
+test("a lookup table read from disk is not counted as weights on the CPU", () => {
+  // DeepSeek-V4.1-Flash-1214 UD-IQ1_S on a 32 GB card.
+  const spill = { offloaded: 41, total: 41, overflowLayers: 37, gpuWeightsMib: 14500, hostWeightsMib: 207671.9 };
+  assert.match(
+    expertSpillNote({ ...spill, diskTableMib: 105471 }) ?? "",
+    /Model weights: 14 GiB on the GPU, 100 GiB on the CPU, 103 GiB read from disk as needed \(lookup table\)\.$/,
+  );
+  assert.match(expertSpillNote({ ...spill, diskTableMib: 0 }) ?? "", /14 GiB on the GPU, 203 GiB on the CPU\.$/);
 });
 
 test("only a spill nobody chose, on an otherwise full load, gets the expert note", () => {

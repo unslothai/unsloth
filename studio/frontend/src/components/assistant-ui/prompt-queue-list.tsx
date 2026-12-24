@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { type ComponentProps, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   ArrowUpIcon,
   CornerDownRightIcon,
@@ -58,8 +58,21 @@ type PromptQueueListProps = {
 };
 
 const MENU_OR_TRIGGER = "[data-slot='dropdown-menu-content'], [data-queue-menu]";
-const HEADER_BUTTON_CLASS =
-  "h-6 px-2 text-xs font-normal text-muted-foreground hover:text-foreground focus-visible:bg-accent pointer-coarse:h-11";
+
+function HeaderButton({ className, ...props }: ComponentProps<typeof Button>) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className={cn(
+        "h-6 px-2 text-xs font-normal text-muted-foreground hover:text-foreground focus-visible:bg-accent pointer-coarse:h-11",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
 
 function focusComposerAfterKey(event: { detail: number }) {
   if (event.detail === 0) {
@@ -100,12 +113,8 @@ function PromptQueueHeader({
         )}
       </span>
       {!confirming && entry.paused && (
-        <Button
+        <HeaderButton
           key="resume"
-          type="button"
-          variant="ghost"
-          size="sm"
-          className={HEADER_BUTTON_CLASS}
           onClick={(event) => {
             onResume();
             focusComposerAfterKey(event);
@@ -113,14 +122,11 @@ function PromptQueueHeader({
         >
           <QueueResumeIcon className="size-3" />
           {t("promptQueue.resume")}
-        </Button>
+        </HeaderButton>
       )}
-      <Button
+      <HeaderButton
         key={confirming ? "confirm" : "clear"}
-        type="button"
-        variant="ghost"
-        size="sm"
-        className={cn(HEADER_BUTTON_CLASS, confirming && "text-destructive hover:text-destructive")}
+        className={confirming ? "text-destructive hover:text-destructive" : undefined}
         onClick={(event) => {
           if (!confirming && items.length > 1) {
             setConfirmingKey(itemsKey);
@@ -131,20 +137,12 @@ function PromptQueueHeader({
         }}
       >
         {t("promptQueue.clearAll")}
-      </Button>
+      </HeaderButton>
       {/* Last: a double click on Clear all lands here. */}
       {confirming && (
-        <Button
-          key="cancel"
-          type="button"
-          variant="ghost"
-          size="sm"
-          autoFocus={true}
-          className={HEADER_BUTTON_CLASS}
-          onClick={() => setConfirmingKey(null)}
-        >
+        <HeaderButton key="cancel" autoFocus={true} onClick={() => setConfirmingKey(null)}>
           {t("promptQueue.cancel")}
-        </Button>
+        </HeaderButton>
       )}
     </div>
   );

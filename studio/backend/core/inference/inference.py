@@ -41,7 +41,11 @@ from core.inference.runtime_context import (
 )
 from core.inference.message_content import content_to_text, named_turn
 from core.inference.model_ids import is_deepseek_ocr
-from core.inference.lfm3_speech import _SPEECH_REPLY_SYSTEM_PROMPT, _tts_system_prompt
+from core.inference.lfm3_speech import (
+    _SPEECH_REPLY_SYSTEM_PROMPT,
+    _tts_system_prompt,
+    split_for_speech,
+)
 from core.inference.lfm3_conv_fallback import disable_lfm3_triton_conv_where_unsupported
 from core.inference.chat_eos import (
     chat_eos_repair,
@@ -2979,7 +2983,7 @@ class InferenceBackend:
             audio = audio_array,
         )
         result = self._generate_speech(
-            conversation, "<|mixed_start|>", max_new_tokens, use_adapter, cancel_event
+            [conversation], "<|mixed_start|>", max_new_tokens, use_adapter, cancel_event
         )
         if result is None:
             return
@@ -2989,29 +2993,51 @@ class InferenceBackend:
         if wav:
             yield {"speech": base64.b64encode(wav).decode("ascii"), "sample_rate": sample_rate}
 
-    def _speak_text(self, text, max_new_tokens, use_adapter, cancel_event, language, audio_options):
+    def _speak_text(
+        self,
+        text,
+        max_new_tokens,
+        use_adapter,
+        cancel_event,
+        language,
+        audio_options,
+        seed = None,
+    ):
         """The loaded LFM3 model reads ``text`` aloud in its TTS mode: ``(wav_bytes, sample_rate)``."""
         from core.inference.audio_errors import AudioGenerationCancelledError
 
-        conversation = [
-            {"role": "system", "content": _tts_system_prompt(language, audio_options)},
-            {"role": "user", "content": text},
+        system = {"role": "system", "content": _tts_system_prompt(language, audio_options)}
+        conversations = [
+            [system, {"role": "user", "content": part}] for part in split_for_speech(text)
         ]
         result = self._generate_speech(
-            conversation, "<|audio_start|>", max_new_tokens, use_adapter, cancel_event
+            conversations, "<|audio_start|>", max_new_tokens, use_adapter, cancel_event, seed
         )
         if result is None:
             raise AudioGenerationCancelledError("Audio generation cancelled")
         _, wav, sample_rate = result
         if not wav:
             raise RuntimeError("The model returned no speech.")
+        if self.last_generation_stats is not None:
+            self.last_generation_stats["seed"] = seed
         return wav, sample_rate
 
-    def _generate_speech(self, conversation, prefill, max_new_tokens, use_adapter, cancel_event):
-        """Render ``conversation`` with the assistant turn opened by ``prefill`` and generate.
-        Returns ``(text, wav_bytes or None, sample_rate)``, or None once stopped."""
+    def _generate_speech(
+        self,
+        conversations,
+        prefill,
+        max_new_tokens,
+        use_adapter,
+        cancel_event,
+        seed = None,
+    ):
+        """Render each conversation with the assistant turn opened by ``prefill`` and generate them
+        as one clip. Returns ``(text, wav_bytes or None, sample_rate)``, or None once stopped."""
+        import numpy as np
+
         from core.inference.audio_codecs import _numpy_to_wav_bytes
         from core.inference.chat_template_helpers import neutralize_for_render
+        from core.inference.native_audio import _seeded_torch_rng
 
         model_info = self.models[self.active_model_name]
         model = model_info["model"]
@@ -3019,62 +3045,84 @@ class InferenceBackend:
         codec = _speech_codec(model, processor)
         if codec is None:
             raise RuntimeError("The loaded model cannot answer in speech.")
-        # Neutralize before the prefill, which is itself control markup (#7066).
-        conversation, _, _ = neutralize_for_render(processor, conversation, None)
-        conversation = [*conversation, {"role": "assistant", "content": prefill}]
-        inputs = processor.apply_chat_template(
-            conversation,
-            continue_final_message = True,
-            tokenize = True,
-            return_dict = True,
-            return_tensors = "pt",
-            truncation = False,
-        ).to(model.device)
-        prompt_len = int(inputs["input_ids"].shape[1])
-        budget = generation_budget_within_context(model, prompt_len, max_new_tokens)
-        # Unset: the free window, capped as the MLX path caps it.
-        max_new_tokens = budget if max_new_tokens else min(budget, UNSET_GENERATION_BUDGET)
-        kwargs = dict(
-            **inputs,
-            max_new_tokens = max_new_tokens,
-            do_sample = False,
-            return_dict_in_generate = True,
-        )
+        prompts = []
+        for conversation in conversations:
+            # Neutralize before the prefill, which is itself control markup (#7066).
+            conversation, _, _ = neutralize_for_render(processor, conversation, None)
+            inputs = processor.apply_chat_template(
+                [*conversation, {"role": "assistant", "content": prefill}],
+                continue_final_message = True,
+                tokenize = True,
+                return_dict = True,
+                return_tensors = "pt",
+                truncation = False,
+            ).to(model.device)
+            prompt_len = int(inputs["input_ids"].shape[1])
+            budget = generation_budget_within_context(model, prompt_len, max_new_tokens)
+            # Unset: the free window, capped as the MLX path caps it.
+            limit = budget if max_new_tokens else min(budget, UNSET_GENERATION_BUDGET)
+            prompts.append((inputs, prompt_len, limit))
+        kwargs = dict(do_sample = False, return_dict_in_generate = True)
         if cancel_event is not None:
             stopper = _speech_stop_streamer(cancel_event)
             kwargs.update(streamer = stopper, audio_streamer = stopper)
+        raw_tokenizer = getattr(processor, "tokenizer", processor)
+        sample_rate = int(getattr(codec.config, "sampling_rate", None) or 24000)
+        texts, waveforms, prompt_tokens, spent, cut = [], [], 0, 0, False
         timer = GenerationTimer()
-        with self._generation_lock, self._adapter_scope(use_adapter):
+        with (
+            self._generation_lock,
+            self._adapter_scope(use_adapter),
+            _seeded_torch_rng(seed, model.device),
+        ):
             if cancel_event is not None and cancel_event.is_set():
                 return None
             timer.start()
             try:
-                out = model.generate(**kwargs)
+                for inputs, prompt_len, limit in prompts:
+                    if texts and max_new_tokens:
+                        limit = min(limit, max_new_tokens - spent)
+                        if limit <= 0:
+                            cut = True
+                            break
+                    out = model.generate(**inputs, **kwargs, max_new_tokens = limit)
+                    generated = int(out.sequences.shape[1]) - prompt_len
+                    prompt_tokens, spent = prompt_tokens + prompt_len, spent + generated
+                    cut = cut or generated >= limit
+                    texts.append(
+                        raw_tokenizer.decode(
+                            out.sequences[0, prompt_len:], skip_special_tokens = True
+                        ).strip()
+                    )
+                    lengths = getattr(out, "audio_lengths", None)
+                    frames = int(lengths[0]) if lengths is not None else 0
+                    if frames > 0:
+                        device = next(model.parameters()).device
+                        if next(codec.parameters()).device != device:
+                            codec.to(device = device)
+                        with torch.inference_mode():
+                            codes = out.audio_codes[:1, :, :frames]
+                            waveform = codec.decode(codes).audio_values[0]
+                        waveforms.append(waveform.float().cpu().numpy().flatten())
             except _SpeechStopped:
                 return None
             finally:
                 timer.finish()
-            lengths = getattr(out, "audio_lengths", None)
-            frames = int(lengths[0]) if lengths is not None else 0
-            wav, sample_rate = None, int(getattr(codec.config, "sampling_rate", None) or 24000)
-            if frames > 0:
-                device = next(model.parameters()).device
-                if next(codec.parameters()).device != device:
-                    codec.to(device = device)
-                with torch.inference_mode():
-                    waveform = codec.decode(out.audio_codes[:1, :, :frames]).audio_values[0]
-                wav = _numpy_to_wav_bytes(waveform.float().cpu().numpy(), sample_rate)
+            wav = None
+            if waveforms:
+                wav = _numpy_to_wav_bytes(np.concatenate(waveforms), sample_rate)
         if cancel_event is not None and cancel_event.is_set():
             return None
-        raw_tokenizer = getattr(processor, "tokenizer", processor)
-        text = raw_tokenizer.decode(out.sequences[0, prompt_len:], skip_special_tokens = True)
         self._record_generation_stats(
-            prompt_tokens = prompt_len,
-            completion_tokens = int(out.sequences.shape[1]) - prompt_len,
-            max_new_tokens = max_new_tokens,
+            prompt_tokens = prompt_tokens,
+            completion_tokens = spent,
+            max_new_tokens = None,
             timer = timer,
         )
-        return text.strip(), wav, sample_rate
+        # A silent part among spoken ones is missing speech too.
+        self.last_generation_stats["truncated"] = cut or 0 < len(waveforms) < len(texts)
+        text = " ".join(filter(None, texts))
+        return text, wav, sample_rate
 
     def generate_whisper_response(
         self,
@@ -3516,7 +3564,7 @@ class InferenceBackend:
     ) -> Tuple[bytes, int]:
         """Args unused: reserved for native audio models; codec TTS has no instructions, language or seed.
         A chat model that speaks (LFM3) reads the text aloud in its TTS mode, in ``language``."""
-        del instructions, seed
+        del instructions
         if not self.active_model_name:
             raise RuntimeError("No active model")
 
@@ -3529,7 +3577,7 @@ class InferenceBackend:
             raise RuntimeError(f"Model {self.active_model_name} is not an audio model")
         if audio_type == "audio_vlm" and model_info.get("speaks"):
             return self._speak_text(
-                text, max_new_tokens, use_adapter, cancel_event, language, audio_options
+                text, max_new_tokens, use_adapter, cancel_event, language, audio_options, seed
             )
 
         top_k = self._normalize_top_k(top_k)

@@ -324,17 +324,25 @@ def test_mover_builds_every_quantised_linear(fp32_dir, monkeypatch):
     assert len(seen) == sum(is_native_linear(m) for m in got.modules()) and set(seen) == {"cpu"}
 
 
-def test_oom_is_raised_not_swallowed(fp32_dir, monkeypatch):
+@pytest.mark.parametrize(
+    "exc",
+    [
+        torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 1 GiB"),
+        RuntimeError("Couldn't open shared file mapping: <torch_1>, error code: <1455>"),
+    ],
+    ids = ["gpu", "page_file"],
+)
+def test_oom_is_raised_not_swallowed(fp32_dir, monkeypatch, exc):
     from core.inference import diffusion_native_quant as NQ
 
     real = NQ.native_linear_class()
 
     class Boom(real):
         def __init__(self, *a, **k):
-            raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 1 GiB")
+            raise exc
 
     monkeypatch.setattr(NQ, "native_linear_class", lambda: Boom)
-    with pytest.raises(torch.OutOfMemoryError):
+    with pytest.raises(type(exc)):
         _streamed(fp32_dir, "transformer", reraise_oom = True)
     # the image path's call keeps returning None
     assert _streamed(fp32_dir, "transformer", cast_floats = False, reraise_oom = False) is None

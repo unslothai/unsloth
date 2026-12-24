@@ -213,26 +213,66 @@ def test_parse_accepts_cline_streamable_http_alias():
 @pytest.mark.parametrize(
     "server",
     [
-        {"command": "node", "args": ["server.js"], "cwd": "/tmp/server"},
+        {"command": "node", "args": ["server.js"], "cwd": "relative/folder"},
         {"command": "node", "args": ["server.js"], "envFile": ".env"},
-        {"command": "node", "args": ["server.js"], "env": {"API_KEY": "${input:api-key}"}},
         {"command": "node", "args": ["${workspaceFolder}/server.js"]},
         {"command": "node", "args": ["server.js"], "env": {"HTTP_PROXY": None}},
         {"command": "node", "args": ["server.js"], "sandboxEnabled": True},
-        {"url": "https://example.com/mcp", "headers": {"Authorization": "Bearer ${input:token}"}},
         {"url": "https://example.com/mcp", "headers": {"Authorization": None}},
         {"type": "http", "url": "https://example.com/sse"},
         {"type": "http", "url": "https://example.com/sse "},
         {"type": "streamableHttp", "url": "https://example.com/sse"},
-        {"url": "https://example.com/mcp", "timeout": 120},
-        {"url": "https://example.com/mcp", "timeoutMs": 120000},
-        {"url": "https://example.com/mcp", "timeoutSeconds": 120},
     ],
 )
 def test_parse_rejects_unrepresentable_imports(server):
     entries, errors = parse_mcp_config({"servers": {"bad": server}})
     assert entries == []
     assert len(errors) == 1
+
+
+@pytest.mark.parametrize(
+    "args, env, want_args, want_env",
+    [
+        (["${KEY}", "${KEY:-x}"], {"KEY": "own"}, ["${KEY}", "x"], {"KEY": "own"}),
+        (["${SHARED}"], {"SHARED": "own"}, ["${SHARED}"], {"SHARED": "own"}),
+        (["${env:SHARED}"], {"SHARED": "own"}, ["studio"], {"SHARED": "own"}),
+        (["${SHARED}"], {"SHARED": "${SHARED}"}, ["studio"], {"SHARED": "studio"}),
+        (["${SHARED}"], {"SHARED": "${env:SHARED}"}, ["studio"], {"SHARED": "studio"}),
+        (["${SHARED}"], {"SHARED": "studio"}, ["studio"], {"SHARED": "studio"}),
+        (["${KEY}"], {"KEY": "${SHARED}"}, ["${KEY}"], {"KEY": "studio"}),
+        (["${SHARED}"], {"OTHER": "1"}, ["studio"], {"OTHER": "1"}),
+        ([], {"KEY": "own", "RUN": "echo ${KEY}"}, [], {"KEY": "own", "RUN": "echo ${KEY}"}),
+        ([], {"SHARED": "/own:${SHARED}"}, [], {"SHARED": "/own:studio"}),
+        ([], {"SHARED": "own", "DIR": "${SHARED}/x"}, [], {"SHARED": "own", "DIR": "studio/x"}),
+    ],
+)
+def test_a_local_server_reads_its_own_env_itself(args, env, want_args, want_env):
+    server = {"command": "run", "args": args, "env": env}
+    entries, errors = parse_mcp_config({"mcpServers": {"s": server}}, {"SHARED": "studio"})
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == ["run", *want_args]
+    assert entries[0].headers == want_env
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        {"command": "run", "args": ["${MISSING}"], "env": {"KEY": "own"}},
+        {"command": "${KEY}", "env": {"KEY": "own"}},
+        {"command": "run", "args": ["${KEY}${NO:-${KEY}}"], "env": {"KEY": "own"}},
+        {"url": "https://a.example/mcp", "headers": {"X": "${NO:-${SHARED}}"}},
+        {"command": "run", "disabled_tools": ["${KEY}"], "env": {"KEY": "own"}},
+        {"command": "run", "args": ["${KEY}"], "env": {"KEY": "${MISSING}"}},
+        {"command": "run", "args": ["${KEY}"], "env": {"KEY": "${KEY}"}},
+        {"command": "run", "args": ["${env:KEY}"], "env": {"KEY": "own"}},
+        {"command": "run", "args": ["${KEY}", "${input:ask}"], "env": {"KEY": "own"}},
+        {"command": "run", "args": ["${userHome}"], "env": {"userHome": "own"}},
+        {"url": "https://a.example/mcp", "headers": {"X": "${KEY}"}, "env": {"KEY": "own"}},
+    ],
+)
+def test_a_reference_nobody_can_fill_is_still_refused(server):
+    entries, errors = parse_mcp_config({"mcpServers": {"s": server}}, {"SHARED": "studio"})
+    assert entries == [] and len(errors) == 1
 
 
 def test_an_sse_server_without_an_sse_address_is_imported():
@@ -574,3 +614,53 @@ def test_codex_token_headers_take_precedence_over_oauth_settings():
         assert entries[name].scopes is None and entries[name].oauth_resource is None
     assert entries["good"].use_oauth and entries["good"].scopes == ["ledger.read"]
     assert entries["good"].headers == {"X-Team": "north"}
+
+
+@pytest.mark.parametrize(
+    "config,expected",
+    [
+        ({"mcpServers": {"w": {"serverUrl": "https://w.example/mcp"}}}, "https://w.example/mcp"),
+        ({"mcpServers": {"g": {"httpUrl": "https://g.example/mcp"}}}, "https://g.example/mcp"),
+        ({"context_servers": {"z": {"command": "zed-mcp", "args": []}}}, "zed-mcp"),
+        ({"mcp": {"o": {"type": "local", "command": ["op", "--x"]}}}, "op --x"),
+        ({"mcp": {"servers": {"v": {"url": "https://v.example/mcp"}}}}, "https://v.example/mcp"),
+        ({"bare": {"url": "https://b.example/mcp", "timeout": 60}}, "https://b.example/mcp"),
+    ],
+)
+def test_other_apps_spellings_are_read(config, expected):
+    entries, errors = parse_mcp_config(config)
+    assert errors == [] and [entry.url for entry in entries] == [expected]
+
+
+def test_a_value_vs_code_would_ask_for_waits_switched_off():
+    spec = {"command": "node", "env": {"KEY": "${input:key}", "DEBUG": True}}
+    entry = parse_mcp_config({"servers": {"v": spec}})[0][0]
+    assert entry.headers == {"KEY": "", "DEBUG": "true"}
+    assert (entry.missing, entry.is_enabled) == (["KEY"], False)
+
+
+def test_the_folder_a_server_runs_in_is_kept(tmp_path):
+    from core.inference import mcp_client
+
+    spec = {"command": "node", "cwd": str(tmp_path)}
+    entry = parse_mcp_config({"mcpServers": {"here": spec}})[0][0]
+    assert mcp_client._stdio_folder(entry.headers) == str(tmp_path)
+    with pytest.raises(ValueError, match = "does not exist"):
+        mcp_client._stdio_folder({mcp_client.STDIO_FOLDER_VARIABLE: str(tmp_path / "gone")})
+
+
+def test_reimporting_a_rotated_key_says_so_and_can_replace_it(tmp_path, monkeypatch):
+    import asyncio
+
+    from models.mcp_servers import McpServerImportRequest
+    from routes.mcp_servers import import_mcp_servers
+    from storage import mcp_servers_db as db
+
+    monkeypatch.setattr(db, "studio_db_path", lambda: tmp_path / "studio.db")
+    monkeypatch.setattr(db, "_schema_ready", set())
+    for token, replace, changed in (("old", False, []), ("new", False, ["gh"]), ("new", True, [])):
+        config = {"mcpServers": {"gh": _bearer(token)}}
+        request = McpServerImportRequest(config = config, replace = replace)
+        result = asyncio.run(import_mcp_servers(request, current_subject = "u"))
+        assert result.changed == changed
+    assert result.updated == ["gh"] and "new" in db.list_servers()[0]["headers_json"]

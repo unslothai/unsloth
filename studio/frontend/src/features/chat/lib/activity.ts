@@ -242,6 +242,8 @@ export function describeCall(
       return args.value === null
         ? { kind: "forget", subject: str(args, "key").replace(/_/g, " ") }
         : { kind: "remember", subject: clip(str(args, "value")) };
+    case "connect_app":
+      return { kind: "tool", subject: clip(str(args, "name")) };
     case "ask_user":
       return { kind: "ask", subject: clip(str(args, "question")) };
     case "background_task":
