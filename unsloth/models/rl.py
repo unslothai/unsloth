@@ -1431,10 +1431,8 @@ def _decode_promote():
 
 
 def _start_rollout_parking(trainer):
-    """The optimizer state and gradients wait in host RAM while a rollout is generated: always with
-    UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT = 1, never with 0. Unset: when offload_layers keeps layers in host RAM and
-    all of them fit on the GPU without the optimizer, so a rollout reads none of them over PCIe for each token.
-    Returns what _end_rollout_parking needs."""
+    """UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT = 1 parks the optimizer in host RAM for every rollout, 0 never; unset,
+    only when all offload_layers layers then fit on the GPU. Returns what _end_rollout_parking needs."""
     rollout = {"record": None, "swapper": None, "model": getattr(trainer, "model", None)}
     setting = os.environ.get("UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT", "auto").strip().lower()
     if setting not in ("1", "auto") or not _park_optimizer_enabled(trainer):
@@ -1450,7 +1448,6 @@ def _start_rollout_parking(trainer):
         return rollout["record"] is not None
 
     def make_room(missing):
-        """Called by the rollout's generate when the offloaded layers lack `missing` bytes of GPU memory."""
         if rollout["record"] is not None:
             return False
         size = _parkable_optimizer_bytes(trainer)

@@ -2,8 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT=1 moves optimizer state and grads to host around GRPO
-generation and puts them back unchanged. Unset, only a generate that lacks room for its offloaded layers does. The helpers are lifted from rl.py with ast and run on
-CPU: a torch shim stands in for pinned memory and CUDA sync, and every tensor counts as parkable.
+generation and puts them back unchanged. Unset, only a generate that lacks room for its offloaded
+layers does. The helpers are lifted from rl.py with ast and run on CPU: a torch shim stands in for pinned memory and CUDA sync, and every tensor counts as parkable.
 """
 
 from __future__ import annotations
