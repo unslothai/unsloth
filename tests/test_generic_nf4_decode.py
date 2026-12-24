@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 from unsloth.kernels import nf4_generic_decode as D
 
@@ -118,7 +119,7 @@ def test_install_wraps_the_zoo_hook_once_and_falls_through(monkeypatch, route):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
 @pytest.mark.parametrize("bias", [False, True])
 @pytest.mark.parametrize("rows", [1, 2, 4])
 def test_output_matches_the_dequantized_weight(rows, bias, monkeypatch):
