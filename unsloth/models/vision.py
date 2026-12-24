@@ -7164,6 +7164,12 @@ class FastBaseModel:
                     and finetune_language_layers
                     and name in ("gate_proj", "up_proj", "down_proj", "gate_up_proj")
                 ]
+                _frozen_experts_note = getattr(model, "unsloth_frozen_experts_note", None)
+                if callable(_frozen_experts_note) and _remapped_moe_targets:
+                    # Too many expert stacks for a default LoRA: only target_parameters trains them.
+                    _remapped_moe_targets = []
+                    if target_parameters is None and type(r) is int:
+                        print(_frozen_experts_note(r))
                 target_modules = _remapped
                 # Final module-name suffixes: get_peft_regex would read the qualified ones as leaves.
                 _targets_remapped = True

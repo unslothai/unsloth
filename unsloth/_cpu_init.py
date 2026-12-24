@@ -311,6 +311,33 @@ def _import_without_triton(module, stub_models = False):
     return importlib.import_module(name)
 
 
+def _patch_cpu_lora_merge():
+    try:
+        from peft.tuners.tuners_utils import BaseTuner
+    except Exception:
+        return
+    original = BaseTuner._unload_and_optionally_merge
+    if getattr(original, "_unsloth_lora_merge_patched", False):
+        return
+
+    @functools.wraps(original)
+    def unload(self, *args, **kwargs):
+        if BaseTuner._unload_and_optionally_merge is not unload:
+            return original(self, *args, **kwargs)
+        BaseTuner._unload_and_optionally_merge = original
+        try:
+            _import_without_triton("models.lora_merge", stub_models = True).patch_peft_lora_merge()
+        except Exception as error:
+            print(f"Unsloth (CPU): merging with PEFT's own rounding ({error!r}).")
+        return BaseTuner._unload_and_optionally_merge(self, *args, **kwargs)
+
+    unload._unsloth_lora_merge_patched = True
+    BaseTuner._unload_and_optionally_merge = unload
+
+
+_patch_cpu_lora_merge()
+
+
 def _gguf_packed_module():
     return _import_without_triton("models.gguf_packed")
 
@@ -670,6 +697,14 @@ def _cpu_from_pretrained(
     from ._gguf_load import require_gguf_package
 
     require_gguf_package(kwargs.get("gguf_file"))
+    requested_name = kwargs.get("model_name", args[0] if args else None)
+    if requested_name is not None and not kwargs.get("gguf_file"):
+        from .models.nemochonk import resolve_nemochonk
+
+        hub_names = ("token", "revision", "cache_dir", "local_files_only")
+        resolved_name = resolve_nemochonk(requested_name, *map(kwargs.get, hub_names))
+        if resolved_name != requested_name:
+            args, kwargs = args[1:], {**kwargs, "model_name": resolved_name, "revision": None}
     packed_load = _cpu_gguf_packed_load(kwargs, kwargs.get("model_name", args[0] if args else None))
     where = {
         k: kwargs.get(k)
