@@ -8054,6 +8054,9 @@ def _unsloth_grpo_head_hooked(model):
     if not isinstance(head, torch.nn.Module):
         return False
     weight = getattr(head, "weight", None)
+    # accelerate keeps it in RAM or on disk and loads it for the head's own call only.
+    if isinstance(weight, torch.Tensor) and weight.device.type == "meta":
+        return True
     if (
         isinstance(weight, torch.Tensor)
         and weight.dim() == 2
