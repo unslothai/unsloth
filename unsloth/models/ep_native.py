@@ -1221,6 +1221,10 @@ def _apply_expert_parallel(model, mesh, preflight):
         return model
     if error is not None:
         raise error
+    # get_peft_model's automatic bfloat16 expert LoRA tags its adapters; the split makes new ones.
+    tagged = {
+        n for n, p in model.named_parameters() if getattr(p, "_unsloth_auto_bf16_lora", False)
+    }
     for block in sharded:
         for wrapper in tpn._experts_chain(block)[
             :-1
@@ -1242,6 +1246,10 @@ def _apply_expert_parallel(model, mesh, preflight):
         if plain is not None:
             block.forward = plain(block)
         _guard_bypass(block, shard)
+    if tagged:
+        for n, p in model.named_parameters():
+            if n in tagged:
+                p._unsloth_auto_bf16_lora = True
     if rep_mesh is not None:
         _sync_replica_adapters(model, rep_mesh)
     for _, p in _ep_params(model):
@@ -2295,6 +2303,31 @@ def _ddp_reduces_any(model):
     return any(p.requires_grad and n not in ignored for n, p in model.named_parameters())
 
 
+def _cast_auto_bf16_adapters(trainer):
+    """The automatic bfloat16 expert LoRA (loader._auto_lora_dtype) under expert parallel: cast before accelerate
+    wraps the model, as DDP's buckets keep the dtype they were built with (a later cast leaves each rank its own
+    gradient of the other adapters). Only for the AdamW kinds that step bfloat16 weights with stochastic rounding;
+    the tags always go, so nothing casts these adapters once DDP holds them."""
+    from ..optimizers.bf16_stochastic_rounding import _turned_off_in_optim_args
+
+    args = getattr(trainer, "args", None)
+    optim = str(getattr(getattr(args, "optim", None), "value", getattr(args, "optim", "")))
+    rounds = optim in _BF16_ROUNDING_OPTIMS and not _turned_off_in_optim_args(args)
+    for p in trainer.model.parameters():
+        if p.__dict__.pop("_unsloth_auto_bf16_lora", False) and rounds and p.dtype == torch.float32:
+            p.data = p.data.to(torch.bfloat16)
+
+
+_BF16_ROUNDING_OPTIMS = (
+    "adamw_torch",
+    "adamw_torch_fused",
+    "adamw_bnb_8bit",
+    "adamw_8bit",
+    "adamw_torch_8bit",
+    "adamw_torch_4bit",
+)
+
+
 def ep_trainer_setup(trainer):
     """Trainer.__init__ (after accelerate exists): EP-aware clipping, non-finite sync, 1-GPU adapter saves."""
     model = getattr(trainer, "model", None)
@@ -2302,6 +2335,7 @@ def ep_trainer_setup(trainer):
         return False
     if getattr(trainer, "model_init", None) is not None:
         raise NotImplementedError(_MODEL_INIT_REFUSAL)
+    _cast_auto_bf16_adapters(trainer)
     mesh = _mesh(model)
     group = mesh.get_group()
     accelerator = trainer.accelerator
