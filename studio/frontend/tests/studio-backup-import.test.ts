@@ -60,6 +60,7 @@ function harness(
     {
       "mdast-util-from-markdown": { fromMarkdown },
       "./branch-head": {
+        readBranchHead: (threadId: string) => savedHeads.get(threadId) ?? null,
         writeBranchHead: (threadId: string, messageId: string) =>
           savedHeads.set(threadId, messageId),
       },
@@ -277,7 +278,7 @@ for (const app of Object.keys(EXPORTS)) {
 
 for (const app of ["llama.cpp", "Open WebUI"]) {
   test(`a branch added to a newer ${app} export comes in while another stays open`, async () => {
-    const { module, threads, messages } = harness();
+    const { module, threads, messages, savedHeads } = harness();
     const u = { id: "u", parent: null, role: "user", text: "Hi", at: 1_760_000_000 };
     const open = { id: "a", parent: "u", role: "assistant", text: "First", at: 1_760_000_001 };
     const added = { id: "b", parent: "u", role: "assistant", text: "Second", at: 1_760_000_002 };
@@ -288,6 +289,10 @@ for (const app of ["llama.cpp", "Open WebUI"]) {
     const records = messages.get(threads[0].id) ?? [];
     assert.deepEqual(texts(records), ["Hi", "First", "Second"]);
     assert.equal(records[2].parentId, records[0].id);
+    assert.equal(savedHeads.get(threads[0].id), records[1].id);
+    savedHeads.set(threads[0].id, "picked here");
+    await read([u, added, { ...open, id: "c", text: "Third", at: 1_760_000_003 }, open]);
+    assert.equal(savedHeads.get(threads[0].id), "picked here");
   });
 }
 

@@ -19,7 +19,7 @@ import {
   saveStoredChatThread,
   syncStoredChatMessages,
 } from "./chat-history-storage";
-import { writeBranchHead } from "./branch-head";
+import { readBranchHead, writeBranchHead } from "./branch-head";
 import { isChatThreadDeleted } from "./chat-thread-tombstones";
 import { COMBINED_CSV_HEADER } from "./csv-export";
 import { parseCsv } from "./csv-parse";
@@ -947,6 +947,12 @@ async function importConversation(
       ];
       if (changes.length === 0) return { kind: "unchanged", threadId };
       await syncStoredChatMessages(threadId, changes, { pruneMissing: false });
+      // Never opened here: without a head, a new side branch would open as the newest message.
+      const open = known.messages.at(-1)?.id;
+      const present = [...stored, ...fresh].some(({ id }) => id === open);
+      if (open && present && !readBranchHead(threadId)) {
+        writeBranchHead(threadId, open);
+      }
       return { kind: "updated", threadId };
     }
     try {
