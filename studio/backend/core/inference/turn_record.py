@@ -317,9 +317,9 @@ def _uncut(body: str) -> tuple[str, str]:
     return body[: notice.start()], said + _saved_in(body[notice.start() :])
 
 
-def _saved_in(notice: str) -> str:
+def _saved_in(notice: str, what: str = "all of it") -> str:
     file = _CUT_FILE.search(notice)
-    return f", all of it is in {file[1]}" if file else ""
+    return f", {what} is in {file[1]}" if file else ""
 
 
 def _status(exchange: _Exchange) -> str:
@@ -327,7 +327,7 @@ def _status(exchange: _Exchange) -> str:
     if exchange.name == "web_search" and not body:
         return "found nothing"
     if not _reply_shows_execution(body):
-        return "did not run"
+        return "did not run" + _saved_in(body[:400], "its text so far")
     if "no context room left" in body[:400].lower():
         return "its result did not fit" + _saved_in(body[:400])
     code = _EXIT.match(body)
