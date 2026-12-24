@@ -6443,7 +6443,15 @@ const Composer: FC<{
       if (take) {
         const target = await createPromptQueueTarget();
         if (left || !target) return;
-        const prompts = take();
+        const saved = take();
+        const lostFiles = saved.flatMap((item) => item.lostFiles ?? []);
+        if (lostFiles.length > 0) {
+          toast.error(translate("rewind.restoreFailed"), {
+            description: lostFiles.join(", "),
+            duration: Number.POSITIVE_INFINITY,
+          });
+        }
+        const prompts = saved.filter(queuedPromptHasContent);
         if (prompts.length > 0) {
           restorePromptQueue(prompts, target, createPromptQueueTarget);
         }

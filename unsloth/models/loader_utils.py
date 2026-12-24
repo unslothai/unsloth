@@ -2884,18 +2884,15 @@ class _CheckpointSlices:
     ):
         f, base, header = self._file(self.files_of[key])
         info = header[key]
-        dtype = {
-            "BF16": torch.bfloat16,
-            "F16": torch.float16,
-            "F32": torch.float32,
-            "U8": torch.uint8,
-        }[info["dtype"]]
+        from .bnb_sharded_load import _SAFETENSORS_DTYPES
+
+        dtype = _SAFETENSORS_DTYPES[info["dtype"]]
         start, end = info["data_offsets"]
         if values is not None:
             end = min(end, start + values * dtype.itemsize)
         f.seek(base + start)
         tensor = torch.frombuffer(bytearray(f.read(end - start)), dtype = dtype)
-        return tensor if dtype == torch.uint8 else tensor.float()
+        return tensor.float() if dtype.is_floating_point else tensor
 
     def text_norm(self):
         return self.read(
