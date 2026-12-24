@@ -380,9 +380,15 @@ def _write_qwen3moe_gguf(path, up_types):
     writer.close()
 
 
-def test_mixed_type_merged_experts_size_as_dequantized(tmp_path):
-    # gate_exps + up_exps merge into gate_up_proj; differing quant types make the load dequantize both.
+@pytest.mark.parametrize("packs", [True, False], ids = ["packed", "old_zoo"])
+def test_mixed_type_merged_experts_size_as_held(tmp_path, monkeypatch, packs):
+    # gate_exps + up_exps merge into gate_up_proj: two types are padded to the wider rows, or dequantized without a
+    # packed expert class.
     _needs_packed_loading()
+    if not packs:
+        monkeypatch.setattr(gp, "gguf_expert_param_class", lambda: None)
+    elif gp.gguf_expert_param_class() is None:
+        pytest.skip("this unsloth_zoo cannot keep GGUF expert stacks packed")
     from transformers import AutoConfig
     from transformers.integrations.gguf.reader import GgufHeader
 
@@ -398,7 +404,8 @@ def test_mixed_type_merged_experts_size_as_dequantized(tmp_path):
     sized = gp.gguf_layer_bytes(path, config, torch.bfloat16)
     packed = sum(info.nbytes for info in merged)
     dense = sum(2 * int(np.prod(info.shape)) for info in merged)
-    assert sized[0] == raw[0] - packed + dense
+    padded = 2 * max(info.nbytes for info in merged)
+    assert sized[0] == raw[0] - packed + (padded if packs else dense)
     assert sized[1] == raw[1]
 
 
