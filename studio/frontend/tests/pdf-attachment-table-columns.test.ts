@@ -462,6 +462,15 @@ test("a number keeps its minus or plus-minus sign in a right-to-left line", asyn
   assert.equal(await readLine(line, signs), "אב \u221212 אב ±3 גד 5\u22123 הו");
 });
 
+test("a comparison in a right-to-left line keeps its meaning", async () => {
+  const signs = HELVETICA[1]!.replace(" >>", " /Encoding << /Type /Encoding /Differences [60 /lessequal 62 /greaterequal] >> >>");
+  const line = (sign: string): Word[] => [[40, "DC"], [58, "10", "F2"], [75, sign, "F2"], [87, "5", "F2"], [98, "BA"]];
+  assert.equal(await readLine(line(">"), signs), "אב 5 ≤ 10 גד");
+  assert.equal(await readLine(line(">")), "אב 5 < 10 גד");
+  // One piece, as drawn when all of it is in one font.
+  assert.equal(await readLine([[40, "DC"], [58, "10 > 5", "F2"], [98, "BA"]], signs), "אב 5 ≤ 10 גד");
+});
+
 test("on a right-to-left page a mostly English line is read from the side it is aligned to", async () => {
   // Hebrew lines end at x=400, English ones start at x=40.
   const hebrew = (y: number, length: number): Placed => [400 - length * 6, y, "ABCDEF".repeat(10).slice(0, length)];

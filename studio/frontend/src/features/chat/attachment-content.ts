@@ -2084,7 +2084,7 @@ const RTL_TEXT = /(?=[\p{L}\p{M}])[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{108
 const LETTER = /\p{L}/gu;
 const NUMBER = /[-+\u2212±#$€£₪]?\p{N}+(?:[-+\u2212±.,:/°′\u00a0\u066b\u066c]+\p{N}+)*[%٪‰°′″]*/u;
 const NUMBER_OR_CHAR = new RegExp(`${NUMBER.source}|[^]`, "gu");
-const BRACKETS = "()[]{}<>«»‹›";
+const MIRRORED = "()[]{}<>«»‹›≤≥≦≧⩽⩾≪≫";
 
 type PdfPiece = PdfTextItem & { kind: "rtl" | "ltr" | "number" | "mark" | "other" };
 
@@ -2129,7 +2129,7 @@ function rightToLeft(pieces: PdfPiece[], turn: boolean): PdfPiece[] {
     }
     if (is(start, "other") || (is(start, "number") && piece.dir === "ltr" && end === start + 1)) {
       const parts = piece.str.match(NUMBER_OR_CHAR) ?? [];
-      const str = parts.map((part) => (turn && BRACKETS[BRACKETS.indexOf(part) ^ 1]) || part).reverse().join("");
+      const str = parts.map((part) => (turn && MIRRORED[MIRRORED.indexOf(part) ^ 1]) || part).reverse().join("");
       words.push([{ ...piece, str }]);
     } else words.push(pieces.slice(start, end));
   }
