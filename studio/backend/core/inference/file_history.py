@@ -47,6 +47,8 @@ _SKIP_PREFIXES = (".unsloth_attachments/", "unsloth-tmp/", ".unsloth_tool_output
 
 # Stands for the digest of a file a move could not copy: it is only there, so no copy may replace it.
 KEPT = "?"
+# Before the digest of a text someone else wrote, which a move took along.
+OTHERS = "~"
 
 # (thread_id, user_message_id) of the turn being served, set once per chat request.
 _TURN: ContextVar = ContextVar("unsloth_file_history_turn", default = None)
@@ -193,6 +195,7 @@ class FileHistory:
         self._restoring: set = set()
         self._since_gc = 0
         self._added = 0  # bytes stored since the last gc
+        self._edits: dict = {}  # (chat, workdir, rel) -> blob its last edit_file left
 
     # Blobs
 
@@ -513,6 +516,11 @@ class FileHistory:
                     if not running:
                         self._active.pop(token.workdir, None)
             if checkpoint is not None:
+                # edit_file writes only the file it names, whoever else runs in the folder.
+                for rel in paths or ():
+                    entry = self._load_state(token.workdir).get(rel)
+                    if entry is not None:
+                        self._edits[token.chat_id, token.workdir, rel] = entry.blob
                 self._trim_chat(token.chat_id)
             return checkpoint
 
@@ -550,16 +558,22 @@ class FileHistory:
         return {rel: unsure for rel, unsure in owner.items() if unsure is not None}
 
     def last_written(self, chat_id, workdir) -> dict:
-        """rel -> digest of what this chat's own calls last left in it."""
+        """rel -> digests of what this chat's own calls last left in it."""
+        workdir = os.path.realpath(workdir)
         with self._lock:
-            return dict(
+            last = dict(
                 self._db.execute(
                     "SELECT fv.rel_path, fv.after_blob FROM file_versions fv"
                     " JOIN checkpoints c ON c.id=fv.checkpoint_id"
                     " WHERE c.chat_id=? AND c.workdir=? AND c.ambiguous=0 ORDER BY c.id",
-                    (chat_id, os.path.realpath(workdir)),
+                    (chat_id, workdir),
                 )
             )
+            wrote = {rel: {digest} for rel, digest in last.items()}
+            for (chat, folder, rel), digest in self._edits.items():
+                if (chat, folder) == (chat_id, workdir):
+                    wrote.setdefault(rel, set()).add(digest)
+        return wrote
 
     def no_other_chat_wrote(self, chat_id, workdir, rel, digest) -> bool:
         """False too while another chat's call runs there: what it wrote is recorded when it ends."""
@@ -605,11 +619,23 @@ class FileHistory:
         """rel -> (digest, name): what this chat last left there, and what it calls the file."""
         with self._lock:
             return {
-                rel: (digest, name)
+                rel: (digest.removeprefix(OTHERS), name)
                 for rel, digest, name in self._db.execute(
                     "SELECT rel_path, digest, name FROM chat_files WHERE chat_id=? AND session_id=?",
                     (chat_id, session_id),
                 )
+            }
+
+    def others_texts(self, chat_id, session_id) -> dict:
+        """rel -> digest of the text someone else wrote, which this chat took along to there."""
+        with self._lock:
+            return {
+                rel: digest.removeprefix(OTHERS)
+                for rel, digest in self._db.execute(
+                    "SELECT rel_path, digest FROM chat_files WHERE chat_id=? AND session_id=?",
+                    (chat_id, session_id),
+                )
+                if digest.startswith(OTHERS)
             }
 
     def kept_names(self, chat_id) -> set:
@@ -915,6 +941,7 @@ class FileHistory:
             self._db.execute("DELETE FROM checkpoints WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM chat_workdirs WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM chat_files WHERE chat_id=?", (chat_id,))
+            self._edits = {key: blob for key, blob in self._edits.items() if key[0] != chat_id}
             self._db.execute("DELETE FROM trimmed_changes WHERE chat_id=?", (chat_id,))
             # A folder no other chat uses keeps no stored images either.
             for workdir in workdirs:

@@ -242,6 +242,7 @@ def _copy_files(
         files, stays, stamps = _chat_files(thread_id, root, old, seen or {})
         left = _history("moved_files", thread_id, target)
         places = {name: rel for rel, (_, name) in left.items() if name is not None}
+        others = _history("others_texts", thread_id, source)
         if not files and not stays and (seen is not None or not left):
             return MovedFiles()
         own_folder = bool(new and (get_chat_project(new) or {}).get("workingFolder"))
@@ -279,7 +280,9 @@ def _copy_files(
                     if own_folder:
                         moved._placed.add(same)
                         continue
-                mine = functools.partial(_is_mine, thread_id, root, rel, own, replied)
+                mine = functools.partial(
+                    _is_mine, thread_id, root, rel, own, others.get(rel), replied
+                )
                 try:
                     # The next turn has changed its copy: that one keeps the name, and this is another file.
                     if seen is not None and _changed_there(dest, root, rel, places.get(name), left):
@@ -304,10 +307,11 @@ def _copy_files(
                     room -= size
                 if placed != _path_of(name):
                     moved.renamed[rel] = placed
+                text = digest if mine(digest) else file_history.OTHERS + digest
                 # Without a digest the file is this chat's to take along, never to replace.
                 moved._rows += [
-                    (source, rel, digest if own is None or digest in own else "", name),
-                    (target, placed, digest if placed_ours else "", name),
+                    (source, rel, text if own is None or digest in own else "", name),
+                    (target, placed, text if placed_ours else "", name),
                 ]
             moved._rows += [
                 (source, rel, file_history.KEPT, files[rel][0])
@@ -324,8 +328,16 @@ def _copy_files(
 
 
 def _is_mine(
-    thread_id: str, root: str, rel: str, own: Optional[set], replied: bool, digest: str
+    thread_id: str,
+    root: str,
+    rel: str,
+    own: Optional[set],
+    other: Optional[str],
+    replied: bool,
+    digest: str,
 ) -> bool:
+    if digest == other:
+        return False
     if own is None or digest in own:
         return True
     # Nothing is known of a file with an empty set, such as an attachment two chats share.
@@ -440,7 +452,7 @@ def _chat_files(
             own = None if ours else set()
             # Someone else can have changed it since. The history skips attachments.
             if project_id and ours and rel not in attached:
-                own = {brought[rel][0] if rel in brought else None, wrote.get(rel)}
+                own = {brought[rel][0] if rel in brought else None, *wrote.get(rel, ())}
             files[rel] = (name, os.path.getsize(path), own)
     return files, sorted(stays), stamps
 

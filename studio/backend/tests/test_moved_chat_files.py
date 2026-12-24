@@ -862,6 +862,42 @@ def test_another_chats_edit_after_the_move_does_not_replace_the_copy(app, monkey
         assert texts == {"a.md": "mine\n", "a (2).md": "theirs\n"}
 
 
+def test_an_edit_beside_another_chats_server_keeps_its_name(app, monkeypatch):
+    from state import active_generations
+
+    monkeypatch.setattr(moved_chats, "_POLL_S", 0.01)
+    app.project("p1")
+    for chat in ("c1", "c2"):
+        app.chat(chat, "p1")
+    app.edit("c1", "a.md", "one\n")
+    folder = app.folder("project-p1")
+    file_history.store().begin("c2", folder, "server", tools._history_walk(str(folder))[0])
+    with active_generations.ActiveGeneration(threading.Event(), thread_id = "c1"):
+        app.move("c1", None)
+        monkeypatch.setattr(app, "session", lambda chat: "project-p1")
+        app.edit("c1", "a.md", "two", old = "one")
+    wait_for_late_copies()
+    assert {p.name: p.read_text() for p in app.folder("c1").glob("*.md")} == {"a.md": "two\n"}
+
+
+def test_another_chats_text_taken_through_a_project_replaces_nothing_at_home(app):
+    for project in ("p1", "p2"):
+        app.project(project)
+    app.chat("c1")
+    app.edit("c1", "a.md", "the only original\n")
+    app.move("c1", "p1")
+    app.chat("c2", "p1")
+    app.edit("c2", "a.md", "theirs", old = "the only original")
+    app.move("c1", "p2")
+    assert app.move("c1", None)["movedFiles"]["renamed"] == {"a.md": "a (2).md"}
+    texts = {p.name: p.read_text() for p in app.folder("c1").glob("*.md")}
+    assert texts == {"a.md": "the only original\n", "a (2).md": "theirs\n"}
+    app.edit("c1", "a (2).md", "mine now", old = "theirs")
+    app.move("c1", "p2")
+    texts = {p.name: p.read_text() for p in app.folder("project-p2").glob("*.md")}
+    assert texts == {"a.md": "mine now\n", "a (2).md": "the only original\n"}
+
+
 def test_a_shared_attachment_edited_after_the_move_does_not_replace_the_copy(app, monkeypatch):
     from state import active_generations
 
