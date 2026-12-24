@@ -15643,6 +15643,9 @@ def _retry_step_on_oom(training_step):
         state = _step_state(self)
         # varlen_pack.py: once gradients are held, a step that fails halfway cannot be run again.
         self.__dict__["_unsloth_step_adds_to_grads"] = marks != {}
+        varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
+        if varlen_pack is not None:
+            varlen_pack.step_starts(self)
         try:
             return training_step(self, *args, **kwargs)
         except torch.cuda.OutOfMemoryError:

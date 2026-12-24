@@ -205,6 +205,28 @@ def test_a_step_that_runs_out_of_memory_is_run_again_one_row_at_a_time(
         torch.testing.assert_close(got[name], grad, rtol = 1e-9, atol = 1e-10)
 
 
+def test_a_batch_fits_only_once_its_step_is_done(monkeypatch):
+    """TRL 0.22 runs the reference pass between the policy's forward and its backward."""
+    monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "auto")
+    trainer = types.SimpleNamespace()
+
+    def alone(tokens, first):
+        trainer._unsloth_step_adds_to_grads = not first
+        vp.step_starts(trainer)
+        layout = types.SimpleNamespace(real = tokens, padded = tokens)
+        policy = vp.rows_alone_wanted(layout, True, trainer)
+        with torch.no_grad():
+            vp.rows_alone_wanted(layout, True, trainer)
+        return policy
+
+    assert not alone(56, first = True)
+    last, _ = trainer.__dict__.pop(vp.TOGETHER)  # its backward ran out of memory
+    trainer.__dict__[vp.ALONE_FROM] = last * 9 // 10
+    assert alone(56, first = True)
+    assert alone(44, first = False)  # a failure here could not be repeated
+    assert not alone(44, first = True) and not alone(44, first = False)
+
+
 def test_the_length_dependent_rope_keeps_the_padded_batch():
     model = _llama()
     model.config.rope_scaling = {"rope_type": "dynamic", "factor": 2.0}

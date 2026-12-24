@@ -169,8 +169,8 @@ def packed_kwargs(kwargs, layout):
 ALONE_COUNT = 0
 # [rows, L] tensors beside input_ids that are cut with it.
 PER_ROW_KWARGS = ("token_type_ids", "mm_token_type_ids")
-# On the trainer, in tokens: a batch this long ran out of memory with its rows together; (tokens, with gradients) of the
-# last batch that ran so; the longest one that worked with gradients.
+# On the trainer, in tokens: a batch this long ran out of memory with its rows together; (last, longest with gradients)
+# of the forwards of this step that ran so; the longest one that worked.
 ALONE_FROM = "_unsloth_rows_alone_from"
 TOGETHER, LONGEST_TOGETHER = "_unsloth_rows_together", "_unsloth_rows_longest_together"
 _SAID = "_unsloth_rows_alone_said"
@@ -195,6 +195,13 @@ def together_fits(causal_lm, tokens, device) -> bool:
         return True
 
 
+def step_starts(trainer):
+    """The step before this one worked, or its note would be gone: a batch fits only once its backward is done."""
+    _, longest = trainer.__dict__.pop(TOGETHER, (0, 0))
+    if longest:
+        trainer.__dict__[LONGEST_TOGETHER] = max(longest, trainer.__dict__.get(LONGEST_TOGETHER, 0))
+
+
 def rows_alone_wanted(
     layout,
     packs,
@@ -209,9 +216,6 @@ def rows_alone_wanted(
     tokens = layout.real if packs else layout.padded
     if tokens >= held.get(ALONE_FROM, math.inf):
         return True
-    last, grads = held.pop(TOGETHER, (0, False))  # it worked: a failure takes the note away
-    if grads:
-        held[LONGEST_TOGETHER] = max(last, held.get(LONGEST_TOGETHER, 0))
     grads = torch.is_grad_enabled()
     # Out of memory in the first micro-batch of a step is retried with the rows alone (_retry_step_on_oom). A later
     # one cannot be: a batch longer than all that worked runs alone unless it fits by the estimate and nothing failed.
@@ -222,7 +226,7 @@ def rows_alone_wanted(
         and (ALONE_FROM in held or not fits(tokens))
     )
     if not alone and trainer is not None:
-        held[TOGETHER] = (tokens, grads)
+        held[TOGETHER] = (tokens, max(tokens if grads else 0, held.get(TOGETHER, (0, 0))[1]))
     elif alone and _SAID not in held:  # the retry after a failure says it too
         held[_SAID] = True
         print(
