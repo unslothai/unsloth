@@ -2,18 +2,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Advisory VirusTotal scan of the desktop release bundles.
+"""VirusTotal scan of the desktop release bundles.
 
-Runs after `publish-release` has uploaded the assets, which for the default
-`draft: true` dispatch means they are attached to a draft rather than published.
+Runs twice: on the signed Windows installers before they are published, where it can stop
+the release, and on every bundle after `publish-release`, where it is advisory.
 
 Stdlib only on purpose: this runs on a bare `ubuntu-latest` runner right after the
 artifacts are downloaded, before any Python environment is provisioned, so it cannot
 assume `requests` is importable.
 
 The scan is advisory by default. VirusTotal aggregates roughly 70 engines and
-Tauri/NSIS installers routinely trip one or two obscure heuristics, so a hard gate
-here would be flaky. `--fail-threshold` exists to make it blocking later.
+Tauri/NSIS installers routinely trip one or two obscure heuristics, so the gate fails on
+`--fail-threshold` engines, or on one of the `--fail-engines` most Windows users run.
 """
 
 from __future__ import annotations
@@ -144,6 +144,12 @@ def exceeds_threshold(reports: Sequence[FileReport], threshold: int) -> bool:
     if threshold <= 0:
         return False
     return any(report.stats is not None and report.stats.flagged >= threshold for report in reports)
+
+
+def blocking_engines(report: FileReport, engines: Sequence[str]) -> list[str]:
+    """The detections on this bundle that come from one of `engines`."""
+    wanted = {engine.casefold() for engine in engines}
+    return [item for item in report.detections if item.split(" (", 1)[0].casefold() in wanted]
 
 
 def _md_code(text: str) -> str:
@@ -600,6 +606,12 @@ def build_parser() -> argparse.ArgumentParser:
         default = DEFAULT_FAIL_THRESHOLD,
         help = "exit non-zero when malicious + suspicious >= N (0 disables)",
     )
+    parser.add_argument(
+        "--fail-engines",
+        type = lambda value: [name.strip() for name in value.split(",") if name.strip()],
+        default = [],
+        help = "exit non-zero when any of these comma-separated engines flags a bundle",
+    )
     return parser
 
 
@@ -661,6 +673,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if exceeds_threshold(reports, args.fail_threshold):
         print(
             f"virustotal_scan: detections reached the --fail-threshold of {args.fail_threshold}.",
+            file = sys.stderr,
+            flush = True,
+        )
+        return 1
+    blocking = [item for report in reports for item in blocking_engines(report, args.fail_engines)]
+    if blocking:
+        print(
+            f"virustotal_scan: flagged by --fail-engines: {', '.join(sorted(set(blocking)))}.",
             file = sys.stderr,
             flush = True,
         )
