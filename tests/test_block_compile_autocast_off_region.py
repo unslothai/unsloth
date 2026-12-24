@@ -3,6 +3,8 @@
 """Qwen4's n-gram layer runs with autocast off. With LoRA on the int8 base its block compile was refused ("Global
 autocast(cuda)_enabled state changed while dynamo tracing"), and every linear attention layer after it stayed eager."""
 
+import importlib
+
 import pytest
 import torch
 import unsloth  # noqa: F401
@@ -67,6 +69,53 @@ def test_a_backward_traced_twice_keeps_the_autocast_state(compiled):
     want = _grads(block, [x])
     _same(_grads(compiled(block), [x]), want)
     assert contexts.ABANDONED["traces"] >= 1  # the case under test did happen
+
+
+class _Trace:
+    """What the fix sees of Dynamo's translator: the list of contexts still to leave."""
+
+    def __init__(self):
+        self.output = self
+        self.cleanup_hooks = []
+
+
+@pytest.mark.parametrize(
+    "torch_does", ["leaves the context", "leaves it and forgets the hook", "nothing"]
+)
+def test_the_fix_adds_nothing_when_torch_leaves_the_context_itself(torch_does):
+    class GivenUp(Exception):
+        pass
+
+    left, tx, depth = [], _Trace(), [1]
+
+    def leave():  # torch's own hooks do nothing the second time too
+        if depth[0] == 1:
+            depth[0] = 0
+            left.append("autocast")
+
+    def speculate(tx):
+        tx.output.cleanup_hooks.append(leave)
+        if torch_does != "nothing":
+            leave()
+        if torch_does == "leaves it and forgets the hook":
+            tx.output.cleanup_hooks.pop()
+        raise GivenUp
+
+    outer = lambda: left.append("outer")
+    tx.output.cleanup_hooks.append(outer)
+    with pytest.raises(GivenUp):
+        contexts._closing(speculate, GivenUp)(tx)
+    assert left == ["autocast"]  # once, whoever did it
+    assert tx.output.cleanup_hooks == [outer]  # contexts opened before the backward stay open
+
+
+def test_the_fix_is_absent_where_torch_never_gives_up_a_trace(monkeypatch):
+    exc = pytest.importorskip("torch._dynamo.exc")
+    ops = pytest.importorskip("torch._dynamo.variables.higher_order_ops")
+    monkeypatch.delattr(exc, "UnknownPropertiesDuringBackwardTrace", raising = False)
+    before = getattr(ops, "speculate_subgraph", None)
+    assert contexts.close_abandoned_contexts() is False
+    assert getattr(ops, "speculate_subgraph", None) is before
 
 
 def _torch_int8_kernels(monkeypatch):
@@ -150,6 +199,88 @@ def test_int8_lora_backward_is_traced_once(monkeypatch, compiled, autocast_off):
     assert contexts.ABANDONED["traces"] == 0
 
 
+class Int8LoRALinear(torch.nn.Module):
+    """A projection as LoRA training runs it on the int8 base."""
+
+    def __init__(self, linear):
+        super().__init__()
+        self.weight = torch.nn.Parameter(linear.weight.detach().to(torch.bfloat16), False)
+        self.state = IL.Int8LoRABaseState(self.weight)
+        out, into = linear.weight.shape
+        self.A = torch.nn.Parameter(torch.randn(8, into) * 0.1)
+        self.B = torch.nn.Parameter(torch.randn(out, 8) * 0.1)
+
+    def forward(self, x):
+        return FL._apply(FL.LoRA_W, x, self.weight, self.state, self.A, self.B, 2.0)
+
+
+NGRAM_LAYERS = {
+    "Qwen4-35B-A3B": ("qwen4_moe", "Qwen4Moe"),
+    "Qwen3.8-Flash-Next": ("qwen4_exp", "Qwen4Exp"),
+}
+
+
+@pytest.mark.skipif(not FL.TRACE_LORA_FUNCTIONS, reason = "older torch runs LoRA functions eagerly")
+@pytest.mark.parametrize("model", NGRAM_LAYERS)
+def test_the_real_ngram_layers_compile_on_the_int8_base(monkeypatch, compiled, model):
+    """The families whose LoRA projections sit in a part that runs with autocast off."""
+    family, prefix = NGRAM_LAYERS[model]
+    path = f"transformers.models.{family}."
+    modeling = pytest.importorskip(path + f"modeling_{family}")
+    patches = pytest.importorskip("unsloth_zoo.temporary_patches.qwen4_exp")
+    if not hasattr(modeling, f"{prefix}TextPLELayer"):
+        pytest.skip("this Transformers has no n-gram layer here")
+    patches._patch_qwen4_family(modeling, prefix)
+    _torch_int8_kernels(monkeypatch)
+    config = getattr(
+        importlib.import_module(path + f"configuration_{family}"), f"{prefix}TextConfig"
+    )(
+        vocab_size = 100,
+        hidden_size = IL.GROUP,
+        hc_count = 2,
+        num_attention_heads = 4,
+        num_hidden_layers = 1,
+        layer_types = ["linear_attention"],
+        ple_layer_ids = [1],
+        ple_embed_dim = 2 * IL.GROUP,
+        ngram_size = 3,
+        heads_per_ngram = 8,
+        ngram_vocab_size_base = 50,
+        make_ngram_vocab_size_divisible_by = 8,
+        eos_token_id = 0,
+    )
+    torch.manual_seed(0)
+    layer = getattr(modeling, f"{prefix}TextPLELayer")(config, 0, 0).to(torch.bfloat16)
+    assert layer.forward.__func__ is patches.qwen4_exp_ple_layer_forward
+    layer.requires_grad_(False)
+    layer.key_proj, layer.value_proj = (
+        Int8LoRALinear(layer.key_proj),
+        Int8LoRALinear(layer.value_proj),
+    )
+    ids = torch.randint(1, 100, (1, 2 * IL._MIN_ROWS))
+    x = torch.randn(1, ids.shape[1], 2 * IL.GROUP, dtype = torch.bfloat16)
+    x.requires_grad_(True)
+    used, kernel = [], IL._mm_lora
+    monkeypatch.setattr(IL, "_mm_lora", lambda *a: (used.append(1), kernel(*a))[1])
+    weight = torch.randn(2 * IL.GROUP, 2 * IL.GROUP)
+
+    def block(x):
+        return (x + layer(x, ids, None)) @ weight  # the matmul after it needs autocast back on
+
+    leaves = [x] + [p for p in layer.parameters() if p.requires_grad]
+    run = lambda fn: _grads(lambda x, *rest: fn(x), leaves)
+    want = run(block)
+    assert len(used) == 2 and want[0].dtype == torch.bfloat16  # both projections on the int8 base
+    _same(run(compiled(block)), want)
+    assert contexts.ABANDONED["traces"] == 0
+
+
+def test_deepseek_v41_is_never_block_compiled():
+    """Its fp32 projections run with autocast off too, but hold no LoRA, and the layer is not compiled as a whole."""
+    from unsloth.models.deepseek_v41 import modeling
+    assert modeling.DeepseekV41DecoderLayer.__name__ in M._SKIP
+
+
 class Attention(torch.nn.Module):
     def forward(self, x):
         return x
@@ -217,6 +348,27 @@ def test_a_layer_with_attention_still_retries_with_flex_outside(attempts):
         layer = cls(extra = torch.nn.Linear(8, 8), attention = "self_attn").train()
         layer(torch.randn(2, 4, 8, requires_grad = True)).sum().backward()
         assert [mode for _, mode in attempts] == [M._FULL, M._SPLIT]
+    finally:
+        cls.forward = original
+
+
+@pytest.mark.parametrize("attention, tries", [("linear_attn", 1), ("self_attn", 2)])
+def test_a_failing_kind_is_tried_once_however_many_layers_it_has(attempts, attention, tries):
+    cls = LinearAttentionLayer
+    original = cls.forward
+    try:
+        M._wrap(cls, {})
+        extra = lambda i: torch.nn.Linear(8, 8) if i % 2 else None
+        layers = [cls(extra = extra(i), attention = attention).train() for i in range(8)]
+        x = torch.randn(2, 4, 8, requires_grad = True)
+        for step in range(3):
+            y = x
+            for layer in layers:
+                y = layer(y)
+            y.sum().backward()
+        failed = [layer for layer, _ in attempts if layer.extra is not None]
+        assert failed == layers[1:2] * tries  # the first of its kind only, in the first step only
+        assert [layer._unsloth_block_mode for layer in layers] == [M._FULL, M._OFF] * 4
     finally:
         cls.forward = original
 
