@@ -644,13 +644,27 @@ def test_parts_of_a_cpu_weight_are_kept_after_the_second_decode():
         with torch.no_grad():
             packed.data[1024:2048] = packed.data[:1024].clone()  # new bytes at the same place
         got["bytes"] = torch.equal(part(1, state.absmax[:32].clone()), whole[0])
-        room = F._CPU_DENSE_ROOM["bytes"]
         for _ in range(3):
-            part(2)
-        got["taken"] = room - F._CPU_DENSE_ROOM["bytes"]
+            part(2), part(3)
+        with torch.no_grad():
+            packed.data[2048:3072] = packed.data[3072:4096].clone()  # behind the version counter, with the same scales
+        changed = state.absmax[64:96].clone()
+        fresh, one = packed.data.reshape(-1)[2048:3072].clone().unsqueeze(-1), F.QuantState(
+            absmax = changed, shape = torch.Size((16, 128)), code = state.code, blocksize = 64, quant_type = "nf4",
+            dtype = state.dtype)
+        got["hidden change"] = torch.equal(part(2), F.dequantize_4bit(fresh, one))
+        # Another program takes the RAM: what is kept goes, the results stay.
+        held, F._CPU_DENSE_CHECK_SECONDS = F._CPU_DENSE_USE["held"], 0
+        F._free_ram = lambda: 0
+        before = part(3)
+        got["short"] = [held > 0, F._CPU_DENSE_USE["held"] <= held // 4, torch.equal(before, part(3))]
+        F._free_ram = lambda: 1 << 30
+        for _ in range(3):
+            part(3)
+        got["again"] = F._CPU_DENSE_USE["held"] > 0
         del packed, kept
         gc.collect()
-        got["left"] = len(F._CPU_DENSE)
+        got["left"] = len(F._CPU_DENSE) + F._CPU_DENSE_USE["held"]
         print("OUT " + json.dumps(got))
         """
     )
@@ -660,6 +674,8 @@ def test_parts_of_a_cpu_weight_are_kept_after_the_second_decode():
         "third": 1,
         "scales": True,
         "bytes": True,
-        "taken": 16 * 128 * 4,
+        "hidden change": True,
+        "short": [True, True, True],
+        "again": True,
         "left": 0,
     }

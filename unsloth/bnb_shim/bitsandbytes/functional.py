@@ -7,6 +7,7 @@ blockwise (de)quantization subset transformers, PEFT and Unsloth call, on Unslot
 
 import gc
 import os
+import time
 from typing import Any, Optional
 
 import torch
@@ -506,39 +507,61 @@ def dequantize_4bit(
 
 
 # On a CPU a 4-bit step spends most of its time decoding the same frozen weights again. Decoded ones are kept in up to a
-# quarter of the RAM that is free at the first use; UNSLOTH_BNB_SHIM_CPU_CACHE=0 turns that off.
-_CPU_DENSE = {}  # key -> (reference that dies with the weight, what it was made from, decoded weight)
-_CPU_DENSE_ROOM = {"bytes": None}
+# quarter of the RAM that is free now (counting what they hold), read again several times a second: when free RAM shrinks,
+# kept weights go first. UNSLOTH_BNB_SHIM_CPU_CACHE=0 turns that off.
+_CPU_DENSE = {}  # key -> [reference that dies with the weight, what it was made from, its packed bytes, decoded weight]
+_CPU_DENSE_USE = {"held": 0, "limit": 0, "checked": None}
+_CPU_DENSE_CHECK_SECONDS = 0.2
 _CPU_DECODED_ONCE = {}
 
 
-def _cpu_dense_room():
-    room = _CPU_DENSE_ROOM["bytes"]
-    if room is None:
-        room = 0
+def _free_ram():
+    import psutil
+    return psutil.virtual_memory().available
+
+
+def _cpu_dense_limit():
+    use = _CPU_DENSE_USE
+    now = time.monotonic()
+    if use["checked"] is None or now - use["checked"] >= _CPU_DENSE_CHECK_SECONDS:
+        use["checked"] = now
+        use["limit"] = 0
         if os.environ.get("UNSLOTH_BNB_SHIM_CPU_CACHE", "1") != "0":
+            _forget_freed_weights("stop", None)
             try:
-                import psutil
-                room = psutil.virtual_memory().available // 4
+                use["limit"] = (_free_ram() + use["held"]) // 4
             except Exception:
-                room = 0
-        _CPU_DENSE_ROOM["bytes"] = room
-    return room
+                pass
+        for key in list(_CPU_DENSE):
+            if use["held"] <= use["limit"]:
+                break
+            _forget_cpu_dense(key)
+    return use["limit"]
 
 
 def _forget_cpu_dense(key, _ref = None):
     entry = _CPU_DENSE.pop(key, None)
     if entry is not None:
-        _CPU_DENSE_ROOM["bytes"] += entry[2].nbytes
+        _CPU_DENSE_USE["held"] -= entry[2].nbytes + entry[3].nbytes
 
 
-def _keep_cpu_dense(key, entry):
-    _CPU_DENSE[key] = entry
-    _CPU_DENSE_ROOM["bytes"] -= entry[2].nbytes
+def _keep_cpu_dense(key, ref, made_from, packed, W):
+    """Keeps W while there is room; the bytes it was made from stay beside it, as `weight.data` hides changes to them."""
+    size = packed.nbytes + W.nbytes
+    if _CPU_DENSE_USE["held"] + size > _cpu_dense_limit():
+        return False
+    with torch.inference_mode(False), torch.no_grad():
+        _CPU_DENSE[key] = [ref, made_from, packed.detach().reshape(-1).clone(), W]
+    _CPU_DENSE_USE["held"] += size
+    return True
 
 
-def _forget_freed_weights(phase, _info):
-    if phase == "stop":
+def _same_bytes(entry, packed):
+    return torch.equal(entry[2], packed.detach().reshape(-1))
+
+
+def _forget_freed_weights(phase, info):
+    if phase == "stop" and (info is None or info["generation"] == 2):
         for key, entry in list(_CPU_DENSE.items()):
             if key[0] == "part" and entry[0].expired():
                 _forget_cpu_dense(key)
@@ -566,14 +589,14 @@ def _decoded_part(A, quant_state):
         A.device.type != "cpu"
         or torch.compiler.is_compiling()
         or type(A) not in (torch.Tensor, torch.nn.Parameter)
-        or _cpu_dense_room() <= 0
+        or _cpu_dense_limit() <= 0
     ):
         return None
     from torch.multiprocessing.reductions import StorageWeakRef
 
     storage = A.untyped_storage()
     key = ("part", A.data_ptr(), A.numel(), quant_state.dtype, tuple(quant_state.shape))
-    made_from = (storage._cdata, A._version, quant_state.blocksize, quant_state.quant_type)
+    made_from = (storage._cdata, quant_state.blocksize, quant_state.quant_type)
     scales = _scales_of(quant_state)
     entry = _CPU_DENSE.get(key)
     if entry is not None:
@@ -581,8 +604,9 @@ def _decoded_part(A, quant_state):
             not entry[0].expired()
             and entry[1][0] == made_from
             and _same_scales(entry[1][1], scales)
+            and _same_bytes(entry, A)
         ):
-            return entry[2].clone()
+            return entry[3].clone()
         _forget_cpu_dense(key)
     if _CPU_DECODED_ONCE.get(key) != made_from:
         if len(_CPU_DECODED_ONCE) > 100_000:
@@ -591,13 +615,11 @@ def _decoded_part(A, quant_state):
         return None
     with torch.inference_mode(False), torch.no_grad():
         W = _dequantize_4bit_impl(A, quant_state)
-        if W.nbytes > _cpu_dense_room():
-            return W
         scales = tuple(x.clone() if isinstance(x, torch.Tensor) else x for x in scales)
         if _forget_freed_weights not in gc.callbacks:
             gc.callbacks.append(_forget_freed_weights)
-        _keep_cpu_dense(key, (StorageWeakRef(storage), (made_from, scales), W))
-        return W.clone()
+        kept = _keep_cpu_dense(key, StorageWeakRef(storage), (made_from, scales), A, W)
+    return W.clone() if kept else W
 
 
 def _dequantize_4bit_impl(

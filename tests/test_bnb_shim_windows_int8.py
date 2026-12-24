@@ -369,7 +369,8 @@ def test_cpu_keeps_decoded_weights_within_its_budget_and_drops_them():
             torch.manual_seed(seed)
             made = bnb.nn.Linear4bit(128, 64, bias = False, quant_type = "nf4", compute_dtype = torch.float32)
             return made.to("cpu")
-        F._CPU_DENSE_ROOM["bytes"] = 128 * 64 * 4 + 100  # room for one float32 weight
+        one_weight = 128 * 64 * 4 + 128 * 64 // 2
+        F._free_ram, F._CPU_DENSE_CHECK_SECONDS = lambda: 4 * (one_weight + 100) - F._CPU_DENSE_USE["held"], 0
         one, two = layer(0), layer(1)
         x = torch.randn(3, 128)
         with torch.inference_mode():
@@ -387,14 +388,7 @@ def test_cpu_keeps_decoded_weights_within_its_budget_and_drops_them():
         del one, fresh
         gc.collect()
         print("OUT " + json.dumps(dict(kept = kept, full = full, same = same, changed = changed,
-                                       left = len(F._CPU_DENSE), room = F._CPU_DENSE_ROOM["bytes"])))
+                                       left = len(F._CPU_DENSE), room = F._CPU_DENSE_USE["held"])))
         """
     )
-    assert out == {
-        "kept": 1,
-        "full": 1,
-        "same": True,
-        "changed": True,
-        "left": 0,
-        "room": 128 * 64 * 4 + 100,
-    }
+    assert out == {"kept": 1, "full": 1, "same": True, "changed": True, "left": 0, "room": 0}
