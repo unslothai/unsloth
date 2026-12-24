@@ -150,9 +150,9 @@ def _is_win_arm64_interpreter() -> bool:
     for the machine, and is true even under an emulated x64 Python -- which is what
     every install predating native ARM64 support is running, because install.ps1
     deliberately fetched an x64 interpreter there. Such a venv wants the x64 wheels
-    and gets them: ``platform_machine == "ARM64"`` in a requirement marker is the
-    INTERPRETER's arch, so the marker rows and this predicate have to agree or the
-    same machine is served two different answers.
+    and gets them. Before Python 3.12 ``platform_machine`` in a requirement marker is the
+    INTERPRETER's arch as well; since then it is the processor's, so an x64 Python takes the
+    ARM64 rows there (``_x64_pyarrow_pin``).
 
     ``sysconfig.get_platform()`` is what pip and uv tag wheels with, so it is the
     same authority; ``platform.machine()`` is the fallback and reports AMD64 under
@@ -8604,7 +8604,7 @@ def _x64_pyarrow_pin(req: Path) -> "Path | None":
     """A temp copy of *req* with the x64 pyarrow pin for x64 Python on an ARM64 PC, or None elsewhere. Python 3.12+
     asks the processor there, so platform_machine says ARM64 and the open ARM64 row takes the newest pyarrow. One that
     is days old is unknown to Smart App Control: it refuses parquet.dll, and nothing can train."""
-    if not IS_WINDOWS or _is_win_arm64_interpreter() or platform.machine().upper() != "ARM64":
+    if _is_win_arm64_interpreter() or not _is_windows_arm64():
         return None
     text = req.read_text(encoding = "utf-8")
     pin = _X64_PYARROW_ROW.search(text)

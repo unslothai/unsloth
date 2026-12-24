@@ -280,34 +280,45 @@ def _smart_app_control_is_on():
 
 
 def _load_cloud_storage_on_first_use(run, module):
-    """pyarrow.fs loads its S3 and Google Cloud libraries at import, whether or not they are used. Smart App Control
-    can refuse them, with a notification for each try in each process."""
-    parts = {part: names for part, names in _CLOUD_STORAGE.items() if part not in sys.modules}
+    """pyarrow.fs loads its cloud storage at import, used or not. Smart App Control can refuse the parts that have a
+    library of their own (PyArrow 26 and later), with a notification for each try in each process."""
+    files = {file.partition(".")[0] for file in os.listdir(os.path.dirname(module.__file__))}
+    # A part inside arrow.dll stays: S3 can start there without its module, and then nothing would shut it down.
+    parts = {
+        part: names
+        for part, (library, names) in _CLOUD_STORAGE.items()
+        if part not in sys.modules and files & {library, f"lib{library}"}
+    }
     sys.modules.update(dict.fromkeys(parts))
     try:
         run(module)
     finally:
         for part in parts:
             sys.modules.pop(part, None)
-    original = getattr(module, "__getattr__", None)
+    if not parts:
+        return
+    original = module.__getattr__
 
     def __getattr__(name):
         for part, names in parts.items():
             if name in names:
                 loaded = importlib.import_module(part)
-                if (
-                    part == "pyarrow._s3fs"
-                ):  # as pyarrow.fs does: without it the process crashes at exit
-                    atexit.register(loaded.ensure_s3_finalized)
                 vars(module).update(
                     {each: getattr(loaded, each) for each in names if hasattr(loaded, each)}
                 )
                 return getattr(loaded, name)
-        if original is None:
-            raise AttributeError(f"module {module.__name__!r} has no attribute {name!r}")
         return original(name)
 
     module.__getattr__ = __getattr__
+    if "pyarrow._s3fs" in parts:
+        atexit.register(_shut_s3_down)
+
+
+def _shut_s3_down():
+    """As pyarrow.fs does, or the process crashes at its end. Unpickling loads S3 without pyarrow.fs."""
+    s3 = sys.modules.get("pyarrow._s3fs")
+    if s3 is not None:
+        s3.ensure_s3_finalized()
 
 
 def _execute(name, run, module):
@@ -349,18 +360,22 @@ _HUB_RUNTIME = "huggingface_hub.utils._runtime"
 _TRITON_BUILD = "triton.runtime.build"
 _PYARROW_FS = "pyarrow.fs"
 _CLOUD_STORAGE = {
-    "pyarrow._gcsfs": ("GcsFileSystem",),
+    "pyarrow._azurefs": ("arrow_azure", ("AzureFileSystem",)),
+    "pyarrow._gcsfs": ("arrow_gcs", ("GcsFileSystem",)),
     "pyarrow._s3fs": (
-        "AwsDefaultS3RetryStrategy",
-        "AwsStandardS3RetryStrategy",
-        "S3FileSystem",
-        "S3LogLevel",
-        "S3RetryStrategy",
-        "ensure_s3_finalized",
-        "ensure_s3_initialized",
-        "finalize_s3",
-        "initialize_s3",
-        "resolve_s3_region",
+        "arrow_s3",
+        (
+            "AwsDefaultS3RetryStrategy",
+            "AwsStandardS3RetryStrategy",
+            "S3FileSystem",
+            "S3LogLevel",
+            "S3RetryStrategy",
+            "ensure_s3_finalized",
+            "ensure_s3_initialized",
+            "finalize_s3",
+            "initialize_s3",
+            "resolve_s3_region",
+        ),
     ),
 }
 _LIBHIP = re.compile(rb'hipLibSearchPaths\[\] = \{"([^"]*)"\}')

@@ -605,8 +605,13 @@ def _raise_for(name, original):
     return module_from_spec
 
 
+_CLOUD_LIBRARIES = {
+    "pyarrow._azurefs": "arrow_azure",
+    "pyarrow._gcsfs": "arrow_gcs",
+    "pyarrow._s3fs": "arrow_s3",
+}
 _CLOUD = """
-import importlib.util, os, sys
+import importlib.util, os, pickle, sys
 import pyarrow as pa
 spec = importlib.util.spec_from_file_location("refused", os.environ["MODULE"])
 refused = importlib.util.module_from_spec(spec)
@@ -614,26 +619,50 @@ spec.loader.exec_module(refused)
 refused._smart_app_control_is_on = lambda: os.environ["SAC"] == "1"
 sys.meta_path.insert(0, refused._Finder())
 import pyarrow.parquet as pq, pyarrow.dataset as ds, pyarrow.fs as fs
-cloud = lambda: sorted(name for name in sys.modules if name in ("pyarrow._gcsfs", "pyarrow._s3fs"))
 pq.write_table(pa.table({"a": [1, 2]}), "a.parquet")
 print("READ", pq.read_table("a.parquet")["a"].to_pylist(), ds.dataset("a.parquet").count_rows(), fs.LocalFileSystem().type_name)
-print("AT IMPORT", cloud())
+print("AT IMPORT", *sorted(name for name in sys.modules if name in ("pyarrow._azurefs", "pyarrow._gcsfs", "pyarrow._s3fs")))
+"""
+_S3_USES = {
+    "nothing": "",
+    "attribute": """
 from pyarrow.fs import S3FileSystem, S3LogLevel
-print("S3", S3FileSystem(anonymous = True, region = "us-east-1").type_name, fs.S3FileSystem is S3FileSystem, cloud())
+assert S3FileSystem(anonymous = True, region = "us-east-1").type_name == "s3"
+assert fs.S3FileSystem is S3FileSystem
 try:
     fs.nothing_of_this_name
 except AttributeError as error:
-    print("UNKNOWN", error)
-"""
+    assert "nothing_of_this_name" in str(error)
+""",
+    # pickle, and PyArrow for an s3:// address, load the module without pyarrow.fs
+    "module": """
+from pyarrow._s3fs import S3FileSystem
+pickle.loads(pickle.dumps(S3FileSystem(anonymous = True, region = "us-east-1")))
+""",
+    # S3 starts inside arrow.dll, then the address turns out to be wrong
+    "address": """
+try:
+    fs.FileSystem.from_uri("s3://bucket/key?no_such_option=1")
+except pa.ArrowInvalid:
+    pass
+""",
+}
 
 
+@pytest.mark.parametrize("use", _S3_USES)
 @pytest.mark.parametrize("enforced", [True, False])
-def test_pyarrow_loads_cloud_storage_only_when_it_is_used(tmp_path, enforced):
+def test_pyarrow_loads_cloud_storage_only_when_it_is_used(tmp_path, enforced, use):
     """Smart App Control refuses arrow_s3.dll and arrow_gcs.dll; reading a local file needs neither."""
-    for part in ("pyarrow._s3fs", "pyarrow._gcsfs"):
-        _needs(part)
+    _needs("pyarrow")
+    _needs("pyarrow._s3fs")
+    folder = Path(importlib.util.find_spec("pyarrow").origin).parent
+    at_import = [
+        part
+        for part, library in _CLOUD_LIBRARIES.items()
+        if importlib.util.find_spec(part) and not (enforced and any(folder.glob(f"*{library}.*")))
+    ]
     done = subprocess.run(
-        [sys.executable, "-c", _CLOUD],
+        [sys.executable, "-c", _CLOUD + _S3_USES[use]],
         env = dict(os.environ, MODULE = str(MODULE), SAC = str(int(enforced))),
         cwd = tmp_path,
         capture_output = True,
@@ -642,31 +671,53 @@ def test_pyarrow_loads_cloud_storage_only_when_it_is_used(tmp_path, enforced):
     )
     # S3 that is not shut down crashes the process at its end.
     assert done.returncode == 0 and "FinalizeS3" not in done.stderr, done.stderr[-3000:]
-    both = ["pyarrow._gcsfs", "pyarrow._s3fs"]
     assert done.stdout.splitlines() == [
         "READ [1, 2] 2 local",
-        f"AT IMPORT {[] if enforced else both}",
-        f"S3 s3 True {both[1:] if enforced else both}",
-        "UNKNOWN module 'pyarrow.fs' has no attribute 'nothing_of_this_name'",
+        " ".join(["AT IMPORT", *at_import]),
     ]
 
 
-def test_a_refused_cloud_library_is_named_when_it_is_used(windows, monkeypatch):
-    monkeypatch.setitem(sys.modules, "pyarrow._gcsfs", None)
-    del sys.modules["pyarrow._gcsfs"]
+@pytest.mark.parametrize(
+    "files, waiting",
+    [
+        (["arrow.dll"], []),  # 23 to 25: all of it is in arrow.dll
+        (["arrow.dll", "arrow_s3.dll", "arrow_s3.lib"], ["pyarrow._s3fs"]),  # 26
+        (["arrow_azure.dll", "arrow_gcs.dll", "arrow_s3.dll"], sorted(_CLOUD_LIBRARIES)),  # 27
+    ],
+)
+def test_only_a_cloud_library_of_its_own_waits(windows, monkeypatch, tmp_path, files, waiting):
+    for file in files:
+        (tmp_path / file).touch()
+    for part in _CLOUD_LIBRARIES:
+        monkeypatch.setitem(sys.modules, part, None)
+        del sys.modules[part]
+    at_exit = []
+    monkeypatch.setattr(windows.module.atexit, "register", at_exit.append)
     fs = types.ModuleType("pyarrow.fs")
+    fs.__file__ = str(tmp_path / "fs.py")
+    fs.__getattr__ = own = lambda name: name
     seen = []
     windows.module._load_cloud_storage_on_first_use(
-        lambda module: seen.append(sys.modules["pyarrow._gcsfs"]), fs
+        lambda module: seen.extend(part for part in _CLOUD_LIBRARIES if part in sys.modules), fs
     )
-    assert seen == [None] and "pyarrow._gcsfs" not in sys.modules
+    assert seen == waiting and not sys.modules.keys() & _CLOUD_LIBRARIES.keys()
+    assert (fs.__getattr__ is own) is (not waiting) and fs.anything_else == "anything_else"
+    assert len(at_exit) == ("pyarrow._s3fs" in waiting)
+    for shut_down in at_exit:
+        shut_down()  # S3 was never used
+        done = []
+        sys.modules["pyarrow._s3fs"] = SimpleNamespace(ensure_s3_finalized = lambda: done.append(1))
+        shut_down()
+        assert done == [1]
+        del sys.modules["pyarrow._s3fs"]
 
     def refuse(name):
         raise _refusal(name)
 
     monkeypatch.setattr(windows.module.importlib, "import_module", refuse)
-    with pytest.raises(ImportError, match = "_gcsfs"):
-        fs.GcsFileSystem  # noqa: B018
+    for part in waiting:
+        with pytest.raises(ImportError, match = part.rpartition(".")[2]):
+            getattr(fs, windows.module._CLOUD_STORAGE[part][1][0])
 
 
 def test_both_files_read_the_same_switch():
