@@ -292,10 +292,16 @@ def open_worktree(project_id: str, body: WorktreeRequest):
 
 @router.delete("/worktree")
 def remove_worktree(project_id: str):
+    from core.inference import moved_chats
     from routes.chat_history import _project_out
     from storage import studio_db
+
     with _writing(project_id) as repo:
         if not studio_db.available_project_working_folder(studio_db.get_chat_project(project_id)):
             raise project_git.GitRefused("unsupported")
+        if project_git._status(repo).files:
+            raise project_git.GitRefused("worktree_dirty")
+        saved = moved_chats.edits_outlive(repo.root, project_id)
         project_git.remove_worktree(repo)
-        return _project_out(studio_db.set_chat_project_working_folder(project_id, None))
+        project = studio_db.set_chat_project_working_folder(project_id, None)
+        return _project_out({**project, "savedEdits": saved})

@@ -9434,6 +9434,7 @@ export const zhTW = {
         branchName: "Git 不允許使用該分支名稱",
         tooLarge: "這些檔案太大，捨棄後無法復原。請減少每次捨棄的檔案數量。",
         worktreeDirty: "此工作樹中有未提交的檔案。請先提交或捨棄。",
+        edits: "此處有一個已編輯的附件無法儲存到其他位置，因此保留了該工作樹",
       },
     },
     projectFiles: {

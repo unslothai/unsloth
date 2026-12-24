@@ -44408,10 +44408,10 @@ def _sandbox_has_user_files(session_id: Optional[str]) -> bool:
 
 def _sandbox_dir_for(session_id: str, create: bool = True) -> str:
     """create=False resolves the path without creating it, so read-only lookups leave no directory."""
-    from core.inference.tools import get_sandbox_workdir, resolve_sandbox_workdir
+    from core.inference.tools import get_sandbox_workdir, reply_workdir
     from storage.studio_db import ProjectWorkspaceUnavailableError
 
-    resolver = get_sandbox_workdir if create else resolve_sandbox_workdir
+    resolver = get_sandbox_workdir if create else reply_workdir
     try:
         return os.path.realpath(resolver(session_id))
     except ProjectWorkspaceUnavailableError as exc:
@@ -44426,6 +44426,8 @@ from core.inference.tools import (
     _MAX_SNAPSHOT_FILES,
     _servable_segment,
     _user_path_parts,
+    reply_session,
+    split_folder_session,
 )
 from utils.paths.path_utils import is_appledouble_metadata
 
@@ -44441,7 +44443,7 @@ def _contained_sandbox_path(session_id: str, filename: str) -> tuple[str, str]:
             raise HTTPException(status_code = 404, detail = "Not found")
         if not _re.fullmatch(r"[^/\\\x00-\x1f]{1,255}", part):
             raise HTTPException(status_code = 404, detail = "Not found")
-    sandbox_dir = _sandbox_dir_for(session_id, create = False)
+    sandbox_dir = _sandbox_dir_for(reply_session(session_id, "/".join(parts)), create = False)
     # The lexical check above is the cheap refusal; this one knows the real scratch dir.
     if len(_user_path_parts(parts, sandbox_dir)) > _MAX_SANDBOX_PATH_SEGMENTS:
         raise HTTPException(status_code = 404, detail = "Not found")
@@ -44518,8 +44520,9 @@ async def list_sandbox_files(
     request: Request,
     token: Optional[str] = None,
     session: Optional[str] = None,
+    file: Optional[str] = None,
 ):
-    """Where this chat's files are, and what is in there.
+    """Where this chat's files are, or the one named, and what is in there.
 
     The path answers "where did my file go"; before this the only way to find
     one was to search the filesystem by hand.
@@ -44530,10 +44533,11 @@ async def list_sandbox_files(
 
     def _resolve_and_list() -> "tuple[str, list[dict]]":
         # The query form allows ids with a slash; ASGI decodes %2F before route matching.
-        sandbox_dir = _sandbox_dir_for(session or session_id, create = False)
+        named = reply_session(session or session_id, file or "")
+        sandbox_dir = _sandbox_dir_for(named, create = False)
         if not os.path.isdir(sandbox_dir):
             # The legacy-tree background move can race resolve; one more resolve finds it.
-            sandbox_dir = _sandbox_dir_for(session or session_id, create = False)
+            sandbox_dir = _sandbox_dir_for(named, create = False)
         return sandbox_dir, _sandbox_listing(sandbox_dir)
 
     # Resolving scans the root; keep it off the event loop for slow filesystems.
@@ -44765,9 +44769,8 @@ async def create_sandbox_download_link(
     try:
         await run_in_threadpool(_sandbox_regular_file, session_id, filename)
     except HTTPException as exc:
-        if exc.status_code != 404 or not remote_unsloth.ran_remotely(
-            session_id, current_account_id()
-        ):
+        plain, _ = await run_in_threadpool(split_folder_session, session_id)
+        if exc.status_code != 404 or not remote_unsloth.ran_remotely(plain, current_account_id()):
             raise
     target = media_link_target(_sandbox_download_id(session_id, filename))
     payload = f"{target}.{int(time.time()) + _SANDBOX_DOWNLOAD_TTL}"
@@ -44854,8 +44857,9 @@ async def serve_sandbox_file(
             raise
 
         async def _fetch_remote():
+            plain, _ = await run_in_threadpool(split_folder_session, session or session_id)
             return await remote_unsloth.fetch_remote_sandbox_file(
-                _external_http_client(), session or session_id, filename, current_account_id()
+                _external_http_client(), plain, filename, current_account_id()
             )
 
         remote_bytes = await (

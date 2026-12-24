@@ -25,6 +25,8 @@ export type EditedFile = {
   added: number;
   removed: number;
   edits: FileEdit[];
+  /** Which of the project's folders it is in, when that is not the one in use now. */
+  madeIn?: number;
 };
 
 type PartLike = {
@@ -228,7 +230,7 @@ function resultSession(result: unknown): string | undefined {
   return typeof session === "string" ? session : undefined;
 }
 
-export type FoundEdit = { path: string; session?: string; edit: FileEdit };
+export type FoundEdit = { path: string; session?: string; folder?: number; edit: FileEdit };
 
 function callEdit(
   id: string,
@@ -274,6 +276,7 @@ function callEdit(
   return {
     path,
     session: resultSession(result),
+    folder: (result as { folder?: number } | null)?.folder,
     edit: {
       id,
       messageId,
@@ -358,11 +361,14 @@ export function foundEdits(
 export function editsByFile(
   found: readonly FoundEdit[],
   session: string,
+  folderNow = 0,
 ): EditedFile[] {
   const byPath = new Map<string, EditedFile>();
-  for (const { path, session: ran, edit } of found) {
+  for (const { path, session: ran, folder = 0, edit } of found) {
     if (ran !== undefined && ran !== session) continue;
-    let file = byPath.get(path);
+    const madeIn = ran && folder !== folderNow ? folder : undefined;
+    const key = `${madeIn ?? ""}\u0000${path}`;
+    let file = byPath.get(key);
     if (!file) {
       const slash = path.lastIndexOf("/");
       file = {
@@ -373,10 +379,11 @@ export function editsByFile(
         added: 0,
         removed: 0,
         edits: [],
+        ...(madeIn === undefined ? {} : { madeIn }),
       };
     }
-    byPath.delete(path);
-    byPath.set(path, file);
+    byPath.delete(key);
+    byPath.set(key, file);
     file.edits.push(edit);
     file.added += edit.added;
     file.removed += edit.removed;

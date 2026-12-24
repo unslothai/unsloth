@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { folderSession, sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
@@ -50,6 +51,14 @@ function subscribeToProjects(onStoreChange: () => void): () => void {
 
 function getProjectsSnapshot(): ProjectRecord[] {
   return cachedProjects;
+}
+
+/** Where to look for a file in the folder the project uses now. */
+export function projectSession(projectId: string): string {
+  return folderSession({
+    sessionId: sandboxSessionIdFor(undefined, projectId) ?? "",
+    folder: cachedProjects.find(({ id }) => id === projectId)?.folder,
+  });
 }
 
 function publishProjects(projects: ProjectRecord[]): void {

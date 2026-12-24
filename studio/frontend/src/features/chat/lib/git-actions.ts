@@ -141,6 +141,7 @@ const ERRORS: Record<string, TranslationKey> = {
   conflicts: "chatExtras.git.errors.conflicts",
   detached: "chatExtras.git.errors.detached",
   diverged: "chatExtras.git.diverged",
+  edits: "chatExtras.git.errors.edits",
   filter: "chatExtras.git.errors.config",
   identity: "chatExtras.git.errors.identity",
   lfs: "chatExtras.git.errors.lfs",

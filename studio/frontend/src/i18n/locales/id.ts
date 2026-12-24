@@ -9838,6 +9838,7 @@ export const id = {
         branchName: "Git tidak mengizinkan nama branch tersebut",
         tooLarge: "File ini terlalu besar untuk diurungkan nanti. Buang lebih sedikit file sekaligus.",
         worktreeDirty: "Worktree ini memiliki file yang belum di-commit. Commit atau buang terlebih dahulu.",
+        edits: "Lampiran yang diedit di sini tidak dapat disimpan di tempat lain, jadi worktree dipertahankan",
       },
     },
     projectFiles: {

@@ -9470,6 +9470,7 @@ export const ptBR = {
         branchName: "O Git não permite esse nome de branch",
         tooLarge: "Estes arquivos são grandes demais para desfazer depois. Descarte menos de cada vez.",
         worktreeDirty: "Esta worktree tem arquivos sem commit. Faça commit deles ou descarte-os primeiro.",
+        edits: "Um anexo editado aqui não pôde ser salvo em outro lugar, então o worktree foi mantido",
       },
     },
     projectFiles: {

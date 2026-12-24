@@ -8,7 +8,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { Spinner } from "@/components/ui/spinner";
 
 import { SandboxFiles } from "./sandbox-files-view";
-import { isSandboxFileList, type SandboxFile } from "./sandbox-files";
+import { folderSession, isSandboxFileList, type SandboxFile } from "./sandbox-files";
 import {
   BACKGROUND_TAIL_LINES,
   backgroundLookupSummary,
@@ -104,7 +104,7 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
     output = result.text;
     images = result.images;
     files = result.files ?? [];
-    sessionId = result.sessionId;
+    sessionId = folderSession(result);
   } else if (result != null) {
     output = toolResultText(result);
   } else {

@@ -81,7 +81,7 @@ function recoveredToolResult(
   }
   const sandbox =
     typeof toolName === "string" && SANDBOX_FILE_TOOLS.has(toolName);
-  const { text: withUi, files } = sandbox
+  const { text: withUi, files, ...ran } = sandbox
     ? extractCreatedFiles(event.result)
     : { text: event.result, files: [] };
   const { text, ui } = extractMcpUiEnvelope(
@@ -107,7 +107,7 @@ function recoveredToolResult(
         Array.isArray(images) &&
         images.every((image) => typeof image === "string")
       ) {
-        return { text: text.slice(0, imageAt), images, sessionId, files };
+        return { text: text.slice(0, imageAt), images, sessionId, files, ...ran };
       }
     } catch {
       // Keep malformed envelopes as text.
@@ -118,7 +118,7 @@ function recoveredToolResult(
     editedSandboxReceiptPath(toolName, text) ||
     files.length > 0
   )) {
-    return { text, images: [], sessionId, files };
+    return { text, images: [], sessionId, files, ...ran };
   }
   if (toolName === SEARCH_IMAGE_TOOL) {
     const search = extractSearchImages(text);

@@ -9890,6 +9890,7 @@ export const pl = {
         branchName: "Git nie zezwala na taką nazwę gałęzi",
         tooLarge: "Te pliki są zbyt duże, aby można było to później cofnąć. Odrzuć mniej plików naraz.",
         worktreeDirty: "Ten worktree ma niezatwierdzone pliki. Najpierw je zatwierdź lub odrzuć.",
+        edits: "Nie udało się zapisać gdzie indziej edytowanego tu załącznika, więc worktree został zachowany",
       },
     },
     projectFiles: {

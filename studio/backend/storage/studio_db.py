@@ -575,6 +575,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE chat_projects ADD COLUMN sandbox_working_folder INTEGER NOT NULL DEFAULT 0"
         )
+    # Every folder the project has worked in; its files are found by their place in this list.
+    if "working_folders" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folders TEXT")
     if "memory_mode" not in chat_project_cols:
         conn.execute(
             "ALTER TABLE chat_projects ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'default'"
@@ -2645,7 +2648,7 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
     root_path = data.get("root_path")
     identity = data.get("working_folder_identity")
     anchor, _, stable_identity = (data.get("working_folder_stable_identity") or "").partition("|")
-    return {
+    project = {
         "id": data["id"],
         "name": data["name"],
         "instructions": data.get("instructions") or "",
@@ -2663,6 +2666,34 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "createdAt": data["created_at"],
         "updatedAt": data["updated_at"],
     }
+    known = _json_loads(data.get("working_folders"), None) or []
+    folders, folder = _with_folder(known, project)
+    edited = data["updated_at"] != data["created_at"]
+    if folder == len(known) and (known or project["workingFolder"] or edited):
+        # Chosen before this list was kept, or by an older Studio: a reply without a mark can be from any folder.
+        folders, folder = [{"workingFolder": None, "unsure": True}, *known[1:]], 0
+    return {**project, "folders": folders, "folder": folder}
+
+
+_FOLDER_KEYS = ("workingFolder", "workingFolderIdentity", "workingFolderStableIdentity")
+
+
+def _folder_entry(path: Optional[str], identity: Optional[str], stable: Optional[str]) -> dict:
+    stable = (stable or "").partition("|")[2]
+    return dict(zip(_FOLDER_KEYS, (path or None, identity, stable or None)))
+
+
+def _with_folder(folders: list[dict], folder: dict) -> tuple[list[dict], int]:
+    """*folders* with *folder* among them, and its place there."""
+    folder = {key: folder.get(key) for key in _FOLDER_KEYS}
+    path, identity, stable = folder.values()
+    for at, known in enumerate(folders):
+        if known.get("unsure") or known["workingFolder"] != path:
+            continue
+        both = known["workingFolderStableIdentity"], stable
+        if known["workingFolderIdentity"] == identity or all(both) and same_working_folder(*both):
+            return [*folders[:at], folder, *folders[at + 1 :]], at
+    return [*folders, folder], len(folders)
 
 
 def _chat_message_from_row(row: sqlite3.Row) -> dict:
@@ -4013,6 +4044,7 @@ def upsert_chat_project(
     # Reimports update database metadata even when the recorded workspace is offline.
     # Callers that need its files validate availability with ensure_chat_project_workspace.
     root_path = root_path or _create_default_project_workspace(project)
+    path = folder_identity = stable_identity = None
     if working_folder is not None:
         path, identity = working_folder
         folder_identity, stable_identity = _working_folder_identities(path, identity)
@@ -4031,8 +4063,8 @@ def upsert_chat_project(
             """
             INSERT INTO chat_projects
                 (id, name, instructions, mcp_server_ids, skill_choices, root_path, memory_mode,
-                 archived, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 archived, created_at, updated_at, working_folders)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 instructions = excluded.instructions,
@@ -4053,6 +4085,7 @@ def upsert_chat_project(
                 1 if project.get("archived") else 0,
                 int(project["createdAt"]),
                 int(project["updatedAt"]),
+                json.dumps([_folder_entry(path, folder_identity, stable_identity)]),
             ),
         )
         if working_folder is not None:
@@ -4127,10 +4160,18 @@ def set_chat_project_working_folder(
     same_folder = path if project_working_folder_status(get_chat_project(id)) == "ok" else None
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM chat_projects WHERE id = ?", (id,)).fetchone()
+        folders: list[dict] = []
+        if row is not None:
+            left = _chat_project_from_row(row)
+            folders = left["folders"]
+            for folder in (left, _folder_entry(path, folder_identity, stable_identity)):
+                folders, _ = _with_folder(folders, folder)
         conn.execute(
             "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
             "working_folder_stable_identity = ?, updated_at = ?, "
-            "folder_skills = (folder_skills AND working_folder IS ?) "
+            "folder_skills = (folder_skills AND working_folder IS ?), working_folders = ? "
             "WHERE id = ?",
             (
                 path or None,
@@ -4138,6 +4179,7 @@ def set_chat_project_working_folder(
                 stable_identity,
                 int(time.time() * 1000),
                 same_folder,
+                json.dumps(folders),
                 id,
             ),
         )
@@ -6562,6 +6604,23 @@ def referenced_chat_original_hashes() -> set[str]:
     finally:
         conn.close()
     return {row[0] for row in rows}
+
+
+def project_attachments(project_id: str) -> list[tuple[str, str]]:
+    """(sha256, name) of every file attached in the project's chats."""
+    conn = get_connection()
+    try:
+        _ensure_chat_attachment_inventory_current(conn)
+        return conn.execute(
+            """
+            SELECT DISTINCT a.original_sha256, a.name FROM chat_attachment_inventory a
+            JOIN chat_messages m ON m.id = a.message_id JOIN chat_threads t ON t.id = m.thread_id
+            WHERE t.project_id = ? AND a.original_sha256 IS NOT NULL
+            """,
+            (project_id,),
+        ).fetchall()
+    finally:
+        conn.close()
 
 
 @contextmanager

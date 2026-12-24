@@ -9514,6 +9514,7 @@ export const es = {
         branchName: "Git no permite ese nombre de rama",
         tooLarge: "Estos archivos son demasiado grandes para poder deshacerlo después. Descarta menos a la vez.",
         worktreeDirty: "Este worktree tiene archivos sin confirmar. Primero haz commit o descártalos.",
+        edits: "No se pudo guardar en otro lugar un adjunto editado aquí, así que se conservó el worktree",
       },
     },
     projectFiles: {

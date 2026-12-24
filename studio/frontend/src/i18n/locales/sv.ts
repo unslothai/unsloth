@@ -9678,6 +9678,7 @@ export const sv = {
         branchName: "Git tillåter inte det grennamnet",
         tooLarge: "De här filerna är för stora för att kunna ångras senare. Kassera färre åt gången.",
         worktreeDirty: "Den här worktreen har filer som inte har committats. Committa eller kassera dem först.",
+        edits: "En redigerad bilaga här kunde inte sparas någon annanstans, så worktree:t behölls",
       },
     },
     projectFiles: {

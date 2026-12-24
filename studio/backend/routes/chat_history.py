@@ -421,6 +421,10 @@ class ChatProject(BaseModel):
     workingFolderStatus: Optional[str] = None
     workingFolderDisplay: Optional[str] = None
     workingFolderBranch: Optional[str] = None
+    # Which of the folders it has worked in is in use now.
+    folder: int = 0
+    # Of a removed worktree: what was edited there, and where it was saved.
+    savedEdits: Optional[dict[str, str]] = None
     sandboxWorkingFolder: bool = False
     # Default: personal and project facts; project_only: this project's facts only; off: none.
     memoryMode: ProjectMemoryMode = "default"
@@ -1920,6 +1924,8 @@ def set_project_working_folder(
     payload: ChatProjectWorkingFolder,
     current_subject: str = Depends(get_current_subject),
 ):
+    from core.inference import moved_chats
+
     if not is_owner_context():
         raise HTTPException(status_code = 403, detail = "Only the owner can use a local folder.")
     if get_chat_project(project_id) is None:
@@ -1930,6 +1936,7 @@ def set_project_working_folder(
             if payload.native_path_lease is not None
             else _resolve_server_working_folder(payload.server_path or "")
         )
+        moved_chats.bring_edits(project_id, path)
         project = set_chat_project_working_folder(project_id, path, identity)
     except HTTPException:
         raise
@@ -1951,7 +1958,10 @@ def set_project_working_folder(
 def clear_project_working_folder(
     project_id: str, current_subject: str = Depends(get_current_subject)
 ):
+    from core.inference import moved_chats
+
     # The user's folder is never touched.
+    moved_chats.bring_edits(project_id, None)
     project = set_chat_project_working_folder(project_id, None)
     if project is None:
         raise HTTPException(status_code = 404, detail = f"Project {project_id} not found")

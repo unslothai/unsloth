@@ -9541,6 +9541,7 @@ export const fr = {
         branchName: "Git n'autorise pas ce nom de branche",
         tooLarge: "Ces fichiers sont trop volumineux pour pouvoir annuler l'abandon plus tard. Abandonnez-en moins à la fois.",
         worktreeDirty: "Ce worktree contient des fichiers non validés. Validez-les ou abandonnez-les d'abord.",
+        edits: "Une pièce jointe modifiée ici n'a pas pu être enregistrée ailleurs, le worktree a donc été conservé",
       },
     },
     projectFiles: {

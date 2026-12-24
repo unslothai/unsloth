@@ -36,6 +36,7 @@ import { useT } from "@/i18n";
 import {
   SANDBOX_FILE_TOOLS,
   type SandboxFile,
+  folderSession,
   isSandboxToolResult,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
@@ -627,7 +628,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
   // Show the receipt in the pane and any created files below it.
   const created =
     SANDBOX_FILE_TOOLS.has(toolName) && isSandboxToolResult(result)
-      ? (result as { text: string; sessionId: string; files?: SandboxFile[] })
+      ? (result as typeof result & { files?: SandboxFile[] })
       : null;
   const shown = created
     ? created.text
@@ -710,7 +711,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
       {created && (
         <SandboxFiles
           className="ml-5"
-          sessionId={created.sessionId}
+          sessionId={folderSession(created)}
           files={created.files ?? []}
         />
       )}

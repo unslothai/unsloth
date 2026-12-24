@@ -14,6 +14,7 @@ import {
   SANDBOX_FILE_TOOLS,
   type SandboxFile,
   editedSandboxReceiptPath,
+  folderSession,
   isSandboxToolResult,
 } from "../../../components/assistant-ui/sandbox-files.ts";
 import { normalizeEscapedInlineMath } from "../../../lib/escaped-inline-math.ts";
@@ -310,8 +311,9 @@ function sessionFromTurn(message: MessageLike): string | null | undefined {
     const part = raw as PartLike;
     if (part.type !== "tool-call" || !SANDBOX_FILE_TOOLS.has(part.toolName ?? "") ||
         !isSandboxToolResult(part.result)) continue;
-    if (session !== undefined && session !== part.result.sessionId) return null;
-    session = part.result.sessionId;
+    const ranIn = folderSession(part.result);
+    if (session !== undefined && session !== ranIn) return null;
+    session = ranIn;
   }
   return session;
 }
@@ -385,9 +387,9 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
         const edit = { ...location, edited: true };
         const diff = receiptDiff(wrapped?.text ?? result);
         if (receipt.startsWith("./") && wrapped?.sessionId) {
-          found.push({ ...folderFile(wrapped.sessionId, path, message.id, edit), diff });
+          found.push({ ...folderFile(folderSession(wrapped), path, message.id, edit), diff });
         } else {
-          found.push({ editPath: path, sessionId: wrapped?.sessionId, messageId: message.id, location: edit, diff });
+          found.push({ editPath: path, sessionId: wrapped ? folderSession(wrapped) : undefined, messageId: message.id, location: edit, diff });
         }
         return;
       }
@@ -399,7 +401,7 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
       toolName !== "code_execution" &&
       isSandboxToolResult(result)
     ) {
-      const { sessionId } = result;
+      const sessionId = folderSession(result);
       const { images, files } = result as unknown as {
         images: unknown[];
         files?: { name: string }[] | null;

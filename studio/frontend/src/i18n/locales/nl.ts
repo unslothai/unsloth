@@ -9906,6 +9906,7 @@ export const nl = {
         branchName: "Git staat die branchnaam niet toe",
         tooLarge: "Deze bestanden zijn te groot om dit later ongedaan te maken. Verwerp er minder tegelijk.",
         worktreeDirty: "Deze worktree heeft niet-gecommitte bestanden. Commit of verwerp ze eerst.",
+        edits: "Een hier bewerkte bijlage kon niet ergens anders worden opgeslagen, dus de worktree is behouden",
       },
     },
     projectFiles: {

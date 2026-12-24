@@ -741,6 +741,7 @@ interface ResponseDetailsMetadata {
   finishedAt: number;
   durationMs: number;
   sessionId?: string;
+  folder?: number;
   cancelId: string;
   toolCalls: string[];
   tools: {
@@ -5762,6 +5763,13 @@ export function createOpenAIStreamAdapter(
       const projectRagEnabled = ragProjectId
         ? await projectHasSources(ragProjectId)
         : false;
+      // For a reply that names a file without running a tool.
+      const projectFolder = ragProjectId
+        ? await getStoredChatProject(ragProjectId, { requireWorkspace: false }).then(
+            (project) => project?.folder,
+            () => undefined,
+          )
+        : undefined;
       const externalSelection = parseExternalModelId(params.checkpoint);
       const isExternalRequest = externalSelection !== null;
       const externalRouting = resolveExternalRouting(params.checkpoint);
@@ -7438,6 +7446,7 @@ export function createOpenAIStreamAdapter(
             finishedAt -
             streamStartTime,
           ...(sandboxSessionId ? { sessionId: sandboxSessionId } : {}),
+          ...(projectFolder === undefined ? {} : { folder: projectFolder }),
           cancelId,
           toolCalls: Array.from(
             new Set(
@@ -8828,7 +8837,7 @@ export function createOpenAIStreamAdapter(
                   if (idx !== -1) {
                     const rawEvent = (toolEvent.result as string) ?? "";
                     // Extracted before __IMAGES__, and only for tools that emit it; elsewhere the line is content.
-                    const { text: withUi, files: createdFiles } =
+                    const { text: withUi, files: createdFiles, ...ran } =
                       SANDBOX_FILE_TOOLS.has(toolCallParts[idx].toolName ?? "")
                         ? extractCreatedFiles(rawEvent)
                         : { text: rawEvent, files: [] as SandboxFile[] };
@@ -8857,6 +8866,7 @@ export function createOpenAIStreamAdapter(
                           images: string[];
                           sessionId: string;
                           files?: SandboxFile[];
+                          folder?: number;
                         }
                       | McpImageToolResult
                       | McpUiToolResult
@@ -8905,6 +8915,7 @@ export function createOpenAIStreamAdapter(
                           images,
                           sessionId,
                           files: createdFiles,
+                          ...ran,
                         };
                       } catch {
                         parsedResult = rawResult;
@@ -8920,6 +8931,7 @@ export function createOpenAIStreamAdapter(
                         images: [],
                         sessionId: sandboxSessionId || "_default",
                         files: createdFiles,
+                        ...ran,
                       };
                     } else if (webImages.length > 0) {
                       parsedResult = { text: searchText, webImages };

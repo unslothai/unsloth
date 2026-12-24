@@ -1150,6 +1150,9 @@ def _is_file_entry(entry: object) -> bool:
     )
 
 
+_FOLDER_SENTINEL = re.compile(r"\n__FOLDER__:\d+(?=\n__IMAGES__:|\Z)")
+
+
 def _strip_images_sentinel(result: str) -> str:
     """Validated envelopes only; every one is stripped, and cut once so long MCP output stays linear."""
     marker = "\n__IMAGES__:"
@@ -1254,7 +1257,7 @@ def strip_result_for_model(
     if tool_name is None or tool_name.startswith(_MCP_TOOL_PREFIX):
         result = _strip_mcp_ui_suffix(result)
     if tool_name is None or tool_name in _FILE_SENTINEL_TOOLS:
-        result = _strip_files_sentinel(result)
+        result = _FOLDER_SENTINEL.sub("", _strip_files_sentinel(result))
     if tool_name is None or tool_name in _IMAGE_SENTINEL_TOOLS:
         result = _strip_images_sentinel(result)
     if tool_name is None or tool_name in _SOURCE_MAP_TOOLS:

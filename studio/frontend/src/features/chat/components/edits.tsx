@@ -15,6 +15,7 @@ import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { type ReactNode, useEffect, useState } from "react";
+import { useChatProjects } from "../hooks/use-chat-projects";
 import { type FoundEdit, editsByFile, foundEdits } from "../lib/chat-edits";
 import { stableList } from "../lib/stable-list";
 import { useChatActive } from "../runtime-provider";
@@ -36,12 +37,15 @@ export function EditsBridge() {
     return stable(session ? foundEdits(thread.messages, live) : []);
   });
   const shown = useChatActive();
+  const { projects } = useChatProjects();
+  const folder = projects.find(({ id }) => id === projectId)?.folder;
   useEffect(() => {
     useEditsStore.setState({
-      files: shown ? editsByFile(found, session) : [],
+      files: shown ? editsByFile(found, session, folder) : [],
       session,
+      folder,
     });
-  }, [found, session, shown]);
+  }, [found, session, shown, folder]);
   useEffect(() => () => useEditsStore.setState({ files: [] }), []);
   return null;
 }

@@ -9831,6 +9831,7 @@ export const vi = {
         branchName: "Git không cho phép tên nhánh đó",
         tooLarge: "Các tệp này quá lớn để hoàn tác sau này. Hãy hủy bỏ ít tệp hơn mỗi lần.",
         worktreeDirty: "Worktree này có tệp chưa commit. Hãy commit hoặc hủy bỏ chúng trước.",
+        edits: "Không thể lưu một tệp đính kèm đã chỉnh sửa ở đây sang nơi khác, nên worktree được giữ lại",
       },
     },
     projectFiles: {

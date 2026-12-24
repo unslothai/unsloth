@@ -32,6 +32,7 @@ export interface ProjectRecord {
   workingFolderStatus?: "ok" | "missing" | "replaced" | null;
   workingFolderDisplay?: string | null;
   workingFolderBranch?: string | null;
+  folder?: number;
   sandboxWorkingFolder?: boolean;
   memoryMode?: ProjectMemoryMode;
   archived: boolean;

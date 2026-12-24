@@ -153,6 +153,123 @@ def files_follow(thread_id: str, project_id: Optional[str]) -> Iterator[Optional
             _copy_late_files(thread_id, chat, replied = False)
 
 
+def bring_edits(project_id: str, folder: Optional[str]) -> None:
+    """Just before a project works in *folder* (None: Studio's own), the attached files its chats edited are copied
+    there, where no copy is yet. Nothing there is touched."""
+    from core.inference import tools
+    from storage.studio_db import project_attachments
+
+    try:
+        session = tools.project_session_id(project_id)
+        left = os.path.realpath(tools.resolve_sandbox_workdir(session))
+        target = os.path.realpath(folder or tools.managed_workdir(session))
+        if left == target or _tool_in(left):
+            return
+        room = MAX_BYTES
+        for sha256, name in project_attachments(project_id):
+            rel = tools.sandbox_attachment_path(sha256, name)
+            path = os.path.join(left, *rel.split("/"))
+            stamp = tools._spill_stamp(path)
+            size = tools._stamp_size(stamp) if stamp and os.path.realpath(path) == path else None
+            taken = os.path.lexists(os.path.join(target, *rel.split("/")))
+            if taken or size is None or size > room:
+                continue
+            # Looking takes as long as copying.
+            room -= size
+            if tools._file_digest(path) == sha256:
+                continue
+            if time.time() - os.path.getmtime(path) < 1:
+                # Another program may be in the middle of saving.
+                time.sleep(1)
+            with contextlib.suppress(OSError, tools.SandboxUploadExists):
+                _copy_in(path, target, rel, stamp)
+                if folder:
+                    tools._git_ignore_dir(os.path.join(target, tools._ATTACHMENTS_DIR))
+    except Exception:  # noqa: BLE001 - without them, the next turn starts from the originals
+        logger.warning("could not bring edited attachments along", exc_info = True)
+
+
+def _tool_in(root: str) -> bool:
+    from core.inference import tools
+    from utils.paths.path_utils import is_path_within
+
+    with tools._calls_lock:
+        folders = list(tools._workdir_calls)
+    return any(is_path_within(os.path.realpath(at), root, allow_root = True) for at in folders)
+
+
+def _copy_in(path: str, target: str, rel: str, stamp: Optional[str]) -> None:
+    """SandboxUploadExists when the name is taken, or *path* is not the file it was at *stamp*."""
+    from core import library
+    from core.inference import tools
+
+    def chunks() -> Iterator[bytes]:
+        yield from _chunks(source, hashlib.sha256())
+        if tools._spill_stamp(path) != stamp:
+            raise tools.SandboxUploadExists(path)
+
+    token = tools._call_started(target)
+    try:
+        with library._open_regular(path) as source:
+            tools._install_upload(target, rel, chunks(), overwrite = False)
+            _keep_mode_and_time(source, os.path.join(target, *rel.split("/")))
+    finally:
+        tools._call_finished(token)
+
+
+def edits_outlive(root: str, project_id: str) -> dict[str, str]:
+    """Before a worktree is deleted: every edited attachment in it that Studio's own folder of a project using it
+    does not hold is copied there. {its path: the one it got}. GitRefused when that is not possible."""
+    from core.inference import tools
+    from core.project_git import GitRefused
+    from storage import studio_db
+    from utils.paths.path_utils import is_path_within
+
+    if _tool_in(root):
+        raise GitRefused("tools_busy")
+    users = {root: {project_id}}
+    for project in studio_db.list_chat_projects(include_archived = True):
+        for folder in (project, *project["folders"]):
+            path = folder["workingFolder"] and os.path.realpath(folder["workingFolder"])
+            if path and is_path_within(path, root, allow_root = True):
+                users.setdefault(path, set()).add(project["id"])
+    files, saved = {folder: _attachment_stamps(folder) for folder in users}, {}
+    for folder, rel in [(folder, rel) for folder, found in files.items() for rel in found]:
+        path, prefix = os.path.join(folder, *rel.split("/")), rel.split("/")[1]
+        digest = tools._file_digest(path)
+        if digest and digest.startswith(prefix):
+            continue
+        using = {id for id in users[folder] if studio_db.project_shares_attachment(id, "", prefix)}
+        for user in using or {project_id}:
+            try:
+                home = os.path.realpath(tools.managed_workdir(tools.project_session_id(user)))
+                for name in _numbered(rel):
+                    there = os.path.join(home, *name.split("/"))
+                    if not os.path.lexists(there):
+                        _copy_in(path, home, name, files[folder][rel])
+                    elif not digest or tools._file_digest(there) != digest:
+                        continue
+                    break
+            except (OSError, LookupError, tools.SandboxUploadExists) as exc:
+                raise GitRefused("edits", paths = [rel.rpartition("/")[2]]) from exc
+            saved[rel] = name
+    if any(_attachment_stamps(folder) != found for folder, found in files.items()):
+        raise GitRefused("changed")
+    return saved
+
+
+def _attachment_stamps(root: str) -> dict[str, str]:
+    from core.inference import tools
+
+    hidden, found = os.path.join(root, tools._ATTACHMENTS_DIR), {}
+    for base, _, names in os.walk(hidden) if os.path.realpath(hidden) == hidden else ():
+        for name in names:
+            stamp = tools._spill_stamp(os.path.join(base, name))
+            if stamp and name != ".gitignore":
+                found[os.path.relpath(os.path.join(base, name), root).replace(os.sep, "/")] = stamp
+    return found
+
+
 def note_generated(session_id: Optional[str], result: str) -> None:
     """The file history does not see the picture and video tools, so a project would not know whose file it is."""
     from core.inference import file_history, tools

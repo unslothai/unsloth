@@ -9500,6 +9500,7 @@ export const he = {
         branchName: "Git לא מאפשר שם ענף כזה",
         tooLarge: "הקבצים האלה גדולים מכדי לשחזר אותם אחר כך. בטלו פחות קבצים בכל פעם.",
         worktreeDirty: "ב-worktree הזה יש קבצים שלא נשמרו ב-commit. בצעו להם commit או בטלו אותם קודם.",
+        edits: "לא ניתן היה לשמור במקום אחר קובץ מצורף שנערך כאן, ולכן ה-worktree נשמר",
       },
     },
     projectFiles: {

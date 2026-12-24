@@ -787,9 +787,7 @@ def _sandbox_sessions() -> list[_SandboxSession]:
     conn = get_connection()
     try:
         threads = conn.execute("SELECT id, title, pair_id FROM chat_threads").fetchall()
-        projects = conn.execute(
-            "SELECT id, name, root_path FROM chat_projects WHERE COALESCE(working_folder, '') = ''"
-        ).fetchall()
+        projects = conn.execute("SELECT id, name, root_path FROM chat_projects").fetchall()
     finally:
         conn.close()
     thread_ids = {row["id"] for row in threads}
@@ -835,7 +833,7 @@ def _sandbox_session_eligible(session_id: str) -> bool:
         if not session_id.startswith(_PROJECT_SESSION_PREFIX):
             return False
         row = conn.execute(
-            "SELECT root_path FROM chat_projects WHERE id = ? AND COALESCE(working_folder, '') = ''",
+            "SELECT root_path FROM chat_projects WHERE id = ?",
             (session_id[len(_PROJECT_SESSION_PREFIX) :],),
         ).fetchone()
     finally:
@@ -859,7 +857,7 @@ def _sandbox_path(ref: str) -> str:
         _MAX_SANDBOX_PATH_SEGMENTS,
         _servable_segment,
         _user_path_parts,
-        resolve_sandbox_workdir,
+        managed_workdir,
     )
     from storage.studio_db import ProjectWorkspaceUnavailableError
 
@@ -871,7 +869,7 @@ def _sandbox_path(ref: str) -> str:
     if not _sandbox_session_eligible(session_id):
         raise LookupError(ref)
     try:
-        directory = os.path.realpath(resolve_sandbox_workdir(session_id))
+        directory = os.path.realpath(managed_workdir(session_id))
     except ProjectWorkspaceUnavailableError:
         raise LookupError(ref) from None
     if len(_user_path_parts(parts, directory)) > _MAX_SANDBOX_PATH_SEGMENTS:
@@ -955,7 +953,7 @@ def _delete_sandbox_file(ref: str, expected: Optional[str] = None) -> bool:
 def _sandbox_items() -> list[dict]:
     from core.inference import compaction_transcript
     from core.inference.os_sandbox import TOOL_TEMP_DIRNAME
-    from core.inference.tools import resolve_sandbox_workdir
+    from core.inference.tools import managed_workdir
     from routes.inference import _sandbox_listing_names
 
     # Tool TMPDIR and HOME caches (Node, Python, pip), not user output.
@@ -966,12 +964,14 @@ def _sandbox_items() -> list[dict]:
     generation = _LISTING.generation
     for session_id, thread_id, title, pair_id, project_id in sessions:
         try:
-            directory = os.path.realpath(resolve_sandbox_workdir(session_id))
+            directory = os.path.realpath(managed_workdir(session_id))
             names = _sandbox_listing_names(directory) if os.path.isdir(directory) else []
         except Exception:
             logger.debug("library.sandbox_listing_failed", exc_info = True)
             continue
         _LISTING.put(("names", directory), frozenset(names), generation)
+        # The project may work in a folder of the user's, whose files are not Studio's.
+        served = quote(f"{session_id}@managed" if project_id else session_id, safe = "")
         for relative in names:
             if (
                 os.path.basename(relative).startswith(".")
@@ -991,7 +991,7 @@ def _sandbox_items() -> list[dict]:
                     content_type = _guess_type(relative),
                     size_bytes = info.st_size,
                     created_at = info.st_mtime_ns // 1_000_000,
-                    file_url = f"/api/inference/sandbox/{quote(session_id, safe = '')}/{quote(relative)}",
+                    file_url = f"/api/inference/sandbox/{served}/{quote(relative)}",
                     thread_id = thread_id,
                     thread_title = title,
                     fingerprint = _fingerprint(info),
@@ -1108,7 +1108,7 @@ def _chat_copies(
     *,
     cached: bool = False,
 ) -> list[_ChatCopy]:
-    from core.inference.tools import resolve_sandbox_workdir
+    from core.inference.tools import managed_workdir
 
     from storage.studio_db import ProjectWorkspaceUnavailableError
 
@@ -1119,7 +1119,7 @@ def _chat_copies(
     directories: dict[str, list[str]] = {}
     for session in _sandbox_sessions():
         try:
-            directory = os.path.realpath(resolve_sandbox_workdir(session.session_id))
+            directory = os.path.realpath(managed_workdir(session.session_id))
         except ProjectWorkspaceUnavailableError:
             continue
         directories.setdefault(directory, []).append(session.session_id)

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  extractCreatedFiles,
   markdownSandboxImageSrc,
   markdownSandboxLinkHref,
   replySandboxSession,
@@ -18,13 +19,13 @@ import {
 import { en } from "../src/i18n/locales/en.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-const ran = (toolName: string, sessionId: string) => ({
+const ran = (toolName: string, sessionId: string, folder?: number) => ({
   type: "tool-call",
   toolName,
-  result: { text: "Created", images: [], sessionId, files: [{ name: "budget.md", size: 9 }] },
+  result: { text: "Created", images: [], sessionId, files: [{ name: "budget.md", size: 9 }], ...(folder === undefined ? {} : { folder }) },
 });
-const stamped = (sessionId?: string, parts: unknown[] = []) => ({
-  metadata: { custom: { responseDetails: { sessionId } } },
+const stamped = (sessionId?: string, parts: unknown[] = [], folder?: number) => ({
+  metadata: { custom: { responseDetails: { sessionId, folder } } },
   parts,
 });
 
@@ -38,9 +39,48 @@ test("a reply's bare links and pictures stay with the folder it ran in", () => {
   const project = own.map((url) => url.replace("/chat/", "/project-p1/"));
   assert.deepEqual(link(stamped("chat"), "p1"), own);
   assert.deepEqual(link({ parts: [ran("edit_file", "chat")] }, "p1"), own);
-  assert.deepEqual(link(stamped("project-p1"), null), project);
+  assert.deepEqual(link(stamped("project-p1"), null), project.map((url) => url.replace("p1", "p1%400")));
   assert.deepEqual(link(stamped(), "p1"), project);
   assert.deepEqual(link({ parts: [ran("mcp__files__read", "elsewhere")] }, "p1"), project);
+});
+
+test("the page reads the folder a call ran in off its result, and nothing else", () => {
+  const files = '\n__FILES__:[{"name":"a.png","size":1}]';
+  const images = '\n__IMAGES__:["a.png"]';
+  const made = [{ name: "a.png", size: 1 }];
+  assert.deepEqual(extractCreatedFiles(`ok\n__FOLDER__:2${files}${images}`), { text: `ok${images}`, files: made, folder: 2 });
+  assert.deepEqual(extractCreatedFiles("Edited ./a.md (1 replacement)\n__FOLDER__:0"), { text: "Edited ./a.md (1 replacement)", files: [], folder: 0 });
+  assert.deepEqual(extractCreatedFiles(`ok${files}`), { text: "ok", files: made });
+  assert.deepEqual(extractCreatedFiles("\n__FOLDER__:1 is what it printed"), { text: "\n__FOLDER__:1 is what it printed", files: [] });
+});
+
+test("a reply shows the files of the folder its calls ran in, whatever the project uses now", () => {
+  const project = "project-p1";
+  const at = (message: Parameters<typeof replySandboxSession>[0], partIndex?: number) => replySandboxSession(message, partIndex);
+  assert.equal(at(stamped(project, [ran("python", project)])), "project-p1@0");
+  assert.equal(at(stamped(project, [ran("python", project, 2)], 1)), "project-p1@2");
+  assert.equal(at(stamped(project, [], 1)), "project-p1@1");
+  assert.equal(at(stamped("chat", [ran("python", "chat")])), "chat");
+  // The folder was changed while the second call waited to be allowed.
+  const twice = stamped(project, [ran("python", project, 1), { type: "text" }, ran("terminal", project, 2), { type: "text" }], 1);
+  assert.deepEqual([at(twice, 1), at(twice, 3)], ["project-p1@1", "project-p1@2"]);
+  const firstChange = { parts: [ran("python", project), { type: "text" }, ran("python", project, 1), { type: "text" }] };
+  assert.deepEqual([at(firstChange, 1), at(firstChange, 3)], ["project-p1@0", "project-p1@1"]);
+  assert.equal(at(stamped(project, [{ type: "text" }, ran("python", project, 2)], 1), 0), "project-p1@1");
+
+  const scope = { threadId: "project-p1@2", projectId: null };
+  const url = "/api/inference/sandbox/project-p1%402";
+  assert.equal(markdownSandboxLinkHref("budget.md", scope), `${url}/budget.md`);
+  assert.equal(markdownSandboxImageSrc("/api/inference/sandbox/project-p1/a.png", scope), `${url}/a.png`);
+  assert.equal(markdownSandboxImageSrc(`${url}/a.png`, { threadId: "chat", projectId: "p1" }), `${url}/a.png`);
+  assert.equal(markdownSandboxImageSrc("/api/inference/sandbox/chat/a.png", scope), "/api/inference/sandbox/chat/a.png");
+
+  const reply = (id: string, folder?: number) => ({ id, role: "assistant", content: [ran("python", project, folder)] });
+  const listed = collectChatFiles(
+    [reply("m1"), reply("m2", 1), reply("m3", 0)],
+    [{ sessionId: "project-p1@1", files: [{ name: "budget.md", size: 9 }] }],
+  );
+  assert.deepEqual(listed.map(({ sandbox }) => sandbox?.sessionId), ["project-p1@0", "project-p1@1"]);
 });
 
 test("the Files panel lists a file and its unchanged copy once", () => {
@@ -65,12 +105,12 @@ test("a file only the folder listing knows stays in the Files panel after leavin
   const current = withoutMovedCopies(
     { sessionId: "project-p2", files },
     [{ sessionId: "chat", files: [] }],
-    [{ sessionId: "project-p1", files }],
+    [{ sessionId: "project-p1@0", files }],
     named,
   );
   const listed = collectChatFiles([message], [current]).map(({ sandbox }) => sandbox);
   assert.deepEqual(listed, [
-    { sessionId: "project-p1", name: "budget.md" },
+    { sessionId: "project-p1@0", name: "budget.md" },
     { sessionId: "project-p2", name: "frame-26.csv" },
   ]);
 });

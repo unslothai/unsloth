@@ -9260,6 +9260,7 @@ export const zhCN = {
         branchName: "Git 不允许使用该分支名称",
         tooLarge: "这些文件太大，放弃后无法撤销。请减少每次放弃的文件数量。",
         worktreeDirty: "此工作树中有未提交的文件。请先提交或放弃。",
+        edits: "此处有一个已编辑的附件无法保存到其他位置，因此保留了该工作树",
       },
     },
     projectFiles: {

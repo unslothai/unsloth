@@ -205,4 +205,4 @@ export const gitOpenWorktree = (projectId: string, branch: string) =>
   request<ProjectRecord>(projectId, "/worktrees", { body: { branch } });
 
 export const gitRemoveWorktree = (projectId: string) =>
-  request<ProjectRecord>(projectId, "/worktree", { method: "DELETE" });
+  request<ProjectRecord & { savedEdits: Record<string, string> }>(projectId, "/worktree", { method: "DELETE" });

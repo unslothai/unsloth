@@ -9084,6 +9084,7 @@ export const en = {
         branchName: "Git doesn't allow that branch name",
         tooLarge: "These files are too large to undo later. Discard fewer at a time.",
         worktreeDirty: "This worktree has uncommitted files. Commit or discard them first.",
+        edits: "An edited attachment here couldn't be saved elsewhere, so the worktree was kept",
       },
     },
     projectFiles: {

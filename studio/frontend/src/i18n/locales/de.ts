@@ -9532,6 +9532,7 @@ export const de = {
         branchName: "Git erlaubt diesen Branch-Namen nicht",
         tooLarge: "Diese Dateien sind zu groß, um das Verwerfen später rückgängig zu machen. Verwirf weniger auf einmal.",
         worktreeDirty: "Dieser Worktree enthält nicht committete Dateien. Committe oder verwirf sie zuerst.",
+        edits: "Ein hier bearbeiteter Anhang konnte nicht anderswo gespeichert werden, daher bleibt der Worktree erhalten",
       },
     },
     projectFiles: {

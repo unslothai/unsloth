@@ -22,6 +22,14 @@ test("each changed file is one entry, the latest changed first, and a reply show
   assert.deepEqual(brief(editsOfMessage(files, "m2")), [["src", "app.py", false, 2, 1]]);
 });
 
+test("a change made in an earlier folder of the project stays, as another file than one of that name here", () => {
+  const change = (path: string, folder?: number) => call(edit(path, "a", "b"), res(`Edited ./${path} (1 replacement)`, folder === undefined ? {} : { folder }));
+  const found = foundEdits([{ id: "m1", content: [change("a.md"), change("a.md", 1), change("a.md", 1), change("b.md", 2)] }]);
+  const inFolder = (now: number) => editsByFile(found, "project-p1", now).map((file) => [file.path, file.edits.length, file.madeIn]);
+  assert.deepEqual(inFolder(1), [["b.md", 1, 2], ["a.md", 2, undefined], ["a.md", 1, 0]]);
+  assert.deepEqual(inFolder(0), [["b.md", 1, 2], ["a.md", 2, 1], ["a.md", 1, undefined]]);
+});
+
 test("only edits that succeeded in this folder count", () => {
   const change = (path: string) => edit(path, "a", "b");
   const files = editsIn([

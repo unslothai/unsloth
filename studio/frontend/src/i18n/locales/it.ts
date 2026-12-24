@@ -9516,6 +9516,7 @@ export const it = {
         branchName: "Git non consente questo nome per il ramo",
         tooLarge: "Questi file sono troppo grandi per poter annullare in seguito. Scartane meno alla volta.",
         worktreeDirty: "Questo worktree contiene file senza commit. Prima esegui il commit o scartali.",
+        edits: "Non è stato possibile salvare altrove un allegato modificato qui, quindi il worktree è stato mantenuto",
       },
     },
     projectFiles: {
