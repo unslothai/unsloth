@@ -3500,11 +3500,9 @@ export const ko = {
       sidebarNav: {
         title: "사이드바 탐색",
         description:
-          "드래그하여 순서를 바꾸고 각 페이지를 표시할 위치를 선택하세요. 숨긴 페이지도 {palette}에서 열 수 있습니다.",
+          "사이드바 탭을 고정하고 순서를 바꿉니다. 고정하지 않은 탭은 ‘더 보기’ 메뉴로 들어갑니다.",
         dragToReorder: "끌어서 순서 변경",
-        placeFor: "{name} 표시 위치",
-        placeSidebar: "사이드바",
-        placeHidden: "숨김",
+        pinToSidebar: "{name}을(를) 사이드바에 고정",
         moreHolds: "더 보기({count})",
       },
       sidebarMenu: {

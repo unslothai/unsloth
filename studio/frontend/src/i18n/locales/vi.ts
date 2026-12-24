@@ -3720,11 +3720,9 @@ export const vi = {
       sidebarNav: {
         title: "Điều hướng thanh bên",
         description:
-          "Kéo để sắp xếp lại và chọn nơi hiển thị từng trang. Trang đã ẩn vẫn mở được từ {palette}.",
+          "Ghim và sắp xếp lại các thẻ trên thanh bên. Thẻ chưa ghim sẽ nằm trong menu Thêm.",
         dragToReorder: "Kéo để sắp xếp lại",
-        placeFor: "Nơi hiển thị {name}",
-        placeSidebar: "Thanh bên",
-        placeHidden: "Ẩn",
+        pinToSidebar: "Ghim {name} vào thanh bên",
         moreHolds: "Thêm ({count})",
       },
       sidebarMenu: {

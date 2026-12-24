@@ -20,33 +20,19 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { Reorder, useDragControls } from "motion/react";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { AiSpeechIcon, TestTubeOutlineIcon, AssistantIcon } from "@/lib/hugeicons-derived";
 import { useT } from "@/i18n";
 import type { TranslationKey } from "@/i18n";
 import type { IconSvgElement } from "@hugeicons/react";
-import type {
-  SidebarNavContext,
-  SidebarNavItemPref,
-  SidebarNavPlace,
-} from "../stores/appearance-custom-store";
+import type { SidebarNavItemPref } from "../stores/appearance-custom-store";
 import {
   sidebarNavAutoAfterChoice,
-  sidebarNavItemAt,
-  sidebarNavRowPlace,
+  sidebarNavRowPinned,
   useAppearanceCustomStore,
 } from "../stores/appearance-custom-store";
-import {
-  PROJECTS_SECTION_KEY,
-  useChatProjects,
-  useSidebarOrganizationStore,
-} from "@/features/chat";
+import { useChatProjects } from "@/features/chat";
+import { useSidebarOrganizationStore } from "@/features/chat";
 import { HolidayNavSettingsRow } from "@/features/holiday";
 
 const ITEM_META: Record<
@@ -70,12 +56,6 @@ const ITEM_META: Record<
   monitor: { icon: ActivityIcon, labelKey: "shell.navigation.monitor" },
 };
 
-const PLACES: readonly { place: SidebarNavPlace; labelKey: TranslationKey }[] = [
-  { place: "sidebar", labelKey: "settings.appearance.sidebarNav.placeSidebar" },
-  { place: "more", labelKey: "shell.navigation.more" },
-  { place: "hidden", labelKey: "settings.appearance.sidebarNav.placeHidden" },
-];
-
 function FixedRow({ icon, label }: { icon: IconSvgElement; label: string }) {
   return (
     <div className="flex h-9 items-center gap-2.5 rounded-md px-2 text-muted-foreground/70">
@@ -89,10 +69,10 @@ function FixedRow({ icon, label }: { icon: IconSvgElement; label: string }) {
 
 function MovableRow({
   item,
-  context,
+  projectsSectionShowing,
 }: {
   item: SidebarNavItemPref;
-  context: SidebarNavContext;
+  projectsSectionShowing: boolean;
 }) {
   const t = useT();
   const controls = useDragControls();
@@ -102,7 +82,10 @@ function MovableRow({
     (s) => s.customization.sidebarNavAuto,
   );
   const meta = ITEM_META[item.id];
-  const place = sidebarNavRowPlace(item, sidebarNavAuto, context);
+  // For a row on its rule the sidebar state differs from `pinned`; flipping drops the rule.
+  const pinned = sidebarNavRowPinned(item, sidebarNavAuto, {
+    projectsSectionShowing,
+  });
   return (
     <Reorder.Item
       value={item.id}
@@ -137,41 +120,26 @@ function MovableRow({
         className="ml-2 size-4 text-foreground/80"
       />
       <span className="text-ui-13 text-foreground">{t(meta.labelKey)}</span>
-      <Select
-        value={place}
-        onValueChange={(next) =>
+      <Switch
+        className="ml-auto"
+        aria-label={t("settings.appearance.sidebarNav.pinToSidebar", {
+          name: t(meta.labelKey),
+        })}
+        checked={pinned}
+        onCheckedChange={(next) =>
           patch({
             sidebarNav: sidebarNav.map((entry) =>
-              entry.id === item.id
-                ? sidebarNavItemAt(item.id, next as SidebarNavPlace)
-                : entry,
+              entry.id === item.id ? { ...entry, pinned: next } : entry,
             ),
             sidebarNavAuto: sidebarNavAutoAfterChoice(sidebarNavAuto, item.id),
           })
         }
-      >
-        <SelectTrigger
-          size="sm"
-          className="ml-auto w-auto border-transparent bg-transparent text-muted-foreground shadow-none dark:bg-transparent"
-          aria-label={t("settings.appearance.sidebarNav.placeFor", {
-            name: t(meta.labelKey),
-          })}
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {PLACES.map((option) => (
-            <SelectItem key={option.place} value={option.place}>
-              {t(option.labelKey)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      />
     </Reorder.Item>
   );
 }
 
-/** A single More row is hidden rather than given a More menu of one. */
+/** A single unpinned row is hidden rather than given a More menu of one. */
 export function SidebarNavCustomizer() {
   const t = useT();
   const sidebarNav = useAppearanceCustomStore((s) => s.customization.sidebarNav);
@@ -181,17 +149,12 @@ export function SidebarNavCustomizer() {
   const patch = useAppearanceCustomStore((s) => s.patch);
   // Without the route: this panel describes the sidebar in general.
   const organizeBy = useSidebarOrganizationStore((s) => s.organizeBy);
-  const sectionHidden = useSidebarOrganizationStore((s) =>
-    s.hiddenSections.includes(PROJECTS_SECTION_KEY),
-  );
-  const { projects, hasLoaded } = useChatProjects();
+  const { projects } = useChatProjects();
   const projectsSectionShowing =
-    organizeBy === "project" && !sectionHidden && (projects.length > 0 || hasLoaded);
-  const context: SidebarNavContext = {
-    projectsSection: projectsSectionShowing ? "shown" : "off",
-  };
-  const moreCount = sidebarNav.filter(
-    (item) => sidebarNavRowPlace(item, sidebarNavAuto, context) === "more",
+    organizeBy === "project" && projects.length > 0;
+  const unpinnedCount = sidebarNav.filter(
+    (item) =>
+      !sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing }),
   ).length;
   return (
     <div className="flex flex-col rounded-[22px] border border-border/70 p-2.5">
@@ -212,18 +175,18 @@ export function SidebarNavCustomizer() {
           <MovableRow
             key={item.id}
             item={item}
-            context={context}
+            projectsSectionShowing={projectsSectionShowing}
           />
         ))}
       </Reorder.Group>
       <HolidayNavSettingsRow />
-      {moreCount > 1 && (
+      {unpinnedCount > 1 && (
         <>
           <div className="mx-2 my-1 border-t border-border/70" />
           <FixedRow
             icon={MoreHorizontalIcon}
             label={t("settings.appearance.sidebarNav.moreHolds", {
-              count: String(moreCount),
+              count: String(unpinnedCount),
             })}
           />
         </>

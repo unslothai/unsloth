@@ -3703,11 +3703,9 @@ export const fa = {
       sidebarNav: {
         title: "پیمایش نوار کناری",
         description:
-          "برای تغییر ترتیب بکشید و محل نمایش هر صفحه را انتخاب کنید. صفحه‌های پنهان همچنان از {palette} باز می‌شوند.",
+          "زبانه‌های نوار کناری را سنجاق و مرتب کنید. زبانه‌های سنجاق‌نشده به منوی «بیشتر» می‌روند.",
         dragToReorder: "برای تغییر ترتیب بکشید",
-        placeFor: "محل نمایش {name}",
-        placeSidebar: "نوار کناری",
-        placeHidden: "پنهان",
+        pinToSidebar: "سنجاق کردن {name} به نوار کناری",
         moreHolds: "بیشتر ({count})",
       },
       sidebarMenu: {

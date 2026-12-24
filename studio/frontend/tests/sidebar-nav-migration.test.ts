@@ -213,11 +213,3 @@ test("an arranged sidebar keeps every row it had", () => {
   assert.deepEqual(migrated.sidebarNav, arranged);
   assert.deepEqual(migrated.sidebarNavAuto, ["projects"]);
 });
-
-test("a hidden row survives a round trip, and the server's hidden: false reads as unset", () => {
-  const nav = V9_LAYOUT.map((item) => (item.id === "video" ? { ...item, hidden: true as const } : item));
-  const { sidebarNav } = sanitizeCustomization({ sidebarNav: nav });
-  assert.deepEqual(sidebarNav, nav);
-  const echoed = nav.map((item) => ({ ...item, hidden: Boolean(item.hidden) }));
-  assert.deepEqual(sanitizeCustomization({ sidebarNav: echoed }).sidebarNav, nav);
-});

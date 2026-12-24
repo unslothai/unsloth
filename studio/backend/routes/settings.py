@@ -5598,7 +5598,6 @@ class PersonalizationSidebarNavItem(BaseModel):
 
     id: SidebarNavItemId
     pinned: bool = True
-    hidden: bool = False
 
 
 def _default_sidebar_nav() -> "list[PersonalizationSidebarNavItem]":

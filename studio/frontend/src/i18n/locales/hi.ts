@@ -3527,11 +3527,9 @@ export const hi = {
       sidebarNav: {
         title: "साइडबार नेविगेशन",
         description:
-          "क्रम बदलने के लिए खींचें और चुनें कि हर पेज कहाँ दिखे। छिपे हुए पेज {palette} से अब भी खुलते हैं।",
+          "साइडबार के टैब पिन करें और क्रम बदलें। बिना पिन वाले टैब “अधिक” मेन्यू में चले जाते हैं।",
         dragToReorder: "क्रम बदलने के लिए खींचें",
-        placeFor: "{name} कहाँ दिखाएँ",
-        placeSidebar: "साइडबार",
-        placeHidden: "छिपा हुआ",
+        pinToSidebar: "{name} को साइडबार में पिन करें",
         moreHolds: "अधिक ({count})",
       },
       sidebarMenu: {

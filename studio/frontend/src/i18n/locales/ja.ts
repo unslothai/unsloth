@@ -3485,11 +3485,9 @@ export const ja = {
       sidebarNav: {
         title: "サイドバーナビゲーション",
         description:
-          "ドラッグで並べ替え、各ページの表示場所を選びます。非表示のページも{palette}から開けます。",
+          "サイドバーのタブを固定して並べ替えます。固定していないタブは「その他」メニューに入ります。",
         dragToReorder: "ドラッグして並べ替え",
-        placeFor: "{name} の表示場所",
-        placeSidebar: "サイドバー",
-        placeHidden: "非表示",
+        pinToSidebar: "{name} をサイドバーに固定",
         moreHolds: "その他 ({count})",
       },
       sidebarMenu: {

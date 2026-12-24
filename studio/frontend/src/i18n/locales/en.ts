@@ -3539,11 +3539,9 @@ export const en = {
       sidebarNav: {
         title: "Sidebar navigation",
         description:
-          "Drag to reorder, and choose where each page shows. Hidden pages still open from {palette}.",
+          "Pin and reorder the sidebar tabs. Unpinned tabs go to the More menu.",
         dragToReorder: "Drag to reorder",
-        placeFor: "Where to show {name}",
-        placeSidebar: "Sidebar",
-        placeHidden: "Hidden",
+        pinToSidebar: "Pin {name} to the sidebar",
         moreHolds: "More ({count})",
       },
       sidebarMenu: {

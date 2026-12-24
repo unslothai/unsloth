@@ -3718,11 +3718,9 @@ export const id = {
       sidebarNav: {
         title: "Navigasi bilah sisi",
         description:
-          "Seret untuk mengubah urutan, lalu pilih tempat setiap halaman ditampilkan. Halaman tersembunyi tetap bisa dibuka dari {palette}.",
+          "Sematkan dan ubah urutan tab bilah sisi. Tab yang tidak disematkan masuk ke menu Lainnya.",
         dragToReorder: "Seret untuk mengubah urutan",
-        placeFor: "Tempat menampilkan {name}",
-        placeSidebar: "Bilah sisi",
-        placeHidden: "Tersembunyi",
+        pinToSidebar: "Sematkan {name} ke bilah sisi",
         moreHolds: "Lainnya ({count})",
       },
       sidebarMenu: {

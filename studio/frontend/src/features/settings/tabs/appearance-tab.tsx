@@ -46,7 +46,6 @@ import { NvidiaVideoMemoryRow } from "../components/nvidia-video-memory-row";
 import { SettingsRow } from "../components/settings-row";
 import { SidebarMenuCustomizer } from "../components/sidebar-menu-customizer";
 import { SidebarNavCustomizer } from "../components/sidebar-nav-customizer";
-import { useShortcutLabel } from "../hooks/use-shortcut";
 import { SettingsSection } from "../components/settings-section";
 import { ThemeCodeActions } from "../appearance-theme/theme-file-section";
 import { ThemeSegmented } from "../components/theme-segmented";
@@ -173,8 +172,6 @@ export function AppearanceTab() {
   const paletteName = usePaletteName();
   const { pinned, setPinned } = useSidebarPin();
   const sidebarNavSectionRef = useRef<HTMLDivElement | null>(null);
-  const paletteLabel = t("settings.keyboardShortcuts.actions.openCommandPalette.label");
-  const paletteShortcut = useShortcutLabel("openCommandPalette");
   const profileMenuSectionRef = useRef<HTMLDivElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
   const consumeScrollTarget = useSettingsDialogStore(
@@ -363,9 +360,7 @@ export function AppearanceTab() {
       <div ref={sidebarNavSectionRef} className="scroll-mt-4">
         <SettingsSection
           title={t("settings.appearance.sidebarNav.title")}
-          description={t("settings.appearance.sidebarNav.description", {
-            palette: paletteShortcut ? `${paletteLabel} (${paletteShortcut})` : paletteLabel,
-          })}
+          description={t("settings.appearance.sidebarNav.description")}
         >
           <SettingsRow
             label={t("settings.appearance.layout.compactSidebar")}

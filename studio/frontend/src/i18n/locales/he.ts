@@ -3567,11 +3567,9 @@ export const he = {
       sidebarNav: {
         title: "ניווט סרגל צד",
         description:
-          "גררו כדי לשנות את הסדר ובחרו היכן כל דף יופיע. דפים מוסתרים עדיין נפתחים דרך {palette}.",
+          "הצמד ושנה את סדר הלשוניות בסרגל הצד. לשוניות שלא הוצמדו עוברות לתפריט 'עוד'.",
         dragToReorder: "גרור כדי לשנות סדר",
-        placeFor: "היכן להציג את {name}",
-        placeSidebar: "סרגל הצד",
-        placeHidden: "מוסתר",
+        pinToSidebar: "הצמד את {name} לסרגל הצד",
         moreHolds: "עוד ({count})",
       },
       sidebarMenu: {

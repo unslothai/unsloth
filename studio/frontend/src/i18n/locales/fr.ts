@@ -3556,11 +3556,9 @@ export const fr = {
       sidebarNav: {
         title: "Navigation de la barre latérale",
         description:
-          "Faites glisser pour réorganiser et choisissez où chaque page s'affiche. Les pages masquées restent accessibles depuis {palette}.",
+          "Épinglez et réorganisez les onglets de la barre latérale. Les onglets non épinglés vont dans le menu « Plus ».",
         dragToReorder: "Faites glisser pour réorganiser",
-        placeFor: "Où afficher {name}",
-        placeSidebar: "Barre latérale",
-        placeHidden: "Masqué",
+        pinToSidebar: "Épingler {name} dans la barre latérale",
         moreHolds: "Plus ({count})",
       },
       sidebarMenu: {

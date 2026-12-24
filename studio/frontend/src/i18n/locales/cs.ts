@@ -3734,11 +3734,9 @@ export const cs = {
       sidebarNav: {
         title: "Navigace postranního panelu",
         description:
-          "Přetažením změňte pořadí a zvolte, kde se každá stránka zobrazí. Skryté stránky lze dál otevřít přes {palette}.",
+          "Připněte karty postranního panelu a změňte jejich pořadí. Nepřipnuté karty se přesunou do nabídky Další.",
         dragToReorder: "Přetažením změníte pořadí",
-        placeFor: "Kde zobrazit {name}",
-        placeSidebar: "Postranní panel",
-        placeHidden: "Skryté",
+        pinToSidebar: "Připnout do postranního panelu: {name}",
         moreHolds: "Další ({count})",
       },
       sidebarMenu: {

@@ -95,6 +95,7 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   // Last and under "More", so they join every saved layout without moving anything.
   "tasks",
   "translate",
+  // Same: appended unpinned, so assistant-only users see no change.
   "characters",
   "recipes",
   "export",
@@ -108,39 +109,22 @@ export type SidebarNavItemId = (typeof SIDEBAR_NAV_ITEM_IDS)[number];
 export type SidebarNavItemPref = {
   id: SidebarNavItemId;
   pinned: boolean;
-  hidden?: true;
 };
-
-export type SidebarNavPlace = "sidebar" | "more" | "hidden";
 
 export const SIDEBAR_NAV_AUTO_ITEM_IDS = ["projects"] as const satisfies
   readonly SidebarNavItemId[];
 
-export type SidebarNavContext = {
-  /** "away": the section is on, but this page replaces it. */
-  projectsSection: "shown" | "away" | "off";
-};
-
-/** Rows in `auto` follow a rule until a choice in Customize sidebar drops them. */
-export function sidebarNavRowPlace(
+/** Projects steps into "More" while the Projects section lists folders, until a toggle in
+ * Customize sidebar drops it from `auto`. */
+export function sidebarNavRowPinned(
   item: SidebarNavItemPref,
   auto: readonly SidebarNavItemId[],
-  context: SidebarNavContext,
-): SidebarNavPlace {
+  context: { projectsSectionShowing: boolean },
+): boolean {
   if (item.id === "projects" && auto.includes("projects")) {
-    if (context.projectsSection === "off") return "sidebar";
-    return context.projectsSection === "shown" ? "hidden" : "more";
+    return !context.projectsSectionShowing;
   }
-  if (item.hidden) return "hidden";
-  return item.pinned ? "sidebar" : "more";
-}
-
-export function sidebarNavItemAt(
-  id: SidebarNavItemId,
-  place: SidebarNavPlace,
-): SidebarNavItemPref {
-  const item = { id, pinned: place === "sidebar" };
-  return place === "hidden" ? { ...item, hidden: true } : item;
+  return item.pinned;
 }
 
 export function sidebarNavAutoAfterChoice(
@@ -435,11 +419,7 @@ function sanitizeSidebarNav(value: unknown): SidebarNavItemPref[] {
     const source = (entry ?? {}) as Partial<SidebarNavItemPref>;
     if (!isSidebarNavItemId(source.id) || seen.has(source.id)) continue;
     seen.add(source.id);
-    items.push(
-      source.hidden === true
-        ? sidebarNavItemAt(source.id, "hidden")
-        : { id: source.id, pinned: source.pinned !== false },
-    );
+    items.push({ id: source.id, pinned: source.pinned !== false });
   }
   // Ids added after the payload was written land at the end with their default.
   for (const id of SIDEBAR_NAV_ITEM_IDS) {

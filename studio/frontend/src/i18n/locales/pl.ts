@@ -3753,11 +3753,9 @@ export const pl = {
       sidebarNav: {
         title: "Nawigacja paska bocznego",
         description:
-          "Przeciągnij, aby zmienić kolejność, i wybierz, gdzie widać każdą stronę. Ukryte strony nadal otworzysz przez: {palette}.",
+          "Przypinaj karty paska bocznego i zmieniaj ich kolejność. Nieprzypięte karty trafiają do menu Więcej.",
         dragToReorder: "Przeciągnij, aby zmienić kolejność",
-        placeFor: "Gdzie pokazywać: {name}",
-        placeSidebar: "Pasek boczny",
-        placeHidden: "Ukryte",
+        pinToSidebar: "Przypnij {name} do paska bocznego",
         moreHolds: "Więcej ({count})",
       },
       sidebarMenu: {

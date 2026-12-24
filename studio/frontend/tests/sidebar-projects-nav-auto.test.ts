@@ -11,42 +11,47 @@ const {
   DEFAULT_CUSTOMIZATION,
   sanitizeCustomization,
   sidebarNavAutoAfterChoice,
-  sidebarNavItemAt,
-  sidebarNavRowPlace,
+  sidebarNavRowPinned,
 } = await import("../src/features/settings/stores/appearance-custom-store.ts");
 
 const PROJECTS = { id: "projects", pinned: true } as const;
 
-const OFF = { projectsSection: "off" } as const;
-const SHOWN = { projectsSection: "shown" } as const;
-const AWAY = { projectsSection: "away" } as const;
-
-test("the Projects row stands down only while its section is on", () => {
-  assert.equal(sidebarNavRowPlace(PROJECTS, ["projects"], SHOWN), "hidden");
-  assert.equal(sidebarNavRowPlace(PROJECTS, ["projects"], OFF), "sidebar");
+test("the row stands down only while the section is showing", () => {
+  const auto = ["projects"] as const;
   assert.equal(
-    sidebarNavRowPlace(PROJECTS, ["projects"], AWAY),
-    "more",
-    "on Train nothing else in the sidebar leads to Projects",
+    sidebarNavRowPinned(PROJECTS, auto, { projectsSectionShowing: true }),
+    false,
+    "the row is still pinned beside the section that repeats it",
+  );
+  assert.equal(
+    sidebarNavRowPinned(PROJECTS, auto, { projectsSectionShowing: false }),
+    true,
   );
 });
 
 test("a choice in Customize sidebar outlives the rule", () => {
   const decided = sidebarNavAutoAfterChoice(["projects"], "projects");
   assert.deepEqual(decided, []);
-  for (const place of ["sidebar", "more", "hidden"] as const) {
-    const item = sidebarNavItemAt("projects", place);
-    assert.equal(sidebarNavRowPlace(item, decided, SHOWN), place);
-    assert.equal(sidebarNavRowPlace(item, decided, OFF), place);
-  }
+  assert.equal(
+    sidebarNavRowPinned(PROJECTS, decided, { projectsSectionShowing: true }),
+    true,
+  );
+  assert.equal(
+    sidebarNavRowPinned({ id: "projects", pinned: false }, decided, {
+      projectsSectionShowing: false,
+    }),
+    false,
+  );
 });
 
 test("only Projects has a rule; every other row reads its own pref", () => {
   for (const id of ["hub", "images", "train", "api"] as const) {
-    for (const context of [OFF, SHOWN, AWAY]) {
+    for (const showing of [true, false]) {
       assert.equal(
-        sidebarNavRowPlace({ id, pinned: true }, ["projects"], context),
-        "sidebar",
+        sidebarNavRowPinned({ id, pinned: true }, ["projects"], {
+          projectsSectionShowing: showing,
+        }),
+        true,
       );
     }
   }
@@ -54,17 +59,6 @@ test("only Projects has a rule; every other row reads its own pref", () => {
     sidebarNavAuto: ["projects", "train", "nonsense"],
   });
   assert.deepEqual(sanitized.sidebarNavAuto, ["projects"]);
-});
-
-test("the shipped More menu keeps Recipes and Export low", () => {
-  const places = DEFAULT_CUSTOMIZATION.sidebarNav.map((item) => [
-    item.id,
-    sidebarNavRowPlace(item, DEFAULT_CUSTOMIZATION.sidebarNavAuto, SHOWN),
-  ]);
-  const at = (place: string) => places.filter(([, p]) => p === place).map(([id]) => id);
-  assert.deepEqual(at("sidebar"), ["hub", "library", "images", "train"]);
-  assert.deepEqual(at("more"), ["video", "audio", "api", "tasks", "translate", "characters", "recipes", "export", "monitor", "assistants"]);
-  assert.deepEqual(at("hidden"), ["projects"]);
 });
 
 test("an install that never chose gets the rule, one that chose keeps its choice", () => {
@@ -82,12 +76,12 @@ test("an install that never chose gets the rule, one that chose keeps its choice
   });
   assert.deepEqual(unpinned.sidebarNavAuto, []);
   assert.equal(
-    sidebarNavRowPlace(
+    sidebarNavRowPinned(
       unpinned.sidebarNav.find((entry) => entry.id === "projects")!,
       unpinned.sidebarNavAuto,
-      OFF,
+      { projectsSectionShowing: false },
     ),
-    "more",
+    false,
     "an upgrade pinned a row the user had put away",
   );
   const reordered = sanitizeCustomization({
@@ -144,14 +138,13 @@ test("the sidebar and the customizer resolve the row the same way", async () => 
   );
   assert.match(
     sidebar,
-    /sidebarNavRowPlace\(item, sidebarNavAuto, \{ projectsSection \}\)/,
+    /sidebarNavRowPinned\(item, sidebarNavAuto, \{ projectsSectionShowing \}\)/,
   );
   assert.match(
     sidebar,
-    /placeNavRows\(\s*sidebarNav\.map\(\(item\) => \(\{ id: item\.id, place: navRowPlace\(item\) \}\)\),/,
+    /placeNavRows\(\s*sidebarNav\.map\(\(item\) => \(\{ id: item\.id, pinned: navRowPinned\(item\) \}\)\),/,
   );
-  assert.match(customizer, /sidebarNavRowPlace\(item, sidebarNavAuto, context\)/);
-  assert.match(customizer, /value=\{place\}/);
+  assert.match(customizer, /checked=\{pinned\}/);
   assert.match(
     customizer,
     /sidebarNavAuto: sidebarNavAutoAfterChoice\(sidebarNavAuto, item\.id\)/,
@@ -186,6 +179,6 @@ test("the customizer reads the setting the same way", async () => {
   );
   assert.match(
     customizer,
-    /const projectsSectionShowing =\n\s*organizeBy === "project" && !sectionHidden && \(projects\.length > 0 \|\| hasLoaded\);/,
+    /const projectsSectionShowing =\n\s*organizeBy === "project" && projects\.length > 0;/,
   );
 });

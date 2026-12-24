@@ -3647,11 +3647,9 @@ export const sv = {
       sidebarNav: {
         title: "Navigering i sidofältet",
         description:
-          "Dra för att ändra ordning och välj var varje sida visas. Dolda sidor går fortfarande att öppna via {palette}.",
+          "Fäst och ordna om sidofältets flikar. Flikar som inte är fästa hamnar i menyn Mer.",
         dragToReorder: "Dra för att ändra ordning",
-        placeFor: "Var {name} visas",
-        placeSidebar: "Sidofält",
-        placeHidden: "Dold",
+        pinToSidebar: "Fäst {name} i sidofältet",
         moreHolds: "Mer ({count})",
       },
       sidebarMenu: {

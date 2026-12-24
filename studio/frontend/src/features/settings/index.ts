@@ -64,7 +64,7 @@ export {
   prefersReducedMotion,
   sanitizeCustomization,
   sidebarNavAutoAfterChoice,
-  sidebarNavRowPlace,
+  sidebarNavRowPinned,
   useAppearanceCustomStore,
 } from "./stores/appearance-custom-store";
 export type {
@@ -72,7 +72,6 @@ export type {
   CustomModeColors,
   ReduceMotionSetting,
   SidebarNavItemId,
-  SidebarNavContext,
   SidebarNavItemPref,
 } from "./stores/appearance-custom-store";
 export { useMonitorOverlayStore } from "./stores/monitor-overlay-store";

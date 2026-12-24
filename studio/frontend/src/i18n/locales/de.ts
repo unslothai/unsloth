@@ -3556,11 +3556,9 @@ export const de = {
       sidebarNav: {
         title: "Seitenleisten-Navigation",
         description:
-          "Ziehe zum Umordnen und wähle, wo jede Seite erscheint. Ausgeblendete Seiten öffnest du weiterhin über {palette}.",
+          "Tabs der Seitenleiste anheften und neu anordnen. Nicht angeheftete Tabs landen im Menü „Mehr“.",
         dragToReorder: "Zum Neuanordnen ziehen",
-        placeFor: "Wo {name} angezeigt wird",
-        placeSidebar: "Seitenleiste",
-        placeHidden: "Ausgeblendet",
+        pinToSidebar: "{name} an die Seitenleiste anheften",
         moreHolds: "Mehr ({count})",
       },
       sidebarMenu: {

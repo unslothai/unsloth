@@ -3755,11 +3755,9 @@ export const nl = {
       sidebarNav: {
         title: "Navigatie in zijbalk",
         description:
-          "Sleep om de volgorde te wijzigen en kies waar elke pagina staat. Verborgen pagina's open je nog steeds via {palette}.",
+          "De tabbladen in de zijbalk vastzetten en herschikken. Losgemaakte tabbladen gaan naar het menu Meer.",
         dragToReorder: "Sleep om te herschikken",
-        placeFor: "Waar {name} wordt getoond",
-        placeSidebar: "Zijbalk",
-        placeHidden: "Verborgen",
+        pinToSidebar: "{name} vastzetten in de zijbalk",
         moreHolds: "Meer ({count})",
       },
       sidebarMenu: {

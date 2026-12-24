@@ -3301,11 +3301,9 @@ export const it = {
       sidebarNav: {
         title: "Navigazione della barra laterale",
         description:
-          "Trascina per riordinare e scegli dove mostrare ogni pagina. Le pagine nascoste si aprono comunque da {palette}.",
+          "Fissa e riordina le schede della barra laterale. Quelle non fissate vanno nel menu «Altro».",
         dragToReorder: "Trascina per riordinare",
-        placeFor: "Dove mostrare {name}",
-        placeSidebar: "Barra laterale",
-        placeHidden: "Nascosto",
+        pinToSidebar: "Fissa {name} nella barra laterale",
         moreHolds: "Altro ({count})",
       },
       sidebarMenu: {

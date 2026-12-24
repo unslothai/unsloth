@@ -166,7 +166,7 @@ test("clicking Audio in More opens the page, and the open page keeps the row out
 
   assert.match(
     SIDEBAR,
-    /const \{ inline: inlineNavIds, overflow: overflowNavIds \} = placeNavRows\(\s*sidebarNav\.map\(\(item\) => \(\{ id: item\.id, place: navRowPlace\(item\) \}\)\),\s*navRows\.audio\.active \? "audio" : navRows\.images\.active \? "images" : null,\s*\);/,
+    /const \{ inline: inlineNavIds, overflow: overflowNavIds \} = placeNavRows\(\s*sidebarNav\.map\(\(item\) => \(\{ id: item\.id, pinned: navRowPinned\(item\) \}\)\),\s*navRows\.audio\.active \? "audio" : navRows\.images\.active \? "images" : null,\s*\);/,
   );
 });
 

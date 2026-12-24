@@ -3519,11 +3519,9 @@ export const ar = {
       sidebarNav: {
         title: "التنقّل في الشريط الجانبي",
         description:
-          "اسحب لإعادة الترتيب، واختر مكان ظهور كل صفحة. تظل الصفحات المخفية متاحة من {palette}.",
+          "ثبّت علامات تبويب الشريط الجانبي وأعد ترتيبها. تنتقل غير المثبّتة إلى قائمة «المزيد».",
         dragToReorder: "اسحب لإعادة الترتيب",
-        placeFor: "مكان ظهور {name}",
-        placeSidebar: "الشريط الجانبي",
-        placeHidden: "مخفي",
+        pinToSidebar: "تثبيت {name} في الشريط الجانبي",
         moreHolds: "المزيد ({count})",
       },
       sidebarMenu: {

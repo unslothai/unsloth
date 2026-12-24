@@ -311,7 +311,7 @@ import {
 import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
 import { NewProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
 import {
-  sidebarNavRowPlace,
+  sidebarNavRowPinned,
   useAppearanceCustomStore,
   prefersReducedMotion,
 } from "@/features/settings/stores/appearance-custom-store";
@@ -328,7 +328,6 @@ import type { ShortcutId } from "@/features/settings/lib/keyboard-shortcuts";
 import { FullInstallDialog } from "@/features/settings/components/full-install-dialog";
 import type {
   SidebarNavItemId,
-  SidebarNavContext,
   SidebarNavItemPref,
 } from "@/features/settings";
 import { useEffectiveProfile, UserAvatar } from "@/features/profile";
@@ -1830,10 +1829,6 @@ export function AppSidebar() {
   // section in CSS, so the row is the only way to reach projects.
   const projectsSectionShowing =
     projectsSectionConfigured && (isMobile || sidebarState !== "collapsed");
-  const projectsSectionPlace = projectsSectionRendered ? "shown" : "away";
-  const projectsSection: SidebarNavContext["projectsSection"] = projectsSectionShowing
-    ? projectsSectionPlace
-    : "off";
   const chatSort = useSidebarOrganizationStore((s) => s.chatSort);
   const pinnedSort = useSidebarOrganizationStore((s) => s.pinnedSort);
   const manualOrder = useSidebarOrganizationStore((s) => s.manualOrder);
@@ -3552,9 +3547,6 @@ export function AppSidebar() {
     ? "sidebar-sticky-label-desktop"
     : null;
 
-  const navRowPlace = (item: SidebarNavItemPref) =>
-    sidebarNavRowPlace(item, sidebarNavAuto, { projectsSection });
-
   const navRows: Record<SidebarNavItemId, NavRowDef> = {
     projects: {
       icon: ProjectIcon,
@@ -3881,9 +3873,11 @@ export function AppSidebar() {
       ),
     },
   };
+  const navRowPinned = (item: SidebarNavItemPref) =>
+    sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing });
   // audio and images are temporarily pinned while active without saving the preference.
   const { inline: inlineNavIds, overflow: overflowNavIds } = placeNavRows(
-    sidebarNav.map((item) => ({ id: item.id, place: navRowPlace(item) })),
+    sidebarNav.map((item) => ({ id: item.id, pinned: navRowPinned(item) })),
     navRows.audio.active ? "audio" : navRows.images.active ? "images" : null,
   );
   const sidebarRowsLabelled = isMobile || sidebarState !== "collapsed";

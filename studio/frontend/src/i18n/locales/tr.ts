@@ -3711,11 +3711,9 @@ export const tr = {
       sidebarNav: {
         title: "Kenar çubuğu gezinmesi",
         description:
-          "Yeniden sıralamak için sürükleyin ve her sayfanın nerede görüneceğini seçin. Gizli sayfalar şuradan açılmaya devam eder: {palette}.",
+          "Kenar çubuğu sekmelerini sabitleyin ve yeniden sıralayın. Sabitlenmemiş sekmeler Diğer menüsüne taşınır.",
         dragToReorder: "Yeniden sıralamak için sürükleyin",
-        placeFor: "{name} nerede gösterilsin",
-        placeSidebar: "Kenar çubuğu",
-        placeHidden: "Gizli",
+        pinToSidebar: "{name} öğesini kenar çubuğuna sabitle",
         moreHolds: "Diğer ({count})",
       },
       sidebarMenu: {

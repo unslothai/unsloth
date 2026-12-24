@@ -3537,11 +3537,9 @@ export const ptBR = {
       sidebarNav: {
         title: "Navegação da barra lateral",
         description:
-          "Arraste para reordenar e escolha onde cada página aparece. As páginas ocultas ainda podem ser abertas em {palette}.",
+          "Fixe e reordene as abas da barra lateral. As não fixadas vão para o menu Mais.",
         dragToReorder: "Arraste para reordenar",
-        placeFor: "Onde mostrar {name}",
-        placeSidebar: "Barra lateral",
-        placeHidden: "Oculto",
+        pinToSidebar: "Fixar {name} na barra lateral",
         moreHolds: "Mais ({count})",
       },
       sidebarMenu: {

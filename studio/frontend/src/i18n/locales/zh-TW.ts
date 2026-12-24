@@ -3580,11 +3580,9 @@ export const zhTW = {
       sidebarNav: {
         title: "側邊欄導覽",
         description:
-          "拖曳即可重新排列，並選擇每個頁面的顯示位置。隱藏的頁面仍可從{palette}開啟。",
+          "釘選並重新排列側邊欄分頁。未釘選的分頁會移到「更多」選單。",
         dragToReorder: "拖曳以重新排序",
-        placeFor: "{name} 的顯示位置",
-        placeSidebar: "側邊欄",
-        placeHidden: "隱藏",
+        pinToSidebar: "將 {name} 釘選到側邊欄",
         moreHolds: "更多（{count}）",
       },
       sidebarMenu: {

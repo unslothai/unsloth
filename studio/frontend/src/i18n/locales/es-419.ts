@@ -3758,11 +3758,9 @@ export const es419 = {
       sidebarNav: {
         title: "Navegación de la barra lateral",
         description:
-          "Arrastra para reordenar y elige dónde aparece cada página. Las páginas ocultas se siguen abriendo desde {palette}.",
+          "Fija y reordena las pestañas de la barra lateral. Las pestañas que no fijes pasan al menú “Más”.",
         dragToReorder: "Arrastra para reordenar",
-        placeFor: "Dónde mostrar {name}",
-        placeSidebar: "Barra lateral",
-        placeHidden: "Oculto",
+        pinToSidebar: "Fijar {name} en la barra lateral",
         moreHolds: "Más ({count})",
       },
       sidebarMenu: {

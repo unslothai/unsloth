@@ -3478,11 +3478,9 @@ export const zhCN = {
       sidebarNav: {
         title: "侧边栏导航",
         description:
-          "拖动可重新排序，并选择每个页面的显示位置。隐藏的页面仍可从{palette}中打开。",
+          "固定并重新排序侧边栏标签。未固定的标签会进入“更多”菜单。",
         dragToReorder: "拖动以重新排序",
-        placeFor: "{name} 的显示位置",
-        placeSidebar: "侧边栏",
-        placeHidden: "隐藏",
+        pinToSidebar: "将{name}固定到侧边栏",
         moreHolds: "更多（{count}）",
       },
       sidebarMenu: {
