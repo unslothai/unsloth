@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+const KEPT =
+  /^(?:p|h[1-6]|blockquote|ul|ol|li|table|thead|tbody|tr|th|td|code|strong|b|em|i|del|s|sup|sub)$/;
+const AROUND = /^(?:ul|ol|table|thead|tbody|tr)$/;
+const BLOCK_START = /^<(?:div|p|h[1-6r]|blockquote|[uo]l|table|pre)\b/;
+
+const escape = (text: string) =>
+  text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+
+const letters = (text: string) => text.replace(/\s+/g, "");
+
+const isCopied = (style: CSSStyleDeclaration) => style.visibility === "visible" && style.userSelect !== "none";
+
+/**
+ * The selection as a small text/html without the styles that make the browser's own slow. Empty when
+ * plain text loses nothing, or when the words are not those of `text`, the plain copy.
+ */
+export function selectionHtml(range: Range, text: string): string {
+  const { startContainer, startOffset, endContainer, endOffset } = range;
+  const ancestor = range.commonAncestorContainer;
+  const top = ancestor.nodeType === 1 ? (ancestor as Element) : ancestor.parentElement;
+  let around: Element | null = null;
+  for (let element = top; element; element = element.parentElement) {
+    if (element.tagName === "PRE") return "";
+    if (element.tagName === "A") around = element;
+  }
+  if (!top) return "";
+  let words = "";
+
+  const link = (element: Element, inner: string): string => {
+    const href = element.getAttribute("href") ?? "";
+    return !/^(?:https?:|mailto:)/i.test(href) ? inner : `<a href="${escape(href)}">${inner}</a>`;
+  };
+
+  const codeBlock = (pre: Element, cut: boolean): string => {
+    // Each line is drawn as its own block, with no line break in the page.
+    const lines = Array.from(pre.querySelectorAll("code > .block"));
+    let code = "";
+    for (const line of lines.length > 0 ? lines : [pre]) {
+      let data = line.textContent ?? "";
+      if (cut) {
+        if (!range.intersectsNode(line)) continue;
+        const part = range.cloneRange();
+        if (!line.contains(startContainer)) part.setStart(line, 0);
+        if (!line.contains(endContainer)) part.setEnd(line, line.childNodes.length);
+        data = part.toString();
+      }
+      code += data.endsWith("\n") ? data : `${data}\n`;
+    }
+    words += code;
+    const language = /(?:^|\s)(language-[\w+#-]+)/.exec(pre.className)?.[1];
+    return `<pre><code${language ? ` class="${language}"` : ""}>${escape(code.replace(/\n$/, ""))}</code></pre>`;
+  };
+
+  // A cut says that the selection starts or ends inside this element.
+  const children = (parent: Element, cutStart: boolean, cutEnd: boolean): string[] => {
+    const nodes = Array.from(parent.childNodes);
+    const style = getComputedStyle(parent);
+    const startsHere = parent === startContainer;
+    const endsHere = parent === endContainer;
+    let first = 0;
+    let last = nodes.length - 1;
+    if (cutStart) {
+      first = startsHere ? startOffset : nodes.findIndex((node) => node.contains(startContainer));
+    }
+    if (cutEnd) {
+      last = endsHere ? endOffset - 1 : nodes.findIndex((node) => node.contains(endContainer));
+    }
+    return nodes.map((node, index) => {
+      if (index < first || index > last) return "";
+      const from = cutStart && !startsHere && index === first;
+      const to = cutEnd && !endsHere && index === last;
+      if (node.nodeType === 1) return write(node as Element, from, to);
+      if (node.nodeType !== 3) return "";
+      const data = (node as Text).data.slice(from ? startOffset : 0, to ? endOffset : undefined);
+      if (data.trim() && !isCopied(style)) return "";
+      words += data;
+      const html = escape(data);
+      if (!data.includes("\n") || !/^(?:pre|break)/.test(style.whiteSpace)) return html;
+      return html.replace(/ {2,}/g, (run) => "&nbsp;".repeat(run.length)).replaceAll("\n", "<br>");
+    });
+  };
+
+  const write = (element: Element, cutStart: boolean, cutEnd: boolean): string => {
+    const tag = element.tagName.toLowerCase();
+    const { display } = getComputedStyle(element);
+    // A diagram brings its own style sheet.
+    if (display === "none" || tag === "style") return "";
+    if (tag === "br" || tag === "hr") return `<${tag}>`;
+    if (tag === "pre") return codeBlock(element, cutStart || cutEnd);
+    if (tag === "img") {
+      const alt = isCopied(getComputedStyle(element)) ? (element.getAttribute("alt") ?? "") : "";
+      words += alt;
+      return escape(alt);
+    }
+
+    const parts = children(element, cutStart, cutEnd);
+    const inner = parts.join("");
+    // The selection only touches an empty item or cell at its edge; elsewhere they keep the count.
+    const counts = tag === "li" ? !cutStart && !cutEnd : (tag === "td" || tag === "th") && !cutEnd;
+    if (!inner.trim() && !counts) return "";
+    if (tag === "a") return link(element, inner);
+    const name = element.getAttribute("data-streamdown") === "strong" ? "strong" : tag;
+    if (!KEPT.test(name)) {
+      const inline = /^(?:inline|contents)/.test(display);
+      return inline || BLOCK_START.test(inner) ? inner : `<div>${inner}</div>`;
+    }
+
+    let attributes = "";
+    if (tag === "ol" || tag === "ul") {
+      const nodes = element.childNodes;
+      const items = parts.filter((_, index) => nodes[index].nodeName === "LI");
+      const first = items.findIndex(Boolean);
+      // The words of one step are not a list.
+      if (element === top && items.filter(Boolean).length === 1) return items[first].slice(4, -5);
+      const start = Number(element.getAttribute("start") ?? 1) + first;
+      if (tag === "ol" && start !== 1) attributes = ` start="${start}"`;
+    }
+    for (const span of ["colspan", "rowspan"]) {
+      const cells = element.getAttribute(span);
+      if (cells) attributes += ` ${span}="${escape(cells)}"`;
+    }
+    return `<${name}${attributes}>${inner}</${name}>`;
+  };
+
+  const tag = top.tagName.toLowerCase();
+  let html = AROUND.test(tag) ? write(top, true, true) : children(top, true, true).join("");
+  if (/^t(?:head|body|r)$/.test(tag)) html = `<table>${html}</table>`;
+  if (/^t(?:able|head|body|r)$/.test(tag) && html.match(/<t[dh]\b/g)?.length === 1) {
+    html = html.replace(/<\/?t[a-z]+[^>]*>/g, "");
+  }
+  if (around) html = link(around, html);
+  const structured = /<(?!\/?(?:p|div|br)\b)/.test(html);
+  return structured && letters(words) === letters(text) ? html : "";
+}

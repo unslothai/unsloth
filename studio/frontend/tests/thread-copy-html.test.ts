@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
+
+import { attachThreadFastCopy } from "../src/components/assistant-ui/thread-fast-copy.ts";
+
+// A real browser and clipboard are driven by tests/studio/playwright_thread_fast_copy.py.
+class FakeNode {
+  parentElement: FakeNode | null = null;
+  readonly nodeType: number;
+  readonly nodeName: string;
+  readonly childNodes: FakeNode[];
+  readonly attributes: Record<string, string>;
+  readonly data: string;
+
+  constructor(name: string, attributes: Record<string, string>, childNodes: FakeNode[], data = "") {
+    this.nodeType = name === "#text" ? 3 : 1;
+    this.nodeName = name.toUpperCase();
+    this.attributes = attributes;
+    this.childNodes = childNodes;
+    this.data = data;
+    for (const child of childNodes) child.parentElement = this;
+  }
+
+  get tagName(): string {
+    return this.nodeName;
+  }
+  get className(): string {
+    return this.attributes.class ?? "";
+  }
+  get textContent(): string {
+    return this.data + this.childNodes.map((node) => node.textContent).join("");
+  }
+  get all(): FakeNode[] {
+    return this.childNodes.flatMap((node) => [node, ...node.all]);
+  }
+  getAttribute(name: string): string | null {
+    return this.attributes[name] ?? null;
+  }
+  contains(node: FakeNode | null): boolean {
+    return node === this || (node !== null && this.contains(node.parentElement));
+  }
+  closest(): null {
+    return null;
+  }
+  querySelector(): null {
+    return null;
+  }
+  querySelectorAll(selector: string): FakeNode[] {
+    return selector === "code > .block"
+      ? this.all.filter(
+          (node) => node.parentElement?.nodeName === "CODE" && node.className.split(" ").includes("block"),
+        )
+      : [];
+  }
+}
+
+function build(node: DefaultTreeAdapterMap["childNode"]): FakeNode {
+  if ("value" in node) return new FakeNode("#text", {}, [], node.value);
+  if (!("tagName" in node)) return new FakeNode("#text", {}, []);
+  return new FakeNode(
+    node.tagName,
+    Object.fromEntries(node.attrs.map(({ name, value }) => [name, value])),
+    node.childNodes.map(build),
+  );
+}
+
+const BLOCKS = /^(?:DIV|P|H\d|LI|OL|UL|PRE|TABLE|BLOCKQUOTE)$/;
+
+Object.assign(globalThis, {
+  HTMLElement: FakeNode,
+  getComputedStyle: (node: FakeNode) => ({
+    display: /display: none/.test(node.attributes.style ?? "")
+      ? "none"
+      : BLOCKS.test(node.nodeName) || node.className === "block" ? "block" : "inline",
+    visibility: "visible",
+    userSelect: node.className === "select-none" ? "none" : "auto",
+    whiteSpace: node.className === "pre-wrap" ? "pre-wrap" : "normal",
+    textTransform: "none",
+  }),
+});
+
+type Point = [node: FakeNode, offset: number];
+
+function at(root: FakeNode, words: string, end: boolean): Point {
+  const node = root.all.find((one) => one.data.includes(words));
+  assert.ok(node, words);
+  return [node, node.data.indexOf(words) + (end ? words.length : 0)];
+}
+
+// An element as an end stands for the first or last text in it.
+function fakeRange(texts: FakeNode[], start: Point, end: Point) {
+  let shared = start[0];
+  while (!shared.contains(end[0])) shared = shared.parentElement as FakeNode;
+  const selected = () =>
+    texts.slice(
+      texts.findIndex((node) => start[0].contains(node)),
+      texts.map((node) => end[0].contains(node)).lastIndexOf(true) + 1,
+    );
+  return {
+    startContainer: start[0],
+    startOffset: start[1],
+    endContainer: end[0],
+    endOffset: end[1],
+    commonAncestorContainer: shared,
+    cloneRange: () => fakeRange(texts, start, end),
+    setStart(...point: Point) {
+      start = point;
+    },
+    setEnd(...point: Point) {
+      end = point;
+    },
+    intersectsNode: (node: FakeNode) => selected().some((text) => node.contains(text)),
+    toString: () =>
+      selected()
+        .map((node) =>
+          node.data.slice(
+            node === start[0] ? start[1] : 0,
+            node === end[0] ? end[1] : undefined,
+          ),
+        )
+        .join(""),
+  };
+}
+
+type Part = { from?: string; after?: string; to?: string; before?: string; shown?: string };
+
+// `shown` is the plain text when it is not simply the words.
+function copy(markup: string, { from, after, to, before, shown }: Part = {}) {
+  const root = new FakeNode("div", {}, parseFragment(markup).childNodes.map(build));
+  const first = from ?? after;
+  const last = to ?? before;
+  const picked = fakeRange(
+    root.all.filter((node) => node.nodeType === 3),
+    first === undefined ? [root, 0] : at(root, first, after !== undefined),
+    last === undefined ? [root, root.childNodes.length] : at(root, last, to !== undefined),
+  );
+  let listener: (event: unknown) => void = () => {};
+  const view = {
+    __sbFastCopyMapped: true,
+    getSelection: () => ({
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: null,
+      focusNode: null,
+      getRangeAt: () => picked,
+      toString: () => shown ?? String(picked),
+    }),
+  };
+  attachThreadFastCopy({
+    ownerDocument: { defaultView: view },
+    contains: () => true,
+    addEventListener: (_: string, added: typeof listener) => {
+      listener = added;
+    },
+  } as unknown as HTMLElement);
+  const written: Record<string, string> = {};
+  listener({
+    defaultPrevented: false,
+    target: null,
+    preventDefault() {},
+    clipboardData: {
+      setData: (format: string, data: string) => {
+        written[format] = data;
+      },
+    },
+  });
+  return written;
+}
+
+const STEPS =
+  '<ol start="1" class="list" data-streamdown="ordered-list"><li class="py-1"><span dir="auto">Mix.</span></li><li><span dir="auto">Read the <a href="https://example.com/?a=1&amp;b=2" class="link" target="_blank">guide</a>.</span></li><li>Wait <em>one</em> day.</li><li>Bake.</li></ol>';
+
+test("copied steps keep their numbers and links, next to the same plain text", () => {
+  assert.deepEqual(copy(STEPS, { from: "Read", to: "Bake." }), {
+    "text/plain": "Read the guide.Wait one day.Bake.",
+    "text/html":
+      '<ol start="2"><li>Read the <a href="https://example.com/?a=1&amp;b=2">guide</a>.</li><li>Wait <em>one</em> day.</li><li>Bake.</li></ol>',
+  });
+});
+
+test("a selection that starts at the end of a step takes the number of the next one", () => {
+  for (const [start, html] of [
+    ["", '<ol start="2"><li>Wait.</li><li>Bake.</li></ol>'],
+    [' start="0"', "<ol><li>Wait.</li><li>Bake.</li></ol>"],
+    [' start="7"', '<ol start="8"><li>Wait.</li><li>Bake.</li></ol>'],
+  ]) {
+    const list = `<ol${start}><li>Mix.</li><li>Wait.</li><li>Bake.</li></ol>`;
+    assert.equal(copy(list, { after: "Mix.", to: "Bake." })["text/html"], html);
+  }
+});
+
+test("an empty step keeps its number", () => {
+  assert.equal(
+    copy("<ol><li>Mix.</li><li></li><li>Bake.</li></ol>")["text/html"],
+    "<ol><li>Mix.</li><li></li><li>Bake.</li></ol>",
+  );
+});
+
+test("tables, headings, quotes, bold and code come without the page's styles and buttons", () => {
+  const written = copy(
+    '<h2 class="text-xl">Plan &amp; <span class="font-semibold" data-streamdown="strong">cost</span></h2>' +
+      '<div class="wrapper"><div><table><thead><tr><th style="color: red">Item</th></tr></thead><tbody><tr><td colspan="2">Flour</td></tr></tbody></table></div><div><button title="Copy table"><svg></svg></button></div></div>' +
+      '<blockquote><p dir="auto">Keep notes.</p></blockquote>' +
+      '<div><span class="block">Bash</span></div><pre class="language-bash x"><code><span class="block"><span style="--c: red">cd a</span></span><span class="block">\n</span><span class="block">ls &lt;b&gt;</span></code></pre>' +
+      '<img alt="A lake" src="blob:1"><hr>',
+    { shown: "Plan & cost Item Flour Keep notes. Bash cd a ls <b> A lake" },
+  );
+  assert.equal(
+    written["text/html"],
+    "<h2>Plan &amp; <strong>cost</strong></h2>" +
+      '<table><thead><tr><th>Item</th></tr></thead><tbody><tr><td colspan="2">Flour</td></tr></tbody></table>' +
+      "<blockquote><p>Keep notes.</p></blockquote>" +
+      '<div>Bash</div><pre><code class="language-bash">cd a\n\nls &lt;b&gt;</code></pre>' +
+      "A lake<hr>",
+  );
+});
+
+test("line breaks a message was typed with stay", () => {
+  const written = copy('<p class="pre-wrap">one\n  two</p><ul><li>a</li><li>b</li></ul>');
+  assert.equal(written["text/html"], "<p>one<br>&nbsp;&nbsp;two</p><ul><li>a</li><li>b</li></ul>");
+});
+
+test("a selection plain text already holds is copied as plain text only", () => {
+  const code = '<span class="block">a = 1</span><span class="block">b = 2</span>';
+  const cells = "<table><tbody><tr><td>one cell</td></tr><tr><td>two</td></tr></tbody></table>";
+  for (const [markup, part] of [
+    ["<p>first</p><p>second</p>", {}],
+    [STEPS, { from: "Mix.", to: "Mix." }],
+    [STEPS, { from: "Mix.", before: "Read" }],
+    ["<p>A <strong>bold word</strong> here</p>", { from: "bold", to: "word" }],
+    [`<pre><code>${code}</code></pre>`, { from: "a = 1", to: "b = 2" }],
+    [cells, { from: "one", to: "cell" }],
+    [cells, { from: "one", before: "two" }],
+  ] as [string, Part][]) {
+    assert.deepEqual(Object.keys(copy(markup, part)), ["text/plain"], `${markup} ${JSON.stringify(part)}`);
+  }
+});
+
+test("words the plain text does not have never reach the formatted copy", () => {
+  const list = '<ul><li>a<span style="display: none">secret</span></li><li>b<span class="select-none">label</span></li></ul>';
+  assert.equal(copy(list, { shown: "a\nb" })["text/html"], "<ul><li>a</li><li>b</li></ul>");
+  assert.deepEqual(copy("<ul><li>a</li><li>b</li></ul>", { shown: "a" }), { "text/plain": "a" });
+});
+
+test("only web and mail addresses are copied as links", () => {
+  const link = (href: string) => copy(`<p>See <a href="${href}">this</a></p>`)["text/html"];
+  assert.equal(link("mailto:me@example.com"), '<p>See <a href="mailto:me@example.com">this</a></p>');
+  assert.equal(link("/settings"), undefined);
+  assert.equal(link("javascript:alert(1)"), undefined);
+  assert.equal(copy('<p><a href="https://example.com">a long name</a></p>', { from: "long", to: "long" })["text/html"], '<a href="https://example.com">long</a>');
+});

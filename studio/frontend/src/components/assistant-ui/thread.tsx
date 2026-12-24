@@ -2632,7 +2632,7 @@ export const Thread: FC<{
     [viewportRef, runtimeThreadId],
   );
 
-  // plain-text copy skips styled data that consumes over 99% of long-thread copy time.
+  // our own copy skips styled data that consumes over 99% of long-thread copy time.
   // thread-fast-copy.ts falls back to browser copying unless the substitution is invisible.
   useEffect(() => {
     if (!viewportEl) return;

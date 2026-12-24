@@ -212,6 +212,48 @@ def compare(engine: str, label: str, verdict: dict, native: str) -> list[str]:
     return []
 
 
+STEPS = (
+    '<ol start="1"><li>Mix.</li>'
+    '<li>Read the <a href="https://example.com/flour" style="color:red">guide</a>.</li>'
+    "<li>Wait <em>one</em> day.</li><li>Bake.</li></ol>"
+)
+
+STEPS_HTML = (
+    '<ol start="2"><li>Read the <a href="https://example.com/flour">guide</a>.</li>'
+    "<li>Wait <em>one</em> day.</li><li>Bake.</li></ol>"
+)
+
+
+def check_steps(engine: str, page, candidate: str) -> list[str]:
+    """Copied steps keep numbers and links, without styles, next to the browser's own plain text."""
+    page.set_content(PAGE.replace("__BODY__", STEPS))
+    page.add_script_tag(content = candidate)
+    if not page.evaluate("() => SBFastCopy.engineClipboardIsMapped(window)"):
+        return []
+    restore = (
+        "const li = document.querySelectorAll('li');"
+        " getSelection().setBaseAndExtent(li[1], 0, li[3], li[3].childNodes.length);"
+    )
+    sentinel = "__steps__"
+    prime_clipboard(page, sentinel)
+    native = read_clipboard(page, sentinel, restore)
+    page.evaluate("""() => {
+      SBFastCopy.attachThreadFastCopy(document.getElementById('v'));
+      document.getElementById('sink').addEventListener('paste', (event) => {
+        window.__html = event.clipboardData.getData('text/html');
+      });
+    }""")
+    prime_clipboard(page, sentinel)
+    plain = read_clipboard(page, sentinel, restore)
+    html = page.evaluate("() => window.__html") or ""
+    problems = []
+    if plain != native:
+        problems.append(f"{engine}/steps: plain text {plain!r}, not the browser's {native!r}")
+    if not html.endswith(STEPS_HTML):
+        problems.append(f"{engine}/steps: formatted {html!r}, not {STEPS_HTML!r}")
+    return problems
+
+
 # A run that skipped every comparison would print CLEAN having proven nothing.
 EXPECTED_VERDICTS = len(CONSTRUCTS) - len(MUST_REFUSE) - len(NO_COPY)
 
@@ -346,6 +388,8 @@ def check(engine: str, candidate: str) -> Tally:
             if native is None:
                 continue
             tally.record(engine, name, verdict, native)
+
+        problems += check_steps(engine, page, candidate)
 
         safe = "".join(
             body
