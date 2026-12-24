@@ -8518,10 +8518,21 @@ def patch_gradient_accumulation_fix(Trainer):
                 )
             except Exception:
                 pass
+            _kept_outputs_step(args[1] if len(args) > 1 else kwargs.get("inputs"))
             return _training_step_before_host_promotion(self, *args, **kwargs)
 
         Trainer.training_step = _unsloth_training_step_promoting_host_layers
         Trainer._unsloth_host_promotion_wrapped = True
+
+
+def _kept_outputs_step(inputs):
+    """unsloth_zoo.kept_outputs times steps per token to choose whether checkpoint replays reuse expert outputs."""
+    try:
+        from unsloth_zoo.kept_outputs import step_begin
+        ids = inputs.get("input_ids") if hasattr(inputs, "get") else None
+        step_begin(ids.numel() if isinstance(ids, torch.Tensor) else None)
+    except Exception:
+        pass
 
 
 def _unsloth_model_parallel_marker(model, flag):

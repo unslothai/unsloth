@@ -995,7 +995,36 @@ def _gguf_lookup(packed, ggml_type, shape, dtype, inverse, rows):
     )
 
 
+try:
+    from unsloth_zoo import kept_outputs as _KEPT
+except Exception:
+    _KEPT = None
+
+
+def keeps_linear(shape):
+    """Whether this packed base's forward runs as gguf_cached_mm, whose checkpoint replay can take the first pass's
+    output from host RAM (unsloth_zoo.kept_outputs)."""
+    return (
+        _KEPT is not None
+        and _KEPT.LINEARS[0]
+        and shape[1] >= _KEPT.LINEAR_MIN_INPUTS
+        and GGUF_OPS_SYMBOLIC
+    )
+
+
 def _gguf_mm_impl(x, packed, ggml_type, shape, inverse, bias, transposed):
+    if transposed or _KEPT is None or not _KEPT.LINEARS[0]:
+        return _gguf_mm(x, packed, ggml_type, shape, inverse, bias, transposed)
+    kind = _KEPT.linear_kind(shape[0], shape[1])
+    kept = _KEPT.take(kind, [(x.shape[0], shape[0])], x.dtype)
+    if kept is not None:
+        return kept[0].read()
+    y = _gguf_mm(x, packed, ggml_type, shape, inverse, bias, transposed)
+    _KEPT.keep(kind, [y])
+    return y
+
+
+def _gguf_mm(x, packed, ggml_type, shape, inverse, bias, transposed):
     if _gguf_cacheable(packed, x.dtype):
         W = _gguf_lookup(packed, ggml_type, shape, x.dtype, inverse, x.shape[0])
         if W is not None:

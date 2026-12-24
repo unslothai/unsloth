@@ -278,8 +278,13 @@ def _gguf_route(packed):
     return _dequant_cache.gguf_route(packed, gguf_ops().name == "reference")
 
 
+def _keeps_output(packed, shape):
+    # A checkpoint replay takes this layer's output from host RAM: no decoded weight is kept for dX instead.
+    return packed.is_cuda and _dequant_cache.keeps_linear(shape)
+
+
 def _cached_matmul(x, packed, ggml_type, shape, inverse, bias, transposed):
-    if not _gguf_route(packed):
+    if not _gguf_route(packed) and (transposed or not _keeps_output(packed, shape)):
         return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
     compiling = torch.compiler.is_compiling()
     # Eager inference (generate) keeps main's path; custom training loops keep the eager zoo decode (gfx1151).
@@ -627,10 +632,11 @@ def _shared_graph_args(module, inverse = None):
     if packed.dim() != 2 or tag.device != packed.device or packed.shape[0] != module.out_features:
         return None
     # Routed (dequant-cache or input-permuted) weights use the SymInt-typed ops; only those take a permutation.
-    routed = _gguf_route(packed) or inverse is not None
+    shape = [module.out_features, module.in_features]
+    routed = _gguf_route(packed) or inverse is not None or _keeps_output(packed, shape)
     if routed and not _dequant_cache.GGUF_OPS_SYMBOLIC:
         return None
-    return ops, packed, tag.shape[0], [module.out_features, module.in_features], inverse, routed
+    return ops, packed, tag.shape[0], shape, inverse, routed
 
 
 def _shared_matmul(shared, x, bias, transposed):
@@ -677,9 +683,13 @@ class _GGUFLinearFunction(torch.autograd.Function):
         keep_weight = False,
     ):
         ctx.ggml_type, ctx.shape = ggml_type, shape
-        keep_weight = keep_weight or _reuse_torch_checkpoint_weight(x)
+        keep_weight = (keep_weight or _reuse_torch_checkpoint_weight(x)) and not _keeps_output(
+            packed, shape
+        )
         with torch.no_grad():
-            if not keep_weight and (inverse is None or _gguf_route(packed)):
+            if not keep_weight and (
+                inverse is None or _gguf_route(packed) or _keeps_output(packed, shape)
+            ):
                 ctx.save_for_backward(packed, inverse, None)
                 return _cached_matmul(x, packed, ggml_type, shape, inverse, bias, False)
             weight = _cached_weight(packed, ggml_type, shape, x.dtype, inverse, _rows(x))
@@ -837,6 +847,7 @@ class UnslothGGUFLinear(nn.Linear):
                     torch.is_grad_enabled()
                     and (x.requires_grad or (bias is not None and bias.requires_grad))
                     and _reuse_recompute_weight()
+                    and not _keeps_output(packed, self.shape)
                 ):
                     # A checkpoint recompute: autograd keeps the decoded weight for dX, as `keep_weight` does. A kept
                     # layer's `_shared_matmul` is one opaque op that saves only the blocks.
@@ -847,7 +858,7 @@ class UnslothGGUFLinear(nn.Linear):
         if torch.is_grad_enabled() and (
             x.requires_grad or (bias is not None and bias.requires_grad)
         ):
-            keep_weight = _reuse_recompute_weight()
+            keep_weight = _reuse_recompute_weight() and not _keeps_output(packed, self.shape)
             # Saved in x's dtype. Compiled, a decode inside the graph (reference ops, a permuted weight, a type or tracing
             # the zoo lacks) is saved for the backward whether recomputed or not, so a kept layer holds it too.
             fused = getattr(gguf_ops(), "fused_linear", None)
@@ -1057,7 +1068,12 @@ class GgufPackedState:
             y = torch.matmul(X, kept)
         elif shared is not None:
             y = _shared_matmul(shared, X, None, transposed)
-        elif not transposed and _reuse_recompute_weight() and not torch.compiler.is_compiling():
+        elif (
+            not transposed
+            and _reuse_recompute_weight()
+            and not torch.compiler.is_compiling()
+            and not _keeps_output(self.packed, self.shape)
+        ):
             weight = _cached_weight(
                 self.packed, self.ggml_type, self.shape, X.dtype, inverse, _rows(X)
             )
