@@ -364,3 +364,42 @@ def test_native_alpaca_sends_strings_to_a_processors_string_template():
     )
 
     assert result["dataset"][0]["text"] == "user:Say hi|assistant:Salut|"
+
+
+@pytest.mark.parametrize(
+    ("tokenizer_class", "template"),
+    [(_JinjaTokenizer, _LLAMA3_TEMPLATE), (_JinjaProcessor, _IDEFICS3_TEMPLATE)],
+)
+def test_sharegpt_text_parts_match_chatml(tokenizer_class, template):
+    # The detector recognizes ShareGPT by its keys, even when "value" is a list.
+    parts = [
+        _parts("be brief"),
+        _parts("hi there", "how are you?"),
+        _parts("hello back"),
+    ]
+    sharegpt = Dataset.from_list(
+        [
+            {
+                "conversations": [
+                    {"from": role, "value": content}
+                    for role, content in zip(("system", "human", "gpt"), parts)
+                ]
+            }
+        ]
+    )
+    chatml = [
+        {"role": role, "content": content}
+        for role, content in zip(("system", "user", "assistant"), parts)
+    ]
+
+    result = format_and_template_dataset(
+        sharegpt,
+        model_name = "test",
+        tokenizer = tokenizer_class(template),
+        num_proc = 1,
+    )
+    assert result["success"] is True, result.get("warnings")
+    assert (
+        result["dataset"][0]["text"]
+        == _format([chatml], template, tokenizer_class)["dataset"][0]["text"]
+    )
