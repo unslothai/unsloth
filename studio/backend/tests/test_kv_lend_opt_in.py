@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """LLAMA_KV_LEND: KV-tail lending, set to the measured 20480 initial cells only for the spilled MoE cache launches whose
-decode gain earns the growth back: Gemma 4 on one 8 or 12 GB class CUDA card, or 16 GB with the MoE cache kept, Inkling 2 on one 8 or 16 GB class CUDA card,
+decode gain earns the growth back: Gemma 4 on one 8, 10 (Linux) or 12 GB class CUDA card, or 16 GB with the MoE cache kept, Inkling 2 on one 8 or 16 GB class CUDA card,
 NemoChonk on one 24 GB class CUDA card and Qwen4 UD-Q4_K_XL on one 16 GB class ROCm card, when libllama carries the log text of the last growth fix."""
 
 from __future__ import annotations
@@ -81,9 +81,10 @@ def _run(
     backend = "cuda",
     n_gpus = 1,
     free = FREE12,
+    model = "m.gguf",
 ):
     env = {} if env is None else env
-    cmd = [binary, "-m", "m.gguf", *args]
+    cmd = [binary, "-m", model, *args]
     done = lc._pin_opt_in_env(
         cmd, env, architecture = arch, backend = backend, n_gpus = n_gpus, gpu_free_mib = free
     )
@@ -442,6 +443,56 @@ def test_gemma_on_12gb_keeps_the_cache_when_the_build_can(tmp_path, free, on):
     assert _run(binary, G12, backend = "rocm", free = free) == ([], {})
 
 
+G10 = ["-c", "119040", "-np", "1", "--fit", "on", "--load-mode", "none", *CACHE]
+RTX3080 = dict(free = (9928,), model = "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf")
+
+
+@pytest.fixture
+def linux(monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+
+
+@pytest.mark.parametrize(
+    "free, on", [((8704,), 0), ((8705,), 1), ((9500,), 1), ((9928,), 1), ((10240,), 1)]
+)
+def test_gemma_on_10gb_lends_with_the_kept_cache(tmp_path, linux, free, on):
+    done, env = _run(_build(tmp_path, kept = True), G10, **{**RTX3080, "free": free})
+    assert (done, env) == (([ENV], KEPT_SET) if on else ([], {}))
+
+
+def test_gemma_on_10gb_needs_a_build_that_keeps_the_cache(tmp_path, linux):
+    assert _run(_build(tmp_path), G10, **RTX3080) == ([], {})
+
+
+def test_gemma_on_10gb_lends_only_with_the_measured_quant(tmp_path, linux):
+    other = {**RTX3080, "model": "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"}
+    assert _run(_build(tmp_path, kept = True), G10, **other) == ([], {})
+
+
+def test_gemma_on_10gb_stays_on_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert _run(_build(tmp_path, kept = True), G10, **RTX3080) == ([], {})
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [*G10, "--spec-type", "draft-mtp", "--model-draft", "d.gguf"],
+        [*G10, "--spec-type", "draft-dflash", "--model-draft", "d.gguf"],
+        ["-c", "119040", "--fit", "on", "--load-mode", "mmap", *CACHE],
+        ["-c", "32768", "--fit", "on", "--load-mode", "none", *CACHE],
+        ["-c", "119040", "--fit", "on", "--load-mode", "none"],
+    ],
+)
+def test_gemma_on_10gb_lends_only_as_measured(tmp_path, linux, args):
+    assert _run(_build(tmp_path, kept = True), args, **RTX3080) == ([], {})
+
+
+def test_the_switch_turns_10gb_lending_off(tmp_path, linux, monkeypatch):
+    monkeypatch.setenv(SWITCH, "0")
+    assert _run(_build(tmp_path, kept = True), G10, **RTX3080) == ([], {})
+
+
 def test_rocm_16gb_gemma_keeps_sharing_compute_buffers(tmp_path, monkeypatch):
     # The Gemma ROCm 16 GB Auto launch sets LLAMA_SHARE_COMPUTE_BUFFERS=1 (_GEMMA_HIP_AUTO_ENV).
     monkeypatch.delenv(SHARE, raising = False)
@@ -481,6 +532,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (10240, 13312)),
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (10240, 13312)),
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (6656, 8192)),
+        (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (8704, 10240)),
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
@@ -488,10 +540,13 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
     ]
-    for i in (5, 3, 2, 0):
+    when = {
+        lc._KV_LEND_FREE_MIB_8: lc._kv_lend_keep_pinned_launch,
+        lc._KV_LEND_FREE_MIB_10: lc._kv_lend_10gb_launch,
+    }
+    for i in (6, 4, 3, 2, 0):
         kept = rows.pop(i)
-        small = kept.free_mib == lc._KV_LEND_FREE_MIB_8
-        assert kept.when is (lc._kv_lend_keep_pinned_launch if small else lc._kv_lend_keep_launch)
+        assert kept.when is when.get(kept.free_mib, lc._kv_lend_keep_launch)
         assert kept.value == "8192"
         assert kept.switch == SWITCH and kept.single_gpu and kept.drops == ((SHARE, "1"),)
         assert kept.markers == (lc._KV_LEND_FREE_KEEP_MARKER, lc._KV_LEND_KEEP_MARKER)

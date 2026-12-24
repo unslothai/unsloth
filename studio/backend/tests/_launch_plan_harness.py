@@ -761,6 +761,9 @@ def cells(full = None):
         (64, "pin_oi_lib_off"),
     ):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 8, 4, ram, profile)
+    for profile in ("pin_oi_lib", "pin_oi_lib_no_keep", "pin_oi_lib_off"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 32, profile)
+    add("cuda-win", "gemma4_26b_a4b_q4kxl", 10, 4, 32, "pin_oi_lib")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
     add("rocm-linux", "qwen38_27b_q4kxl", 24, 4, 64, "pin_oi_lib")
     for group in ("rocm-linux", "cuda-linux"):
@@ -2624,6 +2627,13 @@ _HARNESS_ENV = (
 )
 
 
+def needs_fork():
+    """Skips the calling test on Windows; Linux plans the cuda-win and rocm-win cells with a spoofed platform."""
+    if not hasattr(os, "fork"):
+        import pytest
+        pytest.skip(reason = "the launch-plan harness needs os.fork, which Windows does not have")
+
+
 def run_plans(
     runs,
     models_dir,
@@ -2633,6 +2643,7 @@ def run_plans(
     timeout = 1800,
 ):
     """Plan [(cells, Studio variables, harness variables)] with one Studio import; one {cell id: row} per entry."""
+    needs_fork()
     todo, parts = [], []
     for i, (run_cells, env, harness_env) in enumerate(runs):
         by_group = {}

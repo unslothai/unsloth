@@ -1931,7 +1931,10 @@ def unsloth_save_model(
         )
 
     if save_method == "merged_4bit":
-        print("Unsloth: Merging 4bit and LoRA weights to 4bit...")
+        print(
+            "Unsloth: Merging 4bit and LoRA weights to 4bit. This keeps most of the LoRA's effect; "
+            'save_method = "lora" keeps all of it.'
+        )
         print("This might take 5 minutes...")
 
         if hasattr(model, "merge_and_unload"):
@@ -6339,7 +6342,6 @@ def _stream_merged_gguf_export(
         plan_stream_merge,
         write_stream_merged_gguf,
     )
-    from .tokenizer_utils import _tokenizer_objects
 
     try:
         plan, reason = plan_stream_merge(
@@ -6358,20 +6360,10 @@ def _stream_merged_gguf_export(
     os.makedirs(gguf_directory, exist_ok = True)
     output = os.path.join(gguf_directory, f"{model_name}.{plan['method'].upper()}.gguf")
     partial = _partial_gguf_path(output)
-    # The template the converter would write (BOS-deduplicated); the tokenizer is restored below.
-    old_chat_templates = [
-        (obj, getattr(obj, "chat_template", None)) for obj in _tokenizer_objects(tokenizer)
-    ]
-    try:
-        fix_bos_token, _ = fix_tokenizer_bos_token(tokenizer)
-        chat_template = getattr(tokenizer, "chat_template", None)
-    finally:
-        for owner, template in old_chat_templates:
-            if getattr(owner, "chat_template", None) != template:
-                owner.chat_template = template
+    fix_bos_token, chat_template = _gguf_chat_template(tokenizer)
     added = plan["added_bytes"]
     how = (
-        "requantized to their own types"
+        "written back in their own types"
         if added is None
         else f"kept in 16 bit so no training is rounded away, {added / 1e9:.1f} GB more"
     )
@@ -6383,7 +6375,7 @@ def _stream_merged_gguf_export(
         write_stream_merged_gguf(
             plan,
             partial,
-            chat_template = chat_template if isinstance(chat_template, str) else None,
+            chat_template = chat_template,
         )
     except StreamMergeFallback as error:
         _remove_if_exists(partial)
@@ -6420,11 +6412,7 @@ def _stream_merged_gguf_export(
     except Exception as e:
         print(f"Warning: Could not create Ollama modelfile: {e}")
     print(f"Unsloth: Saved {output}")
-    note = (
-        _packed_gguf_requant_note(model, [plan["method"]], same_types = True)
-        if added is None
-        else None
-    )
+    note = _stream_merge_note(model, plan)
     if note:
         print(note)
     return {
@@ -6438,6 +6426,39 @@ def _stream_merged_gguf_export(
     }
 
 
+def _gguf_chat_template(tokenizer):
+    """(whether a BOS was removed, the template the converter would write or None). The tokenizer stays as it was."""
+    from .tokenizer_utils import _tokenizer_objects
+
+    old_chat_templates = [
+        (obj, getattr(obj, "chat_template", None)) for obj in _tokenizer_objects(tokenizer)
+    ]
+    try:
+        fix_bos_token, _ = fix_tokenizer_bos_token(tokenizer)
+        chat_template = getattr(tokenizer, "chat_template", None)
+    finally:
+        for owner, template in old_chat_templates:
+            if getattr(owner, "chat_template", None) != template:
+                owner.chat_template = template
+    return fix_bos_token, chat_template if isinstance(chat_template, str) else None
+
+
+def _stream_merge_note(model, plan):
+    from unsloth.models.lora_rounding import keep_lora_enabled
+
+    if plan["added_bytes"] is not None:
+        return None
+    if not keep_lora_enabled():
+        return _packed_gguf_requant_note(model, [plan["method"]], same_types = True)
+    if not any(info["type"] in (2, 3, 10, 11, 12) for info, *_ in plan["targets"]):
+        return None
+    return (
+        "Unsloth: the LoRA is now part of 4-bit or smaller weights, which keeps most of its effect. For all of it, "
+        'export the adapter with save_pretrained_gguf(..., save_method = "lora") and run llama.cpp with your '
+        "original GGUF and --lora <that file>."
+    )
+
+
 def _remove_if_exists(path):
     try:
         os.remove(path)
@@ -6445,7 +6466,7 @@ def _remove_if_exists(path):
         pass
 
 
-# Quantizations coarse enough to lose a LoRA update here (4B and 0.6B: Q4_K_M lost it, Q5_K_M part, Q6_K and Q8_0 kept it).
+# Quantizations coarse enough to lose a LoRA whatever the type of the base.
 _COARSE_GGUF_QUANT = re.compile(r"^(ud-)?(i?q[1-5]|tq|mxfp4|nvfp4|quantized$)")
 
 
@@ -6454,25 +6475,33 @@ def _packed_gguf_requant_note(
     quantization_methods,
     same_types = False,
 ):
-    """A warning for a merged packed-GGUF LoRA: the base sits on the quantization grid, so requantizing rounds an update
-    under half a step back to it. `same_types`: the base's own types, where Q6_K and Q8_0 lose it too (short training:
-    Q6_K kept 1% of a LoRA, Q8_0 60%)."""
-    coarse = [
-        m
-        for m in quantization_methods
-        if _COARSE_GGUF_QUANT.match(m) or (same_types and m not in ("f16", "bf16", "f32"))
-    ]
-    if not coarse or not getattr(model, "peft_config", None):
+    """A warning for a merged export of a packed-GGUF LoRA that rounds to nearest: the base already sits on the grid of
+    its types, so an update under half a step goes back to the base weight. Q6_K and Q8_0 lose it only when the base
+    has that very type (Q6_K kept 1% of a small LoRA, Q8_0 60%). `same_types`: written in the types of the base."""
+    if not getattr(model, "peft_config", None):
         return None
     from unsloth.models.gguf_packed import is_gguf_packed_model
 
     if not is_gguf_packed_model(model):
         return None
+    of_the_base = {"q8_0": 8, "fast_quantized": 8, "q6_k": 14}
+    adapted = [getattr(m, "base_layer", None) for m in model.modules()]
+    base_types = {getattr(m, "ggml_type", None) for m in adapted}
+
+    def loses(method):
+        if same_types:
+            return method not in ("f16", "bf16", "f32")
+        return bool(_COARSE_GGUF_QUANT.match(method)) or of_the_base.get(method, -1) in base_types
+
+    lossy = [m for m in quantization_methods if loses(m)]
+    if not lossy:
+        return None
+    keeps = '"bf16"' if same_types or loses("q8_0") else '"q8_0" or "bf16"'
     return (
-        f"Unsloth: this model was trained on packed GGUF weights. Quantizing its merge to {', '.join(coarse)} can "
+        f"Unsloth: this model was trained on packed GGUF weights. Quantizing its merge to {', '.join(lossy)} can "
         "round the LoRA away, so test the file before using it. To keep the LoRA, export the adapter with "
         'save_pretrained_gguf(..., save_method = "lora") and run llama.cpp with your original GGUF and '
-        f"""--lora <that file>, or use quantization_method = {'"bf16"' if same_types else '"q8_0" or "bf16"'}."""
+        f"--lora <that file>, or use quantization_method = {keeps}."
     )
 
 
@@ -8007,6 +8036,7 @@ def _unsloth_save_lora_gguf(
         partial_gguf = _partial_gguf_path(out_gguf)
         scratch_dir = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-adapter-")
         inkling2 = is_inkling2_config(getattr(model, "config", None))
+        is_nemochonk = getattr(getattr(model, "config", None), "model_type", None) == "nemochonk"
         converter_input = _lora_gguf_converter_input(
             model, tokenizer, lora_dir, scratch_dir, fold_scale = not inkling2
         )
@@ -8027,7 +8057,7 @@ def _unsloth_save_lora_gguf(
             converter_input = inkling2_dir = inkling2_lora_gguf_adapter(
                 model, converter_input, converted = converted, adapter_name = active_adapter
             )
-        elif expert_targets:
+        elif expert_targets and not is_nemochonk:
             converter_input = (
                 _lora_gguf_per_expert_adapter(
                     model, converter_input, os.path.join(scratch_dir, "experts")
@@ -8048,6 +8078,14 @@ def _unsloth_save_lora_gguf(
                     converter_input, model.config, partial_gguf, outtype, name = model_name
                 )
             print(f"Unsloth: {pairs} LoRA pairs written.")
+        elif is_nemochonk:
+            # llama.cpp's LoRA converter needs the release's Mistral format base; the mapping is written directly.
+            print(f"Unsloth: Converting LoRA adapter at '{lora_dir}' to GGUF -> '{out_gguf}'")
+            from .models.nemochonk.gguf_adapter import adapter_to_gguf
+            with use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py")):
+                adapter_to_gguf(
+                    converter_input, partial_gguf, model.config, model = model, outtype = outtype
+                )
         else:
             cmd = [
                 sys.executable,
@@ -10722,10 +10760,29 @@ def _restore_model_after_quantize_subprocess(model, restore_token) -> None:
         )
 
 
+def _lora_factors_for_rounding(model, folder):
+    """Path of the LoRA's factors, written to `folder` for the quantizer that runs after the 16-bit merge, or None: no
+    plain LoRA, or UNSLOTH_MERGE_ROUNDING = nearest. A failure only costs the rounding, never the export."""
+    try:
+        from .models._qat_lora_merged import is_qat_lora_merged
+        from .models.lora_rounding import keep_lora_enabled
+        from .utils.lora_quant_survival import write_lora_factors
+
+        # Merged QAT-LoRA trained on the round-to-nearest merge.
+        if not keep_lora_enabled() or any(is_qat_lora_merged(m) for m in model.modules()):
+            return None
+        path = os.path.join(folder, "lora_factors.safetensors")
+        return path if write_lora_factors(model, path) else None
+    except Exception as error:
+        logger.warning_once(f"Unsloth: exporting with round to nearest ({error!r}).")
+        return None
+
+
 def _report_lora_quant_survival(model, scheme, ignore_patterns):
     """Log how much of a LoRA update the quantized export keeps; a diagnostic that never fails the export.
     `ignore_patterns` are the modules the export leaves 16-bit."""
     try:
+        from .models.lora_rounding import keep_lora_enabled
         from .utils.lora_quant_survival import report_lora_quant_survival
         report_lora_quant_survival(
             model,
@@ -10733,6 +10790,7 @@ def _report_lora_quant_survival(model, scheme, ignore_patterns):
             log = print,
             warn = logger.warning,
             skip = lambda name, module: _matches_ignore_pattern(name, module, ignore_patterns),
+            keeps_on_grid = keep_lora_enabled(),
         )
     except Exception:
         pass
@@ -10803,7 +10861,7 @@ def _unsloth_save_compressed_tensors(
             )
 
     # Pick the local working dir: on a hub push save_directory is a repo id, so merge and quantize inside a temp dir rather than writing ./<repo_id> into the cwd.
-    repo_id, work_tmp, calib_tmp, model_restore = None, None, None, None
+    repo_id, work_tmp, calib_tmp, model_restore, lora_tmp = None, None, None, None, None
     if push_to_hub:
         repo_id = os.fspath(save_directory)
         work_tmp = tempfile.mkdtemp(prefix = "unsloth-compressed-")
@@ -10938,6 +10996,10 @@ def _unsloth_save_compressed_tensors(
             cmd.append("--trust-remote-code-tokenizer")
         if variant:
             cmd += ["--variant", variant]
+        lora_tmp = tempfile.mkdtemp(prefix = "unsloth-lora-")
+        lora_factors = _lora_factors_for_rounding(model, lora_tmp)
+        if lora_factors is not None:
+            cmd += ["--lora", lora_factors]
 
         # Free the in-memory model's CUDA memory before the subprocess loads its own copy, so the GPUs need not hold both. Best-effort, restored in finally.
         model_restore = _offload_model_for_quantize_subprocess(model)
@@ -11009,6 +11071,8 @@ def _unsloth_save_compressed_tensors(
         _restore_model_after_quantize_subprocess(model, model_restore)
         if calib_tmp is not None and os.path.isdir(calib_tmp):
             shutil.rmtree(calib_tmp, ignore_errors = True)
+        if lora_tmp is not None:
+            shutil.rmtree(lora_tmp, ignore_errors = True)
         if work_tmp is not None:
             shutil.rmtree(work_tmp, ignore_errors = True)
         _collect_garbage(after = clean_gpu_cache)
@@ -11110,6 +11174,7 @@ def _unsloth_save_torchao(
             )
         )
         unsloth_generic_save(**merge_args)
+        lora_factors = _lora_factors_for_rounding(model, work_tmp)
 
         # Detect VLM and reload class: a bare *ForConditionalGeneration also matches text seq2seq, so key off vision_config or a vision-named architecture only.
         is_vlm = False
@@ -11160,6 +11225,21 @@ def _unsloth_save_torchao(
             )
         # fp8 weights: an all-zero row would be written as NaN codes (scale amax / 448 = 0).
         _finite_float8_zero_scales(quantized_model)
+        if lora_factors is not None:
+            try:
+                from .models.lora_rounding import keep_lora_in_torchao
+                kept = keep_lora_in_torchao(quantized_model, staging, lora_factors)
+            except Exception as error:
+                kept = 0
+                logger.warning_once(
+                    f"Unsloth: could not round for the LoRA ({error!r}); a small LoRA can be rounded away when the "
+                    "model was trained on weights of this same format."
+                )
+            if kept:
+                print(
+                    f"Unsloth: {kept} layers already were in this format before training; rounded them so that the "
+                    "LoRA is kept."
+                )
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
         quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)

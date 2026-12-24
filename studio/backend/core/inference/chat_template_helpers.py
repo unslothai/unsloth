@@ -4,6 +4,7 @@
 """Dependency-light wrapper around tokenizer.apply_chat_template, dropping reasoning/tools kwargs
 for templates that reject them; shared native fallback for transformers and MLX."""
 
+import contextlib
 import copy
 import functools
 import hashlib
@@ -3296,6 +3297,21 @@ def append_assistant_turn(
     conversation.append(assistant_msg)
 
 
+def joined_to_partial(stream, messages: list, continue_final_message: bool):
+    partial = trailing_assistant_text(messages) if continue_final_message else None
+    # An indentation that is no multiple of four may be cut inside: the reply's space completes it.
+    if not re.search(r"(?:\S |(?:\A|\n)(?: {4})+)\Z", partial or ""):
+        yield from stream
+        return
+    with contextlib.closing(stream):
+        for item in stream:
+            row = isinstance(item, tuple)
+            text = item[1] if row else item
+            if type(text) is str and text[:1] == " " and not text[1:2].isspace():
+                item = (item[0], text[1:]) if row else text[1:]
+            yield item
+
+
 def strip_open_reasoning_prefill(prefix: str) -> str:
     """Drops an unclosed think opener the prompt ends on, else a spliced answer resumes as reasoning; a bare think tag in an earlier turn is kept."""
     open_at = prefix.rfind(_THINK_OPEN)
@@ -3333,6 +3349,12 @@ def splice_resumed_thought(prefix: str, thought: str) -> str:
     return f"{prefix}{_THINK_OPEN}{thought}"
 
 
+def _keep_partial_ending(prompt: str, partial: str) -> str:
+    """A template that trims its turns drops this whitespace, so the reply would write it a second time."""
+    ending = partial[len(partial.rstrip()) :]
+    return prompt if not ending or prompt[-1:].isspace() else f"{prompt}{ending}"
+
+
 def render_prompt_with_boundary(
     processor,
     messages: list,
@@ -3353,13 +3375,14 @@ def render_prompt_with_boundary(
             messages, add_generation_prompt = True, tokenize = False, **extra
         )
     try:
-        return processor.apply_chat_template(
+        prompt = processor.apply_chat_template(
             messages,
             add_generation_prompt = False,
             continue_final_message = True,
             tokenize = False,
             **extra,
         )
+        return _keep_partial_ending(prompt, partial)
     except TypeError:
         prefix = processor.apply_chat_template(
             messages[:-1], add_generation_prompt = True, tokenize = False, **extra
@@ -3555,7 +3578,8 @@ def apply_chat_template_for_generation(
         if _resumes_thought:
             return _render_thought_continuation(msgs, typeerror_fallback)
         try:
-            return _render(msgs, typeerror_fallback = typeerror_fallback)
+            prompt = _render(msgs, typeerror_fallback = typeerror_fallback)
+            return _keep_partial_ending(prompt, _continue_text) if _continuing else prompt
         except TypeError:
             if not _continuing:
                 raise

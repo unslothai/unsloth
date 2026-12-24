@@ -1262,7 +1262,9 @@ def _model_load_security_error(config: dict, load_target: str, hf_token: str | N
         load_subdirs_by_target = consent_load_subdirs,
     )
     if not decision.blocked:
-        return None
+        from core.inference.science_packages import add_what_model_code_imports
+        refusal = add_what_model_code_imports(decision)
+        return {"error": refusal} if refusal else None
     return {
         "error": (
             f"{decision.blocked_message()}\n\n{decision.findings_summary}"
@@ -2645,7 +2647,7 @@ def _mlx_audio_rows(
 
     if not ensure_audio_decoding():
         raise RuntimeError(
-            "No audio decoder is available: install the audio runtime (librosa and soundfile)."
+            "No audio decoder is available: install the audio runtime (soundfile and PyAV)."
         )
     columns = resolve_audio_columns(dataset, custom_format_mapping)
     audio_col, text_col = columns["audio_col"], columns["text_col"]
@@ -2693,8 +2695,9 @@ def _adapt_for_mlx_vlm(
     resize = None,
     image_layout = None,
     hub = None,
+    turn_fields = False,
 ):
-    """mlx-vlm needs images at top level to build pixel_values, not inside message content."""
+    """mlx-vlm needs images at top level, not in message content; turn_fields keeps tool calls and reasoning, for turns the chat template tried."""
     adapted = []
     for item in items:
         images = []
@@ -2727,10 +2730,13 @@ def _adapt_for_mlx_vlm(
                         )
                     else:
                         new_content.append(part)
-                messages.append({"role": msg["role"], "content": new_content})
+                turn = msg if turn_fields else {"role": msg["role"]}
+                messages.append({**turn, "content": new_content})
             else:
                 messages.append(msg)
         out = {"messages": messages}
+        if turn_fields and item.get("tools"):
+            out["tools"] = item["tools"]
         placeholders = sum(
             1
             for msg in messages
@@ -3849,6 +3855,7 @@ def _run_mlx_training(
                     resize = vision_image_size,
                     image_layout = vision_image_layout,
                     hub = clip_hub,
+                    turn_fields = vlm_info.get("detected_format") == "sharegpt_with_images",
                 )
             else:
                 errors = vlm_info.get("errors", [])
@@ -3877,6 +3884,7 @@ def _run_mlx_training(
                         resize = vision_image_size,
                         image_layout = vision_image_layout,
                         hub = clip_hub,
+                        turn_fields = ev_info.get("detected_format") == "sharegpt_with_images",
                     )
                 else:
                     eval_errors = ev_info.get("errors", [])

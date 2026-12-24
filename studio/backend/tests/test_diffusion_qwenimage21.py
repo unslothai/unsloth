@@ -437,11 +437,12 @@ def test_a_batch_row_matches_its_lone_render_only_at_equal_text_length(fast):
     short, short2, long = (torch.randn(n, 24, generator = g) for n in (5, 5, 13))
     lat = torch.randn(2, 24, 8, generator = g)
     alone = _rows(m, [short], lat[:1])[-1][0]
-    assert torch.equal(_rows(m, [short, short2], lat)[-1][0], alone)
+    # The CPU math library rounds a batch differently on some processors.
+    assert torch.allclose(_rows(m, [short, short2], lat)[-1][0], alone, rtol = 0, atol = 1e-5)
     long_alone = _rows(m, [long], lat[1:])[-1][0]
     mixed = _rows(m, [short, long], lat)[-1]
-    assert torch.equal(mixed[1], long_alone)
-    assert torch.allclose(mixed[0], alone, atol = 1e-5) is fast
+    assert torch.allclose(mixed[1], long_alone, rtol = 0, atol = 1e-5)
+    assert torch.allclose(mixed[0], alone, rtol = 0, atol = 1e-5) is fast
 
 
 @pytest.mark.parametrize(
