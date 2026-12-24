@@ -86,11 +86,12 @@ def test_win_amd64_outside_the_published_cells_resolves_to_nothing(overrides):
 
 
 @pytest.mark.parametrize("platform_tag", ["win_amd64", "linux_x86_64", "linux_aarch64"])
-def test_torch_2_15_reuses_the_torch_2_14_assets(platform_tag):
+@pytest.mark.parametrize("torch_mm", ["2.15", "2.16"])
+def test_newer_torch_reuses_the_torch_2_14_assets(torch_mm, platform_tag):
     e = env(
         platform_tag = platform_tag,
-        torch_mm = "2.15",
-        torch_version = "2.15.0+cu132",
+        torch_mm = torch_mm,
+        torch_version = f"{torch_mm}.0+cu132",
         cuda_version = "13.2",
     )
     suffix = f"+cu13torch2.14cxx11abiTRUE-cp313-cp313-{platform_tag}.whl"
@@ -105,7 +106,7 @@ def test_torch_2_15_reuses_the_torch_2_14_assets(platform_tag):
         {"python_tag": "cp312", "abi_tag": "cp312"},
         {"abi_tag": "cp313t"},
         {"cuda_major": "12"},
-        {"torch_mm": "2.16", "torch_version": "2.16.0+cu132"},
+        {"torch_mm": "2.17", "torch_version": "2.17.0+cu132"},
     ],
 )
 def test_torch_2_15_reuse_stays_inside_the_measured_cells(overrides):

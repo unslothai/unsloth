@@ -96,7 +96,7 @@ def test_rocm_auto_route_admits_qwen21_and_turbo_on_gfx1151_with_kill_switch(mon
 
 
 @pytest.mark.parametrize("arch", ["gfx1200", "gfx1201"])
-def test_rocm_discrete_rdna_seeds_qwen21_and_turbo_only_with_kill_switch(monkeypatch, arch):
+def test_rocm_discrete_rdna_seeds_the_measured_families_with_kill_switch(monkeypatch, arch):
     _setup_rocm(monkeypatch, arch = arch)
     args = dict(kind = "pipeline", speed_mode = None, memory_mode = None, cpu_offload = False)
 
@@ -116,7 +116,10 @@ def test_rocm_discrete_rdna_seeds_qwen21_and_turbo_only_with_kill_switch(monkeyp
         assert D._rdna_auto_w8a8_after_failed_seed(fam, GPU_BF16, tq.TQ_AUTO, **args) is not None
 
     assert RH.ROCM_IMAGE_HOSTED_INT8_ARCHS == frozenset({"gfx1151"})
-    for other in (FLUX3, ZIMAGE, QWEN):
+    klein = detect_family(FLUX3[0], override = FLUX3[1])
+    took = D._rocm_hosted_int8_route_reason(klein, GPU_BF16, None, **args) is not None
+    assert took is (arch == "gfx1200")
+    for other in (ZIMAGE, QWEN):
         other_fam = detect_family(other[0], override = other[1])
         assert D._rocm_hosted_int8_route_reason(other_fam, GPU_BF16, None, **args) is None
         assert D._rocm_hosted_int8_route_reason(other_fam, GPU_BF16, "int8", **args) is None

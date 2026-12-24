@@ -38,8 +38,8 @@ test("an Unsloth view opens once per chat, research once per run, and a new tab 
 test("a reload keeps Unsloth view tabs, a research tab with its run id; unknown views are dropped", () => {
   state().openSurface({ surface: "side" });
   const [tab] = chatTabs(state());
-  const tabs = [["plan"], ["research", "r1"], ["terminal"], ["research"]].map(([surface, runId], index) => ({ ...tab, id: `${index}`, openKey: ["surface", surface, runId].filter(Boolean).join(":"), history: [{ kind: "surface", surface, runId }] }));
+  const tabs = [["plan"], ["monitor"], ["research", "r1"], ["terminal"], ["research"]].map(([surface, runId], index) => ({ ...tab, id: `${index}`, openKey: ["surface", surface, runId].filter(Boolean).join(":"), history: [{ kind: "surface", surface, runId }] }));
   // biome-ignore lint/suspicious/noExplicitAny: saved data is untrusted by design
   const raw = serializeTabSession({ ...state(), tabs: tabs as any, activeTabId: "0" });
-  assert.deepEqual(parseTabSession(raw).tabs.map(({ openKey }) => openKey), ["surface:plan", "surface:research:r1"]);
+  assert.deepEqual(parseTabSession(raw).tabs.map(({ openKey }) => openKey), ["surface:plan", "surface:monitor", "surface:research:r1"]);
 });

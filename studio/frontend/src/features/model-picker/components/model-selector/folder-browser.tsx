@@ -3,6 +3,7 @@
 
 "use client";
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -60,7 +61,7 @@ import {
 export interface FolderBrowserProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSelect: (path: string) => void;
+  onSelect: (path: string) => void | Promise<void>;
   /** Optional initial directory. Defaults to the user's home on the server. */
   initialPath?: string;
   title?: string;
@@ -101,13 +102,15 @@ export function FolderBrowser({
   onOpenChange,
   onSelect,
   initialPath,
-  title = "Select folder to detect models",
+  title: givenTitle,
   description,
-  confirmLabel = "Use this folder",
+  confirmLabel: givenLabel,
   showModelHints = true,
   acceptUnbrowsable = false,
 }: FolderBrowserProps) {
   const t = useT();
+  const title = givenTitle ?? t("folderBrowser.title");
+  const confirmLabel = givenLabel ?? t("folderBrowser.confirm");
   const listId = useId();
   const [data, setData] = useState<BrowseFoldersResponse | null>(null);
   const [showHidden, setShowHidden] = useState(false);
@@ -118,6 +121,11 @@ export function FolderBrowser({
   const [active, setActive] = useState(0);
   const [newName, setNewName] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const errorRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
   const [recents, setRecents] = useState<string[]>(() =>
     readRecentFolders(recentStore()),
   );
@@ -129,6 +137,11 @@ export function FolderBrowser({
   useEffect(() => {
     if (naming) nameRef.current?.focus();
   }, [naming]);
+
+  const placeLabel = ({ kind, label }: { kind: string; label: string }) => {
+    if (kind === "home") return t("folderBrowser.home");
+    return label === "Computer" ? t("folderBrowser.computer") : label;
+  };
 
   function navigate(
     target: string | undefined,
@@ -253,12 +266,24 @@ export function FolderBrowser({
     if (!lookup.leaf) target = typedData.current;
     else if (named) target = joinChild(typedData.current, named.name);
   }
-  const handleConfirm = useCallback(() => {
-    if (!target) return;
+  const handleConfirm = useCallback(async () => {
+    if (!target || confirming) return;
+    setError(null);
+    try {
+      const chosen = onSelect(target);
+      if (chosen) {
+        setConfirming(true);
+        await chosen;
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return;
+    } finally {
+      setConfirming(false);
+    }
     setRecents(rememberRecentFolder(recentStore(), target));
-    onSelect(target);
     onOpenChange(false);
-  }, [onSelect, onOpenChange, target]);
+  }, [confirming, onSelect, onOpenChange, target]);
   const shownFolder = typedData?.current ?? current;
   const crumbs = useMemo(
     () => collapseCrumbs(shownFolder ? splitBreadcrumb(shownFolder) : []),
@@ -306,7 +331,7 @@ export function FolderBrowser({
       event.stopPropagation();
       if (loading || !current) return;
       if (event.metaKey || event.ctrlKey) {
-        handleConfirm();
+        void handleConfirm();
       } else if (visible[activeIndex] && (!lookup || lookup.leaf)) {
         const named =
           activeIndex === 0 && listing
@@ -384,15 +409,13 @@ export function FolderBrowser({
         <DialogHeader className="px-6 pt-6 pb-4">
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription className="sr-only">
-            {description ?? title}. Type to filter the folders or enter a path,
-            use the arrow keys to move, Enter to open a folder and Backspace to
-            go up.
+            {description ?? title}. {t("folderBrowser.help")}
           </DialogDescription>
         </DialogHeader>
 
         <div className="flex h-[calc(27rem*var(--ui-space-scale,1))] min-h-0 border-t border-border">
           <nav
-            aria-label="Places"
+            aria-label={t("folderBrowser.places")}
             className="hidden w-44 shrink-0 flex-col gap-3 overflow-y-auto border-r border-border p-2 sm:flex"
             data-testid="folder-browser-places"
           >
@@ -412,14 +435,14 @@ export function FolderBrowser({
                     strokeWidth={1.75}
                     className="size-4 shrink-0"
                   />
-                  <span className="truncate">{place.label}</span>
+                  <span className="truncate">{placeLabel(place)}</span>
                 </button>
               ))}
             </div>
             {recents.length > 0 && (
               <div className="flex flex-col gap-0.5">
                 <p className="px-2 pb-0.5 text-ui-11 font-medium text-muted-foreground/80">
-                  Recent
+                  {t("folderBrowser.recent")}
                 </p>
                 {recents.map((path) => (
                   <button
@@ -459,7 +482,7 @@ export function FolderBrowser({
                       className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
                       onClick={() => navigate(undefined, showHidden)}
                     >
-                      Go to home folder
+                      {t("folderBrowser.goHome")}
                     </button>
                   )
                 ) : (
@@ -470,7 +493,7 @@ export function FolderBrowser({
                           type="button"
                           className="shrink-0 rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
                           disabled={loading}
-                          aria-label="Earlier folders"
+                          aria-label={t("folderBrowser.earlier")}
                           title={crumbs.hidden[crumbs.hidden.length - 1].value}
                           onClick={() =>
                             navigate(
@@ -527,7 +550,7 @@ export function FolderBrowser({
                 size="sm"
                 className="shrink-0 gap-1.5 rounded-full px-2.5 text-ui-13 text-muted-foreground"
                 disabled={!current || loading}
-                aria-label="New folder"
+                aria-label={t("folderBrowser.newFolder")}
                 onClick={() => {
                   if (naming) nameRef.current?.focus();
                   else setNewName("");
@@ -538,7 +561,9 @@ export function FolderBrowser({
                   strokeWidth={1.75}
                   className="size-4"
                 />
-                <span className="hidden sm:inline">New folder</span>
+                <span className="hidden sm:inline">
+                  {t("folderBrowser.newFolder")}
+                </span>
               </Button>
             </div>
 
@@ -553,7 +578,7 @@ export function FolderBrowser({
                     className="shrink-0 rounded-full border border-border px-2.5 py-0.5 text-ui-12 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
                     title={place.path}
                   >
-                    {place.label}
+                    {placeLabel(place)}
                   </button>
                 ))}
               </div>
@@ -565,7 +590,7 @@ export function FolderBrowser({
                   ref={inputRef}
                   type="text"
                   role="combobox"
-                  aria-label="Filter folders or type a path"
+                  aria-label={t("folderBrowser.filter")}
                   aria-expanded={true}
                   aria-controls={listId}
                   aria-activedescendant={
@@ -583,7 +608,9 @@ export function FolderBrowser({
                     setError(null);
                   }}
                   onKeyDown={onInputKeyDown}
-                  placeholder="Filter, or type a path like ~/models"
+                  placeholder={t("folderBrowser.placeholder", {
+                    path: "~/models",
+                  })}
                   className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
                   data-testid="folder-browser-input"
                 />
@@ -595,8 +622,8 @@ export function FolderBrowser({
                   )}
                 >
                   {visible.length > 0 && lookup?.leaf
-                    ? "Tab to complete"
-                    : "Enter to open"}
+                    ? t("folderBrowser.tabToComplete")
+                    : t("folderBrowser.enterToOpen")}
                 </span>
               </div>
             </div>
@@ -612,6 +639,7 @@ export function FolderBrowser({
               <div>
                 {error && (
                   <div
+                    ref={errorRef}
                     role="alert"
                     className="px-2.5 py-2 text-ui-13 text-destructive"
                     data-testid="folder-browser-error"
@@ -629,7 +657,7 @@ export function FolderBrowser({
                         }}
                         data-testid="folder-browser-add-unbrowsable"
                       >
-                        Add {unbrowsable} anyway
+                        {t("folderBrowser.addAnyway", { path: unbrowsable })}
                       </Button>
                     )}
                   </div>
@@ -653,14 +681,14 @@ export function FolderBrowser({
                     <input
                       ref={nameRef}
                       type="text"
-                      aria-label="New folder name"
+                      aria-label={t("folderBrowser.folderName")}
                       autoComplete="off"
                       spellCheck={false}
                       maxLength={255}
                       value={newName}
                       disabled={creating}
                       onChange={(event) => setNewName(event.target.value)}
-                      placeholder="Folder name"
+                      placeholder={t("folderBrowser.folderName")}
                       className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
                       data-testid="folder-browser-new-name"
                     />
@@ -671,7 +699,11 @@ export function FolderBrowser({
                       className="h-7 shrink-0 rounded-full px-2.5 text-ui-13"
                       disabled={creating || !newName.trim()}
                     >
-                      {creating ? "Creating…" : "Create"}
+                      {t(
+                        creating
+                          ? "folderBrowser.creating"
+                          : "folderBrowser.create",
+                      )}
                     </Button>
                   </form>
                 )}
@@ -697,10 +729,12 @@ export function FolderBrowser({
                         )) && (
                         <div className="px-2.5 py-6 text-center text-ui-13 text-muted-foreground">
                           {!listing
-                            ? "Press Enter to open this path."
+                            ? t("folderBrowser.pressEnter")
                             : newFolderName
-                              ? `No folder matches "${newFolderName}".`
-                              : "No folders in here."}
+                              ? t("folderBrowser.noMatch", {
+                                  name: newFolderName,
+                                })
+                              : t("folderBrowser.empty")}
                           {listing && newFolderName ? (
                             <Button
                               type="button"
@@ -722,7 +756,9 @@ export function FolderBrowser({
                                 className="size-4 shrink-0"
                               />
                               <span className="truncate">
-                                Create "{newFolderName}" here
+                                {t("folderBrowser.createHere", {
+                                  name: newFolderName,
+                                })}
                               </span>
                             </Button>
                           ) : null}
@@ -732,21 +768,28 @@ export function FolderBrowser({
                       data.model_files_here !== undefined &&
                       data.model_files_here > 0 && (
                         <div className="px-2.5 py-1.5 text-ui-12 text-muted-foreground">
-                          {data.model_files_here} model file
-                          {data.model_files_here === 1 ? "" : "s"} in this
-                          folder. Click "{confirmLabel}" to scan it.
+                          {t(
+                            data.model_files_here === 1
+                              ? "folderBrowser.modelFileOne"
+                              : "folderBrowser.modelFileOther",
+                            {
+                              count: data.model_files_here,
+                              action: confirmLabel,
+                            },
+                          )}
                         </div>
                       )}
                     {data.truncated === true && (
                       <div className="px-2.5 py-1.5 text-ui-12 text-muted-foreground/80">
-                        Showing the first {data.entries.length} folders. Type a
-                        path to go straight to one.
+                        {t("folderBrowser.firstFolders", {
+                          count: data.entries.length,
+                        })}
                       </div>
                     )}
                     <div
                       id={listId}
                       role="listbox"
-                      aria-label="Folders"
+                      aria-label={t("folderBrowser.folders")}
                       tabIndex={-1}
                     >
                       {visible.map((e, index) => (
@@ -782,7 +825,7 @@ export function FolderBrowser({
                           </span>
                           {showModelHints && e.has_models && (
                             <span className="shrink-0 rounded-full border border-border px-1.5 py-0 text-ui-10 text-muted-foreground">
-                              Models
+                              {t("folderBrowser.models")}
                             </span>
                           )}
                           <HugeiconsIcon
@@ -814,19 +857,19 @@ export function FolderBrowser({
                     navigate(current, next, { filter: query });
                   }}
                 />
-                Show hidden
+                {t("folderBrowser.showHidden")}
               </label>
               <div className="flex min-w-0 items-center gap-2">
                 <DialogClose asChild={true}>
                   <Button type="button" variant="ghost">
-                    Cancel
+                    {t("common.cancel")}
                   </Button>
                 </DialogClose>
                 <Button
                   type="button"
                   variant="dark"
-                  onClick={handleConfirm}
-                  disabled={!target || loading}
+                  onClick={() => void handleConfirm()}
+                  disabled={!target || loading || confirming}
                   title={target}
                 >
                   {confirmLabel}

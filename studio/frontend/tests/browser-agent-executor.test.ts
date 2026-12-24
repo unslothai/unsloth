@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 
+import { onMockedClock } from "./helpers/mock-timer-drain.ts";
+
 register("./helpers/browser-executor-resolver.mjs", import.meta.url);
 const { runBrowserAction } = await import("../src/features/browser/agent/executor.ts");
 const { useBrowserStore } = await import("../src/features/browser/store.ts");
@@ -46,11 +48,13 @@ test("a router that rewrites the address while a new page fills in is read at it
   assert.ok(calls >= 3, "the wait stopped at the address change instead of waiting for the list");
 });
 
-test("a page that navigates away while it fills in is not read as the new page", async () => {
-  const { result } = await navigate("a2", "https://example.com/docs", (tabId, call) => {
-    if (call === 2) useBrowserStore.getState().navigate(tabId, { url: "https://other.example.org/" }, { replace: false });
-    return 1;
-  });
+test("a page that navigates away while it fills in is not read as the new page", async (t) => {
+  const { result: { result } } = await onMockedClock(t, () =>
+    navigate("a2", "https://example.com/docs", (tabId, call) => {
+      if (call === 2) useBrowserStore.getState().navigate(tabId, { url: "https://other.example.org/" }, { replace: false });
+      return 1;
+    }),
+  );
   assert.equal(result.ok, false);
   assert.equal(result.text, undefined);
 });

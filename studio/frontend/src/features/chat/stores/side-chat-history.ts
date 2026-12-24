@@ -12,6 +12,7 @@ export type SideChatSession = {
   id: string;
   chat: string;
   title: string;
+  customTitle?: string | null;
   updatedAt: number;
   repo: unknown;
   temporary?: boolean;
@@ -177,6 +178,27 @@ export function adoptSideChats(from: string, to: string): void {
       session.chat === from ? { ...session, chat: to } : session,
     ),
   }));
+}
+
+export function deleteSideChat(id: string): () => void {
+  const gone = useSideChatHistory
+    .getState()
+    .sessions.find((session) => session.id === id);
+  useSideChatHistory.setState((state) => ({
+    sessions: state.sessions.filter((session) => session.id !== id),
+  }));
+  return () => {
+    if (!gone) return;
+    useSideChatHistory.setState((state) =>
+      state.sessions.some((session) => session.id === id)
+        ? state
+        : {
+            sessions: [...state.sessions, gone].sort(
+              (a, b) => b.updatedAt - a.updatedAt,
+            ),
+          },
+    );
+  };
 }
 
 export function forgetSideChats(chat: string): void {

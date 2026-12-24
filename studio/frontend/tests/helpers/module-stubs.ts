@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import ts from "@typescript/typescript6";
+import ts from "./typescript.mjs";
 
 export type StubElement = {
   type: unknown;
@@ -22,16 +22,12 @@ function resolveSibling(fromPath: string, specifier: string): URL {
   throw new Error(`cannot resolve import "${specifier}" from ${fromPath}`);
 }
 
-/** Run a shipped src module with every import replaced by a stub. */
-export function loadWithStubs<T>(
-  moduleUrl: URL,
-  stubs: Record<string, unknown>,
-  options: { relativePassthrough?: boolean } = {},
-): T {
-  const path = fileURLToPath(moduleUrl);
-  const source = readFileSync(path, "utf8")
-    .replaceAll("import.meta.url", JSON.stringify(pathToFileURL(path).href))
-    .replaceAll("import.meta.env", "({})");
+const transpiled = new Map<string, { source: string; outputText: string }>();
+
+/** Tests reload the same module for fresh state; only its evaluation has to repeat. */
+function transpileCommonJs(path: string, source: string): string {
+  const known = transpiled.get(path);
+  if (known?.source === source) return known.outputText;
   const { outputText } = ts.transpileModule(source, {
     fileName: path,
     compilerOptions: {
@@ -42,6 +38,20 @@ export function loadWithStubs<T>(
       esModuleInterop: false,
     },
   });
+  transpiled.set(path, { source, outputText });
+  return outputText;
+}
+
+export function loadWithStubs<T>(
+  moduleUrl: URL,
+  stubs: Record<string, unknown>,
+  options: { relativePassthrough?: boolean } = {},
+): T {
+  const path = fileURLToPath(moduleUrl);
+  const source = readFileSync(path, "utf8")
+    .replaceAll("import.meta.url", JSON.stringify(pathToFileURL(path).href))
+    .replaceAll("import.meta.env", "({})");
+  const outputText = transpileCommonJs(path, source);
   const loaded = { exports: {} as T };
   const requireStub = (specifier: string): unknown => {
     if (specifier in stubs) return stubs[specifier];

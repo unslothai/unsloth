@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { ThreadMessage } from "@assistant-ui/react";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { isExternalModelId } from "../src/features/chat/external-providers.ts";
 import { contextUsageReasoningKey } from "../src/features/chat/utils/context-usage-reasoning.ts";

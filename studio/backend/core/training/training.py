@@ -580,6 +580,30 @@ def _resolve_model_snapshot(model_name: str, local_path: Optional[str]) -> Optio
     return None
 
 
+def resolve_offline_model_snapshot(
+    model_name: str,
+    local_path: Optional[str],
+    load_in_4bit: bool,
+    *,
+    use_mirror: bool = True,
+) -> Optional[tuple[str, str]]:
+    """``(repo, snapshot)`` a start without the Hub trains from: the picked repo, or the repo Unsloth loads in its
+    place for this load mode when only that one is downloaded (``X`` in 4-bit is ``X-unsloth-bnb-4bit``)."""
+    repo_id = canonical_model_repo_id(model_name)
+    picked = _resolve_model_snapshot(model_name, local_path)
+    if use_mirror:
+        from utils.models.unsloth_mirror import cached_mirror_snapshot
+        from utils.utils import snapshot_is_loadable
+
+        # A 4-bit repo picked for a 16-bit run is loaded from its 16-bit repo.
+        other_mode = not load_in_4bit and repo_id.lower().endswith("-bnb-4bit")
+        if picked is None or other_mode or not snapshot_is_loadable(Path(picked), repo_id):
+            mirrored = cached_mirror_snapshot(repo_id, load_in_4bit)
+            if mirrored is not None:
+                return mirrored
+    return (repo_id, picked) if picked else None
+
+
 def _apply_model_cache_pin(config: dict[str, Any], warnings: list[str]) -> None:
     resume = bool(config.get("resume_from_checkpoint"))
     model_name = config["model_name"]

@@ -1107,6 +1107,46 @@ def _gguf_training_preflight(
     return _ModelPreflightResult(model_name, model_local_path, None, gguf_file = gguf_file)
 
 
+def _loads_mapped_repo(request: TrainingStartRequest) -> bool:
+    """Embedding and decision runs load the picked repo itself, never the copy Unsloth maps a name to."""
+    return not (
+        getattr(request, "is_embedding", False)
+        or getattr(request, "is_decision", False)
+        or _is_decision_checkpoint(request)
+    )
+
+
+def _offline_model_snapshot(
+    request: TrainingStartRequest,
+    model_local_path: Optional[str],
+    *,
+    use_mirror: bool = True,
+) -> tuple[str, Optional[str]]:
+    from core.training.training import resolve_offline_model_snapshot
+    found = resolve_offline_model_snapshot(
+        request.model_name,
+        model_local_path,
+        request.load_in_4bit,
+        use_mirror = use_mirror and _loads_mapped_repo(request),
+    )
+    return found or (canonical_model_repo_id(request.model_name), None)
+
+
+def _missing_model_download(request: TrainingStartRequest) -> str:
+    """What an offline start lacks, by the repo that would be downloaded."""
+    from core.training.training import should_use_mlx_training_backend
+    from utils.models.unsloth_mirror import unsloth_public_mirror
+
+    name = canonical_model_repo_id(request.model_name)
+    mirror = None
+    if _loads_mapped_repo(request) and not should_use_mlx_training_backend():
+        mirror = unsloth_public_mirror(name, request.load_in_4bit)
+    if mirror is None:
+        return f"{name} is missing or incomplete"
+    kind = "4-bit" if request.load_in_4bit else "16-bit"
+    return f"{mirror}, the {kind} copy of {name} that Unsloth loads, is missing or incomplete"
+
+
 def _reject_untrainable_model_request(
     request: TrainingStartRequest,
     actual_model_repo_id: Optional[str] = None,
@@ -1166,6 +1206,7 @@ def _reject_untrainable_model_request(
         )
 
         snapshot = None
+        picked_repo = snapshot_repo = canonical_model_repo_id(request.model_name)
         offline_mode = hf_env_offline()
         if request.resume_from_checkpoint and request.model_snapshot_path:
             snapshot = latest_snapshot_from_cache_path(
@@ -1174,7 +1215,11 @@ def _reject_untrainable_model_request(
                 canonical_model_repo_id(actual_model_repo_id or request.model_name),
                 with_load_subdirs(request.model_name, ("config.json", "adapter_config.json")),
             )
-        elif request.model_known_cached or request.model_local_path or offline_mode:
+        elif offline_mode:
+            snapshot_repo, snapshot = _offline_model_snapshot(request, model_local_path)
+            if snapshot and (snapshot_repo != picked_repo or not model_local_path):
+                _authorize_cache_fallback(snapshot_repo)
+        elif request.model_known_cached or request.model_local_path:
             from core.training.training import _resolve_model_snapshot
             snapshot = _resolve_model_snapshot(
                 request.model_name,
@@ -1185,15 +1230,16 @@ def _reject_untrainable_model_request(
         if snapshot:
             path = Path(snapshot)
             if offline_mode and not request.resume_from_checkpoint:
-                cached_model_pin = (
-                    canonical_model_repo_id(request.model_name),
-                    snapshot,
-                )
+                cached_model_pin = (snapshot_repo, snapshot)
         from hub.utils.hf_cache_state import repo_cache_has_usable_snapshot
         from utils.security import load_scan_target
 
+        # Access is asked for the repo whose files are read: the public copy, not the gated name it stands in for.
         authorization_repo, _ = load_scan_target(
-            canonical_model_repo_id(actual_model_repo_id or request.model_name), ()
+            snapshot_repo
+            if snapshot_repo != picked_repo
+            else canonical_model_repo_id(actual_model_repo_id or request.model_name),
+            (),
         )
 
         def has_cached_model():
@@ -1206,11 +1252,11 @@ def _reject_untrainable_model_request(
                 with_load_subdirs(request.model_name, ("config.json", "adapter_config.json")),
             )
 
-        def refuse_unauthorized_cache(is_cached):
+        def refuse_unauthorized_cache(is_cached, repo_id = authorization_repo):
             # HF can reuse cached weights even when remote metadata/HEAD denies access.
             if cached_read_refused(
                 hf_token,
-                repo_id = authorization_repo,
+                repo_id = repo_id,
                 is_cached = is_cached,
                 offline = offline_mode,
             ):
@@ -1252,8 +1298,9 @@ def _reject_untrainable_model_request(
             "hf_model_not_cached_offline",
             (
                 "Offline mode is enabled, but the selected model is not available in the "
-                "local cache. Disable offline mode to download it, or select an on-device "
-                "model before starting training."
+                f"local cache: {_missing_model_download(request)}. Disable offline mode and "
+                "connect to the internet to download it, or select an on-device model before "
+                "starting training."
             ),
         )
     metadata_error: Optional[HTTPException] = None
@@ -1263,10 +1310,11 @@ def _reject_untrainable_model_request(
             if _hub_unreachable():
                 raise _hf_preflight_error(
                     503,
-                    "hf_model_metadata_unavailable",
+                    "hf_model_not_cached_offline",
                     (
-                        "Hugging Face model metadata is temporarily unavailable. "
-                        "Retry before starting training."
+                        "Hugging Face cannot be reached, and the selected model is not on this "
+                        f"computer: {_missing_model_download(request)}. Connect to the internet to "
+                        "download it, or select an on-device model before starting training."
                     ),
                 )
             # A decision checkpoint is checked at its subfolder below, whatever the repo root holds.
@@ -1281,23 +1329,23 @@ def _reject_untrainable_model_request(
             )
         except HTTPException as error:
             metadata_error = error
-            from core.training.training import _resolve_model_snapshot
-
-            snapshot = _resolve_model_snapshot(
-                request.model_name,
+            # Only a Hub that did not answer: a refused or unknown repo is never swapped for its public copy.
+            snapshot_repo, snapshot = _offline_model_snapshot(
+                request,
                 model_local_path,
+                use_mirror = error.status_code == 429 or error.status_code >= 500,
             )
             if snapshot is None:
                 raise
             # The snapshot can land while the metadata probe is in flight.
-            refuse_unauthorized_cache(lambda: True)
-            # Independent axes: caller's HF token access vs managed-account grant.
-            _authorize_cache_fallback(request.model_name)
-            path = Path(snapshot)
-            cached_model_pin = (
-                canonical_model_repo_id(request.model_name),
-                snapshot,
+            refuse_unauthorized_cache(
+                lambda: True,
+                authorization_repo if snapshot_repo == picked_repo else snapshot_repo,
             )
+            # Independent axes: caller's HF token access vs managed-account grant.
+            _authorize_cache_fallback(snapshot_repo)
+            path = Path(snapshot)
+            cached_model_pin = (snapshot_repo, snapshot)
         else:
             if remote_format is None:
                 if _is_decision_checkpoint(request) and not is_decision_model(
@@ -2596,10 +2644,6 @@ def _validate_preference_request(request: TrainingStartRequest) -> None:
     if request.drafter is not None and request.drafter.enabled:
         raise _grpo_refusal(
             f"Drafter training follows supervised fine-tuning; it is not available with {label}."
-        )
-    if request.offload_layers:
-        raise _grpo_refusal(
-            f"Layer offloading is not planned for {label} yet; set offload_layers to 0."
         )
     if request.lora_base_precision != "default" or request.qat_scheme is not None:
         raise _grpo_refusal(
