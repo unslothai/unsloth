@@ -60,6 +60,7 @@ try:
 except Exception:
     use_experts_implementation = None
 
+from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
 
 __all__ = [
@@ -2248,6 +2249,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         return_dict = None,
         **kwargs,
     ):
+        past_key_values = pop_cache_kwarg(kwargs, past_key_values)
         with _StaticModuleInts():
             if inputs_embeds is None:
                 if input_ids is None:
@@ -2589,6 +2591,7 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
     ):
         kwargs.pop("num_logits_to_keep", None)
         kwargs.pop("cache_position", None)
+        past_key_values = pop_cache_kwarg(kwargs, past_key_values)
         if self.model.ngram_hash is not None and not self.model.ngram_hash.bound:
             self._autobind_tokenizer()
         out = self.model(
@@ -2623,7 +2626,7 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
         return CausalLMOutputWithPast(
             loss = loss,
             logits = logits,
-            past_key_values = out.past_key_values,
+            past_key_values = output_cache(out),
             hidden_states = out.hidden_states,
         )
 
@@ -2648,6 +2651,8 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
     ):
         from .decode_cache import DeepseekV41Cache, cache_enabled
 
+        # transformers >= 5.24 names it cache.
+        past_key_values = pop_cache_kwarg(kwargs, past_key_values)
         if logits_to_keep is None:
             logits_to_keep = kwargs.get("num_logits_to_keep")
         # Continue the cache only when it holds everything but the newest token; else start over.

@@ -87,6 +87,25 @@ def test_generate_reads_one_token_per_step_and_gives_the_same_text(monkeypatch, 
     assert torch.equal(texts["0"], texts["1"])
 
 
+def test_the_cache_is_continued_under_both_argument_names():
+    """transformers 5.24 renamed past_key_values to cache; an ignored cache reads one token as the whole text."""
+    model = _model()
+    ids, mask = _batch((9, 9))
+    with torch.no_grad():
+        want = model(input_ids = ids, use_cache = False).logits[:, -1:]
+        for name in ("past_key_values", "cache"):
+            cache = model(input_ids = ids[:, :-1], use_cache = True).past_key_values
+            got = model(input_ids = ids[:, -1:], use_cache = True, **{name: cache}).logits
+            assert (got - want).abs().max() <= 1e-5 * want.abs().max(), name
+            inputs = model.prepare_inputs_for_generation(ids, attention_mask = mask, **{name: cache})
+            assert (
+                inputs["input_ids"].shape[1] == ids.shape[1]
+            )  # that cache already holds this token
+            cache = model(input_ids = ids[:, :-1], use_cache = True).past_key_values
+            inputs = model.prepare_inputs_for_generation(ids, attention_mask = mask, **{name: cache})
+            assert inputs["input_ids"].shape[1] == 1 and inputs["past_key_values"] is cache, name
+
+
 def test_training_and_labels_never_build_a_cache():
     model = _model()
     ids, mask = _batch((6, 6))
