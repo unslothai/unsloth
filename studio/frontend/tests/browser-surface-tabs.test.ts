@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
+import { readSrc } from "./helpers/kit.ts";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 const { chatTabs, currentEntry, useBrowserStore } = await import("../src/features/browser/store.ts");
@@ -69,4 +70,11 @@ test("the browser's start page outlives a reload and a switch to another chat", 
   state().showChat("another-chat");
   state().showChat(chat);
   assert.deepEqual(chatTabs(state()).map(currentEntry), [{ kind: "newtab", web: true }]);
+});
+
+test("the hidden toolbar leaves the address focus to a floating start page's own box", () => {
+  assert.match(
+    readSrc("features/browser/browser-panel.tsx"),
+    /!hero && entry\?\.kind === "newtab" && \(useBrowserStore\.getState\(\)\.floating \|\| !isWebStart\(entry\)\)\) return;/,
+  );
 });

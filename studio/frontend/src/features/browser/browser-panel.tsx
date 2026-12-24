@@ -907,7 +907,10 @@ function AddressBar({
     // Each request once: the bar remounts per tab, and refocusing would leave it editing.
     if (focusSequence === handledFocusSequence) return;
     const input = inputRef.current;
-    if (!input || (!hero && tab && currentEntry(tab).kind === "newtab" && !isWebStart(currentEntry(tab)))) return;
+    if (!input) return;
+    // The toolbar is hidden here, and the page's own box takes the focus.
+    const entry = tab ? currentEntry(tab) : null;
+    if (!hero && entry?.kind === "newtab" && (useBrowserStore.getState().floating || !isWebStart(entry))) return;
     if (hero && tab && useBrowserStore.getState().activeTabId !== tab.id) return;
     handledFocusSequence = focusSequence;
     input.focus();
