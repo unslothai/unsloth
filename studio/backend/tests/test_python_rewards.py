@@ -1781,6 +1781,50 @@ def test_a_reward_that_leaves_a_thread_spinning_stops_the_worker(worker_factory,
         worker.score(["spin"], ["p"], ["c"], {})
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason = "only Linux reports waited children's CPU")
+def test_a_reward_that_keeps_running_short_subprocesses_stops_the_worker(
+    worker_factory, monkeypatch
+):
+    pytest.importorskip("psutil")
+    monkeypatch.setattr(python_rewards, "HEARTBEAT_SECONDS", 0.5)
+    monkeypatch.setattr(python_rewards, "IDLE_CPU_SECONDS", 0.2)
+    burn = "import time\nwhile time.process_time() < 0.08: pass"
+    code = (
+        "import subprocess, sys, threading\n"
+        "def _spin():\n"
+        "    while True:\n"
+        f"        subprocess.run([sys.executable, '-S', '-c', {burn!r}])\n"
+        "def reward(completions, **kw):\n"
+        "    threading.Thread(target = _spin, daemon = True).start()\n"
+        "    return [1.0] * len(completions)\n"
+    )
+    worker = worker_factory([_spec("spin", code)])
+    assert worker.score(["spin"], ["p"], ["c"], {}) == {"spin": [1.0]}
+    deadline = time.monotonic() + 8
+    while not worker._over_quota and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert worker._over_quota == "cpu"
+
+
+@pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize("ready", [[], None, {}, {"errors": [1]}])
+def test_a_malformed_startup_reply_is_a_reward_error_and_leaves_no_worker(ready, strict):
+    code = (
+        "import __main__\n"
+        "_put = __main__.put\n"
+        f"__main__.put = lambda path, result: _put(path, {ready!r})\n"
+        "def reward(completions, **kw):\n"
+        "    return [1.0]\n"
+    )
+    worker = RewardWorker([_spec("t", code)], mode = "full", strict = strict)
+    try:
+        with pytest.raises(PythonRewardError, match = "wrote an unreadable ready.json"):
+            worker.start()
+        assert worker._closed.is_set() and worker._proc is None and worker._workdir is None
+    finally:
+        worker.close()
+
+
 def test_an_idle_worker_is_not_stopped_for_cpu(worker_factory, monkeypatch):
     pytest.importorskip("psutil")
     monkeypatch.setattr(python_rewards, "HEARTBEAT_SECONDS", 0.5)

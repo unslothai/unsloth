@@ -348,7 +348,8 @@ def _tree_cpu(pid: int, extra = ()) -> float:
     for p in _worker_pids(pid, extra):
         try:
             t = psutil.Process(p).cpu_times()
-            total += t.user + t.system
+            # A child's time moves to its parent's children_* once waited for (always 0 off Linux).
+            total += t.user + t.system + t.children_user + t.children_system
         except Exception:  # noqa: BLE001 - a process that just exited
             continue
     return total
@@ -693,15 +694,17 @@ class RewardWorker:
                 "os_isolation": confinement is not None or bool(record and record.os_isolation),
             }
             ready = self._wait_for("ready.json", READY_TIMEOUT_SECONDS)
+            # Reward code has run by now and can write this file.
+            errors = ready.get("errors") if isinstance(ready, dict) else None
+            if not isinstance(errors, dict):
+                raise PythonRewardError("The reward worker wrote an unreadable ready.json.")
+            if errors and self.strict:
+                raise PythonRewardError(
+                    "; ".join(f"{name}: {message}" for name, message in sorted(errors.items()))
+                )
         except BaseException:
             self.close()
             raise
-        if ready.get("errors") and self.strict:
-            errors = ready["errors"]
-            self.close()
-            raise PythonRewardError(
-                "; ".join(f"{name}: {message}" for name, message in sorted(errors.items()))
-            )
         self._ready = True
         atexit.register(self.close)
         logger.info("Python reward worker started (%s)", self.isolation)
