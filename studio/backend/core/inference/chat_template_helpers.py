@@ -3300,8 +3300,8 @@ def append_assistant_turn(
 def joined_to_partial(stream, messages: list, continue_final_message: bool):
     """After a partial that ends in a space many models still write the next word with one of its own."""
     partial = trailing_assistant_text(messages) if continue_final_message else None
-    # A longer run is indentation, which the reply's space may complete.
-    if not re.search(r"\S \Z", partial or ""):
+    # An indentation that is no multiple of four may be cut inside: the reply's space completes it.
+    if not re.search(r"(?:\S |(?:\A|\n)(?: {4})+)\Z", partial or ""):
         yield from stream
         return
     with contextlib.closing(stream):

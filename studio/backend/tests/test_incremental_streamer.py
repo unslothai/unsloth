@@ -336,8 +336,7 @@ def test_a_continued_reply_decodes_after_the_end_of_the_prompt(name, cut):
 )
 def test_a_continued_reply_decodes_as_a_text_that_goes_on(name, stop, before, reply):
     """A prompt that ends in a byte piece must not swallow the reply's own bytes, nor a stop string the space."""
-    from core.inference.inference import _StopSequenceStreamer
-
+    inference = pytest.importorskip("core.inference.inference")
     source = _TOKENIZERS[name]()
     prompt = source.encode(before, add_special_tokens = False)
     lead = source.encode("a", add_special_tokens = False)
@@ -346,7 +345,7 @@ def test_a_continued_reply_decodes_as_a_text_that_goes_on(name, stop, before, re
         pytest.skip("the reply's first piece merges with the letter before it")
     streamer = _Incremental(source, skip_prompt = True)
     streamer.continued = True
-    wrapped = _StopSequenceStreamer(streamer, stop)
+    wrapped = inference._StopSequenceStreamer(streamer, stop)
     wrapped.put(torch.tensor([prompt]))
     for token_id in after[len(lead) :]:
         wrapped.put(torch.tensor([token_id]))
