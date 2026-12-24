@@ -299,13 +299,17 @@ def runtime_env(binary: str, base_env: Optional[dict[str, str]] = None) -> dict[
     var = _lib_path_var()
     bindir = str(Path(binary).resolve().parent)
     dirs = [bindir]
+    # After the caller's PATH, so an SDK or toolkit the user put on PATH still wins.
+    last = host_hip_sdk_dirs(bindir)
     if _needs_host_cuda_runtime(bindir):
-        dirs.extend(d for d in host_cuda_runtime_dirs() if d not in dirs)
+        llama = _llama_server_binary()
+        cuda = [d for d in host_cuda_runtime_dirs(llama or binary) if d != bindir]
+        if llama:
+            dirs += cuda
+        else:
+            last = [*cuda, *last]
     existing = env.get(var, "")
-    # After the caller's PATH, so an SDK the user put on PATH still wins.
-    env[var] = os.pathsep.join(
-        [*dirs, *([existing] if existing else []), *host_hip_sdk_dirs(bindir)]
-    )
+    env[var] = os.pathsep.join([*dirs, *([existing] if existing else []), *last])
     return env
 
 
@@ -335,12 +339,9 @@ def _llama_server_binary() -> Optional[str]:
         return None
 
 
-def host_cuda_runtime_dirs() -> list[str]:
-    """llama-server's CUDA runtime dirs. Its build dir is dropped off Windows: its libggml*.so share
-    sonames with the bundle's (Windows searches the executable's dir first)."""
-    binary = _llama_server_binary()
-    if not binary:
-        return []
+def host_cuda_runtime_dirs(binary: str) -> list[str]:
+    """CUDA runtime dirs llama-server's env gives ``binary`` (PyTorch's and the toolkit's). Its own dir is dropped off
+    Windows: llama.cpp's libggml*.so share sonames with the bundle's (Windows searches the executable's dir first)."""
     try:
         from core.inference.llama_cpp import LlamaCppBackend, _llama_lib_dir
 
@@ -358,7 +359,7 @@ def host_cuda_runtime_dirs() -> list[str]:
             out.append(d)
         return out
     except Exception as exc:  # noqa: BLE001 -- a launch must not fail on a path lookup
-        logger.debug("sd.cpp: CUDA runtime dirs from llama.cpp unavailable: %s", exc)
+        logger.debug("sd.cpp: CUDA runtime dirs unavailable: %s", exc)
         return []
 
 
