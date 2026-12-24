@@ -779,8 +779,8 @@ def _windows_rocm_igpu_ring(device: Any) -> bool:
 
 def _mapped_only_ring(device: Any) -> bool:
     """Whether ``device`` is an integrated NVIDIA GPU on Windows (RTX Spark): there the ring takes only the weights that
-    still lie in a mapped file. The stock ``.to()`` faults their pages in on one thread at 1.1 to 1.6 GB/s; weights in
-    host memory already copy at 5.3 GiB/s without it."""
+    still lie in a mapped file. The stock ``.to()`` faults their pages in on one thread: 13 s for the 27 GB
+    encoder of MiniMax-H3-Image, 2.1 s through the ring. Weights in host memory keep the stock copy, which is fast."""
     if sys.platform != "win32" or not _switch_on(FAST_UPLOAD_SPARK_ENV):
         return False
     from .host_pinning import cuda_is_integrated
