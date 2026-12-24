@@ -908,6 +908,10 @@ def _odf_inline(node: ET.Element, budget: _Budget) -> str:
             lines = _odf_blocks(body, budget) if body is not None else []
             if lines:
                 parts.append(" [" + " ".join(lines) + "]")
+        elif tag == _q("text", "hidden-text"):
+            if child.get(_q("text", "is-hidden")) != "true":
+                shown = child.get(_q("text", "string-value"))
+                parts.append(_odf_inline(child, budget) if shown is None else shown)
         elif _odf_hidden(child) or tag in (
             _q("office", "annotation"),
             _q("office", "binary-data"),

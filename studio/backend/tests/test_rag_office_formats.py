@@ -1861,6 +1861,18 @@ def test_odt_nested_hidden_content_does_not_hide_the_paragraph_around_it(
     assert _text(path) == expected
 
 
+def test_odt_reads_hidden_text_fields_only_while_they_are_shown(tmp_path):
+    # LibreOffice keeps the text in a hidden field, and may save a shown one with only its string-value.
+    path = _odf(
+        tmp_path / "fields.odt",
+        '<office:text><text:p>Limit<text:hidden-text text:condition="ooow:1==1" text:is-hidden="true"'
+        ' text:string-value=" $90">$90</text:hidden-text> applies</text:p>'
+        '<text:p>Approved<text:hidden-text text:condition="ooow:1==2" text:string-value=" $120"/></text:p>'
+        "<text:p>Paid<text:hidden-text> $70</text:hidden-text></text:p></office:text>",
+    )
+    assert _text(path) == "Limit applies\nApproved $120\nPaid $70"
+
+
 def test_ods_keeps_filtered_rows_hidden_columns_and_hidden_sheets(tmp_path):
     def row(attributes, *cells):
         cells = "".join(
