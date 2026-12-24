@@ -13,11 +13,18 @@ import os
 
 import torch
 
-__all__ = ["adam_8bit_blockwise_torch", "adam_32bit_torch", "quantize_2d_torch"]
+__all__ = [
+    "adam_8bit_blockwise_torch",
+    "adam_8bit_many_torch",
+    "adam_32bit_torch",
+    "quantize_2d_torch",
+]
 
 BLOCKSIZE = 256
 # Blocks per chunk, bounding the float temporaries on large weights.
 _CHUNK_BLOCKS = 1 << 14
+# Weights stepped as one, up to this many elements: a launch per weight and operation costs more than the maths.
+_MANY = 1 << 20
 
 
 def _scalars(step, lr, beta1, beta2, weight_decay, dtype, device):
@@ -32,29 +39,20 @@ def _scalars(step, lr, beta1, beta2, weight_decay, dtype, device):
     return beta1, beta2, correction2, step_size, decay
 
 
+def _boundaries(code, signed):
+    """x takes the code number of boundaries below it. They are the midpoints of bitsandbytes' search, which ends
+    on an even code and moves off it only strictly past a midpoint: an exact midpoint goes to the even code."""
+    upper = torch.cat((code[1:-1], code.new_ones(1)))  # its search starts with 1.0 as the upper end
+    middle = (code[:-1] + upper) * 0.5
+    below = torch.nextafter(middle, middle.new_full((), -float("inf")))
+    odd = torch.arange(middle.numel(), device = code.device) % 2 == 1
+    return torch.where(odd, below, middle)
+
+
 def quantize_2d_torch(code, x, signed):
-    """bitsandbytes' quantize_2D: binary search over the sorted 256-entry code, nearer side by
-    midpoint. Returns int64 codes."""
-    pivot = torch.full(x.shape, 127, dtype = torch.long, device = x.device)
-    upper_pivot = torch.full_like(pivot, 255)
-    lower_pivot = torch.zeros_like(pivot)
-    lower = torch.full_like(x, -1.0 if signed else 0.0)
-    upper = torch.ones_like(x)
-    val = code[pivot]
-    for k in range(7):
-        up = x > val
-        lower_pivot = torch.where(up, pivot, lower_pivot)
-        lower = torch.where(up, val, lower)
-        upper_pivot = torch.where(up, upper_pivot, pivot)
-        upper = torch.where(up, upper, val)
-        pivot = torch.where(up, pivot + (64 >> k), pivot - (64 >> k))
-        val = code[pivot]
-    up = x > val
-    return torch.where(
-        up,
-        torch.where(x > (upper + val) * 0.5, upper_pivot, pivot),
-        torch.where(x < (lower + val) * 0.5, lower_pivot, pivot),
-    )
+    """bitsandbytes' quantize_2D: the nearer of the sorted 256-entry code by midpoint. Returns int64 codes."""
+    q = torch.bucketize(x.contiguous(), _boundaries(code, signed))
+    return q.masked_fill_(torch.isnan(x), 0)
 
 
 def decay_first():
@@ -167,6 +165,55 @@ def adam_8bit_blockwise_torch(
             q2 = torch.where((s2 > 0) & (q2 == 0), 1, q2)
         flat_1[lo:hi] = q1.reshape(-1)[:valid].to(torch.uint8)
         flat_2[lo:hi] = q2.reshape(-1)[:valid].to(torch.uint8)
+
+
+def _side_by_side(tensors, pads, value):
+    """One flat copy, every tensor padded to whole blocks as adam_8bit_blockwise_torch pads one."""
+    first = tensors[0]
+    fill = first.new_full((BLOCKSIZE,), value)
+    parts = []
+    for t, pad in zip(tensors, pads):
+        parts.append(t.reshape(-1))
+        if pad:
+            parts.append(fill[:pad])
+    return torch.cat(parts)
+
+
+@torch.no_grad()
+def adam_8bit_many_torch(
+    members,
+    *scalars,
+    v_floor = False,
+):
+    """adam_8bit_blockwise_torch for many small weights of one device, dtype, code and hyperparameters, with the same
+    bits. members: (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2); scalars: step ... weight_decay."""
+    while members:
+        count = total = 0
+        while count < len(members) and (not count or total + members[count][0].numel() <= _MANY):
+            total += members[count][0].numel()
+            count += 1
+        part, members = members[:count], members[count:]
+        if count == 1:
+            adam_8bit_blockwise_torch(*part[0], *scalars, v_floor = v_floor)
+            continue
+        p, g, state1, state2, qmap1, qmap2, absmax1, absmax2 = zip(*part)
+        pads = [-t.numel() % BLOCKSIZE for t in p]
+        flat = [
+            _side_by_side(p, pads, 0),
+            _side_by_side(g, pads, 0),
+            _side_by_side(state1, pads, 128),
+            _side_by_side(state2, pads, 0),
+        ]
+        absmaxes = [torch.cat([a.reshape(-1) for a in absmax]) for absmax in (absmax1, absmax2)]
+        adam_8bit_blockwise_torch(*flat, qmap1[0], qmap2[0], *absmaxes, *scalars, v_floor = v_floor)
+        sizes = [n for t, pad in zip(p, pads) for n in ((t.numel(), pad) if pad else (t.numel(),))]
+        keep = [k for pad in pads for k in ((True, False) if pad else (True,))]
+        for home, new in ((p, flat[0]), (state1, flat[2]), (state2, flat[3])):
+            new = [t for t, k in zip(new.split(sizes), keep) if k]
+            torch._foreach_copy_([t.view(-1) for t in home], new)
+        blocks = [a.numel() for a in absmax1]
+        for home, new in ((absmax1, absmaxes[0]), (absmax2, absmaxes[1])):
+            torch._foreach_copy_([t.view(-1) for t in home], new.split(blocks))
 
 
 @torch.no_grad()

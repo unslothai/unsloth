@@ -216,7 +216,7 @@ from .media_decode_phase import denoise_phase as _denoise_phase
 from . import diffusion_bg_compile
 from . import video_lora
 from . import diffusion_render_thread as render_thread
-from .rocm_card_room import give_up as give_up_card_room, render_room
+from .rocm_card_room import give_up as give_up_card_room, lift_for_decode, render_room
 from .diffusion_fp16_guard import fp16_promotes_to_fp32
 from .diffusion_speed import (
     SPEED_DEFAULT,
@@ -20089,7 +20089,7 @@ class VideoBackend:
         # Riders sealed into this clip's denoise; empty renders exactly the single-clip path.
         riders: list = []
         row_seeds: list = []
-        with self._generate_lock, render_room(self._state, logger = logger):
+        with self._generate_lock, render_room(self._state, logger = logger, clip = True):
             # Never render beside a background compile; wait outside the state lock so status polls keep answering.
             pending_bg = getattr(self._state, "bg_compile", None)
             if pending_bg is not None and pending_bg.compiling():
@@ -21086,6 +21086,10 @@ class VideoBackend:
                     from .video_stream_residency import prepare_decode
 
                     prepare_decode(state.pipe, logger = logger)
+                    try:
+                        lift_for_decode(state)
+                    except Exception as exc:  # noqa: BLE001 - decode under the limit
+                        logger.warning("video.rocm_room: not lifted for the decode (%s)", exc)
                     if carry_by_scheduler:
                         logger.info(
                             "video.h3_stream_carry: %d carried copies read across forwards so far",

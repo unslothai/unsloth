@@ -61,6 +61,7 @@ from .browser_agent import (
 )
 from .computer_use import execute_computer_tool, is_computer_tool
 from .media_chat_tools import MEDIA_CHAT_TOOLS
+from .web_documents import document_text, may_be_document
 from . import file_history
 from . import self_kill_guard
 
@@ -77,6 +78,10 @@ _REQUEST_RESULT_BUDGET: ContextVar = ContextVar(
     "unsloth_request_result_budget_tokens",
     default = None,
 )
+
+_REQUEST_TEXT: ContextVar = ContextVar("unsloth_request_text", default = "")
+# None: the GGUF backend's tokenizer, if any.
+_REQUEST_COUNT_TEXT: ContextVar = ContextVar("unsloth_request_count_text", default = None)
 
 import uuid
 import time
@@ -153,7 +158,9 @@ from core.inference.providers import _metadata_host as _provider_metadata_host
 from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_limit
 from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
+from core.inference.nearest_text import nearest_text
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
+from core.inference.tool_time_zone import time_zone_env
 from integrations.blender import hosted as hosted_blender
 from core.research.redaction import _sanitize_public_query
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
@@ -187,6 +194,7 @@ EMPTY_SEARCH_RESULTS = (
 EMPTY_PAGE_TEXT = "(page returned no readable text)"
 _UNREADABLE_PAGE = re.compile(
     r"\((?:PDF contains no extractable text[^()]*|PDF content could not be read as text"
+    r"|start \d+ is past the end of this page[^()]*"
     r"|[^()]*; not readable as text)\)"
 )
 
@@ -10400,6 +10408,7 @@ def _build_safe_env(
         "HOME": workdir,
         "TMPDIR": temp_dir,
         "LANG": os.environ.get("LANG", "C.UTF-8"),
+        **time_zone_env(),
         "TERM": "dumb",
         "PYTHONIOENCODING": "utf-8",
         "PYTHONUNBUFFERED": "1",
@@ -10586,6 +10595,7 @@ def _build_bypass_env(workdir: str, *, private_temp_dir: "str | None" = None) ->
             env[var] = workdir
     env.setdefault("MPLBACKEND", "Agg")
     env["PYTHONUNBUFFERED"] = "1"
+    env.update(time_zone_env())
     return env
 
 
@@ -11868,13 +11878,38 @@ def apply_terminal_profile_for_request(
     return apply_terminal_profile_description(tools, profile)
 
 
+def _open_script(text: str, workdir: str, prefix: str, suffix: str) -> tuple[int, str]:
+    """A new file for the code or command ``text``, named after it: errors show the name, and the same
+    failure has to read the same, or a loop of it looks like progress. A random name if that is taken.
+    The caller drops the name from ``_active_scratch``, which holds one entry per name for all chats."""
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    name = f"{prefix}{digest}{suffix}"
+    path = os.path.join(workdir, name)
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    with _scratch_lock:
+        try:
+            if name not in _active_scratch:
+                fd = os.open(path, flags, 0o600)
+                _active_scratch.add(name)
+                return fd, path
+        except (
+            FileExistsError,
+            PermissionError,
+        ):  # Windows refuses the name of a file being deleted.
+            pass
+    fd, path = tempfile.mkstemp(suffix = suffix, prefix = prefix, dir = workdir)
+    with _scratch_lock:
+        _active_scratch.add(os.path.basename(path))
+    return fd, path
+
+
 def _shell_argv(command: str, workdir: str, confinement) -> "tuple[list[str], str | None]":
     """Keep a confined account's command text off argv: other accounts' tools can read
     /proc/<pid>/cmdline and Landlock cannot deny per-pid reads."""
     argv = _get_shell_cmd(command)
     if confinement is None or sys.platform == "win32" or argv[1] != "-c":
         return argv, None
-    fd, path = tempfile.mkstemp(suffix = ".sh", prefix = ".studio_cmd_", dir = workdir)
+    fd, path = _open_script(command, workdir, ".studio_cmd_", ".sh")
     with os.fdopen(fd, "w", encoding = "utf-8") as f:
         f.write(command)
     name = os.path.basename(path)
@@ -13492,10 +13527,14 @@ def _edit_file_resolve(
     candidate = raw
     # An absolute path already inside the workdir is real, not a habit to strip.
     already_inside = os.path.isabs(raw) and not _is_outside_workdir(raw, workdir)
+    mounted = False
     if not disable_sandbox and not already_inside:
         for prefix in _MISSING_PATH_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                candidate = candidate[len(prefix) :].lstrip("/")
+                inner = candidate[len(prefix) :].lstrip("/")
+                mounted = os.path.exists(prefix)
+                if not mounted:
+                    candidate = inner
                 break
     if not candidate:
         return None, "Error: 'path' is required."
@@ -13506,10 +13545,15 @@ def _edit_file_resolve(
         return None, f"Error: cannot resolve path '{raw}'."
     # Full access runs python/terminal unsandboxed already; confining this one only pushes models to cat.
     if not disable_sandbox and _is_outside_workdir(target, workdir):
+        advice = f"Use a relative path (for example '{os.path.basename(raw) or 'file.py'}')."
+        if mounted:
+            advice = "To write there, use python or terminal with that same path."
+            local = os.path.join(workdir, inner)
+            if os.path.isfile(local) and not _is_outside_workdir(local, workdir):
+                advice += f" To edit the working directory's own copy, use '{inner}'."
         return None, (
             f"Error: '{raw}' is outside this conversation's working directory, "
-            "which is the only place edit_file can write. Use a relative path "
-            f"(for example '{os.path.basename(raw) or 'file.py'}')."
+            f"which is the only place edit_file can write. {advice}"
         )
     return target, ""
 
@@ -13815,6 +13859,10 @@ def _edit_file_create(
 # Each entry is a full scan of up to 16 MiB; bounds a model-generated batch.
 _MAX_EDITS_PER_CALL = 100
 
+# What a failed edit shows of the file, over all edits of the call that had no match.
+_NEAREST_CHARS = 2000
+_NEAREST_SHOWN = 3
+
 # Bounds the matches one replace_all may expand into.
 _MAX_MATCH_SPANS = 10_000
 
@@ -13874,6 +13922,35 @@ def _edit_match_examples(text: str, old: str, start: int) -> str:
     )
 
 
+def _edit_nearest(before: str, old: str, number: int, room: int) -> str:
+    near = nearest_text(before, old, room)
+    if near is None:
+        return ""
+    lines = f"lines {near.first}-{near.last}" if near.last > near.first else f"line {near.first}"
+    return f"\nNearest to edit {number} in the file, {lines}:\n{near.text}"
+
+
+def _edit_not_found(
+    before: str, edits: "list[tuple[str, str, bool]]", first: int, name: str
+) -> str:
+    """Names every edit of the call that has no match and shows the text each comes nearest to: one
+    written from memory is mostly a few words off, and is sent again as it was if only told so."""
+    missing = [n for n, (old, _, _) in enumerate(edits, 1) if n >= first and old not in before]
+    error = (
+        f"Error: edit {first}'s 'old_string' was not found in {name}. It must match the file byte "
+        "for byte, including indentation. Nothing was written."
+    )
+    if len(missing) > 1:
+        error += f" Not found either: {', '.join(f'edit {n}' for n in missing[1:])}."
+    shown = missing[:_NEAREST_SHOWN]
+    near = "".join(
+        _edit_nearest(before, edits[n - 1][0], n, _NEAREST_CHARS // len(shown)) for n in shown
+    )
+    if not near:
+        return error + " Read the file and copy the text to replace out of it."
+    return f"{error} Copy the text to replace out of the file.{near}"
+
+
 def _edit_file_apply_all(
     before: str, edits: "list[tuple[str, str, bool]]", name: str
 ) -> "tuple[str, int, str, str, int, str]":
@@ -13895,18 +13972,7 @@ def _edit_file_apply_all(
             )
         start = before.find(old)
         if start < 0:
-            return (
-                "",
-                0,
-                "",
-                "",
-                0,
-                (
-                    f"Error: edit {index}'s 'old_string' was not found in {name}. It must "
-                    "match the file byte for byte, including indentation. Read the file and "
-                    "copy the text to replace out of it."
-                ),
-            )
+            return "", 0, "", "", 0, _edit_not_found(before, edits, index, name)
         # str.count misses overlapping candidates, e.g. two blank lines in a run of three.
         if not replace_all and before.find(old, start + 1) >= 0:
             return (
@@ -14027,12 +14093,6 @@ def _edit_file_apply(
     name = os.path.basename(target)
     # Before the no-op check: both strings empty is how a zero-byte file is created.
     if not edits[0][0]:
-        if len(edits) > 1:
-            return (
-                "Error: an empty 'old_string' creates the file, so it cannot be "
-                f"combined with the other {len(edits) - 1} edit(s). Create the file "
-                "in one call, then edit it in the next."
-            )
         result = _edit_file_create(
             target,
             edits[0][1],
@@ -14043,6 +14103,11 @@ def _edit_file_apply(
         )
         if result.startswith("Created "):
             created.append(target)
+            if others := len(edits) - 1:
+                result += (
+                    f"\nThe other {others} edit(s) of this call were not made. If they are still "
+                    "needed, send them in a call of their own."
+                )
         return result
     for index, (old, new, _) in enumerate(edits, 1):
         if not old:
@@ -14121,13 +14186,13 @@ WEB_SEARCH_TOOL = {
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "The search query",
-                },
                 "url": {
                     "type": "string",
-                    "description": "A URL to fetch full page content from (instead of searching). Use this to read a page found in search results.",
+                    "description": "A URL to fetch full page content from (instead of searching): one the user gave or one found in search results.",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "The words to search for. To read a page whose address you have, give url instead.",
                 },
                 "start": {
                     "type": "integer",
@@ -14143,6 +14208,7 @@ WEB_SEARCH_TOOL = {
 # Local models often emit q/search_query instead of query, or uri/href instead of url.
 _WEB_SEARCH_QUERY_ALIASES = ("query", "q", "search_query", "search", "text")
 _WEB_SEARCH_URL_ALIASES = ("url", "uri", "href", "link")
+_ADDRESS_RE = re.compile(r"(?:https?://|www\.)[^\s/.]+\.\S+", re.IGNORECASE)
 
 
 def _first_nonempty_arg(arguments: dict, keys: tuple[str, ...]) -> str:
@@ -14165,17 +14231,23 @@ def _web_search_start(arguments) -> int:
     start = arguments.get("start") if isinstance(arguments, dict) else None
     try:
         return max(0, int(start or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
 def canonicalize_web_search_arguments(arguments) -> dict:
-    # URL mode returns before _web_search reads query or image_queries, so they are dropped from the key.
+    # A page is read without image_queries; the query picks which passages of a cut page are shown.
     args = dict(arguments) if isinstance(arguments, dict) else {}
     query, url = _resolve_web_search_args(args)
+    # As search words, a bare address only finds other pages.
+    if not url and _ADDRESS_RE.fullmatch(query) and not args.get("image_queries"):
+        query, url = "", query
     if url:
         start = _web_search_start(args)
-        return {"url": url, "start": start} if start else {"url": url}
+        if start:
+            # Only a first read quotes passages, so a query changes nothing here.
+            return {"url": url, "start": start}
+        return {"url": url, "query": query} if query and query != url else {"url": url}
     canonical: dict = {}
     if query:
         canonical["query"] = query
@@ -16563,6 +16635,10 @@ def execute_tool(
     background_tasks: bool = False,
     edit_version = None,
     result_reader: str | None = None,
+    page_chars: int | None = None,
+    page_out: dict | None = None,
+    request_text: str = "",
+    count_text = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -16573,6 +16649,8 @@ def execute_tool(
     _REQUEST_CONTEXT_TOKENS.set(context_tokens)
     # A stale budget predates this turn's tool results, undercounting so the last result overflows.
     _REQUEST_RESULT_BUDGET.set(result_budget_tokens)
+    _REQUEST_TEXT.set(request_text or "")
+    _REQUEST_COUNT_TEXT.set(count_text)
     from .skills import session_project_skills, set_project_skills
 
     # Read again for each call, so a change to the project's skills applies to the next one.
@@ -16674,28 +16752,37 @@ def execute_tool(
             SkillError,
             read_skill_resource,
         )
+
+        # A model that spells out every optional argument sends null, not nothing.
+        resource = arguments.get("resource")
+        offset = arguments.get("offset")
+
+        def page_that_fits(page_chars):
+            page = read_skill_resource(
+                arguments.get("name") or "",
+                "SKILL.md" if resource is None else resource,
+                0 if offset is None else offset,
+                page_chars = page_chars,
+            )
+            return page if _fit_result_to_room(page, name) == page else None
+
         try:
-            page_chars = MAX_SKILL_PAGE_CHARS
-            # A model that spells out every optional argument sends null, not nothing.
-            resource = arguments.get("resource")
-            offset = arguments.get("offset")
-            while True:
-                result = read_skill_resource(
-                    arguments.get("name") or "",
-                    "SKILL.md" if resource is None else resource,
-                    0 if offset is None else offset,
-                    page_chars = page_chars,
-                )
-                fitted = _fit_result_to_room(result, name)
-                if fitted == result:
-                    return result
-                # Below this the page is nothing but its own header and footer.
-                if page_chars < MIN_SKILL_PAGE_CHARS:
-                    return (
-                        "Error: Not enough context room to read this skill resource. "
-                        "Reduce the conversation context and retry the same read_skill call."
-                    )
-                page_chars //= 2
+            best = page_that_fits(MAX_SKILL_PAGE_CHARS)
+            if best:
+                return best
+            fits, too_long = 0, MAX_SKILL_PAGE_CHARS
+            # Below the minimum the page is nothing but its own header and footer.
+            while too_long - fits > max(MIN_SKILL_PAGE_CHARS, fits // 8):
+                middle = (fits + too_long) // 2
+                page = page_that_fits(middle)
+                if page:
+                    best, fits = page, middle
+                else:
+                    too_long = middle
+            return best or (
+                "Error: Not enough context room to read this skill resource. "
+                "Reduce the conversation context and retry the same read_skill call."
+            )
         except SkillError as exc:
             error = f"Error: {exc}"
             fitted = _fit_result_to_room(error, name)
@@ -16934,6 +17021,11 @@ def execute_tool(
         if not query and not url and not _clean_image_queries(image_queries):
             return "No query provided."
         start = _web_search_start(arguments)
+        own_file, read_it = _own_file(url or query, session_id, result_reader, is_url = bool(url))
+        if url and own_file:
+            return f"Error: {own_file}{_NOT_READ}, not a web page. {read_it}"
+        if url and query:
+            _REQUEST_TEXT.set(f"{query}\n{request_text or ''}")
         if started_read is not None:
             return fit_output(started_read.result(start))
         return fit_output(
@@ -16946,6 +17038,11 @@ def execute_tool(
                 include_images = search_images,
                 image_queries = image_queries,
                 start = start,
+                page_chars = page_chars,
+                page_out = page_out,
+                note = f"\n\n{own_file}{_NOT_READ}, and this search did not read it. {read_it}"
+                if own_file
+                else "",
             ),
         )
     # Both run with the session's sandbox as cwd, so a chat deleted mid-call must not unlink it from under them.
@@ -17030,16 +17127,16 @@ def execute_tool(
             from .generate_image_tool import run_generate_image as run_media_tool
         else:
             from .generate_video_tool import run_generate_video as run_media_tool
+        from .moved_chats import note_generated
         with _session_in_flight(session_id):
-            return _fit_result_to_room(
-                run_media_tool(
-                    arguments,
-                    workdir = _get_workdir(session_id),
-                    cancel_event = cancel_event,
-                    timeout = effective_timeout,
-                ),
-                name,
+            result = run_media_tool(
+                arguments,
+                workdir = _get_workdir(session_id),
+                cancel_event = cancel_event,
+                timeout = effective_timeout,
             )
+            note_generated(session_id, result)
+            return _fit_result_to_room(result, name)
     return f"Unknown tool: {name}"
 
 
@@ -17428,6 +17525,9 @@ def _last_user_text(conversation: list[dict]) -> str:
     return ""
 
 
+_SHOWN_QUERY_CHARS = 200
+
+
 def build_synthetic_search_exchange(
     *,
     tool_name: str,
@@ -17444,6 +17544,9 @@ def build_synthetic_search_exchange(
     import uuid as _uuid
 
     call_id = call_prefix + _uuid.uuid4().hex[:id_digits]
+    # The model reads the whole request right before this call: a long one would take its room twice.
+    if len(query) > _SHOWN_QUERY_CHARS:
+        query = query[:_SHOWN_QUERY_CHARS].rstrip() + "..."
     args = {"query": query}
     full_result = (
         text
@@ -17568,6 +17671,7 @@ def build_conversation_recall(
     if not found:
         return None
     text, sources = found
+    text = _STALE_READ_ON_RE.sub(_READ_ENDED, text)
 
     if style == "inline":
         return {
@@ -17997,7 +18101,7 @@ _HTML_CONTENT_START_RE = re.compile(rb"<(main|article|h1)[\s>]", re.IGNORECASE)
 # keep % safe to avoid encoding existing escapes as %25.
 _IRI_PATH_SAFE = "/%:@!$&'()*+,;="
 _IRI_QUERY_SAFE = "/%:@!$&'()*+,;=?"
-# PDF cross-reference data at EOF requires the whole body.
+# The index of a PDF or an Office file is at its end, so the whole body is needed.
 _MAX_PDF_FETCH_BYTES = 10 * 1024 * 1024
 _MAX_WEB_PDF_PAGES = 50
 # binary threshold excludes whitespace and ESC; allow 16 glitches or 12.5%, whichever is larger.
@@ -19479,7 +19583,7 @@ def _fetch_url_raw(
                     meta_out["reason"] = str(getattr(resp, "reason", "") or "")
                     meta_out["headers"] = list(resp.headers.items())
                 return http_error, raw_bytes, content_type
-            if not declared_pdf and _has_pdf_magic(raw_bytes):
+            if not declared_pdf and (_has_pdf_magic(raw_bytes) or may_be_document(raw_bytes)):
                 tail_error, tail = _read_capped_body(
                     resp,
                     _MAX_PDF_FETCH_BYTES - len(raw_bytes) + 1,
@@ -19540,6 +19644,34 @@ def _fetch_url_raw(
                 pdf_text = "(PDF contains no extractable text)"
             # The true type routes extracted text away from html_to_markdown.
             return None, pdf_text, "application/pdf"
+
+        if may_be_document(raw_bytes):
+            if len(raw_bytes) > _MAX_PDF_FETCH_BYTES:
+                return (
+                    "(document exceeds the download limit; not readable as text)",
+                    "",
+                    content_type,
+                )
+            budget_error = _fetch_budget_exceeded(deadline, cancel_event)
+            if budget_error is not None:
+                return budget_error, "", content_type
+            try:
+                document = document_text(
+                    raw_bytes,
+                    _MAX_FETCH_BYTES,
+                    lambda: _fetch_budget_exceeded(deadline, cancel_event),
+                )
+            except Exception as exc:
+                logger.debug("web document text extraction failed (%s)", type(exc).__name__)
+                unreadable = "(document could not be read; not readable as text)"
+                return (
+                    _fetch_budget_exceeded(deadline, cancel_event) or unreadable,
+                    "",
+                    content_type,
+                )
+            if document is not None:
+                empty = "(document contains no text; not readable as text)"
+                return None, document or empty, "text/plain"
 
         # Reject known-binary MIME types before decoding; show a placeholder, not replacement chars.
         if not _is_text_candidate_content_type(content_type):
@@ -19896,14 +20028,30 @@ def set_local_tokenizer_applies(applies: bool) -> None:
     _LOCAL_TOKENIZER_APPLIES.set(bool(applies))
 
 
+class _RequestTokenizer:
+    """Stands in for the GGUF backend in `_loaded_token_counter`."""
+
+    is_loaded = True
+
+    def __init__(self, count_text, context_length: int):
+        self._count_text = count_text
+        self.context_length = context_length
+
+    def count_chat_tokens(self, messages, *_, **__) -> int:
+        return self._count_text(messages[0]["content"])
+
+
 def _loaded_token_counter(ctx: int):
     """Uses the GGUF backend only when its window matches, so other models are never priced by it."""
-    if not _LOCAL_TOKENIZER_APPLIES.get():
+    count_text = _REQUEST_COUNT_TEXT.get()
+    if count_text is None and not _LOCAL_TOKENIZER_APPLIES.get():
         return None
     try:
         from routes.inference import get_llama_cpp_backend  # noqa: PLC0415
 
-        llama = get_llama_cpp_backend()
+        llama = (
+            get_llama_cpp_backend() if count_text is None else _RequestTokenizer(count_text, ctx)
+        )
         if not getattr(llama, "is_loaded", False):
             return None
         if getattr(llama, "context_length", None) != ctx:
@@ -20021,6 +20169,8 @@ def _exact_prefix_chars(
     if counter is None:
         return chars
     # Returns a measured fit, the estimate, or the floor, never an unmeasured shrink.
+    # Aims just under the budget: a tiny cut can save no token, and the bisection then drops half the page.
+    goal = token_budget - max(1.0, token_budget / 200)
     previous = None  # the last (chars, tokens) pair, for the secant step below
     for _ in range(_EXACT_FIT_PASSES):
         # A count that already fits can skip pricing the baseline. See `_count`.
@@ -20029,13 +20179,13 @@ def _exact_prefix_chars(
             return chars  # nothing to measure with; the estimate stands, as before
         if spent <= token_budget:
             return chars  # measured, not assumed
-        fitted = int(chars * token_budget / spent)
+        fitted = int(chars * goal / spent)
         if previous is not None:
             # Two measurements price the tail that was cut; take the smaller step.
             prior_chars, prior_spent = previous
             per_char = (prior_spent - spent) / (prior_chars - chars)
             if per_char > 0:
-                fitted = min(fitted, chars - int((spent - token_budget) / per_char))
+                fitted = min(fitted, chars - int((spent - goal) / per_char))
             else:
                 # Removing characters did not save a token. Bisect toward the
                 # floor so a plateau cannot consume every remaining probe.
@@ -20119,7 +20269,31 @@ def _dense_char_limit(
 
 
 _PAGE_READ_ON_NOTICE = '\n\n... (truncated, {} chars total. To read the rest, call web_search again with the same url and "start": {}.)'
-_PAGE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)") + r"\Z")
+_PAGE_MATCHES = "\n\nWhat the rest of the page says about the request:\n"
+_PAGE_READ_ON_RE = re.compile(
+    re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)")
+    + rf"(?P<matches>{re.escape(_PAGE_MATCHES)}(?s:.+))?\Z"
+)
+# A recalled page read ends on the position to read on from, which later reads have passed.
+_STALE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)"))
+_READ_ENDED = "\n\n... (this earlier read ended here)"
+
+
+_BREAKS = (re.compile(r"\n"), re.compile(r"[.!?。！？](?=\s)|[。！？]"), re.compile(r"\s"))
+
+
+def _between_lines(text: str, cut: int) -> int:
+    """``cut``, or a little before it where a line, a sentence or at least a word ends: a fact split
+    over two reads is whole in neither."""
+    if not 0 < cut < len(text) or text[cut] == "\n":
+        return cut
+    since = cut - min(cut // 8, 400)
+    for ends in _BREAKS:
+        # One further, to see the space after a sentence that ends at the cut.
+        found = [m.end() for m in ends.finditer(text, since, cut + 1) if m.end() <= cut]
+        if found:
+            return found[-1]
+    return cut
 
 
 def _truncate_page_text(
@@ -20135,7 +20309,44 @@ def _truncate_page_text(
     cut = _dense_char_limit(window, max_chars)
     if len(window) <= cut:
         return window
-    return window[:cut] + _PAGE_READ_ON_NOTICE.format(len(text), start + cut)
+    cut = _between_lines(window, cut)
+    found = "" if start else _page_matches(text, cut, max_chars)
+    if found:
+        cut = _page_end(text, cut, max_chars, len(found))
+    return window[:cut] + _PAGE_READ_ON_NOTICE.format(len(text), start + cut) + found
+
+
+def _page_end(text: str, cut: int, max_chars: int, beside: int) -> int:
+    """Where the page ends with ``beside`` characters of matches: they take room the window has
+    left, else the page's own."""
+    room = max(0, _dense_char_limit(text, max_chars + beside) - beside)
+    return min(cut, _between_lines(text, room))
+
+
+def _page_matches(text: str, cut: int, max_chars: int) -> str:
+    """Passages past ``cut`` that bear on the request, for the first read of a page only: they are
+    from all of the rest, so the reads that follow need not say them again."""
+    request = _REQUEST_TEXT.get()
+    if not request or cut <= 0:
+        return ""
+    from . import cut_matches  # noqa: PLC0415
+
+    beside = _dense_char_limit(text, max_chars + cut_matches.MAX_CHARS) - cut
+    room = min(cut_matches.MAX_CHARS, max(beside, int(cut * cut_matches.SHARE)))
+    begin, page_end = cut, None
+    if room > beside:
+        # Somewhat early: the page ends between two lines, and gives up room for the list of places too.
+        begin = max(0, cut - (room - beside) - cut // 8)
+
+        def page_end(chars: int) -> int:
+            return _page_end(text, cut, max_chars, chars + len(_PAGE_MATCHES))
+
+    try:
+        found = cut_matches.told(text, begin, request, room - len(_PAGE_MATCHES), page_end)
+    except Exception:  # noqa: BLE001 -- the page itself is still an answer
+        logger.debug("page matches failed", exc_info = True)
+        return ""
+    return _PAGE_MATCHES + found if found else ""
 
 
 def _fetch_page_text(
@@ -20146,11 +20357,15 @@ def _fetch_page_text(
     cancel_event = None,
     website_policy: dict | None = None,
     start: int = 0,
+    page_out: dict | None = None,
 ) -> str:
     """Fetches a URL as readable text (HTML to Markdown); blocks private, loopback and link-local hosts"""
     page = _download_page(
         url, timeout = timeout, cancel_event = cancel_event, website_policy = website_policy
     )
+    if page_out is not None:
+        # The text of a page can itself start like an error.
+        page_out["read"] = not isinstance(page, str)
     return _render_page(page, max_chars, start)
 
 
@@ -20806,6 +21021,80 @@ def _note_text_search_outcome(found: bool, error, timeout) -> None:
         _text_search_failed_at = None if empty else time.monotonic()
 
 
+_ADDRESS_IN_QUERY = re.compile(
+    r"(?<!site:)(?:https?://|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|dev|ai|app)/)"
+    r"[^\s\"'<>`“”，。；：！？、（）【】《》「」]+",
+    re.IGNORECASE,
+)
+
+
+_NOT_OPENED = "\n\nThis was a search: it did not open "
+_NOT_READ = " is a file in your working folder"
+_SEARCH_NOTE = re.compile(rf"{_NOT_OPENED}|\n\n\S+{_NOT_READ}")
+
+
+def _not_opened(query: str, website_policy) -> str:
+    from .web_access_policy import check_url_access
+
+    match = _ADDRESS_IN_QUERY.search(query)
+    if match is None:
+        return ""
+    address = match.group()
+    while address[-1] in ".,;:!?]}*" or (
+        address[-1] == ")" and address.count(")") > address.count("(")
+    ):
+        address = address[:-1]
+    if "://" not in address:
+        address = f"https://{address}"
+    if not check_url_access(address, website_policy)[0]:
+        return ""
+    return f'{_NOT_OPENED}{address}. To open it, call web_search with {{"url": "{address}"}}.'
+
+
+_FILE_IN_QUERY = re.compile(
+    r"(?<![\w@:/.-])(?:\.?/)?((?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.[a-z]\w{0,7})(?![\w/-])", re.I
+)
+
+
+def _own_file(
+    text: str,
+    session_id,
+    reader: str | None,
+    is_url: bool = False,
+) -> "tuple[str, str]":
+    if is_url:
+        whole = _FILE_IN_QUERY.fullmatch(text.removeprefix("file://"))
+        names = [whole[1]] if whole else []
+    else:
+        names = list(dict.fromkeys(_FILE_IN_QUERY.findall(text)))
+    if not names or not reader:
+        return "", ""
+    try:
+        folder = resolve_sandbox_workdir(session_id)
+    except Exception:  # a missing project folder must not fail the search
+        return "", ""
+    for name in names[:8]:
+        path = os.path.join(folder, name)
+        if os.path.isfile(path) and _contained_in_root(path, folder):
+            # cmd reads the / of `type src/app.js` as a switch.
+            show = f"cat {name}" if _posix_tools_available() else "type " + name.replace("/", "\\")
+            call = (
+                {"command": show}
+                if reader == "terminal"
+                else {"code": f"print(open('{name}').read())"}
+            )
+            return name, f"To read it, call {reader} with {json.dumps(call, ensure_ascii = False)}."
+    return "", ""
+
+
+def is_own_file_url(url: str, session_id) -> bool:
+    return bool(_own_file(url.strip(), session_id, "python", is_url = True)[0])
+
+
+def found_nothing(web_result: str) -> bool:
+    return _SEARCH_NOTE.split(web_result, 1)[0].strip() in EMPTY_SEARCH_RESULTS
+
+
 def _search_snippets(parts, footer):
     separator = "\n\n---\n\n"
     room = _request_result_room()
@@ -20846,15 +21135,20 @@ def _web_search(
     include_images: bool = False,
     image_queries = None,
     start: int = 0,
+    page_chars: int | None = None,
+    page_out: dict | None = None,
+    note: str = "",
 ) -> str:
     """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone."""
     if url and url.strip():
         return _fetch_page_text(
             url.strip(),
+            max_chars = min(page_chars, _page_char_budget()) if page_chars else None,
             timeout = _url_read_timeout(timeout),
             cancel_event = cancel_event,
             website_policy = website_policy,
             start = start,
+            **({} if page_out is None else {"page_out": page_out}),
         )
 
     subjects = _clean_image_queries(image_queries)
@@ -20882,6 +21176,7 @@ def _web_search(
     if cancel_event is not None and cancel_event.is_set():
         return "Search cancelled."
     sweep = None
+    not_opened = _not_opened(query, website_policy) or note
     try:
         from .web_access_policy import check_url_access, scope_search_query
 
@@ -20972,9 +21267,12 @@ def _web_search(
             raise last_error
         if not results:
             return _empty_result_with_requested_images(
-                EMPTY_SEARCH_RESULTS[1]
-                if rejected_results and restricted
-                else EMPTY_SEARCH_RESULTS[0],
+                (
+                    EMPTY_SEARCH_RESULTS[1]
+                    if rejected_results and restricted
+                    else EMPTY_SEARCH_RESULTS[0]
+                )
+                + not_opened,
                 subjects,
                 include_images,
                 timeout,
@@ -20995,7 +21293,7 @@ def _web_search(
             parts.append((f"Title: {title}\nURL: {href}\nSnippet: ", snippet))
         if not parts:
             return _empty_result_with_requested_images(
-                EMPTY_SEARCH_RESULTS[1],
+                EMPTY_SEARCH_RESULTS[1] + not_opened,
                 subjects,
                 include_images,
                 timeout,
@@ -21008,7 +21306,7 @@ def _web_search(
             "To get the full page content, call web_search with "
             'the url parameter (e.g. {"url": "<URL>"}).'
         )
-        text = _search_snippets(parts, footer)
+        text = _search_snippets(parts, footer + not_opened)
         if wikipedia_fallback:
             text = (
                 "General web search was unavailable or returned no usable results. "
@@ -21038,7 +21336,7 @@ def _web_search(
         # ddgs raises on an empty sweep; attach requested images only to empty results, not genuine errors.
         if failure == EMPTY_SEARCH_RESULTS[0]:
             return _empty_result_with_requested_images(
-                failure,
+                failure + not_opened,
                 subjects,
                 include_images,
                 timeout,
@@ -21046,7 +21344,7 @@ def _web_search(
                 website_policy,
                 sweep,
             )
-        return failure
+        return failure + not_opened
 
 
 # Bounds the credential scan; no search engine uses a query this long.
@@ -24675,8 +24973,12 @@ def _truncate(
     if _request_result_room() is not None:
         cost += _RESULT_NOTICE_RESERVE
         limit = _dense_char_limit(text, cap, cost)
-    if limit <= 0 and len(_zero_room_stub(size, None, True)) >= len(text):
-        return text + hint
+    if limit <= 0:
+        from .tool_call_parser import starved_result_message  # noqa: PLC0415
+
+        # What is said instead takes as much room as the result itself.
+        if len(starved_result_message("", _zero_room_stub(size, None, True))) >= len(text):
+            return text + hint
     if reader in _TOOL_TEXT_READERS:
         spill, complete = _save_reader_output(text, session_id, None)
         if limit > 0 and spill:
@@ -24844,8 +25146,10 @@ def _fit_result_to_room(
         )
         total, next_start = int(read_on.group(1)), int(read_on.group(2))
         if limit:
-            next_start = max(0, next_start - (len(page) - min(limit, len(page))))
-            return page[:limit] + _PAGE_READ_ON_NOTICE.format(total, next_start) + suffix
+            limit = _between_lines(page, min(limit, len(page)))
+            next_start = max(0, next_start - (len(page) - limit))
+            matches = read_on.group("matches") or ""
+            return page[:limit] + _PAGE_READ_ON_NOTICE.format(total, next_start) + matches + suffix
         # No room for the notice: the short form, cut as any other result.
         body = page + f"\n\n... (truncated, {total} chars total)"
         text = body + suffix
@@ -24963,7 +25267,8 @@ def _posix_tools_available() -> bool:
 
 # Dot-directory so `_snapshot_workdir_files` skips it and no phantom download card appears.
 _SPILL_DIR = ".unsloth_tool_output"
-_SPILL_KEEP = 20
+# Per chat. A long request's record still names its first files; the size of all is the real limit.
+_SPILL_KEEP = 200
 # Bounds disk use; the subprocess file-size limit does not apply to piped output.
 _SPILL_MAX_BYTES = 8 * 1024 * 1024
 
@@ -25293,15 +25598,40 @@ def save_sandbox_upload(
     return {"name": name, "path": os.path.join(workdir, name), "replaced": replaced}
 
 
-def _install_upload(workdir: str, name: str, chunks: "Iterable[bytes]", overwrite: bool) -> bool:
+def _link_in(source: str, name: str, dir_fd: "int | None") -> None:
+    """Gives the file its name, never over one a tool put there: FileExistsError."""
+    at = {} if dir_fd is None else {"dir_fd": dir_fd}
+    pair = {} if dir_fd is None else {"src_dir_fd": dir_fd, "dst_dir_fd": dir_fd}
+    try:
+        os.link(source, name, **pair, **_LINK_NOFOLLOW)
+    except (FileExistsError, FileNotFoundError):
+        raise
+    except OSError:
+        # A volume without hard links: claim the name exclusively, then rename onto the claim.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        os.close(os.open(name, flags, 0o600, **at))
+        os.replace(source, name, **pair)
+    else:
+        _quiet_unlink(source, dir_fd = dir_fd)
+
+
+def _install_upload(
+    workdir: str,
+    name: str,
+    chunks: "Iterable[bytes]",
+    overwrite: bool,
+    keep_as: "str | None" = None,
+) -> bool:
     """Stream into a fresh O_EXCL file, then link it in or, when replacing, rename onto the name. Through a
-    directory descriptor where the platform has one, like the spill writer, so no link is followed."""
-    dir_fd = (
-        os.open(workdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW) if _DIR_FD_WRITES else None
-    )
-    tmp, dest = f".tmp-{uuid.uuid4().hex[:12]}", name
-    if dir_fd is None:
-        tmp, dest = os.path.join(workdir, tmp), os.path.join(workdir, name)
+    directory descriptor where the platform has one, like the spill writer, so no link is followed.
+    The replaced file stays next to it as *keep_as*."""
+    if "/" in name:
+        dir_fd, dest, _path = file_history._open_parent(workdir, name, create_dirs = True)
+    elif _DIR_FD_WRITES:
+        dir_fd, dest = os.open(workdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW), name
+    else:
+        dir_fd, dest = None, os.path.join(workdir, name)
+    tmp = os.path.join(os.path.dirname(dest), f".tmp-{uuid.uuid4().hex[:12]}")
     at = {} if dir_fd is None else {"dir_fd": dir_fd}
     pair = {} if dir_fd is None else {"src_dir_fd": dir_fd, "dst_dir_fd": dir_fd}
     flags = (
@@ -25322,22 +25652,18 @@ def _install_upload(workdir: str, name: str, chunks: "Iterable[bytes]", overwrit
             existed = False
         if existed and not overwrite:
             raise SandboxUploadExists(name)
-        if not existed:
-            try:
-                # link, not rename: it fails when a tool took the name since the check.
-                os.link(tmp, dest, **pair, **_LINK_NOFOLLOW)
-                return False
-            except FileExistsError:
-                if not overwrite:
-                    raise SandboxUploadExists(name) from None
-            except OSError:
-                # A volume without hard links: claim the name exclusively, then rename onto the claim.
+        try:
+            if existed and keep_as:
+                # Out of the way first: what takes the name from here on is another file.
+                os.replace(dest, os.path.join(os.path.dirname(dest), keep_as), **pair)
+                overwrite = False
+            if not (existed and overwrite):
                 try:
-                    os.close(os.open(dest, flags, 0o600, **at))
+                    _link_in(tmp, dest, dir_fd)
+                    return existed
                 except FileExistsError:
                     if not overwrite:
                         raise SandboxUploadExists(name) from None
-        try:
             os.replace(tmp, dest, **pair)
         except (IsADirectoryError, NotADirectoryError, PermissionError) as exc:
             # A folder holds the name (Windows reports that as access denied).
@@ -26067,7 +26393,8 @@ def _drain_process_output(
         # Also kill the pre-captured group in case the leader was reaped first.
         _killpg_captured(pgid)
         try:
-            _wait_process(proc, 5)
+            # A dispatched Windows container stops the call 5s after our limit: wait past that.
+            _wait_process(proc, 10 if getattr(proc, "_mxc_dispatched", False) else 5)
         except subprocess.TimeoutExpired:
             pass
     # A grandchild holding the inherited stdout outlives the leader: stop the group once the reader has
@@ -26669,11 +26996,9 @@ def _python_exec(
     _before = _snapshot_and_history_begin(workdir, call_token, session_id)
     try:
         # In the workdir: sys.path[0] keeps earlier helpers importable and __file__ in the sandbox.
-        fd, tmp_path = tempfile.mkstemp(suffix = ".py", prefix = "studio_exec_", dir = workdir)
+        fd, tmp_path = _open_script(code, workdir, "studio_exec_", ".py")
         # utf-8 so non-ASCII code survives Windows cp1252.
         _scratch_name = os.path.basename(tmp_path)
-        with _scratch_lock:
-            _active_scratch.add(_scratch_name)
         with os.fdopen(fd, "w", encoding = source_encoding) as f:
             f.write(code)
 
@@ -27023,9 +27348,6 @@ def _bash_exec(
             shell_argv, _scratch_name = [_windows_system_cmd(), "/c", command], None
         else:
             shell_argv, _scratch_name = _shell_argv(command, workdir, confinement)
-        if _scratch_name:
-            with _scratch_lock:
-                _active_scratch.add(_scratch_name)
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
         # A chosen project folder in Auto keeps this cmd but runs it with software safeguards, unless the project keeps the sandbox.

@@ -1539,6 +1539,11 @@ export const hi = {
       failedToDeleteRun: "रन हटाने में विफल",
       failedToRenameChat: "चैट का नाम बदलने में विफल",
       failedToRenameRun: "रन का नाम बदलने में विफल",
+      filesKept: "कॉपी नहीं हुईं: {names}",
+      filesKeptDescription: "वे चैट के पिछले फ़ोल्डर में ही हैं, जहाँ मॉडल अब उन्हें नहीं खोल सकता।",
+      filesKeptOwnFolder: "यह प्रोजेक्ट आपके अपने फ़ोल्डर में काम करता है, इसलिए उसमें कुछ नहीं जोड़ा गया। फ़ाइलें चैट के पिछले फ़ोल्डर में ही हैं, जहाँ मॉडल अब उन्हें नहीं खोल सकता।",
+      filesRenamed: "नए नाम से कॉपी हुईं: {names}",
+      filesRenamedDescription: "पुराना नाम पहले से किसी और फ़ाइल का था।",
     },
   },
   settings: {
@@ -1920,7 +1925,6 @@ export const hi = {
       fromAppsDescription:
         "ये ऐप इस कंप्यूटर पर मिले हैं। इंपोर्ट करने से पहले देख लें कि आप क्या लाना चाहते हैं।",
       lastImported: "पिछला इंपोर्ट: {when}",
-      reviewFirst: "इंपोर्ट करने से पहले उपलब्ध आइटम देखें",
       recents: "प्रोजेक्ट के बाहर की चैट",
       chatCount: "{count} चैट",
       chatCountOne: "1 चैट",
@@ -1956,7 +1960,26 @@ export const hi = {
       addedInstructions: "निर्देश मेमोरी में जोड़ दिए गए।",
       addedMcpServer: "1 MCP सर्वर बंद स्थिति में जोड़ा गया।",
       addedMcpServers: "{count} MCP सर्वर बंद स्थिति में जोड़े गए।",
-      notFound: "इस कंप्यूटर पर {source} की चैट नहीं मिलीं।",
+      notFound: "इस कंप्यूटर पर चैट वाला कोई और ऐप नहीं मिला।",
+      unreadable:
+        "{source} यहाँ है, लेकिन इसकी चैट पढ़ी नहीं जा सकीं। इसे बंद करके फिर से कोशिश करें।",
+      checkingApps: "इस कंप्यूटर पर ऐप खोजे जा रहे हैं…",
+      llamaCppDescription:
+        "इसकी चैट आपके ब्राउज़र में हैं, इसलिए पहले उन्हें एक्सपोर्ट करें",
+      llamaCppTitle: "llama.cpp से इंपोर्ट करें",
+      llamaCppIntro:
+        "llama.cpp चैट को उसी ब्राउज़र में रखता है जिसमें आप उसे चलाते हैं, जहाँ दूसरे ऐप उन्हें नहीं पढ़ सकते। एक्सपोर्ट करने में बस एक पल लगता है।",
+      llamaCppOpen: "जिस ब्राउज़र में आप चैट करते हैं, उसमें llama.cpp खोलें।",
+      llamaCppExport:
+        "Settings > Data पर जाएँ, Everything चुनें और Export पर क्लिक करें।",
+      llamaCppChoose:
+        "डाउनलोड की गई फ़ाइल यहाँ चुनें। बाद में दोबारा करने पर सिर्फ़ नई चीज़ें जुड़ेंगी।",
+      chooseFile: "फ़ाइल चुनें…",
+      importAlreadyHere: "पहले से Unsloth में, कुछ नया नहीं: {count}।",
+      importKnown:
+        "पहले से Unsloth में: {updated} में नए संदेश जुड़े, {unchanged} में कुछ नया नहीं।",
+      skippedChats:
+        "छोड़ी गईं: {count} बिना संदेश वाली या पहले Unsloth से हटाई गई।",
       fromFileSection: "फ़ाइलों से इंपोर्ट करें",
       importFiles: "फ़ाइलें…",
       importFolder: "फ़ोल्डर…",
@@ -4908,6 +4931,11 @@ export const hi = {
         dockerUpdateCommand: "Docker अपडेट कमांड",
         dockerPullThenRecreate: "सबसे नई इमेज पर जाने के लिए उसे pull करें, फिर कंटेनर हटाएँ और उसी docker run कमांड और उन्हीं volumes के साथ फिर से शुरू करें। volumes Unsloth का डेटा रखते हैं:",
         dockerPullCommand: "docker pull कमांड",
+        dockerDataNotKept: "Unsloth का डेटा किसी नाम वाले volume या होस्ट के फ़ोल्डर पर नहीं है, इसलिए यह कंटेनर हटाने पर आपका अकाउंट, चैट, प्रोजेक्ट और ट्रेन किए गए मॉडल खो जाएँगे।",
+        dockerCopyData: "इन्हें बचाने के लिए, सबसे नई इमेज पर जाने से पहले इन्हें एक नए volume में कॉपी करें। यह कमांड पहले Unsloth को रोकता है। कंटेनर के दूसरे फ़ोल्डरों में सहेजी गई फ़ाइलें कॉपी नहीं होतीं। Windows पर इसे कमांड प्रॉम्प्ट (cmd) में चलाएँ, क्योंकि PowerShell कॉपी को खराब कर सकता है:",
+        dockerCopyDataCommand: "Docker कॉपी कमांड",
+        dockerPullThenAddVolume: "फिर सबसे नई इमेज pull करें, कंटेनर हटाएँ और उसी docker run कमांड में नीचे दिया गया volume विकल्प जोड़कर उसे फिर से शुरू करें:",
+        dockerVolumeOption: "docker run का volume विकल्प",
         desktopReady: "डेस्कटॉप ऐप अपडेट",
         desktopReadyDescription:
           "जाँचें कि डेस्कटॉप ऐप का कोई नया संस्करण उपलब्ध है या नहीं।",
@@ -7579,18 +7607,11 @@ export const hi = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "बैकएंड अपडेट हो रहा है...",
-    updatingUnslothAndBackend: "Unsloth और बैकएंड अपडेट हो रहे हैं...",
-    downloadingApp: "ऐप अपडेट डाउनलोड हो रहा है...",
-    installing: "अपडेट इंस्टॉल हो रहा है...",
+    updatingUnslothAndBackend: "Unsloth और बैकएंड अपडेट हो रहे हैं",
+    installing: "अपडेट इंस्टॉल हो रहा है",
+    restartWhenDone: "इंस्टॉल पूरा होने पर Unsloth फिर से शुरू होगा।",
     failed: "अपडेट विफल रहा",
-    updating: "अपडेट हो रहा है...",
-    updatingBackendDetail: "इसमें कुछ मिनट लग सकते हैं। ऐप बंद न करें।",
-    percentDownloaded: "{percent}% डाउनलोड हुआ",
-    restartShortly: "ऐप जल्द ही रीस्टार्ट होगा।",
     failedDetail: "अपडेट के दौरान कुछ गलत हो गया।",
-    downloadingFile: "{file} डाउनलोड हो रहा है",
-    downloadingAppLabel: "ऐप अपडेट डाउनलोड हो रहा है",
     skipRestart: "छोड़ें और रीस्टार्ट करें",
     banner: {
       dismiss: "ऐप अपडेट सूचना खारिज करें",
@@ -7768,6 +7789,16 @@ export const hi = {
       title: "Unsloth में आपका स्वागत है",
       titleName: "स्वागत है, {name}",
       body: "ओपन मॉडल अपने कंप्यूटर पर ही चलाएँ और ट्रेन करें।",
+    },
+    import: {
+      title: "अपनी चैट लाएँ",
+      body: "इस कंप्यूटर पर मिलीं। मूल चैट जहाँ हैं वहीं रहेंगी।",
+      doneTitle: "इंपोर्ट हो गया",
+      doneBody: "आपकी चैट साइडबार में हैं",
+      failed:
+        "{sources} से इंपोर्ट नहीं हो सका। आप सेटिंग्स में फिर से कोशिश कर सकते हैं।",
+      partial:
+        "{sources} की कुछ चैट इंपोर्ट नहीं हो सकीं। आप सेटिंग्स में फिर से कोशिश कर सकते हैं।",
     },
     profile: {
       label: "आपका नाम",

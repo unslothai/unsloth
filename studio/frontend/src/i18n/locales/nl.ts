@@ -1653,6 +1653,11 @@ export const nl = {
       failedToDeleteRun: "Kan run niet verwijderen",
       failedToRenameChat: "Kan naam van chat niet wijzigen",
       failedToRenameRun: "Kan naam van run niet wijzigen",
+      filesKept: "Niet gekopieerd: {names}",
+      filesKeptDescription: "Ze blijven in de vorige map van de chat, waar het model ze niet meer kan openen.",
+      filesKeptOwnFolder: "Dit project werkt in je eigen map, dus daar is niets aan toegevoegd. De bestanden blijven in de vorige map van de chat, waar het model ze niet meer kan openen.",
+      filesRenamed: "Gekopieerd onder een nieuwe naam: {names}",
+      filesRenamedDescription: "Een ander bestand had de oude naam al.",
     },
   },
   settings: {
@@ -2060,7 +2065,6 @@ export const nl = {
       fromAppsDescription:
         "Deze apps zijn op deze computer gevonden. Controleer vóór het importeren wat je wilt overnemen.",
       lastImported: "Laatst geïmporteerd: {when}",
-      reviewFirst: "Beschikbare items controleren vóór het importeren",
       recents: "Chats buiten projecten",
       chatCount: "{count} chats",
       chatCountOne: "1 chat",
@@ -2096,7 +2100,26 @@ export const nl = {
       addedInstructions: "Instructies toegevoegd aan het geheugen.",
       addedMcpServer: "1 MCP-server toegevoegd en uitgeschakeld gelaten.",
       addedMcpServers: "{count} MCP-servers toegevoegd en uitgeschakeld gelaten.",
-      notFound: "Er zijn op deze computer geen chats van {source} gevonden.",
+      notFound: "Er zijn op deze computer geen andere apps met chats gevonden.",
+      unreadable:
+        "{source} staat hier, maar de chats konden niet worden gelezen. Sluit de app en probeer het opnieuw.",
+      checkingApps: "Apps op deze computer zoeken…",
+      llamaCppDescription:
+        "De chats staan in je browser, dus exporteer ze eerst",
+      llamaCppTitle: "Importeren uit llama.cpp",
+      llamaCppIntro:
+        "llama.cpp bewaart chats in de browser waarin je het gebruikt, waar andere apps ze niet kunnen lezen. Exporteren duurt maar even.",
+      llamaCppOpen: "Open llama.cpp in de browser waarin je chat.",
+      llamaCppExport:
+        "Ga naar Settings > Data, kies Everything en klik op Export.",
+      llamaCppChoose:
+        "Kies hier het gedownloade bestand. Als je dit later opnieuw doet, komt alleen het nieuwe erbij.",
+      chooseFile: "Bestand kiezen…",
+      importAlreadyHere: "Al in Unsloth, niets nieuws: {count}.",
+      importKnown:
+        "Al in Unsloth: {updated} met nieuwe berichten, {unchanged} zonder wijzigingen.",
+      skippedChats:
+        "Overgeslagen: {count} zonder berichten of eerder uit Unsloth verwijderd.",
       fromFileSection: "Importeren uit bestanden",
       importFiles: "Bestanden…",
       importFolder: "Map…",
@@ -5241,6 +5264,11 @@ export const nl = {
         dockerUpdateCommand: "Docker-updateopdracht",
         dockerPullThenRecreate: "Om naar de nieuwste image te gaan: haal hem op, verwijder dan de container en start hem opnieuw met dezelfde docker run-opdracht en dezelfde volumes. De volumes bewaren de gegevens van Unsloth:",
         dockerPullCommand: "docker pull-opdracht",
+        dockerDataNotKept: "De gegevens van Unsloth staan niet op een volume met een naam of in een map op de host, dus je account, chats, projecten en getrainde modellen gaan verloren wanneer deze container wordt verwijderd.",
+        dockerCopyData: "Kopieer ze naar een nieuw volume voordat je naar de nieuwste image gaat om ze te behouden. De opdracht stopt Unsloth eerst. Bestanden in andere mappen van de container worden niet gekopieerd. Voer hem in Windows uit in de Opdrachtprompt (cmd), omdat PowerShell de kopie kan beschadigen:",
+        dockerCopyDataCommand: "Docker-kopieeropdracht",
+        dockerPullThenAddVolume: "Haal daarna de nieuwste image op, verwijder de container en start hem opnieuw met dezelfde docker run-opdracht, aangevuld met de volume-optie hieronder:",
+        dockerVolumeOption: "Volume-optie voor docker run",
         desktopReady: "Updates van de desktop-app",
         desktopReadyDescription:
           "Controleren of er een nieuwere versie van de desktop-app beschikbaar is.",
@@ -8023,18 +8051,11 @@ export const nl = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Backend bijwerken...",
-    updatingUnslothAndBackend: "Unsloth en backend bijwerken...",
-    downloadingApp: "App-update downloaden...",
-    installing: "Update installeren...",
+    updatingUnslothAndBackend: "Unsloth en backend bijwerken",
+    installing: "Update installeren",
+    restartWhenDone: "Unsloth start opnieuw op zodra de installatie klaar is.",
     failed: "Update mislukt",
-    updating: "Bijwerken...",
-    updatingBackendDetail: "Dit kan enkele minuten duren. Sluit de app niet.",
-    percentDownloaded: "{percent}% gedownload",
-    restartShortly: "De app wordt zo opnieuw gestart.",
     failedDetail: "Er is iets misgegaan tijdens de update.",
-    downloadingFile: "{file} downloaden",
-    downloadingAppLabel: "App-update downloaden",
     skipRestart: "Overslaan en opnieuw starten",
     banner: {
       dismiss: "Melding over app-update sluiten",
@@ -8216,6 +8237,16 @@ export const nl = {
       title: "Welkom bij Unsloth",
       titleName: "Welkom, {name}",
       body: "Draai en train open modellen, gewoon op je eigen computer.",
+    },
+    import: {
+      title: "Neem je chats mee",
+      body: "Gevonden op deze computer. De originelen blijven waar ze zijn.",
+      doneTitle: "Geïmporteerd",
+      doneBody: "Je chats staan in de zijbalk",
+      failed:
+        "Importeren uit {sources} is mislukt. Je kunt het opnieuw proberen in Instellingen.",
+      partial:
+        "Sommige chats uit {sources} konden niet worden geïmporteerd. Je kunt het opnieuw proberen in Instellingen.",
     },
     profile: {
       label: "Je naam",
