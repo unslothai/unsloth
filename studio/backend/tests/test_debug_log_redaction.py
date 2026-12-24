@@ -49,6 +49,7 @@ SECRETS = [
     ),
     # The host starts after the last "@", so a password may hold one unescaped.
     ("No vLLM version from http://dan:pa@ss99word@gpu.local:8000/v1", "ss99word"),
+    ("No vLLM version from http://dan@example.com:pass99word@gpu.local:8000/v1", "pass99word"),
     ("password: hunter2hunter2", "hunter2hunter2"),
     # "_" is a word character, so a \b before the key name never fires inside an env-style name.
     ("OPENAI_API_KEY=opaquevalue123456", "opaquevalue123456"),
@@ -155,6 +156,23 @@ def test_an_unterminated_quote_does_not_mask_the_next_line():
     out = redact_log_text(text)
     assert "loading model from /models/x.gguf" in out
     assert "correct horse battery" not in out
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        (
+            '{"url":"http://dan:pa@ss@gpu.local:8000","email":"me@example.com"}',
+            '{"url":"http://<redacted>@gpu.local:8000","email":"me@example.com"}',
+        ),
+        ("GET http://dan:pa@ss@gpu.local?m=a@b", "GET http://<redacted>@gpu.local?m=a@b"),
+        ("GET http://dan:pa@ss@[::1]:8000/a@b", "GET http://<redacted>@[::1]:8000/a@b"),
+        ("GET http://gpu.local/v1/a@b", "GET http://gpu.local/v1/a@b"),
+    ],
+    ids = ["json", "query", "ipv6", "no-login"],
+)
+def test_an_at_sign_after_the_host_does_not_hide_the_host(line, expected):
+    assert redact_log_text(line) == expected
 
 
 def test_an_empty_line_is_safe():

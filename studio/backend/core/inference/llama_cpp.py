@@ -37816,7 +37816,7 @@ class LlamaCppBackend:
         # Our own --api-key matches no shape and is in no env var.
         re.compile(r"(?<=--api-key )\S+"),
         re.compile(r"(?<=--api-key=)\S+"),
-        re.compile(r"(?<=://)[^/@\s]+(?=@)"),
+        re.compile(r"(?<=://)(?:[^/\s'\"?#]+|[^/\s@]+)(?=@)"),
     )
 
     # NAME = value in shell, JSON or bare form; the unterminated-quote arm must come after the quoted one; names may contain hyphen and dot.

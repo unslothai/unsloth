@@ -63,6 +63,10 @@ class TestUrlLoginRedaction:
         out = _run({"event": "No vLLM version from http://dan:pa@ss99word@gpu.local:8000/v1"})
         assert out["event"] == "No vLLM version from http://<redacted>@gpu.local:8000/v1"
 
+    def test_an_at_sign_in_the_query_does_not_hide_the_host(self):
+        out = _run({"event": "GET http://dan:pa@ss99word@gpu.local?m=a@b"})
+        assert out["event"] == "GET http://<redacted>@gpu.local?m=a@b"
+
 
 class TestNativePathLeaseRedactionStillWorks:
     """Guards PR #5246's redaction from being lost alongside the truncation block."""

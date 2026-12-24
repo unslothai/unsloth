@@ -307,7 +307,7 @@ def _run(
 
 
 def _redact(text: str) -> str:
-    return re.sub(r"(\w+://)[^/\s@]+@", r"\1", text)
+    return re.sub(r"(\w{1,32}://)(?:[^/\s'\"?#]+|[^/\s@]+)@", r"\1", text)
 
 
 _REFUSALS = (
