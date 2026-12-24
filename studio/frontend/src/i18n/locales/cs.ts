@@ -3314,6 +3314,19 @@ export const cs = {
         deviceGpu: "GPU",
         deviceLocked: "Nastaveno pomocí {name}.",
         deviceSaveError: "Zařízení pro embedding se nepodařilo změnit",
+        rerank: {
+          label: "Přeřadit výsledky",
+          description:
+            "Druhý malý model seřadí nejlepší shody na začátek, než je chat přečte.",
+          hint:
+            "Nejvíc pomáhá, když soubory nejsou v angličtině nebo když mnoho pasáží říká téměř totéž. Ke každé otázce přidá asi sekundu na GPU a asi 10 sekund na CPU. Načte se při hledání v dokumentech a po několika minutách nečinnosti se uvolní.",
+          downloadSize: "Po zapnutí stáhne {size}",
+          downloading: "Stahování: {done} z {total}",
+          unfinished: "Stahování se nedokončilo.",
+          retry: "Zkusit znovu",
+          loadError: "Nastavení přeřazování se nepodařilo načíst",
+          saveError: "Nastavení přeřazování se nepodařilo uložit",
+        },
       },
       storage: {
         sectionTitle: "Úložiště",

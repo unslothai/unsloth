@@ -3334,6 +3334,19 @@ export const es419 = {
         deviceGpu: "GPU",
         deviceLocked: "Definido por {name}.",
         deviceSaveError: "No se pudo cambiar el dispositivo de embeddings",
+        rerank: {
+          label: "Reordenar resultados",
+          description:
+            "Un segundo modelo pequeño pone primero las mejores coincidencias antes de que el chat las lea.",
+          hint:
+            "Ayuda más cuando tus archivos no están en inglés o muchos pasajes dicen casi lo mismo. Agrega cerca de un segundo a cada pregunta en GPU y unos 10 segundos en CPU. Se carga al buscar en documentos y se libera tras unos minutos de inactividad.",
+          downloadSize: "Descarga {size} al activarse",
+          downloading: "Descargando: {done} de {total}",
+          unfinished: "La descarga no terminó.",
+          retry: "Reintentar",
+          loadError: "No se pudo cargar la configuración de reordenamiento",
+          saveError: "No se pudo guardar la configuración de reordenamiento",
+        },
       },
       storage: {
         sectionTitle: "Almacenamiento",

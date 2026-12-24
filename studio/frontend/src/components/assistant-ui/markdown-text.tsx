@@ -120,6 +120,8 @@ import { getCodeFilename } from "./code-filename";
 import { mermaid } from "./mermaid-plugin";
 import { CodeHighlightModeContext } from "./code-highlight-context";
 import { rehypeChatSnippets } from "./chat-snippet-target";
+import { CitationRef, CitationsProvider, type MessageCitations, useMessageCitations } from "./citation-chip";
+import { CITATION_REF_TAG, addMissingCitations, hasCitationMarker, rehypeCitationRefs, rememberCitedReply } from "./citation-refs";
 import { spellLines } from "./reasoning-code-colour";
 import { useThinkingCodeColour } from "./use-thinking-code-colour";
 import { withMathBlockMarker } from "./math-block-marker";
@@ -610,6 +612,7 @@ function SandboxFileLink({
 const STREAMDOWN_COMPONENTS = {
   a: MarkdownLink,
   // Module-scoped: Streamdown's memo comparator ignores `components`.
+  [CITATION_REF_TAG]: CitationRef,
   [SEARCH_IMAGE_TAG]: SearchImageElement,
   img: MarkdownMedia,
   pre: MarkdownPre,
@@ -1602,6 +1605,7 @@ type MarkdownTextRendererProps = {
   statusType: string;
   text: string;
   filePartIndex?: number;
+  citations?: MessageCitations | null;
 };
 
 function MarkdownTextRenderer({
@@ -1616,6 +1620,7 @@ function MarkdownTextRenderer({
   statusType,
   text,
   filePartIndex,
+  citations = null,
 }: MarkdownTextRendererProps) {
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
@@ -1623,7 +1628,7 @@ function MarkdownTextRenderer({
   const highlightCode = useContext(CodeHighlightModeContext) === "all";
   const threadId = remoteId ?? activeThreadId ?? undefined;
   // Streamdown's memo comparator ignores rehypePlugins.
-  const sandboxScopeKey = JSON.stringify([threadId, projectId]);
+  const sandboxScopeKey = JSON.stringify([threadId, projectId, ...(citations ? [citations.numbers] : [])]);
   const rehypePlugins = useMemo(
     () =>
       // Streamdown caches processors by plugin name and serialized options.
@@ -1631,14 +1636,26 @@ function MarkdownTextRenderer({
         [rehypeSandboxImages, { threadId, projectId }],
         rehypeAutoDirection,
         rehypeChatSnippets,
+        [rehypeCitationRefs, { numbers: citations?.numbers ?? [] }],
       ]),
-    [threadId, projectId],
+    [threadId, projectId, citations],
   );
   const searchImages = useMemo(
     () => searchImagesKey ? parseSearchImagesSignature(searchImagesKey) : EMPTY_SEARCH_IMAGES,
     [searchImagesKey],
   );
-  const displayText = useCoalescedStreamingText(text, isStreaming, messageId);
+  // Once the reply is whole: a model that cites its passages is taken at its word, another gets them matched.
+  const citedText = useMemo(
+    () =>
+      citations && !isStreaming && !hasCitationMarker(text, new Set(citations.numbers))
+        ? addMissingCitations(text, citations.passages)
+        : text,
+    [citations, isStreaming, text],
+  );
+  useEffect(() => {
+    if (citations && !isStreaming && text) rememberCitedReply(text, citations.numbers);
+  }, [citations, isStreaming, text]);
+  const displayText = useCoalescedStreamingText(citedText, isStreaming, messageId);
   const [settledEscapedMath] = useState<SettledEscapedMath>(() => ({
     prefix: "",
     ranges: [],
@@ -1777,19 +1794,24 @@ const MarkdownTextImpl = () => {
       !message.parts.slice((partIndex ?? 0) + 1).some((part) => part.type === "text"),
   );
 
+  const citations = useMessageCitations(allowSearchImages);
+
   return (
-    <MarkdownTextRenderer
-      isStreaming={status.type === "running"}
-      messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
-      messageId={messageId}
-      filePartIndex={allowSearchImages ? partIndex : undefined}
-      placedTokens={placedTokens}
-      precedingText={precedingText}
-      cut={cut}
-      searchImagesKey={searchImagesKey}
-      statusType={status.type}
-      text={text}
-    />
+    <CitationsProvider value={citations}>
+      <MarkdownTextRenderer
+        citations={citations}
+        isStreaming={status.type === "running"}
+        messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
+        messageId={messageId}
+        filePartIndex={allowSearchImages ? partIndex : undefined}
+        placedTokens={placedTokens}
+        precedingText={precedingText}
+        cut={cut}
+        searchImagesKey={searchImagesKey}
+        statusType={status.type}
+        text={text}
+      />
+    </CitationsProvider>
   );
 };
 

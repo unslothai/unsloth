@@ -12,7 +12,8 @@ from typing import Callable
 from .parsers import Page
 
 TokenCounter = Callable[[str], int]
-SEPARATORS = ("\n# ", "\n## ", "\n### ", "\n\n", "\n", ". ", " ", "")
+# Chinese, Japanese, Hindi and Urdu end sentences without ". ", and would otherwise be cut mid-sentence.
+SEPARATORS = ("\n# ", "\n## ", "\n### ", "\n\n", "\n", ". ", "。", "！", "？", "।", "۔", " ", "")
 
 
 @dataclass(frozen = True)

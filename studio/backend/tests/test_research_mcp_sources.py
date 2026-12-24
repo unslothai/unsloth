@@ -161,6 +161,26 @@ def test_research_drops_mcp_servers_the_account_does_not_have(notes_server):
     assert config["mcpSources"] == [{"serverId": "notes", "tool": "search_notes"}]
 
 
+def test_research_searches_every_picked_knowledge_base_and_takes_no_other_list():
+    from fastapi import HTTPException
+    from routes.research_runs import CreateResearchRun, _sanitize_config
+
+    def sanitize(rag_scope):
+        payload = CreateResearchRun(
+            threadId = "thread-1",
+            userMessageId = "user-1",
+            inferenceRequest = {"model": "local-model"},
+            ragScope = rag_scope,
+        )
+        return _sanitize_config(payload, {"modelId": "local-model"})["ragScope"]
+
+    scope = {"kb_id": "a", "kb_ids": ["a", "b"]}
+    assert sanitize(scope)["kb_ids"] == ["a", "b"]
+    for bad in ({"kb_id": "a", "kb_ids": [{"id": "b"}]}, {"kb_id": ["a"]}):
+        with pytest.raises(HTTPException):
+            sanitize(bad)
+
+
 def test_mcp_evidence_keeps_content_from_every_source():
     from core.research_runs import _mcp_evidence
 

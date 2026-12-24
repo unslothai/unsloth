@@ -85,3 +85,15 @@ def test_large_document_does_not_retokenize_every_piece_after_cache_eviction():
     assert len(chunks) > 20
     assert all(c.token_count <= 500 for c in chunks)
     assert chunks[-1].page_char_end == len(text)
+
+
+def test_text_without_spaces_is_cut_between_sentences():
+    for sentence in (
+        "本店周一至周五营业。",
+        "配送料は無料です！",
+        "दुकान सोमवार को खुलती है।",
+        "دکان پیر کو کھلتی ہے۔",
+    ):
+        chunks = chunk_pages([_page(sentence * 40)], max_tokens = 100, overlap = 0, count = len)
+        assert len(chunks) > 1
+        assert all(c.text.strip().endswith(sentence[-1]) for c in chunks), chunks[0].text

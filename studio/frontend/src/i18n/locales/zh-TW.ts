@@ -3166,6 +3166,18 @@ export const zhTW = {
         deviceGpu: "GPU",
         deviceLocked: "由 {name} 設定。",
         deviceSaveError: "無法變更嵌入裝置",
+        rerank: {
+          label: "重新排序結果",
+          description: "第二個小型模型會在聊天讀取之前，將最相符的結果排在最前面。",
+          hint:
+            "當檔案不是英文，或許多段落內容幾乎相同時，幫助最大。每個問題在 GPU 上約增加 1 秒，在 CPU 上約增加 10 秒。它會在搜尋文件時載入，閒置幾分鐘後卸載。",
+          downloadSize: "開啟時會下載 {size}",
+          downloading: "正在下載：{done} / {total}",
+          unfinished: "下載未完成。",
+          retry: "重試",
+          loadError: "無法載入重新排序設定",
+          saveError: "無法儲存重新排序設定",
+        },
       },
       storage: {
         sectionTitle: "儲存空間",

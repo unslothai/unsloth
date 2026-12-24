@@ -16956,7 +16956,7 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
         from storage import rag_db
         if not rag_db.RAG_AVAILABLE:
             return "Knowledge base search is unavailable on this server."
-        from core.rag.tool import search_knowledge_base_with_sources
+        from core.rag.tool import picked_kb_ids, search_knowledge_base_with_sources
     except Exception as exc:  # noqa: BLE001
         logger.warning("RAG tool unavailable: %s", exc)
         return "Knowledge base search is unavailable on this server."
@@ -16964,7 +16964,7 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
     top_k = _kb_top_k((arguments or {}).get("top_k")) or _kb_top_k(scope.get("default_top_k"))
     text, sources = search_knowledge_base_with_sources(
         query = str(query),
-        scope_kb_id = scope.get("kb_id"),
+        scope_kb_id = picked_kb_ids(scope),
         scope_thread_id = scope.get("thread_id"),
         scope_project_id = scope.get("project_id"),
         top_k = top_k,
@@ -17621,6 +17621,7 @@ def _build_rag_autoinject(
         from core.inference import instruction_pin
         from core.rag.tool import (
             document_opening,
+            picked_kb_ids,
             render_sources,
             search_for_autoinject,
             whole_document_context,
@@ -17795,7 +17796,7 @@ def _build_rag_autoinject(
                         found = _trim(render_sources(merged), merged, budget) or found
             else:
                 found = retrieve(
-                    scope_kb_id = rag_scope.get("kb_id"),
+                    scope_kb_id = picked_kb_ids(rag_scope),
                     scope_thread_id = thread_id,
                     scope_project_id = rag_scope.get("project_id"),
                     min_dense_score = floor,
@@ -17837,7 +17838,7 @@ def _build_rag_autoinject(
                     and not instruction_pin.is_thin_query(query)
                 ):
                     found = retrieve(
-                        scope_kb_id = rag_scope["kb_id"],
+                        scope_kb_id = picked_kb_ids(rag_scope),
                         min_dense_score = None,
                         **_scope_retrieval_kwargs(rag_scope),
                     )
@@ -17874,6 +17875,10 @@ def _build_rag_autoinject(
         text, sources = found
     if text is None:
         return None
+    from core.rag.citation_numbers import cite_reminder, last_citation, renumber
+
+    text = renumber(text, sources, last_citation(conversation))
+    text += cite_reminder(sources)
 
     built = build_synthetic_search_exchange(
         tool_name = "search_knowledge_base",

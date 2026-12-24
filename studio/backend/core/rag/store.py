@@ -1337,6 +1337,18 @@ def opening_chunks(
     return rows
 
 
+def opening_passages(conn: sqlite3.Connection, scopes: list[str], limit: int) -> list[str]:
+    """The first passage of up to ``limit`` documents, newest first."""
+    marks = ",".join("?" * len(scopes))
+    rows = conn.execute(
+        "SELECT c.text FROM (SELECT id FROM documents "
+        f"WHERE scope IN ({marks}) AND status='completed' ORDER BY created_at DESC LIMIT ?) d "
+        "JOIN chunks c ON c.document_id=d.id AND c.chunk_index=0",
+        (*scopes, limit),
+    ).fetchall()
+    return [r["text"] for r in rows]
+
+
 def scope_token_estimate(conn: sqlite3.Connection, scope) -> int:
     """Upper-bound token total for a scope's completed chunks without hydrating text.
     Mirrors ``all_chunks_for_scope`` + whole-document token budgeting (unique stored

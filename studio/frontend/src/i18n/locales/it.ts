@@ -2886,6 +2886,19 @@ export const it = {
         deviceGpu: "GPU",
         deviceLocked: "Impostato da {name}.",
         deviceSaveError: "Impossibile cambiare il dispositivo di embedding",
+        rerank: {
+          label: "Riordina i risultati",
+          description:
+            "Un secondo piccolo modello mette in cima i risultati migliori prima che la chat li legga.",
+          hint:
+            "Aiuta soprattutto quando i file non sono in inglese o molti passaggi dicono quasi la stessa cosa. Aggiunge circa un secondo a ogni domanda su GPU e circa 10 secondi su CPU. Si carica quando cerchi nei documenti e si scarica dalla memoria dopo qualche minuto di inattività.",
+          downloadSize: "Scarica {size} all'attivazione",
+          downloading: "Download in corso: {done} di {total}",
+          unfinished: "Il download non è stato completato.",
+          retry: "Riprova",
+          loadError: "Impossibile caricare l'impostazione di riordino",
+          saveError: "Impossibile salvare l'impostazione di riordino",
+        },
       },
       storage: {
         sectionTitle: "Archiviazione",

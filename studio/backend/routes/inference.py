@@ -6842,10 +6842,11 @@ def _build_tool_action_nudge(
 # Ground answers in attached documents, not model memory; used when the RAG tool is active.
 _RAG_GROUNDING_NUDGE = (
     "The user has attached documents to this conversation. Relevant "
-    "passages are retrieved and provided to you automatically; base "
-    "your answer on them and cite them. You can also call "
-    "search_knowledge_base to look for more. Do not answer from "
-    "memory when the attached documents are relevant."
+    "passages are retrieved and provided to you automatically when there "
+    "are any; base your answer on them. Right after each sentence that "
+    "uses a passage, write that passage's chunk id in square brackets, "
+    "like [3]. You can also call search_knowledge_base to look for more. "
+    "Do not answer from memory when the attached documents are relevant."
 )
 
 _RAG_ROSTER_MAX_NAMES = 40
@@ -6916,10 +6917,11 @@ def _roster_scopes(rag_scope: dict) -> list[str]:
     """Matches _resolve_scope. The pick precedes project so a just-attached file survives
     truncation."""
     from core.rag.store import kb_scope, project_scope, thread_scope
+    from core.rag.tool import picked_kb_ids
 
     scopes = []
     if rag_scope.get("kb_id"):
-        scopes.append(kb_scope(rag_scope["kb_id"]))
+        scopes.extend(kb_scope(kb_id) for kb_id in picked_kb_ids(rag_scope))
     elif rag_scope.get("thread_id"):
         scopes.append(thread_scope(rag_scope["thread_id"]))
     if rag_scope.get("project_id"):

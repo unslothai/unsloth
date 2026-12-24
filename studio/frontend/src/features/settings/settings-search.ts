@@ -34,6 +34,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.previewSharing.revokeLabel",
     "settings.general.rag.sectionTitle",
     "settings.general.rag.embeddingModel",
+    "settings.general.rag.rerank.label",
     "settings.general.mlWarmup.sectionTitle",
     "settings.general.mlWarmup.hardwareLabel",
     "settings.general.mlWarmup.textLabel",

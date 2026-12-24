@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import type { Element, ElementContent, Root, Text } from "hast";
+import type { Plugin } from "unified";
+
+export const CITATION_REF_TAG = "citation-ref";
+
+/** A passage as the matcher needs it: the number the model was given, and its text. */
+export interface NumberedPassage {
+  number: number;
+  text: string;
+}
+
+const NUMBER_LIST = String.raw`\d{1,4}(?:\s*[,;]\s*\d{1,4})*`;
+// [3], [1, 2], 【3】, and what small models write from the passage markup: [chunk 3], [id="3"], (chunk id: 3).
+const MARKER = new RegExp(
+  String.raw`(?:\[|【)(?:chunk\s*)?(?:id\s*[:=]?\s*)?["']?(${NUMBER_LIST})["']?(?:\]|】)|\(chunk\s+(?:id\s*[:=]?\s*)?["']?(${NUMBER_LIST})["']?\)`,
+  "gi",
+);
+
+const SENTENCE_END = /[.!?。！？।؟]["'”’)\]]*(?=\s|$)|[。！？]|\n/g;
+
+/** The sentence `text` ends with, which is what a marker right after it backs up. */
+function lastSentence(text: string): string {
+  const trimmed = text.trimEnd();
+  let start = 0;
+  for (const match of trimmed.matchAll(SENTENCE_END)) {
+    const end = match.index + match[0].length;
+    if (end < trimmed.length) start = end;
+  }
+  return trimmed.slice(start).trim().slice(-400);
+}
+
+const SKIPPED = new Set([
+  "a",
+  "code",
+  "pre",
+  "math",
+  "svg",
+  "script",
+  "style",
+  CITATION_REF_TAG,
+]);
+const BLOCKS = new Set([
+  "p",
+  "li",
+  "td",
+  "th",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "blockquote",
+  "dd",
+  "dt",
+]);
+
+/** Turns the markers that name one of `numbers` into elements the chat draws as links to the passage. */
+export const rehypeCitationRefs: Plugin<[{ numbers: number[] }], Root> =
+  function rehypeCitationRefs({ numbers }) {
+    const known = new Set(numbers);
+    return (tree) => {
+      if (known.size === 0) return;
+      let said = "";
+      const split = (node: Text): ElementContent[] => {
+        const out: ElementContent[] = [];
+        let at = 0;
+        for (const match of node.value.matchAll(MARKER)) {
+          const cited = (match[1] ?? match[2] ?? "").split(/[,;]/).map(Number);
+          if (!cited.every((number) => known.has(number))) continue;
+          const before = node.value.slice(at, match.index);
+          said += before;
+          // The chip sits against the word it follows.
+          if (before.trimEnd())
+            out.push({ type: "text", value: before.trimEnd() });
+          for (const number of new Set(cited)) {
+            out.push({
+              type: "element",
+              tagName: CITATION_REF_TAG,
+              properties: { number: String(number), claim: lastSentence(said) },
+              children: [{ type: "text", value: `[${number}]` }],
+            });
+          }
+          at = match.index + match[0].length;
+        }
+        const rest = node.value.slice(at);
+        said += rest;
+        if (rest) out.push({ type: "text", value: rest });
+        return out;
+      };
+      const walk = (node: Root | Element): void => {
+        const next: Root["children"] = [];
+        for (const child of node.children) {
+          if (child.type === "text") {
+            next.push(...split(child));
+            continue;
+          }
+          if (child.type === "element") {
+            if (BLOCKS.has(child.tagName)) said = "";
+            if (
+              SKIPPED.has(child.tagName) ||
+              /\bkatex\b/.test(String(child.properties?.className ?? ""))
+            ) {
+              said += " ";
+            } else walk(child);
+          }
+          next.push(child);
+        }
+        node.children = next as ElementContent[];
+      };
+      walk(tree);
+    };
+  };
+
+const citedReplies = new Map<string, readonly number[]>();
+const MAX_CITED_REPLIES = 200;
+
+/** Read aloud gets a reply's text alone, so the chat notes here which numbers in it are citations. */
+export function rememberCitedReply(
+  text: string,
+  numbers: readonly number[],
+): void {
+  citedReplies.delete(text);
+  citedReplies.set(text, numbers);
+  if (citedReplies.size > MAX_CITED_REPLIES)
+    citedReplies.delete(citedReplies.keys().next().value as string);
+}
+
+/** `text` without its citation markers: those naming `numbers`, else those of the cited reply it is or holds. */
+export function withoutCitationMarkers(
+  text: string,
+  numbers?: readonly number[],
+): string {
+  const known = new Set(
+    numbers ??
+      [...citedReplies].flatMap(([reply, cited]) =>
+        text.includes(reply.trim()) ? [...cited] : [],
+      ),
+  );
+  if (known.size === 0) return text;
+  return text.replace(
+    new RegExp(String.raw`[ \t]*(?:${MARKER.source})`, "gi"),
+    (marker, square, round) =>
+      String(square ?? round)
+        .split(/[,;]/)
+        .every((number) => known.has(Number(number)))
+        ? ""
+        : marker,
+  );
+}
+
+export function hasCitationMarker(
+  text: string,
+  numbers: ReadonlySet<number>,
+): boolean {
+  for (const match of text.matchAll(MARKER)) {
+    if (
+      (match[1] ?? match[2] ?? "")
+        .split(/[,;]/)
+        .every((number) => numbers.has(Number(number)))
+    )
+      return true;
+  }
+  return false;
+}
+
+// Words that carry no evidence. English only: elsewhere rarity among the passages does the same job.
+const COMMON = new Set(
+  "a an and are as at be been but by can could did do does for from had has have how if in into is it its may more most must no not of on only or other our out over should so some such than that the their them then there these they this those through to under up use used was we were what when where which while who will with would you your document documents provided according based information passage source".split(
+    " ",
+  ),
+);
+const WORD = /[\p{L}\p{M}\p{N}]+(?:[.,:/-]\p{N}+)*/gu;
+const UNSPACED = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0e00-\u0eff]/;
+
+function terms(text: string): string[] {
+  const out: string[] = [];
+  for (const [word] of text.normalize("NFKC").toLowerCase().matchAll(WORD)) {
+    if (UNSPACED.test(word)) {
+      for (let i = 0; i + 1 < word.length; i++) out.push(word.slice(i, i + 2));
+    } else if (/\p{N}/u.test(word)) out.push(word);
+    // A rough stem, so "charges" meets "charge".
+    else if (word.length > 2 && !COMMON.has(word))
+      out.push(word.length > 5 ? word.replace(/(?:ing|ed|es|s)$/, "") : word);
+  }
+  return out;
+}
+
+export function splitSentences(text: string): string[] {
+  const out: string[] = [];
+  let at = 0;
+  for (const match of text.matchAll(SENTENCE_END)) {
+    const end = match.index + match[0].length;
+    out.push(text.slice(at, end));
+    at = end;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}
+
+/** The sentence of `passage` that shares most with `claim`, or null when none clearly does. */
+export function supportingSentence(
+  claim: string,
+  passage: string,
+): string | null {
+  const wanted = new Set(terms(claim));
+  let best: { sentence: string; shared: number } | null = null;
+  for (const sentence of splitSentences(passage)) {
+    const found = new Set(terms(sentence));
+    let shared = 0;
+    for (const term of wanted)
+      if (found.has(term)) shared += /\p{N}/u.test(term) ? 2 : 1;
+    if (shared > (best?.shared ?? 1))
+      best = { sentence: sentence.trim(), shared };
+  }
+  return best?.sentence ?? null;
+}
+
+const MIN_TERMS = 3;
+const MIN_SHARE = 0.7;
+
+/** Finds the one passage that plainly holds what a sentence says; anything less certain gets none. */
+export function passageMatcher(
+  passages: readonly NumberedPassage[],
+): (sentence: string) => number | null {
+  const indexed = passages.map(({ number, text }) => ({
+    number,
+    terms: new Set(terms(text)),
+  }));
+  const weight = (term: string) => {
+    const holders = indexed.filter((passage) => passage.terms.has(term)).length;
+    return (
+      Math.log(1 + (indexed.length + 1) / (holders + 0.5)) *
+      (/\p{N}/u.test(term) ? 2 : 1)
+    );
+  };
+  return (sentence) => {
+    const wanted = [...new Set(terms(sentence))];
+    if (wanted.length < MIN_TERMS) return null;
+    const weights = wanted.map(weight);
+    const total = weights.reduce((sum, w) => sum + w, 0);
+    const shares = indexed
+      .map((passage) => ({
+        number: passage.number,
+        share:
+          wanted.reduce(
+            (sum, term, i) => sum + (passage.terms.has(term) ? weights[i]! : 0),
+            0,
+          ) / total,
+      }))
+      .sort((a, b) => b.share - a.share);
+    const [first, second] = shares;
+    if (!first || first.share < MIN_SHARE) return null;
+    // Overlapping passages repeat a sentence, and either is right; the first is the better match for the question.
+    if (second && second.share === first.share)
+      return Math.min(first.number, second.number);
+    return first.number;
+  };
+}
+
+const PLAIN_LINE =
+  /^(?!\s*(?:#{1,6}\s|```|~~~|\||>|<|\$\$|!\[|-{3,}\s*$|\*{3,}\s*$|\[[^\]]+\]:)).*[\p{L}\p{N}]/u;
+const FENCE = /^\s*(```|~~~)/;
+
+/** Adds `[n]` after the sentences a passage plainly supports, for replies whose model cited nothing. */
+export function addMissingCitations(
+  markdown: string,
+  passages: readonly NumberedPassage[],
+): string {
+  if (passages.length === 0) return markdown;
+  const match = passageMatcher(passages);
+  let fenced = false;
+  return markdown
+    .split("\n")
+    .map((line) => {
+      if (FENCE.test(line)) {
+        fenced = !fenced;
+        return line;
+      }
+      if (fenced || !PLAIN_LINE.test(line)) return line;
+      const sentences = splitSentences(line);
+      const cited = sentences.map((sentence) => match(sentence));
+      return sentences
+        .map((sentence, i) => {
+          const number = cited[i];
+          // One marker closes a run of sentences from the same passage.
+          if (number == null || cited[i + 1] === number) return sentence;
+          const body = sentence.trimEnd();
+          return `${body} [${number}]${sentence.slice(body.length)}`;
+        })
+        .join("");
+    })
+    .join("\n");
+}

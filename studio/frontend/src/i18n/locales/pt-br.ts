@@ -3107,6 +3107,19 @@ export const ptBR = {
         deviceGpu: "GPU",
         deviceLocked: "Definido por {name}.",
         deviceSaveError: "Não foi possível alterar o dispositivo de embeddings",
+        rerank: {
+          label: "Reordenar resultados",
+          description:
+            "Um segundo modelo pequeno coloca as melhores correspondências primeiro antes de o chat lê-las.",
+          hint:
+            "Ajuda mais quando seus arquivos não estão em inglês ou muitos trechos dizem quase a mesma coisa. Adiciona cerca de um segundo a cada pergunta na GPU e cerca de 10 segundos na CPU. Ele carrega quando você pesquisa documentos e sai da memória após alguns minutos sem uso.",
+          downloadSize: "Baixa {size} ao ativar",
+          downloading: "Baixando: {done} de {total}",
+          unfinished: "O download não foi concluído.",
+          retry: "Tentar novamente",
+          loadError: "Não foi possível carregar a configuração de reordenação",
+          saveError: "Não foi possível salvar a configuração de reordenação",
+        },
       },
       storage: {
         sectionTitle: "Armazenamento",

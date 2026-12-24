@@ -12,6 +12,7 @@ import { math } from "micromark-extension-math";
 import { defaultRehypePlugins } from "streamdown";
 import { normalizeEscapedInlineMath } from "../../../lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../../../lib/latex.ts";
+import { withoutCitationMarkers } from "../../../components/assistant-ui/citation-refs.ts";
 import { stripAudioPlayerTags } from "./audio-player-tag.ts";
 
 // Tags the chat renders; any other `<tag>` (`Vec<T>`, `<script>`) stays on the page as text.
@@ -50,9 +51,10 @@ function removeTtsEmojis(text: string): string {
     : cleaned;
 }
 
-/** The words a markdown reply shows, for read-aloud: voices speak raw markup ("asterisk asterisk", #12547). */
-export function markdownToSpeechText(markdown: string): string {
-  const reply = stripAudioPlayerTags(markdown);
+/** The words a markdown reply shows, for read-aloud: voices speak raw markup ("asterisk asterisk", #12547).
+ *  `cited`: the passage numbers it may cite, for a reply the chat has not drawn yet. */
+export function markdownToSpeechText(markdown: string, cited?: readonly number[]): string {
+  const reply = withoutCitationMarkers(stripAudioPlayerTags(markdown), cited);
   let root: Root;
   try {
     // Same preprocessing as the chat renderer, else "$5 and $10" parses as math and loses its "$".

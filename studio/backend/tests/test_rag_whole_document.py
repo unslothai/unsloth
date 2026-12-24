@@ -11,6 +11,7 @@ import pytest
 
 from core.rag import chunking, parsers, store, tool
 from core.rag.chunking import Chunk
+from core.rag.citation_numbers import CITE_REMINDER
 from core.inference import tools as inf_tools
 from storage import rag_db
 
@@ -105,9 +106,9 @@ def _add_doc(
 
 
 def _injected_text(result) -> str:
-    """The text spliced into the conversation as the synthetic tool result."""
+    """The text spliced into the conversation as the synthetic tool result, without the request to cite."""
     tool_msg = next(m for m in result["messages"] if m.get("role") == "tool")
-    return tool_msg["content"]
+    return tool_msg["content"].removesuffix(CITE_REMINDER.format(example = 1))
 
 
 # ── store.all_chunks_for_scope ───────────────────────────────────────

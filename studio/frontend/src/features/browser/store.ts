@@ -67,7 +67,7 @@ export type FileViewState = {
   errorCount: number;
   wrap: boolean;
   /** A PDF page to scroll to; a new object asks again for the same page. */
-  pageTarget: { page: number } | null;
+  pageTarget: { page: number; quote?: string } | null;
 };
 
 export const DEFAULT_FILE_VIEW: FileViewState = {
@@ -126,6 +126,8 @@ export type OpenFileInput = {
   key?: string;
   /** 1-based PDF page to show; reopening the tab jumps to it. */
   page?: number;
+  /** Text to mark on that page. */
+  quote?: string;
   diff?: string;
   pasteTitle?: string;
 };
@@ -812,7 +814,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (options?.newTab === undefined && focusExisting(openKey)) return;
       openTab(createTab(webEntry(target, undefined, undefined, options?.from), openKey), options?.background);
     },
-    openFile: ({ blob, name, contentType, plainText, key, page, diff, pasteTitle }) => {
+    openFile: ({ blob, name, contentType, plainText, key, page, quote, diff, pasteTitle }) => {
       const openKey = key ? `file:${key}` : null;
       const fileId = newId("file");
       files.set(fileId, blob);
@@ -832,7 +834,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const existing = openKey ? chatTabs(get()).find((tab) => tab.openKey === openKey) : undefined;
       if (openKey && existing) {
         focusExisting(openKey);
-        if (page) get().setFileView(existing.id, { pageTarget: { page } });
+        if (page) get().setFileView(existing.id, { pageTarget: { page, quote } });
         // refresh changed files in order per tab so the last reopen wins; one that failed doesn't skip the next.
         const previous = (refreshes.get(existing.id) ?? Promise.resolve()).catch(() => undefined);
         queuedFiles.add(fileId);
@@ -877,7 +879,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       }
       const tab = createTab(entry, openKey);
       openTab(tab);
-      if (page) get().setFileView(tab.id, { pageTarget: { page } });
+      if (page) get().setFileView(tab.id, { pageTarget: { page, quote } });
     },
     editFile: (tabId, blob) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);

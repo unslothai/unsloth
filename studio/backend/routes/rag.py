@@ -19,7 +19,7 @@ import time
 import unicodedata
 import uuid
 from contextlib import contextmanager
-from typing import Annotated, Iterator
+from typing import Annotated, Iterator, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
@@ -30,7 +30,7 @@ from auth.authentication import (
     get_current_subject,
     request_admitted_without_credential,
 )
-from core.rag import config, folder_sync, ingestion, reembed, retrieval, store
+from core.rag import config, embeddings, folder_sync, ingestion, reembed, retrieval, store
 from storage import rag_db
 from utils.account_context import (
     OWNER,
@@ -932,6 +932,127 @@ def _reembed_view(job: dict | None) -> dict | None:
         "progress": job["progress"],
         "error": job["error"],
     }
+
+
+class ExplainSearchRequest(BaseModel):
+    query: str = Field(min_length = 1, max_length = 4000)
+    kb_id: str | None = None
+    project_id: str | None = None
+    top_k: int = Field(default = 10, ge = 1, le = 50)
+    # The chat's own retrieval settings, so the preview matches what chat does.
+    chat_top_k: int = Field(default = 5, ge = 1, le = 50)
+    min_score: float = Field(default = 0.7, ge = 0.0, le = 1.0)
+    mode: Literal["hybrid", "dense", "lexical"] = "hybrid"
+
+
+def _owned_scopes(conn, kb_id: str | None, project_id: str | None) -> list[str]:
+    if kb_id:
+        _require_scope_owner("knowledge_base", kb_id, conn)
+    if project_id:
+        _require_scope_owner("project", project_id, conn)
+    if not kb_id and not project_id:
+        raise HTTPException(status_code = 400, detail = "Provide kb_id or project_id")
+    return [
+        *([store.kb_scope(kb_id)] if kb_id else []),
+        *([store.project_scope(project_id)] if project_id else []),
+    ]
+
+
+@router.post("/search/explain")
+def explain_search(
+    payload: ExplainSearchRequest, subject: str = Depends(get_current_subject)
+) -> dict:
+    """Runs chat's automatic search for a question and says which passages chat would use."""
+    from core.inference.tools import _autoinject_top_k
+    from core.rag import tool
+
+    _require_rag()
+    conn = _rag_connection()
+    try:
+        _owned_scopes(conn, payload.kb_id, payload.project_id)
+    finally:
+        conn.close()
+    try:
+        return tool.explain_search(
+            query = payload.query,
+            top_k = payload.top_k,
+            used_k = min(payload.chat_top_k, _autoinject_top_k()),
+            min_dense_score = payload.min_score,
+            scope_kb_id = payload.kb_id,
+            scope_project_id = payload.project_id,
+            mode = payload.mode,
+        )
+    except embeddings.EmbeddingModelDownloadRequiredError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+
+
+@router.get("/language-check")
+def language_check(
+    kb_id: str | None = Query(default = None),
+    project_id: str | None = Query(default = None),
+    subject: str = Depends(get_current_subject),
+) -> dict:
+    """Whether files here are in a language the current search model cannot tell apart."""
+    from core.rag import language
+
+    _require_rag()
+    conn = _rag_connection()
+    try:
+        scopes = _owned_scopes(conn, kb_id, project_id)
+        needed = language.needs_multilingual_model(conn, scopes)
+    finally:
+        conn.close()
+    return {"needsMultilingualModel": needed, "suggestedModel": language.MULTILINGUAL_MODEL}
+
+
+class RetryDocumentRequest(BaseModel):
+    ocr: bool | None = None
+    caption: bool | None = None
+
+
+@router.post("/documents/{document_id}/retry")
+def retry_document(
+    document_id: str,
+    payload: RetryDocumentRequest,
+    subject: str = Depends(get_current_subject),
+) -> dict:
+    """Index a failed or partly read upload again from the copy Studio kept."""
+    _require_rag()
+    conn = _rag_connection()
+    try:
+        document = store.get_visible_document(conn, document_id)
+        if document is None:
+            raise HTTPException(status_code = 404, detail = "Document not found")
+        _require_document_owner(conn, document)
+    finally:
+        conn.close()
+    if document.get("linked_folder_id"):
+        raise HTTPException(status_code = 409, detail = "This file is kept in sync by its folder")
+    if document["status"] != "failed" and not ingestion.can_reread(document, payload.ocr):
+        raise HTTPException(
+            status_code = 409,
+            detail = "Nothing more can be read. Reading scanned pages needs a vision model loaded in "
+            "Chat, or Tesseract OCR installed."
+            if document.get("unread_pages")
+            else "This file is already indexed",
+        )
+    stored_path = document.get("stored_path")
+    if not stored_path or not os.path.isfile(stored_path):
+        raise HTTPException(
+            status_code = 410, detail = "The uploaded copy is gone. Upload the file again."
+        )
+    new_id, job_id = ingestion.start_ingestion(
+        document["scope"],
+        document.get("kb_id"),
+        document.get("thread_id"),
+        document["filename"],
+        stored_path,
+        project_id = document.get("project_id"),
+        ocr = payload.ocr,
+        caption = payload.caption,
+        content_hash = document["sha256"],
+    )
+    return {"documentId": new_id, "jobId": job_id, "filename": document["filename"]}
 
 
 @router.get("/reembed")

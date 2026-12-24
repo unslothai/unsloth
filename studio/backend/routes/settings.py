@@ -271,6 +271,7 @@ from utils.embedding_model_settings import (
     set_rag_embedding_model,
     validate_embedding_model,
 )
+from utils.reranker_settings import get_reranker_enabled, set_reranker_enabled
 from utils.stt_device_settings import set_stt_device
 from utils.hf_cache_settings import cache_status, get_hf_cache_paths, set_hf_cache_home
 from utils.project_workspace_settings import get_projects_home_status, set_projects_home
@@ -3559,6 +3560,19 @@ class EmbeddingDevicePayload(BaseModel):
     device: Literal["auto", "cpu", "gpu"]
 
 
+class RerankerPayload(BaseModel):
+    enabled: StrictBool
+
+
+class RerankerResponse(BaseModel):
+    # What the owner chose; search uses the reranker only once ``downloaded`` is true as well.
+    enabled: bool
+    downloaded: bool
+    repo: str
+    file: str
+    size_bytes: Optional[int] = None
+
+
 class SttDevicePayload(BaseModel):
     device: Literal["auto", "cpu", "gpu"]
     only_if_unset: bool = False
@@ -4562,10 +4576,50 @@ def update_embedding_device(
 
         # The resident embedder stays on its old device until rebuilt; the next index or search rebuilds it.
         embeddings.release_backend()
+        from core.rag import reranker
+
+        # It runs on the same device.
+        reranker.release()
     logger.info(
         "settings.embedding_device_updated subject=%s device=%s", current_subject, payload.device
     )
     return _embedding_model_response()
+
+
+def _reranker_response() -> RerankerResponse:
+    from core.rag import reranker
+    return RerankerResponse(
+        enabled = get_reranker_enabled(),
+        downloaded = reranker.downloaded(),
+        repo = reranker.RERANK_REPO,
+        file = reranker.model_file(),
+        size_bytes = reranker.model_size_bytes(),
+    )
+
+
+@_owner_settings_router.get("/reranker", response_model = RerankerResponse)
+def get_reranker(current_subject: str = Depends(get_current_subject)) -> RerankerResponse:
+    return _reranker_response()
+
+
+@_owner_settings_router.put("/reranker", response_model = RerankerResponse)
+def update_reranker(
+    payload: RerankerPayload, current_subject: str = Depends(get_current_subject)
+) -> RerankerResponse:
+    """Turn reranking of document search results on or off. This never downloads: the UI fetches the file
+    through the download manager, and reranking starts once it is on disk."""
+    from core.rag import reranker
+
+    if payload.enabled and not _llama_runtime_available():
+        raise HTTPException(
+            status_code = 409,
+            detail = "Reranking needs llama.cpp, which is not installed. Install it in Settings first.",
+        )
+    set_reranker_enabled(payload.enabled)
+    if not payload.enabled:
+        reranker.release()
+    logger.info("settings.reranker_updated subject=%s enabled=%s", current_subject, payload.enabled)
+    return _reranker_response()
 
 
 @_owner_settings_router.get("/stt-device", response_model = SttDeviceResponse)

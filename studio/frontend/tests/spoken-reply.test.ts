@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "@typescript/typescript6";
 
+import * as citationUtils from "../src/components/assistant-ui/citation-utils.ts";
 import { spokenReply } from "../src/features/characters/voice.ts";
 import { answerTextFromParts, stripSearchImageTokens } from "../src/features/chat/search-images/search-images.ts";
 import * as audioPlayerTag from "../src/features/chat/utils/audio-player-tag.ts";
@@ -21,6 +22,7 @@ let speak: (text: string, model: string) => Promise<string> = async () => "UklGR
 const { canSpeakReplyDirectly, readReplyAloud } = loadWithStubs<typeof import("../src/features/chat/voice/spoken-reply.ts")>(
   new URL("../src/features/chat/voice/spoken-reply.ts", import.meta.url),
   {
+    "@/components/assistant-ui/citation-utils": citationUtils,
     "@/lib/latex": latex,
     "@/features/characters/preferences-store": { useCharacterPreferences: { getState: () => ({ narration }) } },
     "@/features/characters/voice": { spokenReply },
@@ -165,4 +167,15 @@ test("the written reply is saved before the reading starts, and the player is ad
     readSrc("features/chat/runtime-provider.tsx"),
     /registerReplySave\(\(threadId\) =>\s*isRunActiveRef\.current\(threadId\)\s*\? queueSaveRef\.current\(threadId, true\)/,
   );
+});
+
+test("a spoken answer from documents leaves its citation numbers unsaid", async () => {
+  const sources = JSON.stringify([{ citationId: 3, filename: "lease.pdf", text: "The deposit is 200 euros." }]);
+  const search = {
+    type: "tool-call",
+    toolName: "search_knowledge_base",
+    result: `<chunk id="3" source="lease.pdf">\nThe deposit is 200 euros.\n</chunk>__RAG_SOURCES__:${sources}`,
+  };
+  const { said } = await read([search, { type: "text", text: "The deposit is 200 euros [3]." }]);
+  assert.deepEqual(said, ["lfm3: The deposit is 200 euros."]);
 });

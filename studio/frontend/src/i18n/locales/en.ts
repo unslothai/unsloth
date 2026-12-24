@@ -3126,6 +3126,19 @@ export const en = {
         deviceGpu: "GPU",
         deviceLocked: "Set by {name}.",
         deviceSaveError: "Couldn't change the embedding device",
+        rerank: {
+          label: "Rerank results",
+          description:
+            "A second small model puts the best matches first before chat reads them.",
+          hint:
+            "Helps most when your files are not in English or many passages say nearly the same thing. Adds about a second to each question on a GPU and about 10 seconds on a CPU. It loads when you search documents and unloads after a few idle minutes.",
+          downloadSize: "Downloads {size} when turned on",
+          downloading: "Downloading: {done} of {total}",
+          unfinished: "The download did not finish.",
+          retry: "Retry",
+          loadError: "Couldn't load the reranking setting",
+          saveError: "Couldn't save the reranking setting",
+        },
       },
       storage: {
         sectionTitle: "Storage",

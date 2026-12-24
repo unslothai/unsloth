@@ -215,10 +215,11 @@ const DocumentDialog: FC<
     redactFromReload: boolean;
     textFallback?: boolean;
     page?: number;
+    quote?: string;
   }>
-> = ({ children, source, load, redactFromReload, textFallback = false, page }) => {
+> = ({ children, source, load, redactFromReload, textFallback = false, page, quote }) => {
   const [open, setOpen] = useState(false);
-  const pageTarget = useMemo(() => (page ? { page } : undefined), [page]);
+  const pageTarget = useMemo(() => (page ? { page, quote } : undefined), [page, quote]);
   const [scale, setScale] = useState(1);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const markdown = isMarkdown(source.name, source.contentType ?? "");
@@ -317,8 +318,8 @@ const SentOriginalDialog: FC<
 
 /** Outside any message: pages, markdown or text read on open; a PDF opens at 1-based `page`. */
 export const LocalFileDialog: FC<
-  PropsWithChildren<{ name: string; load: () => Promise<Blob>; page?: number }>
-> = ({ children, name, load, page }) => (
+  PropsWithChildren<{ name: string; load: () => Promise<Blob>; page?: number; quote?: string }>
+> = ({ children, name, load, page, quote }) => (
   <DocumentDialog
     source={{
       kind: "document",
@@ -335,6 +336,7 @@ export const LocalFileDialog: FC<
     redactFromReload={false}
     textFallback={true}
     page={page}
+    quote={quote}
   >
     {children}
   </DocumentDialog>

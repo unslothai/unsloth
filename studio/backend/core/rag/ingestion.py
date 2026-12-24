@@ -385,7 +385,7 @@ def _scans_readable(ocr_on: bool) -> bool:
     return ocr_on and (captioner.vision_endpoint() is not None or pdf_ocr.local_ocr_configured())
 
 
-def _skipped_scans_now_readable(doc: dict, ocr: bool | None) -> bool:
+def can_reread(doc: dict, ocr: bool | None) -> bool:
     """Whether a document left pages out only because nothing could read scans when it was indexed."""
     unread = doc.get("unread_pages")
     if not unread or json.loads(unread)["ocr_tried"]:
@@ -928,7 +928,7 @@ def start_ingestion(
                     doc.get("embedding_model"), effective_identity
                 )
             )
-            unread_scans = doc is not None and _skipped_scans_now_readable(doc, ocr)
+            unread_scans = doc is not None and can_reread(doc, ocr)
             if empty_completed or stale_model or in_progress or unread_scans:
                 # Retry empty, stale, orphaned or partly read documents; keep the old copy until success.
                 replaces = (existing, doc.get("stored_path"))
@@ -950,7 +950,7 @@ def start_ingestion(
 
         if reuse_identical and not dedupe:
             donor = store.reusable_document_by_hash(conn, scope, sha, ext, effective_identity)
-            if donor is not None and not _skipped_scans_now_readable(donor, ocr):
+            if donor is not None and not can_reread(donor, ocr):
                 conn.execute("SAVEPOINT reuse_identical")
                 reused_id = store.create_document(
                     conn,
