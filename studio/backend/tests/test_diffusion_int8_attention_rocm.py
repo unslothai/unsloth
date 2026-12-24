@@ -141,6 +141,9 @@ def test_gfx1201_runs_the_short_gfx1151_kernel_at_head_dim_128_only(monkeypatch)
     config = I.device_config(0, 128)
     assert I.select_config(config, 4301) == short
     assert I.select_config(config, 15431) == {**short, "bm": 128}
+    # measured with MiniMax-H3's 56 heads; other head counts keep the 64-row tile at every length
+    assert I._for_heads(config, 56) is config
+    assert I._for_heads(config, 32) == I._for_heads(config, 24) == short
     assert I.device_config(0, 64) is None
     assert I.ROCM_KERNEL_CONFIGS["gfx1151"][128]["long_keys"] == 8000
 
