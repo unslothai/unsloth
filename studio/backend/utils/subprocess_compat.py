@@ -147,7 +147,8 @@ def turn_windows_loader_error_boxes_off() -> None:
 
 
 def survive_refused_windows_libraries() -> None:
-    """Before the first native import. Loads unsloth's modules by path: importing unsloth loads torch."""
+    """Before the first native import. Loads unsloth's modules by path: importing unsloth loads torch.
+    Also keeps torch off a virtual machine's broken AMX unit, which would end the process."""
     if sys.platform != "win32":
         return
     try:
@@ -158,7 +159,11 @@ def survive_refused_windows_libraries() -> None:
         spec = importlib.util.find_spec("unsloth")
         for folder in list(getattr(spec, "submodule_search_locations", None) or ()):
             found = False
-            for name in ("_windows_refused_libraries", "_windows_without_scipy"):
+            for name in (
+                "_windows_refused_libraries",
+                "_windows_without_scipy",
+                "_onednn_amx_env",
+            ):
                 path = os.path.join(folder, f"{name}.py")
                 if os.path.isfile(path):
                     found = True
