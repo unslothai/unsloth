@@ -24,7 +24,7 @@ import _launch_plan_harness as H  # noqa: E402
 pytestmark = pytest.mark.xdist_group("dflash_ngram_chain_plan")
 
 GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win")
-CHAIN = "ngram-mod,dflash:7+md"
+CHAIN = "ngram-mod:24/48/64,dflash:7+md"
 ALONE = "dflash:7+md"
 _TIGHT_CUT = 0.01  # below the 2.5% the chain costs on the cuda-linux 24 GB plan
 
@@ -118,7 +118,7 @@ def _plan(plans, arm, group, profile):
 def test_projector_change_stands_the_chain_down(plans, profile):
     argv, summ = _plan(plans, "default", "cuda-linux", profile)
     off_argv, off_summ = _plan(plans, "off", "cuda-linux", profile)
-    assert "ngram-mod," not in summ["spec"]
+    assert not ("ngram-mod" in summ["spec"] and "dflash" in summ["spec"])
     assert argv == off_argv and summ == off_summ
 
 

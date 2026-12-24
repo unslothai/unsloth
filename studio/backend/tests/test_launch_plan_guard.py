@@ -71,6 +71,13 @@ def plan(tmp_path_factory):
     return data
 
 
+NGRAM_KNOBS = [
+    *("--spec-ngram-mod-n-match", "24"),
+    *("--spec-ngram-mod-n-min", "8"),
+    *("--spec-ngram-mod-n-max", "8"),
+]
+
+
 def _flag(argv, *names):
     return H.flag(argv, *names)
 
@@ -405,6 +412,28 @@ def test_strix_halo_prompt_kernels_change_nothing_else(plan):
         )
     linux = "rocm-linux|qwen36_35b_a3b_q4kxl|v100|g4|r128|gfx1151_torch"
     assert added(linux + "_pk_off") - {"UNSLOTH_HIP_PROMPT_KERNELS"} == added(linux)
+
+
+@pytest.mark.parametrize(
+    "args, want",
+    [
+        ([], "none"),
+        (["--spec-type", "none"], "none"),
+        (["--spec-default"], "ngram-mod:24/48/64+default"),
+        (["--spec-default", "--spec-ngram-mod-n-max", "8"], "ngram-mod:24/48/8+default"),
+        (["--spec-type", "ngram-mod"], "ngram-mod:-/-/-"),
+        (["--spec-type", "ngram-mod", *NGRAM_KNOBS], "ngram-mod:24/8/8"),
+        (
+            ["--spec-type", "ngram-mod,draft-mtp", *NGRAM_KNOBS, "--spec-draft-n-max", "3"],
+            "ngram-mod:24/8/8,mtp:3",
+        ),
+        (["--spec-type", "draft-dflash", "--model-draft", "d.gguf"], "dflash:dflt+md"),
+    ],
+)
+def test_the_table_shows_every_drafter(args, want):
+    """--spec-default starts ngram-mod without a --spec-type: the table called it "none", so no diff showed such a change."""
+    assert H.spec_summary(["-m", "m.gguf", *args]) == want
+    assert f" spec={want} " in H.summary({"argv": ["llama-server", "-m", "m.gguf", *args]})
 
 
 def test_golden_launch_table(plan):
