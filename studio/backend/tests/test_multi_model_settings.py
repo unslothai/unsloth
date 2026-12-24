@@ -316,6 +316,15 @@ def test_the_gpu_count_skips_shared_memory_gpus(monkeypatch):
             {"backend": "vulkan", "devices": [{"name": "AMD Radeon RX 7900 XTX (RADV NAVI31)"}]},
             1,
         ),
+        # Torch and Vulkan masked to different cards of one vendor, told apart by PCI id.
+        (
+            {"backend": "cuda", "devices": [{"name": "NVIDIA GeForce RTX 5070"}]},
+            {
+                "backend": "vulkan",
+                "devices": [{"name": "NVIDIA GeForce RTX 5070", "is_displayed_gpu": False}],
+            },
+            2,
+        ),
         # A Vulkan device of unread type may be the iGPU.
         (
             {"backend": "cuda", "devices": [{"name": "NVIDIA GeForce RTX 5070"}]},
@@ -356,6 +365,25 @@ def test_the_gpu_count_spans_both_vendors_once(monkeypatch, gpu_info, inference_
         _main, "_get_cached_system_gpu_info", lambda *_a, **_k: (gpu_info, inference_gpu_info)
     )
     assert _main._dedicated_inference_gpu_count() == count
+
+
+@pytest.mark.parametrize(("integrated", "count"), [(True, 1), (False, 2)])
+def test_the_gpu_count_skips_a_core_ultra_igpu_under_xpu_torch(monkeypatch, integrated, count):
+    import main as _main
+    from core.inference import host_pinning
+
+    asked = []
+    monkeypatch.setattr(
+        host_pinning, "xpu_is_integrated", lambda index = None: asked.append(index) or integrated
+    )
+    xpu = {"name": "Intel(R) Arc(TM) Graphics", "visible_ordinal": 0, "shared_memory": False}
+    infos = (
+        {"backend": "xpu", "devices": [xpu]},
+        {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+    )
+    monkeypatch.setattr(_main, "_system_gpu_cache", (0.0, infos))
+    assert _main._dedicated_inference_gpu_count() == count
+    assert asked == [0]
 
 
 def _probe_stubs(monkeypatch, _main, calls):

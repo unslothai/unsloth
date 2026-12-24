@@ -3154,6 +3154,7 @@ def _dedicated_inference_gpu_count() -> int:
     from collections import Counter
 
     from core.inference.flux3_prompt_upsampler import _vulkan_row_vendor
+    from core.inference.host_pinning import xpu_is_integrated
 
     # Any age: loads read this, and a stale count beats re-running nvidia-smi under the cache lock. Cold, it probes once.
     cached = _system_gpu_cache
@@ -3175,6 +3176,8 @@ def _dedicated_inference_gpu_count() -> int:
                 continue
             # A CUDA list can also carry Vulkan rows.
             own = None if dev.get("index_kind") == "vulkan" else backend
+            if own == "intel" and xpu_is_integrated(dev.get("visible_ordinal")):
+                continue
             found[_vulkan_row_vendor(dev.get("name")) or own] += 1
         found.pop("software", None)
         return found
@@ -3184,7 +3187,18 @@ def _dedicated_inference_gpu_count() -> int:
     torch_cards, llama_cards = map(vendors, infos)
     by_vendor = torch_cards | llama_cards
     by_vendor.pop(None, None)
-    return max(sum(cards.values()) for cards in (by_vendor, torch_cards, llama_cards))
+    # Vulkan cards whose PCI ids prove torch lists none of them, as when the two are masked to different cards.
+    elsewhere = vendors(
+        {
+            "devices": [
+                d for d in infos[1].get("devices") or [] if d.get("is_displayed_gpu") is False
+            ]
+        }
+    )
+    return max(
+        sum(cards.values())
+        for cards in (by_vendor, torch_cards, llama_cards, torch_cards + elsewhere)
+    )
 
 
 def _register_multi_model_gpu_count() -> None:
