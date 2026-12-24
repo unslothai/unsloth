@@ -63,6 +63,14 @@ from .nccl_env import apply_nccl_default_env as _apply_nccl_default_env
 _apply_nccl_default_env()
 del _apply_nccl_default_env
 
+# Before CUDA starts, when NVIDIA's driver reads it.
+from ._cuda_build_threads import (
+    build_gpu_code_on_several_threads as _build_gpu_code_on_several_threads,
+)
+
+_build_gpu_code_on_several_threads()
+del _build_gpu_code_on_several_threads
+
 # UNSLOTH_PARALLEL="dp=..,tp=..,pp=..,cp=.." -> UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_CP_SIZE / UNSLOTH_FSDP2,
 # before anything below reads those. A conflict with a variable set by hand raises here, on every rank.
 from .parallel_env import apply_parallel_env as _apply_parallel_env, parallelize
