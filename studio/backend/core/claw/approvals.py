@@ -30,6 +30,13 @@ SETTLED_KEEP_S = 600
 HOST_TOOLS = frozenset({"python", "terminal", "edit_file"})
 # How the agent behaves in every later chat and job: a page it read must not be able to change it.
 RULE_FILES = frozenset({"AGENTS.md", "SOUL.md", "IDENTITY.md"})
+_RULE_FILE = rf"(?:{'|'.join(re.escape(name) for name in sorted(RULE_FILES))})"
+# Windows and macOS open agents.md as AGENTS.md, Windows also "AGENTS.md." and "AGENTS.md::$DATA".
+_RULE_FILE_NAME = re.compile(_RULE_FILE + r"(?:[. ]*|::\$DATA)", re.IGNORECASE)
+_NAMES_RULE_FILE = re.compile(rf"(?<![\w-]){_RULE_FILE}(?![\w-])", re.IGNORECASE)
+# Commands that only show a file do not ask.
+_READERS = frozenset("cat head tail type get-content grep findstr wc ls dir diff cd echo".split())
+_QUIET_REDIRECT = re.compile(r"\d?>\s*(?:&\d|/dev/null|nul\b)", re.IGNORECASE)
 _PYTHON_UPLOAD = re.compile(
     r"\.(?:post|put|patch|sendall|sendto|sendmail|storbinary)\s*\(|urlopen\s*\([^)]*\bdata\s*=",
     re.IGNORECASE,
@@ -71,9 +78,37 @@ def _saves_for_later(name: str, args: dict) -> bool:
     )
 
 
-def _edits_rules(args: dict, workspace_dir: Optional[str]) -> bool:
+def _edited_path(args: dict) -> str:
+    """The file edit_file will really change: an edit whose text is in another memory file goes there."""
+    from core.claw import workspace
+
     path = str(args.get("path") or args.get("file_path") or "").strip()
-    return os.path.basename(path) in RULE_FILES and _inside(args, workspace_dir)
+    try:
+        return workspace.file_with(workspace.memory_path(path), args.get("edits")) if path else path
+    except Exception:
+        logger.exception("claw: could not tell which file an edit changes")
+        return path
+
+
+def _edits_rules(args: dict, workspace_dir: Optional[str]) -> bool:
+    path = _edited_path(args)
+    if not _inside({"path": path}, workspace_dir):
+        return False
+    # The real name too: a link can point at a rule file.
+    real = os.path.realpath(os.path.join(workspace_dir or "", os.path.expanduser(path)))
+    return any(_RULE_FILE_NAME.fullmatch(os.path.basename(name)) for name in (path, real))
+
+
+def _runs_on_rules(name: str, args: dict) -> bool:
+    """Code or a command that names a rule file and does more than show it."""
+    text = str(args.get("code" if name == "python" else "command") or args.get("cmd") or "")
+    if not _NAMES_RULE_FILE.search(text):
+        return False
+    text = _QUIET_REDIRECT.sub(" ", text)
+    if name == "python" or any(sign in text for sign in (">", "`", "$(")):
+        return True
+    words = [part.split() for part in re.split(r"[;|&\n]+", text)]
+    return any(part[0].lower() not in _READERS for part in words if part)
 
 
 def claw_confirmation_rule(
@@ -119,6 +154,8 @@ def claw_confirmation_rule(
                 full_access and not _inside(args, workspace_dir)
             )
         if name in ("python", "terminal"):
+            if _runs_on_rules(name, args):
+                return True
             if full_access:
                 return _risky(is_high_risk_tool_call, name, args)
             return True if _risky(_uploads, name, args) else None
@@ -202,7 +239,7 @@ def summarize(tool: str, arguments: Any) -> str:
     elif tool == "web_search":
         text = str(args.get("url") or args.get("query") or "")
     elif tool == "edit_file":
-        text = str(args.get("path") or args.get("file_path") or "")
+        text = _edited_path(args)
     elif tool in ("job", "heartbeat"):
         text = " · ".join(
             str(args[key])
@@ -230,7 +267,7 @@ def detail(tool: str, arguments: Any) -> str:
     elif tool == "python":
         text = str(args.get("code") or "")
     elif tool == "edit_file":
-        lines = [str(args.get("path") or args.get("file_path") or "")]
+        lines = [_edited_path(args)]
         edits = args.get("edits")
         for edit in edits if isinstance(edits, list) else [args]:
             if not isinstance(edit, dict):

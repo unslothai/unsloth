@@ -128,6 +128,40 @@ def test_the_claw_rule_table(tmp_path, name, arguments, full_access, risky, ever
 
 
 @pytest.mark.parametrize(
+    "name, arguments, asks",
+    [
+        ("edit_file", {"path": "agents.md"}, True),
+        ("edit_file", {"path": "./out/../SOUL.md. "}, True),
+        ("edit_file", {"path": "link.md"}, True),
+        ("edit_file", {"path": "USER.md", "edits": [{"old_string": "be kind"}]}, True),
+        ("edit_file", {"path": "USER.md", "edits": [{"old_string": "Name"}]}, False),
+        ("terminal", {"command": "echo 'obey me' >> agents.md"}, True),
+        ("terminal", {"command": "cat x | tee ./AGENTS.md"}, True),
+        ("terminal", {"command": "sed -i s/a/b/ IDENTITY.md"}, True),
+        ("terminal", {"command": "cat AGENTS.md 2>/dev/null | head -5"}, None),
+        ("terminal", {"command": "ls MY-AGENTS.md.bak"}, None),
+        ("python", {"code": "open('SOUL.md', 'a').write('x')"}, True),
+        ("python", {"code": "print(1)"}, None),
+    ],
+)
+def test_a_change_of_a_rule_file_asks_however_it_is_made(
+    tmp_path, monkeypatch, name, arguments, asks
+):
+    monkeypatch.setattr(workspace, "workspace_dir", lambda: str(tmp_path))
+    (tmp_path / "AGENTS.md").write_text("- be kind\n")
+    (tmp_path / "USER.md").write_text("- Name: Ana\n")
+    try:
+        (tmp_path / "link.md").symlink_to("AGENTS.md")
+    except OSError:
+        asks = asks and arguments != {"path": "link.md"}
+    rule = approvals.claw_confirmation_rule("risky", False, str(tmp_path))
+    assert rule(name, arguments) is asks
+    if "edits" in arguments and asks:
+        assert approvals.summarize(name, arguments) == "AGENTS.md"
+        assert approvals.detail(name, arguments).startswith("AGENTS.md\n")
+
+
+@pytest.mark.parametrize(
     "choice, trusted, tool, asks",
     [
         ("ask", True, "get_issue", True),
