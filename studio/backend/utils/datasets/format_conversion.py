@@ -331,7 +331,7 @@ def _with_system_column(messages, system):
         and isinstance(messages[0], dict)
         and _chatml_role(messages[0].get("role")) != "system"
     ):
-        # As the chat has it: a typed column holds text or parts, not both.
+        # Match the chat's content type: a typed column holds text or parts, not both.
         as_text = isinstance(messages[0].get("content"), str)
         content = system if as_text else [{"type": "text", "text": system}]
         return [{"role": "system", "content": content}, *messages]
@@ -795,12 +795,10 @@ def convert_to_vlm_format(
         return Image.open(local_path).convert("RGB")
 
     def _load_image(image_data, fetched = None):
-        """Image may be a PIL Image, local path, URL, or bare filename; ``fetched`` = the URL's or repo file's already-downloaded image."""
         if isinstance(image_data, str):
             if image_data.startswith(("http://", "https://")):
                 return fetched if fetched is not None else _fetch_row_image(image_data)
             if _image_lookup is not None and image_data in _image_lookup:
-                # Bare filename → resolve via HF repo lookup
                 return fetched if fetched is not None else _fetch_repo_image(image_data)
             return Image.open(_own_image_path(image_data, account)).convert("RGB")
         if image_data is None:
@@ -916,7 +914,6 @@ def convert_to_vlm_format(
 
         def _probe_sample(index, sample):
             url = sample[image_column]
-            # A failed download is not kept, so the conversion retries it.
             if isinstance(url, list):
                 probe_images[index] = _load_images(url)
             elif isinstance(url, str) and url.startswith(("http://", "https://")):
@@ -1445,7 +1442,7 @@ def _chat_turns(conversation):
 
     turns = []
     for msg in conversation:
-        # Arrow gives every turn the keys of all turns, so only filled ones tell the shapes apart.
+        # Arrow gives each turn every key, so only filled ones show the shape.
         is_pair = PAIR_KEYS <= msg.keys() and any(msg[key] is not None for key in PAIR_KEYS)
         if is_pair and not (msg.get("role") or msg.get("from")):
             turns.extend({"role": role, "content": msg[role]} for role in ("user", "assistant"))
@@ -1485,7 +1482,6 @@ def convert_sharegpt_with_images_to_vlm_format(
     system_column = None,
     tokenizer = None,
 ):
-    """Convert ShareGPT/ChatML datasets carrying a separate image column, e.g. {"image": "sam/images/sa_545504.jpg", "conversations": [{"from": "human", "value": "<image> What is this photo about?"}, ...]}. Image lists match ``<image>`` placeholders in conversation order; a row without any gets its images at the start of the first user turn. Returns a list of dicts in standard VLM messages format, PIL Images inline."""
     from PIL import Image
     from tqdm import tqdm
     from utils.account_context import current_account
@@ -1555,7 +1551,6 @@ def convert_sharegpt_with_images_to_vlm_format(
 
     def _convert_single_sample(sample):
         """Convert one ShareGPT+image sample to standard VLM format."""
-        # A column without a single picture belongs to a text chat.
         image_data = [] if first_image is None else sample[image_column]
         conversation = _chat_turns(sample[messages_column])
         texts = [_marker_text(msg) for msg in conversation]
@@ -1575,7 +1570,6 @@ def convert_sharegpt_with_images_to_vlm_format(
         next_images = iter(pil_images) if is_image_list else repeat(pil_images[0])
         for msg, text in zip(conversation, texts):
             role_raw = str(msg.get("from") or msg.get("role") or "")
-            # Blank is the user, an unknown name stays as written.
             role = _ROLE_MAP.get(_normalize_role_alias(role_raw) or "user", role_raw.lower())
 
             if "<image>" in text:
@@ -1586,7 +1580,6 @@ def convert_sharegpt_with_images_to_vlm_format(
             new_messages.append({"role": role, "content": content, **_kept_turn_fields(msg)})
         new_messages = _rename_turns(new_messages)
 
-        # The text may already place the picture with the model's own token.
         placed = max(
             (
                 sum(text.count(token) for text in texts if isinstance(text, str))

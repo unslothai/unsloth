@@ -610,8 +610,7 @@ def _with_template(tokenizer):
 
 
 def takes_system_beside_image(tokenizer):
-    """Whether the system turn rows get, one text part, renders as its text beside an image: Llama 3.2
-    Vision raises, GLM-4.1V prints the part's repr."""
+    """Whether a system text part renders as text beside an image: Llama 3.2 Vision raises, GLM-4.1V prints its repr."""
     tokenizer = _with_template(tokenizer)
     probe = "unsloth-studio-vision-probe"
 
@@ -629,7 +628,6 @@ def takes_system_beside_image(tokenizer):
             return False
         return f"{probe}-{turns[0][0]}" in text and "'type': 'text'" not in text
 
-    # The collator sends answers as strings, or every turn for a template that takes no parts, if it must.
     for answer in (True, False):
         chat = (("user", True), ("assistant", answer))
         if _renders(*chat):
@@ -638,7 +636,6 @@ def takes_system_beside_image(tokenizer):
 
 
 def _prints_parts(text, turns):
-    """Whether the template wrote a content part as an object, in Python or JSON form, instead of its text."""
     parts = [part for turn in turns if isinstance(turn["content"], list) for part in turn["content"]]
     return any(
         str(part) in text
@@ -648,8 +645,7 @@ def _prints_parts(text, turns):
 
 
 def accepted_tool_turns(tokenizer, messages, tools = None):
-    """Image chat turns and tools in the first form the template renders, None when it refuses them all.
-    Llama 3.2 Vision raises on two calls in one turn and, given tools, prints the image instead of placing it."""
+    """First form of the turns and tools the template renders, or None if it refuses all. Llama 3.2 Vision raises on two calls in one turn."""
     from core.inference.chat_template_helpers import _normalize_tool_call_arguments
 
     tokenizer = _with_template(tokenizer)
@@ -666,7 +662,6 @@ def accepted_tool_turns(tokenizer, messages, tools = None):
         except Exception:
             return None
 
-    # ShareGPT function_call and observation turns as calls first, where the template shows those.
     called, _ = _sharegpt_tool_turns(messages)
     probe, markers = _sharegpt_tool_turns(messages, probe = True)
     for turns, probed in ((called, probe), (messages, None)) if markers else ((messages, None),):

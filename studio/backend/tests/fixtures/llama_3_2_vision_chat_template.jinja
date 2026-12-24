@@ -16,15 +16,12 @@
     {%- set tools = none %}
 {%- endif %}
 
-{#- This block extracts the system message, so we can slot it into the right place. #}
 {%- if messages[0]['role'] == 'system' %}
     {%- set system_message = messages[0]['content']|trim %}
     {%- set messages = messages[1:] %}
 {%- else %}
     {%- set system_message = "" %}
 {%- endif %}
-
-{#- Find out if there are any images #}
 {% set image_ns = namespace(has_images=false) %}      
 {%- for message in messages %}
     {%- for content in message['content'] %}
@@ -34,12 +31,10 @@
     {%- endfor %}
 {%- endfor %}
 
-{#- Error out if there are images and system message #}
 {%- if image_ns.has_images and not system_message == "" %}
     {{- raise_exception("Prompting with images is incompatible with system messages.") }}
 {%- endif %}
 
-{#- System message if there are no images #}
 {%- if not image_ns.has_images %}
     {{- "<|start_header_id|>system<|end_header_id|>\n\n" }}
     {%- if tools is not none %}
@@ -60,9 +55,7 @@
     {{- "<|eot_id|>" }}
 {%- endif %}
 
-{#- Custom tools are passed in a user message with some extra guidance #}
 {%- if tools_in_user_message and not tools is none %}
-    {#- Extract the first user message so we can plug it in here #}
     {%- if messages | length != 0 %}
         {%- set first_user_message = messages[0]['content']|trim %}
         {%- set messages = messages[1:] %}

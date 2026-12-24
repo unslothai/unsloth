@@ -2695,8 +2695,7 @@ def _adapt_for_mlx_vlm(
     hub = None,
     turn_fields = False,
 ):
-    """mlx-vlm needs images at top level to build pixel_values, not inside message content.
-    turn_fields keeps tool calls and reasoning, for turns already tried on the chat template."""
+    """mlx-vlm needs images at top level, not in message content; turn_fields keeps tool calls and reasoning, for turns the chat template tried."""
     adapted = []
     for item in items:
         images = []

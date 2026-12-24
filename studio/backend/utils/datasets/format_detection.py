@@ -17,9 +17,7 @@ def _keyword_in_column(keyword: str, col_name: str) -> bool:
 CONVERSATION_COLUMNS = ("messages", "conversations", "texts")
 _CHATML_KEYS = frozenset({"role", "content"})
 _SHAREGPT_KEYS = frozenset({"from", "value"})
-# One question and its answer per item: the_cauldron, FineVision.
 PAIR_KEYS = frozenset({"user", "assistant"})
-# The text already places its picture with a model's own token (Qwen, Llama, Gemma, Pixtral, InternVL).
 _MODEL_IMAGE_TOKEN = re.compile(
     r"<\|image(_pad|_start)?\|>|<start_of_image>|<image_soft_token>|<IMG_CONTEXT>|\[IMG\]"
 )
@@ -1107,7 +1105,6 @@ def first_cell(
 
 
 def is_text_chat(value, part_types = ("text",)) -> bool:
-    """Chat turns that hold no picture themselves, so it has to come from another column."""
     if not isinstance(value, list) or not value:
         return False
     for turn in value:
@@ -1128,7 +1125,6 @@ def is_text_chat(value, part_types = ("text",)) -> bool:
 
 
 def _image_column(row, columns):
-    """The first one, or the one with the pictures themselves where the first only has their addresses."""
     cells = {
         col: [
             value
@@ -1153,7 +1149,6 @@ def _find_image_chat(dataset):
     def _is_picture(value, named):
         if named and isinstance(value, str) and value.startswith(("http://", "https://")):
             return True
-        # Undecoded bytes under another name can be any file.
         return _is_image_value(value) and (named or not isinstance(value, dict))
 
     for row in islice(dataset, 32):
