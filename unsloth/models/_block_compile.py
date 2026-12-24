@@ -1672,7 +1672,6 @@ def _detached(tensor):
 
 
 def _layer_records():
-    """(list, length) of every list a layer call appends to: what it leaves there can be taken back."""
     lists = []
     try:
         from transformers.utils.output_capturing import _active_collector
@@ -1692,17 +1691,15 @@ def _layer_records():
 
 
 def _is_capture_wrapper(fn):
-    """transformers 4.x records a module's output in a wrapper around its forward."""
     # functools.wraps copies __qualname__, not the code object's.
     code = getattr(fn, "__code__", None)
-    qual = getattr(code, "co_qualname", None)  # Python >= 3.11
+    qual = getattr(code, "co_qualname", None)
     if qual is None:
         qual = "make_capture_wrapper" if getattr(code, "co_name", "") == "wrapped_forward" else ""
     return hasattr(fn, "__wrapped__") and "make_capture_wrapper" in qual
 
 
 def _wrapper_records(layer):
-    """(dict, copy) of every dict of output tuples the capture wrappers inside `layer` write to."""
     found = {}
     for module in layer.modules():
         fn = getattr(module, "forward", None)
@@ -1716,8 +1713,6 @@ def _wrapper_records(layer):
 
 
 class _Attempt:
-    """What a layer call that raises must not leave behind when the layer runs again: records and random numbers."""
-
     def __init__(self, layer, hidden_states):
         self.records = _layer_records()
         self.wrapper_records = _wrapper_records(layer)

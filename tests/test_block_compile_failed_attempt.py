@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A decoder layer that torch.compile cannot build runs again without it. The failed attempt may already have run a part
-of the layer: what it recorded (router logits of the auxiliary loss) and the random numbers it drew must not count."""
-
 import copy
 
 import pytest
@@ -78,6 +75,6 @@ def test_a_failed_attempt_does_not_change_the_loss(graphs_that_work, dropout, mo
         layer.forward = stock
         torch._dynamo.reset()
     [stats] = bc.get_block_compile_stats().values()
-    assert stats["fallback"] == 3 and ran, stats  # a part of the layer did run before the failure
+    assert stats["fallback"] == 3 and ran, stats
     assert len(got.router_logits) == len(want.router_logits) == 3
     assert float(got.loss) == pytest.approx(float(want.loss), abs = 1e-6)
