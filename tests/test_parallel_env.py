@@ -1096,8 +1096,9 @@ def test_a_shard_unaware_muon_is_refused_before_native_fsdp2_shards(clean_env):
     )
 
 
-def test_adafactor_is_refused_on_native_fsdp2_shards():
-    # Both Adafactors fail at step one on fully_shard DTensors (factored row / column statistics).
+@pytest.mark.parametrize("what", ["fsdp2", "tp"])
+def test_adafactor_is_refused_on_sharded_weights(what):
+    # Both Adafactors fail at step one on DTensor shards (factored row / column statistics).
     import types
 
     from transformers.optimization import Adafactor
@@ -1113,9 +1114,10 @@ def test_adafactor_is_refused_on_native_fsdp2_shards():
     ):
         with pytest.raises(
             NotImplementedError,
-            match = r"^Unsloth: fsdp2 x optimizer: Adafactor .*Instead: adamw_torch",
+            match = r"^Unsloth: fsdp2 / tp x optimizer: Adafactor .*Instead: adamw_torch",
         ):
-            caps.refuse_shard_unaware_optimizer(optimizer, "fsdp2")
+            caps.refuse_shard_unaware_optimizer(optimizer, what)
+    caps.refuse_shard_unaware_optimizer("adamw_torch", what)
     caps.check(_q(dp = 2, optim = "adafactor"))  # DDP holds whole matrices
     with pytest.raises(ValueError, match = r"optim = 'adafactor'.*Use optim = 'adamw_torch'"):
         fsdp2_native._refuse_projection_optim(types.SimpleNamespace(optim = "adafactor"))
