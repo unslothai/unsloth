@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""offload_layers = "auto" left LoRA on the expert stacks out of its plan: get_peft_model moves the layers those adapters
-need to host RAM before PEFT creates them, has the trainer step them in bfloat16, and names the rank that fits when none
-does. CPU."""
 
 import ast
 import os
@@ -64,7 +61,7 @@ class _Swap:
         return picks
 
 
-NEED = 2 * E * (IN + OUT)  # expert LoRA weights of a layer per rank
+NEED = 2 * E * (IN + OUT)
 
 
 def _model(
@@ -81,7 +78,7 @@ def _model(
     if note:
         setattr(m, U.EXPERT_LORA_NOTE_ATTR, "left out")
     m._unsloth_block_swap = _Swap(swapped, GIB)
-    unit = GIB / (16 * NEED * layers)  # rank 16 on every stack: 1 GiB of weights at one byte each
+    unit = GIB / (16 * NEED * layers)
     monkeypatch.setattr(U, "find_decoder_layers", lambda model: list(m.layers))
     monkeypatch.setattr(U, "lora_param_count", lambda *a, **k: 0)
     monkeypatch.setattr(U, "block_swap_shaped", lambda model: U.contextlib.nullcontext())
@@ -110,7 +107,6 @@ def _room(
     config,
     dtype = None,
 ):
-    """make_room_for_expert_lora inside a get_peft_model call: did it plan with bfloat16 adapters?"""
     call = {"dtype": dtype}
     token = U.LORA_CALL.set(call)
     try:
@@ -126,14 +122,13 @@ def _config(**kw):
 
 
 def test_layers_leave_the_gpu_before_the_adapters_exist(monkeypatch, capsys):
-    m = _model(monkeypatch, free_gib = 3)  # bf16 adapters: 2.25 + 6 GiB, so 5.25 GiB are missing
+    m = _model(monkeypatch, free_gib = 3)
     assert _room(m, _config())
-    assert len(m._unsloth_block_swap.indices) == 9  # one layer stays on the card
+    assert len(m._unsloth_block_swap.indices) == 9
     assert "9 of 10" in capsys.readouterr().out
 
 
 def test_the_trainer_steps_the_planned_adapters_in_bfloat16(monkeypatch):
-    """Whatever share of the card they take: the plan has no room for float32 ones."""
     from unsloth_zoo.training_utils import prepare_model_for_training
 
     from unsloth.optimizers.bf16_stochastic_rounding import cast_auto_bf16_adapters_
@@ -141,7 +136,7 @@ def test_the_trainer_steps_the_planned_adapters_in_bfloat16(monkeypatch):
     m = _model(monkeypatch, free_gib = 20)
     m.config.torch_dtype = torch.bfloat16
     m.get_input_embeddings = m.get_output_embeddings = lambda: nn.Embedding(2, IN)
-    monkeypatch.setattr(loader, "_auto_lora_dtype", lambda model: None)  # not a crowded card
+    monkeypatch.setattr(loader, "_auto_lora_dtype", lambda model: None)
 
     def get_peft_model(model, config):
         U.make_room_for_expert_lora(model, config)
@@ -183,7 +178,7 @@ def test_flat_bitsandbytes_stacks_count_like_dense_ones(monkeypatch):
     ["attention only", "plan covered them", "switched off", "float32 asked", "no bf16", "two GPUs"],
 )
 def test_who_keeps_todays_path(monkeypatch, change):
-    m = _model(  # so little memory that the new path refuses
+    m = _model(
         monkeypatch, free_gib = 1, note = change != "plan covered them", bf16 = change != "no bf16"
     )
     if change == "two GPUs":
@@ -196,17 +191,13 @@ def test_who_keeps_todays_path(monkeypatch, change):
 
 
 def test_a_rank_that_cannot_fit_is_refused_with_the_one_that_does(monkeypatch):
-    m = _model(
-        monkeypatch, free_gib = 1
-    )  # 5 GiB with all layers but one in RAM, the step takes 2 + 6
+    m = _model(monkeypatch, free_gib = 1)
     with pytest.raises(torch.OutOfMemoryError, match = r"r = (\d+) should fit") as info:
         U.make_room_for_expert_lora(m, _config())
     assert not m._unsloth_block_swap.extended and not any(
         "lora_" in n for n, _ in m.named_parameters()
     )
-    assert not hasattr(
-        m, "_unsloth_expert_lora_room"
-    )  # the trainer still checks what is trained instead
+    assert not hasattr(m, "_unsloth_expert_lora_room")
     rank = int(str(info.value).split("r = ")[1].split(" ")[0])
     assert 0 < rank < 16
     U.make_room_for_expert_lora(m, _config(r = rank))
@@ -214,9 +205,7 @@ def test_a_rank_that_cannot_fit_is_refused_with_the_one_that_does(monkeypatch):
 
 @pytest.mark.parametrize("free_gib, hint", [(2.25, True), (20, False)])
 def test_a_tight_fit_names_the_4bit_optimizer(monkeypatch, capsys, free_gib, hint):
-    m = _model(
-        monkeypatch, free_gib = free_gib, swapped = 5 if hint else 0
-    )  # at most 6.25 GiB; the step takes 2 + 6
+    m = _model(monkeypatch, free_gib = free_gib, swapped = 5 if hint else 0)
     if not hint:
         monkeypatch.setattr(
             U, "estimate_training_reserve_bytes", lambda c, s, extra_bytes = 0: 21 * GIB
@@ -239,11 +228,11 @@ def test_the_trainers_own_check_charges_the_adapters_once(monkeypatch):
     )(m, _config())
     for p in out.parameters():
         if p.requires_grad:
-            p.data = p.data.float()  # as prepare_model_for_training leaves them
+            p.data = p.data.float()
     n = sum(p.numel() for p in out.parameters() if p.requires_grad)
-    # The weights shrink from 4 to 2 bytes, which holds their bfloat16 gradients; the two 8-bit moments are new.
+    # Weights shrink from 4 to 2 bytes, which holds their bf16 gradients; the 8-bit moments are new.
     assert U._training_reserve_bytes(out, 1024, optim = "adamw_8bit")[0] == 2 * n
-    assert U._training_reserve_bytes(out, 1024, optim = "sgd")[0] == (4 + 8) * n  # stays float32
+    assert U._training_reserve_bytes(out, 1024, optim = "sgd")[0] == (4 + 8) * n
     assert out._unsloth_expert_lora_room == 1024
 
 

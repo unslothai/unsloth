@@ -16328,7 +16328,6 @@ def raise_if_expert_lora_shortfall(model, error):
 
 
 def _expert_lora_params(model, lora_config):
-    """LoRA weights PEFT will create on the expert stacks: rank x experts x (in + out) for each stack."""
     targets = _expert_stack_targets(model, getattr(lora_config, "target_parameters", None) or ())
     if not targets:
         return 0
@@ -16354,7 +16353,6 @@ def _expert_lora_params(model, lora_config):
     return total
 
 
-# The get_peft_model call in progress: the caller's lora_dtype, and planned_bf16 once room was made for bfloat16 adapters.
 LORA_CALL = contextvars.ContextVar("unsloth_lora_call", default = None)
 
 
@@ -16365,7 +16363,6 @@ def expert_lora_room_enabled():
 
 
 def _expert_lora_may_be_bf16(model):
-    """Where the trainer switches crowding expert adapters to bfloat16 (loader._auto_lora_dtype), or the caller asked."""
     asked = (LORA_CALL.get() or {}).get("dtype")
     if asked is not None:
         from ..optimizers.bf16_stochastic_rounding import resolve_lora_dtype
@@ -16377,10 +16374,7 @@ def _expert_lora_may_be_bf16(model):
 
 
 def make_room_for_expert_lora(model, lora_config):
-    """offload_layers = "auto" planned without expert-stack adapters because none of its counts fit them in float32.
-    get_peft_model now knows the adapters: move the layers they need to host RAM before PEFT creates them, counted in
-    bfloat16, which the trainer then steps them in. Raises when no count fits, naming a rank that should. Adapters off
-    the expert stacks, float32 adapters and several GPUs keep the load's plan."""
+    """Move layers to host RAM so bfloat16 expert-stack adapters fit; if none does, raise, naming any rank that does."""
     if (
         not _load_plan_left_out_expert_lora(model)
         or getattr(model, "_unsloth_offload_layers_auto_ddp", False)
@@ -16401,8 +16395,7 @@ def make_room_for_expert_lora(model, lora_config):
     experts = _expert_lora_params(model, lora_config)
     if not experts or not _expert_lora_may_be_bf16(model):
         return
-    # Per adapter weight under adamw_8bit: the bfloat16 weight, its gradient, two 8-bit moments. These bytes also hold
-    # the float32 weights PEFT creates and the trainer's cast of them, neither with gradients yet.
+    # Per weight under adamw_8bit: bf16 weight, gradient, two 8-bit moments; PEFT's float32 weight fits in them too.
     per = 2 + 2 + 2
     dense = 0
     if lora_param_count is not None:
@@ -16421,7 +16414,6 @@ def make_room_for_expert_lora(model, lora_config):
         call = LORA_CALL.get()
         if call is not None:
             call["planned_bf16"] = True
-        # Tokens of the step planned here, for the trainer's own check.
         model._unsloth_expert_lora_room = seq_len
 
     free = _offload_free_bytes(model, devices)
@@ -16441,8 +16433,7 @@ def make_room_for_expert_lora(model, lora_config):
         if budget is not None and host > budget:
             picks, room = [], dict(free)
     left = min(room.values())
-    # Rank 16 on 8,192 tokens measured 0.75 of the estimate (Qwen4-35B-A3B, 12 GB): only what is under that is refused,
-    # and only if adamw_4bit_unsloth, a byte per weight less, would not fit either.
+    # Refuse only below 0.75 of the adamw_4bit step: rank 16 on 8,192 tokens measured 0.75 of the estimate (Qwen4-35B-A3B).
     lean = dense + experts
     if left < 0.75 * (step - lean):
         spare = left / _STEP_SURELY_TAKES - bytes_for(training_step_bytes, 0)

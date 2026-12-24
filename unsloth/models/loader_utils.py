@@ -1554,7 +1554,6 @@ def resolve_auto_block_swap(
         from ._utils import expert_lora_room_enabled
 
         if not distributed and not multi and expert_lora_room_enabled():
-            # _utils.make_room_for_expert_lora
             shown = re.sub(
                 r"Adapters on the expert stacks as well will not fit at this sequence length\.( To train the expert "
                 r"stacks too at rank .*? before loading\.)?",
