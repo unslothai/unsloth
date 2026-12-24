@@ -290,6 +290,47 @@ def test_random_augmentation_stays_on_the_main_thread(make):
     assert head.data_collator.threads == {True}
 
 
+def test_a_first_random_draw_on_the_thread_ends_the_prefetch(make):
+    class DrawsLate(Collator):
+        def __call__(self, rows):
+            batch = super().__call__(rows)
+            if len(self.seen) > 9:
+                batch["x"] = batch["x"] + random.random()
+            return batch
+
+    base, head = (make(mode, Rows(80), DrawsLate(), num_train_epochs = 1) for mode in ("0", "1"))
+    calls = []
+    collate = head.data_collator
+
+    def record(rows):
+        calls.append(threading.current_thread() is threading.main_thread())
+        return collate(rows)
+
+    head.data_collator = record
+    train(base)
+    train(head)
+    assert losses(base) == losses(head)
+    assert calls[2:10] == [False] * 8 and all(calls[13:]) and len(calls) == 40
+
+
+def test_batches_that_grow_shorten_the_queue(monkeypatch):
+    psutil = pytest.importorskip("psutil")
+    memory = type("M", (), {"available": 16000 * 10})
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: memory)
+    sizes = [1000] * 8 + [2000] * 6 + [8000] * 6
+    run = prefetch._Run("on", 4)
+    ahead = prefetch.BatchesAhead(iter([{"x": torch.zeros(n)} for n in sizes]), run)
+    taken, queued = [], []
+    for batch in ahead:
+        taken.append(len(batch["x"]))
+        ahead.wait_idle()
+        queued.append(sum(4 * len(b["x"]) for b in ahead._ready if isinstance(b, dict)))
+    ahead.close()
+    assert taken == sizes and queued[2] == 16000
+    assert max(queued) <= 16000 + 32000  # the batch that shows the growth is already built
+    assert queued[-6:] == [0] * 6
+
+
 def test_only_one_step_ahead_and_nothing_for_a_step_that_never_comes(make):
     collator, log, taken = Collator(), Log(), []
     log.after = lambda state: taken.append((state.global_step, len(collator.seen)))
@@ -322,7 +363,7 @@ def test_auto_leaves_cpu_training_and_worker_processes_alone(make, monkeypatch):
 def test_little_free_ram_means_fewer_batches(monkeypatch):
     psutil = pytest.importorskip("psutil")
     batch = {"x": torch.zeros(1000)}
-    for free, depth, engaged in ((10**9, 4, True), (2 * 4000 * 10, 2, True), (4000, 4, False)):
+    for free, depth, engaged in ((10**9, 4, True), (2 * 4000 * 10, 2, True), (4000, 0, False)):
         monkeypatch.setattr(
             psutil, "virtual_memory", lambda free = free: type("M", (), {"available": free})
         )

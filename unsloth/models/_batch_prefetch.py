@@ -35,8 +35,10 @@ def _mode():
     )
 
 
-def _rng_marks():
-    marks = [hash(random.getstate()), hash(torch.get_rng_state().numpy().tobytes())]
+def _rng_marks(with_torch = True):
+    marks = [hash(random.getstate())]
+    if with_torch:
+        marks.append(hash(torch.get_rng_state().numpy().tobytes()))
     numpy = sys.modules.get("numpy")
     if numpy is not None:
         name, keys, *rest = numpy.random.get_state()
@@ -80,9 +82,15 @@ def guard_tokenizers():
 
 
 class _Run:
-    def __init__(self, mode, depth):
+    def __init__(
+        self,
+        mode,
+        depth,
+        on_cpu = False,
+    ):
         self.mode = mode
-        self.depth = max(1, depth)
+        self.most = self.depth = max(1, depth)
+        self.on_cpu = on_cpu
         self.engaged = False
         self.refused = None
         self.last_step = False
@@ -95,26 +103,33 @@ class _Run:
     def note_inline(self, seconds, batch, drew):
         self.batches += 1
         self.waited += seconds
+        self.note(batch, drew)
+        if self.mode == "on" and self.batches >= 2:
+            self.engage()
+
+    def note(self, batch, drew):
         self.largest = max(self.largest, _host_bytes(batch))
         if drew and self.refused is None:
             # The trainer draws from (and gradient checkpointing rewinds) the same generators during a step.
             self.refused = "the dataset or collator draws random numbers"
-        if self.mode == "on" and self.batches >= 2:
-            self.engage()
+        if self.engaged:
+            self.fit()
+
+    def fit(self):
+        try:
+            import psutil
+            room = psutil.virtual_memory().available * MAX_RAM_SHARE
+            self.depth = min(self.most, int(room // max(self.largest, 1)))
+        except Exception:
+            self.depth = self.most
 
     def engage(self):
         if self.engaged or self.refused is not None:
             return
-        try:
-            import psutil
-            room = psutil.virtual_memory().available * MAX_RAM_SHARE
-            fits = int(room // max(self.largest, 1))
-        except Exception:
-            fits = self.depth
-        if fits < 1:
+        self.fit()
+        if self.depth < 1:
             self.refused = "too little free RAM"
             return
-        self.depth = min(self.depth, fits)
         guard_tokenizers()
         self.engaged = True
 
@@ -207,11 +222,13 @@ class BatchesAhead:
         self._began = True
         return batch
 
+    def _full(self):
+        run = self._run
+        return self._ended or self._stop or run.refused is not None or len(self._ready) >= run.depth
+
     def _start(self):
         run = self._run
-        if not run.engaged or run.last_step or self._ended or self._stop or not self._began:
-            return
-        if self._working or len(self._ready) >= run.depth:
+        if not run.engaged or run.last_step or not self._began or self._working or self._full():
             return
         self._working = True
         if self._thread is None:
@@ -229,9 +246,10 @@ class BatchesAhead:
         _THREAD.owners = self._owners
         if device is not None:
             torch.cuda.set_device(device)
+        run = self._run
         while True:
             with self._changed:
-                if self._ended or self._stop or len(self._ready) >= self._run.depth:
+                if self._full():
                     self._working = False
                     self._changed.notify_all()
                     if not (self._ended or self._stop):
@@ -241,7 +259,10 @@ class BatchesAhead:
                         return
                     continue
             try:
+                # A CPU step draws from torch's generator itself, so there only the other two tell.
+                marks = _rng_marks(not run.on_cpu)
                 item = next(self._source)
+                run.note(item, marks != _rng_marks(not run.on_cpu))
             except BaseException as error:
                 item = _Raised(error)
             with self._changed:
@@ -381,7 +402,11 @@ def install(Trainer = None):
         mode = _wanted(self)
         if mode is None or getattr(self, "callback_handler", None) is None:
             return train(self, *args, **kwargs)
-        run = _Run(mode, int(getattr(self.args, "gradient_accumulation_steps", 1) or 1))
+        run = _Run(
+            mode,
+            int(getattr(self.args, "gradient_accumulation_steps", 1) or 1),
+            on_cpu = getattr(getattr(self.args, "device", None), "type", "cpu") == "cpu",
+        )
         callback = _callback(run)
         callbacks = self.callback_handler.callbacks
         callbacks.insert(0, callback)  # first: the others then find the thread idle
