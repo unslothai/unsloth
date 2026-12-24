@@ -366,7 +366,13 @@ def test_cut_thoughts_leave_the_calls_the_user_allows(monkeypatch, ask):
 def test_its_last_part_goes_first_once_the_model_went_on(monkeypatch, ask, window, goes):
     """Else the prompt stays full for the rest of the run, and no result has room."""
     result = "\n".join(f"line {n} of the listing" for n in range(60))
-    monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_k: result)
+    room = []
+
+    def run(*_, result_budget_tokens, **_kwargs):
+        room.append(result_budget_tokens)
+        return result
+
+    monkeypatch.setattr(tools, "execute_tool", run)
     question = {"role": "user", "content": "Write words.py. " + _thought("the task", 125)}
     streams = [*_cut("one", 230), _call(1), _ANSWER]
     payloads, _, _ = ask("loop", streams, window, thread_id = "t", messages = [question])
@@ -376,7 +382,7 @@ def test_its_last_part_goes_first_once_the_model_went_on(monkeypatch, ask, windo
         went_on[-2] = {"role": "assistant", "content": "In part one seven is the step."}
     *before, turn, shown = after
     assert before == went_on and turn["reasoning_content"] == "The file has to be read."
-    assert shown["content"].startswith(result[:600])
+    assert shown["content"].startswith(result[:600]) and room[0] > 1000
 
 
 @_SAVED
