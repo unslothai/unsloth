@@ -24,10 +24,9 @@ from .embed_llama_server import _TRANSPORT_ERRORS, LlamaServerBackend, _embed_ho
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_REPO = "gpustack/bge-reranker-v2-m3-GGUF"
 DEFAULT_VARIANT = "Q4_K_M"
 _DEFAULT_SIZE_BYTES = 438376864
-RERANK_REPO = os.environ.get("RAG_RERANK_GGUF_REPO", "").strip() or DEFAULT_REPO
+RERANK_REPO = config.RERANK_REPO
 RERANK_VARIANT = os.environ.get("RAG_RERANK_GGUF_VARIANT", "").strip() or DEFAULT_VARIANT
 
 TIME_LIMIT_S = float(os.environ.get("RAG_RERANK_TIMEOUT_S", "20"))
@@ -53,7 +52,7 @@ def model_file() -> str:
 
 
 def model_size_bytes() -> int | None:
-    default = RERANK_REPO == DEFAULT_REPO and RERANK_VARIANT == DEFAULT_VARIANT
+    default = RERANK_REPO == config.DEFAULT_RERANK_REPO and RERANK_VARIANT == DEFAULT_VARIANT
     return _DEFAULT_SIZE_BYTES if default else None
 
 

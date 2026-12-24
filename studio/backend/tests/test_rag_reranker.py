@@ -118,6 +118,17 @@ def _put(enabled):
     )
 
 
+def test_its_file_is_managed_in_the_hub_but_never_offered_for_chat():
+    from routes.models import hidden_model_matchers
+    from utils.hidden_models import is_hidden_model, is_selected_embedder
+
+    assert is_hidden_model(reranker.RERANK_REPO)
+    assert is_hidden_model(f"/hub/models--{reranker.RERANK_REPO.replace('/', '--')}/snapshots/abc")
+    assert is_selected_embedder(reranker.RERANK_REPO)
+    assert reranker.RERANK_REPO.lower() in hidden_model_matchers()[1]
+    assert not is_hidden_model("someone/bge-reranker-v2-m3-chat-GGUF")
+
+
 def test_off_by_default_and_never_loads(monkeypatch, model):
     server = _Server(monkeypatch)
     assert reranker.enabled() is False
