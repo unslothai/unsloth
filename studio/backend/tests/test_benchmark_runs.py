@@ -306,6 +306,8 @@ def test_a_sweep_refuses_other_loads_until_it_lets_go(monkeypatch):
 
 
 def test_a_running_eval_refuses_loads_from_every_tab(monkeypatch):
+    import pytest
+
     monkeypatch.setattr(benchmarks_routes, "_lease", None)
     monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
     app = FastAPI()
@@ -322,7 +324,17 @@ def test_a_running_eval_refuses_loads_from_every_tab(monkeypatch):
     # The eval's own generations still reach the server, and the route's auth decides uncredentialed loads.
     assert client.post("/api/inference/chat/completions").status_code == 200
     assert TestClient(app).post("/api/inference/load").status_code == 200
+    # Nor may a training start or a llama.cpp install unload the model it scores.
+    with pytest.raises(RuntimeError, match = "eval is running"):
+        benchmarks_routes.refuse_chat_eviction()
     benchmarks_routes.release_run_lease("evals-test")
+    assert client.post("/api/inference/load").status_code == 200
+
+    # One a client took and never released stops counting once it expires.
+    lease = {"holder": "tab-aaaaaaaa", "kind": "evals"}
+    assert _client().post("/api/benchmarks/lease", json = lease).status_code == 200
+    assert client.post("/api/inference/load").status_code == 409
+    benchmarks_routes._lease["expires"] = 0
     assert client.post("/api/inference/load").status_code == 200
 
 

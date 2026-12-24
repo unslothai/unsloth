@@ -166,7 +166,7 @@ class BenchmarkLease(BaseModel):
     renew: bool = False
 
 
-def _held_by_other(holder: str, now: float) -> bool:
+def _held_by_other(holder: Optional[str], now: float) -> bool:
     return bool(_lease and _lease["holder"] != holder and _lease["expires"] > now)
 
 
@@ -346,7 +346,8 @@ def _swap_refusal(holder: Optional[str]) -> Optional[str]:
     belong to the model that was loaded when they started. Call under _lease_lock."""
     if _sweep_holds_against(holder):
         return SWEEP_BUSY_DETAIL
-    if _lease and _lease["kind"] == "evals" and holder != _lease["holder"]:
+    # A client can take an evals lease too, and its expiry counts as a sweep's does.
+    if _lease and _lease["kind"] == "evals" and _held_by_other(holder, time.monotonic()):
         return EVAL_BUSY_DETAIL
     return None
 
