@@ -139,6 +139,9 @@ def install() -> bool:
         return False  # the pytest process only: not the zygote's own conftest run, not a rank's
     from multiprocessing import popen_spawn_posix
 
+    import spawned_exit
+
+    spawned_exit.install()  # some ranks are spawned, not forked
     if _original_popen is None:
         global _OBSERVED, _ObservingPopen
         import tempfile
@@ -1059,6 +1062,11 @@ def _exit_like_a_spawned_rank():
             pass
 
 
+def _leave(code):
+    _exit_like_a_spawned_rank()
+    os._exit(code & 0xFF)
+
+
 def _guard_env():
     """Re-execute the rank when it sets a variable the zygote's imports before the conftest read."""
     E = type(os.environ)
@@ -1324,7 +1332,7 @@ def _respawned(args_json: str):
     forkserver._forkserver._inherited_fds = args["inherited"]
     resource_tracker._resource_tracker._fd = args["tracker"]
     if not args.get("ranks"):
-        sys.exit(spawn._main(args["data"], args["sentinel"]))
+        _leave(spawn._main(args["data"], args["sentinel"]))
     seen = _Observer(args["ranks"], args["target"])
     with os.fdopen(args["data"], "rb", closefd = True) as from_parent:
         process.current_process()._inheriting = True
@@ -1335,7 +1343,7 @@ def _respawned(args_json: str):
             seen.loaded()
         finally:
             del process.current_process()._inheriting
-    sys.exit(self._bootstrap(args["sentinel"]))
+    _leave(self._bootstrap(args["sentinel"]))
 
 
 class _Observer:
