@@ -193,6 +193,8 @@ def _family(conn: sqlite3.Connection, session_id: str) -> dict[str, dict]:
     pending = [session_id] if load(session_id) else []
     while pending:
         parent = table[pending.pop()]
+        if parent["end_reason"] != "compression":
+            continue
         children = conn.execute(f"{select} WHERE parent_session_id = ?", (parent["id"],)).fetchall()
         for child in map(dict, children):
             if str(child["id"]) not in table and _is_continuation(child, parent):

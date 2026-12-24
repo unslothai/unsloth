@@ -720,14 +720,19 @@ def _import_session(
 
 
 # {source key: {session file: (what its last pass depended on, imported, skipped)}} from the last
-# background sync, only for passes that changed nothing. Guarded by the import lock in sync.py.
+# background sync; a pass that wrote moved its chat's revision, so it never matches. Guarded by sync._lock.
 _SETTLED: dict[str, dict[Path, tuple[tuple, bool, int]]] = {}
 
 
 @dataclass
 class _Settled:
     before: dict[Path, tuple[tuple, bool, int]]
+    # {chat: its revision} and {session: its ledger mark}, as this sync found them.
+    chats: dict[str, int]
+    marks: dict[str, tuple[int, str]]
     now: dict[Path, tuple[tuple, bool, int]] = field(default_factory = dict)
+    # Chats this sync has already read a file into, so ``chats`` may be out of date for them.
+    touched: set[str] = field(default_factory = set)
 
 
 def _import_session_if_changed(
@@ -740,24 +745,20 @@ def _import_session_if_changed(
 ) -> bool:
     """_import_session, unless its last pass changed nothing and neither its files nor its chat did since."""
     # Read before the files are: a write during the pass then differs from what is remembered.
-    files = source.stamp(path) if source.stamp else None
-    if files is None:
-        return _import_session(source, path, project_id, summary, moved_from)
+    files = source.stamp(path)
     session_id = source.session_id(path)
     thread_id = thread_id_for(source, session_id)
-    stored = studio_db.get_external_import_state(source.key, session_id, thread_id)
+    stored = (settled.chats.get(thread_id), settled.marks.get(session_id))
     key = (files, project_id, moved_from, stored)
     last = settled.before.get(path)
-    if last is not None and last[0] == key:
+    if files and last and last[0] == key and thread_id not in settled.touched:
         settled.now[path] = last
         summary.skipped += last[2]
         return last[1]
+    settled.touched.add(thread_id)
     skipped, counts = summary.skipped, (summary.messages, len(summary.warnings))
     imported = _import_session(source, path, project_id, summary, moved_from)
-    if (
-        counts == (summary.messages, len(summary.warnings))
-        and studio_db.get_external_import_state(source.key, session_id, thread_id) == stored
-    ):
+    if files and counts == (summary.messages, len(summary.warnings)):
         settled.now[path] = (key, imported, summary.skipped - skipped)
     return imported
 
@@ -846,7 +847,9 @@ def run_import(
     """``skip_unchanged`` (background sync) reads only the sessions that changed since the last one."""
     summary = ImportSummary()
     before = _SETTLED.pop(source.key, {})
-    settled = _Settled(before) if skip_unchanged else None
+    settled = None
+    if skip_unchanged and source.stamp:
+        settled = _Settled(before, *studio_db.get_external_import_states(source.key))
     now_ms = int(time.time() * 1000)
     projects = [p for p in source.projects(home) if project_key(p) not in exclude]
     # Empty Studio lifts only this source's tombstones; others still stop stale-tab revival.

@@ -6,6 +6,7 @@
 import json
 import os
 import sqlite3
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -203,11 +204,26 @@ def test_a_same_size_replacement_that_keeps_its_time_is_seen(studio, reads):
 
 def test_a_file_written_moments_ago_is_not_remembered(studio, reads):
     path, _ = _start(studio, "claude", reads)
-    os.utime(path)
+    soon = time.time() + 60
+    os.utime(path, (soon, soon))
 
-    _sync("claude")
-    _sync("claude")
+    for _ in range(3):
+        _sync("claude")
 
+    assert reads() == [path.name] * 3
+
+
+def test_a_second_file_of_the_same_chat_is_read_after_the_first(studio, reads):
+    path, _ = _start(studio, "claude", reads)
+    _write(path.parent.with_name("-Users-me-copy") / path.name, [_claude("Fix it")])
+    for _ in range(3):
+        _sync("claude")
+    reads()
+    _sync("claude")
+    assert reads() == []
+
+    os.utime(path, (OLD + 60, OLD + 60))
+    _sync("claude")
     assert reads() == [path.name] * 2
 
 
