@@ -5218,7 +5218,6 @@ def _memory_request_forces_offload(memory_mode: Optional[str], cpu_offload: bool
     return mode is None and bool(cpu_offload)
 
 
-# "0": Memory = Balanced streams the full-size denoiser where RAM cannot pin an int8 build of it.
 BALANCED_HOSTED_INT8_ENV = "UNSLOTH_DIFFUSION_BALANCED_HOSTED_INT8"
 
 
@@ -10117,9 +10116,6 @@ class DiffusionBackend:
             lora = _has_active_lora(loras)
             if lora and not hosted_int8_takes_loras(fam):
                 return None
-            # low_vram / cpu_offload (whole-module) seed on the host when the weights survive, only the winning rung (a
-            # lower one would change the runtime's scheme), and never a pinned scheme the loader serves torchao-free
-            # (native int8). 'balanced' with an automatic precision seeds only where RAM is short of its own int8 build.
             balanced = normalize_memory_mode(memory_mode) == MEMORY_MODE_BALANCED
             if balanced and not (auto and balanced_hosted_int8_enabled()):
                 return None
@@ -10306,9 +10302,8 @@ class DiffusionBackend:
                             cache_dir = hub_cache_dir(),
                         )
                         full_cached = self._released_transformer_on_disk(fetch_base, base, repo_id)
-                        # With one of the two on disk, that one loads: free RAM changes between loads and must not
-                        # start a second download. Otherwise RAM decides: where it can pin the int8 build of the
-                        # full-size denoiser, that one streams more layers as int8.
+                        # Exactly one build on disk loads: RAM shifting between loads must not start a second download.
+                        # Otherwise RAM decides: if it can pin an int8 build, the full-size one streams more layers as int8.
                         if full_cached and not int8_cached:
                             return None
                         if full_cached == int8_cached and self._inplace_int8_streams(
@@ -18243,7 +18238,6 @@ class DiffusionBackend:
         reclaimable_host_mib: int,
         **kwargs: Any,
     ) -> bool:
-        """Whether host RAM holds the int8 weights a load quantises itself, so they stream under ``memory_mode``."""
         built = estimate_dense_quant(fam, TQ_INT8, base_repo = base)
         if built is None:
             return False
@@ -18261,7 +18255,6 @@ class DiffusionBackend:
         return torchao_survives_plan(plan, TQ_INT8, reclaimable_host_mib = reclaimable_host_mib)
 
     def _released_transformer_on_disk(self, fetch_base: Any, base: Any, repo_id: Any) -> bool:
-        """``_released_transformer_cached`` for any repo this load may read the full-size transformer from."""
         repos = (fetch_base, base, repo_id, prefer_ungated_mirror(base or repo_id or ""))
         return any(self._released_transformer_cached(repo) for repo in dict.fromkeys(repos) if repo)
 

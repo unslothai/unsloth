@@ -440,7 +440,6 @@ def _balanced_backend(
     int8_on_disk = False,
     scheme = "int8",
 ):
-    """Balanced streams the denoiser. ``ram_pins_it``: RAM can page-lock an int8 copy of it whole."""
     backend = _settle_backend(monkeypatch, scheme = scheme, offload = "group")
     monkeypatch.setattr(
         dmod,
@@ -472,7 +471,6 @@ def _balanced_backend(
 def test_balanced_loads_what_is_on_disk(
     monkeypatch, ram_pins_it, full_size, int8, expected, offline
 ):
-    """More free RAM than at the last load must not fetch the full-size weights beside the int8 file."""
     backend = _balanced_backend(
         monkeypatch, ram_pins_it = ram_pins_it, full_size_on_disk = full_size, int8_on_disk = int8
     )
