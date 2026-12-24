@@ -4862,7 +4862,6 @@ _amd_request_has_a_wheel_route() {
     _AMD_REQUEST_TARGET_GFX=""
     # Only a probe-resolved target may clear a safety gate; a declared one just routes.
     _AMD_REQUEST_TARGET_SOURCE=""
-    # Why the last call said no, for _notice_mixed_host_amd.
     _AMD_REQUEST_DECLINE=""
     if _amd_visible_masks_select_no_gpu; then
         _AMD_REQUEST_DECLINE="ROCR_VISIBLE_DEVICES / HIP_VISIBLE_DEVICES (or CUDA_VISIBLE_DEVICES) hides every AMD GPU"
@@ -6193,10 +6192,8 @@ _amd_route_answer() {
     )
 }
 
-# Mixed NVIDIA + AMD host that kept CUDA torch (#12248), one block: with UNSLOTH_FORCE_ROCM_TORCH,
-# why it didn't take; without, that the AMD card was skipped and how to use it. $2 is empty without the
-# flag, else requested, or kept-cuda when the fallback swapped a CPU index back to CUDA. --tauri prints
-# to stdout, all Desktop's log shows.
+# $2: empty without UNSLOTH_FORCE_ROCM_TORCH, else requested, or kept-cuda when a CPU index was swapped
+# back to CUDA (#12248). --tauri prints to stdout, all Desktop's log shows.
 _notice_mixed_host_amd() {
     _has_usable_nvidia_gpu >/dev/null 2>&1 || return 0
     case "$(uname -m)" in x86_64|amd64) _nma_x86=true ;; *) _nma_x86=false ;; esac
@@ -6219,7 +6216,6 @@ _notice_mixed_host_amd() {
         { [ -n "$_nma_gfx" ] || _amd_gpu_present_via_pci; } && _nma_card=true
     else
         case "$(_torch_index_url_leaf "${1:-}")" in cu[0-9]*) ;; *) return 0 ;; esac
-        # Never advertise a switch that would keep CUDA anyway.
         [ "$_nma_x86" = true ] && [ "$_nma_ok" = 0 ] && [ -n "$_nma_gfx" ] || return 0
         # The flag would train on an iGPU here (a Ryzen iGPU, or Strix next to an RTX eGPU).
         if _amd_gfx_is_shadowing_integrated "$_nma_gfx" || _amd_gfx_is_strix_apu "$_nma_gfx"; then
@@ -6259,7 +6255,7 @@ _notice_mixed_host_amd() {
                 echo "[INFO] select ROCm PyTorch, so UNSLOTH_FORCE_ROCM_TORCH=1 is needed as well."
             fi
         fi
-        # The WSL lines above already name the setup; native ROCm advice would contradict them.
+        # Native ROCm advice would contradict the WSL lines.
         if [ "$_nma_card" = true ] && [ -z "$_nma_wsl" ]; then
             if ! command -v rocminfo >/dev/null 2>&1 && ! command -v amd-smi >/dev/null 2>&1; then
                 echo "[INFO] ROCm is not installed for the AMD GPU (no rocminfo or amd-smi); install it first:"
@@ -7083,7 +7079,6 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
         _cuda_fallback_index=$(UNSLOTH_FORCE_ROCM_TORCH=0 get_torch_index_url)
         if [ -n "$_cuda_fallback_index" ] && \
            [ "$_cuda_fallback_index" != "$TORCH_INDEX_URL" ]; then
-            # _notice_mixed_host_amd says why, after the AMD diagnostics.
             _force_rocm_state=kept-cuda
             TORCH_INDEX_URL="$_cuda_fallback_index"
         fi
@@ -8068,7 +8063,6 @@ elif [ "$_amd_node_diag_route" = true ] && _run_may_open_a_gpu_node && \
     substep "  (/dev/dri/renderD*) is present, and ROCm and Vulkan both open one, so the"
     substep "  device mapping needs fixing; under Docker that is $_amd_map_devices."
 fi
-# After the AMD diagnostics: the notice reuses their node-repair text, and the index is final here.
 if [ "$SKIP_TORCH" = false ] && [ "$_torch_index_pinned" = false ]; then
     _notice_mixed_host_amd "$TORCH_INDEX_URL" "$_force_rocm_state"
 fi

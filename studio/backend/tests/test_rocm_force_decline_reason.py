@@ -84,12 +84,10 @@ def _install(
             _shell_function("_torch_index_url_is_rocm"),
             f"_rocm_wsl_runtime_present() {{ return {0 if wsl_runtime else 1}; }}",
             wsl_name,
-            # Not on base: no-ops there so the block itself runs and the test is red on behaviour.
             *(
                 _shell_function_or_noop(name)
                 for name in ("_amd_gfx_is_strix_apu", "_amd_route_answer", "_notice_mixed_host_amd")
             ),
-            # Closed device nodes are test_rocm_mixed_host_cuda_notice.py's to pin.
             "_amd_nodes_closed_to_this_user() { :; }",
             "_amd_render_node_present() { return 0; }",
             "_an_amd_render_node_is_open() { return 0; }",
@@ -101,14 +99,11 @@ def _install(
             "_warn_if_cuda_mask_hides_amd() { :; }",
             f"_ROCM_TORCH_RECORDED={'true' if recorded else 'false'}",
             _fallback_block(),
-            # What install.sh runs after the AMD diagnostics; the reason is printed there.
             '_notice_mixed_host_amd "$TORCH_INDEX_URL" "$_force_rocm_state"',
             'echo "INDEX=$TORCH_INDEX_URL"',
         ]
     )
-    run_env = _clean_env(
-        {**({} if recorded else {"UNSLOTH_FORCE_ROCM_TORCH": "1"}), **(env or {})}
-    )
+    run_env = _clean_env({**({} if recorded else {"UNSLOTH_FORCE_ROCM_TORCH": "1"}), **(env or {})})
     out = subprocess.run(["bash", "-c", script], capture_output = True, text = True, env = run_env)
     assert out.returncode == 0, out.stderr
     return out.stdout.strip(), out.stderr
@@ -177,8 +172,6 @@ _REASON = "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier
     ],
 )
 def test_install_says_why_the_request_kept_cuda(host, env, reason):
-    """Red on base: a declining route returned CUDA straight from get_torch_index_url, so the
-    fallback block saw nothing to replace and printed nothing at all."""
     stdout, stderr = _install(host, env = env)
     line = next((l for l in stderr.splitlines() if l.startswith(_REASON)), "")
     assert reason in line, stderr
@@ -187,8 +180,6 @@ def test_install_says_why_the_request_kept_cuda(host, env, reason):
 
 
 def test_a_gate_after_the_route_names_the_arch_and_keeps_cuda():
-    """The route picked gfx1201, then a get_torch_index_url gate sent it to CPU: the arch is named
-    and the existing CPU-to-CUDA swap still happens."""
     stdout, stderr = _install(_host("gfx1201"), index = _CPU)
     assert f"{_REASON}ROCm PyTorch was ruled out for gfx1201 (see the warning above)." in stderr
     assert "Keeping the CUDA build" in stderr
@@ -217,7 +208,6 @@ def test_non_x86_hosts_say_the_wheels_are_x86_only():
 
 
 def test_a_viable_request_prints_nothing_new():
-    """The control: the route won, the index is ROCm, so the block stays silent."""
     stdout, stderr = _install(_host("gfx1201"), index = _ROCM)
     assert "UNSLOTH_FORCE_ROCM_TORCH" not in stderr, stderr
     assert stdout.endswith(f"INDEX={_ROCM}")
@@ -301,7 +291,6 @@ _PY_REASON = "UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run
     ids = ["no-amd-gpu", "no-wheels", "mask-hides-amd"],
 )
 def test_update_says_why_the_request_kept_cuda(stack, monkeypatch, capsys, host, reason):
-    """Red on base: _ensure_rocm_torch returned on a non-viable route without a word."""
     out = _update(stack, monkeypatch, capsys, **host)
     lines = [l for l in out.splitlines() if _PY_REASON in l]
     assert len(lines) == 1, out
@@ -328,7 +317,6 @@ def test_update_on_wsl_without_librocdxg_says_the_setup_was_skipped(stack, monke
 
 
 def test_update_on_an_nvidia_only_wsl_host_gives_no_rocm_setup_hint(stack, monkeypatch, capsys):
-    """Windows reports no AMD adapter: the reason still prints, the setup advice does not."""
     out = _update(
         stack, monkeypatch, capsys, wsl_gpu = None, rocm_gpu = False, display = False, archs = [], wsl = True
     )
@@ -337,7 +325,6 @@ def test_update_on_an_nvidia_only_wsl_host_gives_no_rocm_setup_hint(stack, monke
 
 
 def test_a_viable_request_on_update_prints_nothing_new(stack, monkeypatch, capsys):
-    """The control: gfx1100 has wheels, so the repair proceeds to the version probe silently."""
     out = _update(stack, monkeypatch, capsys, archs = ["gfx1100"])
     assert "UNSLOTH_FORCE_ROCM_TORCH" not in out, out
 
@@ -349,7 +336,6 @@ def test_update_under_install_sh_stays_quiet(stack, monkeypatch, capsys):
 
 
 def test_update_on_aarch64_says_the_wheels_are_x86_only(stack, monkeypatch, capsys):
-    """Red before the fix: the aarch64 guard returned ahead of the forced-request check."""
     out = _update(stack, monkeypatch, capsys, machine = "aarch64")
     lines = [l for l in out.splitlines() if _PY_REASON in l]
     assert len(lines) == 1, out

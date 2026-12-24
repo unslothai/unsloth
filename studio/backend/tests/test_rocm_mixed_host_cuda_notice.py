@@ -18,7 +18,6 @@ _FLAG = "UNSLOTH_FORCE_ROCM_TORCH=1"
 
 
 def _shell_function(name: str) -> str:
-    """The text of one function from install.sh, by brace matching."""
     lines = _INSTALL_SH.read_text(encoding = "utf-8").splitlines()
     start = next(i for i, line in enumerate(lines) if line.startswith(f"{name}() {{"))
     depth = 0
@@ -70,7 +69,6 @@ def _host(
             f"_infer_linux_amd_gfx_arch() {{ {'echo ' + amd[0] if amd else 'return 1'}; }}",
             f"_detect_rocm_version_tag() {{ echo {rocm_tag}; }}",
             "_ensure_rocm_probe_env() { :; }",
-            # No rocminfo at all when ROCm is not installed: the notice asks `command -v`.
             _fake_rocminfo(amd) if rocm else "",
             f"_amd_nodes_closed_to_this_user() {{ printf '%s\\n' {' '.join(closed_nodes or [])}; }}"
             if closed_nodes
@@ -121,7 +119,6 @@ def _notice(
             "set -e",
             f"TAURI_MODE={'true' if tauri else 'false'}",
             "C_DIM='' C_RST='' C_WARN=''",
-            # Pinned: ROCm wheels are x86_64 only, and the notice asks uname.
             'uname() { case "${1:-}" in -m) echo x86_64 ;; *) echo Linux ;; esac; }',
             "OS=linux",
             *(_shell_function(name) for name in _LIFTED),
@@ -146,18 +143,19 @@ _R9700 = ["gfx1201"]
 
 
 def test_a_mixed_host_on_cuda_is_told_about_the_amd_card():
-    """Fails before the fix: install.sh picked CUDA torch and said nothing about the R9700."""
     out = _notice(_host(nvidia = True, amd = _R9700), _CUDA)
     assert "An AMD GPU (gfx1201) was also found" in out.stderr
     assert _FLAG in out.stderr
-    assert "drops out of training until the installer is re-run with UNSLOTH_FORCE_ROCM_TORCH=0" in out.stderr
+    assert (
+        "drops out of training until the installer is re-run with UNSLOTH_FORCE_ROCM_TORCH=0"
+        in out.stderr
+    )
     assert "Settings > System > GGUF inference engine > Compute backend" in out.stderr
     assert "ROCm is not installed for the AMD GPU" not in out.stderr
     assert out.stdout == ""
 
 
 def test_a_mixed_host_without_rocm_is_told_to_install_it():
-    """The second report's box before ROCm went on: the card is on the bus, rocminfo is absent."""
     out = _notice(_host(nvidia = True, amd = _R9700, rocm_sees_amd = False), _CUDA)
     assert _FLAG in out.stderr
     assert "ROCm is not installed for the AMD GPU" in out.stderr
@@ -171,8 +169,6 @@ def test_unsloth_desktop_gets_it_on_stdout():
 
 
 def test_the_flag_set_gets_the_reason_instead_of_the_advert():
-    """Under the flag the same block says why it didn't take (test_rocm_force_decline_reason.py),
-    and never tells the user to set the flag they already set."""
     out = _notice(_host(nvidia = True, amd = _R9700), _CUDA, env = _FLAG, requested = True)
     assert "can't be used here" in out.stderr
     assert "re-run this installer with" not in out.stderr
@@ -207,13 +203,11 @@ def test_a_discrete_card_beside_the_igpu_still_is():
 
 
 def test_an_amd_arch_with_no_wheels_is_not_offered_the_flag():
-    """The flag would keep CUDA there anyway (get_torch_index_url's wheel-route gate)."""
     out = _notice(_host(nvidia = True, amd = ["gfx1010"]), _CUDA)
     assert out.stdout == "" and out.stderr == ""
 
 
 def test_a_strix_apu_next_to_an_nvidia_card_is_not_advertised():
-    """Strix Point / Halo are iGPUs too; _amd_gfx_is_strix_apu is the table _amd_prefer_discrete_gfx uses."""
     for gfx in ("gfx1150", "gfx1151"):
         out = _notice(_host(nvidia = True, amd = [gfx]), _CUDA)
         assert out.stdout == "" and out.stderr == "", gfx
@@ -228,7 +222,6 @@ def test_a_strix_apu_beside_a_discrete_card_is_not_advertised(rocm_tag):
 
 
 def test_closed_device_nodes_get_the_group_repair():
-    """rocminfo is there but /dev/kfd is not openable: the installer's own repair text, reused."""
     out = _notice(_host(nvidia = True, amd = _R9700, closed_nodes = ["/dev/kfd"]), _CUDA)
     assert _FLAG in out.stderr
     assert "cannot open its device nodes" in out.stderr
@@ -277,7 +270,6 @@ def test_it_is_one_notice():
 
 
 def test_the_installer_calls_it_once_after_the_index_is_final():
-    """After the AMD diagnostics it reuses, never for a pinned index or --no-torch."""
     body = _INSTALL_SH.read_text(encoding = "utf-8")
     calls = [
         line.strip()
@@ -298,7 +290,6 @@ def test_the_installer_calls_it_once_after_the_index_is_final():
 
 
 def test_a_non_x86_host_is_not_offered_the_flag():
-    """ROCm wheels are x86_64 only; the flag's own reason says so (test_rocm_force_decline_reason.py)."""
     host = _host(nvidia = True, amd = _R9700) + (
         '\nuname() { case "${1:-}" in -m) echo aarch64 ;; *) echo Linux ;; esac; }'
     )

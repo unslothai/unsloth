@@ -3135,8 +3135,7 @@ def _target_route_or_decline(target: str, host_codes: "list[str] | None") -> boo
 
 
 def _note_forced_rocm_declined() -> None:
-    """Standalone update: UNSLOTH_FORCE_ROCM_TORCH is set and CUDA torch stays. Say why, once
-    (_ensure_rocm_torch runs twice on Linux)."""
+    """Say once why CUDA torch stays; _ensure_rocm_torch runs twice on Linux."""
     global _FORCED_ROCM_DECLINE_NOTED
     if _FORCED_ROCM_DECLINE_NOTED:
         return
@@ -3146,7 +3145,6 @@ def _note_forced_rocm_declined() -> None:
         f"   UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but ROCm PyTorch can't be used here: {_why}. "
         "Keeping CUDA torch for the NVIDIA GPU."
     )
-    # WSL sees the AMD GPU only through librocdxg, which install.sh skips beside NVIDIA.
     if not _is_wsl() or _wsl_rocm_runtime_present():
         return
     _name = _wsl_amd_adapter_name()
@@ -3160,8 +3158,7 @@ def _note_forced_rocm_declined() -> None:
 
 
 def _wsl_amd_adapter_name() -> "str | None":
-    """The AMD adapter Windows reports, or "an AMD GPU" on a Strix Halo CPU; install.sh's
-    _wsl_amd_gpu_name plus the same cpuinfo test _maybe_bootstrap_rocm_wsl uses."""
+    """Mirrors install.sh's _wsl_amd_gpu_name and _maybe_bootstrap_rocm_wsl's cpuinfo test."""
     try:
         result = subprocess.run(
             [
@@ -6075,7 +6072,6 @@ def _ensure_rocm_torch() -> "bool | None":
     # ── Linux x86_64 only: PyTorch ROCm wheels are not published for aarch64 ──
     # PyTorch ROCm wheels are not published for aarch64.
     if platform.machine().lower() not in {"x86_64", "amd64"}:
-        # Same bar as the forced-request check below, which this return would otherwise skip.
         if (
             _rocm_torch_explicitly_requested()
             and _has_usable_nvidia_gpu()
