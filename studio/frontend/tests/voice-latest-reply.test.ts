@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { latestReplySettled, latestReplyText } from "../src/features/chat/voice/latest-reply.ts";
+import { latestReplySettled, latestReplyText, replyAfter } from "../src/features/chat/voice/latest-reply.ts";
 import { audioPlayerTag } from "../src/features/chat/utils/audio-player-tag.ts";
 
 const user = { role: "user", content: [{ type: "text", text: "hi" }] };
@@ -45,6 +45,13 @@ test("the engine closes the stream only once the reply settled", () => {
     "utf8",
   );
   const close = engine.slice(engine.indexOf("const closeReply = () => {"));
-  assert.ok(close.indexOf("latestReplySettled(") < close.indexOf("endStreamRef.current(text)"));
+  assert.ok(close.indexOf("latestReplySettled(") < close.indexOf("endStreamRef.current(replyAfter(text,"));
   assert.match(engine, /if \(isThreadRunning\) \{\s*cancelReplySettle\(\);/);
+});
+
+test("a continued reply speaks only what it adds", () => {
+  assert.equal(replyAfter("One. Two is", "One. Two"), " is");
+  assert.equal(replyAfter("One. Two", "One. Two"), "");
+  assert.equal(replyAfter("A new reply.", ""), "A new reply.");
+  assert.equal(replyAfter("Rewritten.", "One. Two"), "Rewritten.");
 });

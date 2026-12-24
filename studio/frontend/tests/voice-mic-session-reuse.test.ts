@@ -40,6 +40,10 @@ class FakeAudioContext {
   createMediaStreamSource() {
     return { connect() {}, disconnect() {} };
   }
+  static opened = 0;
+  constructor() {
+    FakeAudioContext.opened += 1;
+  }
   static processor: { onaudioprocess: ((event: unknown) => void) | null } | null = null;
   createScriptProcessor() {
     const processor = { connect() {}, disconnect() {}, onaudioprocess: null };
@@ -52,7 +56,13 @@ class FakeAudioContext {
 }
 
 function world(
-  options: { micDeviceId?: string; missing?: string; sttMissing?: boolean; transcript?: string } = {},
+  options: {
+    micDeviceId?: string;
+    missing?: string;
+    sttMissing?: boolean;
+    transcript?: string;
+    transcribe?: () => Promise<string>;
+  } = {},
 ) {
   const sttPrompts: string[] = [];
   class NotDownloaded extends Error {}
@@ -133,7 +143,7 @@ function world(
           loads.stt += 1;
           return options.sttMissing ? Promise.reject(new NotDownloaded("missing")) : Promise.resolve();
         },
-        transcribeAudioBlob: () => Promise.resolve(options.transcript ?? ""),
+        transcribeAudioBlob: options.transcribe ?? (() => Promise.resolve(options.transcript ?? "")),
       },
       "./studio-web-speech-dictation-adapter": {
         isMissingDeviceError: (error: { name?: string }) =>
@@ -236,4 +246,66 @@ test("a missing speech-to-text model is asked for when listening starts, once pe
   await settle();
   again.cancel();
   assert.deepEqual(w.sttPrompts, ["whisper", "whisper"]);
+});
+
+const hear = (level: number, n: number) => {
+  const data = new Float32Array(4096).fill(level);
+  for (let i = 0; i < n; i++) {
+    FakeAudioContext.processor?.onaudioprocess?.({ inputBuffer: { getChannelData: () => data } });
+  }
+};
+
+test("words said while the last clip is transcribed open the next session", async () => {
+  const answers: ((text: string) => void)[] = [];
+  const w = world({ transcribe: () => new Promise((resolve) => answers.push(resolve)) });
+  w.bridge.setLoopMode("active");
+  const first = new w.adapter.StudioVoiceLoopAdapter().listen();
+  await settle();
+  const opened = FakeAudioContext.opened;
+  hear(0.2, 3);
+  const stopped = first.stop();
+  await settle();
+  hear(0.2, 3);
+  answers[0]("first half");
+  await stopped;
+  await settle();
+
+  const second = new w.adapter.StudioVoiceLoopAdapter().listen();
+  let started = 0;
+  second.onSpeechStart(() => (started += 1));
+  await settle();
+  assert.equal(started, 1);
+  assert.equal(FakeAudioContext.opened, opened);
+  const said: string[] = [];
+  second.onSpeechEnd((result) => said.push(result.transcript));
+  const done = second.stop();
+  await settle();
+  answers[1]("second half");
+  await done;
+  assert.deepEqual(said, ["second half"]);
+  w.bridge.setLoopMode("off");
+});
+
+test("words said before a thread switch, or over the reply, never reach the next session", async () => {
+  for (const cut of ["switch", "reply"]) {
+    const w = world({ transcript: "first half" });
+    w.bridge.setLoopMode("active");
+    const first = new w.adapter.StudioVoiceLoopAdapter().listen();
+    await settle();
+    hear(0.2, 3);
+    const stopped = first.stop();
+    if (cut === "reply") w.bridge.registerVoicePlayback(() => true);
+    hear(0.2, 3);
+    if (cut === "reply") w.bridge.registerVoicePlayback(() => false);
+    else w.adapter.clearHeldTurn();
+    await stopped;
+    await settle();
+    const second = new w.adapter.StudioVoiceLoopAdapter().listen();
+    let started = 0;
+    second.onSpeechStart(() => (started += 1));
+    await settle();
+    assert.equal(started, 0, cut);
+    second.cancel();
+    w.bridge.setLoopMode("off");
+  }
 });

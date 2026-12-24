@@ -22,6 +22,11 @@ export function latestReplyText(messages: readonly ReplyMessage[]): string {
   return "";
 }
 
+/** What a continued reply adds to `spoken`; the whole text when it does not start with it. */
+export function replyAfter(text: string, spoken: string): string {
+  return text.startsWith(spoken) ? text.slice(spoken.length) : text;
+}
+
 /** The store's run ends before the thread state shows the last tokens, by a whole reply on a fast model. */
 export function latestReplySettled(messages: readonly ReplyMessage[]): boolean {
   const last = messages.at(-1);

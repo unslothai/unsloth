@@ -165,7 +165,7 @@ test("a thread switch drops the old chat's pending transcript and its claim on t
 
 test("a phrase still in VAD/STT holds the coalesced reply; an unmounted engine's mic retries and held phrase go stale", () => {
   const engine = readSrc("features/chat/voice/voice-engine.tsx");
-  assert.match(loop, /teardown\(\);\s*utterancesPending \+= 1;\s*try \{\s*await finalizeHeard\(\);\s*\} finally \{\s*utterancesPending -= 1;/);
+  assert.match(loop, /handOver\(\);\s*utterancesPending \+= 1;\s*try \{\s*await finalizeHeard\(\);\s*\} finally \{\s*utterancesPending -= 1;/);
   assert.match(engine, /if \(\(rt\.voiceHearing \|\| rt\.voiceTranscribing \|\| voiceUtterancePending\(\)\) && Date\.now\(\)/);
   assert.match(engine, /return \(\) => \{\s*rearmSeqRef\.current \+= 1;\s*(?:\/\/[^\n]*\n\s*)?clearHeldTurn\(\);\s*if \(voiceCoalesceTimerRef\.current\) clearTimeout/);
 });
@@ -185,7 +185,7 @@ test("the barge-in bar applies only while the reply is audible, not while it is 
 });
 
 test("speech already underway when the reply starts playing keeps recording as a barge-in", () => {
-  const frame = loop.slice(loop.indexOf("processor.onaudioprocess = (event) => {"));
+  const frame = loop.slice(loop.indexOf("const onFrame = (input: Float32Array, now: number) => {"));
   const latch = frame.indexOf("if (heardSpeech && !bargedIn && isVoicePlaybackActive()) {\n            bargedIn = true;\n            requestVoiceBargeIn();");
   assert.ok(latch > 0 && latch < frame.indexOf("if (!bargedIn && (isVoicePlaybackActive() || bargeConfirming)) {"));
 });

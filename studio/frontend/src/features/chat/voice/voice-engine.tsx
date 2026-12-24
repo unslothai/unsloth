@@ -23,9 +23,10 @@ import { useChatActive } from "@/features/chat/runtime-provider";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { claimThreadCreation } from "@/features/chat/utils/chat-thread-creation-claim";
 import { armDictationWhenFree } from "@/features/chat/voice/arm-dictation";
-import { latestReplySettled, latestReplyText } from "@/features/chat/voice/latest-reply";
+import { latestReplySettled, latestReplyText, replyAfter } from "@/features/chat/voice/latest-reply";
 import { deriveOrbState } from "@/features/chat/voice/orb-state";
 import {
+  getContinuedText,
   getVoiceMode,
   registerVoiceBargeAbort,
   registerVoiceBargeIn,
@@ -136,6 +137,7 @@ export const VoiceEngine: FC = () => {
     isPlaying,
     speak,
     beginStream,
+    continueStream,
     feedText,
     endStream,
     stop,
@@ -155,6 +157,10 @@ export const VoiceEngine: FC = () => {
   }, []);
   const beginStreamRef = useRef(beginStream);
   beginStreamRef.current = beginStream;
+  const continueStreamRef = useRef(continueStream);
+  continueStreamRef.current = continueStream;
+  // Read out by an earlier stream: this one speaks only what the reply adds to it.
+  const spokenBeforeRef = useRef("");
   const feedTextRef = useRef(feedText);
   feedTextRef.current = feedText;
   const endStreamRef = useRef(endStream);
@@ -431,13 +437,21 @@ export const VoiceEngine: FC = () => {
       if (voiceModeRef.current === "active") {
         const composer = auiRef.current.composer();
         if (composer.getState().dictation) composer.stopDictation();
-        beginStreamRef.current();
+        const continued = getContinuedText();
+        if (continued) {
+          // The run may start before the last one's tail was handed over.
+          endStreamRef.current(replyAfter(continued, spokenBeforeRef.current));
+          continueStreamRef.current();
+        } else {
+          beginStreamRef.current();
+        }
+        spokenBeforeRef.current = continued;
         streamBegunRef.current = true;
         // isSpeaking may already be true (a typed follow-up over a reply): the mic re-arms per stream, not per flip.
         setStreamSeq((n) => n + 1);
         if (streamPollRef.current) clearInterval(streamPollRef.current);
         streamPollRef.current = setInterval(() => {
-          feedTextRef.current(latestAssistantText());
+          feedTextRef.current(replyAfter(latestAssistantText(), spokenBeforeRef.current));
           setIsReasoning(latestAssistantIsReasoning());
         }, 150);
       }
@@ -471,7 +485,7 @@ export const VoiceEngine: FC = () => {
         return;
       }
       if (streamBegun) {
-        endStreamRef.current(text);
+        endStreamRef.current(replyAfter(text, spokenBeforeRef.current));
       } else {
         speakRef.current(text);
       }
