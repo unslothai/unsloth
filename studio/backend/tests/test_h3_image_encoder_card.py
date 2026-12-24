@@ -368,7 +368,7 @@ def test_the_first_image_does_not_wait_for_the_host_copies(release, monkeypatch)
     pipe, built = _load(release, monkeypatch, card = True, layers = 1)
     began, go = _held_copies(monkeypatch)
     want = _latents(pipe, "a red bicycle")  # returns while the copies are held
-    assert began.is_set() and pipe._unsloth_h3_te_fill._thread.is_alive()
+    assert began.wait(20) and pipe._unsloth_h3_te_fill._thread.is_alive()
     # the next prompt waits for them, and its Stop does not end them
     cancel = threading.Event()
     cancel.set()
@@ -388,7 +388,7 @@ def test_unload_ends_the_host_copies(release, monkeypatch):
     began, _go = _held_copies(monkeypatch)
     _latents(pipe, "a red bicycle")
     thread = pipe._unsloth_h3_te_fill._thread
-    assert began.is_set() and thread.is_alive()
+    assert began.wait(20) and thread.is_alive()
     pipe.release()
     assert not thread.is_alive() and not pipe._unsloth_h3_streamers
     assert all(p.numel() == 0 for p in built[0].parameters())
@@ -406,7 +406,8 @@ def test_stop_of_the_first_image_leaves_nothing_behind(release, monkeypatch):
     with pytest.raises(RuntimeError, match = "stopped"):
         pipe(prompt = "a red bicycle", callback_on_step_end = stop, **args)
     fill = pipe._unsloth_h3_te_fill
-    assert began.is_set() and fill._thread.is_alive()
+    # The copy thread may only just have started.
+    assert began.wait(20) and fill._thread.is_alive()
     go.set()
     # the copies belong to the next prompt: it uses them, and an unload frees them
     _latents(pipe, "two cats")

@@ -22477,7 +22477,8 @@ class VideoBackend:
                 if model is not None:
                     diffusion_gguf_dense_cache.uninstall(model)
             release_pipe_references(getattr(state, "pipe", None))
-            del state
+            # The loop's last model too (Wan 2.2 A14B's second expert): kept bound, clear_gpu_cache() cannot free it.
+            del state, model
             try:
                 clear_gpu_cache()
             finally:
