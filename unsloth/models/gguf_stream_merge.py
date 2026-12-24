@@ -811,6 +811,7 @@ def plan_stream_merge(
     from .gguf_packed import (
         UnslothGGUFLinear,
         _gguf_param_names,
+        _gguf_row_order,
         _merge_densified_bases,
         gguf_split_paths,
         is_gguf_packed_model,
@@ -876,8 +877,6 @@ def plan_stream_merge(
         base_layer = layer.get_base_layer()
         if not isinstance(base_layer, UnslothGGUFLinear):
             return None, f"{name} is not a packed GGUF Linear"
-        if base_layer.input_permutation is not None:
-            return None, f"{name} has permuted input columns"
         if getattr(layer, "merged", False) or getattr(layer, "merged_adapters", None):
             return None, f"{name} is already merged"
         if getattr(layer, "fan_in_fan_out", False):
@@ -900,6 +899,11 @@ def plan_stream_merge(
             return None, f"{info['name']} type {info['type']} cannot be requantized here"
         if [int(d) for d in info["ne"]] != [base_layer.in_features, base_layer.out_features]:
             return None, f"{info['name']} shape differs from {name}"
+        if not info["name"].endswith(_ROTARY_TENSORS):
+            # Linear attention's qkv rows. The write compares the loaded blocks with the file in this order.
+            order = _gguf_row_order(header, base.config, info["name"], base_layer.out_features)
+            if order is not None:
+                info = dict(info, model_rows = torch.argsort(order))
         targets.append((info, name, layer, adapters))
     if not targets:
         return None, "no LoRA layer to merge"
@@ -1022,8 +1026,9 @@ def _add_lora_delta(
     device,
     rows,
     tile_rows = None,
+    columns = None,
 ):
-    """`weight += _lora_delta(...)` for `rows`, one adapter at a time and in float64 blocks of at most an eighth of
+    """`weight += _lora_delta(...)` for `rows` (its columns in the order `columns`, if given), one adapter at a time and in float64 blocks of at most an eighth of
     this tile. LoRA A is cut by columns when its float64 copy would be large next to the tile (a high rank beside a
     short tile). Each factor moves once per tile in its stored dtype and is cast per block, and only one adapter's
     factors are on the device at a time, so the buffers stay under the float32 path's whole-tile delta and its scaled
@@ -1038,6 +1043,8 @@ def _add_lora_delta(
     for index, adapter in enumerate(adapters):
         B = layer.lora_B[adapter].weight.detach()[rows].to(device = device)
         A = layer.lora_A[adapter].weight.detach().to(device = device)
+        if columns is not None:
+            A = A.index_select(1, columns)
         scaling = float(layer.scaling[adapter])
         col_block = min(cols, max(256, n * cols // (16 * max(1, int(A.shape[0])))))
         row_block = max(1, min(n, (n * cols // 8) // col_block))
@@ -1084,7 +1091,10 @@ _ENCODABLE_MAGNITUDE = {0: math.inf, 30: 3.3895313892515355e38}
 _ROTARY_TENSORS = ("attn_q.weight", "attn_k.weight")
 
 
-def _row_candidates(rows, config, name, device):
+def _row_candidates(rows, config, info, device):
+    if info.get("model_rows") is not None:
+        return [info["model_rows"].to(device)]
+    name = info["name"]
     candidates = []
     seen = []
     # llama.cpp's converters reorder only the query and key rows; every other tensor is stored in model order.
@@ -1124,7 +1134,7 @@ def _eliminate_row_orders(candidates, tiles, packed, name):
 def _row_order(packed, source, rows, config, name):
     if packed.shape != source.shape:
         raise StreamMergeFallback(f"{name}: the loaded blocks are not the source tensor's shape")
-    candidates = _row_candidates(rows, config, name, packed.device)
+    candidates = _row_candidates(rows, config, {"name": name}, packed.device)
     return _eliminate_row_orders(candidates, [(0, source.to(packed.device))], packed, name)
 
 
@@ -1166,7 +1176,7 @@ def _write_rotary_tensor(
                 raise StreamMergeFallback(f"{info['name']} is cut short in the source GGUF")
             yield start, torch.frombuffer(view, dtype = torch.uint8).reshape(n, row_bytes).to(device)
 
-    candidates = _row_candidates(rows, config, info["name"], device)
+    candidates = _row_candidates(rows, config, info, device)
     order = _eliminate_row_orders(candidates, file_tiles(), packed, info["name"])
     del candidates, buffer
     inverse = None
@@ -1227,7 +1237,9 @@ def _write_merged_tensor(
     owner = None,
 ):
     nbytes = _tensor_nbytes(info)
-    if info["name"].endswith(_ROTARY_TENSORS):
+    if info["name"].endswith(_ROTARY_TENSORS) or info.get("model_rows") is not None:
+        if layer.get_base_layer().input_permutation is not None:
+            raise StreamMergeFallback(f"{info['name']}: permuted rows and columns")
         return _write_rotary_tensor(dst, src, info, layer, adapters, config, resident, owner)
     from .gguf_packed import _effective_weight, _resident_packed
     from .gguf_requant import quantize_rows
@@ -1244,6 +1256,9 @@ def _write_merged_tensor(
         raise StreamMergeFallback(
             f"{info['name']}: the loaded blocks are not the source tensor's shape"
         )
+    # Linear attention's out_proj: the file stores its input columns in another order than the model.
+    columns = base_layer.input_permutation
+    columns = None if columns is None else columns.to(device)
     step = max(1, _MERGE_CHUNK_ELEMENTS // cols)
     buffer = bytearray(min(step, rows) * row_bytes)
     src.seek(info["offset"])
@@ -1264,7 +1279,7 @@ def _write_merged_tensor(
             weight = _effective_weight(
                 packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
             )
-            _add_lora_delta(weight, layer, adapters, device, part, min(step, rows))
+            _add_lora_delta(weight, layer, adapters, device, part, min(step, rows), columns)
             _check_encodable(weight, info)
             blocks = quantize_rows(weight, info["type"])
             del weight
@@ -1353,7 +1368,7 @@ def _write_split_source(plan, output_path, chat_template):
                     _write_merged_tensor(
                         dst,
                         src,
-                        dict(info, offset = start),
+                        dict(target[0], offset = start),
                         target[1],
                         target[2],
                         plan["config"],
