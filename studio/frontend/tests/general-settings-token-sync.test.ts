@@ -220,6 +220,7 @@ function generalTab(initialToken: string) {
       readPending: () => ({ scale: false, browser: false }),
       writePending: () => undefined,
     },
+    "../components/network-section": componentStub,
     "../components/signed-in-devices-row": componentStub,
     "../components/full-install-dialog": componentStub,
     "../components/change-password-dialog": componentStub,

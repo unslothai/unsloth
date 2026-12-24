@@ -373,8 +373,21 @@ def auth_headers(ops: ModuleOps, url: str | None = None) -> dict[str, str]:
     return headers
 
 
+class _CurrentProxyHandler(urllib.request.ProxyHandler):
+    """Reads the proxies per request: the backend imports this module and can change them later."""
+
+    def __init__(self) -> None:
+        super().__init__({})
+
+    def _open(self, req: urllib.request.Request) -> Any:
+        proxy = urllib.request.getproxies().get(req.type)
+        return self.proxy_open(req, proxy, req.type) if proxy else None
+
+    http_open = https_open = _open
+
+
 _CrossHostAuthStrippingRedirectHandler = AuthSafeRedirectHandler
-_URL_OPENER = urllib.request.build_opener(AuthSafeRedirectHandler())
+_URL_OPENER = urllib.request.build_opener(_CurrentProxyHandler(), AuthSafeRedirectHandler())
 
 
 def github_api_headers(ops: ModuleOps, url: str | None = None) -> dict[str, str]:

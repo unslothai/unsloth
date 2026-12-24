@@ -97,6 +97,7 @@ import {
 import { DownloadSpeedLimitRow } from "../components/download-speed-limit-row";
 import { DownloadTransportRow } from "../components/download-transport-row";
 import { DesktopPortRow } from "../components/desktop-port-row";
+import { NetworkSection } from "../components/network-section";
 import { SignedInDevicesRow } from "../components/signed-in-devices-row";
 import { HubSettingsSection } from "../components/hub-settings-section";
 import { MlWarmupSection } from "../components/ml-warmup-section";
@@ -918,6 +919,8 @@ export function GeneralTab() {
               </div>
             </SettingsRow>
           </HubSettingsSection>
+
+          <NetworkSection />
 
           <MlWarmupSection>
             <SettingsRow

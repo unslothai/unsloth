@@ -2769,6 +2769,10 @@ def run_server(
     import_started = time.perf_counter()
 
     # Host lookup for banner/probe starts early, overlapping import; log line resolves its own.
+    from utils.network_settings import apply_network_settings
+
+    # Before the lookup below, which would otherwise miss a saved proxy.
+    apply_network_settings()
     display_host_result = _start_display_host_resolution(host)
 
     # Before the import, to shrink the window where two launches think they are alone. The cache env

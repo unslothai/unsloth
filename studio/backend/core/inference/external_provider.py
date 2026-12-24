@@ -1238,6 +1238,14 @@ def _create_shared_http_client() -> httpx.AsyncClient:
 
 
 _http_client = _create_shared_http_client()
+
+
+def rebuild_shared_http_client() -> None:
+    """httpx reads the proxies once. The old client is dropped, not closed: its streams may still run."""
+    global _http_client
+    _http_client = _create_shared_http_client()
+
+
 # Studio's own loopback runtime: an env proxy would receive its key and prompts, or fail to reach it.
 _loopback_http_client = httpx.AsyncClient(trust_env = False)
 
