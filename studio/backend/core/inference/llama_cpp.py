@@ -5865,6 +5865,54 @@ def _plan_again_for_moe_edge(load: Callable):
     return wrapped
 
 
+class _UnusedHeadPlan(Exception):
+    """Plan again without an embedded MTP head that will not draft: llama.cpp leaves it unloaded. ``today`` stays unless
+    the new plan is on the card too and keeps all it has."""
+
+    def __init__(
+        self,
+        today: _one_card.Plan,
+        off: bool = True,
+    ):
+        super().__init__(today)
+        self.today = today
+        self.off = off
+
+    def settle(self, plan: _one_card.Plan, spilled: bool) -> None:
+        if self.off and (spilled or not plan.keeps(self.today)):
+            raise _UnusedHeadPlan(self.today, off = False)
+
+
+_UNUSED_HEAD_PLAN = threading.local()
+
+
+def _plan_again_without_unused_head(load: Callable):
+    """Whether the head drafts is known only once the placement is, and by then the context was chosen beside it."""
+
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _UnusedHeadPlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while Auto planned without the MTP head")
+                            return False
+                        _UNUSED_HEAD_PLAN.plan = again
+            finally:
+                _UNUSED_HEAD_PLAN.plan = None
+
+    return wrapped
+
+
 def _plan_again_on_one_card(load: Callable):
     """Slots, drafter, projector and KV type are chosen from every card's memory before the placement picks one card."""
 
@@ -17371,6 +17419,9 @@ _MOE_CACHE_ALL_FOLLOW_MAIN_RAM_ENV = "UNSLOTH_MOE_CACHE_ALL_FOLLOW_MAIN_RAM"
 _MOE_CACHE_ALL_MAX_RESIDENT_SHARE = 0.80
 # A cache holding about one token's routed experts reloads most of them every token.
 _MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
+# 0 keeps an unused embedded MTP head's memory in the plan. Only for plans with the whole model on the card: beside
+# experts in RAM the expert cache already uses that memory.
+_UNUSED_MTP_HEAD_ENV = "UNSLOTH_UNUSED_MTP_HEAD"
 # Smaller caches lost prefill (Qwen3.6-35B-A3B, 2.9 GB cache: 0.89-0.93x).
 _MOE_CACHE_ALL_MIN_MIB = 3072
 # gpt-oss-20b decoded 0.88x with the cache on an 8 GB card.
@@ -42222,6 +42273,7 @@ class LlamaCppBackend:
     @holds_inference
     @_retry_failed_auto_tensor_split
     @_plan_again_with_inkling_mask
+    @_plan_again_without_unused_head
     @_plan_again_on_one_card
     @_plan_again_for_moe_edge
     @_plan_again_at_spill_edge
@@ -42489,11 +42541,13 @@ class LlamaCppBackend:
             )
             _spill_edge_asked = None if _spill_edge_plan is None else _spill_edge_plan.asked
             _moe_edge_plan = getattr(_MOE_EDGE_PLAN, "plan", None)
+            _unused_head_plan = getattr(_UNUSED_HEAD_PLAN, "plan", None)
             # First pass only: a second pass must not undo a cancel.
             if (
                 _one_card_plan is None
                 and _spill_edge_plan is None
                 and _moe_edge_plan is None
+                and _unused_head_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
             ):
                 self._cancel_event.clear()
@@ -43968,6 +44022,7 @@ class LlamaCppBackend:
                 _vulkan_available_ordinals: list[int] = []
                 # Drafter dropped when only the target fit; bound before try, launch reads it.
                 _spec_dropped_no_vram = False
+                _unused_head_bytes = 0
                 _dsv41_expert_first = False
                 _spec_dropped_moe_spill = False
                 _inkling_spill_extras_priced = False
@@ -47116,6 +47171,17 @@ class LlamaCppBackend:
                             # Clearing the flag alone leaves the reserve (the fit calls any non-None mtp_overhead_fn): clear that and _mtp_kv_unsized too, or the flat fraction returns.
                             mtp_overhead_fn = None
                             _mtp_kv_unsized = False
+                            if (
+                                _engaged_is_mtp
+                                and not _nextn_unloaded
+                                and not _draft_file_may_infer_mtp(extra_args)
+                                and _env_switch(os.environ, _UNUSED_MTP_HEAD_ENV, True)
+                            ):
+                                _unused_head_bytes = self._unloaded_nextn_bytes(model_path)
+                                if _unused_head_plan is not None and _unused_head_plan.off:
+                                    _nextn_unloaded = _unused_head_bytes
+                                    gguf_size -= _unused_head_bytes
+                                    model_size -= _unused_head_bytes
                             logger.warning(
                                 "Speculative decoding disabled for this load: the model "
                                 "fits in VRAM at context %d but its drafter does not "
@@ -55260,6 +55326,10 @@ class LlamaCppBackend:
                         )
                         if _lone is not None:
                             raise _OneCardPlan(_lone, _chosen, _this_plan)
+                    if _unused_head_plan is not None:
+                        _unused_head_plan.settle(_this_plan, spilled = use_fit)
+                    elif _unused_head_bytes and not use_fit:
+                        raise _UnusedHeadPlan(_this_plan._replace(drafter = False))
                     if (
                         self._inkling2_one_slot
                         and n_parallel == 1
