@@ -325,6 +325,7 @@ def _no_loader_box():
 
     kernel32 = ctypes.WinDLL("kernel32")
     before = kernel32.GetThreadErrorMode()
+    # SEM_FAILCRITICALERRORS: a refused library opens no box that waits for a click.
     kernel32.SetThreadErrorMode(before | 1, None)
     try:
         yield
