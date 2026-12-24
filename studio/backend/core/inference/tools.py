@@ -8707,6 +8707,10 @@ _PS_LONG_VALUE_FLAGS = frozenset(
     "--cols --columns --date-format --format --group --Group --lines --pid --ppid --quick-pid "
     "--rows --sid --sort --tty --user --User --width".split()
 )
+# These make procps read dashed options as BSD ones from the start.
+_PS_FORCE_BSD_RE = re.compile(
+    r"(?:PS_PERSONALITY|CMD_ENV)=(?:bsd|old)$|I_WANT_A_BROKEN_PS=", re.IGNORECASE
+)
 
 
 def _ps_options(words: "list[str]", all_bsd: bool) -> "list[tuple[bool, str, str]]":
@@ -8748,6 +8752,8 @@ def _ps_shows_environment(tokens: "list[str]", start: int) -> bool:
     options = _ps_options(words, all_bsd = False)
     if any(letter == ("E" if dashed else "e") for dashed, letter, _ in options):
         return True
+    if any(map(_PS_FORCE_BSD_RE.match, tokens[:start])):
+        return any(name == "e" for _, name, _ in _ps_options(words, all_bsd = True))
     # procps rereads rejected dashed options as BSD ones, where `e` shows the environment.
     names = {name for _, name, _ in options}
     rejected = (
@@ -9551,6 +9557,12 @@ def _python_is_high_risk(code: str) -> bool:
             and (_node.module or "").split(".")[0] in _PY_PROCESS_MODULES
         ):
             psutil_names.add("psutil")
+        elif isinstance(_node, ast.Call) and getattr(
+            _node.func, "attr", getattr(_node.func, "id", None)
+        ) in ("__import__", "import_module"):
+            for _arg in (*_node.args[:1], *(k.value for k in _node.keywords if k.arg == "name")):
+                if (_folded_str_literal(_arg) or "").split(".")[0] in _PY_PROCESS_MODULES:
+                    psutil_names.add("psutil")
     # `import os as filesystem` rebinds the module, so aliased os.remove must resolve; posix/nt too.
     os_module_aliases: "set[str]" = {"os", "posix", "nt"}
 
