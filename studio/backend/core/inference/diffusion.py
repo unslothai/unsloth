@@ -315,6 +315,7 @@ from .diffusion_memory import (
     request_background_encoder_pins,
     finish_encoder_pins_at_load,
     trim_host_heap_after_load,
+    finish_background_pins,
     start_background_pins,
     stop_background_pins,
     refine_balanced_plan_for_components,
@@ -19588,10 +19589,12 @@ class DiffusionBackend:
             calibrated = bool(getattr(state, "calibrated_placement", False))
             from .diffusion_multigpu import is_split
 
+            streams = _controlnet_streams(state)
+            if streams:
+                # the ControlNet's pin limit reads the free RAM: what the denoiser still locks must be gone from it
+                finish_background_pins(state.pipe, cancel)
             # A split's resident fit also priced the base pipeline alone (one card would have offloaded it).
-            if _controlnet_streams(state) and _offload_controlnet_module(
-                cn_model, state.device, logger
-            ):
+            if streams and _offload_controlnet_module(cn_model, state.device, logger):
                 pass
             elif calibrated or is_split(state.pipe):
                 del cn_model
@@ -23544,6 +23547,9 @@ class DiffusionBackend:
         batch_idle_race.disarm()
         self._state = None
         del state
+        from .gpu_residency import wait_for_sizing
+
+        wait_for_sizing()
         try:
             clear_gpu_cache()
         finally:
@@ -24178,7 +24184,12 @@ def _offload_controlnet_module(cn_model: Any, device: str, logger: Any) -> bool:
         import torch
         from diffusers.hooks import apply_group_offloading
 
-        from .diffusion_memory import _apply_group_offloading_packed
+        from .diffusion_memory import (
+            _apply_group_offloading_packed,
+            _mapped_commit_mib,
+            _module_pin_mib,
+            _streamed_pin_plan,
+        )
         from .host_pinning import host_pinning_allowed
 
         onload = torch.device(device)
@@ -24205,6 +24216,15 @@ def _offload_controlnet_module(cn_model: Any, device: str, logger: Any) -> bool:
             install_group_offload_hooks_eager()
             kwargs["non_blocking"] = True
             kwargs["record_stream"] = True
+        if use_stream and "low_cpu_mem_usage" in params:
+            # page-locked only within the free host RAM, as the denoiser beside it
+            pin = _streamed_pin_plan(
+                _module_pin_mib(cn_model),
+                0,
+                device = onload,
+                commit_credit_mib = _mapped_commit_mib((cn_model,)),
+            )[0]
+            kwargs["low_cpu_mem_usage"] = not pin
         _apply_group_offloading_packed(apply_group_offloading, cn_model, kwargs, logger)
         if prefetch:
             if not _pin_top_level_group(cn_model, logger, device = onload):

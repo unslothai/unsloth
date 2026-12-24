@@ -28,6 +28,7 @@ import {
   hfModelFitsDevice,
   isServedByMlx,
   loadScopedGpu,
+  withMediaLoadRam,
   requestModelConfigHandoff,
 } from "@/features/model-picker";
 import { taskForMediaPick } from "@/features/model-picker/components/model-selector/audio-picker-policy";
@@ -443,7 +444,7 @@ export function ModelsPage() {
     (result: HfModelResult) => {
       const mediaRow = studioPageForTask(result.pipelineTag) !== undefined;
       const source = loadScopedGpu(
-        mediaRow || !result.isGguf ? gpu : inferenceGpu,
+        mediaRow ? withMediaLoadRam(gpu) : result.isGguf ? inferenceGpu : gpu,
         mediaRow,
       );
       return hfModelFitsDevice(result, source, {
