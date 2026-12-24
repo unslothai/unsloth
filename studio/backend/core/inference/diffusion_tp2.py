@@ -896,6 +896,7 @@ def _stack_class():
             import torch
 
             from . import diffusion_tp2_rows
+
             paired = diffusion_tp2_rows.run(
                 self,
                 hidden_states = hidden_states,
