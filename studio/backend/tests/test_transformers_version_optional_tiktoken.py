@@ -1043,7 +1043,6 @@ def test_a_close_that_fails_does_not_escape(tmp_path) -> None:
 def test_windows_takes_tiktoken_as_a_wheel_or_not_at_all(
     tmp_path, monkeypatch, platform, wheel_only
 ):
-    """Windows on ARM has no wheel; Smart App Control blocks the unsigned programs a source build makes."""
     calls = []
     monkeypatch.setattr(tv.sys, "platform", platform)
     monkeypatch.setattr(

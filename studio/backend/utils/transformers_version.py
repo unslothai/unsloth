@@ -2612,7 +2612,7 @@ def _install_to_dir(pkg: str, target_dir: str) -> bool:
     if not digests or source != pkg:
         args = [source]
         if sys.platform == "win32" and source == pkg and _sidecar_package_is_optional(pkg):
-            # A source build makes unsigned programs, which Smart App Control blocks with a notification.
+            # Smart App Control blocks the unsigned programs a source build makes.
             args += ["--only-binary", pkg]
         return _install_args_to_dir(args, args, source, target_dir)
     # A hash-pinned requirement file: uv and pip both refuse a download whose sha256 differs.

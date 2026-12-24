@@ -182,7 +182,6 @@ def test_the_tiktoken_top_up_checks_the_payload_not_the_dist_info_alone():
 
 
 def test_windows_never_builds_the_sidecar_tiktoken_from_source():
-    """Windows on ARM has no wheel; Smart App Control blocks the unsigned programs a Rust build makes."""
     ps1 = SETUP_PS1.read_text(encoding = "utf-8")
     installs = [
         line for line in ps1.splitlines() if "Fast-Install-Sidecar" in line and "tiktoken" in line
